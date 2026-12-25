@@ -76,7 +76,23 @@ export interface SerializeElementsOptions {
     TaskContext?: string;
 }
 
-/** Select the highest task-relevance lines that fit within `maxChars`, preserving DOM order. */
+/** Format the task-ranked truncation notice for `dropped` omitted elements. */
+function formatTaskRankedOmissionNotice(dropped: number, maxChars: number): string {
+    return `… ${dropped} more element(s) omitted (task-ranked to ${maxChars} chars — scroll or narrow the view)`;
+}
+
+/** Truncate a single serialized element line to fit within `maxLen` chars while preserving `[idx] role "name"`. */
+function truncateElementLine(line: string, maxLen: number): string {
+    if (line.length <= maxLen) {
+        return line;
+    }
+    if (maxLen <= 1) {
+        return line.slice(0, Math.max(0, maxLen));
+    }
+    return `${line.slice(0, maxLen - 1)}…`;
+}
+
+/** Select the highest task-relevance lines that fit within `maxChars` (including omission notice), preserving DOM order. */
 function serializeTaskRankedElements(
     rendered: Array<{ Element: InteractiveElement; Line: string; IsNew: boolean; DomPos: number }>,
     taskContext: string,
@@ -88,21 +104,49 @@ function serializeTaskRankedElements(
     }));
     scored.sort((a, b) => (b.Score !== a.Score ? b.Score - a.Score : a.DomPos - b.DomPos));
 
-    const kept: typeof scored = [];
+    // Reserve space for the worst-case omission notice so final output stays within maxChars.
+    const maxNoticeChars = rendered.length > 1
+        ? formatTaskRankedOmissionNotice(rendered.length, maxChars).length + 1
+        : 0;
+    const contentBudget = Math.max(0, maxChars - maxNoticeChars);
+
+    const kept: Array<typeof scored[number] & { FinalLine: string }> = [];
     let used = 0;
     for (const item of scored) {
-        if (kept.length > 0 && used + item.Line.length + 1 > maxChars) {
+        const sep = kept.length > 0 ? 1 : 0;
+        const remaining = contentBudget - used - sep;
+        if (kept.length === 0) {
+            const lineBudget = Math.max(1, contentBudget);
+            const finalLine = truncateElementLine(item.Line, lineBudget);
+            kept.push({ ...item, FinalLine: finalLine });
+            used += finalLine.length;
             continue;
         }
-        kept.push(item);
-        used += item.Line.length + 1;
+        if (item.Line.length <= remaining) {
+            kept.push({ ...item, FinalLine: item.Line });
+            used += sep + item.Line.length;
+        }
     }
 
     kept.sort((a, b) => a.DomPos - b.DomPos);
-    const lines = kept.map(item => item.Line);
+    const lines = kept.map(item => item.FinalLine);
     const dropped = rendered.length - kept.length;
     if (dropped > 0) {
-        lines.push(`… ${dropped} more element(s) omitted (task-ranked to ${maxChars} chars — scroll or narrow the view)`);
+        const notice = formatTaskRankedOmissionNotice(dropped, maxChars);
+        if (used + 1 + notice.length <= maxChars) {
+            lines.push(notice);
+        } else {
+            const shortNotice = `… ${dropped} more element(s) omitted`;
+            if (used + 1 + shortNotice.length <= maxChars) {
+                lines.push(shortNotice);
+            } else {
+                const avail = maxChars - shortNotice.length - 1;
+                if (avail > 0 && lines.length > 0) {
+                    lines[lines.length - 1] = truncateElementLine(lines[lines.length - 1], avail);
+                    lines.push(shortNotice);
+                }
+            }
+        }
     }
     return lines.join('\n');
 }

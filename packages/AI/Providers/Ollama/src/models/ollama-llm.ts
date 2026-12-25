@@ -273,6 +273,9 @@ export class OllamaLLM extends BaseLLM {
                 };
             }
 
+            // Native token logprobs are forwarded on non-streaming completions (used by
+            // single-token logprob selectors and safety classifiers). Streaming mode does not
+            // emit per-token logprobs.
             if (params.includeLogProbs === true) {
                 chatRequest.logprobs = true;
                 if (params.topLogProbs != null && params.topLogProbs > 0) {

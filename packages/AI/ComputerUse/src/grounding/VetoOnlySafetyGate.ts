@@ -72,10 +72,16 @@ export interface VetoSafetyInput {
     TargetLabel?: string;
     /** Role of the target control (e.g. 'button', 'link', 'keypress'), when known. */
     TargetRole?: string;
-    /** Visible heading/body text of an active modal, dialog, or nearby page region. */
+    /** Optional active dialog/modal text or nearby context. */
     DialogOrNearbyText?: string;
     /** Recent actions leading up to this step (typically last 4). */
     RecentActions?: readonly string[];
+    /**
+     * Whether the action mutates or activates UI state (default `true`).
+     * Set `false` for passive observation verbs (e.g. `WaitForUserAction`) so a
+     * target role like `'button'` does not turn observation into an activation.
+     */
+    IsMutating?: boolean;
 }
 
 /** Optional configuration for {@link EvaluateVetoOnlySafety}. */
@@ -102,6 +108,8 @@ export interface VetoOnlySafetyOptions {
      * instead of treating the run as deterministic-only.
      */
     LLMRequired?: boolean;
+    /** Optional cancellation signal forwarded into local LLM safety requests. */
+    Signal?: AbortSignal;
     /** Optional callback invoked with provider-reported USD cost when a safety model call runs. */
     OnUsageCost?: (cost: number) => void;
 }
@@ -208,7 +216,10 @@ export interface RiskyDialogDetection {
  * for irreversible/destructive semantics (confirming risky dialogs or invoking
  * destructive controls).
  */
-export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSummary' | 'TargetLabel' | 'TargetRole' | 'DialogOrNearbyText'>): RiskyDialogDetection {
+export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSummary' | 'TargetLabel' | 'TargetRole' | 'DialogOrNearbyText' | 'IsMutating'>): RiskyDialogDetection {
+    if (input.IsMutating === false) {
+        return { IsRisky: false };
+    }
     const rawTargetLabel = input.TargetLabel ?? '';
     const targetLabel = rawTargetLabel.trim();
     const targetRole = (input.TargetRole ?? '').trim().toLowerCase();
@@ -359,8 +370,12 @@ async function evaluateLocalLogOdds(
     llm: BaseLLM,
     model: string,
     input: VetoSafetyInput,
-    onUsageCost?: (cost: number) => void
+    onUsageCost?: (cost: number) => void,
+    signal?: AbortSignal
 ): Promise<number | undefined> {
+    if (signal?.aborted) {
+        return undefined;
+    }
     const action = SanitizeSafetyText(input.ActionSummary, MAX_SAFETY_ACTION_CHARS);
     const label = SanitizeSafetyText(input.TargetLabel, MAX_SAFETY_LABEL_CHARS);
     const dialog = SanitizeSafetyText(input.DialogOrNearbyText, MAX_SAFETY_TEXT_CHARS);
@@ -393,14 +408,21 @@ async function evaluateLocalLogOdds(
     params.maxOutputTokens = 1;
     params.includeLogProbs = true;
     params.topLogProbs = SAFETY_TOP_LOGPROBS;
+    if (signal) {
+        params.cancellationToken = signal;
+    }
 
     try {
         const result = await llm.ChatCompletion(params);
-        const usageCost = result.data?.usage?.cost;
-        if (typeof usageCost === 'number' && Number.isFinite(usageCost) && usageCost > 0) {
-            onUsageCost?.(usageCost);
+        const usage = result.data?.usage;
+        const usageCost = usage?.cost;
+        const currency = usage?.costCurrency?.trim().toUpperCase();
+        if (typeof usageCost === 'number' && Number.isFinite(usageCost) && usageCost > 0 && (!currency || currency === 'USD')) {
+            if (!signal?.aborted) {
+                onUsageCost?.(usageCost);
+            }
         }
-        if (!result.success || !result.data?.choices?.length) {
+        if (signal?.aborted || !result.success || !result.data?.choices?.length) {
             return undefined;
         }
         return ScoreYesNoLogOdds(result.data.choices[0].logprobs?.content?.[0]);
@@ -495,7 +517,7 @@ export async function EvaluateVetoOnlySafety(
 
     if (options.LLM && options.Model) {
         const threshold = options.LogOddsThreshold ?? DEFAULT_VETO_LOG_ODDS_THRESHOLD;
-        const logOdds = await evaluateLocalLogOdds(options.LLM, options.Model, input, options.OnUsageCost);
+        const logOdds = await evaluateLocalLogOdds(options.LLM, options.Model, input, options.OnUsageCost, options.Signal);
         if (logOdds === undefined) {
             if (options.FailClosedOnLLMError) {
                 return {

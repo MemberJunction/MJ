@@ -79,6 +79,7 @@ export function CreateVetoOnlyPreActSupervisorHook(
                 TargetRole: supplement.TargetRole,
                 DialogOrNearbyText: supplement.DialogOrNearbyText,
                 RecentActions: supplement.RecentActions,
+                IsMutating: context.IsMutating,
             },
             options.SafetyOptions
         );

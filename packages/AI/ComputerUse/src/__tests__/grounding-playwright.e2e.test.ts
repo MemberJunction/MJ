@@ -160,7 +160,7 @@ class DeterministicTestLogprobLLM extends BaseLLM {
     }
 }
 
-const RUN_BROWSER_E2E = !!process.env.RUN_BROWSER_INTEGRATION;
+const RUN_BROWSER_E2E = process.env.RUN_BROWSER_INTEGRATION === '1';
 
 describe.skipIf(!RUN_BROWSER_E2E)('ComputerUse Grounding & Safety — Real Headless Playwright E2E', () => {
     let browser: Browser;
@@ -290,8 +290,8 @@ describe.skipIf(!RUN_BROWSER_E2E)('ComputerUse Grounding & Safety — Real Headl
         expect(injectionVerdict.Source).toBe('prompt_injection');
     });
 
-    it('resolves PlaywrightDomTreeProvider via MJ ClassFactory and drives grounding + safety end-to-end', async () => {
-        // Ensure module registration side effect is active and resolve via ClassFactory.
+    it('resolves PlaywrightDomTreeProvider via CreateUITreeProvider and drives grounding + safety end-to-end', async () => {
+        // Ensure module registration side effect is active and resolve via the UI tree provider registry.
         expect(PlaywrightDomTreeProvider.name).toBe('PlaywrightDomTreeProvider');
         const provider = CreateUITreeProvider('PlaywrightDOM', page);
         expect(provider).not.toBeNull();

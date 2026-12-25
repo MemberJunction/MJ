@@ -291,6 +291,47 @@ describe('Logprob LLM resolver (SSRF, credential isolation, LLAMACPP_PORT & acti
         );
         expect(mjWithEndpoint.Resolved).toBeUndefined();
         expect(mjWithEndpoint.Warning).toContain('cannot be combined with a custom Endpoint');
+
+        // M10: resolves active inference vendor DriverClass & APIName when model-level DriverClass is absent
+        const vendorLlm = fakeLLM();
+        const vendorFactory = vi.fn(() => vendorLlm);
+        const vendorModel = {
+            Name: 'Vendor Hosted Model',
+            APIName: null,
+            DriverClass: null,
+            IsActive: true,
+            ModelVendors: [
+                { Status: 'Active', Priority: 10, DriverClass: 'OpenAILLM', APIName: 'low-priority-api', Type: 'Inference Provider' },
+                { Status: 'Active', Priority: 100, DriverClass: 'GroqLLM', APIName: 'groq-fast-model', Type: 'Inference Provider' },
+            ],
+        } as unknown as MJAIModelEntityExtended;
+        const vendorRes = await ResolveLogprobLLM(
+            { Model: 'Vendor Hosted Model' },
+            {
+                CreateInstance: vendorFactory,
+                LoadModels: async () => [vendorModel],
+                APIKeyResolver: (dc) => (dc === 'GroqLLM' ? 'gsk-key' : undefined),
+                Env: {},
+            }
+        );
+        expect(vendorRes.Warning).toBeUndefined();
+        expect(vendorRes.Resolved?.Model).toBe('groq-fast-model');
+        expect(vendorFactory).toHaveBeenCalledWith('GroqLLM', 'gsk-key');
+
+        // M11: normalizes provider casing ("Ollama") and rejects unknown providers cleanly
+        const ollamaLlm = fakeLLM();
+        const ollamaFactory = vi.fn(() => ollamaLlm);
+        const mixedCaseProvider = await ResolveLogprobLLM(
+            { Provider: 'Ollama' as unknown as 'ollama', Model: 'gemma4:e2b' },
+            { CreateInstance: ollamaFactory, Env: {} }
+        );
+        expect(mixedCaseProvider.Resolved?.Provider).toBe('ollama');
+        const badProvider = await ResolveLogprobLLM(
+            { Provider: 'bogus-vendor' as unknown as 'llamacpp', Model: 'x' },
+            { CreateInstance: ollamaFactory, Env: {} }
+        );
+        expect(badProvider.Resolved).toBeUndefined();
+        expect(badProvider.Warning).toContain('Unsupported provider');
     });
 
     it('uses TryCreateInstance so unregistered driver keys genuinely fail soft (M4)', async () => {
@@ -405,6 +446,21 @@ describe('MJComputerUseEngine runtime grounding wiring', () => {
         const prebuiltEffective = await apply(prebuiltParams);
         expect(prebuiltEffective.VetoSafetyGate?.Options?.LLM).toBe(prebuiltLlm);
         expect(prebuiltEffective.VetoSafetyGate?.Options?.LLMRequired).toBe(false);
+
+        // M9: prebuilt LogprobHeal and prebuilt VetoSafetyGate costs roll up into TotalCost AND invoke caller callback
+        const callerCostSpy = vi.fn();
+        const costParams = new MJRunComputerUseParams();
+        costParams.LogprobHeal = { LLM: prebuiltLlm, Model: 'prebuilt-logprob', OnUsageCost: callerCostSpy };
+        costParams.VetoSafetyGate = { Enabled: true, Options: { LLM: prebuiltLlm, Model: 'prebuilt-safety', OnUsageCost: callerCostSpy } };
+        const costEngine = new MJComputerUseEngine();
+        const costApply = (costEngine as unknown as {
+            applyGroundingRuntimeConfig: (p: MJRunComputerUseParams) => Promise<MJRunComputerUseParams>;
+        }).applyGroundingRuntimeConfig.bind(costEngine);
+        const costEffective = await costApply(costParams);
+        costEffective.LogprobHeal?.OnUsageCost?.(0.013);
+        costEffective.VetoSafetyGate?.Options?.OnUsageCost?.(0.007);
+        expect(callerCostSpy).toHaveBeenCalledTimes(2);
+        expect(await costEngine.GetAccumulatedCost()).toBeCloseTo(0.02, 8);
     });
 });
 
@@ -422,7 +478,12 @@ describe('ComputerUseTestDriver grounding param wiring & validation', () => {
             'MJ_COMPUTER_USE_LOGPROB_HEAL',
             'MJ_COMPUTER_USE_LOGPROB_MODEL',
             'MJ_COMPUTER_USE_LOGPROB_ENDPOINT',
+            'MJ_COMPUTER_USE_LOGPROB_PROVIDER',
+            'MJ_COMPUTER_USE_LOGPROB_MIN_CONFIDENCE',
+            'MJ_COMPUTER_USE_LOGPROB_MIN_MARGIN',
+            'MJ_COMPUTER_USE_LOGPROB_VERIFY_ORDER',
             'MJ_COMPUTER_USE_VETO_SAFETY',
+            'MJ_COMPUTER_USE_VETO_THRESHOLD',
             'MJ_COMPUTER_USE_VETO_FAIL_CLOSED',
         ] as const;
         const saved: Record<string, string | undefined> = {};
@@ -490,5 +551,32 @@ describe('ComputerUseTestDriver grounding param wiring & validation', () => {
             },
         }));
         expect(good.valid).toBe(true);
+
+        // M11: invalid runtime types (model: 13, logprobHeal: "false", invalid provider) fail Validate() and do not crash ResolveGroundingPolicy
+        const badTypes = await driver.Validate(fakeTestForValidation({
+            grounding: {
+                model: 13 as unknown as string,
+                logprobHeal: 'false' as unknown as boolean,
+                provider: 'invalid-vendor' as unknown as 'llamacpp',
+            },
+        }));
+        expect(badTypes.valid).toBe(false);
+        expect(badTypes.errors.map(e => e.field)).toEqual(
+            expect.arrayContaining([
+                'Configuration.grounding.model',
+                'Configuration.grounding.logprobHeal',
+                'Configuration.grounding.provider',
+            ])
+        );
+        const safePolicy = ResolveGroundingPolicy({
+            grounding: {
+                model: 13 as unknown as string,
+                logprobHeal: 'false' as unknown as boolean,
+                provider: 'Ollama' as unknown as 'ollama',
+            },
+        }, {});
+        expect(safePolicy.Model).toBeUndefined();
+        expect(safePolicy.LogprobHealEnabled).toBe(false);
+        expect(safePolicy.Provider).toBe('ollama');
     });
 });

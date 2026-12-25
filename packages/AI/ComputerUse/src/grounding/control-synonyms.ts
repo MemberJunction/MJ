@@ -18,6 +18,9 @@ export const ROW_VERTICAL_DISTANCE_WEIGHT = 4; // Penalizes off-row vertical del
 /** Minimum relative distance margin the winning twin must beat the runner-up by to break ambiguity. */
 export const TWIN_DISAMBIGUATION_MARGIN_RATIO = 1.25; // Runner-up must be at least 25% farther than the winner
 
+/** Minimum vertical overlap ratio (fraction of shorter box height) required to treat two boxes as sharing a table row. */
+const MIN_ROW_VERTICAL_OVERLAP_RATIO = 0.25; // Rejects adjacent non-overlapping rows while tolerating minor vertical misalignment
+
 /** Minimum lexical token length considered meaningful for anchor / relevance matching. */
 const MIN_MEANINGFUL_TOKEN_LENGTH = 2; // Filters single-character noise tokens like "a" or "x"
 
@@ -30,12 +33,11 @@ export function LogAddExp(a: number, b: number): number {
 }
 
 /**
- * High-precision app-agnostic UI control synonym groups.
- * Index 0 of each group is the canonical stem; every member in the group maps
- * to that canonical stem for deterministic synonym matching and task ranking.
- * Groups with divergent side effects (e.g. Discard vs Delete, Close vs Finish,
- * OK vs Send, Search vs Filter, Save vs Apply, Edit vs Rename, Next vs Proceed,
- * Sign Off vs Sign Out, Copy vs Duplicate) are intentionally excluded.
+ * High-precision app-agnostic UI control synonym groups for automatic replay healing.
+ * Index 0 of each group is the canonical stem. Groups with divergent side effects
+ * (e.g. Discard vs Delete, Close vs Finish, OK vs Send, Search vs Filter,
+ * Save vs Apply, Edit vs Rename, Next vs Proceed, Sign Off vs Sign Out,
+ * Copy vs Duplicate, Refresh vs Sync) are intentionally excluded.
  */
 const CONTROL_SYNONYM_GROUPS: readonly (readonly string[])[] = [
     ['delete', 'remove', 'trash', 'erase'],
@@ -45,13 +47,19 @@ const CONTROL_SYNONYM_GROUPS: readonly (readonly string[])[] = [
     ['cancel', 'dismiss', 'abort'],
     ['edit', 'modify'],
     ['create', 'add', 'new', 'insert'],
-    ['refresh', 'reload', 'sync'],
+    ['refresh', 'reload'],
     ['search', 'find', 'lookup'],
     ['export', 'download'],
     ['import', 'upload'],
     ['next', 'continue', 'forward'],
     ['back', 'previous', 'prev'],
     ['duplicate', 'clone'],
+    ['view', 'inspect'],
+];
+
+/** Broader synonym groups used ONLY for soft task-relevance ranking (never automatic healing). */
+const RANKING_EXTRA_SYNONYM_GROUPS: readonly (readonly string[])[] = [
+    ['refresh', 'reload', 'sync'],
     ['view', 'open', 'inspect', 'details'],
 ];
 
@@ -66,15 +74,27 @@ const ANCHOR_STOP_WORDS = new Set<string>([
     'inside', 'table', 'grid', 'list', 'panel', 'modal', 'dialog', 'page', 'section',
 ]);
 
-/** Fast lookup table from normalized phrase/token -> canonical synonym stem. */
-const SYNONYM_LOOKUP = buildSynonymLookup();
+/** Minimal glue stop-words excluded from task-relevance ranking (never strips UI labels like "next", "back", "open", "menu"). */
+const TASK_RANKING_STOP_WORDS = new Set<string>([
+    'the', 'for', 'an', 'in', 'on', 'of', 'to', 'at', 'by', 'from', 'with', 'and', 'or',
+    'is', 'are', 'be', 'click', 'press', 'tap', 'select', 'choose', 'button', 'link', 'icon',
+]);
+
+/** Fast lookup table from normalized phrase/token -> canonical synonym stem (automatic healing). */
+const SYNONYM_LOOKUP = buildSynonymLookup(CONTROL_SYNONYM_GROUPS);
+
+/** Broader lookup table used exclusively for task-relevance ranking. */
+const RANKING_SYNONYM_LOOKUP = buildSynonymLookup([...CONTROL_SYNONYM_GROUPS, ...RANKING_EXTRA_SYNONYM_GROUPS]);
 
 /** Multi-word synonym phrases sorted longest-first for phrase canonicalization. */
-const MULTI_WORD_SYNONYMS = buildMultiWordSynonyms();
+const MULTI_WORD_SYNONYMS = buildMultiWordSynonyms(CONTROL_SYNONYM_GROUPS);
 
-function buildSynonymLookup(): Map<string, string> {
+/** Semantic operator/symbol matcher preserved during synonym equivalence checks so "Zoom +" != "Zoom -" and "C++" != "C#". */
+const CONTROL_TOKEN_WITH_OPERATORS_RE = /[\p{L}\p{N}]+|[+\-#*/<>=%&!?×÷−↑↓←→▲▼◀▶]+/gu;
+
+function buildSynonymLookup(groups: readonly (readonly string[])[]): Map<string, string> {
     const map = new Map<string, string>();
-    for (const group of CONTROL_SYNONYM_GROUPS) {
+    for (const group of groups) {
         const canonical = group[0];
         for (const phrase of group) {
             map.set(phrase, canonical);
@@ -83,9 +103,9 @@ function buildSynonymLookup(): Map<string, string> {
     return map;
 }
 
-function buildMultiWordSynonyms(): Array<{ Phrase: string; Canonical: string }> {
+function buildMultiWordSynonyms(groups: readonly (readonly string[])[]): Array<{ Phrase: string; Canonical: string }> {
     const entries: Array<{ Phrase: string; Canonical: string }> = [];
-    for (const group of CONTROL_SYNONYM_GROUPS) {
+    for (const group of groups) {
         const canonical = group[0];
         for (const phrase of group) {
             if (phrase.includes(' ')) {
@@ -105,11 +125,20 @@ export function TokenizeControlText(text: string): string[] {
         .filter(Boolean);
 }
 
+/** Split text into lowercase alphanumeric tokens while preserving semantic operator symbols (+, -, #, arrows, etc.). */
+function tokenizePreservingOperators(text: string): string[] {
+    return text.toLowerCase().match(CONTROL_TOKEN_WITH_OPERATORS_RE) ?? [];
+}
+
 /**
  * Canonicalize a control label by collapsing multi-word UI synonyms (e.g. "sign in" -> "signin")
- * and replacing single-word UI verbs/nouns with their canonical synonym stem.
+ * and replacing single-word UI verbs/nouns with their canonical synonym stem, preserving
+ * semantic operator tokens (`+`, `-`, `#`, arrows) so opposite controls never collapse together.
  */
-export function CanonicalizeControlName(name: string): string[] {
+export function CanonicalizeControlName(
+    name: string,
+    lookup: ReadonlyMap<string, string> = SYNONYM_LOOKUP
+): string[] {
     let normalized = name.trim().toLowerCase().replace(/\s+/g, ' ');
     if (!normalized) {
         return [];
@@ -118,14 +147,17 @@ export function CanonicalizeControlName(name: string): string[] {
         const pattern = new RegExp(`\\b${entry.Phrase.replace(/\s+/g, '\\s+')}\\b`, 'g');
         normalized = normalized.replace(pattern, () => entry.Canonical);
     }
-    return TokenizeControlText(normalized).map(token => SYNONYM_LOOKUP.get(token) ?? token);
+    return tokenizePreservingOperators(normalized).map(token => lookup.get(token) ?? token);
 }
 
 /**
  * Return true when two control names are semantically equivalent under the UI
  * control synonym table (e.g. "Delete Member" <-> "Remove Member",
- * "Settings" <-> "Preferences", "Sign In" <-> "Log In") while requiring all
- * non-synonym tokens to match in order and cardinality.
+ * "Settings" <-> "Preferences", "Sign In" <-> "Log In") while requiring:
+ *  - Semantic operators (`+`, `-`, `#`, arrows) preserved verbatim
+ *  - At least one genuine recognized synonym substitution
+ *  - Exact agreement in order and cardinality on all remaining tokens
+ *  - Never mapping a non-destructive recorded label to a destructive candidate
  */
 export function AreControlNamesSynonymous(recordedName: string, candidateName: string): boolean {
     const rawRecorded = recordedName.trim().toLowerCase();
@@ -133,10 +165,18 @@ export function AreControlNamesSynonymous(recordedName: string, candidateName: s
     if (!rawRecorded || !rawCandidate || rawRecorded === rawCandidate) {
         return false;
     }
-    const leftRawTokens = TokenizeControlText(rawRecorded);
-    const rightRawTokens = TokenizeControlText(rawCandidate);
-    const recordedIsDestructive = leftRawTokens.some(t => DESTRUCTIVE_CONTROL_TOKENS.has(t));
-    const candidateIsDestructive = rightRawTokens.some(t => DESTRUCTIVE_CONTROL_TOKENS.has(t));
+    const leftRaw = tokenizePreservingOperators(rawRecorded);
+    const rightRaw = tokenizePreservingOperators(rawCandidate);
+    if (leftRaw.length === 0 || rightRaw.length === 0) {
+        return false;
+    }
+    // If raw operator-preserving tokens are already identical, no synonym substitution occurred.
+    if (leftRaw.length === rightRaw.length && leftRaw.every((t, i) => t === rightRaw[i])) {
+        return false;
+    }
+
+    const recordedIsDestructive = leftRaw.some(t => DESTRUCTIVE_CONTROL_TOKENS.has(t));
+    const candidateIsDestructive = rightRaw.some(t => DESTRUCTIVE_CONTROL_TOKENS.has(t));
     if (!recordedIsDestructive && candidateIsDestructive) {
         return false;
     }
@@ -146,12 +186,17 @@ export function AreControlNamesSynonymous(recordedName: string, candidateName: s
     if (left.length === 0 || left.length !== right.length) {
         return false;
     }
+    let substituted = false;
     for (let i = 0; i < left.length; i++) {
         if (left[i] !== right[i]) {
             return false;
         }
+        // Check whether either side underwent a recognized synonym transformation at this slot.
+        if (leftRaw[i] !== rightRaw[i] || leftRaw.length !== left.length || rightRaw.length !== right.length) {
+            substituted = true;
+        }
     }
-    return true;
+    return substituted;
 }
 
 /** Compute the center point and height of a bounding box. */
@@ -210,20 +255,60 @@ export function ExtractAnchorTokens(anchorContext: string, targetName?: string, 
     return result;
 }
 
-/** Count how many anchor tokens match an element's Name, Value, or Scope. */
-function countAnchorMatches(el: InteractiveElement, anchorTokens: readonly string[]): number {
-    const haystackTokens = new Set<string>([
-        ...TokenizeControlText(el.Name ?? ''),
-        ...TokenizeControlText(el.Value ?? ''),
-        ...TokenizeControlText(el.Scope ?? ''),
-    ]);
-    let hits = 0;
+/** True when every token in `needle` appears in order inside a single field's token stream. */
+function fieldMatchesAnchorTokensInOrder(fieldText: string | undefined, anchorTokens: readonly string[]): boolean {
+    if (!fieldText?.trim() || anchorTokens.length === 0) {
+        return false;
+    }
+    const fieldTokens = TokenizeControlText(fieldText);
+    if (fieldTokens.length < anchorTokens.length) {
+        return false;
+    }
+    let pos = 0;
     for (const token of anchorTokens) {
-        if (haystackTokens.has(token)) {
-            hits++;
+        let found = false;
+        while (pos < fieldTokens.length) {
+            if (fieldTokens[pos] === token) {
+                found = true;
+                pos++;
+                break;
+            }
+            pos++;
+        }
+        if (!found) {
+            return false;
         }
     }
-    return hits;
+    return true;
+}
+
+/** True when an element coherently matches ALL `anchorTokens` in order within its Name OR Value (never mixing Name + Scope). */
+function elementMatchesRowAnchor(el: InteractiveElement, anchorTokens: readonly string[]): boolean {
+    return fieldMatchesAnchorTokensInOrder(el.Name, anchorTokens)
+        || fieldMatchesAnchorTokensInOrder(el.Value, anchorTokens);
+}
+
+/** True when two boxes share actual vertical row-band overlap (rejecting adjacent non-overlapping rows). */
+function boxesShareRowBand(a: BoundingBox, b: BoundingBox): boolean {
+    const overlap = Math.min(a.YMax, b.YMax) - Math.max(a.YMin, b.YMin);
+    if (overlap > 0) {
+        const minHeight = Math.min(Math.max(0, a.YMax - a.YMin), Math.max(0, b.YMax - b.YMin));
+        return minHeight === 0 ? true : overlap >= minHeight * MIN_ROW_VERTICAL_OVERLAP_RATIO;
+    }
+    // Zero-height degenerate boxes sitting on the exact same Y line
+    const aHeight = Math.max(0, a.YMax - a.YMin);
+    const bHeight = Math.max(0, b.YMax - b.YMin);
+    return aHeight === 0 && bHeight === 0 && a.YMin === b.YMin;
+}
+
+/** True when an anchor and a twin live in compatible scopes (when both carry explicit Scope labels). */
+function scopesAreCompatible(twinScope: string | undefined, anchorScope: string | undefined): boolean {
+    const left = twinScope?.trim().toLowerCase();
+    const right = anchorScope?.trim().toLowerCase();
+    if (!left || !right) {
+        return true;
+    }
+    return left === right;
 }
 
 /** Result returned by {@link SettleTwinByRowProximity}. */
@@ -238,10 +323,10 @@ export interface TwinDisambiguationResult {
 
 /**
  * Find the single anchor element among `allElements` (excluding the identical
- * twin candidates themselves) that matches ALL discriminating `anchorTokens`.
- * Requiring a full token match prevents partial matches (e.g. matching
- * "Alice Wong" when "Alice Chen" is absent, or matching a stray word from a
- * multi-clause sentence) from overriding recorded position evidence.
+ * twin candidates themselves) that coherently matches ALL discriminating
+ * `anchorTokens` in order within a single identifying field (`Name` or `Value`).
+ * Prevents split-field false matches (e.g. `Name: "Alice Wong"` + `Scope: "group:Chen"`)
+ * and cross-region leakage.
  */
 function findUniqueRowAnchor(
     twins: readonly InteractiveElement[],
@@ -255,8 +340,7 @@ function findUniqueRowAnchor(
         if (twinSelectors.has(candidate.Selector) || !candidate.BoundingBox) {
             continue;
         }
-        const hits = countAnchorMatches(candidate, anchorTokens);
-        if (hits === anchorTokens.length) {
+        if (elementMatchesRowAnchor(candidate, anchorTokens)) {
             exactAnchors.push(candidate);
         }
     }
@@ -266,11 +350,11 @@ function findUniqueRowAnchor(
 
 /**
  * Disambiguate identical twin controls (e.g. 15 "Edit" or "Delete" buttons in
- * a data table) using geometric row proximity (`Y`-band alignment + horizontal
- * distance) to a unique sibling anchor element identified by `anchorContext`.
+ * a data table) using geometric row proximity (strict vertical row-band overlap
+ * + horizontal distance) to a unique sibling anchor element identified by `anchorContext`.
  *
- * Returns `undefined` whenever no unique row anchor exists or no twin sits on
- * the anchor's row with a clear geometric margin (fail-closed).
+ * Returns `undefined` whenever no unique row anchor exists or no twin shares
+ * the anchor's horizontal row band with a clear geometric margin (fail-closed).
  *
  * Inspired by Kamil Pyć's `PycKamil/skyfall` (`KamilPyc/gemma-4-E2B-skyfall-coreai`).
  */
@@ -300,12 +384,14 @@ export function SettleTwinByRowProximity(
         if (!twin.BoundingBox) {
             continue;
         }
-        const twinGeo = boxMetrics(twin.BoundingBox);
-        const yDelta = Math.abs(twinGeo.CenterY - anchorGeo.CenterY);
-        const rowTolerance = Math.max(twinGeo.Height, anchorGeo.Height, MIN_ROW_BAND_PX);
-        if (yDelta > rowTolerance) {
+        if (!scopesAreCompatible(twin.Scope, anchor.Scope)) {
             continue;
         }
+        if (!boxesShareRowBand(twin.BoundingBox, anchorBox)) {
+            continue;
+        }
+        const twinGeo = boxMetrics(twin.BoundingBox);
+        const yDelta = Math.abs(twinGeo.CenterY - anchorGeo.CenterY);
         const distance = horizontalGap(twin.BoundingBox, anchorBox) + ROW_VERTICAL_DISTANCE_WEIGHT * yDelta;
         scored.push({ Element: twin, Distance: distance });
     }
@@ -350,8 +436,8 @@ export function ScoreElementTaskRelevance(
     isNew: boolean = false
 ): number {
     let score = isNew ? NEW_ELEMENT_RELEVANCE_BOOST : 0;
-    const taskTokens = new Set(TokenizeControlText(taskContext).filter(t => t.length >= MIN_MEANINGFUL_TOKEN_LENGTH && !ANCHOR_STOP_WORDS.has(t)));
-    const taskStems = new Set(CanonicalizeControlName(taskContext).filter(t => t.length >= MIN_MEANINGFUL_TOKEN_LENGTH && !ANCHOR_STOP_WORDS.has(t)));
+    const taskTokens = new Set(TokenizeControlText(taskContext).filter(t => t.length >= MIN_MEANINGFUL_TOKEN_LENGTH && !TASK_RANKING_STOP_WORDS.has(t)));
+    const taskStems = new Set(CanonicalizeControlName(taskContext, RANKING_SYNONYM_LOOKUP).filter(t => t.length >= MIN_MEANINGFUL_TOKEN_LENGTH && !TASK_RANKING_STOP_WORDS.has(t)));
 
     if (taskTokens.size === 0 && taskStems.size === 0) {
         return score;
@@ -359,7 +445,13 @@ export function ScoreElementTaskRelevance(
 
     const combinedText = `${el.Name ?? ''} ${el.Scope ?? ''} ${el.Value ?? ''} ${el.Role ?? ''}`;
     const elTokens = new Set(TokenizeControlText(combinedText));
-    const elStems = new Set(CanonicalizeControlName(combinedText));
+    const elStems = new Set(CanonicalizeControlName(combinedText, RANKING_SYNONYM_LOOKUP));
+
+    // Exact match on element's own visible Name gets priority over incidental scope/value overlap
+    const normalizedName = (el.Name ?? '').trim().toLowerCase();
+    if (normalizedName && taskTokens.has(normalizedName)) {
+        score += EXACT_TOKEN_WEIGHT;
+    }
 
     for (const token of taskTokens) {
         if (elTokens.has(token)) {

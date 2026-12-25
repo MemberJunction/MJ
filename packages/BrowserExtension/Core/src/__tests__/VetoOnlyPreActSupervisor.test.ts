@@ -92,7 +92,7 @@ describe('CreateVetoOnlyPreActSupervisorHook', () => {
             expect(decision.ErrorCode, `role=${String(role)}`).toBe('veto_risky_dialog');
         }
 
-        // WaitForUserAction carries actionKind='click' passively and must NOT be treated as an agent click
+        // WaitForUserAction carries actionKind='click' passively and must NOT be treated as an agent click even when TargetRole='button' (M12)
         const waitContext = BuildPreActSupervisorContext({
             Verb: 'WaitForUserAction',
             Args: { actionKind: 'click', selector: '#ok' },
@@ -105,14 +105,17 @@ describe('CreateVetoOnlyPreActSupervisorHook', () => {
             RunPrivacyMode: 'standard',
             ActiveTabUrl: 'https://app.example.com/workspace/settings',
         });
-        const waitHook = CreateVetoOnlyPreActSupervisorHook({
-            BaseHook: () => ({ Allow: true }),
-            GetLocalSupplement: () => ({
-                TargetLabel: 'OK',
-                DialogOrNearbyText: 'Permanently delete workspace Prod? This cannot be undone.',
-            }),
-        });
-        expect((await waitHook(waitContext)).Allow).toBe(true);
+        for (const role of [undefined, 'button']) {
+            const waitHook = CreateVetoOnlyPreActSupervisorHook({
+                BaseHook: () => ({ Allow: true }),
+                GetLocalSupplement: () => ({
+                    TargetLabel: 'OK',
+                    TargetRole: role,
+                    DialogOrNearbyText: 'Permanently delete workspace Prod? This cannot be undone.',
+                }),
+            });
+            expect((await waitHook(waitContext)).Allow, `wait role=${String(role)}`).toBe(true);
+        }
     });
 
     it('downgrades allow -> block on DOM prompt-injection trap while allowing benign clicks', async () => {

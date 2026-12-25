@@ -8,6 +8,7 @@
 
 import type { Page } from 'playwright';
 import { ExtractInteractiveElements } from '../browser/element-extraction.js';
+import { EvaluateInPage } from '../browser/page-perception.js';
 import type { InteractiveElement } from '../types/browser.js';
 import {
     BaseUITreeProvider,
@@ -92,14 +93,20 @@ export class PlaywrightDomTreeProvider extends BaseUITreeProvider {
 
     public async CaptureSnapshot(options: UITreeCaptureOptions = {}): Promise<UITreeSnapshot> {
         const timeoutMs = options.TimeoutMs ?? DEFAULT_PLAYWRIGHT_TREE_TIMEOUT_MS;
+        const deadlineMs = performance.now() + timeoutMs;
         const wholeTree = options.WholeTree ?? false;
         const includeDialog = options.IncludeDialogContext ?? true;
+        // Capture page reference once so a concurrent SetPage() never mixes data across two pages.
+        const page = this.page;
 
-        const elements = await ExtractInteractiveElements(this.page, timeoutMs, wholeTree);
-        const viewport = this.page?.viewportSize();
+        const elements = await ExtractInteractiveElements(page, timeoutMs, wholeTree);
+        const viewport = page?.viewportSize();
         const surfaceWidth = viewport?.width ?? DEFAULT_VIEWPORT_WIDTH_PX;
         const surfaceHeight = viewport?.height ?? DEFAULT_VIEWPORT_HEIGHT_PX;
-        const activeDialogText = includeDialog ? await this.extractActiveDialogText() : undefined;
+        const remainingMs = Math.max(0, deadlineMs - performance.now());
+        const activeDialogText = includeDialog && remainingMs > 0
+            ? await this.extractActiveDialogText(page, remainingMs)
+            : undefined;
 
         return {
             ProviderKey: this.ProviderKey,
@@ -107,44 +114,41 @@ export class PlaywrightDomTreeProvider extends BaseUITreeProvider {
             NormalizedBounds: this.BuildNormalizedBounds(elements, surfaceWidth, surfaceHeight),
             SurfaceWidth: surfaceWidth,
             SurfaceHeight: surfaceHeight,
-            SurfaceIdentifier: this.safePageUrl(),
+            SurfaceIdentifier: this.safePageUrl(page),
             ActiveDialogText: activeDialogText,
             CapturedAtIso: new Date().toISOString(),
         };
     }
 
     public async CaptureSafetyContext(target?: InteractiveElement): Promise<UISafetyContext> {
-        const dialogText = await this.extractActiveDialogText();
+        const page = this.page;
+        const dialogText = await this.extractActiveDialogText(page, DEFAULT_PLAYWRIGHT_TREE_TIMEOUT_MS);
         return {
             TargetLabel: target?.Name,
             TargetRole: target?.Role,
             DialogOrNearbyText: dialogText,
-            SurfaceIdentifier: this.safePageUrl(),
+            SurfaceIdentifier: this.safePageUrl(page),
         };
     }
 
-    private safePageUrl(): string | undefined {
-        if (!this.page) {
+    private safePageUrl(page: Page | null): string | undefined {
+        if (!page) {
             return undefined;
         }
         try {
-            return this.page.url() || undefined;
+            return page.url() || undefined;
         } catch {
             return undefined;
         }
     }
 
-    /** Extract visible text from any open ARIA dialog/alertdialog or HTML `<dialog open>` element. */
-    private async extractActiveDialogText(): Promise<string | undefined> {
-        if (!this.page) {
+    /** Extract visible text from any open ARIA dialog/alertdialog or HTML `<dialog open>` element, bounded by `timeoutMs`. */
+    private async extractActiveDialogText(page: Page | null, timeoutMs: number): Promise<string | undefined> {
+        if (!page || timeoutMs <= 0) {
             return undefined;
         }
-        try {
-            const text = await this.page.evaluate(ExtractVisibleDialogTextInPage, MAX_DIALOG_EXTRACT_CHARS);
-            return text ? text : undefined;
-        } catch {
-            return undefined;
-        }
+        const text = await EvaluateInPage(page, ExtractVisibleDialogTextInPage, MAX_DIALOG_EXTRACT_CHARS, timeoutMs);
+        return text ? text : undefined;
     }
 }
 

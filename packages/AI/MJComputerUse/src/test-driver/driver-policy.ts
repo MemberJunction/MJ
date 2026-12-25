@@ -156,10 +156,10 @@ export interface ResolvedGroundingPolicy {
 const LOGPROB_HEAL_PROVIDERS: readonly LogprobHealProvider[] = ['llamacpp', 'ollama', 'openai', 'mj-model'];
 
 /** Minimum accepted log-odds threshold (`log P(yes) - log P(no)`) — beyond -50 nats is numerically saturated (~10^-22). */
-const MIN_VETO_LOG_ODDS_THRESHOLD = -50; // Extreme safety-veto floor in nats
+export const MIN_VETO_LOG_ODDS_THRESHOLD = -50; // Extreme safety-veto floor in nats
 
 /** Maximum accepted log-odds threshold (`log P(yes) - log P(no)`) — beyond +50 nats is numerically saturated. */
-const MAX_VETO_LOG_ODDS_THRESHOLD = 50; // Extreme permissive ceiling in nats
+export const MAX_VETO_LOG_ODDS_THRESHOLD = 50; // Extreme permissive ceiling in nats
 
 function readFiniteNumber(raw: string | undefined, min: number, max: number, exclusiveMin: boolean = false): number | undefined {
     const trimmed = raw?.trim();
@@ -265,6 +265,39 @@ export function ReadGroundingRunOverrides(env: Record<string, string | undefined
     return overrides;
 }
 
+function readConfigBoolean(val: unknown): boolean | undefined {
+    return typeof val === 'boolean' ? val : undefined;
+}
+
+function readConfigString(val: unknown): string | undefined {
+    if (typeof val !== 'string') {
+        return undefined;
+    }
+    const trimmed = val.trim();
+    return trimmed || undefined;
+}
+
+function readConfigNumber(val: unknown, min: number, max: number, exclusiveMin: boolean = false): number | undefined {
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+        return undefined;
+    }
+    if (exclusiveMin ? val <= min : val < min) {
+        return undefined;
+    }
+    if (val > max) {
+        return undefined;
+    }
+    return val;
+}
+
+function readConfigProvider(val: unknown): LogprobHealProvider | undefined {
+    if (typeof val !== 'string') {
+        return undefined;
+    }
+    const lower = val.trim().toLowerCase();
+    return LOGPROB_HEAL_PROVIDERS.find(p => p === lower);
+}
+
 /**
  * Resolve effective grounding, logprob self-heal, and veto-only safety settings for a test run.
  * Precedence: `MJ_COMPUTER_USE_*` env vars > `config.grounding` > defaults
@@ -276,22 +309,22 @@ export function ResolveGroundingPolicy(
 ): ResolvedGroundingPolicy {
     const cfg = config.grounding;
     const overrides = ReadGroundingRunOverrides(env);
-    const configEndpoint = cfg?.endpoint?.trim() || undefined;
+    const configEndpoint = readConfigString(cfg?.endpoint);
     const endpoint = overrides.Endpoint ?? configEndpoint;
 
     return {
-        DeterministicGrounding: overrides.DeterministicGrounding ?? cfg?.deterministicGrounding ?? true,
-        LogprobHealEnabled: overrides.LogprobHealEnabled ?? cfg?.logprobHeal ?? false,
-        Model: overrides.Model ?? cfg?.model?.trim() ?? undefined,
+        DeterministicGrounding: overrides.DeterministicGrounding ?? readConfigBoolean(cfg?.deterministicGrounding) ?? true,
+        LogprobHealEnabled: overrides.LogprobHealEnabled ?? readConfigBoolean(cfg?.logprobHeal) ?? false,
+        Model: overrides.Model ?? readConfigString(cfg?.model),
         Endpoint: endpoint,
         EndpointFromEnv: overrides.Endpoint !== undefined ? true : false,
-        Provider: overrides.Provider ?? cfg?.provider,
-        MinConfidence: overrides.MinConfidence ?? cfg?.minConfidence,
-        MinMargin: overrides.MinMargin ?? cfg?.minMargin,
-        VerifyOrderInvariance: overrides.VerifyOrderInvariance ?? cfg?.verifyOrderInvariance,
-        VetoOnlySafetyEnabled: overrides.VetoOnlySafetyEnabled ?? cfg?.vetoOnlySafety ?? false,
-        VetoLogOddsThreshold: overrides.VetoLogOddsThreshold ?? cfg?.vetoLogOddsThreshold,
-        VetoFailClosedOnLLMError: overrides.VetoFailClosedOnLLMError ?? cfg?.vetoFailClosed,
+        Provider: overrides.Provider ?? readConfigProvider(cfg?.provider),
+        MinConfidence: overrides.MinConfidence ?? readConfigNumber(cfg?.minConfidence, 0, 1, true),
+        MinMargin: overrides.MinMargin ?? readConfigNumber(cfg?.minMargin, 0, 1, false),
+        VerifyOrderInvariance: overrides.VerifyOrderInvariance ?? readConfigBoolean(cfg?.verifyOrderInvariance),
+        VetoOnlySafetyEnabled: overrides.VetoOnlySafetyEnabled ?? readConfigBoolean(cfg?.vetoOnlySafety) ?? false,
+        VetoLogOddsThreshold: overrides.VetoLogOddsThreshold ?? readConfigNumber(cfg?.vetoLogOddsThreshold, MIN_VETO_LOG_ODDS_THRESHOLD, MAX_VETO_LOG_ODDS_THRESHOLD, false),
+        VetoFailClosedOnLLMError: overrides.VetoFailClosedOnLLMError ?? readConfigBoolean(cfg?.vetoFailClosed),
     };
 }
 

@@ -84,6 +84,7 @@ import {
 } from './step-control.js';
 import { SerializeInteractiveElements, FormatDiagnosticsDigest } from './perception.js';
 import { SelectElementByLogprobs } from '../grounding/LogprobElementSelector.js';
+import { SettleTwinByRowProximity } from '../grounding/control-synonyms.js';
 import { EvaluateVetoOnlySafety, MAX_DIALOG_SCAN_CHARS } from '../grounding/VetoOnlySafetyGate.js';
 import type { VetoSafetyInput } from '../grounding/VetoOnlySafetyGate.js';
 import { ExtractVisibleDialogTextInPage } from '../grounding/PlaywrightDomTreeProvider.js';
@@ -178,6 +179,9 @@ export class ComputerUseEngine {
      *  Recreated per Run() so a reused engine instance starts un-aborted. */
     private abortController: AbortController = new AbortController();
 
+    /** Monotonic invocation token incremented on every Run()/Replay() to isolate abandoned async work on reused engines. */
+    private activeRunToken: number = 0;
+
     /** Whether this engine owns its browser adapter lifecycle (Launch/Close) */
     private _ownsAdapter: boolean = true;
     private adapterOwnership: AdapterOwnershipMode = 'owned';
@@ -209,33 +213,34 @@ export class ComputerUseEngine {
      */
     public async Run(params: RunComputerUseParams): Promise<ComputerUseResult> {
         this.cancelled = false;
+        const runToken = ++this.activeRunToken;
         this.abortController = new AbortController();
-        this.activeParams = params;
+        const effectiveParams = (params.ObservationMode === 'structured_only' || params.ObservationMode === 'structured_first') && !params.ElementGrounding
+            ? Object.assign(new RunComputerUseParams(), params, { ElementGrounding: true })
+            : params;
+        this.activeParams = effectiveParams;
         this.pixelFramesCaptured = 0;
         this.trajectorySeq = 0;
         this.mutatingActionsIssued = 0;
-        if (params.ObservationMode === 'structured_only' || params.ObservationMode === 'structured_first') {
-            params.ElementGrounding = true;
-        }
-        const context = new RunContext(params);
+        const context = new RunContext(effectiveParams);
 
-        this.log(`Run starting — Goal: "${params.Goal}"`);
-        this.log(`  StartUrl: ${params.StartUrl ?? '(none)'}`);
-        this.log(`  MaxSteps: ${params.MaxSteps}, Headless: ${params.Headless}, ScreenshotDelayMs: ${params.ScreenshotDelayMs}`);
-        this.log(`  ControllerModel: ${params.ControllerModel ? `${params.ControllerModel.Vendor}:${params.ControllerModel.Model}` : '(not set — will use executeControllerPrompt override or fail)'}`);
-        this.log(`  JudgeModel: ${params.JudgeModel ? `${params.JudgeModel.Vendor}:${params.JudgeModel.Model}` : '(not set — will use executeJudgePrompt override or heuristics only)'}`);
-        this.log(`  Tools: ${params.Tools?.length ?? 0} registered`);
+        this.log(`Run starting — Goal: "${effectiveParams.Goal}"`);
+        this.log(`  StartUrl: ${effectiveParams.StartUrl ?? '(none)'}`);
+        this.log(`  MaxSteps: ${effectiveParams.MaxSteps}, Headless: ${effectiveParams.Headless}, ScreenshotDelayMs: ${effectiveParams.ScreenshotDelayMs}`);
+        this.log(`  ControllerModel: ${effectiveParams.ControllerModel ? `${effectiveParams.ControllerModel.Vendor}:${effectiveParams.ControllerModel.Model}` : '(not set — will use executeControllerPrompt override or fail)'}`);
+        this.log(`  JudgeModel: ${effectiveParams.JudgeModel ? `${effectiveParams.JudgeModel.Vendor}:${effectiveParams.JudgeModel.Model}` : '(not set — will use executeJudgePrompt override or heuristics only)'}`);
+        this.log(`  Tools: ${effectiveParams.Tools?.length ?? 0} registered`);
 
         let result: ComputerUseResult | undefined;
         try {
-            this.initializeComponents(params);
-            await this.launchBrowser(params);
+            this.initializeComponents(effectiveParams);
+            await this.launchBrowser(effectiveParams);
             this.log('Browser launched');
-            await this.applyContextSeed(params);
-            await this.startTracingIfRequested(params);
+            await this.applyContextSeed(effectiveParams);
+            await this.startTracingIfRequested(effectiveParams);
             await this.runGlobalAuthCallback();
-            await this.navigateToStartUrl(params, context);
-            if (params.StartUrl) {
+            await this.navigateToStartUrl(effectiveParams, context);
+            if (effectiveParams.StartUrl) {
                 this.log(`Navigated to start URL: ${context.CurrentUrl}`);
             }
             await this.runPrelude(context);
@@ -248,9 +253,12 @@ export class ComputerUseEngine {
         } finally {
             // Stop the trace (if any) BEFORE the context closes, stamping the
             // path on the result so the caller can retain-or-discard.
-            await this.stopTracingIfRequested(params, result);
+            await this.stopTracingIfRequested(effectiveParams, result);
             await this.closeBrowser();
             this.log('Browser closed');
+            if (this.activeRunToken === runToken) {
+                this.activeParams = undefined;
+            }
         }
     }
 
@@ -347,6 +355,13 @@ export class ComputerUseEngine {
         }
     }
 
+    /** Throw {@link CancellationError} when the specific run token/signal was cancelled or superseded by a later run. */
+    private ensureRunActive(runToken: number, signal: AbortSignal): void {
+        if (this.cancelled || signal.aborted || runToken !== this.activeRunToken) {
+            throw new CancellationError();
+        }
+    }
+
     /**
      * Replay a recorded trace deterministically. Same browser lifecycle as
      * {@link Run}, but each step is driven by the recorded trajectory instead of an
@@ -360,6 +375,7 @@ export class ComputerUseEngine {
      */
     public async Replay(trace: ComputerUseTrace, params: RunComputerUseParams): Promise<ComputerUseResult> {
         this.cancelled = false;
+        const runToken = ++this.activeRunToken;
         this.abortController = new AbortController();
         this.activeParams = params;
         const context = new RunContext(params, ReplayScreenshotDepth(params.ScreenshotHistoryDepth, trace.Steps.length));
@@ -402,6 +418,9 @@ export class ComputerUseEngine {
             await this.stopTracingIfRequested(params, result);
             await this.closeBrowser();
             this.log('Browser closed');
+            if (this.activeRunToken === runToken) {
+                this.activeParams = undefined;
+            }
         }
     }
 
@@ -532,9 +551,10 @@ export class ComputerUseEngine {
     // ─── Browser Lifecycle ──────────────────────────────────
 
     private async launchBrowser(params: RunComputerUseParams): Promise<void> {
-        // If adapter was injected externally and is already open, just launch a
-        // new page within the existing context (SharedContextBrowserAdapter handles this)
-        const config = params.BrowserConfig ?? new BrowserConfig();
+        // Clone BrowserConfig so applying params.Headless or initial storageState never mutates caller input (M13).
+        const config = params.BrowserConfig
+            ? Object.assign(new BrowserConfig(), params.BrowserConfig)
+            : new BrowserConfig();
         config.Headless = params.Headless;
 
         if (this.adapterOwnership === 'borrowed') {
@@ -1781,7 +1801,8 @@ export class ComputerUseEngine {
         result.StepIndex = index;
         result.Instruction = traceStep.Instruction;
         const step = await this.beginReplayStep(traceStep, index, context, volatile);
-        const diverge = (reason: string) => this.divergeOrHeal(trace, index, context, step, result, reason);
+        const stepResolveStartMs = performance.now();
+        const diverge = (reason: string) => this.divergeOrHeal(trace, index, context, step, result, reason, stepResolveStartMs);
 
         const { target, redone } = await this.identifyReplayTarget(trace, index, context, volatile, values);
         step.InteractiveElements = target.elements;
@@ -1928,9 +1949,10 @@ export class ComputerUseEngine {
         context: RunContext,
         step: StepRecord,
         result: ReplayStepResult,
-        reason: string
+        reason: string,
+        stepResolveStartMs: number = performance.now()
     ): Promise<{ result: ReplayStepResult; step: StepRecord }> {
-        const healed = await this.healReplayStep(trace, index, context, step, reason);
+        const healed = await this.healReplayStep(trace, index, context, step, reason, stepResolveStartMs);
         if (healed) {
             result.Outcome = 'healed';
             result.Detail = `healed after: ${reason}`;
@@ -1964,7 +1986,8 @@ export class ComputerUseEngine {
         stepIndex: number,
         context: RunContext,
         step: StepRecord,
-        reason: string
+        reason: string,
+        stepResolveStartMs: number = performance.now()
     ): Promise<boolean> {
         if ((context.Params.ReplayHeal ?? 'llm') === 'off') {
             this.log(`Replay step ${stepIndex + 1} not healed — ReplayHeal is off; the recorded step is the contract`);
@@ -1987,7 +2010,7 @@ export class ComputerUseEngine {
         }
         context.LastInteractiveElements = elements;
 
-        const resolution = await this.resolveHealSelector(traceStep, context, recorded, elements);
+        const resolution = await this.resolveHealSelector(traceStep, context, recorded, elements, stepResolveStartMs);
         if (!resolution || !ShouldAcceptHeal(resolution.confidence) || !resolution.selector) {
             this.log(`Replay step ${stepIndex + 1} heal declined — ${resolution?.reason ?? 'no candidate'} (a wrong cached click is worse than a slow one)`);
             return false;
@@ -2035,16 +2058,31 @@ export class ComputerUseEngine {
         traceStep: TraceStep,
         context: RunContext,
         recorded: TraceTarget,
-        elements: InteractiveElement[]
+        elements: InteractiveElement[],
+        stepResolveStartMs: number = performance.now()
     ): Promise<{ selector?: string; confidence: number; reason: string } | undefined> {
+        const runToken = this.activeRunToken;
+        const signal = this.abortController.signal;
         const deterministic = ReresolveTarget(recorded, elements, this.buildReresolveOptions(context, traceStep.Instruction));
+        // Enforce the same grace window on reactive synonym heals as proactive resolveReplayTarget (M2).
+        const isSynonymHeal = deterministic.reason.includes('synonym');
+        const elapsedMs = performance.now() - stepResolveStartMs;
         if (ShouldAcceptHeal(deterministic.confidence)) {
-            return deterministic;
+            if (!isSynonymHeal || elapsedMs >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS) {
+                return deterministic;
+            }
+            if ((context.Params.ReplayHeal ?? 'llm') !== 'llm') {
+                return {
+                    confidence: 0,
+                    reason: `${deterministic.reason} (declined: synonym grace period ${ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS}ms not elapsed)`,
+                };
+            }
         }
         if ((context.Params.ReplayHeal ?? 'llm') !== 'llm') {
             return { ...deterministic, reason: `${deterministic.reason} (LLM disambiguation disabled)` };
         }
         if (context.Params.LogprobHeal) {
+            this.ensureRunActive(runToken, signal);
             const logprobResult = await SelectElementByLogprobs(
                 context.Params.LogprobHeal.LLM,
                 context.Params.LogprobHeal.Model,
@@ -2054,8 +2092,12 @@ export class ComputerUseEngine {
                     Recorded: recorded,
                     Elements: elements,
                 },
-                context.Params.LogprobHeal.Options
+                {
+                    ...context.Params.LogprobHeal.Options,
+                    Signal: signal,
+                }
             );
+            this.ensureRunActive(runToken, signal);
             if (logprobResult.Cost && logprobResult.Cost > 0) {
                 context.Params.LogprobHeal.OnUsageCost?.(logprobResult.Cost);
             }
@@ -2349,26 +2391,76 @@ export class ComputerUseEngine {
             const elements = await this.safeExtractElements();
             const identity = recorded ? ClassifyTargetIdentity(recorded, elements) : 'unknown';
             const elapsed = performance.now() - start;
+            const reresolveOpts = this.buildReresolveOptions(undefined, traceStep.Instruction);
+
+            // H2: When a positional selector still matches an identical twin's role+name (e.g. "Edit"
+            // after table sorting), verify strong row-anchor evidence before accepting it as confirmed.
+            if (
+                identity === 'confirmed' &&
+                heal !== 'off' &&
+                recorded &&
+                reresolveOpts.EnableRowProximity &&
+                traceStep.Instruction
+            ) {
+                const role = recorded.Role?.trim().toLowerCase();
+                const name = recorded.Name?.trim().toLowerCase();
+                const scope = recorded.Scope?.trim().toLowerCase();
+                const exactTwins = elements.filter(e =>
+                    (!role || (e.Role ?? '').trim().toLowerCase() === role) &&
+                    (!name || (e.Name ?? '').trim().toLowerCase() === name) &&
+                    (!scope || (e.Scope ?? '').trim().toLowerCase() === scope)
+                );
+                if (exactTwins.length > 1) {
+                    const settled = SettleTwinByRowProximity(exactTwins, elements, traceStep.Instruction, recorded.Name, recorded.Role);
+                    if (settled && settled.Element.Selector && settled.Element.Selector !== recorded.Selector) {
+                        const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
+                        this.log(
+                            `Replay step ${stepNumber} — "${label}" moved across rows; re-pointed by row proximity to "${settled.Anchor.Name}"`
+                        );
+                        recorded.Selector = settled.Element.Selector;
+                        return { elements, repointed: true, identity: 'confirmed' };
+                    }
+                }
+            }
+
             const settled = identity === 'confirmed'
                 || (identity === 'unknown' && elements.length > 0)
                 || (identity === 'similar' && elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS);
             if (heal === 'off' || !recorded || settled) {
                 return { elements, repointed: false, identity };
             }
-            const resolution = ReresolveTarget(recorded, elements, this.buildReresolveOptions(undefined, traceStep.Instruction));
+            const resolution = ReresolveTarget(recorded, elements, reresolveOpts);
             const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
             // Wait for the grace window before accepting a synonym-tier heal so a synonym
             // never hijacks the first poll while the real recorded target is still rendering.
             const isSynonymHeal = resolution.reason.includes('synonym');
             const synonymGraceSatisfied = !isSynonymHeal || elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS;
+
+            // M1: Before accepting a visible synonym heal, check the whole page for an exact/literal
+            // offscreen target (or the still-valid recorded selector offscreen) so exact always beats synonym.
+            if (identity !== 'unknown' && isSynonymHeal && synonymGraceSatisfied && ShouldAcceptHeal(resolution.confidence)) {
+                const wholePageLiteral = await this.findTargetInWholePage(recorded, traceStep.Instruction, true);
+                if (wholePageLiteral === 'recorded-selector-valid') {
+                    return { elements, repointed: false, identity: 'confirmed' };
+                }
+                if (wholePageLiteral) {
+                    this.log(`Replay step ${stepNumber} — "${label}" is outside the viewport; re-pointed to exact offscreen target`);
+                    recorded.Selector = wholePageLiteral;
+                    return { elements, repointed: true, identity: 'confirmed' };
+                }
+            }
+
             if (identity !== 'unknown' && synonymGraceSatisfied && ShouldAcceptHeal(resolution.confidence) && resolution.selector && resolution.selector !== recorded.Selector) {
                 this.log(`Replay step ${stepNumber} — recorded selector no longer identifies "${label}"; re-pointed (${resolution.reason})`);
                 recorded.Selector = resolution.selector;
                 return { elements, repointed: true, identity: 'confirmed' };
             }
             const offscreen = elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS && identity !== 'unknown'
-                ? await this.findTargetInWholePage(recorded, traceStep.Instruction)
+                ? await this.findTargetInWholePage(recorded, traceStep.Instruction, false)
                 : undefined;
+            if (offscreen === 'recorded-selector-valid') {
+                return { elements, repointed: false, identity: 'confirmed' };
+            }
             if (offscreen) {
                 this.log(`Replay step ${stepNumber} — "${label}" is outside the viewport; re-pointed to it`);
                 recorded.Selector = offscreen;
@@ -2389,14 +2481,22 @@ export class ComputerUseEngine {
      * Looks for the recorded element in the whole page, not only near the viewport.
      * Returns its selector when one element matches with enough confidence.
      */
-    private async findTargetInWholePage(recorded: TraceTarget, instruction?: string): Promise<string | undefined> {
+    private async findTargetInWholePage(
+        recorded: TraceTarget,
+        instruction?: string,
+        literalOnly: boolean = false
+    ): Promise<string | undefined> {
         let all: InteractiveElement[];
         try {
             all = await this.browserAdapter.ExtractAllInteractiveElements();
         } catch {
             return undefined;
         }
-        const resolution = ReresolveTarget(recorded, all, this.buildReresolveOptions(undefined, instruction));
+        if (recorded.Selector && ClassifyTargetIdentity(recorded, all) === 'confirmed') {
+            return 'recorded-selector-valid';
+        }
+        const opts = this.buildReresolveOptions(undefined, instruction);
+        const resolution = ReresolveTarget(recorded, all, literalOnly ? { ...opts, EnableSynonyms: false } : opts);
         const found = ShouldAcceptHeal(resolution.confidence) && resolution.selector && resolution.selector !== recorded.Selector;
         return found ? resolution.selector : undefined;
     }
@@ -3217,8 +3317,13 @@ export class ComputerUseEngine {
         context: RunContext
     ): Promise<ActionExecutionResult> {
         const startTime = performance.now();
+        const runToken = this.activeRunToken;
+        const signal = this.abortController.signal;
+        const adapter = this.browserAdapter;
 
         try {
+            this.ensureRunActive(runToken, signal);
+
             // For Navigate actions, check nav guard and apply auth
             if (action.Type === 'Navigate') {
                 return await this.executeNavigateAction(action, context, startTime);
@@ -3235,26 +3340,42 @@ export class ComputerUseEngine {
                 const targetY = action.BoundingBox
                     ? (action.BoundingBox.YMin + action.BoundingBox.YMax) / 2
                     : action.Y;
-                groundedElement = await this.browserAdapter.ExtractElementAtPoint(targetX, targetY).catch(() => null);
+                groundedElement = await adapter.ExtractElementAtPoint(targetX, targetY).catch(() => null);
+                this.ensureRunActive(runToken, signal);
             }
 
             // Opt-in Veto-Only Safety Gate: screen interactive actions before execution;
             // strictly veto-only (never overrides an existing block).
             if (context.Params.VetoSafetyGate?.Enabled) {
-                const vetoed = await this.screenActionWithVetoSafetyGate(action, context, groundedElement, startTime);
+                const vetoed = await this.screenActionWithVetoSafetyGate(
+                    action,
+                    context,
+                    groundedElement,
+                    startTime,
+                    runToken,
+                    signal,
+                    adapter
+                );
+                this.ensureRunActive(runToken, signal);
                 if (vetoed) {
                     return vetoed;
                 }
             }
 
+            // Final cancellation check immediately before dispatching to the adapter (H1).
+            this.ensureRunActive(runToken, signal);
+
             // All other actions: execute directly
-            const result = await this.browserAdapter.ExecuteAction(action);
+            const result = await adapter.ExecuteAction(action);
             if (result.Success && groundedElement?.Selector) {
                 result.GroundedElement = groundedElement;
             }
             result.DurationMs = performance.now() - startTime;
             return result;
         } catch (error) {
+            if (error instanceof CancellationError) {
+                throw error;
+            }
             const result = new ActionExecutionResult(action);
             result.Success = false;
             result.Error = error instanceof Error ? error.message : String(error);
@@ -3271,14 +3392,24 @@ export class ComputerUseEngine {
         action: BrowserAction,
         context: RunContext,
         groundedElement: InteractiveElement | null,
-        startTime: number
+        startTime: number,
+        runToken: number,
+        signal: AbortSignal,
+        adapter: BaseBrowserAdapter
     ): Promise<ActionExecutionResult | undefined> {
-        const dialogText = await this.captureActiveDialogTextForSafety(context.LastInteractiveElements ?? []);
+        const dialogText = await this.captureActiveDialogTextForSafety(context.LastInteractiveElements ?? [], adapter);
+        this.ensureRunActive(runToken, signal);
         const input = await this.buildVetoSafetyInput(action, context, groundedElement, dialogText);
+        this.ensureRunActive(runToken, signal);
         if (!input) {
             return undefined;
         }
-        const decision = await EvaluateVetoOnlySafety(input, context.Params.VetoSafetyGate?.Options);
+        const gateOptions = context.Params.VetoSafetyGate?.Options;
+        const decision = await EvaluateVetoOnlySafety(input, {
+            ...gateOptions,
+            Signal: signal,
+        });
+        this.ensureRunActive(runToken, signal);
         if (decision.Allow) {
             if (decision.Source === 'allowed_llm_unavailable') {
                 this.logWarn(`[VetoSafety] WARNING: ${decision.Reason}`, context.Params.LogCallback);
@@ -3295,10 +3426,13 @@ export class ComputerUseEngine {
     }
 
     /** Capture visible dialog body text from the live DOM (up to `MAX_DIALOG_SCAN_CHARS`), falling back to element scopes. */
-    private async captureActiveDialogTextForSafety(elements: readonly InteractiveElement[]): Promise<string | undefined> {
+    private async captureActiveDialogTextForSafety(
+        elements: readonly InteractiveElement[],
+        adapter: BaseBrowserAdapter = this.browserAdapter
+    ): Promise<string | undefined> {
         let domText: string | null = null;
-        if (typeof this.browserAdapter.EvaluateInPage === 'function') {
-            domText = await this.browserAdapter
+        if (typeof adapter.EvaluateInPage === 'function') {
+            domText = await adapter
                 .EvaluateInPage(ExtractVisibleDialogTextInPage, MAX_DIALOG_SCAN_CHARS)
                 .catch(() => null);
         }

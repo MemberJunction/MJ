@@ -131,12 +131,14 @@ import {
     ResolveReplayHeal,
     ResolveGroundingPolicy,
     ResolveMjapiHealthcheckUrl,
+    MIN_VETO_LOG_ODDS_THRESHOLD,
+    MAX_VETO_LOG_ODDS_THRESHOLD,
     type ConsoleLogLevel,
     type FailureSignals,
     type ArtifactRetentionPolicy,
     type ResolvedGroundingPolicy,
 } from './driver-policy.js';
-import { IsAllowedLogprobEndpoint, RedactEndpointForLog } from '../engine/logprob-llm-resolver.js';
+import { IsAllowedLogprobEndpoint, NormalizeLogprobProvider, RedactEndpointForLog } from '../engine/logprob-llm-resolver.js';
 import { AllowsLLMFallback, LoadScript, SaveScript } from './script-store.js';
 
 import { GoalCompletionOracle } from './oracles/GoalCompletionOracle.js';
@@ -2006,33 +2008,80 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         }
     }
 
-    /** Validate optional `Configuration.grounding` fields. */
+    /** Validate optional `Configuration.grounding` runtime types, enum values, and numeric bounds (M11). */
     private validateGroundingConfig(
         grounding: NonNullable<ComputerUseTestConfig['grounding']>,
         errors: ValidationError[]
     ): void {
-        if (grounding.endpoint && !IsAllowedLogprobEndpoint(grounding.endpoint)) {
+        const raw = grounding as Record<string, unknown>;
+        const booleanFields = [
+            'deterministicGrounding',
+            'logprobHeal',
+            'verifyOrderInvariance',
+            'vetoOnlySafety',
+            'vetoFailClosed',
+        ] as const;
+        for (const field of booleanFields) {
+            if (raw[field] !== undefined && typeof raw[field] !== 'boolean') {
+                errors.push({
+                    category: 'configuration',
+                    message: `grounding.${field} must be a boolean`,
+                    field: `Configuration.grounding.${field}`,
+                    suggestion: `Set grounding.${field} to true or false`,
+                });
+            }
+        }
+        if (raw.model !== undefined && (typeof raw.model !== 'string' || !raw.model.trim())) {
             errors.push({
                 category: 'configuration',
-                message: `Invalid grounding.endpoint URL "${RedactEndpointForLog(grounding.endpoint) ?? '(invalid URL)'}" — must be credential-free http(s):// targeting loopback or an allowlisted host`,
-                field: 'Configuration.grounding.endpoint',
-                suggestion: 'Set grounding.endpoint to a loopback http:// or https:// URL (e.g. "http://127.0.0.1:8080/v1") without embedded credentials',
+                message: 'grounding.model must be a non-empty string',
+                field: 'Configuration.grounding.model',
+                suggestion: 'Set grounding.model to a model identifier or MJ AI Model name',
             });
         }
-        if (grounding.minConfidence != null && (!Number.isFinite(grounding.minConfidence) || grounding.minConfidence <= 0 || grounding.minConfidence > 1)) {
+        if (raw.endpoint !== undefined) {
+            if (typeof raw.endpoint !== 'string' || !IsAllowedLogprobEndpoint(raw.endpoint)) {
+                const display = typeof raw.endpoint === 'string'
+                    ? (RedactEndpointForLog(raw.endpoint) ?? '(invalid URL)')
+                    : String(raw.endpoint);
+                errors.push({
+                    category: 'configuration',
+                    message: `Invalid grounding.endpoint URL "${display}" — must be credential-free http(s):// targeting loopback or an allowlisted host`,
+                    field: 'Configuration.grounding.endpoint',
+                    suggestion: 'Set grounding.endpoint to a loopback http:// or https:// URL (e.g. "http://127.0.0.1:8080/v1") without embedded credentials',
+                });
+            }
+        }
+        if (raw.provider !== undefined && !NormalizeLogprobProvider(raw.provider)) {
             errors.push({
                 category: 'configuration',
-                message: 'grounding.minConfidence must be in (0, 1]',
+                message: `Invalid grounding.provider "${String(raw.provider)}" — must be one of "llamacpp", "ollama", "openai", or "mj-model"`,
+                field: 'Configuration.grounding.provider',
+                suggestion: 'Set grounding.provider to "llamacpp", "ollama", "openai", or "mj-model"',
+            });
+        }
+        if (raw.minConfidence !== undefined && (typeof raw.minConfidence !== 'number' || !Number.isFinite(raw.minConfidence) || raw.minConfidence <= 0 || raw.minConfidence > 1)) {
+            errors.push({
+                category: 'configuration',
+                message: 'grounding.minConfidence must be a finite number in (0, 1]',
                 field: 'Configuration.grounding.minConfidence',
                 suggestion: 'Set grounding.minConfidence to a number between 0.01 and 1.0 (default 0.75)',
             });
         }
-        if (grounding.minMargin != null && (!Number.isFinite(grounding.minMargin) || grounding.minMargin < 0 || grounding.minMargin > 1)) {
+        if (raw.minMargin !== undefined && (typeof raw.minMargin !== 'number' || !Number.isFinite(raw.minMargin) || raw.minMargin < 0 || raw.minMargin > 1)) {
             errors.push({
                 category: 'configuration',
-                message: 'grounding.minMargin must be in [0, 1]',
+                message: 'grounding.minMargin must be a finite number in [0, 1]',
                 field: 'Configuration.grounding.minMargin',
                 suggestion: 'Set grounding.minMargin to a number between 0.0 and 1.0 (default 0.15)',
+            });
+        }
+        if (raw.vetoLogOddsThreshold !== undefined && (typeof raw.vetoLogOddsThreshold !== 'number' || !Number.isFinite(raw.vetoLogOddsThreshold) || raw.vetoLogOddsThreshold < MIN_VETO_LOG_ODDS_THRESHOLD || raw.vetoLogOddsThreshold > MAX_VETO_LOG_ODDS_THRESHOLD)) {
+            errors.push({
+                category: 'configuration',
+                message: 'grounding.vetoLogOddsThreshold must be a finite number in [-50, 50]',
+                field: 'Configuration.grounding.vetoLogOddsThreshold',
+                suggestion: 'Set grounding.vetoLogOddsThreshold to a finite log-odds value (default -1.5)',
             });
         }
     }

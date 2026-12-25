@@ -37,6 +37,18 @@ const OLLAMA_DEFAULT_PORT = '11434'; // Standard Ollama server port
 /** Non-empty sentinel key passed to LlamaCppLLM for test-config endpoints so LlamaCppLLM never falls back to process.env.LLAMACPP_API_KEY. */
 const LLAMACPP_UNTRUSTED_ENDPOINT_NO_AUTH_KEY = 'llama-cpp-no-auth';
 
+/** Supported provider identifiers for runtime validation and case-insensitive normalization. */
+const VALID_LOGPROB_PROVIDERS: readonly LogprobHealProvider[] = ['llamacpp', 'ollama', 'openai', 'mj-model'];
+
+/** Normalize an optional provider string case-insensitively; returns `undefined` if unset or unrecognized. */
+export function NormalizeLogprobProvider(raw: unknown): LogprobHealProvider | undefined {
+    if (typeof raw !== 'string') {
+        return undefined;
+    }
+    const lower = raw.trim().toLowerCase();
+    return VALID_LOGPROB_PROVIDERS.find(p => p === lower);
+}
+
 /** Loopback / local-host aliases permitted for custom endpoints without explicit remote allowlist. */
 const ALLOWED_LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
     '127.0.0.1',
@@ -194,17 +206,18 @@ export function InferLogprobProvider(
     target: LogprobHealTarget,
     env: Record<string, string | undefined> = process.env
 ): LogprobHealProvider {
-    if (target.Provider) {
-        return target.Provider;
+    const normalizedExplicit = NormalizeLogprobProvider(target.Provider);
+    if (normalizedExplicit) {
+        return normalizedExplicit;
     }
-    if (target.Endpoint && IsValidHttpEndpoint(target.Endpoint)) {
+    if (typeof target.Endpoint === 'string' && IsValidHttpEndpoint(target.Endpoint)) {
         const parsed = new URL(target.Endpoint.trim());
         const pathname = parsed.pathname.replace(/\/+$/, '').toLowerCase();
         const looksLikeOllama = (parsed.port === OLLAMA_DEFAULT_PORT || parsed.hostname.toLowerCase().includes('ollama'))
             && !pathname.endsWith('/v1');
         return looksLikeOllama ? 'ollama' : 'llamacpp';
     }
-    if (target.Model?.trim()) {
+    if (typeof target.Model === 'string' && target.Model.trim()) {
         return 'mj-model';
     }
     if (env.LLAMACPP_BASE_URL?.trim() || env.LLAMACPP_HOST?.trim() || env.LLAMACPP_PORT?.trim()) {
@@ -272,86 +285,94 @@ function resolveDirectProviderLLM(
         };
     }
 
-    if (provider === 'ollama') {
-        const endpoint = rawEndpoint
-            ? NormalizeLogprobEndpoint(rawEndpoint, 'ollama')
-            : (env.OLLAMA_HOST?.trim() || DEFAULT_LOCAL_OLLAMA_ENDPOINT);
-        const model = target.Model?.trim();
-        if (!model) {
-            return { Warning: '[LogprobHeal] Ollama provider requires MJ_COMPUTER_USE_LOGPROB_MODEL (e.g. "gemma4:e2b")' };
-        }
-        const instance = createInstance('OllamaLLM', target.ApiKey ?? '');
-        if (!instance) {
-            return { Warning: '[LogprobHeal] OllamaLLM driver is not registered in ClassFactory' };
-        }
-        instance.SetAdditionalSettings({ baseUrl: endpoint });
-        const safeEndpoint = RedactEndpointForLog(endpoint) ?? endpoint;
-        return {
-            Resolved: {
-                LLM: instance,
-                Model: model,
-                Provider: 'ollama',
-                Description: `OllamaLLM(${model} @ ${safeEndpoint})`,
-            },
-        };
-    }
-
-    if (provider === 'openai') {
-        const model = target.Model?.trim();
-        if (!model) {
-            return { Warning: '[LogprobHeal] OpenAI provider requires MJ_COMPUTER_USE_LOGPROB_MODEL' };
-        }
-        // Never pair ambient platform/env API keys with a custom endpoint supplied by test JSON config.
-        if (hasUntrustedCustomEndpoint && !target.ApiKey?.trim()) {
+    switch (provider) {
+        case 'ollama': {
+            const endpoint = rawEndpoint
+                ? NormalizeLogprobEndpoint(rawEndpoint, 'ollama')
+                : (env.OLLAMA_HOST?.trim() || DEFAULT_LOCAL_OLLAMA_ENDPOINT);
+            const model = typeof target.Model === 'string' ? target.Model.trim() : '';
+            if (!model) {
+                return { Warning: '[LogprobHeal] Ollama provider requires MJ_COMPUTER_USE_LOGPROB_MODEL (e.g. "gemma4:e2b")' };
+            }
+            const instance = createInstance('OllamaLLM', target.ApiKey ?? '');
+            if (!instance) {
+                return { Warning: '[LogprobHeal] OllamaLLM driver is not registered in ClassFactory' };
+            }
+            instance.SetAdditionalSettings({ baseUrl: endpoint });
+            const safeEndpoint = RedactEndpointForLog(endpoint) ?? endpoint;
             return {
-                Warning:
-                    '[LogprobHeal] Refusing to send ambient OpenAI API keys to a test-config custom endpoint; ' +
-                    'set MJ_COMPUTER_USE_LOGPROB_ENDPOINT in the operator environment or omit endpoint for default OpenAI',
+                Resolved: {
+                    LLM: instance,
+                    Model: model,
+                    Provider: 'ollama',
+                    Description: `OllamaLLM(${model} @ ${safeEndpoint})`,
+                },
             };
         }
-        const apiKey = resolveApiKeyForDriver('OpenAILLM', target.ApiKey, deps.APIKeyResolver);
-        const endpoint = rawEndpoint ? NormalizeLogprobEndpoint(rawEndpoint, 'openai') : undefined;
-        const instance = endpoint
-            ? createInstance('OpenAILLM', apiKey, endpoint)
-            : createInstance('OpenAILLM', apiKey);
-        if (!instance) {
-            return { Warning: '[LogprobHeal] OpenAILLM driver is not registered in ClassFactory' };
-        }
-        const safeEndpoint = endpoint ? RedactEndpointForLog(endpoint) : undefined;
-        return {
-            Resolved: {
-                LLM: instance,
-                Model: model,
-                Provider: 'openai',
-                Description: safeEndpoint ? `OpenAILLM(${model} @ ${safeEndpoint})` : `OpenAILLM(${model})`,
-            },
-        };
-    }
 
-    // provider === 'llamacpp' (works with llama-server and any local OpenAI-compatible server)
-    const endpoint = rawEndpoint
-        ? NormalizeLogprobEndpoint(rawEndpoint, 'llamacpp')
-        : resolveDefaultLlamaCppEndpoint(env);
-    const model = target.Model?.trim() || DEFAULT_LOCAL_LLAMACPP_MODEL;
-    // Never forward ambient LLAMACPP_API_KEY to a test-config-supplied custom endpoint.
-    // Pass a non-empty placeholder key because LlamaCppLLM treats '' as "fall back to process.env.LLAMACPP_API_KEY".
-    const apiKey = target.ApiKey?.trim()
-        || (hasUntrustedCustomEndpoint
-            ? LLAMACPP_UNTRUSTED_ENDPOINT_NO_AUTH_KEY
-            : (env.LLAMACPP_API_KEY?.trim() || ''));
-    const instance = createInstance('LlamaCppLLM', apiKey, endpoint);
-    if (!instance) {
-        return { Warning: '[LogprobHeal] LlamaCppLLM driver is not registered in ClassFactory' };
+        case 'openai': {
+            const model = typeof target.Model === 'string' ? target.Model.trim() : '';
+            if (!model) {
+                return { Warning: '[LogprobHeal] OpenAI provider requires MJ_COMPUTER_USE_LOGPROB_MODEL' };
+            }
+            // Never pair ambient platform/env API keys with a custom endpoint supplied by test JSON config.
+            if (hasUntrustedCustomEndpoint && !target.ApiKey?.trim()) {
+                return {
+                    Warning:
+                        '[LogprobHeal] Refusing to send ambient OpenAI API keys to a test-config custom endpoint; ' +
+                        'set MJ_COMPUTER_USE_LOGPROB_ENDPOINT in the operator environment or omit endpoint for default OpenAI',
+                };
+            }
+            const apiKey = resolveApiKeyForDriver('OpenAILLM', target.ApiKey, deps.APIKeyResolver);
+            const endpoint = rawEndpoint ? NormalizeLogprobEndpoint(rawEndpoint, 'openai') : undefined;
+            const instance = endpoint
+                ? createInstance('OpenAILLM', apiKey, endpoint)
+                : createInstance('OpenAILLM', apiKey);
+            if (!instance) {
+                return { Warning: '[LogprobHeal] OpenAILLM driver is not registered in ClassFactory' };
+            }
+            const safeEndpoint = endpoint ? RedactEndpointForLog(endpoint) : undefined;
+            return {
+                Resolved: {
+                    LLM: instance,
+                    Model: model,
+                    Provider: 'openai',
+                    Description: safeEndpoint ? `OpenAILLM(${model} @ ${safeEndpoint})` : `OpenAILLM(${model})`,
+                },
+            };
+        }
+
+        case 'llamacpp': {
+            const endpoint = rawEndpoint
+                ? NormalizeLogprobEndpoint(rawEndpoint, 'llamacpp')
+                : resolveDefaultLlamaCppEndpoint(env);
+            const model = (typeof target.Model === 'string' ? target.Model.trim() : '') || DEFAULT_LOCAL_LLAMACPP_MODEL;
+            // Never forward ambient LLAMACPP_API_KEY to a test-config-supplied custom endpoint.
+            // Pass a non-empty placeholder key because LlamaCppLLM treats '' as "fall back to process.env.LLAMACPP_API_KEY".
+            const apiKey = target.ApiKey?.trim()
+                || (hasUntrustedCustomEndpoint
+                    ? LLAMACPP_UNTRUSTED_ENDPOINT_NO_AUTH_KEY
+                    : (env.LLAMACPP_API_KEY?.trim() || ''));
+            const instance = createInstance('LlamaCppLLM', apiKey, endpoint);
+            if (!instance) {
+                return { Warning: '[LogprobHeal] LlamaCppLLM driver is not registered in ClassFactory' };
+            }
+            const safeEndpoint = RedactEndpointForLog(endpoint) ?? endpoint;
+            return {
+                Resolved: {
+                    LLM: instance,
+                    Model: model,
+                    Provider: 'llamacpp',
+                    Description: `LlamaCppLLM(${model} @ ${safeEndpoint})`,
+                },
+            };
+        }
+
+        default: {
+            const _exhaustive: never = provider;
+            return { Warning: `[LogprobHeal] Unsupported provider "${String(_exhaustive)}"` };
+        }
     }
-    const safeEndpoint = RedactEndpointForLog(endpoint) ?? endpoint;
-    return {
-        Resolved: {
-            LLM: instance,
-            Model: model,
-            Provider: 'llamacpp',
-            Description: `LlamaCppLLM(${model} @ ${safeEndpoint})`,
-        },
-    };
 }
 
 /** Resolve an active configured MJ `AI Model` by Name or APIName from `AIEngine`. */
@@ -400,9 +421,26 @@ async function resolveMJModelLLM(
         };
     }
 
-    const driverClass = matched.DriverClass?.trim();
+    // Select highest-priority active inference vendor (matching ExecutionPlanner.selectVendorForModel) (M10).
+    const activeVendors = (matched.ModelVendors ?? [])
+        .filter(mv => {
+            if (mv.Status !== 'Active') {
+                return false;
+            }
+            if (AIEngine.Instance.Loaded) {
+                return AIEngine.Instance.IsInferenceProvider(mv);
+            }
+            // When AIEngine is not loaded (e.g. unit tests with injected models), treat explicit
+            // Inference Provider rows or rows lacking a non-inference Type as inference providers.
+            const vendorType = (mv as { Type?: string | null }).Type?.trim().toLowerCase();
+            return !vendorType || vendorType === 'inference provider';
+        })
+        .sort((a, b) => (b.Priority ?? 0) - (a.Priority ?? 0));
+    const selectedVendor = activeVendors[0];
+
+    const driverClass = selectedVendor?.DriverClass?.trim() || matched.DriverClass?.trim();
     if (!driverClass) {
-        return { Warning: `[LogprobHeal] AI Model "${matched.Name}" has no DriverClass configured` };
+        return { Warning: `[LogprobHeal] AI Model "${matched.Name}" has no DriverClass configured (neither on model nor active inference vendor)` };
     }
 
     const apiKey = resolveApiKeyForDriver(driverClass, target.ApiKey, deps.APIKeyResolver);
@@ -412,7 +450,7 @@ async function resolveMJModelLLM(
         return { Warning: `[LogprobHeal] Driver class "${driverClass}" for AI Model "${matched.Name}" is not registered in ClassFactory` };
     }
 
-    const apiModelName = matched.APIName?.trim() || matched.Name;
+    const apiModelName = selectedVendor?.APIName?.trim() || matched.APIName?.trim() || matched.Name;
     return {
         Resolved: {
             LLM: instance,
@@ -434,7 +472,12 @@ export async function ResolveLogprobLLM(
 ): Promise<LogprobLLMResolutionResult> {
     try {
         const env = deps.Env ?? process.env;
-        const rawEndpoint = target.Endpoint?.trim();
+        if (target.Provider !== undefined && !NormalizeLogprobProvider(target.Provider)) {
+            return {
+                Warning: `[LogprobHeal] Unsupported provider "${String(target.Provider)}" (expected one of: ${VALID_LOGPROB_PROVIDERS.join(', ')})`,
+            };
+        }
+        const rawEndpoint = typeof target.Endpoint === 'string' ? target.Endpoint.trim() : undefined;
         if (rawEndpoint && !IsAllowedLogprobEndpoint(rawEndpoint, env)) {
             return {
                 Warning:

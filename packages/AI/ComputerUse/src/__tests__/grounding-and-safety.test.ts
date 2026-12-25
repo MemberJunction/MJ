@@ -36,6 +36,8 @@ import {
     ScoreYesNoLogOdds,
     VetoOnlySafetyGate,
 } from '../grounding/VetoOnlySafetyGate.js';
+import { CreateUITreeProvider } from '../grounding/BaseUITreeProvider.js';
+import { PlaywrightDomTreeProvider } from '../grounding/PlaywrightDomTreeProvider.js';
 import { ReresolveTarget, ShouldAcceptHeal } from '../engine/replay.js';
 import { SerializeInteractiveElements } from '../engine/perception.js';
 import { ComputerUseEngine } from '../engine/ComputerUseEngine.js';
@@ -1100,5 +1102,259 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         safeClick.Selector = '#overview-tab';
         expect((await runSingle(safeClick, context)).Success).toBe(true);
         expect(logs.some(l => l.msg.includes('[VetoSafety] WARNING:'))).toBe(true);
+    });
+
+    it('covers Astra H1-H5, M1-M8, L4, L6 regression cases end-to-end', async () => {
+        // H5: preserve operators and reject non-synonym/divergent pairs
+        expect(AreControlNamesSynonymous('Zoom +', 'Zoom -')).toBe(false);
+        expect(AreControlNamesSynonymous('C++', 'C#')).toBe(false);
+        expect(AreControlNamesSynonymous('Refresh', 'Sync')).toBe(false);
+        expect(AreControlNamesSynonymous('Refresh', 'Reload')).toBe(true);
+
+        // H3 & H4: require coherent single-field anchor & actual vertical row-band overlap
+        const edits = [
+            makeEl({ Index: 1, Role: 'button', Name: 'Edit', Selector: '#1', BoundingBox: makeBox(300, 10, 380, 30) }),
+            makeEl({ Index: 2, Role: 'button', Name: 'Edit', Selector: '#2', BoundingBox: makeBox(300, 60, 380, 80) }),
+        ];
+        const splitAnchor = makeEl({
+            Index: 0,
+            Role: 'link',
+            Name: 'Alice Wong',
+            Scope: 'group:Chen',
+            Selector: '#wrong-anchor',
+            BoundingBox: makeBox(10, 60, 90, 80),
+        });
+        expect(SettleTwinByRowProximity(edits, [splitAnchor, ...edits], 'Click Edit for Alice Chen', 'Edit')).toBeUndefined();
+
+        const adjacentRowAnchor = makeEl({
+            Index: 0,
+            Role: 'link',
+            Name: 'Alice Chen',
+            Selector: '#adj-anchor',
+            BoundingBox: makeBox(10, 84, 90, 104),
+        });
+        expect(SettleTwinByRowProximity(edits, [adjacentRowAnchor, ...edits], 'Click Edit for Alice Chen', 'Edit')).toBeUndefined();
+
+        // H1 & H2: Stop() during EvaluateInPage must prevent ExecuteAction; Replay must follow sorted row
+        class ReplayTestAdapter extends BaseBrowserAdapter {
+            public Url = 'http://localhost:4200/table';
+            public Elements: InteractiveElement[] = [];
+            public AllElements: InteractiveElement[] = [];
+            public Clicked: string[] = [];
+            public EvalHandler?: () => Promise<string | null>;
+            public async Launch(): Promise<void> {}
+            public async Close(): Promise<void> {}
+            public async Navigate(url: string): Promise<void> { this.Url = url; }
+            public async CaptureScreenshot(): Promise<string> { return 'FAKE'; }
+            public async QueryElement(selector: string): Promise<ElementInfo> {
+                const info = new ElementInfo();
+                info.Exists = this.Elements.some(e => e.Selector === selector) || this.AllElements.some(e => e.Selector === selector);
+                info.Visible = info.Exists;
+                return info;
+            }
+            public async ExtractInteractiveElements(): Promise<InteractiveElement[]> { return this.Elements; }
+            public override async ExtractAllInteractiveElements(): Promise<InteractiveElement[]> {
+                return this.AllElements.length > 0 ? this.AllElements : this.Elements;
+            }
+            public override async EvaluateInPage<R, A>(_fn: (arg: A) => R, _arg: A): Promise<R | null> {
+                return (this.EvalHandler ? await this.EvalHandler() : null) as R | null;
+            }
+            public async ExecuteAction(action: BrowserAction): Promise<ActionExecutionResult> {
+                const r = new ActionExecutionResult(action);
+                r.Success = true;
+                if (action.Type === 'Click' && action.Selector) {
+                    this.Clicked.push(action.Selector);
+                }
+                return r;
+            }
+            public async SetExtraHeaders(): Promise<void> {}
+            public async SetCookies(_c: CookieEntry[]): Promise<void> {}
+            public async SetLocalStorage(): Promise<void> {}
+            public get CurrentUrl(): string { return this.Url; }
+            public get IsOpen(): boolean { return true; }
+            public get ViewportWidth(): number { return 1280; }
+            public get ViewportHeight(): number { return 720; }
+        }
+
+        const fastParams = (): RunComputerUseParams => {
+            const p = new RunComputerUseParams();
+            p.Goal = 'Manage table';
+            const profile = new AppProfile();
+            const settle = new SettleConfig();
+            settle.MaxWaitMs = 20;
+            settle.PollMs = 5;
+            settle.NetworkIdleCapMs = 5;
+            settle.MinWaitMs = 0;
+            profile.Settle = settle;
+            p.AppProfile = profile;
+            const bc = new BrowserConfig();
+            bc.ActionTimeoutMs = 50;
+            p.BrowserConfig = bc;
+            return p;
+        };
+
+        // H1: stop before dispatch when Stop() fires during async safety EvaluateInPage
+        const stopAdapter = new ReplayTestAdapter();
+        stopAdapter.Elements = [edits[0]];
+        const stopEngine = new ComputerUseEngine();
+        let releaseEval!: () => void;
+        const evalPause = new Promise<void>(resolve => { releaseEval = resolve; });
+        stopAdapter.EvalHandler = async () => {
+            stopEngine.Stop();
+            await evalPause;
+            return null;
+        };
+        const stopParams = fastParams();
+        stopParams.VetoSafetyGate = { Enabled: true };
+        stopEngine.SetBrowserAdapter(stopAdapter);
+        const stopStep = new TraceStep();
+        stopStep.Instruction = 'Click Edit';
+        stopStep.Action.Method = 'click';
+        stopStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Edit', Selector: '#1' });
+        stopStep.Precondition.WaitForTarget = true;
+        const stopTrace = Object.assign(new ComputerUseTrace(), { TestId: 'H1', Steps: [stopStep] });
+        const stopResult = await stopEngine.Replay(stopTrace, stopParams);
+        releaseEval();
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(stopResult.Status).toBe('Cancelled');
+        expect(stopAdapter.Clicked).toEqual([]);
+
+        // H2: Replay follows Alice Chen's row after sorting puts Bob at #1
+        const sortAdapter = new ReplayTestAdapter();
+        sortAdapter.Elements = [
+            makeEl({ Index: 0, Role: 'link', Name: 'Alice Chen', Selector: '#alice-link', BoundingBox: makeBox(10, 60, 90, 80) }),
+            ...edits,
+        ];
+        const sortEngine = new ComputerUseEngine();
+        sortEngine.SetBrowserAdapter(sortAdapter);
+        const sortStep = new TraceStep();
+        sortStep.Instruction = 'Click Edit for Alice Chen';
+        sortStep.Action.Method = 'click';
+        sortStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Edit', Selector: '#1' });
+        sortStep.Precondition.WaitForTarget = true;
+        const sortTrace = Object.assign(new ComputerUseTrace(), { TestId: 'H2', Steps: [sortStep] });
+        await sortEngine.Replay(sortTrace, fastParams());
+        expect(sortAdapter.Clicked).toEqual(['#2']);
+
+        // M1: exact offscreen Settings beats visible synonym Preferences
+        const offscreenAdapter = new ReplayTestAdapter();
+        offscreenAdapter.Elements = [makeEl({ Index: 0, Role: 'button', Name: 'Preferences', Selector: '#prefs' })];
+        offscreenAdapter.AllElements = [
+            makeEl({ Index: 0, Role: 'button', Name: 'Preferences', Selector: '#prefs' }),
+            makeEl({ Index: 1, Role: 'button', Name: 'Settings', Selector: '#exact-settings' }),
+        ];
+        const offscreenEngine = new ComputerUseEngine();
+        offscreenEngine.SetBrowserAdapter(offscreenAdapter);
+        const offscreenStep = new TraceStep();
+        offscreenStep.Instruction = 'Open Settings';
+        offscreenStep.Action.Method = 'click';
+        offscreenStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Settings', Selector: '#stale-settings' });
+        offscreenStep.Precondition.WaitForTarget = true;
+        const offscreenParams = fastParams();
+        offscreenParams.BrowserConfig!.ActionTimeoutMs = 1700;
+        await offscreenEngine.Replay(Object.assign(new ComputerUseTrace(), { TestId: 'M1', Steps: [offscreenStep] }), offscreenParams);
+        expect(offscreenAdapter.Clicked).toEqual(['#exact-settings']);
+
+        // M2: reactive heal declines synonym before 1,500ms grace period elapses
+        const graceAdapter = new ReplayTestAdapter();
+        graceAdapter.Elements = [makeEl({ Index: 0, Role: 'button', Name: 'Preferences', Selector: '#prefs' })];
+        const graceEngine = new ComputerUseEngine();
+        graceEngine.SetBrowserAdapter(graceAdapter);
+        const graceStep = new TraceStep();
+        graceStep.Instruction = 'Open Settings';
+        graceStep.Action.Method = 'click';
+        graceStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Settings', Selector: '#stale-settings' });
+        graceStep.Precondition.WaitForTarget = true;
+        const graceParams = fastParams();
+        graceParams.ReplayHeal = 'deterministic';
+        graceParams.BrowserConfig!.ActionTimeoutMs = 40;
+        const graceResult = await graceEngine.Replay(Object.assign(new ComputerUseTrace(), { TestId: 'M2', Steps: [graceStep] }), graceParams);
+        expect(graceResult.Status).toBe('Failed');
+        expect(graceAdapter.Clicked).toEqual([]);
+
+        // M3 & M4: exact observed probability without fake none, conservative margin on single token, NaN rejection
+        const idMap = new Map<string, InteractiveElement>([['A', edits[0]], ['B', edits[1]]]);
+        const certainSingle = ScoreLogprobDistribution({ token: 'A', logprob: 0, bytes: null, top_logprobs: [] }, idMap);
+        expect(certainSingle.WinnerProbability).toBeCloseTo(1.0, 6);
+        expect(certainSingle.Margin).toBeCloseTo(1.0, 6);
+
+        const uncertainSingle = ScoreLogprobDistribution({ token: 'A', logprob: Math.log(0.61), bytes: null, top_logprobs: [] }, idMap);
+        expect(uncertainSingle.WinnerProbability).toBeCloseTo(0.61, 6);
+        expect(uncertainSingle.Margin).toBeCloseTo(0.22, 6);
+
+        const nanScored = ScoreLogprobDistribution({ token: 'A', logprob: Number.NaN, bytes: null, top_logprobs: [] }, idMap);
+        expect(nanScored.HasLogProbs).toBe(false);
+
+        const nanLlm = new MockLogprobLLM(() => ({ token: 'A', logprob: Number.NaN, bytes: null, top_logprobs: [] }));
+        const nanSelection = await SelectElementByLogprobs(nanLlm, 'test-model', {
+            Instruction: 'Click Edit',
+            Goal: 'Edit row',
+            Recorded: makeTarget('button', 'Edit'),
+            Elements: edits,
+        });
+        expect(nanSelection.Matched).toBe(false);
+        expect(nanSelection.Reason).toBe('missing_logprobs');
+
+        // M5: "Next" survives dense shortlist & enabled target beats 51 disabled decoys
+        const denseWithNext = [
+            ...Array.from({ length: 55 }, (_, i) => makeEl({ Index: i, Role: 'button', Name: `Item ${i}`, Selector: `#i-${i}` })),
+            makeEl({ Index: 55, Role: 'button', Name: 'Next', Selector: '#next' }),
+        ];
+        expect(ShortlistCandidates(denseWithNext, {
+            Instruction: 'Click Next',
+            Goal: 'Go to next page',
+            Recorded: makeTarget('button', 'Next'),
+        }).some(e => e.Selector === '#next')).toBe(true);
+
+        const noisyDisabled = Array.from({ length: 52 }, (_, i) => makeEl({
+            Index: i,
+            Role: 'button',
+            Name: i === 51 ? 'Export Audit Report' : 'Export Audit Report file',
+            Selector: `#d-${i}`,
+            Disabled: i !== 51,
+        }));
+        expect(ShortlistCandidates(noisyDisabled, {
+            Instruction: 'Click Export Audit Report',
+            Goal: 'Export Audit Report',
+            Recorded: makeTarget('button', 'Export Audit Report'),
+        }).some(e => !e.Disabled)).toBe(true);
+
+        // M6: task-ranked serialization strictly respects maxChars even with huge dropdown options
+        const hugeDropdown = [
+            makeEl({
+                Index: 0,
+                Role: 'button',
+                Name: 'Open',
+                Selector: '#open',
+            }),
+            makeEl({
+                Index: 1,
+                Role: 'combobox',
+                Name: 'Filter',
+                Selector: '#filter',
+                Options: Array.from({ length: 25 }, (_, i) => `Very Long Option Label Number ${i} With Extra Descriptive Text `.repeat(6)),
+            }),
+        ];
+        const budgeted = SerializeInteractiveElements(hugeDropdown, undefined, 1200, { TaskContext: 'Filter' });
+        expect(budgeted.length).toBeLessThanOrEqual(1200);
+        const tinyBudget = SerializeInteractiveElements(hugeDropdown, undefined, 120, { TaskContext: 'Filter' });
+        expect(tinyBudget.length).toBeLessThanOrEqual(120);
+
+        // M7 & M8 & L6: PlaywrightDomTreeProvider registry, bounded dialog timeout, and page-swap coherence
+        const resolvedProvider = CreateUITreeProvider('PlaywrightDOM', null);
+        expect(resolvedProvider).toBeInstanceOf(PlaywrightDomTreeProvider);
+
+        const pageA = {
+            url: () => 'http://localhost:4200/page-a',
+            viewportSize: () => ({ width: 1000, height: 600 }),
+            evaluate: vi.fn(async () => new Promise<string>(() => { /* hangs forever */ })),
+        };
+        const hangingProvider = new PlaywrightDomTreeProvider(pageA as unknown as Parameters<typeof PlaywrightDomTreeProvider['prototype']['SetPage']>[0]);
+        const t0 = performance.now();
+        const timedSnapshot = await hangingProvider.CaptureSnapshot({ TimeoutMs: 15, IncludeDialogContext: true });
+        expect(performance.now() - t0).toBeLessThan(150);
+        expect(timedSnapshot.SurfaceIdentifier).toBe('http://localhost:4200/page-a');
+        expect(timedSnapshot.SurfaceWidth).toBe(1000);
+        expect(timedSnapshot.ActiveDialogText).toBeUndefined();
     });
 });

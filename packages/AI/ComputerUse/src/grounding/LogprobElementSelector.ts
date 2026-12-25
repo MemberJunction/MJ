@@ -59,8 +59,14 @@ export const DEFAULT_LOGPROB_MIN_MARGIN = 0.15; // Rejects near-ties between vis
 /** Default top_logprobs depth requested from the LLM provider (OpenAI / llama.cpp max is 20). */
 export const DEFAULT_TOP_LOGPROBS = 20; // Provider ceiling for OpenAI-compatible and llama.cpp servers
 
-/** Conservative logprob floor assigned to unobserved tokens (e.g. `none` absent from top-20). */
-const UNOBSERVED_TOKEN_LOGPROB_OFFSET = 2.0; // Placed 2 nats below the lowest returned top_logprob (~0.135x tail)
+/** Small positive float tolerance allowed on logprobs returned as +0.0000001 by quantized runtimes. */
+const LOGPROB_POSITIVE_TOLERANCE = 1e-6; // Prevents float rounding jitter above 0 from discarding valid 100% tokens
+
+/** Bonus score for shortlisted candidates whose role+name exactly match the recorded target. */
+const EXACT_RECORDED_NAME_SHORTLIST_BOOST = 40; // Guarantees exact name matches beat incidental keyword overlap
+
+/** Penalty for disabled controls during candidate shortlisting so enabled targets are retained. */
+const DISABLED_SHORTLIST_PENALTY = 25; // Ensures disabled decoy controls cannot evict an enabled target
 
 /** FNV-1a 32-bit offset basis used to seed deterministic Fisher-Yates candidate shuffles. */
 const FNV1A_OFFSET_BASIS = 0x811c9dc5; // Standard FNV-1a 32-bit initial hash constant
@@ -103,6 +109,8 @@ export interface LogprobElementSelectorOptions {
     TopLogProbs?: number;
     /** Optional deterministic seed string for the shuffled pass (defaults to instruction + target name). */
     ShuffleSeed?: string;
+    /** Optional cancellation signal forwarded into LLM calls and checked between passes. */
+    Signal?: AbortSignal;
 }
 
 /** Scored candidate probability entry from a single logprob forward pass. */
@@ -276,11 +284,24 @@ export function ShortlistCandidates(
         request.Goal,
     ].filter(Boolean).join(' ');
 
-    const ranked = elements.map((el, pos) => ({
-        Element: el,
-        Pos: pos,
-        Score: ScoreElementTaskRelevance(el, queryParts, false),
-    }));
+    const recordedName = request.Recorded.Name?.trim().toLowerCase() ?? '';
+    const recordedRole = request.Recorded.Role?.trim().toLowerCase() ?? '';
+
+    const ranked = elements.map((el, pos) => {
+        let score = ScoreElementTaskRelevance(el, queryParts, false);
+        const elName = (el.Name ?? '').trim().toLowerCase();
+        const elRole = (el.Role ?? '').trim().toLowerCase();
+        if (recordedName && elName === recordedName) {
+            score += EXACT_RECORDED_NAME_SHORTLIST_BOOST;
+            if (recordedRole && elRole === recordedRole) {
+                score += EXACT_RECORDED_NAME_SHORTLIST_BOOST / 2;
+            }
+        }
+        if (el.Disabled) {
+            score -= DISABLED_SHORTLIST_PENALTY;
+        }
+        return { Element: el, Pos: pos, Score: score };
+    });
     ranked.sort((a, b) => (b.Score !== a.Score ? b.Score - a.Score : a.Pos - b.Pos));
     const chosen = ranked.slice(0, limit);
     chosen.sort((a, b) => a.Pos - b.Pos);
@@ -323,8 +344,9 @@ export function ScoreLogprobDistribution(
         return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
     }
     const validIds = new Set<string>(idToElement.keys());
+    const hasTopLogProbsList = Boolean(firstToken.top_logprobs && firstToken.top_logprobs.length > 0);
     const rawEntries: Array<{ token: string; logprob: number }> = [];
-    if (firstToken.top_logprobs && firstToken.top_logprobs.length > 0) {
+    if (hasTopLogProbsList && firstToken.top_logprobs) {
         for (const entry of firstToken.top_logprobs) {
             rawEntries.push({ token: entry.token, logprob: entry.logprob });
         }
@@ -339,18 +361,23 @@ export function ScoreLogprobDistribution(
     let minObservedLogProb = Infinity;
     let unmatchedLogProb = -Infinity;
     for (const entry of rawEntries) {
-        if (entry.logprob < minObservedLogProb) {
-            minObservedLogProb = entry.logprob;
+        // Reject non-finite or positive logprobs (M4) so NaN / Infinity can never produce a valid selection.
+        if (typeof entry.logprob !== 'number' || !Number.isFinite(entry.logprob) || entry.logprob > LOGPROB_POSITIVE_TOLERANCE) {
+            return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
+        }
+        const clampedLp = Math.min(0, entry.logprob);
+        if (clampedLp < minObservedLogProb) {
+            minObservedLogProb = clampedLp;
         }
         const canonical = normalizeCandidateToken(entry.token, validIds);
         if (!canonical) {
             // Preserve probability mass spent on non-candidate tokens (e.g. "The", "{")
             // so a 3% candidate cannot be renormalized to 99% confidence.
-            unmatchedLogProb = LogAddExp(unmatchedLogProb, entry.logprob);
+            unmatchedLogProb = LogAddExp(unmatchedLogProb, clampedLp);
             continue;
         }
         const prev = bucketLogProbs.get(canonical);
-        bucketLogProbs.set(canonical, prev === undefined ? entry.logprob : LogAddExp(prev, entry.logprob));
+        bucketLogProbs.set(canonical, prev === undefined ? clampedLp : LogAddExp(prev, clampedLp));
     }
 
     if (bucketLogProbs.size === 0) {
@@ -364,24 +391,23 @@ export function ScoreLogprobDistribution(
         };
     }
 
-    if (!bucketLogProbs.has(LOGPROB_ABSTENTION_TOKEN)) {
-        const floorLogProb = Number.isFinite(minObservedLogProb)
-            ? minObservedLogProb - UNOBSERVED_TOKEN_LOGPROB_OFFSET
-            : -UNOBSERVED_TOKEN_LOGPROB_OFFSET;
-        bucketLogProbs.set(LOGPROB_ABSTENTION_TOKEN, floorLogProb);
-    }
-
-    let logZ = unmatchedLogProb;
+    // Preserve observed model probabilities directly without inventing synthetic `none` mass (M3).
+    // Valid model logprobs sum to <= 1 (log 1 = 0), so clamping logZ >= 0 prevents unobserved mass
+    // from inflating probabilities while also normalizing minor rounding overshoots above 1.
+    let totalObservedLogProb = unmatchedLogProb;
     for (const lp of bucketLogProbs.values()) {
-        logZ = LogAddExp(logZ, lp);
+        totalObservedLogProb = LogAddExp(totalObservedLogProb, lp);
     }
-    // Because valid model logprobs sum to <= 1 (log 1 = 0), clamping logZ >= 0
-    // ensures unobserved vocabulary mass can never inflate a low-probability token.
-    const effectiveLogZ = Math.max(0, logZ);
+    const effectiveLogZ = Math.max(0, totalObservedLogProb);
+    const totalObservedProb = Math.min(1, Math.exp(totalObservedLogProb - effectiveLogZ));
+    const unobservedMass = Math.max(0, 1 - totalObservedProb);
 
     const scores: LogprobCandidateScore[] = [];
     for (const [tokenId, lp] of bucketLogProbs.entries()) {
         const prob = Math.exp(lp - effectiveLogZ);
+        if (!Number.isFinite(prob)) {
+            return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
+        }
         const el = idToElement.get(tokenId);
         scores.push({
             TokenId: tokenId,
@@ -395,14 +421,27 @@ export function ScoreLogprobDistribution(
     const top1 = scores[0];
     const top2 = scores[1];
     const noneScore = scores.find(s => s.TokenId === LOGPROB_ABSTENTION_TOKEN);
+    const top1Prob = top1?.Probability ?? 0;
+    const observedTop2Prob = top2?.Probability ?? 0;
+    // Conservative upper bound on any unobserved rival token:
+    // - If the provider returned a multi-entry top_logprobs list, no omitted token can exceed minObservedProb.
+    // - If only the single emitted token was returned (no alternatives list), a single rival could hold all unobservedMass.
+    const minObservedProb = Number.isFinite(minObservedLogProb)
+        ? Math.exp(minObservedLogProb - effectiveLogZ)
+        : 1;
+    const maxUnobservedRivalProb = (hasTopLogProbsList && rawEntries.length > 1)
+        ? Math.min(unobservedMass, minObservedProb)
+        : unobservedMass;
+    const worstCaseRunnerUpProb = Math.max(observedTop2Prob, maxUnobservedRivalProb);
+    const margin = Math.max(0, top1Prob - worstCaseRunnerUpProb);
 
     return {
         HasLogProbs: true,
         WinnerTokenId: top1?.TokenId,
         WinnerElement: top1 ? idToElement.get(top1.TokenId) : undefined,
-        WinnerProbability: top1?.Probability ?? 0,
+        WinnerProbability: top1Prob,
         NoneProbability: noneScore?.Probability ?? 0,
-        Margin: (top1?.Probability ?? 0) - (top2?.Probability ?? 0),
+        Margin: margin,
         Scores: scores,
     };
 }
@@ -456,15 +495,40 @@ export function BuildLogprobSelectionMessages(
     return { SystemPrompt: systemPrompt, UserPrompt: userPrompt, IdToElement: idToElement };
 }
 
+/** Extract positive finite USD usage cost from a ChatResult (even on unsuccessful responses). */
+function extractUsdUsageCost(result: ChatResult): number | undefined {
+    const usage = result.data?.usage;
+    if (!usage || typeof usage.cost !== 'number' || !Number.isFinite(usage.cost) || usage.cost <= 0) {
+        return undefined;
+    }
+    const currency = usage.costCurrency?.trim().toUpperCase();
+    if (currency && currency !== 'USD') {
+        return undefined;
+    }
+    return usage.cost;
+}
+
 /** Execute one single-token logprob forward pass against the provided {@link BaseLLM}. */
 async function executeSingleLogprobPass(
     llm: BaseLLM,
     model: string,
     candidates: readonly InteractiveElement[],
     request: Pick<LogprobElementSelectionRequest, 'Instruction' | 'Goal' | 'Recorded'>,
-    topLogProbs: number
+    topLogProbs: number,
+    signal?: AbortSignal
 ): Promise<SinglePassLogprobOutcome> {
     const startMs = performance.now();
+    if (signal?.aborted) {
+        return {
+            WinnerProbability: 0,
+            NoneProbability: 0,
+            Margin: 0,
+            Scores: [],
+            LatencyMs: 0,
+            HasLogProbs: false,
+            ErrorMessage: 'Cancelled',
+        };
+    }
     const { SystemPrompt, UserPrompt, IdToElement } = BuildLogprobSelectionMessages(candidates, request);
 
     const chatParams = new ChatParams();
@@ -477,6 +541,9 @@ async function executeSingleLogprobPass(
     chatParams.maxOutputTokens = 1;
     chatParams.includeLogProbs = true;
     chatParams.topLogProbs = topLogProbs;
+    if (signal) {
+        chatParams.cancellationToken = signal;
+    }
 
     let result: ChatResult;
     try {
@@ -494,6 +561,7 @@ async function executeSingleLogprobPass(
     }
 
     const latencyMs = performance.now() - startMs;
+    const usageCost = extractUsdUsageCost(result);
     if (!result.success || !result.data?.choices?.length) {
         return {
             WinnerProbability: 0,
@@ -501,6 +569,7 @@ async function executeSingleLogprobPass(
             Margin: 0,
             Scores: [],
             LatencyMs: latencyMs,
+            Cost: usageCost,
             HasLogProbs: false,
             ErrorMessage: result.errorMessage ?? 'LLM completion failed',
         };
@@ -508,9 +577,6 @@ async function executeSingleLogprobPass(
 
     const firstToken = result.data.choices[0].logprobs?.content?.[0];
     const scored = ScoreLogprobDistribution(firstToken, IdToElement);
-    const usageCost = typeof result.data.usage?.cost === 'number' && Number.isFinite(result.data.usage.cost) && result.data.usage.cost > 0
-        ? result.data.usage.cost
-        : undefined;
     return {
         ...scored,
         LatencyMs: latencyMs,
@@ -527,7 +593,7 @@ function evaluatePass1Gate(
     if (pass1.ErrorMessage) {
         return 'llm_error';
     }
-    if (!pass1.HasLogProbs) {
+    if (!pass1.HasLogProbs || !Number.isFinite(pass1.WinnerProbability) || !Number.isFinite(pass1.Margin)) {
         return 'missing_logprobs';
     }
     if (!pass1.WinnerElement || pass1.WinnerTokenId === LOGPROB_ABSTENTION_TOKEN) {
@@ -552,10 +618,40 @@ export async function SelectElementByLogprobs(
     request: LogprobElementSelectionRequest,
     options: LogprobElementSelectorOptions = {}
 ): Promise<LogprobElementSelectionResult> {
-    const minConfidence = options.MinConfidence ?? DEFAULT_LOGPROB_MIN_CONFIDENCE;
-    const minMargin = options.MinMargin ?? DEFAULT_LOGPROB_MIN_MARGIN;
+    const rawMinConf = options.MinConfidence ?? DEFAULT_LOGPROB_MIN_CONFIDENCE;
+    const rawMinMargin = options.MinMargin ?? DEFAULT_LOGPROB_MIN_MARGIN;
+    if (!Number.isFinite(rawMinConf) || rawMinConf <= 0 || rawMinConf > 1 || !Number.isFinite(rawMinMargin) || rawMinMargin < 0 || rawMinMargin > 1) {
+        return {
+            Matched: false,
+            Confidence: 0,
+            Pass1Probability: 0,
+            NoneProbability: 1,
+            Margin: 0,
+            OrderConsistent: false,
+            Reason: 'below_confidence_threshold',
+            LatencyMs: 0,
+            PassCount: 0,
+        };
+    }
+    const minConfidence = rawMinConf;
+    const minMargin = rawMinMargin;
     const verifyOrder = options.VerifyOrderInvariance ?? true;
     const topLogProbs = options.TopLogProbs ?? DEFAULT_TOP_LOGPROBS;
+    const signal = options.Signal;
+
+    if (signal?.aborted) {
+        return {
+            Matched: false,
+            Confidence: 0,
+            Pass1Probability: 0,
+            NoneProbability: 0,
+            Margin: 0,
+            OrderConsistent: false,
+            Reason: 'llm_error',
+            LatencyMs: 0,
+            PassCount: 0,
+        };
+    }
 
     if (request.Elements.length === 0) {
         return {
@@ -572,7 +668,7 @@ export async function SelectElementByLogprobs(
     }
 
     const shortlisted = ShortlistCandidates(request.Elements, request);
-    const pass1 = await executeSingleLogprobPass(llm, model, shortlisted, request, topLogProbs);
+    const pass1 = await executeSingleLogprobPass(llm, model, shortlisted, request, topLogProbs, signal);
     const pass1Gate = evaluatePass1Gate(pass1, minConfidence, minMargin);
 
     if (pass1Gate !== 'pass' || !pass1.WinnerElement) {
@@ -608,10 +704,25 @@ export async function SelectElementByLogprobs(
         };
     }
 
+    if (signal?.aborted) {
+        return {
+            Matched: false,
+            Confidence: 0,
+            Pass1Probability: pass1.WinnerProbability,
+            NoneProbability: pass1.NoneProbability,
+            Margin: pass1.Margin,
+            OrderConsistent: false,
+            Reason: 'llm_error',
+            LatencyMs: pass1.LatencyMs,
+            Cost: pass1.Cost,
+            PassCount: 1,
+        };
+    }
+
     const seed = options.ShuffleSeed ?? `${request.Instruction}|${request.Recorded.Name ?? ''}|${shortlisted.length}`;
     const pass1WinnerPos = shortlisted.indexOf(pass1.WinnerElement);
     const shuffled = DeterministicShuffle(shortlisted, seed, pass1WinnerPos >= 0 ? pass1WinnerPos : undefined);
-    const pass2 = await executeSingleLogprobPass(llm, model, shuffled, request, topLogProbs);
+    const pass2 = await executeSingleLogprobPass(llm, model, shuffled, request, topLogProbs, signal);
     const totalLatencyMs = pass1.LatencyMs + pass2.LatencyMs;
     const totalCost = (pass1.Cost ?? 0) + (pass2.Cost ?? 0);
     const reportedCost = totalCost > 0 ? totalCost : undefined;
@@ -632,7 +743,7 @@ export async function SelectElementByLogprobs(
         };
     }
 
-    if (!pass2.HasLogProbs) {
+    if (!pass2.HasLogProbs || !Number.isFinite(pass2.WinnerProbability) || !Number.isFinite(pass2.Margin)) {
         return {
             Matched: false,
             Confidence: 0,
@@ -648,6 +759,8 @@ export async function SelectElementByLogprobs(
         };
     }
 
+    const combinedConfidence = Math.min(pass1.WinnerProbability, pass2.WinnerProbability);
+    const combinedMargin = Math.min(pass1.Margin, pass2.Margin);
     const sameElement =
         pass2.WinnerElement !== undefined &&
         pass2.WinnerElement.Index === pass1.WinnerElement.Index &&
@@ -660,7 +773,7 @@ export async function SelectElementByLogprobs(
             Pass1Probability: pass1.WinnerProbability,
             Pass2Probability: pass2.WinnerProbability,
             NoneProbability: pass1.NoneProbability,
-            Margin: pass1.Margin,
+            Margin: combinedMargin,
             OrderConsistent: false,
             Reason: 'order_inconsistent',
             LatencyMs: totalLatencyMs,
@@ -668,9 +781,6 @@ export async function SelectElementByLogprobs(
             PassCount: 2,
         };
     }
-
-    const combinedConfidence = Math.min(pass1.WinnerProbability, pass2.WinnerProbability);
-    const combinedMargin = Math.min(pass1.Margin, pass2.Margin);
     if (combinedConfidence < minConfidence) {
         return {
             Matched: false,
