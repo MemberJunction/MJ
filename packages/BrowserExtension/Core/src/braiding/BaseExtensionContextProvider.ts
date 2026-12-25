@@ -57,6 +57,11 @@ export interface ExtensionActionExecutionContext {
 export interface ExtensionQuickAction {
     /** Stable identifier for the action within its provider (e.g. `'log-note'`, `'save-record'`). */
     ActionKey: string;
+    /**
+     * Owning provider's `ProviderKey`, populated by {@link BrowserContextEngine.GetQuickActionsForContext}
+     * so colliding `ActionKey` values across distinct providers remain uniquely addressable.
+     */
+    ProviderKey?: string;
     /** End-user button label (plain English, no developer jargon). */
     Label: string;
     /** Font Awesome icon class (e.g. `'fa-solid fa-pen-to-square'`). */
@@ -65,6 +70,18 @@ export interface ExtensionQuickAction {
     Tone: ExtensionQuickActionTone;
     /** Executes the action using the host runtime callbacks. */
     Execute: (context: ExtensionActionExecutionContext) => Promise<void> | void;
+}
+
+/**
+ * Builds the canonical composite key (`<normalizedProviderKey>::<actionKey>`) identifying
+ * an {@link ExtensionQuickAction} uniquely across providers.
+ */
+export function BuildProviderQuickActionCompositeKey(
+    providerKey: string | undefined,
+    actionKey: string
+): string {
+    const normalizedProvider = (providerKey ?? '').trim().toLowerCase();
+    return `${normalizedProvider}::${actionKey}`;
 }
 
 /**

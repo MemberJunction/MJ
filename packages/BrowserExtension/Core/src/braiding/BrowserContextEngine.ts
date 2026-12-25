@@ -60,6 +60,7 @@ import {
 } from './ReferenceOpenAppConfigs.js';
 import {
     BaseExtensionContextProvider,
+    BuildProviderQuickActionCompositeKey,
     ExtensionContextProviderRegistry,
     MatchesBrowserContextRuleUrl,
     type ExtensionQuickAction,
@@ -379,10 +380,19 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             if (!provider.MatchesUrl(snapshot.Url)) {
                 continue;
             }
+            const providerKey = provider.ProviderKey.trim();
             for (const action of provider.GetQuickActions({ Snapshot: snapshot, Match: match })) {
-                if (!seenKeys.has(action.ActionKey)) {
-                    seenKeys.add(action.ActionKey);
-                    actions.push(action);
+                const owningProviderKey = (action.ProviderKey ?? providerKey).trim();
+                const compositeKey = BuildProviderQuickActionCompositeKey(
+                    owningProviderKey,
+                    action.ActionKey
+                );
+                if (!seenKeys.has(compositeKey)) {
+                    seenKeys.add(compositeKey);
+                    actions.push({
+                        ...action,
+                        ProviderKey: owningProviderKey,
+                    });
                 }
             }
         }
@@ -732,7 +742,17 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             stage2Plan.forEach((planItem, idx) => {
                 const res = combinedResults[hydrationCount + idx];
                 const failed = !res || !res.Success;
-                const rows = !failed ? res.Results : [];
+                const rawRows = !failed ? res.Results : [];
+                const rows =
+                    !failed && planItem.FacetSpec.RowFilter
+                        ? rawRows.filter((row) => planItem.FacetSpec.RowFilter!(row))
+                        : rawRows;
+                const filteredOutCount = rawRows.length - rows.length;
+                const totalCount = failed
+                    ? 0
+                    : planItem.FacetSpec.RowFilter
+                      ? Math.max(rows.length, (res.TotalRowCount ?? rawRows.length) - filteredOutCount)
+                      : (res.TotalRowCount ?? rawRows.length);
                 const errorMessage = failed
                     ? res?.ErrorMessage ||
                       `Unable to load "${planItem.FacetSpec.CardTemplate.HeaderTitle}".`
@@ -740,7 +760,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 const facetResult = this.mapRowsToFacetResult(
                     planItem.FacetSpec,
                     rows,
-                    failed ? 0 : (res.TotalRowCount ?? rows.length),
+                    totalCount,
                     errorMessage
                 );
                 facetsByAnchorIndex.get(planItem.AnchorIndex)?.push(facetResult);

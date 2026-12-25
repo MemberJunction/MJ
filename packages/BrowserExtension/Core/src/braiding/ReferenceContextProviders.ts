@@ -844,6 +844,53 @@ export class SalesDealsFacetProvider extends BaseExtensionContextProvider {
     }
 }
 
+const ISO_DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Parses a date or timestamp value from an Event Order Line row into epoch milliseconds.
+ * Date-only ISO strings (`YYYY-MM-DD`) resolve to end-of-day UTC so same-day events remain upcoming.
+ */
+function parseEventServiceBoundaryMs(raw: unknown): number | null {
+    if (raw instanceof Date) {
+        const ms = raw.getTime();
+        return Number.isFinite(ms) ? ms : null;
+    }
+    if (typeof raw === 'number' && Number.isFinite(raw)) {
+        return raw;
+    }
+    if (typeof raw !== 'string') {
+        return null;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return null;
+    }
+    const ms = ISO_DATE_ONLY_PATTERN.test(trimmed)
+        ? Date.parse(`${trimmed}T23:59:59.999Z`)
+        : Date.parse(trimmed);
+    return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Returns `true` when an `MJ_BizApps_Orders: Event Order Lines` row represents an event
+ * whose service period has not yet ended (`ServicePeriodEnd`, or `ServicePeriodStart` when
+ * `ServicePeriodEnd` is absent, is `>= nowMs`).
+ */
+export function IsUpcomingEventOrderLineRow(
+    row: Record<string, unknown>,
+    nowMs: number = Date.now()
+): boolean {
+    const endMs = parseEventServiceBoundaryMs(row['ServicePeriodEnd']);
+    if (endMs !== null) {
+        return endMs >= nowMs;
+    }
+    const startMs = parseEventServiceBoundaryMs(row['ServicePeriodStart']);
+    if (startMs !== null) {
+        return startMs >= nowMs;
+    }
+    return false;
+}
+
 /**
  * Stage 2 Facet Provider: Braids upcoming Event Order Lines and badge statuses onto matched People.
  */
@@ -868,7 +915,10 @@ export class EventsRegistrationsFacetProvider extends BaseExtensionContextProvid
                 AnchorEntityName: 'MJ_BizApps_Common: People',
                 FacetEntityName: 'MJ_BizApps_Orders: Event Order Lines',
                 ForeignKeyField: 'PersonID',
-                OrderBy: '__mj_CreatedAt DESC',
+                ExtraFilter:
+                    '(ServicePeriodEnd >= CURRENT_TIMESTAMP OR (ServicePeriodEnd IS NULL AND ServicePeriodStart >= CURRENT_TIMESTAMP))',
+                RowFilter: (row: Record<string, unknown>) => IsUpcomingEventOrderLineRow(row),
+                OrderBy: 'ServicePeriodStart ASC',
                 MaxRecords: 5,
                 ProviderKey: this.ProviderKey,
                 OpenAppSlug: this.OpenAppSlug,

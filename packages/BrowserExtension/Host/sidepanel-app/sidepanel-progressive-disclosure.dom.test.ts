@@ -3294,4 +3294,594 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         expect(comp.CurrentContextRecentNotes).toEqual([]);
         comp.ngOnDestroy();
     });
+
+    it('Cycle 2 F-1: shipped Data Explorer ContextRules do not bypass CompanyWebsiteOrgProvider safeguards (box.com vs dropbox.com, mail.google.com, duplicate domains, and linkedin-person allowlist)', async () => {
+        // Exact shipped ContextRules from metadata/app-agent-settings/.data-explorer-agent-settings.json
+        const shippedDataExplorerContextRules = [
+            {
+                Key: 'common.organization.by-domain',
+                SourceApp: '@mj-biz-apps/common',
+                Name: 'Organization by Website Domain',
+                Priority: 100,
+                IsActive: true,
+                UrlMatch: {
+                    IncludePatterns: ['*://*/*'],
+                    ExcludePatterns: ['*://*.linkedin.com/in/*'],
+                },
+                Extractor: {
+                    DriverClass: 'StandardPageExtractor',
+                    Selectors: {
+                        HostnameRoot: { Source: 'hostname-root', Expression: 'hostname' },
+                        OrgTitle: { Source: 'meta', Expression: 'og:site_name' },
+                    },
+                },
+                EntityResolution: {
+                    EntityName: 'MJ_BizApps_Common: Organizations',
+                    FilterTemplate: "Website LIKE '%{{HostnameRoot}}%'",
+                    FallbackFilterTemplate: "Name = '{{OrgTitle}}'",
+                    MaxRows: 5,
+                },
+            },
+            {
+                Key: 'common.person.linkedin',
+                SourceApp: '@mj-biz-apps/common',
+                Name: 'Person by LinkedIn Profile URL',
+                Priority: 10,
+                IsActive: true,
+                UrlMatch: {
+                    IncludePatterns: ['*://*.linkedin.com/in/*'],
+                },
+                Extractor: {
+                    DriverClass: 'LinkedInPageExtractor',
+                },
+                EntityResolution: {
+                    EntityName: 'MJ_BizApps_Common: People',
+                    FilterTemplate: "LinkedInURL LIKE '%/in/{{LinkedInHandle}}%'",
+                    FallbackFilterTemplate: "FullName = '{{FullName}}'",
+                    MaxRows: 5,
+                },
+            },
+        ];
+
+        const makeSiteSnap = (url: string, title: string): BrowserPageStateSnapshot => {
+            const parsed = new URL(url);
+            return {
+                Url: url,
+                Title: title,
+                Hostname: parsed.hostname,
+                ViewportWidth: 1280,
+                ViewportHeight: 800,
+                InteractiveElements: [],
+                VisibleTextExcerpt: title,
+                OpenGraph: { 'og:site_name': title },
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            };
+        };
+
+        let activeSnap = makeSiteSnap('https://box.com/', 'Box');
+        const queriedOrgFilters: string[] = [];
+
+        type OrgRow = { ID: string; Name: string; Website: string; WebsiteDomain: string };
+        let orgDatabase: OrgRow[] = [
+            {
+                ID: 'org-dropbox-1',
+                Name: 'Dropbox',
+                Website: 'https://www.dropbox.com',
+                WebsiteDomain: 'dropbox.com',
+            },
+            {
+                ID: 'org-google-1',
+                Name: 'Google',
+                Website: 'https://google.com',
+                WebsiteDomain: 'google.com',
+            },
+            {
+                ID: 'org-acme-us',
+                Name: 'Acme US',
+                Website: 'https://acme.com',
+                WebsiteDomain: 'acme.com',
+            },
+            {
+                ID: 'org-acme-eu',
+                Name: 'Acme Europe',
+                Website: 'https://acme.com',
+                WebsiteDomain: 'acme.com',
+            },
+        ];
+
+        const installMocks = () => {
+            vi.stubGlobal('chrome', {
+                tabs: {
+                    query: vi.fn(async () => [{ id: 44, active: true, windowId: 1, url: activeSnap.Url }]),
+                    sendMessage: vi.fn(async () => activeSnap),
+                },
+                runtime: { onMessage: { addListener: vi.fn() } },
+            });
+            vi.stubGlobal(
+                'fetch',
+                vi.fn(async (_url: string, init?: RequestInit) => {
+                    const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                        variables?: { input?: Array<{ EntityName: string; ExtraFilter?: string }> };
+                    };
+                    const inputs = parsed.variables?.input ?? [];
+                    return new Response(
+                        JSON.stringify({
+                            data: {
+                                RunViews: inputs.map((inp) => {
+                                    if (inp.EntityName === 'MJ: Applications') {
+                                        return {
+                                            Success: true,
+                                            TotalRowCount: 1,
+                                            Results: [
+                                                {
+                                                    Data: JSON.stringify({
+                                                        ID: 'app-data-explorer',
+                                                        Name: 'Data Explorer',
+                                                        AgentSettings: JSON.stringify({
+                                                            BrowserExtension: {
+                                                                ContextRules: shippedDataExplorerContextRules,
+                                                            },
+                                                        }),
+                                                    }),
+                                                },
+                                            ],
+                                        };
+                                    }
+                                    if (inp.EntityName === 'MJ_BizApps_Common: Organizations') {
+                                        const filter = String(inp.ExtraFilter ?? '');
+                                        queriedOrgFilters.push(filter);
+                                        const domainEq = /WebsiteDomain\s*=\s*'([^']+)'/i.exec(filter);
+                                        if (domainEq) {
+                                            const target = domainEq[1].toLowerCase();
+                                            const matched = orgDatabase.filter(
+                                                (o) => o.WebsiteDomain.toLowerCase() === target
+                                            );
+                                            return {
+                                                Success: true,
+                                                TotalRowCount: matched.length,
+                                                Results: matched.map((o) => ({ Data: JSON.stringify(o) })),
+                                            };
+                                        }
+                                        const likeMatch = /Website\s+LIKE\s+'%([^%']+)%'/i.exec(filter);
+                                        if (likeMatch) {
+                                            const needle = likeMatch[1].toLowerCase().replace(/^:\/\/|^\./, '');
+                                            const matched = orgDatabase.filter((o) =>
+                                                o.Website.toLowerCase().includes(needle)
+                                            );
+                                            return {
+                                                Success: true,
+                                                TotalRowCount: matched.length,
+                                                Results: matched.map((o) => ({ Data: JSON.stringify(o) })),
+                                            };
+                                        }
+                                        return { Success: true, TotalRowCount: 0, Results: [] };
+                                    }
+                                    return { Success: true, TotalRowCount: 0, Results: [] };
+                                }),
+                            },
+                        }),
+                        { status: 200, headers: { 'content-type': 'application/json' } }
+                    );
+                })
+            );
+        };
+
+        installMocks();
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        comp.IsSignedIn = true;
+        comp.IsProviderReady = true;
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+        // 1. https://box.com with only Dropbox in DB MUST NOT bind Dropbox
+        activeSnap = makeSiteSnap('https://box.com/', 'Box');
+        queriedOrgFilters.length = 0;
+        await comp.ScanActiveTab();
+        expect(comp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(comp.PageDossier?.MatchedRecordID).toBeNull();
+
+        // 2. https://mail.google.com MUST NOT bind Google (webmail excluded)
+        activeSnap = makeSiteSnap('https://mail.google.com/mail/u/0/#inbox', 'Gmail');
+        queriedOrgFilters.length = 0;
+        await comp.ScanActiveTab();
+        expect(queriedOrgFilters).toEqual([]);
+        expect(comp.PageDossier).toBeNull();
+
+        // 3. Two organizations sharing acme.com MUST be reported as ambiguous, NOT arbitrarily bound
+        activeSnap = makeSiteSnap('https://acme.com/', 'Acme');
+        queriedOrgFilters.length = 0;
+        await comp.ScanActiveTab();
+        expect(comp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(comp.PageDossier?.MatchedRecordID).toBeNull();
+        expect(comp.PageDossier?.AmbiguousMatchCount).toBe(2);
+        comp.ngOnDestroy();
+
+        // 4. Brand allowlist ['linkedin-person'] MUST NOT run organization matching (even with a single unique org)
+        orgDatabase = [
+            {
+                ID: 'org-unique-acme',
+                Name: 'Acme Solo',
+                Website: 'https://acme.com',
+                WebsiteDomain: 'acme.com',
+            },
+        ];
+        const winGlobals = window as unknown as SidePanelWindowGlobals;
+        const prevBrand = winGlobals.__MJ_EXTENSION_BRAND_PROFILE__;
+        const liComp = createComponent();
+        winGlobals.__MJ_EXTENSION_BRAND_PROFILE__ = {
+            ...liComp.BrandProfile,
+            BrandSlug: 'linkedin-only-brand',
+            BrandName: 'LinkedIn Only Companion',
+            EnabledContextProviders: ['linkedin-person'],
+        };
+        try {
+            liComp.ngOnInit();
+            await vi.waitFor(() => expect(liComp.IsBootstrapped).toBe(true));
+            liComp.IsSignedIn = true;
+            liComp.IsProviderReady = true;
+            liComp.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+            activeSnap = makeSiteSnap('https://acme.com/', 'Acme Solo');
+            queriedOrgFilters.length = 0;
+            await liComp.ScanActiveTab();
+            expect(queriedOrgFilters).toEqual([]);
+            expect(liComp.PageDossier).toBeNull();
+            liComp.ngOnDestroy();
+        } finally {
+            winGlobals.__MJ_EXTENSION_BRAND_PROFILE__ = prevBrand;
+        }
+    });
+
+    it('Cycle 2 F-2: sanitizes query/fragment tokens before durable Log Note and Inbox persistence and blocks Auth/MFA Inbox capture under EphemeralPayload mode', async () => {
+        vi.useFakeTimers();
+        try {
+            const sessionStore: Record<string, unknown> = {};
+            vi.stubGlobal('chrome', {
+                storage: {
+                    session: {
+                        get: vi.fn((keys: string[], cb: (items: Record<string, unknown>) => void) => {
+                            const out: Record<string, unknown> = {};
+                            for (const k of keys) {
+                                if (k in sessionStore) {
+                                    out[k] = sessionStore[k];
+                                }
+                            }
+                            cb(out);
+                        }),
+                        set: vi.fn((items: Record<string, unknown>, cb?: () => void) => {
+                            Object.assign(sessionStore, items);
+                            cb?.();
+                        }),
+                    },
+                    local: {
+                        get: vi.fn((_k: string[], cb: (items: Record<string, unknown>) => void) => cb({})),
+                        set: vi.fn((_items: Record<string, unknown>, cb?: () => void) => cb?.()),
+                    },
+                },
+                runtime: { onMessage: { addListener: vi.fn() } },
+            });
+
+            const comp = createComponent();
+            comp.ngOnInit();
+            await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+            expect(comp.RunPrivacyMode).toBe('EphemeralPayload');
+
+            const mock = createMockAuthenticatedProvider();
+            attachSignedInProvider(comp, mock.provider);
+
+            // 1. Auth/MFA reset-password URL with query & fragment tokens
+            const authUrl = 'https://app.example.com/reset-password?token=SECRET123#access_token=ABC';
+            comp.ActiveTabUrl = authUrl;
+            comp.PageSnapshot = {
+                Url: authUrl,
+                Title: 'Reset Password',
+                Hostname: 'app.example.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 800,
+                InteractiveElements: [],
+                VisibleTextExcerpt: '',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: true,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            };
+
+            // Log Note stores ONLY normalized PageUrl (no query or fragment tokens in MJ: User Settings.Value)
+            comp.InlineNoteDraft = 'Followed up on support ticket';
+            expect(await comp.OnSubmitInlineNote(new Event('submit'))).toBe(true);
+            const savedSetting = mock.createdEntities.find(
+                (e) => e.EntityName === 'MJ: User Settings'
+            )?.Entity;
+            expect(savedSetting?.Value).toBeDefined();
+            expect(savedSetting?.Value).toContain('https://app.example.com/reset-password');
+            expect(savedSetting?.Value).not.toContain('SECRET123');
+            expect(savedSetting?.Value).not.toContain('access_token');
+            expect(savedSetting?.Value).not.toContain('ABC');
+
+            // Inbox capture MUST be blocked on Auth/MFA screens with a clear hint
+            expect(comp.HasCapturablePage).toBe(false);
+            expect(comp.CanCaptureToInbox).toBe(false);
+            expect(comp.InboxNoPageHint).toMatch(/sign-in|password reset|verification/i);
+            expect(comp.OnCaptureCurrentPageToInbox()).toBe(false);
+            expect(Object.keys(sessionStore).length).toBe(0);
+
+            // 2. Non-auth page with query & fragment tokens: strip BOTH before chrome.storage & MJ: User Notifications
+            const dealUrl = 'https://app.example.com/deals/42?token=SECRET123#access_token=ABC';
+            comp.ActiveTabUrl = dealUrl;
+            comp.PageSnapshot = {
+                ...comp.PageSnapshot,
+                Url: dealUrl,
+                Title: 'Enterprise Renewal Deal',
+                IsAuthOrMfaScreen: false,
+            };
+            expect(comp.HasCapturablePage).toBe(true);
+            expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+            await Promise.resolve();
+            await Promise.resolve();
+
+            const serializedPending = JSON.stringify(sessionStore);
+            expect(serializedPending).toContain('https://app.example.com/deals/42');
+            expect(serializedPending).not.toContain('SECRET123');
+            expect(serializedPending).not.toContain('access_token');
+            expect(serializedPending).not.toContain('ABC');
+
+            await vi.advanceTimersByTimeAsync(10_500);
+            const dealNotification = mock.createdEntities.find(
+                (e) => e.EntityName === 'MJ: User Notifications'
+            )?.Entity;
+            expect(dealNotification).toBeDefined();
+            expect(dealNotification?.Message).toContain('https://app.example.com/deals/42');
+            expect(dealNotification?.Message).not.toContain('SECRET123');
+            expect(dealNotification?.Message).not.toContain('access_token');
+            expect(dealNotification?.Message).not.toContain('ABC');
+            expect(dealNotification?.ResourceConfiguration).toContain('https://app.example.com/deals/42');
+            expect(dealNotification?.ResourceConfiguration).not.toContain('SECRET123');
+            expect(dealNotification?.ResourceConfiguration).not.toContain('access_token');
+            expect(dealNotification?.ResourceConfiguration).not.toContain('ABC');
+
+            // 3. Gmail thread deep link preserves safe #inbox/... route fragment while stripping query secrets;
+            //    unsafe OAuth fragment on Gmail is still stripped.
+            const gmailSafeUrl = 'https://mail.google.com/mail/u/0/?authuser=0&token=SECRET123#inbox/FMfcgzGtw123';
+            comp.ActiveTabUrl = gmailSafeUrl;
+            comp.PageSnapshot = {
+                ...comp.PageSnapshot,
+                Url: gmailSafeUrl,
+                Hostname: 'mail.google.com',
+                Title: 'Q4 Renewal Thread',
+                IsAuthOrMfaScreen: false,
+            };
+            expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+            await vi.advanceTimersByTimeAsync(10_500);
+            const notifications = mock.createdEntities
+                .filter((e) => e.EntityName === 'MJ: User Notifications')
+                .map((e) => e.Entity);
+            const gmailNotif = notifications[notifications.length - 1];
+            expect(gmailNotif?.Message).toContain('https://mail.google.com/mail/u/0/#inbox/FMfcgzGtw123');
+            expect(gmailNotif?.Message).not.toContain('SECRET123');
+            expect(gmailNotif?.ResourceConfiguration).toContain(
+                'https://mail.google.com/mail/u/0/#inbox/FMfcgzGtw123'
+            );
+            expect(gmailNotif?.ResourceConfiguration).not.toContain('SECRET123');
+
+            const gmailUnsafeFragUrl = 'https://mail.google.com/mail/u/0/?token=SECRET123#access_token=ABC';
+            comp.ActiveTabUrl = gmailUnsafeFragUrl;
+            comp.PageSnapshot = {
+                ...comp.PageSnapshot,
+                Url: gmailUnsafeFragUrl,
+                Hostname: 'mail.google.com',
+                Title: 'Gmail OAuth Callback',
+                IsAuthOrMfaScreen: false,
+            };
+            expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+            await vi.advanceTimersByTimeAsync(10_500);
+            const allNotifs = mock.createdEntities
+                .filter((e) => e.EntityName === 'MJ: User Notifications')
+                .map((e) => e.Entity);
+            const gmailUnsafeNotif = allNotifs[allNotifs.length - 1];
+            expect(gmailUnsafeNotif?.Message).not.toContain('SECRET123');
+            expect(gmailUnsafeNotif?.Message).not.toContain('access_token');
+            expect(gmailUnsafeNotif?.ResourceConfiguration).not.toContain('SECRET123');
+            expect(gmailUnsafeNotif?.ResourceConfiguration).not.toContain('access_token');
+
+            comp.ngOnDestroy();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('Cycle 2 F-4: preserves colliding ActionKeys across providers, does not hide third-party save/log-note actions, and scopes ExecutingProviderActionKey by composite key', async () => {
+        let resolveAlphaOpen!: () => void;
+        const alphaOpenPromise = new Promise<void>((resolve) => {
+            resolveAlphaOpen = resolve;
+        });
+        const executedLog: string[] = [];
+
+        class ThirdPartyAlphaProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'third-party-alpha';
+            public readonly OpenAppSlug = 'third-party-alpha';
+            public readonly FriendlyName = 'Third-Party Alpha';
+            public readonly FriendlyDescription = 'Alpha CRM actions';
+            public readonly DisplayName = 'Third-Party Alpha';
+            public readonly Priority = 12;
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [];
+            }
+            public override GetUrlPatterns(): string[] {
+                return ['*://*.linkedin.com/in/*'];
+            }
+            public override GetQuickActions(): ExtensionQuickAction[] {
+                return [
+                    {
+                        ActionKey: 'open',
+                        Label: 'Open in Alpha',
+                        Icon: 'fa-solid fa-up-right-from-square',
+                        Tone: 'Secondary',
+                        Execute: async () => {
+                            executedLog.push('alpha:open:start');
+                            await alphaOpenPromise;
+                            executedLog.push('alpha:open:done');
+                        },
+                    },
+                    {
+                        ActionKey: 'save',
+                        Label: 'Save to Alpha',
+                        Icon: 'fa-solid fa-bookmark',
+                        Tone: 'Secondary',
+                        Execute: () => {
+                            executedLog.push('alpha:save');
+                        },
+                    },
+                    {
+                        ActionKey: 'log-note',
+                        Label: 'Log Note in Alpha',
+                        Icon: 'fa-solid fa-pen',
+                        Tone: 'Secondary',
+                        Execute: () => {
+                            executedLog.push('alpha:log-note');
+                        },
+                    },
+                ];
+            }
+        }
+
+        class ThirdPartyBetaProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'third-party-beta';
+            public readonly OpenAppSlug = 'third-party-beta';
+            public readonly FriendlyName = 'Third-Party Beta';
+            public readonly FriendlyDescription = 'Beta CRM actions';
+            public readonly DisplayName = 'Third-Party Beta';
+            public readonly Priority = 14;
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [];
+            }
+            public override GetUrlPatterns(): string[] {
+                return ['*://*.linkedin.com/in/*'];
+            }
+            public override GetQuickActions(): ExtensionQuickAction[] {
+                return [
+                    {
+                        ActionKey: 'open',
+                        Label: 'Open in Beta',
+                        Icon: 'fa-solid fa-up-right-from-square',
+                        Tone: 'Secondary',
+                        Execute: () => {
+                            executedLog.push('beta:open');
+                        },
+                    },
+                ];
+            }
+        }
+
+        const registry = ExtensionContextProviderRegistry.Instance;
+        registry.RegisterProvider(new ThirdPartyAlphaProvider());
+        registry.RegisterProvider(new ThirdPartyBetaProvider());
+
+        const liUrl = 'https://www.linkedin.com/in/henri-dubois';
+        const liSnap: BrowserPageStateSnapshot = {
+            Url: liUrl,
+            Title: 'Henri Dubois - Master Affineur | LinkedIn',
+            Hostname: 'www.linkedin.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Henri Dubois',
+            OpenGraph: { 'og:title': 'Henri Dubois - Master Affineur | LinkedIn' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { PrimaryHeading: 'Henri Dubois' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 52, active: true, windowId: 1, url: liUrl }]),
+                sendMessage: vi.fn(async () => liSnap),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        await comp.ScanActiveTab();
+        // Simulate a matched LinkedIn person so LinkedInPersonContextProvider also contributes its native actions
+        comp.PageDossier = {
+            EntityType: 'MJ_BizApps_Common: People',
+            RuleName: 'LinkedIn Person Profile -> MJ_BizApps_Common: People',
+            TargetEntityName: 'MJ_BizApps_Common: People',
+            LookupFilter: '',
+            SearchQuery: 'Henri Dubois',
+            DisplayName: 'Henri Dubois',
+            Subtitle: 'Master Affineur',
+            BadgeText: 'LinkedIn',
+            MatchedInMJ: true,
+            MatchedRecordID: TEST_RECORD_ID_A,
+            MatchedEntityName: 'MJ_BizApps_Common: People',
+            Fields: {},
+            FieldEntries: [],
+            Facets: [],
+        };
+        (comp as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+
+        const visible = comp.VisibleProviderQuickActions;
+        const alphaOpen = visible.find(
+            (a) => a.ProviderKey === 'third-party-alpha' && a.ActionKey === 'open'
+        );
+        const betaOpen = visible.find(
+            (a) => a.ProviderKey === 'third-party-beta' && a.ActionKey === 'open'
+        );
+        const alphaSave = visible.find(
+            (a) => a.ProviderKey === 'third-party-alpha' && a.ActionKey === 'save'
+        );
+        const alphaLogNote = visible.find(
+            (a) => a.ProviderKey === 'third-party-alpha' && a.ActionKey === 'log-note'
+        );
+        const linkedInNativeSave = visible.find(
+            (a) => a.ProviderKey === 'linkedin-person' && a.ActionKey === 'save'
+        );
+        const linkedInNativeLogNote = visible.find(
+            (a) => a.ProviderKey === 'linkedin-person' && a.ActionKey === 'log-note'
+        );
+
+        expect(alphaOpen?.Label).toBe('Open in Alpha');
+        expect(betaOpen?.Label).toBe('Open in Beta');
+        expect(alphaSave?.Label).toBe('Save to Alpha');
+        expect(alphaLogNote?.Label).toBe('Log Note in Alpha');
+        // Built-in LinkedIn hero-native buttons remain suppressed
+        expect(linkedInNativeSave).toBeUndefined();
+        expect(linkedInNativeLogNote).toBeUndefined();
+
+        // Composite keys differ for colliding ActionKeys
+        expect(comp.GetProviderQuickActionKey(alphaOpen!)).toBe('third-party-alpha::open');
+        expect(comp.GetProviderQuickActionKey(betaOpen!)).toBe('third-party-beta::open');
+
+        // Executing alpha's 'open' guards alpha's composite key without matching beta's composite key
+        const alphaExecPromise = comp.OnExecuteProviderQuickAction(alphaOpen!);
+        expect(comp.ExecutingProviderActionKey).toBe('third-party-alpha::open');
+        expect(comp.ExecutingProviderActionKey === comp.GetProviderQuickActionKey(betaOpen!)).toBe(
+            false
+        );
+        // Re-entrancy guard still blocks duplicate trigger of alpha's own 'open'
+        expect(await comp.OnExecuteProviderQuickAction(alphaOpen!)).toBe(false);
+
+        resolveAlphaOpen();
+        expect(await alphaExecPromise).toBe(true);
+        expect(comp.ExecutingProviderActionKey).toBeNull();
+        expect(await comp.OnExecuteProviderQuickAction(betaOpen!)).toBe(true);
+        expect(executedLog).toEqual(['alpha:open:start', 'alpha:open:done', 'beta:open']);
+
+        comp.ngOnDestroy();
+    });
 });

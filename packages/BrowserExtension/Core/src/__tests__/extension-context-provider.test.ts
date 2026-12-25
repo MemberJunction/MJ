@@ -3,11 +3,13 @@ import {
     BaseBrowserPageExtractor,
     BaseExtensionContextProvider,
     BrowserContextEngine,
+    BuildProviderQuickActionCompositeKey,
     CoachMarkPlaybookProvider,
     CompanyWebsiteOrgProvider,
     EventsRegistrationsFacetProvider,
     ExtensionContextProviderRegistry,
     InboxCaptureProvider,
+    IsUpcomingEventOrderLineRow,
     LinkedInPersonContextProvider,
     LoadReferenceExtensionContextProviders,
     ResolveContextProviderAllowlistKeys,
@@ -1824,5 +1826,256 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(subsFacet?.CardTemplate.TitleField).toBe('Product');
         expect(subsFacet?.CardTemplate.SubtitleField).toBe('EndDate');
         expect(subsFacet?.CardTemplate.BadgeField).toBe('Status');
+    });
+
+    it('Cycle 2 F-3: EventsRegistrationsFacetProvider filters out past registrations via SQL Server/PostgreSQL ExtraFilter and RowFilter', async () => {
+        const eventsProvider = new EventsRegistrationsFacetProvider();
+        const facetSpec = eventsProvider.GetEntityFacets()[0];
+        expect(facetSpec.ExtraFilter).toContain('ServicePeriodEnd >= CURRENT_TIMESTAMP');
+        expect(facetSpec.ExtraFilter).toContain('ServicePeriodStart >= CURRENT_TIMESTAMP');
+        expect(facetSpec.ExtraFilter).not.toMatch(/\b(GETDATE|GETUTCDATE|NOW)\s*\(/i);
+        expect(facetSpec.OrderBy).toBe('ServicePeriodStart ASC');
+
+        // Direct boundary helper checks
+        const fixedNowMs = Date.parse('2026-12-25T12:00:00Z');
+        expect(
+            IsUpcomingEventOrderLineRow(
+                { ServicePeriodStart: '2024-03-10', ServicePeriodEnd: '2024-03-12' },
+                fixedNowMs
+            )
+        ).toBe(false);
+        expect(
+            IsUpcomingEventOrderLineRow(
+                { ServicePeriodStart: '2024-03-10', ServicePeriodEnd: null },
+                fixedNowMs
+            )
+        ).toBe(false);
+        expect(
+            IsUpcomingEventOrderLineRow(
+                { ServicePeriodStart: '2027-05-10', ServicePeriodEnd: '2027-05-12' },
+                fixedNowMs
+            )
+        ).toBe(true);
+        expect(
+            IsUpcomingEventOrderLineRow(
+                { ServicePeriodStart: '2027-05-10', ServicePeriodEnd: null },
+                fixedNowMs
+            )
+        ).toBe(true);
+        expect(IsUpcomingEventOrderLineRow({}, fixedNowMs)).toBe(false);
+
+        // Engine Stage 2: past-only registration MUST NOT appear or count as Upcoming Events (1)
+        const stage2EventFilters: string[] = [];
+        let stage = 0;
+        const pastOnlyRunner: IBrowserEntityViewRunner = {
+            RunViews: async (params: RunViewParams[]) => {
+                stage += 1;
+                if (stage === 1) {
+                    return params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: People') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [{ ID: 'person-past-event-1', DisplayName: 'Henri Dubois' }],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    });
+                }
+                return params.map((p) => {
+                    if (p.EntityName === 'MJ_BizApps_Orders: Event Order Lines') {
+                        stage2EventFilters.push(String(p.ExtraFilter ?? ''));
+                        return {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [
+                                {
+                                    ID: 'event-past-2024',
+                                    Description: 'ICF Summit 2024 — Paris',
+                                    TicketTier: 'Attendee',
+                                    AttendanceStatus: 'Attended',
+                                    ServicePeriodStart: '2024-04-01',
+                                    ServicePeriodEnd: '2024-04-03',
+                                    BadgeName: 'Henri Dubois',
+                                },
+                            ],
+                        };
+                    }
+                    return { Success: true, TotalRowCount: 0, Results: [] };
+                });
+            },
+        };
+
+        const engine = BrowserContextEngine.Instance;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person', 'bizapps-events'],
+            ViewRunner: pastOnlyRunner,
+        });
+        const pastPayload = await engine.ResolveBraidedContext(createPageSnapshot({}));
+        expect(stage2EventFilters.length).toBe(1);
+        expect(stage2EventFilters[0]).toContain('ServicePeriodEnd >= CURRENT_TIMESTAMP');
+        const pastEventsFacet = pastPayload.Matches[0].Facets.find(
+            (f) => f.HeaderTitle === 'Upcoming Events'
+        );
+        expect(pastEventsFacet).toBeDefined();
+        expect(pastEventsFacet?.Items).toEqual([]);
+        expect(pastEventsFacet?.TotalCount).toBe(0);
+
+        // Mixed past + future rows: only the future row survives
+        stage = 0;
+        const mixedRunner: IBrowserEntityViewRunner = {
+            RunViews: async (params: RunViewParams[]) => {
+                stage += 1;
+                if (stage === 1) {
+                    return params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: People') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [{ ID: 'person-mixed-event-1', DisplayName: 'Henri Dubois' }],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    });
+                }
+                return params.map((p) => {
+                    if (p.EntityName === 'MJ_BizApps_Orders: Event Order Lines') {
+                        return {
+                            Success: true,
+                            TotalRowCount: 2,
+                            Results: [
+                                {
+                                    ID: 'event-past-2024',
+                                    Description: 'ICF Summit 2024 — Paris',
+                                    TicketTier: 'Attendee',
+                                    AttendanceStatus: 'Attended',
+                                    ServicePeriodStart: '2024-04-01',
+                                    ServicePeriodEnd: '2024-04-03',
+                                },
+                                {
+                                    ID: 'event-future-2028',
+                                    Description: 'ICF Summit 2028 — Geneva',
+                                    TicketTier: 'VIP Speaker',
+                                    AttendanceStatus: 'Registered',
+                                    ServicePeriodStart: '2028-06-15',
+                                    ServicePeriodEnd: '2028-06-17',
+                                },
+                            ],
+                        };
+                    }
+                    return { Success: true, TotalRowCount: 0, Results: [] };
+                });
+            },
+        };
+
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person', 'bizapps-events'],
+            ViewRunner: mixedRunner,
+        });
+        const mixedPayload = await engine.ResolveBraidedContext(createPageSnapshot({}));
+        const mixedEventsFacet = mixedPayload.Matches[0].Facets.find(
+            (f) => f.HeaderTitle === 'Upcoming Events'
+        );
+        expect(mixedEventsFacet?.Items.map((i) => i.RecordID)).toEqual(['event-future-2028']);
+        expect(mixedEventsFacet?.TotalCount).toBe(1);
+    });
+
+    it('Cycle 2 F-4: GetQuickActionsForContext dedupes on (ProviderKey, ActionKey) and attaches owning ProviderKey without dropping colliding keys across providers', () => {
+        class AlphaCollisionProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'provider-alpha';
+            public readonly OpenAppSlug = 'alpha-app';
+            public readonly FriendlyName = 'Alpha App';
+            public readonly FriendlyDescription = 'Alpha provider';
+            public readonly DisplayName = 'Alpha';
+            public readonly Priority = 15;
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [
+                    {
+                        Name: 'Alpha Rule',
+                        UrlPattern: '*://*.example.com/*',
+                        Signals: [{ Source: 'HostnameRoot' }],
+                        TargetEntityName: 'MJ_BizApps_Common: Organizations',
+                        LookupFilterTemplate: "Name = '{{HostnameRoot}}'",
+                    },
+                ];
+            }
+            public override GetQuickActions(): ExtensionQuickAction[] {
+                return [
+                    {
+                        ActionKey: 'open',
+                        Label: 'Open in Alpha',
+                        Icon: 'fa-solid fa-up-right-from-square',
+                        Tone: 'Secondary',
+                        Execute: () => {},
+                    },
+                    {
+                        // Duplicate within the same provider MUST still be deduped
+                        ActionKey: 'open',
+                        Label: 'Duplicate Alpha Open',
+                        Icon: 'fa-solid fa-up-right-from-square',
+                        Tone: 'Secondary',
+                        Execute: () => {},
+                    },
+                ];
+            }
+        }
+
+        class BetaCollisionProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'provider-beta';
+            public readonly OpenAppSlug = 'beta-app';
+            public readonly FriendlyName = 'Beta App';
+            public readonly FriendlyDescription = 'Beta provider';
+            public readonly DisplayName = 'Beta';
+            public readonly Priority = 20;
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [
+                    {
+                        Name: 'Beta Rule',
+                        UrlPattern: '*://*.example.com/*',
+                        Signals: [{ Source: 'HostnameRoot' }],
+                        TargetEntityName: 'MJ_BizApps_Common: Organizations',
+                        LookupFilterTemplate: "Name = '{{HostnameRoot}}'",
+                    },
+                ];
+            }
+            public override GetQuickActions(): ExtensionQuickAction[] {
+                return [
+                    {
+                        ActionKey: 'open',
+                        Label: 'Open in Beta',
+                        Icon: 'fa-solid fa-arrow-up-right-from-square',
+                        Tone: 'Secondary',
+                        Execute: () => {},
+                    },
+                ];
+            }
+        }
+
+        const registry = ExtensionContextProviderRegistry.Instance;
+        registry.RegisterProvider(new AlphaCollisionProvider());
+        registry.RegisterProvider(new BetaCollisionProvider());
+
+        const engine = BrowserContextEngine.Instance;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['provider-alpha', 'provider-beta'],
+            ExactProviderKeys: true,
+        });
+
+        const snap = createPageSnapshot({
+            Url: 'https://portal.example.com/accounts/1',
+            Hostname: 'portal.example.com',
+        });
+        const actions = engine.GetQuickActionsForContext(snap, null);
+        expect(actions.length).toBe(2);
+        expect(actions.map((a) => ({ ProviderKey: a.ProviderKey, ActionKey: a.ActionKey, Label: a.Label }))).toEqual([
+            { ProviderKey: 'provider-alpha', ActionKey: 'open', Label: 'Open in Alpha' },
+            { ProviderKey: 'provider-beta', ActionKey: 'open', Label: 'Open in Beta' },
+        ]);
+        expect(BuildProviderQuickActionCompositeKey(actions[0].ProviderKey, actions[0].ActionKey)).toBe(
+            'provider-alpha::open'
+        );
+        expect(BuildProviderQuickActionCompositeKey(actions[1].ProviderKey, actions[1].ActionKey)).toBe(
+            'provider-beta::open'
+        );
     });
 });

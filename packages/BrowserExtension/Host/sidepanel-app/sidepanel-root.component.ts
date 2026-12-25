@@ -74,6 +74,7 @@ import {
   type BrowserExecutionGuard,
   BrowserPageStateSnapshot,
   BrowserPlaybookDefinition,
+  BuildProviderQuickActionCompositeKey,
   ChromeDebuggerBrowserAdapter,
   CoachMarkPlaybookProvider,
   ControlModeCascade,
@@ -1117,15 +1118,16 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                 <!-- Provider-Contributed Contextual Quick Actions -->
                 @if (VisibleProviderQuickActions.length > 0) {
                   <div id="mj-provider-quick-actions" class="mj-provider-actions-row">
-                    @for (action of VisibleProviderQuickActions; track action.ActionKey) {
+                    @for (action of VisibleProviderQuickActions; track GetProviderQuickActionKey(action)) {
                       <button
                         type="button"
                         class="mj-ext-btn mj-ext-btn-compact mj-provider-action-btn"
                         [class.mj-ext-btn-primary]="action.Tone === 'Primary'"
                         [class.mj-ext-btn-danger]="action.Tone === 'Destructive'"
                         [class.mj-secondary-action]="action.Tone === 'Secondary'"
+                        [attr.data-provider-key]="action.ProviderKey || null"
                         [attr.data-provider-action]="action.ActionKey"
-                        [disabled]="ExecutingProviderActionKey === action.ActionKey"
+                        [disabled]="ExecutingProviderActionKey === GetProviderQuickActionKey(action)"
                         (click)="OnExecuteProviderQuickAction(action)"
                       >
                         <i [class]="action.Icon" aria-hidden="true"></i>
@@ -3221,15 +3223,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private static readonly PENDING_INBOX_CLAIM_RETRY_MIN_DELAY_MS = 50; // Minimum retry backoff after a stale claim deadline
   private static readonly PENDING_INBOX_CLAIM_RETRY_SKEW_MS = 25; // Clock-skew buffer past the 60s stale claim deadline
   private static readonly RESOLVED_INBOX_TOMBSTONE_TTL_MS = 10 * 60_000; // 10m tombstone retention for explicit cross-panel undo/commit signals
-  private static readonly HERO_NATIVE_ACTION_KEYS: ReadonlySet<string> = new Set([
-    'log-note',
-    'save',
-    'attach',
-    'full-record',
-    'attach-org',
-    'full-org-record',
-    'inbox-save-private',
+  private static readonly HERO_NATIVE_ACTION_COMPOSITE_KEYS: ReadonlySet<string> = new Set([
+    BuildProviderQuickActionCompositeKey('linkedin-person', 'log-note'),
+    BuildProviderQuickActionCompositeKey('linkedin-person', 'save'),
+    BuildProviderQuickActionCompositeKey('linkedin-person', 'attach'),
+    BuildProviderQuickActionCompositeKey('linkedin-person', 'full-record'),
+    BuildProviderQuickActionCompositeKey('company-website-org', 'attach-org'),
+    BuildProviderQuickActionCompositeKey('company-website-org', 'full-org-record'),
+    BuildProviderQuickActionCompositeKey('inbox-capture', 'inbox-save-private'),
   ]);
+  private static readonly WEBMAIL_DEEP_LINK_HOSTS: ReadonlySet<string> = new Set([
+    'mail.google.com',
+    'outlook.office.com',
+    'outlook.live.com',
+    'outlook.office365.com',
+  ]);
+  private static readonly SAFE_WEBMAIL_ROUTE_FRAGMENT_PATTERN =
+    /^#(?:inbox|sent|drafts|all|starred|snoozed|imp|label\/|search\/|mail\/|category\/|folder\/)[a-zA-Z0-9/_-]*$/i;
   public ActiveTheme: SidePanelColorTheme = 'light';
   public UnderTheHoodEnabled = false;
   public ConnectedApps: ConnectedAppProviderItem[] = [];
@@ -3585,9 +3595,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     };
   }
 
+  public GetProviderQuickActionKey(action: ExtensionQuickAction): string {
+    return BuildProviderQuickActionCompositeKey(action.ProviderKey, action.ActionKey);
+  }
+
   public get VisibleProviderQuickActions(): ExtensionQuickAction[] {
     return this.ActiveProviderQuickActions.filter(
-      (action) => !ExtensionSidePanelRootComponent.HERO_NATIVE_ACTION_KEYS.has(action.ActionKey)
+      (action) =>
+        !ExtensionSidePanelRootComponent.HERO_NATIVE_ACTION_COMPOSITE_KEYS.has(
+          this.GetProviderQuickActionKey(action)
+        )
     );
   }
 
@@ -3654,6 +3671,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
   }
 
+  private isCurrentPageAuthOrMfaScreen(): boolean {
+    if (this.PageSnapshot?.IsAuthOrMfaScreen) {
+      return true;
+    }
+    const url = this.getCapturablePageUrl();
+    if (!url) {
+      return false;
+    }
+    return this.sensitivePageGuard.DetectAuthOrMfaScreen({
+      Url: url,
+      Title: this.PageSnapshot?.Title ?? '',
+      VisibleText: '',
+      HasPasswordInput: false,
+      HasOtpInput: false,
+    });
+  }
+
   public get HasCapturablePage(): boolean {
     if (this.isPerceptionSuppressed()) {
       return false;
@@ -3663,6 +3697,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return false;
     }
     if (this.sensitivePageGuard.IsDomainBlocked(url)) {
+      return false;
+    }
+    if (this.isCurrentPageAuthOrMfaScreen()) {
       return false;
     }
     return true;
@@ -3675,6 +3712,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const url = this.getCapturablePageUrl();
     if (url && this.sensitivePageGuard.IsDomainBlocked(url)) {
       return 'This site is restricted by privacy policy and cannot be saved to your Inbox.';
+    }
+    if (this.isCurrentPageAuthOrMfaScreen()) {
+      return 'Sign-in, password reset, and verification pages cannot be saved to your Inbox.';
     }
     return 'Open a webpage to save it to your Unified Inbox.';
   }
@@ -3697,7 +3737,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       const cleanPath = parsed.pathname.replace(/\/+$/, '') || '/';
       return `${parsed.origin.toLowerCase()}${cleanPath}`;
     } catch {
-      return trimmed.toLowerCase().replace(/\/+$/, '');
+      return trimmed.split('?')[0].split('#')[0].toLowerCase().replace(/\/+$/, '');
     }
   }
 
@@ -4520,6 +4560,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     const entityLabel = this.PageDossier?.DisplayName || this.ActiveHostLabel || 'Workspace';
+    const normalizedNotePageUrl = this.normalizePageUrlForNoteScope(
+      this.PageSnapshot?.Url || this.ActiveTabUrl
+    );
     const note: SidePanelRecentNote = {
       Id: `note-${Date.now()}`,
       CreatedAtLabel: 'Just now',
@@ -4528,7 +4571,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       EntityLabel: entityLabel,
       EntityName: this.PageDossier?.MatchedEntityName ?? null,
       RecordID: this.PageDossier?.MatchedRecordID ?? null,
-      PageUrl: this.PageSnapshot?.Url || this.ActiveTabUrl || undefined,
+      PageUrl: normalizedNotePageUrl || undefined,
     };
 
     this.IsSavingNote = true;
@@ -4730,10 +4773,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
    * throw or rejected promise and surfacing a user-friendly toast notification.
    */
   public async OnExecuteProviderQuickAction(action: ExtensionQuickAction): Promise<boolean> {
-    if (this.ExecutingProviderActionKey === action.ActionKey) {
+    const compositeKey = this.GetProviderQuickActionKey(action);
+    if (this.ExecutingProviderActionKey === compositeKey) {
       return false;
     }
-    this.ExecutingProviderActionKey = action.ActionKey;
+    this.ExecutingProviderActionKey = compositeKey;
     this.cdr.markForCheck();
     try {
       const execCtx = this.BuildProviderActionExecutionContext();
@@ -4744,7 +4788,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.showToast(`Action "${action.Label}" failed: ${msg}`);
       return false;
     } finally {
-      if (this.ExecutingProviderActionKey === action.ActionKey) {
+      if (this.ExecutingProviderActionKey === compositeKey) {
         this.ExecutingProviderActionKey = null;
       }
       this.cdr.markForCheck();
@@ -4866,10 +4910,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.activeUndoCaptureHandle = null;
     }
 
-    const snapshot: BrowserPageStateSnapshot =
+    const rawSnapshot: BrowserPageStateSnapshot =
       this.PageSnapshot && this.PageSnapshot.Url?.trim()
         ? this.PageSnapshot
         : this.buildFallbackPageSnapshot(capturableUrl);
+    const sanitizedSourceUrl = this.sanitizeInboxCaptureUrlForPrivacy(rawSnapshot.Url);
+    const snapshot: BrowserPageStateSnapshot = {
+      ...rawSnapshot,
+      Url: sanitizedSourceUrl,
+    };
     const requestedTarget = this.PendingInboxCaptureTarget;
     this.PendingInboxCaptureTarget = null;
     const matchForDraft: BraidedEntityContextMatch | null = requestedTarget
@@ -5010,7 +5059,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return;
       }
       const deduped = existing.filter((e) => e.Draft.CaptureID !== draft.CaptureID);
-      deduped.push({ UserID: userId, Draft: draft });
+      const sanitizedDraft: InboxCaptureDraft = {
+        ...draft,
+        SourceUrl: this.sanitizeInboxCaptureUrlForPrivacy(draft.SourceUrl),
+      };
+      deduped.push({ UserID: userId, Draft: sanitizedDraft });
       await this.writePendingInboxStateToArea(area, deduped);
     })
       .catch(() => {
@@ -5591,6 +5644,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return false;
     }
     try {
+      const safeSourceUrl = this.sanitizeInboxCaptureUrlForPrivacy(draft.SourceUrl);
       const notification = await provider.GetEntityObject<MJUserNotificationEntity>(
         'MJ: User Notifications',
         user
@@ -5603,7 +5657,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         draft.LinkedRecordDisplayName
           ? `Linked record: ${draft.LinkedRecordDisplayName}${draft.LinkedEntityName ? ` (${draft.LinkedEntityName})` : ''}`
           : null,
-        draft.SourceUrl,
+        safeSourceUrl,
       ]
         .filter((line): line is string => Boolean(line))
         .join('\n');
@@ -5614,7 +5668,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         Source: 'BrowserExtension',
         CaptureID: draft.CaptureID,
         Channel: draft.Channel,
-        SourceUrl: draft.SourceUrl,
+        SourceUrl: safeSourceUrl,
         VisibilityMode: draft.VisibilityMode,
         PayloadStrategy: draft.PayloadStrategy,
         LinkedEntityName: draft.LinkedEntityName,
@@ -6254,7 +6308,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       enabledKeys.push(...keysToUse);
     }
     const { Rules: dynamicRules, OverriddenProviderKeys } =
-      this.convertDynamicContextRulesToEngineRules();
+      this.convertDynamicContextRulesToEngineRules(enabledKeys);
     const effectiveEnabledKeys =
       OverriddenProviderKeys.size > 0
         ? enabledKeys.filter((k) => !OverriddenProviderKeys.has(k.toLowerCase()))
@@ -6266,7 +6320,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     });
   }
 
-  private convertDynamicContextRulesToEngineRules(): {
+  private convertDynamicContextRulesToEngineRules(
+    enabledProviderKeys: readonly string[]
+  ): {
     Rules: BrowserContextRuleSpec[];
     OverriddenProviderKeys: Set<string>;
   } {
@@ -6276,17 +6332,30 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
     const converted: BrowserContextRuleSpec[] = [];
     const contactsEnabled = this.IsConnectedAppEnabled('bizapps-common');
+    const enabledProviderKeySet = new Set(
+      enabledProviderKeys.map((k) => k.trim().toLowerCase()).filter(Boolean)
+    );
 
     for (const entry of this.dynamicContextRules) {
       if (entry.IsActive === false) {
         continue;
       }
       const ruleKey = (entry.Key || entry.RuleName || '').trim();
+      const ruleKeyLower = ruleKey.toLowerCase();
       const sourceAppLower = (entry.SourceApp || '').trim().toLowerCase();
+      const isCommonPersonKey = ruleKeyLower === 'common.person.linkedin';
+      const isCommonOrgKey = ruleKeyLower === 'common.organization.by-domain';
       const isCommonRule =
-        ruleKey.toLowerCase().startsWith('common.') ||
+        ruleKeyLower.startsWith('common.') ||
         sourceAppLower === '@mj-biz-apps/common' ||
         sourceAppLower === 'bizapps-common';
+
+      if (isCommonPersonKey && !enabledProviderKeySet.has('linkedin-person')) {
+        continue;
+      }
+      if (isCommonOrgKey && !enabledProviderKeySet.has('company-website-org')) {
+        continue;
+      }
       if (isCommonRule && !contactsEnabled) {
         continue;
       }
@@ -6298,21 +6367,30 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
       const isDefaultCommonPeople = targetEntity.toLowerCase() === 'mj_bizapps_common: people';
       const isDefaultCommonOrg = targetEntity.toLowerCase() === 'mj_bizapps_common: organizations';
-      const filterTemplate = (entry.EntityResolution?.FilterTemplate || '').trim();
-      if (
-        (isDefaultCommonPeople && /\bLinkedInURL\b/i.test(filterTemplate)) ||
-        (isDefaultCommonOrg && /\bDomain\b/i.test(filterTemplate))
-      ) {
-        // Built-in F-1 schema-verified providers already handle MJ_BizApps_Common: People & Organizations
+      if (isCommonRule && isDefaultCommonPeople && !enabledProviderKeySet.has('linkedin-person')) {
+        continue;
+      }
+      if (isCommonRule && isDefaultCommonOrg && !enabledProviderKeySet.has('company-website-org')) {
         continue;
       }
 
-      const defaultPatterns =
-        ruleKey === 'common.person.linkedin'
-          ? ['*://*.linkedin.com/in/*']
-          : ruleKey === 'common.organization.by-domain'
-            ? ['*://*/*']
-            : ['*://*/*'];
+      const filterTemplate = (entry.EntityResolution?.FilterTemplate || '').trim();
+      if (
+        (isCommonPersonKey && isDefaultCommonPeople) ||
+        (isCommonOrgKey && isDefaultCommonOrg) ||
+        (isDefaultCommonPeople && /\bLinkedInURL\b/i.test(filterTemplate)) ||
+        (isDefaultCommonOrg && /\bDomain\b/i.test(filterTemplate))
+      ) {
+        // Built-in schema-verified providers already handle MJ_BizApps_Common: People & Organizations
+        // with exact signal verification, unique-match enforcement, and multi-tenant/webmail exclusions.
+        continue;
+      }
+
+      const defaultPatterns = isCommonPersonKey
+        ? ['*://*.linkedin.com/in/*']
+        : isCommonOrgKey
+          ? ['*://*/*']
+          : ['*://*/*'];
       const includePatterns =
         entry.UrlMatch?.IncludePatterns && entry.UrlMatch.IncludePatterns.length > 0
           ? entry.UrlMatch.IncludePatterns
@@ -6321,12 +6399,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
       const resolvedFilter =
         filterTemplate ||
-        (ruleKey === 'common.person.linkedin'
+        (isCommonPersonKey
           ? "DisplayName = '{{DisplayName}}'"
           : "Website LIKE '%{{HostnameRoot}}%'");
       const signals = this.convertDynamicRuleSignals(entry, ruleKey);
-      const isCustomPersonOverride = ruleKey === 'common.person.linkedin' && !isDefaultCommonPeople;
-      const isCustomOrgOverride = ruleKey === 'common.organization.by-domain' && !isDefaultCommonOrg;
+      const isCustomPersonOverride = isCommonPersonKey && !isDefaultCommonPeople;
+      const isCustomOrgOverride = isCommonOrgKey && !isDefaultCommonOrg;
       if (isCustomPersonOverride) {
         overriddenProviderKeys.add('linkedin-person');
       }
@@ -6351,7 +6429,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           MaxRows: entry.EntityResolution?.MaxRows,
           CustomExtractorClass:
             entry.Extractor?.DriverClass ||
-            (ruleKey === 'common.person.linkedin' ? 'LinkedInPageExtractor' : 'StandardPageExtractor'),
+            (isCommonPersonKey ? 'LinkedInPageExtractor' : 'StandardPageExtractor'),
           AllowCreateIfUnmatched: true,
           Priority: effectivePriority,
         });
@@ -7559,6 +7637,39 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return `${parsed.origin}${parsed.pathname}`;
       }
       return trimmed;
+    } catch {
+      return trimmed.split('?')[0].split('#')[0];
+    }
+  }
+
+  /**
+   * Sanitizes a Unified Inbox capture `SourceUrl` before durable persistence (`chrome.storage`
+   * or `MJ: User Notifications`). Under `EphemeralPayload` privacy mode, query strings and
+   * fragments are stripped except for safe mail-route fragments on Gmail/Outlook webmail hosts.
+   */
+  private sanitizeInboxCaptureUrlForPrivacy(rawUrl: string | null | undefined): string {
+    const trimmed = (rawUrl ?? '').trim();
+    if (!trimmed) {
+      return '';
+    }
+    if (this.RunPrivacyMode !== 'EphemeralPayload') {
+      return trimmed;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+        return trimmed;
+      }
+      const base = `${parsed.origin}${parsed.pathname}`;
+      const hostnameLower = parsed.hostname.toLowerCase();
+      if (
+        ExtensionSidePanelRootComponent.WEBMAIL_DEEP_LINK_HOSTS.has(hostnameLower) &&
+        parsed.hash &&
+        ExtensionSidePanelRootComponent.SAFE_WEBMAIL_ROUTE_FRAGMENT_PATTERN.test(parsed.hash)
+      ) {
+        return `${base}${parsed.hash}`;
+      }
+      return base;
     } catch {
       return trimmed.split('?')[0].split('#')[0];
     }

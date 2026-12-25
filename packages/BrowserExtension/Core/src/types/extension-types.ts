@@ -579,6 +579,8 @@ export interface BrowserEntityFacetSpec {
     FacetEntityName: string;
     ForeignKeyField: string;
     ExtraFilter?: string;
+    /** Optional client-side row filter applied after Stage 2 RunViews (defense-in-depth alongside ExtraFilter). */
+    RowFilter?: (row: Record<string, unknown>) => boolean;
     OrderBy?: string;
     MaxRecords?: number;
     /** Optional owning context provider key (e.g. `'bizapps-sales'`). */
