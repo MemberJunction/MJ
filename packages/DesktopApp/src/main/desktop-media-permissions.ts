@@ -55,8 +55,28 @@ export const DEFAULT_EXCLUDED_CAPTURE_WINDOW_TITLES: readonly string[] = Object.
     'MemberJunction Quick Chat & Voice',
     'MemberJunction Tray',
     'MemberJunction Realtime Mini-Bar',
+    'MemberJunction Desktop Control Indicator',
+    'MemberJunction Desktop Control HUD',
+    'MemberJunction Desktop Control Request',
     'Share your screen',
+    'Desktop Control Request',
 ]);
+
+/** Builds the transient overlay exclusion list dynamically for the active white-label brand name. */
+export function BuildExcludedCaptureWindowTitles(appName?: string): readonly string[] {
+    const trimmed = typeof appName === 'string' ? appName.trim() : '';
+    if (!trimmed) {
+        return DEFAULT_EXCLUDED_CAPTURE_WINDOW_TITLES;
+    }
+    const titles = new Set<string>(DEFAULT_EXCLUDED_CAPTURE_WINDOW_TITLES);
+    titles.add(`${trimmed} Quick Chat & Voice`);
+    titles.add(`${trimmed} Tray`);
+    titles.add(`${trimmed} Realtime Mini-Bar`);
+    titles.add(`${trimmed} Desktop Control Indicator`);
+    titles.add(`${trimmed} Desktop Control HUD`);
+    titles.add(`${trimmed} Desktop Control Request`);
+    return Object.freeze(Array.from(titles));
+}
 
 /** Snapshot of OS-level media permission states across microphone, camera, and screen recording. */
 export interface DesktopAllMediaPermissionsSnapshot {

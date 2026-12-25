@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>MemberJunction Desktop — Offline</title>
+  <title>Offline — Workspace Unavailable</title>
   <link rel="stylesheet" href="app://mj-libs/ui/tokens.css" />
   <link rel="stylesheet" href="app://mj-libs/ui/primitives.css" />
   <style>
@@ -117,7 +117,7 @@
 </head>
 <body>
   <header class="offline-titlebar">
-    <span class="offline-title">MemberJunction Desktop</span>
+    <span id="offline-brand-title" class="offline-title" data-testid="offline-brand-title">Desktop Workspace</span>
     <div class="offline-titlebar-actions">
       <button id="offline-theme-btn" type="button" class="offline-btn" data-testid="offline-theme-toggle">Theme</button>
     </div>
@@ -125,9 +125,9 @@
   <main class="offline-container">
     <section class="offline-card" role="status" aria-live="polite" data-testid="offline-shell-card">
       <span class="offline-badge">Offline Mode</span>
-      <h1 class="offline-heading">Cannot reach your MemberJunction server</h1>
+      <h1 id="offline-heading" class="offline-heading" data-testid="offline-heading">Cannot reach your server</h1>
       <p class="offline-copy">
-        Your network connection or configured MJAPI endpoint is currently unreachable.
+        Your network connection or configured server endpoint is currently unreachable.
         Your local encrypted session remains protected in the OS keychain while offline.
       </p>
       <div id="offline-diagnostics" class="offline-status" data-testid="offline-diagnostics">

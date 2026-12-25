@@ -97,7 +97,9 @@ export interface DesktopRealtimeMiniBarControllerOptions {
     readonly ScreenHost: ElectronScreenHost;
     readonly PreloadScriptPath?: string;
     readonly MiniBarUrl?: string;
-    /** Whether opt-in desktop control is enabled for this brand build (default `true`). */
+    /** Active brand display name used to title the floating mini-bar window and seed companion summary. */
+    readonly AppName?: string;
+    /** Whether opt-in desktop control is enabled for this brand build (Decision D1 default: `false`). */
     readonly DesktopControlEnabled?: boolean;
     readonly OnStateChanged?: (state: RealtimeMiniBarState) => void;
     readonly OnAction?: (action: RealtimeMiniBarActionType) => Promise<void> | void;
@@ -114,7 +116,7 @@ export function CreateInitialRealtimeMiniBarState(): RealtimeMiniBarState {
         ScreenShareEnabled: false,
         AudioLevel: 0,
         DesktopControlActive: false,
-        DesktopControlAvailable: true,
+        DesktopControlAvailable: false,
     };
 }
 
@@ -211,6 +213,7 @@ export class DesktopRealtimeMiniBarController {
     private readonly screenHost: ElectronScreenHost;
     private readonly preloadScriptPath?: string;
     private readonly miniBarUrl: string;
+    private readonly appName: string;
     private readonly desktopControlEnabled: boolean;
     private readonly onStateChanged?: (state: RealtimeMiniBarState) => void;
     private readonly onAction?: (action: RealtimeMiniBarActionType) => Promise<void> | void;
@@ -225,15 +228,20 @@ export class DesktopRealtimeMiniBarController {
         this.screenHost = options.ScreenHost;
         this.preloadScriptPath = options.PreloadScriptPath;
         this.miniBarUrl = options.MiniBarUrl ?? DEFAULT_MINI_BAR_URL;
-        this.desktopControlEnabled = options.DesktopControlEnabled !== false;
+        this.appName = options.AppName?.trim() || 'MemberJunction';
+        this.desktopControlEnabled = options.DesktopControlEnabled === true;
         this.onStateChanged = options.OnStateChanged;
         this.onAction = options.OnAction;
         this.onExpandMainWindow = options.OnExpandMainWindow;
-        if (!this.desktopControlEnabled) {
-            this.state = {
-                ...this.state,
-                DesktopControlAvailable: false,
-                DesktopControlActive: false,
+        this.state = {
+            ...this.state,
+            DesktopControlAvailable: this.desktopControlEnabled,
+            DesktopControlActive: false,
+        };
+        if (options.AppName?.trim()) {
+            this.summary = {
+                ...this.summary,
+                BrandDisplayName: this.appName,
             };
         }
     }
@@ -427,7 +435,7 @@ export class DesktopRealtimeMiniBarController {
         }
         const bounds = this.computeDefaultBounds();
         const win = this.windowFactory.CreateWindow({
-            Title: 'MemberJunction Realtime Mini-Bar',
+            Title: `${this.appName} Realtime Mini-Bar`,
             Width: bounds.Width,
             Height: bounds.Height,
             X: bounds.X,

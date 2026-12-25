@@ -124,6 +124,7 @@ export type DesktopWindowSurfaceMode =
                   [Logos]="state.EffectiveLogos"
                   [Theme]="state.Theme"
                   [DisplayName]="GetBrandTitle(state)"
+                  [BrandSlug]="state.BrandConfig?.slug ?? null"
                   Size="sm"
                 ></mj-desktop-brand-logo>
                 <span class="mj-desk-header-title" data-testid="desktop-app-title">
@@ -304,6 +305,7 @@ export type DesktopWindowSurfaceMode =
                         [Logos]="state.EffectiveLogos"
                         [Theme]="state.Theme"
                         [DisplayName]="GetBrandTitle(state)"
+                        [BrandSlug]="state.BrandConfig?.slug ?? null"
                         Size="lg"
                       ></mj-desktop-brand-logo>
                       <div class="mj-desk-connected-copy">
@@ -807,7 +809,7 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
       state.EffectiveDisplayName?.trim() ||
       state.BrandConfig?.productName?.trim() ||
       state.BrandConfig?.displayName?.trim() ||
-      'MemberJunction Desktop'
+      'Desktop Workspace'
     );
   }
 

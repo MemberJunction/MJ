@@ -29,6 +29,7 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
             [Logos]="State.EffectiveLogos"
             [Theme]="State.Theme"
             [DisplayName]="State.EffectiveDisplayName"
+            [BrandSlug]="State.BrandConfig?.slug ?? null"
             Size="lg"
           ></mj-desktop-brand-logo>
           <span class="mj-hu-eyebrow">{{ State.EffectiveDisplayName }}</span>

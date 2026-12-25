@@ -1342,6 +1342,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             KeyPress: async () => undefined,
         };
         const controlManager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: stubInputBackend,
             WindowFactory: h.WindowFactory,
@@ -1362,6 +1363,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             MiniBarController: h.MiniBarController,
             MediaPermissionsManager: h.MediaPermissionsManager,
             ControlManager: controlManager,
+            DesktopControlEnabled: true,
         });
 
         try {
@@ -2019,6 +2021,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             KeyPress: async () => undefined,
         };
         const controlManager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: stubInputBackend,
             WindowFactory: h.WindowFactory,
@@ -2065,6 +2068,7 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
             MiniBarController: h.MiniBarController,
             MediaPermissionsManager: h.MediaPermissionsManager,
             ControlManager: controlManager,
+            DesktopControlEnabled: true,
             GetConsentWindow: () => standaloneConsentWin,
             GetStandaloneScreenPickerWindowId: () => standalonePickerWin.Id,
         });

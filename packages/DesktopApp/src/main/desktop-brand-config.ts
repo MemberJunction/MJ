@@ -10,7 +10,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { IsLoopbackHttpUrl } from '../preload/desktop-preload-bridge.js';
-import { IsSafeDesktopLogoUrl } from './desktop-runtime-policy.js';
+import {
+    DEFAULT_DESKTOP_CONTROL_ENABLED,
+    IsSafeDesktopLogoUrl,
+} from './desktop-runtime-policy.js';
 
 /** Default brand-neutral desktop runtime identity constants. */
 export const DEFAULT_DESKTOP_BRAND_SLUG = 'memberjunction';
@@ -135,6 +138,8 @@ export interface DesktopSafeRuntimeBrandConfig {
     // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
     readonly links?: DesktopRuntimeBrandLinks;
     // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly allowDevAuth?: boolean;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
     readonly openApps: readonly DesktopRuntimeOpenAppEntry[];
 }
 
@@ -193,6 +198,22 @@ function readValidHttpUrl(value: unknown): string | undefined {
     try {
         const parsed = new URL(str);
         return parsed.protocol === 'http:' || parsed.protocol === 'https:' ? str : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function readSafeUpdateFeedUrl(value: unknown): string | undefined {
+    const str = readNonEmptyString(value);
+    if (!str || CONTROL_OR_WHITESPACE_REGEX.test(str) || rawAuthorityContainsCredentials(str)) {
+        return undefined;
+    }
+    try {
+        const parsed = new URL(str);
+        if (parsed.username !== '' || parsed.password !== '' || !parsed.hostname) {
+            return undefined;
+        }
+        return parsed.protocol === 'https:' || IsLoopbackHttpUrl(parsed) ? str : undefined;
     } catch {
         return undefined;
     }
@@ -448,7 +469,9 @@ export function SanitizeDesktopRuntimeBrandConfig(raw: unknown): DesktopSafeRunt
         capabilities: {
             tabs: tabs.length > 0 ? tabs : ['home', 'chats', 'apps', 'you'],
             desktopControlEnabled:
-                typeof capsRaw['desktopControlEnabled'] === 'boolean' ? capsRaw['desktopControlEnabled'] : false,
+                typeof capsRaw['desktopControlEnabled'] === 'boolean'
+                    ? capsRaw['desktopControlEnabled']
+                    : DEFAULT_DESKTOP_CONTROL_ENABLED,
             realtimeVoiceEnabled:
                 typeof capsRaw['realtimeVoiceEnabled'] === 'boolean' ? capsRaw['realtimeVoiceEnabled'] : true,
         },
@@ -498,7 +521,7 @@ export function ResolveDesktopRuntimeBrandBundle(options: {
     };
 
     const rawUpdates = isRecord(parsedRaw) && isRecord(parsedRaw['updates']) ? parsedRaw['updates'] : {};
-    const updateFeedUrl = readValidHttpUrl(rawUpdates['desktopFeedUrl']);
+    const updateFeedUrl = readSafeUpdateFeedUrl(rawUpdates['desktopFeedUrl']);
     const updateChannel = readNonEmptyString(rawUpdates['desktopChannel']);
 
     return {

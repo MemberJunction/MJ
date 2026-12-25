@@ -17,6 +17,7 @@ import type {
 import {
     AssertTrustedShellFrame,
     DesktopSecurityError,
+    ParsePreloadAllowDevAuth,
     ParsePreloadAllowedOrigins,
     RegisterDesktopPreloadBridge,
     type DesktopPreloadBridgeApi,
@@ -66,6 +67,7 @@ export interface BootstrapElectronPreloadOptions {
     readonly FrameContext?: PreloadFrameContext;
     readonly Platform?: DesktopPlatform;
     readonly AllowedOrigins?: ReadonlySet<string>;
+    readonly AllowDevAuth?: boolean;
     readonly Argv?: readonly string[];
 }
 
@@ -177,10 +179,12 @@ export function BootstrapElectronPreloadSync(
 ): DesktopPreloadBridgeApi {
     const frameContext = options.FrameContext ?? ResolvePreloadFrameContext();
     const platform = ResolvePreloadPlatform(options.Platform);
+    const argv = options.Argv ?? readPreloadProcessArgv();
     const allowedOrigins = ResolvePreloadAllowedOrigins({
         AllowedOrigins: options.AllowedOrigins,
-        Argv: options.Argv,
+        Argv: argv,
     });
+    const allowDevAuth = options.AllowDevAuth ?? ParsePreloadAllowDevAuth(argv);
 
     // Fail closed prior to resolving or binding any Electron preload APIs.
     AssertTrustedShellFrame(frameContext, allowedOrigins);
@@ -192,6 +196,7 @@ export function BootstrapElectronPreloadSync(
         Platform: platform,
         FrameContext: frameContext,
         AllowedOrigins: allowedOrigins,
+        AllowDevAuth: allowDevAuth,
     });
 }
 
@@ -207,10 +212,12 @@ export async function BootstrapElectronPreload(
     }
     const frameContext = options.FrameContext ?? ResolvePreloadFrameContext();
     const platform = ResolvePreloadPlatform(options.Platform);
+    const argv = options.Argv ?? readPreloadProcessArgv();
     const allowedOrigins = ResolvePreloadAllowedOrigins({
         AllowedOrigins: options.AllowedOrigins,
-        Argv: options.Argv,
+        Argv: argv,
     });
+    const allowDevAuth = options.AllowDevAuth ?? ParsePreloadAllowDevAuth(argv);
 
     // Fail closed prior to resolving or binding any Electron preload APIs.
     AssertTrustedShellFrame(frameContext, allowedOrigins);
@@ -222,6 +229,7 @@ export async function BootstrapElectronPreload(
         Platform: platform,
         FrameContext: frameContext,
         AllowedOrigins: allowedOrigins,
+        AllowDevAuth: allowDevAuth,
     });
 }
 

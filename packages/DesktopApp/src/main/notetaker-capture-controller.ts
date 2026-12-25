@@ -94,6 +94,10 @@ export interface DesktopNotetakerControllerOptions {
     readonly PinnedWidgetsManager: PinnedDesktopWidgetsManager;
     readonly ShortcutHost: ElectronGlobalShortcutHost;
     readonly NotificationManager: DesktopNotificationManager;
+    /** Active brand display name used in tray tooltips. */
+    readonly AppName?: string;
+    /** Active custom URL scheme used in actionable meeting notifications (default `'mj'`). */
+    readonly ProtocolScheme?: string;
     readonly HudShortcutAccelerator?: string;
     readonly HudDefaultBounds?: DisplayBounds;
     readonly OnUploadShard: (event: DesktopAudioShardEvent) => Promise<void> | void;
@@ -112,6 +116,8 @@ export class DesktopNotetakerController {
     private readonly pinnedWidgets: PinnedDesktopWidgetsManager;
     private readonly shortcutHost: ElectronGlobalShortcutHost;
     private readonly notifications: DesktopNotificationManager;
+    private readonly appName: string;
+    private readonly protocolScheme: string;
     private readonly hudShortcut: string;
     private readonly hudBounds: DisplayBounds;
     private readonly onUploadShard: DesktopNotetakerControllerOptions['OnUploadShard'];
@@ -145,6 +151,8 @@ export class DesktopNotetakerController {
         this.pinnedWidgets = options.PinnedWidgetsManager;
         this.shortcutHost = options.ShortcutHost;
         this.notifications = options.NotificationManager;
+        this.appName = options.AppName?.trim() || 'MemberJunction';
+        this.protocolScheme = options.ProtocolScheme?.trim().toLowerCase() || 'mj';
         this.hudShortcut = options.HudShortcutAccelerator ?? DEFAULT_NOTETAKER_HUD_SHORTCUT;
         this.hudBounds = options.HudDefaultBounds ?? { X: 80, Y: 80, Width: 360, Height: 460 };
         this.onUploadShard = options.OnUploadShard;
@@ -407,16 +415,17 @@ export class DesktopNotetakerController {
      * *Start Notes* (`mj://notetaker/<calendarEventLinkId>`) or *Dismiss*.
      */
     public NotifyMeetingStarting(meeting: DesktopUpcomingMeetingOption): boolean {
+        const deepLink = `${this.protocolScheme}://notetaker/${encodeURIComponent(meeting.CalendarEventLinkId)}`;
         const res = this.notifications.ShowNotification({
             Title: `Meeting starting: ${meeting.Title}`,
             Body: 'Start private notes with mandatory disclosure confirmation?',
             Tag: `notetaker-meeting-${meeting.CalendarEventLinkId}`,
-            ClickDeepLinkUrl: `mj://notetaker/${encodeURIComponent(meeting.CalendarEventLinkId)}`,
+            ClickDeepLinkUrl: deepLink,
             Actions: [
                 {
                     Label: 'Start Notes',
                     ActionId: 'notetaker:start',
-                    DeepLinkUrl: `mj://notetaker/${encodeURIComponent(meeting.CalendarEventLinkId)}`,
+                    DeepLinkUrl: deepLink,
                 },
                 {
                     Label: 'Dismiss',
@@ -446,7 +455,7 @@ export class DesktopNotetakerController {
     private syncTrayIndicator(): void {
         if (this.status === 'idle') {
             this.trayHost.SetTitle?.('');
-            this.trayHost.SetToolTip('MemberJunction — Notetaker Idle');
+            this.trayHost.SetToolTip(`${this.appName} — Notetaker Idle`);
             return;
         }
         const elapsedSec = Math.floor(this.computeElapsedMs() / 1000);
@@ -454,7 +463,7 @@ export class DesktopNotetakerController {
         const ss = String(elapsedSec % 60).padStart(2, '0');
         const prefix = this.status === 'paused' ? '⏸' : '●';
         this.trayHost.SetTitle?.(`${prefix} ${mm}:${ss}`);
-        this.trayHost.SetToolTip(`MemberJunction Notetaker (${this.status}): ${this.title ?? 'Recording'} — ${mm}:${ss}`);
+        this.trayHost.SetToolTip(`${this.appName} Notetaker (${this.status}): ${this.title ?? 'Recording'} — ${mm}:${ss}`);
     }
 
     private emitState(): void {

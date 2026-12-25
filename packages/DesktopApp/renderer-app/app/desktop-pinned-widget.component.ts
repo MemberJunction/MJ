@@ -1,3 +1,4 @@
+import { AsyncPipe } from '@angular/common';
 import { ChangeDetectionStrategy, Component, Input, inject } from '@angular/core';
 import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
 
@@ -8,6 +9,7 @@ import { DesktopCompanionBridgeService } from './desktop-companion-bridge.servic
 @Component({
   selector: 'mj-desktop-pinned-widget',
   standalone: true,
+  imports: [AsyncPipe],
   changeDetection: ChangeDetectionStrategy.OnPush,
   template: `
     <div class="mj-pw-shell" data-testid="desktop-pinned-widget">
@@ -38,7 +40,9 @@ import { DesktopCompanionBridgeService } from './desktop-companion-bridge.servic
         </header>
         <div class="mj-pw-body">
           <span class="mj-pw-badge">Desktop Widget</span>
-          <p class="mj-pw-hint">Pinned to your desktop workspace via MemberJunction Desktop.</p>
+          <p class="mj-pw-hint">
+            Pinned to your desktop workspace via {{ (Summary$ | async)?.BrandDisplayName || 'Desktop Workspace' }}.
+          </p>
         </div>
       </div>
     </div>
@@ -157,6 +161,7 @@ import { DesktopCompanionBridgeService } from './desktop-companion-bridge.servic
 })
 export class DesktopPinnedWidgetComponent {
   private readonly companion = inject(DesktopCompanionBridgeService);
+  public readonly Summary$ = this.companion.CompanionSummary$;
 
   @Input() public PlacementId: string | null = null;
 

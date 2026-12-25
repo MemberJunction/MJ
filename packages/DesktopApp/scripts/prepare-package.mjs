@@ -340,14 +340,25 @@ export function PrepareDesktopPackageStage(options = {}) {
     CopyRuntimePackageTree('electron-updater', root, join(outDir, 'node_modules'), visited);
 
     // 5. Write minimal runtime package.json for electron-builder
+    const brandDesktop = loadedBrand?.payload?.identity?.desktop ?? {};
+    const brandLinks = loadedBrand?.payload?.links ?? safeBrandRuntime.links ?? {};
     const runtimePkg = {
         name:
             env.MJ_DESKTOP_PACKAGE_NAME?.trim() ||
             (loadedBrand ? safeBrandRuntime.slug : 'memberjunction-desktop'),
         version: env.MJ_DESKTOP_VERSION?.trim() || sourcePkg.version,
-        description: sourcePkg.description,
-        homepage: env.MJ_DESKTOP_HOMEPAGE?.trim() || sourcePkg.homepage || 'https://memberjunction.org',
-        author: env.MJ_DESKTOP_AUTHOR?.trim() || 'MemberJunction',
+        description:
+            env.MJ_DESKTOP_DESCRIPTION?.trim() ||
+            (loadedBrand ? `${safeBrandRuntime.productName} Desktop Application` : sourcePkg.description),
+        homepage:
+            env.MJ_DESKTOP_HOMEPAGE?.trim() ||
+            brandLinks.homepageUrl?.trim() ||
+            brandLinks.supportUrl?.trim() ||
+            (loadedBrand ? undefined : sourcePkg.homepage || 'https://memberjunction.org'),
+        author:
+            env.MJ_DESKTOP_AUTHOR?.trim() ||
+            brandDesktop.maintainer?.trim() ||
+            (loadedBrand ? safeBrandRuntime.displayName : 'MemberJunction'),
         license: sourcePkg.license || 'BUSL-1.1',
         type: 'module',
         main: 'dist/main/electron-main.js',
@@ -355,6 +366,9 @@ export function PrepareDesktopPackageStage(options = {}) {
             'electron-updater': sourcePkg.dependencies['electron-updater'],
         },
     };
+    if (runtimePkg.homepage === undefined) {
+        delete runtimePkg.homepage;
+    }
     writeFileSync(join(outDir, 'package.json'), `${JSON.stringify(runtimePkg, null, 2)}\n`, 'utf8');
 
     console.log(

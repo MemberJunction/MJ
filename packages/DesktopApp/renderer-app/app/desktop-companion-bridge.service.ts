@@ -45,7 +45,7 @@ const INITIAL_MINIBAR_STATE: RealtimeMiniBarState = {
   ScreenShareEnabled: false,
   AudioLevel: 0,
   DesktopControlActive: false,
-  DesktopControlAvailable: true,
+  DesktopControlAvailable: false,
 };
 
 const INITIAL_SUMMARY_STATE: DesktopCompanionSummaryState = {
@@ -495,7 +495,7 @@ function parseMiniBarState(raw: JsonObject): RealtimeMiniBarState {
     ...(typeof activeSpeaker === 'string' ? { ActiveSpeakerName: activeSpeaker } : {}),
     AudioLevel: typeof audioLevel === 'number' && Number.isFinite(audioLevel) ? audioLevel : 0,
     DesktopControlActive: Reflect.get(raw, 'DesktopControlActive') === true,
-    DesktopControlAvailable: Reflect.get(raw, 'DesktopControlAvailable') !== false,
+    DesktopControlAvailable: Reflect.get(raw, 'DesktopControlAvailable') === true,
     ...(typeof startedAt === 'number' && Number.isFinite(startedAt) ? { StartedAtEpochMs: startedAt } : {}),
   };
 }

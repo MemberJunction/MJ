@@ -500,6 +500,13 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
         brandDesktop.maintainer ??
         'MemberJunction <maintainers@memberjunction.org>'
     ).trim();
+    const safeRuntimeForPolicy = BuildSafeDesktopBrandRuntimeConfig(loadedBrand);
+    const desktopControlEnabled =
+        options.desktopControlEnabled === true ||
+        (options.desktopControlEnabled !== false &&
+            (env.MJ_DESKTOP_CONTROL_ENABLED === '1' ||
+                (env.MJ_DESKTOP_CONTROL_ENABLED !== '0' &&
+                    safeRuntimeForPolicy.capabilities.desktopControlEnabled === true)));
     const macArches = ParseMacTargetArches(options.macArch ?? env.MJ_DESKTOP_MAC_ARCH);
     const azureSignOptions = BuildWindowsAzureSignOptions(env);
     const publish = BuildDesktopPublishConfig(options, env, loadedBrand);
@@ -507,6 +514,11 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
     const appDir = options.appDir ?? resolve(here, '.package-stage');
     const buildResourcesDir = options.buildResourcesDir ?? resolve(here, 'build');
     const outputDir = options.outputDir ?? resolve(here, 'release');
+
+    const macEntitlementsPath = resolve(
+        buildResourcesDir,
+        desktopControlEnabled ? 'entitlements.mac.desktop-control.plist' : 'entitlements.mac.plist'
+    );
 
     const brandBaseDir = loadedBrand?.baseDir ?? here;
     const macIconPath =
@@ -551,7 +563,7 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
             icon: macIconPath,
             hardenedRuntime: true,
             gatekeeperAssess: false,
-            entitlements: resolve(buildResourcesDir, 'entitlements.mac.plist'),
+            entitlements: macEntitlementsPath,
             entitlementsInherit: resolve(buildResourcesDir, 'entitlements.mac.inherit.plist'),
             notarize: false, // Handled cleanly by our env-gated build/notarize.mjs afterSign hook
             // DesktopApp ships zero native `.node` addons inside app.asar, so x64 and arm64 ASARs
@@ -567,7 +579,11 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
                 NSMicrophoneUsageDescription: `${productName} uses your microphone for realtime voice conversations and meeting audio.`,
                 NSCameraUsageDescription: `${productName} uses your camera for realtime video conversations and meetings.`,
                 NSScreenCaptureUsageDescription: `${productName} uses screen recording only when you explicitly share a screen or window.`,
-                NSAppleEventsUsageDescription: `${productName} uses automation events only when you explicitly grant a time-boxed desktop control lease.`,
+                ...(desktopControlEnabled
+                    ? {
+                          NSAppleEventsUsageDescription: `${productName} uses automation events only when you explicitly grant a time-boxed desktop control lease.`,
+                      }
+                    : {}),
             },
         },
         dmg: {

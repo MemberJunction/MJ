@@ -77,10 +77,13 @@ export interface DesktopTrayControllerOptions {
     readonly TrayHost: ElectronTrayHost;
     readonly WindowFactory: ElectronBrowserWindowFactory;
     readonly ScreenHost: ElectronScreenHost;
+    /** Active brand display name used in tray tooltip, context menu labels, and popover window title. */
+    readonly AppName?: string;
     readonly PreloadScriptPath?: string;
     readonly PopoverUrl?: string;
     readonly Widgets?: readonly TrayWidgetPlacement[];
     readonly OnOpenMainShell?: () => void;
+    readonly OnOpenInbox?: () => void;
     readonly OnQuickSummon?: () => void;
     readonly OnStartVoiceCall?: () => void;
     readonly OnQuitApp?: () => void;
@@ -174,10 +177,12 @@ export class DesktopTrayController {
     private readonly trayHost: ElectronTrayHost;
     private readonly windowFactory: ElectronBrowserWindowFactory;
     private readonly screenHost: ElectronScreenHost;
+    private readonly appName: string;
     private readonly preloadScriptPath?: string;
     private readonly popoverUrl: string;
     private readonly widgets: TrayWidgetPlacement[];
     private readonly onOpenMainShell?: () => void;
+    private readonly onOpenInbox?: () => void;
     private readonly onQuickSummon?: () => void;
     private readonly onStartVoiceCall?: () => void;
     private readonly onQuitApp?: () => void;
@@ -190,10 +195,12 @@ export class DesktopTrayController {
         this.trayHost = options.TrayHost;
         this.windowFactory = options.WindowFactory;
         this.screenHost = options.ScreenHost;
+        this.appName = options.AppName?.trim() || 'MemberJunction';
         this.preloadScriptPath = options.PreloadScriptPath;
         this.popoverUrl = options.PopoverUrl ?? 'app://mj-shell/tray.html';
         this.widgets = [...(options.Widgets ?? DEFAULT_TRAY_WIDGET_PLACEMENTS)];
         this.onOpenMainShell = options.OnOpenMainShell;
+        this.onOpenInbox = options.OnOpenInbox;
         this.onQuickSummon = options.OnQuickSummon;
         this.onStartVoiceCall = options.OnStartVoiceCall;
         this.onQuitApp = options.OnQuitApp;
@@ -217,7 +224,7 @@ export class DesktopTrayController {
 
     /** Initializes the OS tray tooltip, context menu, and click-to-toggle handler. */
     public Initialize(): void {
-        this.trayHost.SetToolTip('MemberJunction');
+        this.trayHost.SetToolTip(this.appName);
         const menuItems: ElectronTrayMenuItem[] = [
             ...(this.onStartVoiceCall
                 ? [
@@ -237,6 +244,15 @@ export class DesktopTrayController {
                       },
                   ]
                 : []),
+            ...(this.onOpenInbox
+                ? [
+                      {
+                          Id: 'tray-open-inbox',
+                          Label: 'Open Inbox',
+                          OnClick: () => this.onOpenInbox?.(),
+                      },
+                  ]
+                : []),
             {
                 Id: 'tray-toggle-popover',
                 Label: 'Open Companion Popover',
@@ -244,7 +260,7 @@ export class DesktopTrayController {
             },
             {
                 Id: 'tray-open-main',
-                Label: 'Open MemberJunction Window',
+                Label: `Open ${this.appName} Window`,
                 OnClick: () => this.onOpenMainShell?.(),
             },
             ...(this.onQuitApp
@@ -252,7 +268,7 @@ export class DesktopTrayController {
                       { Id: 'tray-sep-quit', Label: '', Type: 'separator' as const },
                       {
                           Id: 'tray-quit',
-                          Label: 'Quit MemberJunction',
+                          Label: `Quit ${this.appName}`,
                           OnClick: () => this.onQuitApp?.(),
                       },
                   ]
@@ -283,7 +299,7 @@ export class DesktopTrayController {
 
         if (!this.popoverWindow || this.popoverWindow.IsDestroyed()) {
             this.popoverWindow = this.windowFactory.CreateWindow({
-                Title: 'MemberJunction Tray',
+                Title: `${this.appName} Tray`,
                 Width: targetBounds.Width,
                 Height: targetBounds.Height,
                 X: targetBounds.X,

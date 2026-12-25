@@ -72,6 +72,15 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
               <span>Quick Summon</span>
               <kbd>{{ ShortcutLabel }}</kbd>
             </button>
+            <button
+              type="button"
+              class="mj-tray-secondary-btn mj-tray-inbox-btn"
+              data-testid="tray-inbox-btn"
+              (click)="OnOpenInbox()"
+            >
+              <i class="fa-solid fa-inbox" aria-hidden="true"></i>
+              <span>Open Inbox</span>
+            </button>
           </div>
 
           @if (MiniBar$ | async; as miniBar) {
@@ -345,6 +354,11 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
 
     .mj-tray-secondary-btn:hover {
       background: var(--mj-bg-surface-hover);
+    }
+
+    .mj-tray-inbox-btn {
+      grid-column: 1 / -1;
+      height: 34px;
     }
 
     .mj-tray-secondary-btn kbd {
@@ -636,9 +650,19 @@ export class DesktopTrayPopoverComponent implements OnInit {
   }
 
   public OnTalkToAgent(agentId?: string, agentName?: string): void {
+    const brandName = this.companion.CurrentSummary.BrandDisplayName?.trim();
     void this.companion.StartVoiceCall({
       ...(agentId ? { AgentId: agentId } : {}),
-      AgentName: agentName ?? 'MemberJunction Agent',
+      AgentName: agentName ?? (brandName ? `${brandName} Agent` : 'Workspace Agent'),
+    });
+  }
+
+  public OnOpenInbox(): void {
+    void this.companion.HideTrayPopover();
+    void this.companion.SubmitQuickSummon({
+      Route: 'explorer',
+      AppSlug: 'inbox',
+      WebPath: '/app/inbox',
     });
   }
 

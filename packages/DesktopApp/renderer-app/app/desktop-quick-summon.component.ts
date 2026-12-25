@@ -20,6 +20,9 @@ interface QuickJumpPreset {
   readonly Description: string;
   readonly Icon: string;
   readonly Route: 'chat' | 'dashboards' | 'explorer';
+  readonly AppSlug?: string;
+  readonly WebPath?: string;
+  readonly EntityName?: string;
 }
 
 const DEFAULT_QUICK_JUMPS: readonly QuickJumpPreset[] = [
@@ -31,6 +34,31 @@ const DEFAULT_QUICK_JUMPS: readonly QuickJumpPreset[] = [
     Route: 'chat',
   },
   {
+    Id: 'jump-inbox',
+    Label: 'Open Inbox',
+    Description: 'Review unified inbox threads, mentions, and desktop handoffs',
+    Icon: 'fa-solid fa-inbox',
+    Route: 'explorer',
+    AppSlug: 'inbox',
+    WebPath: '/app/inbox',
+  },
+  {
+    Id: 'jump-approvals',
+    Label: 'Review Approvals',
+    Description: 'Inspect pending approval requests awaiting your decision',
+    Icon: 'fa-solid fa-check-double',
+    Route: 'explorer',
+    EntityName: 'MJ: Approvals',
+  },
+  {
+    Id: 'jump-notetaker',
+    Label: 'Open Notetaker',
+    Description: 'Review private meeting notes and capture sessions',
+    Icon: 'fa-solid fa-note-sticky',
+    Route: 'explorer',
+    EntityName: 'MJ: Notetaker Sessions',
+  },
+  {
     Id: 'jump-dashboards',
     Label: 'Open Dashboards',
     Description: 'Jump to live KPI dashboards and multi-window views',
@@ -40,7 +68,7 @@ const DEFAULT_QUICK_JUMPS: readonly QuickJumpPreset[] = [
   {
     Id: 'jump-explorer',
     Label: 'Browse Data Explorer',
-    Description: 'Search and inspect MemberJunction entity records',
+    Description: 'Search and inspect workspace entity records',
     Icon: 'fa-solid fa-table-cells-large',
     Route: 'explorer',
   },
@@ -173,7 +201,7 @@ const DEFAULT_QUICK_JUMPS: readonly QuickJumpPreset[] = [
                     type="button"
                     class="mj-qs-row"
                     [attr.data-testid]="preset.Id"
-                    (click)="OnJumpToRoute(preset.Route)"
+                    (click)="OnJumpToPreset(preset)"
                   >
                     <span class="mj-qs-row-icon" aria-hidden="true">
                       <i [class]="preset.Icon"></i>
@@ -607,8 +635,9 @@ export class DesktopQuickSummonComponent implements OnInit, OnDestroy {
   }
 
   public OnStartVoiceCall(fallbackAgentId?: string, fallbackAgentName?: string): void {
+    const brandName = this.companion.CurrentSummary.BrandDisplayName?.trim();
     const agentId = this.SelectedAgentId || fallbackAgentId;
-    const agentName = this.SelectedAgentName || fallbackAgentName || 'MemberJunction Agent';
+    const agentName = this.SelectedAgentName || fallbackAgentName || (brandName ? `${brandName} Agent` : 'Workspace Agent');
     void this.companion.StartVoiceCall({
       ...(agentId ? { AgentId: agentId } : {}),
       AgentName: agentName,
@@ -620,6 +649,15 @@ export class DesktopQuickSummonComponent implements OnInit, OnDestroy {
       ...(item.ConversationId ? { ConversationId: item.ConversationId, Route: 'chat' } : {}),
       ...(item.EntityName ? { EntityName: item.EntityName, Route: 'explorer' } : {}),
       ...(item.RecordKey ? { RecordKey: item.RecordKey } : {}),
+    });
+  }
+
+  public OnJumpToPreset(preset: QuickJumpPreset): void {
+    void this.companion.SubmitQuickSummon({
+      Route: preset.Route,
+      ...(preset.AppSlug ? { AppSlug: preset.AppSlug } : {}),
+      ...(preset.WebPath ? { WebPath: preset.WebPath } : {}),
+      ...(preset.EntityName ? { EntityName: preset.EntityName } : {}),
     });
   }
 

@@ -231,7 +231,7 @@ export interface DesktopIpcRouterOptions {
     readonly MiniBarController?: DesktopRealtimeMiniBarController;
     readonly MediaPermissionsManager?: DesktopMediaPermissionsManager;
     readonly ControlManager?: DesktopControlHostManager;
-    /** Whether opt-in OS desktop control is enabled for this brand build (default `true`). */
+    /** Whether opt-in OS desktop control is enabled for this brand build (Decision D1 default: `false`). */
     readonly DesktopControlEnabled?: boolean;
     readonly NotetakerController?: DesktopNotetakerController;
     /** Optional standalone consent dialog window (external `--url` launches). */
@@ -742,7 +742,7 @@ function registerMediaIpcHandlers(
             parsed.SourceId,
             parsed.IncludeAudio
         );
-        if (selected && parsed.AllowControl && options.DesktopControlEnabled !== false && options.ControlManager) {
+        if (selected && parsed.AllowControl && options.DesktopControlEnabled === true && options.ControlManager) {
             // G10: quick desktop control is only permitted for a verified whole-screen source with bound display geometry.
             const isScreenSource = parsed.SourceId.startsWith('screen:');
             if (isScreenSource) {
@@ -842,7 +842,7 @@ function registerCompanionIpcHandlers(
 }
 
 function assertDesktopControlEnabled(options: DesktopIpcRouterOptions, channel: DesktopIpcChannel): void {
-    if (options.DesktopControlEnabled === false) {
+    if (options.DesktopControlEnabled !== true) {
         throw new DesktopSecurityError(
             `IPC channel "${channel}" is disabled because desktopControlEnabled is false in brand configuration.`
         );
@@ -924,7 +924,7 @@ function registerControlIpcHandlers(
     });
     handlers.set(DESKTOP_IPC_CHANNELS.ControlCheckAccessibility, async (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.ControlCheckAccessibility);
-        if (options.DesktopControlEnabled === false) {
+        if (options.DesktopControlEnabled !== true) {
             return false;
         }
         return options.ControlManager ? options.ControlManager.CheckAccessibilityPermission() : false;
@@ -1278,6 +1278,7 @@ function parseNavigationState(payload: RuntimeValue): DesktopNavigationState {
         RecordKey: expectOptionalString(source, 'RecordKey', 'RecordKey'),
         ApprovalId: expectOptionalString(source, 'ApprovalId', 'ApprovalId'),
         AppSlug: expectOptionalString(source, 'AppSlug', 'AppSlug'),
+        InboxThreadKey: expectOptionalString(source, 'InboxThreadKey', 'InboxThreadKey'),
         ...(webPath !== undefined ? { WebPath: webPath } : {}),
         VoiceSessionActive: expectOptionalBoolean(source, 'VoiceSessionActive', 'VoiceSessionActive'),
     };
@@ -1690,6 +1691,8 @@ function parseQuickSummonSubmitPayload(payload: RuntimeValue): QuickSummonSubmit
     }
     const routeRaw = Reflect.get(payload, 'Route');
     const route = routeRaw === undefined ? undefined : parsePrimaryRoute(routeRaw);
+    const rawWebPath = expectOptionalString(payload, 'WebPath', 'WebPath');
+    const webPath = rawWebPath !== undefined ? ValidateTearOffRelativePath(rawWebPath) : undefined;
     return {
         PromptText: expectOptionalString(payload, 'PromptText', 'PromptText'),
         AgentId: expectOptionalString(payload, 'AgentId', 'AgentId'),
@@ -1698,6 +1701,9 @@ function parseQuickSummonSubmitPayload(payload: RuntimeValue): QuickSummonSubmit
         ConversationId: expectOptionalString(payload, 'ConversationId', 'ConversationId'),
         EntityName: expectOptionalString(payload, 'EntityName', 'EntityName'),
         RecordKey: expectOptionalString(payload, 'RecordKey', 'RecordKey'),
+        AppSlug: expectOptionalString(payload, 'AppSlug', 'AppSlug'),
+        InboxThreadKey: expectOptionalString(payload, 'InboxThreadKey', 'InboxThreadKey'),
+        ...(webPath !== undefined ? { WebPath: webPath } : {}),
         ...(route ? { Route: route } : {}),
     };
 }

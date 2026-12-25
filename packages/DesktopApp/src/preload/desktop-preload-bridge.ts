@@ -148,7 +148,37 @@ const ALLOWED_CHANNEL_SET: ReadonlySet<string> = new Set(Object.values(DESKTOP_I
 export const ALLOWED_SHELL_ORIGINS: ReadonlySet<string> = new Set(['app://mj-shell']);
 /** Command-line argument prefix used by main process `additionalArguments` to pass validated origins to preload. */
 export const PRELOAD_ALLOWED_ORIGINS_ARG_PREFIX = '--mj-allowed-origins=' as const;
+/** Command-line argument prefix passing the hardened dev-auth eligibility flag from main to preload. */
+export const PRELOAD_ALLOW_DEV_AUTH_ARG_PREFIX = '--mj-allow-dev-auth=' as const;
 const FORBIDDEN_SANDBOX_TOKEN_SET: ReadonlySet<string> = new Set(FORBIDDEN_COMPONENT_SANDBOX_TOKENS);
+
+/**
+ * Determines whether local development auth (Local Dev Sign In & Direct Bearer Token)
+ * may be surfaced in the desktop connect screen: allowed ONLY for unpackaged dev runs or
+ * when `MJ_DESKTOP_ALLOW_DEV_AUTH=1` is explicitly set.
+ */
+export function ShouldAllowDesktopDevAuth(
+    isPackaged: boolean,
+    env: Readonly<Record<string, string | undefined>> = typeof process !== 'undefined' ? process.env : {}
+): boolean {
+    return !isPackaged || env['MJ_DESKTOP_ALLOW_DEV_AUTH'] === '1';
+}
+
+/**
+ * Parses the `--mj-allow-dev-auth=1|0` preload flag supplied by the Electron main process.
+ * Fails closed (`false`) unless explicitly enabled (`1`).
+ */
+export function ParsePreloadAllowDevAuth(argv: readonly string[]): boolean {
+    for (let i = argv.length - 1; i >= 0; i--) {
+        const arg = argv[i];
+        if (typeof arg !== 'string' || !arg.startsWith(PRELOAD_ALLOW_DEV_AUTH_ARG_PREFIX)) {
+            continue;
+        }
+        const value = arg.slice(PRELOAD_ALLOW_DEV_AUTH_ARG_PREFIX.length).trim();
+        return value === '1' || value.toLowerCase() === 'true';
+    }
+    return false;
+}
 
 /** Error thrown when an untrusted frame, disallowed IPC channel, or unsafe sandbox config is detected. */
 export class DesktopSecurityError extends Error {
@@ -292,10 +322,21 @@ export interface DesktopPreloadControlBridge {
     OnAuditEntryEmitted(listener: (payload: JsonObject) => void): () => void;
 }
 
+/** Notetaker capture & Floating Scratchpad HUD bridge exposed on `window.mjDesktopBridge.Notetaker`. */
+export interface DesktopPreloadNotetakerBridge {
+    GetState(): Promise<JsonObject>;
+    ToggleScratchpadHud(): Promise<boolean>;
+    AddScratchpadAnchor(noteLine: string): Promise<JsonObject>;
+    StopCapture(): Promise<JsonObject>;
+    OnStateChanged(listener: (snapshot: JsonObject) => void): () => void;
+}
+
 /** Frozen, context-isolated bridge API exposed to trusted desktop shell renderers. */
 export interface DesktopPreloadBridgeApi {
     readonly Platform: DesktopPlatform;
     readonly BridgeVersion: typeof DESKTOP_BRIDGE_VERSION;
+    /** `true` only for unpackaged dev runs or when `MJ_DESKTOP_ALLOW_DEV_AUTH=1` is set. */
+    readonly AllowDevAuth: boolean;
     readonly AllowedChannels: readonly DesktopIpcChannel[];
     readonly Auth: Readonly<DesktopPreloadAuthBridge>;
     readonly Updates: Readonly<DesktopPreloadUpdatesBridge>;
@@ -305,6 +346,7 @@ export interface DesktopPreloadBridgeApi {
     readonly Media: Readonly<DesktopPreloadMediaBridge>;
     readonly Companion: Readonly<DesktopPreloadCompanionBridge>;
     readonly Control: Readonly<DesktopPreloadControlBridge>;
+    readonly Notetaker: Readonly<DesktopPreloadNotetakerBridge>;
 }
 
 /** Options configuring a `#5257` opaque-origin ComponentSpec sandbox iframe in DesktopApp. */
@@ -597,9 +639,11 @@ export function BuildDesktopComponentIframeConfig(
  */
 export function CreateFrozenDesktopPreloadBridge(
     ipcRenderer: ElectronIpcRendererHost,
-    platform: DesktopPlatform
+    platform: DesktopPlatform,
+    options: { readonly AllowDevAuth?: boolean } = {}
 ): DesktopPreloadBridgeApi {
     const allowedChannels = Object.freeze(Object.values(DESKTOP_IPC_CHANNELS));
+    const allowDevAuth = options.AllowDevAuth === true;
 
     const authBridge = Object.freeze<DesktopPreloadAuthBridge>({
         GetSession: async () => {
@@ -676,10 +720,12 @@ export function CreateFrozenDesktopPreloadBridge(
     const mediaBridge = createFrozenMediaBridge(ipcRenderer, platform);
     const companionBridge = createFrozenCompanionBridge(ipcRenderer);
     const controlBridge = createFrozenControlBridge(ipcRenderer);
+    const notetakerBridge = createFrozenNotetakerBridge(ipcRenderer);
 
     return Object.freeze<DesktopPreloadBridgeApi>({
         Platform: platform,
         BridgeVersion: DESKTOP_BRIDGE_VERSION,
+        AllowDevAuth: allowDevAuth,
         AllowedChannels: allowedChannels,
         Auth: authBridge,
         Updates: updatesBridge,
@@ -689,6 +735,7 @@ export function CreateFrozenDesktopPreloadBridge(
         Media: mediaBridge,
         Companion: companionBridge,
         Control: controlBridge,
+        Notetaker: notetakerBridge,
     });
 }
 
@@ -1025,6 +1072,35 @@ function createFrozenControlBridge(
     });
 }
 
+function createFrozenNotetakerBridge(
+    ipcRenderer: ElectronIpcRendererHost
+): Readonly<DesktopPreloadNotetakerBridge> {
+    return Object.freeze<DesktopPreloadNotetakerBridge>({
+        GetState: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.NotetakerGetState);
+            return isPlainJsonObject(res) ? res : { Status: 'idle', SessionId: null, ScratchpadHudVisible: false, AnchorCount: 0 };
+        },
+        ToggleScratchpadHud: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud);
+            return res === true;
+        },
+        AddScratchpadAnchor: async (noteLine: string) => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.NotetakerAddScratchpadAnchor, noteLine);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        StopCapture: async () => {
+            const res = await invokeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.NotetakerStopCapture);
+            return isPlainJsonObject(res) ? res : {};
+        },
+        OnStateChanged: (listener: (snapshot: JsonObject) => void) =>
+            subscribeAllowed(ipcRenderer, DESKTOP_IPC_CHANNELS.NotetakerStateChanged, (payload) => {
+                if (isPlainJsonObject(payload)) {
+                    listener(payload);
+                }
+            }),
+    });
+}
+
 function parseMediaAccessStatus(value: RuntimeValue): DesktopMediaAccessStatus {
     if (
         value === 'not-determined' ||
@@ -1083,10 +1159,13 @@ export function RegisterDesktopPreloadBridge(params: {
     readonly Platform: DesktopPlatform;
     readonly FrameContext: PreloadFrameContext;
     readonly AllowedOrigins?: ReadonlySet<string>;
+    readonly AllowDevAuth?: boolean;
 }): DesktopPreloadBridgeApi {
     const allowedOrigins = params.AllowedOrigins ?? ALLOWED_SHELL_ORIGINS;
     AssertTrustedShellFrame(params.FrameContext, allowedOrigins);
-    const bridge = CreateFrozenDesktopPreloadBridge(params.IpcRenderer, params.Platform);
+    const bridge = CreateFrozenDesktopPreloadBridge(params.IpcRenderer, params.Platform, {
+        AllowDevAuth: params.AllowDevAuth,
+    });
     params.ContextBridge.ExposeInMainWorld(DESKTOP_BRIDGE_GLOBAL_KEY, bridge);
     return bridge;
 }
