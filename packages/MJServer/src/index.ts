@@ -115,6 +115,7 @@ import { resolve } from 'node:path';
 import { DataSourceInfo, raiseEvent } from './types.js';
 
 import { ExternalChangeDetectorEngine } from '@memberjunction/external-change-detection';
+import { InboxOutboxDispatcher, InboxService, INBOX_HMAC_SECRET_ENV } from '@memberjunction/inbox-server';
 import { ScheduledJobsService } from './services/ScheduledJobsService.js';
 import { IntegrationSyncWorkerService } from './services/IntegrationSyncWorkerService.js';
 import { InMemoryLocalStorageProvider, LocalCacheManager, StartupManager, TelemetryManager, TelemetryLevel, LogStatus, LogError, SetVerboseLogging } from '@memberjunction/core';
@@ -2581,6 +2582,16 @@ function armRLSStampingCensusOnServerProvider(provider: GenericDatabaseProvider)
       // opens it. Runs at boot (closes restart orphans) and, unless `conversationDetailReconciler.enabled`
       // is false, on a timer (closes mid-life orphans), mirroring the watchdog's own two-phase shape.
       StartOrphanedConversationDetailReconciler(sweepProvider, sweepUser, configInfo.conversationDetailReconciler);
+
+      // Start the Unified Inbox Server Undo Outbox & approval dispatcher when INBOX_HMAC_SECRET is configured (F-1).
+      if (process.env[INBOX_HMAC_SECRET_ENV]?.trim()) {
+        const inboxService = new InboxService();
+        InboxOutboxDispatcher.Instance.Start(sweepProvider, sweepUser, () => inboxService);
+        ShutdownRegistry.Instance.Register({
+          ShutdownName: 'InboxOutboxDispatcher',
+          Shutdown: () => InboxOutboxDispatcher.Instance.Stop(),
+        });
+      }
     }
 
     // Launch the AI Agent Session janitor: run own-host orphan recovery once at boot, then a periodic tick

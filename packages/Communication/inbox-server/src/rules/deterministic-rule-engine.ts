@@ -54,7 +54,9 @@ export interface InboxRuleEvaluationInput {
 export interface InboxRuleEvaluationResult {
   MatchedRuleIDs: string[];
   CategoryName: string | null;
+  CategoryLocked: boolean;
   Priority: 'Urgent' | 'High' | 'Normal' | 'Low' | null;
+  PriorityLocked: boolean;
   TagsToAdd: string[];
   Archive: boolean;
   MarkRead: boolean;
@@ -88,7 +90,9 @@ export function EvaluateDeterministicRules(
   const result: InboxRuleEvaluationResult = {
     MatchedRuleIDs: [],
     CategoryName: null,
+    CategoryLocked: false,
     Priority: null,
+    PriorityLocked: false,
     TagsToAdd: [],
     Archive: false,
     MarkRead: false,
@@ -104,7 +108,7 @@ export function EvaluateDeterministicRules(
       continue;
     }
     result.MatchedRuleIDs.push(rule.ID);
-    applyRuleActions(result, actions);
+    applyRuleActions(result, actions, rule.Scope === 'Org Lock');
   }
 
   return result;
@@ -138,12 +142,18 @@ function matchesConditions(conditions: InboxRuleConditions, input: InboxRuleEval
   return true;
 }
 
-function applyRuleActions(target: InboxRuleEvaluationResult, actions: InboxRuleActions): void {
+function applyRuleActions(target: InboxRuleEvaluationResult, actions: InboxRuleActions, isOrgLock: boolean): void {
   if (actions.CategoryName && target.CategoryName === null) {
     target.CategoryName = actions.CategoryName;
+    if (isOrgLock) {
+      target.CategoryLocked = true;
+    }
   }
   if (actions.Priority && target.Priority === null) {
     target.Priority = actions.Priority;
+    if (isOrgLock) {
+      target.PriorityLocked = true;
+    }
   }
   if (Array.isArray(actions.AddTags)) {
     for (const tag of actions.AddTags) {

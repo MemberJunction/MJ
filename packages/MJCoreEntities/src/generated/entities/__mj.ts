@@ -98864,16 +98864,18 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
     * * Value List Type: List
     * * Possible Values 
     *   * Cancelled
+    *   * Failed
     *   * None
     *   * Pending Approval
     *   * Queued Undo
+    *   * Sending
     *   * Sent
     * * Description: Server Undo Outbox & approval pipeline state: None, Queued Undo, Sent, Cancelled, or Pending Approval.
     */
-    get OutboxState(): 'Cancelled' | 'None' | 'Pending Approval' | 'Queued Undo' | 'Sent' {
+    get OutboxState(): 'Cancelled' | 'Failed' | 'None' | 'Pending Approval' | 'Queued Undo' | 'Sending' | 'Sent' {
         return this.Get('OutboxState');
     }
-    set OutboxState(value: 'Cancelled' | 'None' | 'Pending Approval' | 'Queued Undo' | 'Sent') {
+    set OutboxState(value: 'Cancelled' | 'Failed' | 'None' | 'Pending Approval' | 'Queued Undo' | 'Sending' | 'Sent') {
         this.Set('OutboxState', value);
     }
 
@@ -99003,6 +99005,46 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
     }
 
     /**
+    * * Field Name: OutboxClaimedAt
+    * * Display Name: Outbox Claimed At
+    * * SQL Data Type: datetimeoffset
+    * * Description: Timestamp when an InboxOutboxDispatcher worker atomically claimed this message into Sending state.
+    */
+    get OutboxClaimedAt(): Date | null {
+        return this.Get('OutboxClaimedAt');
+    }
+    set OutboxClaimedAt(value: Date | null) {
+        this.Set('OutboxClaimedAt', value);
+    }
+
+    /**
+    * * Field Name: OutboxError
+    * * Display Name: Outbox Error
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Last dispatch failure or ambiguous post-dispatch persistence error recorded by the outbox dispatcher.
+    */
+    get OutboxError(): string | null {
+        return this.Get('OutboxError');
+    }
+    set OutboxError(value: string | null) {
+        this.Set('OutboxError', value);
+    }
+
+    /**
+    * * Field Name: SendAuthorizedByUserID
+    * * Display Name: Send Authorized By User ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+    * * Description: User who explicitly authorized sending this message (distinct from InitiatedByAgentRunID when a human sends an agent-authored draft).
+    */
+    get SendAuthorizedByUserID(): string | null {
+        return this.Get('SendAuthorizedByUserID');
+    }
+    set SendAuthorizedByUserID(value: string | null) {
+        this.Set('SendAuthorizedByUserID', value);
+    }
+
+    /**
     * * Field Name: OwnerUser
     * * Display Name: Owner User
     * * SQL Data Type: nvarchar(100)
@@ -99027,6 +99069,15 @@ export class MJInboxMessageEntity extends BaseEntity<MJInboxMessageEntityType> {
     */
     get ActionExecutionLog(): string | null {
         return this.Get('ActionExecutionLog');
+    }
+
+    /**
+    * * Field Name: SendAuthorizedByUser
+    * * Display Name: Send Authorized By User
+    * * SQL Data Type: nvarchar(100)
+    */
+    get SendAuthorizedByUser(): string | null {
+        return this.Get('SendAuthorizedByUser');
     }
 }
 

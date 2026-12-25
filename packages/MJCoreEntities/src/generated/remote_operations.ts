@@ -1063,6 +1063,7 @@ export interface InboxGetThreadOutput {
   ThreadJSON?: string;
   MessagesJSON?: string;
   LinksJSON?: string;
+  ReanchoredLinksJSON?: string;
   TagsJSON?: string;
   AudienceHash?: string;
 }
@@ -1087,6 +1088,19 @@ export interface InboxListRulesInput {
 /** Output of `Inbox.ListRules`. */
 export interface InboxListRulesOutput {
   RulesJSON: string;
+}
+
+/** Input for `Inbox.ListSnapshotsForRecord`. */
+export interface InboxListSnapshotsForRecordInput {
+  TargetEntityID: string;
+  TargetRecordID: string;
+}
+
+/** Output of `Inbox.ListSnapshotsForRecord`. */
+export interface InboxListSnapshotsForRecordOutput {
+  Allowed: boolean;
+  SnapshotsJSON: string;
+  Reason?: string;
 }
 
 /** Input for `Inbox.ListThreads`. */
@@ -1134,7 +1148,7 @@ export interface InboxPreviewPromotionOutput {
 export interface InboxReplyToThreadInput {
   ThreadID: string;
   MessageKind: string;
-  RecipientsJSON: string;
+  RecipientsJSON?: string;
   Subject?: string;
   BodyPlainText: string;
   BodyHTML?: string;
@@ -1232,6 +1246,14 @@ export interface InboxSearchInput {
   Status?: string;
   CategoryID?: string;
   Limit?: number;
+}
+
+/** Input for `Inbox.SendDraft`. */
+export interface InboxSendDraftInput {
+  MessageID: string;
+  RecipientsJSON?: string;
+  ExpectedAudienceHash?: string;
+  ExternalAcknowledged?: boolean;
 }
 
 /** Input for `Inbox.SendMessage`. */
@@ -4161,7 +4183,7 @@ export class InboxGetThreadOperation extends BaseRemotableOperation<InboxGetThre
     public readonly OperationKey = "Inbox.GetThread";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_b50053c4217f75da";
+    public readonly ContractFingerprint = "ro_fp_e4f3a897c46969b0";
 }
 
 // ============================================================
@@ -4194,6 +4216,22 @@ export class InboxListRulesOperation extends BaseRemotableOperation<InboxListRul
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_48e1737c6b258da5";
+}
+
+// ============================================================
+// Inbox.ListSnapshotsForRecord — Inbox: List Snapshots For Record
+// ============================================================
+/**
+ * Inbox: List Snapshots For Record
+ * Lists redacted team-visible Shared Snapshot links attached to a target record after verifying live caller RLS/FLS read access on that record.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.ListSnapshotsForRecord'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxListSnapshotsForRecordOperation extends BaseRemotableOperation<InboxListSnapshotsForRecordInput, InboxListSnapshotsForRecordOutput> {
+    public readonly OperationKey = "Inbox.ListSnapshotsForRecord";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_e5055779eeb37463";
 }
 
 // ============================================================
@@ -4257,7 +4295,7 @@ export class InboxReplyToThreadOperation extends BaseRemotableOperation<InboxRep
     public readonly OperationKey = "Inbox.ReplyToThread";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_14d3cb46c45a36e3";
+    public readonly ContractFingerprint = "ro_fp_9c5be8f71d3f48da";
 }
 
 // ============================================================
@@ -4322,6 +4360,22 @@ export class InboxSearchOperation extends BaseRemotableOperation<InboxSearchInpu
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_ac53f0f9f2eaccf8";
+}
+
+// ============================================================
+// Inbox.SendDraft — Inbox: Send Draft
+// ============================================================
+/**
+ * Inbox: Send Draft
+ * Sends a previously persisted Inbox draft through 3-tier monotonic governance, AudienceHash TOCTOU verification, and the Server Undo Outbox.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.SendDraft'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxSendDraftOperation extends BaseRemotableOperation<InboxSendDraftInput, InboxSendMessageOutput> {
+    public readonly OperationKey = "Inbox.SendDraft";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_583537159b03e86e";
 }
 
 // ============================================================

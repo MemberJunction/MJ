@@ -35,6 +35,8 @@ export interface PreflightWarning {
 export interface RedactionSpan {
   StartOffset?: number;
   EndOffset?: number;
+  /** Required when redacting by numeric offsets without an Anchor; fails closed on mismatch. */
+  ExpectedText?: string;
   Anchor?: TextQuoteAnchor;
   ReplacementLabel?: string;
 }
@@ -155,7 +157,8 @@ export function ApplyRedactions(
   options?: { OffsetsAreNormalized?: boolean },
 ): RedactionResult {
   const normalized = NormalizeCanonicalText(sourceText);
-  const offsetsNormalized = options?.OffsetsAreNormalized !== false;
+  // Default to raw-offset semantics so CRLF bodies can never drift or leak trailing characters.
+  const offsetsNormalized = options?.OffsetsAreNormalized === true;
   const resolved: Array<{ start: number; end: number; label: string }> = [];
 
   for (let i = 0; i < spans.length; i++) {
@@ -190,6 +193,20 @@ export function ApplyRedactions(
           throw new UnresolvedRedactionError(
             i,
             `Redaction span ${i} offsets [${span.StartOffset}, ${span.EndOffset}] are empty or out of bounds.`,
+          );
+        }
+        if (typeof span.ExpectedText !== 'string' || span.ExpectedText.length === 0) {
+          throw new UnresolvedRedactionError(
+            i,
+            `Redaction span ${i} uses numeric offsets without an Anchor or ExpectedText confirmation.`,
+          );
+        }
+        const expected = NormalizeCanonicalText(span.ExpectedText);
+        const actual = normalized.slice(start, end);
+        if (actual !== expected) {
+          throw new UnresolvedRedactionError(
+            i,
+            `Redaction span ${i} text mismatch at [${span.StartOffset}, ${span.EndOffset}]: expected '${expected.slice(0, 24)}' but found '${actual.slice(0, 24)}'.`,
           );
         }
         resolved.push({ start, end, label });

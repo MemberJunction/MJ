@@ -11,7 +11,8 @@ export interface InlineEntityLinkDraft {
   TargetEntityName: string;
   TargetRecordID: string;
   TargetDisplayName: string;
-  Anchor: TextQuoteAnchor;
+  /** `null` for participant-only matches that do not appear inside body text. */
+  Anchor: TextQuoteAnchor | null;
   Confidence: number;
   ResolverDriverClass: string;
 }
@@ -103,6 +104,9 @@ export class InboxEntityResolverRegistry {
   }
 }
 
+/** Default keyset page size when scanning target entities in T0 deterministic matching. */
+const T0_KEYSET_PAGE_SIZE = 500; // seeks through all rows without arbitrary 100-row truncation
+
 /** Default minimum token length considered by the T0 deterministic matcher. */
 const DEFAULT_MIN_CODE_LENGTH = 3; // avoids matching 1-2 character noise tokens in prose
 
@@ -144,54 +148,71 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
       }
       const pkName = entityInfo.FirstPrimaryKey.Name; // first-pk-ok: T0 candidate lookup resolves single-column entity PKs
       const fieldsToSelect = collectTargetFields(pkName, target);
-      const res = await rv.RunView<Record<string, unknown>>(
-        {
-          EntityName: entityInfo.Name,
-          Fields: fieldsToSelect,
-          MaxRows: 100,
-          ResultType: 'simple',
-        },
-        principal.ContextUser,
-      );
-      if (!res.Success || !Array.isArray(res.Results)) {
-        // Fail closed when the caller lacks read access or RLS blocks the entity.
-        continue;
-      }
+      let afterKey: CompositeKey | undefined;
+      let keepPaging = true;
 
-      for (const row of res.Results) {
-        const recordId = String(row[pkName] ?? '');
-        const displayName = String(row[target.DisplayField] ?? '').trim();
-        if (!recordId || !displayName || displayName.length < DEFAULT_MIN_CODE_LENGTH) {
-          continue;
-        }
-        const dedupKey = `${entityInfo.ID.toLowerCase()}:${recordId.toLowerCase()}`;
-        if (seen.has(dedupKey)) {
-          continue;
-        }
-
-        const codeValue = target.CodeField ? String(row[target.CodeField] ?? '').trim() : '';
-        const matched = findMatchOffset(canonicalText, displayName, codeValue);
-        const participantMatch = participants.some(
-          (p) =>
-            (p.Name && displayName.toLowerCase() === p.Name.trim().toLowerCase()) ||
-            (codeValue && codeValue.toLowerCase() === p.Address.trim().toLowerCase()),
+      while (keepPaging) {
+        const res = await rv.RunView<Record<string, unknown>>(
+          {
+            EntityName: entityInfo.Name,
+            Fields: fieldsToSelect,
+            AfterKey: afterKey,
+            MaxRows: T0_KEYSET_PAGE_SIZE,
+            ResultType: 'simple',
+          },
+          principal.ContextUser,
         );
-        if (!matched && !participantMatch) {
-          continue;
+        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+          // Fail closed when the caller lacks read access, RLS blocks the entity, or table ends.
+          break;
         }
 
-        seen.add(dedupKey);
-        const start = matched ? matched.start : 0;
-        const end = matched ? matched.end : Math.min(canonicalText.length, displayName.length);
-        drafts.push({
-          TargetEntityID: entityInfo.ID,
-          TargetEntityName: entityInfo.Name,
-          TargetRecordID: recordId,
-          TargetDisplayName: displayName,
-          Anchor: CreateTextQuoteAnchor(canonicalText, start, end, secret),
-          Confidence: participantMatch && !matched ? CONFIDENCE_EXACT_PARTICIPANT : CONFIDENCE_EXACT_TEXT,
-          ResolverDriverClass: this.DriverClass,
-        });
+        for (const row of res.Results) {
+          const recordId = String(row[pkName] ?? '');
+          const displayName = String(row[target.DisplayField] ?? '').trim();
+          if (!recordId || !displayName || displayName.length < DEFAULT_MIN_CODE_LENGTH) {
+            continue;
+          }
+          const dedupKey = `${entityInfo.ID.toLowerCase()}:${recordId.toLowerCase()}`;
+          if (seen.has(dedupKey)) {
+            continue;
+          }
+
+          const codeValue = target.CodeField ? String(row[target.CodeField] ?? '').trim() : '';
+          const matched = findMatchOffset(canonicalText, displayName, codeValue);
+          const participantMatch = participants.some(
+            (p) =>
+              (p.Name && displayName.toLowerCase() === p.Name.trim().toLowerCase()) ||
+              (codeValue && codeValue.toLowerCase() === p.Address.trim().toLowerCase()),
+          );
+          if (!matched && !participantMatch) {
+            continue;
+          }
+
+          seen.add(dedupKey);
+          drafts.push({
+            TargetEntityID: entityInfo.ID,
+            TargetEntityName: entityInfo.Name,
+            TargetRecordID: recordId,
+            TargetDisplayName: displayName,
+            // Omit anchor for participant-only matches so unrelated opening body text is never highlighted.
+            Anchor: matched ? CreateTextQuoteAnchor(canonicalText, matched.start, matched.end, secret) : null,
+            Confidence: participantMatch && !matched ? CONFIDENCE_EXACT_PARTICIPANT : CONFIDENCE_EXACT_TEXT,
+            ResolverDriverClass: this.DriverClass,
+          });
+        }
+
+        if (res.Results.length < T0_KEYSET_PAGE_SIZE) {
+          keepPaging = false;
+        } else {
+          const lastRow = res.Results[res.Results.length - 1];
+          const nextKey = CompositeKey.FromEntityRecord(entityInfo, lastRow);
+          if (!nextKey || nextKey.KeyValuePairs.length === 0) {
+            keepPaging = false;
+          } else {
+            afterKey = nextKey;
+          }
+        }
       }
     }
 

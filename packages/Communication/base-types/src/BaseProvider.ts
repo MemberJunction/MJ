@@ -77,6 +77,13 @@ export class Message {
     public To: string;
 
     /**
+     * Optional full list of primary `To` recipients when sending to multiple `To` addresses.
+     * Providers that support multiple `To` recipients deliver to every address in this list
+     * (falling back to `[To]` when unset or empty).
+     */
+    public ToRecipients?: string[];
+
+    /**
      * Recipients to send a copy of the message to, typically an email address
      */
     public CCRecipients?: string[];

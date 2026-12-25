@@ -85,6 +85,10 @@
     },
     "primaryKey": {
       "ID": "4D7F4C17-4FBC-4EC5-85B7-330337144C4A"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:38:25.110Z",
+      "checksum": "fd79f6e65d03c9a39f1fff5db618ab896f79ad82d8afd0833211eb8a2fd099d6"
     }
   },
   {
@@ -151,6 +155,10 @@
     },
     "primaryKey": {
       "ID": "06DD6C0E-8A26-45FB-A501-970715647052"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:38:25.127Z",
+      "checksum": "a2e55ff4f49953a48b9c3a76255914c174d043eb4e34661514a66699c689547b"
     }
   },
   {
@@ -437,6 +445,58 @@
     },
     "primaryKey": {
       "ID": "5E6C0CB4-54E4-453F-BFC9-A800798F819F"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Send Draft",
+      "OperationKey": "Inbox.SendDraft",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Sends a previously persisted Inbox draft through 3-tier monotonic governance, AudienceHash TOCTOU verification, and the Server Undo Outbox.",
+      "InputTypeName": "InboxSendDraftInput",
+      "InputTypeDefinition": "@file:types/inbox-send-draft.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSendMessageOutput",
+      "OutputTypeDefinition": "@file:types/inbox-send-message.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "0193FCB0-C66D-4178-8EDF-DC48AEF837CE"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:38:25.202Z",
+      "checksum": "7a078c0bdeeac6bbb03eca9c890ff3953da7942a9b1d865afec329052abe631d"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: List Snapshots For Record",
+      "OperationKey": "Inbox.ListSnapshotsForRecord",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Lists redacted team-visible Shared Snapshot links attached to a target record after verifying live caller RLS/FLS read access on that record.",
+      "InputTypeName": "InboxListSnapshotsForRecordInput",
+      "InputTypeDefinition": "@file:types/inbox-list-snapshots-for-record.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxListSnapshotsForRecordOutput",
+      "OutputTypeDefinition": "@file:types/inbox-list-snapshots-for-record.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "D995B758-F34C-47C2-B41E-3BFAE5B335D4"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:38:25.220Z",
+      "checksum": "5ae8c4263cac848c403e07f28f3a7aeea7593894ed909785b80b9983833f0338"
     }
   }
 ]

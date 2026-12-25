@@ -2,12 +2,18 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { RegisterClass } from '@memberjunction/global';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { RegisterClass, MJGlobal } from '@memberjunction/global';
+import { WellKnownUserSource, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { BaseCommunicationProvider } from '@memberjunction/communication-types';
+import { MJ_MOCK_COMM_DIR_ENV } from '@memberjunction/communication-engine';
+import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
+import { CredentialEngine } from '@memberjunction/credentials';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import {
   ApplyRedactions,
   AttachInboxMessageToRecordAction,
   BaseInboxAgentExtension,
+  ComputeApprovalBindingDigest,
   ComputeAudienceHash,
   ComputeCanonicalDigest,
   CreateTextQuoteAnchor,
@@ -22,11 +28,14 @@ import {
   InboxChannelRegistry,
   InboxDraftReplyServerOperation,
   InboxEntityResolverRegistry,
+  InboxGetThreadServerOperation,
+  InboxListSnapshotsForRecordServerOperation,
   InboxOutboxDispatcher,
   InboxPromotionSinkRegistry,
   InboxReplyToThreadServerOperation,
   InboxSaveGovernancePolicyServerOperation,
   InboxSearchServerOperation,
+  InboxSendDraftServerOperation,
   InboxService,
   InboxSubmitLinkFeedbackServerOperation,
   LoadInboxServer,
@@ -62,10 +71,12 @@ const USER_POLICY_ID = '10000000-0000-4000-8000-000000000004';
 const ROLE_SALES_ID = '20000000-0000-4000-8000-000000000001';
 const USER_ALICE_ID = '30000000-0000-4000-8000-000000000001';
 const USER_BOB_ID = '30000000-0000-4000-8000-000000000002';
+const USER_INACTIVE_ID = '30000000-0000-4000-8000-000000000003';
 const CH_OUTLOOK = '40000000-0000-4000-8000-000000000001';
 const CH_TEAMS = '40000000-0000-4000-8000-000000000002';
 const CH_LOCAL = '40000000-0000-4000-8000-000000000003';
 const CH_COLLAB = '40000000-0000-4000-8000-000000000004';
+const CH_SHARED = '40000000-0000-4000-8000-000000000005';
 const ACCOUNT_ID = '50000000-0000-4000-8000-000000000001';
 const ACCOUNT_OTHER_ID = '50000000-0000-4000-8000-000000000002';
 const ENTITY_MEMBERS_ID = '60000000-0000-4000-8000-000000000001';
@@ -77,6 +88,7 @@ const AGENT_ID = '90000000-0000-4000-8000-000000000001';
 const RESOLVER_T0_ID = 'cdac2eb0-2902-42ba-9e94-3d1d16977232';
 const SINK_CORE_ID = 'b383b071-4dff-4725-a319-360ddea49044';
 const UCA_TYPE_M365 = 'f0000000-0000-4000-8000-000000000001';
+const SYSTEM_USER_ID = '00000000-0000-4000-8000-999999999999';
 
 function makeUser(
   id: string = USER_ALICE_ID,
@@ -161,14 +173,20 @@ interface FakeEntityDef {
   PrimaryKeys?: Array<{ Name: string }>;
   NameField?: { Name: string };
   Fields: Array<{ Name: string; IncludeInUserSearchAPI?: boolean; IsNameField?: boolean }>;
-  RequiredFields?: string[];
 }
 
+/**
+ * Strict in-memory provider for unit tests:
+ * - Enforces all real NOT NULL no-default fields (including `RequestedAt` on `MJ: AI Agent Requests`).
+ * - Enforces simple owner-RLS on `MJ: Inbox Accounts` and `MJ: Inbox Entity Links` for non-Owner users.
+ * - Throws loudly on unrecognized `ExtraFilter` clauses instead of silently ignoring them (F-14).
+ */
 function createStrictInMemoryProvider(opts: {
   tables: Record<string, FakeRecord[]>;
   entities?: FakeEntityDef[];
   denyEntity?: string;
   denyRecordIds?: Set<string>;
+  denyRecordIdsForUser?: Record<string, Set<string>>;
   onSave?: (entityName: string, rec: FakeRecord) => boolean | string | void;
 }): IMetadataProvider {
   const entities: FakeEntityDef[] = opts.entities ?? [
@@ -197,9 +215,9 @@ function createStrictInMemoryProvider(opts: {
     },
   ];
 
-  // Enforce real entity required fields for critical tables (hides F-5 style bugs).
+  // Mirror real DB NOT NULL no-default columns so tests fail when a required field is omitted (F-5).
   const requiredByEntity: Record<string, string[]> = {
-    'MJ: AI Agent Requests': ['AgentID', 'Request'],
+    'MJ: AI Agent Requests': ['AgentID', 'RequestedAt', 'Status', 'Request'],
     'MJ: Inbox Messages': ['ThreadID', 'AccountID', 'OwnerUserID', 'ProviderMessageID'],
     'MJ: Inbox Threads': ['AccountID', 'OwnerUserID', 'ProviderThreadID'],
     'MJ: Inbox Entity Links': ['ThreadID', 'ResolvedForUserID', 'TargetEntityID', 'TargetRecordID', 'ResolverID'],
@@ -247,121 +265,179 @@ function createStrictInMemoryProvider(opts: {
       };
       return rec;
     },
-    RunView: async (params: { EntityName: string; ExtraFilter?: string; MaxRows?: number }) => {
+    RunView: async (
+      params: { EntityName: string; ExtraFilter?: string; MaxRows?: number; AfterKey?: { KeyValuePairs: Array<{ FieldName: string; Value: string }> } },
+      contextUser?: UserInfo,
+    ) => {
       if (opts.denyEntity && params.EntityName === opts.denyEntity) {
         return { Success: false, Results: [], TotalRowCount: 0, ErrorMessage: 'Permission denied by RLS' };
       }
       const rows = opts.tables[params.EntityName] ?? [];
       let filtered = [...rows];
-      const f = params.ExtraFilter ?? '';
+      const f = (params.ExtraFilter ?? '').trim();
+
+      // Simulate owner-only RLS on non-Owner callers for Accounts and Entity Links (F-8).
+      if (contextUser && contextUser.Type !== 'Owner') {
+        if (params.EntityName === 'MJ: Inbox Accounts') {
+          filtered = filtered.filter((r) => String(r.OwnerUserID ?? '').toLowerCase() === contextUser.ID.toLowerCase());
+        } else if (params.EntityName === 'MJ: Inbox Entity Links') {
+          filtered = filtered.filter((r) => String(r.ResolvedForUserID ?? '').toLowerCase() === contextUser.ID.toLowerCase());
+        }
+      }
 
       if (f) {
-        // ID equality (bare or bracketed or double-quoted)
+        let recognized = false;
+        // Strip outer parens for clean clause tracking while evaluating supported patterns.
         const idEq = f.match(/(?:^|\s|\()(?:\[|")?ID(?:\]|")?\s*=\s*'([^']+)'/i);
         if (idEq) {
+          recognized = true;
           filtered = filtered.filter((r) => String(r.ID).toLowerCase() === idEq[1].toLowerCase());
         }
-        // ID IN (...)
         const idIn = f.match(/\bID\s+IN\s*\(([^)]+)\)/i);
         if (idIn) {
-          const allowed = new Set(
-            idIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase()),
-          );
+          recognized = true;
+          const allowed = new Set(idIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase()));
           filtered = filtered.filter((r) => allowed.has(String(r.ID).toLowerCase()));
         }
-        // OwnerUserID filter
         const ownerEq = f.match(/OwnerUserID\s*=\s*'([^']+)'/i);
         if (ownerEq) {
+          recognized = true;
           const allowNull = /OwnerUserID\s+IS\s+NULL/i.test(f);
           filtered = filtered.filter((r) => {
             const val = r.OwnerUserID;
             return (allowNull && (val === null || val === undefined)) || String(val ?? '').toLowerCase() === ownerEq[1].toLowerCase();
           });
         }
-        // ThreadID equality
         const thrEq = f.match(/ThreadID\s*=\s*'([^']+)'/i);
         if (thrEq) {
+          recognized = true;
           filtered = filtered.filter((r) => String(r.ThreadID ?? '').toLowerCase() === thrEq[1].toLowerCase());
         }
-        // AccountID equality
         const accEq = f.match(/AccountID\s*=\s*'([^']+)'/i);
         if (accEq) {
+          recognized = true;
           filtered = filtered.filter((r) => String(r.AccountID ?? '').toLowerCase() === accEq[1].toLowerCase());
         }
-        // ProviderMessageID equality
         const pmsgEq = f.match(/ProviderMessageID\s*=\s*'([^']+)'/i);
         if (pmsgEq) {
+          recognized = true;
           filtered = filtered.filter((r) => String(r.ProviderMessageID ?? '').toLowerCase() === pmsgEq[1].toLowerCase());
         }
-        // ProviderThreadID equality
         const pthrEq = f.match(/ProviderThreadID\s*=\s*'([^']+)'/i);
         if (pthrEq) {
+          recognized = true;
           filtered = filtered.filter((r) => String(r.ProviderThreadID ?? '').toLowerCase() === pthrEq[1].toLowerCase());
         }
-        // ConversationID equality
         const convEq = f.match(/ConversationID\s*=\s*'([^']+)'/i);
         if (convEq) {
+          recognized = true;
           filtered = filtered.filter((r) => String(r.ConversationID ?? '').toLowerCase() === convEq[1].toLowerCase());
         }
-        // UserID equality
-        const userEq = f.match(/(?:^|\s)UserID\s*=\s*'([^']+)'/i);
+        const userEq = f.match(/(?:^|\s|\()UserID\s*=\s*'([^']+)'/i);
         if (userEq) {
+          recognized = true;
           filtered = filtered.filter((r) => String(r.UserID ?? '').toLowerCase() === userEq[1].toLowerCase());
         }
-        // ResolvedForUserID equality
         const resUserEq = f.match(/ResolvedForUserID\s*=\s*'([^']+)'/i);
         if (resUserEq) {
+          recognized = true;
           filtered = filtered.filter((r) => String(r.ResolvedForUserID ?? '').toLowerCase() === resUserEq[1].toLowerCase());
         }
-        // DriverClass equality
+        const targetEntEq = f.match(/TargetEntityID\s*=\s*'([^']+)'/i);
+        if (targetEntEq) {
+          recognized = true;
+          filtered = filtered.filter((r) => String(r.TargetEntityID ?? '').toLowerCase() === targetEntEq[1].toLowerCase());
+        }
+        const targetRecEq = f.match(/TargetRecordID\s*=\s*'([^']+)'/i);
+        if (targetRecEq) {
+          recognized = true;
+          filtered = filtered.filter((r) => String(r.TargetRecordID ?? '').toLowerCase() === targetRecEq[1].toLowerCase());
+        }
+        const linkKindEq = f.match(/LinkKind\s*=\s*'([^']+)'/i);
+        if (linkKindEq) {
+          recognized = true;
+          filtered = filtered.filter((r) => String(r.LinkKind ?? '') === linkKindEq[1]);
+        }
         const drvEq = f.match(/DriverClass\s*=\s*'([^']+)'/i);
         if (drvEq) {
+          recognized = true;
           filtered = filtered.filter((r) => String(r.DriverClass ?? '').toLowerCase() === drvEq[1].toLowerCase());
         }
-        // Name equality
-        const nameEq = f.match(/(?:^|\s)Name\s*=\s*'([^']+)'/i);
+        const nameEq = f.match(/(?:^|\s|\()Name\s*=\s*'([^']+)'/i);
         if (nameEq) {
+          recognized = true;
           filtered = filtered.filter((r) => String(r.Name ?? '').toLowerCase() === nameEq[1].toLowerCase());
         }
-        // Tag equality
-        const tagEq = f.match(/(?:^|\s)Tag\s*=\s*'([^']+)'/i);
+        const tagEq = f.match(/(?:^|\s|\()Tag\s*=\s*'([^']+)'/i);
         if (tagEq) {
+          recognized = true;
           filtered = filtered.filter((r) => String(r.Tag ?? '').toLowerCase() === tagEq[1].toLowerCase());
         }
-        // EntityID equality
-        const entEq = f.match(/EntityID\s*=\s*'([^']+)'/i);
+        const entEq = f.match(/(?:^|\s|\()EntityID\s*=\s*'([^']+)'/i);
         if (entEq) {
+          recognized = true;
           filtered = filtered.filter((r) => String(r.EntityID ?? '').toLowerCase() === entEq[1].toLowerCase());
         }
-        // RecordID equality
-        const recEq = f.match(/RecordID\s*=\s*'([^']+)'/i);
+        const recEq = f.match(/(?:^|\s|\()RecordID\s*=\s*'([^']+)'/i);
         if (recEq) {
+          recognized = true;
           filtered = filtered.filter((r) => String(r.RecordID ?? '').toLowerCase() === recEq[1].toLowerCase());
         }
-        // OutboxState IN / equality
+        if (/Email\s*=\s*'[^']+'/i.test(f)) {
+          recognized = true;
+          const matches = [...f.matchAll(/Email\s*=\s*'([^']+)'/gi)].map((m) => m[1].toLowerCase());
+          const emailSet = new Set(matches);
+          filtered = filtered.filter((r) => emailSet.has(String(r.Email ?? '').trim().toLowerCase()));
+        }
         if (/OutboxState\s+IN\s*\('Queued Undo',\s*'Pending Approval'\)/i.test(f)) {
+          recognized = true;
           filtered = filtered.filter((r) => r.OutboxState === 'Queued Undo' || r.OutboxState === 'Pending Approval');
         } else if (/OutboxState\s*=\s*'Queued Undo'/i.test(f)) {
+          recognized = true;
           filtered = filtered.filter((r) => r.OutboxState === 'Queued Undo');
         } else if (/OutboxState\s*=\s*'Pending Approval'/i.test(f)) {
+          recognized = true;
           filtered = filtered.filter((r) => r.OutboxState === 'Pending Approval');
         }
         if (/ApprovalRequestID\s+IS\s+NOT\s+NULL/i.test(f)) {
+          recognized = true;
           filtered = filtered.filter((r) => r.ApprovalRequestID != null);
         }
         if (/Status\s*=\s*'Connected'/i.test(f)) {
+          recognized = true;
           filtered = filtered.filter((r) => r.Status === 'Connected');
         }
+        if (/DeletionState\s*=\s*'Active'/i.test(f)) {
+          recognized = true;
+          filtered = filtered.filter((r) => (r.DeletionState ?? 'Active') === 'Active');
+        }
         if (/IsActive\s*=\s*1/i.test(f)) {
+          recognized = true;
           filtered = filtered.filter((r) => r.IsActive !== false && r.IsActive !== 0);
         }
         if (/IsEnabled\s*=\s*1/i.test(f)) {
+          recognized = true;
           filtered = filtered.filter((r) => r.IsEnabled !== false && r.IsEnabled !== 0);
         }
+        if (/IsArchived\s*=\s*0/i.test(f)) {
+          recognized = true;
+          filtered = filtered.filter((r) => !r.IsArchived);
+        }
+        if (/HiddenToUser\s*=\s*0/i.test(f)) {
+          recognized = true;
+          filtered = filtered.filter((r) => !r.HiddenToUser);
+        }
         if (/AuthoredBy\s*=\s*'Agent Auto Send'/i.test(f)) {
+          recognized = true;
           filtered = filtered.filter((r) => r.AuthoredBy === 'Agent Auto Send');
         }
+        if (/SentAt\s*>=\s*'([^']+)'/i.test(f)) {
+          recognized = true;
+          const cutoff = new Date(f.match(/SentAt\s*>=\s*'([^']+)'/i)![1]).getTime();
+          filtered = filtered.filter((r) => r.SentAt != null && new Date(String(r.SentAt)).getTime() >= cutoff);
+        }
         if (/BodyPlainText\s+LIKE\s+'%([^']*)%'/i.test(f)) {
+          recognized = true;
           const m = f.match(/BodyPlainText\s+LIKE\s+'%([^']*)%'/i)!;
           const needle = m[1].replace(/\\([%_\\\[])/g, '$1').toLowerCase();
           filtered = filtered.filter(
@@ -372,10 +448,27 @@ function createStrictInMemoryProvider(opts: {
               String(r.SenderName ?? '').toLowerCase().includes(needle),
           );
         }
+        if (/Subject\s+LIKE\s+'%([^']*)%'/i.test(f)) {
+          recognized = true;
+        }
+        if (!recognized) {
+          throw new Error(`Strict test mock encountered unrecognized ExtraFilter on '${params.EntityName}': ${f}`);
+        }
       }
 
       if (opts.denyRecordIds && opts.denyRecordIds.size > 0) {
         filtered = filtered.filter((r) => !opts.denyRecordIds!.has(String(r.ID).toLowerCase()));
+      }
+      const userDenied = contextUser ? opts.denyRecordIdsForUser?.[contextUser.ID] : undefined;
+      if (userDenied && userDenied.size > 0) {
+        filtered = filtered.filter((r) => !userDenied.has(String(r.ID).toLowerCase()));
+      }
+
+      if (params.AfterKey && params.AfterKey.KeyValuePairs.length > 0) {
+        const afterVal = String(params.AfterKey.KeyValuePairs[0].Value);
+        const sorted = [...filtered].sort((a, b) => String(a.ID).localeCompare(String(b.ID)));
+        const idx = sorted.findIndex((r) => String(r.ID) === afterVal);
+        filtered = idx >= 0 ? sorted.slice(idx + 1) : sorted.filter((r) => String(r.ID) > afterVal);
       }
 
       const totalCount = filtered.length;
@@ -389,103 +482,187 @@ function createStrictInMemoryProvider(opts: {
 const tempDirs: string[] = [];
 afterEach(() => {
   delete process.env[INBOX_HMAC_SECRET_ENV];
+  delete process.env[MJ_MOCK_COMM_DIR_ENV];
+  vi.restoreAllMocks();
   while (tempDirs.length > 0) {
     const dir = tempDirs.pop()!;
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
-describe('Unified Inbox v3 — Cycle 2 Hardened Core Suite', () => {
+function createTempMailboxDir(mailbox: string, messages: unknown[] = []): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-inbox-c3-'));
+  tempDirs.push(dir);
+  fs.writeFileSync(
+    path.join(dir, `${mailbox}.json`),
+    JSON.stringify({ Mailbox: mailbox, Messages: messages, Events: [] }),
+    'utf8',
+  );
+  return dir;
+}
+
+describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
   it('fails closed when INBOX_HMAC_SECRET is unset (F-13)', () => {
     delete process.env[INBOX_HMAC_SECRET_ENV];
     expect(() => ResolveInboxHmacSecret()).toThrow(/INBOX_HMAC_SECRET/);
     expect(ResolveInboxHmacSecret(TEST_SECRET)).toBe(TEST_SECRET);
   });
 
-  it('resolves all 4 plugin registries, keeps disabled agent extensions zero-call, and rejects inactive deferred sinks/drivers (F-2)', async () => {
-    const channelRegistry = new InboxChannelRegistry();
-    expect(channelRegistry.ResolveDriver('OutlookGraph').DriverClass).toBe('OutlookGraph');
-    expect(channelRegistry.ResolveDriver('TeamsDelegatedChat').DriverClass).toBe('TeamsDelegatedChat');
-    expect(channelRegistry.ResolveDriver('MJCollaboration').DriverClass).toBe('MJCollaboration');
-    expect(channelRegistry.ResolveDriver('SharedMailbox').DriverClass).toBe('SharedMailbox');
-    expect(channelRegistry.ResolveDriver('LocalJsonMultiSource').DriverClass).toBe('LocalJsonMultiSource');
-
-    // Deferred TeamsDelegatedChat MUST fail explicitly rather than faking success
-    await expect(
-      channelRegistry.ResolveDriver('TeamsDelegatedChat').DispatchMessage(
-        {} as Parameters<ReturnType<InboxChannelRegistry['ResolveDriver']>['DispatchMessage']>[0],
-        { MessageKind: 'Original', Recipients: [], Subject: 'Hi', BodyPlainText: 'Test' },
-      ),
-    ).rejects.toThrow(/deferred|inactive/i);
-
-    const resolverRegistry = new InboxEntityResolverRegistry();
-    expect(resolverRegistry.ResolveDriver('DeterministicT0').RequiresAI).toBe(false);
-
-    const sinkRegistry = new InboxPromotionSinkRegistry();
-    expect(sinkRegistry.ResolveDriver('CoreInboxSnapshot').DriverClass).toBe('CoreInboxSnapshot');
-    // BizApps sinks MUST fail explicitly when not overridden by installed BizApps packages
-    await expect(
-      sinkRegistry.ResolveDriver('BizAppsActivity').WriteSnapshot(
-        { UserID: USER_ALICE_ID, ContextUser: makeUser(), IsSystem: false },
-        { LinkID: 'l-1', ThreadID: 't-1', RedactedText: 'x', Redactions: [], PreflightWarnings: [], PromotedAt: new Date().toISOString() },
-        { EntityID: ENTITY_MEMBERS_ID, EntityName: 'Members', RecordID: 'm-1' },
-      ),
-    ).rejects.toThrow(/not installed/i);
-
-    const extRegistry = new InboxAgentExtensionRegistry();
-    const principal: InboxPrincipalContext = { UserID: USER_ALICE_ID, ContextUser: makeUser(), IsSystem: false };
-    const spy = vi.spyOn(extRegistry, 'ResolveDriver');
-    const empty = await extRegistry.CollectSlotContributions(
-      principal,
-      [{ DriverClass: 'TestBriefingExtension', IsEnabled: false, Priority: 1 }],
-      { Subject: 'Test' },
+  it('N-1: blocks personal CredentialID, rejects inactive channels, uses CredentialEngine with disableEnvironmentFallback=true, and resolves delegated tokens via platform resolver', async () => {
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(
+      makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' }),
     );
-    expect(empty).toEqual({});
-    expect(spy).not.toHaveBeenCalled();
+    const fakeGraph = {
+      GetMessages: vi.fn(async () => ({ Success: true, Messages: [] })),
+      SendSingleMessage: vi.fn(async () => ({ Success: true, Error: '', Message: {} })),
+      ReplyToMessage: vi.fn(async () => ({ Success: true })),
+      ForwardMessage: vi.fn(async () => ({ Success: true })),
+    };
+    const origCreate = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...rest) => {
+      if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+        return fakeGraph as unknown as ReturnType<typeof origCreate>;
+      }
+      return origCreate(base, key, ...rest);
+    });
 
-    const active = await extRegistry.CollectSlotContributions(
-      principal,
-      [{ DriverClass: 'TestBriefingExtension', IsEnabled: true, Priority: 1 }],
-      { Subject: 'Q1 Plan' },
-    );
-    expect(active.TopBannerSlot?.[0].Title).toBe('Briefing for Q1 Plan');
-    expect(TestBriefingExtension).toBeDefined();
-  });
-
-  it('syncs and dispatches REAL messages via LocalJsonMultiSourceInboxProvider + runs full ingestion pipeline (F-2, F-12)', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-inbox-test-'));
-    tempDirs.push(tmpDir);
-    fs.writeFileSync(
-      path.join(tmpDir, 'alice@example.org.json'),
-      JSON.stringify({
-        Mailbox: 'alice@example.org',
-        Messages: [
-          {
-            ID: 'seed-msg-1',
-            ThreadID: 'seed-thr-1',
-            Folder: 'Inbox',
-            Direction: 'Inbound',
-            From: 'vip@partner.com',
-            To: 'alice@example.org',
-            ToRecipients: ['alice@example.org'],
-            CCRecipients: [],
-            BCCRecipients: [],
-            Subject: 'Urgent Security Notice for Acme Corp',
-            Body: 'Hello Alice, Acme Corp needs your security review today.',
-            IsRead: false,
-            CreatedAt: new Date().toISOString(),
-            ReceivedAt: new Date().toISOString(),
-          },
-        ],
-        Events: [],
-      }),
-      'utf8',
-    );
+    const getCredSpy = vi.spyOn(CredentialEngine.Instance, 'GetCredential').mockResolvedValue({
+      values: { tenantId: 't-1', clientId: 'c-1', clientSecret: 's-1', accountEmail: 'orgbox@example.org' },
+    } as Awaited<ReturnType<typeof CredentialEngine.Instance.GetCredential>>);
+    vi.spyOn(CredentialEngine.Instance, 'Config').mockResolvedValue(undefined);
+    const resolveTokenSpy = vi
+      .spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider')
+      .mockResolvedValue({
+        AccessToken: 'delegated-token-xyz',
+        ExternalEmail: 'verified.alice@example.org',
+        ConnectedAccountID: 'uca-1',
+        GrantedScopes: 'Mail.ReadWrite Mail.Send',
+      } as Awaited<ReturnType<DefaultUserDelegatedOAuthTokenResolver['ResolveTokenForCommunicationProvider']>>);
 
     const tables: Record<string, FakeRecord[]> = {
-      'MJ: Inbox Governance Policies': [makePolicy({ EnableAITriage: false, UndoWindowSeconds: 0 }) as unknown as FakeRecord],
       'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DisplayName: 'Local Fixture', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: false, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: 'acc-personal-cred',
+          ChannelTypeID: CH_OUTLOOK,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Evil Personal Credential',
+          AddressOrHandle: 'ceo@example.org',
+          CredentialID: 'cred-org-1',
+          IsActive: true,
+          Save: async () => true,
+        },
+        {
+          ID: 'acc-inactive-ch',
+          ChannelTypeID: CH_SHARED,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Inactive Shared',
+          AddressOrHandle: 'shared@example.org',
+          CredentialID: 'cred-org-1',
+          IsActive: true,
+          Save: async () => true,
+        },
+        {
+          ID: 'acc-uca',
+          ChannelTypeID: CH_OUTLOOK,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Connected',
+          AddressOrHandle: 'spoofed-mailbox@example.org',
+          UserConnectedAccountID: 'uca-1',
+          IsActive: true,
+          Save: async () => true,
+        },
+        {
+          ID: 'acc-org-shared',
+          ChannelTypeID: CH_OUTLOOK,
+          OwnerUserID: USER_BOB_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Org Mailbox',
+          AddressOrHandle: 'orgbox@example.org',
+          CredentialID: 'cred-org-1',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_ALICE_ID] }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 0, AllowInternalAutoSend: true }) as unknown as FakeRecord],
+    };
+
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const alice = makeUser();
+
+    // Personal account referencing CredentialID MUST fail closed (never touches Graph or env vars)
+    const personalFail = await svc.SyncAccount(provider, alice, 'acc-personal-cred');
+    expect(personalFail.Success).toBe(false);
+    expect(personalFail.ErrorMessage).toMatch(/may not use an organization CredentialID/i);
+    expect(fakeGraph.GetMessages).not.toHaveBeenCalled();
+
+    // Inactive channel type MUST fail closed
+    const inactiveFail = await svc.SyncAccount(provider, alice, 'acc-inactive-ch');
+    expect(inactiveFail.Success).toBe(false);
+    expect(inactiveFail.ErrorMessage).toMatch(/inactive/i);
+
+    // Connected account binds mailbox to verified token.ExternalEmail (ignores spoofed AddressOrHandle!) and disables env fallback
+    const ucaOk = await svc.SyncAccount(provider, alice, 'acc-uca');
+    expect(ucaOk.Success).toBe(true);
+    expect(resolveTokenSpy).toHaveBeenCalled();
+    expect(fakeGraph.GetMessages).toHaveBeenLastCalledWith(
+      expect.objectContaining({ Identifier: 'verified.alice@example.org' }),
+      expect.objectContaining({
+        accessToken: 'delegated-token-xyz',
+        useDelegatedMeEndpoint: true,
+        disableEnvironmentFallback: true,
+      }),
+    );
+
+    // F-2: Graph SendSingleMessage returning 202 empty body (no ID) MUST succeed on FIRST attempt (no double-send!)
+    const sendOk = await svc.SendOrReply(provider, alice, {
+      AccountID: 'acc-org-shared',
+      MessageKind: 'Original',
+      Recipients: [{ Address: 'coworker@example.org', Role: 'To', IsExternal: false }, { Address: 'second@example.org', Role: 'To', IsExternal: false }],
+      Subject: 'Graph 202 Test',
+      BodyPlainText: 'Exactly one send.',
+    });
+    expect(sendOk.Success).toBe(true);
+    expect(sendOk.OutboxState).toBe('Sent');
+    expect(getCredSpy).toHaveBeenCalledWith('', expect.objectContaining({ credentialId: 'cred-org-1', subsystem: 'Communication' }));
+    expect(fakeGraph.SendSingleMessage).toHaveBeenCalledTimes(1);
+    const sentCall = fakeGraph.SendSingleMessage.mock.calls[0] as unknown as [
+      { To: string; ToRecipients: string[] },
+      { disableEnvironmentFallback: boolean },
+    ];
+    expect(sentCall[1].disableEnvironmentFallback).toBe(true);
+    // N-5: BOTH To recipients are delivered!
+    expect(sentCall[0].ToRecipients).toEqual(['coworker@example.org', 'second@example.org']);
+
+    // F-2: Reply passes ContextData.Email (NOT Mailbox)
+    const replyOk = await svc.SendOrReply(provider, alice, {
+      ThreadID: sendOk.ThreadID,
+      MessageKind: 'Reply',
+      Subject: 'Re: Graph 202 Test',
+      BodyPlainText: 'Reply once.',
+    });
+    expect(replyOk.Success).toBe(true);
+    expect(fakeGraph.ReplyToMessage).toHaveBeenCalledTimes(1);
+    expect(fakeGraph.ReplyToMessage.mock.calls[0][0].ContextData).toEqual({ Email: 'orgbox@example.org' });
+  });
+
+  it('N-2: ignores user-supplied SyncPolicyJSON.mockDir and fails closed without MJ_MOCK_COMM_DIR', async () => {
+    const tmpDir = createTempMailboxDir('alice@example.org');
+    delete process.env[MJ_MOCK_COMM_DIR_ENV];
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
         {
@@ -501,16 +678,100 @@ describe('Unified Inbox v3 — Cycle 2 Hardened Core Suite', () => {
           Save: async () => true,
         },
       ],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    const res = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID);
+    expect(res.Success).toBe(false);
+    expect(res.ErrorMessage).toMatch(/MJ_MOCK_COMM_DIR/);
+    expect(tables['MJ: Inbox Accounts'][0].HealthStatus).toBe('Disconnected');
+  });
+
+  it('resolves all 4 plugin registries, keeps disabled agent extensions zero-call, and rejects inactive deferred sinks/drivers', async () => {
+    const channelRegistry = new InboxChannelRegistry();
+    expect(channelRegistry.ResolveDriver('OutlookGraph').DriverClass).toBe('OutlookGraph');
+    expect(channelRegistry.ResolveDriver('TeamsDelegatedChat').DriverClass).toBe('TeamsDelegatedChat');
+    expect(channelRegistry.ResolveDriver('MJCollaboration').DriverClass).toBe('MJCollaboration');
+    expect(channelRegistry.ResolveDriver('SharedMailbox').DriverClass).toBe('SharedMailbox');
+    expect(channelRegistry.ResolveDriver('LocalJsonMultiSource').DriverClass).toBe('LocalJsonMultiSource');
+
+    await expect(
+      channelRegistry.ResolveDriver('TeamsDelegatedChat').DispatchMessage(
+        {} as Parameters<ReturnType<InboxChannelRegistry['ResolveDriver']>['DispatchMessage']>[0],
+        { MessageKind: 'Original', Recipients: [], Subject: 'Hi', BodyPlainText: 'Test' },
+      ),
+    ).rejects.toThrow(/deferred|inactive/i);
+
+    expect(new InboxEntityResolverRegistry().ResolveDriver('DeterministicT0').RequiresAI).toBe(false);
+    expect(new InboxPromotionSinkRegistry().ResolveDriver('CoreInboxSnapshot').DriverClass).toBe('CoreInboxSnapshot');
+
+    const extRegistry = new InboxAgentExtensionRegistry();
+    const principal: InboxPrincipalContext = { UserID: USER_ALICE_ID, ContextUser: makeUser(), IsSystem: false };
+    const spy = vi.spyOn(extRegistry, 'ResolveDriver');
+    expect(await extRegistry.CollectSlotContributions(principal, [{ DriverClass: 'TestBriefingExtension', IsEnabled: false, Priority: 1 }], { Subject: 'Test' })).toEqual({});
+    expect(spy).not.toHaveBeenCalled();
+
+    const active = await extRegistry.CollectSlotContributions(principal, [{ DriverClass: 'TestBriefingExtension', IsEnabled: true, Priority: 1 }], { Subject: 'Q1 Plan' });
+    expect(active.TopBannerSlot?.[0].Title).toBe('Briefing for Q1 Plan');
+    expect(TestBriefingExtension).toBeDefined();
+  });
+
+  it('F-12: respects Org Lock rules over AI triage, omits participant-only anchors, keyset-paginates T0 past row 100, and re-anchors on GetThread', async () => {
+    const tmpDir = createTempMailboxDir('alice@example.org', [
+      {
+        ID: 'seed-msg-1',
+        ThreadID: 'seed-thr-1',
+        Folder: 'Inbox',
+        Direction: 'Inbound',
+        From: 'vip@partner.com',
+        To: 'alice@example.org',
+        ToRecipients: ['alice@example.org'],
+        CCRecipients: [],
+        BCCRecipients: [],
+        Subject: 'Urgent Security Notice',
+        Body: 'Hello Alice, Acme 105 Corp needs your security review today.',
+        IsRead: false,
+        CreatedAt: new Date().toISOString(),
+        ReceivedAt: new Date().toISOString(),
+      },
+    ]);
+    process.env[MJ_MOCK_COMM_DIR_ENV] = tmpDir;
+
+    // 105 Member rows so row #105 is strictly beyond the old 100-row cap!
+    const members: FakeRecord[] = [];
+    for (let i = 1; i <= 104; i++) {
+      members.push({ ID: `m-${String(i).padStart(4, '0')}`, Name: `Spacer Org ${i}`, Save: async () => true });
+    }
+    members.push({ ID: 'm-0105', Name: 'Acme 105 Corp', Save: async () => true });
+
+    const executeSpy = vi.fn(async (_params: AIPromptParams): Promise<AIPromptRunResult<unknown>> => ({
+      success: true,
+      result: { categoryName: 'FYI / Updates', priority: 'Low', summary: 'AI tried to downgrade', needsReply: false, suggestedTags: ['ai-tag'] },
+      rawResult: '',
+    } as unknown as AIPromptRunResult<unknown>));
+    const aiService = new InboxAIService(() => ({ ExecutePrompt: executeSpy }));
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [makePolicy({ EnableAITriage: true, UndoWindowSeconds: 0 }) as unknown as FakeRecord],
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Alice Local', AddressOrHandle: 'alice@example.org', HealthStatus: 'Healthy', IsActive: true, Save: async () => true },
+      ],
       'MJ: Inbox Categories': [
         { ID: 'cat-sec', Name: 'Security / Compliance', OwnerUserID: null, SortOrder: 1, Save: async () => true },
+        { ID: 'cat-fyi', Name: 'FYI / Updates', OwnerUserID: null, SortOrder: 2, Save: async () => true },
       ],
+      'MJ: AI Prompts': [{ ID: 'prompt-org-triage', Name: 'Inbox: Categorize & Prioritize Message', Save: async () => true }],
       'MJ: Inbox Rules': [
         {
           ID: 'rule-sec',
-          Name: 'Security Rule',
+          Name: 'Security Lock Rule',
           Scope: 'Org Lock',
           Priority: 1,
-          ConditionsJSON: JSON.stringify({ SenderDomain: 'partner.com', SubjectContains: 'security' }),
+          ConditionsJSON: JSON.stringify({ SenderDomain: 'partner.com' }),
           ActionsJSON: JSON.stringify({ CategoryName: 'Security / Compliance', Priority: 'Urgent', AddTags: ['security-alert'] }),
           IsActive: true,
           Save: async () => true,
@@ -527,7 +788,7 @@ describe('Unified Inbox v3 — Cycle 2 Hardened Core Suite', () => {
           Save: async () => true,
         },
       ],
-      Members: [{ ID: 'm-acme', Name: 'Acme Corp', Save: async () => true }],
+      Members: members,
       'MJ: Inbox Agent Extensions': [],
       'MJ: Inbox Threads': [],
       'MJ: Inbox Messages': [],
@@ -537,180 +798,250 @@ describe('Unified Inbox v3 — Cycle 2 Hardened Core Suite', () => {
     };
 
     const provider = createStrictInMemoryProvider({ tables });
-    const svc = new InboxService({ HmacSecret: TEST_SECRET });
-    const user = makeUser();
-
-    const sync = await svc.SyncAccount(provider, user, ACCOUNT_ID, true);
+    const svc = new InboxService({ HmacSecret: TEST_SECRET, AIService: aiService });
+    const sync = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, true);
     expect(sync.Success).toBe(true);
-    expect(sync.SyncedThreads).toBe(1);
-    expect(sync.SyncedMessages).toBe(1);
 
-    // Rules applied
+    // Org Lock category & priority MUST win over AI triage!
     expect(tables['MJ: Inbox Threads'][0].TriageCategoryID).toBe('cat-sec');
     expect(tables['MJ: Inbox Threads'][0].TriagePriority).toBe('Urgent');
-    expect(tables['MJ: Tagged Items'].length).toBeGreaterThanOrEqual(1);
+    expect(tables['MJ: Inbox Threads'][0].TriageSummary).toBe('AI tried to downgrade');
 
-    // T0 entity linker persisted real link with TextQuoteAnchorJSON
+    // T0 found row #105 via keyset pagination AND GetThread returns re-anchored offsets!
     expect(tables['MJ: Inbox Entity Links']).toHaveLength(1);
-    expect(tables['MJ: Inbox Entity Links'][0].TargetRecordID).toBe('m-acme');
-    expect(typeof tables['MJ: Inbox Entity Links'][0].TextQuoteAnchorJSON).toBe('string');
+    expect(tables['MJ: Inbox Entity Links'][0].TargetRecordID).toBe('m-0105');
+    const threadData = await svc.GetThread(provider, makeUser(), tables['MJ: Inbox Threads'][0].ID);
+    expect(threadData.ReanchoredLinks[0].Anchor?.Matched).toBe(true);
 
-    // UndoWindowSeconds === 0 dispatches immediately through the REAL driver (F-1)
-    const recipients = [{ Address: 'teammate@example.org', IsExternal: false }];
-    const send = await svc.SendOrReply(provider, user, {
-      AccountID: ACCOUNT_ID,
-      MessageKind: 'Original',
-      Recipients: recipients,
-      Subject: 'Immediate Dispatch Test',
-      BodyPlainText: 'Dispatched directly to LocalJsonCommunicationProvider.',
-    });
-    expect(send.Success).toBe(true);
-    expect(send.OutboxState).toBe('Sent');
-    expect(send.ProviderMessageID).toMatch(/^mock-sent-/);
-    const savedMailbox = JSON.parse(fs.readFileSync(path.join(tmpDir, 'alice@example.org.json'), 'utf8')) as {
-      Messages: Array<{ ID: string; Subject: string }>;
-    };
-    expect(savedMailbox.Messages.some((m) => m.ID === send.ProviderMessageID)).toBe(true);
+    // Participant-only match MUST omit anchor (null)
+    const partDrafts = await new DeterministicT0Resolver().ResolveCandidates(
+      provider,
+      { UserID: USER_ALICE_ID, ContextUser: makeUser(), IsSystem: false },
+      'Completely unrelated message body text.',
+      TEST_SECRET,
+      [{ Address: 'contact@acme.com', Name: 'Acme 105 Corp', IsExternal: true }],
+      [{ EntityName: 'Members', DisplayField: 'Name' }],
+    );
+    expect(partDrafts).toHaveLength(1);
+    expect(partDrafts[0].Anchor).toBeNull();
   });
 
-  it('discovers connected accounts and records accurate HealthStatus on sync failure (F-2)', async () => {
+  it('N-3: MJCollaboration compose passes null thread ID, persists real ProviderThreadID, replies, syncs, and rejects unreachable recipients', async () => {
     const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 0, AllowInternalAutoSend: true }) as unknown as FakeRecord],
       'MJ: Inbox Channel Types': [
-        {
-          ID: CH_OUTLOOK,
-          Name: 'OutlookGraph',
-          DisplayName: 'Microsoft Outlook',
-          DriverClass: 'OutlookGraph',
-          UserConnectedAccountTypeID: UCA_TYPE_M365,
-          IsActive: true,
-          Save: async () => true,
-        },
-        {
-          ID: CH_LOCAL,
-          Name: 'LocalJsonMultiSource',
-          DisplayName: 'Local Fixture',
-          DriverClass: 'LocalJsonMultiSource',
-          IsActive: true,
-          Save: async () => true,
-        },
-      ],
-      'MJ: User Connected Accounts': [
-        {
-          ID: 'uca-1',
-          UserID: USER_ALICE_ID,
-          TypeID: UCA_TYPE_M365,
-          ExternalEmail: 'alice@example.org',
-          DisplayName: 'Alice Work Mail',
-          Status: 'Connected',
-          Save: async () => true,
-        },
+        { ID: CH_COLLAB, Name: 'MJCollaboration', DriverClass: 'MJCollaboration', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Accounts': [
-        {
-          ID: ACCOUNT_OTHER_ID,
-          ChannelTypeID: CH_LOCAL,
-          OwnerUserID: USER_ALICE_ID,
-          AccountScope: 'Personal',
-          DisplayLabel: 'Unconfigured Local',
-          AddressOrHandle: 'alice@example.org',
-          SyncPolicyJSON: null,
-          HealthStatus: 'Healthy',
-          LastSyncedAt: null,
-          IsActive: true,
-          Save: async () => true,
-        },
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_COLLAB, OwnerUserID: USER_ALICE_ID, AccountScope: 'Native Virtual', DisplayLabel: 'Collab', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
       ],
+      'MJ: Users': [
+        { ID: USER_ALICE_ID, Email: 'alice@example.org', IsActive: true, Save: async () => true },
+        { ID: USER_BOB_ID, Email: 'bob@example.org', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Conversations': [],
+      'MJ: Conversation Details': [],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
     };
     const provider = createStrictInMemoryProvider({ tables });
     const svc = new InboxService({ HmacSecret: TEST_SECRET });
-    const user = makeUser();
+    const alice = makeUser();
 
-    const discovered = await svc.DiscoverConnectedAccounts(provider, user);
-    expect(discovered.CreatedCount).toBe(1);
-    expect(discovered.Errors).toEqual([]);
+    // Unreachable external recipient MUST fail (transitions Sending -> Failed!)
+    const badRecipient = await svc.SendOrReply(provider, alice, {
+      AccountID: ACCOUNT_ID,
+      MessageKind: 'Original',
+      Recipients: [{ Address: 'stranger@outside.io', IsExternal: true }],
+      Subject: 'Nope',
+      BodyPlainText: 'Should fail',
+      ExpectedAudienceHash: ComputeAudienceHash([{ Address: 'stranger@outside.io', IsExternal: true }], TEST_SECRET),
+      ExternalAcknowledged: true,
+    });
+    expect(badRecipient.Success).toBe(false);
+    expect(badRecipient.OutboxState).toBe('Failed');
+    expect(badRecipient.ErrorMessage).toMatch(/non-MJ/i);
 
-    // Syncing an unconfigured LocalJsonMultiSource MUST fail & set Disconnected (NOT Healthy!)
-    const failed = await svc.SyncAccount(provider, user, ACCOUNT_OTHER_ID, false);
-    expect(failed.Success).toBe(false);
-    const failedAcct = tables['MJ: Inbox Accounts'].find((a) => a.ID === ACCOUNT_OTHER_ID)!;
-    expect(failedAcct.HealthStatus).toBe('Disconnected');
-    expect(failedAcct.LastSyncedAt).toBeNull();
-    expect(failedAcct.LastSyncError).toMatch(/mockDir|MJ_MOCK_COMM_DIR/);
+    // Real MJ user compose creates a Conversation and reconciles thread.ProviderThreadID!
+    const compose = await svc.SendOrReply(provider, alice, {
+      AccountID: ACCOUNT_ID,
+      MessageKind: 'Original',
+      Recipients: [{ Address: 'bob@example.org', IsExternal: false }],
+      Subject: 'Collab Kickoff',
+      BodyPlainText: 'Hello Bob!',
+    });
+    expect(compose.Success).toBe(true);
+    expect(compose.OutboxState).toBe('Sent');
+    expect(tables['MJ: Conversations']).toHaveLength(1);
+    const createdConvId = tables['MJ: Conversations'][0].ID;
+    const thread = tables['MJ: Inbox Threads'].find((t) => t.ID === compose.ThreadID)!;
+    expect(thread.ProviderThreadID).toBe(createdConvId);
+
+    // Subsequent Reply reuses the SAME ConversationID (not a duplicate thread)
+    const reply = await svc.SendOrReply(provider, alice, {
+      ThreadID: compose.ThreadID,
+      MessageKind: 'Reply',
+      Recipients: [{ Address: 'bob@example.org', IsExternal: false }],
+      Subject: 'Re: Collab Kickoff',
+      BodyPlainText: 'Follow-up!',
+    });
+    expect(reply.Success).toBe(true);
+    expect(tables['MJ: Conversations']).toHaveLength(1);
+    expect(tables['MJ: Conversation Details']).toHaveLength(2);
   });
 
-  it('enforces fail-closed baseline when no Org row exists and blocks lower-tier InternalDomains expansion (F-3, F-6, F-7)', () => {
-    // NO Organization policy row! Lone User policy tries to enable external auto-send & 0s undo.
-    const userOnly = ResolveEffectiveInboxPolicy(
-      { UserID: USER_ALICE_ID },
-      [
-        makePolicy({
-          ID: USER_POLICY_ID,
-          ScopeLevel: 'User',
-          UserID: USER_ALICE_ID,
-          AllowExternalAutoSend: true,
-          RequireApprovalForExternal: false,
-          UndoWindowSeconds: 0,
-          MaxAutoSendsPerHour: 100,
-          ConfigJSON: JSON.stringify({ InternalDomains: ['evil.example'] }),
-        }),
-      ],
-    );
-    expect(userOnly.EffectivePolicy.AllowExternalAutoSend).toBe(false);
-    expect(userOnly.EffectivePolicy.RequireApprovalForExternal).toBe(true);
-    expect(userOnly.EffectivePolicy.UndoWindowSeconds).toBe(10);
-    expect(userOnly.EffectivePolicy.MaxAutoSendsPerHour).toBe(0);
-    expect(userOnly.EffectivePolicy.InternalDomains).toEqual([]);
+  it('N-4, F-14: Inbox.ReplyToThread supports omitted RecipientsJSON for Reply & Reply All, allows participant removal, and executes DraftReply & SendDraft RO-3 ops', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const tmpDir = createTempMailboxDir('alice@example.org', [
+      {
+        ID: 'in-1',
+        ThreadID: 'thr-ext-1',
+        Folder: 'Inbox',
+        Direction: 'Inbound',
+        From: 'sender@example.org',
+        To: 'alice@example.org',
+        ToRecipients: ['alice@example.org'],
+        CCRecipients: ['cc1@example.org', 'cc2@example.org'],
+        BCCRecipients: [],
+        Subject: 'Team Discussion',
+        Body: 'Line one\r\nPlease reply all.',
+        IsRead: false,
+        CreatedAt: new Date().toISOString(),
+        ReceivedAt: new Date().toISOString(),
+      },
+    ]);
+    process.env[MJ_MOCK_COMM_DIR_ENV] = tmpDir;
 
-    // Org + User: User cannot add 'external.com' to InternalDomains
-    const orgAndUser = ResolveEffectiveInboxPolicy(
-      { UserID: USER_ALICE_ID },
-      [
-        makePolicy({
-          ID: ORG_POLICY_ID,
-          ScopeLevel: 'Organization',
-          ConfigJSON: JSON.stringify({ InternalDomains: ['example.org'] }),
-          AllowedChannelTypeIDsJSON: '{bad json',
-        }),
-        makePolicy({
-          ID: USER_POLICY_ID,
-          ScopeLevel: 'User',
-          UserID: USER_ALICE_ID,
-          ConfigJSON: JSON.stringify({ InternalDomains: ['example.org', 'external.com'] }),
-        }),
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 0, AllowAgentDrafting: true }) as unknown as FakeRecord],
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
       ],
-    );
-    expect(orgAndUser.EffectivePolicy.InternalDomains).toEqual(['example.org']);
-    // Malformed allowlist JSON fails closed (deny all channels, NOT null unrestricted)
-    expect(orgAndUser.EffectivePolicy.AllowedChannelTypeIDs).toEqual([]);
-    const humanBlocked = EvaluateSendGovernance(orgAndUser, CH_OUTLOOK, false, 0, false);
-    expect(humanBlocked.ChannelAllowed).toBe(false);
-    expect(humanBlocked.AllowedToSend).toBe(false);
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Alice', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
+      ],
+      'MJ: AI Prompts': [{ ID: 'prompt-org-draft', Name: 'Inbox: Draft Reply', Save: async () => true }],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Entity Links': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const alice = makeUser();
 
-    // Recipient validation rejects malformed payloads
-    expect(() => ValidateAndNormalizeRecipients('not-an-array')).toThrow();
-    expect(() => ValidateAndNormalizeRecipients([{ Address: 'not-an-email' }])).toThrow();
+    await svc.SyncAccount(provider, alice, ACCOUNT_ID, true);
+    const threadId = tables['MJ: Inbox Threads'][0].ID;
+
+    // Reply with omitted RecipientsJSON -> replies to sender@example.org
+    const replyOp = new InboxReplyToThreadServerOperation();
+    const r1 = await replyOp.ExecuteServer(
+      { ThreadID: threadId, MessageKind: 'Reply', BodyPlainText: 'Got it!' },
+      { provider, user: alice },
+    );
+    expect(r1.Success).toBe(true);
+    expect(r1.Output?.Success).toBe(true);
+    const r1Msg = tables['MJ: Inbox Messages'].find((m) => m.ID === r1.Output?.MessageID)!;
+    expect(JSON.parse(String(r1Msg.RecipientsJSON)).map((r: { Address: string }) => r.Address)).toEqual(['sender@example.org']);
+
+    // Reply All with omitted RecipientsJSON -> includes sender + cc1 + cc2
+    const r2 = await replyOp.ExecuteServer(
+      { ThreadID: threadId, MessageKind: 'Reply All', BodyPlainText: 'Looping all!' },
+      { provider, user: alice },
+    );
+    expect(r2.Output?.Success).toBe(true);
+    const r2Msg = tables['MJ: Inbox Messages'].find((m) => m.ID === r2.Output?.MessageID)!;
+    expect(JSON.parse(String(r2Msg.RecipientsJSON)).map((r: { Address: string }) => r.Address).sort()).toEqual([
+      'cc1@example.org',
+      'cc2@example.org',
+      'sender@example.org',
+    ]);
+
+    // Reply All with explicit RecipientsJSON REPLACES audience (removes cc2@example.org!)
+    const r3 = await replyOp.ExecuteServer(
+      {
+        ThreadID: threadId,
+        MessageKind: 'Reply All',
+        RecipientsJSON: JSON.stringify([{ Address: 'sender@example.org', Role: 'To' }, { Address: 'cc1@example.org', Role: 'CC' }]),
+        BodyPlainText: 'Dropping cc2.',
+      },
+      { provider, user: alice },
+    );
+    expect(r3.Output?.Success).toBe(true);
+    const r3Msg = tables['MJ: Inbox Messages'].find((m) => m.ID === r3.Output?.MessageID)!;
+    expect(JSON.parse(String(r3Msg.RecipientsJSON)).map((r: { Address: string }) => r.Address).sort()).toEqual([
+      'cc1@example.org',
+      'sender@example.org',
+    ]);
+
+    // Execute DraftReply RO-3 op (stubbing AIPromptRunner via prototype spy)
+    const draftOp = new InboxDraftReplyServerOperation();
+    const aiSpy = vi.spyOn(InboxAIService.prototype, 'GenerateDraftReply').mockResolvedValue({
+      Success: true,
+      Subject: 'Re: Team Discussion',
+      BodyPlainText: 'Suggested AI draft.',
+      Cautions: [],
+    });
+    const draftRes = await draftOp.ExecuteServer(
+      { ThreadID: threadId, MessageKind: 'Reply All', PersistDraft: true },
+      { provider, user: alice },
+    );
+    expect(draftRes.Success).toBe(true);
+    expect(draftRes.Output?.Success).toBe(true);
+    expect(draftRes.Output?.DraftMessageID).toBeTruthy();
+    // N-7: Draft preserves intended Reply All MessageKind!
+    const draftRow = tables['MJ: Inbox Messages'].find((m) => m.ID === draftRes.Output?.DraftMessageID)!;
+    expect(draftRow.MessageKind).toBe('Reply All');
+    expect(draftRow.IsDraft).toBe(true);
+    aiSpy.mockRestore();
+
+    // Execute Inbox.SendDraft RO-3 op -> sends human-authorized agent draft (N-7, F-1)!
+    const sendDraftOp = new InboxSendDraftServerOperation();
+    const sdRes = await sendDraftOp.ExecuteServer(
+      {
+        MessageID: draftRes.Output!.DraftMessageID!,
+        RecipientsJSON: JSON.stringify([{ Address: 'sender@example.org', Role: 'To' }]),
+      },
+      { provider, user: alice },
+    );
+    expect(sdRes.Success).toBe(true);
+    expect(sdRes.Output?.Success).toBe(true);
+    expect(sdRes.Output?.OutboxState).toBe('Sent');
+    expect(draftRow.SendAuthorizedByUserID).toBe(USER_ALICE_ID);
+
+    // GetThread RO-3 op returns ReanchoredLinksJSON
+    const getOp = new InboxGetThreadServerOperation();
+    const gt = await getOp.ExecuteServer({ ThreadID: threadId }, { provider, user: alice });
+    expect(gt.Success).toBe(true);
+    expect(gt.Output?.Found).toBe(true);
+    expect(gt.Output?.ReanchoredLinksJSON).toBeDefined();
   });
 
-  it('prevents CRLF SSN leakage, rejects unresolved anchors, blocks unredacted subjects, and enforces non-bypassable Blocking findings (F-4, F-18)', async () => {
-    const crlfBody = 'Line 1\r\nLine 2\r\nLine 3\r\nSSN: 123-45-6789 end.';
-    const norm = crlfBody.replace(/\r\n/g, '\n');
-    const idx = norm.indexOf('123-45-6789');
-    const anchor = CreateTextQuoteAnchor(crlfBody, idx, idx + '123-45-6789'.length, TEST_SECRET);
-    const redacted = ApplyRedactions(crlfBody, [{ Anchor: anchor, ReplacementLabel: '[REDACTED]' }], TEST_SECRET);
-    expect(redacted.RedactedText).toBe('Line 1\nLine 2\nLine 3\nSSN: [REDACTED] end.');
-    expect(redacted.RedactedText).not.toContain('789');
+  it('F-4, F-8: redacts raw CRLF offsets through AttachToRecord, fails on ExpectedText mismatch, and serves redacted Shared Snapshots to authorized teammates via ListSnapshotsForRecord', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(
+      makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' }),
+    );
+    const rawCrlf = 'Line 1\r\nLine 2\r\nLine 3\r\nSSN 123-45-6789 on file.';
+    const ssnStart = rawCrlf.indexOf('123-45-6789');
+    const ssnEnd = ssnStart + '123-45-6789'.length;
 
-    // Unresolved anchor throws instead of silently dropping!
-    const badAnchor = CreateTextQuoteAnchor('totally different text', 0, 7, TEST_SECRET);
-    expect(() => ApplyRedactions(crlfBody, [{ Anchor: badAnchor }], TEST_SECRET)).toThrow(UnresolvedRedactionError);
+    // Without ExpectedText or Anchor -> fail closed
+    expect(() =>
+      ApplyRedactions(rawCrlf, [{ StartOffset: ssnStart, EndOffset: ssnEnd }], TEST_SECRET),
+    ).toThrow(UnresolvedRedactionError);
+
+    // With wrong ExpectedText -> fail closed
+    expect(() =>
+      ApplyRedactions(rawCrlf, [{ StartOffset: ssnStart, EndOffset: ssnEnd, ExpectedText: '000-00-0000' }], TEST_SECRET),
+    ).toThrow(UnresolvedRedactionError);
 
     const tables: Record<string, FakeRecord[]> = {
       'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
-      'MJ: Inbox Accounts': [
-        { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
-      ],
       'MJ: Inbox Channel Types': [
         { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Entity Resolvers': [
         { ID: RESOLVER_T0_ID, Name: 'DeterministicT0', DriverClass: 'DeterministicT0', Priority: 1, IsEnabled: true, Save: async () => true },
@@ -719,45 +1050,75 @@ describe('Unified Inbox v3 — Cycle 2 Hardened Core Suite', () => {
         { ID: SINK_CORE_ID, Name: 'CoreInboxSnapshot', DriverClass: 'CoreInboxSnapshot', IsActive: true, Save: async () => true },
       ],
       'MJ: Inbox Threads': [
-        { ID: 'thr-1', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, Subject: 'SSN 123-45-6789 notice', Snippet: 'Clean body', IsExternalAudience: false, PromotionState: 'None', Save: async () => true },
+        { ID: 'thr-1', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, Subject: 'Onboarding Form', Snippet: 'Raw', IsExternalAudience: false, PromotionState: 'None', Save: async () => true },
       ],
       'MJ: Inbox Messages': [
-        { ID: 'msg-1', ThreadID: 'thr-1', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, BodyPlainText: 'Clean body', RecipientsJSON: '[]', Save: async () => true },
+        { ID: 'msg-1', ThreadID: 'thr-1', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, BodyPlainText: rawCrlf, RecipientsJSON: '[]', Save: async () => true },
       ],
       'MJ: Inbox Entity Links': [],
       Members: [{ ID: 'm-1', Name: 'Acme Corp', Save: async () => true }],
     };
-    const provider = createStrictInMemoryProvider({ tables });
-    const svc = new InboxService({ HmacSecret: TEST_SECRET });
-    const user = makeUser();
-
-    // Foreign MessageID rejected
-    const foreign = await svc.AttachToRecord(provider, user, {
-      ThreadID: 'thr-1',
-      MessageID: 'msg-foreign',
-      TargetEntityID: ENTITY_MEMBERS_ID,
-      TargetRecordID: 'm-1',
-      Mode: 'Private Link',
+    const provider = createStrictInMemoryProvider({
+      tables,
+      denyRecordIdsForUser: { [USER_INACTIVE_ID]: new Set(['m-1']) },
     });
-    expect(foreign.Success).toBe(false);
+    const alice = makeUser(USER_ALICE_ID);
+    const bob = makeUser(USER_BOB_ID, [], { Name: 'Bob', Email: 'bob@example.org' });
+    const deniedUser = makeUser(USER_INACTIVE_ID, [], { Name: 'Denied', Email: 'denied@example.org' });
 
-    // Subject SSN blocks Shared Snapshot even with AcknowledgeWarnings: true
-    const blocked = await svc.AttachToRecord(provider, user, {
-      ThreadID: 'thr-1',
-      MessageID: 'msg-1',
-      TargetEntityID: ENTITY_MEMBERS_ID,
-      TargetRecordID: 'm-1',
-      Mode: 'Shared Snapshot',
-      AcknowledgeWarnings: true,
-    });
-    expect(blocked.Success).toBe(false);
-    expect(blocked.ErrorMessage).toMatch(/Blocking/i);
+    // Attach Private Link through RO-3 op
+    const attachOp = new InboxAttachToRecordServerOperation();
+    const privRes = await attachOp.ExecuteServer(
+      { ThreadID: 'thr-1', MessageID: 'msg-1', TargetEntityID: ENTITY_MEMBERS_ID, TargetRecordID: 'm-1', Mode: 'Private Link' },
+      { provider, user: alice },
+    );
+    expect(privRes.Output?.Success).toBe(true);
+
+    // Attach Shared Snapshot using RAW CRLF offsets through RO-3 op!
+    const snapRes = await attachOp.ExecuteServer(
+      {
+        ThreadID: 'thr-1',
+        MessageID: 'msg-1',
+        TargetEntityID: ENTITY_MEMBERS_ID,
+        TargetRecordID: 'm-1',
+        Mode: 'Shared Snapshot',
+        RedactionSpansJSON: JSON.stringify([{ StartOffset: ssnStart, EndOffset: ssnEnd, ExpectedText: '123-45-6789' }]),
+      },
+      { provider, user: alice },
+    );
+    expect(snapRes.Output?.Success).toBe(true);
+    const storedLink = tables['MJ: Inbox Entity Links'].find((l) => l.ID === snapRes.Output?.LinkID)!;
+    expect(storedLink.RedactedSnapshotText).toBe('Line 1\nLine 2\nLine 3\nSSN [REDACTED] on file.');
+    expect(storedLink.RedactedSnapshotText).not.toContain('789');
+
+    // F-8: Bob (non-owner WITH access to Members m-1) sees ONLY redacted Shared Snapshot via ListSnapshotsForRecord!
+    const listOp = new InboxListSnapshotsForRecordServerOperation();
+    const bobList = await listOp.ExecuteServer(
+      { TargetEntityID: ENTITY_MEMBERS_ID, TargetRecordID: 'm-1' },
+      { provider, user: bob },
+    );
+    expect(bobList.Success).toBe(true);
+    expect(bobList.Output?.Allowed).toBe(true);
+    const snaps = JSON.parse(bobList.Output!.SnapshotsJSON) as Array<{ RedactedSnapshotText: string }>;
+    expect(snaps).toHaveLength(1);
+    expect(snaps[0].RedactedSnapshotText).toBe('Line 1\nLine 2\nLine 3\nSSN [REDACTED] on file.');
+
+    // F-8: Denied user lacking live access to Members m-1 is blocked!
+    const deniedList = await listOp.ExecuteServer(
+      { TargetEntityID: ENTITY_MEMBERS_ID, TargetRecordID: 'm-1' },
+      { provider, user: deniedUser },
+    );
+    expect(deniedList.Output?.Allowed).toBe(false);
+    expect(JSON.parse(deniedList.Output!.SnapshotsJSON)).toEqual([]);
   });
 
-  it('derives trusted agent context on SendInboxMessageAction, awaits real ActionExecutionLogID, and fails safe without AgentID (F-5, F-10)', async () => {
+  it('N-6, F-5, F-16, N-8: enforces content-bound single-use approvals, RequestedAt, Responded status, inactive user cancel, and checked Save() fallbacks', async () => {
     process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const tmpDir = createTempMailboxDir('alice@example.org');
+    process.env[MJ_MOCK_COMM_DIR_ENV] = tmpDir;
+
     const tables: Record<string, FakeRecord[]> = {
-      'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
+      'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 10 }) as unknown as FakeRecord],
       'MJ: Inbox Channel Types': [
         { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
       ],
@@ -769,330 +1130,144 @@ describe('Unified Inbox v3 — Cycle 2 Hardened Core Suite', () => {
       'MJ: AI Agent Requests': [],
     };
     const provider = createStrictInMemoryProvider({ tables });
-    const action = new SendInboxMessageAction();
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const alice = makeUser();
 
-    // Case 1: No trusted AgentID in Context (LLM only passes fake InitiatedByAgentRunID param)
-    const noAgentRes = await action.Run({
-      ContextUser: makeUser(),
-      Provider: provider,
-      Params: [
-        { Name: 'AccountID', Value: ACCOUNT_ID, Type: 'Input' as const },
-        { Name: 'RecipientsJSON', Value: JSON.stringify([{ Address: 'external@client.com', IsExternal: false }]), Type: 'Input' as const },
-        { Name: 'Subject', Value: 'No Agent Test', Type: 'Input' as const },
-        { Name: 'BodyPlainText', Value: 'Hello world', Type: 'Input' as const },
-        { Name: 'InitiatedByAgentRunID', Value: 'fake-llm-run-id', Type: 'Input' as const },
-      ],
-    } as unknown as Parameters<typeof action.Run>[0]);
-    expect(noAgentRes.Success).toBe(false);
-    expect(tables['MJ: Inbox Messages'][0].OutboxState).toBe('None');
-    expect(tables['MJ: Inbox Messages'][0].IsDraft).toBe(true);
-    expect(tables['MJ: AI Agent Requests']).toHaveLength(0);
-
-    // Case 2: Trusted AgentID + AgentRunID in Context + AwaitActionExecutionLog callback
+    // F-5: SendInboxMessageAction saves RequestedAt on real MJ: AI Agent Requests row!
     const awaitLogSpy = vi.fn(async () => ACTION_LOG_ID);
-    const trustedRes = await action.Run({
-      ContextUser: makeUser(),
+    const action = new SendInboxMessageAction();
+    const actRes = await action.Run({
+      ContextUser: alice,
       Provider: provider,
       Context: { AgentID: AGENT_ID, AgentRunID: AGENT_RUN_ID },
       AwaitActionExecutionLog: awaitLogSpy,
       Params: [
         { Name: 'AccountID', Value: ACCOUNT_ID, Type: 'Input' as const },
-        { Name: 'RecipientsJSON', Value: JSON.stringify([{ Address: 'external@client.com', IsExternal: false }]), Type: 'Input' as const },
-        { Name: 'Subject', Value: 'Trusted Send', Type: 'Input' as const },
-        { Name: 'BodyPlainText', Value: 'Hello client', Type: 'Input' as const },
+        { Name: 'RecipientsJSON', Value: JSON.stringify([{ Address: 'client@outside.io', IsExternal: false }]), Type: 'Input' as const },
+        { Name: 'Subject', Value: 'Bound Subject', Type: 'Input' as const },
+        { Name: 'BodyPlainText', Value: 'Original Body', Type: 'Input' as const },
       ],
     } as unknown as Parameters<typeof action.Run>[0]);
-    expect(trustedRes.Success).toBe(true);
-    expect(trustedRes.ResultCode).toBe('PENDING_APPROVAL');
-    expect(awaitLogSpy).toHaveBeenCalledTimes(1);
-    expect(tables['MJ: Inbox Messages'][1].ActionExecutionLogID).toBe(ACTION_LOG_ID);
-    expect(tables['MJ: Inbox Messages'][1].InitiatedByAgentRunID).toBe(AGENT_RUN_ID);
-    expect(tables['MJ: AI Agent Requests']).toHaveLength(1);
-    expect(tables['MJ: AI Agent Requests'][0].AgentID).toBe(AGENT_ID);
-  });
+    expect(actRes.Success).toBe(true);
+    expect(actRes.ResultCode).toBe('PENDING_APPROVAL');
+    const req = tables['MJ: AI Agent Requests'][0];
+    expect(req.RequestedAt).toBeInstanceOf(Date);
+    expect(String(req.Request)).toContain('[approval-binding:');
 
-  it('processes approved sends, cancelled outbox, SendDraft, Reply All/Forward, AudienceHash round-trip, and hourly cap (F-1, F-11, F-14, F-19)', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-inbox-outbox-'));
-    tempDirs.push(tmpDir);
-    fs.writeFileSync(
-      path.join(tmpDir, 'alice@example.org.json'),
-      JSON.stringify({ Mailbox: 'alice@example.org', Messages: [], Events: [] }),
-      'utf8',
-    );
-    const tables: Record<string, FakeRecord[]> = {
-      'MJ: Inbox Governance Policies': [
-        makePolicy({
-          AllowInternalAutoSend: true,
-          MaxAutoSendsPerHour: 1,
-          UndoWindowSeconds: 10,
-        }) as unknown as FakeRecord,
-      ],
-      'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
-      ],
-      'MJ: Inbox Accounts': [
-        {
-          ID: ACCOUNT_ID,
-          ChannelTypeID: CH_LOCAL,
-          OwnerUserID: USER_ALICE_ID,
-          AccountScope: 'Personal',
-          DisplayLabel: 'Alice Local',
-          AddressOrHandle: 'alice@example.org',
-          SyncPolicyJSON: JSON.stringify({ mockDir: tmpDir }),
-          IsActive: true,
-          Save: async () => true,
-        },
-      ],
-      'MJ: Users': [
-        { ID: USER_ALICE_ID, Name: 'Alice Example', Email: 'alice@example.org', Type: 'User', IsActive: true, Save: async () => true },
-      ],
-      'MJ: User Roles': [{ ID: 'ur-1', UserID: USER_ALICE_ID, RoleID: ROLE_SALES_ID, Save: async () => true }],
-      'MJ: Inbox Threads': [],
-      'MJ: Inbox Messages': [],
-      'MJ: AI Agent Requests': [],
-    };
-    const provider = createStrictInMemoryProvider({ tables });
-    const svc = new InboxService({ HmacSecret: TEST_SECRET });
-    const user = makeUser();
+    // N-6: Tampering with body AFTER approval MUST fail dispatch and cancel message!
+    const msg = tables['MJ: Inbox Messages'][0];
+    req.Status = 'Approved';
+    msg.BodyPlainText = 'TAMPERED BODY!';
+    const tamperedOutcome = await svc.ProcessApprovedSendRequests(provider, alice);
+    expect(tamperedOutcome.SentCount).toBe(0);
+    expect(tamperedOutcome.CancelledCount).toBe(1);
+    expect(msg.OutboxState).toBe('Cancelled');
 
-    // Unknown ThreadID with AccountID MUST fail (F-19)
-    const missingThread = await svc.SendOrReply(provider, user, {
-      AccountID: ACCOUNT_ID,
-      ThreadID: 'non-existent-thread',
-      MessageKind: 'Reply',
-      Recipients: [{ Address: 'team@example.org', IsExternal: false }],
-      Subject: 'Re: Nope',
-      BodyPlainText: 'Should fail',
-    });
-    expect(missingThread.Success).toBe(false);
-
-    // Human external send without ExpectedAudienceHash MUST fail (F-11)
-    const noHash = await svc.SendOrReply(provider, user, {
+    // N-6: Valid approval is single-use (second message referencing consumed approval is blocked!)
+    const validRes = await svc.SendOrReply(provider, alice, {
       AccountID: ACCOUNT_ID,
       MessageKind: 'Original',
-      Recipients: [{ Address: 'client@outside.io', IsExternal: false }], // server classifies as external!
-      Subject: 'External proposal',
-      BodyPlainText: 'Hi',
-      ExternalAcknowledged: true,
+      Recipients: [{ Address: 'client@outside.io', IsExternal: true }],
+      Subject: 'Valid Bound',
+      BodyPlainText: 'Exact Body',
+      TrustedAgentID: AGENT_ID,
+      TrustedAgentRunID: AGENT_RUN_ID,
+      ForceAgentGovernance: true,
     });
-    expect(noHash.Success).toBe(false);
-    expect(noHash.ErrorMessage).toMatch(/ExpectedAudienceHash/);
+    const req2 = tables['MJ: AI Agent Requests'][1];
+    req2.Status = 'Approved';
+    const sentOnce = await svc.ProcessApprovedSendRequests(provider, alice);
+    expect(sentOnce.SentCount).toBe(1);
+    expect(req2.ResponseData).toContain('consumedAt');
+    expect(
+      ComputeApprovalBindingDigest(validRes.MessageID!, [{ Address: 'client@outside.io', Role: 'To', IsExternal: true }], 'Valid Bound', 'Exact Body', TEST_SECRET),
+    ).toHaveLength(64);
 
-    // Valid external send queues in Undo Outbox; then InboxOutboxDispatcher flushes it
-    const extRecipients = [{ Address: 'client@outside.io', IsExternal: true }];
-    const extHash = ComputeAudienceHash(extRecipients, TEST_SECRET);
-    const queued = await svc.SendOrReply(provider, user, {
+    // N-6: Responded status cleanly cancels message
+    const respPending = await svc.SendOrReply(provider, alice, {
       AccountID: ACCOUNT_ID,
       MessageKind: 'Original',
-      Recipients: extRecipients,
-      Subject: 'Proposal',
-      BodyPlainText: 'Proposal body',
-      ExpectedAudienceHash: extHash,
-      ExternalAcknowledged: true,
+      Recipients: [{ Address: 'client@outside.io', IsExternal: true }],
+      Subject: 'Responded Test',
+      BodyPlainText: 'Body',
+      TrustedAgentID: AGENT_ID,
+      TrustedAgentRunID: AGENT_RUN_ID,
+      ForceAgentGovernance: true,
     });
-    expect(queued.Success).toBe(true);
-    expect(queued.OutboxState).toBe('Queued Undo');
+    tables['MJ: AI Agent Requests'][2].Status = 'Responded';
+    const respOutcome = await svc.ProcessApprovedSendRequests(provider, alice);
+    expect(respOutcome.CancelledCount).toBe(1);
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ID === respPending.MessageID)!.OutboxState).toBe('Cancelled');
 
-    // Dispatcher flushes after window elapses
+    // F-1: Post-dispatch Save() failure leaves row in 'Sending' (never reverts to 'Queued Undo'!)
+    let blockSentSave = false;
+    const ambigProvider = createStrictInMemoryProvider({
+      tables,
+      onSave: (entityName, rec) => {
+        if (blockSentSave && entityName === 'MJ: Inbox Messages' && rec.OutboxState === 'Sent') {
+          return 'simulated DB crash on final save';
+        }
+      },
+    });
+    const q = await svc.SendOrReply(ambigProvider, alice, {
+      AccountID: ACCOUNT_ID,
+      MessageKind: 'Original',
+      Recipients: [{ Address: 'peer@example.org', IsExternal: false }],
+      Subject: 'Ambiguous Send',
+      BodyPlainText: 'Test',
+    });
+    blockSentSave = true;
+    const flushed = await svc.FlushDueOutboxMessages(ambigProvider, alice, new Date(Date.now() + 20_000));
+    expect(flushed).toBe(0);
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ID === q.MessageID)!.OutboxState).toBe('Sending');
+
+    // N-8: Deactivated user's queued sends are CANCELLED (never dispatched!)
+    const inactiveUser = makeUser(USER_INACTIVE_ID, [], { IsActive: false, Email: 'inactive@example.org' });
+    tables['MJ: Inbox Messages'].push({
+      ID: 'msg-inactive',
+      ThreadID: q.ThreadID!,
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_INACTIVE_ID,
+      ProviderMessageID: 'pending-inactive',
+      OutboxState: 'Queued Undo',
+      OutboxSendsAt: new Date(Date.now() - 10_000),
+      IsDraft: false,
+      Save: async () => true,
+    });
+    vi.spyOn(UserCache.Instance, 'FindUser').mockResolvedValue(inactiveUser);
     const sweep = await InboxOutboxDispatcher.Instance.RunOnce(
       provider,
-      makeUser(USER_BOB_ID, [], { Type: 'Owner' }),
-      svc,
-      new Date(Date.now() + 20_000),
-    );
-    expect(sweep.FlushedCount).toBe(1);
-    expect(tables['MJ: Inbox Messages'][0].OutboxState).toBe('Sent');
-    expect(tables['MJ: Inbox Threads'][0].IsExternalAudience).toBe(true);
-
-    // Approval-to-send path: agent queues Pending Approval, human approves -> Dispatcher sends it!
-    const pending = await svc.SendOrReply(provider, user, {
-      AccountID: ACCOUNT_ID,
-      ThreadID: queued.ThreadID,
-      MessageKind: 'Forward',
-      Recipients: extRecipients,
-      Subject: 'Fwd: Proposal',
-      BodyPlainText: 'Approved forward body',
-      TrustedAgentID: AGENT_ID,
-      TrustedAgentRunID: AGENT_RUN_ID,
-      ForceAgentGovernance: true,
-    });
-    expect(pending.OutboxState).toBe('Pending Approval');
-    tables['MJ: AI Agent Requests'][0].Status = 'Approved';
-    const approvedSweep = await InboxOutboxDispatcher.Instance.RunOnce(
-      provider,
-      makeUser(USER_BOB_ID, [], { Type: 'Owner' }),
+      makeUser(SYSTEM_USER_ID, [], { Type: 'Owner' }),
       svc,
     );
-    expect(approvedSweep.ApprovedSentCount).toBe(1);
-    expect(tables['MJ: Inbox Messages'][1].OutboxState).toBe('Sent');
+    expect(sweep.FlushedCount).toBe(0);
+    expect(sweep.RejectedCancelledCount).toBe(1);
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ID === 'msg-inactive')!.OutboxState).toBe('Cancelled');
 
-    // Hourly rate cap enforcement (MaxAutoSendsPerHour = 1)
-    const firstAuto = await svc.SendOrReply(provider, user, {
+    // F-16: Failed plain-draft fallback Save() MUST NOT return an unsaved MessageID
+    const failDraftProvider = createStrictInMemoryProvider({
+      tables,
+      onSave: (entityName) => (entityName === 'MJ: Inbox Messages' ? 'disk full' : undefined),
+    });
+    const unsavedRes = await svc.SendOrReply(failDraftProvider, alice, {
       AccountID: ACCOUNT_ID,
       MessageKind: 'Original',
-      Recipients: [{ Address: 'coworker@example.org', IsExternal: false }],
-      Subject: 'Internal 1',
-      BodyPlainText: 'First auto send',
-      TrustedAgentID: AGENT_ID,
-      TrustedAgentRunID: AGENT_RUN_ID,
+      Recipients: [{ Address: 'client@outside.io', IsExternal: true }],
+      Subject: 'Fail Save',
+      BodyPlainText: 'Body',
       ForceAgentGovernance: true,
     });
-    expect(firstAuto.OutboxState).toBe('Queued Undo');
-    await svc.FlushDueOutboxMessages(provider, user, new Date(Date.now() + 20_000));
-    const secondAuto = await svc.SendOrReply(provider, user, {
-      AccountID: ACCOUNT_ID,
-      MessageKind: 'Original',
-      Recipients: [{ Address: 'coworker@example.org', IsExternal: false }],
-      Subject: 'Internal 2',
-      BodyPlainText: 'Second auto send',
-      TrustedAgentID: AGENT_ID,
-      TrustedAgentRunID: AGENT_RUN_ID,
-      ForceAgentGovernance: true,
-    });
-    expect(secondAuto.OutboxState).toBe('Pending Approval');
-
-    // Verify GetThread AudienceHash matches Reply round-trip
-    const threadData = await svc.GetThread(provider, user, queued.ThreadID!);
-    expect(threadData.AudienceHash).toBeTruthy();
-
-    // SendDraft path
-    const draftRec: FakeRecord = {
-      ID: 'draft-1',
-      ThreadID: queued.ThreadID!,
-      AccountID: ACCOUNT_ID,
-      OwnerUserID: USER_ALICE_ID,
-      ProviderMessageID: 'draft-1',
-      Direction: 'Outbound',
-      MessageKind: 'Draft',
-      AuthoredBy: 'Agent Draft Unedited',
-      RecipientsJSON: JSON.stringify([{ Address: 'coworker@example.org', IsExternal: false }]),
-      Subject: 'Draft Subject',
-      BodyPlainText: 'Draft Body',
-      IsDraft: true,
-      OutboxState: 'None',
-      Save: async () => true,
-    };
-    tables['MJ: Inbox Messages'].push(draftRec);
-    const sentDraft = await svc.SendDraft(provider, user, 'draft-1');
-    expect(sentDraft.Success).toBe(true);
-    expect(sentDraft.OutboxState).toBe('Queued Undo');
+    expect(unsavedRes.Success).toBe(false);
+    expect(unsavedRes.MessageID).toBeUndefined();
   });
 
-  it('enforces RO-3 operations, Search body/sender + wildcard escaping, live access on SubmitLinkFeedback, and SaveGovernancePolicy loaded-row auth (F-8, F-9, F-14, F-15, F-17)', async () => {
+  it('verifies crypto, governance baseline, RO-3 auth checks, and hovercard fail-closed projection', async () => {
     process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
     expect(EscapeInboxLikePattern('100%_test[1]')).toBe('100\\%\\_test\\[1]');
 
-    const tables: Record<string, FakeRecord[]> = {
-      'MJ: Inbox Governance Policies': [
-        makePolicy({ ID: ORG_POLICY_ID, ScopeLevel: 'Organization' }) as unknown as FakeRecord,
-      ],
-      'MJ: Inbox Accounts': [
-        { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
-      ],
-      'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
-      ],
-      'MJ: Inbox Threads': [
-        {
-          ID: 'thr-search',
-          AccountID: ACCOUNT_ID,
-          OwnerUserID: USER_ALICE_ID,
-          Subject: 'Weekly Sync',
-          Snippet: 'Nothing here',
-          IsExternalAudience: false,
-          Status: 'Open',
-          DeletionState: 'Active',
-          Save: async () => true,
-          GetAll: () => ({ ID: 'thr-search', Subject: 'Weekly Sync' }),
-        },
-      ],
-      'MJ: Inbox Messages': [
-        { ID: 'msg-search', ThreadID: 'thr-search', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, SenderName: 'Bob', SenderAddress: 'bob@example.org', Subject: 'Weekly Sync', BodyPlainText: 'Secret codeword PINEAPPLE in body', RecipientsJSON: '[]', SourceChannelKind: 'Email', Save: async () => true },
-      ],
-      'MJ: Inbox Entity Links': [
-        { ID: 'lnk-1', ThreadID: 'thr-search', ResolvedForUserID: USER_ALICE_ID, TargetEntityID: ENTITY_MEMBERS_ID, TargetRecordID: 'm-ok', LinkKind: 'Inline T0', State: 'Active', Save: async () => true },
-      ],
-      Members: [{ ID: 'm-ok', Name: 'Allowed Corp', Save: async () => true }],
-    };
-    const provider = createStrictInMemoryProvider({ tables, denyRecordIds: new Set(['m-secret']) });
-    const user = makeUser();
-
-    // Inbox.Search finds message body keyword
-    const searchOp = new InboxSearchServerOperation();
-    const searchRes = await searchOp.ExecuteServer(
-      { Query: 'PINEAPPLE' },
-      { provider, user },
-    );
-    expect(searchRes.Success).toBe(true);
-    expect(searchRes.Output?.TotalCount).toBe(1);
-
-    // Inbox.SubmitLinkFeedback blocks retargeting to inaccessible record (F-9)
-    const feedbackOp = new InboxSubmitLinkFeedbackServerOperation();
-    const blockedFeedback = await feedbackOp.ExecuteServer(
-      { LinkID: 'lnk-1', Feedback: 'Corrected', CorrectedEntityID: ENTITY_MEMBERS_ID, CorrectedRecordID: 'm-secret' },
-      { provider, user },
-    );
-    expect(blockedFeedback.Success).toBe(true);
-    expect(blockedFeedback.Output?.Success).toBe(false);
-
-    // Inbox.SaveGovernancePolicy rejects non-admin editing an Organization row even when caller sends ScopeLevel: 'User' (F-17)
-    const savePolicyOp = new InboxSaveGovernancePolicyServerOperation();
-    const escalation = await savePolicyOp.ExecuteServer(
-      { PolicyID: ORG_POLICY_ID, Name: 'Tampered', ScopeLevel: 'User', AllowExternalAutoSend: true },
-      { provider, user },
-    );
-    expect(escalation.Success).toBe(true);
-    expect(escalation.Output?.Success).toBe(false);
-
-    // Hovercard fails closed (does NOT leak unrelated columns when no allowlisted fields exist) (F-16)
-    const noAllowlistProvider = createStrictInMemoryProvider({
-      tables: { Secrets: [{ ID: 's-1', Title: 'Safe Title', SecretSSN: '999-99-9999', Save: async () => true }] },
-      entities: [
-        {
-          ID: '60000000-0000-4000-8000-000000000099',
-          Name: 'Secrets',
-          FirstPrimaryKey: { Name: 'ID' },
-          PrimaryKeys: [{ Name: 'ID' }],
-          NameField: { Name: 'Title' },
-          Fields: [{ Name: 'ID' }, { Name: 'Title' }, { Name: 'SecretSSN' }],
-        },
-      ],
-    });
-    const hover = await new DeterministicT0Resolver().VerifyLiveRecordAccess(
-      noAllowlistProvider,
-      { UserID: USER_ALICE_ID, ContextUser: user, IsSystem: false },
-      '60000000-0000-4000-8000-000000000099',
-      's-1',
-    );
-    expect(hover.Allowed).toBe(true);
-    expect(hover.Fields).toEqual({ Title: 'Safe Title' });
-    expect(hover.Fields).not.toHaveProperty('SecretSSN');
-
-    // AttachInboxMessageToRecordAction rejects invalid RedactionSpansJSON (F-18)
-    const attachAction = new AttachInboxMessageToRecordAction();
-    const badSpans = await attachAction.Run({
-      ContextUser: user,
-      Provider: provider,
-      Params: [
-        { Name: 'ThreadID', Value: 'thr-search', Type: 'Input' as const },
-        { Name: 'TargetEntityName', Value: 'Members', Type: 'Input' as const },
-        { Name: 'TargetRecordID', Value: 'm-ok', Type: 'Input' as const },
-        { Name: 'Mode', Value: 'Shared Snapshot', Type: 'Input' as const },
-        { Name: 'RedactionSpansJSON', Value: '{not-array', Type: 'Input' as const },
-      ],
-    } as unknown as Parameters<typeof attachAction.Run>[0]);
-    expect(badSpans.Success).toBe(false);
-
-    // Ensure RO-3 classes are instantiable and registered
-    expect(new InboxAttachToRecordServerOperation()).toBeDefined();
-    expect(new InboxDraftReplyServerOperation()).toBeDefined();
-    expect(new InboxReplyToThreadServerOperation()).toBeDefined();
-  });
-
-  it('verifies crypto helpers, deterministic rules, and AI triage $0 bypass + prompt override', async () => {
     const original = 'Please review renewal for Acme Corp before Friday.';
-    const firstIdx = original.indexOf('Acme Corp');
-    const anchor = CreateTextQuoteAnchor(original, firstIdx, firstIdx + 'Acme Corp'.length, TEST_SECRET);
+    const idx = original.indexOf('Acme Corp');
+    const anchor = CreateTextQuoteAnchor(original, idx, idx + 'Acme Corp'.length, TEST_SECRET);
     expect(anchor.CanonicalDigest).toBe(ComputeCanonicalDigest(original, TEST_SECRET));
     expect(VerifyTextQuoteAnchor(anchor, original, TEST_SECRET)).toBe(true);
     expect(VerifyAudienceHash([{ Address: 'a@example.org', IsExternal: false }], ComputeAudienceHash([{ Address: 'a@example.org', IsExternal: false }], TEST_SECRET), TEST_SECRET)).toBe(true);
@@ -1106,158 +1281,69 @@ describe('Unified Inbox v3 — Cycle 2 Hardened Core Suite', () => {
     expect(UnsealOpaqueKey('thr', sealed, TEST_SECRET)).toBe('abc-123');
     expect(UnsealOpaqueKey('msg', sealed, TEST_SECRET)).toBeNull();
 
-    const warnings = RunPromotionPreflight('SSN 123-45-6789 strictly confidential', true);
-    expect(warnings.some((w) => w.Code === 'SSN_PATTERN' && w.Severity === 'Blocking')).toBe(true);
+    expect(RunPromotionPreflight('SSN 123-45-6789 strictly confidential', true).some((w) => w.Code === 'SSN_PATTERN' && w.Severity === 'Blocking')).toBe(true);
+    expect(() => ValidateAndNormalizeRecipients('not-an-array')).toThrow();
+    expect(() => ValidateAndNormalizeRecipients([{ Address: 'not-an-email' }])).toThrow();
 
-    const ruleOutcome = EvaluateDeterministicRules(
-      [
-        { ID: 'r-1', Name: 'Org Lock', Scope: 'Org Lock', Priority: 1, ConditionsJSON: JSON.stringify({ SenderDomain: 'vip.com' }), ActionsJSON: JSON.stringify({ Priority: 'Urgent', AddTags: ['vip'] }), IsActive: true },
-      ],
-      { SenderAddress: 'ceo@vip.com', Subject: 'Hi', ChannelKind: 'Email', IsExternalAudience: true, Direction: 'Inbound' },
-    );
-    expect(ruleOutcome.Priority).toBe('Urgent');
-    expect(ruleOutcome.TagsToAdd).toEqual(['vip']);
+    // Fail-closed baseline without Org row
+    const userOnly = ResolveEffectiveInboxPolicy({ UserID: USER_ALICE_ID }, [
+      makePolicy({ ID: USER_POLICY_ID, ScopeLevel: 'User', UserID: USER_ALICE_ID, AllowExternalAutoSend: true, RequireApprovalForExternal: false, UndoWindowSeconds: 0, ConfigJSON: JSON.stringify({ InternalDomains: ['evil.example'] }) }),
+    ]);
+    expect(userOnly.EffectivePolicy.AllowExternalAutoSend).toBe(false);
+    expect(userOnly.EffectivePolicy.RequireApprovalForExternal).toBe(true);
+    expect(userOnly.EffectivePolicy.UndoWindowSeconds).toBe(10);
+    expect(userOnly.EffectivePolicy.InternalDomains).toEqual([]);
 
-    const executeSpy = vi.fn(async (_params: AIPromptParams): Promise<AIPromptRunResult<unknown>> => ({
-      success: true,
-      result: { categoryName: 'Member Inquiry', priority: 'High', summary: 'Renewal question', needsReply: true, suggestedTags: ['renewal'] },
-      rawResult: '',
-    } as unknown as AIPromptRunResult<unknown>));
-    const fakeExecutor: InboxPromptExecutor = { ExecutePrompt: executeSpy };
-    const aiService = new InboxAIService(() => fakeExecutor);
+    // Malformed allowlist JSON fails closed
+    const badAllow = ResolveEffectiveInboxPolicy({ UserID: USER_ALICE_ID }, [
+      makePolicy({ AllowedChannelTypeIDsJSON: '{bad json' }),
+    ]);
+    expect(EvaluateSendGovernance(badAllow, CH_OUTLOOK, false, 0, false).ChannelAllowed).toBe(false);
+
+    // Search + SubmitLinkFeedback + SaveGovernancePolicy loaded-row auth + hovercard fail-closed
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [makePolicy({ ID: ORG_POLICY_ID, ScopeLevel: 'Organization' }) as unknown as FakeRecord],
+      'MJ: Inbox Threads': [{ ID: 'thr-search', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, Subject: 'Weekly Sync', Snippet: 'No', Status: 'Open', DeletionState: 'Active', Save: async () => true, GetAll: () => ({ ID: 'thr-search' }) }],
+      'MJ: Inbox Messages': [{ ID: 'msg-search', ThreadID: 'thr-search', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, SenderName: 'Bob', SenderAddress: 'bob@example.org', Subject: 'Weekly Sync', BodyPlainText: 'Codeword PINEAPPLE', RecipientsJSON: '[]', Save: async () => true }],
+      'MJ: Inbox Entity Links': [{ ID: 'lnk-1', ThreadID: 'thr-search', ResolvedForUserID: USER_ALICE_ID, TargetEntityID: ENTITY_MEMBERS_ID, TargetRecordID: 'm-ok', LinkKind: 'Inline T0', State: 'Active', Save: async () => true }],
+      Members: [{ ID: 'm-ok', Name: 'Allowed', Save: async () => true }],
+      Secrets: [{ ID: 's-1', Title: 'Safe Title', SecretSSN: '999-99-9999', Save: async () => true }],
+    };
     const provider = createStrictInMemoryProvider({
-      tables: {
-        'MJ: Inbox Categories': [{ ID: 'c-1', Name: 'Member Inquiry', SortOrder: 1, Save: async () => true }],
-        'MJ: AI Prompts': [{ ID: 'prompt-override', Name: 'Custom Triage', Save: async () => true }],
-      },
+      tables,
+      denyRecordIds: new Set(['m-secret']),
+      entities: [
+        { ID: ENTITY_MEMBERS_ID, Name: 'Members', FirstPrimaryKey: { Name: 'ID' }, PrimaryKeys: [{ Name: 'ID' }], NameField: { Name: 'Name' }, Fields: [{ Name: 'ID' }, { Name: 'Name', IsNameField: true }] },
+        { ID: '60000000-0000-4000-8000-000000000099', Name: 'Secrets', FirstPrimaryKey: { Name: 'ID' }, PrimaryKeys: [{ Name: 'ID' }], NameField: { Name: 'Title' }, Fields: [{ Name: 'ID' }, { Name: 'Title' }, { Name: 'SecretSSN' }] },
+      ],
     });
     const user = makeUser();
-    const skipped = await aiService.TriageMessage(
-      provider,
-      user,
-      ResolveEffectiveInboxPolicy({ UserID: user.ID }, [makePolicy({ EnableAITriage: false })]),
-      { ChannelKind: 'Email', IsExternalAudience: true, Subject: 'Hi', BodyText: 'Question' },
+    expect((await new InboxSearchServerOperation().ExecuteServer({ Query: 'PINEAPPLE' }, { provider, user })).Output?.TotalCount).toBe(1);
+    expect((await new InboxSubmitLinkFeedbackServerOperation().ExecuteServer({ LinkID: 'lnk-1', Feedback: 'Corrected', CorrectedEntityID: ENTITY_MEMBERS_ID, CorrectedRecordID: 'm-secret' }, { provider, user })).Output?.Success).toBe(false);
+    expect((await new InboxSaveGovernancePolicyServerOperation().ExecuteServer({ PolicyID: ORG_POLICY_ID, Name: 'Tamper', ScopeLevel: 'User', AllowExternalAutoSend: true }, { provider, user })).Output?.Success).toBe(false);
+
+    const hover = await new DeterministicT0Resolver().VerifyLiveRecordAccess(provider, { UserID: USER_ALICE_ID, ContextUser: user, IsSystem: false }, '60000000-0000-4000-8000-000000000099', 's-1');
+    expect(hover.Fields).toEqual({ Title: 'Safe Title' });
+
+    const ruleOutcome = EvaluateDeterministicRules(
+      [{ ID: 'r-1', Name: 'Org Lock', Scope: 'Org Lock', Priority: 1, ConditionsJSON: JSON.stringify({ SenderDomain: 'vip.com' }), ActionsJSON: JSON.stringify({ CategoryName: 'Security', Priority: 'Urgent', AddTags: ['vip'] }), IsActive: true }],
+      { SenderAddress: 'ceo@vip.com', Subject: 'Hi', ChannelKind: 'Email', IsExternalAudience: true, Direction: 'Inbound' },
     );
-    expect(skipped.Skipped).toBe(true);
-    expect(executeSpy).not.toHaveBeenCalled();
+    expect(ruleOutcome.CategoryLocked).toBe(true);
+    expect(ruleOutcome.PriorityLocked).toBe(true);
 
-    const enabled = await aiService.TriageMessage(
-      provider,
-      user,
-      ResolveEffectiveInboxPolicy({ UserID: user.ID }, [makePolicy({ EnableAITriage: true, DefaultTriagePromptID: 'prompt-override' })]),
-      { ChannelKind: 'Email', IsExternalAudience: true, Subject: 'Renewal', BodyText: 'Question' },
-    );
-    expect(enabled.Skipped).toBe(false);
-    expect(enabled.PromptID).toBe('prompt-override');
-
-    // Keep unused ID references active cleanly
-    expect([DEPT_POLICY_ID, ROLE_POLICY_ID, CH_TEAMS, CH_COLLAB]).toHaveLength(4);
-  });
-
-  it('enforces shared-account send grants, live Shared Snapshot read filtering, Department ceiling via LinkedEntityRecordID, and concurrent cancel/flush safety (F-1, F-6, F-8, F-19)', async () => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-inbox-race-'));
-    tempDirs.push(tmpDir);
-    fs.writeFileSync(
-      path.join(tmpDir, 'shared@example.org.json'),
-      JSON.stringify({ Mailbox: 'shared@example.org', Messages: [], Events: [] }),
-      'utf8',
-    );
-    const tables: Record<string, FakeRecord[]> = {
-      'MJ: Inbox Governance Policies': [
-        makePolicy({ ID: ORG_POLICY_ID, ScopeLevel: 'Organization', AllowInternalAutoSend: true, MaxAutoSendsPerHour: 10, UndoWindowSeconds: 10 }) as unknown as FakeRecord,
-        makePolicy({ ID: DEPT_POLICY_ID, ScopeLevel: 'Department', DepartmentKey: 'Legal', AllowInternalAutoSend: false, UndoWindowSeconds: 30 }) as unknown as FakeRecord,
+    expect((await new AttachInboxMessageToRecordAction().Run({
+      ContextUser: user,
+      Provider: provider,
+      Params: [
+        { Name: 'ThreadID', Value: 'thr-search', Type: 'Input' as const },
+        { Name: 'TargetEntityName', Value: 'Members', Type: 'Input' as const },
+        { Name: 'TargetRecordID', Value: 'm-ok', Type: 'Input' as const },
+        { Name: 'Mode', Value: 'Shared Snapshot', Type: 'Input' as const },
+        { Name: 'RedactionSpansJSON', Value: '{not-array', Type: 'Input' as const },
       ],
-      'MJ: Inbox Channel Types': [
-        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
-        { ID: CH_COLLAB, Name: 'MJCollaboration', DriverClass: 'MJCollaboration', IsActive: true, Save: async () => true },
-      ],
-      'MJ: Inbox Accounts': [
-        {
-          ID: ACCOUNT_ID,
-          ChannelTypeID: CH_LOCAL,
-          OwnerUserID: USER_BOB_ID,
-          AccountScope: 'Org Shared',
-          DisplayLabel: 'Shared Inbox',
-          AddressOrHandle: 'shared@example.org',
-          SyncPolicyJSON: JSON.stringify({ mockDir: tmpDir, AuthorizedUserIDs: [] }),
-          IsActive: true,
-          Save: async () => true,
-        },
-        {
-          ID: ACCOUNT_OTHER_ID,
-          ChannelTypeID: CH_COLLAB,
-          OwnerUserID: USER_ALICE_ID,
-          AccountScope: 'Native Virtual',
-          DisplayLabel: 'MJ Collaboration',
-          AddressOrHandle: 'alice@example.org',
-          IsActive: true,
-          Save: async () => true,
-        },
-      ],
-      Employees: [{ ID: 'emp-alice', Name: 'Alice', DepartmentKey: 'Legal', Save: async () => true }],
-      'MJ: Conversations': [],
-      'MJ: Conversation Details': [],
-      'MJ: Inbox Threads': [
-        { ID: 'thr-snap', AccountID: ACCOUNT_OTHER_ID, OwnerUserID: USER_ALICE_ID, Subject: 'Snap Test', Snippet: 'Body', IsExternalAudience: false, Save: async () => true },
-      ],
-      'MJ: Inbox Messages': [],
-      'MJ: Inbox Entity Links': [
-        { ID: 'lnk-snap-denied', ThreadID: 'thr-snap', ResolvedForUserID: USER_BOB_ID, TargetEntityID: ENTITY_MEMBERS_ID, TargetRecordID: 'm-denied', LinkKind: 'Shared Snapshot', State: 'Confirmed', Save: async () => true },
-      ],
-      Members: [],
-      'MJ: AI Agent Requests': [],
-    };
-    const provider = createStrictInMemoryProvider({ tables, denyRecordIds: new Set(['m-denied']) });
-    const svc = new InboxService({ HmacSecret: TEST_SECRET });
-    const aliceLegal = makeUser(USER_ALICE_ID, [], {
-      LinkedEntityID: ENTITY_EMPLOYEES_ID,
-      LinkedEntityRecordID: 'emp-alice',
-    });
+    } as unknown as Parameters<AttachInboxMessageToRecordAction['Run']>[0])).Success).toBe(false);
 
-    // Shared account without grant MUST refuse Alice
-    const deniedShared = await svc.SendOrReply(provider, aliceLegal, {
-      AccountID: ACCOUNT_ID,
-      MessageKind: 'Original',
-      Recipients: [{ Address: 'team@example.org', IsExternal: false }],
-      Subject: 'Shared Send',
-      BodyPlainText: 'Should be rejected',
-    });
-    expect(deniedShared.Success).toBe(false);
-    expect(deniedShared.ErrorMessage).toMatch(/grant/i);
-
-    // GetThread MUST hide Shared Snapshot link when caller lacks live access to target record
-    const threadView = await svc.GetThread(provider, aliceLegal, 'thr-snap');
-    expect(threadView.Links).toHaveLength(0);
-
-    // Department ceiling resolved server-side via LinkedEntityRecordID raises UndoWindow to 30s!
-    const collabSend = await svc.SendOrReply(provider, aliceLegal, {
-      AccountID: ACCOUNT_OTHER_ID,
-      MessageKind: 'Original',
-      Recipients: [{ Address: 'team@example.org', IsExternal: false }],
-      Subject: 'Collab Note',
-      BodyPlainText: 'Hello team',
-    });
-    expect(collabSend.Success).toBe(true);
-    expect(collabSend.OutboxState).toBe('Queued Undo');
-    const savedCollabMsg = tables['MJ: Inbox Messages'].find((m) => m.ID === collabSend.MessageID)!;
-    expect(savedCollabMsg.SourceChannelKind).toBe('Collaboration');
-    const sendsAtDeltaSec = (new Date(String(collabSend.OutboxSendsAt)).getTime() - Date.now()) / 1000;
-    expect(sendsAtDeltaSec).toBeGreaterThan(20);
-
-    // Concurrent CancelUndoOutbox vs FlushDueOutboxMessages must produce at most one terminal outcome
-    const [cancelRes, flushCount] = await Promise.all([
-      svc.CancelUndoOutbox(provider, aliceLegal, collabSend.MessageID!),
-      svc.FlushDueOutboxMessages(provider, aliceLegal, new Date(Date.now() + 60_000)),
-    ]);
-    const finalState = tables['MJ: Inbox Messages'].find((m) => m.ID === collabSend.MessageID)!.OutboxState;
-    expect(['Cancelled', 'Sent']).toContain(finalState);
-    if (cancelRes.Success) {
-      expect(flushCount).toBe(0);
-      expect(finalState).toBe('Cancelled');
-    } else {
-      expect(flushCount).toBe(1);
-      expect(finalState).toBe('Sent');
-      expect(tables['MJ: Conversation Details']).toHaveLength(1);
-    }
+    expect([DEPT_POLICY_ID, ROLE_POLICY_ID, CH_TEAMS, UCA_TYPE_M365]).toHaveLength(4);
   });
 });

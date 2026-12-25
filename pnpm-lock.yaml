@@ -12495,9 +12495,18 @@ importers:
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../../MJCore
+      '@memberjunction/core-actions':
+        specifier: 6.3.0-edge.7
+        version: link:../../Actions/CoreActions
       '@memberjunction/core-entities':
         specifier: 6.3.0-edge.7
         version: link:../../MJCoreEntities
+      '@memberjunction/credentials':
+        specifier: 6.3.0-edge.7
+        version: link:../../Credentials/Engine
+      '@memberjunction/generic-database-provider':
+        specifier: 6.3.0-edge.7
+        version: link:../../GenericDatabaseProvider
       '@memberjunction/global':
         specifier: 6.3.0-edge.7
         version: link:../../MJGlobal
@@ -15862,6 +15871,9 @@ importers:
       '@memberjunction/health':
         specifier: 6.3.0-edge.7
         version: link:../Health
+      '@memberjunction/inbox-server':
+        specifier: 6.3.0-edge.7
+        version: link:../Communication/inbox-server
       '@memberjunction/integration-engine':
         specifier: 6.3.0-edge.7
         version: link:../Integration/engine

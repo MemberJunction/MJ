@@ -198,10 +198,14 @@
       "BrandToken": "--mj-text-secondary",
       "DefaultRetentionDays": 0,
       "MaxCacheDays": 0,
-      "IsActive": true
+      "IsActive": false
     },
     "primaryKey": {
       "ID": "875090E4-1967-4288-8771-2B341C1E7A20"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:38:19.107Z",
+      "checksum": "1fe187a579d2d1857f978ba6dfc681aebe490d4415a1985b20d1f6e4b7224b37"
     }
   }
 ]

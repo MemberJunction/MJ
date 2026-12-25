@@ -1,6 +1,6 @@
 import { BaseSingleton, EscapeSQLString, UUIDSet } from '@memberjunction/global';
 import { LogError, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
-import type { MJUserEntity, MJUserRoleEntity } from '@memberjunction/core-entities';
+import { UserCache } from '@memberjunction/generic-database-provider';
 import { InboxService } from './inbox-service.js';
 
 /** Default polling interval for the background Server Undo Outbox & approval dispatcher. */
@@ -23,13 +23,15 @@ export interface InboxOutboxSweepResult {
  *
  * Uses a `discoveryUser` (e.g. server system user) ONLY to discover owner IDs,
  * and ALWAYS executes dispatch, governance re-evaluation, and channel driver calls
- * strictly under each message's own owning `UserInfo` (with real `UserRoles` loaded)!
+ * strictly under each message's own real owning `UserInfo` from {@link UserCache}.
+ * Deactivated users (`!ownerUser.IsActive`) never dispatch queued sends — their
+ * pending messages are cancelled deterministically.
  */
 export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> {
   private timer: ReturnType<typeof setInterval> | undefined;
   private running = false;
 
-  public constructor() {
+  protected constructor() {
     super();
   }
 
@@ -121,9 +123,14 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
     const errors: string[] = [];
 
     for (const ownerId of ownerIds) {
-      const ownerUser = await this.loadOwnerUser(provider, discoveryUser, ownerId);
+      const ownerUser = await this.loadOwnerUser(ownerId);
       if (!ownerUser) {
         errors.push(`Could not load owning user '${ownerId}' for Inbox outbox dispatch.`);
+        continue;
+      }
+      if (!ownerUser.IsActive) {
+        const cancelled = await service.CancelPendingForInactiveUser(provider, discoveryUser, ownerId);
+        rejectedCancelledCount += cancelled;
         continue;
       }
       ownersProcessed++;
@@ -143,47 +150,12 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
     };
   }
 
-  private async loadOwnerUser(
-    provider: IMetadataProvider,
-    discoveryUser: UserInfo,
-    userId: string,
-  ): Promise<UserInfo | null> {
-    const rv = RunView.FromMetadataProvider(provider);
-    const safeId = EscapeSQLString(userId);
-    const [userRes, roleRes] = await Promise.all([
-      rv.RunView<MJUserEntity>(
-        {
-          EntityName: 'MJ: Users',
-          ExtraFilter: `ID = '${safeId}'`,
-          MaxRows: 1,
-          ResultType: 'entity_object',
-        },
-        discoveryUser,
-      ),
-      rv.RunView<MJUserRoleEntity>(
-        {
-          EntityName: 'MJ: User Roles',
-          ExtraFilter: `UserID = '${safeId}'`,
-          ResultType: 'simple',
-        },
-        discoveryUser,
-      ),
-    ]);
-
-    if (!userRes.Success || userRes.Results.length === 0) {
+  private async loadOwnerUser(userId: string): Promise<UserInfo | null> {
+    const trimmed = EscapeSQLString(userId);
+    if (!trimmed) {
       return null;
     }
-    const entity = userRes.Results[0];
-    const roles = roleRes.Success ? roleRes.Results : [];
-    return {
-      ID: entity.ID,
-      Name: entity.Name,
-      Email: entity.Email,
-      Type: entity.Type,
-      IsActive: entity.IsActive,
-      LinkedEntityID: entity.LinkedEntityID,
-      LinkedEntityRecordID: entity.LinkedEntityRecordID,
-      UserRoles: roles,
-    } as unknown as UserInfo;
+    const found = await UserCache.Instance.FindUser({ ID: userId });
+    return found ?? null;
   }
 }

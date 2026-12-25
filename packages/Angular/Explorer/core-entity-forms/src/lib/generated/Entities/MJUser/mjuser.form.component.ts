@@ -207,7 +207,8 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJInboxAccounts', sectionName: 'Inbox Accounts', isExpanded: false },
             { sectionKey: 'mJInboxRules', sectionName: 'Inbox Rules', isExpanded: false },
             { sectionKey: 'mJInboxGovernancePolicies', sectionName: 'Inbox Governance Policies', isExpanded: false },
-            { sectionKey: 'mJInboxMessages', sectionName: 'Inbox Messages', isExpanded: false }
+            { sectionKey: 'mJInboxMessagesOwnerUserID', sectionName: 'Inbox Messages (Owner User ID)', isExpanded: false },
+            { sectionKey: 'mJInboxMessagesSendAuthorizedByUserID', sectionName: 'Inbox Messages (Send Authorized By User ID)', isExpanded: false }
         ]);
     }
 }

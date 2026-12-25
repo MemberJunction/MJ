@@ -6,6 +6,7 @@ import { Metadata, RunView, type IMetadataProvider } from '@memberjunction/core'
 import type { MJInboxMessageEntity, MJInboxThreadEntity } from '@memberjunction/core-entities';
 import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-policy-engine.js';
 import type { RedactionSpan } from '../promotion/promotion-service.js';
+import { NormalizeCanonicalText } from '../crypto/inbox-crypto.js';
 import { InboxService } from '../engine/inbox-service.js';
 
 let cachedActionInboxService: InboxService | null = null;
@@ -116,17 +117,23 @@ export class DraftInboxReplyAction extends BaseAction {
     });
     if (!draft.Success) return fail('DRAFT_BLOCKED', draft.ErrorMessage ?? 'Unable to generate draft.');
 
+    const requestedKind = getParamValue<string>(params, 'MessageKind') ?? 'Reply';
+    const intendedKind: MJInboxMessageEntity['MessageKind'] =
+      requestedKind === 'Reply All' || requestedKind === 'Forward' || requestedKind === 'Original'
+        ? requestedKind
+        : 'Reply';
     const msg = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', params.ContextUser);
     msg.ThreadID = data.Thread.ID;
     msg.AccountID = data.Thread.AccountID;
     msg.OwnerUserID = params.ContextUser.ID;
     msg.ProviderMessageID = `draft-${randomUUID()}`;
     msg.Direction = 'Outbound';
-    msg.MessageKind = 'Draft';
+    // Preserve intended Reply / Reply All / Forward kind on drafts instead of collapsing to 'Draft' (N-7).
+    msg.MessageKind = intendedKind;
     msg.SourceChannelKind = data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? 'Email';
     msg.AuthoredBy = 'Agent Draft Unedited';
-    msg.Subject = draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`;
-    msg.BodyPlainText = draft.BodyPlainText ?? '';
+    msg.Subject = NormalizeCanonicalText(draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`);
+    msg.BodyPlainText = NormalizeCanonicalText(draft.BodyPlainText ?? '');
     msg.IsDraft = true;
     msg.IsRead = true;
     msg.OutboxState = 'None';

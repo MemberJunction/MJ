@@ -34187,7 +34187,7 @@ export const MJInboxMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * SQL Data Type: bit
         * * Default Value: 0
         * * Description: Whether this record represents an unsent draft (human-authored or AI-drafted).`),
-    OutboxState: z.union([z.literal('Cancelled'), z.literal('None'), z.literal('Pending Approval'), z.literal('Queued Undo'), z.literal('Sent')]).describe(`
+    OutboxState: z.union([z.literal('Cancelled'), z.literal('Failed'), z.literal('None'), z.literal('Pending Approval'), z.literal('Queued Undo'), z.literal('Sending'), z.literal('Sent')]).describe(`
         * * Field Name: OutboxState
         * * Display Name: Outbox State
         * * SQL Data Type: nvarchar(20)
@@ -34195,9 +34195,11 @@ export const MJInboxMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
     * * Value List Type: List
     * * Possible Values 
     *   * Cancelled
+    *   * Failed
     *   * None
     *   * Pending Approval
     *   * Queued Undo
+    *   * Sending
     *   * Sent
         * * Description: Server Undo Outbox & approval pipeline state: None, Queued Undo, Sent, Cancelled, or Pending Approval.`),
     OutboxSendsAt: z.date().nullable().describe(`
@@ -34251,6 +34253,22 @@ export const MJInboxMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Display Name: Updated At
         * * SQL Data Type: datetimeoffset
         * * Default Value: getutcdate()`),
+    OutboxClaimedAt: z.date().nullable().describe(`
+        * * Field Name: OutboxClaimedAt
+        * * Display Name: Outbox Claimed At
+        * * SQL Data Type: datetimeoffset
+        * * Description: Timestamp when an InboxOutboxDispatcher worker atomically claimed this message into Sending state.`),
+    OutboxError: z.string().nullable().describe(`
+        * * Field Name: OutboxError
+        * * Display Name: Outbox Error
+        * * SQL Data Type: nvarchar(MAX)
+        * * Description: Last dispatch failure or ambiguous post-dispatch persistence error recorded by the outbox dispatcher.`),
+    SendAuthorizedByUserID: z.string().nullable().describe(`
+        * * Field Name: SendAuthorizedByUserID
+        * * Display Name: Send Authorized By User ID
+        * * SQL Data Type: uniqueidentifier
+        * * Related Entity/Foreign Key: MJ: Users (vwUsers.ID)
+        * * Description: User who explicitly authorized sending this message (distinct from InitiatedByAgentRunID when a human sends an agent-authored draft).`),
     OwnerUser: z.string().nullable().describe(`
         * * Field Name: OwnerUser
         * * Display Name: Owner User
@@ -34263,6 +34281,10 @@ export const MJInboxMessageSchema = /* @__PURE__ */ deferredEntitySchema(() => {
         * * Field Name: ActionExecutionLog
         * * Display Name: Action Execution Log
         * * SQL Data Type: nvarchar(425)`),
+    SendAuthorizedByUser: z.string().nullable().describe(`
+        * * Field Name: SendAuthorizedByUser
+        * * Display Name: Send Authorized By User
+        * * SQL Data Type: nvarchar(100)`),
   });
 });
 

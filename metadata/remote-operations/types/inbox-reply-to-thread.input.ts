@@ -2,7 +2,7 @@
 export interface InboxReplyToThreadInput {
   ThreadID: string;
   MessageKind: string;
-  RecipientsJSON: string;
+  RecipientsJSON?: string;
   Subject?: string;
   BodyPlainText: string;
   BodyHTML?: string;

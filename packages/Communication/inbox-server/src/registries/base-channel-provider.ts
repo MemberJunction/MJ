@@ -1,4 +1,5 @@
-import { EscapeSQLString, MJGlobal, RegisterClass, RequiresSubclass } from '@memberjunction/global';
+import { randomUUID } from 'node:crypto';
+import { EscapeSQLString, MJGlobal, RegisterClass, RequiresSubclass, UUIDsEqual } from '@memberjunction/global';
 import { RunView, type IMetadataProvider } from '@memberjunction/core';
 import {
   BaseCommunicationProvider,
@@ -11,6 +12,11 @@ import {
   ProcessedMessageServer,
   type LocalJsonCommunicationCredentials,
 } from '@memberjunction/communication-engine';
+import {
+  BuildDelegatedProviderCredentials,
+  DefaultUserDelegatedOAuthTokenResolver,
+} from '@memberjunction/core-actions';
+import { CredentialEngine } from '@memberjunction/credentials';
 import type {
   MJConversationDetailEntity,
   MJConversationEntity,
@@ -18,11 +24,12 @@ import type {
   MJInboxChannelTypeEntity,
   MJInboxMessageEntity,
   MJInboxThreadEntity,
-  MJUserConnectedAccountTokenEntity,
+  MJUserEntity,
 } from '@memberjunction/core-entities';
 import {
   ComputeAudienceHash,
   ComputeCanonicalDigest,
+  NormalizeCanonicalText,
   type InboxRecipient,
 } from '../crypto/inbox-crypto.js';
 import type { InboxPrincipalContext } from './base-agent-extension.js';
@@ -179,6 +186,12 @@ export function BuildCanonicalReplyAudience(
     return ClassifyRecipientsServerSide(requestedRecipients, internalDomains);
   }
 
+  // When the caller supplies explicit recipients for Reply / Reply All, treat that list as
+  // the authoritative replacement so participants can be removed intentionally.
+  if (requestedRecipients.length > 0) {
+    return ClassifyRecipientsServerSide(requestedRecipients, internalDomains);
+  }
+
   const latestInbound = [...messages].reverse().find((m) => m.Direction === 'Inbound') ?? messages[messages.length - 1];
   const byAddress = new Map<string, InboxRecipient>();
 
@@ -203,12 +216,6 @@ export function BuildCanonicalReplyAudience(
     for (const r of parseStoredRecipients(latestInbound.RecipientsJSON)) {
       addCandidate(r.Address, r.Name, r.Role ?? 'CC');
     }
-  }
-
-  // Merge any additional explicit recipients requested by the caller (e.g., adding a CC)
-  // while keeping server-side external classification authoritative.
-  for (const r of requestedRecipients) {
-    addCandidate(r.Address, r.Name, r.Role ?? 'To');
   }
 
   return ClassifyRecipientsServerSide([...byAddress.values()], internalDomains);
@@ -327,13 +334,16 @@ async function upsertSyncedMessage(
   const eventTime = data.ReceivedAt ?? data.SentAt ?? new Date();
   const hasExternal = data.Recipients.some((r) => r.IsExternal);
 
+  const normalizedSubject = NormalizeCanonicalText(data.Subject);
+  const normalizedBody = NormalizeCanonicalText(data.BodyPlainText);
+
   if (!thread) {
     thread = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', ctx.Principal.ContextUser);
     thread.AccountID = ctx.Account.ID;
     thread.OwnerUserID = ctx.Principal.UserID;
     thread.ProviderThreadID = data.ProviderThreadID;
-    thread.Subject = data.Subject;
-    thread.Snippet = data.BodyPlainText.slice(0, 240);
+    thread.Subject = normalizedSubject;
+    thread.Snippet = normalizedBody.slice(0, 240);
     thread.LastMessageAt = eventTime;
     thread.UnreadCount = data.IsRead ? 0 : 1;
     thread.MessageCount = 1;
@@ -347,7 +357,7 @@ async function upsertSyncedMessage(
     }
     createdThread = true;
   } else {
-    thread.Snippet = data.BodyPlainText.slice(0, 240);
+    thread.Snippet = normalizedBody.slice(0, 240);
     if (eventTime.getTime() >= thread.LastMessageAt.getTime()) {
       thread.LastMessageAt = eventTime;
     }
@@ -378,9 +388,9 @@ async function upsertSyncedMessage(
   msg.SenderName = data.SenderName ?? null;
   msg.SenderAddress = data.SenderAddress ?? null;
   msg.RecipientsJSON = JSON.stringify(data.Recipients);
-  msg.Subject = data.Subject;
-  msg.BodyPlainText = data.BodyPlainText;
-  msg.CanonicalDigest = ComputeCanonicalDigest(data.BodyPlainText, ctx.HmacSecret);
+  msg.Subject = normalizedSubject;
+  msg.BodyPlainText = normalizedBody;
+  msg.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, ctx.HmacSecret);
   msg.SentAt = data.SentAt ?? null;
   msg.ReceivedAt = data.ReceivedAt ?? eventTime;
   msg.IsRead = Boolean(data.IsRead);
@@ -393,16 +403,6 @@ async function upsertSyncedMessage(
     );
   }
   return { CreatedThread: createdThread, CreatedMessage: true, MessageID: msg.ID };
-}
-
-function parseSyncPolicy(raw: string | null | undefined): Record<string, unknown> {
-  if (!raw || !raw.trim()) return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
-  } catch {
-    return {};
-  }
 }
 
 function parseStoredRecipients(raw: string | null | undefined): InboxRecipient[] {
@@ -455,12 +455,14 @@ function buildProcessedMessage(
   from: string,
   input: InboxDispatchInput,
 ): ProcessedMessageServer {
-  const to = input.Recipients.find((r) => (r.Role ?? 'To') === 'To')?.Address ?? input.Recipients[0]?.Address ?? '';
-  const cc = input.Recipients.filter((r) => r.Role === 'CC').map((r) => r.Address);
-  const bcc = input.Recipients.filter((r) => r.Role === 'BCC').map((r) => r.Address);
+  const toRecipients = input.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map((r) => r.Address.trim()).filter(Boolean);
+  const effectiveToList = toRecipients.length > 0 ? toRecipients : input.Recipients.map((r) => r.Address.trim()).filter(Boolean);
+  const cc = input.Recipients.filter((r) => r.Role === 'CC').map((r) => r.Address.trim()).filter(Boolean);
+  const bcc = input.Recipients.filter((r) => r.Role === 'BCC').map((r) => r.Address.trim()).filter(Boolean);
   const msg = new ProcessedMessageServer();
   msg.From = from;
-  msg.To = to;
+  msg.To = effectiveToList[0] ?? '';
+  msg.ToRecipients = effectiveToList;
   msg.CCRecipients = cc.length > 0 ? cc : undefined;
   msg.BCCRecipients = bcc.length > 0 ? bcc : undefined;
   msg.Subject = input.Subject;
@@ -474,19 +476,35 @@ function buildProcessedMessage(
 
 /**
  * Shared Microsoft Graph transport helper used by `OutlookGraphInboxProvider` and
- * `SharedMailboxInboxProvider`. Fails explicitly when `MSGraphProvider` or valid
- * OAuth credentials are not configured — NEVER fabricates receipts or reports Healthy.
+ * `SharedMailboxInboxProvider`.
+ *
+ * Security invariants (N-1, F-2):
+ * - Rejects inactive channel types and inactive accounts.
+ * - ALWAYS sets `disableEnvironmentFallback: true` so deployment-wide `AZURE_*` credentials
+ *   can never be reached by a user-owned account.
+ * - Connected-account OAuth tokens are resolved exclusively via `DefaultUserDelegatedOAuthTokenResolver`
+ *   and bound to the verified connected-account identity (`token.ExternalEmail`), never to a
+ *   user-editable `AddressOrHandle`.
+ * - Organization `CredentialID` credentials are permitted ONLY for `Org Shared` accounts and
+ *   are loaded/decrypted through `CredentialEngine.Instance.GetCredential` under caller auth.
  */
 async function resolveGraphProviderAndCredentials(
   ctx: InboxChannelProviderContext,
+  allowSend: boolean,
 ): Promise<{ driver: BaseCommunicationProvider; credentials: ProviderCredentialsBase; mailbox: string }> {
-  const mailbox = ctx.Account.AddressOrHandle?.trim();
-  if (!mailbox) {
+  if (!ctx.ChannelType.IsActive) {
     throw new InboxChannelError(
-      `Account '${ctx.Account.DisplayLabel}' is missing AddressOrHandle for Microsoft Graph.`,
+      `Channel type '${ctx.ChannelType.Name}' is inactive in this deployment.`,
       'Disconnected',
     );
   }
+  if (!ctx.Account.IsActive) {
+    throw new InboxChannelError(
+      `Inbox account '${ctx.Account.DisplayLabel}' is inactive.`,
+      'Disconnected',
+    );
+  }
+
   const driver = MJGlobal.Instance.ClassFactory.CreateInstance<BaseCommunicationProvider>(
     BaseCommunicationProvider,
     'Microsoft Graph',
@@ -498,42 +516,73 @@ async function resolveGraphProviderAndCredentials(
     );
   }
 
-  // Require an active UserConnectedAccount token or org-scoped CredentialID.
-  const credentials: ProviderCredentialsBase = {};
   if (ctx.Account.UserConnectedAccountID) {
-    const rv = RunView.FromMetadataProvider(ctx.Provider);
-    const tokenRes = await rv.RunView<MJUserConnectedAccountTokenEntity>(
-      {
-        EntityName: 'MJ: User Connected Account Tokens',
-        ExtraFilter: `UserConnectedAccountID = '${EscapeSQLString(ctx.Account.UserConnectedAccountID)}'`,
-        MaxRows: 1,
-        ResultType: 'entity_object',
-      },
+    const tokenResolver = new DefaultUserDelegatedOAuthTokenResolver();
+    const token = await tokenResolver.ResolveTokenForCommunicationProvider(
+      'Microsoft Graph',
       ctx.Principal.ContextUser,
+      ctx.Provider,
     );
-    if (!tokenRes.Success || tokenRes.Results.length === 0) {
-      throw new InboxChannelError(
-        `No OAuth token found for connected account '${ctx.Account.UserConnectedAccountID}'.`,
-        'Reauth Required',
-      );
-    }
-    const tokenRow = tokenRes.Results[0] as unknown as Record<string, unknown>;
-    if (typeof tokenRow.AccessToken === 'string' && tokenRow.AccessToken.trim()) {
-      (credentials as Record<string, unknown>).accessToken = tokenRow.AccessToken;
-    } else {
+    if (!token) {
       throw new InboxChannelError(
         `Connected account '${ctx.Account.UserConnectedAccountID}' requires re-authentication.`,
         'Reauth Required',
       );
     }
-  } else if (!ctx.Account.CredentialID) {
-    throw new InboxChannelError(
-      `Account '${ctx.Account.DisplayLabel}' has neither UserConnectedAccountID nor CredentialID configured.`,
-      'Reauth Required',
-    );
+    const verifiedMailbox = token.ExternalEmail?.trim();
+    if (!verifiedMailbox) {
+      throw new InboxChannelError(
+        `Connected account '${ctx.Account.UserConnectedAccountID}' is missing a verified external email identity.`,
+        'Reauth Required',
+      );
+    }
+    const credentials: ProviderCredentialsBase = BuildDelegatedProviderCredentials(token, {
+      AllowSend: allowSend,
+    });
+    return { driver, credentials, mailbox: verifiedMailbox };
   }
 
-  return { driver, credentials, mailbox };
+  if (ctx.Account.CredentialID) {
+    if (ctx.Account.AccountScope !== 'Org Shared') {
+      throw new InboxChannelError(
+        `Personal Inbox account '${ctx.Account.DisplayLabel}' may not use an organization CredentialID; connect a personal OAuth account instead.`,
+        'Reauth Required',
+      );
+    }
+    await CredentialEngine.Instance.Config(false, ctx.Principal.ContextUser);
+    let resolved;
+    try {
+      resolved = await CredentialEngine.Instance.GetCredential('', {
+        credentialId: ctx.Account.CredentialID,
+        contextUser: ctx.Principal.ContextUser,
+        subsystem: 'Communication',
+      });
+    } catch (err) {
+      throw new InboxChannelError(
+        `Credential '${ctx.Account.CredentialID}' could not be loaded for caller: ${err instanceof Error ? err.message : String(err)}`,
+        'Reauth Required',
+      );
+    }
+    const credentials: ProviderCredentialsBase = {
+      ...resolved.values,
+      disableEnvironmentFallback: true,
+    };
+    const configuredMailbox =
+      (typeof resolved.values.accountEmail === 'string' && resolved.values.accountEmail.trim()) ||
+      ctx.Account.AddressOrHandle?.trim();
+    if (!configuredMailbox) {
+      throw new InboxChannelError(
+        `Shared mailbox account '${ctx.Account.DisplayLabel}' is missing a configured mailbox address.`,
+        'Disconnected',
+      );
+    }
+    return { driver, credentials, mailbox: configuredMailbox };
+  }
+
+  throw new InboxChannelError(
+    `Account '${ctx.Account.DisplayLabel}' has neither UserConnectedAccountID nor an org-scoped CredentialID configured.`,
+    'Reauth Required',
+  );
 }
 
 @RegisterClass(BaseInboxChannelProvider, 'OutlookGraph')
@@ -561,7 +610,7 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     ctx: InboxChannelProviderContext,
     forceFullSync: boolean,
   ): Promise<InboxChannelSyncResult> {
-    const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx);
+    const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
     const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
     const res = await driver.GetMessages(
       { Identifier: mailbox, NumMessages: 50, ReceivedAfter: receivedAfter },
@@ -583,7 +632,7 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
     ctx: InboxChannelProviderContext,
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
-    const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx);
+    const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, true);
     return dispatchViaCommunicationProvider(driver, credentials, mailbox, input);
   }
 }
@@ -716,6 +765,37 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     ctx: InboxChannelProviderContext,
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
+    // Reject unreachable/external recipients explicitly instead of silently dropping them (N-3).
+    if (input.Recipients.length > 0) {
+      const rv = RunView.FromMetadataProvider(ctx.Provider);
+      const emailFilters = input.Recipients.map((r) => `Email = '${EscapeSQLString(r.Address.trim().toLowerCase())}'`);
+      const userRes = await rv.RunView<Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>>(
+        {
+          EntityName: 'MJ: Users',
+          Fields: ['ID', 'Email', 'IsActive'],
+          ExtraFilter: `(${emailFilters.join(' OR ')})`,
+          ResultType: 'simple',
+        },
+        ctx.Principal.ContextUser,
+      );
+      if (!userRes.Success) {
+        throw new InboxChannelError(
+          `Unable to verify MJ Collaboration recipients: ${userRes.ErrorMessage ?? 'query failed'}`,
+        );
+      }
+      const activeEmails = new Set(
+        userRes.Results.filter((u) => u.IsActive !== false && u.Email).map((u) => u.Email.trim().toLowerCase()),
+      );
+      const unreachable = input.Recipients
+        .map((r) => r.Address.trim())
+        .filter((addr) => !activeEmails.has(addr.toLowerCase()));
+      if (unreachable.length > 0) {
+        throw new InboxChannelError(
+          `MJ Collaboration cannot deliver to non-MJ or inactive recipient(s): ${unreachable.join(', ')}.`,
+        );
+      }
+    }
+
     let conversationId = input.ThreadProviderID ?? null;
     if (!conversationId) {
       const conv = await ctx.Provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', ctx.Principal.ContextUser);
@@ -737,7 +817,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     detail.ConversationID = conversationId;
     detail.UserID = ctx.Principal.UserID;
     detail.Role = 'User';
-    detail.Message = input.BodyPlainText;
+    detail.Message = NormalizeCanonicalText(input.BodyPlainText);
     detail.HiddenToUser = false;
     if (!(await detail.Save())) {
       throw new InboxChannelError(
@@ -778,7 +858,7 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     ctx: InboxChannelProviderContext,
     forceFullSync: boolean,
   ): Promise<InboxChannelSyncResult> {
-    const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx);
+    const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
     const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
     const res = await driver.GetMessages(
       { Identifier: mailbox, NumMessages: 50, ReceivedAfter: receivedAfter },
@@ -794,7 +874,7 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
     ctx: InboxChannelProviderContext,
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
-    const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx);
+    const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, true);
     return dispatchViaCommunicationProvider(driver, credentials, mailbox, input);
   }
 }
@@ -820,26 +900,36 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     SupportsProviderSearch: true,
   };
 
-  private resolveLocalDriver(account: MJInboxAccountEntity): {
+  private resolveLocalDriver(channelType: MJInboxChannelTypeEntity, account: MJInboxAccountEntity): {
     driver: LocalJsonCommunicationProvider;
     credentials: LocalJsonCommunicationCredentials;
     mailbox: string;
   } {
-    const policy = parseSyncPolicy(account.SyncPolicyJSON);
-    const configuredDir =
-      typeof policy.mockDir === 'string' && policy.mockDir.trim()
-        ? policy.mockDir.trim()
-        : process.env[MJ_MOCK_COMM_DIR_ENV]?.trim();
+    if (!channelType.IsActive) {
+      throw new InboxChannelError(
+        `Channel type '${channelType.Name}' is inactive in this deployment.`,
+        'Disconnected',
+      );
+    }
+    if (!account.IsActive) {
+      throw new InboxChannelError(
+        `Inbox account '${account.DisplayLabel}' is inactive.`,
+        'Disconnected',
+      );
+    }
+    // Security (N-2): NEVER read mockDir from user-writable SyncPolicyJSON.
+    // Only server environment configuration may enable LocalJsonMultiSource.
+    const configuredDir = process.env[MJ_MOCK_COMM_DIR_ENV]?.trim();
     if (!configuredDir) {
       throw new InboxChannelError(
-        `LocalJsonMultiSource requires 'mockDir' in SyncPolicyJSON or the ${MJ_MOCK_COMM_DIR_ENV} environment variable.`,
+        `LocalJsonMultiSource requires the server ${MJ_MOCK_COMM_DIR_ENV} environment variable (account SyncPolicyJSON.mockDir is ignored).`,
         'Disconnected',
       );
     }
     const mailbox = account.AddressOrHandle?.trim();
-    if (!mailbox) {
+    if (!mailbox || /[\\/]|\.\./.test(mailbox)) {
       throw new InboxChannelError(
-        `Account '${account.DisplayLabel}' is missing AddressOrHandle for LocalJsonMultiSource.`,
+        `Account '${account.DisplayLabel}' has a missing or invalid AddressOrHandle for LocalJsonMultiSource.`,
         'Disconnected',
       );
     }
@@ -851,7 +941,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     ctx: InboxChannelProviderContext,
     forceFullSync: boolean,
   ): Promise<InboxChannelSyncResult> {
-    const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.Account);
+    const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
     const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
     const res = await driver.GetMessages(
       { Identifier: mailbox, NumMessages: 100, ReceivedAfter: receivedAfter },
@@ -870,7 +960,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     ctx: InboxChannelProviderContext,
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
-    const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.Account);
+    const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
     const before = driver.LoadOrSeedMailbox(mailbox, credentials);
     const priorIds = new Set(before.Messages.map((m) => m.ID));
 
@@ -882,10 +972,19 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     }
 
     const message = buildProcessedMessage(mailbox, input);
-    message.ContextData = { Mailbox: mailbox };
+    message.ContextData = { Email: mailbox };
     const res = await driver.SendSingleMessage(message, credentials);
     if (!res.Success) {
       throw new InboxChannelError(res.Error || 'LocalJsonMultiSource SendSingleMessage failed.', 'Disconnected');
+    }
+    if (res.ProviderMessageID) {
+      const after = driver.LoadOrSeedMailbox(mailbox, credentials);
+      const created = after.Messages.find((m) => UUIDsEqual(m.ID, res.ProviderMessageID!));
+      return {
+        ProviderMessageID: res.ProviderMessageID,
+        ProviderThreadID: created?.ThreadID ?? input.ThreadProviderID ?? res.ProviderMessageID,
+        SentAt: created?.SentAt ?? created?.CreatedAt ?? new Date().toISOString(),
+      };
     }
     const after = driver.LoadOrSeedMailbox(mailbox, credentials);
     const created = after.Messages.find((m) => !priorIds.has(m.ID));
@@ -945,13 +1044,56 @@ async function persistFetchedMessages(
   };
 }
 
+async function lookupSentMessageReceipt(
+  driver: BaseCommunicationProvider,
+  credentials: ProviderCredentialsBase,
+  mailbox: string,
+  subject: string,
+  sentAfter: Date,
+  fallbackThreadId: string | null | undefined,
+): Promise<InboxDispatchReceipt> {
+  const sentIso = new Date().toISOString();
+  try {
+    const lookback = new Date(sentAfter.getTime() - 5_000);
+    const res = await driver.GetMessages(
+      { Identifier: mailbox, NumMessages: 10, ReceivedAfter: lookback, ContextData: { Email: mailbox } },
+      credentials,
+    );
+    if (res.Success && Array.isArray(res.Messages)) {
+      const normalizedSubject = subject.trim().toLowerCase();
+      const match = res.Messages.find(
+        (m) =>
+          m.Direction === 'Outbound' &&
+          m.ExternalSystemRecordID &&
+          (!normalizedSubject || (m.Subject ?? '').trim().toLowerCase() === normalizedSubject),
+      );
+      if (match?.ExternalSystemRecordID) {
+        return {
+          ProviderMessageID: match.ExternalSystemRecordID,
+          ProviderThreadID: match.ThreadID || fallbackThreadId || match.ExternalSystemRecordID,
+          SentAt: match.SentAt ? new Date(match.SentAt).toISOString() : sentIso,
+        };
+      }
+    }
+  } catch {
+    // Best-effort lookup only: never fail after provider accepted the send (prevents double-sends).
+  }
+  const sentinelId = `graph-sent-${randomUUID()}`;
+  return {
+    ProviderMessageID: sentinelId,
+    ProviderThreadID: fallbackThreadId || sentinelId,
+    SentAt: sentIso,
+  };
+}
+
 async function dispatchViaCommunicationProvider(
   driver: BaseCommunicationProvider,
   credentials: ProviderCredentialsBase,
   mailbox: string,
   input: InboxDispatchInput,
 ): Promise<InboxDispatchReceipt> {
-  const nowIso = new Date().toISOString();
+  const now = new Date();
+  const nowIso = now.toISOString();
   if (input.MessageKind === 'Forward' && input.ReplyToProviderMessageID) {
     const to = input.Recipients.filter((r) => (r.Role ?? 'To') === 'To').map((r) => r.Address);
     const cc = input.Recipients.filter((r) => r.Role === 'CC').map((r) => r.Address);
@@ -963,22 +1105,23 @@ async function dispatchViaCommunicationProvider(
         ToRecipients: to.length > 0 ? to : input.Recipients.map((r) => r.Address),
         CCRecipients: cc.length > 0 ? cc : undefined,
         BCCRecipients: bcc.length > 0 ? bcc : undefined,
-        ContextData: { Mailbox: mailbox },
+        ContextData: { Email: mailbox },
       },
       credentials,
     );
     if (!res.Success) {
       throw new InboxChannelError(res.ErrorMessage || 'ForwardMessage failed.', 'Disconnected');
     }
-    const resultObj = res.Result as { MessageID?: string } | undefined;
-    if (!resultObj?.MessageID) {
-      throw new InboxChannelError('ForwardMessage succeeded without returning a provider MessageID.', 'Disconnected');
+    const resultObj = res.Result as { MessageID?: string; ThreadID?: string } | undefined;
+    if (resultObj?.MessageID) {
+      return {
+        ProviderMessageID: resultObj.MessageID,
+        ProviderThreadID: resultObj.ThreadID || input.ThreadProviderID || resultObj.MessageID,
+        SentAt: nowIso,
+      };
     }
-    return {
-      ProviderMessageID: resultObj.MessageID,
-      ProviderThreadID: input.ThreadProviderID || resultObj.MessageID,
-      SentAt: nowIso,
-    };
+    // Graph /forward returns 202 empty body: treat accepted send as Sent and look up real ID best-effort.
+    return lookupSentMessageReceipt(driver, credentials, mailbox, input.Subject, now, input.ThreadProviderID);
   }
 
   if ((input.MessageKind === 'Reply' || input.MessageKind === 'Reply All') && input.ReplyToProviderMessageID) {
@@ -987,40 +1130,39 @@ async function dispatchViaCommunicationProvider(
       {
         MessageID: input.ReplyToProviderMessageID,
         Message: message,
-        ContextData: { Mailbox: mailbox },
+        ContextData: { Email: mailbox },
       },
       credentials,
     );
     if (!res.Success) {
       throw new InboxChannelError(res.ErrorMessage || 'ReplyToMessage failed.', 'Disconnected');
     }
-    const resultObj = res.Result as { MessageID?: string } | undefined;
-    if (!resultObj?.MessageID) {
-      throw new InboxChannelError('ReplyToMessage succeeded without returning a provider MessageID.', 'Disconnected');
+    const resultObj = res.Result as { MessageID?: string; ThreadID?: string } | undefined;
+    if (resultObj?.MessageID) {
+      return {
+        ProviderMessageID: resultObj.MessageID,
+        ProviderThreadID: resultObj.ThreadID || input.ThreadProviderID || resultObj.MessageID,
+        SentAt: nowIso,
+      };
     }
-    return {
-      ProviderMessageID: resultObj.MessageID,
-      ProviderThreadID: input.ThreadProviderID || resultObj.MessageID,
-      SentAt: nowIso,
-    };
+    // Graph /reply returns 202 empty body: treat accepted send as Sent and look up real ID best-effort.
+    return lookupSentMessageReceipt(driver, credentials, mailbox, input.Subject, now, input.ThreadProviderID);
   }
 
   const message = buildProcessedMessage(mailbox, input);
-  message.ContextData = { Mailbox: mailbox };
+  message.ContextData = { Email: mailbox, saveToSentItems: true };
   const res = await driver.SendSingleMessage(message, credentials);
   if (!res.Success) {
     throw new InboxChannelError(res.Error || 'SendSingleMessage failed.', 'Disconnected');
   }
-  const externalId = (res as { ExternalSystemRecordID?: string }).ExternalSystemRecordID;
-  if (externalId) {
+  const providerId = res.ProviderMessageID || (res as { ExternalSystemRecordID?: string }).ExternalSystemRecordID;
+  if (providerId) {
     return {
-      ProviderMessageID: externalId,
-      ProviderThreadID: input.ThreadProviderID || externalId,
+      ProviderMessageID: providerId,
+      ProviderThreadID: input.ThreadProviderID || providerId,
       SentAt: nowIso,
     };
   }
-  throw new InboxChannelError(
-    'Communication provider accepted SendSingleMessage without returning a provider MessageID.',
-    'Disconnected',
-  );
+  // Graph /sendMail returns 202 empty body: NEVER throw after accepted send (avoids double-sends).
+  return lookupSentMessageReceipt(driver, credentials, mailbox, input.Subject, now, input.ThreadProviderID);
 }

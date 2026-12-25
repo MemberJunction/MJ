@@ -32,10 +32,16 @@
     "fields": {
       "Name": "MJ: Inbox Messages",
       "TrackRecordChanges": false,
-      "AllowCaching": false
+      "AllowCaching": false,
+      "TrustServerCacheCompletely": false,
+      "AllowDirectSQLUpdate": true
     },
     "primaryKey": {
       "ID": "@lookup:MJ: Entities.Name=MJ: Inbox Messages"
+    },
+    "sync": {
+      "lastModified": "2026-12-25T01:38:32.856Z",
+      "checksum": "ea3aafadeb7547d22e0b43eb69dd9b6c0ab0b75f8009c2083bb63203ea9301bb"
     }
   },
   {

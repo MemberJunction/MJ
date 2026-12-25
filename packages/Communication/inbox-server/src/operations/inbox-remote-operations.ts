@@ -10,6 +10,7 @@ import {
   InboxGetThreadOperation,
   InboxListChannelsOperation,
   InboxListRulesOperation,
+  InboxListSnapshotsForRecordOperation,
   InboxListThreadsOperation,
   InboxMarkReadOperation,
   InboxPreviewPromotionOperation,
@@ -18,6 +19,7 @@ import {
   InboxSaveGovernancePolicyOperation,
   InboxSaveRuleOperation,
   InboxSearchOperation,
+  InboxSendDraftOperation,
   InboxSendMessageOperation,
   InboxSubmitLinkFeedbackOperation,
   InboxSyncAccountOperation,
@@ -37,6 +39,8 @@ import {
   type InboxListChannelsOutput,
   type InboxListRulesInput,
   type InboxListRulesOutput,
+  type InboxListSnapshotsForRecordInput,
+  type InboxListSnapshotsForRecordOutput,
   type InboxListThreadsInput,
   type InboxListThreadsOutput,
   type InboxMarkReadInput,
@@ -50,6 +54,7 @@ import {
   type InboxSaveRuleInput,
   type InboxSaveRuleOutput,
   type InboxSearchInput,
+  type InboxSendDraftInput,
   type InboxSendMessageInput,
   type InboxSendMessageOutput,
   type InboxSimpleActionOutput,
@@ -65,6 +70,7 @@ import {
 import { randomUUID } from 'node:crypto';
 import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-policy-engine.js';
 import type { RedactionSpan } from '../promotion/promotion-service.js';
+import { NormalizeCanonicalText } from '../crypto/inbox-crypto.js';
 import type { InboxUISlotName } from '../registries/base-agent-extension.js';
 import { DeriveSourceChannelKind } from '../registries/base-channel-provider.js';
 import { InboxService } from '../engine/inbox-service.js';
@@ -158,6 +164,7 @@ export class InboxGetThreadServerOperation extends InboxGetThreadOperation {
       MessagesJSON: JSON.stringify(res.Messages.map((m) => m.GetAll())),
       // fls-guard: loaded as the caller; width follows its user
       LinksJSON: JSON.stringify(res.Links.map((l) => l.GetAll())),
+      ReanchoredLinksJSON: JSON.stringify(res.ReanchoredLinks),
       TagsJSON: JSON.stringify(res.Tags),
       AudienceHash: res.AudienceHash ?? undefined,
     };
@@ -212,7 +219,10 @@ export class InboxReplyToThreadServerOperation extends InboxReplyToThreadOperati
   ): Promise<InboxSendMessageOutput> {
     let parsedRecipients: unknown;
     try {
-      parsedRecipients = input.RecipientsJSON ? parseJsonValue(input.RecipientsJSON) : [];
+      parsedRecipients =
+        input.RecipientsJSON && input.RecipientsJSON.trim()
+          ? parseJsonValue(input.RecipientsJSON)
+          : undefined;
     } catch {
       return { Success: false, OutboxState: 'None', ErrorMessage: 'RecipientsJSON is not valid JSON.' };
     }
@@ -227,6 +237,51 @@ export class InboxReplyToThreadServerOperation extends InboxReplyToThreadOperati
       ExpectedAudienceHash: input.ExpectedAudienceHash,
       ExternalAcknowledged: input.ExternalAcknowledged,
     });
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.SendDraft')
+export class InboxSendDraftServerOperation extends InboxSendDraftOperation {
+  protected async InternalExecute(
+    input: InboxSendDraftInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSendMessageOutput> {
+    let parsedRecipients: unknown;
+    try {
+      parsedRecipients =
+        input.RecipientsJSON && input.RecipientsJSON.trim()
+          ? parseJsonValue(input.RecipientsJSON)
+          : undefined;
+    } catch {
+      return { Success: false, OutboxState: 'None', ErrorMessage: 'RecipientsJSON is not valid JSON.' };
+    }
+    return await getSharedInboxService().SendDraft(provider, user, input.MessageID, {
+      Recipients: parsedRecipients,
+      ExpectedAudienceHash: input.ExpectedAudienceHash,
+      ExternalAcknowledged: input.ExternalAcknowledged,
+    });
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ListSnapshotsForRecord')
+export class InboxListSnapshotsForRecordServerOperation extends InboxListSnapshotsForRecordOperation {
+  protected async InternalExecute(
+    input: InboxListSnapshotsForRecordInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxListSnapshotsForRecordOutput> {
+    const res = await getSharedInboxService().ListSnapshotsForRecord(
+      provider,
+      user,
+      input.TargetEntityID,
+      input.TargetRecordID,
+    );
+    return {
+      Allowed: res.Allowed,
+      SnapshotsJSON: JSON.stringify(res.Snapshots),
+      Reason: res.Reason,
+    };
   }
 }
 
@@ -422,17 +477,19 @@ export class InboxDraftReplyServerOperation extends InboxDraftReplyOperation {
 
     let draftMessageId: string | undefined;
     if (input.PersistDraft) {
+      const intendedKind = normalizeMessageKind(input.MessageKind ?? 'Reply');
       const msg = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', user);
       msg.ThreadID = data.Thread.ID;
       msg.AccountID = data.Thread.AccountID;
       msg.OwnerUserID = user.ID;
       msg.ProviderMessageID = `draft-${randomUUID()}`;
       msg.Direction = 'Outbound';
-      msg.MessageKind = 'Draft';
+      // Preserve intended Reply / Reply All / Forward kind on drafts instead of collapsing to 'Draft' (N-7).
+      msg.MessageKind = intendedKind === 'Draft' ? 'Reply' : intendedKind;
       msg.SourceChannelKind = data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? DeriveSourceChannelKind({ DriverClass: 'Other', Name: 'Other' });
       msg.AuthoredBy = 'Agent Draft Unedited';
-      msg.Subject = draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`;
-      msg.BodyPlainText = draft.BodyPlainText ?? '';
+      msg.Subject = NormalizeCanonicalText(draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`);
+      msg.BodyPlainText = NormalizeCanonicalText(draft.BodyPlainText ?? '');
       msg.IsDraft = true;
       msg.IsRead = true;
       msg.OutboxState = 'None';

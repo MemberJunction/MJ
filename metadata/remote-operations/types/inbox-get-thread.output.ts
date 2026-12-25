@@ -4,6 +4,7 @@ export interface InboxGetThreadOutput {
   ThreadJSON?: string;
   MessagesJSON?: string;
   LinksJSON?: string;
+  ReanchoredLinksJSON?: string;
   TagsJSON?: string;
   AudienceHash?: string;
 }

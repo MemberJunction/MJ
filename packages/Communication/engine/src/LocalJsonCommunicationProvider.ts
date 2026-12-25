@@ -584,7 +584,12 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             const nowIso = new Date().toISOString();
             const id = `mock-sent-${crypto.randomUUID()}`;
             const threadId = `thread-${crypto.randomUUID().slice(0, 8)}`;
-            const toList = message.To ? [message.To] : [];
+            const toList =
+                message.ToRecipients && message.ToRecipients.length > 0
+                    ? [...message.ToRecipients]
+                    : message.To
+                      ? [message.To]
+                      : [];
 
             const sentRecord: LocalJsonStoredMessage = {
                 ID: id,
@@ -592,7 +597,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                 Folder: 'Sent',
                 Direction: 'Outbound',
                 From: message.From || mailbox,
-                To: message.To || '',
+                To: toList[0] || '',
                 ToRecipients: toList,
                 CCRecipients: message.CCRecipients ? [...message.CCRecipients] : [],
                 BCCRecipients: message.BCCRecipients ? [...message.BCCRecipients] : [],
@@ -611,6 +616,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                 Message: message,
                 Success: true,
                 Error: '',
+                ProviderMessageID: id,
             };
         } catch (error) {
             return {
@@ -932,7 +938,13 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
 
             const nowIso = new Date().toISOString();
             const replyId = `mock-reply-${crypto.randomUUID()}`;
-            const recipient = params.Message.To || original.From;
+            const replyToList =
+                params.Message.ToRecipients && params.Message.ToRecipients.length > 0
+                    ? [...params.Message.ToRecipients]
+                    : params.Message.To
+                      ? [params.Message.To]
+                      : [original.From];
+            const recipient = replyToList[0] || original.From;
             const subject =
                 params.Message.ProcessedSubject ||
                 params.Message.Subject ||
@@ -945,7 +957,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
                 Direction: 'Outbound',
                 From: params.Message.From || mailbox,
                 To: recipient,
-                ToRecipients: [recipient],
+                ToRecipients: replyToList,
                 CCRecipients: params.Message.CCRecipients ? [...params.Message.CCRecipients] : [],
                 BCCRecipients: params.Message.BCCRecipients ? [...params.Message.BCCRecipients] : [],
                 Subject: subject,

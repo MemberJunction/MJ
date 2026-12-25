@@ -604,13 +604,16 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                         contentType: message.ProcessedHTMLBody ? 'HTML' : 'Text',
                         content: message.ProcessedHTMLBody || message.ProcessedBody
                     },
-                    toRecipients: [
-                        {
-                            emailAddress: {
-                                address: message.To
-                            }
+                    toRecipients: (message.ToRecipients && message.ToRecipients.length > 0
+                        ? message.ToRecipients
+                        : message.To
+                          ? [message.To]
+                          : []
+                    ).map((address) => ({
+                        emailAddress: {
+                            address
                         }
-                    ],
+                    })),
                     ccRecipients: message.CCRecipients?.map((recipient) => ({
                         emailAddress: {
                             address: recipient
@@ -689,13 +692,16 @@ export class MSGraphProvider extends BaseCommunicationProvider {
 
             const reply: Record<string, unknown> = {
                 message: {
-                    toRecipients: [
-                        {
-                            emailAddress: {
-                                address: params.Message.To
-                            }
+                    toRecipients: (params.Message.ToRecipients && params.Message.ToRecipients.length > 0
+                        ? params.Message.ToRecipients
+                        : params.Message.To
+                          ? [params.Message.To]
+                          : []
+                    ).map((address) => ({
+                        emailAddress: {
+                            address
                         }
-                    ],
+                    })),
                     ccRecipients: params.Message.CCRecipients?.map((recipient) => ({
                         emailAddress: {
                             address: recipient
@@ -1159,9 +1165,14 @@ export class MSGraphProvider extends BaseCommunicationProvider {
                     contentType: params.Message.ProcessedHTMLBody ? 'HTML' : 'Text',
                     content: params.Message.ProcessedHTMLBody || params.Message.ProcessedBody
                 },
-                toRecipients: [{
-                    emailAddress: { address: params.Message.To }
-                }],
+                toRecipients: (params.Message.ToRecipients && params.Message.ToRecipients.length > 0
+                    ? params.Message.ToRecipients
+                    : params.Message.To
+                      ? [params.Message.To]
+                      : []
+                ).map(address => ({
+                    emailAddress: { address }
+                })),
                 ccRecipients: params.Message.CCRecipients?.map(recipient => ({
                     emailAddress: { address: recipient }
                 })),

@@ -63838,6 +63838,16 @@ export class MJInboxMessage_ {
     @Field() 
     _mj__UpdatedAt: Date;
         
+    @Field({nullable: true, description: "Timestamp when an InboxOutboxDispatcher worker atomically claimed this message into Sending state."}) 
+    OutboxClaimedAt?: Date;
+        
+    @Field({nullable: true, description: "Last dispatch failure or ambiguous post-dispatch persistence error recorded by the outbox dispatcher."}) 
+    OutboxError?: string;
+        
+    @Field({nullable: true, description: "User who explicitly authorized sending this message (distinct from InitiatedByAgentRunID when a human sends an agent-authored draft)."}) 
+    @MaxLength(36)
+    SendAuthorizedByUserID?: string;
+        
     @Field({nullable: true}) 
     @MaxLength(100)
     OwnerUser?: string;
@@ -63849,6 +63859,10 @@ export class MJInboxMessage_ {
     @Field({nullable: true}) 
     @MaxLength(425)
     ActionExecutionLog?: string;
+        
+    @Field({nullable: true}) 
+    @MaxLength(100)
+    SendAuthorizedByUser?: string;
         
     @Field(() => [String], { nullable: true, description: `Field-level security: when non-null, the fields on this entity the calling user may read. Any other field arriving as null was withheld by the server rather than genuinely empty. Null for callers with no field restrictions.` })
     ReadableFields___?: string[];
@@ -63950,6 +63964,15 @@ export class CreateMJInboxMessageInput {
     @Field({ nullable: true })
     MetadataJSON: string | null;
 
+    @Field({ nullable: true })
+    OutboxClaimedAt: Date | null;
+
+    @Field({ nullable: true })
+    OutboxError: string | null;
+
+    @Field({ nullable: true })
+    SendAuthorizedByUserID: string | null;
+
     @Field(() => RestoreContextInput, { nullable: true })
     RestoreContext___?: RestoreContextInput;
 }
@@ -64049,6 +64072,15 @@ export class UpdateMJInboxMessageInput {
 
     @Field({ nullable: true })
     MetadataJSON?: string | null;
+
+    @Field({ nullable: true })
+    OutboxClaimedAt?: Date | null;
+
+    @Field({ nullable: true })
+    OutboxError?: string | null;
+
+    @Field({ nullable: true })
+    SendAuthorizedByUserID?: string | null;
 
     @Field(() => [KeyValuePairInput], { nullable: true })
     OldValues___?: KeyValuePairInput[];

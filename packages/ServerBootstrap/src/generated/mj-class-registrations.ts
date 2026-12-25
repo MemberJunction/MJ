@@ -1575,46 +1575,6 @@ import {
     AutotagWebsite,
 } from '@memberjunction/content-autotagging';
 
-// @memberjunction/inbox-server (36 classes)
-import {
-    AttachInboxMessageToRecordAction,
-    BizAppsActivitySink,
-    BizAppsCollaborationSink,
-    CategorizeAndTagInboxThreadAction,
-    CoreInboxSnapshotSink,
-    DeterministicT0Resolver,
-    DraftInboxReplyAction,
-    GetInboxThreadAction,
-    InboxArchiveOrSnoozeServerOperation,
-    InboxAttachToRecordServerOperation,
-    InboxCancelUndoOutboxServerOperation,
-    InboxDraftReplyServerOperation,
-    InboxGetAgentSlotContributionsServerOperation,
-    InboxGetEffectiveGovernancePolicyServerOperation,
-    InboxGetThreadServerOperation,
-    InboxListChannelsServerOperation,
-    InboxListRulesServerOperation,
-    InboxListThreadsServerOperation,
-    InboxMarkReadServerOperation,
-    InboxPreviewPromotionServerOperation,
-    InboxReplyToThreadServerOperation,
-    InboxResolveEntityHovercardServerOperation,
-    InboxSaveGovernancePolicyServerOperation,
-    InboxSaveRuleServerOperation,
-    InboxSearchServerOperation,
-    InboxSendMessageServerOperation,
-    InboxSubmitLinkFeedbackServerOperation,
-    InboxSyncAccountServerOperation,
-    LocalJsonMultiSourceInboxProvider,
-    MJCollaborationInboxProvider,
-    OutlookGraphInboxProvider,
-    SearchInboxMessagesAction,
-    SendInboxMessageAction,
-    SharedMailboxInboxProvider,
-    SnoozeOrArchiveInboxThreadAction,
-    TeamsDelegatedChatInboxProvider,
-} from '@memberjunction/inbox-server';
-
 // @memberjunction/rubrics (12 classes)
 import {
     AgentRubricEvaluator,
@@ -2463,6 +2423,48 @@ import {
     ProposeCanonUsageMeasuresAction,
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
+
+// @memberjunction/inbox-server (38 classes)
+import {
+    AttachInboxMessageToRecordAction,
+    BizAppsActivitySink,
+    BizAppsCollaborationSink,
+    CategorizeAndTagInboxThreadAction,
+    CoreInboxSnapshotSink,
+    DeterministicT0Resolver,
+    DraftInboxReplyAction,
+    GetInboxThreadAction,
+    InboxArchiveOrSnoozeServerOperation,
+    InboxAttachToRecordServerOperation,
+    InboxCancelUndoOutboxServerOperation,
+    InboxDraftReplyServerOperation,
+    InboxGetAgentSlotContributionsServerOperation,
+    InboxGetEffectiveGovernancePolicyServerOperation,
+    InboxGetThreadServerOperation,
+    InboxListChannelsServerOperation,
+    InboxListRulesServerOperation,
+    InboxListSnapshotsForRecordServerOperation,
+    InboxListThreadsServerOperation,
+    InboxMarkReadServerOperation,
+    InboxPreviewPromotionServerOperation,
+    InboxReplyToThreadServerOperation,
+    InboxResolveEntityHovercardServerOperation,
+    InboxSaveGovernancePolicyServerOperation,
+    InboxSaveRuleServerOperation,
+    InboxSearchServerOperation,
+    InboxSendDraftServerOperation,
+    InboxSendMessageServerOperation,
+    InboxSubmitLinkFeedbackServerOperation,
+    InboxSyncAccountServerOperation,
+    LocalJsonMultiSourceInboxProvider,
+    MJCollaborationInboxProvider,
+    OutlookGraphInboxProvider,
+    SearchInboxMessagesAction,
+    SendInboxMessageAction,
+    SharedMailboxInboxProvider,
+    SnoozeOrArchiveInboxThreadAction,
+    TeamsDelegatedChatInboxProvider,
+} from '@memberjunction/inbox-server';
 
 // @memberjunction/work-queue-engine (14 classes)
 import {
@@ -3715,42 +3717,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AutotagRSSFeed,
     AutotagUpload,
     AutotagWebsite,
-    AttachInboxMessageToRecordAction,
-    BizAppsActivitySink,
-    BizAppsCollaborationSink,
-    CategorizeAndTagInboxThreadAction,
-    CoreInboxSnapshotSink,
-    DeterministicT0Resolver,
-    DraftInboxReplyAction,
-    GetInboxThreadAction,
-    InboxArchiveOrSnoozeServerOperation,
-    InboxAttachToRecordServerOperation,
-    InboxCancelUndoOutboxServerOperation,
-    InboxDraftReplyServerOperation,
-    InboxGetAgentSlotContributionsServerOperation,
-    InboxGetEffectiveGovernancePolicyServerOperation,
-    InboxGetThreadServerOperation,
-    InboxListChannelsServerOperation,
-    InboxListRulesServerOperation,
-    InboxListThreadsServerOperation,
-    InboxMarkReadServerOperation,
-    InboxPreviewPromotionServerOperation,
-    InboxReplyToThreadServerOperation,
-    InboxResolveEntityHovercardServerOperation,
-    InboxSaveGovernancePolicyServerOperation,
-    InboxSaveRuleServerOperation,
-    InboxSearchServerOperation,
-    InboxSendMessageServerOperation,
-    InboxSubmitLinkFeedbackServerOperation,
-    InboxSyncAccountServerOperation,
-    LocalJsonMultiSourceInboxProvider,
-    MJCollaborationInboxProvider,
-    OutlookGraphInboxProvider,
-    SearchInboxMessagesAction,
-    SendInboxMessageAction,
-    SharedMailboxInboxProvider,
-    SnoozeOrArchiveInboxThreadAction,
-    TeamsDelegatedChatInboxProvider,
     AgentRubricEvaluator,
     CreateRubricDraftAction,
     DecisionRubricEvaluator,
@@ -3795,10 +3761,6 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AgentRealtimeHelper,
     AgentRunSetupHelper,
     AgentSkillsHelper,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     AgentStepExecutionHelper,
     AgentSubAgentHelper,
     ArtifactWorkspaceChannelServer,
@@ -3835,6 +3797,10 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MemoryManagerAgent,
     MicrosoftCalendarSurface,
     MicrosoftMailSurface,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     NotetakerAppendScratchpadAnchorOperation,
     NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
@@ -3999,10 +3965,6 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJAIAgentActionEntityServer,
     MJAIAgentCategoryEntityServer,
     MJAIAgentClientToolEntityServer,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     MJAIAgentCoAgentEntityServer,
     MJAIAgentContextItemEntityServer,
     MJAIAgentEntityServer,
@@ -4039,6 +4001,10 @@ const CLASS_REGISTRATIONS_7: any[] = [
     MJApplicationRoleEntityServer,
     MJArtifactEntityServer,
     MJArtifactGuestShareLinkEntityServer,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     MJArtifactPermissionEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
@@ -4203,10 +4169,6 @@ const CLASS_REGISTRATIONS_7: any[] = [
     PredictiveStudioMigratePipelinesAction,
     PredictiveStudioMigratePreGateModelsServerOperation,
     PredictiveStudioModelDevAgent,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     PredictiveStudioModelMonitoringJobDriver,
     PredictiveStudioPipelineBuilderAgent,
     PredictiveStudioPredictionRetentionJobDriver,
@@ -4243,6 +4205,10 @@ const CLASS_REGISTRATIONS_8: any[] = [
     ToursPublishTourServerOperation,
     ToursRecordEventsServerOperation,
     DockerRenderDriver,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     LocalWorkerRenderDriver,
     ProduceVideoAction,
     RemoteRenderDriver,
@@ -4407,10 +4373,6 @@ const CLASS_REGISTRATIONS_8: any[] = [
     LoadAgentSpecAction,
     LoopAction,
     MCPToolAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_9: any[] = [
     ManageAgentSuggestionsAction,
     ManageMyAgentInstanceAction,
     ManageMyCalendarEventAction,
@@ -4447,6 +4409,10 @@ const CLASS_REGISTRATIONS_9: any[] = [
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
     ReplyToInboundMessageAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_9: any[] = [
     ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
@@ -4508,6 +4474,44 @@ const CLASS_REGISTRATIONS_9: any[] = [
     BuildCanonConceptProfilesAction,
     ProposeCanonUsageMeasuresAction,
     SweepCanonContradictionsAction,
+    AttachInboxMessageToRecordAction,
+    BizAppsActivitySink,
+    BizAppsCollaborationSink,
+    CategorizeAndTagInboxThreadAction,
+    CoreInboxSnapshotSink,
+    DeterministicT0Resolver,
+    DraftInboxReplyAction,
+    GetInboxThreadAction,
+    InboxArchiveOrSnoozeServerOperation,
+    InboxAttachToRecordServerOperation,
+    InboxCancelUndoOutboxServerOperation,
+    InboxDraftReplyServerOperation,
+    InboxGetAgentSlotContributionsServerOperation,
+    InboxGetEffectiveGovernancePolicyServerOperation,
+    InboxGetThreadServerOperation,
+    InboxListChannelsServerOperation,
+    InboxListRulesServerOperation,
+    InboxListSnapshotsForRecordServerOperation,
+    InboxListThreadsServerOperation,
+    InboxMarkReadServerOperation,
+    InboxPreviewPromotionServerOperation,
+    InboxReplyToThreadServerOperation,
+    InboxResolveEntityHovercardServerOperation,
+    InboxSaveGovernancePolicyServerOperation,
+    InboxSaveRuleServerOperation,
+    InboxSearchServerOperation,
+    InboxSendDraftServerOperation,
+    InboxSendMessageServerOperation,
+    InboxSubmitLinkFeedbackServerOperation,
+    InboxSyncAccountServerOperation,
+    LocalJsonMultiSourceInboxProvider,
+    MJCollaborationInboxProvider,
+    OutlookGraphInboxProvider,
+    SearchInboxMessagesAction,
+    SendInboxMessageAction,
+    SharedMailboxInboxProvider,
+    SnoozeOrArchiveInboxThreadAction,
+    TeamsDelegatedChatInboxProvider,
     DatabaseTransportDriverFactory,
     MJWorkQueueDeduplicationEntityServer,
     MJWorkQueueDeliveryEntityServer,
@@ -4610,7 +4614,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1979;
+export const CLASS_REGISTRATIONS_COUNT = 1981;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [
@@ -4725,7 +4729,6 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/clustering-engine',
     '@memberjunction/communication-engine',
     '@memberjunction/content-autotagging',
-    '@memberjunction/inbox-server',
     '@memberjunction/rubrics',
     '@memberjunction/search-engine',
     '@memberjunction/ai-agents',
@@ -4753,6 +4756,7 @@ export const CLASS_REGISTRATIONS_PACKAGES = [
     '@memberjunction/web-search-engine',
     '@memberjunction/core-actions',
     '@memberjunction/actions-content-autotag',
+    '@memberjunction/inbox-server',
     '@memberjunction/work-queue-engine',
     '@memberjunction/server',
     '@memberjunction/diagnostics-server',
