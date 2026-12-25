@@ -13,6 +13,7 @@ import { IsReadOnlyQuery, SplitLeadingCTEs } from '../sqlShape.js';
 import { LexSQL } from '../sqlLexer.js';
 import { AnalyzePagingShape } from '../pagingShape.js';
 import { AnalyzeTopLevelOrderBy } from '../orderByAnalyzer.js';
+import { ListColumnMarkers } from '../declared/columnMarkers.js';
 
 const ss = new SQLServerDialect();
 const pg = new PostgreSQLDialect();
@@ -127,6 +128,16 @@ describe('FindForbiddenFunctionCalls takes time linear in the SQL', () => {
         await expectLinearTime([8000, 16000, 32000, 64000, 128000], (n) => {
             const text = sql(n);
             return () => FindForbiddenFunctionCalls(text, pg);
+        });
+    });
+});
+
+describe('ListColumnMarkers takes time linear in the SQL', () => {
+    it('when an unclosed marker is followed by a long run of spaces', TEST_OPTIONS, async () => {
+        const sql = (n: number): string => `{{{{${'\t'.repeat(n)}`;
+        await expectLinearTime([4000, 8000, 16000, 32000, 64000], (n) => {
+            const text = sql(n);
+            return () => ListColumnMarkers(text);
         });
     });
 });

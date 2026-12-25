@@ -9,6 +9,10 @@ describe('column markers', () => {
         expect(ListColumnMarkers('1 + 1')).toEqual([]);
     });
 
+    it('takes a name without the spaces and line breaks around it, and no blank name', () => {
+        expect(ListColumnMarkers('{{ \t My Col \n }} + {{ }} + {{\t\n}}')).toEqual(['My Col']);
+    });
+
     it('replaces every marker without reading $ in the replacement', () => {
         const result = ReplaceColumnMarkers(sql, column => `e.[$&${column}]`);
         expect(result).toEqual({ IsValid: true, Reason: null, SQL: "STUFF(e.[$&Application], 1, 0, e.[$&Role]) + e.[$&Application] + '{{}}'" });
