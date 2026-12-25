@@ -60,3 +60,20 @@ export { DetectMacPlatform } from './engine/keyboard/keys.js';
 // Undo & selection snapshot shapes
 export type { UndoSnapshot, UndoStackOptions } from './engine/undo.js';
 export type { SerializedSelection } from './engine/path.js';
+
+// Single-Source-of-Truth L1 DOM Controller, Toolbar, and Inline Link Editor
+export {
+    MJHtmlEditorController,
+    DEFAULT_MAX_IMAGE_DATA_URI_CHARS,
+} from './html-editor.controller.js';
+export type {
+    MJHtmlEditorControllerOptions,
+    HtmlEditorImagePasteMode,
+} from './html-editor.controller.js';
+export { HtmlEditorToolbarView } from './toolbar-view.js';
+export type {
+    HtmlEditorToolbarRow,
+    HtmlEditorToolbarViewOptions,
+} from './toolbar-view.js';
+export { HtmlEditorLinkEditorPopover } from './link-editor-popover.js';
+export type { HtmlEditorLinkEditorOptions } from './link-editor-popover.js';

@@ -8,11 +8,13 @@
     ".": "L0",
     "./dom": "L1"
   },
+  "sideEffects": ["*.css"],
   "license": "BUSL-1.1",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "files": [
     "/dist",
+    "/styles",
     "README.md"
   ],
   "exports": {
@@ -23,7 +25,9 @@
     "./dom": {
       "types": "./dist/dom/index.d.ts",
       "default": "./dist/dom/index.js"
-    }
+    },
+    "./styles.css": "./styles/html-editor.css",
+    "./styles/*": "./styles/*"
   },
   "scripts": {
     "clean": "rimraf dist",

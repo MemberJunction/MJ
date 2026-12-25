@@ -30,7 +30,9 @@
     "react": "19.1.0",
     "react-dom": "19.1.0",
     "@memberjunction/forms-core": "6.3.0-edge.7",
-    "@memberjunction/forms-react": "6.3.0-edge.7"
+    "@memberjunction/forms-react": "6.3.0-edge.7",
+    "@memberjunction/html-editor-core": "6.3.0-edge.7",
+    "@memberjunction/html-editor-react": "6.3.0-edge.7"
   },
   "devDependencies": {
     "@playwright/test": "^1.58.1",

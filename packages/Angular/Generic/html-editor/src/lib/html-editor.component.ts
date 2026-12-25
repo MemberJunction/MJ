@@ -15,44 +15,38 @@ import {
     inject,
 } from '@angular/core';
 import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
-import { ZERO_WIDTH_SPACE_PATTERN } from '@memberjunction/html-editor-core';
-import { HtmlEditorEngine } from '@memberjunction/html-editor-core/dom';
+import {
+    DEFAULT_MAX_IMAGE_DATA_URI_CHARS,
+    HtmlEditorEngine,
+    MJHtmlEditorController,
+    type HtmlEditorImagePasteMode,
+} from '@memberjunction/html-editor-core/dom';
 import {
     AfterPasteEventArgs,
     BeforePasteEventArgs,
-    HtmlEditorContentChangeEvent,
     HtmlEditorConfig,
+    HtmlEditorContentChangeEvent,
     HtmlEditorPasteImageEvent,
     HtmlEditorPathChangeEvent,
     HtmlEditorToolbarItem,
     HtmlEditorUndoStateChangeEvent,
 } from './html-editor.types';
-import { HtmlEditorToolbarComponent } from './toolbar/html-editor-toolbar.component';
 import { DEFAULT_TOOLBAR_ITEMS } from './toolbar/toolbar-config';
 
 /**
- * `<mj-html-editor>` — the Angular face of the engine.
+ * `<mj-html-editor>` — thin L1A Angular host over {@link MJHtmlEditorController}
+ * (`@memberjunction/html-editor-core/dom`).
  *
- * A thin wrapper: it owns one `HtmlEditorEngine` over the editable surface, forwards the
- * engine's events as `@Output`s, and speaks `ControlValueAccessor` so it drops into
- * `[(ngModel)]` and reactive forms. Everything about editing lives in the engine; this class
- * holds only what Angular needs — inputs, outputs, and the form contract.
- *
- * ```html
- * <mj-html-editor
- *     [(ngModel)]="draft"
- *     [Config]="{ SanitizeProfile: 'email' }"
- *     Placeholder="Write your reply…"
- *     (PasteImage)="upload($event.File)"
- * />
- * ```
+ * Mounts the single-source-of-truth L1 DOM controller inside `#host`, bridges Angular
+ * `@Input()` / `@Output()` bindings, and implements `ControlValueAccessor` for
+ * `[(ngModel)]` and reactive forms. All toolbar, inline link-editor popover, editing
+ * surface, keyboard shortcut, and accessibility behavior lives in `MJHtmlEditorController`.
  */
-const ALLOWED_DATA_URI_IMAGE_MIME = /^image\/(png|jpeg|gif|webp|svg\+xml)$/i;
-
 @Component({
     selector: 'mj-html-editor',
+    host: { 'data-mj-ui-layer': 'L1A', 'data-mj-ui-name': 'mj-html-editor' },
     standalone: true,
-    imports: [HtmlEditorToolbarComponent],
+    imports: [],
     templateUrl: './html-editor.component.html',
     styleUrls: ['./html-editor.component.css'],
     encapsulation: ViewEncapsulation.None,
@@ -63,40 +57,43 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
     private readonly changeDetector = inject(ChangeDetectorRef);
     private readonly ngZone = inject(NgZone);
 
-    @ViewChild('surface', { static: true }) private surface!: ElementRef<HTMLElement>;
-    @ViewChild(HtmlEditorToolbarComponent) private toolbar?: HtmlEditorToolbarComponent;
+    @ViewChild('host', { static: true }) private host!: ElementRef<HTMLElement>;
 
-    private engine: HtmlEditorEngine | null = null;
+    private controller: MJHtmlEditorController | null = null;
     private config: HtmlEditorConfig = {};
+    private toolbarItems: readonly HtmlEditorToolbarItem[] | null = null;
+    private showToolbar = true;
+    private placeholder = '';
+    private ariaLabel = 'HTML editor';
+    private minHeight = '10rem';
+    private maxHeight: string | null = null;
+    private autoFocus = false;
+    private imagePaste: HtmlEditorImagePasteMode = 'event';
+    private maxImageDataUriChars: number | null = DEFAULT_MAX_IMAGE_DATA_URI_CHARS;
     private disabled = false;
     private readOnly = false;
-    /** A value written before the engine existed; applied when it does. */
+    /** A value written before the controller mounted; applied during `ngOnInit`. */
     private pendingValue: string | null = null;
-    /** Cached last serialized HTML so `[Html]` echo bindings skip a second clone+serialize pass. */
-    private lastKnownHtml = '';
     private onChange: (value: string) => void = () => undefined;
     private onTouched: () => void = () => undefined;
 
-    /** True while the surface holds nothing the user would see; drives the placeholder. */
-    public IsEmpty = true;
-    /** True while the editing surface has keyboard focus. */
-    public HasFocus = false;
     /** The toolbar layout used when `ToolbarItems` is null. */
     public readonly DefaultToolbar = DEFAULT_TOOLBAR_ITEMS;
-    /** A paste passed `BeforePaste` uncanceled; the next content change is its `AfterPaste`. */
-    private afterPasteDue = false;
 
-    /**
-     * Engine configuration. Applied when the engine is created; changing it afterwards
-     * rebuilds the engine over the current content.
-     */
+    /** True while the surface holds nothing the user would see; drives the placeholder. */
+    public get IsEmpty(): boolean {
+        return this.controller?.IsEmpty ?? true;
+    }
+
+    /** True while the editing surface has keyboard focus. */
+    public get HasFocus(): boolean {
+        return this.controller?.HasFocus ?? false;
+    }
+
+    /** Engine configuration. Applied on mount; changing it rebuilds the engine over current content. */
     @Input() set Config(value: HtmlEditorConfig | null) {
         this.config = value ?? {};
-        if (this.engine) {
-            const html = this.engine.GetHTML();
-            this.createEngine();
-            this.engine.SetHTML(html);
-        }
+        this.controller?.Update({ Config: this.config });
     }
     get Config(): HtmlEditorConfig {
         return this.config;
@@ -104,68 +101,114 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
 
     /**
      * Content, for templates that bind a value directly rather than through a form control.
-     * Re-binding the same HTML the editor just emitted is a no-op, so `[Html]="value"` with
-     * `(ContentChange)="value = $event.Html"` does not disturb the caret or the undo history.
+     * Re-binding the same HTML the editor just emitted is a no-op so caret and undo survive.
      */
     @Input() set Html(value: string | null | undefined) {
         const html = value ?? '';
-        if (this.engine && html === this.lastKnownHtml) {
+        if (!this.controller) {
+            this.pendingValue = html;
             return;
         }
-        this.writeValue(html);
+        this.controller.SyncHtmlInput(html);
+        this.changeDetector.markForCheck();
     }
     get Html(): string {
         return this.GetHTML();
     }
 
     /** Toolbar layout. `null` shows the default set. */
-    @Input() ToolbarItems: readonly HtmlEditorToolbarItem[] | null = null;
+    @Input() set ToolbarItems(value: readonly HtmlEditorToolbarItem[] | null) {
+        this.toolbarItems = value;
+        this.controller?.Update({ ToolbarItems: value });
+    }
+    get ToolbarItems(): readonly HtmlEditorToolbarItem[] | null {
+        return this.toolbarItems;
+    }
 
     /** Whether to render the toolbar at all. */
-    @Input() ShowToolbar = true;
+    @Input() set ShowToolbar(value: boolean) {
+        this.showToolbar = value;
+        this.controller?.Update({ ShowToolbar: value });
+    }
+    get ShowToolbar(): boolean {
+        return this.showToolbar;
+    }
 
     /** Shown while the document is empty. */
-    @Input() Placeholder = '';
+    @Input() set Placeholder(value: string) {
+        this.placeholder = value;
+        this.controller?.Update({ Placeholder: value });
+    }
+    get Placeholder(): string {
+        return this.placeholder;
+    }
 
     /** Accessible name of the editing surface. */
-    @Input() AriaLabel = 'HTML editor';
+    @Input() set AriaLabel(value: string) {
+        this.ariaLabel = value;
+        this.controller?.Update({ AriaLabel: value });
+    }
+    get AriaLabel(): string {
+        return this.ariaLabel;
+    }
 
     /** Minimum height of the editing surface, as a CSS length. */
-    @Input() MinHeight = '10rem';
+    @Input() set MinHeight(value: string) {
+        this.minHeight = value;
+        this.controller?.Update({ MinHeight: value });
+    }
+    get MinHeight(): string {
+        return this.minHeight;
+    }
 
     /** Maximum height of the editing surface, as a CSS length; the surface scrolls beyond it. `null` for unbounded. */
-    @Input() MaxHeight: string | null = null;
+    @Input() set MaxHeight(value: string | null) {
+        this.maxHeight = value;
+        this.controller?.Update({ MaxHeight: value });
+    }
+    get MaxHeight(): string | null {
+        return this.maxHeight;
+    }
 
     /** Focus the surface once it is ready. */
-    @Input() AutoFocus = false;
+    @Input() set AutoFocus(value: boolean) {
+        this.autoFocus = value;
+    }
+    get AutoFocus(): boolean {
+        return this.autoFocus;
+    }
 
-    /**
-     * What happens to an image on the clipboard. `'event'` (default) only emits `PasteImage`
-     * and inserts nothing — the host uploads it and calls `Engine.InsertImage`. `'data-uri'`
-     * inlines it as a data URI, subject to {@link MaxImageDataUriChars} and safe image MIME
-     * filtering.
-     */
-    @Input() ImagePaste: 'event' | 'data-uri' = 'event';
+    /** Clipboard image handling: `'event'` emits `PasteImage` only; `'data-uri'` also inlines allowed image MIME types. */
+    @Input() set ImagePaste(value: HtmlEditorImagePasteMode) {
+        this.imagePaste = value;
+        this.controller?.Update({ ImagePaste: value });
+    }
+    get ImagePaste(): HtmlEditorImagePasteMode {
+        return this.imagePaste;
+    }
 
-    /**
-     * Maximum length (in characters) of a data URI inlined when `ImagePaste === 'data-uri'`.
-     * Defaults to 524,288 (~512 KB) to prevent unbounded inline bloat; set to `null` to disable.
-     */
-    @Input() MaxImageDataUriChars: number | null = 512 * 1024;
+    /** Maximum length (in characters) of an inlined data URI when `ImagePaste === 'data-uri'`; `null` disables the cap. */
+    @Input() set MaxImageDataUriChars(value: number | null) {
+        this.maxImageDataUriChars = value;
+        this.controller?.Update({ MaxImageDataUriChars: value });
+    }
+    get MaxImageDataUriChars(): number | null {
+        return this.maxImageDataUriChars;
+    }
 
     /** Disabled: no editing, no toolbar, dimmed. Also driven by the form via `setDisabledState`. */
     @Input() set Disabled(value: boolean) {
         this.disabled = value;
-        this.applyEditable();
+        this.controller?.Update({ Disabled: value });
     }
     get Disabled(): boolean {
         return this.disabled;
     }
 
-    /** Read-only: no editing, no toolbar, but presented as content rather than dimmed. */
+    /** Read-only: no editing, no toolbar, presented as keyboard-focusable content rather than dimmed. */
     @Input() set ReadOnly(value: boolean) {
         this.readOnly = value;
-        this.applyEditable();
+        this.controller?.Update({ ReadOnly: value });
     }
     get ReadOnly(): boolean {
         return this.readOnly;
@@ -179,37 +222,83 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
     @Output() UndoStateChange = new EventEmitter<HtmlEditorUndoStateChangeEvent>();
     /** An image arrived on the clipboard; the host decides what to do with it. */
     @Output() PasteImage = new EventEmitter<HtmlEditorPasteImageEvent>();
-    /**
-     * Fired before pasted content is inserted, after sanitization. Mutate `Fragment` in place
-     * or set `Cancel` to drop the paste; a canceled paste fires no `AfterPaste`.
-     */
+    /** Fired before pasted content is inserted, after sanitization. Mutate `Fragment` or set `Cancel` to drop. */
     @Output() BeforePaste = new EventEmitter<BeforePasteEventArgs>();
     /** Fired after a paste was inserted, with the resulting document HTML. */
     @Output() AfterPaste = new EventEmitter<AfterPasteEventArgs>();
     /** True on focus, false on blur. */
     @Output() FocusChange = new EventEmitter<boolean>();
 
-    /** The engine, for hosts that need more than the toolbar offers. */
-    get Engine(): HtmlEditorEngine | null {
-        return this.engine;
+    /** The underlying engine, for hosts that need more than the toolbar offers. */
+    public get Engine(): HtmlEditorEngine | null {
+        return this.controller?.Engine ?? null;
     }
 
     public ngOnInit(): void {
-        this.createEngine();
-        if (this.pendingValue !== null) {
-            this.engine?.SetHTML(this.pendingValue);
-            this.pendingValue = null;
-        }
-        this.updateEmptyState();
-        this.lastKnownHtml = this.serializeHtml();
-        if (this.AutoFocus) {
-            this.Focus();
-        }
+        const initialHtml = this.pendingValue ?? undefined;
+        this.pendingValue = null;
+
+        this.controller = new MJHtmlEditorController(this.host.nativeElement, {
+            Config: this.config,
+            InitialHtml: initialHtml,
+            ToolbarItems: this.toolbarItems,
+            ShowToolbar: this.showToolbar,
+            Placeholder: this.placeholder,
+            AriaLabel: this.ariaLabel,
+            MinHeight: this.minHeight,
+            MaxHeight: this.maxHeight,
+            AutoFocus: this.autoFocus,
+            ImagePaste: this.imagePaste,
+            MaxImageDataUriChars: this.maxImageDataUriChars,
+            Disabled: this.disabled,
+            ReadOnly: this.readOnly,
+            RunOutsideFrameworkZone: (fn) => this.ngZone.runOutsideAngular(fn),
+            OnContentChange: (event) => {
+                this.runInZone(() => {
+                    if (event.IsUserChange) {
+                        this.onChange(event.Html);
+                    }
+                    this.ContentChange.emit(event);
+                    this.changeDetector.markForCheck();
+                });
+            },
+            OnPathChange: (event) => {
+                if (this.PathChange.observed) {
+                    this.runInZone(() => this.PathChange.emit(event));
+                }
+            },
+            OnUndoStateChange: (event) => {
+                if (this.UndoStateChange.observed) {
+                    this.runInZone(() => this.UndoStateChange.emit(event));
+                }
+            },
+            OnPasteImage: (event) => {
+                this.runInZone(() => this.PasteImage.emit(event));
+            },
+            OnBeforePaste: (event) => {
+                this.runInZone(() => this.BeforePaste.emit(event));
+            },
+            OnAfterPaste: (event) => {
+                this.runInZone(() => this.AfterPaste.emit(event));
+            },
+            OnFocusChange: (focused) => {
+                this.runInZone(() => {
+                    if (!focused) {
+                        this.onTouched();
+                    }
+                    this.FocusChange.emit(focused);
+                    this.changeDetector.markForCheck();
+                });
+            },
+            OnStateChange: () => {
+                this.runInZone(() => this.changeDetector.markForCheck());
+            },
+        });
     }
 
     public ngOnDestroy(): void {
-        this.engine?.Destroy();
-        this.engine = null;
+        this.controller?.Destroy();
+        this.controller = null;
     }
 
     // -----------------------------------------------------------------------
@@ -218,21 +307,26 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
 
     /** Serialized content, with caret ballast stripped. Returns `''` when the surface is empty. */
     public GetHTML(): string {
-        if (!this.engine) {
+        if (!this.controller) {
             return this.pendingValue ?? '';
         }
-        return this.serializeHtml();
+        return this.controller.GetHTML();
     }
 
     /** Replace the content programmatically. Emits `ContentChange` with `IsUserChange: false`. */
     public SetHTML(html: string | null | undefined): void {
-        this.writeValue(html ?? '');
-        this.ContentChange.emit(new HtmlEditorContentChangeEvent(this.lastKnownHtml, false));
+        if (!this.controller) {
+            const value = html ?? '';
+            this.pendingValue = value;
+            this.ContentChange.emit(new HtmlEditorContentChangeEvent(value, false));
+            return;
+        }
+        this.controller.SetHTML(html ?? '');
     }
 
     /** Focus the editing surface, restoring the last caret position. */
     public Focus(): void {
-        this.engine?.Focus();
+        this.controller?.Focus();
     }
 
     // -----------------------------------------------------------------------
@@ -241,13 +335,11 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
 
     public writeValue(value: string | null | undefined): void {
         const html = value ?? '';
-        if (!this.engine) {
+        if (!this.controller) {
             this.pendingValue = html;
             return;
         }
-        this.engine.SetHTML(html);
-        this.updateEmptyState();
-        this.lastKnownHtml = this.serializeHtml();
+        this.controller.WriteHTML(html);
         this.changeDetector.markForCheck();
     }
 
@@ -262,180 +354,6 @@ export class HtmlEditorComponent implements OnInit, OnDestroy, ControlValueAcces
     public setDisabledState(isDisabled: boolean): void {
         this.Disabled = isDisabled;
         this.changeDetector.markForCheck();
-    }
-
-    // -----------------------------------------------------------------------
-    // Internals
-    // -----------------------------------------------------------------------
-
-    private createEngine(): void {
-        this.engine?.Destroy();
-        // Construct outside NgZone so the engine's document-level `selectionchange` and DOM
-        // editing listeners never schedule app-wide Angular change detection on unrelated
-        // caret moves elsewhere in the page. Re-enter NgZone only where Angular state changes.
-        const engine = this.ngZone.runOutsideAngular(
-            () => new HtmlEditorEngine(this.surface.nativeElement, this.config),
-        );
-        engine.On('input', () => {
-            const wasEmpty = this.IsEmpty;
-            this.updateEmptyState();
-            const html = this.serializeHtml();
-            const htmlChanged = html !== this.lastKnownHtml;
-            const pasteDue = this.afterPasteDue;
-            if (!htmlChanged && !pasteDue && this.IsEmpty === wasEmpty) {
-                return;
-            }
-            this.lastKnownHtml = html;
-            this.runInZone(() => {
-                if (htmlChanged || pasteDue) {
-                    this.onChange(html);
-                    this.ContentChange.emit(new HtmlEditorContentChangeEvent(html, true));
-                }
-                if (pasteDue) {
-                    this.afterPasteDue = false;
-                    this.AfterPaste.emit(new AfterPasteEventArgs(html));
-                }
-                this.changeDetector.markForCheck();
-            });
-        });
-        engine.On('pathChange', (event) => {
-            if (this.PathChange.observed) {
-                this.runInZone(() => this.PathChange.emit(event));
-            }
-        });
-        engine.On('undoStateChange', (event) => {
-            if (this.UndoStateChange.observed) {
-                this.runInZone(() => this.UndoStateChange.emit(event));
-            }
-        });
-        engine.On('pasteImage', (event) => {
-            this.runInZone(() => {
-                this.PasteImage.emit(event);
-                if (this.ImagePaste === 'data-uri') {
-                    this.insertAsDataUri(event.File);
-                }
-            });
-        });
-        engine.On('willPaste', (event) => {
-            // Translate the engine's notification into the Before/After pair hosts expect.
-            const args = new BeforePasteEventArgs(event.Fragment);
-            this.runInZone(() => this.BeforePaste.emit(args));
-            if (args.Cancel) {
-                event.Cancel = true;
-                return;
-            }
-            this.afterPasteDue = true;
-        });
-        engine.On('focus', () => {
-            this.runInZone(() => {
-                this.HasFocus = true;
-                this.FocusChange.emit(true);
-                this.changeDetector.markForCheck();
-            });
-        });
-        engine.On('blur', () => {
-            this.runInZone(() => {
-                this.HasFocus = false;
-                this.onTouched();
-                this.FocusChange.emit(false);
-                this.changeDetector.markForCheck();
-            });
-        });
-        this.engine = engine;
-        this.applyEditable();
-    }
-
-    /**
-     * A click on the surface's padding below the last block. When that block is a quote,
-     * list, table, or code block, the caret has nowhere to go, so add a line there. This is
-     * the user asking for the line — not an automatic pass over the document.
-     */
-    public OnSurfaceMouseDown(event: MouseEvent): void {
-        const surface = this.surface.nativeElement;
-        if (event.target !== surface || !this.engine || this.disabled || this.readOnly || !this.engine.NeedsTrailingLine()) {
-            return;
-        }
-        const last = surface.lastElementChild;
-        if (last && event.clientY <= last.getBoundingClientRect().bottom) {
-            return;
-        }
-        event.preventDefault();
-        this.engine.AppendTrailingLine();
-        this.engine.Focus();
-    }
-
-    /** Ctrl/Cmd+K opens the link editor; the toolbar owns it. */
-    public OnSurfaceKeydown(event: KeyboardEvent): void {
-        const primary = event.metaKey || event.ctrlKey;
-        if (!primary || event.altKey || event.shiftKey || event.key.toLowerCase() !== 'k') {
-            return;
-        }
-        if (!this.toolbar || this.disabled || this.readOnly) {
-            return;
-        }
-        event.preventDefault();
-        this.toolbar.OpenLinkEditor();
-    }
-
-    private insertAsDataUri(file: File): void {
-        if (!ALLOWED_DATA_URI_IMAGE_MIME.test(file.type)) {
-            return;
-        }
-        const reader = new FileReader();
-        reader.onload = () => {
-            if (!this.engine || typeof reader.result !== 'string') {
-                return;
-            }
-            if (this.MaxImageDataUriChars !== null && reader.result.length > this.MaxImageDataUriChars) {
-                return;
-            }
-            this.engine.InsertImage(reader.result, file.name);
-        };
-        reader.readAsDataURL(file);
-    }
-
-    private applyEditable(): void {
-        const surface = this.surface?.nativeElement;
-        if (!surface) {
-            return;
-        }
-        surface.setAttribute('contenteditable', this.disabled || this.readOnly ? 'false' : 'true');
-    }
-
-    /** Empty means nothing renders: filler `<br>`s and caret ballast do not count. */
-    private updateEmptyState(): void {
-        this.IsEmpty = this.isSurfaceEmpty();
-    }
-
-    private isSurfaceEmpty(): boolean {
-        const surface = this.surface.nativeElement;
-        const text = (surface.textContent ?? '').replace(ZERO_WIDTH_SPACE_PATTERN, '').trim();
-        if (text !== '') {
-            return false;
-        }
-        if (surface.querySelector('img,hr,table,iframe,svg,video,audio,style')) {
-            return false;
-        }
-        for (let child: Node | null = surface.firstChild; child; child = child.nextSibling) {
-            if (child.nodeType === Node.COMMENT_NODE) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    /**
-     * Return `''` when the surface holds only empty placeholder markup (`<div><br></div>`),
-     * so cleared fields do not persist phantom markup or falsely satisfy required validation.
-     */
-    private serializeHtml(): string {
-        if (!this.engine) {
-            return '';
-        }
-        if (this.isSurfaceEmpty()) {
-            return '';
-        }
-        return this.engine.GetHTML();
     }
 
     private runInZone(fn: () => void): void {
