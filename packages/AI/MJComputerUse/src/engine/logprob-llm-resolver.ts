@@ -158,6 +158,15 @@ export function RedactEndpointForLog(rawUrl: string | undefined): string | undef
     }
 }
 
+/** Strip trailing `/` characters in linear time without regex backtracking. */
+function stripTrailingSlashes(path: string): string {
+    let end = path.length;
+    while (end > 0 && path.charCodeAt(end - 1) === 47 /* '/' */) {
+        end--;
+    }
+    return end === path.length ? path : path.slice(0, end);
+}
+
 /**
  * Normalize an HTTP endpoint URL for the target provider:
  * - For `llamacpp` / `openai`: appends `/v1` when the URL has no path (`/`).
@@ -165,7 +174,7 @@ export function RedactEndpointForLog(rawUrl: string | undefined): string | undef
  */
 export function NormalizeLogprobEndpoint(endpoint: string, provider: LogprobHealProvider): string {
     const parsed = new URL(endpoint.trim());
-    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    const cleanPath = stripTrailingSlashes(parsed.pathname);
 
     if (provider === 'ollama') {
         const withoutV1 = cleanPath.replace(/\/v1$/i, '');
@@ -212,7 +221,7 @@ export function InferLogprobProvider(
     }
     if (typeof target.Endpoint === 'string' && IsValidHttpEndpoint(target.Endpoint)) {
         const parsed = new URL(target.Endpoint.trim());
-        const pathname = parsed.pathname.replace(/\/+$/, '').toLowerCase();
+        const pathname = stripTrailingSlashes(parsed.pathname).toLowerCase();
         const looksLikeOllama = (parsed.port === OLLAMA_DEFAULT_PORT || parsed.hostname.toLowerCase().includes('ollama'))
             && !pathname.endsWith('/v1');
         return looksLikeOllama ? 'ollama' : 'llamacpp';

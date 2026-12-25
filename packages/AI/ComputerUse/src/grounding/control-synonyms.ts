@@ -116,7 +116,7 @@ const TARGET_ROLE_SUFFIX_CUES = new Set<string>([
 ]);
 
 /** Unresolved template/variable placeholder matcher (`%member%`, `%1%`, `{{member}}`). */
-const UNRESOLVED_PLACEHOLDER_RE = /%[A-Za-z0-9_.-]+%|\{\{[^}]+\}\}/;
+const UNRESOLVED_PLACEHOLDER_RE = /%[A-Za-z0-9_.-]+%|\{\{[^{}]+\}\}/;
 
 /** Common UI instruction stop-words excluded when extracting row-anchor keywords. */
 const ANCHOR_STOP_WORDS = new Set<string>([

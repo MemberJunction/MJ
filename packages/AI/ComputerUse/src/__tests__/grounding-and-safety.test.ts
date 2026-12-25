@@ -2565,6 +2565,9 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
             }
             await engine.Replay(Object.assign(new ComputerUseTrace(), { TestId: id, Steps: [step] }), params);
             expect(adapter.Clicked, id).not.toContain('#row40');
+            if (id === 'H4-scope-out-lit' || id === 'H4-scope-out-lit-short') {
+                expect(adapter.Clicked, id).toEqual([]);
+            }
             if (id === 'H4-scope-in-syn') {
                 expect(adapter.Clicked, id).toEqual(['#row60']);
             }
@@ -2729,4 +2732,21 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         expect(allLogs[0][1]).toContain('Replay step 1');
         expect(allLogs[0][1]).toContain('order 101');
     }, 30_000);
+
+    it('handles pathological ReDoS-like inputs linearly in placeholder detection and decimal identity checks', () => {
+        const longBraces = '{{{{'.repeat(1000);
+        const t0 = performance.now();
+        expect(ExtractAnchorTokens(`${longBraces} Alice`, 'Delete', 'button')).toContain('alice');
+        expect(ExtractAnchorTokens('Click Delete for {{member}}', 'Delete', 'button')).toEqual([]);
+        expect(ExtractAnchorTokens('Click Delete for %member%', 'Delete', 'button')).toEqual([]);
+
+        const longDigits = '0'.repeat(4000);
+        const recTarget = Object.assign(new TraceTarget(), { Selector: '#btn', Role: 'button', Name: `Convert ${longDigits} → 1` });
+        expect(ClassifyTargetIdentity(recTarget, [makeEl({ Index: 0, Selector: '#btn', Role: 'button', Name: `Convert 1 → ${longDigits}` })])).toBe('different');
+        expect(ClassifyTargetIdentity(
+            Object.assign(new TraceTarget(), { Selector: '#btn', Role: 'button', Name: 'Convert 10.00 → 20.00' }),
+            [makeEl({ Index: 0, Selector: '#btn', Role: 'button', Name: 'Convert 20 → 10' })]
+        )).toBe('different');
+        expect(performance.now() - t0).toBeLessThan(500);
+    });
 });

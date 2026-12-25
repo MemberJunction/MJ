@@ -290,11 +290,12 @@ export function DescribeReplayedStep(traceStep: TraceStep): string {
 export type TargetIdentity = 'confirmed' | 'similar' | 'different' | 'absent' | 'unknown';
 
 /**
- * Tokenize decimal numbers, words, and semantic operator/directional symbols, keeping multi-char
+ * Tokenize words, numbers, and semantic operator/directional symbols, keeping multi-char
  * compound operators (`!=`, `<>`, `<=`, `>=`, `==`, `>>`, `<<`, `++`, `--`, `&&`, `||`, `->`, `=>`)
- * and decimal quantities (`10.00`) intact while splitting distinct adjacent symbols (`$↑`, `#*`, `?*`).
+ * intact while splitting distinct adjacent symbols (`$↑`, `#*`, `?*`). Decimal quantities (`10.00`)
+ * are merged in linear time inside `tokenizeIdentityText` to avoid regex backtracking on long digit runs.
  */
-const IDENTITY_WORD_OR_OPERATOR_RE = /\d+(?:\.\d+)+|[\p{L}\p{N}]+|(?:!=|<>|<=|>=|==|>>|<<|\+\+|--|&&|\|\||->|=>)|\p{S}|[+\-#*/<>=%&!?]/gu;
+const IDENTITY_WORD_OR_OPERATOR_RE = /[\p{L}\p{N}]+|(?:!=|<>|<=|>=|==|>>|<<|\+\+|--|&&|\|\||->|=>)|\p{S}|[+\-#*/<>=%&!?]/gu;
 
 /**
  * Directional and comparison operators whose meaning depends on which shared operand/field
@@ -314,22 +315,83 @@ const MASS_DESTRUCTIVE_QUALIFIER_RE = /\b(all|everything|every|permanently|forev
 /** Standalone negating words ("Don't Save Changes", "Do not submit", "Never Delete") that invert control intent. */
 const IDENTITY_NEGATION_TOKEN_RE = /\b(?:don['’]?t|do\s+not|not|never|cannot|can['’]?t)\b/i;
 
+interface IdentityToken {
+    Text: string;
+    IsWord: boolean;
+}
+
+/** True when every character in `token` is an ASCII digit (`0`-`9`). */
+function isAsciiDigits(token: string): boolean {
+    if (token.length === 0) {
+        return false;
+    }
+    for (let i = 0; i < token.length; i++) {
+        const code = token.charCodeAt(i);
+        if (code < 48 || code > 57) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/** True when `token` is a dotted ASCII digit sequence (`10.00`, `10.5.2`) with no leading, trailing, or repeated dots. */
+function isDecimalNumericToken(token: string): boolean {
+    let hasDot = false;
+    let segmentHasDigit = false;
+    for (let i = 0; i < token.length; i++) {
+        const code = token.charCodeAt(i);
+        if (code >= 48 && code <= 57) {
+            segmentHasDigit = true;
+        } else if (code === 46 && segmentHasDigit) {
+            hasDot = true;
+            segmentHasDigit = false;
+        } else {
+            return false;
+        }
+    }
+    return hasDot && segmentHasDigit;
+}
+
 /** Normalize a decimal/integer token to canonical numeric form ("10.00" -> "10", "200.50" -> "200.5") so formatting changes cannot mask operand swaps. */
 function normalizeIdentityOperandToken(token: string): string {
-    if (/^\d+(?:\.\d+)+$/.test(token)) {
+    if (isDecimalNumericToken(token)) {
         const parsed = Number(token);
         return Number.isFinite(parsed) ? String(parsed) : token;
     }
     return token;
 }
 
+/** Linear-time tokenizer for identity comparison that merges immediately adjacent `digits.digits` decimal runs. */
+function tokenizeIdentityText(text: string): IdentityToken[] {
+    const lower = text.toLowerCase();
+    const result: IdentityToken[] = [];
+    let prevEnd = -1;
+    let prevIsNumeric = false;
+    for (const match of lower.matchAll(IDENTITY_WORD_OR_OPERATOR_RE)) {
+        const raw = match[0];
+        const start = match.index ?? 0;
+        const end = start + raw.length;
+        const isWord = /^[\p{L}\p{N}]/u.test(raw);
+        const isDigits = isWord && isAsciiDigits(raw);
+        if (isDigits && prevIsNumeric && start === prevEnd + 1 && lower.charCodeAt(prevEnd) === 46 /* '.' */) {
+            result[result.length - 1].Text += `.${raw}`;
+            prevEnd = end;
+            continue;
+        }
+        result.push({ Text: raw, IsWord: isWord });
+        prevEnd = end;
+        prevIsNumeric = isDigits;
+    }
+    return result;
+}
+
 /** Collect normalized alphanumeric/decimal tokens (excluding am/pm) shared by BOTH labels. */
 function collectSharedIdentityTokens(left: string, right: string): Set<string> {
     const extract = (text: string): Set<string> => {
         const set = new Set<string>();
-        for (const tok of text.toLowerCase().match(/\d+(?:\.\d+)+|[\p{L}\p{N}]+/gu) ?? []) {
-            if (tok !== 'am' && tok !== 'pm') {
-                set.add(normalizeIdentityOperandToken(tok));
+        for (const tok of tokenizeIdentityText(text)) {
+            if (tok.IsWord && tok.Text !== 'am' && tok.Text !== 'pm') {
+                set.add(normalizeIdentityOperandToken(tok.Text));
             }
         }
         return set;
@@ -357,24 +419,24 @@ function collectSharedIdentityTokens(left: string, right: string): Set<string> {
  *    still opposes (`['+']` vs `['-']`).
  */
 function extractIdentityOperatorSymbols(text: string, sharedTokens: ReadonlySet<string>): string[] {
-    const tokens = text.toLowerCase().match(IDENTITY_WORD_OR_OPERATOR_RE) ?? [];
+    const tokens = tokenizeIdentityText(text);
     const symbols: string[] = [];
     let pendingSharedOperand: string[] = [];
     let lastAnchor = '';
     for (const token of tokens) {
-        if (/^(?:\d+(?:\.\d+)+|[\p{L}\p{N}]+)$/u.test(token)) {
-            const norm = normalizeIdentityOperandToken(token);
+        if (token.IsWord) {
+            const norm = normalizeIdentityOperandToken(token.Text);
             if (sharedTokens.has(norm)) {
                 pendingSharedOperand.push(norm);
             }
-        } else if (OPERAND_ANCHORED_OPERATOR_RE.test(token)) {
+        } else if (OPERAND_ANCHORED_OPERATOR_RE.test(token.Text)) {
             if (pendingSharedOperand.length > 0) {
                 lastAnchor = pendingSharedOperand.join(' ');
                 pendingSharedOperand = [];
             }
-            symbols.push(`${lastAnchor}:${token}`);
+            symbols.push(`${lastAnchor}:${token.Text}`);
         } else {
-            symbols.push(token);
+            symbols.push(token.Text);
         }
     }
     return symbols;
