@@ -1,12 +1,25 @@
 # @memberjunction/ng-entity-viewer
 
-Angular components for viewing MemberJunction entity data in multiple formats -- grid, card, and timeline views -- with filtering, selection, toolbar actions, and a comprehensive Before/After cancelable event system.
+> **Layer `L3A` (Angular Entity Viewing Workspace, Saved `MJ: User Views`, "Just Ask" AI Bar & Unified View Studio)** — **Zero Explorer routing dependencies. Orchestrates all 13+ display modalities via `@memberjunction/ng-data-viewer` (`L2A`), declarative Grid Master-Detail (Form Contributions, Saved Views & Queries), Pivot Conditional Formatting, `@memberjunction/geo-maps` Choropleth/Heatmap, and FLS-safe "Just Ask" filtering.**
+
+![People 360 — Tabbed Master-Detail with 0px-aligned tree-branch rail, 7 dressed-up tab icons, and live Membership Status Query tab](../../../../guides/assets/viewing-and-queries/master-detail-people360-query-tab.png)
 
 ## Overview
 
-The `@memberjunction/ng-entity-viewer` package provides a suite of data presentation components built on AG Grid. The primary component, `EntityDataGridComponent`, offers infinite scroll, configurable toolbars with custom buttons, server-side sorting, grid state persistence, and a rich event system where "before" events can be canceled. The `EntityViewerComponent` wraps the grid alongside card and timeline views with a view-mode toggle.
+`@memberjunction/ng-entity-viewer` (`L3A`) is the complete Angular workspace layer for MemberJunction's `MJ: User Views`. It delegates all **13+ display modalities** (Grid, Cards, Kanban, Chart, Pivot, Split Timeline, Pure MJ Gantt, Calendar, Map, Cluster, Tag Cloud, Graph, and Hierarchy) through the source-agnostic `L2A` [`@memberjunction/ng-data-viewer`](../data-viewer/README.md) built over [`@memberjunction/display-core`](../../../UI/display-core/README.md) (`L0`/`L1`) and [`@memberjunction/viewing-core`](../../../UI/viewing-core/README.md) (`L2`/`L3`).
 
-Framework-agnostic viewing logic—including query planning (`ViewerQueryPlanner`), structured filter pill formatting (`FilterPillAdapter`, `CollectListFilterIds`), inline and bulk edit session helpers (`GridEditSessionCore`), workspace draft state and persisted layout preferences (`WorkspaceDraftState`, `DataExplorerLayoutPrefsV1`), field formatting (`FieldFormatterCore`), column layout helpers (`ColumnLayoutCore`), view-type metadata resolution (`ViewTypeRegistryCore`), and multi-view record projections (`KanbanGroupingEngine`, `PivotAggregatorEngine`, `ChartSeriesEngine`, `CalendarPlacement`)—lives in the L0 runtime package [`@memberjunction/viewing-core`](../../../UI/viewing-core/README.md). Consumers import those L0 primitives directly from `@memberjunction/viewing-core`. For the complete end-to-end architecture, see [`guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md`](../../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md).
+### Key Highlights (`L0 → L5` Unified Display Stack)
+
+- **13+ Persisted Display Modalities:** Switch seamlessly between Grid, Cards, Kanban, 9-type Chart Studio (with Dual-Axis Combo, Scatter OLS & color-matched multi-tab drill-down), Pivot Studio (with **L0–L5 declarative color scales, per-column data bars, value ranges & medal icons**), Centered Split Timeline, Pure MJ Gantt (CPM/WBS), Calendar, Spatial Map (`@memberjunction/geo-maps` Choropleth & Canvas Heatmap), Cluster, Tag Cloud, Graph, and Hierarchy.
+- **Declarative Grid Master-Detail Superpowers:** Clean default grid headers (per-column client filters OFF by default), `0px`-aligned collapsible tree-branch gutter rail, 4-channel inbound-FK discovery (`1:N`, `Multi-FK OR`, `M:N`, `Polymorphic`), **any Saved `MJ: User View` rendered inline across all 13 modalities**, live **Form Contributions** (`BaseFormDetailContributionDriver`), **View → Query drill-downs**, 3-tier relational nesting, and 3-level recursive `ParentID` self-hierarchies.
+- **FLS-Safe "Just Ask" AI Bar (`<mj-ai-filter-bar>`) & Visual Filter Pills (`<mj-filter-pill-bar>`):** Filter, sort, and switch display types in plain English with server-enforced FLS redaction and transparent removable filter pills.
+- **Hybrid Semantic + Keyword View & Query Picker (`<mj-view-query-picker>`), Granular Sharing (`<mj-view-sharing-panel>`), and Recycle Bin (`<mj-recycle-bin>`).**
+
+![Multi-FK Saved Combo Chart Inside a Grid Row — Order Revenue Saved Chart inline inside People 360](../../../../guides/assets/viewing-and-queries/master-detail-saved-combo-chart.png)
+
+![Just Ask on Order Headers — "orders over 500 sorted by total descending" returning 393 records](../../../../guides/assets/viewing-and-queries/just-ask-orders-over-500.png)
+
+For the complete end-to-end architecture and visual walkthrough, see **[`guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md`](../../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md)** and **[`guides/QUERIES_AND_DISPLAY_GUIDE.md`](../../../../guides/QUERIES_AND_DISPLAY_GUIDE.md)**.
 
 Within `<mj-view-workspace>`, `<mj-filter-pill-bar>` renders structured filter pills (including list membership chips resolved via `MJ: Lists` and `UserCanEdit`-gated `Save` / `Save as New` / `Discard` actions), `<mj-ai-filter-bar>` provides ephemeral natural-language Smart Filter previews via `PreviewSmartFilter` without mutating saved views, and `<mj-filter-builder-dialog>` hosts `<mj-filter-builder>` inside an `<mj-dialog>` modal. Both draft Rule-Builder overrides (`OverrideFilterState`) and ephemeral SQL previews (`OverrideWhereClause`) propagate cleanly into `EntityViewerComponent` and aggregate footer queries (`ViewerQueryPlanner.BuildAggregateParams`).
 
@@ -561,9 +574,14 @@ npm run build
 
 Business Source License 1.1 — see [LICENSE](../../../../LICENSE) for details.
 
-## Related Guides
+## Related Guides & Packages
 
-- [User Views & Data Explorer Guide](../../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md)
-- [Data Explorer Guide](../../../../guides/DATA_EXPLORER_GUIDE.md)
-- [Filter Builder & Evaluation](../../../../guides/FILTER_BUILDER_AND_EVALUATION.md)
-- [Keyset Pagination Guide](../../../../guides/KEYSET_PAGINATION_GUIDE.md)
+- **[User Views & Data Explorer Architecture Guide](../../../../guides/USER_VIEWS_AND_DATA_EXPLORER_GUIDE.md)** — Full `L0 → L5` Viewing System, 13+ modalities & Master-Detail showcase
+- **[Queries, Query Builder & Bidirectional View ↔ Query Display Guide](../../../../guides/QUERIES_AND_DISPLAY_GUIDE.md)** — View ↔ Query drill-downs & Saved Query display states
+- **[Viewing Components & `ComponentSpec` API Guide](../../../../guides/VIEWING_COMPONENTS_API_GUIDE.md)** — Complete L0–L3 API & TSX/JSX recipes
+- **[Data Explorer Guide](../../../../guides/DATA_EXPLORER_GUIDE.md)** — Operational Command Studio walkthrough
+- **[Filter Builder & Evaluation](../../../../guides/FILTER_BUILDER_AND_EVALUATION.md)** & **[Keyset Pagination Guide](../../../../guides/KEYSET_PAGINATION_GUIDE.md)**
+- [`@memberjunction/ng-data-viewer`](../data-viewer/README.md) — L2A source-agnostic `<mj-data-viewer>` & `<mj-master-detail-prop-sheet>`
+- [`@memberjunction/ng-query-viewer`](../query-viewer/README.md) — L3A Stored Query sibling package
+- [`@memberjunction/viewing-core`](../../../UI/viewing-core/README.md) — L2/L3 headless viewing & interoperability runtime
+- [`@memberjunction/display-core`](../../../UI/display-core/README.md) — L0/L1 pure display engines & Vanilla DOM controllers

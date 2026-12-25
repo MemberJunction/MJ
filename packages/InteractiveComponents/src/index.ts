@@ -3,6 +3,7 @@ export * from './data-requirements';
 export * from './component-option';
 export * from './runtime-types';
 export * from './viewing-types';
+export * from './querying-types';
 export * from './shared';
 export * from './component-props-events';
 export * from './component-constraints';

@@ -25,11 +25,13 @@
     "@babel/types": "^7.29.0",
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
+    "@memberjunction/display-core": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/interactive-component-types": "6.3.0-edge.7",
     "@memberjunction/react-runtime": "6.3.0-edge.7",
     "@memberjunction/sql-dialect": "6.3.0-edge.7",
     "@memberjunction/sql-parser": "6.3.0-edge.7",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
     "@types/react": "^19.2.13",
     "typescript": "^5.9.3"
   },

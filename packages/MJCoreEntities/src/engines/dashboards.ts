@@ -27,8 +27,8 @@ export interface DashboardUserPermissions {
     CanShare: boolean;
     /** Whether the user is the owner of the dashboard */
     IsOwner: boolean;
-    /** Source of the permission: 'owner', 'direct', 'category', or 'none' */
-    PermissionSource: 'owner' | 'direct' | 'category' | 'none';
+    /** Source of the permission: 'owner', 'direct', 'category', 'global', or 'none' */
+    PermissionSource: 'owner' | 'direct' | 'category' | 'global' | 'none';
 }
 
 /**
@@ -187,7 +187,7 @@ export class DashboardEngine extends BaseEngine<DashboardEngine> {
             PermissionSource: 'none'
         };
 
-        if (!dashboard) {
+        if (!dashboard || !userId?.trim()) {
             return noPermissions;
         }
 
@@ -236,6 +236,20 @@ export class DashboardEngine extends BaseEngine<DashboardEngine> {
                     PermissionSource: 'category'
                 };
             }
+        }
+
+        // Global-scoped dashboards (system/app/record dashboards) are readable by any authenticated user.
+        // Write permissions (Edit/Delete/Share) remain strictly governed by ownership or explicit permission rows.
+        if (dashboard.Scope?.trim().toLowerCase() === 'global') {
+            return {
+                DashboardID: dashboardId,
+                CanRead: true,
+                CanEdit: false,
+                CanDelete: false,
+                CanShare: false,
+                IsOwner: false,
+                PermissionSource: 'global'
+            };
         }
 
         return noPermissions;

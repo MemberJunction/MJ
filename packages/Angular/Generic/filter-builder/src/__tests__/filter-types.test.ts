@@ -6,8 +6,8 @@ import {
   GetDefaultValue,
   EMPTY_FILTER
 } from '../lib/types/filter.types';
-import { IsCompositeFilter, IsSimpleFilter } from '@memberjunction/core';
-import type { FilterDescriptor, CompositeFilterDescriptor } from '@memberjunction/core';
+import { IsCompositeFilter, IsSimpleFilter } from '../lib/types/filter-protocol';
+import type { FilterDescriptor, CompositeFilterDescriptor } from '../lib/types/filter-protocol';
 import type {
   FilterFieldType,
   FilterFieldInfo

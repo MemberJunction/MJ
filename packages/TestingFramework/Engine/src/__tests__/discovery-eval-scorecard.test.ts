@@ -4,6 +4,7 @@
  * marked when they did not converge, and cases named by ID only.
  */
 import { describe, it, expect } from 'vitest';
+import { DECISION_DISCOVERY_TIMEOUT_MS } from '@memberjunction/ai-agents';
 import {
     BuildDiscoveryEvalScorecard,
     ReadDiscoveryEvalRun,
@@ -192,8 +193,8 @@ describe('Agent-discovery scorecard', () => {
             expect(markdown).toContain('# Decision Eval scorecard (agent discovery): Discovery');
             expect(markdown).toContain('## Decision cells');
             expect(markdown).toContain("## Baseline cells (Find Candidate Agents' semantic search)");
-            expect(markdown).toContain('### Injection (on time within 1500 ms, confidence ≥ T and anyApplies ≥ T)');
-            expect(markdown).toContain('On time (≤ 1500 ms)');
+            expect(markdown).toContain(`### Injection (on time within ${DECISION_DISCOVERY_TIMEOUT_MS} ms, confidence ≥ T and anyApplies ≥ T)`);
+            expect(markdown).toContain(`On time (≤ ${DECISION_DISCOVERY_TIMEOUT_MS} ms)`);
             // Production's rule uses calibration fitted on the eval's corpus, so its columns say when they are in-sample.
             expect(markdown).toContain('On the corpus that calibration was fitted on, these columns are in-sample');
             expect(markdown).toContain('### Reliability: Choice confidence as P(correct)');

@@ -34,8 +34,8 @@ export class SearchKnowledgeSystemUserResolver extends ResolverBase {
     ): Promise<SearchKnowledgeResult> {
         const startTime = Date.now();
         try {
-            const currentUser = context.userPayload.userRecord;
-            if (!currentUser) {
+            const currentUser = context?.userPayload?.userRecord;
+            if (!context?.userPayload?.isSystemUser || !currentUser) {
                 return this.errorResult('Unable to determine system user', startTime);
             }
 
@@ -67,8 +67,8 @@ export class SearchKnowledgeSystemUserResolver extends ResolverBase {
     ): Promise<SearchKnowledgeResult> {
         const startTime = Date.now();
         try {
-            const currentUser = context.userPayload.userRecord;
-            if (!currentUser) {
+            const currentUser = context?.userPayload?.userRecord;
+            if (!context?.userPayload?.isSystemUser || !currentUser) {
                 return this.errorResult('Unable to determine system user', startTime);
             }
 

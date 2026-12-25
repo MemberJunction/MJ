@@ -14,7 +14,7 @@
   },
   "license": "BUSL-1.1",
   "sideEffects": false,
-  "mjUILayer": "widgets",
+  "mjUILayer": "L3A",
   "repository": {
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"

@@ -140,6 +140,87 @@ describe('POST /media/upload-stage', () => {
         expect(response.status).toBe(400);
         expect(response.body).toContain('Empty or invalid file payload');
     });
+
+    it('answers 413 before buffering when Content-Length exceeds token maxBytes claim (F-12)', async () => {
+        const port = await startApp();
+        const cappedToken = MediaAccessKeyManager.Instance.SignUpload('USER-1', 10, 1024).Token;
+
+        // Declares 2048 bytes against a 1024-byte token and sends zero bytes: must 413 immediately.
+        const response = await postWithoutSendingBody(port, `Bearer ${cappedToken}`, 2048);
+
+        expect(response.status).toBe(413);
+        expect(response.body).toContain('1024');
+    });
+
+    it('answers 413 on chunked transfer (no Content-Length) when streamed body exceeds token maxBytes (F-12)', async () => {
+        const port = await startApp();
+        const cappedToken = MediaAccessKeyManager.Instance.SignUpload('USER-1', 10, 256).Token;
+
+        const response = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+            const req = http.request(
+                {
+                    host: '127.0.0.1',
+                    port,
+                    path: '/media/upload-stage',
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Bearer ${cappedToken}`,
+                        'Content-Type': 'application/pdf',
+                        'Transfer-Encoding': 'chunked',
+                    },
+                },
+                (res) => {
+                    let body = '';
+                    res.on('data', (chunk: Buffer) => { body += chunk.toString(); });
+                    res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+                },
+            );
+            req.on('error', (err: NodeJS.ErrnoException) => {
+                if (err.code !== 'ECONNRESET' && err.code !== 'EPIPE') reject(err);
+            });
+            req.write(Buffer.alloc(512, 0x61));
+            req.end();
+        });
+
+        expect(response.status).toBe(413);
+        expect(response.body).toContain('256');
+    });
+
+    it('accepts a payload within the token maxBytes claim and returns an UploadToken (F-12)', async () => {
+        const port = await startApp();
+        const cappedToken = MediaAccessKeyManager.Instance.SignUpload('USER-1', 10, 1024).Token;
+        const payload = Buffer.from('hello attachment bytes', 'utf8');
+
+        const response = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+            const req = http.request(
+                {
+                    host: '127.0.0.1',
+                    port,
+                    path: '/media/upload-stage',
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Bearer ${cappedToken}`,
+                        'Content-Type': 'text/plain',
+                        'Content-Length': payload.length,
+                        'x-file-name': 'note.txt',
+                    },
+                },
+                (res) => {
+                    let body = '';
+                    res.on('data', (chunk: Buffer) => { body += chunk.toString(); });
+                    res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+                },
+            );
+            req.on('error', reject);
+            req.end(payload);
+        });
+
+        expect(response.status).toBe(200);
+        const parsed = JSON.parse(response.body) as { Success: boolean; UploadToken?: string; ContentLength?: number };
+        expect(parsed.Success).toBe(true);
+        expect(parsed.UploadToken).toMatch(/^upt_/);
+        expect(parsed.ContentLength).toBe(payload.length);
+    });
 });
 
 /** Real HTTP socket, router and compression stack. Storage alone controls when EOF arrives. */

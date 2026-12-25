@@ -70,22 +70,23 @@ export class TimelineRelatedEntityGenerator extends RelatedEntityDisplayComponen
         return TimelineConfigInfo;
     }
     /**
-     * Returns the NPM package path for importing the Timeline Angular component
-     * @returns The import path for the ng-timeline module
+     * Returns the NPM package path for importing the EntityTimeline Angular component
+     * (L2A wrapper that wires `RunView.FromMetadataProvider` into pure L1A `<mj-timeline>`).
+     * @returns The import path for the ng-entity-viewer module
      */
     public get ImportPath(): string {
-        return "@memberjunction/ng-timeline";
+        return "@memberjunction/ng-entity-viewer";
     }
     /**
      * Returns the Angular component information needed for imports and module declarations
-     * @returns Array containing the TimelineComponent import details
+     * @returns Array containing the EntityTimelineComponent import details
      */
     public get ImportItems(): AngularComponentInfo[] {
         return [
             { 
-                ClassName: "TimelineComponent",  
-                AngularSelectorName: "mj-timeline",
-                ModuleName: "TimelineModule" 
+                ClassName: "EntityTimelineComponent",  
+                AngularSelectorName: "mj-entity-timeline",
+                ModuleName: "EntityViewerModule" 
             }
         ];
     }
@@ -110,11 +111,12 @@ export class TimelineRelatedEntityGenerator extends RelatedEntityDisplayComponen
         // binding the parent key column that the FK actually references.
         const filter = `'${fk.Name}=' + record.${this.GetParentKeyFieldName(input.Entity!, fk)}`;
         
-        // Generate the Angular template with timeline configuration
-        const template = `<mj-timeline
+        // Generate the Angular template using the L2A EntityTimeline wrapper so RunView
+        // loads related entity records with the form's provider.
+        const template = `<mj-entity-timeline
     DisplayOrientation="${config.DisplayOrientation}"
     [Groups]="[{EntityName: '${input.RelationshipInfo!.RelatedEntity}', DataSourceType: 'entity', Filter: ${filter}, TitleFieldName: '${config.TitleField}', DateFieldName: '${config.DateField}'}]">
-</mj-timeline>`
+</mj-entity-timeline>`
 
         return {
             Success: true,

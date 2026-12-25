@@ -142,7 +142,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     return { ...actual, Metadata, RunView };
 });
 
-import { LoadAgents, ResolveTargetAgent, SendMessage } from '@/data/services/agents';
+import { LoadAgents, ResolveTargetAgent, SaveConversationNote, SendMessage } from '@/data/services/agents';
 
 function agentRows(...rows: Array<{ ID: string; Name: string; Description?: string | null }>): void {
     // `LoadAgents` now reads the permission-filtered roster from `MentionAutocomplete` rather than
@@ -391,5 +391,44 @@ describe('SendMessage', () => {
         // An empty array is not the same as absent — the runtime only forwards the field when set.
         await SendMessage({ conversationId: 'c', text: 'plain message' });
         expect(state.lastProcessMessage as Record<string, unknown>).not.toHaveProperty('requestedSkillIDs');
+    });
+});
+
+describe('SaveConversationNote (persist-only, no agent run)', () => {
+    beforeEach(() => {
+        state.savedDetails = [];
+        state.lastProcessMessage = null;
+        state.saveResult = true;
+        state.currentUser = { ID: 'user-1' };
+    });
+
+    it('persists a User/Complete row without calling AgentRunner even with @mentions and /skills (F-4)', async () => {
+        const result = await SaveConversationNote({
+            ConversationId: 'conv-notes',
+            Text: 'Discussed rollout with @sage /summarize later',
+        });
+        expect(result.Success).toBe(true);
+        expect(result.UserMessageId).toBe(state.savedDetails[0].ID);
+        expect(state.savedDetails).toHaveLength(1);
+        expect(state.savedDetails[0]).toMatchObject({
+            ConversationID: 'conv-notes',
+            Role: 'User',
+            Status: 'Complete',
+            UserID: 'user-1',
+            Message: 'Discussed rollout with @sage /summarize later',
+        });
+        expect(state.lastProcessMessage).toBeNull();
+    });
+
+    it('reports failure from Save() without running an agent', async () => {
+        state.saveResult = false;
+        const result = await SaveConversationNote({
+            ConversationId: 'conv-notes',
+            Text: 'Private meeting notes',
+        });
+        expect(result.Success).toBe(false);
+        expect(result.UserMessageId).toBe('');
+        expect(result.ErrorMessage).toBe('save blew up');
+        expect(state.lastProcessMessage).toBeNull();
     });
 });

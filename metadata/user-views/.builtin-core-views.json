@@ -1,0 +1,1066 @@
+[
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Entities",
+      "Name": "Entities — Schema Catalog & Field Explorer",
+      "Description": "Interactive schema catalog of MemberJunction entities with expandable Master-Detail inspection of fields, relationships, and role permissions.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": []
+      },
+      "WhereClause": "",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"SchemaName\",\"direction\":\"asc\"},{\"field\":\"Name\",\"direction\":\"asc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "GridState": {
+        "sortSettings": [
+          { "field": "SchemaName", "dir": "asc" },
+          { "field": "Name", "dir": "asc" }
+        ],
+        "columnSettings": [
+          { "Name": "Name", "DisplayName": "Entity", "orderIndex": 0, "width": 260, "pinned": "left" },
+          { "Name": "SchemaName", "DisplayName": "Schema", "orderIndex": 1, "width": 160 },
+          { "Name": "BaseTable", "DisplayName": "Base Table", "orderIndex": 2, "width": 180 },
+          { "Name": "Status", "DisplayName": "Status", "orderIndex": 3, "width": 110 },
+          { "Name": "RowCount", "DisplayName": "Rows", "orderIndex": 4, "width": 110, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
+          { "Name": "TrackRecordChanges", "DisplayName": "Versioned", "orderIndex": 5, "width": 100, "format": { "type": "boolean", "booleanDisplay": "icon" } },
+          { "Name": "EnableFieldLevelSecurity", "DisplayName": "FLS", "orderIndex": 6, "width": 85, "format": { "type": "boolean", "booleanDisplay": "icon" } },
+          { "Name": "IncludeInAPI", "DisplayName": "API", "orderIndex": 7, "width": 80, "format": { "type": "boolean", "booleanDisplay": "icon" } },
+          { "Name": "Description", "DisplayName": "Description", "orderIndex": 8, "width": 320 }
+        ]
+      },
+      "DisplayState": {
+        "defaultMode": "grid",
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Grid",
+            "config": {
+              "density": "comfortable",
+              "showColumnFilters": false,
+              "showTotalsFooter": true,
+              "columnSummaries": {
+                "Name": "count",
+                "RowCount": "sum"
+              },
+              "conditionalFormatRules": [
+                { "id": "ent-active", "field": "Status", "style": "badge", "op": "eq", "value": "Active", "tone": "success" },
+                { "id": "ent-deprecated", "field": "Status", "style": "badge", "op": "eq", "value": "Deprecated", "tone": "warning" },
+                { "id": "ent-disabled", "field": "Status", "style": "badge", "op": "eq", "value": "Disabled", "tone": "error" }
+              ],
+              "masterDetail": {
+                "enabled": true,
+                "layout": "tabbed",
+                "maxDepth": 2,
+                "allowMultipleExpanded": true,
+                "panels": [
+                  {
+                    "id": "ent-overview",
+                    "type": "record-overview",
+                    "title": "Schema Summary",
+                    "fields": ["Name", "SchemaName", "BaseTable", "BaseView", "Status", "RowCount", "TrackRecordChanges", "EnableFieldLevelSecurity", "SupportsGeoCoding"],
+                    "columns": 3,
+                    "showOpenRecordButton": true,
+                    "mode": "summary"
+                  },
+                  {
+                    "id": "ent-fields",
+                    "type": "related-view",
+                    "title": "Entity Fields",
+                    "relatedEntityName": "MJ: Entity Fields",
+                    "foreignKeyField": "EntityID",
+                    "viewType": "Grid",
+                    "maxRows": 100
+                  },
+                  {
+                    "id": "ent-relationships",
+                    "type": "related-view",
+                    "title": "Relationships",
+                    "relatedEntityName": "MJ: Entity Relationships",
+                    "foreignKeyField": "EntityID",
+                    "viewType": "Grid",
+                    "maxRows": 50
+                  },
+                  {
+                    "id": "ent-permissions",
+                    "type": "related-view",
+                    "title": "Role Permissions",
+                    "relatedEntityName": "MJ: Entity Permissions",
+                    "foreignKeyField": "EntityID",
+                    "viewType": "Grid",
+                    "maxRows": 50
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "9D16EA0E-F3F0-4178-B125-721A17A34695"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agents",
+      "Name": "AI Agents — Registry & Runtime Inspector",
+      "Description": "Active AI agents with inline Master-Detail access to live Runs & Sessions and Governance form panels, bound prompts, actions, and nested 3-tier run steps.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": [
+          { "field": "Status", "operator": "eq", "value": "Active" }
+        ]
+      },
+      "WhereClause": "",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"Name\",\"direction\":\"asc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "GridState": {
+        "sortSettings": [
+          { "field": "Name", "dir": "asc" }
+        ],
+        "columnSettings": [
+          { "Name": "Name", "DisplayName": "Agent", "orderIndex": 0, "width": 230, "pinned": "left" },
+          { "Name": "Type", "DisplayName": "Agent Type", "orderIndex": 1, "width": 130 },
+          { "Name": "Category", "DisplayName": "Category", "orderIndex": 2, "width": 150 },
+          { "Name": "Status", "DisplayName": "Status", "orderIndex": 3, "width": 100 },
+          { "Name": "InvocationMode", "DisplayName": "Invocation", "orderIndex": 4, "width": 120 },
+          { "Name": "ExposeAsAction", "DisplayName": "As Action", "orderIndex": 5, "width": 95, "format": { "type": "boolean", "booleanDisplay": "icon" } },
+          { "Name": "MaxCostPerRun", "DisplayName": "Max Cost", "orderIndex": 6, "width": 110, "format": { "type": "currency", "currencyCode": "USD", "decimals": 2, "align": "right" } },
+          { "Name": "Description", "DisplayName": "Description", "orderIndex": 7, "width": 320 }
+        ]
+      },
+      "DisplayState": {
+        "defaultMode": "grid",
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Grid",
+            "config": {
+              "density": "comfortable",
+              "showColumnFilters": false,
+              "conditionalFormatRules": [
+                { "id": "agent-active", "field": "Status", "style": "badge", "op": "eq", "value": "Active", "tone": "success" },
+                { "id": "agent-pending", "field": "Status", "style": "badge", "op": "eq", "value": "Pending", "tone": "warning" },
+                { "id": "agent-disabled", "field": "Status", "style": "badge", "op": "eq", "value": "Disabled", "tone": "neutral" }
+              ],
+              "masterDetail": {
+                "enabled": true,
+                "layout": "tabbed",
+                "maxDepth": 3,
+                "allowMultipleExpanded": true,
+                "panels": [
+                  {
+                    "id": "agent-runs-panel",
+                    "type": "form-contribution",
+                    "title": "Runs & Sessions",
+                    "contributionKey": "agentRuns",
+                    "registrationKey": "ai-agents:runs-sessions",
+                    "source": "class",
+                    "showChrome": false
+                  },
+                  {
+                    "id": "agent-governance-panel",
+                    "type": "form-contribution",
+                    "title": "Governance",
+                    "contributionKey": "agentGovernance",
+                    "registrationKey": "ai-agents:governance",
+                    "source": "class",
+                    "showChrome": false
+                  },
+                  {
+                    "id": "agent-prompts",
+                    "type": "related-view",
+                    "title": "Agent Prompts",
+                    "relatedEntityName": "MJ: AI Agent Prompts",
+                    "foreignKeyField": "AgentID",
+                    "viewType": "Grid",
+                    "maxRows": 50
+                  },
+                  {
+                    "id": "agent-actions",
+                    "type": "related-view",
+                    "title": "Agent Actions",
+                    "relatedEntityName": "MJ: AI Agent Actions",
+                    "foreignKeyField": "AgentID",
+                    "viewType": "Grid",
+                    "maxRows": 50
+                  },
+                  {
+                    "id": "agent-runs-grid",
+                    "type": "related-view",
+                    "title": "Recent Runs",
+                    "relatedEntityName": "MJ: AI Agent Runs",
+                    "foreignKeyField": "AgentID",
+                    "viewType": "Grid",
+                    "maxRows": 25,
+                    "masterDetail": {
+                      "enabled": true,
+                      "layout": "stacked",
+                      "maxDepth": 2,
+                      "panels": [
+                        {
+                          "id": "agent-run-steps",
+                          "type": "related-view",
+                          "title": "Execution Steps",
+                          "relatedEntityName": "MJ: AI Agent Run Steps",
+                          "foreignKeyField": "AgentRunID",
+                          "viewType": "Grid",
+                          "maxRows": 50
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "C6DC5694-2C88-49B4-ACF5-7198BC06D8A9"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Agent Runs",
+      "Name": "AI Agent Runs — Execution Tree & Cost Inspector",
+      "Description": "Operational audit grid of AI Agent Runs with sticky cost/token totals and Master-Detail inspection via the recursive GetAgentRunTree query and run steps.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": []
+      },
+      "WhereClause": "",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"StartedAt\",\"direction\":\"desc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "GridState": {
+        "sortSettings": [
+          { "field": "StartedAt", "dir": "desc" }
+        ],
+        "columnSettings": [
+          { "Name": "Agent", "DisplayName": "Agent", "orderIndex": 0, "width": 200, "pinned": "left" },
+          { "Name": "Status", "DisplayName": "Status", "orderIndex": 1, "width": 120 },
+          { "Name": "StartedAt", "DisplayName": "Started", "orderIndex": 2, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
+          { "Name": "CompletedAt", "DisplayName": "Completed", "orderIndex": 3, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
+          { "Name": "TotalTokensUsed", "DisplayName": "Tokens", "orderIndex": 4, "width": 115, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
+          { "Name": "TotalCost", "DisplayName": "Cost", "orderIndex": 5, "width": 105, "format": { "type": "currency", "currencyCode": "USD", "decimals": 4, "align": "right" } },
+          { "Name": "TotalPromptIterations", "DisplayName": "Iterations", "orderIndex": 6, "width": 95, "format": { "type": "number", "decimals": 0, "align": "right" } },
+          { "Name": "User", "DisplayName": "User", "orderIndex": 7, "width": 150 },
+          { "Name": "ErrorMessage", "DisplayName": "Error", "orderIndex": 8, "width": 240 }
+        ]
+      },
+      "DisplayState": {
+        "defaultMode": "grid",
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Grid",
+            "config": {
+              "density": "comfortable",
+              "showColumnFilters": false,
+              "showTotalsFooter": true,
+              "columnSummaries": {
+                "Agent": "count",
+                "TotalTokensUsed": "sum",
+                "TotalCost": "sum"
+              },
+              "conditionalFormatRules": [
+                { "id": "run-completed", "field": "Status", "style": "badge", "op": "eq", "value": "Completed", "tone": "success" },
+                { "id": "run-running", "field": "Status", "style": "badge", "op": "eq", "value": "Running", "tone": "info" },
+                { "id": "run-failed", "field": "Status", "style": "badge", "op": "eq", "value": "Failed", "tone": "error" },
+                { "id": "run-cancelled", "field": "Status", "style": "badge", "op": "eq", "value": "Cancelled", "tone": "warning" }
+              ],
+              "masterDetail": {
+                "enabled": true,
+                "layout": "tabbed",
+                "maxDepth": 2,
+                "allowMultipleExpanded": true,
+                "panels": [
+                  {
+                    "id": "run-overview",
+                    "type": "record-overview",
+                    "title": "Run Summary",
+                    "fields": ["Agent", "Status", "StartedAt", "CompletedAt", "TotalTokensUsed", "TotalCost", "User", "FinalStep", "ErrorMessage"],
+                    "columns": 3,
+                    "showOpenRecordButton": true,
+                    "mode": "summary"
+                  },
+                  {
+                    "id": "run-tree-query",
+                    "type": "related-query",
+                    "title": "Execution Tree (Query)",
+                    "queryId": "344ADDAD-458B-4FBC-9F2E-34915ED5373A",
+                    "queryName": "GetAgentRunTree",
+                    "parameterBindings": [
+                      { "parameterName": "agentRunID", "source": "row-field", "parentField": "ID", "required": true },
+                      { "parameterName": "maxDepth", "source": "static", "staticValue": 10, "required": true }
+                    ],
+                    "viewType": "Grid",
+                    "maxRows": 100
+                  },
+                  {
+                    "id": "run-steps",
+                    "type": "related-view",
+                    "title": "Run Steps",
+                    "relatedEntityName": "MJ: AI Agent Run Steps",
+                    "foreignKeyField": "AgentRunID",
+                    "viewType": "Grid",
+                    "maxRows": 100
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "73F2C67A-B324-43F6-A2F5-3C31C6EB8263"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Prompt Runs",
+      "Name": "AI Prompt Runs — Cost & Latency by Model",
+      "Description": "Multi-level Vendor → Model × Status Pivot heatmap analyzing LLM spend, average execution latency, token volume, and run count with click-to-drill-down.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": []
+      },
+      "WhereClause": "",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"RunAt\",\"direction\":\"desc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Pivot",
+      "GridState": {
+        "sortSettings": [
+          { "field": "RunAt", "dir": "desc" }
+        ],
+        "columnSettings": [
+          { "Name": "Prompt", "DisplayName": "Prompt", "orderIndex": 0, "width": 220 },
+          { "Name": "Vendor", "DisplayName": "Vendor", "orderIndex": 1, "width": 130 },
+          { "Name": "Model", "DisplayName": "Model", "orderIndex": 2, "width": 180 },
+          { "Name": "Status", "DisplayName": "Status", "orderIndex": 3, "width": 110 },
+          { "Name": "TotalCost", "DisplayName": "Cost", "orderIndex": 4, "width": 100, "format": { "type": "currency", "currencyCode": "USD", "decimals": 4, "align": "right" } },
+          { "Name": "TokensUsed", "DisplayName": "Tokens", "orderIndex": 5, "width": 110, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
+          { "Name": "ExecutionTimeMS", "DisplayName": "Latency (ms)", "orderIndex": 6, "width": 115, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
+          { "Name": "CacheHit", "DisplayName": "Cache", "orderIndex": 7, "width": 80, "format": { "type": "boolean", "booleanDisplay": "icon" } },
+          { "Name": "RunAt", "DisplayName": "Run At", "orderIndex": 8, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } }
+        ]
+      },
+      "DisplayState": {
+        "defaultMode": "grid",
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Pivot",
+            "config": {
+              "rowFields": ["Vendor", "Model"],
+              "columnFields": ["Status"],
+              "values": [
+                { "field": "TotalCost", "op": "sum", "label": "Total Cost", "format": "currency", "currencyCode": "USD", "decimals": 2 },
+                { "field": "ExecutionTimeMS", "op": "avg", "label": "Avg Latency (ms)", "format": "integer" },
+                { "field": "TokensUsed", "op": "sum", "label": "Tokens", "format": "compact" },
+                { "field": "ID", "op": "count", "label": "Runs", "format": "integer" }
+              ],
+              "showGrandTotals": true,
+              "showSubtotals": true,
+              "cellVisualization": "heatmap",
+              "colorScale": "warm-heat",
+              "iconSet": "dots"
+            }
+          }
+        ]
+      },
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "A981C4EF-EF6B-4A6C-82BF-0AF80AD248C6"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: AI Prompt Runs",
+      "Name": "AI Prompt Runs — Daily Spend & Token Volume",
+      "Description": "Dual-axis Combo Bar+Line chart tracking daily AI Prompt Run spend alongside total token consumption with interactive click-to-drill-down.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": []
+      },
+      "WhereClause": "",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"RunAt\",\"direction\":\"desc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Chart",
+      "GridState": {
+        "sortSettings": [
+          { "field": "RunAt", "dir": "desc" }
+        ],
+        "columnSettings": [
+          { "Name": "RunAt", "DisplayName": "Run At", "orderIndex": 0, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
+          { "Name": "Prompt", "DisplayName": "Prompt", "orderIndex": 1, "width": 220 },
+          { "Name": "Model", "DisplayName": "Model", "orderIndex": 2, "width": 170 },
+          { "Name": "Agent", "DisplayName": "Agent", "orderIndex": 3, "width": 170 },
+          { "Name": "TotalCost", "DisplayName": "Cost", "orderIndex": 4, "width": 100, "format": { "type": "currency", "currencyCode": "USD", "decimals": 4, "align": "right" } },
+          { "Name": "TokensUsed", "DisplayName": "Tokens", "orderIndex": 5, "width": 110, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
+          { "Name": "Status", "DisplayName": "Status", "orderIndex": 6, "width": 110 }
+        ]
+      },
+      "DisplayState": {
+        "defaultMode": "grid",
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Chart",
+            "config": {
+              "chartType": "combo",
+              "categoryField": "RunAt",
+              "dateBucket": "day",
+              "valueField": "TotalCost",
+              "op": "sum",
+              "secondaryValueField": "TokensUsed",
+              "secondaryOp": "sum",
+              "secondaryLabel": "Tokens Used",
+              "sortBy": "category",
+              "valueFormat": "currency",
+              "legendPosition": "bottom",
+              "showDataLabels": false
+            }
+          }
+        ]
+      },
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "FC6CEFB4-7A0D-452A-85CF-A2FB693ACE07"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Users",
+      "Name": "Users — Directory & Access Governance",
+      "Description": "Active platform users with Master-Detail expansion showing the live User Overview form panel, assigned security roles, audit activity, and saved views.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": [
+          { "field": "IsActive", "operator": "eq", "value": true }
+        ]
+      },
+      "WhereClause": "",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"Name\",\"direction\":\"asc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "GridState": {
+        "sortSettings": [
+          { "field": "Name", "dir": "asc" }
+        ],
+        "columnSettings": [
+          { "Name": "Name", "DisplayName": "User", "orderIndex": 0, "width": 200, "pinned": "left" },
+          { "Name": "Email", "DisplayName": "Email", "orderIndex": 1, "width": 230 },
+          { "Name": "Type", "DisplayName": "Account Type", "orderIndex": 2, "width": 120 },
+          { "Name": "Title", "DisplayName": "Title", "orderIndex": 3, "width": 180 },
+          { "Name": "EmployeeFirstLast", "DisplayName": "Employee", "orderIndex": 4, "width": 170 },
+          { "Name": "IsActive", "DisplayName": "Active", "orderIndex": 5, "width": 85, "format": { "type": "boolean", "booleanDisplay": "icon" } },
+          { "Name": "__mj_CreatedAt", "DisplayName": "Created", "orderIndex": 6, "width": 140, "format": { "type": "date", "dateFormat": "medium" } }
+        ]
+      },
+      "DisplayState": {
+        "defaultMode": "grid",
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Grid",
+            "config": {
+              "density": "comfortable",
+              "showColumnFilters": false,
+              "conditionalFormatRules": [
+                { "id": "user-owner", "field": "Type", "style": "badge", "op": "eq", "value": "Owner", "tone": "brand" },
+                { "id": "user-std", "field": "Type", "style": "badge", "op": "eq", "value": "User", "tone": "neutral" }
+              ],
+              "masterDetail": {
+                "enabled": true,
+                "layout": "tabbed",
+                "maxDepth": 2,
+                "allowMultipleExpanded": true,
+                "panels": [
+                  {
+                    "id": "user-overview-panel",
+                    "type": "form-contribution",
+                    "title": "User Overview",
+                    "contributionKey": "overview",
+                    "registrationKey": "form-panel:MJ: Users:overview",
+                    "source": "class",
+                    "showChrome": false
+                  },
+                  {
+                    "id": "user-roles",
+                    "type": "related-view",
+                    "title": "Assigned Roles",
+                    "relatedEntityName": "MJ: User Roles",
+                    "foreignKeyField": "UserID",
+                    "viewType": "Grid",
+                    "maxRows": 50
+                  },
+                  {
+                    "id": "user-audit-logs",
+                    "type": "related-view",
+                    "title": "Recent Audit Logs",
+                    "relatedEntityName": "MJ: Audit Logs",
+                    "foreignKeyField": "UserID",
+                    "viewType": "Grid",
+                    "maxRows": 50
+                  },
+                  {
+                    "id": "user-saved-views",
+                    "type": "related-view",
+                    "title": "Owned Views",
+                    "relatedEntityName": "MJ: User Views",
+                    "foreignKeyField": "UserID",
+                    "viewType": "Grid",
+                    "maxRows": 50
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "846D64DA-556D-42FB-8EA1-E19B08DD93F6"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Queries",
+      "Name": "Queries — Semantic Cluster Map",
+      "Description": "2D K-Means semantic cluster analysis of vectorized stored queries with convex hulls, semantic labels, outlier detection, and drill-down query inspection.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": []
+      },
+      "WhereClause": "",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"Name\",\"direction\":\"asc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Cluster",
+      "GridState": {
+        "sortSettings": [
+          { "field": "Name", "dir": "asc" }
+        ],
+        "columnSettings": [
+          { "Name": "Name", "DisplayName": "Query", "orderIndex": 0, "width": 240, "pinned": "left" },
+          { "Name": "Category", "DisplayName": "Category", "orderIndex": 1, "width": 160 },
+          { "Name": "Status", "DisplayName": "Status", "orderIndex": 2, "width": 110 },
+          { "Name": "ViewType", "DisplayName": "Display", "orderIndex": 3, "width": 110 },
+          { "Name": "QualityRank", "DisplayName": "Quality", "orderIndex": 4, "width": 90, "format": { "type": "number", "decimals": 0, "align": "right" } },
+          { "Name": "ExecutionCostRank", "DisplayName": "Cost Rank", "orderIndex": 5, "width": 95, "format": { "type": "number", "decimals": 0, "align": "right" } },
+          { "Name": "Reusable", "DisplayName": "Reusable", "orderIndex": 6, "width": 95, "format": { "type": "boolean", "booleanDisplay": "icon" } },
+          { "Name": "Description", "DisplayName": "Description", "orderIndex": 7, "width": 320 }
+        ]
+      },
+      "DisplayState": {
+        "defaultMode": "grid",
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Cluster",
+            "config": {
+              "algorithm": "kmeans",
+              "k": 5,
+              "dimensions": 2,
+              "colorBy": "cluster",
+              "maxRecords": 500,
+              "nameClusters": true,
+              "showConvexHulls": true,
+              "showOutlierCallouts": true,
+              "showSemanticLabels": true
+            }
+          },
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Grid",
+            "config": {
+              "density": "comfortable",
+              "showColumnFilters": false,
+              "masterDetail": {
+                "enabled": true,
+                "layout": "tabbed",
+                "maxDepth": 2,
+                "panels": [
+                  {
+                    "id": "query-overview",
+                    "type": "record-overview",
+                    "title": "Query Summary",
+                    "fields": ["Name", "Category", "Status", "UserQuestion", "QualityRank", "ExecutionCostRank", "UsesTemplate", "Reusable", "CacheEnabled"],
+                    "columns": 3,
+                    "showOpenRecordButton": true,
+                    "mode": "summary"
+                  },
+                  {
+                    "id": "query-params",
+                    "type": "related-view",
+                    "title": "Parameters",
+                    "relatedEntityName": "MJ: Query Parameters",
+                    "foreignKeyField": "QueryID",
+                    "viewType": "Grid",
+                    "maxRows": 50
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "43859321-C4CA-405E-B6DC-2A7F688E72DA"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Query Categories",
+      "Name": "Query Categories — Taxonomy Tree",
+      "Description": "Interactive hierarchy tree of stored query categories with search, subtree focus, and recursive ParentID Master-Detail expansion into child categories and queries.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": []
+      },
+      "WhereClause": "",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"Name\",\"direction\":\"asc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Hierarchy",
+      "GridState": {
+        "sortSettings": [
+          { "field": "Name", "dir": "asc" }
+        ],
+        "columnSettings": [
+          { "Name": "Name", "DisplayName": "Category", "orderIndex": 0, "width": 220, "pinned": "left" },
+          { "Name": "Parent", "DisplayName": "Parent Category", "orderIndex": 1, "width": 190 },
+          { "Name": "ParentIDDepth", "DisplayName": "Depth", "orderIndex": 2, "width": 85, "format": { "type": "number", "decimals": 0, "align": "right" } },
+          { "Name": "ParentIDChildCount", "DisplayName": "Children", "orderIndex": 3, "width": 95, "format": { "type": "number", "decimals": 0, "align": "right" } },
+          { "Name": "DefaultCacheEnabled", "DisplayName": "Default Cache", "orderIndex": 4, "width": 120, "format": { "type": "boolean", "booleanDisplay": "icon" } },
+          { "Name": "Description", "DisplayName": "Description", "orderIndex": 5, "width": 320 }
+        ]
+      },
+      "DisplayState": {
+        "defaultMode": "grid",
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Hierarchy",
+            "config": {
+              "parentField": "ParentID",
+              "nameField": "Name",
+              "subtitleField": "Description",
+              "orientation": "left-to-right",
+              "nodeStyle": "card",
+              "initialExpandDepth": 3,
+              "allowDragDropReparent": false,
+              "showSearch": true
+            }
+          },
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Grid",
+            "config": {
+              "density": "comfortable",
+              "showColumnFilters": false,
+              "masterDetail": {
+                "enabled": true,
+                "layout": "tabbed",
+                "maxDepth": 4,
+                "panels": [
+                  {
+                    "id": "qcat-children",
+                    "type": "self-hierarchy",
+                    "title": "Subcategories",
+                    "parentKeyField": "ParentID",
+                    "showEmptyChildrenState": true,
+                    "maxRows": 50
+                  },
+                  {
+                    "id": "qcat-queries",
+                    "type": "related-view",
+                    "title": "Queries in Category",
+                    "relatedEntityName": "MJ: Queries",
+                    "foreignKeyField": "CategoryID",
+                    "viewType": "Grid",
+                    "maxRows": 50
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "2FB4833A-C5B3-424B-ABF3-712FB4897D18"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Actions",
+      "Name": "Actions — Platform Action Catalog",
+      "Description": "Category-grouped masonry catalog of active platform Actions with instant switch to Master-Detail Grid inspection of parameters and execution logs.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": [
+          { "field": "Status", "operator": "eq", "value": "Active" }
+        ]
+      },
+      "WhereClause": "",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"Category\",\"direction\":\"asc\"},{\"field\":\"Name\",\"direction\":\"asc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Cards",
+      "GridState": {
+        "sortSettings": [
+          { "field": "Category", "dir": "asc" },
+          { "field": "Name", "dir": "asc" }
+        ],
+        "columnSettings": [
+          { "Name": "Name", "DisplayName": "Action", "orderIndex": 0, "width": 230, "pinned": "left" },
+          { "Name": "Category", "DisplayName": "Category", "orderIndex": 1, "width": 160 },
+          { "Name": "Type", "DisplayName": "Type", "orderIndex": 2, "width": 115 },
+          { "Name": "Status", "DisplayName": "Status", "orderIndex": 3, "width": 100 },
+          { "Name": "DriverClass", "DisplayName": "Driver Class", "orderIndex": 4, "width": 220 },
+          { "Name": "CodeApprovalStatus", "DisplayName": "Approval", "orderIndex": 5, "width": 110 },
+          { "Name": "Description", "DisplayName": "Description", "orderIndex": 6, "width": 320 }
+        ]
+      },
+      "DisplayState": {
+        "defaultMode": "cards",
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Cards",
+            "config": {
+              "layout": "masonry",
+              "titleField": "Name",
+              "subtitleField": "Category",
+              "descriptionField": "Description",
+              "badgeField": "Type",
+              "footerFields": ["Status", "DriverClass", "CodeApprovalStatus"],
+              "groupByField": "Category",
+              "showQuickActions": true,
+              "enableMultiSelect": false
+            }
+          },
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Grid",
+            "config": {
+              "density": "comfortable",
+              "showColumnFilters": false,
+              "masterDetail": {
+                "enabled": true,
+                "layout": "tabbed",
+                "maxDepth": 2,
+                "panels": [
+                  {
+                    "id": "action-params",
+                    "type": "related-view",
+                    "title": "Action Parameters",
+                    "relatedEntityName": "MJ: Action Params",
+                    "foreignKeyField": "ActionID",
+                    "viewType": "Grid",
+                    "maxRows": 50
+                  },
+                  {
+                    "id": "action-logs",
+                    "type": "related-view",
+                    "title": "Execution Logs",
+                    "relatedEntityName": "MJ: Action Execution Logs",
+                    "foreignKeyField": "ActionID",
+                    "viewType": "Grid",
+                    "maxRows": 25
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "2F1F7BFB-5577-4270-908A-B83A1FBC22B5"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Action Execution Logs",
+      "Name": "Action Execution Logs — Reliability Matrix",
+      "Description": "Action × ResultCode Pivot table with per-column data bars, status icons, and % of Row distribution to spot failing or noisy automations instantly.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": []
+      },
+      "WhereClause": "",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"StartedAt\",\"direction\":\"desc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Pivot",
+      "GridState": {
+        "sortSettings": [
+          { "field": "StartedAt", "dir": "desc" }
+        ],
+        "columnSettings": [
+          { "Name": "Action", "DisplayName": "Action", "orderIndex": 0, "width": 220 },
+          { "Name": "ResultCode", "DisplayName": "Result Code", "orderIndex": 1, "width": 130 },
+          { "Name": "User", "DisplayName": "User", "orderIndex": 2, "width": 160 },
+          { "Name": "TargetEntity", "DisplayName": "Target Entity", "orderIndex": 3, "width": 180 },
+          { "Name": "StartedAt", "DisplayName": "Started", "orderIndex": 4, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
+          { "Name": "EndedAt", "DisplayName": "Ended", "orderIndex": 5, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
+          { "Name": "Message", "DisplayName": "Message", "orderIndex": 6, "width": 300 }
+        ]
+      },
+      "DisplayState": {
+        "defaultMode": "grid",
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Pivot",
+            "config": {
+              "rowFields": ["Action"],
+              "columnFields": ["ResultCode"],
+              "values": [
+                { "field": "ID", "op": "count", "label": "Executions", "format": "integer" },
+                { "field": "ID", "op": "count", "label": "Outcome Share", "showAs": "percent_of_row", "format": "percent", "decimals": 1 }
+              ],
+              "showGrandTotals": true,
+              "showSubtotals": false,
+              "cellVisualization": "databars",
+              "colorScale": "distinct-columns",
+              "colorByColumn": true,
+              "iconSet": "check-warn-x"
+            }
+          }
+        ]
+      },
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "B5AEB1E1-A0DE-4108-9709-DF9E95BF90EF"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Scheduled Jobs",
+      "Name": "Scheduled Jobs — Operations & Run History",
+      "Description": "Background job schedule operations console with failure alerting, sticky execution totals, and Master-Detail run history in both Grid and Timeline modalities.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": []
+      },
+      "WhereClause": "",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"Status\",\"direction\":\"asc\"},{\"field\":\"Name\",\"direction\":\"asc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Grid",
+      "GridState": {
+        "sortSettings": [
+          { "field": "Status", "dir": "asc" },
+          { "field": "Name", "dir": "asc" }
+        ],
+        "columnSettings": [
+          { "Name": "Name", "DisplayName": "Scheduled Job", "orderIndex": 0, "width": 230, "pinned": "left" },
+          { "Name": "JobType", "DisplayName": "Job Type", "orderIndex": 1, "width": 150 },
+          { "Name": "Status", "DisplayName": "Status", "orderIndex": 2, "width": 105 },
+          { "Name": "CronExpression", "DisplayName": "Cron", "orderIndex": 3, "width": 135 },
+          { "Name": "NextRunAt", "DisplayName": "Next Run", "orderIndex": 4, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
+          { "Name": "LastRunAt", "DisplayName": "Last Run", "orderIndex": 5, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
+          { "Name": "RunCount", "DisplayName": "Runs", "orderIndex": 6, "width": 85, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
+          { "Name": "SuccessCount", "DisplayName": "Successes", "orderIndex": 7, "width": 95, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } },
+          { "Name": "FailureCount", "DisplayName": "Failures", "orderIndex": 8, "width": 90, "format": { "type": "number", "decimals": 0, "thousandsSeparator": true, "align": "right" } }
+        ]
+      },
+      "DisplayState": {
+        "defaultMode": "grid",
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Grid",
+            "config": {
+              "density": "comfortable",
+              "showColumnFilters": false,
+              "showTotalsFooter": true,
+              "columnSummaries": {
+                "Name": "count",
+                "RunCount": "sum",
+                "SuccessCount": "sum",
+                "FailureCount": "sum"
+              },
+              "conditionalFormatRules": [
+                { "id": "job-active", "field": "Status", "style": "badge", "op": "eq", "value": "Active", "tone": "success" },
+                { "id": "job-paused", "field": "Status", "style": "badge", "op": "eq", "value": "Paused", "tone": "warning" },
+                { "id": "job-disabled", "field": "Status", "style": "badge", "op": "eq", "value": "Disabled", "tone": "neutral" },
+                { "id": "job-failures", "field": "FailureCount", "style": "badge", "op": "gt", "value": 0, "tone": "error" }
+              ],
+              "masterDetail": {
+                "enabled": true,
+                "layout": "tabbed",
+                "maxDepth": 2,
+                "allowMultipleExpanded": true,
+                "panels": [
+                  {
+                    "id": "job-overview",
+                    "type": "record-overview",
+                    "title": "Schedule Summary",
+                    "fields": ["Name", "JobType", "Status", "CronExpression", "Timezone", "ConcurrencyMode", "MissedRunPolicy", "NextRunAt", "LastRunAt"],
+                    "columns": 3,
+                    "showOpenRecordButton": true,
+                    "mode": "summary"
+                  },
+                  {
+                    "id": "job-runs-grid",
+                    "type": "related-view",
+                    "title": "Run History",
+                    "relatedEntityName": "MJ: Scheduled Job Runs",
+                    "foreignKeyField": "ScheduledJobID",
+                    "viewType": "Grid",
+                    "maxRows": 50
+                  },
+                  {
+                    "id": "job-runs-timeline",
+                    "type": "related-view",
+                    "title": "Run Timeline",
+                    "relatedEntityName": "MJ: Scheduled Job Runs",
+                    "foreignKeyField": "ScheduledJobID",
+                    "viewType": "Timeline",
+                    "displayConfig": {
+                      "layoutMode": "feed",
+                      "dateFieldName": "StartedAt",
+                      "colorByField": "Status",
+                      "orientation": "vertical",
+                      "sortOrder": "desc",
+                      "segmentGrouping": "day"
+                    },
+                    "maxRows": 50
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "5D49A309-CF0C-4FB2-A2EF-10CC14BE9832"
+    }
+  },
+  {
+    "fields": {
+      "UserID": "@lookup:MJ: Users.Email=not.set@nowhere.com",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: Record Changes",
+      "Name": "Record Changes — Platform Audit Feed",
+      "Description": "Chronological audit timeline of creates, updates, deletes, snapshots, and restores across version-tracked MemberJunction entities, segmented by day.",
+      "CategoryID": null,
+      "IsShared": true,
+      "IsDefault": false,
+      "CustomFilterState": false,
+      "SmartFilterEnabled": false,
+      "FilterState": {
+        "logic": "and",
+        "filters": []
+      },
+      "WhereClause": "",
+      "CustomWhereClause": false,
+      "SortState": "[{\"field\":\"ChangedAt\",\"direction\":\"desc\"}]",
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Timeline",
+      "GridState": {
+        "sortSettings": [
+          { "field": "ChangedAt", "dir": "desc" }
+        ],
+        "columnSettings": [
+          { "Name": "ChangedAt", "DisplayName": "Changed At", "orderIndex": 0, "width": 165, "format": { "type": "datetime", "dateFormat": "medium" } },
+          { "Name": "Entity", "DisplayName": "Entity", "orderIndex": 1, "width": 200 },
+          { "Name": "Type", "DisplayName": "Change Type", "orderIndex": 2, "width": 115 },
+          { "Name": "Source", "DisplayName": "Source", "orderIndex": 3, "width": 105 },
+          { "Name": "User", "DisplayName": "User", "orderIndex": 4, "width": 160 },
+          { "Name": "Status", "DisplayName": "Status", "orderIndex": 5, "width": 100 },
+          { "Name": "ChangesDescription", "DisplayName": "Summary", "orderIndex": 6, "width": 320 },
+          { "Name": "RecordID", "DisplayName": "Record ID", "orderIndex": 7, "width": 160 }
+        ]
+      },
+      "DisplayState": {
+        "defaultMode": "timeline",
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Timeline",
+            "config": {
+              "layoutMode": "feed",
+              "dateFieldName": "ChangedAt",
+              "colorByField": "Type",
+              "orientation": "vertical",
+              "sortOrder": "desc",
+              "segmentGrouping": "day"
+            }
+          }
+        ]
+      },
+      "ApprovalStatus": "Approved"
+    },
+    "primaryKey": {
+      "ID": "42B99DD0-45D7-4E32-91F6-7D859031B3B8"
+    }
+  }
+]

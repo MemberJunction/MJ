@@ -13,8 +13,12 @@ import { LoadHostedMobileResources } from '@/host/registry';
 import { LoadMobileArtifactRenderers } from '@/artifacts/renderers';
 import { RootErrorBoundary } from '@/components/RootErrorBoundary';
 import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
+import { ConfigureMobileTelemetry } from '@/telemetry/boot-telemetry';
 import { ThemeProvider, UseTheme } from '@/theme/ThemeContext';
 import { UpdateBanner } from '@/updates';
+
+// Configure crash telemetry sinks from resolved Env BEFORE RootErrorBoundary can mount or capture.
+ConfigureMobileTelemetry();
 
 // Hosted application surfaces register via `@RegisterClass` module side effects, which a bundler
 // will eliminate unless something references them. This call is that reference — see

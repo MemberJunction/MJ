@@ -133,13 +133,26 @@ Data reaches screens through the hook → service → MJ object model chain
   `/chat/[id]?autosend=<text>`.
 - **Mockup:** `new-conversation.html`.
 
-### `app/voice-mode.tsx` — Voice mode — `/voice-mode` *(root stack takeover)*
-- **Purpose:** fullscreen realtime voice takeover wired to `MobileVoiceSession`
-  (`@memberjunction/realtime-runtime`). Renders audio-reactive orb, live captions, and
-  `AvatarNotice` banner when a call has no avatar.
-- **Graceful fallback:** declines providers that require an unsupported WebSocket/PCM16 plane by
-  name and closes server-side sessions cleanly. (Static dark background is an allowed immersive
-  surface exception.)
+### `app/voice-mode.tsx` — Voice mode & MJ Meet — `/voice-mode` *(root stack takeover)*
+- **Purpose:** Fullscreen realtime voice and MJ Meet room screen backed by `@livekit/react-native`,
+  `@memberjunction/livekit-room-core`, and `@memberjunction/mj-livekit-core` (`MJLiveKitSessionBinding`),
+  with an animated orb, ripples, an amplitude-driven waveform, optional Meet video grid (`MeetVideoGrid`),
+  and live `lk.transcription` captions. Supports every server-bridged RealtimeBridge voice provider
+  (OpenAI Realtime, Gemini Live, Grok Voice, ElevenLabs, AssemblyAI, etc.) and multi-person + agent
+  MJ Meet rooms (`?mode=join&roomName=...`).
+- **Data:** `MobileVoiceSession` orchestrates `MJLiveKitSessionBinding` (`StartAgentRoomSession` /
+  `MintClientToken`) and `LiveKitRoomController`, publishing live captions, agent states
+  (`listening`/`thinking`/`speaking`), participant roster, and model/voice metadata. When opened from
+  a chat (`?conversationId=...`), the ID is forwarded to `StartLiveKitAgentRoomSession`, verified for
+  caller ownership server-side, and used for both conversation context and finalized transcript
+  persistence into that conversation (via `CreateBridgeSessionTranscriptSink`).
+- **Interactions:** Mute/unmute microphone, speaker/earpiece audio route toggle, `pref.voiceResponses`
+  spoken-audio toggle (synced via `UserInfoEngine`), agent picker (1:1 mode), optional camera toggle
+  (Meet mode), agent-initiated L0 call control over `mj.callControl` (`EndVoiceCall`, `StopCamera`,
+  `StopScreenShare` — honoring only server-originated or agent-bot packets), and hang up
+  (`router.back()` tears down the LiveKit room, server bridge, and native `AudioSession`). (The dark
+  background colors here are intentionally static, an allowed design-token exception for the
+  immersive surface.)
 - **Mockup:** `voice-mode.html`.
 
 ---

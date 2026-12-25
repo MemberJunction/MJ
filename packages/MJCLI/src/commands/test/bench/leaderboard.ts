@@ -1,4 +1,4 @@
-import { Command, Flags } from '@oclif/core';
+import { Command, Errors, Flags } from '@oclif/core';
 
 export default class TestBenchLeaderboard extends Command {
   static description = 'Regenerate mj-bench/leaderboard/{latest,history}.json and display the ranked leaderboard';
@@ -23,21 +23,29 @@ export default class TestBenchLeaderboard extends Command {
       description: 'Include partial (incomplete-coverage) runs in latest.json ranking',
       default: false,
     }),
+    'include-inconclusive': Flags.boolean({
+      description: 'Include inconclusive runs in latest.json ranking',
+      default: false,
+    }),
   };
 
   async run(): Promise<void> {
-    const { MJBenchCommand } = await import('@memberjunction/testing-cli');
-    const { flags } = await this.parse(TestBenchLeaderboard);
-
     try {
+      const { MJBenchCommand } = await import('@memberjunction/testing-cli');
+      const { flags } = await this.parse(TestBenchLeaderboard);
+
       const cmd = new MJBenchCommand();
       cmd.Leaderboard({
         OutputDir: flags['output-dir'],
         Format: flags.format as 'table' | 'json',
         IncludePartial: flags['include-partial'],
+        IncludeInconclusive: flags['include-inconclusive'],
       });
     } catch (error) {
-      this.error(error as Error);
+      if (error instanceof Errors.ExitError) {
+        throw error;
+      }
+      this.error(error as Error, { exit: 1 });
     }
   }
 }

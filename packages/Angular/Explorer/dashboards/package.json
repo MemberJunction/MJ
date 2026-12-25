@@ -149,6 +149,7 @@
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/credentials": "6.3.0-edge.7",
+    "@memberjunction/dashboards-core": "6.3.0-edge.7",
     "@memberjunction/export-engine": "6.3.0-edge.7",
     "@memberjunction/feature-pipelines": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
@@ -237,5 +238,5 @@
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
   },
-  "mjUILayer": "surface"
+  "mjUILayer": "L4A"
 }

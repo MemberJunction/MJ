@@ -299,6 +299,121 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  android-ci-validation:
+    name: Android CI Validation (config, Hermes <15 MB & Maestro schema)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    if: github.event_name != 'pull_request' || github.event.action != 'labeled'
+    env:
+      TURBO_TOKEN: ${{ github.event_name != 'pull_request' && secrets.TURBO_TOKEN || '' }}
+      TURBO_TEAM: ${{ vars.TURBO_TEAM }}
+      TURBO_API: ${{ vars.TURBO_API }}
+      TURBO_REMOTE_CACHE_SIGNATURE_KEY: ${{ github.event_name != 'pull_request' && secrets.TURBO_REMOTE_CACHE_SIGNATURE_KEY || '' }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up pnpm, Node, and dependencies
+        uses: ./.github/actions/mj-setup
+        with:
+          create-explorer-env: 'false'
+
+      - name: Build MobileApp workspace dependencies
+        run: npx turbo run build --filter=@memberjunction/mobile-app^...
+
+      - name: Evaluate Expo Android config
+        working-directory: packages/MobileApp
+        run: |
+          npx expo config --type public --json > /tmp/expo-android-config.json
+          node -e '
+            const fs = require("node:fs");
+            const cfg = JSON.parse(fs.readFileSync("/tmp/expo-android-config.json", "utf8"));
+            const pkg = cfg.android?.package;
+            if (!pkg || typeof pkg !== "string") {
+              console.error("Missing android.package in evaluated Expo config");
+              process.exit(1);
+            }
+            const adaptiveIcon = cfg.android?.adaptiveIcon?.foregroundImage;
+            if (!adaptiveIcon || typeof adaptiveIcon !== "string") {
+              console.error("Missing android.adaptiveIcon.foregroundImage in evaluated Expo config");
+              process.exit(1);
+            }
+            const filters = Array.isArray(cfg.android?.intentFilters) ? cfg.android.intentFilters : [];
+            for (const f of filters) {
+              for (const d of Array.isArray(f?.data) ? f.data : []) {
+                if (typeof d?.host === "string" && /\.example$/i.test(d.host)) {
+                  console.error(`Placeholder Android App Link host detected: ${d.host}`);
+                  process.exit(1);
+                }
+              }
+            }
+            console.log(`Expo Android config OK: package=${pkg}, adaptiveIcon=${adaptiveIcon}, intentFilters=${filters.length}`);
+          '
+
+      - name: Export Android Hermes bundle
+        working-directory: packages/MobileApp
+        run: npx expo export --platform android --clear
+
+      - name: Enforce Android Hermes bundle budget (<15 MB)
+        working-directory: packages/MobileApp
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import { ValidateHermesBundleSizes } from "./scripts/verify-mobile-preview.mjs";
+            const result = ValidateHermesBundleSizes(process.cwd(), { requireBundle: false });
+            const android = result.platforms.find((p) => p.platform === "android");
+            fs.writeFileSync("/tmp/android-bundle-report.json", JSON.stringify({ android, targetBytes: result.targetBytes, failBytes: result.failBytes }, null, 2));
+            if (!android || android.status === "missing") {
+              console.error("Android Hermes .hbc bundle is missing after export");
+              process.exit(1);
+            }
+            console.log(`Android Hermes bundle: ${android.megabytes} MB (${android.bytes} bytes) [${android.status}]`);
+            if (android.status === "fail") {
+              console.error(`Android Hermes bundle exceeds ${result.failBytes / 1_000_000} MB ceiling`);
+              process.exit(1);
+            }
+          '
+
+      - name: Validate store assets, identifiers, link domains & Maestro YAML flows
+        working-directory: packages/MobileApp
+        run: |
+          set -o pipefail
+          node scripts/preflight-store-check.mjs --json --mode=production | tee /tmp/android-preflight-report.json
+
+      - name: Publish Android CI summary
+        if: always()
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const bundle = fs.existsSync("/tmp/android-bundle-report.json")
+              ? JSON.parse(fs.readFileSync("/tmp/android-bundle-report.json", "utf8"))
+              : null;
+            const preflight = fs.existsSync("/tmp/android-preflight-report.json")
+              ? JSON.parse(fs.readFileSync("/tmp/android-preflight-report.json", "utf8"))
+              : null;
+            const android = bundle?.android;
+            const lines = [
+              "## Mobile CI — Android Validation",
+              "",
+              `- Android Hermes bundle: **${android ? `${android.status} (${android.megabytes} MB / ${android.bytes} B)` : "missing"}**`,
+              `- Store preflight: **${preflight ? (preflight.ok ? "PASS" : "FAIL") : "not run"}**`,
+              `- Maestro YAML flows validated: **${preflight?.checks?.maestro?.flowCount ?? 0}**`,
+            ];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+
+      - name: Upload Android CI reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-ci-report
+          path: |
+            /tmp/expo-android-config.json
+            /tmp/android-bundle-report.json
+            /tmp/android-preflight-report.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   mobile-integration-nightly:
     name: Mobile Live Integration Suite (opt-in / nightly, non-blocking)
     runs-on: ubuntu-latest

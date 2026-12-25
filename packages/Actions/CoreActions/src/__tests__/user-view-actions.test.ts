@@ -889,6 +889,7 @@ describe('Query Builder MJ: User Views CoreActions', () => {
             'Update User View',
             'List User Views',
             'Get View Type Schema',
+            'Search User Views',
         ]);
         const uuidRegex = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
         for (const action of actionsJson) {
@@ -899,7 +900,9 @@ describe('Query Builder MJ: User Views CoreActions', () => {
             }
             expect(action.fields.DriverClass).toBe(action.fields.Name);
             const expectedLevel =
-                action.fields.Name === 'List User Views' || action.fields.Name === 'Get View Type Schema'
+                action.fields.Name === 'List User Views' ||
+                action.fields.Name === 'Get View Type Schema' ||
+                action.fields.Name === 'Search User Views'
                     ? 'read'
                     : 'write-recoverable';
             expect(action.fields.Config?.sideEffectLevel).toBe(expectedLevel);
@@ -1733,17 +1736,31 @@ describe('Query Builder MJ: User Views CoreActions', () => {
         expect(viewStub.Save).not.toHaveBeenCalled();
     });
 
-    it('returns all 10 ViewType schemas and FLS-safe smart defaults via GetViewTypeSchemaAction', async () => {
+    it('returns all 13 ViewType schemas and FLS-safe smart defaults via GetViewTypeSchemaAction', async () => {
         const employees = buildEmployeesEntity();
         const provider = makeProvider([employees, buildUserViewsEntityInfo()], () => makeMockViewEntity());
 
-        // 1. All 10 schemas
+        // 1. All 13 schemas
         const allParams = makeRunParams('Get View Type Schema', hrUser, [], provider);
         const allRes = await new GetViewTypeSchemaAction().Run(allParams);
         expect(allRes.Success).toBe(true);
         const names = getOutput(allParams, 'ViewTypeNames') as string[];
-        expect(names).toHaveLength(10);
-        expect(names).toEqual(['Grid', 'Cards', 'Kanban', 'Chart', 'Pivot', 'Timeline', 'Map', 'Calendar', 'Cluster', 'TagCloud']);
+        expect(names).toHaveLength(13);
+        expect(names).toEqual([
+            'Grid',
+            'Cards',
+            'Kanban',
+            'Chart',
+            'Pivot',
+            'Timeline',
+            'Gantt',
+            'Calendar',
+            'Map',
+            'Cluster',
+            'TagCloud',
+            'Graph',
+            'Hierarchy',
+        ]);
 
         // 2. Single schema + FLS-safe entity defaults for internUser (Salary omitted)
         const singleParams = makeRunParams(

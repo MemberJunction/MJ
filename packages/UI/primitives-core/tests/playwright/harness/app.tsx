@@ -2,8 +2,8 @@ import '@angular/compiler'; // mj-ui-layers-allow: G6 Playwright browser harness
 import { ChangeDetectionStrategy, Component, signal } from '@angular/core'; // mj-ui-layers-allow: G6 Playwright browser harness exercises ./angular tracer binding
 import { bootstrapApplication } from '@angular/platform-browser'; // mj-ui-layers-allow: G6 Playwright browser harness exercises ./angular tracer binding
 import { provideZonelessChangeDetection } from '@angular/core'; // mj-ui-layers-allow: G6 Playwright browser harness exercises ./angular tracer binding
-import { createElement, useState } from 'react';
-import { createRoot } from 'react-dom/client';
+import { createElement, useState } from 'react'; // mj-ui-layers-allow: G6 Playwright browser harness exercises ./react tracer binding
+import { createRoot } from 'react-dom/client'; // mj-ui-layers-allow: G6 Playwright browser harness exercises ./react tracer binding
 import {
   MJBadgeComponent,
   MJCardBodyDirective,

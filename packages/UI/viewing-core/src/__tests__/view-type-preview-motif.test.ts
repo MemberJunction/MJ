@@ -1,4 +1,6 @@
 import { describe, it, expect } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import {
   FALLBACK_VIEW_TYPE_PREVIEW_SVG,
   ParseViewTypeConfiguration,
@@ -6,6 +8,7 @@ import {
   SanitizePreviewSvg,
   type ViewTypeConfiguration,
 } from '../utils/view-type-preview-motif.util.js';
+import { VIEW_TYPE_CONFIG_SCHEMAS, type BuiltInViewTypeName } from '../types/view-config-schemas.js';
 
 describe('SanitizePreviewSvg', () => {
   it('preserves safe tokenized geometric SVG markup', () => {
@@ -178,5 +181,142 @@ describe('ResolveViewTypePreviewMotif', () => {
     expect(sanitizedColon).toContain('viewBox="0 0 160 56"');
     expect(sanitizedColon).toContain('<rect');
     expect(Date.now() - startMs).toBeLessThan(250);
+  });
+});
+
+interface ViewTypeSeedRecord {
+  fields: {
+    Name: string;
+    DisplayName: string;
+    DriverClass: string;
+    Icon: string;
+    Sequence: number;
+    IsActive: number;
+    Configuration: ViewTypeConfiguration;
+  };
+  primaryKey: {
+    ID: string;
+  };
+}
+
+describe('metadata/view-types/.view-types.json (13 modalities + PreviewMotifs schema integrity)', () => {
+  const metadataPath = resolve(import.meta.dirname, '../../../../../metadata/view-types/.view-types.json');
+  const records = JSON.parse(readFileSync(metadataPath, 'utf8')) as ViewTypeSeedRecord[];
+
+  it('ships all 13 top-level View Types including Gantt, Graph, and Hierarchy with unique IDs and DriverClasses', () => {
+    expect(records).toHaveLength(13);
+    const names = records.map((r) => r.fields.Name);
+    const drivers = records.map((r) => r.fields.DriverClass);
+    const ids = records.map((r) => r.primaryKey.ID.toUpperCase());
+
+    expect(new Set(names).size).toBe(13);
+    expect(new Set(drivers).size).toBe(13);
+    expect(new Set(ids).size).toBe(13);
+
+    for (const required of [
+      'Grid',
+      'Cards',
+      'Timeline',
+      'Gantt',
+      'Map',
+      'Calendar',
+      'Cluster',
+      'TagCloud',
+      'Kanban',
+      'Chart',
+      'Pivot',
+      'Graph',
+      'Hierarchy',
+    ]) {
+      expect(names).toContain(required);
+    }
+
+    const byName = new Map(records.map((r) => [r.fields.Name, r.fields.DriverClass]));
+    expect(byName.get('Gantt')).toBe('GanttViewType');
+    expect(byName.get('Graph')).toBe('GraphViewType');
+    expect(byName.get('Hierarchy')).toBe('HierarchyViewType');
+  });
+
+  it('sanitizes DefaultPreviewSvg and every PreviewMotifs entry cleanly with zero dropped SVGs', () => {
+    for (const record of records) {
+      const config = record.fields.Configuration;
+      expect(config?.DefaultPreviewSvg, `${record.fields.Name} missing DefaultPreviewSvg`).toBeTruthy();
+      const sanitizedDefault = SanitizePreviewSvg(config.DefaultPreviewSvg);
+      expect(sanitizedDefault, `${record.fields.Name} DefaultPreviewSvg failed sanitization`).toBeTruthy();
+      expect(sanitizedDefault).toContain('<svg ');
+      expect(sanitizedDefault).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+
+      for (const motif of config.PreviewMotifs ?? []) {
+        const sanitizedMotif = SanitizePreviewSvg(motif.PreviewSvg);
+        expect(
+          sanitizedMotif,
+          `${record.fields.Name} motif ${motif.MatchField}=${motif.MatchValue} failed sanitization`
+        ).toBeTruthy();
+        expect(sanitizedMotif).toContain('<svg ');
+        expect(sanitizedMotif).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
+      }
+    }
+  });
+
+  it('aligns every PreviewMotifs MatchField and MatchValue with VIEW_TYPE_CONFIG_SCHEMAS (zero schema drift)', () => {
+    for (const record of records) {
+      const schema = VIEW_TYPE_CONFIG_SCHEMAS[record.fields.Name as BuiltInViewTypeName];
+      if (!schema) {
+        // New ViewTypes (Gantt, Graph, Hierarchy) are added to VIEW_TYPE_CONFIG_SCHEMAS in Wave 2 (S4)
+        continue;
+      }
+      const propsByName = new Map(schema.Properties.map((p) => [p.Name, p]));
+      const seenKeys = new Set<string>();
+
+      for (const motif of record.fields.Configuration.PreviewMotifs ?? []) {
+        const pairKey = `${motif.MatchField}:${motif.MatchValue}`.toLowerCase();
+        expect(seenKeys.has(pairKey), `${record.fields.Name} duplicate PreviewMotif ${pairKey}`).toBe(false);
+        seenKeys.add(pairKey);
+
+        const prop = propsByName.get(motif.MatchField);
+        expect(
+          prop,
+          `${record.fields.Name} PreviewMotif references unknown field "${motif.MatchField}"`
+        ).toBeDefined();
+
+        if (prop?.Enum) {
+          expect(
+            prop.Enum,
+            `${record.fields.Name} PreviewMotif ${motif.MatchField}="${motif.MatchValue}" not in enum [${prop.Enum.join(', ')}]`
+          ).toContain(motif.MatchValue);
+        } else if (prop?.Type === 'boolean') {
+          expect(['true', 'false']).toContain(motif.MatchValue.toLowerCase());
+        }
+      }
+    }
+  });
+
+  it('resolves fixed Cards, Timeline, Map, Calendar, and Chart motifs correctly', () => {
+    const byName = new Map(records.map((r) => [r.fields.Name, r]));
+
+    expect(
+      ResolveViewTypePreviewMotif('Cards', 'Cards', byName.get('Cards')!.fields.Configuration, { layout: 'masonry' })
+        .BadgeLabel
+    ).toBe('Cards · Masonry');
+    expect(
+      ResolveViewTypePreviewMotif('Timeline', 'Timeline', byName.get('Timeline')!.fields.Configuration, { layoutMode: 'gantt' })
+        .BadgeLabel
+    ).toBe('Timeline · Gantt');
+    expect(
+      ResolveViewTypePreviewMotif('Map', 'Map', byName.get('Map')!.fields.Configuration, { renderMode: 'heatmap' })
+        .BadgeLabel
+    ).toBe('Map · Heatmap');
+    expect(
+      ResolveViewTypePreviewMotif('Calendar', 'Calendar', byName.get('Calendar')!.fields.Configuration, { mode: 'agenda' })
+        .BadgeLabel
+    ).toBe('Calendar · Agenda');
+    expect(
+      ResolveViewTypePreviewMotif('Chart', 'Chart', byName.get('Chart')!.fields.Configuration, { stacked: true })
+        .BadgeLabel
+    ).toBe('Chart · Stacked');
+    expect(
+      ResolveViewTypePreviewMotif('Chart', 'Chart', byName.get('Chart')!.fields.Configuration, { orientation: 'horizontal' })
+        .BadgeLabel
+    ).toBe('Chart · H-Bar');
   });
 });

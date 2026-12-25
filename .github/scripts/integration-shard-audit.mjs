@@ -17,10 +17,15 @@ import {
 const root = new URL('../../metadata-optional/integration-test/', import.meta.url);
 const read = path => JSON.parse(readFileSync(path, 'utf8'));
 
-export function serverTests() {
-    const suites = read(new URL('test-suites/.integration-suite.json', root));
+/** Matches both append-only universal IDs (e.g. `IT-MJ-0351`, `IT-COMMON-0001`) and legacy `IT\d+` IDs (e.g. `IT30`). */
+export const INTEGRATION_TEST_ID_PATTERN = 'IT(?:-[A-Z0-9]+-\\d+|\\d+)';
+const TEST_ID_PREFIX_RE = new RegExp(`^(${INTEGRATION_TEST_ID_PATTERN})\\b`);
+const LOG_TEST_NAME_RE = new RegExp(`"testName": "(${INTEGRATION_TEST_ID_PATTERN})\\b`);
+
+export function serverTests(metadataRoot = root) {
+    const suites = read(new URL('test-suites/.integration-suite.json', metadataRoot));
     const suite = suites.find(row => row.fields.Name === 'Integration Tests — Deterministic');
-    const dir = new URL('tests/integration/', root);
+    const dir = new URL('tests/integration/', metadataRoot);
     const files = readdirSync(dir);
     // Match TestEngine's canonical tie break before invoking the production partitioner.
     const tests = suite.relatedEntities['MJ: Test Suite Tests']
@@ -28,8 +33,8 @@ export function serverTests() {
         .filter(row => (row.Status ?? 'Active') === 'Active')
         .map(row => {
             const Name = row.TestID.replace(/^@lookup:MJ: Tests.Name=/, '');
-            const ID = /^IT\d+\b/.exec(Name)?.[0];
-            const file = files.find(name => name.startsWith(`.${ID}-`));
+            const ID = TEST_ID_PREFIX_RE.exec(Name)?.[1];
+            const file = ID && files.find(name => name.startsWith(`.${ID}-`));
             const test = file && [read(new URL(file, dir))].flat().find(t => t.fields.Name === Name);
             if (!test) throw new Error('Cannot resolve deterministic test metadata');
             return { Name, ID, Sequence: row.Sequence, Configuration: JSON.stringify(test.fields.Configuration) };
@@ -116,7 +121,7 @@ export function timings(log, allowed) {
     const seconds = {};
     let id;
     for (const line of log.split('\n')) {
-        const name = /"testName": "(IT\d+)\b/.exec(line);
+        const name = LOG_TEST_NAME_RE.exec(line);
         if (name) id = name[1];
         const duration = /"durationMs": (\d+)/.exec(line);
         if (id && duration) {

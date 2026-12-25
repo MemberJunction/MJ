@@ -1,0 +1,13 @@
+<div #l1Host class="mj-ng-l1-host" [hidden]="IsLoading || !!ErrorMessage"></div>
+@if (IsLoading) {
+  <div class="mj-ng-l1-loading" role="status" aria-live="polite" aria-busy="true">
+    @if (EffectiveLoadingTemplate) {
+      <ng-container [ngTemplateOutlet]="EffectiveLoadingTemplate" />
+    } @else {
+      <span class="mj-ng-l1-spinner" aria-hidden="true"></span>
+      <span>Loading...</span>
+    }
+  </div>
+} @else if (ErrorMessage) {
+  <div class="mj-ng-l1-error" role="alert">{{ ErrorMessage }}</div>
+}

@@ -8,3 +8,4 @@ export * from './component-access-policy';
 export * from './sandbox-frame-config';
 export * from './bridge-data-provider';
 export * from './component-frame-host';
+export * from './sandbox-frame-bootstrap';
