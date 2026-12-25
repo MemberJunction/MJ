@@ -505,12 +505,16 @@ function narrowByScope(candidates: InteractiveElement[], scope?: string): Intera
     return scoped.length > 0 ? scoped : candidates;
 }
 
-/** Optional context hints that help {@link ReresolveTarget} disambiguate identical twins. */
+/** Optional context hints and feature toggles for {@link ReresolveTarget}. */
 export interface ReresolveTargetOptions {
     /** Recorded step instruction (e.g. "Click Delete for Alice Chen") for row-anchor disambiguation. */
     Instruction?: string;
     /** Explicit sibling anchor text (overrides {@link Instruction} when provided). */
     AnchorText?: string;
+    /** Enable app-agnostic UI control synonym matching at 0.65 confidence (default true). */
+    EnableSynonyms?: boolean;
+    /** Enable geometric row-proximity twin disambiguation at 0.78 confidence (default true). */
+    EnableRowProximity?: boolean;
 }
 
 /**
@@ -524,7 +528,7 @@ function disambiguateTwins(
     options?: ReresolveTargetOptions
 ): HealResolution {
     const anchorContext = options?.AnchorText ?? options?.Instruction ?? '';
-    if (anchorContext) {
+    if (options?.EnableRowProximity !== false && anchorContext) {
         const settled = SettleTwinByRowProximity(twins, allElements, anchorContext, target.Name, target.Role);
         if (settled) {
             return {
@@ -592,7 +596,7 @@ export function ReresolveTarget(
     }
 
     // No exact match — try app-agnostic UI control synonym matching (e.g. Delete <-> Remove).
-    if (name) {
+    if (name && options?.EnableSynonyms !== false) {
         const roleScoped = elements.filter(e =>
             (!role || (e.Role ?? '').trim().toLowerCase() === role) &&
             AreControlNamesSynonymous(name, e.Name ?? '')

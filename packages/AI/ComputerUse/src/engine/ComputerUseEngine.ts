@@ -84,6 +84,8 @@ import {
 } from './step-control.js';
 import { SerializeInteractiveElements, FormatDiagnosticsDigest } from './perception.js';
 import { SelectElementByLogprobs } from '../grounding/LogprobElementSelector.js';
+import { EvaluateVetoOnlySafety } from '../grounding/VetoOnlySafetyGate.js';
+import type { VetoSafetyInput } from '../grounding/VetoOnlySafetyGate.js';
 import { IsSpaRootEntryRedirect, TraceUrlMatches, HashGoal } from './trace.js';
 import {
     PlanReplayActions,
@@ -1782,6 +1784,7 @@ export class ComputerUseEngine {
 
         const { target, redone } = await this.identifyReplayTarget(trace, index, context, volatile, values);
         step.InteractiveElements = target.elements;
+        context.LastInteractiveElements = target.elements;
         if (target.identity === 'different') {
             return diverge('target identity — the recorded selector now points at a different element and no element matches the recorded role and name');
         }
@@ -1981,6 +1984,7 @@ export class ComputerUseEngine {
         if (elements.length === 0) {
             return false;
         }
+        context.LastInteractiveElements = elements;
 
         const resolution = await this.resolveHealSelector(traceStep, context, recorded, elements);
         if (!resolution || !ShouldAcceptHeal(resolution.confidence) || !resolution.selector) {
@@ -2008,6 +2012,20 @@ export class ComputerUseEngine {
         return true;
     }
 
+    /** Build `ReresolveTarget` options honoring `DeterministicGrounding` (default ON). */
+    private buildReresolveOptions(
+        context: RunContext | undefined,
+        instruction?: string
+    ): { Instruction?: string; EnableSynonyms: boolean; EnableRowProximity: boolean } {
+        const enabled = context?.Params.DeterministicGrounding !== false
+            && this.activeParams?.DeterministicGrounding !== false;
+        return {
+            Instruction: enabled ? instruction : undefined,
+            EnableSynonyms: enabled,
+            EnableRowProximity: enabled,
+        };
+    }
+
     /**
      * Resolve the healed selector: deterministic role+name re-resolution first,
      * escalating an ambiguous/failed match to the focused LLM seam.
@@ -2018,7 +2036,7 @@ export class ComputerUseEngine {
         recorded: TraceTarget,
         elements: InteractiveElement[]
     ): Promise<{ selector?: string; confidence: number; reason: string } | undefined> {
-        const deterministic = ReresolveTarget(recorded, elements, { Instruction: traceStep.Instruction });
+        const deterministic = ReresolveTarget(recorded, elements, this.buildReresolveOptions(context, traceStep.Instruction));
         if (ShouldAcceptHeal(deterministic.confidence)) {
             return deterministic;
         }
@@ -2321,7 +2339,7 @@ export class ComputerUseEngine {
             if (heal === 'off' || !recorded || settled) {
                 return { elements, repointed: false, identity };
             }
-            const resolution = ReresolveTarget(recorded, elements, { Instruction: traceStep.Instruction });
+            const resolution = ReresolveTarget(recorded, elements, this.buildReresolveOptions(undefined, traceStep.Instruction));
             const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
             if (identity !== 'unknown' && ShouldAcceptHeal(resolution.confidence) && resolution.selector && resolution.selector !== recorded.Selector) {
                 this.log(`Replay step ${stepNumber} — recorded selector no longer identifies "${label}"; re-pointed (${resolution.reason})`);
@@ -2358,7 +2376,7 @@ export class ComputerUseEngine {
         } catch {
             return undefined;
         }
-        const resolution = ReresolveTarget(recorded, all, instruction ? { Instruction: instruction } : undefined);
+        const resolution = ReresolveTarget(recorded, all, this.buildReresolveOptions(undefined, instruction));
         const found = ShouldAcceptHeal(resolution.confidence) && resolution.selector && resolution.selector !== recorded.Selector;
         return found ? resolution.selector : undefined;
     }
@@ -2729,11 +2747,12 @@ export class ComputerUseEngine {
         try {
             const elements = await this.browserAdapter.ExtractInteractiveElements();
             step.InteractiveElements = elements;
+            const useTaskRanking = context.Params.DeterministicGrounding !== false && Boolean(context.Params.Goal);
             const serialized = SerializeInteractiveElements(
                 elements,
                 context.LastInteractiveElements,
                 undefined,
-                context.Params.Goal ? { TaskContext: context.Params.Goal } : undefined
+                useTaskRanking ? { TaskContext: context.Params.Goal } : undefined
             );
             context.LastInteractiveElements = elements;
             if (elements.length > 0) {
@@ -3199,6 +3218,15 @@ export class ComputerUseEngine {
                 groundedElement = await this.browserAdapter.ExtractElementAtPoint(targetX, targetY).catch(() => null);
             }
 
+            // Opt-in Veto-Only Safety Gate: screen interactive actions before execution;
+            // strictly veto-only (never overrides an existing block).
+            if (context.Params.VetoSafetyGate?.Enabled) {
+                const vetoed = await this.screenActionWithVetoSafetyGate(action, context, groundedElement, startTime);
+                if (vetoed) {
+                    return vetoed;
+                }
+            }
+
             // All other actions: execute directly
             const result = await this.browserAdapter.ExecuteAction(action);
             if (result.Success && groundedElement?.Selector) {
@@ -3213,6 +3241,124 @@ export class ComputerUseEngine {
             result.DurationMs = performance.now() - startTime;
             return result;
         }
+    }
+
+    /**
+     * Evaluate an interactive action against the opt-in {@link VetoOnlySafetyGate}.
+     * Returns a failed {@link ActionExecutionResult} when vetoed, or `undefined` to allow.
+     */
+    private async screenActionWithVetoSafetyGate(
+        action: BrowserAction,
+        context: RunContext,
+        groundedElement: InteractiveElement | null,
+        startTime: number
+    ): Promise<ActionExecutionResult | undefined> {
+        const input = this.buildVetoSafetyInput(action, context, groundedElement);
+        if (!input) {
+            return undefined;
+        }
+        const decision = await EvaluateVetoOnlySafety(input, context.Params.VetoSafetyGate?.Options);
+        if (decision.Allow) {
+            return undefined;
+        }
+        const reason = `Action vetoed by VetoOnlySafetyGate (${decision.ErrorCode ?? decision.Source}): ${decision.Reason}`;
+        this.logError(reason);
+        const blocked = new ActionExecutionResult(action);
+        blocked.Success = false;
+        blocked.Error = reason;
+        blocked.DurationMs = performance.now() - startTime;
+        return blocked;
+    }
+
+    /** Build a {@link VetoSafetyInput} for interactive actions; returns undefined for passive actions. */
+    private buildVetoSafetyInput(
+        action: BrowserAction,
+        context: RunContext,
+        groundedElement: InteractiveElement | null
+    ): VetoSafetyInput | undefined {
+        const elements = context.LastInteractiveElements ?? [];
+        const dialogText = this.extractDialogTextFromElements(elements);
+        const recent = context.StepHistory
+            .slice(-4)
+            .map(s => s.ControllerReasoning)
+            .filter(Boolean);
+
+        switch (action.Type) {
+            case 'Click': {
+                const target = groundedElement ?? (action.Selector ? elements.find(e => e.Selector === action.Selector) : undefined);
+                const label = target?.Name;
+                const role = target?.Role;
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: label ? `Click ${role ?? 'element'} "${label}"` : `Click (${action.X}, ${action.Y})`,
+                    TargetLabel: label,
+                    TargetRole: role,
+                    DialogOrNearbyText: dialogText || target?.Scope,
+                    RecentActions: recent,
+                };
+            }
+            case 'ClickElement': {
+                const target = elements.find(e => e.Index === action.Index);
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: target?.Name ? `Click ${target.Role} "${target.Name}"` : `ClickElement #${action.Index}`,
+                    TargetLabel: target?.Name,
+                    TargetRole: target?.Role,
+                    DialogOrNearbyText: dialogText || target?.Scope,
+                    RecentActions: recent,
+                };
+            }
+            case 'Type':
+            case 'TypeIntoElement': {
+                const target = action.Type === 'TypeIntoElement'
+                    ? elements.find(e => e.Index === action.Index)
+                    : (action.Selector ? elements.find(e => e.Selector === action.Selector) : undefined);
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: target?.Name ? `Type into ${target.Role} "${target.Name}"` : 'Type text',
+                    TargetLabel: target?.Name,
+                    TargetRole: target?.Role,
+                    DialogOrNearbyText: dialogText || target?.Scope,
+                    RecentActions: recent,
+                };
+            }
+            case 'SelectOption': {
+                const target = action.Selector
+                    ? elements.find(e => e.Selector === action.Selector)
+                    : elements.find(e => e.Index === action.Index);
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: `Select option "${action.Option}"${target?.Name ? ` in "${target.Name}"` : ''}`,
+                    TargetLabel: action.Option || target?.Name,
+                    TargetRole: target?.Role ?? 'combobox',
+                    DialogOrNearbyText: dialogText || target?.Scope,
+                    RecentActions: recent,
+                };
+            }
+            case 'Keypress':
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: `Press key ${action.Key}`,
+                    TargetLabel: action.Key,
+                    TargetRole: 'keypress',
+                    DialogOrNearbyText: dialogText,
+                    RecentActions: recent,
+                };
+            default:
+                return undefined;
+        }
+    }
+
+    /** Extract visible dialog/modal scope labels from the latest extracted interactive elements. */
+    private extractDialogTextFromElements(elements: readonly InteractiveElement[]): string | undefined {
+        const dialogScopes = new Set<string>();
+        for (const el of elements) {
+            const scope = el.Scope?.trim();
+            if (scope && /\b(dialog|alertdialog|modal|confirm)\b/i.test(scope)) {
+                dialogScopes.add(scope);
+            }
+        }
+        return dialogScopes.size > 0 ? [...dialogScopes].join(' | ') : undefined;
     }
 
     /**

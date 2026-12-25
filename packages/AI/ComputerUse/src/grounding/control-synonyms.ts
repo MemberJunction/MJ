@@ -256,6 +256,8 @@ function findUniqueRowAnchor(
  *
  * Returns `undefined` whenever no unique row anchor exists or no twin sits on
  * the anchor's row with a clear geometric margin (fail-closed).
+ *
+ * Inspired by Kamil Pyć's `PycKamil/skyfall` (`KamilPyc/gemma-4-E2B-skyfall-coreai`).
  */
 export function SettleTwinByRowProximity(
     twins: readonly InteractiveElement[],

@@ -2,7 +2,7 @@
  * Cross-platform Playwright DOM implementation of {@link BaseUITreeProvider}.
  *
  * Wraps MemberJunction's existing {@link ExtractInteractiveElements} probe so
- * Skyfall grounding, self-healing, twin disambiguation, and veto-only safety
+ * semantic grounding, self-healing, twin disambiguation, and veto-only safety
  * checks work identically across Chrome/Edge/Firefox on macOS, Windows, and Linux.
  */
 

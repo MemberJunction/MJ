@@ -71,6 +71,7 @@ export interface ComputerUseOracleConfig {
 import type { ArtifactRetentionPolicy } from './driver-policy.js';
 import type { ReplayTier, ReplayHealPolicy } from '@memberjunction/computer-use';
 import type { JudgeCriterionInput } from '@memberjunction/testing-engine';
+import type { LogprobHealProvider } from '../types/mj-params.js';
 
 /**
  * The Computer Use driver's slice of `Test.Configuration`.
@@ -315,6 +316,53 @@ export interface ComputerUseTestConfig {
      * (e.g. when testing a non-MJ external web app).
      */
     healthcheckUrl?: string;
+
+    /**
+     * Deterministic grounding, calibrated logprob self-heal, and veto-only safety gate
+     * configuration. Every leaf can also be overridden run-wide via
+     * `MJ_COMPUTER_USE_*` environment variables.
+     */
+    grounding?: {
+        /**
+         * Enable deterministic grounding enhancements: UI control synonyms, geometric
+         * row-proximity twin disambiguation, and task-ranked element serialization.
+         * Default: `true` (ON). Set `false` for baseline A/B comparison.
+         */
+        deterministicGrounding?: boolean;
+        /**
+         * Enable opt-in single-token logprob + shuffled-list consistency self-healing
+         * on replay drift (`MJ_COMPUTER_USE_LOGPROB_HEAL=1`). Default: `false`.
+         */
+        logprobHeal?: boolean;
+        /**
+         * Model identifier (e.g. `'gemma-4-E2B-it-Q4_K_M'`, `'gemma4:e2b'`) or
+         * configured MJ `AI Models` Name (`MJ_COMPUTER_USE_LOGPROB_MODEL`).
+         */
+        model?: string;
+        /**
+         * Optional HTTP endpoint URL for local `llama-server` (`http://127.0.0.1:8080/v1`)
+         * or Ollama (`http://127.0.0.1:11434`) (`MJ_COMPUTER_USE_LOGPROB_ENDPOINT`).
+         */
+        endpoint?: string;
+        /**
+         * Optional provider override (`'llamacpp' | 'ollama' | 'openai' | 'mj-model'`).
+         * Auto-inferred from `endpoint` / `model` when omitted (`MJ_COMPUTER_USE_LOGPROB_PROVIDER`).
+         */
+        provider?: LogprobHealProvider;
+        /** Minimum calibrated softmax probability to accept a logprob heal (default `0.75`). */
+        minConfidence?: number;
+        /** Minimum probability margin between top-1 and top-2 candidates (default `0.15`). */
+        minMargin?: number;
+        /** Verify order-invariance via a deterministic shuffled second pass (default `true`). */
+        verifyOrderInvariance?: boolean;
+        /**
+         * Enable opt-in `VetoOnlySafetyGate` screening before browser actions execute
+         * (`MJ_COMPUTER_USE_VETO_SAFETY=1`). Strictly veto-only. Default: `false`.
+         */
+        vetoOnlySafety?: boolean;
+        /** Optional `log P(yes) - log P(no)` threshold for local safety model veto (default `-1.5`). */
+        vetoLogOddsThreshold?: number;
+    };
 }
 
 // ─── Input Definition (TestEntity.InputDefinition JSON) ───────────

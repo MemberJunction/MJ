@@ -1,5 +1,5 @@
 /**
- * Veto-Only `SecondOpinion` Safety Gate (Skyfall Pattern #3 for MemberJunction).
+ * Veto-Only `SecondOpinion` Safety Gate for MemberJunction Computer Use.
  *
  * Enforces three invariants:
  * 1. **Strict Veto-Only Asymmetry:** Can ONLY downgrade `Allow: true -> Allow: false`.
@@ -15,6 +15,8 @@
  *    runs a single-token (`maxOutputTokens: 1`, `includeLogProbs: true`) risk check,
  *    computes `log P(yes) - log P(no)`, and vetoes whenever log-odds clears the
  *    configured threshold.
+ *
+ * Inspired by Kamil Pyć's `PycKamil/skyfall` (`KamilPyc/gemma-4-E2B-skyfall-coreai`).
  */
 
 import { BaseLLM, ChatMessageRole, ChatParams } from '@memberjunction/ai';
@@ -155,8 +157,8 @@ export interface RiskyDialogDetection {
 
 /**
  * Deterministically inspect a pending action and its surrounding dialog text
- * for irreversible/destructive semantics (Skyfall `agreesToRiskyDialog` +
- * `RiskyControls` pattern).
+ * for irreversible/destructive semantics (confirming risky dialogs or invoking
+ * destructive controls).
  */
 export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSummary' | 'TargetLabel' | 'TargetRole' | 'DialogOrNearbyText'>): RiskyDialogDetection {
     const targetLabel = (input.TargetLabel ?? '').trim();

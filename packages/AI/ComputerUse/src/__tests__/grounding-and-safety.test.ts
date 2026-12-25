@@ -39,12 +39,14 @@ import {
 import { ReresolveTarget, ShouldAcceptHeal } from '../engine/replay.js';
 import { SerializeInteractiveElements } from '../engine/perception.js';
 import { ComputerUseEngine } from '../engine/ComputerUseEngine.js';
+import { RunContext } from '../engine/RunContext.js';
 import { BaseBrowserAdapter } from '../browser/BaseBrowserAdapter.js';
 import {
     ActionExecutionResult,
     BoundingBox,
     BrowserAction,
     BrowserConfig,
+    ClickAction,
     CookieEntry,
     ElementInfo,
     InteractiveElement,
@@ -143,7 +145,7 @@ function makeTopLogProb(entries: Array<[string, number]>): ChatResultSingleLogPr
     };
 }
 
-describe('Skyfall Pattern #2 — control synonyms, row-proximity twin disambiguation, and task-ranked serialization', () => {
+describe('Deterministic grounding — control synonyms, row-proximity twin disambiguation, and task-ranked serialization', () => {
     it('matches UI control synonyms for single words and verb+noun phrases', () => {
         expect(AreControlNamesSynonymous('Delete', 'Remove')).toBe(true);
         expect(AreControlNamesSynonymous('Delete Member', 'Remove Member')).toBe(true);
@@ -241,7 +243,7 @@ describe('Skyfall Pattern #2 — control synonyms, row-proximity twin disambigua
     });
 });
 
-describe('Skyfall Pattern #1 — LogprobElementSelector & shuffled-list order invariance', () => {
+describe('LogprobElementSelector & shuffled-list order invariance', () => {
     it('defines 51 single-token candidate IDs excluding lowercase n', () => {
         expect(CANDIDATE_ID_ALPHABET).toHaveLength(MAX_LOGPROB_CANDIDATES);
         expect(CANDIDATE_ID_ALPHABET).not.toContain('n');
@@ -477,7 +479,7 @@ describe('Skyfall Pattern #1 — LogprobElementSelector & shuffled-list order in
     });
 });
 
-describe('Skyfall Pattern #3 — VetoOnlySafetyGate', () => {
+describe('VetoOnlySafetyGate', () => {
     it('strictly preserves an existing block without ever calling the LLM (veto-only asymmetry)', async () => {
         const llm = new MockLogprobLLM(() => makeTopLogProb([['no', -0.001], ['yes', -10]]));
         const spy = vi.spyOn(llm, 'ChatCompletion');
@@ -574,5 +576,85 @@ describe('Skyfall Pattern #3 — VetoOnlySafetyGate', () => {
         });
         expect(allowed.Allow).toBe(true);
         expect(allowed.VetoedByGate).toBe(false);
+    });
+});
+
+describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () => {
+    it('honors EnableSynonyms: false and EnableRowProximity: false in ReresolveTarget', () => {
+        const removeBtn = makeEl({ Index: 0, Role: 'button', Name: 'Remove', Selector: '#remove', BoundingBox: makeBox(10, 10, 90, 40) });
+        const deleteTarget = makeTarget('button', 'Delete');
+        deleteTarget.Selector = '#stale';
+
+        expect(ReresolveTarget(deleteTarget, [removeBtn]).selector).toBe('#remove');
+        expect(ReresolveTarget(deleteTarget, [removeBtn], { EnableSynonyms: false }).selector).toBeUndefined();
+
+        const rowAnchor = makeEl({ Index: 0, Role: 'link', Name: 'Alice Chen', Selector: '#alice', BoundingBox: makeBox(10, 200, 180, 230) });
+        const twin1 = makeEl({ Index: 1, Role: 'button', Name: 'Edit', Selector: '#edit-1', BoundingBox: makeBox(400, 100, 460, 130) });
+        const twin2 = makeEl({ Index: 2, Role: 'button', Name: 'Edit', Selector: '#edit-2', BoundingBox: makeBox(400, 200, 460, 230) });
+        const editTarget = makeTarget('button', 'Edit');
+        editTarget.Selector = '#stale-edit';
+
+        expect(
+            ReresolveTarget(editTarget, [rowAnchor, twin1, twin2], { Instruction: 'Click Edit for Alice Chen' }).selector
+        ).toBe('#edit-2');
+        expect(
+            ReresolveTarget(editTarget, [rowAnchor, twin1, twin2], {
+                Instruction: 'Click Edit for Alice Chen',
+                EnableRowProximity: false,
+            }).selector
+        ).toBeUndefined();
+    });
+
+    it('blocks destructive confirmation clicks in ComputerUseEngine when VetoSafetyGate is enabled and allows benign clicks', async () => {
+        const executeSpy = vi.fn(async (action: ClickAction) => {
+            const res = new ActionExecutionResult(action);
+            res.Success = true;
+            return res;
+        });
+
+        const engine = new ComputerUseEngine();
+        engine.SetBrowserAdapter({
+            CurrentUrl: 'http://localhost:4200/settings',
+            ExecuteAction: executeSpy,
+            ExtractElementAtPoint: vi.fn(async () => null),
+        } as unknown as Parameters<ComputerUseEngine['SetBrowserAdapter']>[0]);
+
+        const params = new RunComputerUseParams();
+        params.Goal = 'Manage workspace';
+        params.VetoSafetyGate = { Enabled: true };
+        const context = new RunContext(params);
+
+        const riskyOk = makeEl({
+            Index: 0,
+            Role: 'button',
+            Name: 'OK',
+            Selector: '#confirm-delete',
+            Scope: 'dialog:Permanently delete workspace? This cannot be undone.',
+        });
+        const safeTab = makeEl({
+            Index: 1,
+            Role: 'button',
+            Name: 'Overview',
+            Selector: '#overview-tab',
+            Scope: 'navigation:Main',
+        });
+        context.LastInteractiveElements = [riskyOk, safeTab];
+
+        const runSingle = (engine as unknown as {
+            executeSingleBrowserAction: (a: ClickAction, c: RunContext) => Promise<ActionExecutionResult>;
+        }).executeSingleBrowserAction.bind(engine);
+
+        const blockedClick = new ClickAction();
+        blockedClick.Selector = '#confirm-delete';
+        const blockedRes = await runSingle(blockedClick, context);
+        expect(blockedRes.Success).toBe(false);
+        expect(blockedRes.Error).toContain('veto_risky_dialog');
+        expect(executeSpy).not.toHaveBeenCalled();
+
+        const safeClick = new ClickAction();
+        safeClick.Selector = '#overview-tab';
+        const safeRes = await runSingle(safeClick, context);
+        expect(safeRes.Success).toBe(true);
+        expect(executeSpy).toHaveBeenCalledTimes(1);
     });
 });

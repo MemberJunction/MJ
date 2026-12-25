@@ -41,9 +41,9 @@ export interface VetoOnlyPreActSupervisorOptions {
 }
 
 /**
- * Create a {@link PreActSupervisorHook} backed by the Skyfall veto-only
- * `SecondOpinion` safety gate. Strictly veto-only: can ONLY downgrade
- * `Allow: true -> Allow: false` and NEVER overrides an existing block.
+ * Create a {@link PreActSupervisorHook} backed by {@link EvaluateVetoOnlySafety}.
+ * Strictly veto-only: can ONLY downgrade `Allow: true -> Allow: false` and
+ * NEVER overrides an existing block.
  */
 export function CreateVetoOnlyPreActSupervisorHook(
     options: VetoOnlyPreActSupervisorOptions = {}

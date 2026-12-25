@@ -52,6 +52,7 @@ import type { JsonSchemaType, AuthMethod, ComputerUseTrace } from '@memberjuncti
 
 import { MJRunComputerUseParams, MJDomainAuthBinding, ActionRef, PromptEntityRef } from '../types/mj-params.js';
 import { AgentRunStepTracker } from './agent-run-step-tracker.js';
+import { ResolveLogprobLLM, type ResolvedLogprobLLM } from './logprob-llm-resolver.js';
 
 /**
  * Default stored-prompt name the goal loop's controller uses when the caller pins neither a prompt nor a
@@ -221,7 +222,8 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         if (!this.judgePromptEntity && !params.JudgeModel) {
             this.judgePromptEntity = await this.resolveDefaultPromptByName(DEFAULT_JUDGE_PROMPT_NAME);
         }
-        const result = await super.Replay(trace, params);
+        const effectiveParams = await this.applyGroundingRuntimeConfig(params);
+        const result = await super.Replay(trace, effectiveParams);
         result.TotalCost = await this.collectAccumulatedCost();
         return result;
     }
@@ -315,8 +317,10 @@ export class MJComputerUseEngine extends ComputerUseEngine {
             params.Tools = [...(params.Tools ?? []), ...actionTools];
         }
 
+        const effectiveParams = await this.applyGroundingRuntimeConfig(params);
+
         try {
-            const result = await super.Run(params);
+            const result = await super.Run(effectiveParams);
             result.TotalCost = await this.collectAccumulatedCost();
             return result;
         } finally {
@@ -679,6 +683,71 @@ export class MJComputerUseEngine extends ComputerUseEngine {
     // ═══════════════════════════════════════════════════════════
     // PROMPT EXECUTION
     // ═══════════════════════════════════════════════════════════
+
+    /**
+     * Resolve declarative logprob-heal / veto-safety targets into concrete
+     * `BaseLLM` instances on a shallow-cloned params object (never mutating the
+     * caller's input params). Fail-soft: any resolution issue logs a warning and
+     * degrades to the standard deterministic/JSON path.
+     */
+    private async applyGroundingRuntimeConfig(params: MJRunComputerUseParams): Promise<MJRunComputerUseParams> {
+        const needsLogprob = Boolean(params.LogprobHealTarget && !params.LogprobHeal);
+        const needsVeto = Boolean(params.VetoSafetyEnabled && !params.VetoSafetyGate);
+        if (!needsLogprob && !needsVeto) {
+            return params;
+        }
+
+        const effective = Object.assign(new MJRunComputerUseParams(), params);
+        let sharedResolved: ResolvedLogprobLLM | undefined;
+
+        if (needsLogprob && params.LogprobHealTarget) {
+            const outcome = await ResolveLogprobLLM(params.LogprobHealTarget, {
+                ContextUser: this.contextUser,
+                APIKeyResolver: this.apiKeyResolver,
+            });
+            if (outcome.Resolved) {
+                sharedResolved = outcome.Resolved;
+                effective.LogprobHeal = {
+                    LLM: outcome.Resolved.LLM,
+                    Model: outcome.Resolved.Model,
+                    Options: params.LogprobHealTarget.Options,
+                };
+                this.log(`[LogprobHeal] Single-token logprob self-heal enabled via ${outcome.Resolved.Description}`);
+            } else if (outcome.Warning) {
+                this.log(outcome.Warning);
+            }
+        }
+
+        if (needsVeto) {
+            let safetyResolved = sharedResolved;
+            if (!safetyResolved && params.SafetyModelTarget) {
+                const outcome = await ResolveLogprobLLM(params.SafetyModelTarget, {
+                    ContextUser: this.contextUser,
+                    APIKeyResolver: this.apiKeyResolver,
+                });
+                if (outcome.Resolved) {
+                    safetyResolved = outcome.Resolved;
+                } else if (outcome.Warning) {
+                    this.log(outcome.Warning);
+                }
+            }
+            effective.VetoSafetyGate = {
+                Enabled: true,
+                Options: {
+                    LLM: safetyResolved?.LLM,
+                    Model: safetyResolved?.Model,
+                    LogOddsThreshold: params.VetoLogOddsThreshold,
+                },
+            };
+            this.log(
+                safetyResolved
+                    ? `[VetoSafety] Veto-only safety gate enabled (deterministic + ${safetyResolved.Description})`
+                    : '[VetoSafety] Veto-only safety gate enabled (deterministic rules only)'
+            );
+        }
+
+        return effective;
+    }
 
     /**
      * Stashes the calling run's key resolver and credential scope for the prompts this run executes.

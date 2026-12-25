@@ -1,5 +1,6 @@
 /**
- * Real Headless Playwright E2E integration tests for Skyfall Computer-Use upgrades:
+ * Real Headless Playwright E2E integration tests for cross-platform UI tree grounding,
+ * deterministic replay self-healing, logprob selection, and veto-only safety gating:
  * - Dense MJ-Explorer-like 200-element DOM rendered in real headless Chromium
  * - Live element extraction & bounding boxes via MJ's `ExtractInteractiveElements`
  * - Synonym & geometric row-proximity twin disambiguation on reordered grid rows
@@ -58,7 +59,7 @@ function buildDenseMjExplorerHtml(): string {
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>MJ Explorer — Skyfall E2E Harness</title>
+<title>MJ Explorer — Grounding & Safety E2E Harness</title>
 <style>
     body { font-family: system-ui, sans-serif; margin: 0; padding: 16px; background: #0f172a; color: #e2e8f0; }
     .toolbar { display: flex; gap: 8px; margin-bottom: 12px; flex-wrap: wrap; }
@@ -159,7 +160,7 @@ class DeterministicTestLogprobLLM extends BaseLLM {
     }
 }
 
-describe('Skyfall Computer-Use — Real Headless Playwright E2E', () => {
+describe('ComputerUse Grounding & Safety — Real Headless Playwright E2E', () => {
     let browser: Browser;
     let page: Page;
 

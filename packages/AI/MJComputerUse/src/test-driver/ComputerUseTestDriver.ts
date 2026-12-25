@@ -129,11 +129,14 @@ import {
     ReadReplayRunOverrides, ResolveBrowserSession,
     RecordsReplayScript,
     ResolveReplayHeal,
+    ResolveGroundingPolicy,
     ResolveMjapiHealthcheckUrl,
     type ConsoleLogLevel,
     type FailureSignals,
     type ArtifactRetentionPolicy,
+    type ResolvedGroundingPolicy,
 } from './driver-policy.js';
+import { IsValidHttpEndpoint } from '../engine/logprob-llm-resolver.js';
 import { AllowsLLMFallback, LoadScript, SaveScript } from './script-store.js';
 
 import { GoalCompletionOracle } from './oracles/GoalCompletionOracle.js';
@@ -412,6 +415,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             }
 
             // Add test configuration metadata for debugging
+            const groundingPolicy = ResolveGroundingPolicy(config, process.env);
             (actualOutput as Record<string, unknown>).executionConfig = {
                 headless: config.headless ?? true,
                 maxSteps: config.maxSteps ?? 30,
@@ -427,6 +431,14 @@ export class ComputerUseTestDriver extends BaseTestDriver {
                 startUrl: input.startUrl,
                 allowedDomains: input.allowedDomains,
                 blockedDomains: input.blockedDomains,
+                grounding: {
+                    deterministicGrounding: groundingPolicy.DeterministicGrounding,
+                    logprobHealEnabled: groundingPolicy.LogprobHealEnabled,
+                    vetoOnlySafetyEnabled: groundingPolicy.VetoOnlySafetyEnabled,
+                    model: groundingPolicy.Model,
+                    endpoint: groundingPolicy.Endpoint,
+                    provider: groundingPolicy.Provider,
+                },
             };
 
             // Handle timeout
@@ -705,6 +717,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         // records no durable target, so grounding is the precondition for replay.
         params.ElementGrounding = UsesElementGrounding(config);
         params.ReplayHeal = ReadReplayRunOverrides(process.env).ReplayHeal ?? ResolveReplayHeal(config);
+        this.applyGroundingPolicyToRunParams(params, ResolveGroundingPolicy(config, process.env));
         // Per-test controller generation overrides: determinism knobs.
         if (config.generation) {
             params.ControllerGeneration = config.generation;
@@ -1976,6 +1989,81 @@ export class ComputerUseTestDriver extends BaseTestDriver {
                 field: 'Configuration.maxSteps',
                 suggestion: 'Set maxSteps to a positive integer (e.g., 30)'
             });
+        }
+
+        // Validate optional grounding/logprob/safety config bounds
+        if (config.grounding) {
+            this.validateGroundingConfig(config.grounding, errors);
+        }
+    }
+
+    /** Validate optional `Configuration.grounding` fields. */
+    private validateGroundingConfig(
+        grounding: NonNullable<ComputerUseTestConfig['grounding']>,
+        errors: ValidationError[]
+    ): void {
+        if (grounding.endpoint && !IsValidHttpEndpoint(grounding.endpoint)) {
+            errors.push({
+                category: 'configuration',
+                message: `Invalid grounding.endpoint URL "${grounding.endpoint}" — must use http:// or https://`,
+                field: 'Configuration.grounding.endpoint',
+                suggestion: 'Set grounding.endpoint to an http:// or https:// URL (e.g. "http://127.0.0.1:8080/v1")',
+            });
+        }
+        if (grounding.minConfidence != null && (!Number.isFinite(grounding.minConfidence) || grounding.minConfidence <= 0 || grounding.minConfidence > 1)) {
+            errors.push({
+                category: 'configuration',
+                message: 'grounding.minConfidence must be in (0, 1]',
+                field: 'Configuration.grounding.minConfidence',
+                suggestion: 'Set grounding.minConfidence to a number between 0.01 and 1.0 (default 0.75)',
+            });
+        }
+        if (grounding.minMargin != null && (!Number.isFinite(grounding.minMargin) || grounding.minMargin < 0 || grounding.minMargin > 1)) {
+            errors.push({
+                category: 'configuration',
+                message: 'grounding.minMargin must be in [0, 1]',
+                field: 'Configuration.grounding.minMargin',
+                suggestion: 'Set grounding.minMargin to a number between 0.0 and 1.0 (default 0.15)',
+            });
+        }
+    }
+
+    /** Thread resolved grounding, logprob self-heal, and veto-safety policy onto {@link MJRunComputerUseParams}. */
+    private applyGroundingPolicyToRunParams(
+        params: MJRunComputerUseParams,
+        grounding: ResolvedGroundingPolicy
+    ): void {
+        params.DeterministicGrounding = grounding.DeterministicGrounding;
+
+        if (grounding.LogprobHealEnabled) {
+            const hasSelectorOptions =
+                grounding.MinConfidence !== undefined ||
+                grounding.MinMargin !== undefined ||
+                grounding.VerifyOrderInvariance !== undefined;
+            params.LogprobHealTarget = {
+                Model: grounding.Model,
+                Endpoint: grounding.Endpoint,
+                Provider: grounding.Provider,
+                Options: hasSelectorOptions
+                    ? {
+                        MinConfidence: grounding.MinConfidence,
+                        MinMargin: grounding.MinMargin,
+                        VerifyOrderInvariance: grounding.VerifyOrderInvariance,
+                    }
+                    : undefined,
+            };
+        }
+
+        if (grounding.VetoOnlySafetyEnabled) {
+            params.VetoSafetyEnabled = true;
+            params.VetoLogOddsThreshold = grounding.VetoLogOddsThreshold;
+            if (!grounding.LogprobHealEnabled && (grounding.Model || grounding.Endpoint || grounding.Provider)) {
+                params.SafetyModelTarget = {
+                    Model: grounding.Model,
+                    Endpoint: grounding.Endpoint,
+                    Provider: grounding.Provider,
+                };
+            }
         }
     }
 

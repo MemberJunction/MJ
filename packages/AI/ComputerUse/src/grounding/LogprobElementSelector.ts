@@ -1,6 +1,6 @@
 /**
  * Single-Token Logprob Softmax + Shuffled-List Order-Invariance Element Selector
- * (Skyfall Pattern #1 for MemberJunction Computer Use).
+ * for MemberJunction Computer Use replay self-healing.
  *
  * Replaces uncalibrated JSON confidence scores from small/local LLMs with:
  * 1. Compact single-token candidate IDs (`A`–`Z`, `a`–`z` skipping `n`, max 51)
@@ -12,6 +12,8 @@
  * 4. A deterministic shuffled-candidate consistency pass: if shuffling candidate
  *    order changes the winning element, abstain (`order_inconsistent`) so
  *    positional bias and false-positive self-heals collapse toward 0%.
+ *
+ * Inspired by Kamil Pyć's `PycKamil/skyfall` (`KamilPyc/gemma-4-E2B-skyfall-coreai`).
  */
 
 import { BaseLLM, ChatMessageRole, ChatParams } from '@memberjunction/ai';

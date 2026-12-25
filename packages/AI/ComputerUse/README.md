@@ -1041,6 +1041,10 @@ To change shared prompt text, edit the relevant `_includes/*.md` partial and re-
 
 For more details, see [scripts/README.md](scripts/README.md).
 
+## Acknowledgements
+
+The calibrated single-token logprob element selector (`LogprobElementSelector`), geometric row-proximity twin disambiguation (`SettleTwinByRowProximity`), and veto-only `SecondOpinion` safety gate (`VetoOnlySafetyGate`) were inspired by Kamil Pyć's [`PycKamil/skyfall`](https://github.com/PycKamil/skyfall) (`KamilPyc/gemma-4-E2B-skyfall-coreai`).
+
 ## License
 
 Business Source License 1.1 — see [LICENSE](../../../LICENSE) for details.
