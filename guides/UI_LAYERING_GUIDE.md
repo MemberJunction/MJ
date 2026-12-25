@@ -9,6 +9,8 @@ fork, without a routing dependency, and without copy-and-paste.
 >
 > **Mandatory `L0 → L1 → L5` Push-Down Rule (MJ & All BizApps / OpenApps):** Every new UI capability — and every existing screen refactored going forward — **MUST** be built from the bottom up: pure headless logic at **`L0`**, framework-agnostic DOM widgets/controllers at **`L1`**, and thin wrappers upward through **`L2 → L3 → L4 → L5`** (`A`/`R`/`RN`). Never build Angular-only or Explorer-only monoliths when logic or rendering belongs at `L0`/`L1`.
 >
+> **True Lift-and-Shift Only (Zero Parallel Clones):** Never ship a simplified second implementation in `packages/UI/*` alongside an existing Angular or `MJCoreEntities` engine. No new `L0`/`L1` engine or DOM controller may merge unless every existing Angular/host consumer mounts or delegates to it and **deletes its old duplicated code in the same PR**. See [§8a Consumer Adoption & True Lift-and-Shift Verification](#8a-consumer-adoption--true-lift-and-shift-verification).
+>
 > **Boundary 1:** nothing at L0–L1 may depend on `@memberjunction/core*` or `core-entities`; nothing below L4 may import `@angular/router` or any Explorer package. **Boundary 2:** nothing at L4 may contain domain logic or presentation a widget should own.
 >
 > Layers talk **downward with props / `@Input()`** and **upward with events / `@Output()`**, using the canonical `L0` `MJCancellableEventArgs` (`Before*` / `After*`) cancelable event contract. Enforce it with `mj standards check` ([`@memberjunction/standards`](../packages/Standards/README.md)) via `"mjUILayer"` and optional per-subpath `"mjUILayerExports"`. See the [UI Layer Migration Table](../plans/archive/UI_LAYER_MIGRATION_TABLE.md) for the audited mapping of all 128 MJ packages.
@@ -481,13 +483,17 @@ postdates the repo's `StandardsVersion` is reported as available and does not ru
 lets MJ ship new standards continuously without a repo on an older version waking up to a red
 build it did not ask for.
 
-**In this repo every `packages/Angular/**` and `packages/UI/**` package is declared and passing** — 128 packages audited and migrated across `packages/` (see [UI Layer Migration Table](../plans/archive/UI_LAYER_MIGRATION_TABLE.md)). Once a tree is clean, **lock it**:
+**In this repo every `packages/Angular/**` and `packages/UI/**` package is declared and passing** — 128 packages audited and migrated across `packages/` (see [UI Layer Migration Table](../plans/archive/UI_LAYER_MIGRATION_TABLE.md)). Once a tree is clean, **lock it** and enforce consumer adoption:
 
 ```jsonc
 "ui-layers": {
   "Severity": "error",
   "Roots": ["packages"],
-  "Options": { "requireDeclaredIn": ["packages/Angular"] }
+  "Options": {
+    "requireDeclaredIn": ["packages/Angular", "packages/UI"],
+    "requireConsumerIn": ["packages/UI"],
+    "requireControllerConsumerIn": ["packages/Angular"]
+  }
 }
 ```
 
@@ -495,6 +501,22 @@ Inside a locked subtree, "no `mjUILayer` field" is a **failure**, not a skip; ev
 still a skip so the rest of the repo can keep adopting. Without this, the way drift returns is not
 an edit to an existing package — it is a **new package that never opts in**, and from the outside
 "undeclared" is indistinguishable from "compliant". That is exactly MJ's own configuration.
+
+### 8a. Consumer Adoption & True Lift-and-Shift Verification
+
+Layer-purity checks alone cannot catch **parallel clones** — a second, simplified `L0`/`L1` engine or DOM controller written in `packages/UI/*` while Angular (`packages/Angular/**`) or `@memberjunction/core-entities` continues running the real production implementation untouched. Parallel clones immediately diverge on schema, formulas, permissions, and UX.
+
+Every UI push-down PR **MUST** satisfy all four requirements before merge:
+
+1. **True Lift-and-Shift Only (Zero Parallel Clones):** No new `L0`/`L1` engine, utility, or `*Controller` class in `packages/UI/*` may ship unless every existing Angular/host consumer imports, mounts, or delegates to it and **deletes its old duplicated code in the same PR**.
+   - **Automated CI enforcement (`ui-layers`):** When `requireConsumerIn` (e.g. `["packages/UI"]`) is enabled in `.mj-standards.json`, every bare `L0`/`L1` package in that subtree must be depended on by at least one other workspace package. When `requireControllerConsumerIn` (e.g. `["packages/Angular"]`) is also set, every exported `export class <Name>Controller` in an `L1` subpath must be imported by at least one non-test source file in a consuming package under that prefix (unless explicitly justified with `// mj-ui-layers-allow: <reason>`).
+   - **Check `MJCoreEntities` first:** Before writing a new `L0` model/engine, verify whether a headless production engine already exists in `packages/MJCoreEntities` (e.g., `SpreadsheetEngine`, `SlideDeckEngine`, `DocumentLiveBlockEngine`, `BrandKitEngine`). Lift the real engine out behind a narrow host interface rather than re-implementing a subset.
+2. **Mandatory Production Payload Round-Trip Tests:** Every lifted `L0` parser, serializer, evaluator, or diff engine **MUST** include tests that load and round-trip real serialized payloads emitted by the production `MJCoreEntities` / server engines — never exclusively hand-authored fixture schemas.
+3. **Mandatory Cross-Vendor Lift-and-Shift Audit:** Before approving any UI push-down PR, run an independent lift-and-shift audit verifying:
+   - `git diff --stat` / `--numstat` deletion parity in the Angular/host consumer(s) — reporting **moved LOC**, **deleted LOC**, and **newly written LOC** separately (and separating production LOC from test LOC).
+   - Every lifted engine's existing unit test suite moved with it and continues passing unmodified.
+   - Zero unmounted `*Controller` shells or simplified parallel engines remain in the diff.
+4. **Incremental Vertical Slices:** If an existing Angular component is too large to replace in one PR, lift pure `L0` engines/utilities first (deleting the old copies in Angular in that PR), and defer the `L1` `*Controller` until a dedicated vertical-slice PR mounts it in Angular and deletes the duplicated Angular view logic in the same PR.
 
 An app repo can also express the boundary as a unit test — see
 `bizapps-accounting`'s `transfer-pending-purity.test.ts` for that idiom. Either is

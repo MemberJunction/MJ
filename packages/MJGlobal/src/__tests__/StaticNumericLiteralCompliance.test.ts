@@ -302,7 +302,6 @@ const UNDOCUMENTED_STATIC_NUMERIC_BASELINE: Record<string, number> = {
     'Angular/Generic/media-player/src/lib/storage-media-player/storage-media-player.component.ts': 1,
     'Angular/Generic/task-graph-editor/src/lib/debug-variables.ts': 2,
     'Angular/Generic/task-graph-editor/src/lib/pane-split.ts': 1,
-    'Angular/Generic/whiteboard/src/lib/whiteboard-state.ts': 2,
     'CodeGenLib/src/Manifest/GenerateClassRegistrationsManifest.ts': 1,
     'Communication/engine/src/CalendarEventLinks.ts': 1,
     'ContentPipeline/engine/src/ArtifactGraphIndexer.ts': 1,

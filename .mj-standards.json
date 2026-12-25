@@ -9,6 +9,13 @@
       ],
       "Options": {
         "requireDeclaredIn": [
+          "packages/Angular",
+          "packages/UI"
+        ],
+        "requireConsumerIn": [
+          "packages/UI"
+        ],
+        "requireControllerConsumerIn": [
           "packages/Angular"
         ]
       }

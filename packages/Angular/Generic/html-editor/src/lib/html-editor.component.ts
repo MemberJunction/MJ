@@ -15,8 +15,8 @@ import {
     inject,
 } from '@angular/core';
 import { ControlValueAccessor, NG_VALUE_ACCESSOR } from '@angular/forms';
-import { ZERO_WIDTH_SPACE_PATTERN } from './engine/constants';
-import { HtmlEditorEngine } from './engine/editor';
+import { ZERO_WIDTH_SPACE_PATTERN } from '@memberjunction/html-editor-core';
+import { HtmlEditorEngine } from '@memberjunction/html-editor-core/dom';
 import {
     AfterPasteEventArgs,
     BeforePasteEventArgs,

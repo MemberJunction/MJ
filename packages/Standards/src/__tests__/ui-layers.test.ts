@@ -624,3 +624,225 @@ describe('ui-layers downward-only dependency direction', () => {
         expect(result.Violations).toHaveLength(0);
     });
 });
+
+describe('ui-layers True Lift-and-Shift consumer adoption (requireConsumerIn / requireControllerConsumerIn)', () => {
+    it('flags an unconsumed bare L0 package under requireConsumerIn', async () => {
+        writeMultiEntryPackage(
+            'UI/orphan-core',
+            {
+                name: '@memberjunction/orphan-core',
+                mjUILayer: 'L0',
+            },
+            { 'src/index.ts': 'export const value = 1;' },
+        );
+        const result = await run({ requireConsumerIn: ['packages/UI'] });
+        expect(result.Violations).toHaveLength(1);
+        expect(result.Violations[0].Message).toContain('zero workspace consumers');
+    });
+
+    it('passes a consumed bare L0 package under requireConsumerIn', async () => {
+        writeMultiEntryPackage(
+            'UI/used-core',
+            {
+                name: '@memberjunction/used-core',
+                mjUILayer: 'L0',
+            },
+            { 'src/index.ts': 'export const value = 1;' },
+        );
+        writeMultiEntryPackage(
+            'Angular/used-ng',
+            {
+                name: '@memberjunction/ng-used',
+                mjUILayer: 'L1A',
+                dependencies: { '@memberjunction/used-core': 'workspace:*' },
+            },
+            { 'src/index.ts': `import { value } from '@memberjunction/used-core';\nexport const x = value;` },
+        );
+        const result = await run({
+            requireConsumerIn: ['packages/UI'],
+            requireControllerConsumerIn: ['packages/Angular'],
+        });
+        expect(result.Violations).toHaveLength(0);
+    });
+
+    it('flags an unmounted L1 Controller class even when the package is imported for other utilities', async () => {
+        writeMultiEntryPackage(
+            'UI/parallel-core',
+            {
+                name: '@memberjunction/parallel-core',
+                mjUILayer: 'L0',
+                mjUILayerExports: { '.': 'L0', './dom': 'L1' },
+                exports: {
+                    '.': './dist/index.js',
+                    './dom': './dist/dom/index.js',
+                },
+            },
+            {
+                'src/index.ts': 'export const helper = () => 1;',
+                'src/dom/index.ts': `export { MJParallelController } from './parallel.controller.js';`,
+                'src/dom/parallel.controller.ts': 'export class MJParallelController {}',
+            },
+        );
+        writeMultiEntryPackage(
+            'Angular/parallel-ng',
+            {
+                name: '@memberjunction/ng-parallel',
+                mjUILayer: 'L1A',
+                dependencies: { '@memberjunction/parallel-core': 'workspace:*' },
+            },
+            {
+                'src/index.ts': `import { helper } from '@memberjunction/parallel-core';\nexport const v = helper();`,
+            },
+        );
+        const result = await run({
+            requireConsumerIn: ['packages/UI'],
+            requireControllerConsumerIn: ['packages/Angular'],
+        });
+        expect(result.Violations).toHaveLength(1);
+        expect(result.Violations[0].Message).toContain('MJParallelController');
+        expect(result.Violations[0].Message).toContain('zero non-test runtime consumers');
+    });
+
+    it('detects abstract, deferred-export, and const-assigned L1 controllers and rejects type-only/re-export/facade-alias bypasses', async () => {
+        writeMultiEntryPackage(
+            'UI/tricky-core',
+            {
+                name: '@memberjunction/tricky-core',
+                mjUILayer: 'L0',
+                mjUILayerExports: { '.': 'L0', './dom': 'L1' },
+                exports: {
+                    '.': './dist/index.js',
+                    './dom': './dist/dom/index.js',
+                },
+            },
+            {
+                'src/index.ts': 'export const ok = true;',
+                'src/dom/index.ts': 'export * from "./controllers.js";',
+                'src/dom/controllers.ts': [
+                    'export abstract class BaseWidgetController {}',
+                    'export class ConcreteWidgetController extends BaseWidgetController {}',
+                    'export abstract class OrphanAbstractController {}',
+                    'class DeferredExportController {}',
+                    'export { DeferredExportController };',
+                    'export const AssignedClassController = class {};',
+                ].join('\n'),
+            },
+        );
+        writeMultiEntryPackage(
+            'Angular/tricky-ng',
+            {
+                name: '@memberjunction/ng-tricky',
+                mjUILayer: 'L1A',
+                dependencies: { '@memberjunction/tricky-core': 'workspace:*' },
+            },
+            {
+                'src/index.ts': [
+                    `import type { OrphanAbstractController } from '@memberjunction/tricky-core/dom';`,
+                    `import { type DeferredExportController } from '@memberjunction/tricky-core/dom';`,
+                    `export { AssignedClassController } from '@memberjunction/tricky-core/dom';`,
+                    `import { ConcreteWidgetController as CoreConcrete } from '@memberjunction/tricky-core/dom';`,
+                    `export const ConcreteWidgetController = CoreConcrete;`,
+                    `export type KeepUnused = OrphanAbstractController | DeferredExportController;`,
+                ].join('\n'),
+            },
+        );
+        const result = await run({
+            requireConsumerIn: ['packages/UI'],
+            requireControllerConsumerIn: ['packages/Angular'],
+        });
+        const flagged = result.Violations.map((v) => v.Message);
+        // BaseWidgetController is an abstract base extended by ConcreteWidgetController in the same package -> NOT flagged
+        expect(flagged.some((m) => m.includes('BaseWidgetController'))).toBe(false);
+        // All 4 bypass attempts MUST be flagged
+        expect(flagged.some((m) => m.includes('ConcreteWidgetController'))).toBe(true);
+        expect(flagged.some((m) => m.includes('OrphanAbstractController'))).toBe(true);
+        expect(flagged.some((m) => m.includes('DeferredExportController'))).toBe(true);
+        expect(flagged.some((m) => m.includes('AssignedClassController'))).toBe(true);
+    });
+
+    it('flags a manifest-only package dependency with zero source imports and honors requireControllerConsumerIn without requireConsumerIn', async () => {
+        writeMultiEntryPackage(
+            'UI/manifest-only-core',
+            {
+                name: '@memberjunction/manifest-only-core',
+                mjUILayer: 'L0',
+                mjUILayerExports: { '.': 'L0', './dom': 'L1' },
+                exports: { '.': './dist/index.js', './dom': './dist/dom/index.js' },
+            },
+            {
+                'src/index.ts': 'export const ok = true;',
+                'src/dom/index.ts': 'export class MJGhostController {}',
+            },
+        );
+        writeMultiEntryPackage(
+            'Angular/manifest-only-ng',
+            {
+                name: '@memberjunction/ng-manifest-only',
+                mjUILayer: 'L1A',
+                dependencies: { '@memberjunction/manifest-only-core': 'workspace:*' },
+            },
+            { 'src/index.ts': 'export const unused = 1;' },
+        );
+
+        const pkgResult = await run({ requireConsumerIn: ['packages/UI'] });
+        expect(pkgResult.Violations).toHaveLength(1);
+        expect(pkgResult.Violations[0].Message).toContain('zero non-test source files');
+
+        const ctrlOnlyResult = await run({ requireControllerConsumerIn: ['packages/Angular'] });
+        expect(ctrlOnlyResult.Violations).toHaveLength(1);
+        expect(ctrlOnlyResult.Violations[0].Message).toContain('MJGhostController');
+    });
+
+    it('passes when the L1 Controller class is instantiated by an Angular consumer or explicitly excused', async () => {
+        writeMultiEntryPackage(
+            'UI/mounted-core',
+            {
+                name: '@memberjunction/mounted-core',
+                mjUILayer: 'L0',
+                mjUILayerExports: { '.': 'L0', './dom': 'L1' },
+                exports: {
+                    '.': './dist/index.js',
+                    './dom': './dist/dom/index.js',
+                },
+            },
+            {
+                'src/index.ts': 'export const ok = true;',
+                'src/dom/index.ts': `export { MJMountedController, MJExcusedController } from './mounted.controller.js';`,
+                'src/dom/mounted.controller.ts': [
+                    'export class MJMountedController {}',
+                    '// mj-ui-layers-allow: preview harness only',
+                    'export class MJExcusedController {}',
+                ].join('\n'),
+            },
+        );
+        writeMultiEntryPackage(
+            'Angular/mounted-ng',
+            {
+                name: '@memberjunction/ng-mounted',
+                mjUILayer: 'L1A',
+                dependencies: { '@memberjunction/mounted-core': 'workspace:*' },
+            },
+            {
+                'src/index.ts': `import { MJMountedController } from '@memberjunction/mounted-core/dom';\nexport function mount() { return new MJMountedController(); }`,
+            },
+        );
+        const result = await run({
+            requireConsumerIn: ['packages/UI'],
+            requireControllerConsumerIn: ['packages/Angular'],
+        });
+        expect(result.Violations).toHaveLength(0);
+    });
+
+    it('does not flag framework-specific non-L0/L1 packages (e.g. L2S) under requireConsumerIn', async () => {
+        writeMultiEntryPackage(
+            'UI/forms-svelte',
+            {
+                name: '@memberjunction/forms-svelte',
+                mjUILayer: 'L2S',
+            },
+            { 'src/index.ts': 'export const s = 1;' },
+        );
+        const result = await run({ requireConsumerIn: ['packages/UI'] });
+        expect(result.Violations).toHaveLength(0);
+    });
+});

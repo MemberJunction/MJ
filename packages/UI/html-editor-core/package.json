@@ -1,0 +1,60 @@
+{
+  "name": "@memberjunction/html-editor-core",
+  "version": "6.3.0-edge.7",
+  "description": "Pure L0/L1 framework-free, MJ-free DOM-native WYSIWYG HTML editor core: toolbar configuration, URI sanitization, document editing engine, paste cleaning, and semantic HTML diff.",
+  "type": "module",
+  "mjUILayer": "L0",
+  "mjUILayerExports": {
+    ".": "L0",
+    "./dom": "L1"
+  },
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "/dist",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./dom": {
+      "types": "./dist/dom/index.d.ts",
+      "default": "./dist/dom/index.js"
+    }
+  },
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "pnpm run clean && tsc && tsc -p tsconfig.dom.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit && tsc --noEmit -p tsconfig.dom.json"
+  },
+  "keywords": [
+    "memberjunction",
+    "html-editor",
+    "wysiwyg",
+    "contenteditable",
+    "editor",
+    "email",
+    "L0",
+    "L1"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "dompurify": "^3.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.11",
+    "jsdom": "^26.1.0",
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}
