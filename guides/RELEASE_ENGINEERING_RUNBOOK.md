@@ -526,8 +526,95 @@ when arming it), and `.github/workflows/publish.yml` documents the `ESTATE_CERT_
 
 ---
 
+## Canonical per-repo release contract (`mj-release.json` / `mj-app.json`)
+
+Every repository participating in a release — **Core MJ**, **MemberJunction BizApps**, and any
+**external third-party Open App** — declares its release automation contract in one schema-validated
+file conforming to [`schemas/mj-release.schema.json`](../schemas/mj-release.schema.json):
+
+- **Core MJ & tool repos:** root [`mj-release.json`](../mj-release.json) (declaring `versionSource: "packages/MJCore/package.json"`).
+- **Open Apps (BizApps and third-party apps):** an embedded `"release"` block in `mj-app.json`
+  (conforming to `$defs.embeddedRelease`, automatically inheriting `appName`, `schema`,
+  and `repoType: "open-app"` from `mj-app.json`, with `topoDependencies` defaulting to `[]`) or a self-contained standalone root `mj-release.json`.
+- **Canonical slug namespace:** `appName` and `topoDependencies` use lowercase slugs matching
+  `estate-certify` (`core-mj`, `mj-bizapps-common`, `acme-crm`). SQL `schema` identifiers are
+  capped at 63 characters for PostgreSQL portability.
+- **TypeScript validator & CI guard:** exported from `@memberjunction/open-app-engine`
+  (`MjReleaseContractSchema`, `ValidateReleaseContractObject`, `ResolveRepoReleaseContract`),
+  plus `pnpm run check:release-contract` (wired into `pnpm run check:guards`).
+- **Default dry-run latch:** `publish.dryRunOnly` defaults to `true` and
+  `publish.hitlPolicy.lts` is always `"github-issue"`. This latch is consumed by the SWF
+  `build-engineer` dry-run orchestrator; wiring GitHub's `publish.yml` directly to enforce
+  `dryRunOnly` is a separate follow-up after dry-run rehearsal sign-off.
+
+### Deterministic metadata-sync seed generation (`mj release metadata-migration`)
+
+Inside the Core MJ monorepo, invoke the workspace CLI via `node packages/MJCLI/bin/run.js` (never a
+global `mj` binary that lags `next`):
+
+```bash
+# Preview plan, holdback discovery, and target schema with zero side effects
+node packages/MJCLI/bin/run.js release metadata-migration --dry-run --json
+
+# Generate consolidated Metadata_Sync migration, convert PG counterpart, verify zero CodeGen drift
+node packages/MJCLI/bin/run.js release metadata-migration --dir . --holdback-unreleased --check-codegen-drift --json
+
+# Direct Open App SQL-logged push with native SQL-lexical --app-schema rewriting (--log-sql forces migration logging)
+pnpm exec mj sync push --dir metadata --ci --log-sql --app-schema __mj_BizAppsCommon --format json
+pnpm exec mj sync push --dir metadata --ci --log-sql --auto-app-schema --format json
+```
+
+Key guarantees:
+- **Fresh-DB guard & crash-recoverable holdback:** Before moving any files or running `mj migrate`,
+  the runner verifies `<appSchema>.flyway_schema_history` has zero applied migrations (unless
+  `--allow-nonfresh-db` is explicitly set) and fails closed if an unfinished crash journal exists
+  under `.mj-release/holdback/` (recoverable via `--recover-holdback`). Only newly added-since-tag
+  (`git diff --relative --no-renames --diff-filter=A`) or untracked `*__Metadata_Sync*.sql` files
+  are held aside using `metadataSync.tagPattern` (default `v*`). `--initial-release` is refused if
+  any git tag already exists. `SIGINT`/`SIGTERM`/`SIGHUP` handlers are registered before moving
+  files, journal paths are printed to stderr first, backups are never deleted if any restore fails,
+  and default mode restores held-back files with `RequiresAction: true` and `git rm` / `rm` guidance.
+- **SQL-lexical placeholder rewriting & verification:** With `--app-schema` / `schemaPlaceholders`
+  active, `SqlLoggingSessionImpl` emits `-- mj-app-schema: <schema>` and rewrites core references
+  to `${mjSchema}` and app references to `${flyway:defaultSchema}` outside single-quoted strings,
+  comments, and non-qualifier identifiers while scanning PostgreSQL `$$...$$` code bodies. Split
+  files receive distinct ascending Flyway timestamps (`+1 min` per part).
+- **PG parity & zero-drift check:** Runs `mj migrate convert --split` (inline `mj-sync` conversion;
+  opt into `--bake-codegen` only with `--pg-env-file <path>`) and compares SHA-256 git working-tree
+  snapshots before and after `mj codegen` (failing closed outside git or on any file drift, rolling
+  back partial SQL and PG outputs).
+
+### Release Fortress immutable manifest, `verify-publish`, `MJ Bench v1.1`, & SWF `build-engineer` dry-run loop
+
+End-to-end release certification binds every repo in topological order before publish:
+
+1. **Per-repo preparation (dry-run safe):** `SWF build-engineer` reads each repository's
+   `mj-release.json` / `mj-app.json` `"release"` block in `topoDependencies` order, runs
+   `release metadata-migration --dry-run --json` (or live against a throwaway DB on a `release/*`
+   prep branch), and enforces `publish.dryRunOnly` + `hitlPolicy`.
+2. **Estate certification & immutable `release-manifest.json`:** `mj test estate-certify`
+   produces both the SHA-bound `release-cert-receipt.json` and immutable `release-manifest.json`
+   (pinning every layer's 40-hex `GitSha`, `PackageVersion`, `SuiteNames`, dialects, AI
+   configurations, and attributed coverage waivers with a coverage ratchet).
+3. **`MJ Bench v1.1` release gate:** When `certification.testSuites.mjBench` is `true` (Core
+   MJ), `mj test bench` calibration and regression comparison run as part of the release gate
+   (`.github/workflows/mj-bench-release-gate.yml`).
+4. **Publish-time lock (`verify-publish`):** Before any publish workflow promotes packages, run:
+   ```bash
+   node packages/MJCLI/bin/run.js test estate-certify verify-publish \
+     --manifest ./release-manifest.json \
+     --receipt ./release-cert-receipt.json \
+     --targets ./publish-targets.json
+   ```
+   `verify-publish` fails closed on any SHA/version drift, receipt tampering, or non-passing
+   certification status. While `publish.dryRunOnly: true`, `SWF build-engineer` stops after
+   `verify-publish` and opens a review summary for maintainers without invoking `npm publish`.
+
+---
+
 ## Related Guides & Package References
 
+- [Release Metadata Migrations Guide](RELEASE_METADATA_MIGRATIONS_GUIDE.md) — Canonical release contract, `mj release metadata-migration`, and Open App `--app-schema` SQL rewriting
 - [Turbo Remote Cache Guide](TURBO_REMOTE_CACHE_GUIDE.md) — Remote build cache accelerating CI and publish workflows
 - [Dependency Security Guide](DEPENDENCY_SECURITY_GUIDE.md) — Renovate automation, pinning tiers, and security triage
 - [Open App CI/CD & GitHub Rulesets Guide](OPEN_APP_CI_CD_AND_RULESETS_GUIDE.md) — Rulesets, required status checks, and release workflows for Open Apps

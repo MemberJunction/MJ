@@ -199,6 +199,42 @@
     "preRemove": "node scripts/pre-remove.js"
   },
 
+  // ── Release contract (OPTIONAL) ─────────────────────────────────────────────
+  // Canonical per-repo release configuration (also supported as standalone mj-release.json).
+  // Works for Core MJ, MemberJunction BizApps, and any external third-party Open App.
+  "release": {
+    "schemaVersion": "1.0",
+    "repoType": "open-app",
+    "metadataSync": {
+      "enabled": true,
+      "includedDirs": ["metadata"],
+      "excludedOptionalDirs": ["metadata-optional/integration-test"],
+      "holdbackUnreleasedGlob": "migrations/V*__Metadata_Sync*.sql",
+      "migrationsDir": "migrations",
+      "pgMigrationsDir": "migrations-pg",
+      "pgConvert": true,
+      "verifyCodeGenNoDrift": true
+    },
+    "certification": {
+      "enabled": true,
+      "worldManifestPath": "world-manifest.acme-crm.json",
+      "testSuites": {
+        "deterministic": "acme-crm-integration"
+      }
+    },
+    "publish": {
+      "strategy": "changesets-npm",
+      "dryRunOnly": true,
+      "credentialRef": "NPM_OIDC_TRUSTED_PUBLISHER",
+      "hitlPolicy": { "edge": "pr-approval", "lts": "github-issue" }
+    },
+    "backport": {
+      "enabled": false,
+      "ltsBranches": []
+    },
+    "runbookPath": "docs/RELEASE_RUNBOOK.md"
+  },
+
   // ── Discovery (OPTIONAL — MJ Central) ───────────────────────────────────────
   "categories": ["CRM", "Sales"],                          // OPTIONAL — max 5
   "tags": ["contacts", "deals", "pipeline"]                // OPTIONAL — max 20, lowercase + hyphens

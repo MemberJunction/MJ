@@ -151,6 +151,10 @@ export const DOMAIN_PROFILES: Readonly<Record<string, DomainProfile>> = {
     Summary: 'List, show, diff, validate, and evaluate versioned scoring rubrics.',
     Runtime: { class: 'moderate', typicalSeconds: 20, note: 'validate is instant; evaluate invokes the configured evaluator' },
   },
+  release: {
+    Summary: 'Deterministic release preparation driven by mj-release.json / mj-app.json (metadata-migration generation and validation).',
+    Runtime: { class: 'variable', typicalSeconds: 60, note: '--dry-run is instant; live generation runs migrate, sync push, and optional PG convert/codegen checks' },
+  },
   'sql-audit': {
     Summary: 'Audit SQL objects for drift against the metadata.',
     Runtime: { class: 'moderate', typicalSeconds: 45, note: 'scales with object count' },

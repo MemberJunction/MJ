@@ -186,3 +186,43 @@ export type {
     MissingForeignKeyIndex,
     ForeignKeyIndexScanResult,
 } from './scaffold/app-scaffolder.js';
+
+// Canonical per-repository release contract (mj-release.json / mj-app.json "release" block)
+export {
+    RELEASE_CONTRACT_FILE_NAME,
+    RELEASE_CONTRACT_SCHEMA_VERSION,
+    MIN_SPLIT_MAX_LINES,
+    MAX_SQL_SCHEMA_LENGTH,
+    RELEASE_REPO_SLUG_REGEX,
+    RELEASE_SQL_SCHEMA_REGEX,
+    RELEASE_GIT_TAG_PATTERN_REGEX,
+    RELEASE_REPO_TYPES,
+    RELEASE_PUBLISH_STRATEGIES,
+    RELEASE_EDGE_HITL_MODES,
+    RELEASE_BACKPORT_CATEGORIES,
+    IsSafeRelativeContractPath,
+    MjReleaseMetadataSyncSchema,
+    MjReleaseTestSuitesSchema,
+    MjReleaseCertificationSchema,
+    MjReleaseHitlPolicySchema,
+    MjReleasePublishSchema,
+    MjReleaseBackportSchema,
+    MjReleaseContractSchema,
+    MjReleaseContractEmbeddedSchema,
+    ValidateReleaseContractObject,
+    ParseAndValidateReleaseContract,
+    LoadReleaseContractFromFile,
+    ResolveRepoReleaseContract,
+} from './release/release-contract.js';
+export type {
+    MjReleaseContract,
+    MjReleaseContractEmbedded,
+    MjReleaseRepoType,
+    MjReleasePublishStrategy,
+    MjReleaseMetadataSyncConfig,
+    MjReleaseCertificationConfig,
+    MjReleasePublishConfig,
+    MjReleaseBackportConfig,
+    ReleaseContractSourceKind,
+    ReleaseContractValidationResult,
+} from './release/release-contract.js';

@@ -360,6 +360,10 @@ export const MjAppManifestSchema = z.object({
     // Pages served before sign-in
     publicPages: z.array(publicPageEntrySchema).optional(),
 
+    // Release contract (validated leniently at install time so future release schema versions never block `mj app install`;
+    // release tooling and CI validate this block strictly via ResolveRepoReleaseContract / MjReleaseContractSchema)
+    release: z.record(z.string(), z.unknown()).optional(),
+
     // Discovery (MJ Central)
     categories: z.array(z.string()).max(5).optional(),
     tags: z.array(z.string().regex(tagRegex, 'Tags must be lowercase alphanumeric + hyphens, max 50 chars')).max(20).optional(),

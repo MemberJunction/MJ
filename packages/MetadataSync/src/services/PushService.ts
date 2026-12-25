@@ -37,7 +37,7 @@ import { RecordStartLine } from '../lib/json-record-lines';
 import { EnvDisplayMask, EnvSourceLabel, ENV_HIDDEN_VALUE, MaskedError } from '../lib/env-display';
 import { EnvSqlLog, AddSkippedOptionalEnvField } from '../lib/env-sql-redactor';
 import { ComposeStatementTransforms, LookupSqlLog } from '../lib/lookup-sql';
-import { ResolveSchemaPlaceholders } from '../lib/schema-placeholders';
+import { ResolveSchemaPlaceholders, ValidateSqlSchemaIdentifier } from '../lib/schema-placeholders';
 import { DatabaseNaturalKeyReader, NaturalKeyConflictMessage, NaturalKeyPreflight, UniqueKeyColumns } from '../lib/natural-key-preflight';
 import { CreatedRecordKeyFields, IsKeyReference, KeyFieldValue } from '../lib/created-record-key';
 import {
@@ -82,6 +82,16 @@ export interface PushOptions {
   deleteDbOnly?: boolean; // Delete database-only records that reference records being deleted
   incremental?: boolean;  // Skip files whose checksum hasn't changed since last push
   allowBulkDelete?: boolean; // Allow authoritative collection to exceed maxImpliedDeletePercent
+  /** Open App database schema name for migration SQL logging (rewrites core __mj -> ${mjSchema} and app schema -> ${flyway:defaultSchema}). */
+  appSchema?: string;
+  /** Auto-discover the Open App schema from mj-release.json or mj-app.json when no explicit schema placeholder rule is configured. */
+  autoAppSchema?: boolean;
+  /** Override core MJ SQL schema name (defaults to mj.config.cjs coreSchema or "__mj") */
+  coreSchema?: string;
+  /** Force SQL migration logging on for this push even when .mj-sync.json omits sqlLogging.enabled / formatAsMigration. */
+  forceSqlLogging?: boolean;
+  /** Override output directory for captured SQL logs (absolute or relative to sync root). */
+  sqlLogOutputDir?: string;
 }
 
 /**
@@ -487,7 +497,18 @@ export class PushService {
       callbacks?.onLog?.(`SQL logging config: ${JSON.stringify(this.syncConfig?.sqlLogging)}`);
     }
     
-    const sqlLogger = new SQLLogger(this.syncConfig);
+    const effectiveSyncConfig: SyncConfig | null = options.forceSqlLogging
+      ? {
+          ...(this.syncConfig ?? { version: '1.0.0' }),
+          sqlLogging: {
+            ...this.syncConfig?.sqlLogging,
+            enabled: true,
+            formatAsMigration: true,
+            ...(options.sqlLogOutputDir ? { outputDirectory: options.sqlLogOutputDir } : {}),
+          },
+        }
+      : this.syncConfig;
+    const sqlLogger = new SQLLogger(effectiveSyncConfig);
     // The push transaction lives on the same provider every atomic save runs on.
     const transactionManager = new TransactionManager(sqlLogger, this.hostProvider());
     
@@ -640,6 +661,21 @@ export class PushService {
     syncRootDir: string,
     callbacks?: PushCallbacks
   ): Promise<SqlLoggingSession | null> {
+    if (options.coreSchema && !options.dryRun) {
+      ValidateSqlSchemaIdentifier(options.coreSchema, '--core-schema');
+    }
+    if ((options.appSchema || options.autoAppSchema) && !options.dryRun) {
+      if (options.appSchema) {
+        ValidateSqlSchemaIdentifier(options.appSchema, '--app-schema');
+      }
+      const formatAsMigration = options.forceSqlLogging === true || this.syncConfig?.sqlLogging?.formatAsMigration === true;
+      if (!sqlLogger.enabled || !formatAsMigration) {
+        const flagName = options.appSchema ? '--app-schema' : '--auto-app-schema';
+        throw new Error(
+          `${flagName} requires migration SQL logging to be enabled. Pass --log-sql (or configure sqlLogging.enabled: true and sqlLogging.formatAsMigration: true in .mj-sync.json).`,
+        );
+      }
+    }
     let sqlLoggingSession: SqlLoggingSession | null = null;
     if (sqlLogger.enabled && !options.dryRun) {
       const provider = Metadata.Provider as GenericDatabaseProvider; // global-provider-ok: metadata sync operates on the configured provider only
@@ -653,12 +689,16 @@ export class PushService {
       if (provider && typeof provider.CreateSqlLogger === 'function') {
         // Generate filename with timestamp
         const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-        const filename = this.syncConfig?.sqlLogging?.formatAsMigration
+        const effectiveFormatAsMigration = options.forceSqlLogging === true || this.syncConfig?.sqlLogging?.formatAsMigration === true;
+        const filename = effectiveFormatAsMigration
           ? `MetadataSync_Push_${timestamp}.sql`
           : `push_${timestamp}.sql`;
 
-        // The SQL log folder is relative to the sync root
-        const outputDir = path.join(syncRootDir, this.syncConfig?.sqlLogging?.outputDirectory || './sql-log-push');
+        // Allow absolute --sql-log-dir (e.g. os.tmpdir()) or path relative to sync root
+        const configuredOutputDir = options.sqlLogOutputDir || this.syncConfig?.sqlLogging?.outputDirectory || './sql-log-push';
+        const outputDir = path.isAbsolute(configuredOutputDir)
+          ? configuredOutputDir
+          : path.join(syncRootDir, configuredOutputDir);
         const filepath = path.join(outputDir, filename);
 
         // Ensure the directory exists
@@ -668,16 +708,22 @@ export class PushService {
         this.sqlLogFilePath = filepath;
         this.envSqlLog = new EnvSqlLog(this.syncEngine);
         this.lookupSqlLog = new LookupSqlLog(this.syncEngine);
-        const schemaPlaceholders = ResolveSchemaPlaceholders(this.syncConfig, configManager.GetMJConfig());
+        const mjConfig = configManager.GetMJConfig();
+        const schemaPlaceholders = ResolveSchemaPlaceholders(this.syncConfig, mjConfig, {
+          AppSchema: options.appSchema,
+          AutoAppSchema: options.autoAppSchema,
+          SearchDir: syncRootDir,
+          CoreSchema: options.coreSchema ?? mjConfig?.coreSchema,
+        });
         const logFilter = ResolveSqlLogFilter(this.syncConfig?.sqlLogging);
         sqlLoggingSession = await provider.CreateSqlLogger(filepath, {
           // Env values are left out first, then lookup IDs become subqueries; the logger's schema
           // placeholder rewrite runs after both, so the subqueries' schema names become placeholders.
           TransformStatement: ComposeStatementTransforms(this.envSqlLog.Redactor.Transform, this.lookupSqlLog.Rewriter.Transform),
-          formatAsMigration: this.syncConfig?.sqlLogging?.formatAsMigration || false,
+          formatAsMigration: effectiveFormatAsMigration,
           schemaPlaceholders,
           // Escaping is tied to migration output, never to whether placeholder rules exist
-          escapeFlywaySyntax: this.syncConfig?.sqlLogging?.formatAsMigration === true || this.syncConfig?.sqlLogging?.escapeFlywaySyntax === true,
+          escapeFlywaySyntax: effectiveFormatAsMigration || this.syncConfig?.sqlLogging?.escapeFlywaySyntax === true,
           description: 'MetadataSync push operation',
           statementTypes: "mutations",
           prettyPrint: true,

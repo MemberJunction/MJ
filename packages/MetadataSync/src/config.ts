@@ -170,6 +170,12 @@ export interface SyncConfig {
      */
     schemaPlaceholders?: SqlSchemaPlaceholder[];
     /**
+     * Open App database schema name for migration-formatted SQL logs (e.g. `__mj_BizAppsCommon` or `acme_crm`).
+     * When set and distinct from core (`__mj`), rewrites core references to `${mjSchema}` and app references
+     * to `${flyway:defaultSchema}`. Overridden by CLI `--app-schema`.
+     */
+    appSchema?: string;
+    /**
      * Escape `${...}` inside captured string data so Flyway does not read it as a placeholder.
      * Always on with `formatAsMigration`; set this to escape a plain log too. Defaults to false.
      */
