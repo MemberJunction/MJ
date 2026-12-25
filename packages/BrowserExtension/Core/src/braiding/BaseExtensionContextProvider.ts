@@ -448,6 +448,30 @@ export class ExtensionContextProviderRegistry extends BaseSingleton<ExtensionCon
     }
 
     /**
+     * Returns an explicitly registered provider instance by `ProviderKey` (if registered via
+     * {@link RegisterProvider}), without instantiating new ClassFactory instances.
+     */
+    public GetExplicitlyRegisteredProvider(
+        providerKey: string
+    ): BaseExtensionContextProvider | undefined {
+        const normalized = providerKey.trim();
+        if (!normalized) {
+            return undefined;
+        }
+        const direct = this.providersByKey.get(normalized);
+        if (direct) {
+            return direct;
+        }
+        const lower = normalized.toLowerCase();
+        for (const [key, provider] of this.providersByKey.entries()) {
+            if (key.toLowerCase() === lower) {
+                return provider;
+            }
+        }
+        return undefined;
+    }
+
+    /**
      * Clears explicitly registered provider instances (primarily for test isolation).
      */
     public ClearRegisteredProviders(): void {
@@ -535,6 +559,9 @@ export class ExtensionContextProviderRegistry extends BaseSingleton<ExtensionCon
     /**
      * Builds the merged Stage 1 rules, Stage 2 cross-app facets, playbooks, and custom extractor
      * map across all active providers for consumption by {@link BrowserContextEngine}.
+     *
+     * Isolates each provider contribution in a `try/catch` so a throwing third-party provider
+     * never aborts startup or suppresses healthy providers.
      */
     public BuildMergedBraidingConfig(
         enabledKeys?: readonly string[],
@@ -544,36 +571,88 @@ export class ExtensionContextProviderRegistry extends BaseSingleton<ExtensionCon
         const contextRules: BrowserContextRuleSpec[] = [];
         const entityFacets: BrowserEntityFacetSpec[] = [];
         const playbooks: BrowserPlaybookDefinition[] = [];
+        const descriptors: ExtensionContextProviderDescriptor[] = [];
         const customExtractorsByRuleName: Record<string, BaseBrowserPageExtractor> = {};
         const seenPlaybookIds = new Set<string>();
 
         for (const provider of activeProviders) {
-            const customExtractor = provider.GetCustomExtractor();
-            for (const rule of provider.GetContextRules()) {
-                const normalizedRule: BrowserContextRuleSpec = {
-                    ...rule,
-                    Priority: rule.Priority ?? provider.Priority,
-                };
-                contextRules.push(normalizedRule);
-                if (customExtractor) {
-                    customExtractorsByRuleName[normalizedRule.Name] = customExtractor;
-                }
+            let customExtractor: BaseBrowserPageExtractor | null = null;
+            try {
+                customExtractor = provider.GetCustomExtractor();
+            } catch (err: unknown) {
+                console.warn(
+                    `[ExtensionContextProviderRegistry] Provider "${provider.ProviderKey}" failed in GetCustomExtractor:`,
+                    err
+                );
             }
 
-            for (const facet of provider.GetEntityFacets()) {
-                entityFacets.push({
-                    ...facet,
-                    ProviderKey: facet.ProviderKey ?? provider.ProviderKey,
-                    OpenAppSlug: facet.OpenAppSlug ?? provider.OpenAppSlug,
-                    CardTemplate: { ...facet.CardTemplate },
+            try {
+                for (const rule of provider.GetContextRules()) {
+                    const normalizedRule: BrowserContextRuleSpec = {
+                        ...rule,
+                        Priority: rule.Priority ?? provider.Priority,
+                    };
+                    contextRules.push(normalizedRule);
+                    if (customExtractor) {
+                        customExtractorsByRuleName[normalizedRule.Name] = customExtractor;
+                    }
+                }
+            } catch (err: unknown) {
+                console.warn(
+                    `[ExtensionContextProviderRegistry] Provider "${provider.ProviderKey}" failed in GetContextRules:`,
+                    err
+                );
+            }
+
+            try {
+                for (const facet of provider.GetEntityFacets()) {
+                    entityFacets.push({
+                        ...facet,
+                        ProviderKey: facet.ProviderKey ?? provider.ProviderKey,
+                        OpenAppSlug: facet.OpenAppSlug ?? provider.OpenAppSlug,
+                        CardTemplate: { ...facet.CardTemplate },
+                    });
+                }
+            } catch (err: unknown) {
+                console.warn(
+                    `[ExtensionContextProviderRegistry] Provider "${provider.ProviderKey}" failed in GetEntityFacets:`,
+                    err
+                );
+            }
+
+            try {
+                for (const playbook of provider.GetPlaybooks()) {
+                    if (!seenPlaybookIds.has(playbook.Id)) {
+                        seenPlaybookIds.add(playbook.Id);
+                        playbooks.push(playbook);
+                    }
+                }
+            } catch (err: unknown) {
+                console.warn(
+                    `[ExtensionContextProviderRegistry] Provider "${provider.ProviderKey}" failed in GetPlaybooks:`,
+                    err
+                );
+            }
+
+            try {
+                descriptors.push(provider.GetDescriptor());
+            } catch (err: unknown) {
+                console.warn(
+                    `[ExtensionContextProviderRegistry] Provider "${provider.ProviderKey}" failed in GetDescriptor:`,
+                    err
+                );
+                descriptors.push({
+                    ProviderKey: provider.ProviderKey,
+                    OpenAppSlug: provider.OpenAppSlug,
+                    FriendlyName: provider.FriendlyName,
+                    FriendlyDescription: provider.FriendlyDescription,
+                    DisplayName: provider.DisplayName,
+                    Priority: provider.Priority,
+                    UrlPatterns: [],
+                    EnabledByDefault: provider.EnabledByDefault,
+                    IconClass: provider.IconClass,
+                    DriverClassName: provider.GetDriverClassName(),
                 });
-            }
-
-            for (const playbook of provider.GetPlaybooks()) {
-                if (!seenPlaybookIds.has(playbook.Id)) {
-                    seenPlaybookIds.add(playbook.Id);
-                    playbooks.push(playbook);
-                }
             }
         }
 
@@ -581,7 +660,7 @@ export class ExtensionContextProviderRegistry extends BaseSingleton<ExtensionCon
 
         return {
             Providers: activeProviders,
-            Descriptors: activeProviders.map((p) => p.GetDescriptor()),
+            Descriptors: descriptors,
             ContextRules: contextRules,
             EntityFacets: entityFacets,
             Playbooks: playbooks,

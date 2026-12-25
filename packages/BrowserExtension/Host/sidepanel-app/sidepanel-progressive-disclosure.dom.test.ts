@@ -9,6 +9,7 @@ import {
     BaseExtensionContextProvider,
     BrowserContextEngine,
     ExtensionContextProviderRegistry,
+    InboxCaptureProvider,
     type BrowserContextRuleSpec,
     type BrowserEntityFacetSpec,
     type BrowserPageStateSnapshot,
@@ -5219,6 +5220,558 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         expect(comp.ToastMessage).toContain('Private note saved');
         expect(comp.ToastMessage).toContain('only visible to you in this panel');
         expect(comp.ToastMessage).not.toBe('Note saved to Henri Dubois.');
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 3 F-1: workspace without BizApps Common has zero LookupError, keeps CanCreateFromPage available, does not mask custom rules, and still reports real query failures', async () => {
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        // Scenario (a1): Signed-in workspace with loaded metadata lacking BizApps Common entities
+        const queriedEntitiesWithMetadata: string[] = [];
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const body = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = body.variables?.input ?? [];
+                for (const inp of inputs) {
+                    queriedEntitiesWithMetadata.push(inp.EntityName);
+                }
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map(() => ({
+                                Success: true,
+                                TotalRowCount: 0,
+                                Results: [],
+                            })),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const coreOnlyMetadataProvider = {
+            Entities: [{ ID: 'e-users', Name: 'MJ: Users' }, { ID: 'e-conv', Name: 'MJ: Conversations' }],
+            EntityByName: (name: string) =>
+                name === 'MJ: Users' || name === 'MJ: Conversations'
+                    ? { ID: 'e-core', Name: name }
+                    : undefined,
+            GetEntityObject: vi.fn(),
+        } as unknown as GraphQLDataProvider;
+        attachSignedInProvider(comp, coreOnlyMetadataProvider);
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+        comp.ActiveTabUrl = 'https://www.acme.com/about';
+        comp.PageSnapshot = {
+            Url: 'https://www.acme.com/about',
+            Title: 'Acme Corporation',
+            Hostname: 'www.acme.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Acme builds widgets',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        const resolveLive = comp as unknown as {
+            extractLivePageSignals: (snap: BrowserPageStateSnapshot) => unknown;
+            resolveLiveMjBraiding: (dossier: unknown) => Promise<{
+                LookupError: string | null;
+                MatchedInMJ: boolean;
+                AmbiguousMatchCount?: number;
+            }>;
+        };
+        const baseDossierAcme = resolveLive.extractLivePageSignals(comp.PageSnapshot);
+        const resolvedAcme = await resolveLive.resolveLiveMjBraiding(baseDossierAcme);
+        comp.PageDossier = resolvedAcme as typeof comp.PageDossier;
+
+        expect(
+            queriedEntitiesWithMetadata.filter((entity) => entity.startsWith('MJ_BizApps_Common:'))
+        ).toEqual([]);
+        expect(comp.PageDossier?.LookupError).toBeNull();
+        expect(comp.HeroPrimaryMetric.Value).not.toBe('Check failed');
+        expect(comp.CanCreateFromPage).toBe(true);
+
+        // Scenario (a2): Metadata not loaded yet -> server returns 'not found in metadata' on LinkedIn & website
+        comp.IsProviderReady = false;
+        let notFoundFetchCalls = 0;
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                notFoundFetchCalls += 1;
+                const body = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = body.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName.startsWith('MJ_BizApps_Common:')) {
+                                    return {
+                                        Success: false,
+                                        TotalRowCount: 0,
+                                        Results: [],
+                                        ErrorMessage: `Entity ${inp.EntityName} not found in metadata`,
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+        comp.ActiveTabUrl = 'https://www.linkedin.com/in/jane-doe';
+        comp.PageSnapshot = {
+            ...comp.PageSnapshot,
+            Url: 'https://www.linkedin.com/in/jane-doe',
+            Hostname: 'www.linkedin.com',
+            Title: 'Jane Doe - CTO - Acme | LinkedIn',
+        };
+        const baseDossierLi = resolveLive.extractLivePageSignals(comp.PageSnapshot);
+        const resolvedLi = await resolveLive.resolveLiveMjBraiding(baseDossierLi);
+        comp.PageDossier = resolvedLi as typeof comp.PageDossier;
+        expect(notFoundFetchCalls).toBeGreaterThan(0);
+        expect(comp.PageDossier?.LookupError).toBeNull();
+        expect(comp.CanCreateFromPage).toBe(true);
+
+        // Scenario (b): Custom CRM rule returning 2 ambiguous rows is NOT masked when BizApps Common is absent
+        class CustomCrmAccountsProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'custom-crm-accounts';
+            public readonly OpenAppSlug = 'custom-crm';
+            public readonly FriendlyName = 'Custom CRM';
+            public readonly FriendlyDescription = 'Matches company websites to Custom CRM Accounts';
+            public readonly DisplayName = 'Custom CRM Accounts';
+            public readonly Priority = 60;
+
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [
+                    {
+                        Name: 'Custom CRM Accounts',
+                        UrlPattern: '*://*/*',
+                        Signals: [{ Source: 'HostnameRoot', Normalize: 'HostnameRoot' }],
+                        TargetEntityName: 'Custom_CRM: Accounts',
+                        LookupFilterTemplate: "Domain = '{{HostnameRoot}}'",
+                        RequireUniquePrimaryMatch: true,
+                        AllowCreateIfUnmatched: true,
+                        Priority: 60,
+                    },
+                ];
+            }
+        }
+        ExtensionContextProviderRegistry.Instance.RegisterProvider(new CustomCrmAccountsProvider());
+        (comp as unknown as { initializeConnectedApps: () => void }).initializeConnectedApps();
+        let customAmbigFetchCalls = 0;
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                customAmbigFetchCalls += 1;
+                const body = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = body.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName === 'MJ_BizApps_Common: Organizations') {
+                                    return {
+                                        Success: false,
+                                        TotalRowCount: 0,
+                                        Results: [],
+                                        ErrorMessage:
+                                            'Entity MJ_BizApps_Common: Organizations not found in metadata',
+                                    };
+                                }
+                                if (inp.EntityName === 'Custom_CRM: Accounts') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 2,
+                                        Results: [
+                                            { Data: JSON.stringify({ ID: 'acct-1', Name: 'Acme US' }) },
+                                            { Data: JSON.stringify({ ID: 'acct-2', Name: 'Acme EU' }) },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+        comp.ActiveTabUrl = 'https://www.acme.com/about';
+        comp.PageSnapshot = {
+            ...comp.PageSnapshot,
+            Url: 'https://www.acme.com/about',
+            Hostname: 'www.acme.com',
+            Title: 'Acme Corporation',
+        };
+        const resolvedCustomAmbig = await resolveLive.resolveLiveMjBraiding(
+            resolveLive.extractLivePageSignals(comp.PageSnapshot)
+        );
+        comp.PageDossier = resolvedCustomAmbig as typeof comp.PageDossier;
+        expect(customAmbigFetchCalls).toBeGreaterThan(0);
+        expect(comp.PageDossier?.LookupError).toBeNull();
+        expect(comp.PageDossier?.AmbiguousMatchCount).toBe(2);
+
+        // Scenario (c): Real query failure (SQL / permission error) STILL populates LookupError and disables creation
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const body = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = body.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map(() => ({
+                                Success: false,
+                                TotalRowCount: 0,
+                                Results: [],
+                                ErrorMessage: 'SQL timeout connecting to workspace database',
+                            })),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+        const resolvedRealErr = await resolveLive.resolveLiveMjBraiding(
+            resolveLive.extractLivePageSignals(comp.PageSnapshot)
+        );
+        comp.PageDossier = resolvedRealErr as typeof comp.PageDossier;
+        expect(comp.PageDossier?.LookupError).toContain('SQL timeout');
+        expect(comp.CanCreateFromPage).toBe(false);
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 3 F-2: derives note timestamps from CreatedAtIso (never rendering stale Just now), uses Saved when invalid/missing, and does not persist CreatedAtLabel', async () => {
+        const comp = createComponent();
+        const oldIso = new Date(Date.now() - 21 * 24 * 60 * 60 * 1000).toISOString();
+        const persistedLegacyJson = JSON.stringify([
+            {
+                Id: 'note-old-1',
+                CreatedAtLabel: 'Just now',
+                CreatedAtIso: oldIso,
+                Text: 'Followed up three weeks ago',
+                EntityLabel: 'Henri Dubois',
+                EntityName: 'MJ_BizApps_Common: People',
+                RecordID: TEST_RECORD_ID_A,
+            },
+            {
+                Id: 'note-bad-ts',
+                CreatedAtLabel: 'Just now',
+                CreatedAtIso: 'not-a-valid-timestamp',
+                Text: 'Legacy note with corrupt timestamp',
+                EntityLabel: 'Henri Dubois',
+                EntityName: 'MJ_BizApps_Common: People',
+                RecordID: TEST_RECORD_ID_A,
+            },
+            {
+                Id: 'note-missing-ts',
+                CreatedAtLabel: 'Just now',
+                Text: 'Legacy note without timestamp',
+                EntityLabel: 'Henri Dubois',
+                EntityName: 'MJ_BizApps_Common: People',
+                RecordID: TEST_RECORD_ID_A,
+            },
+        ]);
+
+        const parsed = (
+            comp as unknown as {
+                parsePersistedNotesJson: (raw: string) => Array<{
+                    Id: string;
+                    CreatedAtLabel?: string;
+                    CreatedAtIso?: string;
+                }>;
+            }
+        ).parsePersistedNotesJson(persistedLegacyJson);
+
+        expect(parsed.length).toBe(3);
+        expect(parsed[0].CreatedAtLabel).not.toBe('Just now');
+        expect(parsed[0].CreatedAtLabel).not.toBe('Saved');
+        expect(comp.GetRecentNoteTimestampLabel(parsed[0] as never)).toBe(parsed[0].CreatedAtLabel);
+        expect(comp.GetRecentNoteTimestampLabel(parsed[0] as never)).not.toBe('Just now');
+        expect(parsed[1].CreatedAtLabel).toBe('Saved');
+        expect(comp.GetRecentNoteTimestampLabel(parsed[1] as never)).toBe('Saved');
+        expect(parsed[2].CreatedAtLabel).toBe('Saved');
+        expect(comp.GetRecentNoteTimestampLabel(parsed[2] as never)).toBe('Saved');
+
+        // Saving a new note MUST persist CreatedAtIso and MUST NOT persist CreatedAtLabel
+        const mock = createMockAuthenticatedProvider();
+        attachSignedInProvider(comp, mock.provider);
+        comp.PageDossier = {
+            EntityType: 'MJ_BizApps_Common: People',
+            RuleName: 'LinkedIn',
+            TargetEntityName: 'MJ_BizApps_Common: People',
+            LookupFilter: '',
+            SearchQuery: 'Henri',
+            DisplayName: 'Henri Dubois',
+            Subtitle: 'Master Affineur',
+            BadgeText: 'LinkedIn',
+            MatchedInMJ: true,
+            MatchedRecordID: TEST_RECORD_ID_A,
+            MatchedEntityName: 'MJ_BizApps_Common: People',
+            Fields: {},
+            FieldEntries: [],
+            Facets: [],
+        };
+        comp.InlineNoteDraft = 'Fresh note without persisted display label';
+        expect(await comp.OnSubmitInlineNote(new Event('submit'))).toBe(true);
+        const savedSetting = mock.createdEntities.find(
+            (e) => e.EntityName === 'MJ: User Settings'
+        );
+        expect(savedSetting).toBeDefined();
+        const storedPayload = JSON.parse(savedSetting!.Entity.Value ?? '[]') as Array<
+            Record<string, unknown>
+        >;
+        expect(storedPayload.length).toBe(1);
+        expect(typeof storedPayload[0]['CreatedAtIso']).toBe('string');
+        expect('CreatedAtLabel' in storedPayload[0]).toBe(false);
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 3 F-3: throwing third-party provider does not abort ngOnInit or leave AgentAppContext stuck on the previous page', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            class BadNullMatchProvider extends BaseExtensionContextProvider {
+                public readonly ProviderKey = 'bad-null-match-provider';
+                public readonly OpenAppSlug = 'bad-null-match';
+                public readonly FriendlyName = 'Bad Null Match';
+                public readonly FriendlyDescription = 'Throws on unmatched page';
+                public readonly DisplayName = 'Bad Null Match';
+                public readonly Priority = 5;
+
+                public override GetContextRules(): BrowserContextRuleSpec[] {
+                    return [];
+                }
+                public override GetUrlPatterns(): string[] {
+                    return ['*://*/*'];
+                }
+                public override GetQuickActions(context: {
+                    Snapshot: BrowserPageStateSnapshot;
+                    Match: import('@memberjunction/browser-extension-core').BraidedEntityContextMatch | null;
+                }): ExtensionQuickAction[] {
+                    // Throws TypeError when Match is null (exact F-3 repro)
+                    const anchorId = context.Match!.Anchor.RecordID;
+                    return [
+                        {
+                            ActionKey: `act-${anchorId}`,
+                            Label: 'Anchor Action',
+                            Icon: 'fa-solid fa-star',
+                            Tone: 'Secondary',
+                            Execute: () => {},
+                        },
+                    ];
+                }
+            }
+
+            class BadStartupProvider extends BaseExtensionContextProvider {
+                public readonly ProviderKey = 'bad-startup-provider';
+                public readonly OpenAppSlug = 'bad-startup';
+                public readonly FriendlyName = 'Bad Startup';
+                public readonly FriendlyDescription = 'Throws during startup';
+                public readonly DisplayName = 'Bad Startup';
+                public readonly Priority = 7;
+
+                public override GetContextRules(): BrowserContextRuleSpec[] {
+                    throw new Error('Startup rule failure');
+                }
+                public override GetEntityFacets(): BrowserEntityFacetSpec[] {
+                    throw new Error('Startup facet failure');
+                }
+            }
+
+            ExtensionContextProviderRegistry.Instance.RegisterProvider(new BadNullMatchProvider());
+            ExtensionContextProviderRegistry.Instance.RegisterProvider(new BadStartupProvider());
+
+            const comp = createComponent();
+            comp.ngOnInit();
+            await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+            // Page A: matched LinkedIn profile -> AgentAppContext reflects Page A and matched record
+            comp.ActiveTabUrl = 'https://www.linkedin.com/in/henri-dubois';
+            comp.ActiveHostLabel = 'www.linkedin.com';
+            comp.PageSnapshot = {
+                Url: 'https://www.linkedin.com/in/henri-dubois',
+                Title: 'Henri Dubois | LinkedIn',
+                Hostname: 'www.linkedin.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 800,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'Henri Dubois',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            };
+            comp.PageDossier = {
+                EntityType: 'MJ_BizApps_Common: People',
+                RuleName: 'LinkedIn',
+                TargetEntityName: 'MJ_BizApps_Common: People',
+                LookupFilter: '',
+                SearchQuery: 'Henri',
+                DisplayName: 'Henri Dubois',
+                Subtitle: 'Master Affineur',
+                BadgeText: 'LinkedIn',
+                MatchedInMJ: true,
+                MatchedRecordID: TEST_RECORD_ID_A,
+                MatchedEntityName: 'MJ_BizApps_Common: People',
+                Fields: {},
+                FieldEntries: [],
+                Facets: [],
+            };
+            (comp as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+            const ctxPageA = comp.AgentAppContext?.AdditionalContext as Record<string, unknown>;
+            expect((ctxPageA['ActiveBrowserTab'] as Record<string, unknown>)['Url']).toBe(
+                'https://www.linkedin.com/in/henri-dubois'
+            );
+
+            // Page B: navigate to unmatched site where BadNullMatchProvider throws on Match=null
+            comp.ActiveTabUrl = 'https://newsite.example.org/pricing';
+            comp.ActiveHostLabel = 'newsite.example.org';
+            comp.PageSnapshot = {
+                ...comp.PageSnapshot,
+                Url: 'https://newsite.example.org/pricing',
+                Title: 'NewSite Pricing',
+                Hostname: 'newsite.example.org',
+            };
+            comp.PageDossier = {
+                EntityType: 'MJ_BizApps_Common: Organizations',
+                RuleName: 'Company Website',
+                TargetEntityName: 'MJ_BizApps_Common: Organizations',
+                LookupFilter: '',
+                SearchQuery: 'NewSite',
+                DisplayName: 'NewSite',
+                Subtitle: 'newsite.example.org',
+                BadgeText: 'Website',
+                MatchedInMJ: false,
+                MatchedRecordID: null,
+                MatchedEntityName: null,
+                Fields: {},
+                FieldEntries: [],
+                Facets: [],
+            };
+            expect(() =>
+                (comp as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext()
+            ).not.toThrow();
+
+            // AgentAppContext MUST have moved to Page B (no stale Page A URL or matched record)
+            const ctxPageB = comp.AgentAppContext?.AdditionalContext as Record<string, unknown>;
+            expect((ctxPageB['ActiveBrowserTab'] as Record<string, unknown>)['Url']).toBe(
+                'https://newsite.example.org/pricing'
+            );
+            expect(comp.MatchedEntityId).toBeNull();
+            // Healthy InboxCaptureProvider actions still contributed despite BadNullMatchProvider throwing
+            expect(
+                comp.ActiveProviderQuickActions.some((a) => a.ActionKey === 'inbox-save-private')
+            ).toBe(true);
+            comp.ngOnDestroy();
+        } finally {
+            warnSpy.mockRestore();
+        }
+    });
+
+    it('Cycle 3 F-4: resolves TeamSharingEnabled from registered/active InboxCaptureProvider and honors shared capture gate, quick action, and PersistSharedCapture hook', async () => {
+        vi.useFakeTimers();
+        const sharedPersister = vi.fn(async () => ({
+            Success: true,
+            RecordID: 'team-inbox-rec-42',
+        }));
+        const customInbox = new InboxCaptureProvider();
+        customInbox.TeamSharingEnabled = true;
+        customInbox.PersistSharedCapture = sharedPersister;
+        ExtensionContextProviderRegistry.Instance.RegisterProvider(customInbox);
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        // 1. Panel resolves capability from registered/active provider -> true
+        expect(comp.IsTeamInboxSharingAvailable).toBe(true);
+
+        const mock = createMockAuthenticatedProvider();
+        attachSignedInProvider(comp, mock.provider);
+        comp.ActiveTabUrl = 'https://fromageriesaintclair.fr/catalog';
+        comp.ActiveHostLabel = 'fromageriesaintclair.fr';
+        comp.PageSnapshot = {
+            Url: 'https://fromageriesaintclair.fr/catalog',
+            Title: 'Fromagerie Catalog',
+            Hostname: 'fromageriesaintclair.fr',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Catalog',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        (comp as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+
+        // 2. Quick action inbox-share-team is visible when TeamSharingEnabled === true
+        expect(
+            comp.VisibleProviderQuickActions.some((a) => a.ActionKey === 'inbox-share-team')
+        ).toBe(true);
+
+        // 3. Switching to Share With Team enables CanCaptureToInbox and commits via PersistSharedCapture
+        comp.SetInboxCaptureMode('shared');
+        expect(comp.CanCaptureToInbox).toBe(true);
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+        expect(comp.CapturedInboxItems.length).toBe(1);
+        expect(comp.CapturedInboxItems[0].VisibilityMode).toBe('shared');
+        expect(comp.CapturedInboxItems[0].VisibilityLabel).toBe('Share With Team');
+
+        await vi.advanceTimersByTimeAsync(10_500);
+        expect(sharedPersister).toHaveBeenCalledTimes(1);
+        expect(sharedPersister).toHaveBeenCalledWith(
+            expect.objectContaining({
+                VisibilityMode: 'shared',
+                PayloadStrategy: 'SharedSnapshot',
+            }),
+            expect.objectContaining({
+                Provider: mock.provider,
+                ContextUser: TEST_USER,
+            })
+        );
+        expect(comp.CapturedInboxItems[0].Status).toBe('saved');
+        expect(comp.CapturedInboxItems[0].PersistedRecordID).toBe('team-inbox-rec-42');
+        expect(mock.createdEntities.length).toBe(0);
+
+        // 4. Without custom PersistSharedCapture (TeamSharingEnabled still true), falls back to MJ: User Notifications SharedSnapshot
+        customInbox.PersistSharedCapture = undefined;
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+        await vi.advanceTimersByTimeAsync(10_500);
+        expect(mock.createdEntities.length).toBe(1);
+        expect(mock.createdEntities[0].EntityName).toBe('MJ: User Notifications');
+        const cfg = JSON.parse(mock.createdEntities[0].Entity.ResourceConfiguration ?? '{}') as Record<
+            string,
+            unknown
+        >;
+        expect(cfg['VisibilityMode']).toBe('shared');
+        expect(cfg['PayloadStrategy']).toBe('SharedSnapshot');
+
         comp.ngOnDestroy();
     });
 });

@@ -11,6 +11,7 @@ import {
     ExtractRegistrableDomain,
     FormatBrowserFacetFieldValue,
     InboxCaptureProvider,
+    IsEntityNotFoundInMetadataError,
     IsUpcomingEventOrderLineRow,
     LinkedInPersonContextProvider,
     LoadReferenceExtensionContextProviders,
@@ -2867,5 +2868,332 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(openInboxSpy).toHaveBeenCalledWith(
             expect.objectContaining({ Mode: 'private' })
         );
+    });
+
+    it('Cycle 3 F-1: skips uninstalled Stage 1 entities via ShouldQueryRule/ShouldQueryEntity and treats not-found-in-metadata as absent while keeping real LookupErrors', async () => {
+        const engine = BrowserContextEngine.Instance;
+
+        // (a) ShouldQueryRule + ShouldQueryEntity skips absent BizApps Common entities (0 queries)
+        const queriedEntitiesA: string[] = [];
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person', 'company-website-org'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    for (const p of params) {
+                        queriedEntitiesA.push(p.EntityName ?? '');
+                    }
+                    return params.map(() => ({ Success: true, Results: [], TotalRowCount: 0 }));
+                },
+            },
+        });
+        const installedSetA = new Set<string>(['MJ: Users', 'MJ: Conversations']);
+        const resNoCommon = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.acme.com/about',
+                Hostname: 'www.acme.com',
+                Title: 'Acme Corp',
+            }),
+            {
+                ShouldQueryRule: (rule) => installedSetA.has(rule.TargetEntityName),
+                ShouldQueryEntity: (entityName) => installedSetA.has(entityName),
+                ShouldQueryFacet: (facet) => installedSetA.has(facet.FacetEntityName),
+            }
+        );
+        expect(queriedEntitiesA).toEqual([]);
+        expect(resNoCommon.LookupErrors).toEqual([]);
+        expect(resNoCommon.Matches).toEqual([]);
+
+        // (a2) When ONLY RelatedLookup.EntityName (Contact Methods) is absent, skip only related lookup
+        const queriedEntitiesRelatedSkip: string[] = [];
+        const installedPeopleOnly = new Set<string>(['MJ_BizApps_Common: People']);
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    for (const p of params) {
+                        queriedEntitiesRelatedSkip.push(p.EntityName ?? '');
+                    }
+                    return params.map(() => ({
+                        Success: true,
+                        Results: [{ ID: 'person-only-1', DisplayName: 'Henri Dubois' }],
+                        TotalRowCount: 1,
+                    }));
+                },
+            },
+        });
+        const resPeopleOnly = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/henri-dubois',
+                Hostname: 'www.linkedin.com',
+            }),
+            {
+                ShouldQueryRule: (rule) => installedPeopleOnly.has(rule.TargetEntityName),
+                ShouldQueryEntity: (entityName) => installedPeopleOnly.has(entityName),
+            }
+        );
+        expect(queriedEntitiesRelatedSkip).toEqual(['MJ_BizApps_Common: People']);
+        expect(resPeopleOnly.LookupErrors).toEqual([]);
+        expect(resPeopleOnly.Matches.length).toBe(1);
+        expect(resPeopleOnly.Matches[0].Anchor.RecordID).toBe('person-only-1');
+
+        // (b) Before metadata loads: 'Entity ... not found in metadata' is NOT a LookupError,
+        // and does NOT mask a custom rule returning 0 rows or 2 ambiguous rows
+        expect(
+            IsEntityNotFoundInMetadataError(
+                'Entity MJ_BizApps_Common: Organizations not found in metadata'
+            )
+        ).toBe(true);
+        expect(IsEntityNotFoundInMetadataError('Permission denied on table Organizations')).toBe(
+            false
+        );
+
+        const customCrmRule: BrowserContextRuleSpec = {
+            Name: 'Custom CRM Account -> Custom_CRM: Accounts',
+            UrlPattern: '*://*/*',
+            Signals: [{ Source: 'HostnameRoot', Normalize: 'HostnameRoot' }],
+            TargetEntityName: 'Custom_CRM: Accounts',
+            LookupFilterTemplate: "Domain = '{{HostnameRoot}}'",
+            RequireUniquePrimaryMatch: true,
+            AllowCreateIfUnmatched: true,
+            Priority: 60,
+        };
+
+        // b1: Custom rule returns 0 rows -> UnmatchedCandidate returned, 0 LookupErrors
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['company-website-org'],
+            AdditionalContextRules: [customCrmRule],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: Organizations') {
+                            return {
+                                Success: false,
+                                Results: [],
+                                TotalRowCount: 0,
+                                ErrorMessage:
+                                    'Entity MJ_BizApps_Common: Organizations not found in metadata',
+                            };
+                        }
+                        return { Success: true, Results: [], TotalRowCount: 0 };
+                    }),
+            },
+        });
+        const resCustomZero = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.acme.com/about',
+                Hostname: 'www.acme.com',
+                Title: 'Acme Corp',
+            })
+        );
+        expect(resCustomZero.LookupErrors).toEqual([]);
+        expect(resCustomZero.UnmatchedCandidates.length).toBe(1);
+        expect(resCustomZero.UnmatchedCandidates[0].TargetEntityName).toBe('Custom_CRM: Accounts');
+
+        // b2: Custom rule returns 2 ambiguous rows -> AmbiguousCandidates returned, 0 LookupErrors
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['company-website-org'],
+            AdditionalContextRules: [customCrmRule],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: Organizations') {
+                            return {
+                                Success: false,
+                                Results: [],
+                                TotalRowCount: 0,
+                                ErrorMessage:
+                                    'Entity MJ_BizApps_Common: Organizations not found in metadata',
+                            };
+                        }
+                        return {
+                            Success: true,
+                            Results: [
+                                { ID: 'acct-1', Name: 'Acme North' },
+                                { ID: 'acct-2', Name: 'Acme South' },
+                            ],
+                            TotalRowCount: 2,
+                        };
+                    }),
+            },
+        });
+        const resCustomAmbig = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.acme.com/about',
+                Hostname: 'www.acme.com',
+                Title: 'Acme Corp',
+            })
+        );
+        expect(resCustomAmbig.LookupErrors).toEqual([]);
+        expect(resCustomAmbig.AmbiguousCandidates.length).toBe(1);
+        expect(resCustomAmbig.AmbiguousCandidates[0].EntityName).toBe('Custom_CRM: Accounts');
+        expect(resCustomAmbig.AmbiguousCandidates[0].CandidateCount).toBe(2);
+
+        // b3: RelatedLookup returns 'not found in metadata' while primary People query returns 0 rows -> no LookupError
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                            return {
+                                Success: false,
+                                Results: [],
+                                TotalRowCount: 0,
+                                ErrorMessage:
+                                    'Entity MJ_BizApps_Common: Contact Methods not found in metadata',
+                            };
+                        }
+                        return { Success: true, Results: [], TotalRowCount: 0 };
+                    }),
+            },
+        });
+        const resMissingRelated = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/henri-dubois',
+                Hostname: 'www.linkedin.com',
+            })
+        );
+        expect(resMissingRelated.LookupErrors).toEqual([]);
+        expect(resMissingRelated.UnmatchedCandidates.length).toBe(1);
+
+        // (c) Real SQL / permission failure still produces LookupError and suppresses UnmatchedCandidate
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['company-website-org'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map(() => ({
+                        Success: false,
+                        Results: [],
+                        TotalRowCount: 0,
+                        ErrorMessage: 'Permission denied reading MJ_BizApps_Common: Organizations',
+                    })),
+            },
+        });
+        const resRealErr = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.acme.com/about',
+                Hostname: 'www.acme.com',
+                Title: 'Acme Corp',
+            })
+        );
+        expect(resRealErr.LookupErrors.length).toBe(1);
+        expect(resRealErr.LookupErrors[0].ErrorMessage).toContain('Permission denied');
+        expect(resRealErr.UnmatchedCandidates).toEqual([]);
+    });
+
+    it('Cycle 3 F-3: isolates throwing third-party providers across GetQuickActionsForContext, ConfigureFromProviders, and BuildMergedBraidingConfig so healthy providers still contribute', () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        try {
+            class ThrowingActionsProvider extends BaseExtensionContextProvider {
+                public readonly ProviderKey = 'third-party-throwing-actions';
+                public readonly OpenAppSlug = 'third-party-bad';
+                public readonly FriendlyName = 'Bad Actions App';
+                public readonly FriendlyDescription = 'Throws when Match is null';
+                public readonly DisplayName = 'Bad Actions';
+                public readonly Priority = 5;
+
+                public override GetContextRules(): BrowserContextRuleSpec[] {
+                    return [];
+                }
+                public override GetUrlPatterns(): string[] {
+                    return ['*://*/*'];
+                }
+                public override GetQuickActions(context: {
+                    Snapshot: BrowserPageStateSnapshot;
+                    Match: import('../index.js').BraidedEntityContextMatch | null;
+                }): ExtensionQuickAction[] {
+                    // Intentionally dereference null Match.Anchor on unmatched page
+                    const id = context.Match!.Anchor.RecordID;
+                    return [
+                        {
+                            ActionKey: `bad-${id}`,
+                            Label: 'Never Reached',
+                            Icon: 'fa-solid fa-bug',
+                            Tone: 'Secondary',
+                            Execute: () => {},
+                        },
+                    ];
+                }
+            }
+
+            class ThrowingConfigProvider extends BaseExtensionContextProvider {
+                public readonly ProviderKey = 'third-party-throwing-config';
+                public readonly OpenAppSlug = 'third-party-broken-config';
+                public readonly FriendlyName = 'Broken Config App';
+                public readonly FriendlyDescription = 'Throws during startup config';
+                public readonly DisplayName = 'Broken Config';
+                public readonly Priority = 6;
+
+                public override GetContextRules(): BrowserContextRuleSpec[] {
+                    throw new Error('Boom in GetContextRules');
+                }
+                public override GetEntityFacets(): BrowserEntityFacetSpec[] {
+                    throw new Error('Boom in GetEntityFacets');
+                }
+                public override GetCustomExtractor(): BaseBrowserPageExtractor | null {
+                    throw new Error('Boom in GetCustomExtractor');
+                }
+                public override GetPlaybooks() {
+                    throw new Error('Boom in GetPlaybooks');
+                }
+                public override MatchesUrl(): boolean {
+                    throw new Error('Boom in MatchesUrl');
+                }
+            }
+
+            const registry = ExtensionContextProviderRegistry.Instance;
+            registry.RegisterProvider(new ThrowingActionsProvider());
+            registry.RegisterProvider(new ThrowingConfigProvider());
+
+            // 1. BuildMergedBraidingConfig & ConfigureFromProviders MUST NOT throw and MUST preserve healthy providers
+            const merged = BrowserContextEngine.Instance.ConfigureFromProviders({
+                EnabledProviderKeys: [
+                    'third-party-throwing-actions',
+                    'third-party-throwing-config',
+                    'company-website-org',
+                    'inbox-capture',
+                ],
+                ExactProviderKeys: true,
+            });
+            expect(merged.ContextRules.some((r) => r.TargetEntityName === 'MJ_BizApps_Common: Organizations')).toBe(
+                true
+            );
+            expect(merged.EntityFacets.some((f) => f.CardTemplate.HeaderTitle === 'Key Contacts')).toBe(
+                true
+            );
+            expect(
+                BrowserContextEngine.Instance.GetContextRules().some(
+                    (r) => r.TargetEntityName === 'MJ_BizApps_Common: Organizations'
+                )
+            ).toBe(true);
+            expect(
+                warnSpy.mock.calls.some((args) =>
+                    String(args[0]).includes('third-party-throwing-config')
+                )
+            ).toBe(true);
+
+            // 2. GetQuickActionsForContext with Match=null MUST NOT throw and MUST still return healthy InboxCaptureProvider actions
+            warnSpy.mockClear();
+            const actions = BrowserContextEngine.Instance.GetQuickActionsForContext(
+                createPageSnapshot({
+                    Url: 'https://www.acme.com/about',
+                    Hostname: 'www.acme.com',
+                }),
+                null
+            );
+            expect(actions.some((a) => a.ActionKey === 'inbox-save-private')).toBe(true);
+            expect(
+                warnSpy.mock.calls.some((args) =>
+                    String(args[0]).includes('third-party-throwing-actions')
+                )
+            ).toBe(true);
+            expect(
+                warnSpy.mock.calls.some((args) =>
+                    String(args[0]).includes('third-party-throwing-config')
+                )
+            ).toBe(true);
+        } finally {
+            warnSpy.mockRestore();
+        }
     });
 });

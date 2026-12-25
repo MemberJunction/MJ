@@ -98,6 +98,7 @@ import {
   type InboxCaptureDraft,
   type InboxCaptureVisibilityMode,
   IsAllowedNavigationUrlScheme,
+  IsEntityNotFoundInMetadataError,
   LoadReferenceExtensionContextProviders,
   LocalBrowserChannel,
   MatchesBrowserContextRuleUrl,
@@ -1313,7 +1314,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                       <span>Recent Notes</span>
                       <span class="mj-disc-count">({{ CurrentContextRecentNotes.length }})</span>
                     </span>
-                    <span class="mj-disc-preview">{{ CurrentContextRecentNotes[0] ? ('Private · ' + CurrentContextRecentNotes[0].CreatedAtLabel) : 'Private to you' }}</span>
+                    <span class="mj-disc-preview">{{ CurrentContextRecentNotes[0] ? ('Private · ' + GetRecentNoteTimestampLabel(CurrentContextRecentNotes[0])) : 'Private to you' }}</span>
                   </summary>
                   <div class="mj-disc-body">
                     @if (CurrentContextRecentNotes.length === 0) {
@@ -1326,7 +1327,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                       </p>
                       @for (note of CurrentContextRecentNotes; track note.Id) {
                         <div class="mj-disc-item">
-                          <div class="mj-note-meta">{{ note.CreatedAtLabel }} · {{ note.EntityLabel }} · Private</div>
+                          <div class="mj-note-meta">{{ GetRecentNoteTimestampLabel(note) }} · {{ note.EntityLabel }} · Private</div>
                           <div class="mj-note-text">{{ note.Text }}</div>
                         </div>
                       }
@@ -1615,7 +1616,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                   <p id="mj-inbox-auth-hint" class="mj-card-body-copy mj-top-gap">
                     Sign in to {{ PlatformDisplayName }} to save pages to your Unified Inbox.
                   </p>
-                } @else if (InboxCaptureMode === 'shared') {
+                } @else if (InboxCaptureMode === 'shared' && !IsTeamInboxSharingAvailable) {
                   <p id="mj-inbox-shared-hint" class="mj-card-body-copy mj-top-gap">
                     Team sharing is not yet enabled on this workspace. Switch to <strong>Only Me</strong> to save to your Inbox.
                   </p>
@@ -3647,13 +3648,31 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return BuildProviderQuickActionCompositeKey(action.ProviderKey, action.ActionKey);
   }
 
+  private getActiveInboxCaptureProvider(): InboxCaptureProvider | null {
+    if (this.ConnectedApps.length > 0 && !this.IsConnectedAppEnabled('mj-inbox')) {
+      return null;
+    }
+    const explicit = ExtensionContextProviderRegistry.Instance.GetExplicitlyRegisteredProvider('inbox-capture');
+    if (explicit instanceof InboxCaptureProvider) {
+      return explicit;
+    }
+    const activeProviders = BrowserContextEngine.Instance.GetActiveContextProviders();
+    const activeMatch = activeProviders.find(
+      (p): p is InboxCaptureProvider => p instanceof InboxCaptureProvider
+    );
+    if (activeMatch) {
+      return activeMatch;
+    }
+    return this.inboxCaptureProvider;
+  }
+
   /**
-   * Real capability flag indicating whether shared team Inbox persistence is supported on the
-   * connected workspace. Remains `false` until a shared Inbox persistence backend is available,
-   * gating both the Overview hero action and the Inbox `Share With Team` segmented toggle.
+   * Real capability flag resolved from the active {@link InboxCaptureProvider} indicating whether
+   * shared team Inbox persistence is supported on the connected workspace. Defaults to `false`
+   * until a workspace enables `TeamSharingEnabled = true` on its registered `InboxCaptureProvider`.
    */
   public get IsTeamInboxSharingAvailable(): boolean {
-    return this.inboxCaptureProvider.TeamSharingEnabled;
+    return Boolean(this.getActiveInboxCaptureProvider()?.TeamSharingEnabled);
   }
 
   public get VisibleProviderQuickActions(): ExtensionQuickAction[] {
@@ -3786,7 +3805,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public get CanCaptureToInbox(): boolean {
     return (
       this.CanPersistWorkspaceActions &&
-      this.InboxCaptureMode === 'private' &&
+      (this.InboxCaptureMode === 'private' || this.IsTeamInboxSharingAvailable) &&
       this.HasCapturablePage
     );
   }
@@ -3880,7 +3899,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public get InboxCaptureHeading(): string {
-    const channel = this.inboxCaptureProvider.DetectChannel(this.ActiveTabUrl);
+    const provider = this.getActiveInboxCaptureProvider() ?? this.inboxCaptureProvider;
+    const channel = provider.DetectChannel(this.ActiveTabUrl);
     return channel === 'Gmail' || channel === 'Outlook' ? 'Save This Thread' : 'Save Current Page';
   }
 
@@ -3916,17 +3936,44 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public get ActiveTechnicalProviderSummary(): { DriverClassName: string; RuleSummary: string } {
     const url = this.PageSnapshot?.Url || this.ActiveTabUrl || '';
     const activeProviders = BrowserContextEngine.Instance.GetActiveContextProviders();
+    const safeHasContextRules = (p: BaseExtensionContextProvider): boolean => {
+      try {
+        return p.GetContextRules().length > 0;
+      } catch (err: unknown) {
+        console.warn(`[ExtensionSidePanel] Provider "${p.ProviderKey}" failed in GetContextRules:`, err);
+        return false;
+      }
+    };
+    const safeMatchesUrl = (p: BaseExtensionContextProvider, targetUrl: string): boolean => {
+      try {
+        return p.MatchesUrl(targetUrl);
+      } catch (err: unknown) {
+        console.warn(`[ExtensionSidePanel] Provider "${p.ProviderKey}" failed in MatchesUrl:`, err);
+        return false;
+      }
+    };
     const matchedProvider = url
-      ? activeProviders.find((p) => p.GetContextRules().length > 0 && p.MatchesUrl(url)) ??
-        activeProviders.find((p) => p.MatchesUrl(url))
-      : activeProviders.find((p) => p.GetContextRules().length > 0) ?? activeProviders[0];
+      ? activeProviders.find((p) => safeHasContextRules(p) && safeMatchesUrl(p, url)) ??
+        activeProviders.find((p) => safeMatchesUrl(p, url))
+      : activeProviders.find((p) => safeHasContextRules(p)) ?? activeProviders[0];
     if (matchedProvider) {
-      const desc = matchedProvider.GetDescriptor();
-      const pattern = desc.UrlPatterns[0] || '*://*/*';
-      return {
-        DriverClassName: desc.DriverClassName,
-        RuleSummary: `Priority ${desc.Priority} · ${pattern}`,
-      };
+      try {
+        const desc = matchedProvider.GetDescriptor();
+        const pattern = desc.UrlPatterns[0] || '*://*/*';
+        return {
+          DriverClassName: desc.DriverClassName,
+          RuleSummary: `Priority ${desc.Priority} · ${pattern}`,
+        };
+      } catch (err: unknown) {
+        console.warn(
+          `[ExtensionSidePanel] Provider "${matchedProvider.ProviderKey}" failed in GetDescriptor:`,
+          err
+        );
+        return {
+          DriverClassName: matchedProvider.GetDriverClassName(),
+          RuleSummary: `Priority ${matchedProvider.Priority} · *://*/*`,
+        };
+      }
     }
     return {
       DriverClassName: 'None active',
@@ -4627,10 +4674,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const normalizedNotePageUrl = this.normalizePageUrlForNoteScope(
       this.PageSnapshot?.Url || this.ActiveTabUrl
     );
+    const createdAtIso = new Date().toISOString();
     const note: SidePanelRecentNote = {
       Id: `note-${Date.now()}`,
-      CreatedAtLabel: 'Just now',
-      CreatedAtIso: new Date().toISOString(),
+      CreatedAtLabel: this.FormatNoteTimestamp(createdAtIso),
+      CreatedAtIso: createdAtIso,
       Text: text,
       EntityLabel: entityLabel,
       EntityName: this.PageDossier?.MatchedEntityName ?? null,
@@ -4954,7 +5002,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.cdr.markForCheck();
       return false;
     }
-    if (this.InboxCaptureMode === 'shared') {
+    if (this.InboxCaptureMode === 'shared' && !this.IsTeamInboxSharingAvailable) {
       this.showToast(
         'Team sharing is not yet enabled on this workspace. Switch to Only Me to save to your Inbox.'
       );
@@ -5000,7 +5048,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           FieldDiffs: [],
         }
       : this.buildMatchFromCurrentDossier();
-    const draft = this.inboxCaptureProvider.CreateCaptureDraft({
+    const activeInboxProvider = this.getActiveInboxCaptureProvider() ?? this.inboxCaptureProvider;
+    const draft = activeInboxProvider.CreateCaptureDraft({
       Snapshot: snapshot,
       Mode: this.InboxCaptureMode,
       Match: matchForDraft,
@@ -5041,7 +5090,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       captureWorkspaceEpoch
     );
 
-    const undoHandle = this.inboxCaptureProvider.CreateUndoableCapture(draft, {
+    const undoHandle = activeInboxProvider.CreateUndoableCapture(draft, {
       OnUndo: (undoneDraft) => {
         if (this.activeUndoCaptureHandle === undoHandle) {
           this.activeUndoCaptureHandle = null;
@@ -5676,7 +5725,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
 
       const updatedNotes = [note, ...existingNotes.filter((n) => n.Id !== note.Id)];
-      settingEntity.Value = JSON.stringify(updatedNotes);
+      const serializedNotes = updatedNotes.map((entry) => ({
+        Id: entry.Id,
+        CreatedAtIso: entry.CreatedAtIso,
+        Text: entry.Text,
+        EntityLabel: entry.EntityLabel,
+        ...(entry.EntityName !== undefined ? { EntityName: entry.EntityName } : {}),
+        ...(entry.RecordID !== undefined ? { RecordID: entry.RecordID } : {}),
+        ...(entry.PageUrl !== undefined ? { PageUrl: entry.PageUrl } : {}),
+      }));
+      settingEntity.Value = JSON.stringify(serializedNotes);
       const saved = await settingEntity.Save();
       if (!saved) {
         return {
@@ -5709,6 +5767,50 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
     try {
       const safeSourceUrl = this.sanitizeInboxCaptureUrlForPrivacy(draft.SourceUrl);
+      if (draft.VisibilityMode === 'shared') {
+        const activeInboxProvider = this.getActiveInboxCaptureProvider();
+        if (!activeInboxProvider?.TeamSharingEnabled) {
+          this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
+          this.showToast('Inbox save failed: Team sharing is not enabled on this workspace.');
+          this.cdr.markForCheck();
+          return false;
+        }
+        if (typeof activeInboxProvider.PersistSharedCapture === 'function') {
+          const sanitizedDraft: InboxCaptureDraft = {
+            ...draft,
+            SourceUrl: safeSourceUrl,
+          };
+          const sharedRes = await activeInboxProvider.PersistSharedCapture(sanitizedDraft, {
+            Provider: provider,
+            ContextUser: user,
+          });
+          if (sharedRes.Success) {
+            await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'committed');
+          }
+          if (
+            expectedSignOutEpoch !== this.signOutEpoch ||
+            expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+          ) {
+            return sharedRes.Success;
+          }
+          if (!sharedRes.Success) {
+            const errMsg = sharedRes.ErrorMessage || 'Failed to share item with team Inbox.';
+            this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
+            this.showToast(`Inbox save failed: ${errMsg}`);
+            this.cdr.markForCheck();
+            return false;
+          }
+          this.updateInboxCaptureItemStatus(
+            draft.CaptureID,
+            'saved',
+            'Saved',
+            sharedRes.RecordID ?? null
+          );
+          this.showToast(`Saved to Unified Inbox (${draft.VisibilityLabel}).`);
+          this.cdr.markForCheck();
+          return true;
+        }
+      }
       const notification = await provider.GetEntityObject<MJUserNotificationEntity>(
         'MJ: User Notifications',
         user
@@ -5796,6 +5898,55 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     );
   }
 
+  /**
+   * Formats a note's ISO-8601 `CreatedAtIso` timestamp into a relative time string (`Just now`,
+   * `5m ago`, `2h ago`, `3d ago`) or a local calendar date for older notes. Returns `'Saved'`
+   * when the timestamp is missing or unparseable.
+   */
+  public FormatNoteTimestamp(createdAtIso: string | undefined, nowMs: number = Date.now()): string {
+    if (!createdAtIso || typeof createdAtIso !== 'string') {
+      return 'Saved';
+    }
+    const ts = Date.parse(createdAtIso);
+    if (!Number.isFinite(ts)) {
+      return 'Saved';
+    }
+    const diffMs = nowMs - ts;
+    const msPerMinute = 60_000;
+    const msPerHour = 60 * msPerMinute;
+    const msPerDay = 24 * msPerHour;
+    const relativeDaysCutoff = 7 * msPerDay;
+
+    if (diffMs >= -msPerMinute && diffMs < msPerMinute) {
+      return 'Just now';
+    }
+    if (diffMs >= msPerMinute && diffMs < msPerHour) {
+      return `${Math.floor(diffMs / msPerMinute)}m ago`;
+    }
+    if (diffMs >= msPerHour && diffMs < msPerDay) {
+      return `${Math.floor(diffMs / msPerHour)}h ago`;
+    }
+    if (diffMs >= msPerDay && diffMs < relativeDaysCutoff) {
+      return `${Math.floor(diffMs / msPerDay)}d ago`;
+    }
+    const noteDate = new Date(ts);
+    const nowDate = new Date(nowMs);
+    const sameYear = noteDate.getFullYear() === nowDate.getFullYear();
+    return new Intl.DateTimeFormat(undefined, {
+      month: 'short',
+      day: 'numeric',
+      ...(sameYear ? {} : { year: 'numeric' }),
+    }).format(noteDate);
+  }
+
+  /**
+   * Returns the dynamically formatted timestamp label for a {@link SidePanelRecentNote},
+   * derived strictly from `CreatedAtIso` (never trusting stale persisted display strings).
+   */
+  public GetRecentNoteTimestampLabel(note: SidePanelRecentNote): string {
+    return this.FormatNoteTimestamp(note.CreatedAtIso);
+  }
+
   private parsePersistedNotesJson(raw: string | null | undefined): SidePanelRecentNote[] {
     if (!raw || !raw.trim()) {
       return [];
@@ -5813,14 +5964,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         const id = typeof entry['Id'] === 'string' ? entry['Id'] : '';
         const text = typeof entry['Text'] === 'string' ? entry['Text'] : '';
         const entityLabel = typeof entry['EntityLabel'] === 'string' ? entry['EntityLabel'] : 'Workspace';
+        const createdAtIso =
+          typeof entry['CreatedAtIso'] === 'string' && entry['CreatedAtIso'].trim().length > 0
+            ? entry['CreatedAtIso'].trim()
+            : undefined;
         if (id && text) {
           notes.push({
             Id: id,
             Text: text,
             EntityLabel: entityLabel,
-            CreatedAtLabel:
-              typeof entry['CreatedAtLabel'] === 'string' ? entry['CreatedAtLabel'] : 'Saved',
-            CreatedAtIso: typeof entry['CreatedAtIso'] === 'string' ? entry['CreatedAtIso'] : undefined,
+            CreatedAtLabel: this.FormatNoteTimestamp(createdAtIso),
+            CreatedAtIso: createdAtIso,
             EntityName: typeof entry['EntityName'] === 'string' ? entry['EntityName'] : null,
             RecordID: typeof entry['RecordID'] === 'string' ? entry['RecordID'] : null,
             PageUrl: typeof entry['PageUrl'] === 'string' ? entry['PageUrl'] : undefined,
@@ -6137,8 +6291,31 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     );
     const otherProviders = registered.filter((p) => !commonProviders.includes(p));
 
+    const safeGetDescriptor = (provider: BaseExtensionContextProvider) => {
+      try {
+        return provider.GetDescriptor();
+      } catch (err: unknown) {
+        console.warn(
+          `[ExtensionSidePanel] Provider "${provider.ProviderKey}" failed in GetDescriptor:`,
+          err
+        );
+        return {
+          ProviderKey: provider.ProviderKey,
+          OpenAppSlug: provider.OpenAppSlug,
+          FriendlyName: provider.FriendlyName,
+          FriendlyDescription: provider.FriendlyDescription,
+          DisplayName: provider.DisplayName,
+          Priority: provider.Priority,
+          UrlPatterns: [] as string[],
+          EnabledByDefault: provider.EnabledByDefault,
+          IconClass: provider.IconClass,
+          DriverClassName: provider.GetDriverClassName(),
+        };
+      }
+    };
+
     if (commonProviders.length > 0) {
-      const descriptors = commonProviders.map((p) => p.GetDescriptor());
+      const descriptors = commonProviders.map((p) => safeGetDescriptor(p));
       const allowedSubKeys = commonProviders
         .filter((p) => isProviderAllowedByConfig(p))
         .map((p) => p.ProviderKey);
@@ -6168,12 +6345,30 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const usedKeys = new Set<string>(items.map((i) => i.Key));
 
     for (const provider of otherProviders) {
-      const desc = provider.GetDescriptor();
+      const desc = safeGetDescriptor(provider);
       const preferredKey = builtInSlugToKey[desc.OpenAppSlug.toLowerCase()];
       const itemKey =
         preferredKey && !usedKeys.has(preferredKey) ? preferredKey : desc.ProviderKey;
       usedKeys.add(itemKey);
-      const isFacetOnly = provider.GetContextRules().length === 0 && provider.GetEntityFacets().length > 0;
+      let ruleCount = 0;
+      let facetCount = 0;
+      try {
+        ruleCount = provider.GetContextRules().length;
+      } catch (err: unknown) {
+        console.warn(
+          `[ExtensionSidePanel] Provider "${provider.ProviderKey}" failed in GetContextRules:`,
+          err
+        );
+      }
+      try {
+        facetCount = provider.GetEntityFacets().length;
+      } catch (err: unknown) {
+        console.warn(
+          `[ExtensionSidePanel] Provider "${provider.ProviderKey}" failed in GetEntityFacets:`,
+          err
+        );
+      }
+      const isFacetOnly = ruleCount === 0 && facetCount > 0;
       const patternSummary =
         desc.UrlPatterns.length > 0
           ? desc.UrlPatterns.join(' · ')
@@ -11049,15 +11244,22 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const playbooks: BrowserPlaybookDefinition[] = [];
     const seenIds = new Set<string>();
     for (const provider of activeProviders) {
-      const contributed =
-        provider instanceof CoachMarkPlaybookProvider
-          ? provider.GetPlaybooksForUrl(url)
-          : provider.GetPlaybooks();
-      for (const pb of contributed) {
-        if (!seenIds.has(pb.Id)) {
-          seenIds.add(pb.Id);
-          playbooks.push(pb);
+      try {
+        const contributed =
+          provider instanceof CoachMarkPlaybookProvider
+            ? provider.GetPlaybooksForUrl(url)
+            : provider.GetPlaybooks();
+        for (const pb of contributed) {
+          if (!seenIds.has(pb.Id)) {
+            seenIds.add(pb.Id);
+            playbooks.push(pb);
+          }
         }
+      } catch (err: unknown) {
+        console.warn(
+          `[ExtensionSidePanel] Provider "${provider.ProviderKey}" failed in GetPlaybooks:`,
+          err
+        );
       }
     }
     return playbooks;
@@ -13333,6 +13535,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       const braided = await BrowserContextEngine.Instance.ResolveBraidedContext(
         this.PageSnapshot,
         {
+          ShouldQueryRule: (rule) => this.IsFacetEntityInstalled(rule.TargetEntityName),
+          ShouldQueryEntity: (entityName) => this.IsFacetEntityInstalled(entityName),
           ShouldQueryFacet: (facet) => this.IsFacetEntityInstalled(facet.FacetEntityName),
         }
       );
@@ -13434,13 +13638,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       dossier.TargetEntityName ||
       'Organizations';
 
-    const stage1Inputs: Array<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }> = [
-      {
+    const anchorInstalled = this.IsFacetEntityInstalled(anchorEntity);
+    const stage1Inputs: Array<{ EntityName: string; ExtraFilter?: string; OrderBy?: string; MaxRows?: number }> = [];
+    const anchorInputIndex = anchorInstalled ? 0 : -1;
+    if (anchorInstalled) {
+      stage1Inputs.push({
         EntityName: anchorEntity,
         ExtraFilter: dossier.LookupFilter,
         MaxRows: 5,
-      },
-    ];
+      });
+    }
+    const convsInputIndex = shouldPiggybackConversations ? stage1Inputs.length : -1;
     if (shouldPiggybackConversations) {
       stage1Inputs.push({
         EntityName: 'MJ: Conversations',
@@ -13450,13 +13658,21 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       });
     }
 
+    if (stage1Inputs.length === 0) {
+      dossier.MatchedInMJ = false;
+      dossier.MatchedRecordID = null;
+      dossier.MatchedEntityName = null;
+      dossier.LookupError = null;
+      return dossier;
+    }
+
     const stage1Res = await this.runViewsViaGraphQL(stage1Inputs, hydrationSeq);
     if (!stage1Res || isBraidingStale()) {
       return dossier;
     }
 
-    const anchorRes = stage1Res[0];
-    convsRes = stage1Res[1];
+    const anchorRes = anchorInputIndex >= 0 ? stage1Res[anchorInputIndex] : undefined;
+    convsRes = convsInputIndex >= 0 ? stage1Res[convsInputIndex] : undefined;
     await hydrateConversationIfReady();
     if (isBraidingStale()) {
       return dossier;
@@ -13466,7 +13682,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       dossier.MatchedInMJ = false;
       dossier.MatchedRecordID = null;
       dossier.MatchedEntityName = null;
-      dossier.LookupError = anchorRes.ErrorMessage || `Entity lookup failed for "${anchorEntity}".`;
+      dossier.LookupError = IsEntityNotFoundInMetadataError(anchorRes.ErrorMessage)
+        ? null
+        : anchorRes.ErrorMessage || `Entity lookup failed for "${anchorEntity}".`;
     } else if (anchorRes?.Success && anchorRes.Results.length > 0) {
       const matched = anchorRes.Results[0];
       const matchedId = String(matched['ID'] ?? '');
@@ -13561,6 +13779,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       const facetEntity = spec.Query?.EntityName || spec.FacetEntityName || spec.RelatedEntityName || 'Records';
       const header = spec.HeaderLabel || spec.Title || facetEntity;
       if (!rv || !rv.Success) {
+        if (IsEntityNotFoundInMetadataError(rv?.ErrorMessage)) {
+          return;
+        }
         const failedGroup: LiveBraidedFacetGroup = {
           App: spec.ApplicationName || spec.SourceApp || `${this.PlatformDisplayName} App`,
           Header: header,
@@ -14048,7 +14269,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         (p) =>
           p.ProviderKey.toLowerCase() === targetLower || p.OpenAppSlug.toLowerCase() === targetLower
       )
-      .flatMap((p) => p.GetEntityFacets())
+      .flatMap((p) => {
+        try {
+          return p.GetEntityFacets();
+        } catch (err: unknown) {
+          console.warn(`[ExtensionSidePanel] Provider "${p.ProviderKey}" failed in GetEntityFacets:`, err);
+          return [];
+        }
+      })
       .filter((f) => !headerLower || f.CardTemplate.HeaderTitle.toLowerCase() === headerLower);
     if (matchingFacets.length === 0) {
       return false;

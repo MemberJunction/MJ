@@ -74,6 +74,20 @@ LoadStandardPageExtractor();
 LoadLinkedInPageExtractor();
 LoadReferenceExtensionContextProviders();
 
+const ENTITY_NOT_FOUND_IN_METADATA_PATTERN = /\bentity\b[^.\n]*\bnot found in metadata\b/i;
+
+/**
+ * Returns `true` when an error message from MemberJunction `RunView` / metadata lookup indicates
+ * that the requested entity is not installed in the active workspace's metadata (e.g. an optional
+ * Open App such as BizApps Common is absent) rather than a transient SQL, permission, or network error.
+ */
+export function IsEntityNotFoundInMetadataError(errorMessage: string | undefined): boolean {
+    if (!errorMessage) {
+        return false;
+    }
+    return ENTITY_NOT_FOUND_IN_METADATA_PATTERN.test(errorMessage);
+}
+
 /**
  * Lightweight row returned by a batched view query.
  */
@@ -365,6 +379,10 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
     /**
      * Collects deduplicated contextual quick actions from all active providers matching the current
      * page snapshot URL and resolved entity match.
+     *
+     * Each provider's `MatchesUrl` and `GetQuickActions` calls are isolated in a `try/catch` so a
+     * throwing third-party provider is logged and skipped without disrupting healthy providers or
+     * aborting host context assembly.
      */
     public GetQuickActionsForContext(
         snapshot: BrowserPageStateSnapshot,
@@ -378,23 +396,31 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         const actions: ExtensionQuickAction[] = [];
         const seenKeys = new Set<string>();
         for (const provider of providers) {
-            if (!provider.MatchesUrl(snapshot.Url)) {
-                continue;
-            }
             const providerKey = provider.ProviderKey.trim();
-            for (const action of provider.GetQuickActions({ Snapshot: snapshot, Match: match })) {
-                const owningProviderKey = (action.ProviderKey ?? providerKey).trim();
-                const compositeKey = BuildProviderQuickActionCompositeKey(
-                    owningProviderKey,
-                    action.ActionKey
-                );
-                if (!seenKeys.has(compositeKey)) {
-                    seenKeys.add(compositeKey);
-                    actions.push({
-                        ...action,
-                        ProviderKey: owningProviderKey,
-                    });
+            try {
+                if (!provider.MatchesUrl(snapshot.Url)) {
+                    continue;
                 }
+                const contributed = provider.GetQuickActions({ Snapshot: snapshot, Match: match });
+                for (const action of contributed) {
+                    const owningProviderKey = (action.ProviderKey ?? providerKey).trim();
+                    const compositeKey = BuildProviderQuickActionCompositeKey(
+                        owningProviderKey,
+                        action.ActionKey
+                    );
+                    if (!seenKeys.has(compositeKey)) {
+                        seenKeys.add(compositeKey);
+                        actions.push({
+                            ...action,
+                            ProviderKey: owningProviderKey,
+                        });
+                    }
+                }
+            } catch (err: unknown) {
+                console.warn(
+                    `[BrowserContextEngine] Provider "${providerKey || provider.ProviderKey}" failed in GetQuickActionsForContext:`,
+                    err
+                );
             }
         }
         return actions;
@@ -413,21 +439,49 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
     }
 
     private buildProviderContribution(provider: BaseExtensionContextProvider): ProviderBraidingContribution {
-        const rules = provider.GetContextRules().map((rule) => ({
-            ...rule,
-            Priority: rule.Priority ?? provider.Priority,
-        }));
-        const facets = provider.GetEntityFacets().map((facet) => ({
-            ...facet,
-            ProviderKey: facet.ProviderKey ?? provider.ProviderKey,
-            OpenAppSlug: facet.OpenAppSlug ?? provider.OpenAppSlug,
-            CardTemplate: { ...facet.CardTemplate },
-        }));
+        let rules: BrowserContextRuleSpec[] = [];
+        try {
+            rules = provider.GetContextRules().map((rule) => ({
+                ...rule,
+                Priority: rule.Priority ?? provider.Priority,
+            }));
+        } catch (err: unknown) {
+            console.warn(
+                `[BrowserContextEngine] Provider "${provider.ProviderKey}" failed in GetContextRules:`,
+                err
+            );
+        }
+
+        let facets: BrowserEntityFacetSpec[] = [];
+        try {
+            facets = provider.GetEntityFacets().map((facet) => ({
+                ...facet,
+                ProviderKey: facet.ProviderKey ?? provider.ProviderKey,
+                OpenAppSlug: facet.OpenAppSlug ?? provider.OpenAppSlug,
+                CardTemplate: { ...facet.CardTemplate },
+            }));
+        } catch (err: unknown) {
+            console.warn(
+                `[BrowserContextEngine] Provider "${provider.ProviderKey}" failed in GetEntityFacets:`,
+                err
+            );
+        }
+
+        let customExtractor: BaseBrowserPageExtractor | null = null;
+        try {
+            customExtractor = provider.GetCustomExtractor();
+        } catch (err: unknown) {
+            console.warn(
+                `[BrowserContextEngine] Provider "${provider.ProviderKey}" failed in GetCustomExtractor:`,
+                err
+            );
+        }
+
         return {
             Provider: provider,
             Rules: rules,
             Facets: facets,
-            CustomExtractor: provider.GetCustomExtractor(),
+            CustomExtractor: customExtractor,
         };
     }
 
@@ -479,16 +533,27 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
      * Resolves the full Multi-App Braided Context for a page snapshot in at most two batched
      * `RunViews()` calls (Stage 1: Anchor Entities; Stage 2: Cross-App Entity Facets).
      *
-     * Pass `options.ShouldQueryFacet` to skip facets whose target entity is not installed in the
-     * active workspace metadata so absent optional Open Apps are not reported as outages.
+     * Pass `options.ShouldQueryRule`, `options.ShouldQueryEntity`, and/or `options.ShouldQueryFacet`
+     * to skip rules, related lookups, and facets whose target entities are not installed in the
+     * active workspace metadata so absent optional Open Apps are never reported as outages.
      */
     public async ResolveBraidedContext(
         snapshot: BrowserPageStateSnapshot,
         options?: {
+            ShouldQueryRule?: (rule: BrowserContextRuleSpec) => boolean;
+            ShouldQueryEntity?: (entityName: string) => boolean;
             ShouldQueryFacet?: (facet: BrowserEntityFacetSpec) => boolean;
         }
     ): Promise<BraidedPageContextPayload> {
-        const matchingRules = this.findMatchingRules(snapshot.Url);
+        const matchingRules = this.findMatchingRules(snapshot.Url).filter((rule) => {
+            if (options?.ShouldQueryRule && !options.ShouldQueryRule(rule)) {
+                return false;
+            }
+            if (options?.ShouldQueryEntity && !options.ShouldQueryEntity(rule.TargetEntityName)) {
+                return false;
+            }
+            return true;
+        });
         if (matchingRules.length === 0) {
             return {
                 PageSnapshot: snapshot,
@@ -518,12 +583,17 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 rule.LookupFilterTemplate,
                 extracted.SignalsByKey
             );
-            const relatedFilter = rule.RelatedLookup
-                ? this.interpolateFilterTemplate(
-                      rule.RelatedLookup.FilterTemplate,
-                      extracted.SignalsByKey
-                  )
-                : null;
+            const canQueryRelated =
+                Boolean(rule.RelatedLookup) &&
+                (!options?.ShouldQueryEntity ||
+                    options.ShouldQueryEntity(rule.RelatedLookup!.EntityName));
+            const relatedFilter =
+                canQueryRelated && rule.RelatedLookup
+                    ? this.interpolateFilterTemplate(
+                          rule.RelatedLookup.FilterTemplate,
+                          extracted.SignalsByKey
+                      )
+                    : null;
             if (!primaryFilter && !relatedFilter) {
                 continue;
             }
@@ -586,14 +656,37 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 entry.PrimaryParamIndex !== null ? stage1Results[entry.PrimaryParamIndex] : undefined;
             const relatedRes =
                 entry.RelatedParamIndex !== null ? stage1Results[entry.RelatedParamIndex] : undefined;
+
+            const primaryNotInstalled =
+                primaryRes !== undefined &&
+                !primaryRes.Success &&
+                IsEntityNotFoundInMetadataError(primaryRes.ErrorMessage);
+            const relatedNotInstalled =
+                relatedRes !== undefined &&
+                !relatedRes.Success &&
+                IsEntityNotFoundInMetadataError(relatedRes.ErrorMessage);
+
+            // When the rule's target entity itself is not installed in workspace metadata, skip the
+            // rule completely (never emit a LookupError, fallback query, or UnmatchedCandidate).
+            if (primaryNotInstalled) {
+                continue;
+            }
+            // If only the related lookup ran and its entity is not installed, skip without error.
+            if (entry.PrimaryParamIndex === null && relatedNotInstalled) {
+                continue;
+            }
+
             const primaryFailed = primaryRes !== undefined && !primaryRes.Success;
-            const relatedFailed = relatedRes !== undefined && !relatedRes.Success;
+            // Treat an absent related-lookup entity as skipped rather than a workspace outage so
+            // the primary target entity's match, ambiguous, or unmatched outcome still surfaces cleanly.
+            const effectiveRelatedRes = relatedNotInstalled ? undefined : relatedRes;
+            const relatedFailed = effectiveRelatedRes !== undefined && !effectiveRelatedRes.Success;
 
             const outcome = this.collectStage1RuleMatches(
                 entry.Rule,
                 entry.Extracted,
                 primaryRes,
-                relatedRes,
+                effectiveRelatedRes,
                 resolvedAnchors,
                 ambiguousCandidates,
                 false,
@@ -603,10 +696,10 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 continue;
             }
 
-            // F-5: When nothing matched and ANY executed Stage 1 query for the rule failed,
-            // report a LookupError and never emit an UnmatchedCandidate.
+            // F-5: When nothing matched and ANY executed Stage 1 query for the rule failed with a
+            // real error (permission, SQL, network), report a LookupError and never emit an UnmatchedCandidate.
             if (primaryFailed || relatedFailed) {
-                const failingRes = primaryFailed ? primaryRes : relatedRes;
+                const failingRes = primaryFailed ? primaryRes : effectiveRelatedRes;
                 const failingEntity = primaryFailed
                     ? entry.Rule.TargetEntityName
                     : (entry.Rule.RelatedLookup?.EntityName ?? entry.Rule.TargetEntityName);
@@ -652,6 +745,13 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             const fallbackResults = await this.viewRunner.RunViews(fallbackParams);
             fallbackEntries.forEach((fb, idx) => {
                 const fbRes = fallbackResults[idx];
+                if (
+                    fbRes !== undefined &&
+                    !fbRes.Success &&
+                    IsEntityNotFoundInMetadataError(fbRes.ErrorMessage)
+                ) {
+                    return;
+                }
                 const fbFailed = fbRes !== undefined && !fbRes.Success;
                 const fbOutcome = this.collectStage1RuleMatches(
                     fb.Rule,
@@ -755,31 +855,43 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 );
             }
 
-            const preparedFacets = stage2Plan.map((planItem, idx) => {
-                const res = combinedResults[hydrationCount + idx];
-                const failed = !res || !res.Success;
-                const rawRows = !failed ? res.Results : [];
-                const filteredRows =
-                    !failed && planItem.FacetSpec.RowFilter
-                        ? rawRows.filter((row) => planItem.FacetSpec.RowFilter!(row))
-                        : rawRows;
-                const visibleRows = filteredRows.slice(0, planItem.DisplayLimit);
-                const filteredOutCount = rawRows.length - filteredRows.length;
-                const totalCount = failed
-                    ? 0
-                    : planItem.FacetSpec.RowFilter
-                      ? rawRows.length < planItem.FetchLimit
-                          ? filteredRows.length
-                          : Math.max(filteredRows.length, (res.TotalRowCount ?? rawRows.length) - filteredOutCount)
-                      : (res.TotalRowCount ?? rawRows.length);
-                const errorMessage = failed
-                    ? res?.ErrorMessage ||
-                      `Unable to load "${planItem.FacetSpec.CardTemplate.HeaderTitle}".`
-                    : undefined;
-                return { planItem, failed, visibleRows, totalCount, errorMessage };
-            });
+            const preparedFacets = stage2Plan
+                .map((planItem, idx) => {
+                    const res = combinedResults[hydrationCount + idx];
+                    if (
+                        res !== undefined &&
+                        !res.Success &&
+                        IsEntityNotFoundInMetadataError(res.ErrorMessage)
+                    ) {
+                        return null;
+                    }
+                    const failed = !res || !res.Success;
+                    const rawRows = !failed ? res.Results : [];
+                    const filteredRows =
+                        !failed && planItem.FacetSpec.RowFilter
+                            ? rawRows.filter((row) => planItem.FacetSpec.RowFilter!(row))
+                            : rawRows;
+                    const visibleRows = filteredRows.slice(0, planItem.DisplayLimit);
+                    const filteredOutCount = rawRows.length - filteredRows.length;
+                    const totalCount = failed
+                        ? 0
+                        : planItem.FacetSpec.RowFilter
+                          ? rawRows.length < planItem.FetchLimit
+                              ? filteredRows.length
+                              : Math.max(filteredRows.length, (res.TotalRowCount ?? rawRows.length) - filteredOutCount)
+                          : (res.TotalRowCount ?? rawRows.length);
+                    const errorMessage = failed
+                        ? res?.ErrorMessage ||
+                          `Unable to load "${planItem.FacetSpec.CardTemplate.HeaderTitle}".`
+                        : undefined;
+                    return { planItem, failed, visibleRows, totalCount, errorMessage };
+                })
+                .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 
-            const resolvedTitlesByFacetIndex = await this.resolveFacetTitleLookups(preparedFacets);
+            const resolvedTitlesByFacetIndex = await this.resolveFacetTitleLookups(
+                preparedFacets,
+                options?.ShouldQueryEntity
+            );
 
             preparedFacets.forEach((entry, idx) => {
                 const facetResult = this.mapRowsToFacetResult(
@@ -1402,7 +1514,8 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             planItem: { FacetSpec: BrowserEntityFacetSpec };
             failed: boolean;
             visibleRows: BrowserEntityViewRow[];
-        }>
+        }>,
+        shouldQueryEntity?: (entityName: string) => boolean
     ): Promise<Map<number, Map<string, string>>> {
         const resultByFacetIdx = new Map<number, Map<string, string>>();
         interface BatchedLookupGroup {
@@ -1417,6 +1530,9 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         preparedFacets.forEach((entry, facetIdx) => {
             const lookup = entry.planItem.FacetSpec.TitleLookup;
             if (entry.failed || !lookup || entry.visibleRows.length === 0) {
+                return;
+            }
+            if (shouldQueryEntity && !shouldQueryEntity(lookup.EntityName)) {
                 return;
             }
             const sig = `${lookup.EntityName.toLowerCase()}|${lookup.LookupKeyField.toLowerCase()}|${lookup.LookupTitleField.toLowerCase()}`;

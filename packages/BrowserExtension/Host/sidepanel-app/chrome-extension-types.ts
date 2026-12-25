@@ -162,7 +162,7 @@ export interface ConnectedAppProviderItem {
  */
 export interface SidePanelRecentNote {
   Id: string;
-  CreatedAtLabel: string;
+  CreatedAtLabel?: string;
   CreatedAtIso?: string;
   Text: string;
   EntityLabel: string;

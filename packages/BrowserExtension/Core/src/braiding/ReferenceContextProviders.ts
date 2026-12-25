@@ -12,6 +12,7 @@
  * @module @memberjunction/browser-extension-core
  */
 
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import type {
     BraidedEntityContextMatch,
@@ -154,6 +155,24 @@ export interface InboxCaptureDraft {
     UndoExpiresAtIso: string;
     /** Undo window duration in milliseconds. */
     UndoWindowMs: number;
+}
+
+/**
+ * Result returned by {@link InboxCaptureProvider.PersistSharedCapture} when a workspace
+ * registers a custom team-shared persistence backend for `'shared'` (`Share With Team`) captures.
+ */
+export interface InboxSharedCapturePersistenceResult {
+    Success: boolean;
+    RecordID?: string | null;
+    ErrorMessage?: string;
+}
+
+/**
+ * Runtime context passed to {@link InboxCaptureProvider.PersistSharedCapture}.
+ */
+export interface InboxSharedCapturePersistenceContext {
+    Provider: IMetadataProvider;
+    ContextUser: UserInfo;
 }
 
 /**
@@ -616,10 +635,22 @@ export class InboxCaptureProvider extends BaseExtensionContextProvider {
     public override readonly DriverClassName = 'InboxCaptureProvider';
     /**
      * Capability flag indicating whether shared team Inbox capture persistence is enabled
-     * on the connected workspace. Defaults to `false` so `Share With Team` is not offered
-     * as a hero quick action until team-shared persistence is available.
+     * on the connected workspace. Defaults to `false` so `Share With Team` is unavailable
+     * until a workspace explicitly enables team sharing on its registered {@link InboxCaptureProvider}.
      */
     public TeamSharingEnabled = false;
+
+    /**
+     * Optional custom persistence hook invoked by the Side Panel when committing a `'shared'`
+     * (`Share With Team`) capture while {@link TeamSharingEnabled} is `true`. Downstream apps
+     * can override or assign this hook to route shared captures to a team-scoped entity or channel;
+     * when omitted with `TeamSharingEnabled = true`, the Side Panel falls back to persisting the
+     * `SharedSnapshot` capture payload via `MJ: User Notifications`.
+     */
+    public PersistSharedCapture?: (
+        draft: InboxCaptureDraft,
+        context: InboxSharedCapturePersistenceContext
+    ) => Promise<InboxSharedCapturePersistenceResult>;
 
     private captureCounter = 0;
 
