@@ -40,7 +40,7 @@
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.7",
     "@memberjunction/theme-engine": "6.3.0-edge.7",
-    "dompurify": "^3.3.0",
+    "dompurify": "^3.5.0",
     "tslib": "^2.8.1"
   },
   "sideEffects": false,

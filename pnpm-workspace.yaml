@@ -61,6 +61,8 @@ minimumReleaseAgeExclude:
   - '@mj-biz-apps/*'
   - '@bluecypress/*'
   - '@askskip/*'
+  # Renovate security update: dompurify@3.5.0
+  - dompurify@3.5.0
 
 packages:
   - 'packages/*'
