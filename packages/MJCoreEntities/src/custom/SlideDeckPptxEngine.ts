@@ -9,6 +9,7 @@ import {
     HasValidPngDataUriInternal as CoreHasValidPngDataUriInternal,
     ImportDeckFromPptxBytesInternal as CoreImportDeckFromPptxBytesInternal,
     type SlideDeckPptxExportOptions as CoreSlideDeckPptxExportOptions,
+    type SlideDeckSpec,
 } from '@memberjunction/artifacts-core';
 
 export type SlideDeckPptxExportOptions = Omit<
@@ -19,5 +20,15 @@ export type SlideDeckPptxExportOptions = Omit<
     Provider?: IMetadataProvider | null;
 };
 export const HasValidPngDataUriInternal = CoreHasValidPngDataUriInternal;
-export const ExportDeckToPptxBytesInternal = CoreExportDeckToPptxBytesInternal;
 export const ImportDeckFromPptxBytesInternal = CoreImportDeckFromPptxBytesInternal;
+
+/**
+ * Headlessly exports a {@link SlideDeckSpec} to `.pptx` bytes with narrowed MemberJunction
+ * `UserInfo` and `IMetadataProvider` option types.
+ */
+export function ExportDeckToPptxBytesInternal(
+    deck: SlideDeckSpec,
+    options?: SlideDeckPptxExportOptions,
+): Uint8Array {
+    return CoreExportDeckToPptxBytesInternal(deck, options);
+}

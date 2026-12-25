@@ -16,6 +16,8 @@ import {
     SLIDE_LAYOUT_CATALOG as CORE_SLIDE_LAYOUT_CATALOG,
     SlideDeckEngine as CoreSlideDeckEngine,
     VerifyAndProjectFrozenBlockForExport as CoreVerifyAndProjectFrozenBlockForExport,
+    type DocumentBlockExecutionResult,
+    type DocumentBlockSpec,
     type FrozenBlockExportVerificationOptions as CoreFrozenBlockExportVerificationOptions,
     type FrozenBlockExportVerificationResult as CoreFrozenBlockExportVerificationResult,
     type OrganizationBrandThemeSeeds as CoreOrganizationBrandThemeSeeds,
@@ -82,9 +84,21 @@ export type SlideDeckPptxExportOptions = Omit<
 export const SLIDE_LAYOUT_CATALOG = CORE_SLIDE_LAYOUT_CATALOG;
 export const SLIDE_DECK_THEME_PRESETS = CORE_SLIDE_DECK_THEME_PRESETS;
 export const MAX_STANDALONE_HTML_DATA_URI_CHARS = CORE_MAX_STANDALONE_HTML_DATA_URI_CHARS;
-export const VerifyAndProjectFrozenBlockForExport = CoreVerifyAndProjectFrozenBlockForExport;
 export const HasPngSignature = CoreHasPngSignature;
 export const HasValidPngDataUri = CoreHasValidPngDataUri;
+
+/**
+ * Verifies a block's `FrozenSnapshot` authenticity/host binding and projects it through
+ * viewer-scoped FLS fail-closed using MemberJunction's `UserInfo` and `IMetadataProvider` types.
+ */
+export function VerifyAndProjectFrozenBlockForExport(
+    slide: SlideSpec,
+    region: SlideRegionSpec,
+    block: DocumentBlockSpec,
+    options: FrozenBlockExportVerificationOptions | undefined,
+): FrozenBlockExportVerificationResult {
+    return CoreVerifyAndProjectFrozenBlockForExport(slide, region, block, options);
+}
 
 function createDefaultMJSlideDeckHostAdapter(): SlideDeckHostAdapter {
     return {
@@ -130,5 +144,56 @@ export class SlideDeckEngine extends CoreSlideDeckEngine {
             return instance;
         }
         return new SlideDeckEngine();
+    }
+
+    public override RenderPrintHtml(
+        deck: SlideDeckSpec,
+        options?: {
+            ContextUser?: UserInfo | null;
+            Provider?: IMetadataProvider | null;
+        },
+    ): string {
+        return super.RenderPrintHtml(deck, options);
+    }
+
+    public override BuildStandaloneHtmlDeck(
+        deck: SlideDeckSpec,
+        options?: StandaloneHtmlDeckOptions,
+    ): StandaloneHtmlDeckResult {
+        return super.BuildStandaloneHtmlDeck(deck, options);
+    }
+
+    public override FreezeDeckLiveBlocksForPresentation(
+        deck: SlideDeckSpec,
+        blockResultsByBlockId: ReadonlyMap<string, DocumentBlockExecutionResult>,
+        user?: Pick<UserInfo, 'ID' | 'Name'> | null,
+        options?: {
+            SigningSecret?: string;
+            RequireSignature?: boolean;
+            ForceRefreshFrozen?: boolean;
+            ArtifactID?: string;
+            ViewerUser?: UserInfo | null;
+            Provider?: IMetadataProvider | null;
+            ProjectExistingFrozenForViewer?: boolean;
+            VerifiedOriginalSnapshotKeys?: ReadonlySet<string>;
+            OutVerifiedProjectedKeys?: Set<string>;
+        },
+    ): SlideDeckSpec {
+        return super.FreezeDeckLiveBlocksForPresentation(deck, blockResultsByBlockId, user, options);
+    }
+
+    public override ExportDeckToPptxBytes(
+        deck: SlideDeckSpec,
+        options?: SlideDeckPptxExportOptions,
+    ): Uint8Array {
+        return super.ExportDeckToPptxBytes(deck, options);
+    }
+
+    public override ExecuteDeckLiveBlocks(
+        deck: SlideDeckSpec,
+        provider: IMetadataProvider,
+        user: UserInfo,
+    ): Promise<Record<string, DocumentBlockExecutionResult>> {
+        return super.ExecuteDeckLiveBlocks(deck, provider, user);
     }
 }

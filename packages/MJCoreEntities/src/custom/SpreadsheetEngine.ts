@@ -82,6 +82,7 @@ import {
     SpreadsheetEngine as CoreSpreadsheetEngine,
     ValidateExtraFilter as CoreValidateExtraFilter,
     XlsxOpenXmlAdapter as CoreXlsxOpenXmlAdapter,
+    type DocumentBlockExecutionResult,
     type DocumentFrozenSnapshot as CoreDocumentFrozenSnapshot,
     type ParsedMjAiFormulaCall as CoreParsedMjAiFormulaCall,
     type ParsedMjCustomFunctionCall as CoreParsedMjCustomFunctionCall,
@@ -162,7 +163,12 @@ export type SpreadsheetImportRangeRequest = Omit<
     Provider?: IMetadataProvider | null;
 };
 export type ParsedMjAiFormulaCall = CoreParsedMjAiFormulaCall;
-export type SpreadsheetMjEvaluationOptions = CoreSpreadsheetMjEvaluationOptions;
+export type SpreadsheetMjEvaluationOptions = Omit<
+    CoreSpreadsheetMjEvaluationOptions,
+    'ImportRangeResolver'
+> & {
+    ImportRangeResolver?: (request: SpreadsheetImportRangeRequest) => Promise<DocumentBlockExecutionResult>;
+};
 export type SpreadsheetAiEvaluationOptions = CoreSpreadsheetAiEvaluationOptions;
 export type SpreadsheetAiEvaluationResult = CoreSpreadsheetAiEvaluationResult;
 export type RefreshLiveTablesOptions = CoreRefreshLiveTablesOptions;
@@ -434,6 +440,87 @@ export class SpreadsheetEngine extends CoreSpreadsheetEngine {
         }
         return new SpreadsheetEngine();
     }
+
+    public override EvaluateMjCustomFunctions(
+        workbook: WorkbookSpec,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider | null,
+        options?: SpreadsheetMjEvaluationOptions,
+    ): Promise<{ EvaluatedCount: number; AccessDeniedCount: number }> {
+        const importRangeResolver = options?.ImportRangeResolver;
+        const coreOptions: CoreSpreadsheetMjEvaluationOptions | undefined = options
+            ? {
+                  ...options,
+                  ImportRangeResolver: importRangeResolver
+                      ? (request) =>
+                            importRangeResolver({
+                                ...request,
+                                ContextUser: request.ContextUser as UserInfo,
+                                Provider: request.Provider as IMetadataProvider | null | undefined,
+                            })
+                      : undefined,
+              }
+            : undefined;
+        return super.EvaluateMjCustomFunctions(workbook, contextUser, provider, coreOptions);
+    }
+
+    public override EvaluateAiFormulas(
+        workbook: WorkbookSpec,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider | null,
+        options?: SpreadsheetAiEvaluationOptions,
+    ): Promise<SpreadsheetAiEvaluationResult> {
+        return super.EvaluateAiFormulas(workbook, contextUser, provider, options);
+    }
+
+    public override RefreshLiveTables(
+        workbook: WorkbookSpec,
+        contextUser: UserInfo,
+        provider?: IMetadataProvider | null,
+        options?: RefreshLiveTablesOptions,
+    ): Promise<Record<string, DocumentBlockExecutionResult>> {
+        return super.RefreshLiveTables(workbook, contextUser, provider, options);
+    }
+
+    public override FreezeLiveTable(
+        workbook: WorkbookSpec,
+        sheetIdOrName: string,
+        tableId: string,
+        executionResult: DocumentBlockExecutionResult,
+        freezingUser: Pick<UserInfo, 'ID' | 'Name'>,
+        acknowledgeSecurityWarning: boolean,
+        preSignedSnapshot?: DocumentFrozenSnapshot,
+        hostArtifactId?: string | null,
+        recalculate = true,
+    ): SpreadsheetLiveTableSpec {
+        return super.FreezeLiveTable(
+            workbook,
+            sheetIdOrName,
+            tableId,
+            executionResult,
+            freezingUser,
+            acknowledgeSecurityWarning,
+            preSignedSnapshot,
+            hostArtifactId,
+            recalculate,
+        );
+    }
+
+    public override ExportToXlsxBytes(
+        workbook: WorkbookSpec,
+        includeMjMetadataSheet = true,
+        options?: SpreadsheetXlsxExportOptions,
+    ): Uint8Array {
+        return super.ExportToXlsxBytes(workbook, includeMjMetadataSheet, options);
+    }
+
+    public override PatchXlsxBytes(
+        originalBytes: Uint8Array | ArrayBuffer,
+        workbook: WorkbookSpec,
+        options?: SpreadsheetXlsxExportOptions,
+    ): Uint8Array {
+        return super.PatchXlsxBytes(originalBytes, workbook, options);
+    }
 }
 
 /**
@@ -457,6 +544,22 @@ export class XlsxOpenXmlAdapter extends CoreXlsxOpenXmlAdapter {
             return instance;
         }
         return new XlsxOpenXmlAdapter();
+    }
+
+    public override ExportXlsx(
+        workbook: WorkbookSpec,
+        includeMjMetadataSheet = true,
+        options?: SpreadsheetXlsxExportOptions,
+    ): Uint8Array {
+        return super.ExportXlsx(workbook, includeMjMetadataSheet, options);
+    }
+
+    public override PatchXlsxBytes(
+        originalBytes: Uint8Array | ArrayBuffer,
+        workbook: WorkbookSpec,
+        options?: SpreadsheetXlsxExportOptions,
+    ): Uint8Array {
+        return super.PatchXlsxBytes(originalBytes, workbook, options);
     }
 }
 
