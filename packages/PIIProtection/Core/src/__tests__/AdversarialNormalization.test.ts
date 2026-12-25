@@ -103,6 +103,54 @@ describe('OffsetMappedNormalizer & Adversarial Evasion Matrix', () => {
         );
     });
 
+    it('detects payment cards with en/em/minus dashes between digit groups and two cards joined by an em dash (F-1)', () => {
+        // Cards using U+2013 (en dash), U+2014 (em dash), and U+2212 (minus sign) between groups
+        const unicodeDashCards = [
+            'Card 4111\u20131111\u20131111\u20131111',
+            'Card 4111\u20141111\u20141111\u20141111',
+            'Card 4111\u22121111\u22121111\u22121111',
+        ];
+        for (const text of unicodeDashCards) {
+            const res = engine.RedactSync(text);
+            expect(res.RedactedText, `Failed card dash variant: ${JSON.stringify(text)}`).toBe(
+                'Card [REDACTED_CREDIT_CARD]'
+            );
+            expect(res.RedactionCount).toBe(1);
+        }
+
+        expect(engine.RedactSync('Card—4111\u20141111\u20141111\u20141111—Visa').RedactedText).toBe(
+            'Card—[REDACTED_CREDIT_CARD]—Visa'
+        );
+
+        // Two cards joined directly by an em dash or en dash (hyphenated, spaced, and bare)
+        const joinedCases: Array<{ Input: string; Expected: string }> = [
+            {
+                Input: '4111-1111-1111-1111\u20145500-0000-0000-0004',
+                Expected: '[REDACTED_CREDIT_CARD]\u2014[REDACTED_CREDIT_CARD]',
+            },
+            {
+                Input: '4111 1111 1111 1111\u20145500 0000 0000 0004',
+                Expected: '[REDACTED_CREDIT_CARD]\u2014[REDACTED_CREDIT_CARD]',
+            },
+            {
+                Input: '4111111111111111\u20145500000000000004',
+                Expected: '[REDACTED_CREDIT_CARD]\u2014[REDACTED_CREDIT_CARD]',
+            },
+            {
+                Input: '4111-1111-1111-1111\u20135500-0000-0000-0004',
+                Expected: '[REDACTED_CREDIT_CARD]\u2013[REDACTED_CREDIT_CARD]',
+            },
+        ];
+        for (const tc of joinedCases) {
+            const res = engine.RedactSync(tc.Input);
+            expect(res.RedactedText, `Failed joined cards: ${JSON.stringify(tc.Input)}`).toBe(tc.Expected);
+            expect(res.RedactionCount).toBe(2);
+        }
+
+        // Invalid Luhn with Unicode dashes stays rejected
+        expect(engine.DetectSync('Ref 4111\u20131111\u20131111\u20131112').HasPII).toBe(false);
+    });
+
     it('preserves exact allow-list immunity offsets after length-expanding Unicode chars like İ (F-11)', () => {
         const input = 'İİİİ contact safe@corp.example and jane@example.org today';
         const res = engine.RedactSync(input, { AllowList: ['safe@corp.example'] });

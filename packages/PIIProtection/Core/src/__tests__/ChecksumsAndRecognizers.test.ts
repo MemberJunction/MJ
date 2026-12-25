@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+    ExtractContextWindow,
     PIIProtectionEngine,
     ResolveSpanConflicts,
     ValidateCreditCard,
@@ -742,5 +743,103 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
             const res = engine.RedactSync(tc.Input);
             expect(res.RedactedText, `Missed bearer token in: ${tc.Input}`).toBe(tc.Expected);
         }
+    });
+
+    it('matches context labels ending in # for single words, phrases, and ExtractContextWindow (F-2)', () => {
+        const labeledCases: Array<{ Input: string; Expected: string; EntityType: string }> = [
+            { Input: 'SSN# 123456789', Expected: 'SSN# [REDACTED_US_SSN]', EntityType: 'US_SSN' },
+            { Input: 'SSN#123456789', Expected: 'SSN#[REDACTED_US_SSN]', EntityType: 'US_SSN' },
+            { Input: 'SSN#: 123456789', Expected: 'SSN#: [REDACTED_US_SSN]', EntityType: 'US_SSN' },
+            { Input: 'TIN# 123456789', Expected: 'TIN# [REDACTED_US_SSN]', EntityType: 'US_SSN' },
+            { Input: 'TIN# 912701234', Expected: 'TIN# [REDACTED_US_ITIN]', EntityType: 'US_ITIN' },
+            { Input: 'NPI# 1234567893', Expected: 'NPI# [REDACTED_US_NPI]', EntityType: 'US_NPI' },
+            { Input: 'Routing# 021000021', Expected: 'Routing# [REDACTED_US_ABA_ROUTING]', EntityType: 'US_ABA_ROUTING' },
+            { Input: 'ABA#: 021000021', Expected: 'ABA#: [REDACTED_US_ABA_ROUTING]', EntityType: 'US_ABA_ROUTING' },
+            { Input: 'EIN# 12-3456789', Expected: 'EIN# [REDACTED_US_EIN]', EntityType: 'US_EIN' },
+            { Input: 'License# D9876543', Expected: 'License# [REDACTED_US_DRIVER_LICENSE]', EntityType: 'US_DRIVER_LICENSE' },
+            // Multi-word phrase tokens ending in '#'
+            { Input: 'Social Security# 123456789', Expected: 'Social Security# [REDACTED_US_SSN]', EntityType: 'US_SSN' },
+            { Input: 'Social# Security 123456789', Expected: 'Social# Security [REDACTED_US_SSN]', EntityType: 'US_SSN' },
+            { Input: 'Tax ID# 12-3456789', Expected: 'Tax ID# [REDACTED_US_EIN]', EntityType: 'US_EIN' },
+            { Input: 'Driver License# D9876543', Expected: 'Driver License# [REDACTED_US_DRIVER_LICENSE]', EntityType: 'US_DRIVER_LICENSE' },
+            { Input: 'Routing Number# 021000021', Expected: 'Routing Number# [REDACTED_US_ABA_ROUTING]', EntityType: 'US_ABA_ROUTING' },
+        ];
+
+        for (const tc of labeledCases) {
+            const detect = engine.DetectSync(tc.Input);
+            expect(detect.HasPII, `Expected detection for ${tc.Input}`).toBe(true);
+            expect(detect.Spans[0].EntityType, `Wrong type for ${tc.Input}`).toBe(tc.EntityType);
+
+            const redacted = engine.RedactSync(tc.Input);
+            expect(redacted.RedactedText, `Wrong redaction for ${tc.Input}`).toBe(tc.Expected);
+        }
+
+        // Negative context labels ending in '#' still suppress ambiguous bare runs
+        expect(engine.DetectSync('Order# 123456789').HasPII).toBe(false);
+        expect(engine.DetectSync('Invoice#: 123456789').HasPII).toBe(false);
+
+        // ExtractContextWindow emits both raw '#' and stripped forms consistently
+        const ssnWin = ExtractContextWindow('SSN#: 123456789', 6, 15);
+        expect(ssnWin.Tokens.has('ssn#')).toBe(true);
+        expect(ssnWin.Tokens.has('ssn')).toBe(true);
+        expect(ssnWin.NormalizedWindow).toBe('ssn');
+
+        const dlWin = ExtractContextWindow('Driver License#: D9876543', 17, 25);
+        expect(dlWin.Tokens.has('license#')).toBe(true);
+        expect(dlWin.Tokens.has('license')).toBe(true);
+        expect(dlWin.NormalizedWindow).toBe('driver license');
+
+        // DocumentContextIndex (>= 16 candidates) matches per-span behavior for '#'-suffixed labels including no-space 'SSN#123456789'
+        const denseWithSpace = 'SSN# 123456789; '.repeat(20);
+        expect(engine.DetectSync(denseWithSpace).Spans).toHaveLength(20);
+        const denseNoSpace = 'SSN#123456789; '.repeat(20);
+        expect(engine.DetectSync(denseNoSpace).Spans).toHaveLength(20);
+    });
+
+    it('detects context-gated bare 9-digit ITINs while rejecting bare runs without context or with invalid groups (F-5)', () => {
+        const positiveCases = [
+            { Input: 'ITIN: 912701234', Expected: 'ITIN: [REDACTED_US_ITIN]' },
+            { Input: 'ITIN# 912701234', Expected: 'ITIN# [REDACTED_US_ITIN]' },
+            { Input: 'Taxpayer 912701234 verified', Expected: 'Taxpayer [REDACTED_US_ITIN] verified' },
+            { Input: 'IRS tax id 912881234', Expected: 'IRS tax id [REDACTED_US_ITIN]' },
+        ];
+        for (const tc of positiveCases) {
+            const detect = engine.DetectSync(tc.Input);
+            expect(detect.HasPII, `Missed bare ITIN in: ${tc.Input}`).toBe(true);
+            expect(detect.Spans[0].EntityType).toBe('US_ITIN');
+            expect(engine.RedactSync(tc.Input).RedactedText).toBe(tc.Expected);
+        }
+
+        // Bare 9-digit ITIN without positive context, with negative context, or with invalid middle group stays unredacted
+        expect(engine.DetectSync('Reference 912701234 complete').HasPII).toBe(false);
+        expect(engine.DetectSync('Order 912701234 shipped').HasPII).toBe(false);
+        expect(engine.DetectSync('ITIN: 912691234').HasPII).toBe(false);
+    });
+
+    it('detects dotted NANP phone numbers with country code while keeping IPv4 and semver rejected (F-6)', () => {
+        expect(engine.RedactSync('Call +1.703.555.0199 now').RedactedText).toBe(
+            'Call [REDACTED_PHONE_NUMBER] now'
+        );
+        expect(engine.RedactSync('Call 1.703.555.0199 now').RedactedText).toBe(
+            'Call [REDACTED_PHONE_NUMBER] now'
+        );
+        expect(engine.RedactSync('Phone +1.703.555.0199.').RedactedText).toBe(
+            'Phone [REDACTED_PHONE_NUMBER].'
+        );
+        expect(engine.RedactSync('Phone 1.703.555.0199.').RedactedText).toBe(
+            'Phone [REDACTED_PHONE_NUMBER].'
+        );
+
+        // Semver and numeric continuations stay rejected; valid IPv4 still classifies as IP_ADDRESS
+        expect(engine.DetectSync('Release v1.703.555.0199 and 1.703.555.0199.1 and Version 1.2.3.4.5').HasPII).toBe(
+            false
+        );
+        const ipRes = engine.DetectSync('Host 203.0.113.42');
+        expect(ipRes.Spans.map((s) => s.EntityType)).toEqual(['IP_ADDRESS']);
+
+        // Two emails separated by a hyphen are detected as two distinct emails (F-3)
+        const hyphenEmails = engine.RedactSync('alice@example.com-bob@example.org');
+        expect(hyphenEmails.RedactedText).toBe('[REDACTED_EMAIL_ADDRESS]-[REDACTED_EMAIL_ADDRESS]');
+        expect(hyphenEmails.RedactionCount).toBe(2);
     });
 });

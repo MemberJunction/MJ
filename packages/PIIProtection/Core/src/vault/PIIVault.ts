@@ -40,6 +40,7 @@ const MAX_TOKEN_TYPE_LABEL_LENGTH = 36; // Leaves room for `_${N}` inside the 48
 const MAX_RESERVABLE_COUNTER_INDEX = 1_000_000_000; // Caps counter advance from external tokens well below MAX_SAFE_INTEGER
 const FULLWIDTH_DIGIT_REGEX = /[\uFF10-\uFF19]/g;
 const ZERO_WIDTH_STRIP_REGEX = /[\u200B-\u200D\uFEFF\u00AD]+/g;
+const IBAN_SEPARATOR_REGEX = /[\s\-\u2010-\u2015\u2212\uFF0D]+/g;
 const POSITIVE_INT_REGEX = /^[1-9]\d*$/;
 
 /** Converts Unicode full-width ASCII digits (`\uFF10-\uFF19`) to standard ASCII `0-9`. */
@@ -86,7 +87,7 @@ export function NormalizeCoreferenceValue(entityType: PIIEntityType, rawValue: s
     if (entityType === 'IBAN_CODE') {
         return normalizeFullWidthDigits(rawValue)
             .replace(ZERO_WIDTH_STRIP_REGEX, '')
-            .replace(/[\s-\u2010-\u2015\u2212\uFF0D]+/g, '')
+            .replace(IBAN_SEPARATOR_REGEX, '')
             .toUpperCase();
     }
     if (CASE_FOLD_COREF_TYPES.has(entityType)) {

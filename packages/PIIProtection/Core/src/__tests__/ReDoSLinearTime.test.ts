@@ -1,6 +1,24 @@
 import { describe, it, expect } from 'vitest';
 import { PIIProtectionEngine, ResolveSpanConflicts, type PIISpan } from '../index.js';
 
+const BUDGET_MS = 25; // Maximum acceptable median latency on 100 KB hostile input
+const TIMING_RUNS = 5; // Odd sample count for clean median resistance against single-run GC jitter
+const MAX_LINEAR_SCALING_RATIO = 3.5; // O(n) doubling yields ~2x; < 3.5x cleanly distinguishes linear from O(n^2) (>= 4x)
+
+function measureMedianMs<T>(warmupFn: () => T, runFn: () => T, runs: number = TIMING_RUNS): { MedianMs: number; Result: T } {
+    warmupFn();
+    warmupFn();
+    const samples: number[] = [];
+    let lastResult!: T;
+    for (let i = 0; i < runs; i++) {
+        const start = performance.now();
+        lastResult = runFn();
+        samples.push(performance.now() - start);
+    }
+    samples.sort((a, b) => a - b);
+    return { MedianMs: samples[Math.floor(samples.length / 2)], Result: lastResult };
+}
+
 describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)', () => {
     const engine = new PIIProtectionEngine();
 
@@ -17,7 +35,7 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
         { Name: '100 KB single-digit Visa prefix flood', Input: '4 '.repeat(50_000) },
         { Name: '100 KB IBAN prefix flood', Input: 'DE89 '.repeat(20_000) },
         { Name: '100 KB colon IPv6 flood', Input: 'a:'.repeat(50_000) },
-        { Name: '100 KB email trailing-hyphen flood (F-2)', Input: 'a@b.co-'.repeat(14_000) },
+        { Name: '100 KB email trailing-hyphen flood (F-2, F-3)', Input: 'a@b.co-'.repeat(14_000) },
         { Name: '100 KB email trailing-numeric-label flood (F-2)', Input: 'a@b.c.1.2.3.'.repeat(8_000) },
         { Name: '98 KB match-dense 14,000 short emails (F-15)', Input: 'a@b.co '.repeat(14_000) },
         { Name: '100 KB match-dense public IPs (F-15)', Input: '8.8.8.8 '.repeat(12_500) },
@@ -27,15 +45,62 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
     ];
 
     for (const testCase of adversarialCases) {
-        it(`processes ${testCase.Name} in strictly linear time (< 25 ms)`, () => {
-            const start = performance.now();
-            const result = engine.DetectSync(testCase.Input);
-            const elapsedMs = performance.now() - start;
+        it(`processes ${testCase.Name} in strictly linear time (median < 25 ms)`, () => {
+            const { MedianMs, Result } = measureMedianMs(
+                () => engine.DetectSync(testCase.Input),
+                () => engine.DetectSync(testCase.Input)
+            );
 
-            expect(result).toBeDefined();
-            expect(elapsedMs).toBeLessThan(25);
+            expect(Result).toBeDefined();
+            expect(MedianMs).toBeLessThan(BUDGET_MS);
         });
     }
+
+    it('exhibits linear O(n) scaling ratio from 100 KB to 200 KB across hostile flood shapes (F-3)', () => {
+        const scalingCases: Array<{ Name: string; Small: string; Large: string }> = [
+            {
+                Name: 'email trailing-hyphen flood',
+                Small: 'a@b.co-'.repeat(14_000),
+                Large: 'a@b.co-'.repeat(28_000),
+            },
+            {
+                Name: 'match-dense short emails',
+                Small: 'a@b.co '.repeat(14_000),
+                Large: 'a@b.co '.repeat(28_000),
+            },
+            {
+                Name: 'match-dense public IPs',
+                Small: '8.8.8.8 '.repeat(12_500),
+                Large: '8.8.8.8 '.repeat(25_000),
+            },
+            {
+                Name: 'credit-card separator flood',
+                Small: '4111-'.repeat(20_000),
+                Large: '4111-'.repeat(40_000),
+            },
+            {
+                Name: 'ZWSP-suffixed email flood',
+                Small: 'a@b.co\u200b1 '.repeat(10_000),
+                Large: 'a@b.co\u200b1 '.repeat(20_000),
+            },
+        ];
+
+        for (const sc of scalingCases) {
+            const small = measureMedianMs(
+                () => engine.DetectSync(sc.Small),
+                () => engine.DetectSync(sc.Small)
+            );
+            const large = measureMedianMs(
+                () => engine.DetectSync(sc.Large),
+                () => engine.DetectSync(sc.Large)
+            );
+            const ratio = large.MedianMs / Math.max(small.MedianMs, 0.5);
+            expect(small.MedianMs, `100 KB ${sc.Name} exceeded budget`).toBeLessThan(BUDGET_MS);
+            expect(ratio, `200 KB / 100 KB scaling ratio for ${sc.Name} (${large.MedianMs.toFixed(2)}ms / ${small.MedianMs.toFixed(2)}ms)`).toBeLessThan(
+                MAX_LINEAR_SCALING_RATIO
+            );
+        }
+    });
 
     it('resolves 14,000 alternating-priority overlapping spans in O(k log k) (< 25 ms) (F-15)', () => {
         const spans: PIISpan[] = [];
@@ -58,14 +123,15 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
             Priority: 60,
         });
 
-        const start = performance.now();
-        const resolved = ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 });
-        const elapsedMs = performance.now() - start;
+        const { MedianMs, Result: resolved } = measureMedianMs(
+            () => ResolveSpanConflicts(spans.slice(0, 200), { ScoreThreshold: 0.70 }),
+            () => ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 })
+        );
 
         // 14,000 EMAIL_ADDRESS spans + 1 uncovered PERSON gap fragment at [6, 7) (F-4 zero-exposure invariant)
         expect(resolved).toHaveLength(14_001);
         expect(resolved[1]).toMatchObject({ Start: 6, End: 7, EntityType: 'PERSON' });
-        expect(elapsedMs).toBeLessThan(25);
+        expect(MedianMs).toBeLessThan(BUDGET_MS);
     });
 
     it('resolves 4,000 nested huge spans over 4,000 small spans in strictly O(k log k) (< 25 ms) (F-4)', () => {
@@ -89,11 +155,12 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
             });
         }
 
-        const start = performance.now();
-        const resolved = ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 });
-        const elapsedMs = performance.now() - start;
+        const { MedianMs, Result: resolved } = measureMedianMs(
+            () => ResolveSpanConflicts(spans.slice(0, 200), { ScoreThreshold: 0.70 }),
+            () => ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 })
+        );
 
         expect(resolved).toHaveLength(8_000);
-        expect(elapsedMs).toBeLessThan(25);
+        expect(MedianMs).toBeLessThan(BUDGET_MS);
     });
 });

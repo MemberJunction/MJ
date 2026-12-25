@@ -299,6 +299,45 @@ describe('Pure-TS SHA-256, Operators, PIIVault & Custom Plugin Operators', () =>
         });
         expect(pseudoSame.RedactedText).toBe('SSN [[PII:US_SSN_1]] and SSN [[PII:US_SSN_1]]');
     });
+
+    it('normalizes IBAN coreference consistently across ASCII hyphen, U+2010..U+2015, U+2212, and U+FF0D dashes (F-8)', () => {
+        const dashes = [
+            ' ',
+            '-',
+            '\u2010',
+            '\u2011',
+            '\u2012',
+            '\u2013',
+            '\u2014',
+            '\u2015',
+            '\u2212',
+            '\uFF0D',
+        ];
+        const expectedCanonical = 'DE89370400440532013000';
+        const vault = new PIIVault();
+        const canonicalToken = vault.GetOrCreateToken('IBAN_CODE', 'DE89 3704 0044 0532 0130 00');
+
+        for (const sep of dashes) {
+            const formatted = ['DE89', '3704', '0044', '0532', '0130', '00'].join(sep);
+            expect(
+                NormalizeCoreferenceValue('IBAN_CODE', formatted),
+                `IBAN normalization failed for separator U+${sep.charCodeAt(0).toString(16).toUpperCase()}`
+            ).toBe(expectedCanonical);
+            expect(
+                vault.GetOrCreateToken('IBAN_CODE', formatted),
+                `IBAN coreference token mismatch for separator U+${sep.charCodeAt(0).toString(16).toUpperCase()}`
+            ).toBe(canonicalToken);
+        }
+        expect(vault.Size).toBe(1);
+
+        // End-to-end pseudonymization with mixed Unicode dashes assigns the same IBAN token
+        const engine = new PIIProtectionEngine();
+        const mixed =
+            'IBAN A: DE89\u20113704\u20120044\u20130532\u20140130\u201500 and IBAN B: DE89\u22123704\uFF0D0044\u20100532-0130 00';
+        const res = engine.RedactSync(mixed, { Mode: 'pseudonymize' });
+        expect(res.RedactedText).toBe('IBAN A: [[PII:IBAN_CODE_1]] and IBAN B: [[PII:IBAN_CODE_1]]');
+        expect(res.Vault?.Size).toBe(1);
+    });
 });
 
 describe('Runtime Purity Guard (Zero Dependencies & Zero Node Built-in Imports)', () => {

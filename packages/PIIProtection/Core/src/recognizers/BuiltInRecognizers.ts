@@ -335,18 +335,20 @@ export class USSSNRecognizer implements IPIIRecognizer {
     }
 }
 
-/** 2. US Individual Taxpayer Identification Number (ITIN) recognizer. */
+/** 2. US Individual Taxpayer Identification Number (ITIN) recognizer (formatted + context-gated bare 9-digit). */
 export class USITINRecognizer implements IPIIRecognizer {
     public readonly Name = 'USITINRecognizer';
     public readonly EntityType: PIIEntityType = 'US_ITIN';
     public readonly Priority = 74;
-    public readonly PositiveContextWords: readonly string[] = ['itin', 'taxpayer', 'tax id', 'irs'];
+    public readonly PositiveContextWords: readonly string[] = ['itin', 'taxpayer', 'tax id', 'irs', 'tin'];
     public readonly NegativeContextWords: readonly string[] = DEFAULT_NEGATIVE_CONTEXT_WORDS;
-    public readonly ContextBoostDelta = 0.15;
-    public readonly NegativeContextPenalty = 0;
+    public readonly ContextBoostDelta = 0.45;
+    public readonly NegativeContextPenalty = 0.35;
 
-    private static readonly FORMATTED_ITIN_REGEX = /(9\d{2})([- ])(\d{2})\2(\d{4})/g;
-    private static readonly BASE_SCORE = 0.80; // High confidence for IRS middle-group-validated ITIN
+    private static readonly FORMATTED_ITIN_REGEX = /(9\d{2})([- ])\n?(\d{2})\2\n?(\d{4})/g;
+    private static readonly FORMATTED_BASE_SCORE = 0.80; // High confidence for IRS middle-group-validated formatted ITIN
+    private static readonly BARE_BASE_SCORE = 0.40; // Context/Stage-2 gated for unformatted 9-digit ITIN numbers
+    private static readonly BARE_PRIORITY = 44; // Lower priority than ABA routing / formatted IDs
 
     public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
@@ -357,11 +359,31 @@ export class USITINRecognizer implements IPIIRecognizer {
             const end = start + match[0].length;
             if (hasCleanTokenBoundaries(normalizedText, start, end, true, context) && ValidateUSITIN(match[0])) {
                 candidates.push({
-                    ...makeCandidate(this, start, end, USITINRecognizer.BASE_SCORE, true),
+                    ...makeCandidate(this, start, end, USITINRecognizer.FORMATTED_BASE_SCORE, true),
+                    ContextBoostDelta: 0.15,
                     NegativeContextPenalty: 0,
                 });
             }
             match = USITINRecognizer.FORMATTED_ITIN_REGEX.exec(normalizedText);
+        }
+
+        for (const run of scanDigitRuns(normalizedText, 9)) {
+            if (
+                run.Value.charCodeAt(0) === 0x39 &&
+                hasCleanTokenBoundaries(normalizedText, run.Start, run.End, true, context) &&
+                ValidateUSITIN(run.Value)
+            ) {
+                candidates.push(
+                    makeCandidate(
+                        this,
+                        run.Start,
+                        run.End,
+                        USITINRecognizer.BARE_BASE_SCORE,
+                        true,
+                        USITINRecognizer.BARE_PRIORITY
+                    )
+                );
+            }
         }
         return candidates;
     }
@@ -491,7 +513,7 @@ export class CreditCardRecognizer implements IPIIRecognizer {
                 break;
             }
             const sepCode = text.charCodeAt(pos);
-            if ((sepCode !== 0x20 && sepCode !== 0x2d) || isOriginalEmOrEnDash(pos, context)) {
+            if (sepCode !== 0x20 && sepCode !== 0x2d) {
                 break;
             }
             if (separator === null) {
@@ -664,18 +686,20 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
 
     public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
+        const hasNormalizedMap = Boolean(context?.NormalizedMapping && !context.NormalizedMapping.IsIdentity);
         let searchFrom = 0;
+        let lastMatchEnd = 0;
         while (searchFrom < normalizedText.length) {
             const atIdx = normalizedText.indexOf('@', searchFrom);
             if (atIdx < 0) {
                 break;
             }
-            if (this.isIgnoredDirective(normalizedText, atIdx, context)) {
+            if (this.isIgnoredDirective(normalizedText, atIdx, context, hasNormalizedMap)) {
                 searchFrom = atIdx + 1;
                 continue;
             }
-            const localStart = this.findLocalPartStart(normalizedText, atIdx, context);
-            const domainEnd = this.findDomainEnd(normalizedText, atIdx, context);
+            const localStart = this.findLocalPartStart(normalizedText, atIdx, context, lastMatchEnd, hasNormalizedMap);
+            const domainEnd = this.findDomainEnd(normalizedText, atIdx, context, hasNormalizedMap);
             if (
                 localStart >= 0 &&
                 domainEnd > atIdx + 1 &&
@@ -683,6 +707,7 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
             ) {
                 candidates.push(makeCandidate(this, localStart, domainEnd, EmailAddressRecognizer.BASE_SCORE, false));
                 searchFrom = domainEnd;
+                lastMatchEnd = domainEnd;
                 continue;
             }
             searchFrom = atIdx + 1;
@@ -690,11 +715,17 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
         return candidates;
     }
 
-    private isIgnoredDirective(text: string, atIdx: number, context?: PIIRecognizerContext): boolean {
+    private isIgnoredDirective(
+        text: string,
+        atIdx: number,
+        context: PIIRecognizerContext | undefined,
+        hasNormalizedMap: boolean
+    ): boolean {
         if (atIdx > 0) {
             const prevCode = text.charCodeAt(atIdx - 1);
             if (prevCode < 0x80) {
-                const prevIsUnicodeDash = prevCode === 0x2d && isOriginalUnicodeDash(atIdx - 1, context);
+                const prevIsUnicodeDash =
+                    hasNormalizedMap && prevCode === 0x2d && isOriginalUnicodeDash(atIdx - 1, context);
                 if ((isAsciiAlnum(prevCode) || isAsciiEmailAtextSpecial(prevCode)) && !prevIsUnicodeDash) {
                     return false;
                 }
@@ -729,14 +760,20 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
         return isEmailWordBefore(text, apoIdx) && isEmailWordAt(text, apoIdx + 1);
     }
 
-    private findLocalPartStart(text: string, atIdx: number, context?: PIIRecognizerContext): number {
-        const minStart = Math.max(0, atIdx - MAX_EMAIL_LOCAL_LENGTH);
+    private findLocalPartStart(
+        text: string,
+        atIdx: number,
+        context: PIIRecognizerContext | undefined,
+        lastMatchEnd: number,
+        hasNormalizedMap: boolean
+    ): number {
+        const minStart = Math.max(lastMatchEnd, atIdx - MAX_EMAIL_LOCAL_LENGTH);
         let pos = atIdx;
         while (pos > minStart) {
             const code = text.charCodeAt(pos - 1);
             if (code < 0x80) {
                 const charIdx = pos - 1;
-                if (code === 0x2d && isOriginalUnicodeDash(charIdx, context)) {
+                if (hasNormalizedMap && code === 0x2d && isOriginalUnicodeDash(charIdx, context)) {
                     break;
                 }
                 if (code === 0x27) {
@@ -760,6 +797,12 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
                     break;
                 }
                 pos = prev.Start;
+            }
+        }
+        // When directly adjacent to a previously matched email joined by hyphen(s) (e.g. `a@b.co-c@d.co`), skip the delimiter
+        if (lastMatchEnd > 0 && pos === lastMatchEnd) {
+            while (pos < atIdx && text.charCodeAt(pos) === 0x2d) {
+                pos++;
             }
         }
         return this.trimLeadingLocalChars(text, pos, atIdx);
@@ -793,23 +836,47 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
      * longest valid DNS/IDN domain prefix (stopping at empty/invalid labels, stripping trailing
      * hyphens, dropping trailing non-TLD labels, and honoring stripped zero-width TLD boundaries).
      */
-    private findDomainEnd(text: string, atIdx: number, context?: PIIRecognizerContext): number {
+    private findDomainEnd(
+        text: string,
+        atIdx: number,
+        context: PIIRecognizerContext | undefined,
+        hasNormalizedMap: boolean
+    ): number {
         const domainStart = atIdx + 1;
         const maxEnd = Math.min(text.length, domainStart + MAX_EMAIL_DOMAIN_LENGTH);
         let pos = domainStart;
         let labelCount = 0;
         let bestEnd = -1;
+        const scanned = {
+            End: domainStart,
+            FirstHyphenPos: -1,
+            AllLetters: true,
+            AllLettersBeforeHyphen: true,
+            HasLetter: false,
+            HasLetterBeforeHyphen: false,
+            HasTrailingHyphen: false,
+            ZeroWidthTldEnd: -1,
+        };
 
         while (pos < maxEnd) {
             const labelStart = pos;
             if (!this.isValidLabelStart(text, labelStart)) {
                 break;
             }
-            const scanned = this.scanDomainLabel(text, labelStart, maxEnd, domainStart, labelCount, context);
+            this.scanDomainLabelInto(
+                text,
+                labelStart,
+                maxEnd,
+                domainStart,
+                labelCount,
+                context,
+                hasNormalizedMap,
+                scanned
+            );
             pos = scanned.End;
             const hitMaxDomainCut =
                 pos < text.length &&
-                !hasStrippedZeroWidthBefore(pos, context) &&
+                (!hasNormalizedMap || !hasStrippedZeroWidthBefore(pos, context)) &&
                 isEmailWordAt(text, pos) &&
                 pos + readCharAt(text, pos).Length > maxEnd;
             const labelTooLong = scanned.End - labelStart > MAX_EMAIL_LABEL_LENGTH || hitMaxDomainCut;
@@ -864,60 +931,44 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
         );
     }
 
-    /** Classifies the next character in a domain label: returns step length, or 0 to stop scanning. */
-    private classifyDomainChar(
-        text: string,
-        pos: number,
-        context?: PIIRecognizerContext
-    ): { Step: number; Kind: 'stop' | 'hyphen' | 'letter' | 'mark' | 'digit' } {
-        const code = text.charCodeAt(pos);
-        if (code < 0x80) {
-            if (code === 0x2e) {
-                return { Step: 0, Kind: 'stop' };
-            }
-            if (code === 0x2d) {
-                return isOriginalUnicodeDash(pos, context)
-                    ? { Step: 0, Kind: 'stop' }
-                    : { Step: 1, Kind: 'hyphen' };
-            }
-            if (isAsciiLetter(code)) {
-                return { Step: 1, Kind: 'letter' };
-            }
-            if (isAsciiDigit(code)) {
-                return { Step: 1, Kind: 'digit' };
-            }
-            return { Step: 0, Kind: 'stop' };
-        }
+    /**
+     * Classifies a non-ASCII UTF-16 code point in a domain label without object allocation:
+     * returns `0` to stop, `1`/`2` for letter (step length), `11`/`12` for combining mark (`10 + step`),
+     * or `21`/`22` for Unicode digit (`20 + step`).
+     */
+    private classifyNonAsciiDomainChar(text: string, pos: number): number {
         const ch = readCharAt(text, pos);
-        if (!isUnicodeWordChar(ch.Slice)) {
-            return { Step: 0, Kind: 'stop' };
-        }
         if (UNICODE_LETTER_REGEX.test(ch.Slice)) {
-            return { Step: ch.Length, Kind: 'letter' };
+            return ch.Length;
         }
         if (UNICODE_COMBINING_MARK_REGEX.test(ch.Slice)) {
-            return { Step: ch.Length, Kind: 'mark' };
+            return 10 + ch.Length;
         }
-        return { Step: ch.Length, Kind: 'digit' };
+        if (UNICODE_DIGIT_REGEX.test(ch.Slice)) {
+            return 20 + ch.Length;
+        }
+        return 0;
     }
 
-    private scanDomainLabel(
+    private scanDomainLabelInto(
         text: string,
         labelStart: number,
         maxEnd: number,
         domainStart: number,
         labelCount: number,
-        context?: PIIRecognizerContext
-    ): {
-        End: number;
-        FirstHyphenPos: number;
-        AllLetters: boolean;
-        AllLettersBeforeHyphen: boolean;
-        HasLetter: boolean;
-        HasLetterBeforeHyphen: boolean;
-        HasTrailingHyphen: boolean;
-        ZeroWidthTldEnd: number;
-    } {
+        context: PIIRecognizerContext | undefined,
+        hasNormalizedMap: boolean,
+        out: {
+            End: number;
+            FirstHyphenPos: number;
+            AllLetters: boolean;
+            AllLettersBeforeHyphen: boolean;
+            HasLetter: boolean;
+            HasLetterBeforeHyphen: boolean;
+            HasTrailingHyphen: boolean;
+            ZeroWidthTldEnd: number;
+        }
+    ): void {
         let pos = labelStart;
         let firstHyphenPos = -1;
         let allLetters = true;
@@ -928,6 +979,7 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
 
         while (pos < maxEnd) {
             if (
+                hasNormalizedMap &&
                 labelCount >= 1 &&
                 pos > labelStart &&
                 hasStrippedZeroWidthBefore(pos, context) &&
@@ -935,38 +987,60 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
             ) {
                 zeroWidthTldEnd = pos;
             }
-            const next = this.classifyDomainChar(text, pos, context);
-            if (next.Kind === 'stop' || pos + next.Step > maxEnd) {
-                break;
+            const code = text.charCodeAt(pos);
+            if (code < 0x80) {
+                if ((code >= 0x61 && code <= 0x7a) || (code >= 0x41 && code <= 0x5a)) {
+                    hasLetter = true;
+                    if (firstHyphenPos < 0) {
+                        hasLetterBeforeHyphen = true;
+                    }
+                    pos++;
+                } else if (code >= 0x30 && code <= 0x39) {
+                    allLetters = false;
+                    if (firstHyphenPos < 0) {
+                        allLettersBeforeHyphen = false;
+                    }
+                    pos++;
+                } else if (code === 0x2d && (!hasNormalizedMap || !isOriginalUnicodeDash(pos, context))) {
+                    if (firstHyphenPos < 0) {
+                        firstHyphenPos = pos;
+                    }
+                    allLetters = false;
+                    pos++;
+                } else {
+                    break;
+                }
+            } else {
+                const encoded = this.classifyNonAsciiDomainChar(text, pos);
+                if (encoded === 0) {
+                    break;
+                }
+                const step = encoded % 10;
+                if (pos + step > maxEnd) {
+                    break;
+                }
+                if (encoded < 10) {
+                    hasLetter = true;
+                    if (firstHyphenPos < 0) {
+                        hasLetterBeforeHyphen = true;
+                    }
+                } else if (encoded >= 20) {
+                    allLetters = false;
+                    if (firstHyphenPos < 0) {
+                        allLettersBeforeHyphen = false;
+                    }
+                }
+                pos += step;
             }
-            if (next.Kind === 'hyphen') {
-                if (firstHyphenPos < 0) {
-                    firstHyphenPos = pos;
-                }
-                allLetters = false;
-            } else if (next.Kind === 'letter') {
-                hasLetter = true;
-                if (firstHyphenPos < 0) {
-                    hasLetterBeforeHyphen = true;
-                }
-            } else if (next.Kind === 'digit') {
-                allLetters = false;
-                if (firstHyphenPos < 0) {
-                    allLettersBeforeHyphen = false;
-                }
-            }
-            pos += next.Step;
         }
-        return {
-            End: pos,
-            FirstHyphenPos: firstHyphenPos,
-            AllLetters: allLetters,
-            AllLettersBeforeHyphen: allLettersBeforeHyphen,
-            HasLetter: hasLetter,
-            HasLetterBeforeHyphen: hasLetterBeforeHyphen,
-            HasTrailingHyphen: pos > labelStart && text.charCodeAt(pos - 1) === 0x2d,
-            ZeroWidthTldEnd: zeroWidthTldEnd,
-        };
+        out.End = pos;
+        out.FirstHyphenPos = firstHyphenPos;
+        out.AllLetters = allLetters;
+        out.AllLettersBeforeHyphen = allLettersBeforeHyphen;
+        out.HasLetter = hasLetter;
+        out.HasLetterBeforeHyphen = hasLetterBeforeHyphen;
+        out.HasTrailingHyphen = pos > labelStart && text.charCodeAt(pos - 1) === 0x2d;
+        out.ZeroWidthTldEnd = zeroWidthTldEnd;
     }
 
     private extractValidTldPrefixEnd(
@@ -1143,9 +1217,8 @@ export class PhoneNumberRecognizer implements IPIIRecognizer {
                 return false;
             }
         }
-        // Reject dot-separated strings that look like semver/IPv4 (e.g. `123.456.7890` preceded by `v` already rejected above)
-        const dotCount = (raw.match(/\./g) ?? []).length;
-        if (dotCount >= 3) {
+        // Reject valid IPv4 literals while permitting dotted NANP forms like `1.703.555.0199` and `+1.703.555.0199`
+        if (ValidateIPv4(raw).Valid) {
             return false;
         }
         return true;

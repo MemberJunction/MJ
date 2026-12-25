@@ -28,6 +28,7 @@ import {
     ApplyContextBoost,
     DEFAULT_CONTEXT_LOOKAHEAD_CHARS,
     DEFAULT_CONTEXT_LOOKBEHIND_CHARS,
+    DocumentContextIndex,
 } from '../recognizers/ContextBooster.js';
 import type { IPIIRecognizer, PIIRecognizerContext } from '../recognizers/IPIIRecognizer.js';
 import { ScrubStructuredPayload } from '../structured/ScrubStructuredPayload.js';
@@ -72,6 +73,8 @@ export const DEFAULT_STAGE2_CIRCUIT_BREAKER_THRESHOLD = 3; // Trips quickly on s
 
 /** Default Stage-2 circuit-breaker cooldown window in milliseconds. */
 export const DEFAULT_STAGE2_CIRCUIT_BREAKER_COOLDOWN_MS = 30_000; // 30s cooldown before probing Stage-2 recovery
+
+const DOCUMENT_CONTEXT_INDEX_MIN_CANDIDATES = 16; // Threshold above which a single-pass context index beats repeated per-span window scans
 
 interface ResolvedDetectPolicy {
     EntityTypes: readonly PIIEntityType[];
@@ -465,45 +468,85 @@ export class PIIProtectionEngine {
                 EnabledEntityTypes: policy.EnabledSet,
                 NormalizedMapping: mapping,
             };
+            const contextOptions = {
+                LookbehindChars: this.contextLookbehindChars,
+                LookaheadChars: this.contextLookaheadChars,
+                CallerContextWords: policy.ContextWords,
+                ExcludedIntervals: markerIntervals,
+            };
 
             for (const recognizer of this.recognizers) {
                 if (!policy.EnabledSet.has(recognizer.EntityType)) {
                     continue;
                 }
                 const rawCandidates = recognizer.Detect(mapping.NormalizedText, recognizerCtx);
+                if (rawCandidates.length === 0) {
+                    continue;
+                }
+                const docContextIndex =
+                    mapping.IsIdentity &&
+                    rawCandidates.length >= DOCUMENT_CONTEXT_INDEX_MIN_CANDIDATES &&
+                    markerIntervals.length === 0
+                        ? new DocumentContextIndex(
+                              mapping.NormalizedText,
+                              recognizer.PositiveContextWords,
+                              recognizer.NegativeContextWords,
+                              contextOptions
+                          )
+                        : null;
                 for (const raw of rawCandidates) {
                     if (!raw.SupersedesImmunity && OverlapsImmuneInterval(immunity, raw.Start, raw.End)) {
                         continue;
                     }
-                    const boost = ApplyContextBoost(
-                        mapping.NormalizedText,
-                        raw.Start,
-                        raw.End,
-                        raw.BaseScore,
-                        raw.PositiveContextWords ?? recognizer.PositiveContextWords,
-                        raw.NegativeContextWords ?? recognizer.NegativeContextWords,
-                        raw.ContextBoostDelta ?? recognizer.ContextBoostDelta,
-                        raw.NegativeContextPenalty ?? recognizer.NegativeContextPenalty,
-                        {
-                            LookbehindChars: this.contextLookbehindChars,
-                            LookaheadChars: this.contextLookaheadChars,
-                            CallerContextWords: policy.ContextWords,
-                            ExcludedIntervals: markerIntervals,
-                        }
-                    );
-                    const origRange = mapping.MapRangeToOriginal(raw.Start, raw.End);
+                    const posWords = raw.PositiveContextWords ?? recognizer.PositiveContextWords;
+                    const negWords = raw.NegativeContextWords ?? recognizer.NegativeContextWords;
+                    const boostDelta = raw.ContextBoostDelta ?? recognizer.ContextBoostDelta;
+                    const negPenalty = raw.NegativeContextPenalty ?? recognizer.NegativeContextPenalty;
+                    const canUseDocIndex =
+                        docContextIndex !== null &&
+                        posWords === recognizer.PositiveContextWords &&
+                        negWords === recognizer.NegativeContextWords &&
+                        !this.splitsAsciiAlnumToken(mapping.NormalizedText, raw.Start, raw.End);
+                    let finalScore: number;
+                    let contextBoostDelta: number;
+                    let matchedPositiveWords: string[];
+                    if (canUseDocIndex && !docContextIndex.HasAnySignal) {
+                        finalScore = Math.max(0, Math.min(1, Math.round(raw.BaseScore * 10_000) / 10_000));
+                        contextBoostDelta = 0;
+                        matchedPositiveWords = [];
+                    } else {
+                        const boost = canUseDocIndex
+                            ? docContextIndex.Evaluate(raw.Start, raw.End, raw.BaseScore, boostDelta, negPenalty)
+                            : ApplyContextBoost(
+                                  mapping.NormalizedText,
+                                  raw.Start,
+                                  raw.End,
+                                  raw.BaseScore,
+                                  posWords,
+                                  negWords,
+                                  boostDelta,
+                                  negPenalty,
+                                  contextOptions
+                              );
+                        finalScore = boost.FinalScore;
+                        contextBoostDelta = boost.ContextBoost;
+                        matchedPositiveWords = boost.MatchedPositiveWords;
+                    }
+                    const origRange = mapping.IsIdentity
+                        ? { Start: raw.Start, End: raw.End }
+                        : mapping.MapRangeToOriginal(raw.Start, raw.End);
                     candidates.push({
                         Start: origRange.Start,
                         End: origRange.End,
                         EntityType: raw.EntityType,
-                        Score: boost.FinalScore,
+                        Score: finalScore,
                         Priority: raw.Priority,
                         Trace: {
                             RecognizerName: raw.RecognizerName,
                             Stage: 1,
                             BaseScore: raw.BaseScore,
-                            ContextBoost: boost.ContextBoost,
-                            MatchedContextWords: boost.MatchedPositiveWords,
+                            ContextBoost: contextBoostDelta,
+                            MatchedContextWords: matchedPositiveWords,
                             ChecksumValidated: raw.ChecksumValidated,
                             Stage2Verdict: 'Skipped',
                         },
@@ -521,6 +564,33 @@ export class PIIProtectionEngine {
         };
     }
 
+    /** Returns true when a span boundary falls inside a contiguous ASCII alphanumeric word. */
+    private splitsAsciiAlnumToken(text: string, start: number, end: number): boolean {
+        const isAlnum = (code: number): boolean =>
+            (code >= 0x30 && code <= 0x39) ||
+            (code >= 0x41 && code <= 0x5a) ||
+            (code >= 0x61 && code <= 0x7a);
+        if (start > 0 && start < text.length && isAlnum(text.charCodeAt(start - 1)) && isAlnum(text.charCodeAt(start))) {
+            return true;
+        }
+        return end > 0 && end < text.length && isAlnum(text.charCodeAt(end - 1)) && isAlnum(text.charCodeAt(end));
+    }
+
+    /**
+     * Asymmetric safety invariant: Stage 2 can NEVER veto a high-confidence Stage-1 hit,
+     * nor a checksum-validated Stage-1 hit whose base score met `highConfidenceFloor`
+     * (e.g., Luhn+BIN payment card penalized slightly by an adjacent word like `'order'`).
+     */
+    private isExemptFromStage2Veto(span: PIISpan): boolean {
+        if (span.Score >= this.highConfidenceFloor) {
+            return true;
+        }
+        return Boolean(
+            span.Trace?.ChecksumValidated === true &&
+            span.Trace.BaseScore >= this.highConfidenceFloor
+        );
+    }
+
     private collectVerificationTickets(docs: readonly Stage1DocState[]): VerificationTicket[] {
         const tickets: VerificationTicket[] = [];
         let candidateIndex = 0;
@@ -532,8 +602,8 @@ export class PIIProtectionEngine {
             }
             for (let spanIdx = 0; spanIdx < doc.Candidates.length; spanIdx++) {
                 const span = doc.Candidates[spanIdx];
-                // Asymmetric safety invariant: NEVER submit high-confidence Stage-1 hits for veto.
-                if (span.Score >= this.highConfidenceFloor) {
+                // Asymmetric safety invariant: NEVER submit high-confidence or high-base-score checksummed hits for veto.
+                if (this.isExemptFromStage2Veto(span)) {
                     continue;
                 }
                 const threshold = GetEffectiveThreshold(span.EntityType, {
@@ -900,8 +970,8 @@ export class PIIProtectionEngine {
                 continue;
             }
             const span = docs[ticket.DocIndex].Candidates[ticket.SpanIndex];
-            // Defense-in-depth asymmetric safety invariant: never allow Stage 2 to veto high-confidence hits.
-            if (span.Score >= this.highConfidenceFloor) {
+            // Defense-in-depth asymmetric safety invariant: never allow Stage 2 to veto exempt Stage-1 hits.
+            if (this.isExemptFromStage2Veto(span)) {
                 continue;
             }
             const clampedConfidence = Math.max(0, Math.min(1, verdict.Confidence));

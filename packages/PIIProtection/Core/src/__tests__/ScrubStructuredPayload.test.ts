@@ -325,6 +325,65 @@ describe('ScrubStructuredPayload', () => {
         expect(optedOut.RedactionCount).toBe(0);
     });
 
+    it('detects and redacts numeric bare ITIN leaves using field-name context while leaving negative-context numbers numeric (F-5)', async () => {
+        const engine = new PIIProtectionEngine();
+        const payload = {
+            itin: 912701234,
+            taxpayerId: 912881234n,
+            orderNumber: 912701234,
+        };
+        const res = await engine.ScrubStructured(payload);
+        expect(res.ScrubbedData.itin).toBe('[REDACTED_US_ITIN]');
+        expect(res.ScrubbedData.taxpayerId).toBe('[REDACTED_US_ITIN]');
+        expect(res.ScrubbedData.orderNumber).toBe(912701234);
+        expect(typeof res.ScrubbedData.orderNumber).toBe('number');
+        expect(res.RedactionCount).toBe(2);
+    });
+
+    it('handles invalid Date(NaN) safely under ForceRedactPaths for both top-level and nested subtrees (F-7)', async () => {
+        const engine = new PIIProtectionEngine();
+
+        // 1. Top-level invalid Date leaf under ForceRedactPaths
+        const topLevelPayload = { dob: new Date(NaN), note: 'ok' };
+        const topRedact = await engine.ScrubStructured(topLevelPayload, {
+            Mode: 'redact',
+            ForceRedactPaths: ['dob'],
+        });
+        expect(topRedact.ScrubbedData.dob).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
+        expect(topRedact.ScrubbedData.note).toBe('ok');
+        expect(topRedact.RedactionCount).toBe(1);
+
+        const topPseudo = await engine.ScrubStructured(topLevelPayload, {
+            Mode: 'pseudonymize',
+            ForceRedactPaths: ['dob'],
+        });
+        expect(topPseudo.ScrubbedData.dob).toBe('[[PII:CUSTOM_FORCED_REDACTION_1]]');
+        expect(engine.Rehydrate(String(topPseudo.ScrubbedData.dob), topPseudo.Vault!).Text).toBe('Invalid Date');
+
+        // 2. Nested invalid Date inside a forced object/array subtree
+        const nestedPayload = {
+            applicant: {
+                name: 'Jane',
+                dob: new Date(NaN),
+                history: [new Date('not-a-date'), new Date('2026-12-25T00:00:00.000Z')],
+            },
+        };
+        const nestedRedact = await engine.ScrubStructured(nestedPayload, {
+            Mode: 'redact',
+            ForceRedactPaths: ['applicant'],
+        });
+        expect(nestedRedact.ScrubbedData.applicant).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
+        expect(nestedRedact.RedactionCount).toBe(1);
+
+        const nestedPseudo = await engine.ScrubStructured(nestedPayload, {
+            Mode: 'pseudonymize',
+            ForceRedactPaths: ['applicant'],
+        });
+        expect(engine.Rehydrate(String(nestedPseudo.ScrubbedData.applicant), nestedPseudo.Vault!).Text).toBe(
+            '{"name":"Jane","dob":"Invalid Date","history":["Invalid Date","2026-12-25T00:00:00.000Z"]}'
+        );
+    });
+
     it('redacts formatted phones and ITINs even when field names contain negative context words like invoice/order/ticket/port/issue (F-1)', async () => {
         const engine = new PIIProtectionEngine();
         const payload = {

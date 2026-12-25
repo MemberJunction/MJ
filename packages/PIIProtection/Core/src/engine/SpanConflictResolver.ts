@@ -207,18 +207,29 @@ class DisjointIntervalTree<T extends IntervalBounds> {
     }
 }
 
-/** Fast linear check for the common match-dense case where eligible spans have zero overlaps/merges. */
-function tryFastPathDisjoint(eligible: readonly PIISpan[]): PIISpan[] | null {
-    const byStart = [...eligible].sort((a, b) => (a.Start !== b.Start ? a.Start - b.Start : a.End - b.End));
-    for (let i = 1; i < byStart.length; i++) {
-        const prev = byStart[i - 1];
-        const curr = byStart[i];
+/** Checks in `O(k)` whether `spans` are already sorted by `Start ASC`, strictly disjoint, and need no same-type merge. */
+function isSortedDisjoint(spans: readonly PIISpan[]): boolean {
+    for (let i = 1; i < spans.length; i++) {
+        const prev = spans[i - 1];
+        const curr = spans[i];
         if (prev.End > curr.Start) {
-            return null;
+            return false;
         }
         if (prev.End === curr.Start && prev.EntityType === curr.EntityType) {
-            return null;
+            return false;
         }
+    }
+    return true;
+}
+
+/** Fast linear check for the common match-dense case where eligible spans have zero overlaps/merges. */
+function tryFastPathDisjoint(eligible: readonly PIISpan[]): PIISpan[] | null {
+    if (isSortedDisjoint(eligible)) {
+        return eligible.map((span) => ({ ...span }));
+    }
+    const byStart = [...eligible].sort((a, b) => (a.Start !== b.Start ? a.Start - b.Start : a.End - b.End));
+    if (!isSortedDisjoint(byStart)) {
+        return null;
     }
     return byStart.map((span) => ({ ...span }));
 }

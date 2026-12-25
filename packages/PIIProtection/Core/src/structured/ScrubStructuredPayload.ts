@@ -177,6 +177,11 @@ function defineSafeDataProperty(target: Record<string, unknown>, key: string, va
     });
 }
 
+/** Formats a `Date` to ISO-8601 when valid, or falls back to `String(date)` (`'Invalid Date'`) when `NaN`. */
+function formatDateForForcedSerialization(date: Date): string {
+    return Number.isNaN(date.getTime()) ? String(date) : date.toISOString();
+}
+
 /** Converts any non-null JS value (including numbers, bigints, dates, and cyclic subtrees) into a safe string for forced redaction. */
 function serializeForcedValue(value: unknown): string {
     if (typeof value === 'string') {
@@ -186,7 +191,7 @@ function serializeForcedValue(value: unknown): string {
         return String(value);
     }
     if (value instanceof Date) {
-        return value.toISOString();
+        return formatDateForForcedSerialization(value);
     }
     if (value instanceof RegExp) {
         return value.toString();
@@ -201,7 +206,7 @@ function serializeForcedValue(value: unknown): string {
                 return String(node);
             }
             if (node instanceof Date) {
-                return node.toISOString();
+                return formatDateForForcedSerialization(node);
             }
             if (node instanceof RegExp) {
                 return node.toString();
