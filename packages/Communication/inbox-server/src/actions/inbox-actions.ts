@@ -9,7 +9,7 @@ import {
 } from '@memberjunction/core';
 import type { MJInboxMessageEntity, MJInboxThreadEntity } from '@memberjunction/core-entities';
 import type { RedactionSpan } from '../promotion/promotion-service.js';
-import { InboxService } from '../engine/inbox-service.js';
+import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
 
 let cachedActionInboxService: InboxService | null = null;
 
@@ -316,8 +316,11 @@ export class SnoozeOrArchiveInboxThreadAction extends BaseAction {
         patch = { Status: 'Open', IsArchived: false, SnoozedUntil: null };
         break;
       case 'Snooze': {
-        const until = getParamValue<string>(params, 'SnoozedUntil');
-        patch = { Status: 'Snoozed', IsArchived: false, SnoozedUntil: until ? new Date(until) : null };
+        const validation = ParseAndValidateSnoozeUntil(getParamValue<string>(params, 'SnoozedUntil'));
+        if (!validation.Success || !validation.Date) {
+          return fail('INVALID_SNOOZE_UNTIL', validation.ErrorMessage ?? 'Invalid SnoozedUntil timestamp.');
+        }
+        patch = { Status: 'Snoozed', IsArchived: false, SnoozedUntil: validation.Date };
         break;
       }
       case 'MarkRead':

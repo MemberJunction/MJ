@@ -129,6 +129,48 @@ async function withMessageLock<T>(lockKey: string, fn: () => Promise<T>): Promis
 }
 
 /**
+ * Parse and validate a `SnoozedUntil` timestamp.
+ * Requires a present, parseable timestamp strictly in the future relative to `now`.
+ */
+export function ParseAndValidateSnoozeUntil(
+  raw: string | Date | null | undefined,
+  now: Date = new Date(),
+): { Success: boolean; Date?: Date; ErrorMessage?: string } {
+  if (raw === null || raw === undefined) {
+    return { Success: false, ErrorMessage: 'SnoozedUntil is required when snoozing a thread.' };
+  }
+  if (typeof raw === 'string' && !raw.trim()) {
+    return { Success: false, ErrorMessage: 'SnoozedUntil is required when snoozing a thread.' };
+  }
+  const parsed = raw instanceof Date ? new Date(raw.getTime()) : new Date(raw.trim());
+  if (Number.isNaN(parsed.getTime())) {
+    return { Success: false, ErrorMessage: 'SnoozedUntil must be a valid ISO-8601 timestamp.' };
+  }
+  if (parsed.getTime() <= now.getTime()) {
+    return { Success: false, ErrorMessage: 'SnoozedUntil must be a timestamp in the future.' };
+  }
+  return { Success: true, Date: parsed };
+}
+
+function isExpiredSnoozedThread(thread: MJInboxThreadEntity, nowMs: number): boolean {
+  if (thread.Status !== 'Snoozed' || thread.SnoozedUntil == null) {
+    return false;
+  }
+  const ts = new Date(thread.SnoozedUntil).getTime();
+  return !Number.isNaN(ts) && ts <= nowMs;
+}
+
+function buildThreadStatusFilterClause(status: string, nowIso: string): string {
+  if (status === 'Open') {
+    return `(Status = 'Open' OR (Status = 'Snoozed' AND SnoozedUntil IS NOT NULL AND SnoozedUntil <= '${nowIso}'))`;
+  }
+  if (status === 'Snoozed') {
+    return `(Status = 'Snoozed' AND (SnoozedUntil IS NULL OR SnoozedUntil > '${nowIso}'))`;
+  }
+  return `Status = '${EscapeSQLString(status)}'`;
+}
+
+/**
  * Resolve the required server HMAC secret used for canonical body digests and AudienceHash verification.
  * Fails closed when unset — NEVER falls back to a public hard-coded secret.
  */
@@ -667,8 +709,9 @@ export class InboxService {
       return { Threads: [], TotalCount: 0 };
     }
 
+    const now = new Date();
     const commonClauses: string[] = [`DeletionState = 'Active'`];
-    if (filters.Status) commonClauses.push(`Status = '${EscapeSQLString(filters.Status)}'`);
+    if (filters.Status) commonClauses.push(buildThreadStatusFilterClause(filters.Status, now.toISOString()));
     if (filters.CategoryID) commonClauses.push(`TriageCategoryID = '${EscapeSQLString(filters.CategoryID)}'`);
     if (filters.Priority) commonClauses.push(`TriagePriority = '${EscapeSQLString(filters.Priority)}'`);
     if (filters.UnreadOnly) commonClauses.push('IsRead = 0');
@@ -762,8 +805,9 @@ export class InboxService {
       filters.AccountID,
     );
 
+    const now = new Date();
     const commonClauses: string[] = [`DeletionState = 'Active'`];
-    if (filters.Status) commonClauses.push(`Status = '${EscapeSQLString(filters.Status)}'`);
+    if (filters.Status) commonClauses.push(buildThreadStatusFilterClause(filters.Status, now.toISOString()));
     if (filters.CategoryID) commonClauses.push(`TriageCategoryID = '${EscapeSQLString(filters.CategoryID)}'`);
     if (filters.Priority) commonClauses.push(`TriagePriority = '${EscapeSQLString(filters.Priority)}'`);
     if (filters.UnreadOnly) commonClauses.push('IsRead = 0');
@@ -1222,9 +1266,21 @@ export class InboxService {
       UndoWindowSeconds?: number;
       SendsAt?: Date;
     }> => {
-      const recentAgentSends = isAgentInitiated
-        ? await this.countAgentSendsLastHour(provider, user, { IncludeInFlight: true })
-        : 0;
+      let recentAgentSends = 0;
+      if (isAgentInitiated) {
+        const countRes = await this.countAgentSendsLastHour(provider, user, { IncludeInFlight: true });
+        if (!countRes.Success) {
+          return {
+            EarlyReturn: {
+              Success: false,
+              OutboxState: 'None',
+              AudienceHash: audienceHash,
+              ErrorMessage: `Unable to verify hourly agent send cap: ${countRes.ErrorMessage ?? 'unknown error'}`,
+            },
+          };
+        }
+        recentAgentSends = countRes.Count ?? 0;
+      }
       const decision = EvaluateSendGovernance(
         resolvedPolicy,
         account.ChannelTypeID,
@@ -2798,6 +2854,55 @@ export class InboxService {
   }
 
   /**
+   * Wake all `Snoozed` threads whose `SnoozedUntil` timestamp has elapsed (`<= now`)
+   * back to `Status = 'Open'` and `SnoozedUntil = null`.
+   *
+   * Called unconditionally by {@link InboxOutboxDispatcher.RunOnce} using its own
+   * discovery query so snooze expiry does not depend on pending outbox or approval rows.
+   */
+  public async WakeExpiredSnoozedThreads(
+    provider: IMetadataProvider,
+    discoveryUser: UserInfo,
+    now: Date = new Date(),
+  ): Promise<{ WokeCount: number; Errors: string[] }> {
+    const cutoffIso = now.toISOString();
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<MJInboxThreadEntity>(
+      {
+        EntityName: 'MJ: Inbox Threads',
+        ExtraFilter: `DeletionState = 'Active' AND Status = 'Snoozed' AND SnoozedUntil IS NOT NULL AND SnoozedUntil <= '${cutoffIso}'`,
+        BypassCache: true,
+        ResultType: 'entity_object',
+      },
+      discoveryUser,
+    );
+    if (!res.Success) {
+      const errorMessage = res.ErrorMessage?.trim() || 'Failed to discover expired snoozed Inbox threads.';
+      LogError(`InboxService.WakeExpiredSnoozedThreads failed: ${errorMessage}`);
+      return { WokeCount: 0, Errors: [errorMessage] };
+    }
+
+    let wokeCount = 0;
+    const errors: string[] = [];
+    const nowMs = now.getTime();
+    for (const thread of res.Results) {
+      if (!isExpiredSnoozedThread(thread, nowMs)) {
+        continue;
+      }
+      thread.Status = 'Open';
+      thread.SnoozedUntil = null;
+      if (await thread.Save()) {
+        wokeCount++;
+      } else {
+        const msg = thread.LatestResult?.CompleteMessage ?? 'unknown error';
+        LogError(`InboxService.WakeExpiredSnoozedThreads failed on thread '${thread.ID}': ${msg}`);
+        errors.push(`Failed to wake snoozed thread '${thread.ID}': ${msg}`);
+      }
+    }
+    return { WokeCount: wokeCount, Errors: errors };
+  }
+
+  /**
    * Apply state or triage updates to an accessible thread (owned OR granted `Org Shared`).
    * Validates entity Update permission, field-level update permissions
    * (`EntityInfo.GetDeniedUpdateFields` when `FieldLevelSecurityApplies`), and grant membership
@@ -2842,6 +2947,15 @@ export class InboxService {
       }
     }
 
+    let normalizedSnoozedUntil = patch.SnoozedUntil;
+    if (patch.Status === 'Snoozed') {
+      const snoozeValidation = ParseAndValidateSnoozeUntil(patch.SnoozedUntil);
+      if (!snoozeValidation.Success || !snoozeValidation.Date) {
+        return { Success: false, ErrorMessage: snoozeValidation.ErrorMessage ?? 'Invalid SnoozedUntil timestamp.' };
+      }
+      normalizedSnoozedUntil = snoozeValidation.Date;
+    }
+
     const access = await this.LoadAccessibleThread(provider, user, threadId);
     if (!access) {
       return { Success: false, ErrorMessage: 'Thread not found.' };
@@ -2858,7 +2972,7 @@ export class InboxService {
       }
       if (patch.Status !== undefined) record.Status = patch.Status;
       if (patch.IsArchived !== undefined) record.IsArchived = patch.IsArchived;
-      if (patch.SnoozedUntil !== undefined) record.SnoozedUntil = patch.SnoozedUntil;
+      if (normalizedSnoozedUntil !== undefined) record.SnoozedUntil = normalizedSnoozedUntil;
       if (patch.TriageCategoryID !== undefined) record.TriageCategoryID = patch.TriageCategoryID;
       if (patch.TriagePriority !== undefined) record.TriagePriority = patch.TriagePriority;
       if (patch.TriageSummary !== undefined) record.TriageSummary = patch.TriageSummary;
@@ -2998,6 +3112,7 @@ export class InboxService {
         if (ruleOutcome.Archive) {
           thread.Status = 'Archived';
           thread.IsArchived = true;
+          thread.SnoozedUntil = null;
           threadDirty = true;
         }
         if (ruleOutcome.MarkRead) {
@@ -3011,6 +3126,7 @@ export class InboxService {
         }
         if (ruleOutcome.SnoozeUntil) {
           thread.Status = 'Snoozed';
+          thread.IsArchived = false;
           thread.SnoozedUntil = ruleOutcome.SnoozeUntil;
           threadDirty = true;
         }
@@ -3169,11 +3285,16 @@ export class InboxService {
         await this.ApplyNativeTags(provider, user, threadId, [tagName]);
       },
       SnoozeThread: async (threadId: string, untilIso: string) => {
+        const snoozeValidation = ParseAndValidateSnoozeUntil(untilIso);
+        if (!snoozeValidation.Success || !snoozeValidation.Date) {
+          throw new Error(snoozeValidation.ErrorMessage ?? 'Invalid SnoozedUntil timestamp.');
+        }
         const access = await this.LoadAccessibleThread(provider, user, threadId);
         if (!access) throw new Error('Thread not found.');
         const thread = access.Thread;
         thread.Status = 'Snoozed';
-        thread.SnoozedUntil = new Date(untilIso);
+        thread.IsArchived = false;
+        thread.SnoozedUntil = snoozeValidation.Date;
         const saved = await this.saveThreadForIngestion(
           provider,
           user,
@@ -3269,13 +3390,21 @@ export class InboxService {
       OutboxState?: MJInboxMessageEntity['OutboxState'];
       ErrorMessage?: string;
     }> => {
-      const recentAgentSends =
-        isAgentSend && !approvedByHuman
-          ? await this.countAgentSendsLastHour(provider, user, {
-              IncludeInFlight: false,
-              ExcludeMessageID: msg.ID,
-            })
-          : 0;
+      let recentAgentSends = 0;
+      if (isAgentSend && !approvedByHuman) {
+        const countRes = await this.countAgentSendsLastHour(provider, user, {
+          IncludeInFlight: false,
+          ExcludeMessageID: msg.ID,
+        });
+        if (!countRes.Success) {
+          return {
+            Claimed: false,
+            OutboxState: msg.OutboxState,
+            ErrorMessage: `Dispatch deferred: unable to verify hourly agent send cap (${countRes.ErrorMessage ?? 'unknown error'}).`,
+          };
+        }
+        recentAgentSends = countRes.Count ?? 0;
+      }
       const decision = EvaluateSendGovernance(
         resolvedPolicy,
         account.ChannelTypeID,
@@ -3856,7 +3985,14 @@ export class InboxService {
       }
     }
 
-    const merged = [...ownRows, ...sharedRows];
+    const nowMs = Date.now();
+    const merged = [...ownRows, ...sharedRows].map((row) => {
+      if (isExpiredSnoozedThread(row, nowMs)) {
+        row.Status = 'Open';
+        row.SnoozedUntil = null;
+      }
+      return row;
+    });
     merged.sort((a, b) => {
       const ta = a.LastMessageAt ? new Date(a.LastMessageAt).getTime() : 0;
       const tb = b.LastMessageAt ? new Date(b.LastMessageAt).getTime() : 0;
@@ -4644,7 +4780,7 @@ export class InboxService {
     provider: IMetadataProvider,
     user: UserInfo,
     options?: { IncludeInFlight?: boolean; ExcludeMessageID?: string },
-  ): Promise<number> {
+  ): Promise<{ Success: boolean; Count?: number; ErrorMessage?: string }> {
     const systemUser = await this.resolveSystemUser(provider, user);
     const cutoffIso = new Date(Date.now() - ONE_HOUR_MS).toISOString();
     const excludeClause = options?.ExcludeMessageID
@@ -4664,7 +4800,12 @@ export class InboxService {
       },
       systemUser,
     );
-    return res.Success ? res.Results.length : 0;
+    if (!res.Success) {
+      const errorMessage = res.ErrorMessage?.trim() || 'Failed to count recent agent auto-sends.';
+      LogError(`InboxService.countAgentSendsLastHour failed for user '${user.ID}': ${errorMessage}`);
+      return { Success: false, ErrorMessage: errorMessage };
+    }
+    return { Success: true, Count: res.Results.length };
   }
 
   private async createApprovalRequest(

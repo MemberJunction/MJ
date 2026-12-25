@@ -14,6 +14,7 @@ export interface InboxOutboxSweepResult {
   FlushedCount: number;
   ApprovedSentCount: number;
   RejectedCancelledCount: number;
+  WokeSnoozedCount: number;
   Errors: string[];
 }
 
@@ -85,6 +86,9 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
     service: InboxService,
     now: Date = new Date(),
   ): Promise<InboxOutboxSweepResult> {
+    const wakeOutcome = await service.WakeExpiredSnoozedThreads(provider, discoveryUser, now);
+    const errors: string[] = [...wakeOutcome.Errors];
+
     const rv = RunView.FromMetadataProvider(provider);
     const pendingOwnersRes = await rv.RunView<{ OwnerUserID: string }>(
       {
@@ -98,12 +102,14 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
     );
 
     if (!pendingOwnersRes.Success) {
+      errors.push(pendingOwnersRes.ErrorMessage || 'Failed to discover pending Inbox owners.');
       return {
         OwnersProcessed: 0,
         FlushedCount: 0,
         ApprovedSentCount: 0,
         RejectedCancelledCount: 0,
-        Errors: [pendingOwnersRes.ErrorMessage || 'Failed to discover pending Inbox owners.'],
+        WokeSnoozedCount: wakeOutcome.WokeCount,
+        Errors: errors,
       };
     }
 
@@ -120,7 +126,6 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
     let flushedCount = 0;
     let approvedSentCount = 0;
     let rejectedCancelledCount = 0;
-    const errors: string[] = [];
 
     for (const ownerId of ownerIds) {
       const ownerUser = await this.loadOwnerUser(ownerId);
@@ -146,6 +151,7 @@ export class InboxOutboxDispatcher extends BaseSingleton<InboxOutboxDispatcher> 
       FlushedCount: flushedCount,
       ApprovedSentCount: approvedSentCount,
       RejectedCancelledCount: rejectedCancelledCount,
+      WokeSnoozedCount: wakeOutcome.WokeCount,
       Errors: errors,
     };
   }

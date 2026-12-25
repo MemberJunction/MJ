@@ -82,7 +82,7 @@ import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-pol
 import type { RedactionSpan } from '../promotion/promotion-service.js';
 import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 import type { InboxUISlotName } from '../registries/base-agent-extension.js';
-import { InboxService } from '../engine/inbox-service.js';
+import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
 
 let cachedSharedInboxService: InboxService | null = null;
 
@@ -404,10 +404,14 @@ export class InboxArchiveOrSnoozeServerOperation extends InboxArchiveOrSnoozeOpe
       });
     }
     if (input.Operation === 'Snooze') {
+      const validation = ParseAndValidateSnoozeUntil(input.SnoozedUntil);
+      if (!validation.Success || !validation.Date) {
+        return { Success: false, ErrorMessage: validation.ErrorMessage ?? 'Invalid SnoozedUntil timestamp.' };
+      }
       return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {
         Status: 'Snoozed',
         IsArchived: false,
-        SnoozedUntil: input.SnoozedUntil ? new Date(input.SnoozedUntil) : null,
+        SnoozedUntil: validation.Date,
       });
     }
     return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {

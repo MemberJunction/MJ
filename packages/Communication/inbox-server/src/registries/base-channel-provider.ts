@@ -494,6 +494,16 @@ async function upsertSyncedMessage(
       thread.UnreadCount = (thread.UnreadCount ?? 0) + 1;
       thread.IsRead = false;
     }
+    if (
+      data.Direction === 'Inbound' &&
+      !data.IsRead &&
+      thread.Status !== 'Trash' &&
+      (thread.Status === 'Snoozed' || thread.Status === 'Archived' || thread.IsArchived)
+    ) {
+      thread.Status = 'Open';
+      thread.IsArchived = false;
+      thread.SnoozedUntil = null;
+    }
     if (hasExternal && !thread.IsExternalAudience) {
       thread.IsExternalAudience = true;
     }

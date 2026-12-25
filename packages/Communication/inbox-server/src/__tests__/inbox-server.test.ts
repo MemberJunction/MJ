@@ -738,6 +738,48 @@ function createStrictInMemoryProvider(opts: {
           recognized = true;
           filtered = filtered.filter((r) => r.Status === 'Connected');
         }
+        const openOrExpiredSnooze = f.match(
+          /\(Status\s*=\s*'Open'\s+OR\s+\(Status\s*=\s*'Snoozed'\s+AND\s+SnoozedUntil\s+IS\s+NOT\s+NULL\s+AND\s+SnoozedUntil\s*<=\s*'([^']+)'\)\)/i,
+        );
+        const activeSnoozeOnly = f.match(
+          /\(Status\s*=\s*'Snoozed'\s+AND\s+\(SnoozedUntil\s+IS\s+NULL\s+OR\s+SnoozedUntil\s*>\s*'([^']+)'\)\)/i,
+        );
+        const expiredSnoozeOnly = f.match(
+          /Status\s*=\s*'Snoozed'\s+AND\s+SnoozedUntil\s+IS\s+NOT\s+NULL\s+AND\s+SnoozedUntil\s*<=\s*'([^']+)'/i,
+        );
+        if (openOrExpiredSnooze) {
+          recognized = true;
+          const cutoff = new Date(openOrExpiredSnooze[1]).getTime();
+          filtered = filtered.filter((r) => {
+            if (r.Status === 'Open') return true;
+            if (r.Status !== 'Snoozed' || r.SnoozedUntil == null) return false;
+            const ts = new Date(String(r.SnoozedUntil)).getTime();
+            return !Number.isNaN(ts) && ts <= cutoff;
+          });
+        } else if (activeSnoozeOnly) {
+          recognized = true;
+          const cutoff = new Date(activeSnoozeOnly[1]).getTime();
+          filtered = filtered.filter((r) => {
+            if (r.Status !== 'Snoozed') return false;
+            if (r.SnoozedUntil == null) return true;
+            const ts = new Date(String(r.SnoozedUntil)).getTime();
+            return Number.isNaN(ts) || ts > cutoff;
+          });
+        } else if (expiredSnoozeOnly) {
+          recognized = true;
+          const cutoff = new Date(expiredSnoozeOnly[1]).getTime();
+          filtered = filtered.filter((r) => {
+            if (r.Status !== 'Snoozed' || r.SnoozedUntil == null) return false;
+            const ts = new Date(String(r.SnoozedUntil)).getTime();
+            return !Number.isNaN(ts) && ts <= cutoff;
+          });
+        } else {
+          const genericStatusEq = f.match(/\bStatus\s*=\s*'(Open|Archived|Snoozed|Trash)'/i);
+          if (genericStatusEq) {
+            recognized = true;
+            filtered = filtered.filter((r) => String(r.Status ?? '') === genericStatusEq[1]);
+          }
+        }
         if (/DeletionState\s*=\s*'Active'/i.test(f)) {
           recognized = true;
           filtered = filtered.filter((r) => (r.DeletionState ?? 'Active') === 'Active');
@@ -7085,4 +7127,566 @@ describe('Cycle 14 review fixes (F-1)', () => {
       expect(dispatched).toHaveLength(1);
     },
   );
+});
+
+describe('Cycle 15 review fixes (F-1 & F-2)', () => {
+  it('F-1: InboxOutboxDispatcher.RunOnce wakes expired snoozed threads even with zero pending outbox/approval messages', async () => {
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    const now = new Date('2026-12-25T16:00:00.000Z');
+    const past = new Date('2026-12-25T15:00:00.000Z');
+    const future = new Date('2026-12-26T15:00:00.000Z');
+
+    const expiredThread: FakeRecord = {
+      ID: 'thr-snooze-expired',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      Status: 'Snoozed',
+      SnoozedUntil: past,
+      IsArchived: false,
+      DeletionState: 'Active',
+      Save: async () => true,
+    };
+    const futureThread: FakeRecord = {
+      ID: 'thr-snooze-future',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      Status: 'Snoozed',
+      SnoozedUntil: future,
+      IsArchived: false,
+      DeletionState: 'Active',
+      Save: async () => true,
+    };
+    const indefiniteThread: FakeRecord = {
+      ID: 'thr-snooze-null',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      Status: 'Snoozed',
+      SnoozedUntil: null,
+      IsArchived: false,
+      DeletionState: 'Active',
+      Save: async () => true,
+    };
+    const trashedExpiredThread: FakeRecord = {
+      ID: 'thr-snooze-trashed',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      Status: 'Snoozed',
+      SnoozedUntil: past,
+      IsArchived: false,
+      DeletionState: 'Deleted',
+      Save: async () => true,
+    };
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Threads': [expiredThread, futureThread, indefiniteThread, trashedExpiredThread],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    const sweep = await InboxOutboxDispatcher.Instance.RunOnce(provider, sysUser, svc, now);
+    expect(sweep.Errors).toEqual([]);
+    expect(sweep.OwnersProcessed).toBe(0);
+    expect(sweep.WokeSnoozedCount).toBe(1);
+
+    expect(expiredThread.Status).toBe('Open');
+    expect(expiredThread.SnoozedUntil).toBeNull();
+    expect(futureThread.Status).toBe('Snoozed');
+    expect(futureThread.SnoozedUntil).toEqual(future);
+    expect(indefiniteThread.Status).toBe('Snoozed');
+    expect(indefiniteThread.SnoozedUntil).toBeNull();
+    expect(trashedExpiredThread.Status).toBe('Snoozed');
+  });
+
+  it('F-1: ListThreads and Search treat expired snoozes as Open and exclude them from Snoozed', async () => {
+    const alice = makeUser();
+    const past = new Date(Date.now() - 60_000);
+    const future = new Date(Date.now() + 3_600_000);
+
+    const openThread: FakeRecord = {
+      ID: 'thr-list-open',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      Subject: 'Quarterly Budget',
+      Snippet: 'Ready for review',
+      Status: 'Open',
+      SnoozedUntil: null,
+      IsArchived: false,
+      DeletionState: 'Active',
+      LastMessageAt: new Date(Date.now() - 10_000),
+      Save: async () => true,
+    };
+    const expiredSnoozeThread: FakeRecord = {
+      ID: 'thr-list-expired',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      Subject: 'Quarterly Renewal',
+      Snippet: 'Snooze elapsed',
+      Status: 'Snoozed',
+      SnoozedUntil: past,
+      IsArchived: false,
+      DeletionState: 'Active',
+      LastMessageAt: new Date(Date.now() - 5_000),
+      Save: async () => true,
+    };
+    const futureSnoozeThread: FakeRecord = {
+      ID: 'thr-list-future',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      Subject: 'Quarterly Forecast',
+      Snippet: 'Still snoozed',
+      Status: 'Snoozed',
+      SnoozedUntil: future,
+      IsArchived: false,
+      DeletionState: 'Active',
+      LastMessageAt: new Date(Date.now() - 1_000),
+      Save: async () => true,
+    };
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Threads': [openThread, expiredSnoozeThread, futureSnoozeThread],
+      'MJ: Inbox Messages': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    const openList = await svc.ListThreads(provider, alice, { Status: 'Open' });
+    expect(openList.Threads.map((t) => t.ID).sort()).toEqual(['thr-list-expired', 'thr-list-open']);
+    const expiredFromList = openList.Threads.find((t) => t.ID === 'thr-list-expired')!;
+    expect(expiredFromList.Status).toBe('Open');
+    expect(expiredFromList.SnoozedUntil).toBeNull();
+
+    const snoozedList = await svc.ListThreads(provider, alice, { Status: 'Snoozed' });
+    expect(snoozedList.Threads.map((t) => t.ID)).toEqual(['thr-list-future']);
+
+    const openSearch = await svc.Search(provider, alice, { Query: 'Quarterly', Status: 'Open' });
+    expect(openSearch.Threads.map((t) => t.ID).sort()).toEqual(['thr-list-expired', 'thr-list-open']);
+    expect(openSearch.Threads.find((t) => t.ID === 'thr-list-expired')?.Status).toBe('Open');
+
+    const snoozedSearch = await svc.Search(provider, alice, { Query: 'Quarterly', Status: 'Snoozed' });
+    expect(snoozedSearch.Threads.map((t) => t.ID)).toEqual(['thr-list-future']);
+  });
+
+  it('F-1: inbound unread message wakes Snoozed and Archived threads, skips Trash, and respects deterministic Archive rules', async () => {
+    const baseTime = Date.now();
+    const futureSnooze = new Date(baseTime + 24 * 60 * 60 * 1000);
+    const mockMessages = [
+      {
+        ExternalSystemRecordID: 'gmsg-wake-snoozed',
+        ThreadID: 'gthr-snoozed',
+        Direction: 'Inbound' as const,
+        From: 'client@vendor.com',
+        To: 'alice@example.org',
+        ToRecipients: ['alice@example.org'],
+        Subject: 'Follow up on snoozed deal',
+        Body: 'Any update?',
+        ReceivedAt: new Date(baseTime + 1_000),
+        SentAt: new Date(baseTime + 1_000),
+        CreatedAt: new Date(baseTime + 1_000),
+      },
+      {
+        ExternalSystemRecordID: 'gmsg-wake-archived',
+        ThreadID: 'gthr-archived',
+        Direction: 'Inbound' as const,
+        From: 'client@vendor.com',
+        To: 'alice@example.org',
+        ToRecipients: ['alice@example.org'],
+        Subject: 'Follow up on archived deal',
+        Body: 'Checking back in.',
+        ReceivedAt: new Date(baseTime + 2_000),
+        SentAt: new Date(baseTime + 2_000),
+        CreatedAt: new Date(baseTime + 2_000),
+      },
+      {
+        ExternalSystemRecordID: 'gmsg-rule-archived',
+        ThreadID: 'gthr-rule-archived',
+        Direction: 'Inbound' as const,
+        From: 'digest@newsletter.io',
+        To: 'alice@example.org',
+        ToRecipients: ['alice@example.org'],
+        Subject: 'Weekly Digest',
+        Body: 'Top stories',
+        ReceivedAt: new Date(baseTime + 3_000),
+        SentAt: new Date(baseTime + 3_000),
+        CreatedAt: new Date(baseTime + 3_000),
+      },
+      {
+        ExternalSystemRecordID: 'gmsg-trash-stays',
+        ThreadID: 'gthr-trash',
+        Direction: 'Inbound' as const,
+        From: 'spam@unknown.test',
+        To: 'alice@example.org',
+        ToRecipients: ['alice@example.org'],
+        Subject: 'Still spam',
+        Body: 'Ignore me',
+        ReceivedAt: new Date(baseTime + 4_000),
+        SentAt: new Date(baseTime + 4_000),
+        CreatedAt: new Date(baseTime + 4_000),
+      },
+    ];
+
+    const fakeGraph = {
+      GetMessages: vi.fn(async () => ({
+        Success: true,
+        Messages: mockMessages,
+        SourceData: mockMessages.map((m) => ({
+          id: m.ExternalSystemRecordID,
+          body: { contentType: 'text', content: m.Body },
+        })),
+      })),
+    };
+    const origCreate = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...rest) => {
+      if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+        return fakeGraph as unknown as ReturnType<typeof origCreate>;
+      }
+      return origCreate(base, key, ...rest);
+    });
+    vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
+      Provider: 'Microsoft 365',
+      TypeID: UCA_TYPE_M365,
+      ConnectedAccountID: 'uca-1',
+      ExternalEmail: 'alice@example.org',
+      AccessToken: 'tok',
+      ExpiresAt: null,
+    });
+
+    const snoozedThr: FakeRecord = {
+      ID: 'thr-w-snoozed',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      ProviderThreadID: 'gthr-snoozed',
+      Status: 'Snoozed',
+      SnoozedUntil: futureSnooze,
+      IsArchived: false,
+      IsRead: true,
+      UnreadCount: 0,
+      MessageCount: 1,
+      DeletionState: 'Active',
+      Save: async () => true,
+    };
+    const archivedThr: FakeRecord = {
+      ID: 'thr-w-archived',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      ProviderThreadID: 'gthr-archived',
+      Status: 'Archived',
+      SnoozedUntil: null,
+      IsArchived: true,
+      IsRead: true,
+      UnreadCount: 0,
+      MessageCount: 1,
+      DeletionState: 'Active',
+      Save: async () => true,
+    };
+    const ruleArchivedThr: FakeRecord = {
+      ID: 'thr-w-rule-archived',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      ProviderThreadID: 'gthr-rule-archived',
+      Status: 'Archived',
+      SnoozedUntil: pastOrFutureDate(baseTime),
+      IsArchived: true,
+      IsRead: true,
+      UnreadCount: 0,
+      MessageCount: 1,
+      DeletionState: 'Active',
+      Save: async () => true,
+    };
+    const trashThr: FakeRecord = {
+      ID: 'thr-w-trash',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      ProviderThreadID: 'gthr-trash',
+      Status: 'Trash',
+      SnoozedUntil: null,
+      IsArchived: false,
+      IsRead: true,
+      UnreadCount: 0,
+      MessageCount: 1,
+      DeletionState: 'Active',
+      Save: async () => true,
+    };
+
+    function pastOrFutureDate(ts: number): Date {
+      return new Date(ts + 60 * 60 * 1000);
+    }
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Outlook', UserConnectedAccountID: 'uca-1', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Governance Policies': [makePolicy({ ConfigJSON: JSON.stringify({ InternalDomains: ['example.org'] }) }) as unknown as FakeRecord],
+      'MJ: Inbox Threads': [snoozedThr, archivedThr, ruleArchivedThr, trashThr],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Rules': [
+        {
+          ID: 'rule-archive-newsletter',
+          Name: 'Archive Newsletters',
+          Scope: 'Org Default',
+          Priority: 10,
+          ConditionsJSON: JSON.stringify({ SenderDomain: 'newsletter.io' }),
+          ActionsJSON: JSON.stringify({ Archive: true }),
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const res = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, true);
+    expect(res).toMatchObject({ Success: true, SyncedMessages: 4 });
+
+    expect(snoozedThr.Status).toBe('Open');
+    expect(snoozedThr.SnoozedUntil).toBeNull();
+    expect(snoozedThr.IsArchived).toBe(false);
+
+    expect(archivedThr.Status).toBe('Open');
+    expect(archivedThr.IsArchived).toBe(false);
+    expect(archivedThr.SnoozedUntil).toBeNull();
+
+    // Deterministic Archive rule must win over inbound wake and clear stale SnoozedUntil.
+    expect(ruleArchivedThr.Status).toBe('Archived');
+    expect(ruleArchivedThr.IsArchived).toBe(true);
+    expect(ruleArchivedThr.SnoozedUntil).toBeNull();
+
+    // Trash must remain in Trash.
+    expect(trashThr.Status).toBe('Trash');
+  });
+
+  it('F-1: Snooze rejects missing, unparsable, and past timestamps across action, RO op, and UpdateAccessibleThread', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const alice = makeUser();
+    const thread: FakeRecord = {
+      ID: 'thr-snooze-validate',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      Status: 'Open',
+      SnoozedUntil: null,
+      IsArchived: false,
+      DeletionState: 'Active',
+      Save: async () => true,
+    };
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Threads': [thread],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const action = new SnoozeOrArchiveInboxThreadAction();
+    const roOp = new InboxArchiveOrSnoozeServerOperation();
+
+    const invalidInputs: Array<string | undefined> = [
+      undefined,
+      '',
+      'not-a-valid-date',
+      new Date(Date.now() - 60_000).toISOString(),
+    ];
+
+    for (const bad of invalidInputs) {
+      const actionRes = await action.Run({
+        Action: { ID: 'act-snooze', Name: 'Snooze or Archive Inbox Thread', DriverClass: 'Snooze or Archive Inbox Thread' } as never,
+        ContextUser: alice,
+        Filters: [],
+        Params: [
+          { Name: 'ThreadID', Value: thread.ID, Type: 'Input' },
+          { Name: 'Operation', Value: 'Snooze', Type: 'Input' },
+          ...(bad !== undefined ? [{ Name: 'SnoozedUntil', Value: bad, Type: 'Input' as const }] : []),
+        ],
+        Provider: provider,
+      } as unknown as Parameters<typeof action.Run>[0]);
+      expect(actionRes.Success).toBe(false);
+      expect(actionRes.ResultCode).toBe('INVALID_SNOOZE_UNTIL');
+
+      const roRes = await roOp.ExecuteServer(
+        { ThreadID: String(thread.ID), Operation: 'Snooze', SnoozedUntil: bad },
+        { provider, user: alice },
+      );
+      expect(roRes.Output?.Success).toBe(false);
+      expect(roRes.Output?.ErrorMessage).toBeTruthy();
+
+      const svcRes = await svc.UpdateAccessibleThread(provider, alice, String(thread.ID), {
+        Status: 'Snoozed',
+        IsArchived: false,
+        SnoozedUntil: bad ? new Date(bad) : null,
+      });
+      expect(svcRes.Success).toBe(false);
+      expect(thread.Status).toBe('Open');
+      expect(thread.SnoozedUntil).toBeNull();
+    }
+
+    const futureIso = new Date(Date.now() + 3_600_000).toISOString();
+    const okRes = await action.Run({
+      Action: { ID: 'act-snooze', Name: 'Snooze or Archive Inbox Thread', DriverClass: 'Snooze or Archive Inbox Thread' } as never,
+      ContextUser: alice,
+      Filters: [],
+      Params: [
+        { Name: 'ThreadID', Value: thread.ID, Type: 'Input' },
+        { Name: 'Operation', Value: 'Snooze', Type: 'Input' },
+        { Name: 'SnoozedUntil', Value: futureIso, Type: 'Input' },
+      ],
+      Provider: provider,
+    } as unknown as Parameters<typeof action.Run>[0]);
+    expect(okRes.Success).toBe(true);
+    expect(thread.Status).toBe('Snoozed');
+    expect(thread.SnoozedUntil).toEqual(new Date(futureIso));
+  });
+
+  it('F-2: countAgentSendsLastHour fails closed at queue time and defers without cancelling or aborting sweep at dispatch time', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+    const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    const dispatched: string[] = [];
+    const fakeDriver = {
+      DispatchMessage: vi.fn(async (_ctx: unknown, req: { Subject: string }) => {
+        dispatched.push(req.Subject);
+        return {
+          Success: true,
+          ProviderMessageID: `prov-f2-c15-${dispatched.length}`,
+          SentAt: new Date().toISOString(),
+        };
+      }),
+      ResolveReplyAudience: (recipients: Array<{ Address: string; Role: string; IsExternal: boolean }>, secret: string) => ({
+        Recipients: recipients,
+        HasExternalRecipient: recipients.some((r) => r.IsExternal),
+        AudienceHash: ComputeAudienceHash(
+          recipients.map((r) => ({ Address: r.Address, Role: r.Role as 'To' | 'Cc' | 'Bcc', IsExternal: r.IsExternal })),
+          secret,
+        ),
+      }),
+    };
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue(fakeDriver as never);
+
+    const alice = makeUser();
+    const internalRecipients = [{ Address: 'teammate@example.org', Role: 'To' as const, IsExternal: false }];
+    const audienceHash = ComputeAudienceHash(internalRecipients, TEST_SECRET);
+    const elapsedAt = new Date(Date.now() - 30_000);
+
+    const queuedAgentMsg: FakeRecord = {
+      ID: 'msg-f2-agent-queued',
+      ThreadID: 'thr-f2',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      Direction: 'Outbound',
+      MessageKind: 'Original',
+      AuthoredBy: 'Agent Auto Send',
+      SendAuthorizedByUserID: null,
+      InitiatedByAgentRunID: AGENT_RUN_ID,
+      RecipientsJSON: JSON.stringify(internalRecipients),
+      Subject: 'Agent Deferred Send',
+      BodyPlainText: 'Should stay Queued Undo when cap count fails',
+      AudienceHash: audienceHash,
+      ExternalAcknowledged: false,
+      IsDraft: false,
+      OutboxState: 'Queued Undo',
+      OutboxSendsAt: elapsedAt,
+      ProviderMessageID: 'pending-out-f2-agent',
+      Save: async () => true,
+    };
+    const queuedHumanMsg: FakeRecord = {
+      ID: 'msg-f2-human-queued',
+      ThreadID: 'thr-f2',
+      AccountID: ACCOUNT_ID,
+      OwnerUserID: USER_ALICE_ID,
+      Direction: 'Outbound',
+      MessageKind: 'Original',
+      AuthoredBy: 'Human',
+      SendAuthorizedByUserID: USER_ALICE_ID,
+      InitiatedByAgentRunID: null,
+      RecipientsJSON: JSON.stringify(internalRecipients),
+      Subject: 'Human Unaffected Send',
+      BodyPlainText: 'Must still dispatch during same sweep',
+      AudienceHash: audienceHash,
+      ExternalAcknowledged: false,
+      IsDraft: false,
+      OutboxState: 'Queued Undo',
+      OutboxSendsAt: elapsedAt,
+      ProviderMessageID: 'pending-out-f2-human',
+      Save: async () => true,
+    };
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [
+        makePolicy({
+          UndoWindowSeconds: 10,
+          AllowInternalAutoSend: true,
+          MaxAutoSendsPerHour: 1,
+        }) as unknown as FakeRecord,
+      ],
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_LOCAL, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', AddressOrHandle: 'alice@example.org', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Threads': [
+        { ID: 'thr-f2', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, Subject: 'F-2 Thread', Status: 'Open', DeletionState: 'Active', MessageCount: 2, IsExternalAudience: false, Save: async () => true },
+      ],
+      'MJ: Inbox Messages': [queuedAgentMsg, queuedHumanMsg],
+      'MJ: AI Agent Requests': [],
+    };
+    const baseProvider = createStrictInMemoryProvider({ tables });
+
+    let failCountQuery = true;
+    const origRunView = baseProvider.RunView.bind(baseProvider);
+    const provider = {
+      ...baseProvider,
+      RunView: async (params: { EntityName: string; ExtraFilter?: string }, contextUser?: UserInfo) => {
+        if (
+          failCountQuery &&
+          params.EntityName === 'MJ: Inbox Messages' &&
+          (params.ExtraFilter ?? '').includes("AuthoredBy = 'Agent Auto Send'")
+        ) {
+          return { Success: false, Results: [], TotalRowCount: 0, ErrorMessage: 'SQL timeout during cap check' };
+        }
+        return origRunView(params as never, contextUser);
+      },
+    } as unknown as IMetadataProvider;
+
+    // 1. Queue time fails closed (no new message persisted, no dispatch)
+    const queueRes = await svc.SendOrReply(provider, alice, {
+      AccountID: ACCOUNT_ID,
+      MessageKind: 'Original',
+      Recipients: internalRecipients,
+      Subject: 'Blocked Queue Send',
+      BodyPlainText: 'Must fail closed when count RunView fails',
+      TrustedAgentID: AGENT_ID,
+      TrustedAgentRunID: AGENT_RUN_ID,
+      ForceAgentGovernance: true,
+    });
+    expect(queueRes.Success).toBe(false);
+    expect(queueRes.OutboxState).toBe('None');
+    expect(queueRes.ErrorMessage).toContain('SQL timeout');
+    expect(tables['MJ: Inbox Messages']).toHaveLength(2);
+    expect(fakeDriver.DispatchMessage).not.toHaveBeenCalled();
+
+    // 2. Dispatch time leaves agent row in 'Queued Undo' (neither claimed nor cancelled)
+    //    while continuing to flush the human message in the same sweep.
+    const firstFlush = await svc.FlushDueOutboxMessages(provider, alice, new Date());
+    expect(firstFlush).toBe(1);
+    expect(queuedAgentMsg.OutboxState).toBe('Queued Undo');
+    expect(queuedHumanMsg.OutboxState).toBe('Sent');
+    expect(dispatched).toEqual(['Human Unaffected Send']);
+    expect(consoleErrSpy).toHaveBeenCalled();
+
+    // 3. Once the count query recovers, the next sweep dispatches the deferred agent row.
+    failCountQuery = false;
+    const secondFlush = await svc.FlushDueOutboxMessages(provider, alice, new Date());
+    expect(secondFlush).toBe(1);
+    expect(queuedAgentMsg.OutboxState).toBe('Sent');
+    expect(dispatched).toEqual(['Human Unaffected Send', 'Agent Deferred Send']);
+  });
 });
