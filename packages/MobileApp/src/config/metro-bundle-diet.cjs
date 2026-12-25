@@ -352,7 +352,6 @@ const STUB_MANIFEST = Object.freeze([
       /\/packages\/MJCoreEntities\/dist\/custom\/PromoteNoteToArtifact\.js$/,
       /\/packages\/MJCoreEntities\/dist\/custom\/MJThemeEntityExtended\.js$/,
       /\/packages\/MJCoreEntities\/dist\/custom\/approvals\.js$/,
-      /\/packages\/MJCoreEntities\/dist\/custom\/PermissionProviders\//,
       /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/index\.js$/,
       /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/MJArtifactPermissionEntityExtended\.js$/,
       /\/packages\/MJCoreEntities\/dist\/custom\/Permissions\/MJCollectionPermissionEntityExtended\.js$/,
