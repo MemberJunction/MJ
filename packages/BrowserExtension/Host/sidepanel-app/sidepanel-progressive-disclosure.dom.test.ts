@@ -9135,4 +9135,349 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         expect(matchedCtx['RequiresConfirmationBeforeWrite']).toBe(true);
         likeComp.ngOnDestroy();
     });
+
+    it('Cycle 2 F-1: handles compound OR primary/fallback dynamic filters with null Website, case-variant LIKE columns, missing compared columns, wildcard shared-host exclusions, and superacme.com substring rejection without false creation', async () => {
+        const makeSnap = (url: string, title: string, siteName: string): BrowserPageStateSnapshot => ({
+            Url: url,
+            Hostname: new URL(url).hostname,
+            Title: title,
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: title,
+            OpenGraph: { site_name: siteName },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        });
+
+        let activeSnapshot = makeSnap('https://www.acme.com/', 'Acme Corp', 'Acme');
+        const queriedEntities: string[] = [];
+
+        const setupDynamicRuleComp = async (
+            contextRules: ReadonlyArray<Record<string, unknown>>,
+            handleAccountQuery: (
+                extraFilter: string,
+                callCount: number
+            ) => {
+                Success: boolean;
+                TotalRowCount: number;
+                Results: Array<{
+                    PrimaryKey: Array<{ FieldName: string; Value: string }>;
+                    Data: string;
+                }>;
+            }
+        ) => {
+            queriedEntities.length = 0;
+            let accountCallCount = 0;
+            vi.stubGlobal('chrome', {
+                tabs: {
+                    query: vi.fn(async () => [
+                        { id: 404, windowId: 1, active: true, url: activeSnapshot.Url },
+                    ]),
+                    sendMessage: vi.fn(async () => activeSnapshot),
+                    onActivated: { addListener: vi.fn(), removeListener: vi.fn() },
+                    onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
+                },
+                windows: {
+                    getCurrent: vi.fn(async () => ({ id: 1 })),
+                    onFocusChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+                },
+                storage: {
+                    local: {
+                        get: vi.fn((_k: unknown, cb?: (items: Record<string, unknown>) => void) => {
+                            cb?.({});
+                            return Promise.resolve({});
+                        }),
+                        set: vi.fn((_i: unknown, cb?: () => void) => {
+                            cb?.();
+                            return Promise.resolve();
+                        }),
+                    },
+                    session: {
+                        get: vi.fn((_k: unknown, cb?: (items: Record<string, unknown>) => void) => {
+                            cb?.({});
+                            return Promise.resolve({});
+                        }),
+                        set: vi.fn((_i: unknown, cb?: () => void) => {
+                            cb?.();
+                            return Promise.resolve();
+                        }),
+                    },
+                    onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+                },
+            });
+
+            vi.stubGlobal(
+                'fetch',
+                vi.fn(async (_url: string, init?: RequestInit) => {
+                    const body = JSON.parse(String(init?.body ?? '{}')) as {
+                        variables?: { input?: Array<{ EntityName: string; ExtraFilter?: string }> };
+                    };
+                    const inputs = body.variables?.input ?? [];
+                    if (inputs.length === 1 && inputs[0].EntityName === 'MJ: Applications') {
+                        return new Response(
+                            JSON.stringify({
+                                data: {
+                                    RunViews: [
+                                        {
+                                            Success: true,
+                                            TotalRowCount: 1,
+                                            Results: [
+                                                {
+                                                    Data: JSON.stringify({
+                                                        Name: 'Custom CRM',
+                                                        AgentSettings: JSON.stringify({
+                                                            BrowserExtension: { ContextRules: contextRules },
+                                                        }),
+                                                    }),
+                                                },
+                                            ],
+                                        },
+                                    ],
+                                },
+                            }),
+                            { status: 200, headers: { 'content-type': 'application/json' } }
+                        );
+                    }
+                    return new Response(
+                        JSON.stringify({
+                            data: {
+                                RunViews: inputs.map((inp) => {
+                                    queriedEntities.push(inp.EntityName);
+                                    if (inp.EntityName === 'CustomCRM: Accounts') {
+                                        accountCallCount += 1;
+                                        return handleAccountQuery(inp.ExtraFilter ?? '', accountCallCount);
+                                    }
+                                    return { Success: true, TotalRowCount: 0, Results: [] };
+                                }),
+                            },
+                        }),
+                        { status: 200, headers: { 'content-type': 'application/json' } }
+                    );
+                })
+            );
+
+            const comp = createComponent();
+            comp.ngOnInit();
+            await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+            const mock = createMockAuthenticatedProvider();
+            const origEntityByName = mock.provider.EntityByName;
+            mock.provider.EntityByName = vi.fn((entityName: string) => {
+                if (entityName === 'CustomCRM: Accounts') {
+                    return {
+                        Name: entityName,
+                        PrimaryKeys: [{ Name: 'ID' }],
+                        FirstPrimaryKey: { Name: 'ID' },
+                    } as unknown as ReturnType<typeof origEntityByName>;
+                }
+                return origEntityByName(entityName);
+            });
+            comp.IsSignedIn = true;
+            comp.GraphQLProvider = mock.provider;
+            comp.Provider = mock.provider;
+            comp.CurrentUser = TEST_USER;
+            comp.IsProviderReady = true;
+            comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+            comp.ApiTokenInput = 'header.eyJzdWIiOiJ1MSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20ifQ.sig';
+
+            await (
+                comp as unknown as { loadInstalledOpenAppMetadata: (seq: number) => Promise<void> }
+            ).loadInstalledOpenAppMetadata(Reflect.get(comp, 'sessionHydrationSeq') as number);
+            return comp;
+        };
+
+        // 1. Compound OR primary filter with custom rule key and row { ID:'a1', Domain:'acme.com', Website:null }
+        //    MUST match as 'name-only' (never drop and offer duplicate creation) AND still exclude x.com / webmail!
+        const orPrimaryComp = await setupDynamicRuleComp(
+            [
+                {
+                    Key: 'custom.crm.account-by-domain-or-website',
+                    Name: 'CustomCRM Account OR Domain/Website',
+                    SourceApp: 'custom-crm',
+                    Priority: 15,
+                    UrlMatch: { IncludePatterns: ['*://*/*'] },
+                    EntityResolution: {
+                        EntityName: 'CustomCRM: Accounts',
+                        FilterTemplate:
+                            "Domain = '{{HostnameRoot}}' OR Website LIKE '%{{HostnameRoot}}%'",
+                    },
+                },
+            ],
+            () => ({
+                Success: true,
+                TotalRowCount: 1,
+                Results: [
+                    {
+                        PrimaryKey: [{ FieldName: 'ID', Value: 'a1' }],
+                        Data: JSON.stringify({ ID: 'a1', Domain: 'acme.com', Website: null }),
+                    },
+                ],
+            })
+        );
+        activeSnapshot = makeSnap('https://www.acme.com/', 'Acme Corp', 'Acme');
+        await orPrimaryComp.ScanActiveTab();
+        expect(orPrimaryComp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(orPrimaryComp.PageDossier?.MatchedRecordID).toBe('a1');
+        expect(orPrimaryComp.PageDossier?.MatchConfidence).toBe('name-only');
+        expect(orPrimaryComp.CanCreateFromPage).toBe(false);
+
+        // Shared-host & webmail exclusions MUST remain active on custom wildcard HostnameRoot rule keys
+        queriedEntities.length = 0;
+        activeSnapshot = makeSnap('https://x.com/home', 'Home / X', 'X');
+        await orPrimaryComp.ScanActiveTab();
+        expect(queriedEntities).toEqual([]);
+        expect(orPrimaryComp.PageDossier).toBeNull();
+
+        queriedEntities.length = 0;
+        activeSnapshot = makeSnap('https://mail.google.com/mail/u/0/#inbox', 'Inbox', 'Gmail');
+        await orPrimaryComp.ScanActiveTab();
+        expect(queriedEntities).toEqual([]);
+        expect(orPrimaryComp.PageDossier).toBeNull();
+        orPrimaryComp.ngOnDestroy();
+
+        // 2. Compound OR FallbackFilterTemplate with null Website MUST match via fallback (CanCreateFromPage === false)
+        const orFallbackComp = await setupDynamicRuleComp(
+            [
+                {
+                    Key: 'custom.crm.account-fallback-or',
+                    Name: 'CustomCRM Account Fallback OR',
+                    SourceApp: 'custom-crm',
+                    Priority: 15,
+                    UrlMatch: { IncludePatterns: ['*://*/*'] },
+                    EntityResolution: {
+                        EntityName: 'CustomCRM: Accounts',
+                        FilterTemplate: "ExternalCode = '{{HostnameRoot}}'",
+                        FallbackFilterTemplate:
+                            "Domain = '{{HostnameRoot}}' OR Website LIKE '%{{HostnameRoot}}%'",
+                    },
+                },
+            ],
+            (_filter, callCount) => {
+                if (callCount === 1) {
+                    return { Success: true, TotalRowCount: 0, Results: [] };
+                }
+                return {
+                    Success: true,
+                    TotalRowCount: 1,
+                    Results: [
+                        {
+                            PrimaryKey: [{ FieldName: 'ID', Value: 'a-fb-or' }],
+                            Data: JSON.stringify({ ID: 'a-fb-or', Domain: 'acme.com', Website: null }),
+                        },
+                    ],
+                };
+            }
+        );
+        activeSnapshot = makeSnap('https://www.acme.com/', 'Acme Corp', 'Acme');
+        await orFallbackComp.ScanActiveTab();
+        expect(orFallbackComp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(orFallbackComp.PageDossier?.MatchedRecordID).toBe('a-fb-or');
+        expect(orFallbackComp.PageDossier?.MatchConfidence).toBe('name-only');
+        expect(orFallbackComp.CanCreateFromPage).toBe(false);
+        orFallbackComp.ngOnDestroy();
+
+        // 3. Case-variant column (`website LIKE '%{{HostnameRoot}}%'` vs row `{ Website: 'https://acme.com' }`)
+        //    MUST match Acme, AND MUST still reject superacme.com substring collision!
+        let caseVariantRow: Record<string, unknown> = {
+            ID: 'a-case-1',
+            Name: 'Acme Corp',
+            Website: 'https://acme.com',
+        };
+        const caseVariantComp = await setupDynamicRuleComp(
+            [
+                {
+                    Key: 'custom.crm.account-case-variant',
+                    Name: 'CustomCRM Account Lowercase Website',
+                    SourceApp: 'custom-crm',
+                    Priority: 15,
+                    UrlMatch: { IncludePatterns: ['*://*/*'] },
+                    EntityResolution: {
+                        EntityName: 'CustomCRM: Accounts',
+                        FilterTemplate: "website LIKE '%{{HostnameRoot}}%'",
+                    },
+                },
+            ],
+            () => ({
+                Success: true,
+                TotalRowCount: 1,
+                Results: [
+                    {
+                        PrimaryKey: [{ FieldName: 'ID', Value: String(caseVariantRow['ID']) }],
+                        Data: JSON.stringify(caseVariantRow),
+                    },
+                ],
+            })
+        );
+        activeSnapshot = makeSnap('https://www.acme.com/', 'Acme Corp', 'Acme');
+        await caseVariantComp.ScanActiveTab();
+        expect(caseVariantComp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(caseVariantComp.PageDossier?.MatchedRecordID).toBe('a-case-1');
+        expect(caseVariantComp.PageDossier?.MatchConfidence).toBe('identity');
+        expect(caseVariantComp.CanCreateFromPage).toBe(false);
+
+        // superacme.com substring collision is STILL rejected
+        caseVariantRow = {
+            ID: 'a-super-1',
+            Name: 'SuperAcme Corp',
+            Website: 'https://superacme.com',
+        };
+        await caseVariantComp.ScanActiveTab();
+        expect(caseVariantComp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(caseVariantComp.PageDossier?.MatchedRecordID).toBeNull();
+        expect(caseVariantComp.PageDossier?.LookupError).toBeNull();
+
+        // 4. Missing compared column on returned row -> LookupError and CanCreateFromPage === false!
+        caseVariantRow = { ID: 'a-missing-col', Name: 'Acme Corp' };
+        await caseVariantComp.ScanActiveTab();
+        expect(caseVariantComp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(caseVariantComp.PageDossier?.LookupError).toContain('website');
+        expect(caseVariantComp.CanCreateFromPage).toBe(false);
+        expect(
+            caseVariantComp.ContextualQuickActions.some((a) => a.Id === 'capture-candidate-to-mj')
+        ).toBe(false);
+        caseVariantComp.ngOnDestroy();
+
+        // 5. Missing compared column in FallbackFilterTemplate -> LookupError and CanCreateFromPage === false!
+        const missingColFallbackComp = await setupDynamicRuleComp(
+            [
+                {
+                    Key: 'custom.crm.account-fallback-missing-col',
+                    Name: 'CustomCRM Account Fallback Missing Col',
+                    SourceApp: 'custom-crm',
+                    Priority: 15,
+                    UrlMatch: { IncludePatterns: ['*://*/*'] },
+                    EntityResolution: {
+                        EntityName: 'CustomCRM: Accounts',
+                        FilterTemplate: "ExternalCode = '{{HostnameRoot}}'",
+                        FallbackFilterTemplate: "website LIKE '%{{HostnameRoot}}%'",
+                    },
+                },
+            ],
+            (_filter, callCount) => {
+                if (callCount === 1) {
+                    return { Success: true, TotalRowCount: 0, Results: [] };
+                }
+                return {
+                    Success: true,
+                    TotalRowCount: 1,
+                    Results: [
+                        {
+                            PrimaryKey: [{ FieldName: 'ID', Value: 'a-fb-missing' }],
+                            Data: JSON.stringify({ ID: 'a-fb-missing', Name: 'Acme Corp' }),
+                        },
+                    ],
+                };
+            }
+        );
+        activeSnapshot = makeSnap('https://www.acme.com/', 'Acme Corp', 'Acme');
+        await missingColFallbackComp.ScanActiveTab();
+        expect(missingColFallbackComp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(missingColFallbackComp.PageDossier?.LookupError).toContain('website');
+        expect(missingColFallbackComp.CanCreateFromPage).toBe(false);
+        missingColFallbackComp.ngOnDestroy();
+    });
 });

@@ -375,9 +375,14 @@ interface RowWithPrimaryKey {
     PrimaryKeyPairs?: readonly BrowserEntityPrimaryKeyPair[] | null;
 }
 
+interface ExactSignalFilterResult {
+    Rows: RowWithPrimaryKey[];
+    MissingFieldName?: string;
+}
+
 type Stage1RuleMatchOutcome =
     | { Status: 'matched' | 'ambiguous' | 'unmatched' }
-    | { Status: 'key-unresolved'; EntityName: string; ErrorMessage: string }
+    | { Status: 'key-unresolved' | 'lookup-error'; EntityName: string; ErrorMessage: string }
     | { Status: 'truncated'; Truncation: TruncatedPageEntityLookup };
 
 /**
@@ -874,7 +879,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 continue;
             }
 
-            if (outcome.Status === 'key-unresolved') {
+            if (outcome.Status === 'key-unresolved' || outcome.Status === 'lookup-error') {
                 lookupErrors.push({
                     RuleName: entry.Rule.Name,
                     EntityName: outcome.EntityName,
@@ -968,7 +973,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                     });
                     return;
                 }
-                if (fbOutcome.Status === 'key-unresolved') {
+                if (fbOutcome.Status === 'key-unresolved' || fbOutcome.Status === 'lookup-error') {
                     lookupErrors.push({
                         RuleName: fb.Rule.Name,
                         EntityName: fbOutcome.EntityName,
@@ -1325,41 +1330,34 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         const targetEntityInfo = resolveEntity(rule.TargetEntityName);
         const primaryRowsRaw = this.pairRowsWithPrimaryKeys(primaryRes);
         const primaryMatchSpec = isFallback ? rule.FallbackExactSignalMatch : rule.ExactSignalMatch;
-        const filteredPrimaryRows = this.filterRowsByExactSignalMatch(
+        const primaryFilter = this.filterRowsByExactSignalMatch(
             primaryRowsRaw,
             primaryMatchSpec,
             extracted
         );
         const primaryRowsById = this.indexPrimaryRowsByNormalizedId(
-            filteredPrimaryRows,
+            primaryFilter.Rows,
             targetEntityInfo
         );
 
         const relatedSpec = rule.RelatedLookup;
         const relatedRowsRaw = relatedSpec ? this.pairRowsWithPrimaryKeys(relatedRes) : [];
-        const filteredRelatedRows = relatedSpec
+        const relatedFilter: ExactSignalFilterResult = relatedSpec
             ? this.filterRowsByExactSignalMatch(relatedRowsRaw, relatedSpec.ExactSignalMatch, extracted)
-            : [];
+            : { Rows: [] };
 
-        if (relatedSpec?.PreferOverPrimary) {
-            const relatedOutcome = this.appendRelatedLookupMatches(
-                rule,
-                extracted,
-                filteredRelatedRows,
-                relatedRes,
-                primaryRowsById,
-                seenNormalizedKeys,
-                resolvedAnchors,
-                ambiguousCandidates,
-                hasQueryFailure
-            );
-            if (relatedOutcome.Status !== 'unmatched') {
-                return relatedOutcome;
+        const runPrimary = (): Stage1RuleMatchOutcome => {
+            if (primaryFilter.MissingFieldName) {
+                return {
+                    Status: 'lookup-error',
+                    EntityName: rule.TargetEntityName,
+                    ErrorMessage: `Exact signal match column "${primaryFilter.MissingFieldName}" was absent from returned "${rule.TargetEntityName}" row(s).`,
+                };
             }
             return this.appendPrimaryLookupMatches(
                 rule,
                 extracted,
-                filteredPrimaryRows,
+                primaryFilter.Rows,
                 primaryRes,
                 Boolean(primaryMatchSpec),
                 targetEntityInfo,
@@ -1369,39 +1367,46 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 hasQueryFailure,
                 isFallback
             );
+        };
+
+        const runRelated = (): Stage1RuleMatchOutcome => {
+            if (relatedSpec && relatedFilter.MissingFieldName) {
+                return {
+                    Status: 'lookup-error',
+                    EntityName: relatedSpec.EntityName,
+                    ErrorMessage: `Exact signal match column "${relatedFilter.MissingFieldName}" was absent from returned "${relatedSpec.EntityName}" row(s).`,
+                };
+            }
+            return this.appendRelatedLookupMatches(
+                rule,
+                extracted,
+                relatedFilter.Rows,
+                relatedRes,
+                primaryRowsById,
+                seenNormalizedKeys,
+                resolvedAnchors,
+                ambiguousCandidates,
+                hasQueryFailure
+            );
+        };
+
+        if (relatedSpec?.PreferOverPrimary) {
+            const relatedOutcome = runRelated();
+            if (relatedOutcome.Status !== 'unmatched') {
+                return relatedOutcome;
+            }
+            return runPrimary();
         }
 
-        const primaryOutcome = this.appendPrimaryLookupMatches(
-            rule,
-            extracted,
-            filteredPrimaryRows,
-            primaryRes,
-            Boolean(primaryMatchSpec),
-            targetEntityInfo,
-            seenNormalizedKeys,
-            resolvedAnchors,
-            ambiguousCandidates,
-            hasQueryFailure,
-            isFallback
-        );
-        const relatedOutcome = this.appendRelatedLookupMatches(
-            rule,
-            extracted,
-            filteredRelatedRows,
-            relatedRes,
-            primaryRowsById,
-            seenNormalizedKeys,
-            resolvedAnchors,
-            ambiguousCandidates,
-            hasQueryFailure
-        );
+        const primaryOutcome = runPrimary();
+        const relatedOutcome = runRelated();
         if (primaryOutcome.Status === 'matched' || relatedOutcome.Status === 'matched') {
             return { Status: 'matched' };
         }
-        if (primaryOutcome.Status === 'key-unresolved') {
+        if (primaryOutcome.Status === 'lookup-error' || primaryOutcome.Status === 'key-unresolved') {
             return primaryOutcome;
         }
-        if (relatedOutcome.Status === 'key-unresolved') {
+        if (relatedOutcome.Status === 'lookup-error' || relatedOutcome.Status === 'key-unresolved') {
             return relatedOutcome;
         }
         if (primaryOutcome.Status === 'ambiguous' || relatedOutcome.Status === 'ambiguous') {
@@ -1438,30 +1443,63 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         return map;
     }
 
+    private resolveRowFieldCaseInsensitive(
+        row: BrowserEntityViewRow,
+        fieldName: string
+    ): { Found: boolean; Value: unknown } {
+        if (Object.prototype.hasOwnProperty.call(row, fieldName)) {
+            const exactValue = row[fieldName];
+            return { Found: exactValue !== undefined, Value: exactValue };
+        }
+        const targetLower = fieldName.toLowerCase();
+        for (const key of Object.keys(row)) {
+            if (key.toLowerCase() === targetLower) {
+                const matchedValue = row[key];
+                return { Found: matchedValue !== undefined, Value: matchedValue };
+            }
+        }
+        return { Found: false, Value: undefined };
+    }
+
     private filterRowsByExactSignalMatch(
         rows: readonly RowWithPrimaryKey[],
         spec: BrowserContextExactSignalMatchSpec | undefined,
         extracted: ExtractedPageSignals
-    ): RowWithPrimaryKey[] {
+    ): ExactSignalFilterResult {
         if (!spec || rows.length === 0) {
-            return [...rows];
+            return { Rows: [...rows] };
         }
         const rawExpected = extracted.SignalsByKey[spec.SignalKey];
         if (!rawExpected || !rawExpected.trim()) {
-            return [];
+            return { Rows: [] };
         }
         const normalizedExpected = this.normalizeExactMatchValue(rawExpected, spec.Normalizer);
         if (!normalizedExpected) {
-            return [];
+            return { Rows: [] };
         }
-        return rows.filter((entry) => {
-            const rawField = entry.Row[spec.Field];
-            if (rawField === null || rawField === undefined) {
-                return false;
+        const matchedRows: RowWithPrimaryKey[] = [];
+        let missingField = false;
+        for (const entry of rows) {
+            const resolved = this.resolveRowFieldCaseInsensitive(entry.Row, spec.Field);
+            if (!resolved.Found) {
+                missingField = true;
+                continue;
             }
-            const normalizedActual = this.normalizeExactMatchValue(String(rawField), spec.Normalizer);
-            return normalizedActual.length > 0 && normalizedActual === normalizedExpected;
-        });
+            if (resolved.Value === null) {
+                continue;
+            }
+            const normalizedActual = this.normalizeExactMatchValue(
+                String(resolved.Value),
+                spec.Normalizer
+            );
+            if (normalizedActual.length > 0 && normalizedActual === normalizedExpected) {
+                matchedRows.push(entry);
+            }
+        }
+        return {
+            Rows: matchedRows,
+            MissingFieldName: missingField ? spec.Field : undefined,
+        };
     }
 
     private normalizeExactMatchValue(

@@ -7060,18 +7060,26 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       const fallbackExactSignalMatch = fallbackFilterTemplate
         ? this.inferDynamicRuleExactSignalMatch(fallbackFilterTemplate, signals)
         : undefined;
+      const referencesHostnameRoot =
+        exactSignalMatch?.Normalizer === 'RegistrableDomain' ||
+        fallbackExactSignalMatch?.Normalizer === 'RegistrableDomain' ||
+        this.templateReferencesHostnameRoot(resolvedFilter, signals) ||
+        this.templateReferencesHostnameRoot(fallbackFilterTemplate, signals);
       if (
         (exactSignalMatch?.SignalKey === 'HostnameRoot' ||
-          fallbackExactSignalMatch?.SignalKey === 'HostnameRoot') &&
+          fallbackExactSignalMatch?.SignalKey === 'HostnameRoot' ||
+          this.templateContainsPlaceholder(resolvedFilter, 'HostnameRoot') ||
+          this.templateContainsPlaceholder(fallbackFilterTemplate, 'HostnameRoot')) &&
         !signals.some((s) => s.Key === 'HostnameRoot' || s.Source === 'HostnameRoot')
       ) {
         signals.push({ Key: 'HostnameRoot', Source: 'HostnameRoot', Normalize: 'HostnameRoot' });
       }
 
+      const hasWildcardPattern = includePatterns.some(
+        (p) => p === '*://*/*' || p === 'https://*/*' || p === 'http://*/*'
+      );
       const isWildcardOrgDomainRule =
-        isCommonOrgKey ||
-        (exactSignalMatch?.Normalizer === 'RegistrableDomain' &&
-          includePatterns.some((p) => p === '*://*/*' || p === 'https://*/*' || p === 'http://*/*'));
+        isCommonOrgKey || (hasWildcardPattern && referencesHostnameRoot);
       const excludePatterns = isWildcardOrgDomainRule
         ? Array.from(
             new Set([
@@ -7085,7 +7093,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       const isNameOnlyPrimaryFilter =
         (!filterTemplate && isCommonPersonKey) ||
         /^\s*DisplayName\s*=\s*'\{\{DisplayName\}\}'\s*$/i.test(resolvedFilter);
-      const isUnverifiedLikePrimaryFilter = /\bLIKE\b/i.test(resolvedFilter) && !exactSignalMatch;
+      const isUnverifiedLikePrimaryFilter = /\bI?LIKE\b/i.test(resolvedFilter) && !exactSignalMatch;
       const primaryMatchConfidence: BrowserAnchorMatchConfidence =
         isNameOnlyPrimaryFilter || isUnverifiedLikePrimaryFilter ? 'name-only' : 'identity';
       const isCustomPersonOverride = isCommonPersonKey && !isDefaultCommonPeople;
@@ -7128,18 +7136,102 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return { Rules: converted, OverriddenProviderKeys: overriddenProviderKeys };
   }
 
+  private unwrapBalancedOuterParens(input: string): string {
+    let current = input.trim();
+    while (current.startsWith('(') && current.endsWith(')')) {
+      let depth = 0;
+      let inSingleQuote = false;
+      let wrapsWhole = true;
+      for (let i = 0; i < current.length; i += 1) {
+        const ch = current[i];
+        if (ch === "'") {
+          if (inSingleQuote && current[i + 1] === "'") {
+            i += 1;
+            continue;
+          }
+          inSingleQuote = !inSingleQuote;
+          continue;
+        }
+        if (inSingleQuote) {
+          continue;
+        }
+        if (ch === '(') {
+          depth += 1;
+        } else if (ch === ')') {
+          depth -= 1;
+          if (depth === 0 && i < current.length - 1) {
+            wrapsWhole = false;
+            break;
+          }
+        }
+      }
+      if (!wrapsWhole || depth !== 0) {
+        break;
+      }
+      current = current.slice(1, -1).trim();
+    }
+    return current;
+  }
+
+  private templateContainsPlaceholder(
+    filterTemplate: string | undefined,
+    placeholderName: string
+  ): boolean {
+    if (!filterTemplate) {
+      return false;
+    }
+    const targetLower = placeholderName.toLowerCase();
+    const regex = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+    let match: RegExpExecArray | null = regex.exec(filterTemplate);
+    while (match !== null) {
+      if (match[1].toLowerCase() === targetLower) {
+        return true;
+      }
+      match = regex.exec(filterTemplate);
+    }
+    return false;
+  }
+
+  private templateReferencesHostnameRoot(
+    filterTemplate: string | undefined,
+    signals: readonly BrowserContextSignalSpec[]
+  ): boolean {
+    if (!filterTemplate) {
+      return false;
+    }
+    const hostnameSignalKeys = new Set(
+      signals
+        .filter((s) => s.Source === 'HostnameRoot' && s.Key)
+        .map((s) => s.Key!.toLowerCase())
+    );
+    const regex = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}/g;
+    let match: RegExpExecArray | null = regex.exec(filterTemplate);
+    while (match !== null) {
+      const keyLower = match[1].toLowerCase();
+      if (keyLower === 'hostnameroot' || hostnameSignalKeys.has(keyLower)) {
+        return true;
+      }
+      match = regex.exec(filterTemplate);
+    }
+    return false;
+  }
+
   private inferDynamicRuleExactSignalMatch(
     filterTemplate: string,
     signals: readonly BrowserContextSignalSpec[]
   ): BrowserContextRuleSpec['ExactSignalMatch'] {
-    const likeMatch = filterTemplate.match(
-      /(?:\[)?([A-Za-z_][A-Za-z0-9_]*)(?:\])?\s+LIKE\s+'[^']*\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}[^']*'/i
+    const unwrapped = this.unwrapBalancedOuterParens(filterTemplate);
+    // Only infer ExactSignalMatch when the ENTIRE trimmed template is a single LIKE predicate on
+    // one column; compound predicates (OR/AND/multiple clauses) return undefined so valid matches
+    // from other branches are never dropped and unverified LIKE filters stay 'name-only'.
+    const singleLikeMatch = unwrapped.match(
+      /^(?:\[([A-Za-z_][A-Za-z0-9_]*)\]|"([A-Za-z_][A-Za-z0-9_]*)"|([A-Za-z_][A-Za-z0-9_]*))\s+I?LIKE\s+'[^'{}]*\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}[^'{}]*'(?:\s+ESCAPE\s+'(?:[^']|'')+')?$/i
     );
-    if (!likeMatch) {
+    if (!singleLikeMatch) {
       return undefined;
     }
-    const fieldName = likeMatch[1];
-    const signalKey = likeMatch[2];
+    const fieldName = singleLikeMatch[1] || singleLikeMatch[2] || singleLikeMatch[3];
+    const signalKey = singleLikeMatch[4];
     const isHostnameRootSignal =
       signalKey.toLowerCase() === 'hostnameroot' ||
       signals.some((s) => s.Key === signalKey && s.Source === 'HostnameRoot');

@@ -4658,4 +4658,184 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
             },
         ]);
     });
+
+    it('Cycle 2 F-1: resolves ExactSignalMatch fields case-insensitively, fails closed with LookupError when the compared column is missing, preserves superacme.com substring rejection, and matches compound OR filters with null Website', async () => {
+        const engine = BrowserContextEngine.Instance;
+        const acmeSnap = createPageSnapshot({
+            Url: 'https://www.acme.com/',
+            Hostname: 'www.acme.com',
+            Title: 'Acme Corp',
+            OpenGraph: { 'og:site_name': 'Acme Corp' },
+        });
+
+        // 1. Case-variant ExactSignalMatch field ('website' vs row key 'Website') -> matches in primary & fallback
+        const caseVariantPrimaryRule: BrowserContextRuleSpec = {
+            Name: 'CustomCRM Accounts Lowercase Website',
+            UrlPattern: '*://*/*',
+            Signals: [{ Key: 'HostnameRoot', Source: 'HostnameRoot', Normalize: 'HostnameRoot' }],
+            TargetEntityName: 'CustomCRM: Accounts',
+            LookupFilterTemplate: "website LIKE '%{{HostnameRoot}}%'",
+            ExactSignalMatch: {
+                Field: 'website',
+                SignalKey: 'HostnameRoot',
+                Normalizer: 'RegistrableDomain',
+            },
+            RequireUniquePrimaryMatch: true,
+            AllowCreateIfUnmatched: true,
+            Priority: 10,
+        };
+        engine.Configure({
+            ContextRules: [caseVariantPrimaryRule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => [
+                    {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [{ ID: 'a1', Name: 'Acme', Website: 'https://acme.com' }],
+                    },
+                ],
+            },
+        });
+        const caseMatch = await engine.ResolveBraidedContext(acmeSnap);
+        expect(caseMatch.LookupErrors).toEqual([]);
+        expect(caseMatch.UnmatchedCandidates).toEqual([]);
+        expect(caseMatch.Matches.length).toBe(1);
+        expect(caseMatch.Matches[0].Anchor.RecordID).toBe('a1');
+
+        // 2. superacme.com substring collision MUST still be rejected when Website column is present
+        engine.Configure({
+            ContextRules: [caseVariantPrimaryRule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => [
+                    {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [{ ID: 'a-super', Name: 'SuperAcme', Website: 'https://superacme.com' }],
+                    },
+                ],
+            },
+        });
+        const superAcmeRes = await engine.ResolveBraidedContext(acmeSnap);
+        expect(superAcmeRes.Matches).toEqual([]);
+        expect(superAcmeRes.LookupErrors).toEqual([]);
+        expect(superAcmeRes.UnmatchedCandidates.length).toBe(1);
+
+        // 3. Missing compared column on returned row -> LookupError (never UnmatchedCandidate!) in primary pass
+        engine.Configure({
+            ContextRules: [caseVariantPrimaryRule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => [
+                    {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [{ ID: 'a1', Name: 'Acme' }],
+                    },
+                ],
+            },
+        });
+        const missingColPrimary = await engine.ResolveBraidedContext(acmeSnap);
+        expect(missingColPrimary.Matches).toEqual([]);
+        expect(missingColPrimary.UnmatchedCandidates).toEqual([]);
+        expect(missingColPrimary.LookupErrors?.length).toBe(1);
+        expect(missingColPrimary.LookupErrors?.[0].EntityName).toBe('CustomCRM: Accounts');
+        expect(missingColPrimary.LookupErrors?.[0].ErrorMessage).toContain('website');
+
+        // 4. Missing compared column in fallback pass -> LookupError (never UnmatchedCandidate!)
+        const fallbackCaseRule: BrowserContextRuleSpec = {
+            Name: 'CustomCRM Accounts Fallback Lowercase Website',
+            UrlPattern: '*://*/*',
+            Signals: [{ Key: 'HostnameRoot', Source: 'HostnameRoot', Normalize: 'HostnameRoot' }],
+            TargetEntityName: 'CustomCRM: Accounts',
+            LookupFilterTemplate: "WebsiteDomain = '{{HostnameRoot}}'",
+            FallbackLookupFilterTemplate: "website LIKE '%{{HostnameRoot}}%'",
+            FallbackExactSignalMatch: {
+                Field: 'website',
+                SignalKey: 'HostnameRoot',
+                Normalizer: 'RegistrableDomain',
+            },
+            RequireUniquePrimaryMatch: true,
+            AllowCreateIfUnmatched: true,
+            Priority: 10,
+        };
+        let pass = 0;
+        engine.Configure({
+            ContextRules: [fallbackCaseRule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => {
+                    pass += 1;
+                    if (pass === 1) {
+                        return [{ Success: true, TotalRowCount: 0, Results: [] }];
+                    }
+                    return [{ Success: true, TotalRowCount: 1, Results: [{ ID: 'a-fb', Name: 'Acme' }] }];
+                },
+            },
+        });
+        const missingColFallback = await engine.ResolveBraidedContext(acmeSnap);
+        expect(missingColFallback.Matches).toEqual([]);
+        expect(missingColFallback.UnmatchedCandidates).toEqual([]);
+        expect(missingColFallback.LookupErrors?.length).toBe(1);
+        expect(missingColFallback.LookupErrors?.[0].EntityName).toBe('CustomCRM: Accounts');
+
+        // 5. Fallback case-variant column ('website' vs 'Website') -> matches cleanly
+        pass = 0;
+        engine.Configure({
+            ContextRules: [fallbackCaseRule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => {
+                    pass += 1;
+                    if (pass === 1) {
+                        return [{ Success: true, TotalRowCount: 0, Results: [] }];
+                    }
+                    return [
+                        {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [{ ID: 'a-fb', Name: 'Acme', Website: 'https://acme.com' }],
+                        },
+                    ];
+                },
+            },
+        });
+        const fallbackCaseMatch = await engine.ResolveBraidedContext(acmeSnap);
+        expect(fallbackCaseMatch.LookupErrors).toEqual([]);
+        expect(fallbackCaseMatch.Matches.length).toBe(1);
+        expect(fallbackCaseMatch.Matches[0].Anchor.RecordID).toBe('a-fb');
+
+        // 6. Compound OR filter without single-column ExactSignalMatch preserves valid match when Website is null
+        const compoundOrRule: BrowserContextRuleSpec = {
+            Name: 'CustomCRM Accounts Compound OR',
+            UrlPattern: '*://*/*',
+            Signals: [{ Key: 'HostnameRoot', Source: 'HostnameRoot', Normalize: 'HostnameRoot' }],
+            TargetEntityName: 'CustomCRM: Accounts',
+            LookupFilterTemplate: "Domain = '{{HostnameRoot}}' OR Website LIKE '%{{HostnameRoot}}%'",
+            PrimaryMatchConfidence: 'name-only',
+            RequireUniquePrimaryMatch: true,
+            AllowCreateIfUnmatched: true,
+            Priority: 10,
+        };
+        engine.Configure({
+            ContextRules: [compoundOrRule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => [
+                    {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [{ ID: 'a1', Domain: 'acme.com', Website: null }],
+                    },
+                ],
+            },
+        });
+        const compoundOrMatch = await engine.ResolveBraidedContext(acmeSnap);
+        expect(compoundOrMatch.LookupErrors).toEqual([]);
+        expect(compoundOrMatch.UnmatchedCandidates).toEqual([]);
+        expect(compoundOrMatch.Matches.length).toBe(1);
+        expect(compoundOrMatch.Matches[0].Anchor.RecordID).toBe('a1');
+        expect(compoundOrMatch.Matches[0].Anchor.MatchConfidence).toBe('name-only');
+    });
 });
