@@ -15,7 +15,7 @@ import {
     type MJConversationArtifactEntity,
     type MJConversationArtifactVersionEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, UUIDSet } from '@memberjunction/global';
+import { EscapeSQLString, UUIDMap, UUIDSet } from '@memberjunction/global';
 import type { ComponentSpec } from '@memberjunction/react-runtime';
 import { ParseChartSpec, type ChartSpec } from '@/components/charts/chart-spec';
 import { ToInteractiveSpec } from '@/data/services/interactive-components';
@@ -380,9 +380,9 @@ function previewOf(description: string | null, content: string): string {
     return firstLine.length > 120 ? `${firstLine.slice(0, 119)}…` : firstLine;
 }
 
-/** SQL-quote a list of ids for an `IN (...)` clause. */
+/** SQL-quote and escape a list of ids for an `IN (...)` clause. */
 function quotedIdList(ids: string[]): string {
-    return ids.map((id) => `'${id}'`).join(',');
+    return ids.map((id) => `'${EscapeSQLString(id)}'`).join(',');
 }
 
 /**
@@ -503,6 +503,45 @@ interface StandaloneArtifactRow {
 }
 
 const DEFAULT_RECENT_ARTIFACTS_MAX_ROWS = 50; // Bounds compact mobile artifacts tab list fetch size
+const MIN_ACCESSIBLE_CONVERSATIONS_FETCH_ROWS = 200; // Bounds recent user conversation ID fetch for Conversation Artifacts scoping
+const CONVERSATION_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+interface ArtifactGrantRow {
+    readonly ArtifactID: string;
+    readonly CanRead: boolean;
+}
+
+interface CollectionGrantRow {
+    readonly CollectionID: string;
+}
+
+interface CollectionArtifactRow {
+    readonly ArtifactVersionID: string;
+}
+
+interface ArtifactVersionIdRow {
+    readonly ArtifactID: string;
+}
+
+interface ConversationIdRow {
+    readonly ID: string;
+}
+
+interface ConversationArtifactGrantRow {
+    readonly ConversationArtifactID: string;
+}
+
+interface ConversationResourceGrantRow {
+    readonly ResourceRecordID: string | null;
+    readonly StartSharingAt?: Date | string | null;
+    readonly EndSharingAt?: Date | string | null;
+}
+
+interface UserArtifactScopeFilters {
+    readonly StandaloneFilter: string;
+    readonly ConversationArtifactsFilter: string | null;
+}
 
 function updatedAtMillis(value: Date | string | null | undefined): number {
     if (!value) return 0;
@@ -510,10 +549,204 @@ function updatedAtMillis(value: Date | string | null | undefined): number {
     return Number.isFinite(ms) ? ms : 0;
 }
 
+function extractGuidFromResourceRecordId(raw: string | null | undefined): string | null {
+    const trimmed = raw?.trim() ?? '';
+    if (!trimmed) return null;
+    const candidate = trimmed.toUpperCase().startsWith('ID|') ? trimmed.slice(3).trim() : trimmed;
+    return UUID_PATTERN.test(candidate) ? candidate : null;
+}
+
+function isResourceShareActive(row: ConversationResourceGrantRow, nowMs: number): boolean {
+    if (row.StartSharingAt) {
+        const startMs = updatedAtMillis(row.StartSharingAt);
+        if (startMs > 0 && startMs > nowMs) return false;
+    }
+    if (row.EndSharingAt) {
+        const endMs = updatedAtMillis(row.EndSharingAt);
+        if (endMs > 0 && endMs <= nowMs) return false;
+    }
+    return true;
+}
+
+function resolveReadableSharedArtifactIds(
+    grants: readonly ArtifactGrantRow[],
+    collectionArtifactIds: readonly string[],
+): string[] {
+    const explicitRead = new UUIDMap<{ id: string; canRead: boolean }>();
+    for (const grant of grants) {
+        if (!grant.ArtifactID) continue;
+        const prev = explicitRead.Get(grant.ArtifactID);
+        explicitRead.Set(grant.ArtifactID, {
+            id: grant.ArtifactID,
+            canRead: (prev?.canRead ?? false) || Boolean(grant.CanRead),
+        });
+    }
+
+    const readable = new UUIDMap<string>();
+    for (const { id, canRead } of explicitRead.Values()) {
+        if (canRead) {
+            readable.Set(id, id);
+        }
+    }
+    for (const id of collectionArtifactIds) {
+        if (!id) continue;
+        if (!explicitRead.Has(id) && !readable.Has(id)) {
+            readable.Set(id, id);
+        }
+    }
+    return [...readable.Values()];
+}
+
+async function loadArtifactIdsInCollections(
+    rv: RunView,
+    collectionIds: readonly string[],
+    currentUser: UserInfo | undefined,
+): Promise<string[]> {
+    const uniqueCollections = [...new UUIDSet(collectionIds.filter(Boolean))];
+    if (uniqueCollections.length === 0) return [];
+
+    const versionResult = await rv.RunView<CollectionArtifactRow>(
+        {
+            EntityName: 'MJ: Collection Artifacts',
+            ExtraFilter: `CollectionID IN (${quotedIdList(uniqueCollections)})`,
+            Fields: ['ArtifactVersionID'],
+            ResultType: 'simple',
+        },
+        currentUser,
+    );
+    const versionIds = versionResult.Success
+        ? [...new UUIDSet((versionResult.Results ?? []).map((r) => r.ArtifactVersionID).filter(Boolean))]
+        : [];
+    if (versionIds.length === 0) return [];
+
+    const artifactResult = await rv.RunView<ArtifactVersionIdRow>(
+        {
+            EntityName: 'MJ: Artifact Versions',
+            ExtraFilter: `ID IN (${quotedIdList(versionIds)})`,
+            Fields: ['ArtifactID'],
+            ResultType: 'simple',
+        },
+        currentUser,
+    );
+    return artifactResult.Success
+        ? (artifactResult.Results ?? []).map((r) => r.ArtifactID).filter(Boolean)
+        : [];
+}
+
+function buildResourcePermissionFilter(escapedUserId: string, currentUser: UserInfo | undefined): string {
+    const roleIds = (currentUser?.UserRoles ?? [])
+        .map((r) => r.RoleID?.trim() ?? '')
+        .filter((id) => id.length > 0);
+    const principalClause =
+        roleIds.length > 0
+            ? `((Type='User' AND UserID='${escapedUserId}') OR (Type='Role' AND RoleID IN (${quotedIdList(roleIds)})))`
+            : `(Type='User' AND UserID='${escapedUserId}')`;
+    return `ResourceTypeID='${CONVERSATION_RESOURCE_TYPE_ID}' AND Status='Approved' AND ${principalClause}`;
+}
+
+async function resolveUserArtifactScopeFilters(
+    rv: RunView,
+    userId: string,
+    maxRows: number,
+    currentUser: UserInfo | undefined,
+): Promise<UserArtifactScopeFilters> {
+    const escapedUserId = EscapeSQLString(userId);
+    const [grantResult, collectionResult, ownConvResult, sharedConvResult, convArtifactGrantResult] =
+        await rv.RunViews(
+            [
+                {
+                    EntityName: 'MJ: Artifact Permissions',
+                    ExtraFilter: `UserID='${escapedUserId}'`,
+                    Fields: ['ArtifactID', 'CanRead'],
+                    ResultType: 'simple',
+                },
+                {
+                    EntityName: 'MJ: Collection Permissions',
+                    ExtraFilter: `UserID='${escapedUserId}' AND CanRead=1`,
+                    Fields: ['CollectionID'],
+                    ResultType: 'simple',
+                },
+                {
+                    EntityName: 'MJ: Conversations',
+                    ExtraFilter: `UserID='${escapedUserId}'`,
+                    Fields: ['ID'],
+                    OrderBy: '__mj_UpdatedAt DESC',
+                    MaxRows: Math.max(maxRows, MIN_ACCESSIBLE_CONVERSATIONS_FETCH_ROWS),
+                    ResultType: 'simple',
+                },
+                {
+                    EntityName: 'MJ: Resource Permissions',
+                    ExtraFilter: buildResourcePermissionFilter(escapedUserId, currentUser),
+                    Fields: ['ResourceRecordID', 'StartSharingAt', 'EndSharingAt'],
+                    ResultType: 'simple',
+                },
+                {
+                    EntityName: 'MJ: Conversation Artifact Permissions',
+                    ExtraFilter: `UserID='${escapedUserId}'`,
+                    Fields: ['ConversationArtifactID'],
+                    ResultType: 'simple',
+                },
+            ],
+            currentUser,
+        );
+
+    let readableStandaloneClause = `(UserID='${escapedUserId}')`;
+    if (grantResult.Success) {
+        const grants = (grantResult.Results ?? []) as ArtifactGrantRow[];
+        const collectionIds = collectionResult.Success
+            ? ((collectionResult.Results ?? []) as CollectionGrantRow[]).map((r) => r.CollectionID)
+            : [];
+        const collectionArtifactIds = await loadArtifactIdsInCollections(rv, collectionIds, currentUser);
+        const readableIds = resolveReadableSharedArtifactIds(grants, collectionArtifactIds);
+        if (readableIds.length > 0) {
+            readableStandaloneClause = `(UserID='${escapedUserId}' OR ID IN (${quotedIdList(readableIds)}))`;
+        }
+    }
+
+    const nowMs = Date.now();
+    const accessibleConvIds = new UUIDSet();
+    if (ownConvResult.Success) {
+        for (const row of (ownConvResult.Results ?? []) as ConversationIdRow[]) {
+            if (row.ID) accessibleConvIds.Add(row.ID);
+        }
+    }
+    if (sharedConvResult.Success) {
+        for (const row of (sharedConvResult.Results ?? []) as ConversationResourceGrantRow[]) {
+            if (!isResourceShareActive(row, nowMs)) continue;
+            const guid = extractGuidFromResourceRecordId(row.ResourceRecordID);
+            if (guid) accessibleConvIds.Add(guid);
+        }
+    }
+
+    const directConvArtifactIds = new UUIDSet();
+    if (convArtifactGrantResult.Success) {
+        for (const row of (convArtifactGrantResult.Results ?? []) as ConversationArtifactGrantRow[]) {
+            if (row.ConversationArtifactID) directConvArtifactIds.Add(row.ConversationArtifactID);
+        }
+    }
+
+    const convClauses: string[] = [];
+    const convIds = [...accessibleConvIds];
+    if (convIds.length > 0) {
+        convClauses.push(`ConversationID IN (${quotedIdList(convIds)})`);
+    }
+    const grantedConvArtifactIds = [...directConvArtifactIds];
+    if (grantedConvArtifactIds.length > 0) {
+        convClauses.push(`ID IN (${quotedIdList(grantedConvArtifactIds)})`);
+    }
+
+    return {
+        StandaloneFilter: `${readableStandaloneClause} AND (Visibility IS NULL OR Visibility='Always')`,
+        ConversationArtifactsFilter: convClauses.length > 0 ? convClauses.join(' OR ') : null,
+    };
+}
+
 /**
- * Loads recent artifacts across the user's workspace for the top-level `/artifacts` tab
+ * Loads recent artifacts accessible to the current user for the top-level `/artifacts` tab
  * surface (`capabilities.tabs: ['artifacts']`), combining modern `MJ: Artifacts`
- * (`Visibility='Always'`) with legacy `MJ: Conversation Artifacts` in a single batched `RunViews` call.
+ * (owned or explicitly/collection-shared with `Visibility IS NULL OR Visibility='Always'`)
+ * with legacy `MJ: Conversation Artifacts` scoped to the user's accessible conversations
+ * and direct conversation-artifact grants.
  */
 export async function LoadRecentArtifacts(
     maxRows: number = DEFAULT_RECENT_ARTIFACTS_MAX_ROWS,
@@ -521,31 +754,49 @@ export async function LoadRecentArtifacts(
 ): Promise<RecentArtifactRow[]> {
     const md = new Metadata(); // global-provider-ok: single-provider mobile client (one MJAPI connection via useMJ())
     const currentUser = contextUser ?? md.CurrentUser;
+    const userId = currentUser?.ID?.trim() ?? '';
+    if (!userId) {
+        return [];
+    }
+
     const rv = new RunView();
-    const [standaloneResult, conversationResult] = await rv.RunViews(
-        [
-            {
-                EntityName: 'MJ: Artifacts',
-                Fields: ['ID', 'Name', 'Description', 'Type', '__mj_UpdatedAt'],
-                ExtraFilter: "Visibility='Always'",
-                OrderBy: '__mj_UpdatedAt DESC',
-                MaxRows: maxRows,
-                ResultType: 'simple',
-            },
-            {
-                EntityName: 'MJ: Conversation Artifacts',
-                Fields: ['ID', 'Name', 'Description', 'ArtifactType', '__mj_UpdatedAt'],
-                OrderBy: '__mj_UpdatedAt DESC',
-                MaxRows: maxRows,
-                ResultType: 'simple',
-            },
-        ],
+    const { StandaloneFilter, ConversationArtifactsFilter } = await resolveUserArtifactScopeFilters(
+        rv,
+        userId,
+        maxRows,
         currentUser,
     );
-    if (!standaloneResult.Success && !conversationResult.Success) {
+
+    const queries = [
+        {
+            EntityName: 'MJ: Artifacts',
+            Fields: ['ID', 'Name', 'Description', 'Type', '__mj_UpdatedAt'],
+            ExtraFilter: StandaloneFilter,
+            OrderBy: '__mj_UpdatedAt DESC',
+            MaxRows: maxRows,
+            ResultType: 'simple' as const,
+        },
+        ...(ConversationArtifactsFilter
+            ? [
+                  {
+                      EntityName: 'MJ: Conversation Artifacts',
+                      Fields: ['ID', 'Name', 'Description', 'ArtifactType', '__mj_UpdatedAt'],
+                      ExtraFilter: ConversationArtifactsFilter,
+                      OrderBy: '__mj_UpdatedAt DESC',
+                      MaxRows: maxRows,
+                      ResultType: 'simple' as const,
+                  },
+              ]
+            : []),
+    ];
+
+    const results = await rv.RunViews(queries, currentUser);
+    const standaloneResult = results[0];
+    const conversationResult = results[1];
+    if (!standaloneResult.Success && (!conversationResult || !conversationResult.Success)) {
         throw new Error(
             standaloneResult.ErrorMessage ||
-                conversationResult.ErrorMessage ||
+                conversationResult?.ErrorMessage ||
                 'Could not load artifacts.',
         );
     }
@@ -565,7 +816,7 @@ export async function LoadRecentArtifacts(
             __mj_UpdatedAt: row.__mj_UpdatedAt ?? null,
         });
     }
-    const conversationRows = (conversationResult.Success ? (conversationResult.Results ?? []) : []) as RecentArtifactRow[];
+    const conversationRows = (conversationResult?.Success ? (conversationResult.Results ?? []) : []) as RecentArtifactRow[];
     for (const row of conversationRows) {
         if (seenIds.Has(row.ID)) continue;
         seenIds.Add(row.ID);

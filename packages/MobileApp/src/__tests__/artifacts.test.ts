@@ -388,8 +388,11 @@ describe('artifact-scope — message-link reads', () => {
 });
 
 describe('LoadRecentArtifacts & standalone MJ: Artifacts fallback', () => {
-    it('merges MJ: Artifacts and MJ: Conversation Artifacts, deduplicating case-insensitive UUIDs and sorting newest first', async () => {
+    it('merges MJ: Artifacts and MJ: Conversation Artifacts, scoping both queries to the signed-in user, deduplicating case-insensitive UUIDs, and sorting newest first', async () => {
         state.runView = (params) => {
+            if (params.EntityName === 'MJ: Conversations') {
+                return { Success: true, Results: [{ ID: CONV }] };
+            }
             if (params.EntityName === 'MJ: Artifacts') {
                 return {
                     Success: true,
@@ -435,6 +438,111 @@ describe('LoadRecentArtifacts & standalone MJ: Artifacts fallback', () => {
         ]);
         expect(rows[0].ArtifactType).toBe('Chart');
         expect(rows[1].ArtifactType).toBe('Markdown');
+
+        const standaloneCall = state.calls.find((c) => c.EntityName === 'MJ: Artifacts');
+        const conversationCall = state.calls.find((c) => c.EntityName === 'MJ: Conversation Artifacts');
+        expect(standaloneCall?.ExtraFilter).toBe(
+            "(UserID='user-1') AND (Visibility IS NULL OR Visibility='Always')",
+        );
+        expect(conversationCall?.ExtraFilter).toBe(`ConversationID IN ('${CONV}')`);
+    });
+
+    it('includes explicitly shared and collection-shared MJ: Artifacts while honoring explicit CanRead=false denials and scopes Conversation Artifacts to owned, shared, and directly granted items', async () => {
+        const sharedConvId = '22222222-2222-2222-2222-222222222222';
+        const expiredConvId = '33333333-3333-3333-3333-333333333333';
+        const directConvArtifactId = '44444444-4444-4444-4444-444444444444';
+        const allowedGrantArtifactId = '55555555-5555-5555-5555-555555555555';
+        const deniedGrantArtifactId = '66666666-6666-6666-6666-666666666666';
+        const collectionArtifactId = '77777777-7777-7777-7777-777777777777';
+
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Permissions') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ArtifactID: allowedGrantArtifactId, CanRead: true },
+                        { ArtifactID: deniedGrantArtifactId, CanRead: false },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: Collection Permissions') {
+                return { Success: true, Results: [{ CollectionID: 'col-1' }] };
+            }
+            if (params.EntityName === 'MJ: Collection Artifacts') {
+                return {
+                    Success: true,
+                    Results: [{ ArtifactVersionID: 'ver-col-1' }, { ArtifactVersionID: 'ver-col-denied' }],
+                };
+            }
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ArtifactID: collectionArtifactId },
+                        // Explicit CanRead=false grant must override collection membership
+                        { ArtifactID: deniedGrantArtifactId.toUpperCase() },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: Conversations') {
+                return { Success: true, Results: [{ ID: CONV }] };
+            }
+            if (params.EntityName === 'MJ: Resource Permissions') {
+                return {
+                    Success: true,
+                    Results: [
+                        { ResourceRecordID: `ID|${sharedConvId}`, StartSharingAt: null, EndSharingAt: null },
+                        { ResourceRecordID: expiredConvId, EndSharingAt: '2020-01-01T00:00:00Z' },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: Conversation Artifact Permissions') {
+                return { Success: true, Results: [{ ConversationArtifactID: directConvArtifactId }] };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        await LoadRecentArtifacts(20);
+
+        const standaloneCall = state.calls.find((c) => c.EntityName === 'MJ: Artifacts');
+        const conversationCall = state.calls.find((c) => c.EntityName === 'MJ: Conversation Artifacts');
+        expect(standaloneCall?.ExtraFilter).toContain("UserID='user-1'");
+        expect(standaloneCall?.ExtraFilter).toContain(allowedGrantArtifactId);
+        expect(standaloneCall?.ExtraFilter).toContain(collectionArtifactId);
+        expect(standaloneCall?.ExtraFilter).not.toContain(deniedGrantArtifactId);
+        expect(standaloneCall?.ExtraFilter).toContain("(Visibility IS NULL OR Visibility='Always')");
+
+        expect(conversationCall?.ExtraFilter).toContain(`ConversationID IN ('${CONV}','${sharedConvId}')`);
+        expect(conversationCall?.ExtraFilter).not.toContain(expiredConvId);
+        expect(conversationCall?.ExtraFilter).toContain(`ID IN ('${directConvArtifactId}')`);
+    });
+
+    it('fails closed: omits MJ: Conversation Artifacts query when the user has no accessible conversations or grants, and ignores collection grants when Artifact Permissions fails', async () => {
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Permissions') {
+                return { Success: false, Results: [] };
+            }
+            if (params.EntityName === 'MJ: Collection Permissions') {
+                return { Success: true, Results: [{ CollectionID: 'col-1' }] };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const rows = await LoadRecentArtifacts(20);
+        expect(rows).toEqual([]);
+
+        const standaloneCall = state.calls.find((c) => c.EntityName === 'MJ: Artifacts');
+        const conversationCall = state.calls.find((c) => c.EntityName === 'MJ: Conversation Artifacts');
+        expect(standaloneCall?.ExtraFilter).toBe(
+            "(UserID='user-1') AND (Visibility IS NULL OR Visibility='Always')",
+        );
+        expect(conversationCall).toBeUndefined();
+    });
+
+    it('fails closed and returns empty list when no current user ID is available', async () => {
+        const rows = await LoadRecentArtifacts(20, { ID: '' } as never);
+        expect(rows).toEqual([]);
+        expect(state.calls).toHaveLength(0);
     });
 
     it('LoadArtifact falls back to MJ: Artifacts and MJ: Artifact Versions when not in MJ: Conversation Artifacts', async () => {
