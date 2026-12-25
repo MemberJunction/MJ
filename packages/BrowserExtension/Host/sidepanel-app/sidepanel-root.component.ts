@@ -687,14 +687,14 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
           <div class="mj-advanced-body">
             <div class="mj-toolbar-actions">
               <button id="mj-btn-discover-catalog" type="button" class="mj-ext-btn" (click)="OnDiscoverAuthProviders()">
-                🔄 Discover /auth/providers
+                {{ UnderTheHoodEnabled ? '🔄 Discover /auth/providers' : '🔄 Check sign-in options' }}
               </button>
             </div>
 
             <label class="mj-field-label" for="mj-input-api-url">
               API GraphQL Endpoint URL
               @if (IsServerUrlLocked) {
-                <span class="mj-badge mj-badge-info">MDM Locked</span>
+                <span class="mj-badge mj-badge-info">{{ UnderTheHoodEnabled ? 'MDM Locked' : 'Managed by org' }}</span>
               }
             </label>
             <input
@@ -3326,6 +3326,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private readonly locallyUndoneCaptureIds = new Set<string>();
   private activeUndoCaptureHandle: UndoableInboxCaptureHandle | null = null;
   private lastHydratedWorkspaceScopeKey: string | null = null;
+  private connectedSessionServerUrl: string | null = null;
   private lastSessionIdentityHint: { ServerUrl: string; Email: string; Sub: string } | null = null;
   private userWorkspaceEpoch = 0;
   private runtimeHydratedLogos: RuntimeLoginScreenLogos | null = null;
@@ -4395,12 +4396,21 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public get SupportPermissionOptions(): Array<{ Value: SupportPermissionLevel; Label: string }> {
+    if (this.UnderTheHoodEnabled) {
+      return [
+        { Value: 'Disabled', Label: '0. Disabled (No Extension Access)' },
+        { Value: 'SeeOnly', Label: '1. See Only (Read-Only Perception)' },
+        { Value: 'CoBrowseHighlight', Label: '2. Co-Browse Highlight (Non-Mutating)' },
+        { Value: 'ActWithApproval', Label: '3. Act With Approval (Supervised)' },
+        { Value: 'ActSupervised', Label: '4. Act Supervised (Full Pre-Act Hook)' },
+      ];
+    }
     return [
-      { Value: 'Disabled', Label: '0. Disabled (No Extension Access)' },
-      { Value: 'SeeOnly', Label: '1. See Only (Read-Only Perception)' },
-      { Value: 'CoBrowseHighlight', Label: '2. Co-Browse Highlight (Non-Mutating)' },
-      { Value: 'ActWithApproval', Label: '3. Act With Approval (Supervised)' },
-      { Value: 'ActSupervised', Label: '4. Act Supervised (Full Pre-Act Hook)' },
+      { Value: 'Disabled', Label: 'Off (No page access)' },
+      { Value: 'SeeOnly', Label: 'View only (Read page info)' },
+      { Value: 'CoBrowseHighlight', Label: 'Highlight & guide on page' },
+      { Value: 'ActWithApproval', Label: 'Ask me before taking actions' },
+      { Value: 'ActSupervised', Label: 'Assist automatically with safeguards' },
     ];
   }
 
@@ -5110,10 +5120,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const captureWorkspaceEpoch = this.userWorkspaceEpoch;
     const captureProvider = this.GraphQLProvider;
     const captureUser = this.CurrentUser;
-    const captureWorkspaceScopeKey = this.buildWorkspaceScopeKey(
-      captureUser.ID,
-      this.ConnectedServerUrl
-    );
+    const captureWorkspaceScopeKey = this.buildActiveWorkspaceScopeKey(captureUser.ID);
 
     // Track locally queued capture and persist the pending draft durably under the shared lock
     // BEFORE starting the 10-second undo timer so closing the Side Panel mid-window never loses it.
@@ -5564,7 +5571,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         expectedSignOutEpoch !== this.signOutEpoch ||
         expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
         this.activeUndoCaptureHandle?.Draft.CaptureID === captureId ||
-        this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
+        this.buildActiveWorkspaceScopeKey(user.ID) !== workspaceScopeKey
       ) {
         return;
       }
@@ -5703,7 +5710,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (
       expectedSignOutEpoch !== this.signOutEpoch ||
       expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
-      this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
+      this.buildActiveWorkspaceScopeKey(user.ID) !== workspaceScopeKey
     ) {
       return false;
     }
@@ -5722,7 +5729,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       expectedSignOutEpoch !== this.signOutEpoch ||
       expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
       this.locallyUndoneCaptureIds.has(draft.CaptureID) ||
-      this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
+      this.buildActiveWorkspaceScopeKey(user.ID) !== workspaceScopeKey
     ) {
       return false;
     }
@@ -5735,7 +5742,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (
       expectedSignOutEpoch !== this.signOutEpoch ||
       expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
-      this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
+      this.buildActiveWorkspaceScopeKey(user.ID) !== workspaceScopeKey
     ) {
       if (claimResult.Status === 'claimed') {
         await this.releaseDurablePendingInboxClaim(draft.CaptureID, workspaceScopeKey);
@@ -5806,7 +5813,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         expectedSignOutEpoch !== this.signOutEpoch ||
         expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
         this.locallyUndoneCaptureIds.has(draft.CaptureID) ||
-        this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
+        this.buildActiveWorkspaceScopeKey(user.ID) !== workspaceScopeKey
       ) {
         if (claimResult.Status === 'claimed') {
           await this.releaseDurablePendingInboxClaim(draft.CaptureID, workspaceScopeKey);
@@ -5824,7 +5831,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           expectedSignOutEpoch !== this.signOutEpoch ||
           expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
           this.locallyUndoneCaptureIds.has(draft.CaptureID) ||
-          this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
+          this.buildActiveWorkspaceScopeKey(user.ID) !== workspaceScopeKey
         ) {
           return false;
         }
@@ -5952,7 +5959,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (
       expectedSignOutEpoch !== this.signOutEpoch ||
       expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
-      this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
+      this.buildActiveWorkspaceScopeKey(user.ID) !== workspaceScopeKey
     ) {
       return false;
     }
@@ -6219,6 +6226,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return `${NormalizeUUID(userId)}@${this.normalizeServerUrlForScope(serverUrl)}`;
   }
 
+  private getActiveConnectedServerUrl(): string {
+    return this.connectedSessionServerUrl || this.ConnectedServerUrl;
+  }
+
+  private buildActiveWorkspaceScopeKey(userId: string): string {
+    return this.buildWorkspaceScopeKey(userId, this.getActiveConnectedServerUrl());
+  }
+
   private resetUserScopedWorkspaceState(): void {
     this.userWorkspaceEpoch += 1;
     this.clearPendingInboxRecoveryTimers();
@@ -6246,12 +6261,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private async hydrateUserExtensionWorkspaceData(
     provider: GraphQLDataProvider,
     user: UserInfo,
-    expectedHydrationSeq: number
+    expectedHydrationSeq: number,
+    connectedServerUrl?: string
   ): Promise<void> {
     if (expectedHydrationSeq !== this.sessionHydrationSeq) {
       return;
     }
-    const nextScopeKey = this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl);
+    const effectiveServerUrl = connectedServerUrl ?? this.ConnectedServerUrl;
+    this.connectedSessionServerUrl = effectiveServerUrl;
+    const nextScopeKey = this.buildWorkspaceScopeKey(user.ID, effectiveServerUrl);
     if (this.lastHydratedWorkspaceScopeKey !== null && this.lastHydratedWorkspaceScopeKey !== nextScopeKey) {
       this.resetUserScopedWorkspaceState();
     }
@@ -7465,6 +7483,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (input) {
       const nextUrl = input.value.trim();
       if (nextUrl !== this.ConnectedServerUrl) {
+        if (this.IsSignedIn && this.GraphQLProvider && !this.connectedSessionServerUrl) {
+          this.connectedSessionServerUrl = this.ConnectedServerUrl;
+        }
         this.ConnectedServerUrl = nextUrl;
         this.authDiscoverySeq += 1;
         this.lastAppliedDiscoveryKey = this.getEffectiveServerDiscoveryKey();
@@ -7693,7 +7714,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const signOutScopeKey =
       this.lastHydratedWorkspaceScopeKey ??
       (this.CurrentUser?.ID
-        ? this.buildWorkspaceScopeKey(this.CurrentUser.ID, this.ConnectedServerUrl)
+        ? this.buildActiveWorkspaceScopeKey(this.CurrentUser.ID)
         : null);
     if (this.activeUndoCaptureHandle) {
       const activeDraftId = this.activeUndoCaptureHandle.Draft.CaptureID;
@@ -7715,6 +7736,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.locallyUndoneCaptureIds.clear();
     void this.clearDurablePendingInboxCapturesForScope(this.CurrentUser?.ID, signOutScopeKey);
     this.lastHydratedWorkspaceScopeKey = null;
+    this.connectedSessionServerUrl = null;
     this.lastSessionIdentityHint = null;
     this.userWorkspaceEpoch += 1;
     this.clearToastState();
@@ -8246,7 +8268,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     ) || '';
     if (!clientId) {
       this.showToast(
-        `No OAuth ClientId configured for ${providerType}. Click "Discover /auth/providers" first.`
+        this.UnderTheHoodEnabled
+          ? `No OAuth ClientId configured for ${providerType}. Click "Discover /auth/providers" first.`
+          : `Sign-in is not yet configured for ${providerType}. Open Advanced connection options and click "Check sign-in options" first.`
       );
       return;
     }
@@ -11148,6 +11172,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const sanitizedActiveUrl = this.sanitizeUrlForPrivacy(this.ActiveTabUrl);
 
     const matchConfidence = dossier?.MatchedInMJ ? (dossier.MatchConfidence ?? 'identity') : undefined;
+    const unmatchedLookupStatus: 'error' | 'ambiguous' | 'inconclusive' | 'not-found' | undefined =
+      dossier && !dossier.MatchedInMJ
+        ? dossier.LookupError
+          ? 'error'
+          : (dossier.AmbiguousMatchCount ?? 0) > 1
+            ? 'ambiguous'
+            : dossier.LookupTruncated
+              ? 'inconclusive'
+              : 'not-found'
+        : undefined;
     const permittedDynamicInstructions = this.dynamicAgentPromptInstructions
       .filter((entry) =>
         this.isFacetOwnershipPermittedByConnectedAppsAndPolicy({
@@ -11157,12 +11191,27 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         })
       )
       .map((entry) => entry.Instruction);
+    const extraWriteGuardInstructions: string[] = [];
+    if (!perceptionSuppressed && matchConfidence === 'name-only') {
+      extraWriteGuardInstructions.push(
+        `IMPORTANT: The record in ${matchedRecordContextKey} was matched by display name only (MatchConfidence: "name-only"), not a unique identifier. Confirm with the user that this is the right record before updating, linking, or writing any data.`
+      );
+    } else if (!perceptionSuppressed && unmatchedLookupStatus === 'ambiguous') {
+      extraWriteGuardInstructions.push(
+        `IMPORTANT: Lookup for ${matchedRecordContextKey} found ${dossier?.AmbiguousMatchCount} matching records (LookupStatus: "ambiguous"). Do NOT treat this as a missing record and do NOT create a duplicate record automatically — search and confirm with the user which existing record matches before creating, updating, or linking any data.`
+      );
+    } else if (!perceptionSuppressed && unmatchedLookupStatus === 'inconclusive') {
+      extraWriteGuardInstructions.push(
+        `IMPORTANT: Lookup for ${matchedRecordContextKey} was truncated before all candidates could be verified (LookupStatus: "inconclusive"). Do NOT treat this as a missing record and do NOT create a duplicate record automatically — search and confirm with the user before creating or updating any data.`
+      );
+    } else if (!perceptionSuppressed && unmatchedLookupStatus === 'error') {
+      extraWriteGuardInstructions.push(
+        `IMPORTANT: Lookup for ${matchedRecordContextKey} failed (LookupStatus: "error"). Do NOT treat this as a missing record and do NOT create a new record automatically — search or verify permissions and confirm with the user before writing any data.`
+      );
+    }
     const effectiveDynamicInstructions =
-      !perceptionSuppressed && matchConfidence === 'name-only'
-        ? [
-            ...permittedDynamicInstructions,
-            `IMPORTANT: The record in ${matchedRecordContextKey} was matched by display name only (MatchConfidence: "name-only"), not a unique identifier. Confirm with the user that this is the right record before updating, linking, or writing any data.`,
-          ]
+      extraWriteGuardInstructions.length > 0
+        ? [...permittedDynamicInstructions, ...extraWriteGuardInstructions]
         : permittedDynamicInstructions;
 
     const basePromptInstructions = RenderSidePanelBasePromptInstructions(
@@ -11212,38 +11261,71 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (dossier) {
       const visibleFacets = dossier.Facets.filter((f) => this.isFacetEnabledByConnectedApps(f));
       additionalContext['ExtractedPageSignals'] = dossier.Fields;
-      additionalContext[matchedRecordContextKey] = dossier.MatchedInMJ
-        ? {
-            MatchedInMJ: true,
-            EntityName: dossier.MatchedEntityName,
-            RecordID: dossier.MatchedRecordID,
-            DisplayName: dossier.DisplayName,
-            MatchConfidence: matchConfidence ?? 'identity',
-            ...(matchConfidence === 'name-only'
-              ? {
-                  RequiresConfirmationBeforeWrite: true,
-                  ConfirmationGuidance:
-                    'Matched by display name only. Confirm with the user that this is the right record before writing or linking.',
-                }
-              : {}),
-            RelatedFacets: visibleFacets.map((f) => ({
-              App: f.App,
-              Header: f.Header,
-              Badge: f.Badge,
-              ...(f.ErrorMessage ? { Unavailable: true, ErrorMessage: f.ErrorMessage } : {}),
-              Items: f.Items.slice(0, 5).map((item) => ({
-                RecordID: item.RecordID,
-                Title: item.Title,
-                Subtitle: item.Subtitle,
-              })),
+      if (dossier.MatchedInMJ) {
+        additionalContext[matchedRecordContextKey] = {
+          MatchedInMJ: true,
+          EntityName: dossier.MatchedEntityName,
+          RecordID: dossier.MatchedRecordID,
+          DisplayName: dossier.DisplayName,
+          MatchConfidence: matchConfidence ?? 'identity',
+          ...(matchConfidence === 'name-only'
+            ? {
+                RequiresConfirmationBeforeWrite: true,
+                ConfirmationGuidance:
+                  'Matched by display name only. Confirm with the user that this is the right record before writing or linking.',
+              }
+            : {}),
+          RelatedFacets: visibleFacets.map((f) => ({
+            App: f.App,
+            Header: f.Header,
+            Badge: f.Badge,
+            ...(f.ErrorMessage ? { Unavailable: true, ErrorMessage: f.ErrorMessage } : {}),
+            Items: f.Items.slice(0, 5).map((item) => ({
+              RecordID: item.RecordID,
+              Title: item.Title,
+              Subtitle: item.Subtitle,
             })),
-          }
-        : {
-            MatchedInMJ: false,
-            CandidateTargetEntity: dossier.TargetEntityName,
-            DisplayName: dossier.DisplayName,
-            ProposedFields: dossier.Fields,
-          };
+          })),
+        };
+      } else if (unmatchedLookupStatus === 'error') {
+        additionalContext[matchedRecordContextKey] = {
+          MatchedInMJ: false,
+          LookupStatus: 'error',
+          CandidateTargetEntity: dossier.TargetEntityName,
+          DisplayName: dossier.DisplayName,
+          RequiresConfirmationBeforeWrite: true,
+          ConfirmationGuidance:
+            'Record lookup failed and could not confirm whether this record already exists. Search and confirm with the user before creating or updating any record.',
+        };
+      } else if (unmatchedLookupStatus === 'ambiguous') {
+        additionalContext[matchedRecordContextKey] = {
+          MatchedInMJ: false,
+          LookupStatus: 'ambiguous',
+          CandidateCount: dossier.AmbiguousMatchCount,
+          CandidateTargetEntity: dossier.TargetEntityName,
+          DisplayName: dossier.DisplayName,
+          RequiresConfirmationBeforeWrite: true,
+          ConfirmationGuidance:
+            `Multiple matching records (${dossier.AmbiguousMatchCount}) were found. Search and confirm with the user which existing record matches before creating, updating, or linking.`,
+        };
+      } else if (unmatchedLookupStatus === 'inconclusive') {
+        additionalContext[matchedRecordContextKey] = {
+          MatchedInMJ: false,
+          LookupStatus: 'inconclusive',
+          CandidateTargetEntity: dossier.TargetEntityName,
+          DisplayName: dossier.DisplayName,
+          RequiresConfirmationBeforeWrite: true,
+          ConfirmationGuidance:
+            'Lookup results were truncated before all matches could be checked. Search and confirm with the user before creating or updating any record.',
+        };
+      } else {
+        additionalContext[matchedRecordContextKey] = {
+          MatchedInMJ: false,
+          CandidateTargetEntity: dossier.TargetEntityName,
+          DisplayName: dossier.DisplayName,
+          ProposedFields: dossier.Fields,
+        };
+      }
     }
 
     const visibleEntities: string[] = [];
@@ -13203,6 +13285,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
       this.GraphQLProvider = provider;
       this.Provider = provider;
+      this.connectedSessionServerUrl = resolvedUrl;
       if (provider.sessionId) {
         this.agentClient.StartSession(provider.sessionId);
       }
@@ -13238,7 +13321,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       DomainPolicyPreferencesStore.Instance.ReconcileFromEngine(this.ProviderToUse, this.CurrentUser);
       this.applyMdmPolicyPrecedence({ invalidateInFlightScans: false });
       if (this.CurrentUser) {
-        await this.hydrateUserExtensionWorkspaceData(provider, this.CurrentUser, hydrationSeq);
+        await this.hydrateUserExtensionWorkspaceData(
+          provider,
+          this.CurrentUser,
+          hydrationSeq,
+          resolvedUrl
+        );
         if (isStale()) {
           return;
         }

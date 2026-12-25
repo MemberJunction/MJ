@@ -7227,4 +7227,234 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
             vi.useRealTimers();
         }
     });
+
+    it('Cycle 4 F-1: emits explicit LookupStatus + RequiresConfirmationBeforeWrite and omits ProposedFields in AgentAppContext for ambiguous, truncated, and failed lookups, while preserving ProposedFields for confirmed non-matches', async () => {
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        const baseDossier = {
+            EntityType: 'MJ_BizApps_Common: People',
+            RuleName: 'LinkedIn Person Profile -> MJ_BizApps_Common: People',
+            TargetEntityName: 'MJ_BizApps_Common: People',
+            LookupFilter: '',
+            SearchQuery: 'Jane Doe',
+            DisplayName: 'Jane Doe',
+            Subtitle: 'VP Operations',
+            BadgeText: 'LinkedIn',
+            MatchedInMJ: false,
+            MatchedRecordID: null,
+            MatchedEntityName: null,
+            Fields: { DisplayName: 'Jane Doe', Title: 'VP Operations' },
+            FieldEntries: [{ Key: 'DisplayName', Value: 'Jane Doe' }],
+            Facets: [],
+        };
+        const rebuild = () =>
+            (comp as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+        const readContext = () => {
+            const additional = (comp.AgentAppContext?.AdditionalContext ?? {}) as Record<string, unknown>;
+            const matchedKey = `Matched${comp.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '') || 'Workspace'}Record`;
+            const matched = (additional[matchedKey] ?? {}) as Record<string, unknown>;
+            const instructions = String(additional['SpecialAgentInstructions'] ?? '');
+            return { matched, instructions };
+        };
+
+        // 1. Ambiguous lookup (2 matching People) -> LookupStatus: 'ambiguous', no ProposedFields, write guard ON
+        comp.PageDossier = {
+            ...baseDossier,
+            AmbiguousMatchCount: 2,
+            LookupTruncated: false,
+            LookupError: null,
+        };
+        rebuild();
+        const ambiguousCtx = readContext();
+        expect(ambiguousCtx.matched['MatchedInMJ']).toBe(false);
+        expect(ambiguousCtx.matched['LookupStatus']).toBe('ambiguous');
+        expect(ambiguousCtx.matched['CandidateCount']).toBe(2);
+        expect(ambiguousCtx.matched['RequiresConfirmationBeforeWrite']).toBe(true);
+        expect(ambiguousCtx.matched['ProposedFields']).toBeUndefined();
+        expect(ambiguousCtx.instructions).toContain('LookupStatus: "ambiguous"');
+        expect(ambiguousCtx.instructions).toContain('do NOT create a duplicate record automatically');
+
+        // 2. Truncated lookup -> LookupStatus: 'inconclusive', no ProposedFields, write guard ON
+        comp.PageDossier = {
+            ...baseDossier,
+            AmbiguousMatchCount: 0,
+            LookupTruncated: true,
+            LookupError: null,
+        };
+        rebuild();
+        const truncatedCtx = readContext();
+        expect(truncatedCtx.matched['MatchedInMJ']).toBe(false);
+        expect(truncatedCtx.matched['LookupStatus']).toBe('inconclusive');
+        expect(truncatedCtx.matched['RequiresConfirmationBeforeWrite']).toBe(true);
+        expect(truncatedCtx.matched['ProposedFields']).toBeUndefined();
+        expect(truncatedCtx.instructions).toContain('LookupStatus: "inconclusive"');
+        expect(truncatedCtx.instructions).toContain('do NOT create a duplicate record automatically');
+
+        // 3. Failed lookup (e.g. permission denied) -> LookupStatus: 'error', no ProposedFields, write guard ON
+        comp.PageDossier = {
+            ...baseDossier,
+            AmbiguousMatchCount: 0,
+            LookupTruncated: false,
+            LookupError: 'Permission denied on MJ_BizApps_Common: People',
+        };
+        rebuild();
+        const errorCtx = readContext();
+        expect(errorCtx.matched['MatchedInMJ']).toBe(false);
+        expect(errorCtx.matched['LookupStatus']).toBe('error');
+        expect(errorCtx.matched['RequiresConfirmationBeforeWrite']).toBe(true);
+        expect(errorCtx.matched['ProposedFields']).toBeUndefined();
+        expect(errorCtx.instructions).toContain('LookupStatus: "error"');
+        expect(errorCtx.instructions).toContain('do NOT create a new record automatically');
+
+        // 4. Confirmed non-match -> preserves original ProposedFields payload without false write guard
+        comp.PageDossier = {
+            ...baseDossier,
+            AmbiguousMatchCount: 0,
+            LookupTruncated: false,
+            LookupError: null,
+        };
+        rebuild();
+        const notFoundCtx = readContext();
+        expect(notFoundCtx.matched['MatchedInMJ']).toBe(false);
+        expect(notFoundCtx.matched['LookupStatus']).toBeUndefined();
+        expect(notFoundCtx.matched['RequiresConfirmationBeforeWrite']).toBeUndefined();
+        expect(notFoundCtx.matched['ProposedFields']).toEqual({
+            DisplayName: 'Jane Doe',
+            Title: 'VP Operations',
+        });
+        expect(notFoundCtx.instructions).not.toContain('LookupStatus:');
+
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 4 F-2 & F-3: keeps Inbox capture workspace scope pinned to connected provider when OnServerUrlInput edits the draft URL mid-undo-window or pre-capture, and uses plain-English SupportPermissionOptions when Under the Hood is OFF', async () => {
+        vi.useFakeTimers();
+        try {
+            const sessionStore: Record<string, unknown> = {};
+            vi.stubGlobal('chrome', {
+                storage: {
+                    session: {
+                        get: vi.fn((keys: string[], cb: (items: Record<string, unknown>) => void) => {
+                            const out: Record<string, unknown> = {};
+                            for (const k of keys) {
+                                if (k in sessionStore) {
+                                    out[k] = sessionStore[k];
+                                }
+                            }
+                            cb(out);
+                        }),
+                        set: vi.fn((items: Record<string, unknown>, cb?: () => void) => {
+                            Object.assign(sessionStore, items);
+                            cb?.();
+                        }),
+                    },
+                    local: {
+                        get: vi.fn((_k: string[], cb: (items: Record<string, unknown>) => void) => cb({})),
+                        set: vi.fn((_items: Record<string, unknown>, cb?: () => void) => cb?.()),
+                    },
+                },
+                runtime: { onMessage: { addListener: vi.fn() } },
+            });
+
+            const comp = createComponent();
+            comp.ngOnInit();
+            await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+            // F-3: Plain-English permission labels by default; technical labels only when Under the Hood is ON
+            expect(comp.UnderTheHoodEnabled).toBe(false);
+            const defaultLabels = comp.SupportPermissionOptions.map((o) => o.Label).join(' | ');
+            expect(defaultLabels).not.toContain('Pre-Act Hook');
+            expect(defaultLabels).not.toContain('Read-Only Perception');
+            expect(defaultLabels).not.toContain('Non-Mutating');
+
+            comp.UnderTheHoodEnabled = true;
+            const techLabels = comp.SupportPermissionOptions.map((o) => o.Label).join(' | ');
+            expect(techLabels).toContain('Full Pre-Act Hook');
+            comp.UnderTheHoodEnabled = false;
+
+            // F-2 Case 1: Connected to Server A, queue Inbox capture, then edit URL input mid-undo-window without connecting
+            const serverAUrl = 'https://prod-a.example.com/graphql';
+            const serverBUrl = 'https://staging-b.example.com/graphql';
+            const serverAScopeKey = `${TEST_USER.ID.toLowerCase()}@https://prod-a.example.com/graphql`;
+            const mockServerA = createMockAuthenticatedProvider();
+            comp.ConnectedServerUrl = serverAUrl;
+            attachSignedInProvider(comp, mockServerA.provider);
+            await (
+                comp as unknown as {
+                    hydrateUserExtensionWorkspaceData: (
+                        p: GraphQLDataProvider,
+                        u: UserInfo,
+                        seq: number,
+                        url?: string
+                    ) => Promise<void>;
+                }
+            ).hydrateUserExtensionWorkspaceData(mockServerA.provider, TEST_USER, 0, serverAUrl);
+
+            comp.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/mid-edit-1';
+            comp.PageSnapshot = {
+                Url: comp.ActiveTabUrl,
+                Title: 'Mid-Edit Capture 1',
+                Hostname: 'mail.google.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 800,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'Server A thread',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            };
+
+            expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+            await Promise.resolve();
+            await Promise.resolve();
+
+            // Simulate user typing a different server URL in Advanced connection options WITHOUT clicking Save & Connect
+            const fakeInput = document.createElement('input');
+            fakeInput.value = serverBUrl;
+            comp.OnServerUrlInput({ target: fakeInput } as unknown as Event);
+            expect(comp.ConnectedServerUrl).toBe(serverBUrl);
+
+            // Advance past the 10-second undo window: capture MUST still commit cleanly to Server A!
+            await vi.advanceTimersByTimeAsync(10_500);
+            const savedAfterMidEdit = mockServerA.createdEntities.filter(
+                (e) => e.EntityName === 'MJ: User Notifications'
+            );
+            expect(savedAfterMidEdit.length).toBe(1);
+            expect(comp.CapturedInboxItems[0]?.Status).toBe('saved');
+
+            // F-2 Case 2: Capturing ANOTHER item while the draft input still holds Server B (not connected)
+            // MUST still tag the durable entry with Server A's workspace scope and commit to Server A!
+            comp.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/after-edit-2';
+            comp.PageSnapshot = {
+                ...comp.PageSnapshot,
+                Url: comp.ActiveTabUrl,
+                Title: 'After-Edit Capture 2',
+            };
+            expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+            await Promise.resolve();
+            await Promise.resolve();
+
+            const queuedAfterEdit = sessionStore['mj_ext_pending_inbox_captures'] as Array<{
+                WorkspaceScopeKey: string;
+                Draft: { CaptureID: string };
+            }>;
+            expect(queuedAfterEdit.length).toBe(1);
+            expect(queuedAfterEdit[0].WorkspaceScopeKey).toBe(serverAScopeKey);
+
+            await vi.advanceTimersByTimeAsync(10_500);
+            const totalSavedOnA = mockServerA.createdEntities.filter(
+                (e) => e.EntityName === 'MJ: User Notifications'
+            );
+            expect(totalSavedOnA.length).toBe(2);
+            comp.ngOnDestroy();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });
