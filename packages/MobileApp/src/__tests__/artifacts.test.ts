@@ -24,8 +24,10 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     };
     class Metadata {
         CurrentUser = { ID: 'user-1' };
-        async GetEntityObject(): Promise<unknown> {
-            return state.entityObject;
+        async GetEntityObject(entityName: string): Promise<unknown> {
+            return typeof state.entityObject === 'function'
+                ? (state.entityObject as (name: string) => unknown)(entityName)
+                : state.entityObject;
         }
     }
     class RunView {
@@ -39,7 +41,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
     return { ...actual, Metadata, RunView };
 });
 
-import { LoadArtifact, LoadConversationArtifacts } from '@/data/services/artifacts';
+import { LoadArtifact, LoadConversationArtifacts, LoadRecentArtifacts } from '@/data/services/artifacts';
 import { ArtifactLinkQueries, BuildArtifactLinks, type ArtifactLinkRow } from '@/data/services/artifact-scope';
 import { ConversationEngine } from '@memberjunction/core-entities';
 import type { RunViewResult as CoreRunViewResult } from '@memberjunction/core';
@@ -382,5 +384,146 @@ describe('artifact-scope — message-link reads', () => {
     it('reports an unknown error when the failed read has no message', () => {
         expect(() => BuildArtifactLinks(linkResult(true, 'stale'), linkResult(false, '')))
             .toThrow('Failed to load artifact links: unknown error');
+    });
+});
+
+describe('LoadRecentArtifacts & standalone MJ: Artifacts fallback', () => {
+    it('merges MJ: Artifacts and MJ: Conversation Artifacts, deduplicating case-insensitive UUIDs and sorting newest first', async () => {
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifacts') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'C10F0001-1CF0-4D0C-A001-000000000001',
+                            Name: 'Raw-Milk Study',
+                            Description: 'Cohort report',
+                            Type: 'Markdown',
+                            __mj_UpdatedAt: '2026-12-25T05:00:00Z',
+                        },
+                    ],
+                };
+            }
+            if (params.EntityName === 'MJ: Conversation Artifacts') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'c10f0001-1cf0-4d0c-a001-000000000001',
+                            Name: 'Duplicate lowercase ID',
+                            Description: 'Should be deduplicated',
+                            ArtifactType: 'Markdown',
+                            __mj_UpdatedAt: '2026-12-25T04:00:00Z',
+                        },
+                        {
+                            ID: 'A1111111-1111-1111-1111-111111111111',
+                            Name: 'Conversation Chart',
+                            Description: 'Created in chat',
+                            ArtifactType: 'Chart',
+                            __mj_UpdatedAt: '2026-12-25T06:00:00Z',
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const rows = await LoadRecentArtifacts(20);
+        expect(rows.map((r) => r.ID)).toEqual([
+            'A1111111-1111-1111-1111-111111111111',
+            'C10F0001-1CF0-4D0C-A001-000000000001',
+        ]);
+        expect(rows[0].ArtifactType).toBe('Chart');
+        expect(rows[1].ArtifactType).toBe('Markdown');
+    });
+
+    it('LoadArtifact falls back to MJ: Artifacts and MJ: Artifact Versions when not in MJ: Conversation Artifacts', async () => {
+        state.entityObject = (entityName: string) => {
+            if (entityName === 'MJ: Conversation Artifacts') {
+                return { Load: async () => false };
+            }
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'C10F0001-1CF0-4D0C-A001-000000000001',
+                    Name: '2026 Keynote',
+                    Description: 'Artisan cheese keynote',
+                    Type: 'Markdown',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'ver-2',
+                            VersionNumber: 2,
+                            Name: '2026 Keynote (Final)',
+                            Description: 'Updated keynote slides',
+                            Content: '# Future of Artisan Cheese\n\nKey takeaways.',
+                            MimeType: 'text/markdown',
+                        },
+                        {
+                            ID: 'ver-1',
+                            VersionNumber: 1,
+                            Content: '# Draft',
+                            MimeType: 'text/markdown',
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const loaded = await LoadArtifact('C10F0001-1CF0-4D0C-A001-000000000001');
+        expect(loaded).not.toBeNull();
+        expect(loaded?.name).toBe('2026 Keynote (Final)');
+        expect(loaded?.TypeName).toBe('Markdown');
+        expect(loaded?.ContentType).toBe('text/markdown');
+        expect(loaded?.Version).toBe(2);
+        expect(loaded?.VersionCount).toBe(2);
+        expect(loaded?.kind).toBe('markdown');
+        expect(loaded?.content).toContain('Future of Artisan Cheese');
+    });
+
+    it('LoadArtifact with sourceHint="artifact" loads MJ: Artifacts directly without probing MJ: Conversation Artifacts', async () => {
+        const requestedEntities: string[] = [];
+        state.entityObject = (entityName: string) => {
+            requestedEntities.push(entityName);
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'C10F0001-1CF0-4D0C-A006-000000000006',
+                    Name: 'Succession Study',
+                    Description: 'Longitudinal study',
+                    Type: 'Markdown Document',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'ver-1',
+                            VersionNumber: 1,
+                            Content: '# Creamery Succession',
+                            MimeType: 'text/markdown',
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const loaded = await LoadArtifact('C10F0001-1CF0-4D0C-A006-000000000006', undefined, 'artifact');
+        expect(loaded?.name).toBe('Succession Study');
+        expect(loaded?.TypeName).toBe('Markdown Document');
+        expect(requestedEntities).toEqual(['MJ: Artifacts']);
     });
 });

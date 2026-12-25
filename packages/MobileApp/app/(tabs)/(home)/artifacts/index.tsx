@@ -86,7 +86,15 @@ export default function ArtifactsIndexScreen() {
                             key={item.ID}
                             testID={`artifact-row-${item.ID}`}
                             accessibilityRole="button"
-                            onPress={() => router.push(`/artifact/${encodeURIComponent(item.ID)}`)}
+                            onPress={() =>
+                                router.push({
+                                    pathname: '/artifact/[id]',
+                                    params: {
+                                        id: item.ID,
+                                        ...(item.Source ? { source: item.Source } : {}),
+                                    },
+                                })
+                            }
                             style={styles.card}
                         >
                             <View style={styles.cardHeader}>

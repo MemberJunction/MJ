@@ -261,11 +261,13 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
     }
     const mountedRef = useRef<boolean>(true);
     const bootGenerationRef = useRef<number>(0);
+    const sessionGenerationRef = useRef<number>(0);
     useEffect(() => {
         mountedRef.current = true;
         return () => {
             mountedRef.current = false;
             bootGenerationRef.current += 1;
+            sessionGenerationRef.current += 1;
             brandCoordinatorRef.current?.InvalidatePending();
         };
     }, []);
@@ -371,13 +373,58 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             return;
         }
         const bootGen = ++bootGenerationRef.current;
+        const sessionGen = ++sessionGenerationRef.current;
+        const sessionGraphqlUrl = activeEndpoints.GraphqlUrl;
+        let sessionEstablished = false;
         const isCurrentBoot = (): boolean => {
             if (!mountedRef.current || bootGenerationRef.current !== bootGen) {
                 return false;
             }
             const currentUrl =
                 brandCoordinatorRef.current?.GetActiveGraphqlEndpoints().GraphqlUrl ?? Env.graphqlUrl;
-            return AreSameMobileServerEndpoints(currentUrl, activeEndpoints.GraphqlUrl);
+            return AreSameMobileServerEndpoints(currentUrl, sessionGraphqlUrl);
+        };
+        const canSessionRefresh = (): boolean => {
+            if (!mountedRef.current || sessionGenerationRef.current !== sessionGen) {
+                return false;
+            }
+            // Before the session reaches 'ready', require the boot itself to still be current so
+            // a cancelled in-flight boot cannot refresh tokens. Once established, allow token
+            // refresh to stay live during authenticated sign-out teardown (FlushPendingCommit and
+            // UnregisterDeviceToken — including during resetToDefaultServer after the coordinator
+            // resets its active URL) until signOut bumps sessionGenerationRef right before clearing
+            // stored credentials.
+            return sessionEstablished || isCurrentBoot();
+        };
+        const refreshSessionToken = async (): Promise<string> => {
+            if (!canSessionRefresh()) {
+                return '';
+            }
+            if (method === 'auth0') {
+                try {
+                    const stored = await LoadAuth0Tokens();
+                    if (!canSessionRefresh() || !DoesAuth0TokenMatchServer(stored, sessionGraphqlUrl)) {
+                        return '';
+                    }
+                    const refreshed = await GetValidAuth0IdToken();
+                    return canSessionRefresh() ? refreshed : '';
+                } catch {
+                    return '';
+                }
+            }
+            if (method === 'msal') {
+                try {
+                    const stored = await loadMsalTokens();
+                    if (!canSessionRefresh() || !DoesMsalTokenMatchServer(stored, sessionGraphqlUrl)) {
+                        return '';
+                    }
+                    const refreshed = await getValidMsalIdToken();
+                    return canSessionRefresh() ? refreshed : '';
+                } catch {
+                    return '';
+                }
+            }
+            return '';
         };
         console.log(`[MJProvider] bootWith method=${method} tokenLen=${token.length}`);
         setStatus('loading');
@@ -386,22 +433,9 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         try {
             const config = new GraphQLProviderConfigData(
                 token,
-                activeEndpoints.GraphqlUrl,
+                sessionGraphqlUrl,
                 activeEndpoints.GraphqlWsUrl,
-                async () => {
-                    if (!isCurrentBoot()) {
-                        return '';
-                    }
-                    if (method === 'auth0') {
-                        try { return await GetValidAuth0IdToken(); }
-                        catch { return ''; }
-                    }
-                    if (method === 'msal') {
-                        try { return await getValidMsalIdToken(); }
-                        catch { return ''; }
-                    }
-                    return '';
-                },
+                refreshSessionToken,
             );
 
             // Bind MMKVStorageProvider to LocalCacheManager BEFORE setupGraphQLClient so
@@ -440,23 +474,14 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 }
             }
 
+            sessionEstablished = true;
+
             const activeAuthTokenGetter = async (): Promise<string | null> => {
-                if (!isCurrentBoot()) {
+                if (!canSessionRefresh()) {
                     return null;
                 }
-                if (method === 'auth0') {
-                    try {
-                        return (await GetValidAuth0IdToken()) || null;
-                    } catch {
-                        return null;
-                    }
-                }
-                if (method === 'msal') {
-                    try {
-                        return (await getValidMsalIdToken()) || null;
-                    } catch {
-                        return null;
-                    }
+                if (method === 'auth0' || method === 'msal') {
+                    return (await refreshSessionToken()) || null;
                 }
                 return token || null;
             };
@@ -490,6 +515,9 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 EnabledModules: stampedBrand.Capabilities.EnabledModules,
             });
         } catch (e) {
+            if (sessionGenerationRef.current === sessionGen) {
+                sessionGenerationRef.current += 1;
+            }
             if (!mountedRef.current || bootGenerationRef.current !== bootGen) {
                 return;
             }
@@ -686,13 +714,19 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
      * screen takes over. Does not itself tear down the GraphQL client.
      */
     const signOut = useCallback(async () => {
-        // Cancel any in-flight `bootWith` immediately so stale metadata loads cannot re-enter 'ready'.
+        // Cancel any in-flight `bootWith` immediately so stale metadata loads cannot re-enter
+        // 'ready', while keeping `sessionGenerationRef` intact until authenticated teardown
+        // (FlushPendingCommit + UnregisterDeviceToken) settles so an expired idToken can refresh.
         bootGenerationRef.current += 1;
 
         // Flush any armed 10-second Inbox Undo commit and deactivate this device's push
         // registration while credentials are still valid so pending triage actions are never lost.
         await MobileInboxStore.Instance.FlushPendingCommit().catch(() => undefined);
         await UnregisterDeviceToken().catch(() => undefined);
+
+        // Revoke the established session's refresh capability right before clearing tokens so no
+        // post-sign-out GraphQL or telemetry callback can obtain a fresh token.
+        sessionGenerationRef.current += 1;
 
         await ClearAuth0Tokens();
         await clearMsalTokens();

@@ -10,10 +10,12 @@
 import { Metadata, RunView, type UserInfo } from '@memberjunction/core';
 import {
     ConversationEngine,
+    type MJArtifactEntity,
+    type MJArtifactVersionEntity,
     type MJConversationArtifactEntity,
     type MJConversationArtifactVersionEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString } from '@memberjunction/global';
+import { EscapeSQLString, UUIDSet } from '@memberjunction/global';
 import type { ComponentSpec } from '@memberjunction/react-runtime';
 import { ParseChartSpec, type ChartSpec } from '@/components/charts/chart-spec';
 import { ToInteractiveSpec } from '@/data/services/interactive-components';
@@ -127,42 +129,103 @@ function classify(typeName: string, content: string): Classification {
     return { kind: 'text' };
 }
 
+/** Which backing MJ entity stores an artifact row (`MJ: Artifacts` vs legacy `MJ: Conversation Artifacts`). */
+export type ArtifactSource = 'artifact' | 'conversation-artifact';
+
 /**
  * Load an artifact and its latest version content, classified for rendering.
  *
- * Loads the `MJ: Conversation Artifacts` row via `GetEntityObject().Load()`, then reads its
- * versions visible in Main of the conversation it belongs to (see {@link loadVisibleVersions}), and
- * runs {@link classify} on the newest one to pick a render kind + payload.
+ * When `sourceHint === 'artifact'`, loads directly from `MJ: Artifacts` + `MJ: Artifact Versions`
+ * without probing deprecated `MJ: Conversation Artifacts`. Otherwise tries `MJ: Conversation Artifacts`
+ * first and falls back to `MJ: Artifacts` when absent.
  *
- * @param artifactId  The `MJ: Conversation Artifacts` record id.
+ * @param artifactId  The artifact record id.
  * @param contextUser Optional acting user (server-side scoping); defaults to `Metadata.CurrentUser`.
+ * @param sourceHint  Optional entity source hint from the calling list screen.
  * @returns A {@link LoadedArtifact}, or `null` if the artifact can't be loaded.
- * @throws When the message links of the artifact's conversation cannot be read.
+ * @throws When the message links of a conversation artifact cannot be read.
  */
-export async function LoadArtifact(artifactId: string, contextUser?: UserInfo): Promise<LoadedArtifact | null> {
+export async function LoadArtifact(
+    artifactId: string,
+    contextUser?: UserInfo,
+    sourceHint?: ArtifactSource,
+): Promise<LoadedArtifact | null> {
     const md = new Metadata();  // global-provider-ok: single-provider mobile client (one MJAPI connection via useMJ()); no per-provider threading
     const currentUser = contextUser ?? md.CurrentUser;
 
+    if (sourceHint === 'artifact') {
+        return loadStandaloneArtifact(md, artifactId, currentUser);
+    }
+
     const artifact = await md.GetEntityObject<MJConversationArtifactEntity>('MJ: Conversation Artifacts', currentUser);
     const loaded = await artifact.Load(artifactId);
+    if (loaded) {
+        const versions = await loadVisibleVersions(artifact, currentUser);
+        const latest = versions[0];
+        const content = latest?.Content ?? '';
+        const { kind, rows, json, chart, spec, language } = classify(artifact.ArtifactType ?? '', content);
+
+        return {
+            id: artifact.ID,
+            name: artifact.Name,
+            description: artifact.Description,
+            TypeName: artifact.ArtifactType ?? 'Artifact',
+            // Always null for this entity: `MJ: Conversation Artifact Versions` has no content-type
+            // column — the type name is the only classifier it carries. Kept on the shape because a
+            // registered renderer matches on EITHER, and the newer `MJ: Artifact Versions` model does
+            // record a MIME type.
+            ContentType: null,
+            Version: latest?.Version ?? 1,
+            VersionCount: versions.length,
+            content,
+            kind,
+            Rows: rows,
+            Json: json,
+            chart,
+            Spec: spec,
+            Language: language,
+        };
+    }
+
+    return loadStandaloneArtifact(md, artifactId, currentUser);
+}
+
+/**
+ * Fallback loader for modern workspace artifacts stored in `MJ: Artifacts` + `MJ: Artifact Versions`
+ * (the entity powering top-level workspace artifact lists in MJ v5+).
+ */
+async function loadStandaloneArtifact(
+    md: Metadata,
+    artifactId: string,
+    currentUser: UserInfo,
+): Promise<LoadedArtifact | null> {
+    const standalone = await md.GetEntityObject<MJArtifactEntity>('MJ: Artifacts', currentUser);
+    const loaded = await standalone.Load(artifactId);
     if (!loaded) return null;
 
-    const versions = await loadVisibleVersions(artifact, currentUser);
+    const versionsResult = await new RunView().RunView<MJArtifactVersionEntity>(
+        {
+            EntityName: 'MJ: Artifact Versions',
+            ExtraFilter: `ArtifactID='${EscapeSQLString(standalone.ID)}'`,
+            OrderBy: 'VersionNumber DESC',
+            MaxRows: 50,
+            ResultType: 'entity_object',
+        },
+        currentUser,
+    );
+    const versions: MJArtifactVersionEntity[] = versionsResult.Success ? (versionsResult.Results ?? []) : [];
     const latest = versions[0];
     const content = latest?.Content ?? '';
-    const { kind, rows, json, chart, spec, language } = classify(artifact.ArtifactType ?? '', content);
+    const typeName = standalone.Type ?? 'Artifact';
+    const { kind, rows, json, chart, spec, language } = classify(typeName, content);
 
     return {
-        id: artifact.ID,
-        name: artifact.Name,
-        description: artifact.Description,
-        TypeName: artifact.ArtifactType ?? 'Artifact',
-        // Always null for this entity: `MJ: Conversation Artifact Versions` has no content-type
-        // column — the type name is the only classifier it carries. Kept on the shape because a
-        // registered renderer matches on EITHER, and the newer `MJ: Artifact Versions` model does
-        // record a MIME type.
-        ContentType: null,
-        Version: latest?.Version ?? 1,
+        id: standalone.ID,
+        name: latest?.Name || standalone.Name,
+        description: latest?.Description ?? standalone.Description,
+        TypeName: typeName,
+        ContentType: latest?.MimeType ?? null,
+        Version: latest?.VersionNumber ?? 1,
         VersionCount: versions.length,
         content,
         kind,
@@ -354,14 +417,30 @@ export interface RecentArtifactRow {
     readonly Name: string;
     readonly Description: string | null;
     readonly ArtifactType: string | null;
+    readonly Source?: ArtifactSource;
+    readonly __mj_UpdatedAt?: Date | string | null;
+}
+
+interface StandaloneArtifactRow {
+    readonly ID: string;
+    readonly Name: string;
+    readonly Description: string | null;
+    readonly Type: string | null;
     readonly __mj_UpdatedAt?: Date | string | null;
 }
 
 const DEFAULT_RECENT_ARTIFACTS_MAX_ROWS = 50; // Bounds compact mobile artifacts tab list fetch size
 
+function updatedAtMillis(value: Date | string | null | undefined): number {
+    if (!value) return 0;
+    const ms = value instanceof Date ? value.getTime() : Date.parse(String(value));
+    return Number.isFinite(ms) ? ms : 0;
+}
+
 /**
- * Loads recent conversation artifacts across the user's workspace for the top-level
- * `/artifacts` tab surface (`capabilities.tabs: ['artifacts']`).
+ * Loads recent artifacts across the user's workspace for the top-level `/artifacts` tab
+ * surface (`capabilities.tabs: ['artifacts']`), combining modern `MJ: Artifacts`
+ * (`Visibility='Always'`) with legacy `MJ: Conversation Artifacts` in a single batched `RunViews` call.
  */
 export async function LoadRecentArtifacts(
     maxRows: number = DEFAULT_RECENT_ARTIFACTS_MAX_ROWS,
@@ -370,18 +449,63 @@ export async function LoadRecentArtifacts(
     const md = new Metadata(); // global-provider-ok: single-provider mobile client (one MJAPI connection via useMJ())
     const currentUser = contextUser ?? md.CurrentUser;
     const rv = new RunView();
-    const result = await rv.RunView<RecentArtifactRow>(
-        {
-            EntityName: 'MJ: Conversation Artifacts',
-            Fields: ['ID', 'Name', 'Description', 'ArtifactType', '__mj_UpdatedAt'],
-            OrderBy: '__mj_UpdatedAt DESC',
-            MaxRows: maxRows,
-            ResultType: 'simple',
-        },
+    const [standaloneResult, conversationResult] = await rv.RunViews(
+        [
+            {
+                EntityName: 'MJ: Artifacts',
+                Fields: ['ID', 'Name', 'Description', 'Type', '__mj_UpdatedAt'],
+                ExtraFilter: "Visibility='Always'",
+                OrderBy: '__mj_UpdatedAt DESC',
+                MaxRows: maxRows,
+                ResultType: 'simple',
+            },
+            {
+                EntityName: 'MJ: Conversation Artifacts',
+                Fields: ['ID', 'Name', 'Description', 'ArtifactType', '__mj_UpdatedAt'],
+                OrderBy: '__mj_UpdatedAt DESC',
+                MaxRows: maxRows,
+                ResultType: 'simple',
+            },
+        ],
         currentUser,
     );
-    if (!result.Success) {
-        throw new Error(result.ErrorMessage || 'Could not load artifacts.');
+    if (!standaloneResult.Success && !conversationResult.Success) {
+        throw new Error(
+            standaloneResult.ErrorMessage ||
+                conversationResult.ErrorMessage ||
+                'Could not load artifacts.',
+        );
     }
-    return result.Results ?? [];
+
+    const merged: RecentArtifactRow[] = [];
+    const seenIds = new UUIDSet();
+    const standaloneRows = (standaloneResult.Success ? (standaloneResult.Results ?? []) : []) as StandaloneArtifactRow[];
+    for (const row of standaloneRows) {
+        if (seenIds.Has(row.ID)) continue;
+        seenIds.Add(row.ID);
+        merged.push({
+            ID: row.ID,
+            Name: row.Name,
+            Description: row.Description ?? null,
+            ArtifactType: row.Type ?? null,
+            Source: 'artifact',
+            __mj_UpdatedAt: row.__mj_UpdatedAt ?? null,
+        });
+    }
+    const conversationRows = (conversationResult.Success ? (conversationResult.Results ?? []) : []) as RecentArtifactRow[];
+    for (const row of conversationRows) {
+        if (seenIds.Has(row.ID)) continue;
+        seenIds.Add(row.ID);
+        merged.push({
+            ID: row.ID,
+            Name: row.Name,
+            Description: row.Description ?? null,
+            ArtifactType: row.ArtifactType ?? null,
+            Source: 'conversation-artifact',
+            __mj_UpdatedAt: row.__mj_UpdatedAt ?? null,
+        });
+    }
+
+    merged.sort((a, b) => updatedAtMillis(b.__mj_UpdatedAt) - updatedAtMillis(a.__mj_UpdatedAt));
+    return merged.slice(0, maxRows);
 }
