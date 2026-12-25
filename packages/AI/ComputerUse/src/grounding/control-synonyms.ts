@@ -397,7 +397,7 @@ function removeTargetPhraseSpans(
     const toRemove = strongMatches.length > 0
         ? strongMatches
         : weakMatches.length > 0
-            ? weakMatches
+            ? [weakMatches[weakMatches.length - 1]]
             : unprotectedMatches.length > 0
                 ? [unprotectedMatches[0]]
                 : [];

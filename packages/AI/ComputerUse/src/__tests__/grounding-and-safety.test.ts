@@ -2350,6 +2350,15 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         expect(ExtractAnchorTokens('For New York, click on New', 'New', 'button')).toEqual(['new', 'york']);
         expect(ExtractAnchorTokens('In the Delete Records row, select Delete', 'Delete', 'button')).toEqual(['delete', 'records']);
         expect(ExtractAnchorTokens('Select the Delete Records row and click Delete', 'Delete', 'button')).toEqual(['delete', 'records']);
+        expect(ExtractAnchorTokens('Select the Delete Records row and choose Delete', 'Delete', 'button')).toEqual(['delete', 'records']);
+
+        // Opus M1: Multi-line, double-space, and NBSP risky target labels are collapsed and vetoed
+        for (const wsLabel of ['Remove\nAll', 'Remove\n12 files', 'Remove\nselected files', 'Remove\u00a0Repository', 'Close\nAccount', 'Remove  files']) {
+            expect(
+                DetectRiskyDialogContext({ ActionSummary: `Click "${wsLabel}"`, TargetLabel: wsLabel, TargetRole: 'button' }).IsRisky,
+                wsLabel
+            ).toBe(true);
+        }
 
         // Astra H7: Sensitive input values rendered as [REDACTED] in LogprobElementSelector prompt
         const sensPrompt = BuildLogprobSelectionMessages(
@@ -2517,6 +2526,8 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
             ['cue-overlap', 'Delete Account', 60, 'Click Delete next to Delete Account', [...mkRow(40, 'Delete', 'Delete Account'), ...mkRow(60, 'Delete Account', 'Delete Account')], []],
             ['partial-only', 'Delete', 0, aIns, [...mkRow(40, 'Alice Jr.', 'Remove'), ...mkRow(60, 'Alice', 'View')], []],
             ['H4-scope-syn', 'Delete', 0, aIns, mkRow(60, 'Alice', 'View', 240, 'group:Users'), mkRow(40, 'Alice', 'Remove', 1800, 'group:Archive')],
+            ['H4-scope-multi-syn', 'Delete', 0, aIns, mkRow(60, 'Carol', 'View', 240, 'group:Users'), [...mkRow(40, 'Alice', 'Remove', 1800, 'group:Archive'), ...mkRow(50, 'Bob', 'Remove', 1900, 'group:Archive')]],
+            ['weak-choose', 'Delete', 60, 'Select the Delete Records row and choose Delete', [...mkRow(40, 'Records'), ...mkRow(60, 'Delete Records')], []],
             ['short', 'Delete', 0, aIns, [makeEl({ Index: 99, Role: 'button', Name: 'Header', Selector: '#hdr' })], [...mkRow(40, 'Bob', 'Delete', 1800), ...mkRow(60, 'Alice', 'Remove', 2000)]],
             ['adjacent', 'Remove', 0, 'Click Remove for Alice', [...mkRow(60, 'Alice (active)', 'Remove'), makeEl({ Index: 41, Role: 'button', Name: 'Delete', Selector: '#row40', BoundingBox: makeBox(175, 240, 245, 260) })], []],
             ['H10-count', 'Remove %count% files', 40, 'Click Remove %count% files', mkRow(40, 'Alice', 'Remove 12 files'), []],
@@ -2538,7 +2549,7 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
                 Name,
                 Selector: `#row${from}`,
                 BoundingBox: id === 'H3' ? box160 : undefined,
-                Scope: id === 'H4' || id === 'H4-inv' || id === 'H4-scope-syn' ? 'group:Users' : undefined,
+                Scope: id === 'H4' || id === 'H4-inv' || id === 'H4-scope-syn' || id === 'H4-scope-multi-syn' ? 'group:Users' : undefined,
             });
             const engine = new ComputerUseEngine();
             engine.SetBrowserAdapter(adapter);

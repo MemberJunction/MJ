@@ -2999,7 +2999,11 @@ export class ComputerUseEngine {
                 const scopedCombined = recordedScope
                     ? allCombined.filter(e => (e.Scope ?? '').trim().toLowerCase() === recordedScope)
                     : [];
-                const combinedTwins = scopedCombined.length > 0 ? scopedCombined : allCombined;
+                // When the recorded Scope still exists on the page (e.g. "Users/Carol/View"), never
+                // let out-of-scope synonyms ("Archive/Alice/Remove" + "Archive/Bob/Remove") escape it.
+                const combinedTwins = recordedScopeStillExists
+                    ? scopedCombined
+                    : (scopedCombined.length > 0 ? scopedCombined : allCombined);
                 if (combinedTwins.length >= 2) {
                     // Always test exact-name twins first so a synonym in the same row (e.g. "[Delete] [Remove]")
                     // never beats the exact recorded button sitting in the target row!
@@ -4088,11 +4092,12 @@ export class ComputerUseEngine {
             }
             return undefined;
         }
-        const reason = `Action vetoed by VetoOnlySafetyGate (${decision.ErrorCode ?? decision.Source}): ${decision.Reason}`;
-        this.logError(reason);
+        const rawReason = `Action vetoed by VetoOnlySafetyGate (${decision.ErrorCode ?? decision.Source}): ${decision.Reason}`;
+        const safeReason = this.redactVariableValues(rawReason, context.Params.VariableValues) ?? rawReason;
+        this.logError(safeReason);
         const blocked = new ActionExecutionResult(action);
         blocked.Success = false;
-        blocked.Error = reason;
+        blocked.Error = safeReason;
         blocked.DurationMs = performance.now() - startTime;
         return blocked;
     }
