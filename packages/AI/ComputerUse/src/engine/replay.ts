@@ -8,6 +8,7 @@
 
 import { TraceStep, StepPrecondition, StepPostcondition, TraceTarget, ComputerUseTrace, GoalPostcondition } from '../types/trace.js';
 import { ResolveElementByBox, TraceUrlMatches } from './trace.js';
+import { AreControlNamesSynonymous, SettleTwinByRowProximity } from '../grounding/control-synonyms.js';
 import {
     BrowserAction,
     ClickAction,
@@ -504,19 +505,69 @@ function narrowByScope(candidates: InteractiveElement[], scope?: string): Intera
     return scoped.length > 0 ? scoped : candidates;
 }
 
+/** Optional context hints that help {@link ReresolveTarget} disambiguate identical twins. */
+export interface ReresolveTargetOptions {
+    /** Recorded step instruction (e.g. "Click Delete for Alice Chen") for row-anchor disambiguation. */
+    Instruction?: string;
+    /** Explicit sibling anchor text (overrides {@link Instruction} when provided). */
+    AnchorText?: string;
+}
+
+/**
+ * Resolve multiple matching twin candidates via semantic row-anchor proximity
+ * first (survives table row reordering), then recorded bounding-box overlap.
+ */
+function disambiguateTwins(
+    target: TraceTarget,
+    twins: InteractiveElement[],
+    allElements: InteractiveElement[],
+    options?: ReresolveTargetOptions
+): HealResolution {
+    const anchorContext = options?.AnchorText ?? options?.Instruction ?? '';
+    if (anchorContext) {
+        const settled = SettleTwinByRowProximity(twins, allElements, anchorContext, target.Name, target.Role);
+        if (settled) {
+            return {
+                selector: settled.Element.Selector,
+                element: settled.Element,
+                confidence: 0.78,
+                reason: `${twins.length} elements match — disambiguated by row proximity to "${settled.Anchor.Name}"`,
+            };
+        }
+    }
+    const positioned = ResolveElementByBox(target.BoundingBox, twins);
+    if (positioned) {
+        return {
+            selector: positioned.Selector,
+            element: positioned,
+            confidence: 0.75,
+            reason: `${twins.length} elements match role+name — disambiguated by recorded position`,
+        };
+    }
+    return { confidence: 0.3, reason: `${twins.length} elements match role+name — ambiguous` };
+}
+
 /**
  * Deterministically re-resolve a recorded target against a fresh element list by
  * accessible role + name. Confidence tiers:
  *  - 0.9  — a UNIQUE exact role+name match (the common "element moved" drift),
  *           after narrowing to the recorded region when one survives.
+ *  - 0.78 — MULTIPLE role+name matches disambiguated by row-proximity to a
+ *           unique sibling row anchor from step context (survives row reorder).
  *  - 0.75 — MULTIPLE role+name matches, one of which sits where the recording
  *           clicked (position breaks the tie; see below).
+ *  - 0.65 — a UNIQUE UI control-synonym match (e.g. "Delete" <-> "Remove",
+ *           "Settings" <-> "Preferences"), or synonym twins disambiguated by row anchor.
  *  - 0.6  — a UNIQUE name-substring match (label lightly reworded).
- *  - 0.3  — MULTIPLE role+name matches and no positional evidence (ambiguous;
+ *  - 0.3  — MULTIPLE role+name matches and no positional/anchor evidence (ambiguous;
  *           the LLM seam must disambiguate).
  *  - 0    — nothing plausible, or the recorded target had no role/name.
  */
-export function ReresolveTarget(target: TraceTarget, elements: InteractiveElement[]): HealResolution {
+export function ReresolveTarget(
+    target: TraceTarget,
+    elements: InteractiveElement[],
+    options?: ReresolveTargetOptions
+): HealResolution {
     const role = target.Role?.trim().toLowerCase();
     const name = target.Name?.trim().toLowerCase();
     if (!role && !name) {
@@ -537,26 +588,37 @@ export function ReresolveTarget(target: TraceTarget, elements: InteractiveElemen
         return { selector: exact[0].Selector, element: exact[0], confidence: 0.9, reason: 'unique role+name match' };
     }
     if (exact.length > 1) {
-        // Identical twins are common and NOT a reason to give up. An app launcher
-        // that lists each app in both a "Recent" and an "All" grid gives every
-        // recorded link a same-role, same-name sibling — and declining here is the
-        // worst branch available, because the caller then falls back to the
-        // recorded absolute XPath, the one signal a reordered list has already
-        // invalidated. The recorded box says which twin the passing run clicked,
-        // scored by the same hit-test that grounded it at record time.
-        const positioned = ResolveElementByBox(target.BoundingBox, exact);
-        if (positioned) {
-            return {
-                selector: positioned.Selector,
-                element: positioned,
-                confidence: 0.75,
-                reason: `${exact.length} elements match role+name — disambiguated by recorded position`,
-            };
-        }
-        return { confidence: 0.3, reason: `${exact.length} elements match role+name — ambiguous` };
+        return disambiguateTwins(target, exact, elements, options);
     }
 
-    // No exact match — try a unique name-substring match (label drift).
+    // No exact match — try app-agnostic UI control synonym matching (e.g. Delete <-> Remove).
+    if (name) {
+        const roleScoped = elements.filter(e =>
+            (!role || (e.Role ?? '').trim().toLowerCase() === role) &&
+            AreControlNamesSynonymous(name, e.Name ?? '')
+        );
+        const synonymous = narrowByScope(roleScoped, target.Scope);
+        if (synonymous.length === 1) {
+            return {
+                selector: synonymous[0].Selector,
+                element: synonymous[0],
+                confidence: 0.65,
+                reason: `unique control-synonym match ("${target.Name}" -> "${synonymous[0].Name}")`,
+            };
+        }
+        if (synonymous.length > 1) {
+            const twin = disambiguateTwins(target, synonymous, elements, options);
+            if (twin.selector) {
+                return {
+                    ...twin,
+                    confidence: 0.65,
+                    reason: `${synonymous.length} synonym matches — ${twin.reason}`,
+                };
+            }
+        }
+    }
+
+    // No exact or synonym match — try a unique name-substring match (label drift).
     if (name) {
         const loose = elements.filter(e => (e.Name ?? '').trim().toLowerCase().includes(name));
         if (loose.length === 1) {
@@ -567,8 +629,12 @@ export function ReresolveTarget(target: TraceTarget, elements: InteractiveElemen
 }
 
 /** @deprecated Use {@link ReresolveTarget}. */
-export function reresolveTarget(target: TraceTarget, elements: InteractiveElement[]): HealResolution {
-    return ReresolveTarget(target, elements);
+export function reresolveTarget(
+    target: TraceTarget,
+    elements: InteractiveElement[],
+    options?: ReresolveTargetOptions
+): HealResolution {
+    return ReresolveTarget(target, elements, options);
 }
 
 /** Whether a re-resolution's confidence clears the acceptance gate. */

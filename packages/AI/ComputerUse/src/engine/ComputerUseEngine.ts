@@ -83,6 +83,7 @@ import {
     DEFAULT_MAX_ACTIONS_PER_BATCH,
 } from './step-control.js';
 import { SerializeInteractiveElements, FormatDiagnosticsDigest } from './perception.js';
+import { SelectElementByLogprobs } from '../grounding/LogprobElementSelector.js';
 import { IsSpaRootEntryRedirect, TraceUrlMatches, HashGoal } from './trace.js';
 import {
     PlanReplayActions,
@@ -2017,12 +2018,36 @@ export class ComputerUseEngine {
         recorded: TraceTarget,
         elements: InteractiveElement[]
     ): Promise<{ selector?: string; confidence: number; reason: string } | undefined> {
-        const deterministic = ReresolveTarget(recorded, elements);
+        const deterministic = ReresolveTarget(recorded, elements, { Instruction: traceStep.Instruction });
         if (ShouldAcceptHeal(deterministic.confidence)) {
             return deterministic;
         }
         if ((context.Params.ReplayHeal ?? 'llm') !== 'llm') {
             return { ...deterministic, reason: `${deterministic.reason} (LLM disambiguation disabled)` };
+        }
+        if (context.Params.LogprobHeal) {
+            const logprobResult = await SelectElementByLogprobs(
+                context.Params.LogprobHeal.LLM,
+                context.Params.LogprobHeal.Model,
+                {
+                    Instruction: traceStep.Instruction,
+                    Goal: context.Params.Goal,
+                    Recorded: recorded,
+                    Elements: elements,
+                },
+                context.Params.LogprobHeal.Options
+            );
+            if (logprobResult.Matched && logprobResult.Selector && ShouldAcceptHeal(logprobResult.Confidence)) {
+                return {
+                    selector: logprobResult.Selector,
+                    confidence: logprobResult.Confidence,
+                    reason: `logprob disambiguation (p=${logprobResult.Confidence.toFixed(2)}, passes=${logprobResult.PassCount})`,
+                };
+            }
+            return {
+                confidence: 0,
+                reason: `logprob disambiguation declined (${logprobResult.Reason})`,
+            };
         }
         const llm = await this.healTargetViaLLM({
             instruction: traceStep.Instruction,
@@ -2296,7 +2321,7 @@ export class ComputerUseEngine {
             if (heal === 'off' || !recorded || settled) {
                 return { elements, repointed: false, identity };
             }
-            const resolution = ReresolveTarget(recorded, elements);
+            const resolution = ReresolveTarget(recorded, elements, { Instruction: traceStep.Instruction });
             const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
             if (identity !== 'unknown' && ShouldAcceptHeal(resolution.confidence) && resolution.selector && resolution.selector !== recorded.Selector) {
                 this.log(`Replay step ${stepNumber} — recorded selector no longer identifies "${label}"; re-pointed (${resolution.reason})`);
@@ -2304,7 +2329,7 @@ export class ComputerUseEngine {
                 return { elements, repointed: true, identity: 'confirmed' };
             }
             const offscreen = elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS && identity !== 'unknown'
-                ? await this.findTargetInWholePage(recorded)
+                ? await this.findTargetInWholePage(recorded, traceStep.Instruction)
                 : undefined;
             if (offscreen) {
                 this.log(`Replay step ${stepNumber} — "${label}" is outside the viewport; re-pointed to it`);
@@ -2326,14 +2351,14 @@ export class ComputerUseEngine {
      * Looks for the recorded element in the whole page, not only near the viewport.
      * Returns its selector when one element matches with enough confidence.
      */
-    private async findTargetInWholePage(recorded: TraceTarget): Promise<string | undefined> {
+    private async findTargetInWholePage(recorded: TraceTarget, instruction?: string): Promise<string | undefined> {
         let all: InteractiveElement[];
         try {
             all = await this.browserAdapter.ExtractAllInteractiveElements();
         } catch {
             return undefined;
         }
-        const resolution = ReresolveTarget(recorded, all);
+        const resolution = ReresolveTarget(recorded, all, instruction ? { Instruction: instruction } : undefined);
         const found = ShouldAcceptHeal(resolution.confidence) && resolution.selector && resolution.selector !== recorded.Selector;
         return found ? resolution.selector : undefined;
     }
@@ -2704,7 +2729,12 @@ export class ComputerUseEngine {
         try {
             const elements = await this.browserAdapter.ExtractInteractiveElements();
             step.InteractiveElements = elements;
-            const serialized = SerializeInteractiveElements(elements, context.LastInteractiveElements);
+            const serialized = SerializeInteractiveElements(
+                elements,
+                context.LastInteractiveElements,
+                undefined,
+                context.Params.Goal ? { TaskContext: context.Params.Goal } : undefined
+            );
             context.LastInteractiveElements = elements;
             if (elements.length > 0) {
                 this.log(`Step ${step.StepNumber} — element grounding: ${elements.length} interactive elements`);

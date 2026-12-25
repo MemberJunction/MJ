@@ -1,4 +1,4 @@
-import { BaseLLM, ChatParams, ChatResult, ChatResultChoice, ChatMessageRole, ClassifyParams, ClassifyResult, SummarizeParams, SummarizeResult, ModelUsage, ChatMessage, ChatMessageContentBlock, parseBase64DataUrl, NormalizeFinishReason } from '@memberjunction/ai';
+import { BaseLLM, ChatParams, ChatResult, ChatResultChoice, ChatResultLogProbs, ChatMessageRole, ClassifyParams, ClassifyResult, SummarizeParams, SummarizeResult, ModelUsage, ChatMessage, ChatMessageContentBlock, parseBase64DataUrl, NormalizeFinishReason } from '@memberjunction/ai';
 import { RegisterClass, ToJSONSafe } from '@memberjunction/global';
 import { Ollama, ChatRequest, ChatResponse, GenerateRequest, GenerateResponse, Message } from 'ollama';
 import { CancellableOllamaClient, CreateCancellableOllamaClient } from './cancellable-client';
@@ -273,6 +273,13 @@ export class OllamaLLM extends BaseLLM {
                 };
             }
 
+            if (params.includeLogProbs === true) {
+                chatRequest.logprobs = true;
+                if (params.topLogProbs != null && params.topLogProbs > 0) {
+                    chatRequest.top_logprobs = params.topLogProbs;
+                }
+            }
+
             // Handle response format
             switch (params.responseFormat) {
                 case 'JSON':
@@ -306,6 +313,24 @@ export class OllamaLLM extends BaseLLM {
                 thinking = extracted.thinking;
             }
 
+            const mappedLogprobs: ChatResultLogProbs | undefined = response.logprobs
+                ? {
+                    content: response.logprobs.map(entry => ({
+                        token: entry.token,
+                        logprob: entry.logprob,
+                        bytes: null,
+                        top_logprobs: entry.top_logprobs
+                            ? entry.top_logprobs.map(top => ({
+                                token: top.token,
+                                logprob: top.logprob,
+                                bytes: null,
+                            }))
+                            : null,
+                    })),
+                    refusal: null,
+                }
+                : undefined;
+
             const choices: ChatResultChoice[] = [{
                 message: {
                     role: ChatMessageRole.assistant,
@@ -313,7 +338,8 @@ export class OllamaLLM extends BaseLLM {
                     thinking: thinking
                 },
                 finish_reason: NormalizeFinishReason(response.done_reason, response.done ? 'stop' : 'length'),
-                index: 0
+                index: 0,
+                ...(mappedLogprobs ? { logprobs: mappedLogprobs } : {})
             }];
             
             // Create ModelUsage from Ollama response

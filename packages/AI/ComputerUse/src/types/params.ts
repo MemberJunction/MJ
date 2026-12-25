@@ -8,7 +8,8 @@ import { ComputerUseAuthConfig } from './auth.js';
 import { BrowserConfig } from './browser.js';
 import type { BrowserAction, ContextSeed } from './browser.js';
 import { ComputerUseTool } from './tools.js';
-import type { AIAPIKeyResolver } from '@memberjunction/ai';
+import type { AIAPIKeyResolver, BaseLLM } from '@memberjunction/ai';
+import type { LogprobElementSelectorOptions } from '../grounding/LogprobElementSelector.js';
 import type { JudgeFrequency } from './judge.js';
 import type { AppProfile } from './app-profile.js';
 import { GoalPostcondition } from './trace.js';
@@ -57,6 +58,19 @@ export class RunPrelude {
  * its {@link Assertions} and {@link VisualCriteria} pass. See
  * `plans/regression-testing/checkpoint-tours-design.md`.
  */
+/**
+ * Opt-in configuration for single-token logprob + shuffled-list order-invariance
+ * replay self-healing (Skyfall Pattern #1).
+ */
+export interface LogprobHealConfig {
+    /** Logprob-capable LLM instance (e.g. `LlamaCppLLM`, `OllamaLLM`, `OpenAILLM`). */
+    LLM: BaseLLM;
+    /** Model identifier passed to {@link LLM}. */
+    Model: string;
+    /** Optional confidence, margin, and order-invariance settings. */
+    Options?: LogprobElementSelectorOptions;
+}
+
 /**
  * How far a diverged replay step may be repaired. See
  * {@link RunComputerUseParams.ReplayHeal}.
@@ -247,6 +261,14 @@ export class RunComputerUseParams {
      * that can only pass by executing exactly what was recorded.
      */
     public ReplayHeal?: ReplayHealPolicy;
+
+    /**
+     * Optional single-token logprob + shuffled-list consistency heal strategy.
+     * When configured and `ReplayHeal` is `'llm'`, ambiguous or missing targets
+     * are disambiguated via calibrated logprob softmax scoring with order-invariance
+     * verification instead of falling through to uncalibrated JSON healing.
+     */
+    public LogprobHeal?: LogprobHealConfig;
 
     /**
      * Max browser actions executed per step before the batch stops (default 4).
