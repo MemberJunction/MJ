@@ -450,4 +450,82 @@ describe('@memberjunction/artifacts-core L1 DOM controllers + a11y', () => {
         docCtrl.Update({ BrandKit: null });
         expect(docCtrl.RootElement?.style.getPropertyValue('--mj-art-brand-primary')).toBe('');
     });
+
+    it('blocks protocol-relative & media beacons (H3), handles wide sums & named-range DoS (Reg#1-4), and supports merge-aware sheet arrow navigation (M15)', () => {
+        // H3: protocol-relative //evil.com, video/audio/source/track, and table background stripped
+        const beaconHtml = [
+            '<img src="//evil.example/pixel.gif" alt="proto-rel">',
+            '<video src="https://evil.example/v.mp4" poster="https://evil.example/p.jpg"><source src="https://evil.example/s.mp4"></video>',
+            '<audio src="https://evil.example/a.mp3"></audio>',
+            '<table><tr><td background="https://evil.example/bg.png">cell</td></tr></table>',
+        ].join('');
+        const sanitized = SanitizeHtmlForInlineHost(beaconHtml);
+        expect(sanitized).not.toContain('evil.example');
+        expect(sanitized).not.toContain('<video');
+        expect(sanitized).not.toContain('<audio');
+
+        // High Named-Range DoS + Reg#2 wide 80-term sum + Reg#3 cell Comment preservation + H5 multi-merge budget
+        const cells: Record<string, { Value?: number; Formula?: string; Comment?: string }> = {};
+        const terms: string[] = [];
+        for (let r = 1; r <= 80; r += 1) {
+            cells[`A${r}`] = { Value: 1, Comment: r === 1 ? 'First cell note' : undefined };
+            terms.push(`A${r}`);
+        }
+        cells['B1'] = { Formula: `=${terms.join('+')}` };
+        const manyMerges = Array.from({ length: 2000 }, (_, i) => `C${i + 1}:D${i + 1}`);
+        const namedRanges = Array.from({ length: 20 }, (_, i) => ({
+            Name: `s${i}`,
+            SheetID: 's1',
+            Range: 'A1:B100',
+        }));
+        const parsedWb = ParseWorkbookContent({
+            Worksheets: [{ SheetID: 's1', Name: 'Sheet1', Rows: [], Columns: [], Cells: cells, MergeRanges: manyMerges }],
+            NamedRanges: namedRanges,
+        });
+        expect(parsedWb.Worksheets[0].Cells['A1'].Comment).toBe('First cell note');
+        const t0 = performance.now();
+        const evaluated = EvaluateWorkbookFormulas(parsedWb);
+        expect(evaluated.Worksheets[0].Cells['B1'].ComputedValue).toBe(80);
+        expect(performance.now() - t0).toBeLessThan(500);
+        const proj = BuildWorksheetGridProjection(evaluated.Worksheets[0]);
+        expect(proj.RowCount).toBeLessThanOrEqual(500);
+
+        // M15: Merge-aware arrow navigation: A3 -> Right into B2:C3 lands on B2; C2 -> Up into A1:H1 lands on A1
+        host = document.createElement('div');
+        document.body.appendChild(host);
+        const sheetCtrl = new MJSheetViewerController({
+            Content: {
+                WorkbookID: 'merge-nav',
+                Title: 'Merge Nav',
+                ActiveSheetID: 's1',
+                Worksheets: [
+                    {
+                        SheetID: 's1',
+                        Name: 'Main',
+                        Rows: [],
+                        Columns: [],
+                        Cells: { A1: { Value: 'Banner' }, B2: { Value: 'Box' }, A3: { Value: 'Left' }, D2: { Value: 'Right' } },
+                        MergeRanges: ['A1:H1', 'B2:C3'],
+                    },
+                ],
+                NamedRanges: [],
+            },
+        });
+        sheetCtrl.Mount(host);
+        cleanups.push(() => sheetCtrl.Destroy());
+
+        host.querySelector<HTMLElement>('[data-cell-address="A3"]')?.click();
+        expect(sheetCtrl.SelectedAddress).toBe('A3');
+        host.querySelector<HTMLElement>('[data-cell-address="A3"]')?.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+        );
+        expect(sheetCtrl.SelectedAddress).toBe('B2');
+
+        host.querySelector<HTMLElement>('[data-cell-address="D2"]')?.click();
+        expect(sheetCtrl.SelectedAddress).toBe('D2');
+        host.querySelector<HTMLElement>('[data-cell-address="D2"]')?.dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }),
+        );
+        expect(sheetCtrl.SelectedAddress).toBe('A1');
+    });
 });

@@ -124,7 +124,7 @@ export class MJWhiteboardController {
     private lastIncomingTool: MJWhiteboardActiveTool | undefined;
     private viewport: WhiteboardViewport = { PanX: 0, PanY: 0, Zoom: 1 };
     private editingItemId: string | null = null;
-    private activeInlineEditor: { ItemID: string; Textarea: HTMLTextAreaElement } | null = null;
+    private activeInlineEditor: { ItemID: string; Wrapper: HTMLDivElement; Textarea: HTMLTextAreaElement } | null = null;
     private readonly widgetHostCache = new Map<string, { Wrapper: HTMLDivElement; Html: string; Title: string }>();
     private destroyed = false;
 
@@ -132,7 +132,6 @@ export class MJWhiteboardController {
         | {
             Mode: 'move';
             ItemId: string;
-            DragEl: Element;
             StartBoard: WhiteboardPoint;
             OrigX: number;
             OrigY: number;
@@ -387,7 +386,8 @@ export class MJWhiteboardController {
         if (!rules || rules.length === 0) {
             return true;
         }
-        return CanUserApplyStateStep(rules, this.state.Items, this.state.PeekUndoItems());
+        // Compare ALL pages against the all-pages undo snapshot so page 1 Undo cannot delete a protected item on page 2 (M3)
+        return CanUserApplyStateStep(rules, this.state.AllItems, this.state.PeekUndoItems());
     }
 
     private canUserRedo(): boolean {
@@ -398,7 +398,7 @@ export class MJWhiteboardController {
         if (!rules || rules.length === 0) {
             return true;
         }
-        return CanUserApplyStateStep(rules, this.state.Items, this.state.PeekRedoItems());
+        return CanUserApplyStateStep(rules, this.state.AllItems, this.state.PeekRedoItems());
     }
 
     private canUserDeleteSelected(): boolean {
@@ -492,11 +492,9 @@ export class MJWhiteboardController {
             const item = this.state.GetItem(itemId);
             const canMove = item ? CanUserApply(this.options.ItemProtection ?? null, item, 'move') : false;
             if (item && canMove && 'X' in item && 'Y' in item) {
-                const liveItemEl = this.worldEl?.querySelector(`[data-wb-item-id="${itemId}"]`) ?? itemEl;
                 this.dragState = {
                     Mode: 'move',
                     ItemId: itemId,
-                    DragEl: liveItemEl,
                     StartBoard: boardPt,
                     OrigX: item.X,
                     OrigY: item.Y,
@@ -504,6 +502,16 @@ export class MJWhiteboardController {
                     LastDy: 0,
                     Moved: false,
                 };
+            }
+        };
+
+        const applyLiveDragTransform = (itemId: string, dx: number, dy: number): void => {
+            const el = this.findLiveItemElement(itemId);
+            if (!el) return;
+            if (el instanceof SVGElement) {
+                el.setAttribute('transform', `translate(${dx}, ${dy})`);
+            } else if (el instanceof HTMLElement) {
+                el.style.transform = `translate(${dx}px, ${dy}px)`;
             }
         };
 
@@ -526,22 +534,21 @@ export class MJWhiteboardController {
                 this.dragState.Moved = true;
                 this.dragState.LastDx = dx;
                 this.dragState.LastDy = dy;
-                // Visually preview drag without mutating state/undo stack per pointermove
-                if (this.dragState.DragEl instanceof SVGElement) {
-                    this.dragState.DragEl.setAttribute('transform', `translate(${dx}, ${dy})`);
-                } else if (this.dragState.DragEl instanceof HTMLElement) {
-                    this.dragState.DragEl.style.transform = `translate(${dx}px, ${dy}px)`;
-                }
+                // Resolve live DOM node dynamically so mid-drag re-renders never freeze visual preview (Reg#9)
+                applyLiveDragTransform(this.dragState.ItemId, dx, dy);
             }
         };
 
         const cancelDragPreview = (activeDrag: NonNullable<MJWhiteboardController['dragState']>): void => {
             if (activeDrag.Mode === 'ink') {
                 activeDrag.PreviewPath.remove();
-            } else if (activeDrag.DragEl instanceof SVGElement) {
-                activeDrag.DragEl.removeAttribute('transform');
-            } else if (activeDrag.DragEl instanceof HTMLElement) {
-                activeDrag.DragEl.style.transform = '';
+            } else {
+                const el = this.findLiveItemElement(activeDrag.ItemId);
+                if (el instanceof SVGElement) {
+                    el.removeAttribute('transform');
+                } else if (el instanceof HTMLElement) {
+                    el.style.transform = '';
+                }
             }
         };
 
@@ -798,17 +805,24 @@ export class MJWhiteboardController {
             }
         }
 
-        // Detach preserved widget wrappers before clearing non-widget children so live iframes survive
-        const preservedWidgets = new Map<string, HTMLDivElement>();
-        for (const [id, entry] of this.widgetHostCache) {
+        // Preserve live widget iframe wrappers AND the active inline-editing sticky wrapper in place
+        // so neither live iframes nor focused <textarea> carets get detached or blurred (M20/M21).
+        const preservedNodes = new Set<Element>();
+        for (const entry of this.widgetHostCache.values()) {
             if (entry.Wrapper.parentElement === htmlLayer) {
-                preservedWidgets.set(id, entry.Wrapper);
+                preservedNodes.add(entry.Wrapper);
             }
+        }
+        if (
+            this.activeInlineEditor &&
+            CompareWhiteboardIds(this.activeInlineEditor.ItemID, this.editingItemId) &&
+            this.activeInlineEditor.Wrapper.parentElement === htmlLayer
+        ) {
+            preservedNodes.add(this.activeInlineEditor.Wrapper);
         }
         svg.textContent = '';
         for (const child of Array.from(htmlLayer.children)) {
-            const childId = child.getAttribute('data-wb-item-id');
-            if (!childId || !preservedWidgets.has(childId)) {
+            if (!preservedNodes.has(child)) {
                 child.remove();
             }
         }
@@ -829,9 +843,13 @@ export class MJWhiteboardController {
                 case 'highlight':
                     this.renderHighlightSvg(svg, doc, item);
                     break;
-                case 'sticky':
-                    htmlLayer.appendChild(this.renderStickyEl(doc, item, isSelected));
+                case 'sticky': {
+                    const stickyEl = this.renderStickyEl(doc, item, isSelected);
+                    if (stickyEl.parentElement !== htmlLayer) {
+                        htmlLayer.appendChild(stickyEl);
+                    }
                     break;
+                }
                 case 'text':
                     htmlLayer.appendChild(this.renderTextEl(doc, item, isSelected));
                     break;
@@ -850,6 +868,22 @@ export class MJWhiteboardController {
                 }
             }
         }
+
+        // Re-apply active visual drag transform if a re-render occurred mid-drag (Reg#9)
+        if (this.dragState?.Mode === 'move' && this.dragState.Moved) {
+            const el = this.findLiveItemElement(this.dragState.ItemId);
+            if (el instanceof SVGElement) {
+                el.setAttribute('transform', `translate(${this.dragState.LastDx}, ${this.dragState.LastDy})`);
+            } else if (el instanceof HTMLElement) {
+                el.style.transform = `translate(${this.dragState.LastDx}px, ${this.dragState.LastDy}px)`;
+            }
+        }
+    }
+
+    private findLiveItemElement(itemId: string): Element | null {
+        if (!this.worldEl) return null;
+        const escaped = itemId.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+        return this.worldEl.querySelector(`[data-wb-item-id="${escaped}"]`);
     }
 
     private appendSvgArrowDefs(svg: SVGSVGElement, doc: Document): void {
@@ -975,12 +1009,27 @@ export class MJWhiteboardController {
         rect.setAttribute('width', String(item.W));
         rect.setAttribute('height', String(item.H));
         rect.setAttribute('rx', '10');
-        rect.setAttribute('class', 'mj-wb-highlight mj-wb-svg-interactive');
+        // Highlights sit visually over content without intercepting clicks on shapes/ink beneath them (Reg#10)
+        rect.setAttribute('class', 'mj-wb-highlight');
+        rect.setAttribute('pointer-events', 'none');
         rect.setAttribute('data-wb-item-id', item.ID);
         svg.appendChild(rect);
     }
 
     private renderStickyEl(doc: Document, item: WhiteboardStickyItem, isSelected: boolean): HTMLDivElement {
+        const isEditing = CompareWhiteboardIds(this.editingItemId, item.ID) && !this.options.ReadOnly;
+        // Keep the live inline-editing wrapper DOM node attached in place so focus & caret never drop (M21)
+        if (isEditing && this.activeInlineEditor && CompareWhiteboardIds(this.activeInlineEditor.ItemID, item.ID)) {
+            const el = this.activeInlineEditor.Wrapper;
+            el.className = `mj-wb-item mj-wb-sticky${item.Author === 'agent' ? ' mj-wb-sticky--agent' : ''}${isSelected ? ' mj-wb-item--selected' : ''}`;
+            el.style.left = `${item.X}px`;
+            el.style.top = `${item.Y}px`;
+            el.style.width = `${item.W ?? WHITEBOARD_DEFAULTS.StickyW}px`;
+            el.style.minHeight = `${WHITEBOARD_DEFAULTS.StickyH}px`;
+            el.style.zIndex = String(item.Z);
+            return el;
+        }
+
         const el = doc.createElement('div');
         el.className = `mj-wb-item mj-wb-sticky${item.Author === 'agent' ? ' mj-wb-sticky--agent' : ''}${isSelected ? ' mj-wb-item--selected' : ''}`;
         el.setAttribute('data-wb-item-id', item.ID);
@@ -995,39 +1044,33 @@ export class MJWhiteboardController {
         badge.textContent = item.Author === 'agent' ? 'AI Agent' : 'Note';
         el.appendChild(badge);
 
-        if (CompareWhiteboardIds(this.editingItemId, item.ID) && !this.options.ReadOnly) {
-            let editor: HTMLTextAreaElement;
-            if (this.activeInlineEditor && CompareWhiteboardIds(this.activeInlineEditor.ItemID, item.ID)) {
-                // Preserve live inline textarea (value + selection) across unrelated renders
-                editor = this.activeInlineEditor.Textarea;
-            } else {
-                editor = doc.createElement('textarea');
-                editor.className = 'mj-wb-inline-editor';
-                editor.setAttribute('aria-label', 'Edit sticky note text');
-                editor.value = item.Text;
-                const commit = (): void => {
-                    if (!CompareWhiteboardIds(this.editingItemId, item.ID)) {
-                        return;
-                    }
-                    const nextText = editor.value;
+        if (isEditing) {
+            const editor = doc.createElement('textarea');
+            editor.className = 'mj-wb-inline-editor';
+            editor.setAttribute('aria-label', 'Edit sticky note text');
+            editor.value = item.Text;
+            const commit = (): void => {
+                if (!CompareWhiteboardIds(this.editingItemId, item.ID)) {
+                    return;
+                }
+                const nextText = editor.value;
+                this.editingItemId = null;
+                this.activeInlineEditor = null;
+                this.state.UpdateItem(item.ID, { Text: nextText }, 'user');
+            };
+            editor.addEventListener('blur', commit);
+            editor.addEventListener('keydown', (ev) => {
+                if (ev.key === 'Escape') {
                     this.editingItemId = null;
                     this.activeInlineEditor = null;
-                    this.state.UpdateItem(item.ID, { Text: nextText }, 'user');
-                };
-                editor.addEventListener('blur', commit);
-                editor.addEventListener('keydown', (ev) => {
-                    if (ev.key === 'Escape') {
-                        this.editingItemId = null;
-                        this.activeInlineEditor = null;
-                        this.renderBoard();
-                    } else if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
-                        commit();
-                    }
-                });
-                this.activeInlineEditor = { ItemID: item.ID, Textarea: editor };
-                queueMicrotask(() => editor.focus());
-            }
+                    this.renderBoard();
+                } else if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+                    commit();
+                }
+            });
             el.appendChild(editor);
+            this.activeInlineEditor = { ItemID: item.ID, Wrapper: el, Textarea: editor };
+            queueMicrotask(() => editor.focus());
         } else {
             const text = doc.createElement('p');
             text.className = 'mj-wb-sticky-text';

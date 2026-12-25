@@ -107,6 +107,10 @@ const INLINE_HOST_FORBIDDEN_TAGS: string[] = [
   'template',
   'svg',
   'math',
+  'video',
+  'audio',
+  'source',
+  'track',
 ];
 
 const INLINE_HOST_FORBIDDEN_ATTRS: string[] = [
@@ -121,6 +125,9 @@ const INLINE_HOST_FORBIDDEN_ATTRS: string[] = [
   'formenctype',
   'xlink:href',
   'xmlns',
+  'background',
+  'poster',
+  'ping',
 ];
 
 let cachedInlinePurifier: ReturnType<typeof createDOMPurify> | null = null;
@@ -145,10 +152,11 @@ function getConfiguredInlinePurifier(): ReturnType<typeof createDOMPurify> | nul
     const rawVal = (data.attrValue || '').trim();
     const normalized = rawVal.replace(/[\s\u0000-\u001f\u007f]+/g, '').toLowerCase();
 
-    // Block remote tracking beacons on inline <img> elements; allow only safe raster data URIs and relative paths
+    // Block remote & protocol-relative (//evil.com) tracking beacons on inline <img> elements;
+    // allow only single-slash same-origin paths (/...) and safe raster base64 data URIs (H3).
     if (node.nodeName.toLowerCase() === 'img' && attrName === 'src') {
       const isSafeInlineImg =
-        normalized.startsWith('/') ||
+        /^\/(?!\/)/.test(normalized) ||
         /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(normalized);
       if (!isSafeInlineImg) {
         data.keepAttr = false;

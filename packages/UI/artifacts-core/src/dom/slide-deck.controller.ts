@@ -339,16 +339,16 @@ export class MJSlideDeckController {
         body.appendChild(stageCol);
         root.appendChild(body);
 
-        // Restore focus to toolbar/filmstrip control after re-render (M15)
+        // Restore focus to toolbar/filmstrip control after re-render (M15, escaped selector Reg#8)
         if (restoreTestId) {
-            const target = root.querySelector<HTMLElement>(`[data-testid="${restoreTestId}"]`);
+            const target = root.querySelector<HTMLElement>(`[data-testid="${cssEscapeAttr(restoreTestId)}"]`);
             if (target && !(target as HTMLButtonElement).disabled) {
                 target.focus();
             } else {
                 root.focus();
             }
         } else if (restoreSlideId) {
-            root.querySelector<HTMLElement>(`.mj-art-slide-thumb[data-slide-id="${restoreSlideId}"]`)?.focus();
+            root.querySelector<HTMLElement>(`.mj-art-slide-thumb[data-slide-id="${cssEscapeAttr(restoreSlideId)}"]`)?.focus();
         }
     }
 
@@ -595,7 +595,11 @@ export class MJSlideDeckController {
     private cleanupEmbeds(): void {
         while (this.embedCleanups.length > 0) {
             const fn = this.embedCleanups.pop();
-            fn?.();
+            try {
+                fn?.();
+            } catch {
+                // Isolate throwing embed cleanup so remaining cleanups & re-renders always finish (M13)
+            }
         }
     }
 
@@ -620,6 +624,10 @@ export class MJSlideDeckController {
 function clampSlideIndex(index: number, count: number): number {
     if (count <= 0) return 0;
     return Math.max(0, Math.min(count - 1, Math.floor(index)));
+}
+
+function cssEscapeAttr(value: string): string {
+    return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 
 function serializeSlideContentKey(content: string | Partial<ArtifactSlideDeckModel> | undefined): string {

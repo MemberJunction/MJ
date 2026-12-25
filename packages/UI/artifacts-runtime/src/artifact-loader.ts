@@ -103,9 +103,17 @@ export function ClassifyArtifactModality(
     return 'doc';
 }
 
-function escapeSqlLikePattern(raw: string): string {
-    return EscapeSQLString(raw.replace(/[%_[\]]/g, (ch) => `[${ch}]`));
-}
+type ArtifactRowProjection = Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' | 'TypeID'> & {
+    __mj_UpdatedAt?: string | Date;
+};
+type ArtifactTypeRowProjection = Pick<MJArtifactTypeEntity, 'ID' | 'Name' | 'DriverClass'>;
+type ArtifactVersionRowProjection = Pick<
+    MJArtifactVersionEntity,
+    'ID' | 'ArtifactID' | 'VersionNumber' | 'Name' | 'Configuration'
+> & {
+    Content?: string | null;
+    __mj_CreatedAt?: string | Date;
+};
 
 /** Query live `MJ: Artifacts` and `MJ: Artifact Types` through the supplied provider. */
 export async function ListLiveArtifacts(
@@ -117,12 +125,8 @@ export async function ListLiveArtifacts(
     const maxRows = Math.max(1, Math.min(200, options.MaxRows ?? DEFAULT_ARTIFACT_LIST_MAX_ROWS));
     const search = (options.SearchText ?? '').trim();
     const filterClauses: string[] = [];
-    if (search) {
-        const escaped = escapeSqlLikePattern(search);
-        filterClauses.push(`(Name LIKE '%${escaped}%' OR Description LIKE '%${escaped}%')`);
-    }
 
-    const typesRes = await rv.RunView<Pick<MJArtifactTypeEntity, 'ID' | 'Name' | 'DriverClass'>>(
+    const typesRes = await rv.RunView<ArtifactTypeRowProjection>(
         {
             EntityName: 'MJ: Artifact Types',
             Fields: ['ID', 'Name', 'DriverClass'],
@@ -149,13 +153,13 @@ export async function ListLiveArtifacts(
         filterClauses.push(`TypeID IN (${idList})`);
     }
 
-    const artifactsRes = await rv.RunView<
-        Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' | 'TypeID'> & { __mj_UpdatedAt?: string | Date }
-    >(
+    // Use cross-platform RunView UserSearchString so SQL Server and PostgreSQL escape LIKE wildcards natively (M8)
+    const artifactsRes = await rv.RunView<ArtifactRowProjection>(
         {
             EntityName: 'MJ: Artifacts',
             Fields: ['ID', 'Name', 'Description', 'TypeID', '__mj_UpdatedAt'],
             ExtraFilter: filterClauses.length > 0 ? filterClauses.join(' AND ') : undefined,
+            UserSearchString: search || undefined,
             OrderBy: '__mj_UpdatedAt DESC',
             MaxRows: maxRows,
             ResultType: 'simple',
@@ -262,21 +266,17 @@ export async function LoadLiveArtifact(
     if (!versionsRes?.Success) {
         throw new Error(versionsRes?.ErrorMessage || `Failed to load versions for artifact "${artifactId}".`);
     }
+    if (!typesRes?.Success) {
+        throw new Error(typesRes?.ErrorMessage || 'Failed to load MJ: Artifact Types.');
+    }
 
-    const row = artifactRes.Results[0] as unknown as Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' | 'TypeID'> & {
-        __mj_UpdatedAt?: string | Date;
-    };
-    const typeRows = (typesRes?.Results ?? []) as unknown as Array<Pick<MJArtifactTypeEntity, 'ID' | 'Name' | 'DriverClass'>>;
+    const row = parseArtifactRow(artifactRes.Results[0]);
+    const typeRows = (typesRes.Results ?? []).map(parseArtifactTypeRow);
     const matchedType = typeRows.find((t) => UUIDsEqual(t.ID, row.TypeID));
     const typeName = matchedType?.Name ?? 'Document';
     const driverClass = matchedType?.DriverClass ?? '';
 
-    const versionRows = (versionsRes.Results ?? []) as unknown as Array<
-        Pick<MJArtifactVersionEntity, 'ID' | 'ArtifactID' | 'VersionNumber' | 'Name' | 'Configuration'> & {
-            Content?: string | null;
-            __mj_CreatedAt?: string | Date;
-        }
-    >;
+    const versionRows = (versionsRes.Results ?? []).map(parseArtifactVersionRow);
     const versions: LiveArtifactVersionSummary[] = versionRows.map((v) => {
         const hasInlineContent = typeof v.Content === 'string';
         return {
@@ -391,4 +391,47 @@ export async function ResolveBrandKitFromConfiguration(
     } catch {
         return null;
     }
+}
+
+function asRecord(raw: unknown): Record<string, unknown> {
+    return raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+}
+
+function parseArtifactRow(raw: unknown): ArtifactRowProjection {
+    const r = asRecord(raw);
+    return {
+        ID: typeof r['ID'] === 'string' ? r['ID'] : '',
+        Name: typeof r['Name'] === 'string' ? r['Name'] : '',
+        Description: typeof r['Description'] === 'string' ? r['Description'] : null,
+        TypeID: typeof r['TypeID'] === 'string' ? r['TypeID'] : '',
+        __mj_UpdatedAt:
+            typeof r['__mj_UpdatedAt'] === 'string' || r['__mj_UpdatedAt'] instanceof Date
+                ? r['__mj_UpdatedAt']
+                : undefined,
+    };
+}
+
+function parseArtifactTypeRow(raw: unknown): ArtifactTypeRowProjection {
+    const r = asRecord(raw);
+    return {
+        ID: typeof r['ID'] === 'string' ? r['ID'] : '',
+        Name: typeof r['Name'] === 'string' ? r['Name'] : '',
+        DriverClass: typeof r['DriverClass'] === 'string' ? r['DriverClass'] : null,
+    };
+}
+
+function parseArtifactVersionRow(raw: unknown): ArtifactVersionRowProjection {
+    const r = asRecord(raw);
+    return {
+        ID: typeof r['ID'] === 'string' ? r['ID'] : '',
+        ArtifactID: typeof r['ArtifactID'] === 'string' ? r['ArtifactID'] : '',
+        VersionNumber: typeof r['VersionNumber'] === 'number' ? r['VersionNumber'] : Number(r['VersionNumber'] ?? 1),
+        Name: typeof r['Name'] === 'string' ? r['Name'] : null,
+        Content: typeof r['Content'] === 'string' ? r['Content'] : undefined,
+        Configuration: typeof r['Configuration'] === 'string' ? r['Configuration'] : null,
+        __mj_CreatedAt:
+            typeof r['__mj_CreatedAt'] === 'string' || r['__mj_CreatedAt'] instanceof Date
+                ? r['__mj_CreatedAt']
+                : undefined,
+    };
 }

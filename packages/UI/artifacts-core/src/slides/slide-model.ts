@@ -243,7 +243,11 @@ function normalizeDeckObject(
         raw['Master'] && typeof raw['Master'] === 'object' && !Array.isArray(raw['Master'])
             ? (raw['Master'] as Record<string, unknown>)
             : {};
-    const rawSlides = Array.isArray(raw['Slides']) ? (raw['Slides'] as Record<string, unknown>[]) : [];
+    const rawSlides = Array.isArray(raw['Slides'])
+        ? raw['Slides'].filter(
+            (s): s is Record<string, unknown> => Boolean(s && typeof s === 'object' && !Array.isArray(s)),
+        )
+        : [];
 
     const slides: ArtifactSlideModel[] = rawSlides.map((s, idx) => normalizeSlide(s, idx));
     const theme = ResolveSlideTheme(rawTheme, brandKitOverride);
@@ -287,7 +291,11 @@ function normalizeSlide(raw: Record<string, unknown>, idx: number): ArtifactSlid
         : idx === 0
           ? 'Title'
           : 'TitleAndBody';
-    const rawRegions = Array.isArray(raw['Regions']) ? (raw['Regions'] as Record<string, unknown>[]) : [];
+    const rawRegions = Array.isArray(raw['Regions'])
+        ? raw['Regions'].filter(
+            (r): r is Record<string, unknown> => Boolean(r && typeof r === 'object' && !Array.isArray(r)),
+        )
+        : [];
 
     return {
         SlideID: typeof raw['SlideID'] === 'string' && raw['SlideID'].trim() ? raw['SlideID'] : `slide-${idx + 1}`,

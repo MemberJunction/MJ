@@ -429,19 +429,22 @@ export class MJSheetViewerController {
         }
         event.preventDefault();
 
-        // Walk in the requested direction until landing on a visible (non-merge-covered) cell (M15)
+        // Navigate cleanly into or past merged regions using MergeOwnerByAddress (M15):
+        // e.g. A3 -> Right enters merge B2:C3 landing on B2; C2 -> Up enters A1:H1 landing on A1.
         let row = Math.max(1, Math.min(projection.RowCount, parsed.RowNumber + dRow));
         let col = Math.max(0, Math.min(projection.ColCount - 1, parsed.ColIndex + dCol));
         const stepR = dRow === 0 ? 0 : dRow > 0 ? 1 : -1;
         const stepC = dCol === 0 ? 0 : dCol > 0 ? 1 : -1;
         while (row >= 1 && row <= projection.RowCount && col >= 0 && col < projection.ColCount) {
+            const candidateAddr = FormatCellAddress(col, row);
             const candidate = projection.Rows[row - 1]?.Cells[col];
-            if (candidate && !candidate.IsCoveredByMerge) {
-                const nextAddr = FormatCellAddress(col, row);
-                if (nextAddr !== this.selectedAddress) {
-                    this.selectedAddress = nextAddr;
-                    this.render('cell');
-                }
+            const resolvedAddr =
+                candidate?.IsCoveredByMerge
+                    ? projection.MergeOwnerByAddress.get(candidateAddr) ?? candidateAddr
+                    : candidateAddr;
+            if (resolvedAddr !== this.selectedAddress) {
+                this.selectedAddress = resolvedAddr;
+                this.render('cell');
                 return;
             }
             const nextR = row + stepR;
@@ -457,7 +460,11 @@ export class MJSheetViewerController {
     private cleanupEmbeds(): void {
         while (this.embedCleanups.length > 0) {
             const fn = this.embedCleanups.pop();
-            fn?.();
+            try {
+                fn?.();
+            } catch {
+                // Isolate throwing embed cleanup so remaining cleanups & re-renders always finish (M13)
+            }
         }
     }
 

@@ -334,7 +334,11 @@ export class MJDocViewerController {
     private cleanupEmbeds(): void {
         while (this.embedCleanups.length > 0) {
             const fn = this.embedCleanups.pop();
-            fn?.();
+            try {
+                fn?.();
+            } catch {
+                // Isolate throwing embed cleanup so remaining cleanups & re-renders always finish (M13)
+            }
         }
     }
 

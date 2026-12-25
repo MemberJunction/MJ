@@ -179,5 +179,22 @@ describe('@memberjunction/whiteboard-core L0 geometry + L1 controller', () => {
         );
         const inkPath = host.querySelector(`path[data-wb-item-id="${ink!.ID}"]`);
         expect(inkPath?.getAttribute('class')).toContain('mj-wb-svg-interactive');
+
+        // Reg#10: Highlight rect uses pointer-events="none" so it does not block clicks on underlying shapes
+        const hl = state.AddItem({ Kind: 'highlight', X: 0, Y: 0, W: 200, H: 200 }, 'agent');
+        const hlRect = host.querySelector(`rect[data-wb-item-id="${hl!.ID}"]`);
+        expect(hlRect?.getAttribute('pointer-events')).toBe('none');
+
+        // M3 (cross-page Undo protection): Undo on page 1 is blocked when it would delete a protected item on page 2
+        const p2 = state.AddPage('Page 2', 'user');
+        expect(p2).not.toBeNull();
+        const p2Widget = state.AddItem(
+            { Kind: 'html', X: 10, Y: 10, W: 200, H: 150, Title: 'Protected P2', Html: '<p>Keep</p>' },
+            'agent',
+        );
+        expect(p2Widget).not.toBeNull();
+        state.SwitchPage(state.Pages[0].ID, 'user');
+        const undoBtn = host.querySelector<HTMLButtonElement>('[data-testid="wb-undo"]');
+        expect(undoBtn?.disabled).toBe(true);
     });
 });

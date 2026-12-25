@@ -92,7 +92,7 @@ export class MJHtmlEditorController {
     private linkEditorOpen = false;
     private lastKnownHtml = '';
     private lastIncomingHtml: string | undefined;
-    private lastConfigKey = '';
+    private lastConfig: HtmlEditorConfig | undefined;
     private lastToolbarItemsKey = '';
     private afterPasteDue = false;
     private destroyed = false;
@@ -156,7 +156,7 @@ export class MJHtmlEditorController {
         this.createEngine();
         this.applyPresentationOptions();
 
-        this.lastConfigKey = JSON.stringify(this.options.Config ?? null);
+        this.lastConfig = this.options.Config;
         this.lastToolbarItemsKey = JSON.stringify(this.options.ToolbarItems ?? null);
         this.lastIncomingHtml = this.options.Html;
         if (this.options.Html !== undefined) {
@@ -182,9 +182,8 @@ export class MJHtmlEditorController {
         }
 
         if (nextOptions.Config !== undefined && this.engine) {
-            const nextConfigKey = JSON.stringify(nextOptions.Config ?? null);
-            if (nextConfigKey !== this.lastConfigKey) {
-                this.lastConfigKey = nextConfigKey;
+            if (!areConfigValuesEqual(this.lastConfig, nextOptions.Config)) {
+                this.lastConfig = nextOptions.Config;
                 const currentHtml = this.engine.GetHTML();
                 this.createEngine();
                 this.engine.SetHTML(currentHtml);
@@ -746,4 +745,45 @@ export class MJHtmlEditorController {
         this.surfaceEl = null;
         this.linkEditorOpen = false;
     }
+}
+
+/**
+ * Structural equality helper that compares function references (`Object.is`) as well as
+ * nested arrays and plain objects so swapping `SanitizeToDOMFragment` or `Rewriters` triggers
+ * an engine rebuild (unlike `JSON.stringify`, which drops functions).
+ */
+function areConfigValuesEqual(a: unknown, b: unknown): boolean {
+    if (Object.is(a, b)) {
+        return true;
+    }
+    if (!a || !b || typeof a !== 'object' || typeof b !== 'object') {
+        return false;
+    }
+    if (Array.isArray(a) || Array.isArray(b)) {
+        if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) {
+            return false;
+        }
+        for (let i = 0; i < a.length; i += 1) {
+            if (!areConfigValuesEqual(a[i], b[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+    const objA = a as Record<string, unknown>;
+    const objB = b as Record<string, unknown>;
+    const keysA = Object.keys(objA);
+    const keysB = Object.keys(objB);
+    if (keysA.length !== keysB.length) {
+        return false;
+    }
+    for (const key of keysA) {
+        if (!Object.prototype.hasOwnProperty.call(objB, key)) {
+            return false;
+        }
+        if (!areConfigValuesEqual(objA[key], objB[key])) {
+            return false;
+        }
+    }
+    return true;
 }

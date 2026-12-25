@@ -20,6 +20,8 @@ import {
 
 const MAX_CELL_HOPS = 512; // Maximum cell-to-cell dependency chain hops permitted during evaluation
 const MAX_EXPR_DEPTH = 64; // Maximum nested expression depth within a single cell formula
+const MAX_FORMULA_LENGTH = 8_192; // Formula text cap preventing pathological multi-kilobyte parser stalls
+const MAX_TOTAL_DEPENDENCY_EDGES = 50_000; // Workbook-wide dependency graph edge cap preventing named-range expansion DoS
 
 type EvalValue = ArtifactSheetCellValue | EvalError;
 
@@ -95,6 +97,9 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
             const val = cell.Value ?? null;
             cache.set(key, val);
             return val;
+        }
+        if (formula.length > MAX_FORMULA_LENGTH) {
+            return makeError('#VALUE!');
         }
         // Preserve precomputed values for MJ server/live functions (=MJ.QUERY, =MJ.VIEW, etc.)
         if (/^=\s*MJ\./i.test(formula)) {
@@ -185,44 +190,53 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
             return compareValues(left, right, cmp.Op);
         }
 
-        // 2. String concatenation (&) — lower precedence than arithmetic (+/-) so "a"&1+2 === "a3" (M12)
-        const concat = splitTopLevelBinary(trimmed, ['&']);
-        if (concat) {
-            const left = evaluateExpression(concat.Left, sheet, cellHops, exprDepth + 1);
-            if (isError(left)) return left;
-            const right = evaluateExpression(concat.Right, sheet, cellHops, exprDepth + 1);
-            if (isError(right)) return right;
-            return `${left ?? ''}${right ?? ''}`;
-        }
-
-        // 3. Binary Addition / Subtraction (skip leading unary +/- so -2^2 binds unary before ^ per Excel)
-        const add = splitTopLevelBinary(trimmed, ['+', '-']);
-        if (add && add.Left.trim() !== '') {
-            const left = evaluateExpression(add.Left, sheet, cellHops, exprDepth + 1);
-            if (isError(left)) return left;
-            const right = evaluateExpression(add.Right, sheet, cellHops, exprDepth + 1);
-            if (isError(right)) return right;
-            const lNum = toNumber(left);
-            const rNum = toNumber(right);
-            if (lNum === null || rNum === null) return makeError('#VALUE!');
-            return add.Op === '+' ? lNum + rNum : lNum - rNum;
-        }
-
-        // 4. Multiplication / Division
-        const mul = splitTopLevelBinary(trimmed, ['*', '/']);
-        if (mul) {
-            const left = evaluateExpression(mul.Left, sheet, cellHops, exprDepth + 1);
-            if (isError(left)) return left;
-            const right = evaluateExpression(mul.Right, sheet, cellHops, exprDepth + 1);
-            if (isError(right)) return right;
-            const lNum = toNumber(left);
-            const rNum = toNumber(right);
-            if (lNum === null || rNum === null) return makeError('#VALUE!');
-            if (mul.Op === '/') {
-                if (rNum === 0) return makeError('#DIV/0!');
-                return lNum / rNum;
+        // 2. String concatenation (&) — iterative chain so 100-term concats stay at depth 1 (M12/Reg#2)
+        const concatChain = splitTopLevelBinaryChain(trimmed, ['&']);
+        if (concatChain) {
+            let acc = '';
+            for (const part of concatChain) {
+                const v = evaluateExpression(part.Term, sheet, cellHops, exprDepth + 1);
+                if (isError(v)) return v;
+                acc += `${v ?? ''}`;
             }
-            return lNum * rNum;
+            return acc;
+        }
+
+        // 3. Binary Addition / Subtraction — iterative chain so =A1+A2+...+A100 stays at depth 1 (Reg#2)
+        const addChain = splitTopLevelBinaryChain(trimmed, ['+', '-']);
+        if (addChain) {
+            let acc = 0;
+            for (let i = 0; i < addChain.length; i += 1) {
+                const part = addChain[i];
+                const v = evaluateExpression(part.Term, sheet, cellHops, exprDepth + 1);
+                if (isError(v)) return v;
+                const num = toNumber(v);
+                if (num === null) return makeError('#VALUE!');
+                acc = i === 0 ? num : part.Op === '+' ? acc + num : acc - num;
+            }
+            return acc;
+        }
+
+        // 4. Multiplication / Division — iterative chain
+        const mulChain = splitTopLevelBinaryChain(trimmed, ['*', '/']);
+        if (mulChain) {
+            let acc = 1;
+            for (let i = 0; i < mulChain.length; i += 1) {
+                const part = mulChain[i];
+                const v = evaluateExpression(part.Term, sheet, cellHops, exprDepth + 1);
+                if (isError(v)) return v;
+                const num = toNumber(v);
+                if (num === null) return makeError('#VALUE!');
+                if (i === 0) {
+                    acc = num;
+                } else if (part.Op === '/') {
+                    if (num === 0) return makeError('#DIV/0!');
+                    acc /= num;
+                } else {
+                    acc *= num;
+                }
+            }
+            return acc;
         }
 
         // 5. Exponentiation (^): evaluated before unary prefix so -2^2 === (-2)^2 === 4 (Excel precedence, M12)
@@ -408,6 +422,7 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
     }
     const topoOrder: Array<{ Sheet: ArtifactWorksheetModel; Addr: string }> = [];
     const topoState = new Map<string, 1 | 2>(); // 1 = visiting, 2 = done
+    const edgeBudget = { Remaining: MAX_TOTAL_DEPENDENCY_EDGES };
     for (const [startKey, startNode] of cellNodes) {
         if (topoState.has(startKey)) continue;
         const stack: Array<{ Key: string; Node: { Sheet: ArtifactWorksheetModel; Addr: string }; Expanded: boolean }> = [
@@ -430,7 +445,10 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
             topoState.set(top.Key, 1);
             top.Expanded = true;
             const formula = top.Node.Sheet.Cells[top.Node.Addr]?.Formula ?? '';
-            const deps = extractCellDependencyKeys(formula, top.Node.Sheet, sheetByName, namedRangeMap);
+            const deps =
+                edgeBudget.Remaining > 0 && formula.length <= MAX_FORMULA_LENGTH
+                    ? extractCellDependencyKeys(formula, top.Node.Sheet, sheetByName, namedRangeMap, edgeBudget)
+                    : [];
             for (const depKey of deps) {
                 const depNode = cellNodes.get(depKey);
                 if (depNode && !topoState.has(depKey)) {
@@ -543,49 +561,212 @@ function compareValues(left: ArtifactSheetCellValue, right: ArtifactSheetCellVal
     }
 }
 
+function isIdentStart(ch: string): boolean {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch === '_' || ch === '$';
+}
+
+function isIdentPart(ch: string): boolean {
+    return isIdentStart(ch) || (ch >= '0' && ch <= '9') || ch === '.';
+}
+
+/**
+ * Linear O(n) single-pass scanner extracting cell, range, and whole-word named-range dependency keys.
+ * Avoids backtracking regexes and substring named-range DoS, respecting `edgeBudget`.
+ */
 function extractCellDependencyKeys(
     formula: string,
     currentSheet: ArtifactWorksheetModel,
     sheetByName: Map<string, ArtifactWorksheetModel>,
     namedRangeMap: Map<string, { Sheet: ArtifactWorksheetModel; Range: string }>,
+    edgeBudget: { Remaining: number },
 ): string[] {
     const deps: string[] = [];
-    // Strip double-quoted string literals so text inside quotes is not misread as references
-    const stripped = formula.replace(/"(?:""|[^"])*"/g, '""');
-    const refRe = /(?:(?:'(?:''|[^'])+'|[A-Za-z_][A-Za-z0-9_.]*)!)?\$?[A-Za-z]{1,3}\$?[1-9][0-9]*(?::\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)?/g;
-    let m: RegExpExecArray | null;
-    while ((m = refRe.exec(stripped)) !== null) {
-        const token = m[0];
-        const bangIdx = findUnquotedChar(token, '!');
-        let targetSheet = currentSheet;
-        let rangePart = token;
-        if (bangIdx > 0) {
-            const rawName = token.slice(0, bangIdx).replace(/^'|'$/g, '').replace(/''/g, "'").trim().toLowerCase();
-            const found = sheetByName.get(rawName);
-            if (!found) continue;
-            targetSheet = found;
-            rangePart = token.slice(bangIdx + 1);
-        }
-        if (rangePart.includes(':')) {
-            for (const addr of ExpandRangeAddresses(rangePart)) {
-                deps.push(`${targetSheet.SheetID}::${addr}`);
+    const pushRange = (sheet: ArtifactWorksheetModel, range: string): void => {
+        if (edgeBudget.Remaining <= 0) return;
+        if (range.includes(':')) {
+            for (const addr of ExpandRangeAddresses(range)) {
+                if (edgeBudget.Remaining <= 0) break;
+                deps.push(`${sheet.SheetID}::${addr}`);
+                edgeBudget.Remaining -= 1;
             }
         } else {
-            const parsed = ParseCellAddress(rangePart);
+            const parsed = ParseCellAddress(range);
             if (parsed) {
-                deps.push(`${targetSheet.SheetID}::${parsed.Address}`);
+                deps.push(`${sheet.SheetID}::${parsed.Address}`);
+                edgeBudget.Remaining -= 1;
             }
         }
-    }
-    // Check named ranges referenced as standalone identifiers
-    for (const [nrName, nr] of namedRangeMap) {
-        if (stripped.toLowerCase().includes(nrName)) {
-            for (const addr of ExpandRangeAddresses(nr.Range)) {
-                deps.push(`${nr.Sheet.SheetID}::${addr}`);
+    };
+
+    const len = formula.length;
+    let i = 0;
+    while (i < len && edgeBudget.Remaining > 0) {
+        const ch = formula[i];
+        // Skip double-quoted string literals
+        if (ch === '"') {
+            i += 1;
+            while (i < len) {
+                if (formula[i] === '"') {
+                    if (formula[i + 1] === '"') {
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
             }
+            continue;
         }
+
+        // Single-quoted cross-sheet reference: 'Sheet Name'!A1[:B5]
+        if (ch === "'") {
+            let j = i + 1;
+            let sheetName = '';
+            while (j < len) {
+                if (formula[j] === "'") {
+                    if (formula[j + 1] === "'") {
+                        sheetName += "'";
+                        j += 2;
+                        continue;
+                    }
+                    j += 1;
+                    break;
+                }
+                sheetName += formula[j];
+                j += 1;
+            }
+            if (formula[j] === '!') {
+                j += 1;
+                const refStart = j;
+                while (j < len && (isIdentPart(formula[j]) || formula[j] === ':')) {
+                    j += 1;
+                }
+                const targetSheet = sheetByName.get(sheetName.trim().toLowerCase());
+                if (targetSheet && j > refStart) {
+                    pushRange(targetSheet, formula.slice(refStart, j));
+                }
+                i = j;
+                continue;
+            }
+            i = j;
+            continue;
+        }
+
+        // Identifier / cell reference / unquoted cross-sheet reference / whole-word named range
+        if (isIdentStart(ch)) {
+            const start = i;
+            let j = i + 1;
+            while (j < len && isIdentPart(formula[j])) {
+                j += 1;
+            }
+            const token = formula.slice(start, j);
+
+            // Unquoted sheet ref: SheetName!A1[:B5]
+            if (formula[j] === '!') {
+                j += 1;
+                const refStart = j;
+                while (j < len && (isIdentPart(formula[j]) || formula[j] === ':')) {
+                    j += 1;
+                }
+                const targetSheet = sheetByName.get(token.trim().toLowerCase());
+                if (targetSheet && j > refStart) {
+                    pushRange(targetSheet, formula.slice(refStart, j));
+                }
+                i = j;
+                continue;
+            }
+
+            // Skip function names followed immediately by '('
+            if (formula[j] === '(') {
+                i = j + 1;
+                continue;
+            }
+
+            // Range ref: A1:B5
+            if (formula[j] === ':') {
+                j += 1;
+                while (j < len && isIdentPart(formula[j])) {
+                    j += 1;
+                }
+                pushRange(currentSheet, formula.slice(start, j));
+                i = j;
+                continue;
+            }
+
+            // Whole-word exact named range lookup (NEVER substring match!)
+            const named = namedRangeMap.get(token.toLowerCase());
+            if (named) {
+                pushRange(named.Sheet, named.Range);
+            } else {
+                const parsed = ParseCellAddress(token);
+                if (parsed) {
+                    deps.push(`${currentSheet.SheetID}::${parsed.Address}`);
+                    edgeBudget.Remaining -= 1;
+                }
+            }
+            i = j;
+            continue;
+        }
+
+        i += 1;
     }
+
     return deps;
+}
+
+/**
+ * Splits all top-level same-precedence binary operators left-to-right into a flat term chain
+ * so wide expressions like `=A1+A2+...+A100` evaluate iteratively at constant expression depth.
+ */
+function splitTopLevelBinaryChain(
+    expr: string,
+    operators: readonly string[],
+): Array<{ Op: string; Term: string }> | null {
+    let depth = 0;
+    let inDouble = false;
+    let inSingle = false;
+    const splitPoints: Array<{ Index: number; Op: string }> = [];
+
+    for (let i = 0; i < expr.length; i += 1) {
+        const ch = expr[i];
+        if (ch === '"' && !inSingle) {
+            inDouble = !inDouble;
+            continue;
+        }
+        if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+            continue;
+        }
+        if (inDouble || inSingle) continue;
+        if (ch === '(') depth += 1;
+        else if (ch === ')') depth -= 1;
+        else if (depth === 0 && operators.includes(ch)) {
+            const prev = expr.slice(0, i).trim();
+            if ((ch === '+' || ch === '-') && (prev.length === 0 || /[+\-*/^(&,<>!=]$/.test(prev))) {
+                continue;
+            }
+            if ((ch === '+' || ch === '-') && /(?:\d|\.\d)[eE]$/.test(expr.slice(0, i))) {
+                continue;
+            }
+            splitPoints.push({ Index: i, Op: ch });
+        }
+    }
+
+    if (splitPoints.length === 0) {
+        return null;
+    }
+
+    const chain: Array<{ Op: string; Term: string }> = [];
+    let cursor = 0;
+    let currentOp = '';
+    for (const sp of splitPoints) {
+        chain.push({ Op: currentOp, Term: expr.slice(cursor, sp.Index) });
+        currentOp = sp.Op;
+        cursor = sp.Index + 1;
+    }
+    chain.push({ Op: currentOp, Term: expr.slice(cursor) });
+    return chain;
 }
 
 function findUnquotedChar(expr: string, target: string): number {

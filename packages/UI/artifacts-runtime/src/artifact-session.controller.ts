@@ -143,7 +143,7 @@ export class MJArtifactSessionController {
      */
     public SelectVersion(versionNumber: number): void {
         const loaded = this.snapshot.Loaded;
-        if (!loaded || this.destroyed) return;
+        if (!loaded || this.destroyed || this.snapshot.Status === 'loading') return;
         const matched = loaded.Versions.find((v) => v.VersionNumber === versionNumber);
         if (!matched) return;
 
@@ -151,6 +151,8 @@ export class MJArtifactSessionController {
         this.embedCache.clear();
         this.inFlightEmbeds.clear();
         this.emit({
+            Status: 'ready',
+            ErrorMessage: null,
             ActiveVersion: matched,
             HydratedEmbeds: new Map(),
         });
@@ -200,6 +202,13 @@ export class MJArtifactSessionController {
     }
 
     public async HydrateEmbed(request: ArtifactEmbedSlotRequest): Promise<HydratedEmbedResult> {
+        if (this.destroyed) {
+            return {
+                Kind: 'error',
+                Title: request.Title || request.Kind,
+                ErrorMessage: 'Artifact session has been destroyed.',
+            };
+        }
         const cacheKey = ComputeEmbedCacheKey(request);
         const existing = this.embedCache.get(cacheKey);
         if (existing) {
@@ -262,11 +271,17 @@ export class MJArtifactSessionController {
                 BrandKit: resolvedBrand,
             };
             this.emit({
+                Status: 'ready',
+                ErrorMessage: null,
                 Loaded: nextLoaded,
                 ActiveVersion: nextLoaded.ActiveVersion,
             });
-        } catch {
-            // Preserve currently displayed version on background refresh failure
+        } catch (error) {
+            if (this.destroyed || gen !== this.loadGeneration) return;
+            this.emit({
+                Status: 'error',
+                ErrorMessage: error instanceof Error ? error.message : String(error),
+            });
         }
     }
 

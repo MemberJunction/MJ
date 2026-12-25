@@ -140,6 +140,10 @@ function normalizeFrozenSnapshot(raw: unknown): ArtifactEmbedFrozenSnapshot | nu
                           ? c['Name']
                           : '',
                 Type: typeof c['Type'] === 'string' ? c['Type'] : undefined,
+                IsPrimaryKey: typeof c['IsPrimaryKey'] === 'boolean' ? c['IsPrimaryKey'] : undefined,
+                IsNameField: typeof c['IsNameField'] === 'boolean' ? c['IsNameField'] : undefined,
+                IsForeignKey: typeof c['IsForeignKey'] === 'boolean' ? c['IsForeignKey'] : undefined,
+                TargetEntityName: typeof c['TargetEntityName'] === 'string' ? c['TargetEntityName'] : undefined,
             }))
             .filter((c) => c.Name.length > 0)
         : undefined;
@@ -169,11 +173,14 @@ function normalizeFrozenSnapshot(raw: unknown): ArtifactEmbedFrozenSnapshot | nu
 
     return {
         CapturedAt: typeof obj['CapturedAt'] === 'string' ? obj['CapturedAt'] : undefined,
+        CapturedByUserName: typeof obj['CapturedByUserName'] === 'string' ? obj['CapturedByUserName'] : undefined,
         Columns: columns,
         Rows: rows,
         TotalRowCount: typeof obj['TotalRowCount'] === 'number' && Number.isFinite(obj['TotalRowCount']) ? obj['TotalRowCount'] : undefined,
-        ImageDataUri: typeof obj['ImageDataUri'] === 'string' ? obj['ImageDataUri'] : undefined,
         SummaryText: typeof obj['SummaryText'] === 'string' ? obj['SummaryText'] : undefined,
+        ContentPreview: typeof obj['ContentPreview'] === 'string' ? obj['ContentPreview'] : undefined,
+        ArtifactTypeName: typeof obj['ArtifactTypeName'] === 'string' ? obj['ArtifactTypeName'] : undefined,
+        ImageDataUri: typeof obj['ImageDataUri'] === 'string' ? obj['ImageDataUri'] : undefined,
     };
 }
 

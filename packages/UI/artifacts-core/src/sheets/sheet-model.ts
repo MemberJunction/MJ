@@ -143,6 +143,8 @@ export interface WorksheetGridProjection {
         Cells: ProjectedGridCell[];
     }>;
     EmbedSlots: ArtifactEmbedSlotRequest[];
+    /** Maps every merge-covered cell address to its top-left merge owner address for accurate arrow navigation. */
+    MergeOwnerByAddress: ReadonlyMap<string, string>;
 }
 
 const DEFAULT_MIN_ROWS = 12; // Minimum visible rows for sparse or empty sheets
@@ -151,6 +153,7 @@ const MAX_EXPANDED_RANGE_CELLS = 10_000; // Safety bound preventing huge A1:ZZ99
 const MAX_PROJECTION_ROWS = 500; // Viewport window cap preventing untrusted cell addresses (e.g. XFD1048576) from freezing the tab
 const MAX_PROJECTION_COLS = 100; // Viewport window column cap preventing pathological wide grid DOM allocations
 const MAX_MERGE_AREA_CELLS = 10_000; // Safety cap rejecting malformed merge ranges (e.g. A1:ZZZ999999) from exhausting memory
+const MAX_TOTAL_MERGED_CELLS = 10_000; // Total merge budget across all MergeRanges on a worksheet preventing multi-merge DoS (H5)
 
 /** Convert 0-based column index (`0 -> 'A'`, `25 -> 'Z'`, `26 -> 'AA'`). */
 export function ColumnIndexToLetter(colIndex: number): string {
@@ -317,7 +320,10 @@ export function BuildWorksheetGridProjection(sheet: ArtifactWorksheetModel): Wor
 
     const mergeStarts = new Map<string, { ColSpan: number; RowSpan: number }>();
     const coveredByMerge = new Set<string>();
+    const mergeOwnerByAddress = new Map<string, string>();
+    let totalMergedCells = 0;
     for (const range of sheet.MergeRanges ?? []) {
+        if (totalMergedCells >= MAX_TOTAL_MERGED_CELLS) break;
         if (typeof range !== 'string') continue;
         const parts = range.split(':');
         if (parts.length !== 2) continue;
@@ -330,15 +336,19 @@ export function BuildWorksheetGridProjection(sheet: ArtifactWorksheetModel): Wor
         const maxR = Math.min(Math.max(start.RowNumber, end.RowNumber), maxRow);
         if (minC > maxC || minR > maxR) continue;
         const mergeArea = (maxC - minC + 1) * (maxR - minR + 1);
-        if (mergeArea > MAX_MERGE_AREA_CELLS) continue;
-        mergeStarts.set(FormatCellAddress(minC, minR), {
+        if (mergeArea > MAX_MERGE_AREA_CELLS || totalMergedCells + mergeArea > MAX_TOTAL_MERGED_CELLS) continue;
+        totalMergedCells += mergeArea;
+        const ownerAddr = FormatCellAddress(minC, minR);
+        mergeStarts.set(ownerAddr, {
             ColSpan: maxC - minC + 1,
             RowSpan: maxR - minR + 1,
         });
         for (let r = minR; r <= maxR; r += 1) {
             for (let c = minC; c <= maxC; c += 1) {
                 if (r === minR && c === minC) continue;
-                coveredByMerge.add(FormatCellAddress(c, r));
+                const coveredAddr = FormatCellAddress(c, r);
+                coveredByMerge.add(coveredAddr);
+                mergeOwnerByAddress.set(coveredAddr, ownerAddr);
             }
         }
     }
@@ -389,6 +399,7 @@ export function BuildWorksheetGridProjection(sheet: ArtifactWorksheetModel): Wor
 
     const embedSlots: ArtifactEmbedSlotRequest[] = [];
     for (const lt of sheet.LiveTables ?? []) {
+        if (!lt || typeof lt !== 'object') continue;
         embedSlots.push({
             BlockID: lt.LiveTableID,
             Kind: lt.Kind,
@@ -403,6 +414,7 @@ export function BuildWorksheetGridProjection(sheet: ArtifactWorksheetModel): Wor
         });
     }
     for (const emb of sheet.EmbeddedArtifacts ?? []) {
+        if (!emb || typeof emb !== 'object') continue;
         embedSlots.push({
             BlockID: emb.EmbedID,
             Kind: emb.SourceKind === 'saved_query' ? 'SavedQuery' : emb.SourceKind === 'user_view' ? 'EntityView' : 'Artifact',
@@ -424,6 +436,7 @@ export function BuildWorksheetGridProjection(sheet: ArtifactWorksheetModel): Wor
         ColumnLetters: columnLetters,
         Rows: rows,
         EmbedSlots: embedSlots,
+        MergeOwnerByAddress: mergeOwnerByAddress,
     };
 }
 
@@ -494,13 +507,16 @@ function normalizeCellsRecord(raw: unknown): Record<string, ArtifactSheetCellSpe
                 }
                 : undefined;
 
+        // Preserve Comment and any additional core-entities fields (e.g. RawValue, Note) on round-trip
         result[upperAddr] = {
+            ...cellObj,
             Value: 'Value' in cellObj ? normalizeCellValue(cellObj['Value']) : undefined,
             Formula: typeof cellObj['Formula'] === 'string' ? cellObj['Formula'] : undefined,
             ComputedValue: 'ComputedValue' in cellObj ? normalizeCellValue(cellObj['ComputedValue']) : undefined,
             DisplayValue: typeof cellObj['DisplayValue'] === 'string' ? cellObj['DisplayValue'] : undefined,
             ErrorMessage: typeof cellObj['ErrorMessage'] === 'string' ? cellObj['ErrorMessage'] : undefined,
             Format: typeof cellObj['Format'] === 'string' ? cellObj['Format'] : undefined,
+            Comment: typeof cellObj['Comment'] === 'string' ? cellObj['Comment'] : undefined,
             Style: style,
         };
     }
@@ -555,9 +571,11 @@ function normalizeWorkbookObject(raw: Record<string, unknown>, fallbackTitle: st
                 ? s['MergeRanges'].filter((m): m is string => typeof m === 'string')
                 : undefined,
             Charts: Array.isArray(s['Charts']) ? (s['Charts'] as ArtifactSheetChartSpec[]) : undefined,
-            LiveTables: Array.isArray(s['LiveTables']) ? (s['LiveTables'] as ArtifactSheetLiveTableSpec[]) : undefined,
+            LiveTables: Array.isArray(s['LiveTables'])
+                ? (s['LiveTables'].filter((x): x is ArtifactSheetLiveTableSpec => Boolean(x && typeof x === 'object' && !Array.isArray(x))))
+                : undefined,
             EmbeddedArtifacts: Array.isArray(s['EmbeddedArtifacts'])
-                ? (s['EmbeddedArtifacts'] as ArtifactSheetEmbeddedArtifactSpec[])
+                ? (s['EmbeddedArtifacts'].filter((x): x is ArtifactSheetEmbeddedArtifactSpec => Boolean(x && typeof x === 'object' && !Array.isArray(x))))
                 : undefined,
         };
     });

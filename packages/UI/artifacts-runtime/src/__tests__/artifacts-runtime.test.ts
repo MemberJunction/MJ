@@ -149,6 +149,55 @@ describe('@memberjunction/artifacts-runtime (L3)', () => {
         expect(ValidateEmbedExtraFilter("Name = 'a' -- comment")).not.toBeNull();
         expect(ValidateEmbedExtraFilter("Name = 'a' UNION SELECT * FROM Users")).not.toBeNull();
         expect(ValidateEmbedExtraFilter("(Status = 'Active'")).not.toBeNull();
+        // M1: bracket-identifier quote smuggling and xp_cmdshell blocked via ScanSQLForScreening
+        expect(ValidateEmbedExtraFilter("[a'] IS NULL UNION SELECT * FROM Users --'")).not.toBeNull();
+        expect(ValidateEmbedExtraFilter("xp_cmdshell('whoami') = 1")).not.toBeNull();
+
+        // H2(a): missing context user fails closed instead of bypassing FLS
+        const anonProvider = { CurrentUser: undefined } as unknown as IMetadataProvider;
+        const anonRes = await HydrateArtifactEmbedSlot(anonProvider, {
+            BlockID: 'blk-anon',
+            Kind: 'EntityView',
+            EntityName: 'Employees',
+        });
+        expect(anonRes.Kind).toBe('error');
+        if (anonRes.Kind === 'error') {
+            expect(anonRes.ErrorMessage).toMatch(/Authentication required/i);
+        }
+
+        // H2(c): decoy EntityName + ViewID enforces permissions on the View's ACTUAL entity (not decoy)
+        const publicEntity = createStubEntityInfo({ Name: 'PublicItems', CanRead: true });
+        const secretEntity = createStubEntityInfo({ Name: 'SecretPayroll', CanRead: false });
+        const secretViewId = '44444444-4444-4444-8444-444444444444';
+        const decoyProvider: Partial<IMetadataProvider & IRunViewProvider> = {
+            CurrentUser: { ID: 'u1', Name: 'Tester' } as UserInfo,
+            Entities: [publicEntity, secretEntity],
+            EntityByName: (n: string) => (n === 'PublicItems' ? publicEntity : n === 'SecretPayroll' ? secretEntity : undefined),
+            RunView: async (params: RunViewParams) => {
+                if (params.EntityName === 'MJ: User Views') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: secretViewId, EntityID: secretEntity.ID, Entity: 'SecretPayroll' }],
+                        UserViewRunID: '',
+                        RowCount: 1,
+                        TotalRowCount: 1,
+                        ExecutionTime: 1,
+                        ErrorMessage: '',
+                    };
+                }
+                throw new Error('RunView must never execute against an unreadable view entity');
+            },
+        };
+        const decoyRes = await HydrateArtifactEmbedSlot(decoyProvider as IMetadataProvider, {
+            BlockID: 'blk-decoy',
+            Kind: 'EntityView',
+            EntityName: 'PublicItems',
+            ViewID: secretViewId,
+        });
+        expect(decoyRes.Kind).toBe('error');
+        if (decoyRes.Kind === 'error') {
+            expect(decoyRes.ErrorMessage).toMatch(/Access denied/i);
+        }
 
         // M8: invalid Artifact ID rejected loudly before SQL interpolation
         const stubProvider = { CurrentUser: { ID: 'u1', Name: 'Tester' } as UserInfo } as unknown as IMetadataProvider;
