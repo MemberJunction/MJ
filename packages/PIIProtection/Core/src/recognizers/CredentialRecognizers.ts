@@ -175,7 +175,7 @@ export class BearerTokenRecognizer implements IPIIRecognizer {
     public readonly ContextBoostDelta = 0.03;
     public readonly NegativeContextPenalty = 0;
 
-    private static readonly BEARER_REGEX = /(Bearer)((?:[ \t]|\\t|\\u0009|\\u0020)+)([A-Za-z0-9._~+/=-]{8,})/gi;
+    private static readonly BEARER_REGEX = /(Bearer)((?:[ \t]|\\+(?:t|u0009|u0020))+)([A-Za-z0-9._~+/=-]{8,})/gi;
     private static readonly HIGH_CONFIDENCE_SCORE = 0.96; // Explicit HTTP Bearer credential with token structure or Authorization header
     private static readonly PROSE_WORD_SCORE = 0.30; // Purely alphabetic dictionary-like word without Authorization header (below all profile thresholds)
 
@@ -226,6 +226,9 @@ export class BearerTokenRecognizer implements IPIIRecognizer {
             }
             if (HasJsonEscapeBefore(text, cursor)) {
                 cursor -= text.charCodeAt(cursor - 2) === 0x5c ? 2 : 6;
+                while (cursor > 0 && text.charCodeAt(cursor - 1) === 0x5c) {
+                    cursor--;
+                }
                 continue;
             }
             break;
@@ -241,6 +244,9 @@ export class BearerTokenRecognizer implements IPIIRecognizer {
         let cursor = bearerStart;
         if (cursor > 0 && (text.charCodeAt(cursor - 1) === 0x22 || text.charCodeAt(cursor - 1) === 0x27)) {
             cursor--;
+            while (cursor > 0 && text.charCodeAt(cursor - 1) === 0x5c) {
+                cursor--;
+            }
         }
         cursor = this.skipWhitespaceAndJsonEscapesBackward(text, cursor);
         if (cursor <= 0) {
@@ -254,6 +260,9 @@ export class BearerTokenRecognizer implements IPIIRecognizer {
         cursor = this.skipWhitespaceAndJsonEscapesBackward(text, cursor);
         if (cursor > 0 && (text.charCodeAt(cursor - 1) === 0x22 || text.charCodeAt(cursor - 1) === 0x27)) {
             cursor--;
+            while (cursor > 0 && text.charCodeAt(cursor - 1) === 0x5c) {
+                cursor--;
+            }
         }
         const wordLen = AUTHORIZATION_HEADER_WORD.length;
         if (cursor < wordLen) {

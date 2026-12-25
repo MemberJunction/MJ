@@ -1470,19 +1470,41 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
         ];
 
         for (const tc of jsonCases) {
+            // Level 1: single JSON serialization
             const res = engine.RedactSync(tc.Serialized);
-            expect(res.RedactionCount, `Expected redaction for ${tc.Name}`).toBeGreaterThanOrEqual(1);
-            expect(res.Spans.some((s) => s.EntityType === tc.EntityType), `Wrong type for ${tc.Name}`).toBe(true);
-            expect(res.RedactedText, `Secret leaked for ${tc.Name}`).not.toContain(tc.Secret);
+            expect(res.RedactionCount, `Expected redaction for ${tc.Name} (level 1)`).toBeGreaterThanOrEqual(1);
+            expect(res.Spans.some((s) => s.EntityType === tc.EntityType), `Wrong type for ${tc.Name} (level 1)`).toBe(true);
+            expect(res.RedactedText, `Secret leaked for ${tc.Name} (level 1)`).not.toContain(tc.Secret);
             const parsed = JSON.parse(res.RedactedText) as { body: string };
-            expect(parsed.body, `Parsed JSON mismatch for ${tc.Name}`).toBe(tc.ExpectedBody);
+            expect(parsed.body, `Parsed JSON mismatch for ${tc.Name} (level 1)`).toBe(tc.ExpectedBody);
+
+            // Level 2: doubly serialized JSON (e.g., tool-call arguments stored inside prompt-run Messages)
+            const level2 = JSON.stringify({ nested: tc.Serialized });
+            const res2 = engine.RedactSync(level2);
+            expect(res2.RedactionCount, `Expected redaction for ${tc.Name} (level 2)`).toBeGreaterThanOrEqual(1);
+            expect(res2.RedactedText, `Secret leaked for ${tc.Name} (level 2)`).not.toContain(tc.Secret);
+            const parsed2Outer = JSON.parse(res2.RedactedText) as { nested: string };
+            const parsed2Inner = JSON.parse(parsed2Outer.nested) as { body: string };
+            expect(parsed2Inner.body, `Parsed JSON mismatch for ${tc.Name} (level 2)`).toBe(tc.ExpectedBody);
+
+            // Level 3: triply serialized JSON
+            const level3 = JSON.stringify({ outer: level2 });
+            const res3 = engine.RedactSync(level3);
+            expect(res3.RedactionCount, `Expected redaction for ${tc.Name} (level 3)`).toBeGreaterThanOrEqual(1);
+            expect(res3.RedactedText, `Secret leaked for ${tc.Name} (level 3)`).not.toContain(tc.Secret);
+            const parsed3Outer = JSON.parse(res3.RedactedText) as { outer: string };
+            const parsed3Mid = JSON.parse(parsed3Outer.outer) as { nested: string };
+            const parsed3Inner = JSON.parse(parsed3Mid.nested) as { body: string };
+            expect(parsed3Inner.body, `Parsed JSON mismatch for ${tc.Name} (level 3)`).toBe(tc.ExpectedBody);
         }
 
-        // Even vs odd backslashes: literal '\\n' is NOT a newline escape, while literal '\\' + '\n' IS
+        // Backslash-run boundary safety: treat 1+ backslashes before n/r/t/b/f/uXXXX as a separator (safe direction for nested JSON)
         const evenBackslashJson = JSON.stringify({ body: 'C:\\n123-45-6789 C:\\nAKIAIOSFODNN7EXAMPLE' });
         const evenRes = engine.RedactSync(evenBackslashJson);
-        expect(evenRes.RedactionCount).toBe(0);
-        expect(JSON.parse(evenRes.RedactedText)).toEqual({ body: 'C:\\n123-45-6789 C:\\nAKIAIOSFODNN7EXAMPLE' });
+        expect(evenRes.RedactionCount).toBe(2);
+        expect(JSON.parse(evenRes.RedactedText)).toEqual({
+            body: 'C:\\n[REDACTED_US_SSN] C:\\n[REDACTED_API_KEY]',
+        });
 
         const oddBackslashJson = JSON.stringify({ body: 'C:\\\n123-45-6789\n' + 'D:\\' + '\nAKIAIOSFODNN7EXAMPLE' });
         const oddRes = engine.RedactSync(oddBackslashJson);
@@ -1497,14 +1519,14 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
         expect(nonEmailRes.RedactionCount).toBe(0);
         expect(JSON.parse(nonEmailRes.RedactedText)).toEqual({ body: 'foo\n@example.com' });
 
-        // Literal backslash path before email keeps valid JSON
+        // Literal backslash path before email keeps valid JSON and leaves the escape boundary intact
         const pathEmailJson = JSON.stringify({ body: 'C:\\new@example.com' });
         const pathEmailRes = engine.RedactSync(pathEmailJson);
-        expect(JSON.parse(pathEmailRes.RedactedText)).toEqual({ body: 'C:\\[REDACTED_EMAIL_ADDRESS]' });
+        expect(JSON.parse(pathEmailRes.RedactedText)).toEqual({ body: 'C:\\n[REDACTED_EMAIL_ADDRESS]' });
 
-        // UUIDs directly after \n, \b, \f, \u000a, and \u0020 remain immune and uncorrupted
+        // UUIDs directly after \n, \\n, \\\\n, \b, \f, \u000a, and \u0020 remain immune and uncorrupted
         const uuid = '550e8400-e29b-41d4-a716-446655440000';
-        for (const esc of ['\\n', '\\b', '\\f', '\\u000a', '\\u0020']) {
+        for (const esc of ['\\n', '\\\\n', '\\\\\\\\n', '\\b', '\\f', '\\u000a', '\\u0020']) {
             const uuidJson = `{"id":"ref${esc}${uuid}"}`;
             const uuidRes = engine.RedactSync(uuidJson);
             expect(uuidRes.RedactionCount, `UUID corrupted after ${esc}`).toBe(0);
@@ -1516,6 +1538,95 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
         const proseRes = engine.RedactSync(proseJson);
         expect(proseRes.RedactionCount).toBe(0);
         expect(proseRes.RedactedText).toBe(proseJson);
+    });
+
+    it('redacts PII inside doubly and triply serialized JSON via ScrubStructured without breaking JSON.parse', async () => {
+        const promptRunPayload = {
+            Messages: JSON.stringify([
+                {
+                    role: 'tool',
+                    content: JSON.stringify({
+                        rows: 'name\tssn\nJane Doe\t123-45-6789\nCard\t4111111111111111\nAWS_KEY\tAKIAIOSFODNN7EXAMPLE\nContact:\njane.doe@example.com',
+                    }),
+                },
+            ]),
+        };
+
+        const scrubbed = await engine.ScrubStructured(promptRunPayload);
+        expect(scrubbed.RedactionCount).toBe(4);
+        const rawMessages = (scrubbed.ScrubbedData as { Messages: string }).Messages;
+        expect(rawMessages).not.toContain('123-45-6789');
+        expect(rawMessages).not.toContain('4111111111111111');
+        expect(rawMessages).not.toContain('AKIAIOSFODNN7EXAMPLE');
+        expect(rawMessages).not.toContain('jane.doe@example.com');
+
+        const messages = JSON.parse(rawMessages) as Array<{ role: string; content: string }>;
+        const toolContent = JSON.parse(messages[0].content) as { rows: string };
+        expect(toolContent.rows).toBe(
+            'name\tssn\nJane Doe\t[REDACTED_US_SSN]\nCard\t[REDACTED_CREDIT_CARD]\nAWS_KEY\t[REDACTED_API_KEY]\nContact:\n[REDACTED_EMAIL_ADDRESS]'
+        );
+
+        // Level-3 nested structured payload also redacts and parses cleanly at every level
+        const level3Payload = {
+            AuditEnvelope: JSON.stringify({
+                Messages: promptRunPayload.Messages,
+            }),
+        };
+        const scrubbed3 = await engine.ScrubStructured(level3Payload);
+        expect(scrubbed3.RedactionCount).toBe(4);
+        const envObj = JSON.parse((scrubbed3.ScrubbedData as { AuditEnvelope: string }).AuditEnvelope) as {
+            Messages: string;
+        };
+        const msgs3 = JSON.parse(envObj.Messages) as Array<{ content: string }>;
+        const inner3 = JSON.parse(msgs3[0].content) as { rows: string };
+        expect(inner3.rows).toBe(toolContent.rows);
+    });
+
+    it('boosts bare identifiers with plural context labels in free text on both short-text and DocumentContextIndex paths', () => {
+        // Short-text window matcher path (< 16 candidates)
+        const ssnRes = engine.RedactSync('SSNs: 123456789');
+        expect(ssnRes.RedactedText).toBe('SSNs: [REDACTED_US_SSN]');
+        expect(ssnRes.Spans[0]?.EntityType).toBe('US_SSN');
+
+        const einRes = engine.RedactSync('EINs 123456789');
+        expect(einRes.RedactedText).toBe('EINs [REDACTED_US_EIN]');
+        expect(einRes.Spans[0]?.EntityType).toBe('US_EIN');
+
+        const phoneRes = engine.RedactSync('phones: 7035550199');
+        expect(phoneRes.RedactedText).toBe('phones: [REDACTED_PHONE_NUMBER]');
+        expect(phoneRes.Spans[0]?.EntityType).toBe('PHONE_NUMBER');
+
+        const itinRes = engine.RedactSync('ITINs: 912701234');
+        expect(itinRes.RedactedText).toBe('ITINs: [REDACTED_US_ITIN]');
+        expect(itinRes.Spans[0]?.EntityType).toBe('US_ITIN');
+
+        const passportRes = engine.RedactSync('passports: A12345678');
+        expect(passportRes.RedactedText).toBe('passports: [REDACTED_US_PASSPORT]');
+        expect(passportRes.Spans[0]?.EntityType).toBe('US_PASSPORT');
+
+        const licenseRes = engine.RedactSync('licenses: D9876543');
+        expect(licenseRes.RedactedText).toBe('licenses: [REDACTED_US_DRIVER_LICENSE]');
+        expect(licenseRes.Spans[0]?.EntityType).toBe('US_DRIVER_LICENSE');
+
+        // DocumentContextIndex path (>= 16 candidates triggers single-pass index)
+        const pad = ' ' + 'neutral '.repeat(16);
+        const filler = Array.from({ length: 20 }, (_, i) => `item ${String(i + 1).padStart(2, '0')}: 123456789`).join(
+            ' | '
+        );
+        const longDoc = [
+            filler,
+            'SSNs: 123456789',
+            'EINs 123456789',
+            'phones: 7035550199',
+            'passports: A12345678',
+            'licenses: D9876543',
+        ].join(pad);
+        const longRes = engine.RedactSync(longDoc);
+        expect(longRes.RedactedText).toContain('SSNs: [REDACTED_US_SSN]');
+        expect(longRes.RedactedText).toContain('EINs [REDACTED_US_EIN]');
+        expect(longRes.RedactedText).toContain('phones: [REDACTED_PHONE_NUMBER]');
+        expect(longRes.RedactedText).toContain('passports: [REDACTED_US_PASSPORT]');
+        expect(longRes.RedactedText).toContain('licenses: [REDACTED_US_DRIVER_LICENSE]');
     });
 
     it('uses full-containment immunity for AllowList entries while keeping overlap-discard for structural markers (Repair F-2)', () => {

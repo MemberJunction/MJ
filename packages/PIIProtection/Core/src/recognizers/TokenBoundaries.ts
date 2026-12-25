@@ -4,8 +4,9 @@
  *
  * Recognizes both:
  * - Zero-width characters stripped during offset-mapped normalization (`U+200B..U+200D`, `U+FEFF`)
- * - JSON string escape sequences (`\n`, `\r`, `\t`, `\b`, `\f`, `\uXXXX` preceded by an odd number
- *   of backslashes) so serialized JSON payloads redact PII cleanly without corrupting JSON syntax.
+ * - JSON string escape sequences (`\n`, `\r`, `\t`, `\b`, `\f`, `\uXXXX` after one or more
+ *   backslashes) so single-, double-, and nested JSON payloads redact PII cleanly without
+ *   corrupting JSON syntax at any serialization depth.
  */
 
 import type { PIIRecognizerContext } from './IPIIRecognizer.js';
@@ -42,20 +43,10 @@ function isShortJsonEscapeLetter(code: number): boolean {
     );
 }
 
-/** Returns `true` if an odd number of consecutive backslashes immediately precede `index`. */
-function hasOddPrecedingBackslashes(text: string, index: number): boolean {
-    let count = 0;
-    let i = index - 1;
-    while (i >= 0 && text.charCodeAt(i) === CHAR_BACKSLASH) {
-        count++;
-        i--;
-    }
-    return (count & 1) === 1;
-}
-
 /**
  * Returns `true` if a JSON escape sequence (`\n`, `\r`, `\t`, `\b`, `\f`, or `\uXXXX`
- * preceded by an odd number of backslashes) ends immediately before `pos`.
+ * preceded by one or more backslashes, regardless of backslash parity for nested JSON)
+ * ends immediately before `pos`.
  */
 export function HasJsonEscapeBefore(text: string, pos: number): boolean {
     if (pos < 2 || pos > text.length) {
@@ -63,8 +54,7 @@ export function HasJsonEscapeBefore(text: string, pos: number): boolean {
     }
     if (
         isShortJsonEscapeLetter(text.charCodeAt(pos - 1)) &&
-        text.charCodeAt(pos - 2) === CHAR_BACKSLASH &&
-        hasOddPrecedingBackslashes(text, pos - 1)
+        text.charCodeAt(pos - 2) === CHAR_BACKSLASH
     ) {
         return true;
     }
@@ -75,16 +65,15 @@ export function HasJsonEscapeBefore(text: string, pos: number): boolean {
         IsAsciiHexDigitCode(text.charCodeAt(pos - 4)) &&
         IsAsciiHexDigitCode(text.charCodeAt(pos - 3)) &&
         IsAsciiHexDigitCode(text.charCodeAt(pos - 2)) &&
-        IsAsciiHexDigitCode(text.charCodeAt(pos - 1)) &&
-        hasOddPrecedingBackslashes(text, pos - 5)
+        IsAsciiHexDigitCode(text.charCodeAt(pos - 1))
     );
 }
 
 /**
  * Returns the character length (`2` for `\n`/`\r`/`\t`/`\b`/`\f`, `6` for `\uXXXX`, or `0` otherwise)
- * of a JSON escape starting at `pos` when `text[pos]` is an unescaped backslash (preceded by an
- * even number of backslashes). Checks `text[pos + 1]` before counting backslashes to guarantee `O(n)`
- * behavior even on long consecutive backslash runs.
+ * of a JSON escape starting at `pos` when `text[pos]` is the final backslash before an escape
+ * specifier. Runs in strict `O(1)` time regardless of preceding backslash count so nested JSON
+ * escapes (`\\n`, `\\\\n`, `\\u000a`) and long backslash runs stay linear-time.
  */
 export function GetJsonEscapeLengthAt(text: string, pos: number): number {
     if (pos < 0 || pos + 1 >= text.length || text.charCodeAt(pos) !== CHAR_BACKSLASH) {
@@ -92,7 +81,7 @@ export function GetJsonEscapeLengthAt(text: string, pos: number): number {
     }
     const next = text.charCodeAt(pos + 1);
     if (isShortJsonEscapeLetter(next)) {
-        return hasOddPrecedingBackslashes(text, pos + 1) ? 2 : 0;
+        return 2;
     }
     if (
         next === 0x75 && // 'u'
@@ -102,7 +91,7 @@ export function GetJsonEscapeLengthAt(text: string, pos: number): number {
         IsAsciiHexDigitCode(text.charCodeAt(pos + 4)) &&
         IsAsciiHexDigitCode(text.charCodeAt(pos + 5))
     ) {
-        return hasOddPrecedingBackslashes(text, pos + 1) ? 6 : 0;
+        return 6;
     }
     return 0;
 }

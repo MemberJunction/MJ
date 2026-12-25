@@ -70,6 +70,7 @@ const ASCII_TABLE_SIZE = 128; // Lookup table covering all ASCII token-start cha
 const UNSET_MIN_LEN = 255; // Sentinel meaning no compiled context word starts with that ASCII character
 const ALL_ASCII_LETTERS_MASK = 0x03ff_ffff; // Bitmask with all 26 ASCII letter bits (`a`..`z`) set
 const COMPILED_LIST_CACHE = new WeakMap<readonly string[], CompiledWordList>();
+const COMPILED_PLURAL_LIST_CACHE = new WeakMap<readonly string[], CompiledWordList>();
 const LETTER_MASKS_CACHE = new WeakMap<readonly string[], readonly number[]>();
 
 // ASCII token lookup table: 0 = non-token, 1 = lowercase/digit, 2 = uppercase letter, 3 = '#' (trailing suffix)
@@ -201,9 +202,46 @@ export function HasRequiredLettersForAnyWord(docLetterMask: number, entries: rea
     return false;
 }
 
+/**
+ * Derives the simple English plural form of a normalized lowercase single-word context label
+ * (e.g., `ssn` -> `ssns`, `ein` -> `eins`, `phone` -> `phones`, `address` -> `addresses`),
+ * returning `null` for tokens that should not be pluralized (single-char, `#`-suffixed, or already ending in `s` except `ss`).
+ */
+function simplePluralForm(norm: string): string | null {
+    if (norm.length < 2 || norm.includes('#')) {
+        return null;
+    }
+    if (norm.endsWith('ss') || norm.endsWith('sh') || norm.endsWith('ch') || norm.endsWith('x') || norm.endsWith('z')) {
+        return norm + 'es';
+    }
+    if (norm.endsWith('s')) {
+        return null;
+    }
+    return norm + 's';
+}
+
+function addSingleWordMapping(
+    singleMap: Map<string, string[]>,
+    minByChar: Uint8Array,
+    maxByChar: Uint8Array,
+    key: string,
+    original: string
+): void {
+    const list = singleMap.get(key);
+    if (list) {
+        if (!list.includes(original)) {
+            list.push(original);
+        }
+    } else {
+        singleMap.set(key, [original]);
+    }
+    recordFirstCharBounds(minByChar, maxByChar, key);
+}
+
 /** Compiles a recognizer's word/phrase list once and caches it via `WeakMap` tied to array lifetime. */
-function getCompiledWordList(entries: readonly string[]): CompiledWordList {
-    const cached = COMPILED_LIST_CACHE.get(entries);
+function getCompiledWordList(entries: readonly string[], allowSimplePlurals: boolean = false): CompiledWordList {
+    const cache = allowSimplePlurals ? COMPILED_PLURAL_LIST_CACHE : COMPILED_LIST_CACHE;
+    const cached = cache.get(entries);
     if (cached) {
         return cached;
     }
@@ -219,13 +257,13 @@ function getCompiledWordList(entries: readonly string[]): CompiledWordList {
             continue;
         }
         if (!norm.includes(' ')) {
-            const list = singleMap.get(norm);
-            if (list) {
-                list.push(entry);
-            } else {
-                singleMap.set(norm, [entry]);
+            addSingleWordMapping(singleMap, minByChar, maxByChar, norm, entry);
+            if (allowSimplePlurals) {
+                const plural = simplePluralForm(norm);
+                if (plural) {
+                    addSingleWordMapping(singleMap, minByChar, maxByChar, plural, entry);
+                }
             }
-            recordFirstCharBounds(minByChar, maxByChar, norm);
         } else {
             const parts = norm.split(' ');
             const first = parts[0];
@@ -236,6 +274,15 @@ function getCompiledWordList(entries: readonly string[]): CompiledWordList {
                 phrasesByFirst.set(first, [{ Original: entry, Tokens: parts }]);
             }
             recordFirstCharBounds(minByChar, maxByChar, first);
+            if (allowSimplePlurals) {
+                const lastIdx = parts.length - 1;
+                const pluralLast = simplePluralForm(parts[lastIdx]);
+                if (pluralLast) {
+                    const pluralParts = parts.slice();
+                    pluralParts[lastIdx] = pluralLast;
+                    phrasesByFirst.get(first)!.push({ Original: entry, Tokens: pluralParts });
+                }
+            }
         }
     }
 
@@ -245,7 +292,7 @@ function getCompiledWordList(entries: readonly string[]): CompiledWordList {
         MinLenByFirstChar: minByChar,
         MaxLenByFirstChar: maxByChar,
     };
-    COMPILED_LIST_CACHE.set(entries, compiled);
+    cache.set(entries, compiled);
     return compiled;
 }
 
@@ -787,8 +834,8 @@ export class DocumentContextIndex {
         this.textLength = normalizedText.length;
         this.lookbehindChars = options?.LookbehindChars ?? DEFAULT_CONTEXT_LOOKBEHIND_CHARS;
         this.lookaheadChars = options?.LookaheadChars ?? DEFAULT_CONTEXT_LOOKAHEAD_CHARS;
-        const posSpec = positiveWords.length > 0 ? getCompiledWordList(positiveWords) : null;
-        const negSpec = negativeWords.length > 0 ? getCompiledWordList(negativeWords) : null;
+        const posSpec = positiveWords.length > 0 ? getCompiledWordList(positiveWords, true) : null;
+        const negSpec = negativeWords.length > 0 ? getCompiledWordList(negativeWords, false) : null;
 
         const posHits: IndexedContextHit[] = [];
         const negHits: IndexedContextHit[] = [];
@@ -893,8 +940,8 @@ export function ApplyContextBoost(
         };
     }
 
-    const posSpec = canBoost ? getCompiledWordList(positiveWords) : null;
-    const negSpec = canPenalize ? getCompiledWordList(negativeWords) : null;
+    const posSpec = canBoost ? getCompiledWordList(positiveWords, true) : null;
+    const negSpec = canPenalize ? getCompiledWordList(negativeWords, false) : null;
 
     const lookbehind = options?.LookbehindChars ?? DEFAULT_CONTEXT_LOOKBEHIND_CHARS;
     const lookahead = options?.LookaheadChars ?? DEFAULT_CONTEXT_LOOKAHEAD_CHARS;
