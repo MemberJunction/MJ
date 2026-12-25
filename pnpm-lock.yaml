@@ -19697,6 +19697,15 @@ importers:
       dompurify:
         specifier: ^3.3.0
         version: 3.3.1
+      lib0:
+        specifier: ^0.2.99
+        version: 0.2.119
+      y-protocols:
+        specifier: ^1.0.6
+        version: 1.0.7(yjs@13.6.33)
+      yjs:
+        specifier: ^13.6.24
+        version: 13.6.33
     devDependencies:
       '@types/node':
         specifier: 24.10.11
