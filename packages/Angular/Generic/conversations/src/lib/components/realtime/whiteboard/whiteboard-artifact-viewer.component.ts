@@ -186,8 +186,8 @@ export class WhiteboardArtifactViewerComponent
   private parsedForJson: string | null = null;
   private parsedState: WhiteboardState | null = null;
   private editableState: WhiteboardState | null = null;
-  private stateChangeSub: Subscription | null = null;
-  private selectionChangeSub: Subscription | null = null;
+  private stateChangeSub: { unsubscribe(): void } | null = null;
+  private selectionChangeSub: { unsubscribe(): void } | null = null;
   private hasUncommittedChanges = false;
   private suppressStateChangeTracking = false;
   private suppressSelectionEmit = false;

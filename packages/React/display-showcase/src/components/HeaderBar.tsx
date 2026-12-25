@@ -1,5 +1,6 @@
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'auth' | 'error';
 export type ShowcaseTheme = 'light' | 'dark';
+export type ShowcaseWorkspaceMode = 'displays' | 'artifacts';
 
 export interface HeaderBarProps {
   Status: ConnectionStatus;
@@ -8,8 +9,10 @@ export interface HeaderBarProps {
   EntityCount: number;
   QueryCount: number;
   Theme: ShowcaseTheme;
+  WorkspaceMode: ShowcaseWorkspaceMode;
   ShowConnectionBar: boolean;
   ShowPropertySheet: boolean;
+  OnWorkspaceModeChange: (mode: ShowcaseWorkspaceMode) => void;
   OnToggleConnectionBar: () => void;
   OnToggleTheme: () => void;
   OnTogglePropertySheet: () => void;
@@ -46,8 +49,10 @@ export function HeaderBar(props: HeaderBarProps) {
     EntityCount,
     QueryCount,
     Theme,
+    WorkspaceMode,
     ShowConnectionBar,
     ShowPropertySheet,
+    OnWorkspaceModeChange,
     OnToggleConnectionBar,
     OnToggleTheme,
     OnTogglePropertySheet,
@@ -71,6 +76,27 @@ export function HeaderBar(props: HeaderBarProps) {
       </div>
 
       <div className="showcase-header-actions">
+        <div className="showcase-segmented" role="group" aria-label="Showcase workspace">
+          <button
+            type="button"
+            className="showcase-segmented-btn"
+            aria-pressed={WorkspaceMode === 'displays'}
+            onClick={() => OnWorkspaceModeChange('displays')}
+            data-testid="workspace-mode-displays"
+          >
+            Data Displays
+          </button>
+          <button
+            type="button"
+            className="showcase-segmented-btn"
+            aria-pressed={WorkspaceMode === 'artifacts'}
+            onClick={() => OnWorkspaceModeChange('artifacts')}
+            data-testid="workspace-mode-artifacts"
+          >
+            Docs / Sheets / Slides / Whiteboard
+          </button>
+        </div>
+
         <span
           className="showcase-status-pill"
           data-state={pillState}

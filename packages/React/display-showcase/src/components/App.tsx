@@ -34,11 +34,12 @@ import {
   ResolveInitialConnectionSettings,
   type MJAPIConnectionSettings,
 } from '../lib/mjapi-config.js';
+import { ArtifactsStudio } from './ArtifactsStudio.js';
 import { ConnectionBar } from './ConnectionBar.js';
 import { DataSourceSidebar } from './DataSourceSidebar.js';
 import { DisplayStage, type ShowcaseEventRecord } from './DisplayStage.js';
 import { EntityFormDrawer, type FormNavigationEntry } from './EntityFormDrawer.js';
-import { HeaderBar, type ConnectionStatus, type ShowcaseTheme } from './HeaderBar.js';
+import { HeaderBar, type ConnectionStatus, type ShowcaseTheme, type ShowcaseWorkspaceMode } from './HeaderBar.js';
 import { ModalityTabs, type HierarchyRenderMode } from './ModalityTabs.js';
 import { PropertySheet } from './PropertySheet.js';
 import { StateBanner } from './StateBanner.js';
@@ -94,6 +95,7 @@ export function App(props: AppProps) {
   );
 
   const [theme, setTheme] = useState<ShowcaseTheme>('light');
+  const [workspaceMode, setWorkspaceMode] = useState<ShowcaseWorkspaceMode>('displays');
   const [showConnectionBar, setShowConnectionBar] = useState<boolean>(true);
   const [showPropertySheet, setShowPropertySheet] = useState<boolean>(true);
   const [events, setEvents] = useState<ShowcaseEventRecord[]>([]);
@@ -478,8 +480,10 @@ export function App(props: AppProps) {
         EntityCount={entities.length}
         QueryCount={queries.length}
         Theme={theme}
+        WorkspaceMode={workspaceMode}
         ShowConnectionBar={showConnectionBar}
         ShowPropertySheet={showPropertySheet}
+        OnWorkspaceModeChange={setWorkspaceMode}
         OnToggleConnectionBar={() => setShowConnectionBar((prev) => !prev)}
         OnToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         OnTogglePropertySheet={() => setShowPropertySheet((prev) => !prev)}
@@ -495,6 +499,9 @@ export function App(props: AppProps) {
         />
       ) : null}
 
+      {workspaceMode === 'artifacts' ? (
+        <ArtifactsStudio Provider={provider} IsConnected={status === 'connected'} />
+      ) : (
       <div className="showcase-workspace">
         <DataSourceSidebar
           SourceKind={sourceKind}
@@ -559,6 +566,7 @@ export function App(props: AppProps) {
           />
         ) : null}
       </div>
+      )}
 
       {provider && formStack.length > 0 ? (
         <EntityFormDrawer

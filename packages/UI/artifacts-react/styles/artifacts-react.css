@@ -1,0 +1,86 @@
+/*
+ * @memberjunction/artifacts-react — Wrapper layout & L3R live viewer chrome using --mj-* tokens.
+ */
+
+.mj-art-react-host {
+    display: block;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+}
+
+.mj-live-artifact {
+    display: flex;
+    flex-direction: column;
+    gap: var(--mj-space-2-5);
+    height: 100%;
+    min-height: 0;
+}
+
+.mj-live-artifact-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--mj-space-2);
+    padding: var(--mj-space-2) var(--mj-space-3);
+    background: var(--mj-bg-surface-card);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-md);
+}
+
+.mj-live-artifact-meta,
+.mj-live-artifact-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--mj-space-2);
+}
+
+.mj-live-artifact-title {
+    margin: 0;
+    font-size: var(--mj-text-sm);
+    font-weight: var(--mj-font-bold);
+    color: var(--mj-text-primary);
+}
+
+.mj-live-artifact-select {
+    padding: var(--mj-space-1) var(--mj-space-2);
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-sm);
+    color: var(--mj-text-primary);
+    font: inherit;
+    font-size: var(--mj-text-xs);
+}
+
+.mj-live-artifact-select:focus-visible {
+    outline: 2px solid var(--mj-border-focus);
+    outline-offset: 1px;
+}
+
+.mj-live-artifact-stage {
+    flex: 1 1 auto;
+    min-height: 420px;
+}
+
+.mj-live-artifact-status {
+    padding: var(--mj-space-4);
+    background: var(--mj-bg-surface-card);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-md);
+    color: var(--mj-text-secondary);
+    font-size: var(--mj-text-sm);
+}
+
+.mj-live-artifact-status--error {
+    background: var(--mj-status-error-bg);
+    border-color: var(--mj-status-error-border);
+    color: var(--mj-status-error-text);
+}
+
+.mj-live-embed-grid {
+    min-height: 220px;
+    max-height: 360px;
+    overflow: auto;
+}

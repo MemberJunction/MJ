@@ -1,4 +1,4 @@
-import { Subscription, type Observable } from 'rxjs';
+import type { Subscribable, Unsubscribable } from 'rxjs';
 
 /**
  * The minimal board surface {@link WhiteboardSyncCoordinator} needs — satisfied by `WhiteboardState` from
@@ -11,7 +11,7 @@ export interface SyncableBoard {
   /** Rehydrates the board from a JSON snapshot in place. */
   LoadFromJSON(json: string): boolean;
   /** Emits whenever the board changes (the trigger to broadcast). */
-  readonly Changed$: Observable<unknown>;
+  readonly Changed$: Subscribable<unknown>;
 }
 
 /**
@@ -21,7 +21,7 @@ export interface SyncableBoard {
  * the actual `SendData`/`dataReceived` wiring.
  */
 export class WhiteboardSyncCoordinator {
-  private sub: Subscription | null = null;
+  private sub: Unsubscribable | null = null;
   private applyingRemote = false;
   /** The debounce timer for the next outbound snapshot, while local changes are pending. */
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -49,10 +49,12 @@ export class WhiteboardSyncCoordinator {
     if (this.sub) {
       return;
     }
-    this.sub = this.board.Changed$.subscribe(() => {
-      if (!this.applyingRemote) {
-        this.schedule();
-      }
+    this.sub = this.board.Changed$.subscribe({
+      next: () => {
+        if (!this.applyingRemote) {
+          this.schedule();
+        }
+      },
     });
   }
 

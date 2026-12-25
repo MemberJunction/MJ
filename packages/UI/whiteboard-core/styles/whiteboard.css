@@ -1,0 +1,341 @@
+/*
+ * @memberjunction/whiteboard-core — Semantic --mj-* design-token styles for L1 MJWhiteboardController.
+ * Zero hardcoded colors: adapts cleanly to Light and Dark MJ themes.
+ */
+
+.mj-wb {
+    display: flex;
+    flex-direction: column;
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-height: 420px;
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-md);
+    color: var(--mj-text-primary);
+    font-family: var(--mj-font-family);
+    overflow: hidden;
+}
+
+.mj-wb-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--mj-space-2);
+    padding: var(--mj-space-2) var(--mj-space-3);
+    background: var(--mj-bg-surface-sunken);
+    border-bottom: 1px solid var(--mj-border-default);
+}
+
+.mj-wb-tool-group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--mj-space-1);
+}
+
+.mj-wb-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--mj-space-1);
+    min-height: 2rem;
+    padding: 0 var(--mj-space-2-5);
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-sm);
+    color: var(--mj-text-secondary);
+    font: inherit;
+    font-size: var(--mj-text-xs);
+    font-weight: var(--mj-font-medium);
+    cursor: pointer;
+    transition: var(--mj-transition-colors);
+}
+
+.mj-wb-btn:hover:not(:disabled) {
+    background: var(--mj-bg-surface-hover);
+    color: var(--mj-text-primary);
+}
+
+.mj-wb-btn:focus-visible {
+    outline: 2px solid var(--mj-border-focus);
+    outline-offset: 1px;
+}
+
+.mj-wb-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.mj-wb-btn--active {
+    background: var(--mj-brand-primary);
+    border-color: var(--mj-brand-primary);
+    color: var(--mj-brand-on-primary);
+}
+
+.mj-wb-btn--active:hover:not(:disabled) {
+    background: var(--mj-brand-primary-hover);
+    color: var(--mj-brand-on-primary);
+}
+
+.mj-wb-zoom-label {
+    min-width: 3rem;
+    text-align: center;
+    font-size: var(--mj-text-xs);
+    font-weight: var(--mj-font-semibold);
+    color: var(--mj-text-secondary);
+}
+
+.mj-wb-stage {
+    position: relative;
+    flex: 1 1 auto;
+    overflow: hidden;
+    background:
+        radial-gradient(circle, var(--mj-border-default) 1px, transparent 1px) 0 0 / 24px 24px,
+        var(--mj-bg-surface-card);
+    touch-action: none;
+    user-select: none;
+}
+
+.mj-wb-stage[data-tool='pen'] {
+    cursor: crosshair;
+}
+
+.mj-wb-stage[data-tool='select'] {
+    cursor: default;
+}
+
+.mj-wb-stage[data-tool='sticky'],
+.mj-wb-stage[data-tool='rect'],
+.mj-wb-stage[data-tool='ellipse'],
+.mj-wb-stage[data-tool='diamond'],
+.mj-wb-stage[data-tool='text'] {
+    cursor: cell;
+}
+
+.mj-wb-world {
+    position: absolute;
+    inset: 0;
+    transform-origin: 0 0;
+}
+
+.mj-wb-svg {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+    pointer-events: none;
+}
+
+.mj-wb-svg-interactive {
+    pointer-events: auto;
+    cursor: pointer;
+}
+
+.mj-wb-shape-fill {
+    fill: var(--mj-bg-surface-elevated);
+    stroke: var(--mj-border-strong);
+    stroke-width: 2;
+}
+
+.mj-wb-shape--agent .mj-wb-shape-fill {
+    fill: color-mix(in srgb, var(--mj-text-violet) 12%, var(--mj-bg-surface));
+    stroke: var(--mj-text-violet);
+}
+
+.mj-wb-shape--selected .mj-wb-shape-fill {
+    stroke: var(--mj-brand-primary);
+    stroke-width: 2.5;
+}
+
+.mj-wb-shape-label {
+    fill: var(--mj-text-primary);
+    font-family: var(--mj-font-family);
+    font-size: 13px;
+    font-weight: 600;
+}
+
+.mj-wb-shape-sub {
+    fill: var(--mj-text-secondary);
+    font-family: var(--mj-font-family);
+    font-size: 11px;
+}
+
+.mj-wb-connector {
+    fill: none;
+    stroke: var(--mj-border-strong);
+    stroke-width: 2;
+}
+
+.mj-wb-connector--agent {
+    stroke: var(--mj-text-violet);
+}
+
+.mj-wb-connector--selected {
+    stroke: var(--mj-brand-primary);
+    stroke-width: 3;
+}
+
+.mj-wb-highlight {
+    fill: color-mix(in srgb, var(--mj-status-warning) 14%, transparent);
+    stroke: var(--mj-status-warning);
+    stroke-width: 2;
+    stroke-dasharray: 6 4;
+}
+
+.mj-wb-item {
+    position: absolute;
+    box-sizing: border-box;
+    border-radius: var(--mj-radius-md);
+    transition: box-shadow var(--mj-transition-base);
+}
+
+.mj-wb-item--selected {
+    outline: 2px solid var(--mj-brand-primary);
+    outline-offset: 2px;
+}
+
+.mj-wb-sticky {
+    display: flex;
+    flex-direction: column;
+    gap: var(--mj-space-1);
+    padding: var(--mj-space-2-5) var(--mj-space-3);
+    background: color-mix(in srgb, var(--mj-status-warning) 18%, var(--mj-bg-surface));
+    border: 1px solid var(--mj-status-warning-border);
+    color: var(--mj-text-primary);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+    cursor: grab;
+}
+
+.mj-wb-sticky--agent {
+    background: color-mix(in srgb, var(--mj-text-violet) 14%, var(--mj-bg-surface));
+    border-color: var(--mj-text-violet);
+}
+
+.mj-wb-item-badge {
+    align-self: flex-start;
+    padding: 0.1rem 0.4rem;
+    border-radius: var(--mj-radius-full);
+    background: var(--mj-bg-surface-sunken);
+    color: var(--mj-text-secondary);
+    font-size: 0.65rem;
+    font-weight: var(--mj-font-semibold);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+}
+
+.mj-wb-item-badge--agent {
+    background: color-mix(in srgb, var(--mj-text-violet) 20%, var(--mj-bg-surface));
+    color: var(--mj-text-violet);
+}
+
+.mj-wb-sticky-text {
+    margin: 0;
+    font-size: var(--mj-text-sm);
+    line-height: 1.4;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.mj-wb-text-item {
+    padding: var(--mj-space-1) var(--mj-space-2);
+    color: var(--mj-text-primary);
+    cursor: grab;
+    white-space: pre-wrap;
+}
+
+.mj-wb-card {
+    display: flex;
+    flex-direction: column;
+    background: var(--mj-bg-surface-elevated);
+    border: 1px solid var(--mj-border-default);
+    overflow: hidden;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+}
+
+.mj-wb-card-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: var(--mj-space-1-5) var(--mj-space-2-5);
+    background: var(--mj-bg-surface-sunken);
+    border-bottom: 1px solid var(--mj-border-subtle);
+    font-size: var(--mj-text-xs);
+    font-weight: var(--mj-font-semibold);
+    color: var(--mj-text-secondary);
+    cursor: grab;
+}
+
+.mj-wb-card-body {
+    flex: 1 1 auto;
+    padding: var(--mj-space-2-5);
+    overflow: auto;
+    font-size: var(--mj-text-sm);
+    line-height: 1.5;
+    white-space: pre-wrap;
+}
+
+.mj-wb-widget-frame {
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: var(--mj-bg-surface);
+}
+
+.mj-wb-inline-editor {
+    width: 100%;
+    min-height: 4rem;
+    padding: var(--mj-space-1);
+    background: var(--mj-bg-surface);
+    border: 1px solid var(--mj-border-focus);
+    border-radius: var(--mj-radius-sm);
+    color: var(--mj-text-primary);
+    font: inherit;
+    resize: none;
+}
+
+.mj-wb-pages {
+    display: flex;
+    align-items: center;
+    gap: var(--mj-space-1);
+    padding: var(--mj-space-1-5) var(--mj-space-3);
+    background: var(--mj-bg-surface-sunken);
+    border-top: 1px solid var(--mj-border-default);
+    overflow-x: auto;
+}
+
+.mj-wb-page-tab {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--mj-space-1);
+    padding: var(--mj-space-1) var(--mj-space-2-5);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: var(--mj-radius-sm);
+    color: var(--mj-text-secondary);
+    font: inherit;
+    font-size: var(--mj-text-xs);
+    font-weight: var(--mj-font-medium);
+    cursor: pointer;
+}
+
+.mj-wb-page-tab:focus-visible {
+    outline: 2px solid var(--mj-border-focus);
+    outline-offset: 1px;
+}
+
+.mj-wb-page-tab[aria-selected='true'] {
+    background: var(--mj-bg-surface);
+    border-color: var(--mj-border-default);
+    color: var(--mj-text-primary);
+    font-weight: var(--mj-font-semibold);
+}
+
+.mj-wb-status {
+    margin-left: auto;
+    font-size: var(--mj-text-xs);
+    color: var(--mj-text-muted);
+}

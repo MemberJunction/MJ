@@ -1,0 +1,57 @@
+{
+  "name": "@memberjunction/artifacts-runtime",
+  "version": "6.3.0-edge.7",
+  "description": "Pure L3 framework-free MemberJunction artifacts runtime: multi-provider MJ Artifact/Version/BrandKit loader, live :::mj-block View/Query/Artifact embed hydrator with viewer FLS enforcement, and zero-RxJS MJArtifactSessionController.",
+  "type": "module",
+  "mjUILayer": "L3",
+  "sideEffects": false,
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "/dist",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "pnpm run clean && tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit"
+  },
+  "keywords": [
+    "memberjunction",
+    "artifacts",
+    "docs",
+    "sheets",
+    "slides",
+    "whiteboard",
+    "runtime",
+    "L3"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@memberjunction/artifacts-core": "6.3.0-edge.7",
+    "@memberjunction/core": "6.3.0-edge.7",
+    "@memberjunction/core-entities": "6.3.0-edge.7",
+    "@memberjunction/display-core": "6.3.0-edge.7",
+    "@memberjunction/global": "6.3.0-edge.7",
+    "@memberjunction/viewing-core": "6.3.0-edge.7"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.11",
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}

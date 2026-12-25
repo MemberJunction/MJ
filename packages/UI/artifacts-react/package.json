@@ -1,0 +1,82 @@
+{
+  "name": "@memberjunction/artifacts-react",
+  "version": "6.3.0-edge.7",
+  "description": "Thin L1R/L3R React wrappers for MemberJunction Docs, Sheets, Slides, Artifact Diff, HTML Editor, and Whiteboard powered by @memberjunction/artifacts-core, @memberjunction/html-editor-core, @memberjunction/whiteboard-core, and @memberjunction/artifacts-runtime.",
+  "type": "module",
+  "mjUILayer": "L1R",
+  "mjUILayerExports": {
+    ".": "L1R",
+    "./live": "L3R"
+  },
+  "sideEffects": ["*.css"],
+  "license": "BUSL-1.1",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "files": [
+    "/dist",
+    "/styles",
+    "README.md"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./live": {
+      "types": "./dist/live/index.d.ts",
+      "default": "./dist/live/index.js"
+    },
+    "./artifacts-react.css": "./styles/artifacts-react.css",
+    "./styles/*": "./styles/*"
+  },
+  "scripts": {
+    "clean": "rimraf dist",
+    "build": "pnpm run clean && tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:types": "tsc --noEmit"
+  },
+  "keywords": [
+    "memberjunction",
+    "react",
+    "artifacts",
+    "docs",
+    "sheets",
+    "slides",
+    "whiteboard",
+    "html-editor",
+    "L1R",
+    "L3R"
+  ],
+  "author": "MemberJunction.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MemberJunction/MJ"
+  },
+  "dependencies": {
+    "@memberjunction/artifacts-core": "6.3.0-edge.7",
+    "@memberjunction/artifacts-runtime": "6.3.0-edge.7",
+    "@memberjunction/core": "6.3.0-edge.7",
+    "@memberjunction/display-core": "6.3.0-edge.7",
+    "@memberjunction/display-react": "6.3.0-edge.7",
+    "@memberjunction/html-editor-core": "6.3.0-edge.7",
+    "@memberjunction/whiteboard-core": "6.3.0-edge.7"
+  },
+  "peerDependencies": {
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "24.10.11",
+    "@types/react": "^19.2.13",
+    "@types/react-dom": "^19.2.3",
+    "axe-core": "4.11.1",
+    "jsdom": "^26.1.0",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "rimraf": "^5.0.10",
+    "typescript": "5.9.3",
+    "vitest": "^4.0.18"
+  }
+}
