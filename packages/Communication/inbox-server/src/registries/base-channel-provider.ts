@@ -45,9 +45,15 @@ import type { InboxPrincipalContext } from './base-agent-extension.js';
 import {
   BuildLocalJsonSourceCapabilities,
   CollectLocalJsonMultiSourceItems,
+  FindMatchingSlackForwardChannel,
+  FindMatchingTeamsForwardChat,
+  ParseCalendarThreadProviderId,
   ParseSafeLocalJsonSyncPolicy,
   ParseSlackThreadProviderId,
   ParseTeamsThreadProviderId,
+  RecipientAddressSetsEqual,
+  ResolveLiveSlackChannelAudience,
+  ResolveLiveTeamsChatAudience,
   type LocalJsonVirtualSourceKind,
 } from './local-json-multisource-helpers.js';
 
@@ -230,6 +236,55 @@ export interface InboxReplyAudience {
 }
 
 /**
+ * Optional explicit channel target when composing a brand-new message (`MessageKind === 'Original'`)
+ * on a multi-source channel driver (e.g. targeting a Fake Slack channel/DM or Fake Teams chat).
+ */
+export type InboxComposeTarget =
+  | { Source: 'Email' }
+  | { Source: 'Slack'; ChannelID: string; ThreadTs?: string | null }
+  | { Source: 'Teams'; ChatID: string };
+
+/** Explicit Calendar RSVP decision for Calendar event threads. */
+export type InboxCalendarRsvpResponse = 'Accept' | 'TentativelyAccept' | 'Decline';
+
+/** Input passed to {@link BaseInboxChannelProvider.RespondToCalendarEvent}. */
+export interface InboxCalendarRsvpInput {
+  ThreadProviderID: string;
+  Response: InboxCalendarRsvpResponse;
+  Comment?: string;
+}
+
+/** Result returned by {@link BaseInboxChannelProvider.RespondToCalendarEvent}. */
+export interface InboxCalendarRsvpResult {
+  Success: boolean;
+  EventID?: string;
+  Response?: InboxCalendarRsvpResponse;
+  ErrorMessage?: string;
+}
+
+/** Live conversation audience resolved by a conversation-shaped channel driver. */
+export interface InboxConversationAudienceResult {
+  Authoritative: boolean;
+  Recipients: InboxRecipient[];
+  ErrorMessage?: string;
+}
+
+/** Pre-queue outbound dispatch validation input. */
+export interface InboxOutboundValidationInput {
+  ThreadProviderID?: string | null;
+  MessageKind: MJInboxMessageEntity['MessageKind'];
+  Recipients: ReadonlyArray<InboxRecipient>;
+  ComposeTarget?: InboxComposeTarget | null;
+  CalendarResponse?: InboxCalendarRsvpResponse | null;
+}
+
+/** Pre-queue outbound dispatch validation result. */
+export interface InboxOutboundValidationResult {
+  Valid: boolean;
+  ErrorMessage?: string;
+}
+
+/**
  * Outbound dispatch request sent by the Server Undo Outbox or compose flow.
  */
 export interface InboxDispatchInput {
@@ -240,6 +295,8 @@ export interface InboxDispatchInput {
   Subject: string;
   BodyPlainText: string;
   BodyHTML?: string | null;
+  ComposeTarget?: InboxComposeTarget | null;
+  CalendarResponse?: InboxCalendarRsvpResponse | null;
 }
 
 /**
@@ -324,6 +381,60 @@ export function DeriveSourceChannelKind(
     default:
       return 'Other';
   }
+}
+
+/**
+ * Infer a virtual source kind from a multi-source `ProviderThreadID` prefix (`slack-`, `teams-`, `cal-`),
+ * or return `null` when no source-specific prefix is present.
+ */
+export function DeriveSourceChannelKindFromProviderThreadId(
+  providerThreadId: string | null | undefined,
+): MJInboxMessageEntity['SourceChannelKind'] | null {
+  if (!providerThreadId) return null;
+  if (providerThreadId.startsWith('slack-')) return 'Slack';
+  if (providerThreadId.startsWith('teams-')) return 'Teams';
+  if (providerThreadId.startsWith('cal-')) return 'Calendar';
+  return null;
+}
+
+/**
+ * Resolve the accurate `SourceChannelKind` for an existing or newly composed thread:
+ * 1. Explicit `ComposeTarget` (for brand-new multi-source compose),
+ * 2. Existing thread messages (preferring non-draft messages),
+ * 3. `ProviderThreadID` prefix (`slack-`, `teams-`, `cal-`),
+ * 4. Existing message `SourceChannelKind` (if any),
+ * 5. Fallback to {@link DeriveSourceChannelKind}(channelType) for brand-new threads.
+ */
+export function ResolveSourceChannelKind(options: {
+  ComposeTarget?: InboxComposeTarget | null;
+  ThreadMessages?: ReadonlyArray<Pick<MJInboxMessageEntity, 'SourceChannelKind' | 'IsDraft'>>;
+  ThreadProviderID?: string | null;
+  MessageSourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'] | null;
+  ChannelType?: Pick<MJInboxChannelTypeEntity, 'DriverClass' | 'Name'> | null;
+}): MJInboxMessageEntity['SourceChannelKind'] {
+  if (options.ComposeTarget) {
+    return options.ComposeTarget.Source;
+  }
+  if (options.ThreadMessages && options.ThreadMessages.length > 0) {
+    const nonDraft = [...options.ThreadMessages].reverse().find((m) => !m.IsDraft && m.SourceChannelKind);
+    if (nonDraft?.SourceChannelKind) {
+      return nonDraft.SourceChannelKind;
+    }
+    const anyMsg = [...options.ThreadMessages].reverse().find((m) => m.SourceChannelKind);
+    if (anyMsg?.SourceChannelKind) {
+      return anyMsg.SourceChannelKind;
+    }
+  }
+  const fromPrefix = DeriveSourceChannelKindFromProviderThreadId(options.ThreadProviderID);
+  if (fromPrefix) {
+    return fromPrefix;
+  }
+  if (options.MessageSourceChannelKind) {
+    return options.MessageSourceChannelKind;
+  }
+  return options.ChannelType
+    ? DeriveSourceChannelKind(options.ChannelType)
+    : DeriveSourceChannelKind({ DriverClass: 'Other', Name: 'Other' });
 }
 
 /**
@@ -458,6 +569,50 @@ export abstract class BaseInboxChannelProvider {
     ctx: InboxChannelProviderContext,
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt>;
+
+  /**
+   * Optional provider-level hook for conversation-shaped channels (e.g. Slack channels, Teams
+   * 1:1/group chats) where EVERY participant in the live conversation sees a post regardless of
+   * who sent the last message. When non-null, `InboxService` uses this live participant set as the
+   * authoritative audience for external classification, `AudienceHash`, acknowledgement, and
+   * governance at both queue time and dispatch time.
+   */
+  public async ResolveConversationReplyAudience(
+    _ctx: InboxChannelProviderContext,
+    _input: {
+      ThreadProviderID?: string | null;
+      MessageKind: MJInboxMessageEntity['MessageKind'];
+      RequestedRecipients?: ReadonlyArray<InboxRecipient>;
+      ComposeTarget?: InboxComposeTarget | null;
+    },
+  ): Promise<InboxConversationAudienceResult | null> {
+    return null;
+  }
+
+  /**
+   * Optional pre-queue outbound validation hook allowing drivers to reject unsupported operations
+   * (e.g. Calendar Forward, Calendar Reply without RSVP, Slack/Teams Forward with no matching target
+   * conversation, or unknown compose targets) cleanly BEFORE queueing into the outbox.
+   */
+  public async ValidateOutboundDispatch(
+    _ctx: InboxChannelProviderContext,
+    _input: InboxOutboundValidationInput,
+  ): Promise<InboxOutboundValidationResult> {
+    return { Valid: true };
+  }
+
+  /**
+   * Optional Calendar RSVP response hook (`Accept`, `TentativelyAccept`, `Decline`).
+   */
+  public async RespondToCalendarEvent(
+    _ctx: InboxChannelProviderContext,
+    _input: InboxCalendarRsvpInput,
+  ): Promise<InboxCalendarRsvpResult> {
+    return {
+      Success: false,
+      ErrorMessage: `Channel driver '${this.DriverClass}' does not support Calendar RSVP responses.`,
+    };
+  }
 
   /**
    * Optional bidirectional state write-back hook (`MarkRead`, `MarkUnread`, `Archive`,
@@ -2416,19 +2571,178 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         EntityName: 'MJ: Inbox Messages',
         Fields: ['ProviderMessageID'],
         ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}'`,
+        IgnoreMaxRows: true,
+        BypassCache: true,
         ResultType: 'simple',
       },
       lookupUser,
     );
+    if (!res.Success) {
+      throw new InboxChannelError(
+        `Failed to load existing Inbox messages for account '${ctx.Account.ID}': ${res.ErrorMessage || 'RunView failed'}`,
+        'Disconnected',
+        'Definite',
+      );
+    }
     const out = new Set<string>();
-    if (res.Success) {
-      for (const row of res.Results) {
-        if (row.ProviderMessageID) {
-          out.add(row.ProviderMessageID);
-        }
+    for (const row of res.Results) {
+      if (row.ProviderMessageID) {
+        out.add(row.ProviderMessageID);
       }
     }
     return out;
+  }
+
+  public override async ResolveConversationReplyAudience(
+    ctx: InboxChannelProviderContext,
+    input: {
+      ThreadProviderID?: string | null;
+      MessageKind: MJInboxMessageEntity['MessageKind'];
+      RequestedRecipients?: ReadonlyArray<InboxRecipient>;
+      ComposeTarget?: InboxComposeTarget | null;
+    },
+  ): Promise<InboxConversationAudienceResult | null> {
+    const target = this.resolveConversationScope(input.ThreadProviderID, input.ComposeTarget, input.MessageKind);
+    if (!target) {
+      return null;
+    }
+
+    const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
+    const state = driver.LoadOrSeedMailbox(mailbox, credentials);
+    const internalDomains = ctx.InternalDomains ?? [];
+    const live =
+      target.Source === 'Slack'
+        ? ResolveLiveSlackChannelAudience(state, target.ConversationID, mailbox, internalDomains)
+        : ResolveLiveTeamsChatAudience(state, target.ConversationID, mailbox, internalDomains);
+
+    if (!live.Found) {
+      return {
+        Authoritative: true,
+        Recipients: [],
+        ErrorMessage: `${target.Source} conversation '${target.ConversationID}' was not found in mailbox '${mailbox}'.`,
+      };
+    }
+    if (live.Recipients.length === 0) {
+      return {
+        Authoritative: true,
+        Recipients: [],
+        ErrorMessage: `${target.Source} conversation '${target.ConversationID}' has no other participants to receive the message.`,
+      };
+    }
+
+    const requested = input.RequestedRecipients ?? [];
+    if (requested.length > 0 && !RecipientAddressSetsEqual(requested, live.Recipients)) {
+      const liveSummary = live.Recipients.map((r) => r.Address).join(', ');
+      return {
+        Authoritative: true,
+        Recipients: live.Recipients,
+        ErrorMessage: `Recipient override does not match the live ${target.Source} conversation audience [${liveSummary}]. Posts to a ${target.Source} conversation are visible to every participant; use Forward to send to a different conversation.`,
+      };
+    }
+
+    return { Authoritative: true, Recipients: live.Recipients };
+  }
+
+  public override async ValidateOutboundDispatch(
+    ctx: InboxChannelProviderContext,
+    input: InboxOutboundValidationInput,
+  ): Promise<InboxOutboundValidationResult> {
+    const hasNonEmailCompose = Boolean(input.ComposeTarget && input.ComposeTarget.Source !== 'Email');
+    const calEventId = input.ThreadProviderID ? ParseCalendarThreadProviderId(input.ThreadProviderID) : null;
+    const slackTarget = input.ThreadProviderID ? ParseSlackThreadProviderId(input.ThreadProviderID) : null;
+    const teamsChatId = input.ThreadProviderID ? ParseTeamsThreadProviderId(input.ThreadProviderID) : null;
+    if (!hasNonEmailCompose && !calEventId && !slackTarget && !teamsChatId) {
+      return { Valid: true };
+    }
+
+    const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
+    const state = driver.LoadOrSeedMailbox(mailbox, credentials);
+
+    if (input.ComposeTarget && input.ComposeTarget.Source !== 'Email') {
+      return this.validateComposeTarget(state, mailbox, input.ComposeTarget);
+    }
+
+    if (input.ThreadProviderID) {
+      if (calEventId) {
+        return this.validateCalendarDispatch(state, mailbox, input.ThreadProviderID, calEventId, input);
+      }
+
+      if (slackTarget) {
+        if (input.MessageKind === 'Forward') {
+          const matched = FindMatchingSlackForwardChannel(state, slackTarget.ChannelID, mailbox, input.Recipients);
+          if (!matched) {
+            const addrList = input.Recipients.map((r) => r.Address).join(', ');
+            return {
+              Valid: false,
+              ErrorMessage: `Cannot forward Slack message: no other Slack channel or DM matches requested recipient(s) [${addrList}] (refusing to post into source channel '${slackTarget.ChannelID}').`,
+            };
+          }
+          return { Valid: true };
+        }
+        const exists = (state.SlackChannels ?? []).some((c) => UUIDsEqual(c.ID, slackTarget.ChannelID));
+        if (!exists) {
+          return {
+            Valid: false,
+            ErrorMessage: `Slack channel '${slackTarget.ChannelID}' was not found in mailbox '${mailbox}'.`,
+          };
+        }
+        return { Valid: true };
+      }
+
+      if (teamsChatId) {
+        if (input.MessageKind === 'Forward') {
+          const matched = FindMatchingTeamsForwardChat(state, teamsChatId, mailbox, input.Recipients);
+          if (!matched) {
+            const addrList = input.Recipients.map((r) => r.Address).join(', ');
+            return {
+              Valid: false,
+              ErrorMessage: `Cannot forward Teams message: no other Teams chat matches requested recipient(s) [${addrList}] (refusing to post into source chat '${teamsChatId}').`,
+            };
+          }
+          return { Valid: true };
+        }
+        const exists = (state.TeamsChats ?? []).some((c) => UUIDsEqual(c.ID, teamsChatId));
+        if (!exists) {
+          return {
+            Valid: false,
+            ErrorMessage: `Teams chat '${teamsChatId}' was not found in mailbox '${mailbox}'.`,
+          };
+        }
+        return { Valid: true };
+      }
+    }
+
+    return { Valid: true };
+  }
+
+  public override async RespondToCalendarEvent(
+    ctx: InboxChannelProviderContext,
+    input: InboxCalendarRsvpInput,
+  ): Promise<InboxCalendarRsvpResult> {
+    const eventId = ParseCalendarThreadProviderId(input.ThreadProviderID);
+    if (!eventId) {
+      return {
+        Success: false,
+        ErrorMessage: `Thread '${input.ThreadProviderID}' is not a Calendar event thread.`,
+      };
+    }
+    const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
+    const res = await driver.RespondToCalendarEvent(
+      {
+        Identifier: mailbox,
+        EventID: eventId,
+        Response: input.Response,
+        Comment: input.Comment,
+        SendResponse: true,
+      },
+      credentials,
+    );
+    return {
+      Success: res.Success,
+      EventID: eventId,
+      Response: input.Response,
+      ErrorMessage: res.ErrorMessage,
+    };
   }
 
   public async DispatchMessage(
@@ -2438,50 +2752,315 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
 
     if (input.ThreadProviderID) {
+      const calEventId = ParseCalendarThreadProviderId(input.ThreadProviderID);
+      if (calEventId) {
+        return this.dispatchCalendarMessage(driver, credentials, mailbox, input.ThreadProviderID, calEventId, input);
+      }
       const slackTarget = ParseSlackThreadProviderId(input.ThreadProviderID);
       if (slackTarget) {
-        const posted = driver.PostSlackMessage(
-          {
-            Identifier: mailbox,
-            ChannelID: slackTarget.ChannelID,
-            ThreadTs: slackTarget.ThreadTs,
-            SenderEmail: mailbox,
-            SenderName: ctx.Principal.ContextUser.Name || mailbox,
-            Body: input.BodyPlainText,
-          },
-          credentials,
-        );
-        return {
-          ProviderMessageID: `slack-${posted.ID}`,
-          ProviderThreadID: input.ThreadProviderID,
-          SentAt: posted.CreatedAt,
-        };
+        return this.dispatchSlackMessage(ctx, driver, credentials, mailbox, slackTarget.ChannelID, slackTarget.ThreadTs, input);
       }
       const teamsChatId = ParseTeamsThreadProviderId(input.ThreadProviderID);
       if (teamsChatId) {
-        const replyMsgId = input.ReplyToProviderMessageID?.startsWith('teams-')
-          ? input.ReplyToProviderMessageID.slice('teams-'.length)
-          : null;
-        const posted = driver.PostTeamsMessage(
-          {
-            Identifier: mailbox,
-            ChatID: teamsChatId,
-            ReplyToMessageID: replyMsgId,
-            SenderEmail: mailbox,
-            SenderName: ctx.Principal.ContextUser.Name || mailbox,
-            Body: input.BodyPlainText,
-            BodyHTML: input.BodyHTML ?? undefined,
-          },
-          credentials,
-        );
-        return {
-          ProviderMessageID: `teams-${posted.ID}`,
-          ProviderThreadID: input.ThreadProviderID,
-          SentAt: posted.CreatedAt,
-        };
+        return this.dispatchTeamsMessage(ctx, driver, credentials, mailbox, teamsChatId, input);
       }
     }
 
+    if (input.ComposeTarget?.Source === 'Slack') {
+      return this.dispatchSlackMessage(
+        ctx,
+        driver,
+        credentials,
+        mailbox,
+        input.ComposeTarget.ChannelID.trim(),
+        input.ComposeTarget.ThreadTs?.trim() || null,
+        input,
+      );
+    }
+    if (input.ComposeTarget?.Source === 'Teams') {
+      return this.dispatchTeamsMessage(
+        ctx,
+        driver,
+        credentials,
+        mailbox,
+        input.ComposeTarget.ChatID.trim(),
+        input,
+      );
+    }
+
+    return this.dispatchEmailMessage(driver, credentials, mailbox, input);
+  }
+
+  private resolveConversationScope(
+    threadProviderId: string | null | undefined,
+    composeTarget: InboxComposeTarget | null | undefined,
+    messageKind: MJInboxMessageEntity['MessageKind'],
+  ): { Source: 'Slack' | 'Teams'; ConversationID: string } | null {
+    if (composeTarget?.Source === 'Slack') {
+      return { Source: 'Slack', ConversationID: composeTarget.ChannelID.trim() };
+    }
+    if (composeTarget?.Source === 'Teams') {
+      return { Source: 'Teams', ConversationID: composeTarget.ChatID.trim() };
+    }
+    if (messageKind === 'Forward' || !threadProviderId) {
+      return null;
+    }
+    const slack = ParseSlackThreadProviderId(threadProviderId);
+    if (slack) {
+      return { Source: 'Slack', ConversationID: slack.ChannelID };
+    }
+    const teamsChatId = ParseTeamsThreadProviderId(threadProviderId);
+    if (teamsChatId) {
+      return { Source: 'Teams', ConversationID: teamsChatId };
+    }
+    return null;
+  }
+
+  private validateComposeTarget(
+    state: ReturnType<LocalJsonCommunicationProvider['LoadOrSeedMailbox']>,
+    mailbox: string,
+    target: Exclude<InboxComposeTarget, { Source: 'Email' }>,
+  ): InboxOutboundValidationResult {
+    if (target.Source === 'Slack') {
+      const channelId = target.ChannelID?.trim();
+      if (!channelId) {
+        return { Valid: false, ErrorMessage: 'Slack compose requires a non-empty ChannelID.' };
+      }
+      const exists = (state.SlackChannels ?? []).some((c) => UUIDsEqual(c.ID, channelId));
+      if (!exists) {
+        return { Valid: false, ErrorMessage: `Slack channel '${channelId}' was not found in mailbox '${mailbox}'.` };
+      }
+      return { Valid: true };
+    }
+    const chatId = target.ChatID?.trim();
+    if (!chatId) {
+      return { Valid: false, ErrorMessage: 'Teams compose requires a non-empty ChatID.' };
+    }
+    const exists = (state.TeamsChats ?? []).some((c) => UUIDsEqual(c.ID, chatId));
+    if (!exists) {
+      return { Valid: false, ErrorMessage: `Teams chat '${chatId}' was not found in mailbox '${mailbox}'.` };
+    }
+    return { Valid: true };
+  }
+
+  private validateCalendarDispatch(
+    state: ReturnType<LocalJsonCommunicationProvider['LoadOrSeedMailbox']>,
+    mailbox: string,
+    threadProviderId: string,
+    eventId: string,
+    input: InboxOutboundValidationInput,
+  ): InboxOutboundValidationResult {
+    const exists = state.Events.some((e) => UUIDsEqual(e.ID, eventId));
+    if (!exists) {
+      return {
+        Valid: false,
+        ErrorMessage: `Calendar event '${eventId}' was not found in mailbox '${mailbox}'.`,
+      };
+    }
+    if (input.MessageKind === 'Forward') {
+      return {
+        Valid: false,
+        ErrorMessage: `Calendar event thread '${threadProviderId}' does not support Forward; compose a new Email message or use Calendar RSVP instead.`,
+      };
+    }
+    if (!input.CalendarResponse) {
+      return {
+        Valid: false,
+        ErrorMessage: `Calendar event thread '${threadProviderId}' requires an explicit CalendarResponse ('Accept' | 'TentativelyAccept' | 'Decline') or RespondToCalendarThread().`,
+      };
+    }
+    return { Valid: true };
+  }
+
+  private async dispatchCalendarMessage(
+    driver: LocalJsonCommunicationProvider,
+    credentials: LocalJsonCommunicationCredentials,
+    mailbox: string,
+    threadProviderId: string,
+    eventId: string,
+    input: InboxDispatchInput,
+  ): Promise<InboxDispatchReceipt> {
+    if (input.MessageKind === 'Forward') {
+      throw new InboxChannelError(
+        `Calendar event thread '${threadProviderId}' does not support Forward.`,
+        'Disconnected',
+        'Definite',
+      );
+    }
+    if (!input.CalendarResponse) {
+      throw new InboxChannelError(
+        `Calendar event thread '${threadProviderId}' requires an explicit CalendarResponse ('Accept' | 'TentativelyAccept' | 'Decline').`,
+        'Disconnected',
+        'Definite',
+      );
+    }
+    const res = await driver.RespondToCalendarEvent(
+      {
+        Identifier: mailbox,
+        EventID: eventId,
+        Response: input.CalendarResponse,
+        Comment: input.BodyPlainText,
+        SendResponse: true,
+      },
+      credentials,
+    );
+    if (!res.Success) {
+      const errMsg = res.ErrorMessage || `Calendar RSVP failed for event '${eventId}'.`;
+      throw new InboxChannelError(errMsg, 'Disconnected', ClassifyProviderFailureKind(errMsg));
+    }
+    return {
+      ProviderMessageID: `cal-rsvp-${eventId}-${randomUUID()}`,
+      ProviderThreadID: threadProviderId,
+      SentAt: new Date().toISOString(),
+    };
+  }
+
+  private dispatchSlackMessage(
+    ctx: InboxChannelProviderContext,
+    driver: LocalJsonCommunicationProvider,
+    credentials: LocalJsonCommunicationCredentials,
+    mailbox: string,
+    channelId: string,
+    threadTs: string | null,
+    input: InboxDispatchInput,
+  ): InboxDispatchReceipt {
+    const state = driver.LoadOrSeedMailbox(mailbox, credentials);
+    if (input.MessageKind === 'Forward') {
+      const targetChannel = FindMatchingSlackForwardChannel(state, channelId, mailbox, input.Recipients);
+      if (!targetChannel) {
+        const addrList = input.Recipients.map((r) => r.Address).join(', ');
+        throw new InboxChannelError(
+          `Cannot forward Slack message: no other Slack channel or DM matches requested recipient(s) [${addrList}] (refusing to post into source channel '${channelId}').`,
+          'Disconnected',
+          'Definite',
+        );
+      }
+      const posted = driver.PostSlackMessage(
+        {
+          Identifier: mailbox,
+          ChannelID: targetChannel.ID,
+          ThreadTs: null,
+          SenderEmail: mailbox,
+          SenderName: ctx.Principal.ContextUser.Name || mailbox,
+          Body: input.BodyPlainText,
+        },
+        credentials,
+      );
+      return {
+        ProviderMessageID: `slack-${posted.ID}`,
+        ProviderThreadID: `slack-${targetChannel.ID}`,
+        SentAt: posted.CreatedAt,
+      };
+    }
+
+    const live = ResolveLiveSlackChannelAudience(state, channelId, mailbox, ctx.InternalDomains ?? []);
+    if (!live.Found) {
+      throw new InboxChannelError(`Slack channel '${channelId}' was not found in mailbox '${mailbox}'.`, 'Disconnected', 'Definite');
+    }
+    if (input.Recipients.length > 0 && !RecipientAddressSetsEqual(input.Recipients, live.Recipients)) {
+      throw new InboxChannelError(
+        `Slack post blocked: recipients do not match the live participants of channel '${channelId}'.`,
+        'Disconnected',
+        'Definite',
+      );
+    }
+
+    const posted = driver.PostSlackMessage(
+      {
+        Identifier: mailbox,
+        ChannelID: channelId,
+        ThreadTs: threadTs,
+        SenderEmail: mailbox,
+        SenderName: ctx.Principal.ContextUser.Name || mailbox,
+        Body: input.BodyPlainText,
+      },
+      credentials,
+    );
+    return {
+      ProviderMessageID: `slack-${posted.ID}`,
+      ProviderThreadID: threadTs ? `slack-${channelId}::${threadTs}` : `slack-${channelId}`,
+      SentAt: posted.CreatedAt,
+    };
+  }
+
+  private dispatchTeamsMessage(
+    ctx: InboxChannelProviderContext,
+    driver: LocalJsonCommunicationProvider,
+    credentials: LocalJsonCommunicationCredentials,
+    mailbox: string,
+    chatId: string,
+    input: InboxDispatchInput,
+  ): InboxDispatchReceipt {
+    const state = driver.LoadOrSeedMailbox(mailbox, credentials);
+    if (input.MessageKind === 'Forward') {
+      const targetChat = FindMatchingTeamsForwardChat(state, chatId, mailbox, input.Recipients);
+      if (!targetChat) {
+        const addrList = input.Recipients.map((r) => r.Address).join(', ');
+        throw new InboxChannelError(
+          `Cannot forward Teams message: no other Teams chat matches requested recipient(s) [${addrList}] (refusing to post into source chat '${chatId}').`,
+          'Disconnected',
+          'Definite',
+        );
+      }
+      const posted = driver.PostTeamsMessage(
+        {
+          Identifier: mailbox,
+          ChatID: targetChat.ID,
+          ReplyToMessageID: null,
+          SenderEmail: mailbox,
+          SenderName: ctx.Principal.ContextUser.Name || mailbox,
+          Body: input.BodyPlainText,
+          BodyHTML: input.BodyHTML ?? undefined,
+        },
+        credentials,
+      );
+      return {
+        ProviderMessageID: `teams-${posted.ID}`,
+        ProviderThreadID: `teams-${targetChat.ID}`,
+        SentAt: posted.CreatedAt,
+      };
+    }
+
+    const live = ResolveLiveTeamsChatAudience(state, chatId, mailbox, ctx.InternalDomains ?? []);
+    if (!live.Found) {
+      throw new InboxChannelError(`Teams chat '${chatId}' was not found in mailbox '${mailbox}'.`, 'Disconnected', 'Definite');
+    }
+    if (input.Recipients.length > 0 && !RecipientAddressSetsEqual(input.Recipients, live.Recipients)) {
+      throw new InboxChannelError(
+        `Teams post blocked: recipients do not match the live participants of chat '${chatId}'.`,
+        'Disconnected',
+        'Definite',
+      );
+    }
+
+    const replyMsgId = input.ReplyToProviderMessageID?.startsWith('teams-')
+      ? input.ReplyToProviderMessageID.slice('teams-'.length)
+      : null;
+    const posted = driver.PostTeamsMessage(
+      {
+        Identifier: mailbox,
+        ChatID: chatId,
+        ReplyToMessageID: replyMsgId,
+        SenderEmail: mailbox,
+        SenderName: ctx.Principal.ContextUser.Name || mailbox,
+        Body: input.BodyPlainText,
+        BodyHTML: input.BodyHTML ?? undefined,
+      },
+      credentials,
+    );
+    return {
+      ProviderMessageID: `teams-${posted.ID}`,
+      ProviderThreadID: `teams-${chatId}`,
+      SentAt: posted.CreatedAt,
+    };
+  }
+
+  private async dispatchEmailMessage(
+    driver: LocalJsonCommunicationProvider,
+    credentials: LocalJsonCommunicationCredentials,
+    mailbox: string,
+    input: InboxDispatchInput,
+  ): Promise<InboxDispatchReceipt> {
     const before = driver.LoadOrSeedMailbox(mailbox, credentials);
     const priorIds = new Set(before.Messages.map((m) => m.ID));
 
@@ -2559,23 +3138,49 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         {
           Identifier: mailbox,
           ChannelID: parsed.ChannelID,
+          ThreadTs: parsed.ThreadTs,
           LastReadTs: input.CursorTimestamp ?? undefined,
           IsRead: input.Action === 'MarkRead',
         },
         credentials,
       );
-      return { Success: res.Success, PropagatedToSource: true, UpdatedCount: res.UpdatedCount };
+      return {
+        Success: res.Success,
+        PropagatedToSource: res.Success && res.UpdatedCount > 0,
+        UpdatedCount: res.UpdatedCount,
+      };
     }
     if (input.Action === 'Archive' || input.Action === 'Reopen') {
       const res = driver.ArchiveSlackChannel(
         {
           Identifier: mailbox,
           ChannelID: parsed.ChannelID,
+          ThreadTs: parsed.ThreadTs,
           IsArchived: input.Action === 'Archive',
         },
         credentials,
       );
-      return { Success: res.Success, PropagatedToSource: true, UpdatedCount: res.UpdatedCount };
+      return {
+        Success: res.Success,
+        PropagatedToSource: res.Success && res.UpdatedCount > 0,
+        UpdatedCount: res.UpdatedCount,
+      };
+    }
+    if (input.Action === 'Snooze') {
+      const res = driver.SnoozeSlackChannel(
+        {
+          Identifier: mailbox,
+          ChannelID: parsed.ChannelID,
+          ThreadTs: parsed.ThreadTs,
+          SnoozedUntil: input.SnoozedUntil?.toISOString() ?? null,
+        },
+        credentials,
+      );
+      return {
+        Success: res.Success,
+        PropagatedToSource: res.Success && res.UpdatedCount > 0,
+        UpdatedCount: res.UpdatedCount,
+      };
     }
     return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
   }
@@ -2601,7 +3206,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         },
         credentials,
       );
-      return { Success: res.Success, PropagatedToSource: true, UpdatedCount: res.UpdatedCount };
+      return { Success: res.Success, PropagatedToSource: res.Success && res.UpdatedCount > 0, UpdatedCount: res.UpdatedCount };
     }
     if (input.Action === 'Archive' || input.Action === 'Reopen') {
       const res = driver.ArchiveTeamsChat(
@@ -2612,7 +3217,18 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
         },
         credentials,
       );
-      return { Success: res.Success, PropagatedToSource: true, UpdatedCount: res.UpdatedCount };
+      return { Success: res.Success, PropagatedToSource: res.Success && res.UpdatedCount > 0, UpdatedCount: res.UpdatedCount };
+    }
+    if (input.Action === 'Snooze') {
+      const res = driver.SnoozeTeamsChat(
+        {
+          Identifier: mailbox,
+          ChatID: chatId,
+          SnoozedUntil: input.SnoozedUntil?.toISOString() ?? null,
+        },
+        credentials,
+      );
+      return { Success: res.Success, PropagatedToSource: res.Success && res.UpdatedCount > 0, UpdatedCount: res.UpdatedCount };
     }
     return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
   }
@@ -2627,16 +3243,42 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     if (eventIds.length === 0) {
       return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
     }
+    const patch = this.buildCalendarActionPatch(input);
+    if (!patch) {
+      return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
     const res = driver.MarkCalendarEventState(
       {
         Identifier: mailbox,
         EventIDs: eventIds,
-        IsRead: input.Action === 'MarkRead' ? true : input.Action === 'MarkUnread' ? false : undefined,
-        IsArchived: input.Action === 'Archive' ? true : input.Action === 'Reopen' ? false : undefined,
+        ...patch,
       },
       credentials,
     );
-    return { Success: res.Success, PropagatedToSource: true, UpdatedCount: res.UpdatedCount };
+    return {
+      Success: res.Success,
+      PropagatedToSource: res.Success && res.UpdatedCount > 0,
+      UpdatedCount: res.UpdatedCount,
+    };
+  }
+
+  private buildCalendarActionPatch(
+    input: InboxChannelActionInput,
+  ): { IsRead?: boolean; IsArchived?: boolean; SnoozedUntil?: string | null } | null {
+    switch (input.Action) {
+      case 'MarkRead':
+        return { IsRead: true };
+      case 'MarkUnread':
+        return { IsRead: false };
+      case 'Archive':
+        return { IsArchived: true, SnoozedUntil: null };
+      case 'Reopen':
+        return { IsArchived: false, SnoozedUntil: null };
+      case 'Snooze':
+        return { IsArchived: false, SnoozedUntil: input.SnoozedUntil?.toISOString() ?? null };
+      default:
+        return null;
+    }
   }
 
   private async applyEmailAction(
@@ -2654,28 +3296,84 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
       case 'MarkRead':
       case 'MarkUnread': {
         const res = await driver.MarkAsRead({ MessageIDs: ids, IsRead: input.Action === 'MarkRead', ContextData: contextData }, credentials);
-        return { Success: res.Success, PropagatedToSource: res.Success, UpdatedCount: res.UpdatedCount, ErrorMessage: res.ErrorMessage };
+        return { Success: res.Success, PropagatedToSource: res.Success && (res.UpdatedCount ?? 0) > 0, UpdatedCount: res.UpdatedCount, ErrorMessage: res.ErrorMessage };
       }
       case 'Archive': {
         const res = await driver.ArchiveMessage({ MessageIDs: ids, ContextData: contextData }, credentials);
-        return { Success: res.Success, PropagatedToSource: res.Success, UpdatedCount: res.ArchivedCount, ErrorMessage: res.ErrorMessage };
+        if (res.Success) {
+          driver.SnoozeMessages({ MessageIDs: ids, SnoozedUntil: null, ContextData: contextData }, credentials);
+        }
+        return { Success: res.Success, PropagatedToSource: res.Success && (res.ArchivedCount ?? 0) > 0, UpdatedCount: res.ArchivedCount, ErrorMessage: res.ErrorMessage };
       }
       case 'Reopen': {
-        const res = await driver.MoveMessage({ MessageIDs: ids, DestinationFolderID: 'Inbox', ContextData: contextData }, credentials);
-        return { Success: res.Success, PropagatedToSource: res.Success, UpdatedCount: res.MovedCount, ErrorMessage: res.ErrorMessage };
+        return this.reopenEmailMessages(driver, credentials, mailbox, ids, contextData);
       }
       case 'Snooze': {
         const res = driver.SnoozeMessages({ MessageIDs: ids, SnoozedUntil: input.SnoozedUntil?.toISOString() ?? null, ContextData: contextData }, credentials);
-        return { Success: res.Success, PropagatedToSource: res.Success, UpdatedCount: res.UpdatedCount };
+        return { Success: res.Success, PropagatedToSource: res.Success && res.UpdatedCount > 0, UpdatedCount: res.UpdatedCount };
       }
       case 'Star':
       case 'Unstar': {
         const res = driver.SetMessageStarred({ MessageIDs: ids, IsStarred: input.Action === 'Star', ContextData: contextData }, credentials);
-        return { Success: res.Success, PropagatedToSource: res.Success, UpdatedCount: res.UpdatedCount };
+        return { Success: res.Success, PropagatedToSource: res.Success && res.UpdatedCount > 0, UpdatedCount: res.UpdatedCount };
       }
       default:
         return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
     }
+  }
+
+  private async reopenEmailMessages(
+    driver: LocalJsonCommunicationProvider,
+    credentials: LocalJsonCommunicationCredentials,
+    mailbox: string,
+    ids: ReadonlyArray<string>,
+    contextData: { Email: string },
+  ): Promise<InboxChannelActionResult> {
+    const state = driver.LoadOrSeedMailbox(mailbox, credentials);
+    const idSet = new UUIDSet(ids);
+    const inboundIds: string[] = [];
+    const outboundIds: string[] = [];
+    for (const msg of state.Messages) {
+      if (!idSet.Has(msg.ID)) continue;
+      if (msg.Direction === 'Outbound') {
+        outboundIds.push(msg.ID);
+      } else {
+        inboundIds.push(msg.ID);
+      }
+    }
+
+    let movedCount = 0;
+    if (inboundIds.length > 0) {
+      const inRes = await driver.MoveMessage(
+        { MessageIDs: inboundIds, DestinationFolderID: 'Inbox', ContextData: contextData },
+        credentials,
+      );
+      if (!inRes.Success) {
+        return { Success: false, PropagatedToSource: false, UpdatedCount: movedCount, ErrorMessage: inRes.ErrorMessage };
+      }
+      movedCount += inRes.MovedCount ?? 0;
+    }
+    if (outboundIds.length > 0) {
+      const outRes = await driver.MoveMessage(
+        { MessageIDs: outboundIds, DestinationFolderID: 'Sent', ContextData: contextData },
+        credentials,
+      );
+      if (!outRes.Success) {
+        return { Success: false, PropagatedToSource: false, UpdatedCount: movedCount, ErrorMessage: outRes.ErrorMessage };
+      }
+      movedCount += outRes.MovedCount ?? 0;
+    }
+
+    const snoozeCleared = driver.SnoozeMessages(
+      { MessageIDs: [...inboundIds, ...outboundIds], SnoozedUntil: null, ContextData: contextData },
+      credentials,
+    );
+    const updatedCount = Math.max(movedCount, snoozeCleared.UpdatedCount);
+    return {
+      Success: true,
+      PropagatedToSource: updatedCount > 0,
+      UpdatedCount: updatedCount,
+    };
   }
 }
 

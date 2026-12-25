@@ -137,6 +137,7 @@ export interface LocalJsonStoredEventAttendee {
     Name?: string;
     Required: boolean;
     Response: 'None' | 'Accepted' | 'Tentative' | 'Declined';
+    ResponseComment?: string;
 }
 
 export interface LocalJsonStoredEvent {
@@ -159,6 +160,7 @@ export interface LocalJsonStoredEvent {
     ConflictsWithEventIDs?: string[];
     IsRead?: boolean;
     IsArchived?: boolean;
+    SnoozedUntil?: string | null;
 }
 
 export interface LocalJsonMailboxState {
@@ -1741,11 +1743,15 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             );
             if (attendee) {
                 attendee.Response = mappedResponse;
+                if (params.Comment !== undefined) {
+                    attendee.ResponseComment = params.Comment;
+                }
             } else {
                 existing.Attendees.push({
                     Email: mailbox,
                     Required: true,
                     Response: mappedResponse,
+                    ...(params.Comment !== undefined ? { ResponseComment: params.Comment } : {}),
                 });
             }
             if (mappedResponse === 'Declined') {
@@ -2212,11 +2218,24 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
         return { Success: true, UpdatedCount: updatedCount };
     }
 
-    /** Update read/archive overlay state on one or more Calendar events. */
+    /** Update read, archive, or snooze overlay state on one or more Calendar events. */
     public MarkCalendarEventState(
-        params: { Identifier: string; EventIDs: ReadonlyArray<string>; IsRead?: boolean; IsArchived?: boolean },
+        params: {
+            Identifier: string;
+            EventIDs: ReadonlyArray<string>;
+            IsRead?: boolean;
+            IsArchived?: boolean;
+            SnoozedUntil?: string | null;
+        },
         credentials?: ProviderCredentialsBase
     ): { Success: boolean; UpdatedCount: number } {
+        const hasMutation =
+            params.IsRead !== undefined ||
+            params.IsArchived !== undefined ||
+            params.SnoozedUntil !== undefined;
+        if (!hasMutation) {
+            return { Success: true, UpdatedCount: 0 };
+        }
         const mailbox = this.resolveMailboxIdentifier(params.Identifier);
         const state = this.LoadOrSeedMailbox(mailbox, credentials);
         const ids = new UUIDSet(params.EventIDs);
@@ -2225,6 +2244,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             if (ids.Has(evt.ID)) {
                 if (params.IsRead !== undefined) evt.IsRead = params.IsRead;
                 if (params.IsArchived !== undefined) evt.IsArchived = params.IsArchived;
+                if (params.SnoozedUntil !== undefined) evt.SnoozedUntil = params.SnoozedUntil;
                 updatedCount++;
             }
         }
@@ -2297,54 +2317,126 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
         return created;
     }
 
-    /** Advance or rewind a Fake Slack channel's `LastReadTs` cursor and update message read state. */
+    /**
+     * Advance or rewind a Fake Slack channel's `LastReadTs` cursor (channel-level) or update
+     * read state for a single Slack thread when `ThreadTs` is provided without touching sibling
+     * threads or channel-level cursor state.
+     */
     public MarkSlackChannelRead(
-        params: { Identifier: string; ChannelID: string; LastReadTs?: string; IsRead?: boolean },
+        params: {
+            Identifier: string;
+            ChannelID: string;
+            ThreadTs?: string | null;
+            LastReadTs?: string;
+            IsRead?: boolean;
+        },
         credentials?: ProviderCredentialsBase
     ): { Success: boolean; UpdatedCount: number; LastReadTs: string | null } {
         const mailbox = this.resolveMailboxIdentifier(params.Identifier);
         const state = this.LoadOrSeedMailbox(mailbox, credentials);
         const isRead = params.IsRead !== false;
-        const channelMsgs = (state.SlackMessages ?? []).filter((m) => m.ChannelID === params.ChannelID);
+        const threadTs = params.ThreadTs?.trim() || null;
+        const targetMsgs = this.selectSlackScopeMessages(state.SlackMessages ?? [], params.ChannelID, threadTs);
         const latestTs =
             params.LastReadTs ??
-            (channelMsgs.length > 0 ? channelMsgs[channelMsgs.length - 1].Ts : null);
+            (targetMsgs.length > 0 ? targetMsgs[targetMsgs.length - 1].Ts : null);
 
         const channel = (state.SlackChannels ?? []).find((c) => UUIDsEqual(c.ID, params.ChannelID));
-        if (channel) {
+        // Only update channel-level LastReadTs when acting on the channel-level thread (no ThreadTs).
+        if (channel && !threadTs) {
             channel.LastReadTs = isRead ? latestTs : null;
         }
         let updatedCount = 0;
-        for (const msg of channelMsgs) {
+        for (const msg of targetMsgs) {
             if (!isRead || !latestTs || msg.Ts <= latestTs) {
                 msg.IsRead = isRead;
                 updatedCount++;
             }
         }
-        this.SaveMailbox(state, credentials);
-        return { Success: true, UpdatedCount: updatedCount, LastReadTs: channel?.LastReadTs ?? latestTs };
+        if (updatedCount > 0 || (channel && !threadTs)) {
+            this.SaveMailbox(state, credentials);
+        }
+        return {
+            Success: true,
+            UpdatedCount: updatedCount,
+            LastReadTs: threadTs ? latestTs : (channel?.LastReadTs ?? latestTs),
+        };
     }
 
-    /** Archive or reopen a Fake Slack channel and its messages. */
+    /**
+     * Archive or reopen a Fake Slack thread (when `ThreadTs` is provided) or channel-level stream
+     * (when `ThreadTs` is omitted/null) without affecting sibling threads in the same channel.
+     */
     public ArchiveSlackChannel(
-        params: { Identifier: string; ChannelID: string; IsArchived: boolean },
+        params: { Identifier: string; ChannelID: string; ThreadTs?: string | null; IsArchived: boolean },
         credentials?: ProviderCredentialsBase
     ): { Success: boolean; UpdatedCount: number } {
         const mailbox = this.resolveMailboxIdentifier(params.Identifier);
         const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        const threadTs = params.ThreadTs?.trim() || null;
         const channel = (state.SlackChannels ?? []).find((c) => UUIDsEqual(c.ID, params.ChannelID));
-        if (channel) {
+        if (channel && !threadTs) {
             channel.IsArchived = params.IsArchived;
+            channel.SnoozedUntil = null;
         }
+        const targetMsgs = this.selectSlackScopeMessages(state.SlackMessages ?? [], params.ChannelID, threadTs);
         let updatedCount = 0;
-        for (const msg of state.SlackMessages ?? []) {
-            if (msg.ChannelID === params.ChannelID) {
-                msg.IsArchived = params.IsArchived;
-                updatedCount++;
+        for (const msg of targetMsgs) {
+            msg.IsArchived = params.IsArchived;
+            msg.SnoozedUntil = null;
+            updatedCount++;
+        }
+        if (updatedCount > 0 || (channel && !threadTs)) {
+            this.SaveMailbox(state, credentials);
+        }
+        return { Success: true, UpdatedCount: updatedCount };
+    }
+
+    /**
+     * Set or clear `SnoozedUntil` on a Fake Slack thread (when `ThreadTs` is provided) or
+     * channel-level stream (when `ThreadTs` is omitted/null).
+     */
+    public SnoozeSlackChannel(
+        params: { Identifier: string; ChannelID: string; ThreadTs?: string | null; SnoozedUntil: string | null },
+        credentials?: ProviderCredentialsBase
+    ): { Success: boolean; UpdatedCount: number } {
+        const mailbox = this.resolveMailboxIdentifier(params.Identifier);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        const threadTs = params.ThreadTs?.trim() || null;
+        const channel = (state.SlackChannels ?? []).find((c) => UUIDsEqual(c.ID, params.ChannelID));
+        if (channel && !threadTs) {
+            channel.SnoozedUntil = params.SnoozedUntil;
+            if (params.SnoozedUntil !== null) {
+                channel.IsArchived = false;
             }
         }
-        this.SaveMailbox(state, credentials);
+        const targetMsgs = this.selectSlackScopeMessages(state.SlackMessages ?? [], params.ChannelID, threadTs);
+        let updatedCount = 0;
+        for (const msg of targetMsgs) {
+            msg.SnoozedUntil = params.SnoozedUntil;
+            if (params.SnoozedUntil !== null) {
+                msg.IsArchived = false;
+            }
+            updatedCount++;
+        }
+        if (updatedCount > 0 || (channel && !threadTs)) {
+            this.SaveMailbox(state, credentials);
+        }
         return { Success: true, UpdatedCount: updatedCount };
+    }
+
+    private selectSlackScopeMessages(
+        messages: ReadonlyArray<LocalJsonStoredSlackMessage>,
+        channelId: string,
+        threadTs: string | null
+    ): LocalJsonStoredSlackMessage[] {
+        return messages.filter((msg) => {
+            if (msg.ChannelID !== channelId) return false;
+            if (threadTs) {
+                return msg.ThreadTs === threadTs;
+            }
+            return !msg.ThreadTs;
+        });
     }
 
     /** Return all Fake Teams 1:1 and group chats from a multi-source mailbox bundle. */
@@ -2443,15 +2535,49 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
         const chat = (state.TeamsChats ?? []).find((c) => UUIDsEqual(c.ID, params.ChatID));
         if (chat) {
             chat.IsArchived = params.IsArchived;
+            chat.SnoozedUntil = null;
         }
         let updatedCount = 0;
         for (const msg of state.TeamsMessages ?? []) {
             if (msg.ChatID === params.ChatID) {
                 msg.IsArchived = params.IsArchived;
+                msg.SnoozedUntil = null;
                 updatedCount++;
             }
         }
-        this.SaveMailbox(state, credentials);
+        if (updatedCount > 0 || chat) {
+            this.SaveMailbox(state, credentials);
+        }
+        return { Success: true, UpdatedCount: updatedCount };
+    }
+
+    /** Set or clear `SnoozedUntil` on a Fake Teams chat and its messages. */
+    public SnoozeTeamsChat(
+        params: { Identifier: string; ChatID: string; SnoozedUntil: string | null },
+        credentials?: ProviderCredentialsBase
+    ): { Success: boolean; UpdatedCount: number } {
+        const mailbox = this.resolveMailboxIdentifier(params.Identifier);
+        const state = this.LoadOrSeedMailbox(mailbox, credentials);
+        const chat = (state.TeamsChats ?? []).find((c) => UUIDsEqual(c.ID, params.ChatID));
+        if (chat) {
+            chat.SnoozedUntil = params.SnoozedUntil;
+            if (params.SnoozedUntil !== null) {
+                chat.IsArchived = false;
+            }
+        }
+        let updatedCount = 0;
+        for (const msg of state.TeamsMessages ?? []) {
+            if (msg.ChatID === params.ChatID) {
+                msg.SnoozedUntil = params.SnoozedUntil;
+                if (params.SnoozedUntil !== null) {
+                    msg.IsArchived = false;
+                }
+                updatedCount++;
+            }
+        }
+        if (updatedCount > 0 || chat) {
+            this.SaveMailbox(state, credentials);
+        }
         return { Success: true, UpdatedCount: updatedCount };
     }
 }

@@ -39,6 +39,7 @@ export interface LocalJsonStoredSlackChannel {
     Participants: LocalJsonParticipant[];
     LastReadTs?: string | null;
     IsArchived?: boolean;
+    SnoozedUntil?: string | null;
 }
 
 /** Fake Slack message inside a multi-source JSON fixture bundle. */
@@ -55,6 +56,7 @@ export interface LocalJsonStoredSlackMessage {
     CreatedAt: string;
     IsRead?: boolean;
     IsArchived?: boolean;
+    SnoozedUntil?: string | null;
 }
 
 /** Fake Teams 1:1 or group chat inside a multi-source JSON fixture bundle. */
@@ -65,6 +67,7 @@ export interface LocalJsonStoredTeamsChat {
     Participants: LocalJsonParticipant[];
     LastReadAt?: string | null;
     IsArchived?: boolean;
+    SnoozedUntil?: string | null;
 }
 
 /** Fake Teams message inside a multi-source JSON fixture bundle. */
@@ -79,6 +82,7 @@ export interface LocalJsonStoredTeamsMessage {
     CreatedAt: string;
     IsRead?: boolean;
     IsArchived?: boolean;
+    SnoozedUntil?: string | null;
 }
 
 /** Bundle of multi-source items accepted by {@link AppendLocalJsonItems} and chunk/NDJSON readers. */

@@ -73,10 +73,16 @@ describe('Unified Inbox v3 — Deterministic Integration Test World & Live DB Su
         assert.ok(countSeededUnifiedInboxWorldRecords() >= 25);
     });
 
-    it('passes all 7 Unified Inbox v3 deterministic checks + Loom continuous-append sync against live DB', async () => {
-        const report = await runUnifiedInboxV3LiveCheck();
-        assert.equal(report.passed, true);
-        assert.ok(report.assertionsPassed >= 8, `Expected >= 8 core assertions, got ${report.assertionsPassed}`);
+    const dbOnlyOptOut = process.env.UNIFIED_INBOX_IT_SKIP_LIVE_API === '1';
+    let liveReport = null;
+
+    it('passes all 7 Unified Inbox v3 deterministic checks + Loom continuous-append sync against live DB & live MJAPI', async () => {
+        liveReport = await runUnifiedInboxV3LiveCheck({
+            requireLiveApi: !dbOnlyOptOut,
+            skipLiveApi: dbOnlyOptOut,
+        });
+        assert.equal(liveReport.passed, true);
+        assert.ok(liveReport.assertionsPassed >= 9, `Expected >= 9 core assertions, got ${liveReport.assertionsPassed}`);
         for (const requiredAssertion of [
             'check-1a-multi-source-sync-and-uca-binding',
             'check-1b-loom-continuous-append-preserves-state',
@@ -89,8 +95,30 @@ describe('Unified Inbox v3 — Deterministic Integration Test World & Live DB Su
             'check-7b-swappable-ai-triage-hook-before-agent-extensions',
         ]) {
             assert.ok(
-                report.assertions.includes(requiredAssertion),
+                liveReport.assertions.includes(requiredAssertion),
                 `Missing required assertion: ${requiredAssertion}`,
+            );
+        }
+    });
+
+    it('executes authenticated GraphQL RO-3 checks against live MJAPI on GRAPHQL_PORT=4135', (t) => {
+        if (dbOnlyOptOut) {
+            t.skip('Explicit DB-only opt-out via UNIFIED_INBOX_IT_SKIP_LIVE_API=1 (live MJAPI wire check skipped)');
+            return;
+        }
+        assert.ok(liveReport, 'Expected live integration report to be populated');
+        assert.equal(liveReport.liveMjApiSkipped, false);
+        assert.equal(liveReport.liveMjApiReached, true, 'Live MJAPI must be reachable on GRAPHQL_PORT=4135');
+        assert.equal(liveReport.liveMjApiAuthenticated, true, 'Live MJAPI probe must execute authenticated GraphQL checks');
+        for (const wireAssertion of [
+            'graphql-ro3-fail-closed-unauthenticated',
+            'graphql-ro3-Inbox.ListChannels',
+            'graphql-ro3-Inbox.ListThreads',
+            'graphql-ro3-Inbox.GetEffectiveGovernancePolicy',
+        ]) {
+            assert.ok(
+                liveReport.assertions.includes(wireAssertion),
+                `Missing required live MJAPI GraphQL assertion: ${wireAssertion}`,
             );
         }
     });

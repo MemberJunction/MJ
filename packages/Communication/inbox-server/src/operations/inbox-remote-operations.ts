@@ -82,6 +82,7 @@ import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-pol
 import type { RedactionSpan } from '../promotion/promotion-service.js';
 import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 import type { InboxUISlotName } from '../registries/base-agent-extension.js';
+import type { InboxCalendarRsvpResponse, InboxComposeTarget } from '../registries/base-channel-provider.js';
 import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
 
 let cachedSharedInboxService: InboxService | null = null;
@@ -232,9 +233,16 @@ export class InboxSendMessageServerOperation extends InboxSendMessageOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSendMessageOutput> {
+    const composeTargetRes = extractComposeTarget(input);
+    if (composeTargetRes.Ok === false) {
+      return { Success: false, OutboxState: 'None', ErrorMessage: composeTargetRes.Error };
+    }
     let parsedRecipients: unknown;
     try {
-      parsedRecipients = parseJsonValue(input.RecipientsJSON);
+      parsedRecipients =
+        input.RecipientsJSON && input.RecipientsJSON.trim()
+          ? parseJsonValue(input.RecipientsJSON)
+          : undefined;
     } catch {
       return { Success: false, OutboxState: 'None', ErrorMessage: 'RecipientsJSON is not valid JSON.' };
     }
@@ -247,6 +255,7 @@ export class InboxSendMessageServerOperation extends InboxSendMessageOperation {
       BodyHTML: input.BodyHTML,
       ExpectedAudienceHash: input.ExpectedAudienceHash,
       ExternalAcknowledged: input.ExternalAcknowledged,
+      ComposeTarget: composeTargetRes.Target,
     });
   }
 }
@@ -258,6 +267,10 @@ export class InboxReplyToThreadServerOperation extends InboxReplyToThreadOperati
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSendMessageOutput> {
+    const calendarRes = extractCalendarResponse(input);
+    if (calendarRes.Ok === false) {
+      return { Success: false, OutboxState: 'None', ErrorMessage: calendarRes.Error };
+    }
     let parsedRecipients: unknown;
     try {
       parsedRecipients =
@@ -277,6 +290,7 @@ export class InboxReplyToThreadServerOperation extends InboxReplyToThreadOperati
       BodyHTML: input.BodyHTML,
       ExpectedAudienceHash: input.ExpectedAudienceHash,
       ExternalAcknowledged: input.ExternalAcknowledged,
+      CalendarResponse: calendarRes.Response,
     });
   }
 }
@@ -688,4 +702,73 @@ function normalizeMessageKind(raw: string): MJInboxMessageEntity['MessageKind'] 
     default:
       return 'Original';
   }
+}
+
+interface ExtendedSendInputShape {
+  ComposeTarget?: unknown;
+  TargetJSON?: unknown;
+}
+
+function extractComposeTarget(
+  input: InboxSendMessageInput,
+): { Ok: true; Target: InboxComposeTarget | null } | { Ok: false; Error: string } {
+  const ext = input as InboxSendMessageInput & ExtendedSendInputShape;
+  let raw: unknown = ext.ComposeTarget;
+  if (raw === undefined && typeof ext.TargetJSON === 'string' && ext.TargetJSON.trim()) {
+    try {
+      raw = JSON.parse(ext.TargetJSON);
+    } catch {
+      return { Ok: false, Error: 'TargetJSON is not valid JSON.' };
+    }
+  }
+  if (raw === undefined || raw === null) {
+    return { Ok: true, Target: null };
+  }
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    return { Ok: false, Error: 'ComposeTarget must be an object with Source (Email | Slack | Teams).' };
+  }
+  const obj = raw as Record<string, unknown>;
+  if (obj.Source === 'Email') {
+    return { Ok: true, Target: { Source: 'Email' } };
+  }
+  if (obj.Source === 'Slack') {
+    if (typeof obj.ChannelID !== 'string' || !obj.ChannelID.trim()) {
+      return { Ok: false, Error: 'Slack ComposeTarget requires a non-empty ChannelID.' };
+    }
+    return {
+      Ok: true,
+      Target: {
+        Source: 'Slack',
+        ChannelID: obj.ChannelID.trim(),
+        ThreadTs: typeof obj.ThreadTs === 'string' && obj.ThreadTs.trim() ? obj.ThreadTs.trim() : null,
+      },
+    };
+  }
+  if (obj.Source === 'Teams') {
+    if (typeof obj.ChatID !== 'string' || !obj.ChatID.trim()) {
+      return { Ok: false, Error: 'Teams ComposeTarget requires a non-empty ChatID.' };
+    }
+    return { Ok: true, Target: { Source: 'Teams', ChatID: obj.ChatID.trim() } };
+  }
+  return { Ok: false, Error: `Unsupported ComposeTarget.Source '${String(obj.Source ?? '')}'.` };
+}
+
+interface ExtendedReplyInputShape {
+  CalendarResponse?: unknown;
+}
+
+function extractCalendarResponse(
+  input: InboxReplyToThreadInput,
+): { Ok: true; Response: InboxCalendarRsvpResponse | null } | { Ok: false; Error: string } {
+  const raw = (input as InboxReplyToThreadInput & ExtendedReplyInputShape).CalendarResponse;
+  if (raw === undefined || raw === null || raw === '') {
+    return { Ok: true, Response: null };
+  }
+  if (raw === 'Accept' || raw === 'TentativelyAccept' || raw === 'Decline') {
+    return { Ok: true, Response: raw };
+  }
+  return {
+    Ok: false,
+    Error: `Invalid CalendarResponse '${String(raw)}'. Expected 'Accept', 'TentativelyAccept', or 'Decline'.`,
+  };
 }

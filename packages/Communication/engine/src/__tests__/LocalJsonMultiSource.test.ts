@@ -405,4 +405,142 @@ describe('LocalJsonCommunicationProvider — Multi-Source, Overlay vs Disk, and 
         expect(merged.SlackMessages?.map((m) => m.ID)).toEqual(['sl-msg-001', 'sl-msg-002']);
         expect(merged.TeamsMessages?.map((m) => m.ID)).toEqual(['tm-msg-001', 'tm-msg-002']);
     });
+
+    it('isolates Slack thread read/archive/snooze actions from sibling threads and channel-level state', () => {
+        const bundle = createFixtureBundle(mailbox);
+        bundle.SlackMessages = [
+            ...(bundle.SlackMessages ?? []),
+            {
+                ID: 'sl-thr-1',
+                ChannelID: 'sl-ch-exec',
+                ThreadTs: '1766654000.000100',
+                Ts: '1766654000.000100',
+                SenderEmail: 'ops@meridian.example',
+                SenderName: 'Ops Lead',
+                Body: 'Thread 1 message',
+                CreatedAt: '2026-12-25T09:20:00.000Z',
+                IsRead: false,
+            },
+            {
+                ID: 'sl-thr-2',
+                ChannelID: 'sl-ch-exec',
+                ThreadTs: '1766655000.000200',
+                Ts: '1766655000.000200',
+                SenderEmail: 'ops@meridian.example',
+                SenderName: 'Ops Lead',
+                Body: 'Thread 2 message',
+                CreatedAt: '2026-12-25T09:25:00.000Z',
+                IsRead: false,
+            },
+        ];
+        const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+        fs.writeFileSync(filePath, JSON.stringify(bundle, null, 2), 'utf8');
+
+        const provider = new LocalJsonCommunicationProvider(tempDir, { PersistWrites: true });
+
+        // Mark only thread 1 read — thread 2, channel-level msg, and channel.LastReadTs stay untouched
+        const readRes = provider.MarkSlackChannelRead({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+            ThreadTs: '1766654000.000100',
+            IsRead: true,
+        });
+        expect(readRes.UpdatedCount).toBe(1);
+        let state = provider.LoadOrSeedMailbox(mailbox);
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-thr-1')?.IsRead).toBe(true);
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-thr-2')?.IsRead).toBe(false);
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-msg-001')?.IsRead).toBe(false);
+        expect(state.SlackChannels?.find((c) => c.ID === 'sl-ch-exec')?.LastReadTs).toBeNull();
+
+        // Snooze only thread 1, then archive only thread 1 — thread 2 & channel.IsArchived stay untouched
+        const snoozeUntil = '2026-12-28T15:00:00.000Z';
+        const snoozeRes = provider.SnoozeSlackChannel({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+            ThreadTs: '1766654000.000100',
+            SnoozedUntil: snoozeUntil,
+        });
+        expect(snoozeRes.UpdatedCount).toBe(1);
+        state = provider.LoadOrSeedMailbox(mailbox);
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-thr-1')?.SnoozedUntil).toBe(snoozeUntil);
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-thr-2')?.SnoozedUntil).toBeUndefined();
+        expect(state.SlackChannels?.find((c) => c.ID === 'sl-ch-exec')?.SnoozedUntil).toBeUndefined();
+
+        const archRes = provider.ArchiveSlackChannel({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+            ThreadTs: '1766654000.000100',
+            IsArchived: true,
+        });
+        expect(archRes.UpdatedCount).toBe(1);
+        state = provider.LoadOrSeedMailbox(mailbox);
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-thr-1')?.IsArchived).toBe(true);
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-thr-1')?.SnoozedUntil).toBeNull();
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-thr-2')?.IsArchived).toBeUndefined();
+        expect(state.SlackChannels?.find((c) => c.ID === 'sl-ch-exec')?.IsArchived).toBeUndefined();
+    });
+
+    it('persists and clears SnoozedUntil on Calendar and Teams, and treats no-op MarkCalendarEventState as UpdatedCount=0', async () => {
+        const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+        fs.writeFileSync(filePath, JSON.stringify(createFixtureBundle(mailbox), null, 2), 'utf8');
+
+        const provider = new LocalJsonCommunicationProvider(tempDir, { PersistWrites: true });
+
+        // No-op Calendar update returns UpdatedCount=0
+        const noop = provider.MarkCalendarEventState({ Identifier: mailbox, EventIDs: ['cal-001'] });
+        expect(noop.Success).toBe(true);
+        expect(noop.UpdatedCount).toBe(0);
+
+        // Calendar Snooze + clear + RSVP comment
+        const snoozeIso = '2026-12-27T10:00:00.000Z';
+        const calSnooze = provider.MarkCalendarEventState({
+            Identifier: mailbox,
+            EventIDs: ['cal-001'],
+            SnoozedUntil: snoozeIso,
+        });
+        expect(calSnooze.UpdatedCount).toBe(1);
+        expect(provider.LoadOrSeedMailbox(mailbox).Events[0].SnoozedUntil).toBe(snoozeIso);
+
+        provider.MarkCalendarEventState({
+            Identifier: mailbox,
+            EventIDs: ['cal-001'],
+            IsArchived: false,
+            SnoozedUntil: null,
+        });
+        expect(provider.LoadOrSeedMailbox(mailbox).Events[0].SnoozedUntil).toBeNull();
+
+        const rsvp = await provider.RespondToCalendarEvent({
+            Identifier: mailbox,
+            EventID: 'cal-001',
+            Response: 'Decline',
+            Comment: 'Conflict with board prep',
+            SendResponse: true,
+        });
+        expect(rsvp.Success).toBe(true);
+        const updatedAttendee = provider.LoadOrSeedMailbox(mailbox).Events[0].Attendees.find(
+            (a) => a.Email.toLowerCase() === mailbox
+        );
+        expect(updatedAttendee?.Response).toBe('Declined');
+        expect(updatedAttendee?.ResponseComment).toBe('Conflict with board prep');
+
+        // Teams Snooze + Reopen clear
+        const teamsSnooze = provider.SnoozeTeamsChat({
+            Identifier: mailbox,
+            ChatID: 'tm-chat-1on1',
+            SnoozedUntil: snoozeIso,
+        });
+        expect(teamsSnooze.UpdatedCount).toBe(1);
+        let state = provider.LoadOrSeedMailbox(mailbox);
+        expect(state.TeamsChats?.[0].SnoozedUntil).toBe(snoozeIso);
+        expect(state.TeamsMessages?.[0].SnoozedUntil).toBe(snoozeIso);
+
+        provider.ArchiveTeamsChat({
+            Identifier: mailbox,
+            ChatID: 'tm-chat-1on1',
+            IsArchived: false,
+        });
+        state = provider.LoadOrSeedMailbox(mailbox);
+        expect(state.TeamsChats?.[0].SnoozedUntil).toBeNull();
+        expect(state.TeamsMessages?.[0].SnoozedUntil).toBeNull();
+    });
 });

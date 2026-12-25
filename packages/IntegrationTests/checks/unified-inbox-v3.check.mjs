@@ -32,6 +32,7 @@ import {
     UUIDsEqual,
 } from '../../MJGlobal/dist/index.js';
 import { BaseAction } from '../../Actions/Engine/dist/index.js';
+import { GetAPIKeyEngine } from '../../APIKeys/Engine/dist/index.js';
 import {
     AppendLocalJsonItems,
     LocalJsonCommunicationProvider,
@@ -187,13 +188,17 @@ async function routeOp(provider, user, operationKey, input) {
 }
 
 /**
- * Optional live MJAPI GraphQL RO-3 wire probe against `http://127.0.0.1:${GRAPHQL_PORT}/`.
- * Verifies real HTTP GraphQL `ExecuteRemoteOperation` round-trip when MJAPI is running.
+ * Live MJAPI GraphQL RO-3 wire probe against `http://127.0.0.1:${GRAPHQL_PORT}/`.
+ * Verifies fail-closed unauthenticated rejection AND real authenticated HTTP GraphQL
+ * `ExecuteRemoteOperation` round-trips for `Inbox.ListChannels`, `Inbox.ListThreads`,
+ * and `Inbox.GetEffectiveGovernancePolicy`.
  */
 export async function probeLiveMjApiGraphQL(options = {}) {
     const port = Number(options.port ?? process.env.GRAPHQL_PORT ?? 4135);
     const baseUrl = `http://127.0.0.1:${port}`;
     const apiKey = options.apiKey ?? process.env.MJ_API_KEY ?? '';
+    const userApiKey = options.userApiKey ?? process.env.MJ_USER_API_KEY ?? '';
+    const requireAuthenticated = options.requireAuthenticated !== false;
 
     let healthOk = false;
     try {
@@ -203,16 +208,10 @@ export async function probeLiveMjApiGraphQL(options = {}) {
         healthOk = false;
     }
     if (!healthOk) {
-        return { reached: false, checked: [] };
+        return { reached: false, authenticated: false, checked: [] };
     }
 
-    const headers = { 'content-type': 'application/json' };
-    if (apiKey) {
-        headers['x-mj-api-key'] = apiKey;
-    }
-
-    const checked = [];
-    const callGraphQlRo = async (operationKey, inputObj) => {
+    const callGraphQlRo = async (operationKey, inputObj, extraHeaders = {}, allowHttpError = false) => {
         const query = `
             mutation RunInboxRO($input: ExecuteRemoteOperationInput!) {
                 ExecuteRemoteOperation(input: $input) {
@@ -225,7 +224,7 @@ export async function probeLiveMjApiGraphQL(options = {}) {
         `;
         const resp = await fetch(`${baseUrl}/`, {
             method: 'POST',
-            headers,
+            headers: { 'content-type': 'application/json', ...extraHeaders },
             body: JSON.stringify({
                 query,
                 variables: {
@@ -236,39 +235,80 @@ export async function probeLiveMjApiGraphQL(options = {}) {
                     },
                 },
             }),
-            signal: AbortSignal.timeout(10_000),
+            signal: AbortSignal.timeout(15_000),
         });
-        assert.equal(resp.ok, true, `MJAPI HTTP status ${resp.status} for ${operationKey}`);
-        const body = await resp.json();
-        return body;
+        if (!allowHttpError) {
+            assert.equal(resp.ok, true, `MJAPI HTTP status ${resp.status} for ${operationKey}`);
+        }
+        let body = null;
+        try {
+            body = await resp.json();
+        } catch {
+            body = null;
+        }
+        return { status: resp.status, ok: resp.ok, body };
     };
 
-    if (apiKey) {
-        const channelsResp = await callGraphQlRo('Inbox.ListChannels', { IncludeInactive: true });
-        assert.ok(!channelsResp.errors?.length, `GraphQL errors: ${JSON.stringify(channelsResp.errors)}`);
-        assert.equal(channelsResp.data?.ExecuteRemoteOperation?.success, true, JSON.stringify(channelsResp.data));
-        checked.push('graphql-ro3-Inbox.ListChannels');
+    const checked = [];
 
-        const threadsResp = await callGraphQlRo('Inbox.ListThreads', { Limit: 25 });
-        assert.ok(!threadsResp.errors?.length, `GraphQL errors: ${JSON.stringify(threadsResp.errors)}`);
-        assert.equal(threadsResp.data?.ExecuteRemoteOperation?.success, true, JSON.stringify(threadsResp.data));
-        checked.push('graphql-ro3-Inbox.ListThreads');
+    // 1. Always verify unauthenticated requests are rejected fail-closed (HTTP 401/403 or GraphQL errors).
+    const unauth = await callGraphQlRo('Inbox.ListChannels', {}, {}, true);
+    const rejectedUnauth =
+        unauth.status === 401 ||
+        unauth.status === 403 ||
+        (Array.isArray(unauth.body?.errors) && unauth.body.errors.length > 0);
+    assert.equal(
+        rejectedUnauth,
+        true,
+        `Unauthenticated GraphQL call must be rejected fail-closed (got status=${unauth.status}, body=${JSON.stringify(unauth.body)})`,
+    );
+    assert.notEqual(unauth.body?.data?.ExecuteRemoteOperation?.success, true);
+    checked.push('graphql-ro3-fail-closed-unauthenticated');
 
-        const policyResp = await callGraphQlRo('Inbox.GetEffectiveGovernancePolicy', {});
-        assert.ok(!policyResp.errors?.length, `GraphQL errors: ${JSON.stringify(policyResp.errors)}`);
-        assert.equal(policyResp.data?.ExecuteRemoteOperation?.success, true, JSON.stringify(policyResp.data));
-        checked.push('graphql-ro3-Inbox.GetEffectiveGovernancePolicy');
-    } else {
-        // Without an API key, verify the live GraphQL endpoint rejects unauthenticated requests cleanly (fail-closed)
-        const unauth = await callGraphQlRo('Inbox.ListChannels', {});
-        assert.ok(
-            Array.isArray(unauth.errors) && unauth.errors.length > 0,
-            'Unauthenticated GraphQL call must be rejected fail-closed',
-        );
-        checked.push('graphql-ro3-fail-closed-unauthenticated');
+    const authHeaders = apiKey
+        ? { 'x-mj-api-key': apiKey }
+        : userApiKey
+          ? { 'x-api-key': userApiKey }
+          : null;
+
+    if (!authHeaders) {
+        if (requireAuthenticated) {
+            assert.fail(
+                `Authenticated live MJAPI GraphQL checks require MJ_API_KEY (x-mj-api-key) or a user API key (x-api-key) on ${baseUrl}.`,
+            );
+        }
+        return { reached: true, authenticated: false, checked };
     }
 
-    return { reached: true, checked };
+    // 2. Execute authenticated RO-3 GraphQL mutations over the wire.
+    const { body: channelsResp } = await callGraphQlRo('Inbox.ListChannels', { IncludeInactive: true }, authHeaders);
+    assert.ok(!channelsResp?.errors?.length, `GraphQL errors on Inbox.ListChannels: ${JSON.stringify(channelsResp?.errors)}`);
+    assert.equal(channelsResp?.data?.ExecuteRemoteOperation?.success, true, JSON.stringify(channelsResp?.data));
+    const channelsOut = JSON.parse(channelsResp?.data?.ExecuteRemoteOperation?.outputJSON || '{}');
+    assert.ok(typeof channelsOut.ChannelTypesJSON === 'string', 'Inbox.ListChannels must return ChannelTypesJSON');
+    checked.push('graphql-ro3-Inbox.ListChannels');
+
+    const { body: threadsResp } = await callGraphQlRo('Inbox.ListThreads', { Limit: 25 }, authHeaders);
+    assert.ok(!threadsResp?.errors?.length, `GraphQL errors on Inbox.ListThreads: ${JSON.stringify(threadsResp?.errors)}`);
+    assert.equal(threadsResp?.data?.ExecuteRemoteOperation?.success, true, JSON.stringify(threadsResp?.data));
+    const threadsOut = JSON.parse(threadsResp?.data?.ExecuteRemoteOperation?.outputJSON || '{}');
+    assert.ok(typeof threadsOut.ThreadsJSON === 'string', 'Inbox.ListThreads must return ThreadsJSON');
+    checked.push('graphql-ro3-Inbox.ListThreads');
+
+    const { body: policyResp } = await callGraphQlRo('Inbox.GetEffectiveGovernancePolicy', {}, authHeaders);
+    assert.ok(
+        !policyResp?.errors?.length,
+        `GraphQL errors on Inbox.GetEffectiveGovernancePolicy: ${JSON.stringify(policyResp?.errors)}`,
+    );
+    assert.equal(policyResp?.data?.ExecuteRemoteOperation?.success, true, JSON.stringify(policyResp?.data));
+    const policyOut = JSON.parse(policyResp?.data?.ExecuteRemoteOperation?.outputJSON || '{}');
+    assert.ok(
+        typeof policyOut.EffectivePolicyJSON === 'string',
+        'Inbox.GetEffectiveGovernancePolicy must return EffectivePolicyJSON',
+    );
+    checked.push('graphql-ro3-Inbox.GetEffectiveGovernancePolicy');
+
+    return { reached: true, authenticated: true, checked };
 }
 
 /**
@@ -313,6 +353,7 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
     const restoreActions = [];
     let systemUser = null;
     let collabConvEntity = null;
+    let mintedProbeApiKeyId = null;
 
     try {
         SetProvider(provider);
@@ -955,9 +996,10 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         // Check 1b: Loom continuous-append sync preserves existing state while ingesting only new items
         const renewalThread = execThreadsAfterSync.Threads.find((t) => t.ProviderThreadID === 'thr-uibx-em-renewal');
         const slackExecThread = execThreadsAfterSync.Threads.find((t) => t.ProviderThreadID?.startsWith('slack-uibx-sl-exec'));
+        const slackBusyThread = execThreadsAfterSync.Threads.find((t) => t.ProviderThreadID === 'slack-uibx-sl-busy');
         const teamsThread = execThreadsAfterSync.Threads.find((t) => t.ProviderThreadID === 'teams-uibx-tm-1on1');
         const promoThread = execThreadsAfterSync.Threads.find((t) => t.ProviderThreadID === 'thr-uibx-em-promotion');
-        assert.ok(renewalThread && slackExecThread && teamsThread && promoThread, 'Core fixture threads must exist');
+        assert.ok(renewalThread && slackExecThread && slackBusyThread && teamsThread && promoThread, 'Core fixture threads must exist');
 
         // Mutate renewalThread state before Loom append
         const snoozeDate = new Date(Date.now() + 4 * 3_600_000);
@@ -1101,9 +1143,41 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         );
         assert.equal(flushedReplies, 3, 'Reply, Reply All, and Forward must flush cleanly');
 
-        // RO-3 Inbox.MarkRead (bidirectional write-back across Email, Slack, Teams!)
+        // Verify F-6 on live DB: Teams outbound reply preserves SourceChannelKind='Teams' (NOT 'Email')!
+        const teamsReplyRowRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Messages',
+                Fields: ['ID', 'SourceChannelKind', 'OutboxState'],
+                ExtraFilter: `ID = '${EscapeSQLString(teamsReplyOut.MessageID)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            execUser,
+        );
+        assert.equal(teamsReplyRowRes.Results[0]?.SourceChannelKind, 'Teams', 'Teams reply MUST persist SourceChannelKind=Teams');
+
+        // Verify F-4 on live DB: Calendar RSVP updates event attendee response in source JSON driver!
+        const calConflictThread = execThreadsAfterSync.Threads.find((t) => t.ProviderThreadID === 'cal-uibx-cal-002');
+        assert.ok(calConflictThread, 'Calendar conflict thread must exist');
+        const calRsvpRes = await inboxService.RespondToCalendarThread(provider, execUser, {
+            ThreadID: calConflictThread.ID,
+            Response: 'Accept',
+            Comment: 'Confirmed via live IT RSVP check.',
+        });
+        assert.equal(calRsvpRes.Success, true, calRsvpRes.ErrorMessage);
+        const diskAfterRsvp = new LocalJsonCommunicationProvider(tempMockDir).LoadOrSeedMailbox(
+            UNIFIED_INBOX_WORLD.principals.exec.Email,
+        );
+        const rsvpAttendee = diskAfterRsvp.Events
+            .find((e) => e.ID === 'uibx-cal-002')
+            ?.Attendees.find((a) => a.Email.toLowerCase() === UNIFIED_INBOX_WORLD.principals.exec.Email);
+        assert.equal(rsvpAttendee?.Response, 'Accepted', 'Calendar RSVP must persist Accepted in source JSON');
+
+        // RO-3 Inbox.MarkRead (bidirectional write-back across Email, Slack thread + channel, Teams!)
         assert.equal((await routeOp(provider, execUser, 'Inbox.MarkRead', { ThreadID: promoThread.ID, IsRead: true })).Success, true);
         assert.equal((await routeOp(provider, execUser, 'Inbox.MarkRead', { ThreadID: slackExecThread.ID, IsRead: true })).Success, true);
+        assert.equal((await routeOp(provider, execUser, 'Inbox.MarkRead', { ThreadID: slackBusyThread.ID, IsRead: true })).Success, true);
         assert.equal((await routeOp(provider, execUser, 'Inbox.MarkRead', { ThreadID: teamsThread.ID, IsRead: true })).Success, true);
 
         const diskCheckDriver = new LocalJsonCommunicationProvider(tempMockDir);
@@ -1113,9 +1187,25 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
             true,
             'Inbox.MarkRead must write back IsRead=true to Email JSON',
         );
-        assert.ok(
+        // Threaded Slack MarkRead updates ONLY that thread's messages without clobbering channel LastReadTs or sibling threads!
+        assert.equal(
+            diskStateAfterMarkRead.SlackMessages?.find((m) => m.ID === 'uibx-sl-msg-007')?.IsRead,
+            true,
+            'Inbox.MarkRead on threaded Slack thread must mark that thread message read',
+        );
+        assert.equal(
             diskStateAfterMarkRead.SlackChannels?.find((c) => c.ID === 'uibx-sl-exec')?.LastReadTs,
-            'Inbox.MarkRead must advance Slack LastReadTs cursor in JSON',
+            null,
+            'Inbox.MarkRead on threaded Slack thread must NOT mutate channel-level LastReadTs',
+        );
+        assert.equal(
+            diskStateAfterMarkRead.SlackMessages?.find((m) => m.ID === 'uibx-sl-loom-001')?.IsRead,
+            false,
+            'Inbox.MarkRead on threaded Slack thread must NOT mark sibling thread read',
+        );
+        assert.ok(
+            diskStateAfterMarkRead.SlackChannels?.find((c) => c.ID === 'uibx-sl-busy')?.LastReadTs,
+            'Inbox.MarkRead on channel-level Slack thread must advance Slack LastReadTs cursor in JSON',
         );
         assert.ok(
             diskStateAfterMarkRead.TeamsChats?.find((c) => c.ID === 'uibx-tm-1on1')?.LastReadAt,
@@ -1571,11 +1661,74 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         record('check-7b-swappable-ai-triage-hook-before-agent-extensions');
 
         // =====================================================================
-        // CHECK 8 (BONUS / WIRE): LIVE MJAPI GRAPHQL RO-3 ROUND-TRIP ON 4135
+        // CHECK 8 (WIRE): LIVE MJAPI AUTHENTICATED GRAPHQL RO-3 ROUND-TRIP ON 4135
         // =====================================================================
-        const apiProbe = await probeLiveMjApiGraphQL({ port: options.graphqlPort });
-        if (options.requireLiveApi) {
-            assert.equal(apiProbe.reached, true, `Expected live MJAPI on GRAPHQL_PORT=${options.graphqlPort ?? process.env.GRAPHQL_PORT ?? 4135}`);
+        const skipLiveApi = options.skipLiveApi === true || process.env.UNIFIED_INBOX_IT_SKIP_LIVE_API === '1';
+        const requireLiveApi = options.requireLiveApi ?? !skipLiveApi;
+
+        if (skipLiveApi) {
+            return {
+                check: 'unified-inbox-v3',
+                platform,
+                passed: true,
+                assertionsPassed: assertions.length,
+                assertions,
+                liveMjApiReached: false,
+                liveMjApiAuthenticated: false,
+                liveMjApiSkipped: true,
+            };
+        }
+
+        let probeApiKey = options.apiKey ?? process.env.MJ_API_KEY ?? '';
+        let probeUserApiKey = options.userApiKey ?? process.env.MJ_USER_API_KEY ?? '';
+        if (!probeApiKey && !probeUserApiKey) {
+            const apiKeyEngine = GetAPIKeyEngine();
+            const minted = await apiKeyEngine.CreateAPIKey(
+                {
+                    UserId: systemUser.ID,
+                    Label: 'IT Unified Inbox v3 Live GraphQL Probe (ephemeral)',
+                },
+                systemUser,
+                provider,
+            );
+            assert.equal(
+                minted.Success && Boolean(minted.RawKey) && Boolean(minted.APIKeyId),
+                true,
+                `Failed to mint ephemeral user API key for live MJAPI probe: ${minted.Error ?? 'unknown'}`,
+            );
+            mintedProbeApiKeyId = minted.APIKeyId;
+            probeUserApiKey = minted.RawKey;
+            track('MJ: API Keys', minted.APIKeyId);
+        }
+
+        const targetPort = Number(options.graphqlPort ?? process.env.GRAPHQL_PORT ?? 4135);
+        const apiProbe = await probeLiveMjApiGraphQL({
+            port: targetPort,
+            apiKey: probeApiKey,
+            userApiKey: probeUserApiKey,
+            requireAuthenticated: true,
+        });
+        if (requireLiveApi) {
+            assert.equal(
+                apiProbe.reached,
+                true,
+                `Expected live MJAPI running on GRAPHQL_PORT=${targetPort} (set UNIFIED_INBOX_IT_SKIP_LIVE_API=1 for explicit DB-only skip mode).`,
+            );
+            assert.equal(
+                apiProbe.authenticated,
+                true,
+                `Expected authenticated GraphQL RO-3 checks against live MJAPI on GRAPHQL_PORT=${targetPort}.`,
+            );
+            for (const requiredWireCheck of [
+                'graphql-ro3-Inbox.ListChannels',
+                'graphql-ro3-Inbox.ListThreads',
+                'graphql-ro3-Inbox.GetEffectiveGovernancePolicy',
+            ]) {
+                assert.ok(
+                    apiProbe.checked.includes(requiredWireCheck),
+                    `Missing required authenticated GraphQL check: ${requiredWireCheck}`,
+                );
+            }
         }
         if (apiProbe.reached) {
             for (const c of apiProbe.checked) {
@@ -1590,6 +1743,8 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
             assertionsPassed: assertions.length,
             assertions,
             liveMjApiReached: apiProbe.reached,
+            liveMjApiAuthenticated: apiProbe.authenticated,
+            liveMjApiSkipped: false,
         };
     } finally {
         // Delete all test-created rows in strict FK-safe child-before-parent order FIRST
@@ -1644,7 +1799,23 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
                 }
                 for (const row of dynTags.Results ?? []) track('MJ: Tags', row.ID);
 
+                if (mintedProbeApiKeyId) {
+                    const usageRes = await cleanupRv.RunView(
+                        {
+                            EntityName: 'MJ: API Key Usage Logs',
+                            ExtraFilter: `APIKeyID = '${EscapeSQLString(mintedProbeApiKeyId)}'`,
+                            Fields: ['ID'],
+                            ResultType: 'simple',
+                            BypassCache: true,
+                        },
+                        systemUser,
+                    );
+                    for (const row of usageRes.Results ?? []) track('MJ: API Key Usage Logs', row.ID);
+                }
+
                 const deleteOrder = [
+                    'MJ: API Key Usage Logs',
+                    'MJ: API Keys',
                     'MJ: Tagged Items',
                     'MJ: Tags',
                     'MJ: User Notifications',

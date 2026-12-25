@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { UUIDsEqual } from '@memberjunction/global';
 import type { MJInboxMessageEntity } from '@memberjunction/core-entities';
 import type {
   LocalJsonMailboxState,
@@ -10,7 +11,7 @@ import type {
   LocalJsonStoredTeamsMessage,
 } from '@memberjunction/communication-engine';
 import type { InboxRecipient } from '../crypto/inbox-crypto.js';
-import type { InboxChannelCapabilities } from './base-channel-provider.js';
+import type { InboxChannelCapabilities, InboxComposeTarget } from './base-channel-provider.js';
 import { ClassifyRecipientsServerSide } from './base-channel-provider.js';
 
 /** Virtual source kinds supported by {@link LocalJsonMultiSourceInboxProvider}. */
@@ -362,8 +363,18 @@ function mapSlackMessages(
       }));
     const ms = Date.parse(msg.CreatedAt);
     const eventDate = Number.isFinite(ms) ? new Date(ms) : new Date();
-    const readByCursor = Boolean(channel?.LastReadTs && msg.Ts <= channel.LastReadTs);
-    const threadId = msg.ThreadTs
+    const isThreaded = Boolean(msg.ThreadTs && msg.ThreadTs.trim().length > 0);
+    // Channel-level LastReadTs applies only to channel-level messages, never to separate threads.
+    const readByCursor = Boolean(!isThreaded && channel?.LastReadTs && msg.Ts <= channel.LastReadTs);
+    const isRead = msg.IsRead ?? (isOutbound || readByCursor);
+    // Threaded messages never inherit channel-level IsArchived, and new unread inbound messages
+    // always arrive as Open (IsArchived=false) unless explicitly archived on the message itself.
+    const isArchived = isThreaded
+      ? Boolean(msg.IsArchived)
+      : msg.IsArchived !== undefined
+        ? Boolean(msg.IsArchived)
+        : Boolean(channel?.IsArchived && (isOutbound || isRead));
+    const threadId = isThreaded
       ? `slack-${msg.ChannelID}::${msg.ThreadTs}`
       : `slack-${msg.ChannelID}`;
     const subject = channel
@@ -385,8 +396,8 @@ function mapSlackMessages(
       BodyHTML: null,
       SentAt: isOutbound ? eventDate : null,
       ReceivedAt: eventDate,
-      IsRead: msg.IsRead ?? (isOutbound || readByCursor),
-      IsArchived: Boolean(msg.IsArchived || channel?.IsArchived),
+      IsRead: isRead,
+      IsArchived: isArchived,
       ExtraMetadata: {
         source: 'Slack',
         channelId: msg.ChannelID,
@@ -430,6 +441,12 @@ function mapTeamsMessages(
     const eventDate = Number.isFinite(ms) ? new Date(ms) : new Date();
     const watermarkMs = chat?.LastReadAt ? Date.parse(chat.LastReadAt) : NaN;
     const readByWatermark = Number.isFinite(watermarkMs) && Number.isFinite(ms) && ms <= watermarkMs;
+    const isRead = msg.IsRead ?? (isOutbound || readByWatermark);
+    // New unread inbound messages appended to an archived Teams chat arrive as Open (IsArchived=false).
+    const isArchived =
+      msg.IsArchived !== undefined
+        ? Boolean(msg.IsArchived)
+        : Boolean(chat?.IsArchived && (isOutbound || isRead));
     const subject = chat?.Topic?.trim() || (chat?.ChatType === 'OneOnOne' ? 'Teams 1:1 Chat' : 'Teams Group Chat');
 
     out.push({
@@ -445,8 +462,8 @@ function mapTeamsMessages(
       BodyHTML: msg.BodyHTML ?? null,
       SentAt: isOutbound ? eventDate : null,
       ReceivedAt: eventDate,
-      IsRead: msg.IsRead ?? (isOutbound || readByWatermark),
-      IsArchived: Boolean(msg.IsArchived || chat?.IsArchived),
+      IsRead: isRead,
+      IsArchived: isArchived,
       ExtraMetadata: {
         source: 'Teams',
         chatId: msg.ChatID,
@@ -488,4 +505,165 @@ export function ParseTeamsThreadProviderId(threadProviderId: string): string | n
     return null;
   }
   return threadProviderId.slice('teams-'.length) || null;
+}
+
+/**
+ * Parse a `cal-<eventId>` provider thread ID.
+ */
+export function ParseCalendarThreadProviderId(threadProviderId: string): string | null {
+  if (!threadProviderId.startsWith('cal-')) {
+    return null;
+  }
+  return threadProviderId.slice('cal-'.length) || null;
+}
+
+/**
+ * Compute the canonical `ProviderThreadID` for a multi-source compose target (`Slack` or `Teams`),
+ * or `null` for `Email` compose.
+ */
+export function BuildComposeTargetProviderThreadId(target: InboxComposeTarget | null | undefined): string | null {
+  if (!target || target.Source === 'Email') {
+    return null;
+  }
+  if (target.Source === 'Slack') {
+    const channelId = target.ChannelID.trim();
+    if (!channelId) return null;
+    const threadTs = target.ThreadTs?.trim();
+    return threadTs ? `slack-${channelId}::${threadTs}` : `slack-${channelId}`;
+  }
+  const chatId = target.ChatID.trim();
+  return chatId ? `teams-${chatId}` : null;
+}
+
+function normalizeEmailKeyList(addresses: ReadonlyArray<string>): string[] {
+  const unique = new Set<string>();
+  for (const addr of addresses) {
+    const cleaned = addr.trim().toLowerCase();
+    if (cleaned) unique.add(cleaned);
+  }
+  return [...unique].sort();
+}
+
+/**
+ * Compare two recipient lists by their normalized case-insensitive address sets.
+ */
+export function RecipientAddressSetsEqual(
+  left: ReadonlyArray<Pick<InboxRecipient, 'Address'>>,
+  right: ReadonlyArray<Pick<InboxRecipient, 'Address'>>,
+): boolean {
+  const a = normalizeEmailKeyList(left.map((r) => r.Address));
+  const b = normalizeEmailKeyList(right.map((r) => r.Address));
+  if (a.length !== b.length) return false;
+  return a.every((addr, idx) => addr === b[idx]);
+}
+
+function buildLiveRecipientsFromParticipants(
+  participants: ReadonlyArray<{ Email: string; Name?: string; Handle?: string }>,
+  mailbox: string,
+  internalDomains: ReadonlyArray<string>,
+): InboxRecipient[] {
+  const normalizedSelf = mailbox.trim().toLowerCase();
+  const seen = new Set<string>();
+  const raw: InboxRecipient[] = [];
+  for (const p of participants) {
+    const email = p.Email.trim();
+    const key = email.toLowerCase();
+    if (!email || key === normalizedSelf || seen.has(key)) continue;
+    seen.add(key);
+    raw.push({
+      Address: email,
+      Name: p.Name ?? p.Handle,
+      Role: 'To',
+      IsExternal: false,
+    });
+  }
+  return ClassifyRecipientsServerSide(raw, internalDomains);
+}
+
+/**
+ * Resolve the live non-self participant audience of a Fake Slack channel or DM.
+ */
+export function ResolveLiveSlackChannelAudience(
+  state: LocalJsonMailboxState,
+  channelId: string,
+  mailbox: string,
+  internalDomains: ReadonlyArray<string>,
+): { Found: boolean; Recipients: InboxRecipient[] } {
+  const channel = (state.SlackChannels ?? []).find((c) => UUIDsEqual(c.ID, channelId));
+  if (!channel) {
+    return { Found: false, Recipients: [] };
+  }
+  return {
+    Found: true,
+    Recipients: buildLiveRecipientsFromParticipants(channel.Participants ?? [], mailbox, internalDomains),
+  };
+}
+
+/**
+ * Resolve the live non-self participant audience of a Fake Teams 1:1 or group chat.
+ */
+export function ResolveLiveTeamsChatAudience(
+  state: LocalJsonMailboxState,
+  chatId: string,
+  mailbox: string,
+  internalDomains: ReadonlyArray<string>,
+): { Found: boolean; Recipients: InboxRecipient[] } {
+  const chat = (state.TeamsChats ?? []).find((c) => UUIDsEqual(c.ID, chatId));
+  if (!chat) {
+    return { Found: false, Recipients: [] };
+  }
+  return {
+    Found: true,
+    Recipients: buildLiveRecipientsFromParticipants(chat.Participants ?? [], mailbox, internalDomains),
+  };
+}
+
+/**
+ * Find a DIFFERENT Fake Slack channel/DM whose live non-self participant set exactly equals
+ * `requestedRecipients` (never returning `sourceChannelId`).
+ */
+export function FindMatchingSlackForwardChannel(
+  state: LocalJsonMailboxState,
+  sourceChannelId: string,
+  mailbox: string,
+  requestedRecipients: ReadonlyArray<Pick<InboxRecipient, 'Address'>>,
+): LocalJsonStoredSlackChannel | null {
+  const wanted = normalizeEmailKeyList(requestedRecipients.map((r) => r.Address));
+  if (wanted.length === 0) return null;
+  const normalizedSelf = mailbox.trim().toLowerCase();
+  for (const ch of state.SlackChannels ?? []) {
+    if (UUIDsEqual(ch.ID, sourceChannelId)) continue;
+    const members = normalizeEmailKeyList(
+      (ch.Participants ?? []).map((p) => p.Email).filter((e) => e.trim().toLowerCase() !== normalizedSelf),
+    );
+    if (members.length === wanted.length && members.every((m, idx) => m === wanted[idx])) {
+      return ch;
+    }
+  }
+  return null;
+}
+
+/**
+ * Find a DIFFERENT Fake Teams chat whose live non-self participant set exactly equals
+ * `requestedRecipients` (never returning `sourceChatId`).
+ */
+export function FindMatchingTeamsForwardChat(
+  state: LocalJsonMailboxState,
+  sourceChatId: string,
+  mailbox: string,
+  requestedRecipients: ReadonlyArray<Pick<InboxRecipient, 'Address'>>,
+): LocalJsonStoredTeamsChat | null {
+  const wanted = normalizeEmailKeyList(requestedRecipients.map((r) => r.Address));
+  if (wanted.length === 0) return null;
+  const normalizedSelf = mailbox.trim().toLowerCase();
+  for (const chat of state.TeamsChats ?? []) {
+    if (UUIDsEqual(chat.ID, sourceChatId)) continue;
+    const members = normalizeEmailKeyList(
+      (chat.Participants ?? []).map((p) => p.Email).filter((e) => e.trim().toLowerCase() !== normalizedSelf),
+    );
+    if (members.length === wanted.length && members.every((m, idx) => m === wanted[idx])) {
+      return chat;
+    }
+  }
+  return null;
 }
