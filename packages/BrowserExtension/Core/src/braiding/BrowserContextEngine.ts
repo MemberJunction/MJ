@@ -44,6 +44,7 @@ import type {
     BrowserContextRuleSpec,
     BrowserEntityFacetSpec,
     BrowserEntityFieldDiff,
+    BrowserFacetCardFieldFormat,
     BrowserPageStateSnapshot,
     UnmatchedPageEntityCandidate,
 } from '../types/extension-types.js';
@@ -1380,17 +1381,36 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         const items: BraidedEntityFacetItem[] = rows.map((row) => {
             const recordId = String(row['ID'] ?? row['Id'] ?? row['id'] ?? '');
             const title = String(row[facet.CardTemplate.TitleField] ?? recordId);
-            const subtitle = facet.CardTemplate.SubtitleField && row[facet.CardTemplate.SubtitleField] != null
-                ? String(row[facet.CardTemplate.SubtitleField])
-                : undefined;
-            const badge = facet.CardTemplate.BadgeField && row[facet.CardTemplate.BadgeField] != null
-                ? String(row[facet.CardTemplate.BadgeField])
-                : undefined;
+            const subtitleField = facet.CardTemplate.SubtitleField;
+            const subtitle =
+                subtitleField && row[subtitleField] != null
+                    ? FormatBrowserFacetFieldValue(
+                          row[subtitleField],
+                          facet.CardTemplate.SubtitleFormat,
+                          subtitleField,
+                          row
+                      )
+                    : undefined;
+            const badgeField = facet.CardTemplate.BadgeField;
+            const badge =
+                badgeField && row[badgeField] != null
+                    ? FormatBrowserFacetFieldValue(
+                          row[badgeField],
+                          facet.CardTemplate.BadgeFormat,
+                          badgeField,
+                          row
+                      )
+                    : undefined;
 
             const summaryValues: Record<string, string> = {};
             for (const sf of facet.CardTemplate.SummaryFields ?? []) {
                 if (row[sf] != null) {
-                    summaryValues[sf] = String(row[sf]);
+                    summaryValues[sf] = FormatBrowserFacetFieldValue(
+                        row[sf],
+                        facet.CardTemplate.SummaryFieldFormats?.[sf],
+                        sf,
+                        row
+                    );
                 }
             }
 
@@ -1422,4 +1442,139 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             .replace(/_/g, ' ')
             .trim();
     }
+}
+
+const FACET_ISO_DATE_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+const FACET_ISO_TIMESTAMP_PATTERN =
+    /^(\d{4})-(\d{2})-(\d{2})[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i;
+const FACET_PLAIN_NUMERIC_PATTERN = /^-?\d+(?:\.\d+)?$/;
+const FACET_CURRENCY_FIELD_PATTERN = /(?:Amount|Revenue|Price|Cost)$/i;
+const FACET_ISO_CURRENCY_CODE_PATTERN = /^[A-Z]{3}$/;
+
+const FACET_UTC_DATE_FORMATTER = new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    timeZone: 'UTC',
+});
+
+function formatFacetDateUtc(rawValue: unknown): string | null {
+    if (rawValue instanceof Date) {
+        return Number.isFinite(rawValue.getTime()) ? FACET_UTC_DATE_FORMATTER.format(rawValue) : null;
+    }
+    if (typeof rawValue !== 'string') {
+        return null;
+    }
+    const trimmed = rawValue.trim();
+    const dateOnlyMatch = FACET_ISO_DATE_PATTERN.exec(trimmed);
+    if (dateOnlyMatch) {
+        const utcMs = Date.UTC(
+            Number(dateOnlyMatch[1]),
+            Number(dateOnlyMatch[2]) - 1,
+            Number(dateOnlyMatch[3])
+        );
+        return Number.isFinite(utcMs) ? FACET_UTC_DATE_FORMATTER.format(new Date(utcMs)) : null;
+    }
+    if (FACET_ISO_TIMESTAMP_PATTERN.test(trimmed)) {
+        const parsedMs = Date.parse(trimmed);
+        return Number.isFinite(parsedMs) ? FACET_UTC_DATE_FORMATTER.format(new Date(parsedMs)) : null;
+    }
+    return null;
+}
+
+function resolveFacetCurrencyCode(row?: BrowserEntityViewRow): string {
+    const candidate = row?.['CurrencyCode'] ?? row?.['Currency'];
+    if (typeof candidate === 'string') {
+        const upper = candidate.trim().toUpperCase();
+        if (FACET_ISO_CURRENCY_CODE_PATTERN.test(upper)) {
+            return upper;
+        }
+    }
+    return 'USD';
+}
+
+function formatFacetCurrency(rawValue: unknown, row?: BrowserEntityViewRow): string | null {
+    let numeric: number | null = null;
+    if (typeof rawValue === 'number' && Number.isFinite(rawValue)) {
+        numeric = rawValue;
+    } else if (typeof rawValue === 'string') {
+        const trimmed = rawValue.trim();
+        if (FACET_PLAIN_NUMERIC_PATTERN.test(trimmed)) {
+            const parsed = Number(trimmed);
+            if (Number.isFinite(parsed)) {
+                numeric = parsed;
+            }
+        }
+    }
+    if (numeric === null) {
+        return null;
+    }
+    const currency = resolveFacetCurrencyCode(row);
+    const isWhole = Number.isInteger(numeric);
+    try {
+        return new Intl.NumberFormat('en-US', {
+            style: 'currency',
+            currency,
+            minimumFractionDigits: isWhole ? 0 : 2,
+            maximumFractionDigits: 2,
+        }).format(numeric);
+    } catch {
+        return new Intl.NumberFormat('en-US', {
+            style: 'currency',
+            currency: 'USD',
+            minimumFractionDigits: isWhole ? 0 : 2,
+            maximumFractionDigits: 2,
+        }).format(numeric);
+    }
+}
+
+function resolveEffectiveFacetFieldFormat(
+    rawValue: unknown,
+    formatHint: BrowserFacetCardFieldFormat | undefined,
+    fieldName: string | undefined
+): BrowserFacetCardFieldFormat {
+    if (formatHint) {
+        return formatHint;
+    }
+    if (
+        rawValue instanceof Date ||
+        (typeof rawValue === 'string' &&
+            (FACET_ISO_DATE_PATTERN.test(rawValue.trim()) ||
+                FACET_ISO_TIMESTAMP_PATTERN.test(rawValue.trim())))
+    ) {
+        return 'date';
+    }
+    if (
+        fieldName &&
+        FACET_CURRENCY_FIELD_PATTERN.test(fieldName) &&
+        (typeof rawValue === 'number' ||
+            (typeof rawValue === 'string' && FACET_PLAIN_NUMERIC_PATTERN.test(rawValue.trim())))
+    ) {
+        return 'currency';
+    }
+    return 'text';
+}
+
+/**
+ * Formats a Stage 2 facet card field value for plain-English end-user display.
+ * Formats ISO dates and timestamps in UTC (preventing timezone day shifts) and formats
+ * numeric currency values (e.g. `45000` -> `$45,000`) while leaving already-formatted text intact.
+ */
+export function FormatBrowserFacetFieldValue(
+    rawValue: unknown,
+    formatHint?: BrowserFacetCardFieldFormat,
+    fieldName?: string,
+    row?: BrowserEntityViewRow
+): string {
+    if (rawValue === null || rawValue === undefined) {
+        return '';
+    }
+    const effectiveFormat = resolveEffectiveFacetFieldFormat(rawValue, formatHint, fieldName);
+    if (effectiveFormat === 'date') {
+        return formatFacetDateUtc(rawValue) ?? String(rawValue);
+    }
+    if (effectiveFormat === 'currency') {
+        return formatFacetCurrency(rawValue, row) ?? String(rawValue);
+    }
+    return String(rawValue);
 }

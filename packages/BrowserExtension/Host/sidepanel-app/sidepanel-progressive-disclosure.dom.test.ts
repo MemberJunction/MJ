@@ -3884,4 +3884,456 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
 
         comp.ngOnDestroy();
     });
+
+    it('Cycle 3 F-2: Connected Apps toggle-off and brand EnabledContextProviders allowlist gate non-Common metadata ContextRules (e.g. @mj-biz-apps/sales) and fail-closed on unrecognized SourceApp under allowlist', async () => {
+        const siteUrl = 'https://acme-widgets.example.com/pricing';
+        const siteSnap: BrowserPageStateSnapshot = {
+            Url: siteUrl,
+            Title: 'Acme Widgets — Pricing',
+            Hostname: 'acme-widgets.example.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Acme Widgets enterprise plans',
+            OpenGraph: { 'og:site_name': 'Acme Widgets' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        const queriedEntities: string[] = [];
+        const stubFetch = () =>
+            vi.stubGlobal(
+                'fetch',
+                vi.fn(async (_url: string, init?: RequestInit) => {
+                    const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                        variables?: { input?: Array<{ EntityName: string; ExtraFilter?: string }> };
+                    };
+                    const inputs = parsed.variables?.input ?? [];
+                    return new Response(
+                        JSON.stringify({
+                            data: {
+                                RunViews: inputs.map((inp) => {
+                                    queriedEntities.push(inp.EntityName);
+                                    if (inp.EntityName === 'MJ: Applications') {
+                                        return {
+                                            Success: true,
+                                            TotalRowCount: 2,
+                                            Results: [
+                                                {
+                                                    Data: JSON.stringify({
+                                                        ID: 'app-sales',
+                                                        Name: 'Sales',
+                                                        AgentSettings: JSON.stringify({
+                                                            BrowserExtension: {
+                                                                ContextRules: [
+                                                                    {
+                                                                        Key: 'sales.account.by-domain',
+                                                                        SourceApp: '@mj-biz-apps/sales',
+                                                                        Name: 'Sales Account by Domain',
+                                                                        Priority: 5,
+                                                                        IsActive: true,
+                                                                        UrlMatch: {
+                                                                            IncludePatterns: ['*://*/*'],
+                                                                        },
+                                                                        Extractor: {
+                                                                            DriverClass: 'StandardPageExtractor',
+                                                                        },
+                                                                        EntityResolution: {
+                                                                            EntityName: 'MJ_BizApps_Sales: Sales Accounts',
+                                                                            FilterTemplate: "WebsiteDomain = '{{HostnameRoot}}'",
+                                                                        },
+                                                                    },
+                                                                ],
+                                                            },
+                                                        }),
+                                                    }),
+                                                },
+                                                {
+                                                    Data: JSON.stringify({
+                                                        ID: 'app-acme-erp',
+                                                        Name: 'Acme ERP',
+                                                        AgentSettings: JSON.stringify({
+                                                            BrowserExtension: {
+                                                                ContextRules: [
+                                                                    {
+                                                                        Key: 'erp.vendor.by-domain',
+                                                                        SourceApp: 'acme-erp',
+                                                                        Name: 'ERP Vendor by Domain',
+                                                                        Priority: 8,
+                                                                        IsActive: true,
+                                                                        UrlMatch: {
+                                                                            IncludePatterns: ['*://*/*'],
+                                                                        },
+                                                                        Extractor: {
+                                                                            DriverClass: 'StandardPageExtractor',
+                                                                        },
+                                                                        EntityResolution: {
+                                                                            EntityName: 'AcmeERP: Vendors',
+                                                                            FilterTemplate: "Domain = '{{HostnameRoot}}'",
+                                                                        },
+                                                                    },
+                                                                ],
+                                                            },
+                                                        }),
+                                                    }),
+                                                },
+                                            ],
+                                        };
+                                    }
+                                    if (inp.EntityName === 'MJ_BizApps_Sales: Sales Accounts') {
+                                        return {
+                                            Success: true,
+                                            TotalRowCount: 1,
+                                            Results: [
+                                                {
+                                                    Data: JSON.stringify({
+                                                        ID: 'sales-acct-1',
+                                                        Name: 'Acme Widgets Sales Account',
+                                                    }),
+                                                },
+                                            ],
+                                        };
+                                    }
+                                    if (inp.EntityName === 'AcmeERP: Vendors') {
+                                        return {
+                                            Success: true,
+                                            TotalRowCount: 1,
+                                            Results: [
+                                                {
+                                                    Data: JSON.stringify({
+                                                        ID: 'erp-vendor-1',
+                                                        Name: 'Acme Widgets Vendor',
+                                                    }),
+                                                },
+                                            ],
+                                        };
+                                    }
+                                    return { Success: true, TotalRowCount: 0, Results: [] };
+                                }),
+                            },
+                        }),
+                        { status: 200, headers: { 'content-type': 'application/json' } }
+                    );
+                })
+            );
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 61, active: true, windowId: 1, url: siteUrl }]),
+                sendMessage: vi.fn(async () => siteSnap),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+        stubFetch();
+
+        // Scenario A: User toggles Sales & Deals OFF -> @mj-biz-apps/sales rule MUST NOT query Sales Accounts
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        comp.IsSignedIn = true;
+        comp.IsProviderReady = true;
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+        // Initial scan loads dynamic rules while Sales & Deals is ON
+        await comp.ScanActiveTab();
+        expect(queriedEntities).toContain('MJ_BizApps_Sales: Sales Accounts');
+        expect(comp.PageDossier?.MatchedEntityName).toBe('MJ_BizApps_Sales: Sales Accounts');
+
+        // Turn OFF Sales & Deals in Connected Apps
+        const salesApp = comp.ConnectedApps.find((a) => a.Key === 'bizapps-sales');
+        expect(salesApp).toBeDefined();
+        comp.OnToggleConnectedApp('bizapps-sales');
+        expect(salesApp!.Enabled).toBe(false);
+
+        queriedEntities.length = 0;
+        await comp.ScanActiveTab();
+        expect(queriedEntities).not.toContain('MJ_BizApps_Sales: Sales Accounts');
+        // Without a brand allowlist, unrecognized third-party app (acme-erp) still works
+        expect(queriedEntities).toContain('AcmeERP: Vendors');
+        comp.ngOnDestroy();
+
+        // Scenario B: Brand EnabledContextProviders allowlist excludes both bizapps-sales and acme-erp
+        const win = window as unknown as {
+            __MJ_EXTENSION_BRAND_PROFILE__?: Partial<ExtensionBrandProfile>;
+        };
+        win.__MJ_EXTENSION_BRAND_PROFILE__ = {
+            EnabledContextProviders: ['bizapps-common'],
+        };
+        queriedEntities.length = 0;
+        const allowlistComp = createComponent();
+        allowlistComp.ngOnInit();
+        await vi.waitFor(() => expect(allowlistComp.IsBootstrapped).toBe(true));
+        allowlistComp.IsSignedIn = true;
+        allowlistComp.IsProviderReady = true;
+        allowlistComp.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+        await allowlistComp.ScanActiveTab();
+        expect(queriedEntities).toContain('MJ: Applications');
+        expect(queriedEntities).not.toContain('MJ_BizApps_Sales: Sales Accounts');
+        expect(queriedEntities).not.toContain('AcmeERP: Vendors');
+        allowlistComp.ngOnDestroy();
+
+        // Scenario C: Brand allowlist explicitly includes 'acme-erp' -> acme-erp allowed, bizapps-sales still excluded
+        win.__MJ_EXTENSION_BRAND_PROFILE__ = {
+            EnabledContextProviders: ['bizapps-common', 'acme-erp'],
+        };
+        queriedEntities.length = 0;
+        const explicitErpComp = createComponent();
+        explicitErpComp.ngOnInit();
+        await vi.waitFor(() => expect(explicitErpComp.IsBootstrapped).toBe(true));
+        explicitErpComp.IsSignedIn = true;
+        explicitErpComp.IsProviderReady = true;
+        explicitErpComp.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+        await explicitErpComp.ScanActiveTab();
+        expect(queriedEntities).not.toContain('MJ_BizApps_Sales: Sales Accounts');
+        expect(queriedEntities).toContain('AcmeERP: Vendors');
+        explicitErpComp.ngOnDestroy();
+        delete win.__MJ_EXTENSION_BRAND_PROFILE__;
+    });
+
+    it('Cycle 3 F-3: formats ISO subscription EndDate in UTC and numeric Deal Amount as currency in SidePanel facet cards', async () => {
+        const orgUrl = 'https://fromageriesaintclair.fr/members';
+        const orgSnap: BrowserPageStateSnapshot = {
+            Url: orgUrl,
+            Title: 'Fromagerie Saint-Clair',
+            Hostname: 'fromageriesaintclair.fr',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Fromagerie Saint-Clair SAS',
+            OpenGraph: { 'og:site_name': 'Fromagerie Saint-Clair' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 62, active: true, windowId: 1, url: orgUrl }]),
+                sendMessage: vi.fn(async () => orgSnap),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = parsed.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName === 'MJ_BizApps_Common: Organizations') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'org-sub-1',
+                                                    Name: 'Fromagerie Saint-Clair',
+                                                    WebsiteDomain: 'fromageriesaintclair.fr',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'MJ_BizApps_Orders: Subscriptions') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'sub-99',
+                                                    Product: 'Enterprise Guild Membership',
+                                                    EndDate: '2027-01-31T00:00:00.000Z',
+                                                    Status: 'Active',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'MJ_BizApps_Sales: Deals') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'deal-99',
+                                                    Name: 'Annual Cheese Export Deal',
+                                                    PipelineStage: 'Proposal',
+                                                    Amount: 45000,
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        comp.IsSignedIn = true;
+        comp.IsProviderReady = true;
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+        await comp.ScanActiveTab();
+
+        const subsGroup = comp.PageDossier?.Facets.find(
+            (g) => g.Header === 'Subscriptions & Renewal Health'
+        );
+        const dealsGroup = comp.PageDossier?.Facets.find((g) => g.Header === 'Deals');
+
+        expect(subsGroup?.Items[0]?.Subtitle).toBe('Jan 31, 2027');
+        expect(subsGroup?.Items[0]?.Subtitle).not.toContain('2027-01-31T00:00:00.000Z');
+        expect(dealsGroup?.Items[0]?.Badge).toBe('$45,000');
+        expect(dealsGroup?.Items[0]?.Badge).not.toBe('45000');
+
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 3 F-4: strips Gmail #search/<terms> from stored draft and MJ: User Notifications under EphemeralPayload while rewriting valid thread IDs to #all/<threadId>', async () => {
+        vi.useFakeTimers();
+        const storedState: Record<string, unknown> = {};
+        const savedNotifications: Array<{ Message: string; ResourceConfiguration: string }> = [];
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => []),
+                sendMessage: vi.fn(async () => null),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+            storage: {
+                local: {
+                    set: vi.fn((items: Record<string, unknown>, cb?: () => void) => {
+                        Object.assign(storedState, items);
+                        cb?.();
+                    }),
+                    get: vi.fn((keys: string[], cb: (res: Record<string, unknown>) => void) => {
+                        const out: Record<string, unknown> = {};
+                        for (const k of keys) {
+                            if (k in storedState) {
+                                out[k] = storedState[k];
+                            }
+                        }
+                        cb(out);
+                    }),
+                },
+            },
+        });
+
+        const fakeProvider = {
+            GetEntityObject: vi.fn(async () => {
+                const rec: Record<string, unknown> = {
+                    NewRecord: vi.fn(),
+                    Save: vi.fn(async () => {
+                        savedNotifications.push({
+                            Message: String(rec['Message'] ?? ''),
+                            ResourceConfiguration: String(rec['ResourceConfiguration'] ?? ''),
+                        });
+                        return true;
+                    }),
+                };
+                return rec;
+            }),
+        };
+
+        const comp = createComponent();
+        try {
+            comp.ngOnInit();
+            await vi.advanceTimersByTimeAsync(50);
+            expect(comp.IsBootstrapped).toBe(true);
+            comp.IsSignedIn = true;
+            comp.IsProviderReady = true;
+            comp.RunPrivacyMode = 'EphemeralPayload';
+            comp.GraphQLProvider = fakeProvider as unknown as typeof comp.GraphQLProvider;
+            comp.CurrentUser = { ID: 'user-f4-1', Name: 'Amith', Email: 'amith@example.com' } as unknown as typeof comp.CurrentUser;
+
+            // Case 1: Thread opened from Gmail search -> rewrites to #all/<threadId> with search term completely absent
+            const searchThreadUrl = 'https://mail.google.com/mail/u/0/?authuser=0#search/layoffs/FMfcgzQXabc';
+            comp.ActiveTabUrl = searchThreadUrl;
+            comp.ActiveHostLabel = 'mail.google.com';
+            comp.PageSnapshot = {
+                Url: searchThreadUrl,
+                Title: 'Q4 Org Planning — Gmail',
+                Hostname: 'mail.google.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 800,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'Planning notes',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            };
+
+            expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(Array.isArray(storedState['mj_ext_pending_inbox_captures'])).toBe(true);
+            const storedDrafts1 = JSON.stringify(storedState);
+            expect(storedDrafts1).not.toContain('layoffs');
+            expect(storedDrafts1).toContain('https://mail.google.com/mail/u/0/#all/FMfcgzQXabc');
+
+            await vi.advanceTimersByTimeAsync(10_500);
+            expect(savedNotifications.length).toBe(1);
+            expect(savedNotifications[0].Message).not.toContain('layoffs');
+            expect(savedNotifications[0].ResourceConfiguration).not.toContain('layoffs');
+            expect(savedNotifications[0].Message).toContain('https://mail.google.com/mail/u/0/#all/FMfcgzQXabc');
+            expect(savedNotifications[0].ResourceConfiguration).toContain(
+                'https://mail.google.com/mail/u/0/#all/FMfcgzQXabc'
+            );
+
+            // Case 2: Gmail search results page without valid thread ID (including pagination /p2) -> strips hash completely
+            const searchListUrl = 'https://mail.google.com/mail/u/0/#search/secret-acquisition/p2';
+            comp.ActiveTabUrl = searchListUrl;
+            comp.PageSnapshot = {
+                ...comp.PageSnapshot,
+                Url: searchListUrl,
+                Title: 'Search results — Gmail',
+            };
+            expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+            await vi.advanceTimersByTimeAsync(0);
+            const pending2 = storedState['mj_ext_pending_inbox_captures'] as unknown[] | undefined;
+            expect(Array.isArray(pending2) && pending2.length > 0).toBe(true);
+            const storedDrafts2 = JSON.stringify(storedState);
+            expect(storedDrafts2).not.toContain('secret-acquisition');
+            expect(storedDrafts2).not.toContain('#search');
+
+            await vi.advanceTimersByTimeAsync(10_500);
+            expect(savedNotifications.length).toBe(2);
+            expect(savedNotifications[1].Message).not.toContain('secret-acquisition');
+            expect(savedNotifications[1].ResourceConfiguration).not.toContain('secret-acquisition');
+            expect(savedNotifications[1].ResourceConfiguration).toContain(
+                '"SourceUrl":"https://mail.google.com/mail/u/0/"'
+            );
+        } finally {
+            comp.ngOnDestroy();
+            vi.useRealTimers();
+        }
+    });
 });

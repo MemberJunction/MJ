@@ -8,6 +8,7 @@ import {
     CompanyWebsiteOrgProvider,
     EventsRegistrationsFacetProvider,
     ExtensionContextProviderRegistry,
+    FormatBrowserFacetFieldValue,
     InboxCaptureProvider,
     IsUpcomingEventOrderLineRow,
     LinkedInPersonContextProvider,
@@ -1831,8 +1832,8 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
     it('Cycle 2 F-3: EventsRegistrationsFacetProvider filters out past registrations via SQL Server/PostgreSQL ExtraFilter and RowFilter', async () => {
         const eventsProvider = new EventsRegistrationsFacetProvider();
         const facetSpec = eventsProvider.GetEntityFacets()[0];
-        expect(facetSpec.ExtraFilter).toContain('ServicePeriodEnd >= CURRENT_TIMESTAMP');
-        expect(facetSpec.ExtraFilter).toContain('ServicePeriodStart >= CURRENT_TIMESTAMP');
+        expect(facetSpec.ExtraFilter).toContain('ServicePeriodEnd >= CAST(CURRENT_TIMESTAMP AS DATE)');
+        expect(facetSpec.ExtraFilter).toContain('ServicePeriodStart >= CAST(CURRENT_TIMESTAMP AS DATE)');
         expect(facetSpec.ExtraFilter).not.toMatch(/\b(GETDATE|GETUTCDATE|NOW)\s*\(/i);
         expect(facetSpec.OrderBy).toBe('ServicePeriodStart ASC');
 
@@ -1913,7 +1914,7 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         });
         const pastPayload = await engine.ResolveBraidedContext(createPageSnapshot({}));
         expect(stage2EventFilters.length).toBe(1);
-        expect(stage2EventFilters[0]).toContain('ServicePeriodEnd >= CURRENT_TIMESTAMP');
+        expect(stage2EventFilters[0]).toContain('ServicePeriodEnd >= CAST(CURRENT_TIMESTAMP AS DATE)');
         const pastEventsFacet = pastPayload.Matches[0].Facets.find(
             (f) => f.HeaderTitle === 'Upcoming Events'
         );
@@ -2077,5 +2078,218 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(BuildProviderQuickActionCompositeKey(actions[1].ProviderKey, actions[1].ActionKey)).toBe(
             'provider-beta::open'
         );
+    });
+
+    it('Cycle 3 F-1: retains same-day events across serialized T00:00:00.000Z, midnight-UTC Date, null end, and last day of multi-day events', async () => {
+        const eventsProvider = new EventsRegistrationsFacetProvider();
+        const facetSpec = eventsProvider.GetEntityFacets()[0];
+        expect(facetSpec.ExtraFilter).toBe(
+            '(ServicePeriodEnd >= CAST(CURRENT_TIMESTAMP AS DATE) OR (ServicePeriodEnd IS NULL AND ServicePeriodStart >= CAST(CURRENT_TIMESTAMP AS DATE)))'
+        );
+
+        const nowMidDayMs = Date.parse('2026-12-25T15:00:00.000Z');
+        // 1. JSON-serialized DATE column (`T00:00:00.000Z`) happening today
+        expect(
+            IsUpcomingEventOrderLineRow(
+                {
+                    ServicePeriodStart: '2026-12-25T00:00:00.000Z',
+                    ServicePeriodEnd: '2026-12-25T00:00:00.000Z',
+                },
+                nowMidDayMs
+            )
+        ).toBe(true);
+        // 2. Midnight-UTC Date object happening today
+        expect(
+            IsUpcomingEventOrderLineRow(
+                {
+                    ServicePeriodStart: new Date('2026-12-25T00:00:00.000Z'),
+                    ServicePeriodEnd: new Date('2026-12-25T00:00:00.000Z'),
+                },
+                nowMidDayMs
+            )
+        ).toBe(true);
+        // 3. Single-day event happening today with null ServicePeriodEnd
+        expect(
+            IsUpcomingEventOrderLineRow(
+                {
+                    ServicePeriodStart: '2026-12-25T00:00:00.000Z',
+                    ServicePeriodEnd: null,
+                },
+                nowMidDayMs
+            )
+        ).toBe(true);
+        // 4. Last day of a multi-day event ending today
+        expect(
+            IsUpcomingEventOrderLineRow(
+                {
+                    ServicePeriodStart: '2026-12-23T00:00:00.000Z',
+                    ServicePeriodEnd: '2026-12-25T00:00:00.000Z',
+                },
+                nowMidDayMs
+            )
+        ).toBe(true);
+        // 5. Event that ended yesterday (midnight UTC) is still excluded
+        expect(
+            IsUpcomingEventOrderLineRow(
+                {
+                    ServicePeriodStart: '2026-12-22T00:00:00.000Z',
+                    ServicePeriodEnd: '2026-12-24T00:00:00.000Z',
+                },
+                nowMidDayMs
+            )
+        ).toBe(false);
+        // 6. Explicit non-midnight timestamp that already passed earlier today is excluded
+        expect(
+            IsUpcomingEventOrderLineRow(
+                {
+                    ServicePeriodStart: '2026-12-25T08:00:00.000Z',
+                    ServicePeriodEnd: '2026-12-25T10:00:00.000Z',
+                },
+                nowMidDayMs
+            )
+        ).toBe(false);
+
+        // End-to-end Stage 2 braiding retains today's serialized DATE event
+        const todayIsoDate = new Date().toISOString().slice(0, 10);
+        const todayMidnightIso = `${todayIsoDate}T00:00:00.000Z`;
+        let stage = 0;
+        const todayRunner: IBrowserEntityViewRunner = {
+            RunViews: async (params: RunViewParams[]) => {
+                stage += 1;
+                if (stage === 1) {
+                    return params.map((p) =>
+                        p.EntityName === 'MJ_BizApps_Common: People'
+                            ? {
+                                  Success: true,
+                                  TotalRowCount: 1,
+                                  Results: [{ ID: 'person-today-event', DisplayName: 'Henri Dubois' }],
+                              }
+                            : { Success: true, TotalRowCount: 0, Results: [] }
+                    );
+                }
+                return params.map((p) =>
+                    p.EntityName === 'MJ_BizApps_Orders: Event Order Lines'
+                        ? {
+                              Success: true,
+                              TotalRowCount: 1,
+                              Results: [
+                                  {
+                                      ID: 'event-today-1',
+                                      Description: 'Annual Artisan Cheese Forum — Day 3',
+                                      TicketTier: 'Speaker',
+                                      AttendanceStatus: 'Checked In',
+                                      ServicePeriodStart: todayMidnightIso,
+                                      ServicePeriodEnd: todayMidnightIso,
+                                  },
+                              ],
+                          }
+                        : { Success: true, TotalRowCount: 0, Results: [] }
+                );
+            },
+        };
+        const engine = BrowserContextEngine.Instance;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person', 'bizapps-events'],
+            ViewRunner: todayRunner,
+        });
+        const payload = await engine.ResolveBraidedContext(createPageSnapshot({}));
+        const eventsFacet = payload.Matches[0].Facets.find((f) => f.HeaderTitle === 'Upcoming Events');
+        expect(eventsFacet?.Items.map((i) => i.RecordID)).toEqual(['event-today-1']);
+        expect(eventsFacet?.TotalCount).toBe(1);
+    });
+
+    it('Cycle 3 F-3: formats ISO date/timestamp and currency facet fields in UTC without leaking raw ISO strings or bare numbers', async () => {
+        expect(FormatBrowserFacetFieldValue('2027-01-31T00:00:00.000Z', 'date')).toBe('Jan 31, 2027');
+        expect(FormatBrowserFacetFieldValue('2027-01-31', 'date')).toBe('Jan 31, 2027');
+        expect(FormatBrowserFacetFieldValue(new Date('2027-01-31T00:00:00.000Z'), 'date')).toBe(
+            'Jan 31, 2027'
+        );
+        expect(FormatBrowserFacetFieldValue(45000, 'currency')).toBe('$45,000');
+        expect(FormatBrowserFacetFieldValue('45000.5', 'currency')).toBe('$45,000.50');
+        expect(FormatBrowserFacetFieldValue(45000, 'currency', 'Amount', { CurrencyCode: 'EUR' })).toBe(
+            '€45,000'
+        );
+        expect(FormatBrowserFacetFieldValue('$28,000', 'currency')).toBe('$28,000');
+
+        let stage = 0;
+        const runner: IBrowserEntityViewRunner = {
+            RunViews: async (params: RunViewParams[]) => {
+                stage += 1;
+                if (stage === 1) {
+                    return params.map((p) =>
+                        p.EntityName === 'MJ_BizApps_Common: Organizations'
+                            ? {
+                                  Success: true,
+                                  TotalRowCount: 1,
+                                  Results: [
+                                      {
+                                          ID: 'org-format-1',
+                                          Name: 'Fromagerie Saint-Clair',
+                                          WebsiteDomain: 'fromageriesaintclair.fr',
+                                      },
+                                  ],
+                              }
+                            : { Success: true, TotalRowCount: 0, Results: [] }
+                    );
+                }
+                return params.map((p) => {
+                    if (p.EntityName === 'MJ_BizApps_Orders: Subscriptions') {
+                        return {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [
+                                {
+                                    ID: 'sub-1',
+                                    Product: 'Enterprise Guild Membership',
+                                    EndDate: '2027-01-31T00:00:00.000Z',
+                                    Status: 'Active',
+                                    SubscriptionType: 'Annual',
+                                    AutoRenew: true,
+                                },
+                            ],
+                        };
+                    }
+                    if (p.EntityName === 'MJ_BizApps_Sales: Deals') {
+                        return {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [
+                                {
+                                    ID: 'deal-1',
+                                    Name: 'Q1 Expansion',
+                                    PipelineStage: 'Negotiation',
+                                    Amount: 45000,
+                                    ExpectedCloseDate: '2027-03-15T00:00:00.000Z',
+                                    DealStatusType: 'Open',
+                                },
+                            ],
+                        };
+                    }
+                    return { Success: true, TotalRowCount: 0, Results: [] };
+                });
+            },
+        };
+
+        const engine = BrowserContextEngine.Instance;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['company-website-org', 'bizapps-sales'],
+            ViewRunner: runner,
+        });
+        const payload = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://fromageriesaintclair.fr/about',
+                Title: 'Fromagerie Saint-Clair',
+                Hostname: 'fromageriesaintclair.fr',
+            })
+        );
+        const subsFacet = payload.Matches[0].Facets.find(
+            (f) => f.HeaderTitle === 'Subscriptions & Renewal Health'
+        );
+        const dealsFacet = payload.Matches[0].Facets.find((f) => f.HeaderTitle === 'Deals');
+
+        expect(subsFacet?.Items[0]?.Subtitle).toBe('Jan 31, 2027');
+        expect(subsFacet?.Items[0]?.Subtitle).not.toContain('T00:00:00');
+        expect(dealsFacet?.Items[0]?.Badge).toBe('$45,000');
+        expect(dealsFacet?.Items[0]?.SummaryValues['ExpectedCloseDate']).toBe('Mar 15, 2027');
     });
 });

@@ -88,6 +88,7 @@ import {
   ExtensionOAuthProviderKind,
   type ExtensionQuickAction,
   ExtensionRunPrivacyMode,
+  FormatBrowserFacetFieldValue,
   GuidedPlaybookRunner,
   type IBrowserControlAdapter,
   type IChromeDebuggerTransport,
@@ -3239,7 +3240,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     'outlook.office365.com',
   ]);
   private static readonly SAFE_WEBMAIL_ROUTE_FRAGMENT_PATTERN =
-    /^#(?:inbox|sent|drafts|all|starred|snoozed|imp|label\/|search\/|mail\/|category\/|folder\/)[a-zA-Z0-9/_-]*$/i;
+    /^#(?:inbox|sent|drafts|all|starred|snoozed|imp|label\/|mail\/|category\/|folder\/)[a-zA-Z0-9/_-]*$/i;
+  private static readonly GMAIL_SEARCH_THREAD_ID_PATTERN =
+    /^(?:(?:FMfcg|KtbxL|WhctK|QgrcJ)[a-zA-Z0-9_-]{4,64}|[0-9a-f]{16})$/;
   public ActiveTheme: SidePanelColorTheme = 'light';
   public UnderTheHoodEnabled = false;
   public ConnectedApps: ConnectedAppProviderItem[] = [];
@@ -6320,6 +6323,119 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     });
   }
 
+  private normalizeDynamicRuleSourceAppCandidates(rawSourceApp: string | undefined): Set<string> {
+    const seeds: string[] = [];
+    const lower = (rawSourceApp ?? '').trim().toLowerCase();
+    if (!lower) {
+      return new Set<string>();
+    }
+    seeds.push(lower);
+    if (lower.startsWith('@mj-biz-apps/')) {
+      const suffix = lower.slice('@mj-biz-apps/'.length);
+      if (suffix) {
+        seeds.push(suffix, `bizapps-${suffix}`, `mj-biz-apps-${suffix}`);
+      }
+    } else if (lower.startsWith('@memberjunction/')) {
+      const suffix = lower.slice('@memberjunction/'.length);
+      if (suffix) {
+        seeds.push(suffix, `mj-${suffix}`);
+      }
+    } else if (lower.startsWith('@') && lower.includes('/')) {
+      const slashIdx = lower.indexOf('/');
+      const scope = lower.slice(1, slashIdx);
+      const pkg = lower.slice(slashIdx + 1);
+      if (pkg) {
+        seeds.push(pkg);
+        if (scope) {
+          seeds.push(`${scope}-${pkg}`);
+        }
+      }
+    }
+    return ResolveContextProviderAllowlistKeys(seeds);
+  }
+
+  private findConnectedAppForDynamicRule(
+    entry: DynamicContextRuleEntry,
+    ruleKeyLower: string,
+    sourceCandidates: ReadonlySet<string>
+  ): ConnectedAppProviderItem | null {
+    const candidates = new Set<string>(sourceCandidates);
+    // Only infer ownership from ruleKey prefix when SourceApp is omitted so explicit
+    // third-party overrides (e.g. Key 'common.organization.by-domain', SourceApp 'custom-crm')
+    // are not misattributed to bizapps-common.
+    if (candidates.size === 0 && ruleKeyLower) {
+      if (ruleKeyLower.startsWith('common.')) {
+        candidates.add('bizapps-common');
+      } else if (ruleKeyLower.startsWith('sales.')) {
+        candidates.add('bizapps-sales');
+      } else if (ruleKeyLower.startsWith('events.')) {
+        candidates.add('bizapps-events');
+      } else if (ruleKeyLower.startsWith('inbox.')) {
+        candidates.add('mj-inbox');
+      } else if (ruleKeyLower.startsWith('coach-marks.') || ruleKeyLower.startsWith('playbook.')) {
+        candidates.add('mj-coach-marks');
+      }
+    }
+    if (candidates.size === 0) {
+      return null;
+    }
+    for (const app of this.ConnectedApps) {
+      if (
+        candidates.has(app.Key.toLowerCase()) ||
+        candidates.has(app.OpenAppSlug.toLowerCase()) ||
+        app.ProviderKeys.some((pk) => candidates.has(pk.toLowerCase()))
+      ) {
+        return app;
+      }
+    }
+    return null;
+  }
+
+  private isDynamicRulePermittedByConnectedAppsAndPolicy(
+    entry: DynamicContextRuleEntry,
+    ruleKeyLower: string,
+    enabledProviderKeySet: ReadonlySet<string>,
+    allowSet: ReadonlySet<string> | null
+  ): boolean {
+    const isCommonPersonKey = ruleKeyLower === 'common.person.linkedin';
+    const isCommonOrgKey = ruleKeyLower === 'common.organization.by-domain';
+    const sourceCandidates = this.normalizeDynamicRuleSourceAppCandidates(entry.SourceApp);
+    const ownerApp = this.findConnectedAppForDynamicRule(entry, ruleKeyLower, sourceCandidates);
+
+    if (ownerApp) {
+      if (!ownerApp.AllowedByPolicy || !ownerApp.Enabled) {
+        return false;
+      }
+      if (ownerApp.Key === 'bizapps-common') {
+        if (isCommonPersonKey && !enabledProviderKeySet.has('linkedin-person')) {
+          return false;
+        }
+        if (isCommonOrgKey && !enabledProviderKeySet.has('company-website-org')) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    // Unrecognized SourceApp (not mapped to any registered ConnectedApps entry):
+    // 1. Common override keys still honor Contacts & Organizations + sub-provider enablement.
+    if (isCommonPersonKey && (!this.IsConnectedAppEnabled('bizapps-common') || !enabledProviderKeySet.has('linkedin-person'))) {
+      return false;
+    }
+    if (isCommonOrgKey && (!this.IsConnectedAppEnabled('bizapps-common') || !enabledProviderKeySet.has('company-website-org'))) {
+      return false;
+    }
+    // 2. When a brand EnabledContextProviders allowlist is active, unrecognized SourceApps fail closed
+    //    unless explicitly permitted by SourceApp candidate or RuleKey; without an allowlist, preserve
+    //    existing third-party Open App rules (e.g. custom-crm overrides).
+    if (allowSet) {
+      const explicitlyAllowedBySource = Array.from(sourceCandidates).some((c) => allowSet.has(c));
+      const explicitlyAllowedByKey = Boolean(ruleKeyLower) && allowSet.has(ruleKeyLower);
+      return explicitlyAllowedBySource || explicitlyAllowedByKey;
+    }
+    return true;
+  }
+
   private convertDynamicContextRulesToEngineRules(
     enabledProviderKeys: readonly string[]
   ): {
@@ -6331,10 +6447,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return { Rules: [], OverriddenProviderKeys: overriddenProviderKeys };
     }
     const converted: BrowserContextRuleSpec[] = [];
-    const contactsEnabled = this.IsConnectedAppEnabled('bizapps-common');
     const enabledProviderKeySet = new Set(
       enabledProviderKeys.map((k) => k.trim().toLowerCase()).filter(Boolean)
     );
+    const enabledConfigKeys = this.BrandProfile.EnabledContextProviders;
+    const allowSet =
+      enabledConfigKeys && enabledConfigKeys.length > 0
+        ? ResolveContextProviderAllowlistKeys(enabledConfigKeys)
+        : null;
 
     for (const entry of this.dynamicContextRules) {
       if (entry.IsActive === false) {
@@ -6342,21 +6462,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
       const ruleKey = (entry.Key || entry.RuleName || '').trim();
       const ruleKeyLower = ruleKey.toLowerCase();
-      const sourceAppLower = (entry.SourceApp || '').trim().toLowerCase();
+      const sourceCandidates = this.normalizeDynamicRuleSourceAppCandidates(entry.SourceApp);
       const isCommonPersonKey = ruleKeyLower === 'common.person.linkedin';
       const isCommonOrgKey = ruleKeyLower === 'common.organization.by-domain';
       const isCommonRule =
-        ruleKeyLower.startsWith('common.') ||
-        sourceAppLower === '@mj-biz-apps/common' ||
-        sourceAppLower === 'bizapps-common';
+        ruleKeyLower.startsWith('common.') || sourceCandidates.has('bizapps-common');
 
-      if (isCommonPersonKey && !enabledProviderKeySet.has('linkedin-person')) {
-        continue;
-      }
-      if (isCommonOrgKey && !enabledProviderKeySet.has('company-website-org')) {
-        continue;
-      }
-      if (isCommonRule && !contactsEnabled) {
+      if (!this.isDynamicRulePermittedByConnectedAppsAndPolicy(entry, ruleKeyLower, enabledProviderKeySet, allowSet)) {
         continue;
       }
 
@@ -7643,9 +7755,27 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   /**
+   * Rewrites a Gmail `#search/<terms>/<threadId>` fragment to a query-free `#all/<threadId>` deep link
+   * when a valid Gmail thread identifier is present, or strips the fragment entirely when no thread ID
+   * is found so user-entered search terms never persist under `EphemeralPayload` privacy mode.
+   */
+  private rewriteGmailSearchHashToSafeRoute(hash: string): string {
+    const segments = hash.slice('#search/'.length).split('/').filter(Boolean);
+    if (segments.length >= 2) {
+      const candidateThreadId = segments[segments.length - 1];
+      if (ExtensionSidePanelRootComponent.GMAIL_SEARCH_THREAD_ID_PATTERN.test(candidateThreadId)) {
+        return `#all/${candidateThreadId}`;
+      }
+    }
+    return '';
+  }
+
+  /**
    * Sanitizes a Unified Inbox capture `SourceUrl` before durable persistence (`chrome.storage`
    * or `MJ: User Notifications`). Under `EphemeralPayload` privacy mode, query strings and
-   * fragments are stripped except for safe mail-route fragments on Gmail/Outlook webmail hosts.
+   * fragments are stripped except for safe mail-route fragments on Gmail/Outlook webmail hosts;
+   * Gmail `#search/...` routes are rewritten to `#all/<threadId>` (or stripped) so search terms
+   * never persist.
    */
   private sanitizeInboxCaptureUrlForPrivacy(rawUrl: string | null | undefined): string {
     const trimmed = (rawUrl ?? '').trim();
@@ -7662,12 +7792,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
       const base = `${parsed.origin}${parsed.pathname}`;
       const hostnameLower = parsed.hostname.toLowerCase();
-      if (
-        ExtensionSidePanelRootComponent.WEBMAIL_DEEP_LINK_HOSTS.has(hostnameLower) &&
-        parsed.hash &&
-        ExtensionSidePanelRootComponent.SAFE_WEBMAIL_ROUTE_FRAGMENT_PATTERN.test(parsed.hash)
-      ) {
-        return `${base}${parsed.hash}`;
+      if (ExtensionSidePanelRootComponent.WEBMAIL_DEEP_LINK_HOSTS.has(hostnameLower) && parsed.hash) {
+        if (hostnameLower === 'mail.google.com' && /^#search\//i.test(parsed.hash)) {
+          const rewritten = this.rewriteGmailSearchHashToSafeRoute(parsed.hash);
+          return rewritten ? `${base}${rewritten}` : base;
+        }
+        if (ExtensionSidePanelRootComponent.SAFE_WEBMAIL_ROUTE_FRAGMENT_PATTERN.test(parsed.hash)) {
+          return `${base}${parsed.hash}`;
+        }
       }
       return base;
     } catch {
@@ -13176,25 +13308,31 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           App: spec.ApplicationName || spec.SourceApp || `${this.PlatformDisplayName} App`,
           Header: header,
           Badge: `${rv.TotalRowCount} in ${this.PlatformDisplayName}`,
-          Items: rv.Results.map((row) => ({
-            RecordID: String(row['ID'] ?? ''),
-            EntityName: facetEntity,
-            Title: String(
-              (spec.TitleField ? row[spec.TitleField] : undefined) ??
-                row['Name'] ??
-                row['FullName'] ??
-                row['Title'] ??
-                row['ID'] ??
-                'Record'
-            ),
-            Subtitle: String(
+          Items: rv.Results.map((row) => {
+            const rawSub =
               (spec.SubtitleField ? row[spec.SubtitleField] : undefined) ??
-                row['Status'] ??
-                row['Title'] ??
-                facetEntity
-            ),
-            Badge: String((spec.BadgeField ? row[spec.BadgeField] : undefined) ?? `${this.PlatformDisplayName} Live`),
-          })),
+              row['Status'] ??
+              row['Title'] ??
+              facetEntity;
+            const rawBadge = spec.BadgeField ? row[spec.BadgeField] : undefined;
+            return {
+              RecordID: String(row['ID'] ?? ''),
+              EntityName: facetEntity,
+              Title: String(
+                (spec.TitleField ? row[spec.TitleField] : undefined) ??
+                  row['Name'] ??
+                  row['FullName'] ??
+                  row['Title'] ??
+                  row['ID'] ??
+                  'Record'
+              ),
+              Subtitle: FormatBrowserFacetFieldValue(rawSub, undefined, spec.SubtitleField, row),
+              Badge:
+                rawBadge !== undefined && rawBadge !== null
+                  ? FormatBrowserFacetFieldValue(rawBadge, undefined, spec.BadgeField, row)
+                  : `${this.PlatformDisplayName} Live`,
+            };
+          }),
         };
         if (this.isFacetEnabledByConnectedApps(group)) {
           facetGroups.push(group);

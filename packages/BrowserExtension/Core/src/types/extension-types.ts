@@ -572,6 +572,14 @@ export interface BrowserContextRuleSpec {
 }
 
 /**
+ * Optional display format hint for a Stage 2 facet card field rendered in the end-user side panel.
+ * - `'text'`: render verbatim text without numeric/date reformatting.
+ * - `'date'`: format ISO date / timestamp values as a human-friendly UTC calendar date (e.g. `Jan 31, 2027`).
+ * - `'currency'`: format numeric values as a formatted currency string (e.g. `$45,000`).
+ */
+export type BrowserFacetCardFieldFormat = 'text' | 'date' | 'currency';
+
+/**
  * Declarative Cross-App Entity Facet (`BrowserEntityFacetSpec`) braided onto a matched Anchor Entity.
  */
 export interface BrowserEntityFacetSpec {
@@ -592,8 +600,11 @@ export interface BrowserEntityFacetSpec {
         Icon?: string;
         TitleField: string;
         SubtitleField?: string;
+        SubtitleFormat?: BrowserFacetCardFieldFormat;
         BadgeField?: string;
+        BadgeFormat?: BrowserFacetCardFieldFormat;
         SummaryFields?: string[];
+        SummaryFieldFormats?: Record<string, BrowserFacetCardFieldFormat>;
     };
 }
 

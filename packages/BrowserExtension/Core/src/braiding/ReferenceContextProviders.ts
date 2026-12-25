@@ -391,6 +391,7 @@ export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
                     Icon: 'fa-solid fa-heart-pulse',
                     TitleField: 'Product',
                     SubtitleField: 'EndDate',
+                    SubtitleFormat: 'date',
                     BadgeField: 'Status',
                     SummaryFields: ['SubscriptionType', 'AutoRenew'],
                 },
@@ -818,7 +819,9 @@ export class SalesDealsFacetProvider extends BaseExtensionContextProvider {
                     TitleField: 'Name',
                     SubtitleField: 'PipelineStage',
                     BadgeField: 'Amount',
+                    BadgeFormat: 'currency',
                     SummaryFields: ['ExpectedCloseDate', 'DealStatusType'],
+                    SummaryFieldFormats: { ExpectedCloseDate: 'date' },
                 },
             },
             {
@@ -837,7 +840,9 @@ export class SalesDealsFacetProvider extends BaseExtensionContextProvider {
                     TitleField: 'Name',
                     SubtitleField: 'PipelineStage',
                     BadgeField: 'Amount',
+                    BadgeFormat: 'currency',
                     SummaryFields: ['ExpectedCloseDate', 'DealStatusType'],
+                    SummaryFieldFormats: { ExpectedCloseDate: 'date' },
                 },
             },
         ];
@@ -845,15 +850,28 @@ export class SalesDealsFacetProvider extends BaseExtensionContextProvider {
 }
 
 const ISO_DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
+const ISO_MIDNIGHT_UTC_PATTERN = /^(\d{4}-\d{2}-\d{2})[T ]00:00:00(?:\.0+)?(?:Z|\+00:?00)$/i;
 
 /**
  * Parses a date or timestamp value from an Event Order Line row into epoch milliseconds.
- * Date-only ISO strings (`YYYY-MM-DD`) resolve to end-of-day UTC so same-day events remain upcoming.
+ * Date-only ISO strings (`YYYY-MM-DD`), midnight-UTC ISO strings (`YYYY-MM-DDT00:00:00.000Z`
+ * produced by JSON-serialized SQL `DATE` columns), and midnight-UTC `Date` instances resolve
+ * to end-of-day UTC so same-day events remain upcoming throughout the event day.
  */
 function parseEventServiceBoundaryMs(raw: unknown): number | null {
     if (raw instanceof Date) {
         const ms = raw.getTime();
-        return Number.isFinite(ms) ? ms : null;
+        if (!Number.isFinite(ms)) {
+            return null;
+        }
+        const isMidnightUtc =
+            raw.getUTCHours() === 0 &&
+            raw.getUTCMinutes() === 0 &&
+            raw.getUTCSeconds() === 0 &&
+            raw.getUTCMilliseconds() === 0;
+        return isMidnightUtc
+            ? Date.UTC(raw.getUTCFullYear(), raw.getUTCMonth(), raw.getUTCDate(), 23, 59, 59, 999)
+            : ms;
     }
     if (typeof raw === 'number' && Number.isFinite(raw)) {
         return raw;
@@ -865,9 +883,16 @@ function parseEventServiceBoundaryMs(raw: unknown): number | null {
     if (!trimmed) {
         return null;
     }
-    const ms = ISO_DATE_ONLY_PATTERN.test(trimmed)
-        ? Date.parse(`${trimmed}T23:59:59.999Z`)
-        : Date.parse(trimmed);
+    if (ISO_DATE_ONLY_PATTERN.test(trimmed)) {
+        const ms = Date.parse(`${trimmed}T23:59:59.999Z`);
+        return Number.isFinite(ms) ? ms : null;
+    }
+    const midnightMatch = ISO_MIDNIGHT_UTC_PATTERN.exec(trimmed);
+    if (midnightMatch) {
+        const ms = Date.parse(`${midnightMatch[1]}T23:59:59.999Z`);
+        return Number.isFinite(ms) ? ms : null;
+    }
+    const ms = Date.parse(trimmed);
     return Number.isFinite(ms) ? ms : null;
 }
 
@@ -916,7 +941,7 @@ export class EventsRegistrationsFacetProvider extends BaseExtensionContextProvid
                 FacetEntityName: 'MJ_BizApps_Orders: Event Order Lines',
                 ForeignKeyField: 'PersonID',
                 ExtraFilter:
-                    '(ServicePeriodEnd >= CURRENT_TIMESTAMP OR (ServicePeriodEnd IS NULL AND ServicePeriodStart >= CURRENT_TIMESTAMP))',
+                    '(ServicePeriodEnd >= CAST(CURRENT_TIMESTAMP AS DATE) OR (ServicePeriodEnd IS NULL AND ServicePeriodStart >= CAST(CURRENT_TIMESTAMP AS DATE)))',
                 RowFilter: (row: Record<string, unknown>) => IsUpcomingEventOrderLineRow(row),
                 OrderBy: 'ServicePeriodStart ASC',
                 MaxRecords: 5,
@@ -929,6 +954,7 @@ export class EventsRegistrationsFacetProvider extends BaseExtensionContextProvid
                     SubtitleField: 'TicketTier',
                     BadgeField: 'AttendanceStatus',
                     SummaryFields: ['ServicePeriodStart', 'BadgeName'],
+                    SummaryFieldFormats: { ServicePeriodStart: 'date' },
                 },
             },
         ];
