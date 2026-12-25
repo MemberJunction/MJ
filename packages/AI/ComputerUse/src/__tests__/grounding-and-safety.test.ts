@@ -2353,7 +2353,7 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         expect(ExtractAnchorTokens('Select the Delete Records row and choose Delete', 'Delete', 'button')).toEqual(['delete', 'records']);
 
         // Opus M1: Multi-line, double-space, and NBSP risky target labels are collapsed and vetoed
-        for (const wsLabel of ['Remove\nAll', 'Remove\n12 files', 'Remove\nselected files', 'Remove\u00a0Repository', 'Close\nAccount', 'Remove  files']) {
+        for (const wsLabel of ['Remove\nAll', 'Remove\u200bAll', 'Remove\n12 files', 'Remove\nselected files', 'Remove\u00a0Repository', 'Close\nAccount', 'Remove  files']) {
             expect(
                 DetectRiskyDialogContext({ ActionSummary: `Click "${wsLabel}"`, TargetLabel: wsLabel, TargetRole: 'button' }).IsRisky,
                 wsLabel
@@ -2527,6 +2527,9 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
             ['partial-only', 'Delete', 0, aIns, [...mkRow(40, 'Alice Jr.', 'Remove'), ...mkRow(60, 'Alice', 'View')], []],
             ['H4-scope-syn', 'Delete', 0, aIns, mkRow(60, 'Alice', 'View', 240, 'group:Users'), mkRow(40, 'Alice', 'Remove', 1800, 'group:Archive')],
             ['H4-scope-multi-syn', 'Delete', 0, aIns, mkRow(60, 'Carol', 'View', 240, 'group:Users'), [...mkRow(40, 'Alice', 'Remove', 1800, 'group:Archive'), ...mkRow(50, 'Bob', 'Remove', 1900, 'group:Archive')]],
+            ['H4-scope-out-lit', 'Delete', 0, aIns, mkRow(60, 'Carol', 'View', 240, 'group:Users'), [...mkRow(50, 'Alice', 'Remove', 1800, 'group:Archive'), ...mkRow(40, 'Bob', 'Delete', 1900, 'group:Archive')]],
+            ['H4-scope-out-lit-short', 'Delete', 0, aIns, mkRow(60, 'Carol', 'View', 240, 'group:Users'), [...mkRow(50, 'Alice', 'Remove', 1800, 'group:Archive'), ...mkRow(40, 'Bob', 'Delete', 1900, 'group:Archive')]],
+            ['H4-scope-in-syn', 'Delete', 0, aIns, mkRow(60, 'Alice', 'Remove', 240, 'group:Users'), mkRow(40, 'Bob', 'Delete', 1900, 'group:Archive')],
             ['weak-choose', 'Delete', 60, 'Select the Delete Records row and choose Delete', [...mkRow(40, 'Records'), ...mkRow(60, 'Delete Records')], []],
             ['short', 'Delete', 0, aIns, [makeEl({ Index: 99, Role: 'button', Name: 'Header', Selector: '#hdr' })], [...mkRow(40, 'Bob', 'Delete', 1800), ...mkRow(60, 'Alice', 'Remove', 2000)]],
             ['adjacent', 'Remove', 0, 'Click Remove for Alice', [...mkRow(60, 'Alice (active)', 'Remove'), makeEl({ Index: 41, Role: 'button', Name: 'Delete', Selector: '#row40', BoundingBox: makeBox(175, 240, 245, 260) })], []],
@@ -2549,11 +2552,11 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
                 Name,
                 Selector: `#row${from}`,
                 BoundingBox: id === 'H3' ? box160 : undefined,
-                Scope: id === 'H4' || id === 'H4-inv' || id === 'H4-scope-syn' || id === 'H4-scope-multi-syn' ? 'group:Users' : undefined,
+                Scope: id.startsWith('H4') ? 'group:Users' : undefined,
             });
             const engine = new ComputerUseEngine();
             engine.SetBrowserAdapter(adapter);
-            const params = mkParams(id === 'short' ? 300 : id === 'early' ? 250 : 1700);
+            const params = mkParams(id === 'short' || id === 'H4-scope-out-lit-short' ? 300 : id === 'early' ? 250 : 1700);
             if (id === 'H10-count') {
                 params.VariableValues = { count: '12' };
             }
@@ -2562,6 +2565,9 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
             }
             await engine.Replay(Object.assign(new ComputerUseTrace(), { TestId: id, Steps: [step] }), params);
             expect(adapter.Clicked, id).not.toContain('#row40');
+            if (id === 'H4-scope-in-syn') {
+                expect(adapter.Clicked, id).toEqual(['#row60']);
+            }
         }));
 
         // Opus H1: Renamed scope label ("Users (12)" -> "Users (13)") + 42px banner shift keeps confirmed Alice (#alice)

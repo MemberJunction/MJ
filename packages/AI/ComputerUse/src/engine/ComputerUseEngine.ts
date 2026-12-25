@@ -84,7 +84,7 @@ import {
 } from './step-control.js';
 import { SerializeInteractiveElements, FormatDiagnosticsDigest } from './perception.js';
 import { SelectElementByLogprobs } from '../grounding/LogprobElementSelector.js';
-import { AreControlNamesSynonymous, ExtractAnchorTokens, GetRowAnchorMatchQuality, SettleTwinByRowProximity } from '../grounding/control-synonyms.js';
+import { AreControlNamesSynonymous, ExtractAnchorTokens, GetRowAnchorMatchQuality, PageHasMatchingRowAnchor, SettleTwinByRowProximity } from '../grounding/control-synonyms.js';
 import { EvaluateVetoOnlySafety, MAX_DIALOG_SCAN_CHARS } from '../grounding/VetoOnlySafetyGate.js';
 import type { VetoSafetyInput } from '../grounding/VetoOnlySafetyGate.js';
 import { ExtractVisibleDialogTextInPage } from '../grounding/PlaywrightDomTreeProvider.js';
@@ -2974,8 +2974,24 @@ export class ComputerUseEngine {
             ? 'exact'
             : GetRowAnchorMatchQuality(literalElement, all, instruction, recorded.Name, recorded.Role);
         const literalIsSubstring = literalRes.reason.includes('name-substring');
+        const literalOutOfSurvivingScope = Boolean(
+            recordedScopeStillExists &&
+            literalElement &&
+            (literalElement.Scope ?? '').trim().toLowerCase() !== recordedScope
+        );
+        const anotherRowMatchesLiteralAnchor = Boolean(
+            hasRowAnchor &&
+            instruction &&
+            PageHasMatchingRowAnchor(all, instruction, literalElement?.Selector, recorded.Name, recorded.Role)
+        );
+        // Reject an out-of-scope literal match on the wrong row when the recorded Scope still exists
+        // on the page and another row matches the instruction's row anchor.
+        const literalRejectedByScopeAndRow = literalOutOfSurvivingScope
+            && literalRowQuality === 'none'
+            && anotherRowMatchesLiteralAnchor;
+        const literalUsable = literalAccepted && !literalRejectedByScopeAndRow;
 
-        if (literalAccepted && literalRes.selector && literalRowQuality === 'exact' && !literalIsSubstring) {
+        if (literalUsable && literalRes.selector && literalRowQuality === 'exact' && !literalIsSubstring) {
             return {
                 status: 'resolved',
                 selector: literalRes.selector,
@@ -3050,10 +3066,10 @@ export class ComputerUseEngine {
                             confidence: 0.6,
                         };
                     }
-                    if (!literalAccepted && wholeIdentity !== 'different') {
+                    if (!literalUsable && wholeIdentity !== 'different') {
                         return { status: 'ambiguous' };
                     }
-                } else if (combinedTwins.length === 1 && literalIsSubstring) {
+                } else if (combinedTwins.length === 1 && (literalIsSubstring || literalRejectedByScopeAndRow)) {
                     const soleSyn = combinedTwins[0];
                     const soleSynScopeOk = !recordedScopeStillExists
                         || (soleSyn.Scope ?? '').trim().toLowerCase() === recordedScope;
@@ -3072,8 +3088,8 @@ export class ComputerUseEngine {
                 }
             }
 
-            // If no row-anchored synonym overrode the literal match, accept the literal match.
-            if (literalAccepted && literalRes.selector) {
+            // If no row-anchored synonym overrode the literal match, accept the usable literal match.
+            if (literalUsable && literalRes.selector) {
                 return {
                     status: 'resolved',
                     selector: literalRes.selector,
@@ -3085,8 +3101,23 @@ export class ComputerUseEngine {
 
             const fullRes = ReresolveTarget(recorded, all, opts);
             const fullIsSynonym = fullRes.reason.includes('synonym');
+            const fullElement = fullRes.selector
+                ? (fullRes.element ?? all.find(e => e.Selector === fullRes.selector))
+                : undefined;
+            const fullOutOfSurvivingScope = Boolean(
+                recordedScopeStillExists &&
+                fullElement &&
+                (fullElement.Scope ?? '').trim().toLowerCase() !== recordedScope
+            );
+            const fullRowQuality = !hasRowAnchor || !fullElement || !instruction
+                ? 'exact'
+                : GetRowAnchorMatchQuality(fullElement, all, instruction, recorded.Name, recorded.Role);
+            const fullRejectedByScopeAndRow = fullOutOfSurvivingScope
+                && fullRowQuality === 'none'
+                && Boolean(hasRowAnchor && instruction && PageHasMatchingRowAnchor(all, instruction, fullElement?.Selector, recorded.Name, recorded.Role));
             const canReuseSameSelector = fullIsSynonym && (allowSameSelectorSynonym || wholeIdentity === 'different');
             if (
+                !fullRejectedByScopeAndRow &&
                 ShouldAcceptHeal(fullRes.confidence) &&
                 fullRes.selector &&
                 (canReuseSameSelector || fullRes.selector !== recorded.Selector)
@@ -3094,15 +3125,15 @@ export class ComputerUseEngine {
                 return {
                     status: 'resolved',
                     selector: fullRes.selector,
-                    element: fullRes.element ?? all.find(e => e.Selector === fullRes.selector),
+                    element: fullElement,
                     reason: fullRes.reason,
                     confidence: fullRes.confidence,
                 };
             }
         }
 
-        // Literal fallback when synonyms were disabled (literalOnly=true) and literal succeeded.
-        if (literalAccepted && literalRes.selector) {
+        // Literal fallback when synonyms were disabled (literalOnly=true) and literal is usable.
+        if (literalUsable && literalRes.selector) {
             return {
                 status: 'resolved',
                 selector: literalRes.selector,

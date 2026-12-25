@@ -232,7 +232,7 @@ export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSum
         return { IsRisky: false };
     }
     const rawTargetLabel = input.TargetLabel ?? '';
-    const targetLabel = rawTargetLabel.replace(/\s+/g, ' ').trim();
+    const targetLabel = rawTargetLabel.replace(/[\u200B-\u200D\uFEFF]+/g, ' ').replace(/\s+/g, ' ').trim();
     const targetRole = (input.TargetRole ?? '').trim().toLowerCase();
 
     // Anchored safe-negative cancel labels (e.g. "Don't delete", "No, don't remove") are explicitly safe.
