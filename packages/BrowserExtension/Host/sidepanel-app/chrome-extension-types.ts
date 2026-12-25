@@ -91,6 +91,8 @@ export interface LivePageContextDossier {
   LookupError?: string | null;
   /** True when a Stage 1 or fallback lookup was truncated without an exact match, making non-existence inconclusive. */
   LookupTruncated?: boolean;
+  /** True while a signed-in record lookup has not yet completed for this dossier. */
+  LookupPending?: boolean;
   Fields: Record<string, string>;
   FieldEntries: Array<{ Key: string; Value: string }>;
   Facets: LiveBraidedFacetGroup[];

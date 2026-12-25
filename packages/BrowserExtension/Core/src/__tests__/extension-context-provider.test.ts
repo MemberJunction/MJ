@@ -16,6 +16,7 @@ import {
     LinkedInPersonContextProvider,
     LoadReferenceExtensionContextProviders,
     ResolveContextProviderAllowlistKeys,
+    ResolveRecordKeyFromRow,
     RuntimeBrandKitHydrator,
     SalesDealsFacetProvider,
     ValidateBrandProfileSchema,
@@ -27,7 +28,7 @@ import {
     type ExtractedPageSignals,
     type IBrowserEntityViewRunner,
 } from '../index.js';
-import type { RunViewParams } from '@memberjunction/core';
+import type { EntityInfo, RunViewParams } from '@memberjunction/core';
 
 LoadReferenceExtensionContextProviders();
 
@@ -4004,5 +4005,350 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
                 expect(res.Matches[0].Anchor.MatchConfidence).toBe('identity');
             }
         }
+    });
+
+    it('Cycle 3 F-1: resolves single non-ID and composite primary keys via EntityInfo and RowPrimaryKeys, hydrates RelatedLookup targets without hardcoding ID, and maps non-ID/composite facet keys', async () => {
+        const engine = BrowserContextEngine.Instance;
+        const makeEntityInfo = (name: string, pkNames: string[]): EntityInfo =>
+            ({
+                Name: name,
+                PrimaryKeys: pkNames.map((n) => ({ Name: n })),
+                FirstPrimaryKey: { Name: pkNames[0] },
+            }) as unknown as EntityInfo;
+
+        const externalEntities = new Map<string, EntityInfo>([
+            ['externalcrm: individuals', makeEntityInfo('ExternalCRM: Individuals', ['individual_id'])],
+            ['externalcrm: order items', makeEntityInfo('ExternalCRM: Order Items', ['order_item_id'])],
+            [
+                'externalerp: order lines',
+                makeEntityInfo('ExternalERP: Order Lines', ['OrderID', 'LineNo']),
+            ],
+            [
+                'externalerp: line tickets',
+                makeEntityInfo('ExternalERP: Line Tickets', ['TenantCode', 'TicketNumber']),
+            ],
+        ]);
+        const resolveEntity = (name: string): EntityInfo | undefined =>
+            externalEntities.get(name.trim().toLowerCase());
+
+        // 1a. Single non-ID primary key via EntityInfo + non-ID facet key
+        const singleRule: BrowserContextRuleSpec = {
+            Name: 'ExternalCRM Individual',
+            UrlPattern: '*://acme.example.com/*',
+            Signals: [],
+            TargetEntityName: 'ExternalCRM: Individuals',
+            LookupFilterTemplate: "Name = '{{HostnameRoot}}'",
+            AllowCreateIfUnmatched: true,
+        };
+        const singleFacet: BrowserEntityFacetSpec = {
+            AnchorEntityName: 'ExternalCRM: Individuals',
+            FacetEntityName: 'ExternalCRM: Order Items',
+            ForeignKeyField: 'IndividualID',
+            CardTemplate: {
+                HeaderTitle: 'Order Items',
+                TitleField: 'ProductName',
+            },
+        };
+        engine.Configure({
+            ContextRules: [singleRule],
+            EntityFacets: [singleFacet],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'ExternalCRM: Individuals') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [{ individual_id: '42', Name: 'Acme Individual' }],
+                            };
+                        }
+                        if (p.EntityName === 'ExternalCRM: Order Items') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [{ order_item_id: 'oi-77', ProductName: 'Enterprise Plan' }],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            },
+        });
+
+        const singleSnap = createPageSnapshot({
+            Url: 'https://acme.example.com/profile',
+            Hostname: 'acme.example.com',
+            Title: 'Acme Individual',
+            OpenGraph: {},
+        });
+        const singleRes = await engine.ResolveBraidedContext(singleSnap, {
+            ResolveEntityInfo: resolveEntity,
+        });
+        expect(singleRes.LookupErrors).toEqual([]);
+        expect(singleRes.UnmatchedCandidates).toEqual([]);
+        expect(singleRes.Matches.length).toBe(1);
+        expect(singleRes.Matches[0].Anchor.RecordID).toBe('42');
+        expect(singleRes.Matches[0].Facets.length).toBe(1);
+        expect(singleRes.Matches[0].Facets[0].Items[0].RecordID).toBe('oi-77');
+
+        // 1b. Single non-ID primary key via RowPrimaryKeys even without EntityInfo
+        engine.Configure({
+            ContextRules: [singleRule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => [
+                    {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [{ individual_id: '42', Name: 'Acme Individual' }],
+                        RowPrimaryKeys: [[{ FieldName: 'individual_id', Value: '42' }]],
+                    },
+                ],
+            },
+        });
+        const rowPkRes = await engine.ResolveBraidedContext(singleSnap);
+        expect(rowPkRes.LookupErrors).toEqual([]);
+        expect(rowPkRes.UnmatchedCandidates).toEqual([]);
+        expect(rowPkRes.Matches.length).toBe(1);
+        expect(rowPkRes.Matches[0].Anchor.RecordID).toBe('42');
+
+        // 1c. RelatedLookup target hydration builds `individual_id = '42'` (NOT hardcoded `ID =`)
+        const capturedSingleHydrationFilters: string[] = [];
+        const singleRelatedRule: BrowserContextRuleSpec = {
+            ...singleRule,
+            RelatedLookup: {
+                EntityName: 'ExternalCRM: Individual Aliases',
+                FilterTemplate: "Domain = '{{HostnameRoot}}'",
+                AnchorIdField: 'IndividualID',
+                PreferOverPrimary: true,
+            },
+        };
+        let singleHydrationStage = 0;
+        engine.Configure({
+            ContextRules: [singleRelatedRule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    singleHydrationStage += 1;
+                    if (singleHydrationStage === 1) {
+                        return params.map((p) =>
+                            p.EntityName === 'ExternalCRM: Individual Aliases'
+                                ? {
+                                      Success: true,
+                                      TotalRowCount: 1,
+                                      Results: [{ AliasKey: 'a1', IndividualID: '42' }],
+                                  }
+                                : { Success: true, TotalRowCount: 0, Results: [] }
+                        );
+                    }
+                    return params.map((p) => {
+                        capturedSingleHydrationFilters.push(String(p.ExtraFilter ?? ''));
+                        return {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [{ individual_id: '42', Name: 'Hydrated Non-ID Individual' }],
+                        };
+                    });
+                },
+            },
+        });
+        const hydratedSingle = await engine.ResolveBraidedContext(singleSnap, {
+            ResolveEntityInfo: resolveEntity,
+        });
+        expect(capturedSingleHydrationFilters).toEqual(["individual_id = '42'"]);
+        expect(hydratedSingle.Matches.length).toBe(1);
+        expect(hydratedSingle.Matches[0].Anchor.RecordID).toBe('42');
+        expect(hydratedSingle.Matches[0].Anchor.RecordDisplayName).toBe('Hydrated Non-ID Individual');
+
+        // 2a. Composite primary key via EntityInfo + composite facet key + composite target hydration
+        const compositeRule: BrowserContextRuleSpec = {
+            Name: 'ExternalERP Order Line',
+            UrlPattern: '*://erp.example.com/*',
+            Signals: [],
+            TargetEntityName: 'ExternalERP: Order Lines',
+            LookupFilterTemplate: "Name = '{{HostnameRoot}}'",
+            AllowCreateIfUnmatched: true,
+        };
+        const compositeFacet: BrowserEntityFacetSpec = {
+            AnchorEntityName: 'ExternalERP: Order Lines',
+            FacetEntityName: 'ExternalERP: Line Tickets',
+            ForeignKeyField: 'OrderLineKey',
+            CardTemplate: {
+                HeaderTitle: 'Line Tickets',
+                TitleField: 'Summary',
+            },
+        };
+        engine.Configure({
+            ContextRules: [compositeRule],
+            EntityFacets: [compositeFacet],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'ExternalERP: Order Lines') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [{ OrderID: 'ORD-100', LineNo: 2, Name: 'Widget Line' }],
+                            };
+                        }
+                        if (p.EntityName === 'ExternalERP: Line Tickets') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [
+                                    {
+                                        TenantCode: 'ACME',
+                                        TicketNumber: 9001,
+                                        Summary: 'Shipping Delay',
+                                    },
+                                ],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            },
+        });
+        const erpSnap = createPageSnapshot({
+            Url: 'https://erp.example.com/order/100/2',
+            Hostname: 'erp.example.com',
+            Title: 'Widget Line',
+            OpenGraph: {},
+        });
+        const compositeRes = await engine.ResolveBraidedContext(erpSnap, {
+            ResolveEntityInfo: resolveEntity,
+        });
+        expect(compositeRes.LookupErrors).toEqual([]);
+        expect(compositeRes.UnmatchedCandidates).toEqual([]);
+        expect(compositeRes.Matches.length).toBe(1);
+        expect(compositeRes.Matches[0].Anchor.RecordID).toBe('OrderID|ORD-100||LineNo|2');
+        expect(compositeRes.Matches[0].Facets[0].Items[0].RecordID).toBe(
+            'TenantCode|ACME||TicketNumber|9001'
+        );
+
+        // 2b. Composite RelatedLookup hydration uses CompositeKey.ToWhereClause() (NOT `ID =`)
+        const capturedCompositeHydrationFilters: string[] = [];
+        let compositeHydrationStage = 0;
+        engine.Configure({
+            ContextRules: [
+                {
+                    ...compositeRule,
+                    RelatedLookup: {
+                        EntityName: 'ExternalERP: Line CrossRefs',
+                        FilterTemplate: "Domain = '{{HostnameRoot}}'",
+                        AnchorIdField: 'OrderLineKey',
+                        PreferOverPrimary: true,
+                    },
+                },
+            ],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    compositeHydrationStage += 1;
+                    if (compositeHydrationStage === 1) {
+                        return params.map((p) =>
+                            p.EntityName === 'ExternalERP: Line CrossRefs'
+                                ? {
+                                      Success: true,
+                                      TotalRowCount: 1,
+                                      Results: [
+                                          {
+                                              RefKey: 'r1',
+                                              OrderLineKey: 'OrderID|ORD-100||LineNo|2',
+                                          },
+                                      ],
+                                  }
+                                : { Success: true, TotalRowCount: 0, Results: [] }
+                        );
+                    }
+                    return params.map((p) => {
+                        capturedCompositeHydrationFilters.push(String(p.ExtraFilter ?? ''));
+                        return {
+                            Success: true,
+                            TotalRowCount: 1,
+                            Results: [
+                                { OrderID: 'ORD-100', LineNo: 2, Name: 'Hydrated Composite Line' },
+                            ],
+                        };
+                    });
+                },
+            },
+        });
+        const hydratedComposite = await engine.ResolveBraidedContext(erpSnap, {
+            ResolveEntityInfo: resolveEntity,
+        });
+        expect(capturedCompositeHydrationFilters).toEqual(["OrderID='ORD-100' AND LineNo='2'"]);
+        expect(hydratedComposite.Matches.length).toBe(1);
+        expect(hydratedComposite.Matches[0].Anchor.RecordID).toBe('OrderID|ORD-100||LineNo|2');
+        expect(hydratedComposite.Matches[0].Anchor.RecordDisplayName).toBe(
+            'Hydrated Composite Line'
+        );
+    });
+
+    it('Cycle 3 F-1: fails closed with LookupError and never emits UnmatchedCandidate when lookup returns rows with unresolvable primary keys', async () => {
+        const engine = BrowserContextEngine.Instance;
+        const rule: BrowserContextRuleSpec = {
+            Name: 'ExternalCRM Individual',
+            UrlPattern: '*://acme.example.com/*',
+            Signals: [],
+            TargetEntityName: 'ExternalCRM: Individuals',
+            LookupFilterTemplate: "Name = '{{HostnameRoot}}'",
+            AllowCreateIfUnmatched: true,
+        };
+        const snap = createPageSnapshot({
+            Url: 'https://acme.example.com/profile',
+            Hostname: 'acme.example.com',
+            Title: 'Acme',
+            OpenGraph: {},
+        });
+
+        // Case 1: Row has non-ID column `individual_id`, no EntityInfo and no RowPrimaryKeys ->
+        // MUST fail closed with LookupError and NEVER emit UnmatchedCandidate
+        engine.Configure({
+            ContextRules: [rule],
+            EntityFacets: [],
+            MetadataProvider: null,
+            ViewRunner: {
+                RunViews: async () => [
+                    {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [{ individual_id: '42', Name: 'Acme' }],
+                    },
+                ],
+            },
+        });
+        const noMetaRes = await engine.ResolveBraidedContext(snap);
+        expect(noMetaRes.Matches).toEqual([]);
+        expect(noMetaRes.UnmatchedCandidates).toEqual([]);
+        expect(noMetaRes.LookupErrors.length).toBe(1);
+        expect(noMetaRes.LookupErrors[0].EntityName).toBe('ExternalCRM: Individuals');
+
+        // Case 2: EntityInfo explicitly declares PK `individual_id`, row only contains `ID` ->
+        // ResolveRecordKeyFromRow returns null and engine fails closed (never falls back to wrong column)
+        const declaredPkEntity = {
+            Name: 'ExternalCRM: Individuals',
+            PrimaryKeys: [{ Name: 'individual_id' }],
+            FirstPrimaryKey: { Name: 'individual_id' },
+        } as unknown as EntityInfo;
+        expect(ResolveRecordKeyFromRow({ ID: '999', Name: 'Acme' }, declaredPkEntity)).toBeNull();
+
+        engine.Configure({
+            ContextRules: [rule],
+            EntityFacets: [],
+            ViewRunner: {
+                RunViews: async () => [
+                    {
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [{ ID: '999', Name: 'Acme' }],
+                    },
+                ],
+            },
+        });
+        const missingDeclaredPkRes = await engine.ResolveBraidedContext(snap, {
+            ResolveEntityInfo: () => declaredPkEntity,
+        });
+        expect(missingDeclaredPkRes.Matches).toEqual([]);
+        expect(missingDeclaredPkRes.UnmatchedCandidates).toEqual([]);
+        expect(missingDeclaredPkRes.LookupErrors.length).toBe(1);
     });
 });

@@ -24,6 +24,7 @@ import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { EscapeSQLString, GroupByUUID, IsValidUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
   CompositeKey,
+  type EntityInfo,
   RunView,
   SetProvider,
   UserInfo,
@@ -71,6 +72,7 @@ import {
   type BrowserContextRuleSpec,
   type BrowserContextSignalSpec,
   BrowserControlBackendMode,
+  type BrowserEntityPrimaryKeyPair,
   type BrowserExecutionGuard,
   BrowserPageStateSnapshot,
   BrowserPlaybookDefinition,
@@ -108,6 +110,7 @@ import {
   type PreActSupervisorContext,
   type PreActSupervisorHook,
   ResolveContextProviderAllowlistKeys,
+  ResolveRecordKeyFromRow,
   RuntimeBrandKitHydrator,
   type RuntimeLoginScreenLogos,
   SensitivePageGuard,
@@ -455,6 +458,7 @@ interface GraphQLRunViewBatchItem {
   TotalRowCount: number;
   ErrorMessage?: string;
   Results: Array<Record<string, string | number | boolean | null | undefined>>;
+  RowPrimaryKeys?: Array<readonly BrowserEntityPrimaryKeyPair[] | null>;
 }
 
 const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
@@ -1049,7 +1053,9 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                   <div class="mj-entity-hero-body">
                     <div class="mj-entity-title-row">
                       <h2 class="mj-entity-name">{{ PageDossier?.DisplayName || BrandProfile.AssistantDisplayName }}</h2>
-                      @if (PageDossier?.LookupError) {
+                      @if (PageDossier?.LookupPending) {
+                        <span class="mj-badge mj-badge-neutral">Checking…</span>
+                      } @else if (PageDossier?.LookupError) {
                         <span class="mj-badge mj-badge-warn">Lookup Error</span>
                       } @else if (PageDossier?.MatchedInMJ) {
                         <span class="mj-badge mj-badge-success">{{ HeroMatchedEntityLabel }}</span>
@@ -3599,6 +3605,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public get HeroSyncStatusLabel(): string {
+    if (this.PageDossier?.LookupPending) {
+      return 'Checking…';
+    }
     if (this.PageDossier?.LookupError) {
       return 'Could not check workspace records';
     }
@@ -3628,6 +3637,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   public get HeroPrimaryMetric(): { Label: string; Value: string; Sub: string } {
+    if (this.PageDossier?.LookupPending) {
+      return {
+        Label: 'Record Status',
+        Value: 'Checking…',
+        Sub: 'Checking workspace records',
+      };
+    }
     if (this.PageDossier?.LookupError) {
       return {
         Label: 'Record Status',
@@ -3728,13 +3744,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   }
 
   /**
-   * True only when the current page dossier is definitively unmatched (no existing match,
-   * no lookup failure, no truncated inconclusive lookup, and no ambiguous multi-record collision),
-   * making record creation safe.
+   * True only when the current page dossier is definitively unmatched (lookup has completed,
+   * no existing match, no lookup failure, no truncated inconclusive lookup, and no ambiguous
+   * multi-record collision), making record creation safe.
    */
   public get CanCreateFromPage(): boolean {
     return Boolean(
       this.PageDossier &&
+      !this.PageDossier.LookupPending &&
       !this.PageDossier.MatchedInMJ &&
       !this.PageDossier.LookupError &&
       !this.PageDossier.LookupTruncated &&
@@ -4648,6 +4665,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     } else if (this.PageDossier) {
       this.PageDossier = {
         ...this.PageDossier,
+        ...(this.IsSignedIn && !this.PageDossier.MatchedInMJ ? { LookupPending: true } : {}),
         Facets: this.PageDossier.Facets.filter((f) => this.isFacetEnabledByConnectedApps(f)),
       };
     } else if (!this.isPerceptionSuppressed() && this.PageSnapshot && !(this.IsSignedIn && willRescanFreshDomSignals)) {
@@ -9088,6 +9106,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     const baseDossier = this.extractLivePageSignals(outcome.Snapshot);
+    if (this.IsSignedIn) {
+      this.PageDossier = baseDossier;
+      this.MatchedEntityId = null;
+      this.rebuildAgentAppContext();
+      this.cdr.markForCheck();
+    }
     let resolvedDossier: LivePageContextDossier = baseDossier;
     try {
       resolvedDossier = await this.resolveLiveMjBraiding(baseDossier, scanSeq, this.sessionHydrationSeq);
@@ -9100,6 +9124,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         MatchedEntityName: null,
         LookupError: err instanceof Error ? err.message : String(err),
         LookupTruncated: false,
+        LookupPending: false,
         Facets: [],
       };
     }
@@ -11196,15 +11221,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const sanitizedActiveUrl = this.sanitizeUrlForPrivacy(this.ActiveTabUrl);
 
     const matchConfidence = dossier?.MatchedInMJ ? (dossier.MatchConfidence ?? 'identity') : undefined;
-    const unmatchedLookupStatus: 'error' | 'ambiguous' | 'inconclusive' | 'not-found' | undefined =
+    const unmatchedLookupStatus:
+      | 'pending'
+      | 'error'
+      | 'ambiguous'
+      | 'inconclusive'
+      | 'not-found'
+      | undefined =
       dossier && !dossier.MatchedInMJ
-        ? dossier.LookupError
-          ? 'error'
-          : (dossier.AmbiguousMatchCount ?? 0) > 1
-            ? 'ambiguous'
-            : dossier.LookupTruncated
-              ? 'inconclusive'
-              : 'not-found'
+        ? dossier.LookupPending
+          ? 'pending'
+          : dossier.LookupError
+            ? 'error'
+            : (dossier.AmbiguousMatchCount ?? 0) > 1
+              ? 'ambiguous'
+              : dossier.LookupTruncated
+                ? 'inconclusive'
+                : 'not-found'
         : undefined;
     const permittedDynamicInstructions = this.dynamicAgentPromptInstructions
       .filter((entry) =>
@@ -11219,6 +11252,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (!perceptionSuppressed && matchConfidence === 'name-only') {
       extraWriteGuardInstructions.push(
         `IMPORTANT: The record in ${matchedRecordContextKey} was matched by display name only (MatchConfidence: "name-only"), not a unique identifier. Confirm with the user that this is the right record before updating, linking, or writing any data.`
+      );
+    } else if (!perceptionSuppressed && unmatchedLookupStatus === 'pending') {
+      extraWriteGuardInstructions.push(
+        `IMPORTANT: Lookup for ${matchedRecordContextKey} is still in progress (LookupStatus: "pending"). Do NOT treat this as a missing record and do NOT create a new record automatically — wait for lookup completion or search and confirm with the user before writing any data.`
       );
     } else if (!perceptionSuppressed && unmatchedLookupStatus === 'ambiguous') {
       extraWriteGuardInstructions.push(
@@ -11310,6 +11347,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               Subtitle: item.Subtitle,
             })),
           })),
+        };
+      } else if (unmatchedLookupStatus === 'pending') {
+        additionalContext[matchedRecordContextKey] = {
+          MatchedInMJ: false,
+          LookupStatus: 'pending',
+          CandidateTargetEntity: dossier.TargetEntityName,
+          DisplayName: dossier.DisplayName,
+          RequiresConfirmationBeforeWrite: true,
+          ConfirmationGuidance:
+            'Record lookup is still in progress and has not yet checked whether this record already exists. Wait for lookup to finish or search and confirm with the user before creating or updating any record.',
         };
       } else if (unmatchedLookupStatus === 'error') {
         additionalContext[matchedRecordContextKey] = {
@@ -13190,6 +13237,22 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     this.IsSignedIn = true;
     this.resetProviderConnectionState();
+    if (this.PageDossier) {
+      this.PageDossier = {
+        ...this.PageDossier,
+        MatchedInMJ: false,
+        MatchedRecordID: null,
+        MatchedEntityName: null,
+        MatchConfidence: undefined,
+        AmbiguousMatchCount: 0,
+        LookupError: null,
+        LookupTruncated: false,
+        LookupPending: true,
+        Facets: [],
+      };
+      this.MatchedEntityId = null;
+      this.rebuildAgentAppContext();
+    }
     this.ProviderConnectionError = null;
     this.ApiTokenInput = session.IdToken;
     this.AuthProviderLabel = session.Provider || this.PortalDisplayName;
@@ -13540,13 +13603,22 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       ResultType: 'simple',
     }));
 
+    interface RawRunViewsRowWrapper {
+      PrimaryKey?: Array<{
+        FieldName?: string;
+        Value?: string | number | boolean | null;
+      }> | null;
+      EntityID?: string;
+      Data?: string | Record<string, string | number | boolean | null | undefined>;
+    }
+
     interface RawRunViewsResponse {
       RunViews?: Array<{
         Success?: boolean;
         TotalRowCount?: number;
         ErrorMessage?: string;
         Results?: Array<
-          | { Data?: string | Record<string, string | number | boolean | null | undefined> }
+          | RawRunViewsRowWrapper
           | Record<string, string | number | boolean | null | undefined>
         >;
       }>;
@@ -13561,28 +13633,47 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return null;
     }
 
-    return data.RunViews.map((rv) => ({
-      Success: Boolean(rv?.Success),
-      TotalRowCount: rv?.TotalRowCount ?? 0,
-      ErrorMessage: rv?.ErrorMessage,
-      Results: Array.isArray(rv?.Results)
-        ? rv.Results.map((row) => {
-            if (row && typeof row === 'object' && 'Data' in row && row.Data !== undefined) {
-              if (typeof row.Data === 'string') {
-                try {
-                  return JSON.parse(row.Data) as Record<string, string | number | boolean | null | undefined>;
-                } catch {
-                  return {};
-                }
-              }
-              if (row.Data && typeof row.Data === 'object') {
-                return row.Data;
-              }
+    return data.RunViews.map((rv) => {
+      const rawResults = Array.isArray(rv?.Results) ? rv.Results : [];
+      const rowPrimaryKeys: Array<readonly BrowserEntityPrimaryKeyPair[] | null> = [];
+      const parsedRows = rawResults.map((row) => {
+        let pkPairs: BrowserEntityPrimaryKeyPair[] | null = null;
+        if (row && typeof row === 'object' && 'PrimaryKey' in row && Array.isArray(row.PrimaryKey)) {
+          const validPairs = row.PrimaryKey.filter(
+            (p): p is BrowserEntityPrimaryKeyPair =>
+              Boolean(p && typeof p.FieldName === 'string' && p.FieldName.trim().length > 0)
+          ).map((p) => ({
+            FieldName: p.FieldName.trim(),
+            Value: p.Value ?? null,
+          }));
+          if (validPairs.length > 0) {
+            pkPairs = validPairs;
+          }
+        }
+        rowPrimaryKeys.push(pkPairs);
+
+        if (row && typeof row === 'object' && 'Data' in row && row.Data !== undefined) {
+          if (typeof row.Data === 'string') {
+            try {
+              return JSON.parse(row.Data) as Record<string, string | number | boolean | null | undefined>;
+            } catch {
+              return {};
             }
-            return row as Record<string, string | number | boolean | null | undefined>;
-          })
-        : [],
-    }));
+          }
+          if (row.Data && typeof row.Data === 'object') {
+            return row.Data;
+          }
+        }
+        return row as Record<string, string | number | boolean | null | undefined>;
+      });
+      return {
+        Success: Boolean(rv?.Success),
+        TotalRowCount: rv?.TotalRowCount ?? 0,
+        ErrorMessage: rv?.ErrorMessage,
+        Results: parsedRows,
+        RowPrimaryKeys: rowPrimaryKeys,
+      };
+    });
   }
 
   private async loadInstalledOpenAppMetadata(expectedHydrationSeq?: number): Promise<void> {
@@ -13808,6 +13899,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         MatchedInMJ: false,
         MatchedRecordID: null,
         MatchedEntityName: null,
+        LookupPending: this.IsSignedIn,
         Fields: fields,
         FieldEntries: Object.entries(fields).map(([Key, Value]) => ({ Key, Value })),
         Facets: [],
@@ -13856,10 +13948,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       MatchedInMJ: false,
       MatchedRecordID: null,
       MatchedEntityName: null,
+      LookupPending: this.IsSignedIn,
       Fields: fields,
       FieldEntries: Object.entries(fields).map(([Key, Value]) => ({ Key, Value })),
       Facets: [],
     };
+  }
+
+  private resolveEntityInfoForBraiding(entityName: string): EntityInfo | undefined {
+    const provider = this.GraphQLProvider ?? this.Provider;
+    if (!provider || typeof provider.EntityByName !== 'function') {
+      return undefined;
+    }
+    try {
+      return provider.EntityByName(entityName);
+    } catch {
+      return undefined;
+    }
   }
 
   private async resolveLiveMjBraiding(
@@ -13876,15 +13981,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       hydrationSeq !== this.sessionHydrationSeq ||
       startSignOutEpoch !== this.signOutEpoch ||
       !this.IsSignedIn;
+    const staleReturn = (): LivePageContextDossier => ({
+      ...dossier,
+      LookupPending: this.IsSignedIn,
+    });
 
     if (isBraidingStale()) {
-      return dossier;
+      return staleReturn();
     }
 
     if (this.installedAppNames.length === 0 && this.HasAnyEnabledContextMatchingProvider) {
       await this.loadInstalledOpenAppMetadata(hydrationSeq);
       if (isBraidingStale()) {
-        return dossier;
+        return staleReturn();
       }
     }
 
@@ -13897,6 +14006,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         MatchedEntityName: null,
         LookupError: null,
         LookupTruncated: false,
+        LookupPending: false,
         Facets: [],
       };
     }
@@ -13927,6 +14037,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
     if (this.PageSnapshot && BrowserContextEngine.Instance.GetContextRules().length > 0) {
       BrowserContextEngine.Instance.Configure({
+        MetadataProvider: this.GraphQLProvider ?? this.Provider ?? null,
         ViewRunner: {
           RunViews: async (params) => {
             if (isBraidingStale()) {
@@ -13973,6 +14084,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               return {
                 Success: Boolean(item?.Success),
                 Results: item?.Results ?? [],
+                RowPrimaryKeys: item?.RowPrimaryKeys,
                 TotalRowCount: item?.TotalRowCount ?? 0,
                 ErrorMessage: item?.ErrorMessage,
               };
@@ -13989,28 +14101,31 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             ShouldQueryRule: (rule) => this.IsFacetEntityInstalled(rule.TargetEntityName),
             ShouldQueryEntity: (entityName) => this.IsFacetEntityInstalled(entityName),
             ShouldQueryFacet: (facet) => this.IsFacetEntityInstalled(facet.FacetEntityName),
+            MetadataProvider: this.GraphQLProvider ?? this.Provider ?? null,
+            ResolveEntityInfo: (entityName) => this.resolveEntityInfoForBraiding(entityName),
           }
         );
       } catch (err: unknown) {
         console.warn('[ExtensionSidePanel] BrowserContextEngine.ResolveBraidedContext failed:', err);
         if (isBraidingStale()) {
-          return dossier;
+          return staleReturn();
         }
         dossier.MatchedInMJ = false;
         dossier.MatchedRecordID = null;
         dossier.MatchedEntityName = null;
         dossier.LookupError = err instanceof Error ? err.message : String(err);
         dossier.LookupTruncated = false;
+        dossier.LookupPending = false;
         dossier.Facets = [];
         return dossier;
       }
       if (isBraidingStale()) {
-        return dossier;
+        return staleReturn();
       }
 
       await hydrateConversationIfReady();
       if (isBraidingStale()) {
-        return dossier;
+        return staleReturn();
       }
 
       if (braided.Matches.length > 0) {
@@ -14022,6 +14137,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         dossier.AmbiguousMatchCount = 0;
         dossier.LookupError = null;
         dossier.LookupTruncated = false;
+        dossier.LookupPending = false;
         dossier.RuleName = primary.Anchor.RuleName;
         dossier.EntityType = primary.Anchor.EntityName;
         if (primary.Anchor.RecordDisplayName) {
@@ -14076,6 +14192,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         dossier.AmbiguousMatchCount = 0;
         dossier.LookupError = braided.LookupErrors[0].ErrorMessage;
         dossier.LookupTruncated = false;
+        dossier.LookupPending = false;
       } else if (braided.AmbiguousCandidates && braided.AmbiguousCandidates.length > 0) {
         dossier.MatchedInMJ = false;
         dossier.MatchedRecordID = null;
@@ -14084,6 +14201,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         dossier.AmbiguousMatchCount = braided.AmbiguousCandidates[0].CandidateCount;
         dossier.LookupError = null;
         dossier.LookupTruncated = false;
+        dossier.LookupPending = false;
       } else if (braided.TruncatedLookups && braided.TruncatedLookups.length > 0) {
         dossier.MatchedInMJ = false;
         dossier.MatchedRecordID = null;
@@ -14092,11 +14210,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         dossier.AmbiguousMatchCount = 0;
         dossier.LookupError = null;
         dossier.LookupTruncated = true;
+        dossier.LookupPending = false;
       } else {
         dossier.MatchConfidence = undefined;
         dossier.AmbiguousMatchCount = 0;
         dossier.LookupError = null;
         dossier.LookupTruncated = false;
+        dossier.LookupPending = false;
       }
       return dossier;
     }
@@ -14140,11 +14260,21 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       dossier.MatchedEntityName = null;
       dossier.LookupError = null;
       dossier.LookupTruncated = false;
+      dossier.LookupPending = false;
       return dossier;
     }
 
     const stage1Res = await this.runViewsViaGraphQL(stage1Inputs, hydrationSeq);
-    if (!stage1Res || isBraidingStale()) {
+    if (isBraidingStale()) {
+      return staleReturn();
+    }
+    if (!stage1Res) {
+      dossier.MatchedInMJ = false;
+      dossier.MatchedRecordID = null;
+      dossier.MatchedEntityName = null;
+      dossier.LookupError = `Entity lookup failed for "${anchorEntity}".`;
+      dossier.LookupTruncated = false;
+      dossier.LookupPending = false;
       return dossier;
     }
 
@@ -14152,7 +14282,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     convsRes = convsInputIndex >= 0 ? stage1Res[convsInputIndex] : undefined;
     await hydrateConversationIfReady();
     if (isBraidingStale()) {
-      return dossier;
+      return staleReturn();
     }
 
     if (anchorRes && !anchorRes.Success) {
@@ -14163,14 +14293,31 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         ? null
         : anchorRes.ErrorMessage || `Entity lookup failed for "${anchorEntity}".`;
       dossier.LookupTruncated = false;
+      dossier.LookupPending = false;
     } else if (anchorRes?.Success && anchorRes.Results.length > 0) {
       const matched = anchorRes.Results[0];
-      const matchedId = String(matched['ID'] ?? '');
+      const anchorEntityInfo = this.resolveEntityInfoForBraiding(anchorEntity);
+      const resolvedKey = ResolveRecordKeyFromRow(
+        matched,
+        anchorEntityInfo,
+        anchorRes.RowPrimaryKeys?.[0]
+      );
+      if (!resolvedKey) {
+        dossier.MatchedInMJ = false;
+        dossier.MatchedRecordID = null;
+        dossier.MatchedEntityName = null;
+        dossier.LookupError = `Could not resolve primary key for "${anchorEntity}" record returned by lookup.`;
+        dossier.LookupTruncated = false;
+        dossier.LookupPending = false;
+        return dossier;
+      }
+      const matchedId = resolvedKey.RecordID;
       dossier.MatchedInMJ = true;
-      dossier.MatchedRecordID = matchedId || null;
+      dossier.MatchedRecordID = matchedId;
       dossier.MatchedEntityName = anchorEntity;
       dossier.LookupError = null;
       dossier.LookupTruncated = false;
+      dossier.LookupPending = false;
       const recordName = matched['DisplayName'] || matched['Name'] || matched['FullName'];
       if (recordName) {
         dossier.DisplayName = String(recordName);
@@ -14195,6 +14342,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       dossier.LookupTruncated = Boolean(
         anchorRes?.Success && anchorRes.TotalRowCount > anchorRes.Results.length
       );
+      dossier.LookupPending = false;
     }
 
     return dossier;
@@ -14283,6 +14431,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return;
       }
       if (rv.Results.length > 0) {
+        const facetEntityInfo = this.resolveEntityInfoForBraiding(facetEntity);
         const group: LiveBraidedFacetGroup = {
           App: spec.ApplicationName || spec.SourceApp || `${this.PlatformDisplayName} App`,
           Header: header,
@@ -14291,7 +14440,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           SourceApp: spec.SourceApp,
           HasExplicitSourceApp: spec.HasExplicitSourceApp,
           FacetEntityName: facetEntity,
-          Items: rv.Results.map((row) => {
+          Items: rv.Results.map((row, rowIdx) => {
+            const resolvedFacetKey = ResolveRecordKeyFromRow(
+              row,
+              facetEntityInfo,
+              rv.RowPrimaryKeys?.[rowIdx]
+            );
+            const recordId = resolvedFacetKey?.RecordID ?? '';
             const rawSub =
               (spec.SubtitleField ? row[spec.SubtitleField] : undefined) ??
               row['Status'] ??
@@ -14299,15 +14454,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
               facetEntity;
             const rawBadge = spec.BadgeField ? row[spec.BadgeField] : undefined;
             return {
-              RecordID: String(row['ID'] ?? ''),
+              RecordID: recordId,
               EntityName: facetEntity,
               Title: String(
                 (spec.TitleField ? row[spec.TitleField] : undefined) ??
                   row['Name'] ??
                   row['FullName'] ??
                   row['Title'] ??
-                  row['ID'] ??
-                  'Record'
+                  (recordId || 'Record')
               ),
               Subtitle: FormatBrowserFacetFieldValue(rawSub, undefined, spec.SubtitleField, row),
               Badge:

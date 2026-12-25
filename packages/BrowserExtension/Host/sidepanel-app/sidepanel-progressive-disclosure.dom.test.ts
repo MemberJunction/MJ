@@ -1,7 +1,7 @@
 import '@angular/compiler';
 import { ChangeDetectorRef, Injector, runInInjectionContext } from '@angular/core';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { UserInfo } from '@memberjunction/core';
+import type { EntityInfo, UserInfo } from '@memberjunction/core';
 import type { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import { AgentClientService } from '@memberjunction/ng-agent-client';
 import { RealtimeSessionService } from '@memberjunction/ng-conversations';
@@ -7657,6 +7657,655 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         expect(comp.PageDossier?.MatchedEntityName).toBe('MJ_BizApps_Sales: Deals');
         expect(comp.PageDossier?.MatchedRecordID).toBe(TEST_RECORD_ID_B);
         expect(comp.CanCreateFromPage).toBe(false);
+
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 3 F-1: matches single non-ID and composite primary keys in Side Panel via GraphQL PrimaryKey and EntityInfo, hides Create, preserves dynamic facet non-ID keys, and fails closed on unresolvable keys', async () => {
+        const makeEntityInfo = (id: string, name: string, pkNames: string[]): EntityInfo =>
+            ({
+                ID: id,
+                Name: name,
+                DisplayName: name,
+                PrimaryKeys: pkNames.map((n) => ({ Name: n })),
+                FirstPrimaryKey: { Name: pkNames[0] },
+            }) as unknown as EntityInfo;
+
+        const readAgentMatchedRecord = (comp: ExtensionSidePanelRootComponent) => {
+            const additional = (comp.AgentAppContext?.AdditionalContext ?? {}) as Record<
+                string,
+                unknown
+            >;
+            const matchedKey = `Matched${comp.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '') || 'Workspace'}Record`;
+            return {
+                matched: (additional[matchedKey] ?? {}) as Record<string, unknown>,
+                instructions: String(additional['SpecialAgentInstructions'] ?? ''),
+            };
+        };
+
+        class ExternalCrmSinglePkProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'external-crm-single-pk';
+            public readonly OpenAppSlug = 'external-crm';
+            public readonly FriendlyName = 'External CRM';
+            public readonly FriendlyDescription = 'Matches external individuals by non-ID key';
+            public readonly DisplayName = 'External CRM';
+            public readonly Priority = 5;
+
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [
+                    {
+                        Name: 'ExternalCRM Individual',
+                        UrlPattern: '*://single-pk.example.com/*',
+                        Signals: [],
+                        TargetEntityName: 'ExternalCRM: Individuals',
+                        LookupFilterTemplate: "Name = '{{HostnameRoot}}'",
+                        AllowCreateIfUnmatched: true,
+                    },
+                ];
+            }
+
+            public override GetEntityFacets(): BrowserEntityFacetSpec[] {
+                return [];
+            }
+        }
+
+        class ExternalErpCompositePkProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'external-erp-composite-pk';
+            public readonly OpenAppSlug = 'external-erp';
+            public readonly FriendlyName = 'External ERP';
+            public readonly FriendlyDescription = 'Matches external order lines by composite key';
+            public readonly DisplayName = 'External ERP';
+            public readonly Priority = 6;
+
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [
+                    {
+                        Name: 'ExternalERP Order Line',
+                        UrlPattern: '*://composite-pk.example.com/*',
+                        Signals: [],
+                        TargetEntityName: 'ExternalERP: Order Lines',
+                        LookupFilterTemplate: "Name = '{{HostnameRoot}}'",
+                        AllowCreateIfUnmatched: true,
+                    },
+                ];
+            }
+
+            public override GetEntityFacets(): BrowserEntityFacetSpec[] {
+                return [];
+            }
+        }
+
+        const singleProvider = new ExternalCrmSinglePkProvider();
+        const compositeProvider = new ExternalErpCompositePkProvider();
+        ExtensionContextProviderRegistry.Instance.RegisterProvider(singleProvider);
+        ExtensionContextProviderRegistry.Instance.RegisterProvider(compositeProvider);
+
+        const entityRegistry = new Map<string, EntityInfo>([
+            [
+                'externalcrm: individuals',
+                makeEntityInfo('e-ind', 'ExternalCRM: Individuals', ['individual_id']),
+            ],
+            [
+                'externalcrm: custom deals',
+                makeEntityInfo('e-cdeal', 'ExternalCRM: Custom Deals', ['deal_code']),
+            ],
+            [
+                'externalerp: order lines',
+                makeEntityInfo('e-ordline', 'ExternalERP: Order Lines', ['OrderID', 'LineNo']),
+            ],
+        ]);
+
+        let currentMode: 'single-pk-graphql' | 'composite-pk-metadata' | 'unresolvable-pk' =
+            'single-pk-graphql';
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const body = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string; ExtraFilter?: string }> };
+                };
+                const inputs = body.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName === 'MJ: Applications') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    Name: 'ExternalCRM',
+                                                    AgentSettings: JSON.stringify({
+                                                        BrowserExtension: {
+                                                            EntityFacets: [
+                                                                {
+                                                                    Key: 'ext.custom-deals',
+                                                                    AnchorEntityName:
+                                                                        'ExternalCRM: Individuals',
+                                                                    FacetEntityName:
+                                                                        'ExternalCRM: Custom Deals',
+                                                                    ForeignKeyField: 'IndividualID',
+                                                                    HeaderLabel: 'Custom Deals',
+                                                                    TitleField: 'DealTitle',
+                                                                    SourceApp: 'ExternalCRM',
+                                                                },
+                                                            ],
+                                                        },
+                                                    }),
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'ExternalCRM: Individuals') {
+                                    if (currentMode === 'single-pk-graphql') {
+                                        return {
+                                            Success: true,
+                                            TotalRowCount: 1,
+                                            Results: [
+                                                {
+                                                    PrimaryKey: [
+                                                        {
+                                                            FieldName: 'individual_id',
+                                                            Value: '42',
+                                                        },
+                                                    ],
+                                                    Data: JSON.stringify({
+                                                        individual_id: '42',
+                                                        Name: 'Acme Individual',
+                                                    }),
+                                                },
+                                            ],
+                                        };
+                                    }
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    external_pk: '99',
+                                                    Name: 'Unresolvable Record',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'ExternalCRM: Custom Deals') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                PrimaryKey: [
+                                                    { FieldName: 'deal_code', Value: 'DEAL-7' },
+                                                ],
+                                                Data: JSON.stringify({
+                                                    deal_code: 'DEAL-7',
+                                                    DealTitle: 'Renewal Q4',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'ExternalERP: Order Lines') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                // Intentionally omit GraphQL PrimaryKey wrapper to prove EntityInfo composite resolution
+                                                Data: JSON.stringify({
+                                                    OrderID: 'ORD-100',
+                                                    LineNo: 2,
+                                                    Name: 'Composite Order Line',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        const mock = createMockAuthenticatedProvider();
+        const providerWithEntities = {
+            ...mock.provider,
+            EntityByName: (name: string) => entityRegistry.get(name.trim().toLowerCase()),
+        } as unknown as GraphQLDataProvider;
+        attachSignedInProvider(comp, providerWithEntities);
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+        (comp as unknown as { installedEntityNameSet: Set<string> }).installedEntityNameSet =
+            new Set([
+                'externalcrm: individuals',
+                'externalcrm: custom deals',
+                'externalerp: order lines',
+            ]);
+
+        const internals = comp as unknown as {
+            extractLivePageSignals: (snap: BrowserPageStateSnapshot) => unknown;
+            resolveLiveMjBraiding: (dossier: unknown) => Promise<typeof comp.PageDossier>;
+            rebuildAgentAppContext: () => void;
+            syncEnabledProvidersToContextEngine: () => void;
+        };
+        internals.syncEnabledProvidersToContextEngine();
+
+        // 1. Single non-ID key (`individual_id: '42'`) + dynamic facet non-ID key (`deal_code: 'DEAL-7'`)
+        currentMode = 'single-pk-graphql';
+        comp.ActiveTabUrl = 'https://single-pk.example.com/contact/42';
+        comp.PageSnapshot = {
+            Url: comp.ActiveTabUrl,
+            Title: 'Acme Individual',
+            Hostname: 'single-pk.example.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Acme Individual',
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+        const singleDossier = await internals.resolveLiveMjBraiding(
+            internals.extractLivePageSignals(comp.PageSnapshot)
+        );
+        comp.PageDossier = singleDossier;
+        internals.rebuildAgentAppContext();
+
+        expect(comp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(comp.PageDossier?.MatchedRecordID).toBe('42');
+        expect(comp.PageDossier?.LookupError).toBeNull();
+        expect(comp.PageDossier?.LookupPending).toBe(false);
+        expect(comp.CanCreateFromPage).toBe(false);
+        expect(comp.ContextualQuickActions.some((a) => a.Id === 'capture-candidate-to-mj')).toBe(
+            false
+        );
+        const singleCtx = readAgentMatchedRecord(comp);
+        expect(singleCtx.matched['MatchedInMJ']).toBe(true);
+        expect(singleCtx.matched['RecordID']).toBe('42');
+        expect(singleCtx.matched['ProposedFields']).toBeUndefined();
+        expect(comp.PageDossier?.Facets.length).toBe(1);
+        expect(comp.PageDossier?.Facets[0].Items[0].RecordID).toBe('DEAL-7');
+
+        // 2. Composite key (`OrderID: 'ORD-100', LineNo: 2`) resolved via EntityInfo metadata
+        currentMode = 'composite-pk-metadata';
+        comp.ActiveTabUrl = 'https://composite-pk.example.com/order/100/2';
+        comp.PageSnapshot = {
+            ...comp.PageSnapshot,
+            Url: comp.ActiveTabUrl,
+            Hostname: 'composite-pk.example.com',
+            Title: 'Composite Order Line',
+        };
+        const compositeDossier = await internals.resolveLiveMjBraiding(
+            internals.extractLivePageSignals(comp.PageSnapshot)
+        );
+        comp.PageDossier = compositeDossier;
+        internals.rebuildAgentAppContext();
+
+        expect(comp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(comp.PageDossier?.MatchedRecordID).toBe('OrderID|ORD-100||LineNo|2');
+        expect(comp.PageDossier?.LookupError).toBeNull();
+        expect(comp.PageDossier?.LookupPending).toBe(false);
+        expect(comp.CanCreateFromPage).toBe(false);
+        expect(comp.ContextualQuickActions.some((a) => a.Id === 'capture-candidate-to-mj')).toBe(
+            false
+        );
+        const compositeCtx = readAgentMatchedRecord(comp);
+        expect(compositeCtx.matched['MatchedInMJ']).toBe(true);
+        expect(compositeCtx.matched['RecordID']).toBe('OrderID|ORD-100||LineNo|2');
+        expect(compositeCtx.matched['ProposedFields']).toBeUndefined();
+
+        // 3. Unresolvable primary key (lightweight mode before metadata loads AND no GraphQL PrimaryKey) ->
+        //    MUST fail closed: LookupError populated, CanCreateFromPage === false, write guard ON
+        currentMode = 'unresolvable-pk';
+        comp.IsProviderReady = false;
+        comp.GraphQLProvider = null;
+        comp.Provider = null;
+        comp.ActiveTabUrl = 'https://single-pk.example.com/contact/99';
+        comp.PageSnapshot = {
+            ...comp.PageSnapshot,
+            Url: comp.ActiveTabUrl,
+            Hostname: 'single-pk.example.com',
+            Title: 'Unresolvable Record',
+        };
+        const failedDossier = await internals.resolveLiveMjBraiding(
+            internals.extractLivePageSignals(comp.PageSnapshot)
+        );
+        comp.PageDossier = failedDossier;
+        internals.rebuildAgentAppContext();
+
+        expect(comp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(comp.PageDossier?.LookupError).toBeTruthy();
+        expect(comp.PageDossier?.LookupPending).toBe(false);
+        expect(comp.CanCreateFromPage).toBe(false);
+        expect(comp.ContextualQuickActions.some((a) => a.Id === 'capture-candidate-to-mj')).toBe(
+            false
+        );
+        const failedCtx = readAgentMatchedRecord(comp);
+        expect(failedCtx.matched['MatchedInMJ']).toBe(false);
+        expect(failedCtx.matched['LookupStatus']).toBe('error');
+        expect(failedCtx.matched['RequiresConfirmationBeforeWrite']).toBe(true);
+        expect(failedCtx.matched['ProposedFields']).toBeUndefined();
+
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 3 F-2: marks dossier LookupPending on sign-in (Path A), Connected App re-enable (Path B), and stale braiding returns while lookup is in flight', async () => {
+        const linkedInUrl = 'https://www.linkedin.com/in/jane-doe/';
+        const linkedInSnapshot: BrowserPageStateSnapshot = {
+            Url: linkedInUrl,
+            Title: 'Jane Doe - VP Engineering - Acme | LinkedIn',
+            Hostname: 'www.linkedin.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Jane Doe VP Engineering at Acme',
+            OpenGraph: {
+                'og:title': 'Jane Doe - VP Engineering - Acme | LinkedIn',
+                'og:site_name': 'LinkedIn',
+            },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {
+                PrimaryHeading: 'Jane Doe',
+                Headline: 'VP Engineering at Acme',
+            },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        vi.stubGlobal('chrome', {
+            runtime: {
+                id: 'test-ext-id',
+                onMessage: { addListener: vi.fn(), removeListener: vi.fn() },
+            },
+            tabs: {
+                query: vi.fn(async () => [
+                    {
+                        id: 101,
+                        windowId: 1,
+                        url: linkedInUrl,
+                        title: linkedInSnapshot.Title,
+                        active: true,
+                    },
+                ]),
+                sendMessage: vi.fn(async () => linkedInSnapshot),
+                onActivated: { addListener: vi.fn(), removeListener: vi.fn() },
+                onUpdated: { addListener: vi.fn(), removeListener: vi.fn() },
+            },
+            windows: {
+                getCurrent: vi.fn(async () => ({ id: 1 })),
+                onFocusChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+            },
+            storage: {
+                local: {
+                    get: vi.fn((_keys: unknown, cb?: (items: Record<string, unknown>) => void) => {
+                        cb?.({});
+                        return Promise.resolve({});
+                    }),
+                    set: vi.fn((_items: unknown, cb?: () => void) => {
+                        cb?.();
+                        return Promise.resolve();
+                    }),
+                },
+                session: {
+                    get: vi.fn((_keys: unknown, cb?: (items: Record<string, unknown>) => void) => {
+                        cb?.({});
+                        return Promise.resolve({});
+                    }),
+                    set: vi.fn((_items: unknown, cb?: () => void) => {
+                        cb?.();
+                        return Promise.resolve();
+                    }),
+                },
+                onChanged: { addListener: vi.fn(), removeListener: vi.fn() },
+            },
+        });
+
+        let holdLookupPromise = false;
+        let releaseLookup!: () => void;
+        let lookupInFlightCount = 0;
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const body = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = body.variables?.input ?? [];
+                const isAppsQuery =
+                    inputs.length === 1 && inputs[0].EntityName === 'MJ: Applications';
+                if (isAppsQuery) {
+                    return new Response(
+                        JSON.stringify({
+                            data: {
+                                RunViews: [
+                                    {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    Name: 'CRM',
+                                                    AgentSettings: null,
+                                                }),
+                                            },
+                                        ],
+                                    },
+                                ],
+                            },
+                        }),
+                        { status: 200, headers: { 'content-type': 'application/json' } }
+                    );
+                }
+
+                if (holdLookupPromise) {
+                    lookupInFlightCount += 1;
+                    await new Promise<void>((resolve) => {
+                        releaseLookup = resolve;
+                    });
+                }
+
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                PrimaryKey: [{ FieldName: 'ID', Value: 'cm-jane' }],
+                                                Data: JSON.stringify({
+                                                    ID: 'cm-jane',
+                                                    PersonID: TEST_RECORD_ID_A,
+                                                    Person: 'Jane Doe',
+                                                    ContactType: 'LinkedIn',
+                                                    Value: 'https://www.linkedin.com/in/jane-doe',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'MJ_BizApps_Common: People') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                PrimaryKey: [
+                                                    { FieldName: 'ID', Value: TEST_RECORD_ID_A },
+                                                ],
+                                                Data: JSON.stringify({
+                                                    ID: TEST_RECORD_ID_A,
+                                                    DisplayName: 'Jane Doe',
+                                                    Title: 'VP Engineering',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const readAgentMatchedRecord = (comp: ExtensionSidePanelRootComponent) => {
+            const additional = (comp.AgentAppContext?.AdditionalContext ?? {}) as Record<
+                string,
+                unknown
+            >;
+            const matchedKey = `Matched${comp.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '') || 'Workspace'}Record`;
+            return {
+                matched: (additional[matchedKey] ?? {}) as Record<string, unknown>,
+                instructions: String(additional['SpecialAgentInstructions'] ?? ''),
+            };
+        };
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        // Ensure signed-out scan produced an unmatched dossier for Jane Doe
+        await comp.ScanActiveTab();
+        expect(comp.IsSignedIn).toBe(false);
+        expect(comp.PageDossier?.DisplayName).toBe('Jane Doe');
+        expect(comp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(comp.PageDossier?.LookupPending).toBe(false);
+
+        // PATH A: Sign in while viewing the signed-out LinkedIn profile, holding the lookup open
+        const mock = createMockAuthenticatedProvider();
+        const internals = comp as unknown as {
+            connectMjGraphQLProvider: (
+                token: string,
+                url: string,
+                hydrationSeq: number
+            ) => Promise<void>;
+            applyAuthenticatedSession: (session: {
+                Provider: string;
+                IdToken: string;
+                UserName: string;
+                Email: string;
+                GraphQLUrl: string;
+            }) => Promise<void>;
+            resolveLiveMjBraiding: (
+                dossier: unknown,
+                expectedScanSeq?: number,
+                expectedHydrationSeq?: number
+            ) => Promise<typeof comp.PageDossier>;
+            extractLivePageSignals: (snap: BrowserPageStateSnapshot) => unknown;
+            activeScanSeq: number;
+            sessionHydrationSeq: number;
+        };
+        vi.spyOn(internals, 'connectMjGraphQLProvider').mockImplementation(async () => {
+            comp.GraphQLProvider = mock.provider;
+            comp.Provider = mock.provider;
+            comp.CurrentUser = TEST_USER;
+            comp.IsProviderReady = true;
+        });
+
+        holdLookupPromise = true;
+        const signInPromise = internals.applyAuthenticatedSession({
+            Provider: 'msal',
+            IdToken: 'header.eyJzdWIiOiJ1MSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20ifQ.sig',
+            UserName: 'Alice Tester',
+            Email: 'alice@example.com',
+            GraphQLUrl: 'https://api.example.com/graphql',
+        });
+
+        // Wait until loadInstalledOpenAppMetadata finished and the Stage 1 lookup is actively held open
+        await vi.waitFor(() => expect(lookupInFlightCount).toBe(1));
+        expect(comp.IsSignedIn).toBe(true);
+        expect(comp.IsProviderReady).toBe(true);
+        expect(comp.PageDossier?.LookupPending).toBe(true);
+        expect(comp.CanCreateFromPage).toBe(false);
+        expect(comp.HeroSyncStatusLabel).toBe('Checking…');
+        expect(comp.HeroPrimaryMetric.Value).toBe('Checking…');
+        expect(comp.ContextualQuickActions.some((a) => a.Id === 'capture-candidate-to-mj')).toBe(
+            false
+        );
+        const pathACtx = readAgentMatchedRecord(comp);
+        expect(pathACtx.matched['MatchedInMJ']).toBe(false);
+        expect(pathACtx.matched['LookupStatus']).toBe('pending');
+        expect(pathACtx.matched['RequiresConfirmationBeforeWrite']).toBe(true);
+        expect(pathACtx.matched['ProposedFields']).toBeUndefined();
+        expect(pathACtx.instructions).toContain('LookupStatus: "pending"');
+
+        // Release lookup -> resolves to the existing Person record cleanly
+        holdLookupPromise = false;
+        releaseLookup();
+        await signInPromise;
+        expect(comp.PageDossier?.LookupPending).toBe(false);
+        expect(comp.PageDossier?.MatchedInMJ).toBe(true);
+        expect(comp.PageDossier?.MatchedRecordID).toBe(TEST_RECORD_ID_A);
+        expect(comp.CanCreateFromPage).toBe(false);
+
+        // PATH B: Turn Contacts & Organizations OFF and back ON while signed in (no fresh DOM scan needed)
+        comp.OnToggleConnectedApp('bizapps-common');
+        expect(comp.IsConnectedAppEnabled('bizapps-common')).toBe(false);
+        expect(comp.PageDossier).toBeNull();
+
+        holdLookupPromise = true;
+        const priorLookupCount = lookupInFlightCount;
+        comp.OnToggleConnectedApp('bizapps-common');
+        expect(comp.IsConnectedAppEnabled('bizapps-common')).toBe(true);
+
+        // Immediately (even before the held async lookup resolves), provisional dossier MUST be LookupPending
+        expect(comp.PageDossier).not.toBeNull();
+        expect(comp.PageDossier?.LookupPending).toBe(true);
+        expect(comp.CanCreateFromPage).toBe(false);
+        expect(comp.HeroSyncStatusLabel).toBe('Checking…');
+        expect(comp.HeroPrimaryMetric.Value).toBe('Checking…');
+        expect(comp.ContextualQuickActions.some((a) => a.Id === 'capture-candidate-to-mj')).toBe(
+            false
+        );
+        const pathBCtx = readAgentMatchedRecord(comp);
+        expect(pathBCtx.matched['MatchedInMJ']).toBe(false);
+        expect(pathBCtx.matched['LookupStatus']).toBe('pending');
+        expect(pathBCtx.matched['RequiresConfirmationBeforeWrite']).toBe(true);
+        expect(pathBCtx.matched['ProposedFields']).toBeUndefined();
+
+        await vi.waitFor(() => expect(lookupInFlightCount).toBe(priorLookupCount + 1));
+        expect(comp.PageDossier?.LookupPending).toBe(true);
+        expect(comp.CanCreateFromPage).toBe(false);
+
+        // Release Path B lookup -> matches existing record
+        holdLookupPromise = false;
+        releaseLookup();
+        await vi.waitFor(() => {
+            expect(comp.PageDossier?.LookupPending).toBe(false);
+            expect(comp.PageDossier?.MatchedInMJ).toBe(true);
+        });
+        expect(comp.PageDossier?.MatchedRecordID).toBe(TEST_RECORD_ID_A);
+        expect(comp.CanCreateFromPage).toBe(false);
+
+        // Early isBraidingStale() return while signed in MUST keep LookupPending === true
+        const staleDossier = await internals.resolveLiveMjBraiding(
+            internals.extractLivePageSignals(linkedInSnapshot),
+            internals.activeScanSeq - 1,
+            internals.sessionHydrationSeq
+        );
+        expect(staleDossier?.LookupPending).toBe(true);
 
         comp.ngOnDestroy();
     });
