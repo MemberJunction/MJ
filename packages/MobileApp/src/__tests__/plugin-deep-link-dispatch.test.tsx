@@ -125,7 +125,12 @@ import {
     LoadReferenceEventsMobilePlugin,
 } from '@/host/plugins/ReferenceEventsMobilePlugin';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
-import { UsePluginDeepLinks } from '@/navigation/plugin-deep-link-dispatcher';
+import {
+    IsRootStackNavigatorReady,
+    RunWhenRootStackReady,
+    UsePluginDeepLinks,
+    type RootStackNavigationRef,
+} from '@/navigation/plugin-deep-link-dispatcher';
 import {
     BuildExpoRouterHrefForPluginMatch,
     PluginDeepLinkCoordinator,
@@ -147,6 +152,9 @@ function runLoginPostAuthNavigation() {
     const pendingDeepLink = coordinator.ConsumePendingAuthReplay();
     if (pendingDeepLink) {
         routerReplaceSpy(BuildExpoRouterHrefForPluginMatch(pendingDeepLink));
+        return;
+    }
+    if (coordinator.WasReplayConsumedInCurrentSession()) {
         return;
     }
     const contributedTabs = MobileModulePluginRegistry.Instance.GetContributedTabs(
@@ -309,5 +317,140 @@ describe('Plugin deep-link single-owner runtime coordination (+native-intent + U
 
         expect(routerReplaceSpy).toHaveBeenCalledTimes(1);
         expect(routerReplaceSpy).toHaveBeenCalledWith('/plugin/events-agenda');
+    });
+
+    it('cold-start deep link after sign-in does NOT loop when UsePluginDeepLinks unmounts/remounts with getInitialURL still returning launch URL (F-1)', async () => {
+        const url = 'memberjunction://approval/req-loop-1';
+        vi.mocked(Linking.getInitialURL).mockResolvedValue(url);
+        mjMockState.status = 'loading';
+
+        // 1. Cold start: +native-intent rewrites initial URL, hook mounts while loading
+        const rewritten = redirectSystemPath({ path: url, initial: true });
+        expect(rewritten).toBe('/explorer/record/req-loop-1?entity=MJ%3A%20AI%20Agent%20Requests');
+        runHookRender();
+        await Promise.resolve();
+
+        // 2. Boot finds no token -> redirects to /login
+        mjMockState.status = 'no-token';
+        runHookRender();
+        expect(PluginDeepLinkCoordinator.Instance.HasPendingAuthReplay()).toBe(true);
+
+        // 3. User signs in: loading -> ready. Hook runs BEFORE login.tsx (real tree order).
+        mjMockState.status = 'loading';
+        runHookRender();
+        mjMockState.status = 'ready';
+        runHookRender();
+
+        expect(routerReplaceSpy).toHaveBeenCalledTimes(1);
+        expect(routerReplaceSpy).toHaveBeenCalledWith({
+            pathname: '/explorer/record/[id]',
+            params: { id: 'req-loop-1', entity: 'MJ: AI Agent Requests' },
+        });
+
+        // 4. Simulate provider/layout remount cycles with Linking.getInitialURL STILL returning launch URL
+        for (let cycle = 0; cycle < 4; cycle += 1) {
+            hookRuntime.reset();
+            mjMockState.status = 'loading';
+            runHookRender();
+            await Promise.resolve();
+            mjMockState.status = 'ready';
+            runHookRender();
+        }
+
+        // Launch URL was processed once for the app process -> ZERO extra replace calls!
+        expect(routerPushSpy).not.toHaveBeenCalled();
+        expect(routerReplaceSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('cold-start while signed in -> sign out -> remount -> sign back in does NOT replay stale launch URL, while a genuine warm url event for the same link still replays (F-1)', async () => {
+        const url = 'memberjunction://approval/req-signout-2';
+        vi.mocked(Linking.getInitialURL).mockResolvedValue(url);
+        mjMockState.status = 'loading';
+
+        // 1. Authenticated cold start (loading -> ready without /login)
+        redirectSystemPath({ path: url, initial: true });
+        runHookRender();
+        await Promise.resolve();
+        mjMockState.status = 'ready';
+        runHookRender();
+        expect(routerReplaceSpy).not.toHaveBeenCalled();
+
+        // 2. User signs out, layout/hook remounts, Linking.getInitialURL still returns the original launch URL
+        hookRuntime.reset();
+        mjMockState.status = 'no-token';
+        runHookRender();
+        await Promise.resolve();
+        expect(PluginDeepLinkCoordinator.Instance.HasPendingAuthReplay()).toBe(false);
+
+        // 3. User signs back in (loading -> ready) without any new deep link -> normal landing route, NOT stale approval
+        mjMockState.status = 'loading';
+        runHookRender();
+        mjMockState.status = 'ready';
+        runHookRender();
+        expect(routerReplaceSpy).not.toHaveBeenCalled();
+        runLoginPostAuthNavigation();
+        expect(routerReplaceSpy).toHaveBeenCalledTimes(1);
+        expect(routerReplaceSpy).toHaveBeenCalledWith('/');
+
+        // 4. User signs out again and genuinely taps the SAME link while on /login (OS delivers 'url' event)
+        routerReplaceSpy.mockClear();
+        mjMockState.status = 'no-token';
+        runHookRender();
+        linkingListeners[0]?.({ url });
+        expect(PluginDeepLinkCoordinator.Instance.HasPendingAuthReplay()).toBe(true);
+
+        mjMockState.status = 'loading';
+        runHookRender();
+        mjMockState.status = 'ready';
+        runHookRender();
+        expect(routerReplaceSpy).toHaveBeenCalledTimes(1);
+        expect(routerReplaceSpy).toHaveBeenCalledWith({
+            pathname: '/explorer/record/[id]',
+            params: { id: 'req-signout-2', entity: 'MJ: AI Agent Requests' },
+        });
+    });
+
+    it('defers replay until nested Stack navigator state is registered and prevents login.tsx from overwriting an already-replayed deep link (F-1)', () => {
+        // 1. RunWhenRootStackReady waits when __root has no nested Stack state yet (BootGate just remounted Stack)
+        let nestedState: { type: string; routes: Array<{ name: string }> } | undefined;
+        const stateListeners: Array<() => void> = [];
+        const navRef: RootStackNavigationRef = {
+            isReady: () => true,
+            getRootState: () => ({ index: 0, routes: [{ state: nestedState }] }),
+            addListener: (_event, listener) => {
+                stateListeners.push(listener);
+                return () => {
+                    const idx = stateListeners.indexOf(listener);
+                    if (idx >= 0) stateListeners.splice(idx, 1);
+                };
+            },
+        };
+        const dispatched = vi.fn();
+
+        expect(IsRootStackNavigatorReady(navRef)).toBe(false);
+        const cleanup = RunWhenRootStackReady(navRef, dispatched);
+        expect(dispatched).not.toHaveBeenCalled();
+
+        // Nested Stack mounts and emits state -> callback runs exactly once and unsubscribes
+        nestedState = { type: 'stack', routes: [{ name: 'login' }] };
+        for (const fn of [...stateListeners]) fn();
+        expect(dispatched).toHaveBeenCalledTimes(1);
+        expect(stateListeners).toHaveLength(0);
+        cleanup?.();
+
+        // 2. When UsePluginDeepLinks replays first, login.tsx MUST NOT overwrite it with postLoginRoute
+        mjMockState.status = 'no-token';
+        runHookRender();
+        linkingListeners[0]?.({ url: 'memberjunction://approval/req-order-3' });
+
+        mjMockState.status = 'ready';
+        runHookRender();
+        runLoginPostAuthNavigation();
+
+        expect(routerReplaceSpy).toHaveBeenCalledTimes(1);
+        expect(routerReplaceSpy).toHaveBeenCalledWith({
+            pathname: '/explorer/record/[id]',
+            params: { id: 'req-order-3', entity: 'MJ: AI Agent Requests' },
+        });
     });
 });

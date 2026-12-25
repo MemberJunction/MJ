@@ -9,8 +9,8 @@ import { RedirectPluginNativeIntentPath } from '@/navigation/plugin-deep-link-ma
  * Expo Router routes before route resolution runs.
  */
 // case-violation-ok-legacy-back-compat: Expo Router +native-intent framework export name
-export function redirectSystemPath({ path }: { path: string; initial: boolean }): string {
+export function redirectSystemPath({ path, initial }: { path: string; initial: boolean }): string {
     LoadHostedMobileResources();
     const stampedBrand = ReadExpoStampedMobileBrandConfig();
-    return RedirectPluginNativeIntentPath(path, stampedBrand.Capabilities.EnabledModules ?? null);
+    return RedirectPluginNativeIntentPath(path, stampedBrand.Capabilities.EnabledModules ?? null, initial);
 }

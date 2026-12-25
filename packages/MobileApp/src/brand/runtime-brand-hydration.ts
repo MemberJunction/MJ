@@ -128,6 +128,8 @@ export interface MobileRuntimeHydrationResult {
     readonly VersionPolicy: MobileClientVersionPolicy | null;
     readonly ForceUpdateRequired: boolean;
     readonly DiscoveredProviders: readonly PublicAuthProviderInfo[];
+    /** `true` when `GET /auth/providers` itself returned a valid HTTP 2xx MJAPI catalog (even if empty). */
+    readonly CatalogReachable: boolean;
     /** `true` when at least one MJAPI public endpoint (`/auth/providers`, `/auth/login-screen`, or `/client-version-policy`) answered with valid MJAPI JSON. */
     readonly Reachable: boolean;
     /** Actionable error message when the target host is unreachable or not an MJAPI server. */
@@ -678,6 +680,7 @@ export async function HydrateMobileBrandAndVersionPolicy(
         VersionPolicy: versionPolicy,
         ForceUpdateRequired: forceUpdateRequired,
         DiscoveredProviders: catalogResult.Providers,
+        CatalogReachable: catalogResult.Reachable,
         Reachable: reachable,
         ReachabilityError: reachabilityError,
     };
@@ -761,6 +764,7 @@ export class MobileRuntimeBrandCoordinator {
             VersionPolicy: null,
             ForceUpdateRequired: false,
             DiscoveredProviders: [],
+            CatalogReachable: false,
             Reachable: true,
             ReachabilityError: null,
             ActiveServerUrl: this.activeServerUrl,
@@ -868,7 +872,7 @@ export class MobileRuntimeBrandCoordinator {
 
         const brandOutcome = this.mergeBrandOutcome(candidateServerUrl, hydrated);
         const policyOutcome = this.mergePolicyOutcome(candidateServerUrl, hydrated);
-        const discoveredProviders = this.mergeCatalogOutcome(candidateServerUrl, hydrated);
+        const catalogOutcome = this.mergeCatalogOutcome(candidateServerUrl, hydrated);
         const endpoints = this.GetActiveGraphqlEndpoints();
 
         this.snapshot = {
@@ -876,7 +880,8 @@ export class MobileRuntimeBrandCoordinator {
             LoginScreen: brandOutcome.LoginScreen,
             VersionPolicy: policyOutcome.VersionPolicy,
             ForceUpdateRequired: policyOutcome.ForceUpdateRequired,
-            DiscoveredProviders: discoveredProviders,
+            DiscoveredProviders: catalogOutcome.Providers,
+            CatalogReachable: catalogOutcome.CatalogReachable,
             Reachable: hydrated.Reachable,
             ReachabilityError: hydrated.ReachabilityError,
             ActiveServerUrl: this.activeServerUrl,
@@ -899,17 +904,26 @@ export class MobileRuntimeBrandCoordinator {
     private mergeCatalogOutcome(
         serverUrl: string,
         hydrated: MobileRuntimeHydrationResult,
-    ): readonly PublicAuthProviderInfo[] {
-        if (hydrated.Reachable) {
+    ): { readonly Providers: readonly PublicAuthProviderInfo[]; readonly CatalogReachable: boolean } {
+        if (hydrated.CatalogReachable) {
             this.lastCatalogServerUrl = serverUrl;
-            return hydrated.DiscoveredProviders;
+            return {
+                Providers: hydrated.DiscoveredProviders,
+                CatalogReachable: true,
+            };
         }
         const sameCatalogServer =
             this.lastCatalogServerUrl !== null && AreSameMobileServerEndpoints(serverUrl, this.lastCatalogServerUrl);
         if (sameCatalogServer) {
-            return this.snapshot.DiscoveredProviders;
+            return {
+                Providers: this.snapshot.DiscoveredProviders,
+                CatalogReachable: false,
+            };
         }
-        return [];
+        return {
+            Providers: [],
+            CatalogReachable: false,
+        };
     }
 
     private mergeBrandOutcome(

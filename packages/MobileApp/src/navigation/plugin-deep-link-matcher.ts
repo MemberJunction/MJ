@@ -14,6 +14,9 @@ import {
 /** Session lifecycle status observed by {@link PluginDeepLinkCoordinator}. */
 export type PluginDeepLinkSessionStatus = 'loading' | 'no-token' | 'ready' | 'error';
 
+/** Origin of a URL reported to {@link PluginDeepLinkCoordinator.RecordLinkingUrl}. */
+export type PluginDeepLinkSource = 'initial' | 'event';
+
 interface PendingDeepLinkCandidate {
     readonly Url: string;
     readonly Match: MobileDeepLinkMatch;
@@ -31,12 +34,19 @@ interface PendingDeepLinkCandidate {
  * - Unauthenticated / sign-in-interrupted links (`loading -> no-token -> ready` or warm link
  *   while on `/login`): the link is promoted to `PendingAuthReplay` and replayed ONCE on
  *   `ready` (with `login.tsx` honoring it instead of overwriting with the default tab route).
+ * - Cold-start launch URLs (`Linking.getInitialURL()` / `+native-intent` with `initial: true`)
+ *   are tracked process-wide in this singleton and processed at most ONCE per app process so
+ *   provider remounts or later sign-out/sign-in cycles never replay a stale launch URL, while
+ *   genuine subsequent OS `'url'` events for the same link are never suppressed.
  */
 export class PluginDeepLinkCoordinator extends BaseSingleton<PluginDeepLinkCoordinator> {
     private sessionReady = false;
     private authInterrupted = false;
+    private replayConsumedInCurrentSession = false;
     private pendingCandidate: PendingDeepLinkCandidate | null = null;
     private pendingAuthReplay: MobileDeepLinkMatch | null = null;
+    private processedInitialUrls = new Set<string>();
+    private processedInitialCanonicalPaths = new Set<string>();
 
     public constructor() {
         super();
@@ -52,6 +62,7 @@ export class PluginDeepLinkCoordinator extends BaseSingleton<PluginDeepLinkCoord
         if (status === 'no-token') {
             this.sessionReady = false;
             this.authInterrupted = true;
+            this.replayConsumedInCurrentSession = false;
             if (this.pendingCandidate) {
                 this.pendingAuthReplay = this.pendingCandidate.Match;
                 this.pendingCandidate = null;
@@ -75,11 +86,30 @@ export class PluginDeepLinkCoordinator extends BaseSingleton<PluginDeepLinkCoord
     }
 
     /**
+     * Marks a cold-start launch URL (and its canonical resolved path, if matched) as processed
+     * for the lifetime of this app process so `Linking.getInitialURL()` never re-queues it
+     * across remounts or sign-out/sign-in cycles.
+     */
+    public MarkInitialUrlProcessed(url: string, match?: MobileDeepLinkMatch | null): void {
+        this.markInitialUrlProcessed(url, match);
+    }
+
+    /**
      * Records a plugin deep link handled by `app/+native-intent.tsx` (`redirectSystemPath`).
+     * When `isInitial` is `true`, marks the launch URL as processed process-wide so a later
+     * `Linking.getInitialURL()` call after remount or sign-out cannot re-queue it.
      * When the session is already ready, Expo Router handles the rewritten path directly so
      * nothing is queued for replay.
      */
-    public RecordNativeIntentRedirect(url: string, match: MobileDeepLinkMatch): void {
+    public RecordNativeIntentRedirect(
+        url: string,
+        match: MobileDeepLinkMatch,
+        isInitial: boolean = false,
+    ): void {
+        const normalizedUrl = url.trim();
+        if (isInitial) {
+            this.markInitialUrlProcessed(normalizedUrl, match);
+        }
         if (this.sessionReady) {
             this.pendingCandidate = null;
             return;
@@ -90,22 +120,37 @@ export class PluginDeepLinkCoordinator extends BaseSingleton<PluginDeepLinkCoord
             return;
         }
         this.pendingCandidate = {
-            Url: url.trim(),
+            Url: normalizedUrl,
             Match: match,
             FromNativeIntent: true,
         };
     }
 
     /**
-     * Records a plugin deep link observed via `Linking.getInitialURL` or `Linking` `'url'` events.
-     * Ignored when the session is already `ready` (owned by `+native-intent` + Expo Router)
-     * and never overwrites a `+native-intent` record for the same cold-start URL.
+     * Records a plugin deep link observed via `Linking.getInitialURL` (`source = 'initial'`)
+     * or `Linking` `'url'` events (`source = 'event'`).
+     *
+     * - Initial launch URLs are evaluated at most once per app process (ignoring any URL
+     *   already recorded, replayed, or handled by `+native-intent`).
+     * - Warm `'url'` events are never suppressed by prior initial-URL handling.
+     * - Ignored for queuing when the session is already `ready` (owned by `+native-intent`
+     *   + Expo Router) and never overwrites a `+native-intent` record for the same URL.
      */
-    public RecordLinkingUrl(url: string, match: MobileDeepLinkMatch): void {
+    public RecordLinkingUrl(
+        url: string,
+        match: MobileDeepLinkMatch,
+        source: PluginDeepLinkSource = 'event',
+    ): void {
+        const normalizedUrl = url.trim();
+        if (source === 'initial') {
+            if (this.isInitialUrlProcessed(normalizedUrl, match)) {
+                return;
+            }
+            this.markInitialUrlProcessed(normalizedUrl, match);
+        }
         if (this.sessionReady) {
             return;
         }
-        const normalizedUrl = url.trim();
         if (this.pendingCandidate?.FromNativeIntent && this.pendingCandidate.Url === normalizedUrl) {
             return;
         }
@@ -126,19 +171,51 @@ export class PluginDeepLinkCoordinator extends BaseSingleton<PluginDeepLinkCoord
         return this.pendingAuthReplay !== null;
     }
 
+    /** Returns `true` when an auth-interrupted plugin deep link was already replayed for the current sign-in. */
+    public WasReplayConsumedInCurrentSession(): boolean {
+        return this.replayConsumedInCurrentSession;
+    }
+
     /** Atomically consumes and clears the pending replay target so it can never fire twice. */
     public ConsumePendingAuthReplay(): MobileDeepLinkMatch | null {
         const match = this.pendingAuthReplay;
         this.pendingAuthReplay = null;
+        if (match !== null) {
+            this.replayConsumedInCurrentSession = true;
+        }
         return match;
     }
 
-    /** Resets all coordinator state (for tests and sign-out). */
+    /** Resets all coordinator state (for unit tests). */
     public Reset(): void {
         this.sessionReady = false;
         this.authInterrupted = false;
+        this.replayConsumedInCurrentSession = false;
         this.pendingCandidate = null;
         this.pendingAuthReplay = null;
+        this.processedInitialUrls.clear();
+        this.processedInitialCanonicalPaths.clear();
+    }
+
+    private markInitialUrlProcessed(url: string, match?: MobileDeepLinkMatch | null): void {
+        const normalizedUrl = url.trim();
+        if (normalizedUrl) {
+            this.processedInitialUrls.add(normalizedUrl);
+        }
+        if (match) {
+            this.processedInitialCanonicalPaths.add(BuildExpoRouterPathStringForPluginMatch(match));
+        }
+    }
+
+    private isInitialUrlProcessed(url: string, match?: MobileDeepLinkMatch | null): boolean {
+        const normalizedUrl = url.trim();
+        if (normalizedUrl && this.processedInitialUrls.has(normalizedUrl)) {
+            return true;
+        }
+        if (match && this.processedInitialCanonicalPaths.has(BuildExpoRouterPathStringForPluginMatch(match))) {
+            return true;
+        }
+        return false;
     }
 }
 
@@ -225,11 +302,12 @@ export function BuildExpoRouterPathStringForPluginMatch(match: MobileDeepLinkMat
 export function RedirectPluginNativeIntentPath(
     rawPath: string,
     enabledModules?: readonly string[] | null,
+    isInitial: boolean = false,
 ): string {
     const match = MatchPluginDeepLinkUrl(rawPath, enabledModules);
     if (!match) {
         return rawPath;
     }
-    PluginDeepLinkCoordinator.Instance.RecordNativeIntentRedirect(rawPath, match);
+    PluginDeepLinkCoordinator.Instance.RecordNativeIntentRedirect(rawPath, match, isInitial);
     return BuildExpoRouterPathStringForPluginMatch(match);
 }

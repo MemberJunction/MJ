@@ -10,7 +10,7 @@ import { BootGate } from '@/boot/BootGate';
 import { OfflineQueueBoot } from '@/hooks/useOfflineQueue';
 import { PushNotificationsBoot } from '@/hooks/usePushRegistration';
 import { CompanionStoresLifecycleBoot } from '@/host/companion-lifecycle-boot';
-import { PluginDeepLinksBoot } from '@/navigation/plugin-deep-link-dispatcher';
+import { PluginDeepLinkReplayBoot, PluginDeepLinksBoot } from '@/navigation/plugin-deep-link-dispatcher';
 import { LoadHostedMobileResources } from '@/host/registry';
 import { LoadMobileArtifactRenderers } from '@/artifacts/renderers';
 import { RootErrorBoundary } from '@/components/RootErrorBoundary';
@@ -49,7 +49,7 @@ function RootShell() {
                 <MJProviderRoot>
                     <StatusBar style={IsDark ? 'light' : 'dark'} />
                     <PushNotificationsBoot />
-                    <PluginDeepLinksBoot />
+                    <PluginDeepLinksBoot DeferReplay={true} />
                     <CompanionStoresLifecycleBoot />
                     <OfflineQueueBoot />
                     <AppLockGate>
@@ -66,6 +66,7 @@ function RootShell() {
                                     animation: 'slide_from_right',
                                 }}
                             />
+                            <PluginDeepLinkReplayBoot />
                         </BootGate>
                     </AppLockGate>
                 </MJProviderRoot>

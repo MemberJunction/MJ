@@ -31,6 +31,10 @@ import { useMsalAuth } from '@/auth/useMsalAuth';
 import { Icons } from '@/components/Icon';
 import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
 import {
+    RunWhenRootStackReady,
+    UseOptionalNavigationContainerRef,
+} from '@/navigation/plugin-deep-link-dispatcher';
+import {
     BuildExpoRouterHrefForPluginMatch,
     PluginDeepLinkCoordinator,
 } from '@/navigation/plugin-deep-link-matcher';
@@ -127,17 +131,24 @@ export default function LoginScreen() {
         return ResolveInitialTabRoute(tabPlan);
     }, [stampedBrand.Capabilities.Tabs, stampedBrand.Capabilities.EnabledModules]);
 
+    const navRef = UseOptionalNavigationContainerRef();
+
     useEffect(() => {
-        if (status !== 'ready') return;
-        const coordinator = PluginDeepLinkCoordinator.Instance;
-        coordinator.SetSessionStatus('ready');
-        const pendingDeepLink = coordinator.ConsumePendingAuthReplay();
-        if (pendingDeepLink) {
-            router.replace(BuildExpoRouterHrefForPluginMatch(pendingDeepLink) as Href);
-            return;
-        }
-        router.replace(postLoginRoute as Href);
-    }, [status, postLoginRoute]);
+        if (status !== 'ready') return undefined;
+        return RunWhenRootStackReady(navRef, () => {
+            const coordinator = PluginDeepLinkCoordinator.Instance;
+            coordinator.SetSessionStatus('ready');
+            const pendingDeepLink = coordinator.ConsumePendingAuthReplay();
+            if (pendingDeepLink) {
+                router.replace(BuildExpoRouterHrefForPluginMatch(pendingDeepLink) as Href);
+                return;
+            }
+            if (coordinator.WasReplayConsumedInCurrentSession()) {
+                return;
+            }
+            router.replace(postLoginRoute as Href);
+        });
+    }, [status, postLoginRoute, navRef]);
 
     const handleProviderSignIn = async (option: LoginAuthButtonOption) => {
         setLocalError(null);
