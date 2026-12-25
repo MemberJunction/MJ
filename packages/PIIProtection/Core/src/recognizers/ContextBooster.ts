@@ -8,7 +8,7 @@
 
 import { FindSyntheticMarkerIntervals } from '../normalizer/ImmunityMask.js';
 import type { TextOffsetRange } from '../normalizer/OffsetMappedNormalizer.js';
-import { GetJsonEscapeLengthAt, HasJsonEscapeBefore } from './TokenBoundaries.js';
+import { GetJsonEscapeLengthAt } from './TokenBoundaries.js';
 
 /** Default lookbehind character window before a candidate span for context extraction. */
 export const DEFAULT_CONTEXT_LOOKBEHIND_CHARS = 80; // Captures preceding labels/sentences without pulling unrelated paragraphs
@@ -69,6 +69,7 @@ interface CompiledWordList {
 const ASCII_TABLE_SIZE = 128; // Lookup table covering all ASCII token-start characters (`0-9`, `a-z`, `#`)
 const UNSET_MIN_LEN = 255; // Sentinel meaning no compiled context word starts with that ASCII character
 const ALL_ASCII_LETTERS_MASK = 0x03ff_ffff; // Bitmask with all 26 ASCII letter bits (`a`..`z`) set
+const MAX_CLIPPED_JSON_ESCAPE_LOOKBACK = 5; // Earliest backslash offset before rangeStart for a 6-char \uXXXX escape to extend past rangeStart
 const COMPILED_LIST_CACHE = new WeakMap<readonly string[], CompiledWordList>();
 const COMPILED_PLURAL_LIST_CACHE = new WeakMap<readonly string[], CompiledWordList>();
 const LETTER_MASKS_CACHE = new WeakMap<readonly string[], readonly number[]>();
@@ -374,15 +375,20 @@ function pushScannedToken(
     }
 }
 
-/** Advances `rangeStart` past the trailing fragment of a JSON escape clipped by a context window boundary. */
+/**
+ * Advances `rangeStart` past the trailing fragment of a JSON escape (`\n`, `\r`, `\t`, `\b`, `\f`,
+ * or `\uXXXX`) whose backslash begins strictly before `rangeStart` and extends past `rangeStart`.
+ * Escapes starting at or after `rangeStart` are left untouched for the normal token scanner.
+ */
 function skipLeadingClippedJsonEscape(input: string, rangeStart: number, rangeEnd: number): number {
     if (rangeStart <= 0 || rangeStart >= rangeEnd) {
         return rangeStart;
     }
-    const maxProbe = Math.min(rangeStart + 5, rangeEnd);
-    for (let pos = rangeStart + 1; pos <= maxProbe; pos++) {
-        if (HasJsonEscapeBefore(input, pos)) {
-            return pos;
+    const minEscStart = Math.max(0, rangeStart - MAX_CLIPPED_JSON_ESCAPE_LOOKBACK);
+    for (let escStart = rangeStart - 1; escStart >= minEscStart; escStart--) {
+        const escLen = GetJsonEscapeLengthAt(input, escStart);
+        if (escLen > 0 && escStart + escLen > rangeStart) {
+            return Math.min(escStart + escLen, rangeEnd);
         }
     }
     return rangeStart;
@@ -442,8 +448,9 @@ export function ExtractContextWindow(
 ): { NormalizedWindow: string; Tokens: Set<string> } {
     const lookbehind = options?.LookbehindChars ?? DEFAULT_CONTEXT_LOOKBEHIND_CHARS;
     const lookahead = options?.LookaheadChars ?? DEFAULT_CONTEXT_LOOKAHEAD_CHARS;
-    const beforeStart = Math.max(0, start - lookbehind);
+    const beforeStart = skipLeadingClippedJsonEscape(normalizedText, Math.max(0, start - lookbehind), start);
     const afterEnd = Math.min(normalizedText.length, end + lookahead);
+    const afterStart = skipLeadingClippedJsonEscape(normalizedText, end, afterEnd);
 
     const tokens = new Set<string>();
     const words: string[] = [];
@@ -451,16 +458,16 @@ export function ExtractContextWindow(
     if (options?.ExcludedIntervals !== undefined) {
         if (options.ExcludedIntervals.length === 0) {
             scanContextTokensRange(normalizedText, beforeStart, start, tokens, words);
-            scanContextTokensRange(normalizedText, end, afterEnd, tokens, words);
+            scanContextTokensRange(normalizedText, afterStart, afterEnd, tokens, words);
         } else {
             const before = sliceExcludingIntervals(normalizedText, beforeStart, start, options.ExcludedIntervals);
-            const after = sliceExcludingIntervals(normalizedText, end, afterEnd, options.ExcludedIntervals);
+            const after = sliceExcludingIntervals(normalizedText, afterStart, afterEnd, options.ExcludedIntervals);
             scanContextTokensRange(before, 0, before.length, tokens, words);
             scanContextTokensRange(after, 0, after.length, tokens, words);
         }
     } else {
         const before = stripMarkersIfPresent(normalizedText.slice(beforeStart, start));
-        const after = stripMarkersIfPresent(normalizedText.slice(end, afterEnd));
+        const after = stripMarkersIfPresent(normalizedText.slice(afterStart, afterEnd));
         scanContextTokensRange(before, 0, before.length, tokens, words);
         scanContextTokensRange(after, 0, after.length, tokens, words);
     }
@@ -945,23 +952,24 @@ export function ApplyContextBoost(
 
     const lookbehind = options?.LookbehindChars ?? DEFAULT_CONTEXT_LOOKBEHIND_CHARS;
     const lookahead = options?.LookaheadChars ?? DEFAULT_CONTEXT_LOOKAHEAD_CHARS;
-    const beforeStart = Math.max(0, start - lookbehind);
+    const beforeStart = skipLeadingClippedJsonEscape(normalizedText, Math.max(0, start - lookbehind), start);
     const afterEnd = Math.min(normalizedText.length, end + lookahead);
+    const afterStart = skipLeadingClippedJsonEscape(normalizedText, end, afterEnd);
     const acc: MatchAccumulator = { PosMatches: null, NegMatches: null };
 
     if (options?.ExcludedIntervals !== undefined) {
         if (options.ExcludedIntervals.length === 0) {
             matchWindowRangeAgainstSpecs(normalizedText, beforeStart, start, posSpec, negSpec, acc);
-            matchWindowRangeAgainstSpecs(normalizedText, end, afterEnd, posSpec, negSpec, acc);
+            matchWindowRangeAgainstSpecs(normalizedText, afterStart, afterEnd, posSpec, negSpec, acc);
         } else {
             const before = sliceExcludingIntervals(normalizedText, beforeStart, start, options.ExcludedIntervals);
-            const after = sliceExcludingIntervals(normalizedText, end, afterEnd, options.ExcludedIntervals);
+            const after = sliceExcludingIntervals(normalizedText, afterStart, afterEnd, options.ExcludedIntervals);
             matchWindowRangeAgainstSpecs(before, 0, before.length, posSpec, negSpec, acc);
             matchWindowRangeAgainstSpecs(after, 0, after.length, posSpec, negSpec, acc);
         }
     } else {
         const before = stripMarkersIfPresent(normalizedText.slice(beforeStart, start));
-        const after = stripMarkersIfPresent(normalizedText.slice(end, afterEnd));
+        const after = stripMarkersIfPresent(normalizedText.slice(afterStart, afterEnd));
         matchWindowRangeAgainstSpecs(before, 0, before.length, posSpec, negSpec, acc);
         matchWindowRangeAgainstSpecs(after, 0, after.length, posSpec, negSpec, acc);
     }

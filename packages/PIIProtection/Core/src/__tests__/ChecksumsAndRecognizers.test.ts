@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import {
+    ApplyContextBoost,
     BuildImmunityMask,
+    DEFAULT_CONTEXT_LOOKBEHIND_CHARS,
     ExtractContextWindow,
     GetOrBuildDigitRunIndex,
     ImmunityMask,
@@ -1659,5 +1661,174 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
         expect(mask.IsImmune(6, 11)).toBe(true); // Exact 'betty' covered by AllowList
         expect(mask.IsImmune(12, 15)).toBe(true); // Exact 'aha' covered by AllowList
         expect(mask.IsImmune(6, 19)).toBe(false); // Containing 'betty@aha.org' is NOT covered
+    });
+
+    it('preserves short trailing context labels followed by JSON escapes across 1- and 2-level JSON serialization and DocumentContextIndex parity', () => {
+        const trailingLabelCases: Array<{
+            Name: string;
+            RawNote: string;
+            ExpectedNote: string;
+            EntityType: 'US_DRIVER_LICENSE' | 'US_EIN' | 'IP_ADDRESS';
+            ExpectedScore: number;
+            ExpectedToken: string;
+        }> = [
+            {
+                Name: 'DL followed by \\nissued CA',
+                RawNote: 'D1234567 DL\nissued CA',
+                ExpectedNote: '[REDACTED_US_DRIVER_LICENSE] DL\nissued CA',
+                EntityType: 'US_DRIVER_LICENSE',
+                ExpectedScore: 0.82,
+                ExpectedToken: 'dl',
+            },
+            {
+                Name: 'DL followed by \\nnext',
+                RawNote: 'D1234567 DL\nnext',
+                ExpectedNote: '[REDACTED_US_DRIVER_LICENSE] DL\nnext',
+                EntityType: 'US_DRIVER_LICENSE',
+                ExpectedScore: 0.82,
+                ExpectedToken: 'dl',
+            },
+            {
+                Name: 'Comma-separated DL followed by \\n',
+                RawNote: 'D1234567,DL\n',
+                ExpectedNote: '[REDACTED_US_DRIVER_LICENSE],DL\n',
+                EntityType: 'US_DRIVER_LICENSE',
+                ExpectedScore: 0.82,
+                ExpectedToken: 'dl',
+            },
+            {
+                Name: 'EIN with trailing W9\\n',
+                RawNote: '12-3456789 W9\n',
+                ExpectedNote: '[REDACTED_US_EIN] W9\n',
+                EntityType: 'US_EIN',
+                ExpectedScore: 0.88,
+                ExpectedToken: 'w9',
+            },
+            {
+                Name: 'EIN with trailing W9\\nx',
+                RawNote: '12-3456789 W9\nx',
+                ExpectedNote: '[REDACTED_US_EIN] W9\nx',
+                EntityType: 'US_EIN',
+                ExpectedScore: 0.88,
+                ExpectedToken: 'w9',
+            },
+            {
+                Name: 'IPv4 with trailing ip\\nx',
+                RawNote: '8.8.8.8 ip\nx',
+                ExpectedNote: '[REDACTED_IP_ADDRESS] ip\nx',
+                EntityType: 'IP_ADDRESS',
+                ExpectedScore: 0.9,
+                ExpectedToken: 'ip',
+            },
+        ];
+
+        for (const tc of trailingLabelCases) {
+            // Baseline parity with real newline
+            const plainDetect = engine.DetectSync(tc.RawNote);
+            expect(plainDetect.Spans, `${tc.Name} (plain)`).toHaveLength(1);
+            expect(plainDetect.Spans[0].EntityType).toBe(tc.EntityType);
+            expect(plainDetect.Spans[0].Score).toBe(tc.ExpectedScore);
+
+            // Level 1 JSON serialization
+            const level1 = JSON.stringify({ note: tc.RawNote });
+            const det1 = engine.DetectSync(level1);
+            expect(det1.Spans, `${tc.Name} (level 1 detect)`).toHaveLength(1);
+            expect(det1.Spans[0].EntityType).toBe(tc.EntityType);
+            expect(det1.Spans[0].Score).toBe(tc.ExpectedScore);
+
+            const win1 = ExtractContextWindow(level1, det1.Spans[0].Start, det1.Spans[0].End);
+            expect(win1.Tokens.has(tc.ExpectedToken), `${tc.Name} (ExtractContextWindow level 1)`).toBe(true);
+
+            const red1 = engine.RedactSync(level1);
+            expect(red1.RedactionCount).toBe(1);
+            expect((JSON.parse(red1.RedactedText) as { note: string }).note).toBe(tc.ExpectedNote);
+
+            // Level 2 JSON serialization
+            const level2 = JSON.stringify({ nested: level1 });
+            const det2 = engine.DetectSync(level2);
+            expect(det2.Spans, `${tc.Name} (level 2 detect)`).toHaveLength(1);
+            expect(det2.Spans[0].EntityType).toBe(tc.EntityType);
+            expect(det2.Spans[0].Score).toBe(tc.ExpectedScore);
+
+            const red2 = engine.RedactSync(level2);
+            expect(red2.RedactionCount).toBe(1);
+            const parsed2Outer = JSON.parse(red2.RedactedText) as { nested: string };
+            const parsed2Inner = JSON.parse(parsed2Outer.nested) as { note: string };
+            expect(parsed2Inner.note).toBe(tc.ExpectedNote);
+        }
+
+        // DocumentContextIndex parity (>= 16 candidates triggers single-pass document index)
+        const pad = ' ' + 'neutral '.repeat(16);
+        const filler = Array.from({ length: 20 }, (_, i) => `item ${String(i + 1).padStart(2, '0')}: D1234567`).join(' | ');
+        const denseJson = JSON.stringify({
+            body: [
+                filler,
+                'D1234567 DL\nnext',
+                'D1234567,DL\n',
+                '12-3456789 W9\nx',
+                '8.8.8.8 ip\nx',
+            ].join(pad),
+        });
+        const denseRed = engine.RedactSync(denseJson);
+        const denseParsed = (JSON.parse(denseRed.RedactedText) as { body: string }).body;
+        expect(denseParsed).toContain('[REDACTED_US_DRIVER_LICENSE] DL\nnext');
+        expect(denseParsed).toContain('[REDACTED_US_DRIVER_LICENSE],DL\n');
+        expect(denseParsed).toContain('[REDACTED_US_EIN] W9\nx');
+        expect(denseParsed).toContain('[REDACTED_IP_ADDRESS] ip\nx');
+    });
+
+    it('skips only JSON escapes genuinely clipped at the lookbehind window boundary', () => {
+        // 1-level JSON \n cut right between '\' and 'n' at `start - DEFAULT_CONTEXT_LOOKBEHIND_CHARS`
+        const padAfterSsn = ' '.repeat(DEFAULT_CONTEXT_LOOKBEHIND_CHARS - 5); // 'n' (1) + 'SSN ' (4) + pad = 80
+        const cutNewlineText = `abc\\nSSN ${padAfterSsn}123456789`;
+        const ssnStart = cutNewlineText.indexOf('123456789');
+        expect(ssnStart - DEFAULT_CONTEXT_LOOKBEHIND_CHARS).toBe(4); // Lands directly on 'n' of '\n'
+        expect(cutNewlineText[3]).toBe('\\');
+        expect(cutNewlineText[4]).toBe('n');
+
+        const cutNewlineRes = engine.RedactSync(cutNewlineText);
+        expect(cutNewlineRes.RedactionCount).toBe(1);
+        expect(cutNewlineRes.Spans[0].EntityType).toBe('US_SSN');
+        expect(cutNewlineRes.RedactedText).toBe(`abc\\nSSN ${padAfterSsn}[REDACTED_US_SSN]`);
+
+        // Same clipped \n edge when an earlier synthetic marker forces the ExcludedIntervals slice path
+        const withMarkerText = `[REDACTED_EMAIL_ADDRESS] ${cutNewlineText}`;
+        const withMarkerRes = engine.RedactSync(withMarkerText);
+        expect(withMarkerRes.RedactionCount).toBe(1);
+        expect(withMarkerRes.Spans[0].EntityType).toBe('US_SSN');
+        expect(withMarkerRes.RedactedText).toBe(`[REDACTED_EMAIL_ADDRESS] abc\\nSSN ${padAfterSsn}[REDACTED_US_SSN]`);
+
+        // Direct ExtractContextWindow & ApplyContextBoost (ExcludedIntervals === undefined path)
+        const directWin = ExtractContextWindow(cutNewlineText, ssnStart, ssnStart + 9);
+        expect(directWin.Tokens.has('ssn')).toBe(true);
+        expect(directWin.Tokens.has('nssn')).toBe(false);
+        const directBoost = ApplyContextBoost(cutNewlineText, ssnStart, ssnStart + 9, 0.4, ['ssn'], [], 0.45, 0);
+        expect(directBoost.FinalScore).toBe(0.85);
+
+        // 2-level JSON \\n cut right between the second '\' and 'n'
+        const cutDoubleNewlineText = `abc\\\\nSSN ${padAfterSsn}123456789`;
+        const cutDoubleRes = engine.RedactSync(cutDoubleNewlineText);
+        expect(cutDoubleRes.RedactionCount).toBe(1);
+        expect(cutDoubleRes.Spans[0].EntityType).toBe('US_SSN');
+
+        // \u0020 cut at every interior offset (1..5 chars past '\') at the lookbehind edge
+        for (let cutOffset = 1; cutOffset <= 5; cutOffset++) {
+            const padLen = DEFAULT_CONTEXT_LOOKBEHIND_CHARS - (6 - cutOffset) - 4; // tail + 'SSN ' + pad = 80
+            const unicodeCutText = `abc\\u0020SSN ${' '.repeat(padLen)}123456789`;
+            const idx = unicodeCutText.indexOf('123456789');
+            expect(idx - DEFAULT_CONTEXT_LOOKBEHIND_CHARS).toBe(3 + cutOffset);
+
+            const res = engine.RedactSync(unicodeCutText);
+            expect(res.RedactionCount, `Expected SSN redaction for \\u0020 cutOffset=${cutOffset}`).toBe(1);
+            expect(res.Spans[0].EntityType).toBe('US_SSN');
+        }
+
+        // Complete escape starting right at lookahead rangeStart ('\nDL') is handled by normal scanner without dropping 'DL'
+        const immediateEscJson = JSON.stringify({ note: 'D1234567\nDL' });
+        const immediateEscRes = engine.RedactSync(immediateEscJson);
+        expect(immediateEscRes.RedactionCount).toBe(1);
+        expect((JSON.parse(immediateEscRes.RedactedText) as { note: string }).note).toBe(
+            '[REDACTED_US_DRIVER_LICENSE]\nDL'
+        );
     });
 });

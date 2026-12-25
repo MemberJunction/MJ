@@ -1070,4 +1070,44 @@ describe('ScrubStructuredPayload', () => {
         expect(() => JSON.parse(pseudo.ScrubbedData.toolArgs)).not.toThrow();
         expect(engine.Rehydrate(pseudo.ScrubbedData.toolArgs, pseudo.Vault!).Text).toBe(payload.toolArgs);
     });
+
+    it('redacts trailing short-label PII inside 1- and 2-level serialized JSON string leaves', async () => {
+        const engine = new PIIProtectionEngine();
+
+        const singleNote = await engine.ScrubStructured({
+            body: JSON.stringify({ note: 'D1234567 DL\nissued CA' }),
+        });
+        expect(singleNote.RedactionCount).toBe(1);
+        expect(JSON.parse(singleNote.ScrubbedData.body)).toEqual({
+            note: '[REDACTED_US_DRIVER_LICENSE] DL\nissued CA',
+        });
+
+        const level1Payload = {
+            dlNext: JSON.stringify({ note: 'D1234567 DL\nnext' }),
+            dlComma: JSON.stringify({ note: 'D1234567,DL\n' }),
+            einW9: JSON.stringify({ note: '12-3456789 W9\n' }),
+        };
+        const level1Res = await engine.ScrubStructured(level1Payload);
+        expect(level1Res.RedactionCount).toBe(3);
+        expect(JSON.parse(level1Res.ScrubbedData.dlNext)).toEqual({ note: '[REDACTED_US_DRIVER_LICENSE] DL\nnext' });
+        expect(JSON.parse(level1Res.ScrubbedData.dlComma)).toEqual({ note: '[REDACTED_US_DRIVER_LICENSE],DL\n' });
+        expect(JSON.parse(level1Res.ScrubbedData.einW9)).toEqual({ note: '[REDACTED_US_EIN] W9\n' });
+
+        const level2Payload = {
+            dlNext: JSON.stringify({ nested: level1Payload.dlNext }),
+            dlComma: JSON.stringify({ nested: level1Payload.dlComma }),
+            einW9: JSON.stringify({ nested: level1Payload.einW9 }),
+        };
+        const level2Res = await engine.ScrubStructured(level2Payload);
+        expect(level2Res.RedactionCount).toBe(3);
+        expect(JSON.parse((JSON.parse(level2Res.ScrubbedData.dlNext) as { nested: string }).nested)).toEqual({
+            note: '[REDACTED_US_DRIVER_LICENSE] DL\nnext',
+        });
+        expect(JSON.parse((JSON.parse(level2Res.ScrubbedData.dlComma) as { nested: string }).nested)).toEqual({
+            note: '[REDACTED_US_DRIVER_LICENSE],DL\n',
+        });
+        expect(JSON.parse((JSON.parse(level2Res.ScrubbedData.einW9) as { nested: string }).nested)).toEqual({
+            note: '[REDACTED_US_EIN] W9\n',
+        });
+    });
 });
