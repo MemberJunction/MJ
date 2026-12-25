@@ -58,6 +58,7 @@ import {
     ResolveLegalLinkUrl,
     ResolveLoginAuthOptions,
     ResolveLoginTagline,
+    ResolveNoProviderNoticeCopy,
     ShouldShowDeveloperOptions,
     ValidateServerSwitchUrl,
 } from '@/auth/auth-provider-catalog';
@@ -75,6 +76,7 @@ import {
 } from '@/auth/msal';
 import { FormatAppLockPrompt, FormatAppLockTitle } from '@/auth/app-lock-copy';
 import {
+    FetchMobileLoginScreen,
     MobileRuntimeBrandCoordinator,
     ReadStampedMobileBrandConfig,
 } from '@/brand/runtime-brand-hydration';
@@ -505,6 +507,78 @@ describe('Login D2 Dual-Tier Auth, Dynamic /auth/providers, Legal Links & __DEV_
         const loginSrc = readFileSync(resolve(__dirname, '../../app/login.tsx'), 'utf8');
         expect(loginSrc).toContain('{allowServerSwitching ? (');
         expect(loginSrc).toContain('refreshRuntimeBrandAndPolicy(validation.NormalizedUrl)');
+    });
+
+    it('resolves remote login tagline through FetchMobileLoginScreen (Design.Heading & Tagline survive SanitizePublicLoginScreen) (F-3)', async () => {
+        const fetchedHeadingOnly = await FetchMobileLoginScreen('https://api.acme.org', 'acme-hub', {
+            FetchImpl: (async () =>
+                new Response(
+                    JSON.stringify({
+                        ThemeName: 'Acme Hub',
+                        DisplayName: 'Acme Member Hub',
+                        Design: {
+                            Version: 1,
+                            Layout: 'centered',
+                            Alignment: 'center',
+                            PanelWidth: 'md',
+                            Heading: 'Welcome to Acme Member Hub',
+                            Background: { Kind: 'solid', Color: '#ffffff', Color2: null, ImageURL: null, Overlay: 0 },
+                            Tone: 'dark',
+                            Colors: {},
+                            CardRadius: 'md',
+                            BannerShare: 'balanced',
+                            Regions: { Top: [], Bottom: [], Banner: [] },
+                        },
+                        Seeds: null,
+                        Logos: {},
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                )) as typeof fetch,
+        });
+        expect(fetchedHeadingOnly?.Design?.Heading).toBe('Welcome to Acme Member Hub');
+        expect(ResolveLoginTagline({ RemoteLoginScreen: fetchedHeadingOnly })).toBe('Welcome to Acme Member Hub');
+
+        const fetchedWithTagline = await FetchMobileLoginScreen('https://api.acme.org', 'acme-hub', {
+            FetchImpl: (async () =>
+                new Response(
+                    JSON.stringify({
+                        ThemeName: 'Acme Hub',
+                        DisplayName: 'Acme Member Hub',
+                        Design: {
+                            Version: 1,
+                            Heading: 'Sign in',
+                            Tagline: 'Empowering every chapter member.',
+                        },
+                        Seeds: null,
+                        Logos: {},
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                )) as typeof fetch,
+        });
+        expect(ResolveLoginTagline({ RemoteLoginScreen: fetchedWithTagline })).toBe(
+            'Empowering every chapter member.',
+        );
+        expect(
+            ResolveLoginTagline({
+                BrandLoginTagline: 'Explicit Brand Tagline',
+                RemoteLoginScreen: fetchedWithTagline,
+            }),
+        ).toBe('Explicit Brand Tagline');
+    });
+
+    it('hides developer .env instructions in production no-provider notice and wires Retry to refreshRuntimeBrandAndPolicy (F-5)', () => {
+        const prodCopy = ResolveNoProviderNoticeCopy(false);
+        expect(prodCopy.Message).not.toContain('EXPO_PUBLIC_');
+        expect(prodCopy.Message).not.toContain('.env');
+        expect(prodCopy.Message).toContain('Sign-in is unavailable');
+
+        const devCopy = ResolveNoProviderNoticeCopy(true);
+        expect(devCopy.Message).toContain('EXPO_PUBLIC_AUTH0_*');
+
+        const loginSrc = readFileSync(resolve(__dirname, '../../app/login.tsx'), 'utf8');
+        expect(loginSrc).toContain('ResolveNoProviderNoticeCopy(showDeveloperOptions)');
+        expect(loginSrc).toContain('testID="login-retry-providers-button"');
+        expect(loginSrc).toContain('await refreshRuntimeBrandAndPolicy()');
     });
 });
 

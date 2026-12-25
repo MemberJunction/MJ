@@ -466,18 +466,48 @@ export function ResolveLegalLinkUrl(rawUrl?: string | null): string | null {
     }
 }
 
-/** Resolves the configurable login tagline from brand config, remote login screen, or default copy. */
+/**
+ * Resolves the configurable login tagline from brand config, remote login screen
+ * (`Tagline` or sanitized `Design.Heading`), or default copy.
+ */
 export function ResolveLoginTagline(params: {
     readonly BrandLoginTagline?: string | null;
     readonly RemoteLoginScreen?: MobileScopedLoginScreen | null;
 }): string {
     const fromBrand = readCleanText(params.BrandLoginTagline, 160);
     if (fromBrand) return fromBrand;
-    const design = params.RemoteLoginScreen?.Design as Record<string, unknown> | null | undefined;
-    const fromRemote =
-        readCleanText(design?.['Tagline'], 160) || readCleanText(design?.['tagline'], 160);
-    if (fromRemote) return fromRemote;
+    const fromRemoteTagline = readCleanText(params.RemoteLoginScreen?.Tagline, 160);
+    if (fromRemoteTagline) return fromRemoteTagline;
+    const fromRemoteHeading = readCleanText(params.RemoteLoginScreen?.Design?.Heading, 160);
+    if (fromRemoteHeading) return fromRemoteHeading;
     return DEFAULT_LOGIN_TAGLINE;
+}
+
+/** Brand-neutral vs developer notice copy shown on login when no identity provider is ready. */
+export interface LoginNoProviderNoticeCopy {
+    readonly Title: string;
+    readonly Message: string;
+    readonly RetryLabel: string;
+}
+
+/**
+ * Returns user-facing copy when no sign-in provider is available.
+ * Never exposes `.env` or `EXPO_PUBLIC_*` developer instructions in production (`showDeveloperOptions === false`).
+ */
+export function ResolveNoProviderNoticeCopy(showDeveloperOptions: boolean): LoginNoProviderNoticeCopy {
+    if (showDeveloperOptions) {
+        return {
+            Title: 'Identity provider not configured',
+            Message:
+                'Connect to a workspace serving /auth/providers or set EXPO_PUBLIC_AUTH0_* / EXPO_PUBLIC_MSAL_* in packages/MobileApp/.env.',
+            RetryLabel: 'Retry connection',
+        };
+    }
+    return {
+        Title: 'Sign-in unavailable',
+        Message: 'Sign-in is unavailable right now. Check your connection or contact your administrator.',
+        RetryLabel: 'Retry',
+    };
 }
 
 function isLocalDevHost(hostname: string): boolean {

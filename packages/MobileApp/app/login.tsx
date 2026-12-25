@@ -20,6 +20,7 @@ import {
     ResolveLegalLinkUrl,
     ResolveLoginAuthOptions,
     ResolveLoginTagline,
+    ResolveNoProviderNoticeCopy,
     ShouldShowDeveloperOptions,
     ValidateServerSwitchUrl,
     type LoginAuthButtonOption,
@@ -78,6 +79,8 @@ export default function LoginScreen() {
     const [serverSwitchError, setServerSwitchError] = useState<string | null>(null);
 
     const showDeveloperOptions = ShouldShowDeveloperOptions();
+    const noProviderNotice = ResolveNoProviderNoticeCopy(showDeveloperOptions);
+    const [retryingProviders, setRetryingProviders] = useState(false);
     const tagline = ResolveLoginTagline({
         BrandLoginTagline: stampedBrand.LoginTagline,
         RemoteLoginScreen: loginScreen,
@@ -200,7 +203,19 @@ export default function LoginScreen() {
         }
     };
 
-    const busy = signingInKey !== null || status === 'loading' || switchingServer;
+    const handleRetryProviders = async () => {
+        setLocalError(null);
+        setRetryingProviders(true);
+        try {
+            await refreshRuntimeBrandAndPolicy();
+        } catch (e) {
+            setLocalError(e instanceof Error ? e.message : String(e));
+        } finally {
+            setRetryingProviders(false);
+        }
+    };
+
+    const busy = signingInKey !== null || status === 'loading' || switchingServer || retryingProviders;
     const anyProviderConfigured = authOptions.some((o) => o.Ready);
 
     return (
@@ -345,12 +360,22 @@ export default function LoginScreen() {
                     })}
 
                     {!anyProviderConfigured ? (
-                        <View style={styles.configNotice}>
-                            <Text style={styles.configNoticeTitle}>Identity provider not configured</Text>
-                            <Text style={styles.configNoticeText}>
-                                Connect to a workspace serving /auth/providers or set EXPO_PUBLIC_AUTH0_* /
-                                EXPO_PUBLIC_MSAL_* in packages/MobileApp/.env.
-                            </Text>
+                        <View style={styles.configNotice} testID="login-no-provider-notice">
+                            <Text style={styles.configNoticeTitle}>{noProviderNotice.Title}</Text>
+                            <Text style={styles.configNoticeText}>{noProviderNotice.Message}</Text>
+                            <Pressable
+                                testID="login-retry-providers-button"
+                                accessibilityRole="button"
+                                disabled={busy}
+                                onPress={() => void handleRetryProviders()}
+                                style={[styles.retryNoticeBtn, busy && styles.disabled]}
+                            >
+                                {retryingProviders ? (
+                                    <ActivityIndicator color={Colors.brand} size="small" />
+                                ) : (
+                                    <Text style={styles.retryNoticeBtnText}>{noProviderNotice.RetryLabel}</Text>
+                                )}
+                            </Pressable>
                         </View>
                     ) : null}
 
@@ -619,6 +644,17 @@ const createStyles = (Colors: MobileColorPalette) =>
         },
         configNoticeTitle: { fontSize: 12, fontWeight: Type.bold, color: Colors.warn, letterSpacing: 0.6 },
         configNoticeText: { fontSize: 12.5, color: Colors.ink2, marginTop: 4, lineHeight: 17 },
+        retryNoticeBtn: {
+            alignSelf: 'flex-start',
+            marginTop: 10,
+            paddingHorizontal: 12,
+            paddingVertical: 6,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        retryNoticeBtnText: { fontSize: 12.5, fontWeight: Type.semibold, color: Colors.brand },
 
         devLink: {
             textAlign: 'center',

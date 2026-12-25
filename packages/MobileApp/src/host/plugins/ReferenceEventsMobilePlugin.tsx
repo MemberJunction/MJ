@@ -53,22 +53,52 @@ const SUMMIT_AGENDA_SESSIONS: readonly SummitSession[] = [
     },
 ];
 
-function EventsAgendaScreen({ ApplicationName }: MobileResourceProps) {
+function EventsAgendaScreen({ ApplicationName, RouteParams }: MobileResourceProps) {
     const styles = UseThemedStyles(createStyles);
+    const selectedSessionId = RouteParams?.['sessionId']?.trim() || null;
+    const matchedSession = selectedSessionId
+        ? SUMMIT_AGENDA_SESSIONS.find(
+              (s) => s.SessionID.toLowerCase() === selectedSessionId.toLowerCase(),
+          ) ?? null
+        : null;
+
     return (
         <ScrollView style={styles.screen} contentContainerStyle={styles.body} testID="events-agenda-screen">
             <Text style={styles.eyebrow}>ICF SUMMIT 2027 · {ApplicationName}</Text>
             <Text style={styles.heading}>Conference Agenda</Text>
-            {SUMMIT_AGENDA_SESSIONS.map((session) => (
-                <View key={session.SessionID} style={styles.card}>
-                    <View style={styles.rowBetween}>
-                        <Text style={styles.timeBadge}>{session.TimeLabel}</Text>
-                        <Text style={styles.trackPill}>{session.Track}</Text>
-                    </View>
-                    <Text style={styles.cardTitle}>{session.Title}</Text>
-                    <Text style={styles.cardSub}>{session.Room}</Text>
+            {selectedSessionId ? (
+                <View style={styles.highlightBanner} testID="events-agenda-selected-session">
+                    <Text style={styles.highlightBannerTitle}>
+                        {matchedSession ? `Focused Session: ${matchedSession.Title}` : `Session: ${selectedSessionId}`}
+                    </Text>
+                    <Text style={styles.cardSub}>
+                        {matchedSession
+                            ? `${matchedSession.TimeLabel} · ${matchedSession.Room}`
+                            : 'Opened via event deep link'}
+                    </Text>
                 </View>
-            ))}
+            ) : null}
+            {SUMMIT_AGENDA_SESSIONS.map((session) => {
+                const isSelected =
+                    selectedSessionId !== null &&
+                    session.SessionID.toLowerCase() === selectedSessionId.toLowerCase();
+                return (
+                    <View
+                        key={session.SessionID}
+                        testID={`events-session-${session.SessionID}`}
+                        style={[styles.card, isSelected && styles.cardSelected]}
+                    >
+                        <View style={styles.rowBetween}>
+                            <Text style={styles.timeBadge}>{session.TimeLabel}</Text>
+                            <Text style={styles.trackPill}>
+                                {isSelected ? `${session.Track} · Selected` : session.Track}
+                            </Text>
+                        </View>
+                        <Text style={styles.cardTitle}>{session.Title}</Text>
+                        <Text style={styles.cardSub}>{session.Room}</Text>
+                    </View>
+                );
+            })}
         </ScrollView>
     );
 }
@@ -91,20 +121,30 @@ function EventsBadgeScreen({ ApplicationName }: MobileResourceProps) {
     );
 }
 
-function EventsCheckInScreen(_props: MobileResourceProps) {
+function EventsCheckInScreen({ RouteParams }: MobileResourceProps) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const [checkedIn, setCheckedIn] = useState(false);
+    const checkInCode = RouteParams?.['code']?.trim() || null;
 
     return (
         <View style={[styles.screen, styles.centered]} testID="events-checkin-screen">
             <View style={styles.badgeCard}>
                 <Icons.CheckCircle size={36} color={checkedIn ? Colors.positive : Colors.brand} />
                 <Text style={styles.heading}>Session Check-In</Text>
+                {checkInCode ? (
+                    <View style={styles.codePill} testID="events-checkin-code">
+                        <Text style={styles.codePillText}>Code: {checkInCode}</Text>
+                    </View>
+                ) : null}
                 <Text style={styles.cardSub}>
                     {checkedIn
-                        ? 'Checked in to Grand Ballroom A · 1.5 CE credits recorded.'
-                        : 'Tap below to confirm attendance for Opening Keynote.'}
+                        ? checkInCode
+                            ? `Checked in with code ${checkInCode} · 1.5 CE credits recorded.`
+                            : 'Checked in to Grand Ballroom A · 1.5 CE credits recorded.'
+                        : checkInCode
+                          ? `Tap below to confirm attendance using check-in code ${checkInCode}.`
+                          : 'Tap below to confirm attendance for Opening Keynote.'}
                 </Text>
                 <Pressable
                     testID="events-checkin-button"
@@ -305,6 +345,26 @@ const createStyles = (Colors: MobileColorPalette) =>
             padding: 14,
             gap: 6,
         },
+        cardSelected: {
+            borderWidth: 1.5,
+            borderColor: Colors.brand,
+        },
+        highlightBanner: {
+            backgroundColor: Colors.brandSoft,
+            borderRadius: Radius.lg,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.brand,
+            padding: 12,
+            gap: 3,
+        },
+        highlightBannerTitle: { fontSize: 13.5, fontWeight: Type.bold, color: Colors.brand },
+        codePill: {
+            paddingHorizontal: 12,
+            paddingVertical: 5,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.brandSoft,
+        },
+        codePillText: { fontSize: 12.5, fontWeight: Type.bold, color: Colors.brand },
         badgeCard: {
             width: '100%',
             backgroundColor: Colors.surface,

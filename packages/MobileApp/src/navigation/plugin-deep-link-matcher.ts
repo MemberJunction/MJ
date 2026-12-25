@@ -161,14 +161,31 @@ export function MatchPluginDeepLinkUrl(
     return MobileModulePluginRegistry.Instance.MatchDeepLink(url, enabledModules);
 }
 
+function buildNormalizedPluginParams(match: MobileDeepLinkMatch): Record<string, string> | undefined {
+    const baseParams: Record<string, string> = match.Resolution.Params ? { ...match.Resolution.Params } : {};
+    const driverClass = match.Resolution.DriverClass?.trim();
+    if (driverClass && match.Resolution.Route === '/plugin/[slug]') {
+        const slug = baseParams['slug']?.trim();
+        const plugin = MobileModulePluginRegistry.Instance.ResolveEnabledPlugins([match.PluginModuleKey])[0];
+        const matchingTab = slug
+            ? plugin?.TabContributions.find((tab) => tab.RouteSlug.trim().toLowerCase() === slug.toLowerCase())
+            : undefined;
+        // Forward explicit `driverClass` whenever the deep-link target differs from the tab's default driver.
+        if (!matchingTab || matchingTab.ResourceDriverClass.trim() !== driverClass) {
+            baseParams['driverClass'] = driverClass;
+        }
+    }
+    return Object.keys(baseParams).length > 0 ? baseParams : undefined;
+}
+
 /**
  * Converts a {@link MobileDeepLinkMatch} into an Expo Router `{ pathname, params }` object.
  */
 export function BuildExpoRouterHrefForPluginMatch(
     match: MobileDeepLinkMatch,
 ): PluginDeepLinkRouterHref {
-    const params = match.Resolution.Params ? { ...match.Resolution.Params } : undefined;
-    return params && Object.keys(params).length > 0
+    const params = buildNormalizedPluginParams(match);
+    return params
         ? { pathname: match.Resolution.Route, params }
         : { pathname: match.Resolution.Route };
 }
@@ -179,7 +196,7 @@ export function BuildExpoRouterHrefForPluginMatch(
  * for use by `app/+native-intent.tsx` (`redirectSystemPath`).
  */
 export function BuildExpoRouterPathStringForPluginMatch(match: MobileDeepLinkMatch): string {
-    const remainingParams: Record<string, string> = { ...(match.Resolution.Params ?? {}) };
+    const remainingParams: Record<string, string> = { ...(buildNormalizedPluginParams(match) ?? {}) };
     const concretePath = match.Resolution.Route.replace(/\[([^\]]+)\]/g, (_full, paramName: string) => {
         const val = remainingParams[paramName];
         if (val !== undefined) {

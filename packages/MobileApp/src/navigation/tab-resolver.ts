@@ -26,12 +26,20 @@ export const BUILT_IN_TAB_TEST_IDS: Readonly<Record<BuiltInTabKey, string>> = {
 };
 
 const BUILT_IN_TAB_METADATA: Readonly<
-    Record<BuiltInTabKey, { readonly Label: string; readonly Icon: MobileTabIconName; readonly GroupName: BuiltInTabGroupName }>
+    Record<
+        BuiltInTabKey,
+        {
+            readonly Label: string;
+            readonly Icon: MobileTabIconName;
+            readonly GroupName: BuiltInTabGroupName;
+            readonly Order: number;
+        }
+    >
 > = {
-    home: { Label: 'Home', Icon: 'Home', GroupName: '(home)' },
-    chats: { Label: 'Chats', Icon: 'MessageSquare', GroupName: '(chats)' },
-    apps: { Label: 'Apps', Icon: 'Grid', GroupName: '(apps)' },
-    you: { Label: 'You', Icon: 'User', GroupName: '(you)' },
+    home: { Label: 'Home', Icon: 'Home', GroupName: '(home)', Order: 0 },
+    chats: { Label: 'Chats', Icon: 'MessageSquare', GroupName: '(chats)', Order: 40 },
+    apps: { Label: 'Apps', Icon: 'Grid', GroupName: '(apps)', Order: 50 },
+    you: { Label: 'You', Icon: 'User', GroupName: '(you)', Order: 100 },
 };
 
 /** One rendered tab entry in exact manifest / plugin order consumed by `MobileShellTabBar`. */
@@ -128,52 +136,81 @@ export function ResolveShellTabPlan(params: ResolveShellTabPlanParams): Resolved
 
     const showInboxTab = includedPluginSlugs.has('inbox');
 
-    const activeTabSlugs: string[] = [];
-    const orderedTabs: ResolvedShellTabItem[] = [];
+    const orderedEntries: Array<{ readonly Item: ResolvedShellTabItem; readonly Order: number }> = [];
     const seenSlugs = new Set<string>();
 
-    const appendSlug = (slug: string) => {
-        if (seenSlugs.has(slug)) return;
+    const buildItemForSlug = (
+        slug: string,
+    ): { readonly Item: ResolvedShellTabItem; readonly Order: number } | null => {
         if (isBuiltInTab(slug) && visibleBuiltIn.has(slug)) {
-            seenSlugs.add(slug);
-            activeTabSlugs.push(slug);
             const meta = BUILT_IN_TAB_METADATA[slug];
-            orderedTabs.push({
-                Kind: 'built-in',
-                Slug: slug,
-                Label: meta.Label,
-                Icon: meta.Icon,
-                TestID: BUILT_IN_TAB_TEST_IDS[slug],
-                BuiltInGroupName: meta.GroupName,
-            });
-            return;
+            return {
+                Order: meta.Order,
+                Item: {
+                    Kind: 'built-in',
+                    Slug: slug,
+                    Label: meta.Label,
+                    Icon: meta.Icon,
+                    TestID: BUILT_IN_TAB_TEST_IDS[slug],
+                    BuiltInGroupName: meta.GroupName,
+                },
+            };
         }
         if (includedPluginSlugs.has(slug)) {
             const contribution = contributedBySlug.get(slug);
-            if (!contribution) return;
-            seenSlugs.add(slug);
-            activeTabSlugs.push(slug);
-            orderedTabs.push({
-                Kind: 'plugin',
-                Slug: slug,
-                Label: contribution.Label,
-                Icon: contribution.Icon,
-                TestID: `tab-${slug}`,
-                PluginContribution: contribution,
-            });
+            if (!contribution) return null;
+            return {
+                Order: contribution.Order,
+                Item: {
+                    Kind: 'plugin',
+                    Slug: slug,
+                    Label: contribution.Label,
+                    Icon: contribution.Icon,
+                    TestID: `tab-${slug}`,
+                    PluginContribution: contribution,
+                },
+            };
         }
+        return null;
+    };
+
+    const appendExplicitSlug = (slug: string) => {
+        if (seenSlugs.has(slug)) return;
+        const entry = buildItemForSlug(slug);
+        if (!entry) return;
+        seenSlugs.add(slug);
+        orderedEntries.push(entry);
     };
 
     for (const slug of normalizedBrandTabs) {
-        appendSlug(slug);
+        appendExplicitSlug(slug);
     }
     // Guarantee fallback 'home' appears when manifest omitted every valid tab.
     if (visibleBuiltIn.has('home') && !seenSlugs.has('home')) {
-        appendSlug('home');
+        appendExplicitSlug('home');
     }
-    for (const tab of activePluginTabs) {
-        appendSlug(tab.RouteSlug.trim().toLowerCase());
+
+    // Merge auto-activated plugin tabs (e.g. `BizAppsEvents` with schema-valid `tabs: ['home', 'you']`)
+    // by `Order` relative to built-in tab default orders so plugin tabs position naturally before `you`.
+    const autoActivatedPlugins = activePluginTabs
+        .filter((tab) => !seenSlugs.has(tab.RouteSlug.trim().toLowerCase()))
+        .sort((a, b) => a.Order - b.Order || a.RouteSlug.localeCompare(b.RouteSlug));
+
+    for (const tab of autoActivatedPlugins) {
+        const slug = tab.RouteSlug.trim().toLowerCase();
+        const entry = buildItemForSlug(slug);
+        if (!entry) continue;
+        seenSlugs.add(slug);
+        const insertIndex = orderedEntries.findIndex((existing) => existing.Order > entry.Order);
+        if (insertIndex === -1) {
+            orderedEntries.push(entry);
+        } else {
+            orderedEntries.splice(insertIndex, 0, entry);
+        }
     }
+
+    const orderedTabs = orderedEntries.map((e) => e.Item);
+    const activeTabSlugs = orderedTabs.map((t) => t.Slug);
 
     return {
         VisibleBuiltInTabs: visibleBuiltIn,

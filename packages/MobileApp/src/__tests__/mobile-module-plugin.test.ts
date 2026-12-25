@@ -215,6 +215,37 @@ describe('BaseMobileModulePlugin & MobileModulePluginRegistry', () => {
         });
         expect(companionFourTabs.ShowInboxTab).toBe(false);
         expect(companionFourTabs.ActiveTabSlugs).toEqual(['home', 'chats', 'apps', 'you']);
+
+        // Schema-valid manifest `tabs: ['home', 'you']` + `enabledModules: ['BizAppsEvents']`
+        // merges auto-activated plugin tabs by `Order` cleanly before `you` (F-4)
+        const schemaValidEventsPlan = ResolveShellTabPlan({
+            BrandTabs: ['home', 'you'],
+            EnabledModules: [BIZAPPS_EVENTS_MODULE_KEY],
+            ContributedTabs: eventTabs,
+        });
+        expect(schemaValidEventsPlan.ActiveTabSlugs).toEqual([
+            'home',
+            'events-agenda',
+            'events-badge',
+            'events-checkin',
+            'you',
+        ]);
+
+        // Auto-activated plugin with Order 45 merges between built-in `chats` (40) and `apps` (50)
+        const midOrderPlan = ResolveShellTabPlan({
+            BrandTabs: ['home', 'chats', 'apps', 'you'],
+            EnabledModules: ['CustomMidOrder'],
+            ContributedTabs: [
+                {
+                    RouteSlug: 'mid-tab',
+                    Label: 'Mid',
+                    Icon: 'Sparkle',
+                    Order: 45,
+                    ResourceDriverClass: 'MidResource',
+                },
+            ],
+        });
+        expect(midOrderPlan.ActiveTabSlugs).toEqual(['home', 'chats', 'mid-tab', 'apps', 'you']);
     });
 
     it('matches deep links for inbox/:threadKey, approval/:id (real MJ: AI Agent Requests entity), and BizAppsEvents routes while rejecting traversal and unsafe schemes', () => {

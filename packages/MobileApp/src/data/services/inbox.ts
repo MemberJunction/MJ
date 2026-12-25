@@ -194,6 +194,9 @@ export async function LoadInboxThreadsFromMJ(
 
     const user = contextUser ?? md.CurrentUser;
     const userId = user?.ID?.trim() || '';
+    if (!userId) {
+        return { Available: true, Threads: [], Error: null };
+    }
     const extraFilter = BuildInboxExtraFilter(userId);
     const rv = new RunView(provider as IRunViewProvider | undefined);
 

@@ -10,6 +10,26 @@ import { ResolveInitialTabRoute, ResolveShellTabPlan } from '@/navigation/tab-re
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
 
+function readSingleParam(value: string | string[] | undefined): string {
+    if (typeof value === 'string') return value.trim();
+    if (Array.isArray(value) && typeof value[0] === 'string') return value[0].trim();
+    return '';
+}
+
+function extractResourceRouteParams(
+    rawParams: Record<string, string | string[] | undefined>,
+): Readonly<Record<string, string>> {
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(rawParams)) {
+        if (key === 'slug' || key === 'driverClass') continue;
+        const normalized = readSingleParam(value);
+        if (normalized.length > 0) {
+            out[key] = normalized;
+        }
+    }
+    return out;
+}
+
 /**
  * Generic hosted plugin route (`/plugin/[slug]`) inside `app/(tabs)/(plugins)/`,
  * rendering any `BaseMobileResource` contributed by an active `BaseMobileModulePlugin`
@@ -19,8 +39,10 @@ export default function PluginSurfaceRouteScreen() {
     const { Colors, BrandDisplayName } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const router = useRouter();
-    const { slug } = useLocalSearchParams<{ slug?: string }>();
-    const routeSlug = typeof slug === 'string' ? slug : '';
+    const rawParams = useLocalSearchParams();
+    const routeSlug = readSingleParam(rawParams['slug']);
+    const requestedDriverClass = readSingleParam(rawParams['driverClass']);
+    const routeParams = useMemo(() => extractResourceRouteParams(rawParams), [rawParams]);
 
     const stampedBrand = useMemo(() => ReadExpoStampedMobileBrandConfig(), []);
     const enabledModules = stampedBrand.Capabilities.EnabledModules ?? null;
@@ -28,6 +50,18 @@ export default function PluginSurfaceRouteScreen() {
         () => MobileModulePluginRegistry.Instance.ResolveTabBySlug(routeSlug, enabledModules),
         [routeSlug, enabledModules],
     );
+    const effectiveDriverClass = useMemo(() => {
+        if (
+            requestedDriverClass &&
+            MobileModulePluginRegistry.Instance.IsAuthorizedResourceDriver(
+                requestedDriverClass,
+                enabledModules,
+            )
+        ) {
+            return requestedDriverClass;
+        }
+        return tabContribution?.ResourceDriverClass;
+    }, [requestedDriverClass, enabledModules, tabContribution?.ResourceDriverClass]);
     const fallbackRoute = useMemo(() => {
         const contributedTabs = MobileModulePluginRegistry.Instance.GetContributedTabs(enabledModules);
         const plan = ResolveShellTabPlan({
@@ -39,18 +73,22 @@ export default function PluginSurfaceRouteScreen() {
     }, [stampedBrand.Capabilities.Tabs, enabledModules]);
 
     const resource = useMemo(
-        () => ResolveMobileResource(tabContribution?.ResourceDriverClass),
-        [tabContribution?.ResourceDriverClass],
+        () => ResolveMobileResource(effectiveDriverClass),
+        [effectiveDriverClass],
     );
+
+    const recordIdFromParams =
+        routeParams['id'] ?? routeParams['recordId'] ?? routeParams['sessionId'] ?? routeParams['code'];
 
     const navItem = useMemo<MobileNavItem>(
         () => ({
             Label: tabContribution?.Label ?? routeSlug,
-            DriverClass: tabContribution?.ResourceDriverClass,
+            DriverClass: effectiveDriverClass,
             ResourceType: 'Custom',
             isDefault: false,
+            ...(recordIdFromParams ? { RecordID: recordIdFromParams } : {}),
         }),
-        [tabContribution, routeSlug],
+        [tabContribution, routeSlug, effectiveDriverClass, recordIdFromParams],
     );
 
     const Body = resource?.Component ?? null;
@@ -83,6 +121,7 @@ export default function PluginSurfaceRouteScreen() {
                     ApplicationID={tabContribution?.RouteSlug ?? routeSlug}
                     ApplicationName={BrandDisplayName}
                     NavItem={navItem}
+                    RouteParams={routeParams}
                 />
             ) : (
                 <View style={styles.empty}>

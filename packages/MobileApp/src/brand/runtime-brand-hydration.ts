@@ -92,6 +92,8 @@ export interface MobileScopedLoginScreen extends PublicLoginScreen {
     readonly DisplayName: string | null;
     /** Optional workspace Explorer web URL published by the server for Desktop Handoff. */
     readonly ExplorerUrl?: string | null;
+    /** Optional explicit login tagline when supplied by the server alongside `Design.Heading`. */
+    readonly Tagline?: string | null;
 }
 
 /** Public response returned by `GET /client-version-policy`. */
@@ -579,6 +581,9 @@ export async function FetchMobileLoginScreen(
         const sanitized = SanitizePublicLoginScreen(raw);
         const displayName = readCleanString(raw['DisplayName'], MAX_DISPLAY_NAME_LENGTH);
         const designObj = isRecord(raw['Design']) ? raw['Design'] : null;
+        const tagline =
+            readCleanString(raw['Tagline'] ?? raw['tagline'], MAX_TAGLINE_LENGTH) ??
+            readCleanString(designObj?.['Tagline'] ?? designObj?.['tagline'], MAX_TAGLINE_LENGTH);
         const explorerUrl =
             sanitizeSafeUrl(raw['ExplorerUrl'] ?? raw['explorerUrl'], ALLOWED_LEGAL_LINK_PROTOCOLS) ??
             sanitizeSafeUrl(
@@ -589,6 +594,7 @@ export async function FetchMobileLoginScreen(
             ...sanitized,
             DisplayName: displayName,
             ...(explorerUrl ? { ExplorerUrl: explorerUrl } : {}),
+            ...(tagline ? { Tagline: tagline } : {}),
         };
     } catch {
         return null;

@@ -11,6 +11,7 @@ import { Icons } from '@/components/Icon';
 import { ResolveAppVersion } from '@/config/app-version';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
+import { ResolveDefaultMobileStoreUrl } from './mobile-update-host-adapter';
 
 /** Props accepted by {@link HardUpdateModal}. */
 export interface HardUpdateModalProps {
@@ -25,12 +26,7 @@ export interface HardUpdateModalProps {
 }
 
 const ALLOWED_STORE_SCHEMES = new Set(['https:', 'itms-apps:', 'market:']);
-
-function resolveDefaultStoreUrl(): string {
-    return Platform.OS === 'android'
-        ? 'market://details?id=org.memberjunction.mobile'
-        : 'itms-apps://itunes.apple.com/app/id0';
-}
+const MANUAL_STORE_UPDATE_COPY = 'Update link is unavailable. Please open your app store manually.';
 
 function isAllowedStoreLink(rawUrl: string): boolean {
     try {
@@ -65,7 +61,8 @@ export function HardUpdateModal({
 
     const installedVersion = CurrentVersion?.trim() || ResolveAppVersion();
     const minVersion = Policy?.minSupportedVersion;
-    const storeUrl = Policy?.updateUrl || resolveDefaultStoreUrl();
+    const storeUrl = Policy?.updateUrl?.trim() || ResolveDefaultMobileStoreUrl();
+    const hasStoreLink = storeUrl.length > 0 && isAllowedStoreLink(storeUrl);
     const releaseNotesUrl = Policy?.releaseNotesUrl;
     const storeLabel = Platform.OS === 'android' ? 'Update on Google Play' : 'Update on App Store';
 
@@ -79,7 +76,7 @@ export function HardUpdateModal({
         async (targetUrl: string) => {
             setLinkError(null);
             if (!isAllowedStoreLink(targetUrl)) {
-                setLinkError('Update link is unavailable. Please open your app store manually.');
+                setLinkError(MANUAL_STORE_UPDATE_COPY);
                 return;
             }
             try {
@@ -139,15 +136,21 @@ export function HardUpdateModal({
                         ) : null}
                     </View>
 
-                    <Pressable
-                        style={styles.primaryBtn}
-                        accessibilityRole="button"
-                        accessibilityLabel={storeLabel}
-                        testID="hard-update-action-btn"
-                        onPress={() => void openExternal(storeUrl)}
-                    >
-                        <Text style={styles.primaryBtnText}>{storeLabel}</Text>
-                    </Pressable>
+                    {hasStoreLink ? (
+                        <Pressable
+                            style={styles.primaryBtn}
+                            accessibilityRole="button"
+                            accessibilityLabel={storeLabel}
+                            testID="hard-update-action-btn"
+                            onPress={() => void openExternal(storeUrl)}
+                        >
+                            <Text style={styles.primaryBtnText}>{storeLabel}</Text>
+                        </Pressable>
+                    ) : (
+                        <Text style={styles.manualStoreNote} testID="hard-update-manual-note">
+                            {MANUAL_STORE_UPDATE_COPY}
+                        </Text>
+                    )}
 
                     {releaseNotesUrl ? (
                         <Pressable
@@ -277,5 +280,12 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
         fontSize: Type.caption,
         color: Colors.danger,
         textAlign: 'center',
+    },
+    manualStoreNote: {
+        fontSize: Type.small,
+        color: Colors.ink2,
+        textAlign: 'center',
+        lineHeight: 20,
+        marginTop: Spacing.xs,
     },
 });

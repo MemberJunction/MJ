@@ -403,6 +403,21 @@ describe('Mobile Unified Inbox triage state, shared store persistence, 10s Undo 
         expect(ComputeInboxUnreadCount(loaded.Threads)).toBe(2);
     });
 
+    it('returns an empty list without running an unscoped query when CurrentUser ID is missing (F-6)', async () => {
+        const runViewSpy = vi.fn();
+        const providerNoUser = {
+            CurrentUser: null,
+            EntityByName: vi.fn((name: string) =>
+                name === 'MJ: User Notifications' ? { Name: name } : undefined,
+            ),
+            RunView: runViewSpy,
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        const loaded = await LoadInboxThreadsFromMJ(providerNoUser);
+        expect(loaded).toEqual({ Available: true, Threads: [], Error: null });
+        expect(runViewSpy).not.toHaveBeenCalled();
+    });
+
     it('enforces Zero-Agent-Coupling: 0px AI chrome when no optional agent extension is enabled', () => {
         const defaultState = CreateInitialInboxState();
         expect(defaultState.AiExtensionEnabled).toBe(false);

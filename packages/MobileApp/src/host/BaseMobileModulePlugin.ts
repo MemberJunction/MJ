@@ -130,6 +130,14 @@ export abstract class BaseMobileModulePlugin {
         return [];
     }
 
+    /**
+     * Optional additional `BaseMobileResource` driver classes (beyond those listed in
+     * {@link TabContributions}) that this plugin authorizes deep links to render on `/plugin/[slug]`.
+     */
+    public get ExtraResourceDriverClasses(): readonly string[] {
+        return [];
+    }
+
     /** Lifecycle hook invoked after MJ authentication & provider setup complete. */
     public OnSessionReady(_ctx: MobilePluginSessionContext): void | Promise<void> {
         /* optional lifecycle override */
@@ -329,6 +337,29 @@ export class MobileModulePluginRegistry extends BaseSingleton<MobileModulePlugin
                 (tab) => tab.RouteSlug.trim().toLowerCase() === target,
             ) ?? null
         );
+    }
+
+    /**
+     * Returns `true` when `driverClass` is declared by an enabled plugin (either on one of its
+     * `TabContributions` or in `ExtraResourceDriverClasses`). Used by `/plugin/[slug]` to
+     * honor `MobileDeepLinkResolution.DriverClass` fail-closed.
+     */
+    public IsAuthorizedResourceDriver(
+        driverClass: string | null | undefined,
+        enabledModuleKeys?: readonly string[] | null,
+    ): boolean {
+        const target = driverClass?.trim();
+        if (!target) return false;
+        const plugins = this.ResolveEnabledPlugins(enabledModuleKeys);
+        for (const plugin of plugins) {
+            if (plugin.TabContributions.some((tab) => tab.ResourceDriverClass.trim() === target)) {
+                return true;
+            }
+            if (plugin.ExtraResourceDriverClasses.some((cls) => cls.trim() === target)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Returns all Home card contributions from enabled plugins, sorted by `Priority` then `CardID`. */
