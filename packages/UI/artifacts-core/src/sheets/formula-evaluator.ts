@@ -18,7 +18,8 @@ import {
     type ArtifactWorksheetModel,
 } from './sheet-model.js';
 
-const MAX_EVAL_DEPTH = 64; // Recursion cap guarding against circular or pathological formula chains
+const MAX_CELL_HOPS = 512; // Maximum cell-to-cell dependency chain hops permitted during evaluation
+const MAX_EXPR_DEPTH = 64; // Maximum nested expression depth within a single cell formula
 
 type EvalValue = ArtifactSheetCellValue | EvalError;
 
@@ -59,6 +60,9 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
 
     const namedRangeMap = new Map<string, { Sheet: ArtifactWorksheetModel; Range: string }>();
     for (const nr of cloned.NamedRanges ?? []) {
+        if (typeof nr?.SheetID !== 'string' || typeof nr?.Name !== 'string' || typeof nr?.Range !== 'string') {
+            continue;
+        }
         const sheet = sheetById.get(nr.SheetID.toLowerCase());
         if (sheet) {
             namedRangeMap.set(nr.Name.toLowerCase(), { Sheet: sheet, Range: nr.Range });
@@ -68,21 +72,25 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
     const cache = new Map<string, EvalValue>();
     const visiting = new Set<string>();
 
-    const evalCell = (sheet: ArtifactWorksheetModel, addr: string, depth: number): EvalValue => {
+    const evalCell = (sheet: ArtifactWorksheetModel, addr: string, cellHops: number): EvalValue => {
         const upper = addr.toUpperCase();
         const key = `${sheet.SheetID}::${upper}`;
         if (cache.has(key)) {
             return cache.get(key) ?? null;
         }
-        if (visiting.has(key) || depth > MAX_EVAL_DEPTH) {
-            return makeError('#REF!');
+        if (visiting.has(key)) {
+            return makeError('#CIRC!');
+        }
+        if (cellHops > MAX_CELL_HOPS) {
+            // Never cache depth-limit errors so independent evaluation from another order can succeed (H4)
+            return makeError('#CALC!');
         }
         const cell = sheet.Cells[upper];
         if (!cell) {
             cache.set(key, null);
             return null;
         }
-        const formula = cell.Formula?.trim();
+        const formula = typeof cell.Formula === 'string' ? cell.Formula.trim() : '';
         if (!formula || !formula.startsWith('=')) {
             const val = cell.Value ?? null;
             cache.set(key, val);
@@ -96,24 +104,32 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
         }
 
         visiting.add(key);
-        const result = evaluateExpression(formula.slice(1).trim(), sheet, depth + 1);
+        const result = evaluateExpression(formula.slice(1).trim(), sheet, cellHops + 1, 0);
         visiting.delete(key);
-        cache.set(key, result);
+        if (!isError(result) || result.Code !== '#CALC!') {
+            cache.set(key, result);
+        }
         return result;
     };
 
-    const resolveRangeValues = (rawRef: string, currentSheet: ArtifactWorksheetModel, depth: number): EvalValue[] => {
+    const resolveRangeValues = (
+        rawRef: string,
+        currentSheet: ArtifactWorksheetModel,
+        cellHops: number,
+        exprDepth: number,
+        allowExprFallback: boolean,
+    ): EvalValue[] => {
         const trimmed = rawRef.trim();
         const named = namedRangeMap.get(trimmed.toLowerCase());
         if (named) {
-            return ExpandRangeAddresses(named.Range).map((a) => evalCell(named.Sheet, a, depth + 1));
+            return ExpandRangeAddresses(named.Range).map((a) => evalCell(named.Sheet, a, cellHops));
         }
 
         let targetSheet = currentSheet;
         let rangePart = trimmed;
-        const bangIdx = trimmed.indexOf('!');
+        const bangIdx = findUnquotedChar(trimmed, '!');
         if (bangIdx > 0) {
-            const rawSheetName = trimmed.slice(0, bangIdx).replace(/^'|'$/g, '').trim().toLowerCase();
+            const rawSheetName = trimmed.slice(0, bangIdx).trim().replace(/^'|'$/g, '').replace(/''/g, "'").trim().toLowerCase();
             const matched = sheetByName.get(rawSheetName);
             if (!matched) {
                 return [makeError('#REF!')];
@@ -127,18 +143,26 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
             if (addresses.length === 0) {
                 return [makeError('#REF!')];
             }
-            return addresses.map((a) => evalCell(targetSheet, a, depth + 1));
+            return addresses.map((a) => evalCell(targetSheet, a, cellHops));
         }
 
         const single = ParseCellAddress(rangePart);
         if (single) {
-            return [evalCell(targetSheet, single.Address, depth + 1)];
+            return [evalCell(targetSheet, single.Address, cellHops)];
         }
-        return [evaluateExpression(trimmed, currentSheet, depth + 1)];
+        if (allowExprFallback) {
+            return [evaluateExpression(trimmed, currentSheet, cellHops, exprDepth + 1)];
+        }
+        return [makeError('#NAME?')];
     };
 
-    const evaluateExpression = (expr: string, sheet: ArtifactWorksheetModel, depth: number): EvalValue => {
-        if (depth > MAX_EVAL_DEPTH) {
+    const evaluateExpression = (
+        expr: string,
+        sheet: ArtifactWorksheetModel,
+        cellHops: number,
+        exprDepth: number,
+    ): EvalValue => {
+        if (exprDepth > MAX_EXPR_DEPTH) {
             return makeError('#CALC!');
         }
         const trimmed = expr.trim();
@@ -148,48 +172,48 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
 
         // Unwrap balanced outer parentheses
         if (trimmed.startsWith('(') && trimmed.endsWith(')') && isBalancedParenPair(trimmed)) {
-            return evaluateExpression(trimmed.slice(1, -1), sheet, depth + 1);
+            return evaluateExpression(trimmed.slice(1, -1), sheet, cellHops, exprDepth + 1);
         }
 
-        // Comparisons (lowest precedence)
+        // 1. Comparisons (lowest precedence)
         const cmp = splitTopLevelComparison(trimmed);
         if (cmp) {
-            const left = evaluateExpression(cmp.Left, sheet, depth + 1);
+            const left = evaluateExpression(cmp.Left, sheet, cellHops, exprDepth + 1);
             if (isError(left)) return left;
-            const right = evaluateExpression(cmp.Right, sheet, depth + 1);
+            const right = evaluateExpression(cmp.Right, sheet, cellHops, exprDepth + 1);
             if (isError(right)) return right;
             return compareValues(left, right, cmp.Op);
         }
 
-        // Addition / Subtraction / String concat (&)
-        const add = splitTopLevelBinary(trimmed, ['+', '-', '&']);
-        if (add) {
-            if (add.Left.trim() === '' && (add.Op === '+' || add.Op === '-')) {
-                const rhs = evaluateExpression(add.Right, sheet, depth + 1);
-                if (isError(rhs)) return rhs;
-                const num = toNumber(rhs);
-                if (num === null) return makeError('#VALUE!');
-                return add.Op === '-' ? -num : num;
-            }
-            const left = evaluateExpression(add.Left, sheet, depth + 1);
+        // 2. String concatenation (&) — lower precedence than arithmetic (+/-) so "a"&1+2 === "a3" (M12)
+        const concat = splitTopLevelBinary(trimmed, ['&']);
+        if (concat) {
+            const left = evaluateExpression(concat.Left, sheet, cellHops, exprDepth + 1);
             if (isError(left)) return left;
-            const right = evaluateExpression(add.Right, sheet, depth + 1);
+            const right = evaluateExpression(concat.Right, sheet, cellHops, exprDepth + 1);
             if (isError(right)) return right;
-            if (add.Op === '&') {
-                return `${left ?? ''}${right ?? ''}`;
-            }
+            return `${left ?? ''}${right ?? ''}`;
+        }
+
+        // 3. Binary Addition / Subtraction (skip leading unary +/- so -2^2 binds unary before ^ per Excel)
+        const add = splitTopLevelBinary(trimmed, ['+', '-']);
+        if (add && add.Left.trim() !== '') {
+            const left = evaluateExpression(add.Left, sheet, cellHops, exprDepth + 1);
+            if (isError(left)) return left;
+            const right = evaluateExpression(add.Right, sheet, cellHops, exprDepth + 1);
+            if (isError(right)) return right;
             const lNum = toNumber(left);
             const rNum = toNumber(right);
             if (lNum === null || rNum === null) return makeError('#VALUE!');
             return add.Op === '+' ? lNum + rNum : lNum - rNum;
         }
 
-        // Multiplication / Division
+        // 4. Multiplication / Division
         const mul = splitTopLevelBinary(trimmed, ['*', '/']);
         if (mul) {
-            const left = evaluateExpression(mul.Left, sheet, depth + 1);
+            const left = evaluateExpression(mul.Left, sheet, cellHops, exprDepth + 1);
             if (isError(left)) return left;
-            const right = evaluateExpression(mul.Right, sheet, depth + 1);
+            const right = evaluateExpression(mul.Right, sheet, cellHops, exprDepth + 1);
             if (isError(right)) return right;
             const lNum = toNumber(left);
             const rNum = toNumber(right);
@@ -201,17 +225,26 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
             return lNum * rNum;
         }
 
-        // Exponentiation
+        // 5. Exponentiation (^): evaluated before unary prefix so -2^2 === (-2)^2 === 4 (Excel precedence, M12)
         const pow = splitTopLevelBinary(trimmed, ['^']);
         if (pow) {
-            const left = evaluateExpression(pow.Left, sheet, depth + 1);
+            const left = evaluateExpression(pow.Left, sheet, cellHops, exprDepth + 1);
             if (isError(left)) return left;
-            const right = evaluateExpression(pow.Right, sheet, depth + 1);
+            const right = evaluateExpression(pow.Right, sheet, cellHops, exprDepth + 1);
             if (isError(right)) return right;
             const lNum = toNumber(left);
             const rNum = toNumber(right);
             if (lNum === null || rNum === null) return makeError('#VALUE!');
             return lNum ** rNum;
+        }
+
+        // 6. Unary +/- prefix
+        if ((trimmed.startsWith('+') || trimmed.startsWith('-')) && trimmed.length > 1) {
+            const rhs = evaluateExpression(trimmed.slice(1), sheet, cellHops, exprDepth + 1);
+            if (isError(rhs)) return rhs;
+            const num = toNumber(rhs);
+            if (num === null) return makeError('#VALUE!');
+            return trimmed[0] === '-' ? -num : num;
         }
 
         // String literal
@@ -223,8 +256,8 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
         if (trimmed.toUpperCase() === 'TRUE') return true;
         if (trimmed.toUpperCase() === 'FALSE') return false;
 
-        // Number literal
-        if (/^-?\d+(?:\.\d+)?$/.test(trimmed)) {
+        // Number literal (supports leading decimal `.5` and scientific notation `1E-5`, M12)
+        if (/^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(trimmed)) {
             return Number(trimmed);
         }
 
@@ -233,11 +266,11 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
         if (fnMatch) {
             const fnName = fnMatch[1].toUpperCase();
             const rawArgs = splitTopLevelArgs(fnMatch[2]);
-            return evaluateFunction(fnName, rawArgs, sheet, depth + 1);
+            return evaluateFunction(fnName, rawArgs, sheet, cellHops, exprDepth + 1);
         }
 
-        // Cross-sheet or local cell reference / named range
-        const vals = resolveRangeValues(trimmed, sheet, depth + 1);
+        // Cross-sheet or local cell reference / named range (unknown identifier -> #NAME?, never self-recurse)
+        const vals = resolveRangeValues(trimmed, sheet, cellHops, exprDepth, false);
         if (vals.length === 1) {
             return vals[0];
         }
@@ -248,12 +281,13 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
         fnName: string,
         rawArgs: string[],
         sheet: ArtifactWorksheetModel,
-        depth: number,
+        cellHops: number,
+        exprDepth: number,
     ): EvalValue => {
         const collectNumeric = (): number[] | EvalError => {
             const nums: number[] = [];
             for (const arg of rawArgs) {
-                for (const val of resolveRangeValues(arg, sheet, depth + 1)) {
+                for (const val of resolveRangeValues(arg, sheet, cellHops, exprDepth, true)) {
                     if (isError(val)) return val;
                     if (typeof val === 'number' && Number.isFinite(val)) {
                         nums.push(val);
@@ -294,7 +328,7 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
             case 'COUNTA': {
                 let count = 0;
                 for (const arg of rawArgs) {
-                    for (const val of resolveRangeValues(arg, sheet, depth + 1)) {
+                    for (const val of resolveRangeValues(arg, sheet, cellHops, exprDepth, true)) {
                         if (isError(val)) return val;
                         if (val !== null && val !== undefined && String(val) !== '') {
                             count += 1;
@@ -305,24 +339,24 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
             }
             case 'IF': {
                 if (rawArgs.length < 2) return makeError('#VALUE!');
-                const cond = evaluateExpression(rawArgs[0], sheet, depth + 1);
+                const cond = evaluateExpression(rawArgs[0], sheet, cellHops, exprDepth + 1);
                 if (isError(cond)) return cond;
                 const truthy = typeof cond === 'boolean' ? cond : typeof cond === 'number' ? cond !== 0 : Boolean(cond);
                 if (truthy) {
-                    return evaluateExpression(rawArgs[1], sheet, depth + 1);
+                    return evaluateExpression(rawArgs[1], sheet, cellHops, exprDepth + 1);
                 }
-                return rawArgs[2] !== undefined ? evaluateExpression(rawArgs[2], sheet, depth + 1) : false;
+                return rawArgs[2] !== undefined ? evaluateExpression(rawArgs[2], sheet, cellHops, exprDepth + 1) : false;
             }
             case 'ABS': {
-                const val = evaluateExpression(rawArgs[0] ?? '', sheet, depth + 1);
+                const val = evaluateExpression(rawArgs[0] ?? '', sheet, cellHops, exprDepth + 1);
                 if (isError(val)) return val;
                 const num = toNumber(val);
                 return num === null ? makeError('#VALUE!') : Math.abs(num);
             }
             case 'ROUND': {
-                const val = evaluateExpression(rawArgs[0] ?? '', sheet, depth + 1);
+                const val = evaluateExpression(rawArgs[0] ?? '', sheet, cellHops, exprDepth + 1);
                 if (isError(val)) return val;
-                const digitsVal = rawArgs[1] ? evaluateExpression(rawArgs[1], sheet, depth + 1) : 0;
+                const digitsVal = rawArgs[1] ? evaluateExpression(rawArgs[1], sheet, cellHops, exprDepth + 1) : 0;
                 if (isError(digitsVal)) return digitsVal;
                 const num = toNumber(val);
                 const digits = toNumber(digitsVal);
@@ -334,7 +368,7 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
             case 'CONCATENATE': {
                 const parts: string[] = [];
                 for (const arg of rawArgs) {
-                    for (const val of resolveRangeValues(arg, sheet, depth + 1)) {
+                    for (const val of resolveRangeValues(arg, sheet, cellHops, exprDepth, true)) {
                         if (isError(val)) return val;
                         if (val !== null && val !== undefined) parts.push(String(val));
                     }
@@ -342,17 +376,17 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
                 return parts.join('');
             }
             case 'LEN': {
-                const val = evaluateExpression(rawArgs[0] ?? '', sheet, depth + 1);
+                const val = evaluateExpression(rawArgs[0] ?? '', sheet, cellHops, exprDepth + 1);
                 if (isError(val)) return val;
                 return val === null || val === undefined ? 0 : String(val).length;
             }
             case 'UPPER': {
-                const val = evaluateExpression(rawArgs[0] ?? '', sheet, depth + 1);
+                const val = evaluateExpression(rawArgs[0] ?? '', sheet, cellHops, exprDepth + 1);
                 if (isError(val)) return val;
                 return val === null || val === undefined ? '' : String(val).toUpperCase();
             }
             case 'LOWER': {
-                const val = evaluateExpression(rawArgs[0] ?? '', sheet, depth + 1);
+                const val = evaluateExpression(rawArgs[0] ?? '', sheet, cellHops, exprDepth + 1);
                 if (isError(val)) return val;
                 return val === null || val === undefined ? '' : String(val).toLowerCase();
             }
@@ -361,21 +395,65 @@ export function EvaluateWorkbookFormulas(workbook: ArtifactWorkbookModel): Artif
         }
     };
 
+    // Build iterative post-order topological schedule over formula cells so arbitrarily long
+    // chains in any cell insertion order (e.g. newest-first B100..B1) evaluate bottom-up without
+    // hitting recursion depth limits (H4). True cycles remain detected via `visiting` (#CIRC!).
+    const cellNodes = new Map<string, { Sheet: ArtifactWorksheetModel; Addr: string }>();
     for (const sheet of cloned.Worksheets) {
         for (const [addr, cell] of Object.entries(sheet.Cells)) {
-            if (!cell.Formula || !cell.Formula.trim().startsWith('=')) {
+            if (typeof cell.Formula === 'string' && cell.Formula.trim().startsWith('=')) {
+                cellNodes.set(`${sheet.SheetID}::${addr.toUpperCase()}`, { Sheet: sheet, Addr: addr.toUpperCase() });
+            }
+        }
+    }
+    const topoOrder: Array<{ Sheet: ArtifactWorksheetModel; Addr: string }> = [];
+    const topoState = new Map<string, 1 | 2>(); // 1 = visiting, 2 = done
+    for (const [startKey, startNode] of cellNodes) {
+        if (topoState.has(startKey)) continue;
+        const stack: Array<{ Key: string; Node: { Sheet: ArtifactWorksheetModel; Addr: string }; Expanded: boolean }> = [
+            { Key: startKey, Node: startNode, Expanded: false },
+        ];
+        while (stack.length > 0) {
+            const top = stack[stack.length - 1];
+            if (top.Expanded) {
+                stack.pop();
+                if (topoState.get(top.Key) !== 2) {
+                    topoState.set(top.Key, 2);
+                    topoOrder.push(top.Node);
+                }
                 continue;
             }
-            const res = evalCell(sheet, addr, 0);
-            if (isError(res)) {
-                cell.ComputedValue = null;
-                cell.ErrorMessage = res.Code;
-                cell.DisplayValue = res.Code;
-            } else {
-                cell.ComputedValue = res;
-                cell.ErrorMessage = null;
-                cell.DisplayValue = FormatSheetCellValue(res, cell.Style?.NumberFormat ?? cell.Format);
+            if (topoState.get(top.Key) === 2) {
+                stack.pop();
+                continue;
             }
+            topoState.set(top.Key, 1);
+            top.Expanded = true;
+            const formula = top.Node.Sheet.Cells[top.Node.Addr]?.Formula ?? '';
+            const deps = extractCellDependencyKeys(formula, top.Node.Sheet, sheetByName, namedRangeMap);
+            for (const depKey of deps) {
+                const depNode = cellNodes.get(depKey);
+                if (depNode && !topoState.has(depKey)) {
+                    stack.push({ Key: depKey, Node: depNode, Expanded: false });
+                }
+            }
+        }
+    }
+
+    for (const node of topoOrder) {
+        const cell = node.Sheet.Cells[node.Addr];
+        if (!cell || typeof cell.Formula !== 'string' || !cell.Formula.trim().startsWith('=')) {
+            continue;
+        }
+        const res = evalCell(node.Sheet, node.Addr, 0);
+        if (isError(res)) {
+            cell.ComputedValue = null;
+            cell.ErrorMessage = res.Code;
+            cell.DisplayValue = res.Code;
+        } else {
+            cell.ComputedValue = res;
+            cell.ErrorMessage = null;
+            cell.DisplayValue = FormatSheetCellValue(res, cell.Style?.NumberFormat ?? cell.Format);
         }
     }
 
@@ -465,14 +543,82 @@ function compareValues(left: ArtifactSheetCellValue, right: ArtifactSheetCellVal
     }
 }
 
-function isBalancedParenPair(expr: string): boolean {
-    let depth = 0;
-    let inQuotes = false;
+function extractCellDependencyKeys(
+    formula: string,
+    currentSheet: ArtifactWorksheetModel,
+    sheetByName: Map<string, ArtifactWorksheetModel>,
+    namedRangeMap: Map<string, { Sheet: ArtifactWorksheetModel; Range: string }>,
+): string[] {
+    const deps: string[] = [];
+    // Strip double-quoted string literals so text inside quotes is not misread as references
+    const stripped = formula.replace(/"(?:""|[^"])*"/g, '""');
+    const refRe = /(?:(?:'(?:''|[^'])+'|[A-Za-z_][A-Za-z0-9_.]*)!)?\$?[A-Za-z]{1,3}\$?[1-9][0-9]*(?::\$?[A-Za-z]{1,3}\$?[1-9][0-9]*)?/g;
+    let m: RegExpExecArray | null;
+    while ((m = refRe.exec(stripped)) !== null) {
+        const token = m[0];
+        const bangIdx = findUnquotedChar(token, '!');
+        let targetSheet = currentSheet;
+        let rangePart = token;
+        if (bangIdx > 0) {
+            const rawName = token.slice(0, bangIdx).replace(/^'|'$/g, '').replace(/''/g, "'").trim().toLowerCase();
+            const found = sheetByName.get(rawName);
+            if (!found) continue;
+            targetSheet = found;
+            rangePart = token.slice(bangIdx + 1);
+        }
+        if (rangePart.includes(':')) {
+            for (const addr of ExpandRangeAddresses(rangePart)) {
+                deps.push(`${targetSheet.SheetID}::${addr}`);
+            }
+        } else {
+            const parsed = ParseCellAddress(rangePart);
+            if (parsed) {
+                deps.push(`${targetSheet.SheetID}::${parsed.Address}`);
+            }
+        }
+    }
+    // Check named ranges referenced as standalone identifiers
+    for (const [nrName, nr] of namedRangeMap) {
+        if (stripped.toLowerCase().includes(nrName)) {
+            for (const addr of ExpandRangeAddresses(nr.Range)) {
+                deps.push(`${nr.Sheet.SheetID}::${addr}`);
+            }
+        }
+    }
+    return deps;
+}
+
+function findUnquotedChar(expr: string, target: string): number {
+    let inDouble = false;
+    let inSingle = false;
     for (let i = 0; i < expr.length; i += 1) {
         const ch = expr[i];
-        if (ch === '"') {
-            inQuotes = !inQuotes;
-        } else if (!inQuotes) {
+        if (ch === '"' && !inSingle) {
+            inDouble = !inDouble;
+        } else if (ch === "'" && !inDouble) {
+            if (inSingle && expr[i + 1] === "'") {
+                i += 1;
+            } else {
+                inSingle = !inSingle;
+            }
+        } else if (!inDouble && !inSingle && ch === target) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+function isBalancedParenPair(expr: string): boolean {
+    let depth = 0;
+    let inDouble = false;
+    let inSingle = false;
+    for (let i = 0; i < expr.length; i += 1) {
+        const ch = expr[i];
+        if (ch === '"' && !inSingle) {
+            inDouble = !inDouble;
+        } else if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+        } else if (!inDouble && !inSingle) {
             if (ch === '(') depth += 1;
             else if (ch === ')') {
                 depth -= 1;
@@ -487,14 +633,19 @@ function isBalancedParenPair(expr: string): boolean {
 
 function splitTopLevelComparison(expr: string): { Left: string; Op: string; Right: string } | null {
     let depth = 0;
-    let inQuotes = false;
+    let inDouble = false;
+    let inSingle = false;
     for (let i = 0; i < expr.length; i += 1) {
         const ch = expr[i];
-        if (ch === '"') {
-            inQuotes = !inQuotes;
+        if (ch === '"' && !inSingle) {
+            inDouble = !inDouble;
             continue;
         }
-        if (inQuotes) continue;
+        if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+            continue;
+        }
+        if (inDouble || inSingle) continue;
         if (ch === '(') depth += 1;
         else if (ch === ')') depth -= 1;
         else if (depth === 0) {
@@ -515,20 +666,29 @@ function splitTopLevelBinary(
     operators: readonly string[],
 ): { Left: string; Op: string; Right: string } | null {
     let depth = 0;
-    let inQuotes = false;
+    let inDouble = false;
+    let inSingle = false;
     for (let i = expr.length - 1; i >= 0; i -= 1) {
         const ch = expr[i];
-        if (ch === '"') {
-            inQuotes = !inQuotes;
+        if (ch === '"' && !inSingle) {
+            inDouble = !inDouble;
             continue;
         }
-        if (inQuotes) continue;
+        if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+            continue;
+        }
+        if (inDouble || inSingle) continue;
         if (ch === ')') depth += 1;
         else if (ch === '(') depth -= 1;
         else if (depth === 0 && operators.includes(ch)) {
-            // Skip unary +/- immediately following another operator
             const prev = expr.slice(0, i).trim();
-            if ((ch === '+' || ch === '-') && prev.length > 0 && /[+\-*/^(&,<>!=]$/.test(prev)) {
+            // Skip unary +/- immediately following another operator or at start of expression
+            if ((ch === '+' || ch === '-') && (prev.length === 0 || /[+\-*/^(&,<>!=]$/.test(prev))) {
+                continue;
+            }
+            // Skip +/- inside scientific notation exponents (e.g. 1E-5, 2.5e+3)
+            if ((ch === '+' || ch === '-') && /(?:\d|\.\d)[eE]$/.test(expr.slice(0, i))) {
                 continue;
             }
             return { Left: expr.slice(0, i), Op: ch, Right: expr.slice(i + 1) };
@@ -544,13 +704,17 @@ function splitTopLevelArgs(argStr: string): string[] {
     const args: string[] = [];
     let current = '';
     let depth = 0;
-    let inQuotes = false;
+    let inDouble = false;
+    let inSingle = false;
     for (let i = 0; i < argStr.length; i += 1) {
         const ch = argStr[i];
-        if (ch === '"') {
-            inQuotes = !inQuotes;
+        if (ch === '"' && !inSingle) {
+            inDouble = !inDouble;
             current += ch;
-        } else if (!inQuotes) {
+        } else if (ch === "'" && !inDouble) {
+            inSingle = !inSingle;
+            current += ch;
+        } else if (!inDouble && !inSingle) {
             if (ch === '(') {
                 depth += 1;
                 current += ch;

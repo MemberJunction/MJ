@@ -14,7 +14,7 @@ import {
     type MJArtifactTypeEntity,
     type MJArtifactVersionEntity,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, IndexByUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, IndexByUUID, IsValidUUID, UUIDsEqual } from '@memberjunction/global';
 import type { ArtifactBrandKitTokens } from '@memberjunction/artifacts-core';
 
 export type ArtifactRenderModality =
@@ -43,6 +43,8 @@ export interface LiveArtifactVersionSummary {
     VersionNumber: number;
     Name: string;
     Content: string;
+    /** False when only version metadata has been loaded and `Content` will be fetched on demand. */
+    ContentLoaded: boolean;
     Configuration: string | null;
     CreatedAt: string;
 }
@@ -101,6 +103,10 @@ export function ClassifyArtifactModality(
     return 'doc';
 }
 
+function escapeSqlLikePattern(raw: string): string {
+    return EscapeSQLString(raw.replace(/[%_[\]]/g, (ch) => `[${ch}]`));
+}
+
 /** Query live `MJ: Artifacts` and `MJ: Artifact Types` through the supplied provider. */
 export async function ListLiveArtifacts(
     provider: IMetadataProvider,
@@ -108,41 +114,59 @@ export async function ListLiveArtifacts(
 ): Promise<LiveArtifactSummary[]> {
     const user = options.ContextUser ?? provider.CurrentUser;
     const rv = RunView.FromMetadataProvider(provider);
-    const maxRows = options.MaxRows ?? DEFAULT_ARTIFACT_LIST_MAX_ROWS;
+    const maxRows = Math.max(1, Math.min(200, options.MaxRows ?? DEFAULT_ARTIFACT_LIST_MAX_ROWS));
     const search = (options.SearchText ?? '').trim();
-    const extraFilter = search
-        ? `Name LIKE '%${EscapeSQLString(search)}%' OR Description LIKE '%${EscapeSQLString(search)}%'`
-        : undefined;
+    const filterClauses: string[] = [];
+    if (search) {
+        const escaped = escapeSqlLikePattern(search);
+        filterClauses.push(`(Name LIKE '%${escaped}%' OR Description LIKE '%${escaped}%')`);
+    }
 
-    const [typesRes, artifactsRes] = await rv.RunViews([
+    const typesRes = await rv.RunView<Pick<MJArtifactTypeEntity, 'ID' | 'Name' | 'DriverClass'>>(
         {
             EntityName: 'MJ: Artifact Types',
             Fields: ['ID', 'Name', 'DriverClass'],
             ResultType: 'simple',
         },
+        user,
+    );
+    if (!typesRes?.Success) {
+        throw new Error(typesRes?.ErrorMessage || 'Failed to load MJ: Artifact Types.');
+    }
+    const typeRows = typesRes.Results ?? [];
+    const typeById = IndexByUUID(typeRows);
+
+    // Filter by matching TypeIDs in SQL before applying MaxRows so modality pages are never short-changed (M8)
+    if (options.ModalityFilter && options.ModalityFilter !== 'all') {
+        const matchingTypeIds = typeRows
+            .filter((t) => ClassifyArtifactModality(t.Name ?? '', t.DriverClass ?? '') === options.ModalityFilter)
+            .map((t) => t.ID)
+            .filter((id) => IsValidUUID(id));
+        if (matchingTypeIds.length === 0) {
+            return [];
+        }
+        const idList = matchingTypeIds.map((id) => `'${EscapeSQLString(id)}'`).join(',');
+        filterClauses.push(`TypeID IN (${idList})`);
+    }
+
+    const artifactsRes = await rv.RunView<
+        Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' | 'TypeID'> & { __mj_UpdatedAt?: string | Date }
+    >(
         {
             EntityName: 'MJ: Artifacts',
             Fields: ['ID', 'Name', 'Description', 'TypeID', '__mj_UpdatedAt'],
-            ExtraFilter: extraFilter,
+            ExtraFilter: filterClauses.length > 0 ? filterClauses.join(' AND ') : undefined,
             OrderBy: '__mj_UpdatedAt DESC',
             MaxRows: maxRows,
             ResultType: 'simple',
         },
-    ], user);
-
-    if (!typesRes?.Success) {
-        throw new Error(typesRes?.ErrorMessage || 'Failed to load MJ: Artifact Types.');
-    }
+        user,
+    );
     if (!artifactsRes?.Success) {
         throw new Error(artifactsRes?.ErrorMessage || 'Failed to load MJ: Artifacts.');
     }
 
-    const typeRows = (typesRes.Results ?? []) as unknown as Array<Pick<MJArtifactTypeEntity, 'ID' | 'Name' | 'DriverClass'>>;
-    const artifactRows = (artifactsRes.Results ?? []) as unknown as Array<
-        Pick<MJArtifactEntity, 'ID' | 'Name' | 'Description' | 'TypeID'> & { __mj_UpdatedAt?: string | Date }
-    >;
-
-    const typeById = IndexByUUID(typeRows);
+    const artifactRows = artifactsRes.Results ?? [];
     const summaries: LiveArtifactSummary[] = [];
     for (const row of artifactRows) {
         const typeRow = typeById.Get(row.TypeID);
@@ -166,28 +190,62 @@ export async function ListLiveArtifacts(
     return summaries;
 }
 
-/** Load a single live `MJ: Artifacts` record together with its `MJ: Artifact Versions` and optional Brand Kit. */
+/** Lazy-load full `Content` for a single `MJ: Artifact Versions` record by UUID (M8). */
+export async function LoadArtifactVersionContent(
+    provider: IMetadataProvider,
+    versionId: string,
+    contextUser?: UserInfo,
+): Promise<{ Content: string; Configuration: string | null }> {
+    if (!IsValidUUID(versionId)) {
+        throw new Error(`Invalid Artifact Version ID "${versionId}": expected a UUID.`);
+    }
+    const user = contextUser ?? provider.CurrentUser;
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<Pick<MJArtifactVersionEntity, 'ID' | 'Content' | 'Configuration'>>(
+        {
+            EntityName: 'MJ: Artifact Versions',
+            Fields: ['ID', 'Content', 'Configuration'],
+            ExtraFilter: `ID = '${versionId}'`,
+            MaxRows: 1,
+            ResultType: 'simple',
+        },
+        user,
+    );
+    if (!res?.Success || !res.Results?.length) {
+        throw new Error(res?.ErrorMessage || `Artifact Version "${versionId}" was not found or is not readable.`);
+    }
+    const row = res.Results[0];
+    return {
+        Content: row.Content ?? '',
+        Configuration: row.Configuration ?? null,
+    };
+}
+
+/** Load a single live `MJ: Artifacts` record together with its version index, active version content, and Brand Kit. */
 export async function LoadLiveArtifact(
     provider: IMetadataProvider,
     artifactId: string,
     options: { VersionNumber?: number; ContextUser?: UserInfo } = {},
 ): Promise<LoadedLiveArtifact> {
+    if (!IsValidUUID(artifactId)) {
+        throw new Error(`Invalid Artifact ID "${artifactId}": expected a UUID.`);
+    }
     const user = options.ContextUser ?? provider.CurrentUser;
     const rv = RunView.FromMetadataProvider(provider);
-    const safeId = EscapeSQLString(artifactId);
 
+    // Load artifact header, lightweight version metadata (without huge Content blobs), and types in one batch (M8)
     const [artifactRes, versionsRes, typesRes] = await rv.RunViews([
         {
             EntityName: 'MJ: Artifacts',
             Fields: ['ID', 'Name', 'Description', 'TypeID', '__mj_UpdatedAt'],
-            ExtraFilter: `ID = '${safeId}'`,
+            ExtraFilter: `ID = '${artifactId}'`,
             MaxRows: 1,
             ResultType: 'simple',
         },
         {
             EntityName: 'MJ: Artifact Versions',
-            Fields: ['ID', 'ArtifactID', 'VersionNumber', 'Name', 'Content', 'Configuration', '__mj_CreatedAt'],
-            ExtraFilter: `ArtifactID = '${safeId}'`,
+            Fields: ['ID', 'ArtifactID', 'VersionNumber', 'Name', 'Configuration', '__mj_CreatedAt'],
+            ExtraFilter: `ArtifactID = '${artifactId}'`,
             OrderBy: 'VersionNumber DESC',
             ResultType: 'simple',
         },
@@ -214,24 +272,39 @@ export async function LoadLiveArtifact(
     const driverClass = matchedType?.DriverClass ?? '';
 
     const versionRows = (versionsRes.Results ?? []) as unknown as Array<
-        Pick<MJArtifactVersionEntity, 'ID' | 'ArtifactID' | 'VersionNumber' | 'Name' | 'Content' | 'Configuration'> & {
+        Pick<MJArtifactVersionEntity, 'ID' | 'ArtifactID' | 'VersionNumber' | 'Name' | 'Configuration'> & {
+            Content?: string | null;
             __mj_CreatedAt?: string | Date;
         }
     >;
-    const versions: LiveArtifactVersionSummary[] = versionRows.map((v) => ({
-        ID: v.ID,
-        ArtifactID: v.ArtifactID,
-        VersionNumber: v.VersionNumber,
-        Name: v.Name ?? `v${v.VersionNumber}`,
-        Content: v.Content ?? '',
-        Configuration: v.Configuration ?? null,
-        CreatedAt: v.__mj_CreatedAt ? String(v.__mj_CreatedAt) : '',
-    }));
+    const versions: LiveArtifactVersionSummary[] = versionRows.map((v) => {
+        const hasInlineContent = typeof v.Content === 'string';
+        return {
+            ID: v.ID,
+            ArtifactID: v.ArtifactID,
+            VersionNumber: v.VersionNumber,
+            Name: v.Name ?? `v${v.VersionNumber}`,
+            Content: hasInlineContent ? v.Content ?? '' : '',
+            ContentLoaded: hasInlineContent,
+            Configuration: v.Configuration ?? null,
+            CreatedAt: v.__mj_CreatedAt ? String(v.__mj_CreatedAt) : '',
+        };
+    });
 
     const activeVersion =
         options.VersionNumber !== undefined
             ? versions.find((v) => v.VersionNumber === options.VersionNumber) ?? versions[0] ?? null
             : versions[0] ?? null;
+
+    // Fetch full Content only for the active version if not already included
+    if (activeVersion && !activeVersion.ContentLoaded && IsValidUUID(activeVersion.ID)) {
+        const loaded = await LoadArtifactVersionContent(provider, activeVersion.ID, user);
+        activeVersion.Content = loaded.Content;
+        activeVersion.ContentLoaded = true;
+        if (loaded.Configuration !== null) {
+            activeVersion.Configuration = loaded.Configuration;
+        }
+    }
 
     const modality = ClassifyArtifactModality(typeName, driverClass, activeVersion?.Content);
     const brandKit = await ResolveBrandKitFromConfiguration(provider, activeVersion?.Configuration ?? null, user);

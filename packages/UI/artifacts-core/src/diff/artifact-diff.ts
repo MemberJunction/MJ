@@ -175,7 +175,32 @@ export function ComputeSlideDeckDiff(
     return entries;
 }
 
-/** Compute cell-level diff between two MJ Sheets workbooks. */
+function normalizeCellMap(
+    cells: Record<string, { Formula?: string | null; Value?: unknown }> | undefined,
+): Map<string, { Formula?: string | null; Value?: unknown }> {
+    const out = new Map<string, { Formula?: string | null; Value?: unknown }>();
+    for (const [addr, spec] of Object.entries(cells ?? {})) {
+        const key = addr.trim().toUpperCase();
+        if (key) {
+            out.set(key, spec);
+        }
+    }
+    return out;
+}
+
+function compareCellAddresses(a: string, b: string): number {
+    const parseParts = (addr: string): { Col: string; Row: number } => {
+        const m = /^([A-Z]+)(\d+)$/.exec(addr);
+        return m ? { Col: m[1], Row: Number(m[2]) } : { Col: addr, Row: 0 };
+    };
+    const pa = parseParts(a);
+    const pb = parseParts(b);
+    if (pa.Row !== pb.Row) return pa.Row - pb.Row;
+    if (pa.Col.length !== pb.Col.length) return pa.Col.length - pb.Col.length;
+    return pa.Col.localeCompare(pb.Col);
+}
+
+/** Compute cell-level diff between two MJ Sheets workbooks (including removed sheets & normalized addresses). */
 export function ComputeWorkbookDiff(
     baseWbInput: string | ArtifactWorkbookModel,
     targetWbInput: string | ArtifactWorkbookModel,
@@ -184,17 +209,17 @@ export function ComputeWorkbookDiff(
     const targetWb = typeof targetWbInput === 'string' ? ParseWorkbookContent(targetWbInput) : targetWbInput;
 
     const baseSheets = new Map(baseWb.Worksheets.map((s) => [s.Name.toLowerCase(), s]));
+    const targetSheetNames = new Set(targetWb.Worksheets.map((s) => s.Name.toLowerCase()));
     const diffs: ArtifactSheetCellDiffEntry[] = [];
 
     for (const targetSheet of targetWb.Worksheets) {
         const baseSheet = baseSheets.get(targetSheet.Name.toLowerCase());
-        const addresses = new Set<string>([
-            ...Object.keys(baseSheet?.Cells ?? {}),
-            ...Object.keys(targetSheet.Cells ?? {}),
-        ]);
-        for (const addr of Array.from(addresses).sort()) {
-            const oldCell = baseSheet?.Cells[addr];
-            const newCell = targetSheet.Cells[addr];
+        const baseCells = normalizeCellMap(baseSheet?.Cells);
+        const targetCells = normalizeCellMap(targetSheet.Cells);
+        const addresses = new Set<string>([...baseCells.keys(), ...targetCells.keys()]);
+        for (const addr of Array.from(addresses).sort(compareCellAddresses)) {
+            const oldCell = baseCells.get(addr);
+            const newCell = targetCells.get(addr);
             const oldText = oldCell?.Formula ?? String(oldCell?.Value ?? '');
             const newText = newCell?.Formula ?? String(newCell?.Value ?? '');
             if (oldText === newText) continue;
@@ -204,6 +229,36 @@ export function ComputeWorkbookDiff(
                 Status: !oldText ? 'added' : !newText ? 'removed' : 'modified',
                 OldValue: oldText,
                 NewValue: newText,
+            });
+        }
+    }
+
+    // Report cells belonging to sheets deleted from baseWb (M14)
+    for (const baseSheet of baseWb.Worksheets) {
+        if (targetSheetNames.has(baseSheet.Name.toLowerCase())) {
+            continue;
+        }
+        const baseCells = normalizeCellMap(baseSheet.Cells);
+        if (baseCells.size === 0) {
+            diffs.push({
+                SheetName: baseSheet.Name,
+                Address: '(sheet)',
+                Status: 'removed',
+                OldValue: baseSheet.Name,
+                NewValue: '',
+            });
+            continue;
+        }
+        for (const addr of Array.from(baseCells.keys()).sort(compareCellAddresses)) {
+            const oldCell = baseCells.get(addr);
+            const oldText = oldCell?.Formula ?? String(oldCell?.Value ?? '');
+            if (!oldText) continue;
+            diffs.push({
+                SheetName: baseSheet.Name,
+                Address: addr,
+                Status: 'removed',
+                OldValue: oldText,
+                NewValue: '',
             });
         }
     }

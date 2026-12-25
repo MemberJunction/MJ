@@ -356,16 +356,63 @@ function normalizeRegionKind(raw: unknown): ArtifactSlideRegionKind {
     }
 }
 
+function splitMarkdownSlideChunks(markdown: string): string[] {
+    const lines = markdown.replace(/\r\n/g, '\n').split('\n');
+    const chunks: string[] = [];
+    let current: string[] = [];
+    let activeFence: { Char: string; Length: number } | null = null;
+    const openFenceRe = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+    const slideBreakRe = /^ {0,3}-{3,}[ \t]*$/;
+
+    for (let i = 0; i < lines.length; i += 1) {
+        const line = lines[i];
+        if (activeFence) {
+            current.push(line);
+            const closeRe = new RegExp(`^ {0,3}${activeFence.Char}{${activeFence.Length},}[ \\t]*$`);
+            if (closeRe.test(line)) {
+                activeFence = null;
+            }
+            continue;
+        }
+        const openMatch = openFenceRe.exec(line);
+        if (openMatch && !(openMatch[1][0] === '`' && openMatch[2].includes('`'))) {
+            activeFence = { Char: openMatch[1][0], Length: openMatch[1].length };
+            current.push(line);
+            continue;
+        }
+        // Split on `---` outside code fences when it is a thematic break (preceded by blank/heading/list/start)
+        // OR immediately followed by a `#` slide heading (compact Marp/Reveal syntax), while still avoiding
+        // CommonMark setext H2 underlines (`Heading\n---\nParagraph`).
+        const prevLine = i > 0 ? lines[i - 1] : '';
+        const nextLine = i + 1 < lines.length ? lines[i + 1] : '';
+        const prevAllowsBreak =
+            i === 0 ||
+            prevLine.trim().length === 0 ||
+            /^ {0,3}(?:#{1,6}\s|[-*+]\s|\d+\.\s|>)/.test(prevLine);
+        const nextStartsSlideHeading = /^ {0,3}#{1,6}\s/.test(nextLine);
+        if (slideBreakRe.test(line) && (prevAllowsBreak || nextStartsSlideHeading)) {
+            const joined = current.join('\n').trim();
+            if (joined.length > 0) {
+                chunks.push(joined);
+            }
+            current = [];
+            continue;
+        }
+        current.push(line);
+    }
+    const tail = current.join('\n').trim();
+    if (tail.length > 0) {
+        chunks.push(tail);
+    }
+    return chunks;
+}
+
 function convertMarkdownToSlideDeck(
     markdown: string,
     fallbackTitle: string,
     brandKitOverride?: ArtifactBrandKitTokens | null,
 ): ArtifactSlideDeckModel {
-    const chunks = markdown
-        .replace(/\r\n/g, '\n')
-        .split(/\n---+\n/g)
-        .map((c) => c.trim())
-        .filter((c) => c.length > 0);
+    const chunks = splitMarkdownSlideChunks(markdown);
 
     const slides: ArtifactSlideModel[] = chunks.map((chunk, idx) => {
         const lines = chunk.split('\n');

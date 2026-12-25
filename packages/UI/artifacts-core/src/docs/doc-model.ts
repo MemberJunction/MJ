@@ -53,10 +53,31 @@ export interface ArtifactDocModel {
 const DIRECTIVE_OPEN_RE = /^:::\s*mj-block(?:\s+(\{.*\}))?\s*$/;
 const DIRECTIVE_CLOSE_RE = /^:::\s*$/;
 const HEADING_RE = /^(#{1,6})\s+(.+?)\s*#*$/;
-const FENCE_RE = /^(`{3,}|~{3,})/;
+const OPEN_FENCE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const WORDS_PER_MINUTE_READING_RATE = 220; // Standard adult prose reading rate for reading-time estimate
 
 const sharedMarkdownEngine = new MarkdownEngine();
+
+function matchFenceLine(
+    line: string,
+    activeFence: { Char: string; Length: number } | null,
+): { Kind: 'open'; Fence: { Char: string; Length: number } } | { Kind: 'close' } | null {
+    if (activeFence) {
+        const closeRe = new RegExp(`^ {0,3}${activeFence.Char}{${activeFence.Length},}[ \\t]*$`);
+        return closeRe.test(line) ? { Kind: 'close' } : null;
+    }
+    const m = OPEN_FENCE_RE.exec(line);
+    if (!m) {
+        return null;
+    }
+    const marker = m[1];
+    const info = m[2];
+    // CommonMark §4.5: backtick fence info strings cannot contain backtick characters
+    if (marker[0] === '`' && info.includes('`')) {
+        return null;
+    }
+    return { Kind: 'open', Fence: { Char: marker[0], Length: marker.length } };
+}
 
 /** Convert heading text into a stable, URL-safe slug matching GFM anchor conventions. */
 export function SlugifyDocHeading(text: string): string {
@@ -80,7 +101,7 @@ export function ParseDocumentDirectives(markdown: string): ArtifactDocSegment[] 
 
     let buffer: string[] = [];
     let bufferStartLine = 1;
-    let inCodeFence: string | null = null;
+    let activeFence: { Char: string; Length: number } | null = null;
     let segmentIndex = 0;
 
     const flushMarkdown = (endLine: number): void => {
@@ -102,20 +123,15 @@ export function ParseDocumentDirectives(markdown: string): ArtifactDocSegment[] 
         const lineNo = i + 1;
         const trimmed = line.trim();
 
-        const fenceMatch = FENCE_RE.exec(trimmed);
-        if (fenceMatch) {
-            const marker = fenceMatch[1];
-            if (inCodeFence === null) {
-                inCodeFence = marker[0];
-            } else if (marker[0] === inCodeFence) {
-                inCodeFence = null;
-            }
+        const fenceAction = matchFenceLine(line, activeFence);
+        if (fenceAction) {
+            activeFence = fenceAction.Kind === 'open' ? fenceAction.Fence : null;
             if (buffer.length === 0) bufferStartLine = lineNo;
             buffer.push(line);
             continue;
         }
 
-        if (inCodeFence !== null) {
+        if (activeFence !== null) {
             if (buffer.length === 0) bufferStartLine = lineNo;
             buffer.push(line);
             continue;
@@ -167,39 +183,56 @@ export function ParseDocumentDirectives(markdown: string): ArtifactDocSegment[] 
     return segments;
 }
 
+/** Allocate a collision-free heading slug and record it in `usedSlugs`. */
+export function AllocateUniqueHeadingSlug(text: string, usedSlugs: Set<string>): string {
+    const baseSlug = SlugifyDocHeading(text);
+    if (!usedSlugs.has(baseSlug)) {
+        usedSlugs.add(baseSlug);
+        return baseSlug;
+    }
+    let suffix = 1;
+    let candidate = `${baseSlug}-${suffix}`;
+    while (usedSlugs.has(candidate)) {
+        suffix += 1;
+        candidate = `${baseSlug}-${suffix}`;
+    }
+    usedSlugs.add(candidate);
+    return candidate;
+}
+
 /** Extract a deduplicated hierarchical heading outline from an MJ Docs markdown string. */
 export function ExtractDocumentOutline(markdown: string): ArtifactDocOutlineItem[] {
     const segments = ParseDocumentDirectives(markdown);
     const items: ArtifactDocOutlineItem[] = [];
-    const slugCounts = new Map<string, number>();
+    const usedSlugs = new Set<string>();
 
     for (const seg of segments) {
         if (seg.Kind !== 'markdown') {
             continue;
         }
         const lines = seg.Markdown.split('\n');
-        let inFence: string | null = null;
+        let activeFence: { Char: string; Length: number } | null = null;
         for (let i = 0; i < lines.length; i += 1) {
-            const trimmed = lines[i].trim();
-            const fenceMatch = FENCE_RE.exec(trimmed);
-            if (fenceMatch) {
-                const ch = fenceMatch[1][0];
-                inFence = inFence === null ? ch : inFence === ch ? null : inFence;
+            const rawLine = lines[i];
+            const fenceAction = matchFenceLine(rawLine, activeFence);
+            if (fenceAction) {
+                activeFence = fenceAction.Kind === 'open' ? fenceAction.Fence : null;
                 continue;
             }
-            if (inFence !== null) {
+            if (activeFence !== null) {
                 continue;
             }
+            if (/^(?: {4}|\t)/.test(rawLine)) {
+                continue;
+            }
+            const trimmed = rawLine.trim();
             const m = HEADING_RE.exec(trimmed);
             if (!m) {
                 continue;
             }
             const level = Math.min(6, Math.max(1, m[1].length)) as 1 | 2 | 3 | 4 | 5 | 6;
             const text = m[2].replace(/\s+#*$/, '').trim();
-            const baseSlug = SlugifyDocHeading(text);
-            const seen = slugCounts.get(baseSlug) ?? 0;
-            slugCounts.set(baseSlug, seen + 1);
-            const slug = seen === 0 ? baseSlug : `${baseSlug}-${seen}`;
+            const slug = AllocateUniqueHeadingSlug(text, usedSlugs);
             items.push({
                 ID: `heading-${items.length + 1}`,
                 Slug: slug,

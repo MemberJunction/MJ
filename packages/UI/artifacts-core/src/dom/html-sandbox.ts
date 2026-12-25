@@ -89,6 +89,124 @@ export function EscapeHtml(raw: string): string {
     .replace(/'/g, '&#39;');
 }
 
+const INLINE_HOST_FORBIDDEN_TAGS: string[] = [
+  ...BASE_FORBIDDEN_TAGS,
+  'form',
+  'input',
+  'button',
+  'textarea',
+  'select',
+  'option',
+  'optgroup',
+  'label',
+  'fieldset',
+  'legend',
+  'datalist',
+  'output',
+  'dialog',
+  'template',
+  'svg',
+  'math',
+];
+
+const INLINE_HOST_FORBIDDEN_ATTRS: string[] = [
+  'style',
+  'id',
+  'name',
+  'srcset',
+  'action',
+  'formaction',
+  'formmethod',
+  'formtarget',
+  'formenctype',
+  'xlink:href',
+  'xmlns',
+];
+
+let cachedInlinePurifier: ReturnType<typeof createDOMPurify> | null = null;
+let cachedInlinePurifierWindow: Window | null = null;
+
+function getConfiguredInlinePurifier(): ReturnType<typeof createDOMPurify> | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  if (cachedInlinePurifier && cachedInlinePurifierWindow === window) {
+    return cachedInlinePurifier;
+  }
+  const instance = createDOMPurify(window);
+  if (!instance.isSupported) {
+    return null;
+  }
+  instance.addHook('uponSanitizeAttribute', (node, data) => {
+    const attrName = (data.attrName || '').toLowerCase();
+    if (!URI_ATTR_NAMES.has(attrName)) {
+      return;
+    }
+    const rawVal = (data.attrValue || '').trim();
+    const normalized = rawVal.replace(/[\s\u0000-\u001f\u007f]+/g, '').toLowerCase();
+
+    // Block remote tracking beacons on inline <img> elements; allow only safe raster data URIs and relative paths
+    if (node.nodeName.toLowerCase() === 'img' && attrName === 'src') {
+      const isSafeInlineImg =
+        normalized.startsWith('/') ||
+        /^data:image\/(?:png|jpe?g|gif|webp);base64,/i.test(normalized);
+      if (!isSafeInlineImg) {
+        data.keepAttr = false;
+      }
+      return;
+    }
+
+    const schemeSep = normalized.indexOf(':');
+    const firstSlash = normalized.indexOf('/');
+    const firstQuery = normalized.indexOf('?');
+    const firstHash = normalized.indexOf('#');
+    const firstNonSchemeDelim = [firstSlash, firstQuery, firstHash]
+      .filter((idx) => idx >= 0)
+      .reduce((min, idx) => Math.min(min, idx), Number.MAX_SAFE_INTEGER);
+    if (schemeSep > 0 && schemeSep < firstNonSchemeDelim) {
+      const scheme = normalized.slice(0, schemeSep);
+      if (scheme !== 'https' && scheme !== 'mailto' && scheme !== 'tel') {
+        data.keepAttr = false;
+      }
+    }
+  });
+  instance.addHook('afterSanitizeAttributes', (node) => {
+    if (node.nodeName.toLowerCase() === 'a' && node.hasAttribute('href')) {
+      const href = (node.getAttribute('href') || '').trim();
+      if (/^https:/i.test(href)) {
+        node.setAttribute('rel', 'noopener noreferrer');
+        node.setAttribute('target', '_blank');
+      }
+    }
+  });
+  cachedInlinePurifier = instance;
+  cachedInlinePurifierWindow = window;
+  return instance;
+}
+
+/**
+ * Strictly sanitizes untrusted Markdown-rendered HTML before injection directly into the host
+ * application DOM (outside an iframe). Blocks UI-overlay attacks (`style`), phishing forms
+ * (`form`/`input`/`button`), DOM clobbering (`id`/`name`), `data-*` attributes, remote image
+ * tracking beacons, and active URI schemes. Fails closed to HTML escaping without a DOM window.
+ */
+export function SanitizeHtmlForInlineHost(rawHtml: string): string {
+  if (!rawHtml) {
+    return '';
+  }
+  const purifier = getConfiguredInlinePurifier();
+  if (!purifier) {
+    return EscapeHtml(rawHtml);
+  }
+  return purifier.sanitize(rawHtml, {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: INLINE_HOST_FORBIDDEN_TAGS,
+    FORBID_ATTR: INLINE_HOST_FORBIDDEN_ATTRS,
+    SANITIZE_NAMED_PROPS: true,
+    ALLOW_DATA_ATTR: false,
+  });
+}
+
 /**
  * Strips dangerous executable, navigation-hijacking, style-injection, SVG animation, and
  * active-URI constructs from untrusted HTML using DOMPurify before rendering or printing inside

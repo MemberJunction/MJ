@@ -5,12 +5,15 @@
  */
 
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { IsValidUUID } from '@memberjunction/global';
 import type {
     ArtifactBrandKitTokens,
     ArtifactEmbedSlotRequest,
 } from '@memberjunction/artifacts-core';
 import {
+    LoadArtifactVersionContent,
     LoadLiveArtifact,
+    ResolveBrandKitFromConfiguration,
     type LiveArtifactVersionSummary,
     type LoadedLiveArtifact,
 } from './artifact-loader.js';
@@ -28,12 +31,35 @@ export interface ArtifactSessionSnapshot {
 }
 
 /**
+ * Compute a deterministic cache key for an embed slot request so duplicated author-supplied
+ * `BlockID` directives with distinct queries/filters never collide (M6).
+ */
+export function ComputeEmbedCacheKey(request: ArtifactEmbedSlotRequest): string {
+    return JSON.stringify({
+        BlockID: request.BlockID,
+        Kind: request.Kind,
+        Mode: request.Mode ?? 'Live',
+        EntityName: request.EntityName ?? null,
+        ViewID: request.ViewID ?? null,
+        ViewName: request.ViewName ?? null,
+        ExtraFilter: request.ExtraFilter ?? null,
+        QueryID: request.QueryID ?? null,
+        QueryName: request.QueryName ?? null,
+        Parameters: request.Parameters ?? null,
+        ArtifactID: request.ArtifactID ?? null,
+        ArtifactVersionID: request.ArtifactVersionID ?? null,
+        MaxRows: request.MaxRows ?? null,
+    });
+}
+
+/**
  * Headless L3 session coordinator managing a single live MJ Artifact view, version switcher,
- * diff comparison version, Brand Kit override, and per-session hydrated embed results.
+ * diff comparison version, Brand Kit override, and per-session deduplicated hydrated embeds.
  */
 export class MJArtifactSessionController {
     private readonly listeners = new Set<() => void>();
     private readonly embedCache = new Map<string, HydratedEmbedResult>();
+    private readonly inFlightEmbeds = new Map<string, Promise<HydratedEmbedResult>>();
     private loadGeneration = 0;
     private destroyed = false;
 
@@ -70,6 +96,7 @@ export class MJArtifactSessionController {
         }
         const gen = ++this.loadGeneration;
         this.embedCache.clear();
+        this.inFlightEmbeds.clear();
         this.emit({
             Status: 'loading',
             ErrorMessage: null,
@@ -109,54 +136,138 @@ export class MJArtifactSessionController {
         }
     }
 
+    /**
+     * Switch active artifact version: bumps loadGeneration to invalidate in-flight embeds (M6),
+     * lazy-loads version Content when needed (M8), and re-resolves Brand Kit from the version's
+     * Configuration snapshot (M7).
+     */
     public SelectVersion(versionNumber: number): void {
         const loaded = this.snapshot.Loaded;
-        if (!loaded) return;
+        if (!loaded || this.destroyed) return;
         const matched = loaded.Versions.find((v) => v.VersionNumber === versionNumber);
         if (!matched) return;
+
+        const gen = ++this.loadGeneration;
         this.embedCache.clear();
+        this.inFlightEmbeds.clear();
         this.emit({
             ActiveVersion: matched,
             HydratedEmbeds: new Map(),
         });
+
+        void this.hydrateVersionDetails(gen, loaded, matched);
     }
 
     public SelectCompareVersion(versionNumber: number | null): void {
         const loaded = this.snapshot.Loaded;
-        if (!loaded) return;
+        if (!loaded || this.destroyed) return;
         const matched = versionNumber !== null
             ? loaded.Versions.find((v) => v.VersionNumber === versionNumber) ?? null
             : null;
         this.emit({ CompareVersion: matched });
+        if (matched && !matched.ContentLoaded && IsValidUUID(matched.ID)) {
+            const gen = this.loadGeneration;
+            void LoadArtifactVersionContent(this.provider, matched.ID, this.contextUser)
+                .then((res) => {
+                    if (this.destroyed || gen !== this.loadGeneration) return;
+                    matched.Content = res.Content;
+                    matched.ContentLoaded = true;
+                    this.emit({ CompareVersion: { ...matched } });
+                })
+                .catch(() => {
+                    // Best-effort lazy compare load
+                });
+        }
     }
 
     public SetDiffMode(enabled: boolean): void {
         this.emit({ DiffMode: enabled });
+        if (enabled) {
+            const cmp = this.snapshot.CompareVersion;
+            if (cmp && !cmp.ContentLoaded && IsValidUUID(cmp.ID)) {
+                this.SelectCompareVersion(cmp.VersionNumber);
+            }
+        }
     }
 
     public SetBrandKitOverride(brandKit: ArtifactBrandKitTokens | null): void {
         this.emit({ BrandKitOverride: brandKit });
     }
 
+    /** Look up a cached hydrated result for `request` using its full request cache key. */
+    public GetHydratedEmbed(request: ArtifactEmbedSlotRequest): HydratedEmbedResult | undefined {
+        return this.embedCache.get(ComputeEmbedCacheKey(request));
+    }
+
     public async HydrateEmbed(request: ArtifactEmbedSlotRequest): Promise<HydratedEmbedResult> {
-        const existing = this.embedCache.get(request.BlockID);
+        const cacheKey = ComputeEmbedCacheKey(request);
+        const existing = this.embedCache.get(cacheKey);
         if (existing) {
             return existing;
         }
-        const gen = this.loadGeneration;
-        const result = await HydrateArtifactEmbedSlot(this.provider, request, this.contextUser);
-        if (!this.destroyed && gen === this.loadGeneration) {
-            this.embedCache.set(request.BlockID, result);
-            this.emit({ HydratedEmbeds: new Map(this.embedCache) });
+        const pending = this.inFlightEmbeds.get(cacheKey);
+        if (pending) {
+            return pending;
         }
-        return result;
+        const gen = this.loadGeneration;
+        const work = HydrateArtifactEmbedSlot(this.provider, request, this.contextUser)
+            .then((result) => {
+                if (!this.destroyed && gen === this.loadGeneration) {
+                    this.embedCache.set(cacheKey, result);
+                    this.emit({ HydratedEmbeds: new Map(this.embedCache) });
+                }
+                return result;
+            })
+            .finally(() => {
+                if (this.inFlightEmbeds.get(cacheKey) === work) {
+                    this.inFlightEmbeds.delete(cacheKey);
+                }
+            });
+        this.inFlightEmbeds.set(cacheKey, work);
+        return work;
     }
 
     public Destroy(): void {
         this.destroyed = true;
         this.loadGeneration += 1;
         this.embedCache.clear();
+        this.inFlightEmbeds.clear();
         this.listeners.clear();
+    }
+
+    private async hydrateVersionDetails(
+        gen: number,
+        loaded: LoadedLiveArtifact,
+        version: LiveArtifactVersionSummary,
+    ): Promise<void> {
+        try {
+            if (!version.ContentLoaded && IsValidUUID(version.ID)) {
+                const fetched = await LoadArtifactVersionContent(this.provider, version.ID, this.contextUser);
+                if (this.destroyed || gen !== this.loadGeneration) return;
+                version.Content = fetched.Content;
+                version.ContentLoaded = true;
+                if (fetched.Configuration !== null) {
+                    version.Configuration = fetched.Configuration;
+                }
+            }
+            const resolvedBrand = await ResolveBrandKitFromConfiguration(
+                this.provider,
+                version.Configuration ?? null,
+                this.contextUser,
+            );
+            if (this.destroyed || gen !== this.loadGeneration) return;
+            const nextLoaded: LoadedLiveArtifact = {
+                ...loaded,
+                ActiveVersion: { ...version },
+                BrandKit: resolvedBrand,
+            };
+            this.emit({
+                Loaded: nextLoaded,
+                ActiveVersion: nextLoaded.ActiveVersion,
+            });
+        } catch {
+            // Preserve currently displayed version on background refresh failure
+        }
     }
 
     private emit(patch: Partial<ArtifactSessionSnapshot>): void {

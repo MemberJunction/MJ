@@ -3,31 +3,38 @@
  *
  * Connects `@memberjunction/artifacts-runtime` (`MJArtifactSessionController` + `HydrateArtifactEmbedSlot`)
  * to L1R `<MJDocViewer />`, `<MJSheetViewer />`, `<MJSlideDeckViewer />`, `<MJWhiteboard />`,
- * `<MJArtifactDiffViewer />`, and `@memberjunction/display-react` `<DataGrid />` so any live
- * MJAPI Doc, Sheet, Slide Deck, or Whiteboard renders natively in React with live `:::mj-block`
- * View/Query hydration, Version switcher, Version Diff, and Brand Kit theming!
+ * `<MJArtifactDiffViewer />`, sandboxed HTML iframe preview, and `@memberjunction/display-react`
+ * `<DataGrid />` so any live MJAPI Doc, Sheet, Slide Deck, HTML artifact, or Whiteboard renders
+ * natively in React with live `:::mj-block` View/Query hydration, Version switcher, Version Diff,
+ * and Brand Kit theming!
  */
 
 import {
     useCallback,
     useEffect,
-    useMemo,
+    useState,
     useSyncExternalStore,
     type CSSProperties,
 } from 'react';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type {
-    ArtifactBrandKitTokens,
-    ArtifactEmbedSlotRequest,
+import {
+    SanitizeMediaUrl,
+    type ArtifactBrandKitTokens,
+    type ArtifactEmbedSlotRequest,
 } from '@memberjunction/artifacts-core';
 import {
+    BuildSandboxedHtmlDocument,
+    SanitizeHtmlForSandboxedFrame,
+} from '@memberjunction/artifacts-core/dom';
+import {
+    ComputeEmbedCacheKey,
     MJArtifactSessionController,
+    type ArtifactSessionSnapshot,
     type HydratedEmbedResult,
 } from '@memberjunction/artifacts-runtime';
 import { DataGrid } from '@memberjunction/display-react';
 import { MJArtifactDiffViewer } from '../components/MJArtifactDiffViewer.js';
 import { MJDocViewer } from '../components/MJDocViewer.js';
-import { MJHtmlEditor } from '../components/MJHtmlEditor.js';
 import { MJSheetViewer } from '../components/MJSheetViewer.js';
 import { MJSlideDeckViewer } from '../components/MJSlideDeckViewer.js';
 import { MJWhiteboard } from '../components/MJWhiteboard.js';
@@ -44,6 +51,19 @@ export interface MJLiveArtifactViewerProps {
     OnEmbedOpenRequested?: (request: ArtifactEmbedSlotRequest) => void;
 }
 
+const IDLE_SNAPSHOT: ArtifactSessionSnapshot = {
+    Status: 'loading',
+    Loaded: null,
+    ActiveVersion: null,
+    CompareVersion: null,
+    DiffMode: false,
+    BrandKitOverride: null,
+    ErrorMessage: null,
+    HydratedEmbeds: new Map(),
+};
+
+const NOOP_UNSUB = () => undefined;
+
 interface LiveEmbedHostProps {
     Session: MJArtifactSessionController;
     Request: ArtifactEmbedSlotRequest;
@@ -59,18 +79,70 @@ function LiveEmbedSlotHost(props: LiveEmbedHostProps) {
         }
     }, [Session, Request, CachedResult]);
 
-    if (Request.Mode === 'Frozen' && Request.FrozenSnapshot?.Rows && Request.FrozenSnapshot.Rows.length > 0) {
+    // Frozen embeds render immediately from FrozenSnapshot (never stuck on "Hydrating...", M26)
+    if (Request.Mode === 'Frozen') {
+        const snap = Request.FrozenSnapshot;
+        const safeImg = SanitizeMediaUrl(snap?.ImageDataUri);
+        if (safeImg) {
+            return (
+                <div className="mj-live-embed-grid">
+                    <img src={safeImg} alt={Request.Title || 'Frozen visual snapshot'} className="mj-art-embed-image" />
+                </div>
+            );
+        }
+        const rows = snap?.Rows ?? [];
+        if (rows.length > 0) {
+            const cols =
+                snap?.Columns && snap.Columns.length > 0
+                    ? snap.Columns
+                    : Object.keys(rows[0]).map((k) => ({ Name: k, DisplayName: k }));
+            return (
+                <div className="mj-live-embed-grid">
+                    <div className="mj-art-table-scroll">
+                        <table className="mj-art-embed-table">
+                            <thead>
+                                <tr>
+                                    {cols.map((c) => (
+                                        <th key={c.Name} scope="col">{c.DisplayName || c.Name}</th>
+                                    ))}
+                                </tr>
+                            </thead>
+                            <tbody>
+                                {rows.map((row, idx) => (
+                                    <tr key={idx}>
+                                        {cols.map((c) => {
+                                            const val = row[c.Name];
+                                            return (
+                                                <td key={c.Name}>
+                                                    {val === null || val === undefined
+                                                        ? ''
+                                                        : typeof val === 'object'
+                                                          ? JSON.stringify(val)
+                                                          : String(val)}
+                                                </td>
+                                            );
+                                        })}
+                                    </tr>
+                                ))}
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            );
+        }
         return (
-            <div className="mj-live-embed-grid">
-                <p className="mj-art-embed-meta">
-                    Frozen snapshot ({Request.FrozenSnapshot.Rows.length} rows)
-                </p>
+            <div className="mj-art-embed-empty" role="status">
+                {snap?.SummaryText || 'Frozen snapshot (0 rows)'}
             </div>
         );
     }
 
     if (!CachedResult) {
-        return <div className="mj-art-embed-placeholder">Hydrating live MJ {Request.Kind}…</div>;
+        return (
+            <div className="mj-art-embed-placeholder" role="status" aria-live="polite">
+                Hydrating live MJ {Request.Kind}…
+            </div>
+        );
     }
 
     if (CachedResult.Kind === 'error') {
@@ -86,6 +158,19 @@ function LiveEmbedSlotHost(props: LiveEmbedHostProps) {
         const childContent = child.ActiveVersion?.Content ?? '';
         if (child.Artifact.Modality === 'whiteboard') {
             return <MJWhiteboard InitialJson={childContent} ReadOnly AriaLabel={child.Artifact.Name} />;
+        }
+        if (child.Artifact.Modality === 'sheet') {
+            return <MJSheetViewer Content={childContent} Title={child.Artifact.Name} ReadOnly />;
+        }
+        if (child.Artifact.Modality === 'slide-deck') {
+            return (
+                <MJSlideDeckViewer
+                    Content={childContent}
+                    Title={child.Artifact.Name}
+                    BrandKit={child.BrandKit}
+                    ShowFilmstrip={false}
+                />
+            );
         }
         return <MJDocViewer Markdown={childContent} Title={child.Artifact.Name} ShowOutline={false} />;
     }
@@ -103,7 +188,7 @@ function LiveEmbedSlotHost(props: LiveEmbedHostProps) {
 
 /**
  * L3R React surface rendering any live `MJ: Artifacts` record from MJAPI with version history,
- * version diff, Brand Kit theme resolution, and live `:::mj-block` hydration.
+ * version diff, Brand Kit theme resolution, sandboxed HTML preview, and live `:::mj-block` hydration.
  */
 export function MJLiveArtifactViewer(props: MJLiveArtifactViewerProps) {
     const {
@@ -118,36 +203,57 @@ export function MJLiveArtifactViewer(props: MJLiveArtifactViewerProps) {
         OnEmbedOpenRequested,
     } = props;
 
-    const session = useMemo(
-        () => new MJArtifactSessionController(Provider, ContextUser),
-        [Provider, ContextUser],
-    );
+    // Session lifecycle strictly scoped to [Provider, ContextUser] so React StrictMode remounts
+    // and ArtifactID/VersionNumber switches never touch a permanently destroyed session (C1).
+    const [session, setSession] = useState<MJArtifactSessionController | null>(null);
 
     useEffect(() => {
-        void session.LoadArtifact(ArtifactID, VersionNumber);
+        const controller = new MJArtifactSessionController(Provider, ContextUser);
+        setSession(controller);
         return () => {
-            session.Destroy();
+            controller.Destroy();
         };
+    }, [Provider, ContextUser]);
+
+    useEffect(() => {
+        if (!session) return;
+        void session.LoadArtifact(ArtifactID, VersionNumber);
     }, [session, ArtifactID, VersionNumber]);
 
     useEffect(() => {
+        if (!session) return;
         session.SetBrandKitOverride(BrandKitOverride ?? null);
     }, [session, BrandKitOverride]);
 
-    const snapshot = useSyncExternalStore(
-        useCallback((listener) => session.Subscribe(listener), [session]),
-        () => session.GetSnapshot(),
-        () => session.GetSnapshot(),
+    const subscribe = useCallback(
+        (listener: () => void) => (session ? session.Subscribe(listener) : NOOP_UNSUB),
+        [session],
+    );
+    const getSnapshot = useCallback(
+        () => (session ? session.GetSnapshot() : IDLE_SNAPSHOT),
+        [session],
     );
 
+    const snapshot = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+
     const renderEmbedSlot = useCallback(
-        (request: ArtifactEmbedSlotRequest) => (
-            <LiveEmbedSlotHost
-                Session={session}
-                Request={request}
-                CachedResult={snapshot.HydratedEmbeds.get(request.BlockID)}
-            />
-        ),
+        (request: ArtifactEmbedSlotRequest) => {
+            if (!session) {
+                return (
+                    <div className="mj-art-embed-placeholder" role="status">
+                        Initializing live MJ {request.Kind}…
+                    </div>
+                );
+            }
+            const cacheKey = ComputeEmbedCacheKey(request);
+            return (
+                <LiveEmbedSlotHost
+                    Session={session}
+                    Request={request}
+                    CachedResult={snapshot.HydratedEmbeds.get(cacheKey)}
+                />
+            );
+        },
         [session, snapshot.HydratedEmbeds],
     );
 
@@ -161,7 +267,7 @@ export function MJLiveArtifactViewer(props: MJLiveArtifactViewerProps) {
             className={ClassName ? `mj-live-artifact ${ClassName}` : 'mj-live-artifact'}
             style={Style}
         >
-            {snapshot.Status === 'loading' ? (
+            {snapshot.Status === 'idle' || snapshot.Status === 'loading' ? (
                 <div className="mj-live-artifact-status" role="status" aria-live="polite">
                     Loading live MJ Artifact…
                 </div>
@@ -183,7 +289,7 @@ export function MJLiveArtifactViewer(props: MJLiveArtifactViewerProps) {
                         </div>
 
                         <div className="mj-live-artifact-controls">
-                            {snapshot.Loaded.Versions.length > 0 ? (
+                            {snapshot.Loaded.Versions.length > 0 && session ? (
                                 <label>
                                     <span className="mj-art-sheet-meta">Version </span>
                                     <select
@@ -201,7 +307,7 @@ export function MJLiveArtifactViewer(props: MJLiveArtifactViewerProps) {
                                 </label>
                             ) : null}
 
-                            {snapshot.Loaded.Versions.length > 1 ? (
+                            {snapshot.Loaded.Versions.length > 1 && session ? (
                                 <button
                                     type="button"
                                     className={`mj-art-btn mj-art-btn--sm${snapshot.DiffMode ? ' mj-art-btn--primary' : ''}`}
@@ -247,13 +353,18 @@ export function MJLiveArtifactViewer(props: MJLiveArtifactViewerProps) {
                         ) : snapshot.Loaded.Artifact.Modality === 'whiteboard' ? (
                             <MJWhiteboard
                                 InitialJson={snapshot.ActiveVersion.Content}
+                                ReadOnly
                                 AriaLabel={snapshot.Loaded.Artifact.Name}
                             />
                         ) : snapshot.Loaded.Artifact.Modality === 'html' ? (
-                            <MJHtmlEditor
-                                Html={snapshot.ActiveVersion.Content}
-                                ReadOnly
-                                AriaLabel={snapshot.Loaded.Artifact.Name}
+                            <iframe
+                                className="mj-live-html-sandbox"
+                                title={snapshot.Loaded.Artifact.Name}
+                                sandbox=""
+                                srcDoc={BuildSandboxedHtmlDocument({
+                                    Title: snapshot.Loaded.Artifact.Name,
+                                    BodyHtml: SanitizeHtmlForSandboxedFrame(snapshot.ActiveVersion.Content),
+                                })}
                             />
                         ) : (
                             <MJDocViewer

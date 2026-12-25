@@ -84,3 +84,12 @@
     max-height: 360px;
     overflow: auto;
 }
+
+.mj-live-html-sandbox {
+    display: block;
+    width: 100%;
+    min-height: 520px;
+    border: 1px solid var(--mj-border-default);
+    border-radius: var(--mj-radius-md);
+    background: var(--mj-bg-surface);
+}

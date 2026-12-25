@@ -19,7 +19,7 @@ import type { ArtifactEmbedDomRenderer } from '@memberjunction/artifacts-core/do
 export interface ArtifactPortalEntry {
     readonly Id: string;
     readonly Container: HTMLElement;
-    readonly Element: ReactNode;
+    readonly Request: ArtifactEmbedSlotRequest;
 }
 
 export type ReactEmbedSlotRenderer = (request: ArtifactEmbedSlotRequest) => ReactNode;
@@ -40,8 +40,7 @@ export function UseArtifactEmbedPortals(renderSlot?: ReactEmbedSlotRenderer): {
     }, []);
 
     const domRenderer = useCallback<ArtifactEmbedDomRenderer>((container, request) => {
-        const fn = renderRef.current;
-        if (!fn) {
+        if (!renderRef.current) {
             return;
         }
         const id = `mj-art-portal-${++counterRef.current}`;
@@ -52,10 +51,11 @@ export function UseArtifactEmbedPortals(renderSlot?: ReactEmbedSlotRenderer): {
         container.textContent = '';
         container.appendChild(portalHost);
 
-        const element = fn(request);
+        // Store only Request (not a stale ReactNode) so portals re-render live whenever
+        // host state such as hydrated embed results changes (H1).
         setEntries((prev) => [
             ...prev.filter((e) => e.Container.isConnected && e.Container.parentElement !== container),
-            { Id: id, Container: portalHost, Element: element },
+            { Id: id, Container: portalHost, Request: request },
         ]);
 
         return () => {
@@ -64,12 +64,14 @@ export function UseArtifactEmbedPortals(renderSlot?: ReactEmbedSlotRenderer): {
     }, []);
 
     const portals =
-        entries.length > 0
+        entries.length > 0 && renderSlot
             ? createElement(
                 Fragment,
                 null,
                 ...entries.map((entry) =>
-                    entry.Container.isConnected ? createPortal(entry.Element, entry.Container, entry.Id) : null,
+                    entry.Container.isConnected
+                        ? createPortal(renderSlot(entry.Request), entry.Container, entry.Id)
+                        : null,
                 ),
             )
             : null;

@@ -3,7 +3,10 @@
  * Preserves `@memberjunction/ng-whiteboard` public TypeScript surface with zero duplicated engine logic.
  */
 
+import { Observable } from 'rxjs';
 import {
+  WhiteboardEventStream,
+  type WhiteboardSubscribable,
   WhiteboardWidgetStateChangedEventArgs as Core_WhiteboardWidgetStateChangedEventArgs,
   WhiteboardState as Core_WhiteboardState,
   WHITEBOARD_FONT_SIZES as Core_WHITEBOARD_FONT_SIZES,
@@ -69,10 +72,75 @@ import {
   type WhiteboardBounds as Core_WhiteboardBounds,
 } from '@memberjunction/whiteboard-core';
 
+function wrapStreamAsObservable<T>(stream: WhiteboardEventStream<T>): Observable<T> & WhiteboardSubscribable<T> {
+  const observable = new Observable<T>((subscriber) => stream.Subscribe((value) => subscriber.next(value)));
+  return Object.assign(observable, {
+    Subscribe: (listener: (value: T) => void) => stream.Subscribe(listener),
+  });
+}
+
+/**
+ * Angular-compatible `WhiteboardState` extending `@memberjunction/whiteboard-core` (L0) with
+ * full RxJS `Observable` event streams (`.pipe()`, `firstValueFrom()`, `Subscription.add()`),
+ * preserving 100% backward compatibility for all `@memberjunction/ng-whiteboard` consumers.
+ */
+export class WhiteboardState extends Core_WhiteboardState {
+  public override readonly Changed$: Observable<Core_WhiteboardChange> & WhiteboardSubscribable<Core_WhiteboardChange> =
+    wrapStreamAsObservable(this.changed);
+  public override readonly ItemAdding$: Observable<Core_WhiteboardItemAddingEventArgs> & WhiteboardSubscribable<Core_WhiteboardItemAddingEventArgs> =
+    wrapStreamAsObservable(this.itemAdding);
+  public override readonly ItemAdded$: Observable<Core_WhiteboardItemAddedEventArgs> & WhiteboardSubscribable<Core_WhiteboardItemAddedEventArgs> =
+    wrapStreamAsObservable(this.itemAdded);
+  public override readonly ItemUpdating$: Observable<Core_WhiteboardItemUpdatingEventArgs> & WhiteboardSubscribable<Core_WhiteboardItemUpdatingEventArgs> =
+    wrapStreamAsObservable(this.itemUpdating);
+  public override readonly ItemUpdated$: Observable<Core_WhiteboardItemUpdatedEventArgs> & WhiteboardSubscribable<Core_WhiteboardItemUpdatedEventArgs> =
+    wrapStreamAsObservable(this.itemUpdated);
+  public override readonly ItemRemoving$: Observable<Core_WhiteboardItemRemovingEventArgs> & WhiteboardSubscribable<Core_WhiteboardItemRemovingEventArgs> =
+    wrapStreamAsObservable(this.itemRemoving);
+  public override readonly ItemRemoved$: Observable<Core_WhiteboardItemRemovedEventArgs> & WhiteboardSubscribable<Core_WhiteboardItemRemovedEventArgs> =
+    wrapStreamAsObservable(this.itemRemoved);
+  public override readonly ContentChanging$: Observable<Core_WhiteboardContentChangingEventArgs> & WhiteboardSubscribable<Core_WhiteboardContentChangingEventArgs> =
+    wrapStreamAsObservable(this.contentChanging);
+  public override readonly ContentChanged$: Observable<Core_WhiteboardContentChangedEventArgs> & WhiteboardSubscribable<Core_WhiteboardContentChangedEventArgs> =
+    wrapStreamAsObservable(this.contentChanged);
+  public override readonly SelectionChanged$: Observable<Core_WhiteboardSelectionChangedEventArgs> & WhiteboardSubscribable<Core_WhiteboardSelectionChangedEventArgs> =
+    wrapStreamAsObservable(this.selectionChanged);
+  public override readonly BoardCleared$: Observable<Core_WhiteboardBoardClearedEventArgs> & WhiteboardSubscribable<Core_WhiteboardBoardClearedEventArgs> =
+    wrapStreamAsObservable(this.boardCleared);
+  public override readonly BoardLoaded$: Observable<Core_WhiteboardBoardLoadedEventArgs> & WhiteboardSubscribable<Core_WhiteboardBoardLoadedEventArgs> =
+    wrapStreamAsObservable(this.boardLoaded);
+  public override readonly PageAdding$: Observable<Core_WhiteboardPageAddingEventArgs> & WhiteboardSubscribable<Core_WhiteboardPageAddingEventArgs> =
+    wrapStreamAsObservable(this.pageAdding);
+  public override readonly PageAdded$: Observable<Core_WhiteboardPageAddedEventArgs> & WhiteboardSubscribable<Core_WhiteboardPageAddedEventArgs> =
+    wrapStreamAsObservable(this.pageAdded);
+  public override readonly PageSwitching$: Observable<Core_WhiteboardPageSwitchingEventArgs> & WhiteboardSubscribable<Core_WhiteboardPageSwitchingEventArgs> =
+    wrapStreamAsObservable(this.pageSwitching);
+  public override readonly PageSwitched$: Observable<Core_WhiteboardPageSwitchedEventArgs> & WhiteboardSubscribable<Core_WhiteboardPageSwitchedEventArgs> =
+    wrapStreamAsObservable(this.pageSwitched);
+  public override readonly PageRenaming$: Observable<Core_WhiteboardPageRenamingEventArgs> & WhiteboardSubscribable<Core_WhiteboardPageRenamingEventArgs> =
+    wrapStreamAsObservable(this.pageRenaming);
+  public override readonly PageRenamed$: Observable<Core_WhiteboardPageRenamedEventArgs> & WhiteboardSubscribable<Core_WhiteboardPageRenamedEventArgs> =
+    wrapStreamAsObservable(this.pageRenamed);
+  public override readonly PageRemoving$: Observable<Core_WhiteboardPageRemovingEventArgs> & WhiteboardSubscribable<Core_WhiteboardPageRemovingEventArgs> =
+    wrapStreamAsObservable(this.pageRemoving);
+  public override readonly PageRemoved$: Observable<Core_WhiteboardPageRemovedEventArgs> & WhiteboardSubscribable<Core_WhiteboardPageRemovedEventArgs> =
+    wrapStreamAsObservable(this.pageRemoved);
+  public override readonly WidgetStateChanged$: Observable<Core_WhiteboardWidgetStateChangedEventArgs> & WhiteboardSubscribable<Core_WhiteboardWidgetStateChangedEventArgs> =
+    wrapStreamAsObservable(this.widgetStateChanged);
+
+  public static override FromJSON(json: string): WhiteboardState {
+    // Validate JSON syntax identically to Core_WhiteboardState.FromJSON before loading
+    JSON.parse(json);
+    const state = new WhiteboardState();
+    if (!state.LoadFromJSON(json)) {
+      throw new Error('WhiteboardState.FromJSON: malformed payload');
+    }
+    return state;
+  }
+}
+
 export const WhiteboardWidgetStateChangedEventArgs = Core_WhiteboardWidgetStateChangedEventArgs;
 export type WhiteboardWidgetStateChangedEventArgs = Core_WhiteboardWidgetStateChangedEventArgs;
-export const WhiteboardState = Core_WhiteboardState;
-export type WhiteboardState = Core_WhiteboardState;
 export const WHITEBOARD_FONT_SIZES = Core_WHITEBOARD_FONT_SIZES;
 export const WHITEBOARD_HEX_COLOR = Core_WHITEBOARD_HEX_COLOR;
 export const IsWhiteboardHexColor = Core_IsWhiteboardHexColor;

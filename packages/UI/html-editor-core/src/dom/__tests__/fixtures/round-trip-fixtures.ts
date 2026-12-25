@@ -1,4 +1,4 @@
-import { HtmlEditorSanitizeProfile } from '../../lib/html-editor.types.js';
+import { HtmlEditorSanitizeProfile } from '../../../types.js';
 
 /**
  * The fidelity corpus.

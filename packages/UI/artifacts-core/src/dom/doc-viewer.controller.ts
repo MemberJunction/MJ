@@ -7,11 +7,13 @@
  */
 
 import {
+    BRAND_KIT_CSS_VAR_KEYS,
     BuildBrandKitCssVariables,
     SanitizeMediaUrl,
     type ArtifactBrandKitTokens,
 } from '../brand/brand-kit-theme.js';
 import {
+    AllocateUniqueHeadingSlug,
     ParseArtifactDoc,
     RenderMarkdownProseToHtml,
     type ArtifactDocModel,
@@ -23,7 +25,9 @@ import {
     BeforeHeadingNavigateEventArgs,
 } from '../events.js';
 import { MountArtifactEmbedSlot, type ArtifactEmbedDomRenderer } from './embed-fallback.js';
-import { SanitizeHtmlForSandboxedFrame } from './html-sandbox.js';
+import { SanitizeHtmlForInlineHost } from './html-sandbox.js';
+
+let nextDocViewerInstanceId = 0;
 
 export interface MJDocViewerControllerOptions {
     Markdown?: string;
@@ -46,13 +50,18 @@ export class MJDocViewerController {
     private rootEl: HTMLDivElement | null = null;
     private options: MJDocViewerControllerOptions;
     private model: ArtifactDocModel;
+    private renderedOutline: ArtifactDocOutlineItem[] = [];
     private activeHeadingSlug: string | null = null;
+    private lastRenderKey = '';
+    private readonly instanceId = ++nextDocViewerInstanceId;
     private embedCleanups: Array<() => void> = [];
     private destroyed = false;
 
     constructor(options: MJDocViewerControllerOptions = {}) {
         this.options = { ...options };
         this.model = ParseArtifactDoc(options.Markdown ?? '', options.Title ?? 'Untitled Document');
+        this.renderedOutline = this.model.Outline;
+        this.lastRenderKey = this.computeRenderKey();
     }
 
     public get Model(): ArtifactDocModel {
@@ -92,8 +101,17 @@ export class MJDocViewerController {
         if (this.destroyed) {
             return;
         }
+        const prevRenderer = this.options.OnRenderEmbedSlot;
         this.options = { ...this.options, ...nextOptions };
+        const nextKey = this.computeRenderKey();
+        const rendererChanged = nextOptions.OnRenderEmbedSlot !== undefined && nextOptions.OnRenderEmbedSlot !== prevRenderer;
+
+        if (nextKey === this.lastRenderKey && !rendererChanged) {
+            return;
+        }
+        this.lastRenderKey = nextKey;
         this.model = ParseArtifactDoc(this.options.Markdown ?? '', this.options.Title ?? 'Untitled Document');
+        this.renderedOutline = this.model.Outline;
         if (this.rootEl) {
             this.rootEl.setAttribute('aria-label', this.options.AriaLabel ?? this.model.Title);
             this.render();
@@ -101,7 +119,7 @@ export class MJDocViewerController {
     }
 
     public NavigateToHeading(slug: string): boolean {
-        const item = this.model.Outline.find((h) => h.Slug === slug);
+        const item = this.renderedOutline.find((h) => h.Slug === slug) ?? this.model.Outline.find((h) => h.Slug === slug);
         if (!item) {
             return false;
         }
@@ -135,7 +153,10 @@ export class MJDocViewerController {
         const doc = root.ownerDocument;
         root.textContent = '';
 
-        // Apply Brand Kit CSS custom properties
+        // Clear stale Brand Kit CSS custom properties before applying next kit (M17)
+        for (const key of BRAND_KIT_CSS_VAR_KEYS) {
+            root.style.removeProperty(key);
+        }
         const cssVars = BuildBrandKitCssVariables(this.options.BrandKit);
         for (const [k, v] of Object.entries(cssVars)) {
             root.style.setProperty(k, v);
@@ -148,31 +169,36 @@ export class MJDocViewerController {
         const shell = doc.createElement('div');
         shell.className = 'mj-art-doc-shell';
 
-        const showOutline = this.options.ShowOutline !== false && this.model.Outline.length > 0;
-        if (showOutline) {
-            shell.appendChild(this.buildOutlineSidebar(doc, this.model.Outline));
-        }
-
         const article = doc.createElement('article');
         article.className = 'mj-art-doc-body';
 
-        let headingCursor = 0;
+        // Derive heading slugs directly from rendered DOM headings so outline clicks ALWAYS land on
+        // the exact right heading even with setext headings, blockquotes, or indented code (M10)
+        const usedSlugs = new Set<string>();
+        const renderedOutline: ArtifactDocOutlineItem[] = [];
+
         for (const segment of this.model.Segments) {
             if (segment.Kind === 'markdown') {
                 const rawHtml = RenderMarkdownProseToHtml(segment.Markdown);
-                const cleanHtml = SanitizeHtmlForSandboxedFrame(rawHtml);
+                const cleanHtml = SanitizeHtmlForInlineHost(rawHtml);
                 const wrapper = doc.createElement('div');
                 wrapper.className = 'mj-art-doc-prose';
                 wrapper.innerHTML = cleanHtml;
-                // Tag rendered headings with deterministic slugs matching the L0 outline
                 const headings = wrapper.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6');
                 headings.forEach((hEl) => {
-                    const outlineItem = this.model.Outline[headingCursor];
-                    if (outlineItem) {
-                        hEl.setAttribute('data-doc-heading-slug', outlineItem.Slug);
-                        hEl.id = `mj-doc-${outlineItem.Slug}`;
-                        headingCursor += 1;
-                    }
+                    const text = (hEl.textContent ?? '').trim();
+                    if (!text) return;
+                    const level = Math.min(6, Math.max(1, Number(hEl.tagName.slice(1)) || 2)) as 1 | 2 | 3 | 4 | 5 | 6;
+                    const slug = AllocateUniqueHeadingSlug(text, usedSlugs);
+                    hEl.setAttribute('data-doc-heading-slug', slug);
+                    hEl.id = `mj-doc-${this.instanceId}-${slug}`;
+                    renderedOutline.push({
+                        ID: `heading-${renderedOutline.length + 1}`,
+                        Slug: slug,
+                        Level: level,
+                        Text: text,
+                        LineNumber: segment.StartLine,
+                    });
                 });
                 article.appendChild(wrapper);
             } else {
@@ -184,6 +210,12 @@ export class MJDocViewerController {
                 });
                 this.embedCleanups.push(cleanup);
             }
+        }
+
+        this.renderedOutline = renderedOutline;
+        const showOutline = this.options.ShowOutline !== false && renderedOutline.length > 0;
+        if (showOutline) {
+            shell.appendChild(this.buildOutlineSidebar(doc, renderedOutline));
         }
 
         if (this.options.BrandKit?.LegalFooterText) {
@@ -254,8 +286,12 @@ export class MJDocViewerController {
             li.className = `mj-art-outline-item mj-art-outline-level-${item.Level}`;
             const btn = doc.createElement('button');
             btn.type = 'button';
-            btn.className = `mj-art-outline-btn${this.activeHeadingSlug === item.Slug ? ' is-active' : ''}`;
+            const isActive = this.activeHeadingSlug === item.Slug;
+            btn.className = `mj-art-outline-btn${isActive ? ' is-active' : ''}`;
             btn.setAttribute('data-outline-slug', item.Slug);
+            if (isActive) {
+                btn.setAttribute('aria-current', 'location');
+            }
             btn.textContent = item.Text;
             btn.addEventListener('click', () => {
                 this.NavigateToHeading(item.Slug);
@@ -268,13 +304,30 @@ export class MJDocViewerController {
         return nav;
     }
 
+    private computeRenderKey(): string {
+        return JSON.stringify({
+            Markdown: this.options.Markdown ?? '',
+            Title: this.options.Title ?? '',
+            ShowOutline: this.options.ShowOutline ?? true,
+            ShowHeader: this.options.ShowHeader ?? true,
+            AriaLabel: this.options.AriaLabel ?? '',
+            BrandKit: this.options.BrandKit ?? null,
+        });
+    }
+
     private syncActiveOutlineButton(): void {
         if (!this.rootEl) {
             return;
         }
         const btns = this.rootEl.querySelectorAll<HTMLButtonElement>('.mj-art-outline-btn');
         btns.forEach((btn) => {
-            btn.classList.toggle('is-active', btn.getAttribute('data-outline-slug') === this.activeHeadingSlug);
+            const active = btn.getAttribute('data-outline-slug') === this.activeHeadingSlug;
+            btn.classList.toggle('is-active', active);
+            if (active) {
+                btn.setAttribute('aria-current', 'location');
+            } else {
+                btn.removeAttribute('aria-current');
+            }
         });
     }
 

@@ -19737,18 +19737,6 @@ importers:
       '@memberjunction/artifacts-core':
         specifier: 6.3.0-edge.7
         version: link:../artifacts-core
-      '@memberjunction/artifacts-runtime':
-        specifier: 6.3.0-edge.7
-        version: link:../artifacts-runtime
-      '@memberjunction/core':
-        specifier: 6.3.0-edge.7
-        version: link:../../MJCore
-      '@memberjunction/display-core':
-        specifier: 6.3.0-edge.7
-        version: link:../display-core
-      '@memberjunction/display-react':
-        specifier: 6.3.0-edge.7
-        version: link:../display-react
       '@memberjunction/html-editor-core':
         specifier: 6.3.0-edge.7
         version: link:../html-editor-core
@@ -19756,6 +19744,15 @@ importers:
         specifier: 6.3.0-edge.7
         version: link:../whiteboard-core
     devDependencies:
+      '@memberjunction/artifacts-runtime':
+        specifier: 6.3.0-edge.7
+        version: link:../artifacts-runtime
+      '@memberjunction/core':
+        specifier: 6.3.0-edge.7
+        version: link:../../MJCore
+      '@memberjunction/display-react':
+        specifier: 6.3.0-edge.7
+        version: link:../display-react
       '@testing-library/react':
         specifier: ^16.3.3
         version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.2.3(@types/react@19.2.13))(@types/react@19.2.13)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)

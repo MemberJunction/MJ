@@ -30,11 +30,10 @@ export function MountArtifactEmbedSlot(
     },
 ): ArtifactEmbedCleanupFn {
     const doc = parent.ownerDocument;
-    const card = doc.createElement('section');
+    const card = doc.createElement('div');
     card.className = 'mj-art-embed';
     card.setAttribute('data-mj-embed-kind', request.Kind);
     card.setAttribute('data-mj-embed-block-id', request.BlockID);
-    card.setAttribute('aria-label', request.Title || `Embedded ${request.Kind}`);
 
     const header = doc.createElement('div');
     header.className = 'mj-art-embed-header';
@@ -84,12 +83,22 @@ export function MountArtifactEmbedSlot(
     parent.appendChild(card);
 
     if (options.HostRenderer) {
-        const cleanup = options.HostRenderer(body, request);
-        return () => {
-            if (typeof cleanup === 'function') {
-                cleanup();
-            }
-        };
+        try {
+            const cleanup = options.HostRenderer(body, request);
+            return () => {
+                if (typeof cleanup === 'function') {
+                    cleanup();
+                }
+            };
+        } catch (err) {
+            body.textContent = '';
+            const alert = doc.createElement('div');
+            alert.className = 'mj-art-embed-empty';
+            alert.setAttribute('role', 'alert');
+            alert.textContent = `Embedded block failed to render: ${err instanceof Error ? err.message : String(err)}`;
+            body.appendChild(alert);
+            return () => undefined;
+        }
     }
 
     renderFrozenFallback(body, request);

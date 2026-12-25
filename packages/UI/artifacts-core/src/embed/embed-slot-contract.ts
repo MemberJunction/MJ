@@ -117,11 +117,63 @@ export function NormalizeArtifactEmbedSlotRequest(
             raw['Parameters'] && typeof raw['Parameters'] === 'object' && !Array.isArray(raw['Parameters'])
                 ? (raw['Parameters'] as Record<string, unknown>)
                 : undefined,
-        FrozenSnapshot:
-            raw['FrozenSnapshot'] && typeof raw['FrozenSnapshot'] === 'object' && !Array.isArray(raw['FrozenSnapshot'])
-                ? (raw['FrozenSnapshot'] as ArtifactEmbedFrozenSnapshot)
-                : null,
+        FrozenSnapshot: normalizeFrozenSnapshot(raw['FrozenSnapshot']),
         InlineContentJSON: asNonEmptyString(raw['InlineContentJSON']) ?? null,
+    };
+}
+
+function normalizeFrozenSnapshot(raw: unknown): ArtifactEmbedFrozenSnapshot | null {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return null;
+    }
+    const obj = raw as Record<string, unknown>;
+    const rawCols = Array.isArray(obj['Columns']) ? obj['Columns'] : undefined;
+    const columns: ArtifactEmbedColumn[] | undefined = rawCols
+        ? rawCols
+            .filter((c): c is Record<string, unknown> => Boolean(c && typeof c === 'object' && !Array.isArray(c)))
+            .map((c) => ({
+                Name: typeof c['Name'] === 'string' ? c['Name'] : '',
+                DisplayName:
+                    typeof c['DisplayName'] === 'string'
+                        ? c['DisplayName']
+                        : typeof c['Name'] === 'string'
+                          ? c['Name']
+                          : '',
+                Type: typeof c['Type'] === 'string' ? c['Type'] : undefined,
+            }))
+            .filter((c) => c.Name.length > 0)
+        : undefined;
+
+    const rawRows = Array.isArray(obj['Rows']) ? obj['Rows'] : undefined;
+    const rows: ArtifactEmbedRow[] | undefined = rawRows
+        ? rawRows
+            .filter((r): r is Record<string, unknown> => Boolean(r && typeof r === 'object' && !Array.isArray(r)))
+            .map((r) => {
+                const row: ArtifactEmbedRow = {};
+                for (const [k, v] of Object.entries(r)) {
+                    if (
+                        v === null ||
+                        v === undefined ||
+                        typeof v === 'string' ||
+                        typeof v === 'number' ||
+                        typeof v === 'boolean' ||
+                        Array.isArray(v) ||
+                        typeof v === 'object'
+                    ) {
+                        row[k] = v as ArtifactEmbedRow[string];
+                    }
+                }
+                return row;
+            })
+        : undefined;
+
+    return {
+        CapturedAt: typeof obj['CapturedAt'] === 'string' ? obj['CapturedAt'] : undefined,
+        Columns: columns,
+        Rows: rows,
+        TotalRowCount: typeof obj['TotalRowCount'] === 'number' && Number.isFinite(obj['TotalRowCount']) ? obj['TotalRowCount'] : undefined,
+        ImageDataUri: typeof obj['ImageDataUri'] === 'string' ? obj['ImageDataUri'] : undefined,
+        SummaryText: typeof obj['SummaryText'] === 'string' ? obj['SummaryText'] : undefined,
     };
 }
 

@@ -95,4 +95,89 @@ describe('@memberjunction/whiteboard-core L0 geometry + L1 controller', () => {
         }
         document.documentElement.removeAttribute('data-theme');
     });
+
+    it('emits valid round-trippable JSON in OnStateChange (H6) and preserves user edits across unrelated Update calls (H7)', () => {
+        host = document.createElement('div');
+        document.body.appendChild(host);
+
+        const seedState = new WhiteboardState();
+        seedState.AddItem({ Kind: 'sticky', X: 10, Y: 10, Text: 'Seed Note', Tint: 'amber' }, 'agent');
+        const initialJson = seedState.ToJSON();
+
+        let lastJson = '';
+        controller = new MJWhiteboardController({
+            InitialJson: initialJson,
+            OnStateChange: (_ch, json) => {
+                lastJson = json;
+            },
+        });
+        controller.Mount(host);
+
+        controller.State.AddItem({ Kind: 'sticky', X: 120, Y: 40, Text: 'User Edit', Tint: 'blue' }, 'user');
+        expect(lastJson.length).toBeGreaterThan(0);
+
+        // Round-trip emitted JSON into a brand-new WhiteboardState (H6: must NOT be double-encoded!)
+        const reopened = new WhiteboardState();
+        expect(reopened.LoadFromJSON(lastJson)).toBe(true);
+        expect(reopened.Items.length).toBe(2);
+
+        // Unrelated Update (e.g. ReadOnly or AriaLabel with same InitialJson) must NOT revert user edits (H7)
+        controller.Update({ InitialJson: initialJson, AriaLabel: 'Updated Label', ReadOnly: true });
+        expect(controller.State.Items.length).toBe(2);
+    });
+
+    it('enforces ItemProtection & ToolRoster (M3), preserves widget iframes (M20), marks ink selectable (M22), and isolates subscriber errors (M18)', () => {
+        host = document.createElement('div');
+        document.body.appendChild(host);
+
+        const state = new WhiteboardState();
+        let secondSubscriberCalls = 0;
+        state.Changed$.Subscribe(() => {
+            throw new Error('boom listener');
+        });
+        state.Changed$.Subscribe(() => {
+            secondSubscriberCalls++;
+        });
+
+        controller = new MJWhiteboardController({
+            State: state,
+            ItemProtection: [{ Kind: 'html', Author: 'agent', Allow: ['move'] }],
+            ToolRoster: ['select', 'sticky'],
+        });
+        controller.Mount(host);
+
+        // Tool roster excludes pen/rect/text buttons
+        expect(host.querySelector('[data-wb-tool="sticky"]')).not.toBeNull();
+        expect(host.querySelector('[data-wb-tool="pen"]')).toBeNull();
+
+        // Add protected agent HTML widget and ink stroke
+        const widget = state.AddItem(
+            { Kind: 'html', X: 40, Y: 40, W: 260, H: 180, Title: 'KPI Widget', Html: '<p>Live</p>' },
+            'agent',
+        );
+        expect(widget).not.toBeNull();
+        expect(secondSubscriberCalls).toBe(1); // M18: second subscriber ran despite first throwing!
+
+        const iframeBefore = host.querySelector('iframe.mj-wb-widget-frame');
+        expect(iframeBefore).not.toBeNull();
+
+        // Selecting protected widget disables Delete button and blocks Delete key (M3)
+        state.Select(widget!.ID);
+        const deleteBtn = host.querySelector<HTMLButtonElement>('[data-testid="wb-delete"]');
+        expect(deleteBtn?.disabled).toBe(true);
+        host.querySelector('.mj-wb')?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+        expect(state.GetItem(widget!.ID)).not.toBeNull();
+
+        // Unrelated selection/render preserves exact same iframe node (M20)
+        const iframeAfter = host.querySelector('iframe.mj-wb-widget-frame');
+        expect(iframeAfter).toBe(iframeBefore);
+
+        // Ink stroke has mj-wb-svg-interactive class so users can select and delete it (M22)
+        const ink = state.AddItem(
+            { Kind: 'ink', Points: [{ X: 0, Y: 0 }, { X: 50, Y: 50 }], Color: '#cbd5e1', StrokeWidth: 3 },
+            'user',
+        );
+        const inkPath = host.querySelector(`path[data-wb-item-id="${ink!.ID}"]`);
+        expect(inkPath?.getAttribute('class')).toContain('mj-wb-svg-interactive');
+    });
 });

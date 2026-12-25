@@ -57,7 +57,21 @@ const SAFE_COLOR_RE =
     /^(?:#[0-9a-fA-F]{3,8}|var\(--mj-[a-zA-Z0-9-]+(?:,\s*#[0-9a-fA-F]{3,8})?\)|(?:rgb|hsl)a?\([0-9.,\s%/+-]+\)|transparent|currentColor)$/;
 const SAFE_FONT_RE = /^[a-zA-Z0-9\s,'"-]{1,120}$/;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=]+$/i;
-const SAFE_HTTP_URL_RE = /^https?:\/\/[^\s"'<>]+$/i;
+const SAFE_HTTP_URL_RE = /^https:\/\/[^\s"'<>]+$/i;
+const SAFE_RELATIVE_URL_RE = /^\/[^\s"'<>]*$/;
+
+/** All CSS custom properties managed by {@link BuildBrandKitCssVariables}. */
+export const BRAND_KIT_CSS_VAR_KEYS: readonly string[] = Object.freeze([
+    '--mj-art-brand-primary',
+    '--mj-art-brand-accent',
+    '--mj-art-brand-bg',
+    '--mj-art-brand-surface',
+    '--mj-art-brand-text',
+    '--mj-art-brand-muted',
+    '--mj-art-heading-font',
+    '--mj-art-body-font',
+    '--mj-art-card-radius',
+]);
 
 /** Canonical L0 slide deck theme presets (defaulting to `--mj-*` tokens for theme-adaptive mode). */
 export const ARTIFACT_SLIDE_THEME_PRESETS: ReadonlyArray<ArtifactSlideThemeSpec> = [
@@ -139,7 +153,7 @@ export function SanitizeCssFont(raw: string | null | undefined, fallback = 'var(
     return SAFE_FONT_RE.test(trimmed) ? trimmed : fallback;
 }
 
-/** Validates a safe raster data URI or http(s) URL for images and Brand Kit logos. */
+/** Validates a safe raster data URI, relative path, or https URL for images and Brand Kit logos. */
 export function SanitizeMediaUrl(raw: string | null | undefined): string | null {
     if (typeof raw !== 'string') {
         return null;
@@ -148,7 +162,7 @@ export function SanitizeMediaUrl(raw: string | null | undefined): string | null 
     if (!trimmed) {
         return null;
     }
-    if (SAFE_DATA_IMAGE_RE.test(trimmed) || SAFE_HTTP_URL_RE.test(trimmed)) {
+    if (SAFE_DATA_IMAGE_RE.test(trimmed) || SAFE_HTTP_URL_RE.test(trimmed) || SAFE_RELATIVE_URL_RE.test(trimmed)) {
         return trimmed;
     }
     return null;

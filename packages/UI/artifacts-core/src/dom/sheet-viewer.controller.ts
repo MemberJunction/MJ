@@ -21,8 +21,11 @@ import {
     ParseWorkbookContent,
     type ArtifactWorkbookModel,
     type ArtifactWorksheetModel,
+    type WorksheetGridProjection,
 } from '../sheets/sheet-model.js';
 import { MountArtifactEmbedSlot, type ArtifactEmbedDomRenderer } from './embed-fallback.js';
+
+let nextSheetViewerInstanceId = 0;
 
 export interface MJSheetViewerControllerOptions {
     Content?: string | Partial<ArtifactWorkbookModel>;
@@ -48,6 +51,10 @@ export class MJSheetViewerController {
     private options: MJSheetViewerControllerOptions;
     private workbook: ArtifactWorkbookModel;
     private activeSheetId: string;
+    private lastIncomingActiveSheetId: string | undefined;
+    private lastContentKey = '';
+    private lastOptionsKey = '';
+    private readonly instanceId = ++nextSheetViewerInstanceId;
     private selectedAddress = 'A1';
     private embedCleanups: Array<() => void> = [];
     private destroyed = false;
@@ -57,7 +64,10 @@ export class MJSheetViewerController {
         this.workbook = EvaluateWorkbookFormulas(
             ParseWorkbookContent(options.Content ?? '', options.Title ?? 'Untitled Workbook'),
         );
+        this.lastIncomingActiveSheetId = options.ActiveSheetID;
         this.activeSheetId = options.ActiveSheetID ?? this.workbook.ActiveSheetID;
+        this.lastContentKey = serializeSheetContentKey(options.Content);
+        this.lastOptionsKey = this.computeOptionsKey();
     }
 
     public get Workbook(): ArtifactWorkbookModel {
@@ -105,23 +115,51 @@ export class MJSheetViewerController {
         if (this.destroyed) {
             return;
         }
-        const contentChanged = nextOptions.Content !== undefined && nextOptions.Content !== this.options.Content;
+        const prevRenderer = this.options.OnRenderEmbedSlot;
         this.options = { ...this.options, ...nextOptions };
 
+        const nextContentKey =
+            nextOptions.Content !== undefined ? serializeSheetContentKey(nextOptions.Content) : this.lastContentKey;
+        const contentChanged = nextContentKey !== this.lastContentKey;
+        const activeSheetPropChanged =
+            nextOptions.ActiveSheetID !== undefined && nextOptions.ActiveSheetID !== this.lastIncomingActiveSheetId;
+        const nextOptionsKey = this.computeOptionsKey();
+        const optionsChanged = nextOptionsKey !== this.lastOptionsKey;
+        const rendererChanged = nextOptions.OnRenderEmbedSlot !== undefined && nextOptions.OnRenderEmbedSlot !== prevRenderer;
+
+        if (!contentChanged && !activeSheetPropChanged && !optionsChanged && !rendererChanged) {
+            return;
+        }
+
         if (contentChanged) {
+            this.lastContentKey = nextContentKey;
             this.workbook = EvaluateWorkbookFormulas(
                 ParseWorkbookContent(this.options.Content ?? '', this.options.Title ?? 'Untitled Workbook'),
             );
             this.activeSheetId = nextOptions.ActiveSheetID ?? this.workbook.ActiveSheetID;
             this.selectedAddress = 'A1';
-        } else if (nextOptions.ActiveSheetID && nextOptions.ActiveSheetID !== this.activeSheetId) {
-            this.activeSheetId = nextOptions.ActiveSheetID;
         }
+        if (activeSheetPropChanged) {
+            this.lastIncomingActiveSheetId = nextOptions.ActiveSheetID;
+            if (nextOptions.ActiveSheetID && nextOptions.ActiveSheetID !== this.activeSheetId) {
+                this.activeSheetId = nextOptions.ActiveSheetID;
+                this.selectedAddress = 'A1';
+            }
+        }
+        this.lastOptionsKey = nextOptionsKey;
 
         if (this.rootEl) {
             this.rootEl.setAttribute('aria-label', this.options.AriaLabel ?? this.workbook.Title);
             this.render();
         }
+    }
+
+    private computeOptionsKey(): string {
+        return JSON.stringify({
+            Title: this.options.Title ?? '',
+            ReadOnly: Boolean(this.options.ReadOnly),
+            AriaLabel: this.options.AriaLabel ?? '',
+        });
     }
 
     public SelectSheet(sheetId: string): boolean {
@@ -180,13 +218,24 @@ export class MJSheetViewerController {
         );
     }
 
-    private render(): void {
+    private render(restoreFocus?: 'cell' | 'formula'): void {
         const root = this.rootEl;
         if (!root) {
             return;
         }
-        this.cleanupEmbeds();
         const doc = root.ownerDocument;
+        const activeEl = doc.activeElement as HTMLElement | null;
+        const inferredFocus: 'cell' | 'formula' | null =
+            restoreFocus ??
+            (activeEl && root.contains(activeEl)
+                ? activeEl.classList.contains('mj-art-formula-input')
+                    ? 'formula'
+                    : activeEl.hasAttribute('data-cell-address')
+                      ? 'cell'
+                      : null
+                : null);
+
+        this.cleanupEmbeds();
         root.textContent = '';
 
         const sheet = this.getActiveSheet();
@@ -208,7 +257,7 @@ export class MJSheetViewerController {
 
         const fxLabel = doc.createElement('label');
         fxLabel.className = 'mj-art-formula-fx';
-        const inputId = `mj-sheet-fx-${sheet.SheetID}`;
+        const inputId = `mj-sheet-fx-${this.instanceId}-${sheet.SheetID}`;
         fxLabel.htmlFor = inputId;
         fxLabel.textContent = 'fx';
 
@@ -276,6 +325,7 @@ export class MJSheetViewerController {
                 const isSelected = cell.Address === this.selectedAddress;
                 td.className = `mj-art-sheet-cell${cell.IsNumeric ? ' is-numeric' : ''}${cell.ErrorMessage ? ' is-error' : ''}${isSelected ? ' is-selected' : ''}${cell.Style?.Bold ? ' is-bold' : ''}${cell.Style?.Italic ? ' is-italic' : ''}`;
                 td.setAttribute('data-cell-address', cell.Address);
+                td.setAttribute('aria-selected', isSelected ? 'true' : 'false');
                 td.tabIndex = isSelected ? 0 : -1;
                 if (cell.ColSpan > 1) td.colSpan = cell.ColSpan;
                 if (cell.RowSpan > 1) td.rowSpan = cell.RowSpan;
@@ -290,11 +340,11 @@ export class MJSheetViewerController {
                 td.addEventListener('click', () => {
                     if (this.selectedAddress !== cell.Address) {
                         this.selectedAddress = cell.Address;
-                        this.render();
+                        this.render('cell');
                     }
                 });
                 td.addEventListener('keydown', (event) => {
-                    this.handleCellKeydown(event, cell.Address, projection.RowCount, projection.ColCount);
+                    this.handleCellKeydown(event, cell.Address, projection);
                 });
                 tr.appendChild(td);
             }
@@ -332,7 +382,7 @@ export class MJSheetViewerController {
         for (const ws of this.workbook.Worksheets) {
             const tab = doc.createElement('button');
             tab.type = 'button';
-            tab.role = 'tab';
+            tab.setAttribute('role', 'tab');
             tab.className = 'mj-art-sheet-tab';
             tab.setAttribute('aria-selected', ws.SheetID === sheet.SheetID ? 'true' : 'false');
             tab.textContent = ws.Name;
@@ -346,36 +396,61 @@ export class MJSheetViewerController {
 
         tabsFooter.append(tablist, meta);
         root.appendChild(tabsFooter);
+
+        if (inferredFocus === 'cell') {
+            root.querySelector<HTMLElement>(`[data-cell-address="${this.selectedAddress}"]`)?.focus();
+        } else if (inferredFocus === 'formula') {
+            fxInput.focus();
+        }
     }
 
-    private handleCellKeydown(event: KeyboardEvent, address: string, rowCount: number, colCount: number): void {
+    private handleCellKeydown(event: KeyboardEvent, address: string, projection: WorksheetGridProjection): void {
         const parsed = ParseCellAddress(address);
         if (!parsed) return;
-        let nextRow = parsed.RowNumber;
-        let nextCol = parsed.ColIndex;
+        const currentCell = projection.Rows[parsed.RowNumber - 1]?.Cells[parsed.ColIndex];
+        let dRow = 0;
+        let dCol = 0;
 
         switch (event.key) {
             case 'ArrowUp':
-                nextRow = Math.max(1, parsed.RowNumber - 1);
+                dRow = -1;
                 break;
             case 'ArrowDown':
-                nextRow = Math.min(rowCount, parsed.RowNumber + 1);
+                dRow = currentCell?.RowSpan ?? 1;
                 break;
             case 'ArrowLeft':
-                nextCol = Math.max(0, parsed.ColIndex - 1);
+                dCol = -1;
                 break;
             case 'ArrowRight':
-                nextCol = Math.min(colCount - 1, parsed.ColIndex + 1);
+                dCol = currentCell?.ColSpan ?? 1;
                 break;
             default:
                 return;
         }
         event.preventDefault();
-        const nextAddr = FormatCellAddress(nextCol, nextRow);
-        if (nextAddr !== this.selectedAddress) {
-            this.selectedAddress = nextAddr;
-            this.render();
-            this.rootEl?.querySelector<HTMLElement>(`[data-cell-address="${nextAddr}"]`)?.focus();
+
+        // Walk in the requested direction until landing on a visible (non-merge-covered) cell (M15)
+        let row = Math.max(1, Math.min(projection.RowCount, parsed.RowNumber + dRow));
+        let col = Math.max(0, Math.min(projection.ColCount - 1, parsed.ColIndex + dCol));
+        const stepR = dRow === 0 ? 0 : dRow > 0 ? 1 : -1;
+        const stepC = dCol === 0 ? 0 : dCol > 0 ? 1 : -1;
+        while (row >= 1 && row <= projection.RowCount && col >= 0 && col < projection.ColCount) {
+            const candidate = projection.Rows[row - 1]?.Cells[col];
+            if (candidate && !candidate.IsCoveredByMerge) {
+                const nextAddr = FormatCellAddress(col, row);
+                if (nextAddr !== this.selectedAddress) {
+                    this.selectedAddress = nextAddr;
+                    this.render('cell');
+                }
+                return;
+            }
+            const nextR = row + stepR;
+            const nextC = col + stepC;
+            if (nextR < 1 || nextR > projection.RowCount || nextC < 0 || nextC >= projection.ColCount) {
+                break;
+            }
+            row = nextR;
+            col = nextC;
         }
     }
 
@@ -393,5 +468,15 @@ export class MJSheetViewerController {
         }
         this.host = null;
         this.rootEl = null;
+    }
+}
+
+function serializeSheetContentKey(content: string | Partial<ArtifactWorkbookModel> | undefined): string {
+    if (content === undefined) return '';
+    if (typeof content === 'string') return `s:${content}`;
+    try {
+        return `o:${JSON.stringify(content)}`;
+    } catch {
+        return `o:${String(content)}`;
     }
 }

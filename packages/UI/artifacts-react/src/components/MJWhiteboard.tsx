@@ -12,9 +12,11 @@ import {
 } from 'react';
 import type {
     WhiteboardChange,
+    WhiteboardItemProtection,
     WhiteboardState,
     WhiteboardToolJSONObject,
     WhiteboardToolResult,
+    WhiteboardToolRoster,
 } from '@memberjunction/whiteboard-core';
 import {
     MJWhiteboardController,
@@ -31,6 +33,8 @@ export interface MJWhiteboardProps {
     ShowToolbar?: boolean;
     ShowPageTabs?: boolean;
     ActiveTool?: MJWhiteboardActiveTool;
+    ItemProtection?: WhiteboardItemProtection;
+    ToolRoster?: WhiteboardToolRoster;
     ClassName?: string;
     Style?: CSSProperties;
     TestId?: string;
@@ -68,6 +72,8 @@ export const MJWhiteboard = forwardRef<MJWhiteboardHandle, MJWhiteboardProps>(fu
             ShowToolbar: p.ShowToolbar,
             ShowPageTabs: p.ShowPageTabs,
             ActiveTool: p.ActiveTool,
+            ItemProtection: p.ItemProtection,
+            ToolRoster: p.ToolRoster,
             OnStateChange: (ch, json) => propsRef.current.OnStateChange?.(ch, json),
             OnSelectionChange: (ids) => propsRef.current.OnSelectionChange?.(ids),
             OnExport: (fmt, content) => propsRef.current.OnExport?.(fmt, content),
@@ -83,22 +89,31 @@ export const MJWhiteboard = forwardRef<MJWhiteboardHandle, MJWhiteboardProps>(fu
     useIsomorphicLayoutEffect(() => {
         ctrlRef.current?.Update({
             State: props.State,
-            InitialJson: props.InitialJson,
             ReadOnly: props.ReadOnly,
             AriaLabel: props.AriaLabel,
             ShowToolbar: props.ShowToolbar,
             ShowPageTabs: props.ShowPageTabs,
             ActiveTool: props.ActiveTool,
+            ItemProtection: props.ItemProtection,
+            ToolRoster: props.ToolRoster,
         });
     }, [
         props.State,
-        props.InitialJson,
         props.ReadOnly,
         props.AriaLabel,
         props.ShowToolbar,
         props.ShowPageTabs,
         props.ActiveTool,
+        props.ItemProtection,
+        props.ToolRoster,
     ]);
+
+    // Dedicated effect for InitialJson so unrelated prop updates never reload seed state (H7)
+    useIsomorphicLayoutEffect(() => {
+        if (props.InitialJson !== undefined) {
+            ctrlRef.current?.Update({ InitialJson: props.InitialJson });
+        }
+    }, [props.InitialJson]);
 
     useImperativeHandle(
         ref,

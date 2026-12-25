@@ -91,6 +91,9 @@ export class MJHtmlEditorController {
     private hasFocus = false;
     private linkEditorOpen = false;
     private lastKnownHtml = '';
+    private lastIncomingHtml: string | undefined;
+    private lastConfigKey = '';
+    private lastToolbarItemsKey = '';
     private afterPasteDue = false;
     private destroyed = false;
     private readonly isMac = DetectMacPlatform();
@@ -153,6 +156,9 @@ export class MJHtmlEditorController {
         this.createEngine();
         this.applyPresentationOptions();
 
+        this.lastConfigKey = JSON.stringify(this.options.Config ?? null);
+        this.lastToolbarItemsKey = JSON.stringify(this.options.ToolbarItems ?? null);
+        this.lastIncomingHtml = this.options.Html;
         if (this.options.Html !== undefined) {
             this.SetHTML(this.options.Html, false);
         } else {
@@ -169,28 +175,37 @@ export class MJHtmlEditorController {
         if (this.destroyed) {
             return;
         }
-        const prevConfig = this.options.Config;
-        const prevToolbarItems = this.options.ToolbarItems;
         this.options = { ...this.options, ...nextOptions };
 
         if (!this.rootEl || !this.surfaceEl) {
             return;
         }
 
-        if (nextOptions.Config !== undefined && nextOptions.Config !== prevConfig && this.engine) {
-            const currentHtml = this.engine.GetHTML();
-            this.createEngine();
-            this.engine.SetHTML(currentHtml);
+        if (nextOptions.Config !== undefined && this.engine) {
+            const nextConfigKey = JSON.stringify(nextOptions.Config ?? null);
+            if (nextConfigKey !== this.lastConfigKey) {
+                this.lastConfigKey = nextConfigKey;
+                const currentHtml = this.engine.GetHTML();
+                this.createEngine();
+                this.engine.SetHTML(currentHtml);
+            }
         }
 
-        if (nextOptions.ToolbarItems !== undefined && nextOptions.ToolbarItems !== prevToolbarItems) {
-            this.rebuildToolbar();
+        if (nextOptions.ToolbarItems !== undefined) {
+            const nextToolbarKey = JSON.stringify(nextOptions.ToolbarItems ?? null);
+            if (nextToolbarKey !== this.lastToolbarItemsKey) {
+                this.lastToolbarItemsKey = nextToolbarKey;
+                this.rebuildToolbar();
+            }
         }
 
         this.applyPresentationOptions();
 
-        if (nextOptions.Html !== undefined && nextOptions.Html !== this.lastKnownHtml) {
-            this.SetHTML(nextOptions.Html, false);
+        if (nextOptions.Html !== undefined && nextOptions.Html !== this.lastIncomingHtml) {
+            this.lastIncomingHtml = nextOptions.Html;
+            if (nextOptions.Html !== this.lastKnownHtml) {
+                this.SetHTML(nextOptions.Html, false);
+            }
         }
 
         this.refreshToolbarState();

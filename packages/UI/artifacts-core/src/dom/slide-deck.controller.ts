@@ -7,8 +7,10 @@
  */
 
 import {
+    BRAND_KIT_CSS_VAR_KEYS,
     BuildBrandKitCssVariables,
     SanitizeMediaUrl,
+    type ArtifactBackgroundStyle,
     type ArtifactBrandKitTokens,
 } from '../brand/brand-kit-theme.js';
 import { RenderMarkdownProseToHtml } from '../docs/doc-model.js';
@@ -25,7 +27,9 @@ import {
     type ArtifactSlideRegionModel,
 } from '../slides/slide-model.js';
 import { MountArtifactEmbedSlot, type ArtifactEmbedDomRenderer } from './embed-fallback.js';
-import { SanitizeHtmlForSandboxedFrame } from './html-sandbox.js';
+import { SanitizeHtmlForInlineHost } from './html-sandbox.js';
+
+const VALID_BACKGROUND_STYLES = new Set<ArtifactBackgroundStyle>(['solid', 'gradient', 'mesh', 'accent-strip']);
 
 export interface MJSlideDeckControllerOptions {
     Content?: string | Partial<ArtifactSlideDeckModel>;
@@ -54,8 +58,15 @@ export class MJSlideDeckController {
     private activeIndex = 0;
     private presentMode = false;
     private showNotes = true;
+    private lastContentKey = '';
+    private lastBrandKey = '';
+    private lastIncomingSlideIndex: number | undefined;
+    private lastIncomingPresentMode: boolean | undefined;
+    private lastIncomingShowNotes: boolean | undefined;
+    private lastOptionsKey = '';
     private embedCleanups: Array<() => void> = [];
     private keydownHandler: ((ev: KeyboardEvent) => void) | null = null;
+    private docEscapeHandler: ((ev: KeyboardEvent) => void) | null = null;
     private destroyed = false;
 
     constructor(options: MJSlideDeckControllerOptions = {}) {
@@ -64,6 +75,12 @@ export class MJSlideDeckController {
         this.activeIndex = clampSlideIndex(options.ActiveSlideIndex ?? 0, this.deck.Slides.length);
         this.presentMode = Boolean(options.PresentMode);
         this.showNotes = options.ShowSpeakerNotes !== false;
+        this.lastContentKey = serializeSlideContentKey(options.Content);
+        this.lastBrandKey = JSON.stringify(options.BrandKit ?? null);
+        this.lastIncomingSlideIndex = options.ActiveSlideIndex;
+        this.lastIncomingPresentMode = options.PresentMode;
+        this.lastIncomingShowNotes = options.ShowSpeakerNotes;
+        this.lastOptionsKey = this.computeOptionsKey();
     }
 
     public get Deck(): ArtifactSlideDeckModel {
@@ -105,7 +122,12 @@ export class MJSlideDeckController {
 
         this.keydownHandler = (event: KeyboardEvent): void => {
             const target = event.target as HTMLElement | null;
-            if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) {
+            // Do not hijack arrow/Home/End keys when user interacts with inputs, selects, grids, or live embeds (M15)
+            if (
+                event.key !== 'Escape' &&
+                target &&
+                target.closest('input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="grid"], .mj-art-embed-body')
+            ) {
                 return;
             }
             switch (event.key) {
@@ -137,6 +159,15 @@ export class MJSlideDeckController {
         };
         root.addEventListener('keydown', this.keydownHandler);
 
+        // Document-level Escape handler so Present mode always exits cleanly even if focus moved off root (M15)
+        this.docEscapeHandler = (event: KeyboardEvent): void => {
+            if (event.key === 'Escape' && this.presentMode) {
+                event.preventDefault();
+                this.SetPresentMode(false);
+            }
+        };
+        doc.addEventListener('keydown', this.docEscapeHandler);
+
         host.textContent = '';
         host.appendChild(root);
         this.render();
@@ -146,37 +177,64 @@ export class MJSlideDeckController {
         if (this.destroyed) {
             return;
         }
-        const prevContent = this.options.Content;
-        const prevBrand = this.options.BrandKit;
+        const prevRenderer = this.options.OnRenderEmbedSlot;
         this.options = { ...this.options, ...nextOptions };
 
-        if (nextOptions.Content !== undefined || nextOptions.BrandKit !== undefined) {
-            if (nextOptions.Content !== prevContent || nextOptions.BrandKit !== prevBrand) {
-                this.deck = ParseSlideDeckContent(
-                    this.options.Content ?? '',
-                    this.options.Title ?? 'Untitled Presentation',
-                    this.options.BrandKit,
-                );
-                this.activeIndex = clampSlideIndex(
-                    nextOptions.ActiveSlideIndex ?? this.activeIndex,
-                    this.deck.Slides.length,
-                );
-            }
+        const nextContentKey =
+            nextOptions.Content !== undefined ? serializeSlideContentKey(nextOptions.Content) : this.lastContentKey;
+        const nextBrandKey =
+            nextOptions.BrandKit !== undefined ? JSON.stringify(nextOptions.BrandKit ?? null) : this.lastBrandKey;
+        const deckChanged = nextContentKey !== this.lastContentKey || nextBrandKey !== this.lastBrandKey;
+        const slideIdxPropChanged =
+            nextOptions.ActiveSlideIndex !== undefined && nextOptions.ActiveSlideIndex !== this.lastIncomingSlideIndex;
+        const presentPropChanged =
+            nextOptions.PresentMode !== undefined && nextOptions.PresentMode !== this.lastIncomingPresentMode;
+        const notesPropChanged =
+            nextOptions.ShowSpeakerNotes !== undefined && nextOptions.ShowSpeakerNotes !== this.lastIncomingShowNotes;
+        const nextOptionsKey = this.computeOptionsKey();
+        const optionsChanged = nextOptionsKey !== this.lastOptionsKey;
+        const rendererChanged = nextOptions.OnRenderEmbedSlot !== undefined && nextOptions.OnRenderEmbedSlot !== prevRenderer;
+
+        if (!deckChanged && !slideIdxPropChanged && !presentPropChanged && !notesPropChanged && !optionsChanged && !rendererChanged) {
+            return;
         }
-        if (nextOptions.ActiveSlideIndex !== undefined) {
+
+        if (deckChanged) {
+            this.lastContentKey = nextContentKey;
+            this.lastBrandKey = nextBrandKey;
+            this.deck = ParseSlideDeckContent(
+                this.options.Content ?? '',
+                this.options.Title ?? 'Untitled Presentation',
+                this.options.BrandKit,
+            );
+            this.activeIndex = clampSlideIndex(this.activeIndex, this.deck.Slides.length);
+        }
+        if (slideIdxPropChanged && nextOptions.ActiveSlideIndex !== undefined) {
+            this.lastIncomingSlideIndex = nextOptions.ActiveSlideIndex;
             this.activeIndex = clampSlideIndex(nextOptions.ActiveSlideIndex, this.deck.Slides.length);
         }
-        if (nextOptions.PresentMode !== undefined) {
+        if (presentPropChanged && nextOptions.PresentMode !== undefined) {
+            this.lastIncomingPresentMode = nextOptions.PresentMode;
             this.presentMode = nextOptions.PresentMode;
         }
-        if (nextOptions.ShowSpeakerNotes !== undefined) {
+        if (notesPropChanged && nextOptions.ShowSpeakerNotes !== undefined) {
+            this.lastIncomingShowNotes = nextOptions.ShowSpeakerNotes;
             this.showNotes = nextOptions.ShowSpeakerNotes;
         }
+        this.lastOptionsKey = nextOptionsKey;
 
         if (this.rootEl) {
             this.rootEl.setAttribute('aria-label', this.options.AriaLabel ?? this.deck.Title);
             this.render();
         }
+    }
+
+    private computeOptionsKey(): string {
+        return JSON.stringify({
+            Title: this.options.Title ?? '',
+            ShowFilmstrip: this.options.ShowFilmstrip ?? true,
+            AriaLabel: this.options.AriaLabel ?? '',
+        });
     }
 
     public GoToSlide(index: number): boolean {
@@ -228,11 +286,19 @@ export class MJSlideDeckController {
         if (!root) {
             return;
         }
-        this.cleanupEmbeds();
         const doc = root.ownerDocument;
+        const activeEl = doc.activeElement as HTMLElement | null;
+        const restoreTestId = activeEl && root.contains(activeEl) ? activeEl.getAttribute('data-testid') : null;
+        const restoreSlideId = activeEl && root.contains(activeEl) ? activeEl.getAttribute('data-slide-id') : null;
+
+        this.cleanupEmbeds();
         root.textContent = '';
         root.classList.toggle('mj-art-slides--present', this.presentMode);
 
+        // Clear stale Brand Kit CSS custom properties before applying next kit (M17)
+        for (const key of BRAND_KIT_CSS_VAR_KEYS) {
+            root.style.removeProperty(key);
+        }
         const cssVars = BuildBrandKitCssVariables(this.deck.Theme);
         for (const [k, v] of Object.entries(cssVars)) {
             root.style.setProperty(k, v);
@@ -272,6 +338,18 @@ export class MJSlideDeckController {
 
         body.appendChild(stageCol);
         root.appendChild(body);
+
+        // Restore focus to toolbar/filmstrip control after re-render (M15)
+        if (restoreTestId) {
+            const target = root.querySelector<HTMLElement>(`[data-testid="${restoreTestId}"]`);
+            if (target && !(target as HTMLButtonElement).disabled) {
+                target.focus();
+            } else {
+                root.focus();
+            }
+        } else if (restoreSlideId) {
+            root.querySelector<HTMLElement>(`.mj-art-slide-thumb[data-slide-id="${restoreSlideId}"]`)?.focus();
+        }
     }
 
     private buildToolbar(doc: Document, slide: ArtifactSlideModel): HTMLElement {
@@ -306,6 +384,7 @@ export class MJSlideDeckController {
         const counter = doc.createElement('span');
         counter.className = 'mj-art-slide-counter';
         counter.setAttribute('data-testid', 'slide-counter');
+        counter.setAttribute('aria-live', 'polite');
         counter.textContent = `${this.activeIndex + 1} / ${this.deck.Slides.length} · ${slide.Layout}`;
 
         const nextBtn = doc.createElement('button');
@@ -374,17 +453,21 @@ export class MJSlideDeckController {
     }
 
     private buildSlideStage(doc: Document, slide: ArtifactSlideModel): HTMLElement {
+        const bgStyle =
+            this.deck.Theme.BackgroundStyle && VALID_BACKGROUND_STYLES.has(this.deck.Theme.BackgroundStyle)
+                ? this.deck.Theme.BackgroundStyle
+                : 'accent-strip';
         const frame = doc.createElement('article');
-        frame.className = `mj-art-slide-canvas ${GetSlideLayoutClassName(slide.Layout)} mj-art-slide-bg--${this.deck.Theme.BackgroundStyle ?? 'accent-strip'}`;
+        frame.className = `mj-art-slide-canvas ${GetSlideLayoutClassName(slide.Layout)} mj-art-slide-bg--${bgStyle}`;
         frame.setAttribute('data-aspect-ratio', this.deck.AspectRatio);
         frame.setAttribute('data-slide-id', slide.SlideID);
         frame.setAttribute('aria-label', `Slide ${this.activeIndex + 1}: ${slide.Title}`);
 
         // Master Header
-        if (this.deck.Master.HeaderText || this.deck.Master.OrganizationName || this.deck.Master.LogoUrl) {
+        if (this.deck.Master.HeaderText || this.deck.Master.OrganizationName || this.deck.Master.LogoUrl || this.deck.Theme.LogoDataUri) {
             const masterHeader = doc.createElement('div');
             masterHeader.className = 'mj-art-slide-master-header';
-            const logoUrl = SanitizeMediaUrl(this.deck.Master.LogoUrl ?? this.deck.Theme.LogoDataUri);
+            const logoUrl = SanitizeMediaUrl(this.deck.Master.LogoUrl) ?? SanitizeMediaUrl(this.deck.Theme.LogoDataUri);
             if (logoUrl) {
                 const img = doc.createElement('img');
                 img.src = logoUrl;
@@ -504,7 +587,7 @@ export class MJSlideDeckController {
         const prose = doc.createElement('div');
         prose.className = 'mj-art-doc-prose';
         const rawHtml = RenderMarkdownProseToHtml(region.MarkdownContent);
-        prose.innerHTML = SanitizeHtmlForSandboxedFrame(rawHtml);
+        prose.innerHTML = SanitizeHtmlForInlineHost(rawHtml);
         card.appendChild(prose);
         return card;
     }
@@ -521,7 +604,11 @@ export class MJSlideDeckController {
         if (this.rootEl && this.keydownHandler) {
             this.rootEl.removeEventListener('keydown', this.keydownHandler);
         }
+        if (this.rootEl && this.docEscapeHandler) {
+            this.rootEl.ownerDocument.removeEventListener('keydown', this.docEscapeHandler);
+        }
         this.keydownHandler = null;
+        this.docEscapeHandler = null;
         if (this.host) {
             this.host.textContent = '';
         }
@@ -533,4 +620,14 @@ export class MJSlideDeckController {
 function clampSlideIndex(index: number, count: number): number {
     if (count <= 0) return 0;
     return Math.max(0, Math.min(count - 1, Math.floor(index)));
+}
+
+function serializeSlideContentKey(content: string | Partial<ArtifactSlideDeckModel> | undefined): string {
+    if (content === undefined) return '';
+    if (typeof content === 'string') return `s:${content}`;
+    try {
+        return `o:${JSON.stringify(content)}`;
+    } catch {
+        return `o:${String(content)}`;
+    }
 }

@@ -4,7 +4,7 @@
  * Checked in so it is type-checked and greppable, unlike a generated string.
  */
 import { DiffHtml, HtmlEditorEngine } from '@memberjunction/html-editor-core/dom';
-import { ROUND_TRIP_FIXTURES } from '../../../UI/html-editor-core/src/dom/__tests__/fixtures/round-trip-fixtures';
+import { ROUND_TRIP_FIXTURES } from '../../../../UI/html-editor-core/src/dom/__tests__/fixtures/round-trip-fixtures';
 
 export interface HtmlEditorHarness {
     HtmlEditorEngine: typeof HtmlEditorEngine;

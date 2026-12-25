@@ -17,6 +17,13 @@ import {
 import { CompareWhiteboardIds } from '../id-utils.js';
 import { BuildWhiteboardExportHtml, BuildWhiteboardExportSvg } from '../whiteboard-export.js';
 import {
+    CanUserApply,
+    CanUserApplyStateStep,
+    CanUserDelete,
+    type WhiteboardItemProtection,
+} from '../whiteboard-item-protection.js';
+import { IsToolAllowed, type WhiteboardTool, type WhiteboardToolRoster } from '../whiteboard-tool-roster.js';
+import {
     WHITEBOARD_DEFAULTS,
     WHITEBOARD_PEN_COLORS,
     WhiteboardState,
@@ -57,6 +64,10 @@ export interface MJWhiteboardControllerOptions {
     ShowPageTabs?: boolean;
     /** Initial active tool. Defaults to `'select'`. */
     ActiveTool?: MJWhiteboardActiveTool;
+    /** Optional item protection rules gating user move/edit/delete/undo actions. */
+    ItemProtection?: WhiteboardItemProtection;
+    /** Optional tool roster restricting which drawing tools are offered and selectable. */
+    ToolRoster?: WhiteboardToolRoster;
     /** Called whenever the underlying `WhiteboardState` mutates. */
     OnStateChange?: (change: WhiteboardChange, json: string) => void;
     /** Called when the selected item changes. */
@@ -70,6 +81,13 @@ const DEFAULT_CANVAS_WIDTH = 960; // Fallback viewport width when container has 
 const DEFAULT_CANVAS_HEIGHT = 560; // Fallback viewport height when container has 0 clientHeight in headless tests
 const DEFAULT_SHAPE_WIDTH = 160; // Default width (px) for user-placed whiteboard shapes
 const DEFAULT_SHAPE_HEIGHT = 84; // Default height (px) for user-placed whiteboard shapes
+
+function mapControllerToolToRosterTool(tool: MJWhiteboardActiveTool): WhiteboardTool {
+    if (tool === 'rect' || tool === 'ellipse' || tool === 'diamond') {
+        return 'shape';
+    }
+    return tool;
+}
 
 const TOOL_BUTTONS: ReadonlyArray<{ Tool: MJWhiteboardActiveTool; Label: string }> = [
     { Tool: 'select', Label: 'Select' },
@@ -102,12 +120,26 @@ export class MJWhiteboardController {
     private ownsState: boolean;
     private options: MJWhiteboardControllerOptions;
     private activeTool: MJWhiteboardActiveTool = 'select';
+    private lastInitialJson: string | undefined;
+    private lastIncomingTool: MJWhiteboardActiveTool | undefined;
     private viewport: WhiteboardViewport = { PanX: 0, PanY: 0, Zoom: 1 };
     private editingItemId: string | null = null;
+    private activeInlineEditor: { ItemID: string; Textarea: HTMLTextAreaElement } | null = null;
+    private readonly widgetHostCache = new Map<string, { Wrapper: HTMLDivElement; Html: string; Title: string }>();
     private destroyed = false;
 
     private dragState:
-        | { Mode: 'move'; ItemId: string; StartBoard: WhiteboardPoint; OrigX: number; OrigY: number; Moved: boolean }
+        | {
+            Mode: 'move';
+            ItemId: string;
+            DragEl: Element;
+            StartBoard: WhiteboardPoint;
+            OrigX: number;
+            OrigY: number;
+            LastDx: number;
+            LastDy: number;
+            Moved: boolean;
+        }
         | { Mode: 'ink'; Points: WhiteboardPoint[]; PreviewPath: SVGPathElement }
         | null = null;
 
@@ -116,13 +148,16 @@ export class MJWhiteboardController {
 
     constructor(options: MJWhiteboardControllerOptions = {}) {
         this.options = { ...options };
-        this.activeTool = options.ActiveTool ?? 'select';
+        this.lastIncomingTool = options.ActiveTool;
+        const requestedTool = options.ActiveTool ?? 'select';
+        this.activeTool = this.isControllerToolAllowed(requestedTool) ? requestedTool : 'select';
         if (options.State) {
             this.state = options.State;
             this.ownsState = false;
         } else {
             this.state = new WhiteboardState();
             this.ownsState = true;
+            this.lastInitialJson = options.InitialJson;
             if (options.InitialJson) {
                 this.state.LoadFromJSON(options.InitialJson);
             }
@@ -215,8 +250,14 @@ export class MJWhiteboardController {
         const prevState = this.state;
         this.options = { ...this.options, ...nextOptions };
 
-        if (nextOptions.ActiveTool) {
-            this.activeTool = nextOptions.ActiveTool;
+        if (nextOptions.ActiveTool !== undefined && nextOptions.ActiveTool !== this.lastIncomingTool) {
+            this.lastIncomingTool = nextOptions.ActiveTool;
+            if (this.isControllerToolAllowed(nextOptions.ActiveTool)) {
+                this.activeTool = nextOptions.ActiveTool;
+            }
+        }
+        if (!this.isControllerToolAllowed(this.activeTool)) {
+            this.activeTool = 'select';
         }
 
         if (nextOptions.State && nextOptions.State !== prevState) {
@@ -224,7 +265,13 @@ export class MJWhiteboardController {
             this.state = nextOptions.State;
             this.ownsState = false;
             this.subscribeToState();
-        } else if (nextOptions.InitialJson !== undefined && this.ownsState && !nextOptions.State) {
+        } else if (
+            nextOptions.InitialJson !== undefined &&
+            nextOptions.InitialJson !== this.lastInitialJson &&
+            this.ownsState &&
+            !nextOptions.State
+        ) {
+            this.lastInitialJson = nextOptions.InitialJson;
             this.state.LoadFromJSON(nextOptions.InitialJson);
         }
 
@@ -240,6 +287,9 @@ export class MJWhiteboardController {
     }
 
     public SetTool(tool: MJWhiteboardActiveTool): void {
+        if (!this.isControllerToolAllowed(tool)) {
+            return;
+        }
         this.activeTool = tool;
         this.stageEl?.setAttribute('data-tool', tool);
         this.renderToolbar();
@@ -272,7 +322,11 @@ export class MJWhiteboardController {
         const serializedArgs = typeof args === 'string' ? args : JSON.stringify(args);
         const raw = ApplyWhiteboardAgentTool(this.state, toolName, serializedArgs);
         try {
-            return JSON.parse(raw) as WhiteboardToolResult;
+            const parsed: unknown = JSON.parse(raw);
+            if (parsed && typeof parsed === 'object' && 'success' in parsed && typeof (parsed as { success: unknown }).success === 'boolean') {
+                return parsed as WhiteboardToolResult;
+            }
+            return { success: false, error: raw };
         } catch {
             return { success: false, error: raw };
         }
@@ -308,7 +362,7 @@ export class MJWhiteboardController {
                 this.renderBoard();
                 this.renderPages();
                 this.syncToolbarActionState();
-                this.options.OnStateChange?.(change, JSON.stringify(this.state.ToJSON()));
+                this.options.OnStateChange?.(change, this.state.ToJSON());
             }),
             this.state.SelectionChanged$.Subscribe((ev) => {
                 this.renderBoard();
@@ -316,6 +370,67 @@ export class MJWhiteboardController {
                 this.options.OnSelectionChange?.(ev.SelectedIDs);
             }),
         );
+    }
+
+    private isControllerToolAllowed(tool: MJWhiteboardActiveTool): boolean {
+        if (tool === 'select') {
+            return true;
+        }
+        return IsToolAllowed(this.options.ToolRoster ?? null, mapControllerToolToRosterTool(tool));
+    }
+
+    private canUserUndo(): boolean {
+        if (!this.state.CanUndo) {
+            return false;
+        }
+        const rules = this.options.ItemProtection ?? null;
+        if (!rules || rules.length === 0) {
+            return true;
+        }
+        return CanUserApplyStateStep(rules, this.state.Items, this.state.PeekUndoItems());
+    }
+
+    private canUserRedo(): boolean {
+        if (!this.state.CanRedo) {
+            return false;
+        }
+        const rules = this.options.ItemProtection ?? null;
+        if (!rules || rules.length === 0) {
+            return true;
+        }
+        return CanUserApplyStateStep(rules, this.state.Items, this.state.PeekRedoItems());
+    }
+
+    private canUserDeleteSelected(): boolean {
+        const selectedId = this.state.SelectedID;
+        if (!selectedId) {
+            return false;
+        }
+        const item = this.state.GetItem(selectedId);
+        if (!item) {
+            return false;
+        }
+        return CanUserDelete(this.options.ItemProtection ?? null, item, this.state.Items);
+    }
+
+    private deleteSelectedIfAllowed(): void {
+        const selectedId = this.state.SelectedID;
+        if (!selectedId || !this.canUserDeleteSelected()) {
+            return;
+        }
+        this.state.RemoveItem(selectedId, 'user');
+    }
+
+    private undoIfAllowed(): void {
+        if (this.canUserUndo()) {
+            this.state.Undo();
+        }
+    }
+
+    private redoIfAllowed(): void {
+        if (this.canUserRedo()) {
+            this.state.Redo();
+        }
     }
 
     private detachStateListeners(): void {
@@ -375,13 +490,18 @@ export class MJWhiteboardController {
             }
             this.state.Select(itemId);
             const item = this.state.GetItem(itemId);
-            if (item && 'X' in item && 'Y' in item) {
+            const canMove = item ? CanUserApply(this.options.ItemProtection ?? null, item, 'move') : false;
+            if (item && canMove && 'X' in item && 'Y' in item) {
+                const liveItemEl = this.worldEl?.querySelector(`[data-wb-item-id="${itemId}"]`) ?? itemEl;
                 this.dragState = {
                     Mode: 'move',
                     ItemId: itemId,
+                    DragEl: liveItemEl,
                     StartBoard: boardPt,
                     OrigX: item.X,
                     OrigY: item.Y,
+                    LastDx: 0,
+                    LastDy: 0,
                     Moved: false,
                 };
             }
@@ -402,9 +522,26 @@ export class MJWhiteboardController {
 
             const dx = Math.round(boardPt.X - this.dragState.StartBoard.X);
             const dy = Math.round(boardPt.Y - this.dragState.StartBoard.Y);
-            if (Math.abs(dx) > 2 || Math.abs(dy) > 2) {
+            if (Math.abs(dx) > 2 || Math.abs(dy) > 2 || this.dragState.Moved) {
                 this.dragState.Moved = true;
-                this.state.MoveItem(this.dragState.ItemId, this.dragState.OrigX + dx, this.dragState.OrigY + dy, 'user');
+                this.dragState.LastDx = dx;
+                this.dragState.LastDy = dy;
+                // Visually preview drag without mutating state/undo stack per pointermove
+                if (this.dragState.DragEl instanceof SVGElement) {
+                    this.dragState.DragEl.setAttribute('transform', `translate(${dx}, ${dy})`);
+                } else if (this.dragState.DragEl instanceof HTMLElement) {
+                    this.dragState.DragEl.style.transform = `translate(${dx}px, ${dy}px)`;
+                }
+            }
+        };
+
+        const cancelDragPreview = (activeDrag: NonNullable<MJWhiteboardController['dragState']>): void => {
+            if (activeDrag.Mode === 'ink') {
+                activeDrag.PreviewPath.remove();
+            } else if (activeDrag.DragEl instanceof SVGElement) {
+                activeDrag.DragEl.removeAttribute('transform');
+            } else if (activeDrag.DragEl instanceof HTMLElement) {
+                activeDrag.DragEl.style.transform = '';
             }
         };
 
@@ -414,8 +551,8 @@ export class MJWhiteboardController {
             }
             const activeDrag = this.dragState;
             this.dragState = null;
+            cancelDragPreview(activeDrag);
             if (activeDrag.Mode === 'ink') {
-                activeDrag.PreviewPath.remove();
                 if (activeDrag.Points.length >= 2) {
                     this.state.AddItem(
                         {
@@ -427,7 +564,23 @@ export class MJWhiteboardController {
                         'user',
                     );
                 }
+            } else if (activeDrag.Moved && (activeDrag.LastDx !== 0 || activeDrag.LastDy !== 0)) {
+                this.state.MoveItem(
+                    activeDrag.ItemId,
+                    activeDrag.OrigX + activeDrag.LastDx,
+                    activeDrag.OrigY + activeDrag.LastDy,
+                    'user',
+                );
             }
+        };
+
+        const onWindowPointerCancel = (): void => {
+            if (!this.dragState) {
+                return;
+            }
+            const activeDrag = this.dragState;
+            this.dragState = null;
+            cancelDragPreview(activeDrag);
         };
 
         const onKeydown = (event: KeyboardEvent): void => {
@@ -442,15 +595,15 @@ export class MJWhiteboardController {
             if (primary && event.key.toLowerCase() === 'z') {
                 event.preventDefault();
                 if (event.shiftKey) {
-                    this.state.Redo();
+                    this.redoIfAllowed();
                 } else {
-                    this.state.Undo();
+                    this.undoIfAllowed();
                 }
                 return;
             }
             if ((event.key === 'Delete' || event.key === 'Backspace') && this.state.SelectedID) {
                 event.preventDefault();
-                this.state.RemoveItem(this.state.SelectedID, 'user');
+                this.deleteSelectedIfAllowed();
             }
         };
 
@@ -459,12 +612,14 @@ export class MJWhiteboardController {
         root.addEventListener('keydown', onKeydown);
         win?.addEventListener('pointermove', onWindowPointerMove);
         win?.addEventListener('pointerup', onWindowPointerUp);
+        win?.addEventListener('pointercancel', onWindowPointerCancel);
 
         this.domCleanupFns.push(() => {
             stage.removeEventListener('pointerdown', onStagePointerDown);
             root.removeEventListener('keydown', onKeydown);
             win?.removeEventListener('pointermove', onWindowPointerMove);
             win?.removeEventListener('pointerup', onWindowPointerUp);
+            win?.removeEventListener('pointercancel', onWindowPointerCancel);
         });
     }
 
@@ -529,6 +684,9 @@ export class MJWhiteboardController {
         leftGroup.className = 'mj-wb-tool-group';
 
         for (const item of TOOL_BUTTONS) {
+            if (!this.isControllerToolAllowed(item.Tool)) {
+                continue;
+            }
             const btn = doc.createElement('button');
             btn.type = 'button';
             btn.className = `mj-wb-btn${this.activeTool === item.Tool ? ' mj-wb-btn--active' : ''}`;
@@ -543,16 +701,12 @@ export class MJWhiteboardController {
         const rightGroup = doc.createElement('div');
         rightGroup.className = 'mj-wb-tool-group';
 
-        const undoBtn = this.makeActionButton(doc, 'Undo', () => this.state.Undo(), 'wb-undo');
-        const redoBtn = this.makeActionButton(doc, 'Redo', () => this.state.Redo(), 'wb-redo');
+        const undoBtn = this.makeActionButton(doc, 'Undo', () => this.undoIfAllowed(), 'wb-undo');
+        const redoBtn = this.makeActionButton(doc, 'Redo', () => this.redoIfAllowed(), 'wb-redo');
         const deleteBtn = this.makeActionButton(
             doc,
             'Delete',
-            () => {
-                if (this.state.SelectedID) {
-                    this.state.RemoveItem(this.state.SelectedID, 'user');
-                }
-            },
+            () => this.deleteSelectedIfAllowed(),
             'wb-delete',
         );
         const zoomOutBtn = this.makeActionButton(doc, '−', () => this.ZoomOut(), 'wb-zoom-out', 'Zoom out');
@@ -595,13 +749,13 @@ export class MJWhiteboardController {
     private syncToolbarActionState(): void {
         const readOnly = Boolean(this.options.ReadOnly);
         if (this.undoBtnEl) {
-            this.undoBtnEl.disabled = readOnly || !this.state.CanUndo;
+            this.undoBtnEl.disabled = readOnly || !this.canUserUndo();
         }
         if (this.redoBtnEl) {
-            this.redoBtnEl.disabled = readOnly || !this.state.CanRedo;
+            this.redoBtnEl.disabled = readOnly || !this.canUserRedo();
         }
         if (this.deleteBtnEl) {
-            this.deleteBtnEl.disabled = readOnly || !this.state.SelectedID;
+            this.deleteBtnEl.disabled = readOnly || !this.canUserDeleteSelected();
         }
         if (this.zoomLabelEl) {
             this.zoomLabelEl.textContent = `${Math.round(this.viewport.Zoom * 100)}%`;
@@ -622,17 +776,43 @@ export class MJWhiteboardController {
             return;
         }
         const doc = htmlLayer.ownerDocument;
-        svg.textContent = '';
-        htmlLayer.textContent = '';
-
-        this.appendSvgArrowDefs(svg, doc);
-
         const items = this.state.Items;
         const selectedSet = new Set(this.state.SelectedIDs);
         const byId = new Map<string, WhiteboardItem>();
+        const activeWidgetIds = new Set<string>();
         for (const item of items) {
             byId.set(item.ID, item);
+            if (item.Kind === 'html') {
+                activeWidgetIds.add(item.ID);
+            }
         }
+        // Clear active inline editor if its sticky note was deleted
+        if (this.editingItemId && !byId.has(this.editingItemId)) {
+            this.editingItemId = null;
+            this.activeInlineEditor = null;
+        }
+        // Prune removed widget iframe caches
+        for (const cachedId of Array.from(this.widgetHostCache.keys())) {
+            if (!activeWidgetIds.has(cachedId)) {
+                this.widgetHostCache.delete(cachedId);
+            }
+        }
+
+        // Detach preserved widget wrappers before clearing non-widget children so live iframes survive
+        const preservedWidgets = new Map<string, HTMLDivElement>();
+        for (const [id, entry] of this.widgetHostCache) {
+            if (entry.Wrapper.parentElement === htmlLayer) {
+                preservedWidgets.set(id, entry.Wrapper);
+            }
+        }
+        svg.textContent = '';
+        for (const child of Array.from(htmlLayer.children)) {
+            const childId = child.getAttribute('data-wb-item-id');
+            if (!childId || !preservedWidgets.has(childId)) {
+                child.remove();
+            }
+        }
+        this.appendSvgArrowDefs(svg, doc);
 
         for (const item of items) {
             const isSelected = selectedSet.has(item.ID);
@@ -661,9 +841,13 @@ export class MJWhiteboardController {
                 case 'markdown':
                     htmlLayer.appendChild(this.renderMarkdownEl(doc, item, isSelected));
                     break;
-                case 'html':
-                    htmlLayer.appendChild(this.renderHtmlWidgetEl(doc, item, isSelected));
+                case 'html': {
+                    const widgetEl = this.renderHtmlWidgetEl(doc, item, isSelected);
+                    if (widgetEl.parentElement !== htmlLayer) {
+                        htmlLayer.appendChild(widgetEl);
+                    }
                     break;
+                }
             }
         }
     }
@@ -778,6 +962,8 @@ export class MJWhiteboardController {
         path.setAttribute('stroke-width', String(item.StrokeWidth));
         path.setAttribute('stroke-linecap', 'round');
         path.setAttribute('stroke-linejoin', 'round');
+        path.setAttribute('class', 'mj-wb-svg-interactive');
+        path.setAttribute('pointer-events', 'stroke');
         path.setAttribute('data-wb-item-id', item.ID);
         svg.appendChild(path);
     }
@@ -789,7 +975,7 @@ export class MJWhiteboardController {
         rect.setAttribute('width', String(item.W));
         rect.setAttribute('height', String(item.H));
         rect.setAttribute('rx', '10');
-        rect.setAttribute('class', 'mj-wb-highlight');
+        rect.setAttribute('class', 'mj-wb-highlight mj-wb-svg-interactive');
         rect.setAttribute('data-wb-item-id', item.ID);
         svg.appendChild(rect);
     }
@@ -810,33 +996,47 @@ export class MJWhiteboardController {
         el.appendChild(badge);
 
         if (CompareWhiteboardIds(this.editingItemId, item.ID) && !this.options.ReadOnly) {
-            const editor = doc.createElement('textarea');
-            editor.className = 'mj-wb-inline-editor';
-            editor.setAttribute('aria-label', 'Edit sticky note text');
-            editor.value = item.Text;
-            const commit = (): void => {
-                this.editingItemId = null;
-                this.state.UpdateItem(item.ID, { Text: editor.value }, 'user');
-            };
-            editor.addEventListener('blur', commit);
-            editor.addEventListener('keydown', (ev) => {
-                if (ev.key === 'Escape') {
+            let editor: HTMLTextAreaElement;
+            if (this.activeInlineEditor && CompareWhiteboardIds(this.activeInlineEditor.ItemID, item.ID)) {
+                // Preserve live inline textarea (value + selection) across unrelated renders
+                editor = this.activeInlineEditor.Textarea;
+            } else {
+                editor = doc.createElement('textarea');
+                editor.className = 'mj-wb-inline-editor';
+                editor.setAttribute('aria-label', 'Edit sticky note text');
+                editor.value = item.Text;
+                const commit = (): void => {
+                    if (!CompareWhiteboardIds(this.editingItemId, item.ID)) {
+                        return;
+                    }
+                    const nextText = editor.value;
                     this.editingItemId = null;
-                    this.renderBoard();
-                } else if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
-                    commit();
-                }
-            });
+                    this.activeInlineEditor = null;
+                    this.state.UpdateItem(item.ID, { Text: nextText }, 'user');
+                };
+                editor.addEventListener('blur', commit);
+                editor.addEventListener('keydown', (ev) => {
+                    if (ev.key === 'Escape') {
+                        this.editingItemId = null;
+                        this.activeInlineEditor = null;
+                        this.renderBoard();
+                    } else if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Enter') {
+                        commit();
+                    }
+                });
+                this.activeInlineEditor = { ItemID: item.ID, Textarea: editor };
+                queueMicrotask(() => editor.focus());
+            }
             el.appendChild(editor);
-            queueMicrotask(() => editor.focus());
         } else {
             const text = doc.createElement('p');
             text.className = 'mj-wb-sticky-text';
             text.textContent = item.Text;
             el.appendChild(text);
-            if (!this.options.ReadOnly) {
+            if (!this.options.ReadOnly && CanUserApply(this.options.ItemProtection ?? null, item, 'edit')) {
                 el.addEventListener('dblclick', () => {
                     this.editingItemId = item.ID;
+                    this.activeInlineEditor = null;
                     this.renderBoard();
                 });
             }
@@ -910,26 +1110,37 @@ export class MJWhiteboardController {
     }
 
     private renderHtmlWidgetEl(doc: Document, item: WhiteboardHtmlItem, isSelected: boolean): HTMLDivElement {
-        const el = doc.createElement('div');
+        const title = item.Title || 'Interactive Widget';
+        const cached = this.widgetHostCache.get(item.ID);
+        let el: HTMLDivElement;
+
+        if (cached && cached.Html === item.Html && cached.Title === title) {
+            el = cached.Wrapper;
+        } else {
+            cached?.Wrapper.remove();
+            el = doc.createElement('div');
+            el.setAttribute('data-wb-item-id', item.ID);
+
+            const header = doc.createElement('div');
+            header.className = 'mj-wb-card-header';
+            header.textContent = title;
+
+            const iframe = doc.createElement('iframe');
+            iframe.className = 'mj-wb-widget-frame';
+            iframe.title = item.Title || 'Sandboxed whiteboard widget';
+            iframe.setAttribute('sandbox', 'allow-scripts');
+            iframe.srcdoc = InjectWhiteboardSubmitHelper(item.Html);
+
+            el.append(header, iframe);
+            this.widgetHostCache.set(item.ID, { Wrapper: el, Html: item.Html, Title: title });
+        }
+
         el.className = `mj-wb-item mj-wb-card${isSelected ? ' mj-wb-item--selected' : ''}`;
-        el.setAttribute('data-wb-item-id', item.ID);
         el.style.left = `${item.X}px`;
         el.style.top = `${item.Y}px`;
         el.style.width = `${item.W}px`;
         el.style.height = `${item.H}px`;
         el.style.zIndex = String(item.Z);
-
-        const header = doc.createElement('div');
-        header.className = 'mj-wb-card-header';
-        header.textContent = item.Title || 'Interactive Widget';
-
-        const iframe = doc.createElement('iframe');
-        iframe.className = 'mj-wb-widget-frame';
-        iframe.title = item.Title || 'Sandboxed whiteboard widget';
-        iframe.setAttribute('sandbox', 'allow-scripts');
-        iframe.srcdoc = InjectWhiteboardSubmitHelper(item.Html);
-
-        el.append(header, iframe);
         return el;
     }
 
@@ -950,7 +1161,7 @@ export class MJWhiteboardController {
         for (const page of this.state.Pages) {
             const tab = doc.createElement('button');
             tab.type = 'button';
-            tab.role = 'tab';
+            tab.setAttribute('role', 'tab');
             tab.className = 'mj-wb-page-tab';
             tab.setAttribute('aria-selected', page.Active ? 'true' : 'false');
             tab.textContent = `${page.Name} (${page.ItemCount})`;
@@ -1001,5 +1212,8 @@ export class MJWhiteboardController {
         this.redoBtnEl = null;
         this.deleteBtnEl = null;
         this.dragState = null;
+        this.editingItemId = null;
+        this.activeInlineEditor = null;
+        this.widgetHostCache.clear();
     }
 }

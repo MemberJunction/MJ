@@ -919,11 +919,11 @@ export class WhiteboardState {
    * trimming forces reset semantics for tokens older than the journal window. */
   private journalTrimmedBeforeSeq = 0;
 
-  private changed = new WhiteboardEventStream<WhiteboardChange>();
+  protected changed = new WhiteboardEventStream<WhiteboardChange>();
   /** Fires after every mutation (including undo/redo `'replace'` events). */
   public readonly Changed$: WhiteboardSubscribable<WhiteboardChange> = this.changed.AsSubscribable();
 
-  private itemAdding = new WhiteboardEventStream<WhiteboardItemAddingEventArgs>();
+  protected itemAdding = new WhiteboardEventStream<WhiteboardItemAddingEventArgs>();
   /**
    * Cancelable BEFORE event of {@link AddItem} (and {@link Highlight} /
    * {@link DuplicateItem}, which add through it). Set `Cancel = true` synchronously to
@@ -931,11 +931,11 @@ export class WhiteboardState {
    */
   public readonly ItemAdding$: WhiteboardSubscribable<WhiteboardItemAddingEventArgs> = this.itemAdding.AsSubscribable();
 
-  private itemAdded = new WhiteboardEventStream<WhiteboardItemAddedEventArgs>();
+  protected itemAdded = new WhiteboardEventStream<WhiteboardItemAddedEventArgs>();
   /** AFTER event: an item was added (fires once per applied {@link AddItem}). */
   public readonly ItemAdded$: WhiteboardSubscribable<WhiteboardItemAddedEventArgs> = this.itemAdded.AsSubscribable();
 
-  private itemUpdating = new WhiteboardEventStream<WhiteboardItemUpdatingEventArgs>();
+  protected itemUpdating = new WhiteboardEventStream<WhiteboardItemUpdatingEventArgs>();
   /**
    * Cancelable BEFORE event of {@link UpdateItem} (`Operation: 'update'`),
    * {@link MoveItem} (`'move'`) and {@link BringToFront} / {@link SendToBack}
@@ -943,22 +943,22 @@ export class WhiteboardState {
    */
   public readonly ItemUpdating$: WhiteboardSubscribable<WhiteboardItemUpdatingEventArgs> = this.itemUpdating.AsSubscribable();
 
-  private itemUpdated = new WhiteboardEventStream<WhiteboardItemUpdatedEventArgs>();
+  protected itemUpdated = new WhiteboardEventStream<WhiteboardItemUpdatedEventArgs>();
   /** AFTER event: an item changed (patch applied / moved / z-reordered). */
   public readonly ItemUpdated$: WhiteboardSubscribable<WhiteboardItemUpdatedEventArgs> = this.itemUpdated.AsSubscribable();
 
-  private itemRemoving = new WhiteboardEventStream<WhiteboardItemRemovingEventArgs>();
+  protected itemRemoving = new WhiteboardEventStream<WhiteboardItemRemovingEventArgs>();
   /**
    * Cancelable BEFORE event of {@link RemoveItem}. Set `Cancel = true` synchronously to
    * keep the item — {@link RemoveItem} then returns `false` and nothing changes.
    */
   public readonly ItemRemoving$: WhiteboardSubscribable<WhiteboardItemRemovingEventArgs> = this.itemRemoving.AsSubscribable();
 
-  private itemRemoved = new WhiteboardEventStream<WhiteboardItemRemovedEventArgs>();
+  protected itemRemoved = new WhiteboardEventStream<WhiteboardItemRemovedEventArgs>();
   /** AFTER event: an item was removed from the board. */
   public readonly ItemRemoved$: WhiteboardSubscribable<WhiteboardItemRemovedEventArgs> = this.itemRemoved.AsSubscribable();
 
-  private contentChanging = new WhiteboardEventStream<WhiteboardContentChangingEventArgs>();
+  protected contentChanging = new WhiteboardEventStream<WhiteboardContentChangingEventArgs>();
   /**
    * Cancelable BEFORE event raised — in addition to {@link ItemUpdating$} — when an
    * {@link UpdateItem} patch touches CONTENT fields (Text / Label / Sub / Markdown /
@@ -967,11 +967,11 @@ export class WhiteboardState {
    */
   public readonly ContentChanging$: WhiteboardSubscribable<WhiteboardContentChangingEventArgs> = this.contentChanging.AsSubscribable();
 
-  private contentChanged = new WhiteboardEventStream<WhiteboardContentChangedEventArgs>();
+  protected contentChanged = new WhiteboardEventStream<WhiteboardContentChangedEventArgs>();
   /** AFTER event: an item's content fields changed (markdown / html / text edits). */
   public readonly ContentChanged$: WhiteboardSubscribable<WhiteboardContentChangedEventArgs> = this.contentChanged.AsSubscribable();
 
-  private selectionChanged = new WhiteboardEventStream<WhiteboardSelectionChangedEventArgs>();
+  protected selectionChanged = new WhiteboardEventStream<WhiteboardSelectionChangedEventArgs>();
   /**
    * AFTER event: the single selection changed — via {@link Select} or implicitly (the
    * selected item was removed / dropped by a restore). Selection is transient UI state,
@@ -979,55 +979,55 @@ export class WhiteboardState {
    */
   public readonly SelectionChanged$: WhiteboardSubscribable<WhiteboardSelectionChangedEventArgs> = this.selectionChanged.AsSubscribable();
 
-  private boardCleared = new WhiteboardEventStream<WhiteboardBoardClearedEventArgs>();
+  protected boardCleared = new WhiteboardEventStream<WhiteboardBoardClearedEventArgs>();
   /** AFTER event: {@link Clear} removed everything from the board (one undo step). */
   public readonly BoardCleared$: WhiteboardSubscribable<WhiteboardBoardClearedEventArgs> = this.boardCleared.AsSubscribable();
 
-  private boardLoaded = new WhiteboardEventStream<WhiteboardBoardLoadedEventArgs>();
+  protected boardLoaded = new WhiteboardEventStream<WhiteboardBoardLoadedEventArgs>();
   /** AFTER event: {@link LoadFromJSON} rehydrated a persisted board into this instance. */
   public readonly BoardLoaded$: WhiteboardSubscribable<WhiteboardBoardLoadedEventArgs> = this.boardLoaded.AsSubscribable();
 
-  private pageAdding = new WhiteboardEventStream<WhiteboardPageAddingEventArgs>();
+  protected pageAdding = new WhiteboardEventStream<WhiteboardPageAddingEventArgs>();
   /**
    * Cancelable BEFORE event of {@link AddPage}. Set `Cancel = true` synchronously to
    * veto — {@link AddPage} then returns `null` and nothing changes.
    */
   public readonly PageAdding$: WhiteboardSubscribable<WhiteboardPageAddingEventArgs> = this.pageAdding.AsSubscribable();
 
-  private pageAdded = new WhiteboardEventStream<WhiteboardPageAddedEventArgs>();
+  protected pageAdded = new WhiteboardEventStream<WhiteboardPageAddedEventArgs>();
   /** AFTER event: a page was added (and became the active page). */
   public readonly PageAdded$: WhiteboardSubscribable<WhiteboardPageAddedEventArgs> = this.pageAdded.AsSubscribable();
 
-  private pageSwitching = new WhiteboardEventStream<WhiteboardPageSwitchingEventArgs>();
+  protected pageSwitching = new WhiteboardEventStream<WhiteboardPageSwitchingEventArgs>();
   /**
    * Cancelable BEFORE event of {@link SwitchPage}. Set `Cancel = true` synchronously to
    * stay on the current page — {@link SwitchPage} then returns `false`.
    */
   public readonly PageSwitching$: WhiteboardSubscribable<WhiteboardPageSwitchingEventArgs> = this.pageSwitching.AsSubscribable();
 
-  private pageSwitched = new WhiteboardEventStream<WhiteboardPageSwitchedEventArgs>();
+  protected pageSwitched = new WhiteboardEventStream<WhiteboardPageSwitchedEventArgs>();
   /** AFTER event: the active page changed via {@link SwitchPage}. */
   public readonly PageSwitched$: WhiteboardSubscribable<WhiteboardPageSwitchedEventArgs> = this.pageSwitched.AsSubscribable();
 
-  private pageRenaming = new WhiteboardEventStream<WhiteboardPageRenamingEventArgs>();
+  protected pageRenaming = new WhiteboardEventStream<WhiteboardPageRenamingEventArgs>();
   /**
    * Cancelable BEFORE event of {@link RenamePage}. Handlers may rewrite `NewName`; set
    * `Cancel = true` synchronously to veto — {@link RenamePage} then returns `false`.
    */
   public readonly PageRenaming$: WhiteboardSubscribable<WhiteboardPageRenamingEventArgs> = this.pageRenaming.AsSubscribable();
 
-  private pageRenamed = new WhiteboardEventStream<WhiteboardPageRenamedEventArgs>();
+  protected pageRenamed = new WhiteboardEventStream<WhiteboardPageRenamedEventArgs>();
   /** AFTER event: a page was renamed. */
   public readonly PageRenamed$: WhiteboardSubscribable<WhiteboardPageRenamedEventArgs> = this.pageRenamed.AsSubscribable();
 
-  private pageRemoving = new WhiteboardEventStream<WhiteboardPageRemovingEventArgs>();
+  protected pageRemoving = new WhiteboardEventStream<WhiteboardPageRemovingEventArgs>();
   /**
    * Cancelable BEFORE event of {@link RemovePage} (never raised for the guarded
    * last-page case). Set `Cancel = true` synchronously to keep the page.
    */
   public readonly PageRemoving$: WhiteboardSubscribable<WhiteboardPageRemovingEventArgs> = this.pageRemoving.AsSubscribable();
 
-  private pageRemoved = new WhiteboardEventStream<WhiteboardPageRemovedEventArgs>();
+  protected pageRemoved = new WhiteboardEventStream<WhiteboardPageRemovedEventArgs>();
   /** AFTER event: a page (and all of its items) was removed from the board. */
   public readonly PageRemoved$: WhiteboardSubscribable<WhiteboardPageRemovedEventArgs> = this.pageRemoved.AsSubscribable();
 
@@ -1039,7 +1039,7 @@ export class WhiteboardState {
    */
   private widgetStates = new Map<string, string>();
 
-  private widgetStateChanged = new WhiteboardEventStream<WhiteboardWidgetStateChangedEventArgs>();
+  protected widgetStateChanged = new WhiteboardEventStream<WhiteboardWidgetStateChangedEventArgs>();
   /**
    * AFTER event: a widget's runtime state was set, cleared or replaced. Fires per affected
    * item; never accompanied by a {@link Changed$} emission (no frames, scene deltas or

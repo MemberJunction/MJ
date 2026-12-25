@@ -131,32 +131,50 @@ export function ArtifactsStudio(props: ArtifactsStudioProps) {
     const [agentNoteCount, setAgentNoteCount] = useState(0);
 
     const whiteboardRef = useRef<MJWhiteboardHandle | null>(null);
+    const catalogEpochRef = useRef(0);
 
-    const loadLiveCatalog = useCallback(async () => {
+    const loadLiveCatalog = useCallback(async (queryText: string, filterModality: ArtifactRenderModality | 'all') => {
+        const epoch = ++catalogEpochRef.current;
         if (!Provider || !IsConnected) {
             setLiveArtifacts([]);
+            setLiveLoading(false);
             return;
         }
         setLiveLoading(true);
         setLiveError(null);
         try {
             const list = await ListLiveArtifacts(Provider, {
-                SearchText: searchText,
-                ModalityFilter: modalityFilter,
+                SearchText: queryText,
+                ModalityFilter: filterModality,
                 MaxRows: 100,
             });
+            if (epoch !== catalogEpochRef.current) {
+                return;
+            }
             setLiveArtifacts(list);
         } catch (error) {
+            if (epoch !== catalogEpochRef.current) {
+                return;
+            }
             setLiveError(error instanceof Error ? error.message : String(error));
             setLiveArtifacts([]);
         } finally {
-            setLiveLoading(false);
+            if (epoch === catalogEpochRef.current) {
+                setLiveLoading(false);
+            }
         }
-    }, [Provider, IsConnected, searchText, modalityFilter]);
+    }, [Provider, IsConnected]);
 
+    // Debounce search text changes (250ms) and discard stale out-of-order responses via epoch guard (M27)
     useEffect(() => {
-        void loadLiveCatalog();
-    }, [loadLiveCatalog]);
+        const delayMs = searchText.trim().length > 0 ? 250 : 0;
+        const timer = window.setTimeout(() => {
+            void loadLiveCatalog(searchText, modalityFilter);
+        }, delayMs);
+        return () => {
+            window.clearTimeout(timer);
+        };
+    }, [loadLiveCatalog, searchText, modalityFilter]);
 
     const filteredLive = useMemo(() => {
         const q = searchText.trim().toLowerCase();
@@ -219,7 +237,7 @@ export function ArtifactsStudio(props: ArtifactsStudioProps) {
                             <button
                                 type="button"
                                 className="showcase-btn showcase-btn-sm"
-                                onClick={() => void loadLiveCatalog()}
+                                onClick={() => void loadLiveCatalog(searchText, modalityFilter)}
                                 disabled={liveLoading}
                             >
                                 Refresh

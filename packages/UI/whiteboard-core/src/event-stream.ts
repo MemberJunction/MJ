@@ -63,7 +63,15 @@ export class WhiteboardEventStream<T> implements WhiteboardSubscribable<T> {
             return;
         }
         for (const listener of Array.from(this.listeners)) {
-            listener(value);
+            try {
+                listener(value);
+            } catch (err) {
+                // Isolate throwing subscribers (matching RxJS) so one bad listener never aborts
+                // a state mutation or starves downstream listeners such as persistence channels.
+                if (typeof console !== 'undefined' && typeof console.error === 'function') {
+                    console.error('[WhiteboardEventStream] Subscriber error:', err);
+                }
+            }
         }
     }
 

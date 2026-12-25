@@ -148,6 +148,9 @@ export interface WorksheetGridProjection {
 const DEFAULT_MIN_ROWS = 12; // Minimum visible rows for sparse or empty sheets
 const DEFAULT_MIN_COLS = 8; // Minimum visible columns for sparse or empty sheets
 const MAX_EXPANDED_RANGE_CELLS = 10_000; // Safety bound preventing huge A1:ZZ99999 allocations during expansion
+const MAX_PROJECTION_ROWS = 500; // Viewport window cap preventing untrusted cell addresses (e.g. XFD1048576) from freezing the tab
+const MAX_PROJECTION_COLS = 100; // Viewport window column cap preventing pathological wide grid DOM allocations
+const MAX_MERGE_AREA_CELLS = 10_000; // Safety cap rejecting malformed merge ranges (e.g. A1:ZZZ999999) from exhausting memory
 
 /** Convert 0-based column index (`0 -> 'A'`, `25 -> 'Z'`, `26 -> 'AA'`). */
 export function ColumnIndexToLetter(colIndex: number): string {
@@ -308,19 +311,26 @@ export function BuildWorksheetGridProjection(sheet: ArtifactWorksheetModel): Wor
             if (parsed.ColIndex + 1 > maxCol) maxCol = parsed.ColIndex + 1;
         }
     }
+    // Clamp grid projection window so untrusted extreme coordinates cannot hang the browser tab (H5)
+    maxRow = Math.min(maxRow, MAX_PROJECTION_ROWS);
+    maxCol = Math.min(maxCol, MAX_PROJECTION_COLS);
 
     const mergeStarts = new Map<string, { ColSpan: number; RowSpan: number }>();
     const coveredByMerge = new Set<string>();
     for (const range of sheet.MergeRanges ?? []) {
+        if (typeof range !== 'string') continue;
         const parts = range.split(':');
         if (parts.length !== 2) continue;
         const start = ParseCellAddress(parts[0]);
         const end = ParseCellAddress(parts[1]);
         if (!start || !end) continue;
         const minC = Math.min(start.ColIndex, end.ColIndex);
-        const maxC = Math.max(start.ColIndex, end.ColIndex);
+        const maxC = Math.min(Math.max(start.ColIndex, end.ColIndex), maxCol - 1);
         const minR = Math.min(start.RowNumber, end.RowNumber);
-        const maxR = Math.max(start.RowNumber, end.RowNumber);
+        const maxR = Math.min(Math.max(start.RowNumber, end.RowNumber), maxRow);
+        if (minC > maxC || minR > maxR) continue;
+        const mergeArea = (maxC - minC + 1) * (maxR - minR + 1);
+        if (mergeArea > MAX_MERGE_AREA_CELLS) continue;
         mergeStarts.set(FormatCellAddress(minC, minR), {
             ColSpan: maxC - minC + 1,
             RowSpan: maxR - minR + 1,
@@ -344,7 +354,7 @@ export function BuildWorksheetGridProjection(sheet: ArtifactWorksheetModel): Wor
         for (let c = 0; c < maxCol; c += 1) {
             const addr = FormatCellAddress(c, r);
             const spec = sheet.Cells?.[addr];
-            const formula = spec?.Formula?.trim() || null;
+            const formula = typeof spec?.Formula === 'string' && spec.Formula.trim() ? spec.Formula.trim() : null;
             const effectiveValue =
                 spec?.ComputedValue !== undefined ? spec.ComputedValue : spec?.Value ?? null;
             const errorMessage = spec?.ErrorMessage ?? null;
@@ -438,24 +448,112 @@ function createEmptyWorkbook(title: string): ArtifactWorkbookModel {
     };
 }
 
+function normalizeCellValue(raw: unknown): ArtifactSheetCellValue {
+    if (raw === null || raw === undefined) return null;
+    if (typeof raw === 'string' || typeof raw === 'number' || typeof raw === 'boolean') {
+        return raw;
+    }
+    return String(raw);
+}
+
+function normalizeCellsRecord(raw: unknown): Record<string, ArtifactSheetCellSpec> {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return {};
+    }
+    const result: Record<string, ArtifactSheetCellSpec> = {};
+    for (const [addr, val] of Object.entries(raw as Record<string, unknown>)) {
+        const upperAddr = addr.trim().toUpperCase();
+        if (!upperAddr || !val || typeof val !== 'object' || Array.isArray(val)) {
+            continue;
+        }
+        const cellObj = val as Record<string, unknown>;
+        const rawStyle = cellObj['Style'];
+        const style: ArtifactSheetCellStyle | undefined =
+            rawStyle && typeof rawStyle === 'object' && !Array.isArray(rawStyle)
+                ? {
+                    Bold: typeof (rawStyle as Record<string, unknown>)['Bold'] === 'boolean' ? ((rawStyle as Record<string, unknown>)['Bold'] as boolean) : undefined,
+                    Italic: typeof (rawStyle as Record<string, unknown>)['Italic'] === 'boolean' ? ((rawStyle as Record<string, unknown>)['Italic'] as boolean) : undefined,
+                    Align:
+                        (rawStyle as Record<string, unknown>)['Align'] === 'left' ||
+                        (rawStyle as Record<string, unknown>)['Align'] === 'center' ||
+                        (rawStyle as Record<string, unknown>)['Align'] === 'right'
+                            ? ((rawStyle as Record<string, unknown>)['Align'] as 'left' | 'center' | 'right')
+                            : undefined,
+                    NumberFormat: typeof (rawStyle as Record<string, unknown>)['NumberFormat'] === 'string'
+                        ? ((rawStyle as Record<string, unknown>)['NumberFormat'] as string)
+                        : undefined,
+                    Underline: typeof (rawStyle as Record<string, unknown>)['Underline'] === 'boolean'
+                        ? ((rawStyle as Record<string, unknown>)['Underline'] as boolean)
+                        : undefined,
+                    BackgroundColor: typeof (rawStyle as Record<string, unknown>)['BackgroundColor'] === 'string'
+                        ? ((rawStyle as Record<string, unknown>)['BackgroundColor'] as string)
+                        : undefined,
+                    TextColor: typeof (rawStyle as Record<string, unknown>)['TextColor'] === 'string'
+                        ? ((rawStyle as Record<string, unknown>)['TextColor'] as string)
+                        : undefined,
+                }
+                : undefined;
+
+        result[upperAddr] = {
+            Value: 'Value' in cellObj ? normalizeCellValue(cellObj['Value']) : undefined,
+            Formula: typeof cellObj['Formula'] === 'string' ? cellObj['Formula'] : undefined,
+            ComputedValue: 'ComputedValue' in cellObj ? normalizeCellValue(cellObj['ComputedValue']) : undefined,
+            DisplayValue: typeof cellObj['DisplayValue'] === 'string' ? cellObj['DisplayValue'] : undefined,
+            ErrorMessage: typeof cellObj['ErrorMessage'] === 'string' ? cellObj['ErrorMessage'] : undefined,
+            Format: typeof cellObj['Format'] === 'string' ? cellObj['Format'] : undefined,
+            Style: style,
+        };
+    }
+    return result;
+}
+
+function normalizeNamedRanges(raw: unknown): ArtifactNamedRangeSpec[] {
+    if (!Array.isArray(raw)) {
+        return [];
+    }
+    const ranges: ArtifactNamedRangeSpec[] = [];
+    for (const item of raw) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+        const obj = item as Record<string, unknown>;
+        if (
+            typeof obj['Name'] === 'string' &&
+            obj['Name'].trim().length > 0 &&
+            typeof obj['SheetID'] === 'string' &&
+            obj['SheetID'].trim().length > 0 &&
+            typeof obj['Range'] === 'string' &&
+            obj['Range'].trim().length > 0
+        ) {
+            ranges.push({
+                Name: obj['Name'].trim(),
+                SheetID: obj['SheetID'].trim(),
+                Range: obj['Range'].trim(),
+            });
+        }
+    }
+    return ranges;
+}
+
 function normalizeWorkbookObject(raw: Record<string, unknown>, fallbackTitle: string): ArtifactWorkbookModel {
-    const rawSheets = Array.isArray(raw['Worksheets']) ? (raw['Worksheets'] as Record<string, unknown>[]) : [];
+    const rawSheets = Array.isArray(raw['Worksheets'])
+        ? raw['Worksheets'].filter(
+            (s): s is Record<string, unknown> => Boolean(s && typeof s === 'object' && !Array.isArray(s)),
+        )
+        : [];
     const worksheets: ArtifactWorksheetModel[] = rawSheets.map((s, idx) => {
         const sheetId = typeof s['SheetID'] === 'string' && s['SheetID'].trim() ? s['SheetID'] : `sheet-${idx + 1}`;
         const name = typeof s['Name'] === 'string' && s['Name'].trim() ? s['Name'] : `Sheet ${idx + 1}`;
-        const cells =
-            s['Cells'] && typeof s['Cells'] === 'object' && !Array.isArray(s['Cells'])
-                ? (s['Cells'] as Record<string, ArtifactSheetCellSpec>)
-                : {};
+        const cells = normalizeCellsRecord(s['Cells']);
         return {
             SheetID: sheetId,
             Name: name,
             Rows: Array.isArray(s['Rows']) ? (s['Rows'] as ArtifactSheetRowSpec[]) : [],
             Columns: Array.isArray(s['Columns']) ? (s['Columns'] as ArtifactSheetColumnSpec[]) : [],
             Cells: cells,
-            FrozenRows: typeof s['FrozenRows'] === 'number' ? s['FrozenRows'] : 0,
-            FrozenColumns: typeof s['FrozenColumns'] === 'number' ? s['FrozenColumns'] : 0,
-            MergeRanges: Array.isArray(s['MergeRanges']) ? (s['MergeRanges'] as string[]) : undefined,
+            FrozenRows: typeof s['FrozenRows'] === 'number' && Number.isFinite(s['FrozenRows']) ? s['FrozenRows'] : 0,
+            FrozenColumns: typeof s['FrozenColumns'] === 'number' && Number.isFinite(s['FrozenColumns']) ? s['FrozenColumns'] : 0,
+            MergeRanges: Array.isArray(s['MergeRanges'])
+                ? s['MergeRanges'].filter((m): m is string => typeof m === 'string')
+                : undefined,
             Charts: Array.isArray(s['Charts']) ? (s['Charts'] as ArtifactSheetChartSpec[]) : undefined,
             LiveTables: Array.isArray(s['LiveTables']) ? (s['LiveTables'] as ArtifactSheetLiveTableSpec[]) : undefined,
             EmbeddedArtifacts: Array.isArray(s['EmbeddedArtifacts'])
@@ -478,7 +576,7 @@ function normalizeWorkbookObject(raw: Record<string, unknown>, fallbackTitle: st
         Title: typeof raw['Title'] === 'string' && raw['Title'].trim() ? raw['Title'] : fallbackTitle,
         ActiveSheetID: activeId,
         Worksheets: worksheets,
-        NamedRanges: Array.isArray(raw['NamedRanges']) ? (raw['NamedRanges'] as ArtifactNamedRangeSpec[]) : [],
+        NamedRanges: normalizeNamedRanges(raw['NamedRanges']),
         CreatedAt: typeof raw['CreatedAt'] === 'string' ? raw['CreatedAt'] : undefined,
         UpdatedAt: typeof raw['UpdatedAt'] === 'string' ? raw['UpdatedAt'] : undefined,
     };
