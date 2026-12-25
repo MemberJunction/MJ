@@ -912,10 +912,32 @@ Rules:
   (metadata not pushed yet) it rebuilds the column from that record. An empty list removes the columns.
 - `additionalSchemaInfo.json` can declare `NewColumns` and `Fields` under a table too. `Configuration` wins for
   the same name, and each place removes only its own columns; the file does so only with `retractRemovedSoftKeys`.
+- After an upgrade that rewrites core views, a site whose `additionalSchemaInfo.json` adds columns to those views
+  must run CodeGen before starting the server. Until then each field row names a column the view does not have, so
+  reads that list columns by name fail with "invalid column name".
 - To add columns to an entity you do not own, extend it with IS-A. See
   [Building Apps on MJ](../../guides/BUILDING_APPS_ON_MJ.md#adding-columns-to-an-entity-you-do-not-own).
 - A declared column is hidden from users who may not read its sources. See the
   [Field-Level Security Guide](../../guides/FIELD_LEVEL_SECURITY_GUIDE.md).
+
+Computed columns (`Computed: true`):
+
+- A computed column may read only its own table's columns (no subqueries or other tables), and on PostgreSQL must use
+  immutable functions, which rules out `CONCAT_WS`. If an expression breaks those rules, CodeGen refuses it and
+  tells you to remove `Computed` to calculate the column in the view instead.
+- Changing a computed column drops and re-adds it in one transaction (rewriting the table on PostgreSQL). SQL Server
+  refreshes dependent views in that transaction; PostgreSQL saves and restores dependent views and functions with
+  their owners, grants, and comments. If any dependent object cannot be restored, the change rolls back.
+- CodeGen refuses to change or drop a computed column when an index, constraint, statistics, or column grant depends
+  on it (or, on PostgreSQL, a materialized view or a view with its own triggers, rules, or column grants), because
+  dropping the column would lose it or it cannot be restored in full. Drop that object first, run CodeGen, and
+  create it again afterwards.
+- Removing a computed column, or turning `Computed` off, writes the views without the column first, drops the
+  column from the table, and then writes the views in their normal form (skipping the last step if the drop failed
+  while turning `Computed` off so the view keeps calculating the column).
+- `mj migrate convert` does not carry a computed column's change to PostgreSQL: without `--split` it skips the
+  statement and reports OK while leaving it out; with `--split` it drops it with the CodeGen block. If you ship a
+  migration for both engines, take that statement from a CodeGen run on PostgreSQL.
 
 ## Force Regeneration
 

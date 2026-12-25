@@ -54,3 +54,4 @@ Declared (virtual) columns: an entity's `Configuration.AdditionalSchemaInfo` (or
 - `spDeleteUnneededEntityFields` keeps the field of every declared column until CodeGen has finished removing the column.
 - Only a metadata push may set `Entity.Configuration.AdditionalSchemaInfo`, and only CodeGen may set `EntityField.Configuration.DeclaredColumn`.
 - `GetEntityRecordNames` makes one query per entity batch and reports a failed lookup separately from "no name".
+- `baseViewExcludedFields` no longer leaves out other computed columns.
