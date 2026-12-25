@@ -3,9 +3,9 @@
  * checked against a live PostgreSQL in declared-columns-change.integration.test.ts.
  */
 import { describe, it, expect } from 'vitest';
-import type { ColumnChange } from '../Database/declared-columns/computed-columns';
-import { SQLServerColumnBlockerSQL, SQLServerColumnChangeSQL } from '../Database/providers/sqlserver/computedColumnChange';
-import { PostgreSQLColumnBlockerSQL, PostgreSQLColumnChangeSQL } from '../Database/providers/postgresql/computedColumnChange';
+import { COLUMN_CHANGE_LOCK_WAIT_MS, TABLE_IN_USE_REASON, type ColumnChange } from '../Database/declared-columns/computed-columns';
+import { SQLServerColumnBlockerSQL, SQLServerColumnChangeSQL, SQLServerStoredExpressionSQL } from '../Database/providers/sqlserver/computedColumnChange';
+import { PostgreSQLColumnBlockerSQL, PostgreSQLColumnChangeSQL, PostgreSQLStoredExpression } from '../Database/providers/postgresql/computedColumnChange';
 
 const TARGET = { Schema: 'app', Table: 'Cat', Column: 'Label' };
 const REPLACE: ColumnChange = { ...TARGET, Drop: true, Add: { SQL: "CONCAT([Name], 'a')", Type: 'text' } };
@@ -36,6 +36,16 @@ describe('SQLServerColumnChangeSQL', () => {
             'BEGIN CATCH', "@current + N' cannot be refreshed: '", 'IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;',
             'IF @abortWasOn = 0 SET XACT_ABORT OFF;', "REPLACE(LEFT(@message, 1000), N'%', N'%%')", 'THROW 51000, @message, 1;',
         ]);
+    });
+
+    it('every change limits the wait for a lock, and puts the setting back on both ways out', () => {
+        for (const change of [REPLACE, ADD, DROP]) {
+            expectInOrder(SQLServerColumnChangeSQL(change), [
+                'WHEN @@LOCK_TIMEOUT = -1', `IF @limitsWait = 1 SET LOCK_TIMEOUT ${COLUMN_CHANGE_LOCK_WAIT_MS};`, 'BEGIN TRY', 'ALTER TABLE',
+                'IF @limitsWait = 1 SET LOCK_TIMEOUT -1;', 'BEGIN CATCH', `ERROR_NUMBER() = 1222 THEN '${TABLE_IN_USE_REASON}'`,
+                'IF @limitsWait = 1 SET LOCK_TIMEOUT -1;', 'THROW 51000',
+            ]);
+        }
     });
 
     it('refreshes views after an add and a drop too; only a drop has anything to refuse', () => {
@@ -95,8 +105,20 @@ describe('SQLServerColumnBlockerSQL', () => {
 });
 
 describe('PostgreSQLColumnChangeSQL', () => {
-    it('an add is the plain ALTER TABLE', () => {
-        expect(PostgreSQLColumnChangeSQL(ADD)).toBe(`ALTER TABLE "app"."Cat" ADD COLUMN "Label" text GENERATED ALWAYS AS (CONCAT([Name], 'a')) STORED`);
+    it('an add only alters the table, without looking for dependents', () => {
+        const sql = PostgreSQLColumnChangeSQL(ADD);
+        expect(sql).toContain(`EXECUTE 'ALTER TABLE "app"."Cat" ADD COLUMN "Label" text GENERATED ALWAYS AS (CONCAT([Name], ''a'')) STORED';`);
+        expect(sql.match(/EXECUTE/g)).toHaveLength(1);
+        expect(sql).not.toMatch(/LOCK TABLE|deps/);
+    });
+
+    it('every change limits the wait for a lock, puts the setting back, and says the table was in use', () => {
+        for (const change of [REPLACE, ADD, DROP]) {
+            expectInOrder(PostgreSQLColumnChangeSQL(change), [
+                "v_lock_timeout CONSTANT text := current_setting('lock_timeout')", `WHEN '0' THEN '${COLUMN_CHANGE_LOCK_WAIT_MS}' ELSE current_setting('lock_timeout')`,
+                'ALTER TABLE', "set_config('lock_timeout', v_lock_timeout, true)", 'EXCEPTION WHEN lock_not_available', TABLE_IN_USE_REASON,
+            ]);
+        }
     });
 
     it('a replacement refuses first, then saves, drops, changes and restores, in one DO block', () => {
@@ -106,7 +128,7 @@ describe('PostgreSQLColumnChangeSQL', () => {
             'LOCK TABLE "app"."Cat" IN ACCESS EXCLUSIVE MODE;', "attgenerated <> ''", 'aclexplode(cols.attacl)', 'dependent_objects_still_exist',
             'WITH RECURSIVE', 'a.attacl', 'dependent_objects_still_exist', 'These need each other', 'pg_get_viewdef', 'pg_get_functiondef',
             "format('DROP %s %s'", 'EXECUTE \'ALTER TABLE "app"."Cat" DROP COLUMN "Label"\'', 'GENERATED ALWAYS AS', 'OWNER TO', 'REVOKE ALL ON', "-> 'Grants'",
-            "-> 'Access'", 'lanvalidator', 'EXCEPTION WHEN OTHERS', 'cannot be put back',
+            "-> 'Access'", 'lanvalidator', 'EXCEPTION WHEN lock_not_available', 'WHEN OTHERS', 'cannot be put back',
         ]);
     });
 
@@ -138,5 +160,26 @@ describe('PostgreSQLColumnBlockerSQL', () => {
         const sql = PostgreSQLColumnBlockerSQL(TARGET, [{ Schema: 'app', Name: 'vwCat' }]);
         expect(sql).toContain(`view_oid <> ALL (ARRAY[to_regclass('"app"."vwCat"')]::oid[])`);
         expect(sql).toContain(`a.attrelid = ANY (ARRAY[to_regclass('"app"."vwCat"')]::oid[]) AND a.attname = 'Label'`);
+    });
+});
+
+describe('reading back how an expression is stored', () => {
+    const expression = { Schema: 'app', Table: 'Cat', Columns: ['Name'], SQL: 'lower("Name")' };
+
+    it.each([
+        ['42883', null], ['22012', null], ['0A000', null],
+        ['55P03', 'thrown'], ['40P01', 'thrown'], ['57014', 'thrown'], [undefined, 'thrown'],
+    ])('PostgreSQL: error %s means %s', async (code, outcome) => {
+        const error = Object.assign(new Error('failed'), code ? { code } : {});
+        const query = async (sql: string) => { if (sql.includes('pg_typeof')) throw error; return { recordset: [] }; };
+        const result = PostgreSQLStoredExpression({ query, commit: async () => {}, rollback: async () => {} }, expression);
+        await (outcome ? expect(result).rejects.toBe(error) : expect(result).resolves.toBeNull());
+    });
+
+    it('SQL Server: only a refusal gives NULL, not a deadlock or a lock timeout', () => {
+        expectInOrder(SQLServerStoredExpressionSQL(expression, 'scratch'), [
+            'SET XACT_ABORT ON;', `SET LOCK_TIMEOUT ${COLUMN_CHANGE_LOCK_WAIT_MS};`, 'BEGIN TRANSACTION;', 'INTO [app].[scratch] FROM [app].[Cat] WHERE 1 = 0',
+            'EXEC sys.sp_executesql @alter;', 'BEGIN CATCH', 'IF ERROR_NUMBER() IN (1205, 1222) THROW;', 'ROLLBACK TRANSACTION;', 'SELECT @expression AS Expression;',
+        ]);
     });
 });

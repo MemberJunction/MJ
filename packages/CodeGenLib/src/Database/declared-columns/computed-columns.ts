@@ -13,7 +13,18 @@ export interface TableColumn {
     Name: string;
     IsComputed: boolean;
     Type: string;
+    /**
+     * The expression of a computed column as the database stores it, with the type on PostgreSQL.
+     * Null for any other column.
+     */
+    Expression: string | null;
 }
+
+/**
+ * Whose expression a computed column of the table has: the one declared now, the one in CodeGen's
+ * record, or neither.
+ */
+export type ExpressionOrigin = 'declared' | 'recorded' | 'other';
 
 export interface ComputedColumnInputs {
     EntityName: string;
@@ -21,14 +32,16 @@ export interface ComputedColumnInputs {
     /** The columns declared on the entity, computed or not. */
     Declared: readonly IDeclaredColumn[];
     TableColumns: readonly TableColumn[];
-    /** The entity's field names. */
-    Fields: readonly string[];
+    /** The origin of each computed column in the table, keyed by lower-case name. */
+    Origins: ReadonlyMap<string, ExpressionOrigin>;
     Records: ReadonlyMap<string, IDeclaredColumnRecord>;
 }
 
-export type ComputedColumnAction =
-    | { Kind: 'add'; Column: IDeclaredColumn }
-    | { Kind: 'replace'; Column: IDeclaredColumn };
+/** `adopt` leaves the table alone: it already has the column as declared, and only the record is missing. */
+export interface ComputedColumnAction {
+    Kind: 'add' | 'replace' | 'adopt';
+    Column: IDeclaredColumn;
+}
 
 export interface ComputedColumnPlan {
     Actions: ComputedColumnAction[];
@@ -44,12 +57,21 @@ function recordFor(records: ReadonlyMap<string, IDeclaredColumnRecord>, name: st
     return [...records].find(([field]) => lower(field) === lower(name))?.[1];
 }
 
-const wasComputed = (record: IDeclaredColumnRecord | undefined): boolean => record?.Declaration?.Computed === true;
+export const WasComputed = (record: IDeclaredColumnRecord | undefined): boolean => record?.Declaration?.Computed === true;
+
+/**
+ * True when CodeGen put this computed column in the table. Either its record says so, or the record
+ * was written just before the column was added, by a run that stopped there, and names the expression
+ * the column has. Any other computed column belongs to the author of the table.
+ */
+export function IsOwnComputedColumn(record: IDeclaredColumnRecord | undefined, origin: ExpressionOrigin | undefined): boolean {
+    return WasComputed(record) || (!!record?.Declaration && origin !== undefined && origin !== 'other');
+}
 
 /** True when the record says this computed column is in the table with the expression declared now. */
-export function IsComputedAsDeclared(column: IDeclaredColumn, record: IDeclaredColumnRecord | undefined, platform: ColumnPlatform): boolean {
+function isRecordedAsDeclared(column: IDeclaredColumn, record: IDeclaredColumnRecord | undefined, platform: ColumnPlatform): boolean {
     const applied = record?.Declaration;
-    return !!applied && wasComputed(record) &&
+    return !!applied && WasComputed(record) &&
         ExpressionFor(applied as IDeclaredColumn, platform).SQL === ExpressionFor(column, platform).SQL;
 }
 
@@ -62,7 +84,7 @@ export function IsMovingToTable(
 ): boolean {
     const record = recordFor(records, column.Name);
     const inTable = table.some(c => lower(c.Name) === lower(column.Name));
-    return column.Computed === true && !!record?.Declaration && !(inTable && wasComputed(record));
+    return column.Computed === true && !!record?.Declaration && !(inTable && WasComputed(record));
 }
 
 function planColumn(column: IDeclaredColumn, inputs: ComputedColumnInputs, plan: ComputedColumnPlan): void {
@@ -72,14 +94,18 @@ function planColumn(column: IDeclaredColumn, inputs: ComputedColumnInputs, plan:
         return;
     }
     const record = recordFor(inputs.Records, column.Name);
-    const known = inputs.Fields.some(f => lower(f) === lower(column.Name));
-    // A computed column with no field row, or with the record of a view column, is one this tool
-    // added and never finished.
-    if (!existing.IsComputed || (!record?.Declaration && known)) {
+    const origin = inputs.Origins.get(lower(column.Name));
+    if (existing.IsComputed && !record?.Declaration && origin === 'declared') {
+        plan.Actions.push({ Kind: 'adopt', Column: column });
+        return;
+    }
+    if (!existing.IsComputed || !IsOwnComputedColumn(record, origin)) {
         plan.Errors.push(new DeclarationError(inputs.EntityName, column.Name, 'its name matches a column the table already has.'));
         return;
     }
-    if (!IsComputedAsDeclared(column, record, inputs.Platform)) {
+    // A record that is behind the table means an earlier run stopped. The change is made again, so
+    // that this run's log has it for other databases.
+    if (origin !== 'declared' || !isRecordedAsDeclared(column, record, inputs.Platform)) {
         plan.Actions.push({ Kind: 'replace', Column: column });
     }
 }
@@ -100,8 +126,11 @@ export function TableColumnsSQL(schema: string, table: string, platform: ColumnP
     const literal = (text: string): string => `'${text.replace(/'/g, "''")}'`;
     const qualified = dialect.QuoteSchema(schema, table);
     return platform === 'sqlserver'
-        ? `SELECT c.name AS [Name], c.is_computed AS [IsComputed], TYPE_NAME(c.user_type_id) AS [Type] FROM sys.columns c WHERE c.object_id = OBJECT_ID(${literal(qualified)})`
-        : `SELECT a.attname AS "Name", a.attgenerated <> '' AS "IsComputed", format_type(a.atttypid, NULL) AS "Type" FROM pg_attribute a ` +
+        ? `SELECT c.name AS [Name], c.is_computed AS [IsComputed], TYPE_NAME(c.user_type_id) AS [Type], cc.definition AS [Expression] FROM sys.columns c ` +
+          `LEFT JOIN sys.computed_columns cc ON cc.object_id = c.object_id AND cc.column_id = c.column_id WHERE c.object_id = OBJECT_ID(${literal(qualified)})`
+        : `SELECT a.attname AS "Name", a.attgenerated <> '' AS "IsComputed", format_type(a.atttypid, NULL) AS "Type", ` +
+          `CASE WHEN a.attgenerated <> '' THEN pg_get_expr(d.adbin, d.adrelid) || '::' || format_type(a.atttypid, NULL) END AS "Expression" ` +
+          `FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum ` +
           `WHERE a.attrelid = to_regclass(${literal(qualified)}) AND a.attnum > 0 AND NOT a.attisdropped`;
 }
 
@@ -113,6 +142,7 @@ export async function LoadTableColumns(
         Name: String(row.Name),
         IsComputed: row.IsComputed === true || row.IsComputed === 1,
         Type: String(row.Type),
+        Expression: typeof row.Expression === 'string' ? row.Expression : null,
     }));
 }
 
@@ -133,6 +163,26 @@ export interface ColumnChange extends ColumnTarget {
     /** The column to add: its composed expression and, on PostgreSQL, its type. */
     Add?: { SQL: string; Type?: string };
 }
+
+/** The expression a computed column would have, to be read back as the database stores it. */
+export interface ExpressionToStore {
+    Schema: string;
+    Table: string;
+    /** The columns of the table that an expression can read. */
+    Columns: readonly string[];
+    SQL: string;
+}
+
+/**
+ * How long a table change waits for a lock when the session has no limit of its own. While it waits,
+ * every later query on the table queues behind it, so it must be short. It is long enough for ordinary
+ * statements to finish, and shorter than CodeGen's 120 second request timeout on SQL Server, which
+ * would end the run's wait without saying why.
+ */
+export const COLUMN_CHANGE_LOCK_WAIT_MS = 30_000;
+
+/** Ends the error of a change that ran into the limit. */
+export const TABLE_IN_USE_REASON = 'The table, or a view or function that reads it, was in use for longer than the lock timeout. The next run tries again.';
 
 export interface ViewName {
     Schema: string;

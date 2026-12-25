@@ -22,7 +22,7 @@ import type { CodeGenConnection, CodeGenDatabaseProvider, CodeGenQueryResult } f
 import type { ViewName } from '../Database/declared-columns/computed-columns';
 import { SQLServerCodeGenProvider } from '../Database/providers/sqlserver/SQLServerCodeGenProvider';
 import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
-import { fieldRow, idOf, record, restoreMetadata, useMetadata, type EntitySpec, type World } from './fixtures/declared-columns';
+import { fieldRow, idOf, record, recordWrite, restoreMetadata, storedForm, useMetadata, type EntitySpec, type World } from './fixtures/declared-columns';
 
 class TestCodeGen extends SQLCodeGenBase {
     public Rewritten: string[][] = [];
@@ -33,6 +33,7 @@ class TestCodeGen extends SQLCodeGenBase {
     public Fail(entity: string) { this.viewFailedEntityNames.add(entity); }
     public FailSomething() { this.viewOutcomeUnknown = true; }
     public FailCustomRefresh() { this.customViewRefreshFailed = true; }
+    public KeptFromPrune(entities: EntityInfo[]) { return this.EntitiesKeptFromFieldPrune(entities); }
     public get Failures() { return this.sqlPassFailures; }
     public override async GenerateAndExecuteEntitySQLToSeparateFiles(options: { entities: EntityInfo[] }) {
         this.Rewritten.push(options.entities.map(e => e.Name));
@@ -46,7 +47,7 @@ class FakeConnection {
     public Configurations: Array<Record<string, string>> = [];
     public FieldRows: Array<Record<string, unknown>> = [];
     public ViewColumns: string[] = [];
-    public Columns: Record<string, Array<{ Name: string; IsComputed: boolean; Type: string }>> = {};
+    public Columns: Record<string, Array<{ Name: string; IsComputed: boolean; Type: string; Expression: string | null }>> = {};
 
     public async query(sql: string): Promise<CodeGenQueryResult> {
         this.Queries.push(sql);
@@ -66,11 +67,12 @@ class FakeConnection {
     }
 }
 
-const col = (Name: string, SQL: string, extra: Record<string, unknown> = {}) => ({ Name, Expressions: [{ Platform: 'sqlserver', SQL }], ...extra });
+const col = (Name: string, SQL: string, extra: Record<string, unknown> = {}) => ({ Name, Expressions: [{ Platform: 'sqlserver' as const, SQL }], ...extra });
 const inTable = { IsVirtual: true, IsComputed: true };
 const applied = (Name: string, extra: Record<string, unknown> = {}) =>
     ({ Name, ...inTable, Configuration: record([['Pets', 'Secret']], { Declaration: col(Name, 'Secret', { Computed: true }), DeclaredIn: 'Metadata' }), ...extra });
-const column = (Name: string, IsComputed = false) => ({ Name, IsComputed, Type: 'nvarchar' });
+/** A computed column holds what `applied` declares, unless `SQL` says otherwise. */
+const column = (Name: string, IsComputed = false, SQL = '[Secret]') => ({ Name, IsComputed, Type: 'nvarchar', Expression: IsComputed ? storedForm(SQL) : null });
 
 /** Pets has a computed column "Label" on its way out and "Slug", which nobody declared. Dogs is an IS-A child. */
 const pets = (newColumns: Record<string, unknown>[] = [], fields: EntitySpec['Fields'] = []): EntitySpec[] => [
@@ -93,6 +95,7 @@ async function prepare(specs: EntitySpec[], options: { Table?: typeof petsTable;
     const Dropped: string[] = [];
     const blocker = vi.spyOn(provider, 'FindComputedColumnBlocker').mockResolvedValue(options.Blocker ?? null);
     vi.spyOn(provider, 'ApplyComputedColumnChange').mockImplementation(async (_pool, change) => { Dropped.push(`${change.Table}.${change.Column}`); });
+    vi.spyOn(provider, 'StoredExpression').mockImplementation(async (_pool, expression) => storedForm(expression.SQL));
     const gen = new TestCodeGen();
     gen.DBProvider = provider;
     const ok = await gen.Prepare(connection.Pool, world.Entities);
@@ -100,7 +103,9 @@ async function prepare(specs: EntitySpec[], options: { Table?: typeof petsTable;
 }
 
 const viewOf = async (s: Setup, name: string) => (await s.gen.GenerateBaseViewPieces(s.connection.Pool, s.world.Entity(name))).viewSQL;
-const cleared = (s: Setup) => s.connection.Writes.filter(w => w.includes('[Configuration] = NULL')).map(w => /\[Name\] = '(\w+)'/.exec(w)?.[1]);
+const writes = (s: Setup) => s.connection.Writes.filter(w => w.includes('[EntityField]')).map(recordWrite);
+const sources = (...fields: string[]) => fields.map(Field => ({ Entity: 'Pets', Field }));
+const cleared = (s: Setup) => writes(s).filter(w => w.Kind === 'clear').map(w => w.Field);
 
 beforeEach(() => {
     logged.errors.length = 0;
@@ -167,10 +172,8 @@ describe('step 2: the views without the column', () => {
 
     it('leaves the record with its Declaration, and both source lists when the column stays declared', async () => {
         expect((await prepare(pets())).connection.Writes).toEqual([]);
-        const [write] = (await prepare(pets([col('Label', 'UPPER(Name)')]))).connection.Writes;
-        expect(write).toContain('"Computed":true');
-        expect(write).toContain('"Field":"Name"');
-        expect(write).toContain('"Field":"Secret"');
+        // The stored declaration and sources stay, and the new source is added.
+        expect(writes(await prepare(pets([col('Label', 'UPPER(Name)')])))).toEqual([{ Field: 'Label', Kind: 'combine stored', Record: expect.objectContaining({ Sources: sources('Name') }) }]);
     });
 });
 
@@ -322,12 +325,53 @@ describe('a run that finishes, or has nothing to do', () => {
         expect(logged.errors.join()).toContain('"New" on Pets: its table does not have it as declared');
         const right = await prepare(pets([col('Label', 'Secret', { Computed: true })]));
         expect(right.ok).toBe(true);
+        // The record says the table has it as declared, and the table does not.
+        const behind = await prepare(pets([col('Label', 'Secret', { Computed: true })]), { Table: petsTable.map(c => c.Name === 'Label' ? column('Label', true, 'UPPER([Name])') : c) });
+        expect(behind.ok).toBe(false);
     });
 
     it('logs the record of a new column before the view, for a database that has the field', async () => {
         const s = await prepare(pets([col('Label', 'Secret', { Computed: true }), col('Fresh', 'UPPER(Name)', { Field: { Configuration: { Clone: {} } } })]));
-        expect(s.connection.Writes).toHaveLength(1);
-        expect(s.connection.Writes[0]).toMatch(new RegExp(`"Clone":\\{\\}.*"DeclaredColumn".* WHERE \\[EntityID\\] = '${idOf('Pets')}' AND \\[Name\\] = 'Fresh'$`));
+        expect(writes(s)).toEqual([{ Field: 'Fresh', Kind: 'combine stored', Record: expect.objectContaining({ Sources: sources('Name') }) }]);
+        expect(s.connection.Writes[0]).toContain(`'$."Clone"', JSON_QUERY('{}')`);
+        expect(s.connection.Writes[0]).toContain(`WHERE [EntityID] = '${idOf('Pets')}' AND [Name] = 'Fresh'`);
+        // The field was created with this very record. That database gets the statement that narrows it all the same.
+        s.connection.FieldRows.push(fieldRow('Fresh', { EntityID: idOf('Pets'), Configuration: JSON.stringify({ Clone: {}, DeclaredColumn: writes(s)[0].Record }) }));
+        s.connection.Queries.length = 0;
+        expect(await s.gen.Sync(s.connection.Pool, s.world.Entities)).toBe(true);
+        expect(writes(s).map(w => [w.Field, w.Kind])).toEqual([['Fresh', 'replace']]);
+    });
+
+    it('narrows the record of a computed column the metadata pass just added, for a database that has the field', async () => {
+        const specs = pets([col('Label', 'Secret', { Computed: true })]);
+        const again = async () => {
+            const s = await prepare(specs);
+            s.connection.Queries.length = 0;
+            await s.gen.Sync(s.connection.Pool, s.world.Entities);
+            return writes(s).map(w => w.Kind);
+        };
+        ManageMetadataBase.PendingDeclaredFields = new Map([[ManageMetadataBase.DeclaredFieldKey(idOf('Pets'), 'Label'), { Configuration: '{}' }]]);
+        expect(await again()).toEqual(['replace']);
+        expect(await again()).toEqual([]);
+    });
+
+    it.each<[string, (gen: TestCodeGen) => void, Record<string, unknown>]>([
+        ['nothing says which view failed', gen => gen.FailSomething(), {}],
+        ['a custom view could not be refreshed', gen => gen.FailCustomRefresh(), { BaseViewGenerated: false, GeneratedBaseViewName: 'vwPetsInner' }],
+    ])('neither narrows sources nor prunes fields when %s', async (_what, fail, Extra) => {
+        const specs = pets([col('Label', 'Secret', { Computed: true }), col('Extra', 'UPPER(Name)')], [{ Name: 'Extra', IsVirtual: true }]);
+        specs[0].Extra = Extra;
+        const s = await prepare(specs);
+        s.connection.Queries.length = 0;
+        fail(s.gen);
+        expect(await s.gen.Sync(s.connection.Pool, s.world.Entities)).toBe(true);
+        expect(s.connection.Writes).toEqual([]);
+        expect(s.gen.KeptFromPrune(s.world.Entities)).toContain('Pets');
+        const fine = await prepare(specs);
+        fine.connection.Queries.length = 0;
+        expect(await fine.gen.Sync(fine.connection.Pool, fine.world.Entities)).toBe(true);
+        expect(writes(fine).map(w => w.Kind)).toEqual(['replace']);
+        expect(fine.gen.KeptFromPrune(fine.world.Entities)).toEqual([]);
     });
 });
 
@@ -370,11 +414,9 @@ describe('turning Computed on for a column the view calculates', () => {
     });
 
     it('saves both source lists before anything changes, and does not say Computed', async () => {
-        const [write, ...rest] = (await prepare(on(), { Table: plainTable })).connection.Writes;
-        expect(rest).toEqual([]);
-        expect(write).toContain('"Field":"Name"');
-        expect(write).toContain('"Field":"Secret"');
-        expect(write).not.toContain('Computed');
+        expect(writes(await prepare(on(), { Table: plainTable }))).toEqual([{ Field: 'Label', Kind: 'combine stored', Record: {
+            Declaration: col('Label', 'UPPER(Name)'), DeclaredIn: 'Metadata', Sources: sources('Name'),
+        } }]);
     });
 
     it('then adds it to the table, records that, and writes the views in their normal form', async () => {
@@ -422,12 +464,29 @@ describe('turning Computed on for a column the view calculates', () => {
     });
 
     it('finishes a move that stopped after the table changed, replacing what is there', async () => {
-        const s = await prepare(on(), { Table: petsTable });
-        expect(s.ok).toBe(true);
-        expect(await viewOf(s, 'Pets')).not.toContain('p.[Label]');
-        const { ok, changes } = await finish(s);
-        expect(ok).toBe(true);
-        expect(changes).toEqual([expect.objectContaining({ Column: 'Label', Drop: true })]);
+        for (const SQL of ['UPPER([Name])', '[Secret]']) {
+            const s = await prepare(on(), { Table: [...plainTable, column('Label', true, SQL)] });
+            expect(s.ok).toBe(true);
+            expect(await viewOf(s, 'Pets')).not.toContain('p.[Label]');
+            const { ok, changes } = await finish(s);
+            expect(ok).toBe(true);
+            expect(changes).toEqual([expect.objectContaining({ Column: 'Label', Drop: true })]);
+        }
+    });
+
+    it.each<[string, Record<string, unknown>[], boolean]>([
+        ['Computed is off again', [col('Label', 'Secret')], true],
+        ['the declaration is gone', [], false],
+    ])('takes the column of a stopped move out of the table when %s, and an author\'s never', async (_what, declared, stays) => {
+        const specs = on();
+        specs[0].Info = { NewColumns: declared };
+        specs[0].Fields = specs[0].Fields.map(f => f.Name === 'Label' ? { ...f, IsComputed: true } : f);
+        const s = await prepare(specs, { Table: petsTable });
+        expect(await s.gen.Finish(s.connection.Pool, s.world.Entities)).toBe(true);
+        expect([s.Dropped, cleared(s)]).toEqual([['Pets.Label'], stays ? [] : ['Label']]);
+        const theirs = await prepare(specs, { Table: [...plainTable, column('Label', true, 'lower([Name])')] });
+        await theirs.gen.Finish(theirs.connection.Pool, theirs.world.Entities);
+        expect(theirs.Dropped).toEqual([]);
     });
 
     it('stops before any view when the table cannot hold the expression', async () => {

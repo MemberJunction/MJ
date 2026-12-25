@@ -5,7 +5,7 @@
 import type { IDeclaredColumnField, IDeclaredColumnRecord } from '@memberjunction/core';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 import { MergeFieldConfiguration, PlanFieldChanges, type ConfigurationChanges, type FieldRow, type FieldValue } from './field-settings';
-import { UniqueSources } from './column-sql';
+import { UpdateFieldSQL, type ConfigurationPatch, type FieldKey } from './field-update-sql';
 
 /** What one entity's fields should look like. */
 export interface EntityFieldPlan {
@@ -20,6 +20,11 @@ export interface EntityFieldPlan {
     Columns: readonly string[];
     /** Lower-case names of fields whose record must stay as stored: their change is not finished. */
     Unfinished?: ReadonlySet<string>;
+    /**
+     * Lower-case names of fields this run created. They have their record here, but another database
+     * may have had the field, with an earlier record, so theirs is written even when it looks right.
+     */
+    Created?: ReadonlySet<string>;
 }
 
 export interface FieldSyncResult {
@@ -29,33 +34,7 @@ export interface FieldSyncResult {
 
 const lower = (name: string): string => name.toLowerCase();
 
-export function SQLLiteral(value: FieldValue, dialect: SQLDialect): string {
-    if (value === null) return 'NULL';
-    if (typeof value === 'boolean') return dialect.BooleanLiteral(value);
-    if (typeof value === 'number') return String(value);
-    const text = value instanceof Date ? value.toISOString() : value;
-    return `${dialect.StringLiteralPrefix(text)}${dialect.QuoteStringLiteral(text)}`;
-}
-
-/** Names an `EntityField` row the same way on every database. */
-export interface FieldKey {
-    EntityID: string;
-    Name: string;
-}
-
 const keyOf = (row: FieldRow): FieldKey => ({ EntityID: String(row.EntityID), Name: String(row.Name) });
-
-/**
- * An update of one field row, found by entity and name: the statement is logged as a migration, and
- * another database can have the same field under another ID.
- */
-export function UpdateFieldSQL(field: FieldKey, sets: Record<string, FieldValue>, schema: string, dialect: SQLDialect): string {
-    const assignments = Object.entries(sets)
-        .map(([column, value]) => `${dialect.QuoteIdentifier(column)} = ${SQLLiteral(value, dialect)}`)
-        .join(', ');
-    return `UPDATE ${dialect.QuoteSchema(schema, 'EntityField')} SET ${assignments} ` +
-        `WHERE ${dialect.QuoteIdentifier('EntityID')} = ${SQLLiteral(field.EntityID, dialect)} AND ${dialect.QuoteIdentifier('Name')} = ${SQLLiteral(field.Name, dialect)}`;
-}
 
 const textOf = (value: FieldValue | undefined): string | null => (typeof value === 'string' ? value : null);
 
@@ -67,7 +46,8 @@ function staleRecordChange(stored: IDeclaredColumnRecord | undefined, plan: Enti
     return !stored || stored.Declaration || plan.KeepCopies ? undefined : null;
 }
 
-function recordIn(row: FieldRow): IDeclaredColumnRecord | undefined {
+/** CodeGen's record in a field row, or undefined when there is none that can be read. */
+export function StoredRecord(row: FieldRow): IDeclaredColumnRecord | undefined {
     const text = textOf(row.Configuration);
     if (!text) return undefined;
     try {
@@ -78,8 +58,21 @@ function recordIn(row: FieldRow): IDeclaredColumnRecord | undefined {
     }
 }
 
-/** The writes for one field row. */
-function syncRow(row: FieldRow, plan: EntityFieldPlan, pinnedName: string | undefined, result: FieldSyncResult): Record<string, FieldValue> {
+/** The change that makes the row's `Configuration` follow the plan, or undefined when it does already. */
+function configurationPatch(row: FieldRow, plan: EntityFieldPlan): ConfigurationPatch | undefined {
+    const name = lower(String(row.Name));
+    const changes: ConfigurationChanges = { Keys: plan.Settings.get(name)?.Configuration };
+    const planned = plan.Records.get(name);
+    if (!plan.Unfinished?.has(name)) changes.DeclaredColumn = planned ?? staleRecordChange(StoredRecord(row), plan);
+    const changed = MergeFieldConfiguration(textOf(row.Configuration), changes) !== undefined;
+    const record = changes.DeclaredColumn;
+    if (!changed && !(record && plan.Created?.has(name))) return undefined;
+    if (record === undefined) return { Keys: changes.Keys };
+    return { Keys: changes.Keys, Record: record === null ? { Kind: 'clear' } : { Kind: 'replace', Record: record } };
+}
+
+/** The statement for one field row, or null when it needs none. */
+function syncRow(row: FieldRow, plan: EntityFieldPlan, pinnedName: string | undefined, result: FieldSyncResult, schema: string, dialect: SQLDialect): string | null {
     const name = String(row.Name);
     const settings = plan.Settings.get(lower(name));
     const changes = settings ? PlanFieldChanges(row, settings) : { Sets: {}, Mismatches: [] };
@@ -91,18 +84,14 @@ function syncRow(row: FieldRow, plan: EntityFieldPlan, pinnedName: string | unde
     const ours = guessed || plan.Columns.some(c => lower(c) === lower(name));
     const isName = row.IsNameField === true || row.IsNameField === 1;
     if (pinnedName && lower(name) !== pinnedName && isName && ours) sets.IsNameField = false;
-    const configuration: ConfigurationChanges = { Keys: settings?.Configuration };
-    if (!plan.Unfinished?.has(lower(name))) {
-        configuration.DeclaredColumn = plan.Records.get(lower(name)) ?? staleRecordChange(recordIn(row), plan);
-    }
+    let patch: ConfigurationPatch | undefined;
     try {
-        const merged = MergeFieldConfiguration(textOf(row.Configuration), configuration);
-        if (merged !== undefined) sets.Configuration = merged;
+        patch = configurationPatch(row, plan);
     }
     catch (e) {
         result.Failures.push(`${plan.EntityName}.${name}: ${e instanceof Error ? e.message : String(e)}`);
     }
-    return sets;
+    return patch || Object.keys(sets).length > 0 ? UpdateFieldSQL(keyOf(row), sets, schema, dialect, patch) : null;
 }
 
 /** The statements that make an entity's field rows follow its plan. None when they already do. */
@@ -114,32 +103,30 @@ export function PlanEntityFieldSync(rows: FieldRow[], plan: EntityFieldPlan, sch
     }
     const pinnedName = [...plan.Settings].find(([, field]) => field.IsNameField === true)?.[0];
     for (const row of rows) {
-        const sets = syncRow(row, plan, pinnedName, result);
-        if (Object.keys(sets).length > 0) result.Statements.push(UpdateFieldSQL(keyOf(row), sets, schema, dialect));
+        const statement = syncRow(row, plan, pinnedName, result, schema, dialect);
+        if (statement !== null) result.Statements.push(statement);
     }
     return result;
 }
 
 /**
- * The update that adds the sources of `next` to those stored for the field, or null when they are
- * all there. Run it with the `stored` declaration before the column starts to give the values of
- * `next`, so the field stays protected whatever happens after, and with the `next` one once the
- * table has it. Throws when the stored `Configuration` cannot be read.
+ * The update that adds the sources of `next` to those stored for the field, or null when the stored
+ * record is `next` already. It is needed even when the sources are all here, because another database
+ * can have fewer. Run it with the `stored` declaration before the column starts to give the values of
+ * `next`, so the field stays protected whatever happens after, and with the `next` one once the table
+ * has it. Throws when the stored `Configuration` cannot be read.
  */
 export function CombinedRecordSQL(
     row: FieldRow, next: IDeclaredColumnRecord, declaration: 'stored' | 'next', schema: string, dialect: SQLDialect
 ): string | null {
-    const stored = recordIn(row);
-    const record = declaration === 'stored' && stored ? stored : next;
-    const Sources = UniqueSources([...(stored?.Sources ?? []), ...next.Sources]);
-    const merged = MergeFieldConfiguration(textOf(row.Configuration), { DeclaredColumn: { ...record, Sources } });
-    return merged === undefined ? null : UpdateFieldSQL(keyOf(row), { Configuration: merged }, schema, dialect);
+    if (MergeFieldConfiguration(textOf(row.Configuration), { DeclaredColumn: next }) === undefined) return null;
+    return UpdateFieldSQL(keyOf(row), {}, schema, dialect, { Record: { Kind: 'combine', Record: next, Declaration: declaration } });
 }
 
 /** The update that ends a removed column's protection, or null when no record is stored. */
 export function ClearRecordSQL(row: FieldRow, schema: string, dialect: SQLDialect): string | null {
     const merged = MergeFieldConfiguration(textOf(row.Configuration), { DeclaredColumn: null });
-    return merged === undefined ? null : UpdateFieldSQL(keyOf(row), { Configuration: merged }, schema, dialect);
+    return merged === undefined ? null : UpdateFieldSQL(keyOf(row), {}, schema, dialect, { Record: { Kind: 'clear' } });
 }
 
 /** The records to save before a view is rewritten, for every column whose sources change. */

@@ -5,17 +5,17 @@
 import { describe, it, expect, afterEach } from 'vitest';
 import { PostgreSQLDialect, SQLServerDialect } from '@memberjunction/sql-dialect';
 import type { ViewColumn } from '../Database/declared-columns/column-sql';
-import type { ColumnChange } from '../Database/declared-columns/computed-columns';
+import type { ColumnChange, ExpressionToStore } from '../Database/declared-columns/computed-columns';
 import { DeclaredColumnRun, type DeclaredColumnRunInputs } from '../Database/declared-columns/declared-column-run';
 import {
     CombinedRecordStatements, EntitiesNeedingViewOrder, EntitiesWithFieldPlans, FieldPlanFor, FieldSyncStatements,
-    LoadFieldRows, OrderSchemas,
+    LoadFieldRows, OrderSchemas, type FieldSyncState,
 } from '../Database/declared-columns/declared-column-pass';
 import {
     ApplyComputedColumns, ApplyFieldSettings, type DeclaredMetadataContext,
 } from '../Database/declared-columns/metadata-pass';
 import type { FieldRow } from '../Database/declared-columns/field-settings';
-import { fieldRow, foreignKey, idOf, record, restoreMetadata, useMetadata, type EntitySpec, type World } from './fixtures/declared-columns';
+import { fieldRow, foreignKey, idOf, record, recordWrite, restoreMetadata, storedForm, useMetadata, type EntitySpec, type World } from './fixtures/declared-columns';
 
 const SCHEMA = '__mj';
 const tsql = new SQLServerDialect();
@@ -274,10 +274,11 @@ describe('declared column pass', () => {
             fieldRow('C', { EntityID: idOf('Copies'), Configuration: record([['Cats', 'Label']]) }),
         ], world.Entities, SCHEMA, tsql);
         expect(CombinedRecordStatements(r, world.Entities, rows, SCHEMA, tsql)).toEqual([]);
-        const none = () => new Set<string>();
-        expect(FieldSyncStatements(r, world.Entities, new Set(), none, rows, SCHEMA, tsql).Statements).toHaveLength(2);
-        expect(FieldSyncStatements(r, world.Entities, new Set(['Cats', 'Copies', 'Plain']), none, rows, SCHEMA, tsql)).toEqual({ Statements: [], Failures: [] });
-        const missing = FieldSyncStatements(r, world.Entities, new Set(), none, new Map(), SCHEMA, tsql);
+        const state = (...failed: string[]): FieldSyncState =>
+            ({ ViewWasWritten: e => !failed.includes(e.Name), Unfinished: () => new Set(), Created: () => new Set() });
+        expect(FieldSyncStatements(r, world.Entities, state(), rows, SCHEMA, tsql).Statements).toHaveLength(2);
+        expect(FieldSyncStatements(r, world.Entities, state('Cats', 'Copies', 'Plain'), rows, SCHEMA, tsql)).toEqual({ Statements: [], Failures: [] });
+        const missing = FieldSyncStatements(r, world.Entities, state(), new Map(), SCHEMA, tsql);
         expect(missing.Failures).toHaveLength(1);
     });
 
@@ -306,7 +307,9 @@ class FakeDatabase {
     public Refusal: Error | null = null;
     /** Refuses only this column's change when set. */
     public RefusedColumn: string | null = null;
-    /** What happened, in order: the saved record's sources, or the column changed. */
+    /** Every expression the database was asked to store. */
+    public Stored: ExpressionToStore[] = [];
+    /** What happened, in order: how a record was saved, with the sources, or the column changed. */
     public Journal: string[] = [];
 
     public async Query(sql: string): Promise<FieldRow[]> {
@@ -320,8 +323,13 @@ class FakeDatabase {
 
     public async Execute(sql: string): Promise<void> {
         this.Executed.push(sql);
-        const saved = /'(\{.*\})' WHERE \[EntityID\] = '[^']+' AND \[Name\] = '(\w+)'/.exec(sql);
-        if (saved) this.Journal.push(`record ${saved[2]}: ${(JSON.parse(saved[1]).DeclaredColumn.Sources as { Field: string }[]).map(x => x.Field).join('+')}`);
+        const { Field, Kind, Record } = recordWrite(sql);
+        if (Record) this.Journal.push(`${Kind} ${Field}: ${Record.Sources.map(x => x.Field).join('+')}`);
+    }
+
+    public async StoredExpression(expression: ExpressionToStore): Promise<string | null> {
+        this.Stored.push(expression);
+        return storedForm(expression.SQL);
     }
 
     public async ApplyColumnChange(change: ColumnChange): Promise<void> {
@@ -331,7 +339,9 @@ class FakeDatabase {
     }
 }
 
-const tableColumn = (Name: string, IsComputed: boolean | number = false, Type = 'nvarchar'): FieldRow => ({ Name, IsComputed, Type });
+/** A computed column holds what `applied` declares, unless `SQL` says otherwise. */
+const tableColumn = (Name: string, IsComputed: boolean | number = false, Type = 'nvarchar', SQL = '[Name]'): FieldRow =>
+    ({ Name, IsComputed, Type, Expression: IsComputed ? storedForm(SQL) : null });
 
 function context(specs: EntitySpec[], platform: 'sqlserver' | 'postgresql' = 'sqlserver'): { context: DeclaredMetadataContext; db: FakeDatabase } {
     const { run: r } = run(specs, { Platform: platform });
@@ -392,6 +402,78 @@ describe('ApplyComputedColumns', () => {
         db.Columns.push(tableColumn('Label', 1));
         expect(await ApplyComputedColumns(c)).toBeNull();
         expect(messages(c.Run)[0]).toContain('matches a column the table already has');
+        expect(db.Journal).toEqual([]);
+    });
+
+    it.each<[string, EntitySpec['Fields']]>([
+        ['with no field yet', []],
+        ['with a field that has no record', [{ Name: 'Label', IsVirtual: true, IsComputed: true }]],
+    ])('accepts a computed column %s when it holds the declared expression, and only records it', async (_what, fields) => {
+        const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] }, { Fields: [{ Name: 'Name' }, ...fields] })]);
+        db.Columns.push(tableColumn('Label', 1, 'nvarchar', 'UPPER([Name])'));
+        db.Rows = fields.map(f => fieldRow(f.Name, { EntityID: idOf('Cats') }));
+        const result = await ApplyComputedColumns(c);
+        expect(messages(c.Run)).toEqual([]);
+        expect(db.Journal).toEqual([`combine ${fields.length ? 'next' : 'stored'} Label: Name`]);
+        expect(result?.Records.map(r => r.Record.Declaration?.Computed)).toEqual([true]);
+    });
+
+    it('puts the declared expression back when a run stopped after the table changed and the declaration was reverted', async () => {
+        const { context: c, db } = context([cats({ NewColumns: [computed('Name')] }, { Fields: [{ Name: 'Name' }, { Name: 'Age' }, applied('Label', { Computed: true })] })]);
+        db.Columns.push(tableColumn('Label', 1, 'nvarchar', 'UPPER([Age])'));
+        db.Rows = [fieldRow('Label', { EntityID: idOf('Cats'), Configuration: record([['Cats', 'Age'], ['Cats', 'Name']], { Declaration: computed('Name') as never, DeclaredIn: 'Metadata' }) })];
+        await ApplyComputedColumns(c);
+        expect(db.Journal).toEqual(['combine stored Label: Name', 'table Label', 'combine next Label: Name']);
+        expect(db.Changes[0]).toMatchObject({ Drop: true, Add: { SQL: '[Name]' } });
+    });
+
+    it('before a column enters the table, records its declaration without Computed, so a stopped run is recognized', async () => {
+        const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] }, { Fields: [{ Name: 'Name' }, applied('Label')], Extra: { IncludeInAPI: false } })]);
+        const row = fieldRow('Label', { EntityID: idOf('Cats'), Configuration: applied('Label').Configuration });
+        db.Rows = [row];
+        await ApplyComputedColumns(c);
+        const [before, after] = db.Executed.map(recordWrite);
+        expect([before.Kind, before.Record?.Declaration]).toEqual(['combine next', col('Label', 'UPPER(Name)')]);
+        expect([after.Kind, after.Record?.Declaration?.Computed]).toEqual(['combine next', true]);
+        // The next run, with another expression declared since.
+        const stopped = { ...applied('Label'), Configuration: JSON.stringify({ DeclaredColumn: before.Record }) };
+        const next = context([cats({ NewColumns: [computed('LOWER(Name)')] }, { Fields: [{ Name: 'Name' }, stopped], Extra: { IncludeInAPI: false } })]);
+        next.db.Columns.push(tableColumn('Label', 1, 'nvarchar', 'UPPER([Name])'));
+        await ApplyComputedColumns(next.context);
+        expect(messages(next.context.Run)).toEqual([]);
+        expect(next.db.Changes).toEqual([expect.objectContaining({ Drop: true, Add: { SQL: 'LOWER([Name])', Type: undefined } })]);
+    });
+
+    it('asks how an expression is stored only for a computed column that is declared or recorded', async () => {
+        const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] })]);
+        db.Columns.push(tableColumn('Theirs', 1));
+        await ApplyComputedColumns(c);
+        expect(db.Stored).toEqual([]);
+    });
+
+    it('replaces its column when the recorded declaration can no longer be composed, without reporting that one', async () => {
+        const Configuration = record([['Cats', 'Gone']], { Declaration: computed('UPPER(Gone)') as never, DeclaredIn: 'Metadata' });
+        const { context: c, db } = context([cats({ NewColumns: [computed('LOWER(Name)')] }, { Fields: [{ Name: 'Name' }, { Name: 'Label', IsVirtual: true, IsComputed: true, Configuration }] })]);
+        db.Columns.push(tableColumn('Label', 1, 'nvarchar', 'UPPER([Gone])'));
+        await ApplyComputedColumns(c);
+        expect(messages(c.Run)).toEqual([]);
+        expect(db.Changes).toEqual([expect.objectContaining({ Drop: true })]);
+    });
+
+    it('does not take a refused expression for one the login may not read', async () => {
+        const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] })]);
+        db.Columns.push({ ...tableColumn('Label', 1), Expression: null });
+        db.StoredExpression = async () => null;
+        expect(await ApplyComputedColumns(c)).toBeNull();
+        expect(messages(c.Run)[0]).toContain('matches a column the table already has');
+    });
+
+    it('changes nothing when the database cannot say how it stores the expression', async () => {
+        const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] })]);
+        db.Columns.push(tableColumn('Label', 1));
+        db.StoredExpression = async () => { throw new Error('connection lost'); };
+        await expect(ApplyComputedColumns(c)).rejects.toThrow('connection lost');
+        expect(db.Journal).toEqual([]);
     });
 
     it('saves both source lists before the table changes, and the new declaration after', async () => {
@@ -401,15 +483,14 @@ describe('ApplyComputedColumns', () => {
         db.Rows = [fieldRow('Label', { EntityID: idOf('Cats'), Configuration: stored })];
         await ApplyComputedColumns(c);
         expect(messages(c.Run)).toEqual([]);
-        expect(db.Journal).toEqual(['record Label: Age+Name', 'table Label', 'record Label: Age+Name']);
-        expect(db.Executed[0]).toContain('"SQL":"Name"');
-        expect(db.Executed[1]).toContain('"SQL":"UPPER(Age)"');
+        expect(db.Journal).toEqual(['combine stored Label: Age', 'table Label', 'combine next Label: Age']);
+        expect(recordWrite(db.Executed[1]).Record?.Declaration?.Expressions[0].SQL).toBe('UPPER(Age)');
     });
 
     it('saves a new column\'s record first too, for a database that already has the field', async () => {
         const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] })]);
         await ApplyComputedColumns(c);
-        expect(db.Journal).toEqual(['record Label: Name', 'table Label']);
+        expect(db.Journal).toEqual(['combine stored Label: Name', 'table Label']);
     });
 
     it('a failed change keeps its old declaration and does not stop the others', async () => {
@@ -421,8 +502,7 @@ describe('ApplyComputedColumns', () => {
         [db.Refusal, db.RefusedColumn] = [new Error('no'), 'B'];
         const result = await ApplyComputedColumns(c);
         expect(messages(c.Run)).toEqual([expect.stringContaining('"B" on Cats: no')]);
-        expect(db.Journal).toEqual(['record A: Age+Name', 'table A', 'record A: Age+Name', 'record B: Age+Name', 'record C: Age+Name', 'table C', 'record C: Age+Name']);
-        expect(db.Executed[2]).toContain('"SQL":"Name"');
+        expect(db.Journal).toEqual(['combine stored A: Age', 'table A', 'combine next A: Age', 'combine stored B: Age', 'combine stored C: Age', 'table C', 'combine next C: Age']);
         expect(result?.Records.map(r => r.Field)).toEqual(['A', 'C']);
     });
 
@@ -499,6 +579,12 @@ describe('ApplyFieldSettings', () => {
         db.Rows = [row('Age', { Type: 'int' }), row('Name', { Description: 'same', AutoUpdateDescription: false })];
         expect(await ApplyFieldSettings(c)).toEqual(['Cats']);
         expect(db.Executed).toEqual([`UPDATE [__mj].[EntityField] SET [Description] = N'd', [AutoUpdateDescription] = 0 WHERE [EntityID] = '${idOf('Cats')}' AND [Name] = 'Age'`.replace("N'd'", "'d'")]);
+    });
+
+    it('finds the row whatever the case of its ID', async () => {
+        const { context: c, db } = context([cats({ Fields: [{ Name: 'Age', Field: { Description: 'd' } }] })]);
+        db.Query = async () => [row('Age', { EntityID: idOf('Cats').toUpperCase() })];
+        expect(await ApplyFieldSettings(c)).toEqual(['Cats']);
     });
 
     it('waits for a field that does not exist yet', async () => {

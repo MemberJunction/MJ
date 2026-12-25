@@ -11,7 +11,7 @@ import { ComposeColumnSQL, UniqueSources, type ColumnSQLContext, type SourceEnti
 import { ColumnKindOf, EntityForTable, SourceEntityOf } from '../Database/declared-columns/view-columns';
 import {
     AlterStatements, ExpressionTypeSQL, PlanComputedColumns, TableColumnsSQL,
-    type ColumnChange, type ComputedColumnInputs,
+    type ColumnChange, type ComputedColumnInputs, type ExpressionOrigin,
 } from '../Database/declared-columns/computed-columns';
 import { restoreMetadata, useMetadata } from './fixtures/declared-columns';
 
@@ -222,9 +222,10 @@ describe('PlanComputedColumns', () => {
     const column = (Name: string, sql = 'Name', Computed: boolean | undefined = true): IDeclaredColumn =>
         ({ ...declared(sql), Name, ...(Computed === undefined ? {} : { Computed }) });
     const applied = (c: IDeclaredColumn): [string, IDeclaredColumnRecord] => [c.Name, { Declaration: c, Sources: [] }];
-    const table = (Name: string, IsComputed = true) => ({ Name, IsComputed, Type: 'nvarchar' });
+    const table = (Name: string, IsComputed = true) => ({ Name, IsComputed, Type: 'nvarchar', Expression: IsComputed ? '(x)' : null });
+    const origin = (value: ExpressionOrigin) => new Map([['label', value]]);
     const plan = (inputs: Partial<ComputedColumnInputs>) => PlanComputedColumns({
-        EntityName: 'Cats', Platform: 'sqlserver', Declared: [], TableColumns: [], Fields: [], Records: new Map(), ...inputs,
+        EntityName: 'Cats', Platform: 'sqlserver', Declared: [], TableColumns: [], Origins: new Map(), Records: new Map(), ...inputs,
     });
 
     it('adds a column the table does not have; a view column is not the table\'s concern', () => {
@@ -234,26 +235,42 @@ describe('PlanComputedColumns', () => {
 
     it('leaves an unchanged column alone, whatever the case of the names', () => {
         const label = column('Label');
-        expect(plan({ Declared: [label], TableColumns: [table('LABEL')], Fields: ['label'], Records: new Map([applied({ ...label, Name: 'label' })]) }))
+        expect(plan({ Declared: [label], TableColumns: [table('LABEL')], Origins: origin('declared'), Records: new Map([applied({ ...label, Name: 'label' })]) }))
             .toEqual({ Actions: [], Errors: [] });
     });
 
     it('replaces a column whose expression changed', () => {
         const next = column('Label', 'UPPER(Name)');
-        expect(plan({ Declared: [next], TableColumns: [table('Label')], Fields: ['Label'], Records: new Map([applied(column('Label'))]) }).Actions)
+        expect(plan({ Declared: [next], TableColumns: [table('Label')], Origins: origin('recorded'), Records: new Map([applied(column('Label'))]) }).Actions)
             .toEqual([{ Kind: 'replace', Column: next }]);
     });
 
-    it('redoes a computed column it added and never finished (no field row)', () => {
+    it('replaces a column the table does not hold as declared, even when the record says it does', () => {
         const label = column('Label');
-        expect(plan({ Declared: [label], TableColumns: [table('Label')] }).Actions).toEqual([{ Kind: 'replace', Column: label }]);
+        expect(plan({ Declared: [label], TableColumns: [table('Label')], Origins: origin('other'), Records: new Map([applied(label)]) }).Actions)
+            .toEqual([{ Kind: 'replace', Column: label }]);
     });
 
-    it.each([
-        ['a plain column', table('Label', false), [] as string[]],
-        ['someone else\'s computed column', table('Label', true), ['Label']],
-    ])('refuses a name that matches %s', (_what, existing, Fields) => {
-        const result = plan({ Declared: [column('Label')], TableColumns: [existing], Fields });
+    it('accepts a computed column it has no record of only when it holds the declared expression', () => {
+        const label = column('Label');
+        expect(plan({ Declared: [label], TableColumns: [table('Label')], Origins: origin('declared') })).toEqual({ Actions: [{ Kind: 'adopt', Column: label }], Errors: [] });
+    });
+
+    it.each(['declared', 'recorded'] as const)('makes the change again when an earlier run stopped before its record said Computed (%s)', value => {
+        const label = column('Label');
+        const before = applied(column('Label', 'Name', false));
+        expect(plan({ Declared: [label], TableColumns: [table('Label')], Origins: origin(value), Records: new Map([before]) }))
+            .toEqual({ Actions: [{ Kind: 'replace', Column: label }], Errors: [] });
+    });
+
+    it.each<[string, Partial<ComputedColumnInputs>]>([
+        ['a plain column', { TableColumns: [table('Label', false)] }],
+        ['a plain column, though the record says Computed', { TableColumns: [table('Label', false)], Records: new Map([applied(column('Label'))]) }],
+        ['someone else\'s computed column', { TableColumns: [table('Label')], Origins: origin('other') }],
+        ['someone else\'s computed column, beside a record of a view column', { TableColumns: [table('Label')], Origins: origin('other'), Records: new Map([applied(column('Label', 'Name', false))]) }],
+        ['someone else\'s computed column, beside a record of a name copy', { TableColumns: [table('Label')], Origins: origin('other'), Records: new Map([['Label', { Sources: [] }]]) }],
+    ])('refuses a name that matches %s', (_what, inputs) => {
+        const result = plan({ Declared: [column('Label')], ...inputs });
         expect(result.Actions).toEqual([]);
         expect(result.Errors[0].message).toContain('matches a column the table already has');
     });
@@ -285,6 +302,8 @@ describe('computed column statements', () => {
         expect(TableColumnsSQL('app', "O'Cat", 'sqlserver', tsql)).toContain("OBJECT_ID('[app].[O''Cat]')");
         expect(TableColumnsSQL('app', 'Cat', 'postgresql', pg)).toContain(`to_regclass('"app"."Cat"')`);
         expect(TableColumnsSQL('app', 'Cat', 'postgresql', pg)).toContain('a.attgenerated');
+        expect(TableColumnsSQL('app', 'Cat', 'sqlserver', tsql)).toContain('cc.definition AS [Expression]');
+        expect(TableColumnsSQL('app', 'Cat', 'postgresql', pg)).toContain('pg_get_expr(d.adbin, d.adrelid)');
     });
 
     it('asks PostgreSQL for the type of the expression', () => {

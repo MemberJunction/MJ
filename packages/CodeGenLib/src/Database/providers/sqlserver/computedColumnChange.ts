@@ -4,8 +4,11 @@
  * itself when it runs, because CodeGen logs it as a migration for databases that have other views.
  */
 import { SQLServerDialect } from '@memberjunction/sql-dialect';
-import { AlterStatements, type ColumnChange, type ColumnTarget, type ViewName } from '../../declared-columns/computed-columns';
-import { SQLLiteral } from '../../declared-columns/field-sync';
+import {
+    AlterStatements, COLUMN_CHANGE_LOCK_WAIT_MS, TABLE_IN_USE_REASON,
+    type ColumnChange, type ColumnTarget, type ExpressionToStore, type ViewName,
+} from '../../declared-columns/computed-columns';
+import { SQLLiteral } from '../../declared-columns/field-update-sql';
 
 const dialect = new SQLServerDialect();
 
@@ -128,11 +131,15 @@ const restoreDescriptionsSQL = (target: ColumnTarget): string => `SET @position 
             @level1type = N'TABLE', @level1name = ${literal(target.Table)}, @level2type = N'COLUMN', @level2name = ${literal(target.Column)};
     END;`;
 
+/** Undoes the two session settings of {@link SQLServerColumnChangeSQL}. `SET LOCK_TIMEOUT` takes no variable. */
+const RESTORE_SETTINGS_SQL = `IF @abortWasOn = 0 SET XACT_ABORT OFF;
+    IF @limitsWait = 1 SET LOCK_TIMEOUT -1;`;
+
 /**
  * One batch for the whole change. The caller may have a transaction open (a migration replay does):
  * the change joins it, and a failure rolls all of it back, as `XACT_ABORT` would. The `ALTER`s run
  * through `sp_executesql` because a batch cannot be compiled against a column it replaces. A column
- * that comes back keeps its description.
+ * that comes back keeps its description. A lock timeout the session already has is kept.
  */
 export function SQLServerColumnChangeSQL(change: ColumnChange): string {
     const alters = AlterStatements(change, 'sqlserver', dialect)
@@ -143,21 +150,23 @@ export function SQLServerColumnChangeSQL(change: ColumnChange): string {
     return `${targetSQL(change)}
 DECLARE @sql nvarchar(max), @message nvarchar(max), @current nvarchar(520), @blocker nvarchar(max), @nodeId int, @refreshable bit;
 DECLARE @abortWasOn bit = CASE WHEN @@OPTIONS & 16384 = 16384 THEN 1 ELSE 0 END;
+DECLARE @limitsWait bit = CASE WHEN @@LOCK_TIMEOUT = -1 THEN 1 ELSE 0 END;
 ${NODE_TABLES_SQL}${replaces ? `\n${DESCRIPTIONS_TABLE_SQL}` : ''}
 SET XACT_ABORT ON;
+IF @limitsWait = 1 SET LOCK_TIMEOUT ${COLUMN_CHANGE_LOCK_WAIT_MS};
 BEGIN TRY
     BEGIN TRANSACTION;
     ${change.Drop ? `${REFUSE_DROP_SQL}\n    ` : ''}${changeSQL}
     ${COLLECT_READERS_SQL}
     ${REFRESH_READERS_SQL}
     COMMIT TRANSACTION;
-    IF @abortWasOn = 0 SET XACT_ABORT OFF;
+    ${RESTORE_SETTINGS_SQL}
 END TRY
 BEGIN CATCH
     SET @message = N'Computed column ' + ${literal(label)} + N' was not changed. '
-        + ISNULL(@current + N' cannot be refreshed: ', N'') + ERROR_MESSAGE();
+        + CASE WHEN ERROR_NUMBER() = 1222 THEN ${literal(TABLE_IN_USE_REASON)} ELSE ISNULL(@current + N' cannot be refreshed: ', N'') + ERROR_MESSAGE() END;
     IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
-    IF @abortWasOn = 0 SET XACT_ABORT OFF;
+    ${RESTORE_SETTINGS_SQL}
     -- THROW reads % as a format character and takes at most 2048 characters.
     SET @message = REPLACE(LEFT(@message, 1000), N'%', N'%%');
     THROW 51000, @message, 1;
@@ -204,4 +213,39 @@ BEGIN
     END;
 END;
 SELECT @blocker AS Blocker;`;
+}
+
+/**
+ * A query with one row, `Expression`: the text SQL Server would store for a computed column, or NULL
+ * when it refuses the column. The column is added to an empty copy of the table, `scratch`, that is
+ * rolled back. The copy is an ordinary table of the same schema, because a temporary one does not
+ * find the database's own types and functions. Run it as one request of its own, never in a
+ * transaction: the settings end with the request. CATCH does not see every error (a missing table), so
+ * `XACT_ABORT` is what keeps a failure from leaving the transaction open.
+ */
+export function SQLServerStoredExpressionSQL(expression: ExpressionToStore, scratch: string): string {
+    const copy = dialect.QuoteSchema(expression.Schema, scratch);
+    const columns = expression.Columns.map(c => dialect.QuoteIdentifier(c)).join(', ');
+    return `DECLARE @alter nvarchar(max) = ${singleLineLiteral(`ALTER TABLE ${copy} ADD [__mj_expression] AS (${expression.SQL})`)};
+DECLARE @expression nvarchar(max);
+SET XACT_ABORT ON;
+SET LOCK_TIMEOUT ${COLUMN_CHANGE_LOCK_WAIT_MS};
+BEGIN TRY
+    BEGIN TRANSACTION;
+    SELECT ${columns} INTO ${copy} FROM ${dialect.QuoteSchema(expression.Schema, expression.Table)} WHERE 1 = 0;
+    BEGIN TRY
+        EXEC sys.sp_executesql @alter;
+        SELECT @expression = definition FROM sys.computed_columns WHERE object_id = OBJECT_ID(${literal(copy)});
+    END TRY
+    BEGIN CATCH
+        -- A deadlock or a lock timeout says nothing about the expression.
+        IF ERROR_NUMBER() IN (1205, 1222) THROW;
+    END CATCH;
+    IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+END TRY
+BEGIN CATCH
+    IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION;
+    THROW;
+END CATCH;
+SELECT @expression AS Expression;`;
 }

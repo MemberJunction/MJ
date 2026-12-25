@@ -27,7 +27,7 @@ import { SQLLogging } from '../Misc/sql_logging';
 import type { CodeGenConnection, CodeGenDatabaseProvider, CodeGenQueryResult } from '../Database/codeGenDatabaseProvider';
 import { SQLServerCodeGenProvider } from '../Database/providers/sqlserver/SQLServerCodeGenProvider';
 import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
-import { fieldRow, foreignKey, idOf, record, restoreMetadata, useMetadata, type EntitySpec, type World } from './fixtures/declared-columns';
+import { fieldRow, foreignKey, idOf, record, recordWrite, restoreMetadata, useMetadata, type EntitySpec, type World } from './fixtures/declared-columns';
 
 class TestCodeGen extends SQLCodeGenBase {
     public Prepare(pool: CodeGenConnection, entities: EntityInfo[]) { return this.PrepareDeclaredColumns(pool, entities, []); }
@@ -268,7 +268,8 @@ describe('the SQL pass', () => {
         const stale = sqlPass(specs(null));
         expect(await stale.prepare()).toBe(true);
         expect(await stale.sync()).toBe(true);
-        expect(stale.connection.Changes).toEqual([expect.stringMatching(new RegExp(`\\[Configuration\\] = NULL WHERE \\[EntityID\\] = '${idOf('Toys')}' AND \\[Name\\] = 'Cat'`))]);
+        expect(stale.connection.Changes).toEqual([expect.stringContaining(`WHERE [EntityID] = '${idOf('Toys')}' AND [Name] = 'Cat'`)]);
+        expect(stale.connection.Changes.map(recordWrite)).toEqual([{ Field: 'Cat', Kind: 'clear' }]);
     });
 
     it('in a schema it manages, a leftover record does not make a column declared', async () => {
@@ -279,7 +280,7 @@ describe('the SQL pass', () => {
         ]);
         expect(await s.prepare()).toBe(true);
         expect(await s.sync()).toBe(true);
-        expect(s.connection.Changes.map(c => /\[Configuration\] = NULL .*\[Name\] = '(\w+)'/.exec(c)?.[1])).toEqual(['Cat', 'Owner']);
+        expect(s.connection.Changes.map(recordWrite)).toEqual([{ Field: 'Cat', Kind: 'clear' }, { Field: 'Owner', Kind: 'clear' }]);
     });
 
     it('leaves the records of an excluded schema as they are, also for a column nobody declares any more', async () => {

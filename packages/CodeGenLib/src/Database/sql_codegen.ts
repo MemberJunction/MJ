@@ -4,16 +4,17 @@ import * as fs from 'fs';
 import path from 'path';
 
 import { DeclaredColumnRun, RecordsOf, type EntityColumns } from './declared-columns/declared-column-run';
-import { CombinedRecordStatements, EntitiesNeedingViewOrder, EntitiesWithChangedRecords, EntitiesWithFieldPlans, FieldPlanFor, FieldSyncStatements, LoadFieldRows, NewDeclaredFields, NewRecordSQL, OrderSchemas } from './declared-columns/declared-column-pass';
+import { CombinedRecordStatements, EntitiesNeedingViewOrder, EntitiesWithChangedRecords, EntitiesWithFieldPlans, FieldPlanFor, FieldSyncStatements, LoadFieldRows, NewDeclaredFields, NewRecordSQL, OrderSchemas, type FieldSyncState } from './declared-columns/declared-column-pass';
 import { ComputedMoves, EntitiesWithComputedColumns, UnappliedComputedColumns, ViewsWithTableOf, type ComputedRemoval } from './declared-columns/computed-moves';
 import { DROP_COMPUTED_ADVICE, IsMovingToTable, LoadTableColumns } from './declared-columns/computed-columns';
 import { ApplyPreparedChange, PrepareTableChanges, type DeclaredMetadataContext, type PreparedChange } from './declared-columns/metadata-pass';
 import { ClearRecordSQL } from './declared-columns/field-sync';
+import { ReadTableState } from './declared-columns/table-state';
 import { ColumnKindOf } from './declared-columns/view-columns';
 import type { ViewColumn } from './declared-columns/column-sql';
 import type { FieldRow } from './declared-columns/field-settings';
 import { SQLUtilityBase } from './sql';
-import { DescribeSQLPassFailure, SQLObjectKeyFromDescription, type SQLPassFailure } from './sqlPassFailures';
+import { DescribeSQLPassFailure, NeverWritesView, SQLObjectKeyFromDescription, type SQLPassFailure } from './sqlPassFailures';
 import { CodeGenDatabaseProvider, CRUDType, BaseViewGenerationContext, CascadeDeleteContext, CodeGenConnection, PhasedExecutionResult, OrderAlternateBaseViewsTopologically, ISAParentJoinAlias, ExcludedBaseViewFieldNames, OwnTableFields } from './codeGenDatabaseProvider';
 import { ValidateISAHierarchyRules, LogISAValidationIssues } from './isa-validation';
 
@@ -708,6 +709,9 @@ export class SQLCodeGenBase {
     /** The computed columns that are leaving or entering their tables in this pass. */
     protected computedMoves: ComputedMoves = new ComputedMoves();
 
+    /** Keys of the declared fields this run creates. See `EntityFieldPlan.Created`. */
+    protected createdDeclaredFields: ReadonlySet<string> = new Set();
+
     /**
      * Entities in scope whose views this pass does not write, because they are not in the API. Their
      * removed columns must still be finished.
@@ -744,6 +748,9 @@ export class SQLCodeGenBase {
             for (const name of names) {
                 if (name) ownerByObject.set(`${e.SchemaName}.${name}`.toLowerCase(), e.Name);
             }
+            for (const view of e.AlternateBaseViews) {
+                ownerByObject.set(`${view.SchemaName ?? e.SchemaName}.${view.ViewName}`.toLowerCase(), e.Name);
+            }
         }
         for (const f of failures) {
             const key = SQLObjectKeyFromDescription(f.Object);
@@ -761,18 +768,26 @@ export class SQLCodeGenBase {
      * the SQL pass: one per failed object when the provider collected them, tied to its entity, or
      * one step-level entry when the provider gave no detail. Object failures left on the provider
      * by earlier steps (a failed before-sql script) are cleared first, so they are not reported
-     * here or tied to an entity.
+     * here or tied to an entity. When a file failed as a whole, or a failed batch that could have
+     * written a view names no entity, any view can be the one that failed.
      */
     protected async ExecuteEntitySQLFiles(files: string[], entities: EntityInfo[]): Promise<boolean> {
         const step = 'Executing entity SQL files';
         const utility = this.SQLUtilityObject;
         this._dbProvider.ClearSQLObjectFailures();
         const success = await utility.executeSQLFiles(files, configInfo?.verboseOutput ?? false);
-        if (!success && this.RecordSQLObjectFailures(step, entities) === 0) {
-            this.viewOutcomeUnknown = true;
+        if (success) return true;
+        const before = this.sqlPassFailures.length;
+        const detailed = new Set(this._dbProvider.SQLObjectFailures.map(f => f.File));
+        const wholesale = utility.FailedSQLFiles.filter(file => !detailed.has(file));
+        if (this.RecordSQLObjectFailures(step, entities) === 0) {
             this.RecordSQLPassStepFailure(step, 'One or more entity SQL files had failed batches');
         }
-        return success;
+        else if (wholesale.length > 0) {
+            this.RecordSQLPassStepFailure(step, `${wholesale.length} entity SQL file(s) failed as a whole: ${wholesale.map(f => path.basename(f)).join(', ')}`);
+        }
+        this.viewOutcomeUnknown ||= this.sqlPassFailures.slice(before).some(f => f.EntityName === null && !NeverWritesView(f.Message));
+        return false;
     }
 
     public async ManageSQLScriptsAndExecution(pool: CodeGenConnection, entities: EntityInfo[], directory: string, currentUser: UserInfo): Promise<boolean> {
@@ -1136,8 +1151,8 @@ export class SQLCodeGenBase {
                     ...(this.declaredColumns ? EntitiesWithFieldPlans(this.declaredColumns, includedEntities).map(e => e.Name) : []),
                 ])];
             StartSpinner('Managing entity fields metadata...');
-            // An entity whose view failed keeps its old view, so none of its field rows are pruned.
-            ManageMetadataBase.FieldPruneExcludedEntityNames = [...this.FailedViewEntityNames()];
+            // An entity whose view failed, or may have, keeps its old view, so none of its field rows are pruned.
+            ManageMetadataBase.FieldPruneExcludedEntityNames = this.EntitiesKeptFromFieldPrune(includedEntities);
             if (! await manageMD.manageEntityFields(pool, configInfo.excludeSchemas, true, true, currentUser, false, false, pass2EntityFilter)) {
                 FailSpinner('Failed to manage entity fields');
                 this.RecordSQLPassStepFailure('Managing entity fields', 'Entity field sync after SQL generation failed');
@@ -4759,15 +4774,17 @@ export class SQLCodeGenBase {
      */
     protected async PrepareComputedColumns(pool: CodeGenConnection, run: DeclaredColumnRun, entities: EntityInfo[]): Promise<string[]> {
         const problems: string[] = [];
+        const context = this.tableChangeContext(pool, run);
         for (const declared of EntitiesWithComputedColumns(run, entities)) {
-            const table = await this.loadColumnsOf(pool, declared.Entity.SchemaName, declared.Entity.BaseTable);
+            const table = await ReadTableState(context, declared);
             this.computedMoves.Add(declared, table);
-            if (declared.Columns.some(c => IsMovingToTable(c.Column, RecordsOf(declared.Entity), table))) await this.prepareArrivals(pool, run, declared);
-            problems.push(...UnappliedComputedColumns(declared, table, run.Platform).map(e => e.message));
+            if (declared.Columns.some(c => IsMovingToTable(c.Column, RecordsOf(declared.Entity), table.Columns))) await this.prepareArrivals(pool, run, declared);
+            problems.push(...UnappliedComputedColumns(declared, table).map(e => e.message));
         }
         for (const { Entity: entity, Removed } of EntitiesWithComputedColumns(run, this.entitiesWithoutViews)) {
             // A column that stays declared waits here: no view would calculate it once the table lost it.
-            this.computedMoves.Add({ Entity: entity, Columns: [], Removed, Fields: [] }, await this.loadColumnsOf(pool, entity.SchemaName, entity.BaseTable));
+            const removing: EntityColumns = { Entity: entity, Columns: [], Removed, Fields: [] };
+            this.computedMoves.Add(removing, await ReadTableState(context, removing));
         }
         const written = entities.filter(e => run.WritesView(e.Name)).map(e => ({ Schema: e.SchemaName, Name: e.GeneratedViewName }));
         for (const removal of this.computedMoves.Leaving) {
@@ -4804,6 +4821,7 @@ export class SQLCodeGenBase {
                 Query: async sql => (await pool.query(sql)).recordset as FieldRow[],
                 Execute: async (sql, description) => { await SQLLogging.LogSQLAndExecute(pool, sql, description); },
                 ApplyColumnChange: change => this._dbProvider.ApplyComputedColumnChange(pool, change),
+                StoredExpression: expression => this._dbProvider.StoredExpression(pool, expression),
             },
         };
     }
@@ -4834,6 +4852,11 @@ export class SQLCodeGenBase {
         return !this.FailedViewEntityNames().has(entity.Name);
     }
 
+    /** The entities whose fields the prune must leave alone: their views can still have the columns. */
+    protected EntitiesKeptFromFieldPrune(entities: EntityInfo[]): string[] {
+        return [...entities, ...this.entitiesWithoutViews].filter(e => !this.ViewWasWritten(e)).map(e => e.Name);
+    }
+
     /**
      * Drops each column that is leaving, once every view over its table was written without it, and
      * adds those views to `rewrite`. A column that has to stay is put back in the views, unless they
@@ -4848,6 +4871,7 @@ export class SQLCodeGenBase {
             success = dropped && success;
             if (!dropped && removal.TurnedOff) continue;
             removal.Stage = dropped ? 'Dropped' : 'Kept';
+            // Not ViewWasWritten: a view that only may have failed can also have lost the column, so it is written again.
             for (const entity of views.filter(e => !this.FailedViewEntityNames().has(e.Name))) rewrite.add(entity);
         }
         return success;
@@ -5081,9 +5105,14 @@ export class SQLCodeGenBase {
     protected async SaveCombinedRecords(pool: CodeGenConnection, run: DeclaredColumnRun, entities: EntityInfo[]): Promise<void> {
         const rows = await this.loadDeclaredFieldRows(pool, run, entities);
         const planned = EntitiesWithFieldPlans(run, entities);
+        const created = NewDeclaredFields(run, planned, rows);
+        // What is pending now are the fields of the computed columns this run already put in their tables.
+        this.createdDeclaredFields = new Set([
+            ...ManageMetadataBase.PendingDeclaredFields.keys(), ...created.map(f => ManageMetadataBase.DeclaredFieldKey(f.Entity.ID, f.Name)),
+        ]);
         const statements = [
             ...CombinedRecordStatements(run, planned, rows, mjCoreSchema, this._dbProvider.Dialect),
-            ...NewDeclaredFields(run, planned, rows).map(f => NewRecordSQL(f.Entity, f.Name, f.Configuration, mjCoreSchema, this._dbProvider.Dialect)),
+            ...created.map(f => NewRecordSQL(f.Entity, f.Name, f.Configuration, mjCoreSchema, this._dbProvider.Dialect)),
         ];
         for (const statement of statements) {
             await SQLLogging.LogSQLAndExecute(pool, statement, 'SQL text to save declared column sources before the view changes');
@@ -5107,9 +5136,13 @@ export class SQLCodeGenBase {
         const run = this.declaredColumns;
         ManageMetadataBase.PendingDeclaredFields = new Map();
         if (!run) return true;
-        const failedViews = this.FailedViewEntityNames();
         const rows = await this.loadDeclaredFieldRows(pool, run, entities);
-        const result = FieldSyncStatements(run, EntitiesWithFieldPlans(run, entities), failedViews, e => this.computedMoves.StillInTable(e), rows, mjCoreSchema, this._dbProvider.Dialect);
+        const state: FieldSyncState = {
+            ViewWasWritten: e => this.ViewWasWritten(e),
+            Unfinished: e => this.computedMoves.StillInTable(e),
+            Created: e => new Set([...FieldPlanFor(run, e.Name).Records.keys()].filter(field => this.createdDeclaredFields.has(ManageMetadataBase.DeclaredFieldKey(e.ID, field)))),
+        };
+        const result = FieldSyncStatements(run, EntitiesWithFieldPlans(run, entities), state, rows, mjCoreSchema, this._dbProvider.Dialect);
         for (const statement of result.Statements) {
             await SQLLogging.LogSQLAndExecute(pool, statement, 'SQL text to apply declared column settings');
         }

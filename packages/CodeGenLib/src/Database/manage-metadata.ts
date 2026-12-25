@@ -1,4 +1,4 @@
-import { SQLLiteral } from './declared-columns/field-sync';
+import { SQLLiteral } from './declared-columns/field-update-sql';
 import { GetDialect } from '@memberjunction/sql-dialect';
 import { IsFieldSettingsEntry, MergeSchemaDeclarations, type DeclaringEntity } from './declared-columns/schema-declarations';
 import { ParseEntityDeclarations, type EntityConfigurationRow } from './declared-columns/entity-declarations';
@@ -3434,6 +3434,7 @@ export class ManageMetadataBase {
             Query: async sql => (await pool.query(sql)).recordset as FieldRow[],
             Execute: async (sql, description) => { await SQLLogging.LogSQLAndExecute(pool, sql, description); },
             ApplyColumnChange: change => this.dbProvider.ApplyComputedColumnChange(pool, change),
+            StoredExpression: expression => this.dbProvider.StoredExpression(pool, expression),
          },
       };
    }
@@ -8499,7 +8500,7 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
       const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
       const excluded = new Set(excludedNames.map(n => n.toLowerCase()));
       const excludedIDs = new UUIDSet(md.Entities.filter(e => excluded.has(e.Name.toLowerCase())).map(e => e.ID));
-      logStatus(`      Orphan-field prune skips ${excludedNames.length} entit${excludedNames.length === 1 ? 'y' : 'ies'} whose view failed this run: ${excludedNames.join(', ')}`);
+      logStatus(`      Orphan-field prune skips ${excludedNames.length} entit${excludedNames.length === 1 ? 'y' : 'ies'} whose view was not certainly written this run: ${excludedNames.join(', ')}`);
       return (entityIDs ?? md.Entities.map(e => e.ID)).filter(id => !excludedIDs.Has(id));
    }
 

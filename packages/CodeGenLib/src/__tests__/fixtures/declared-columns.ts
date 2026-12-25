@@ -101,3 +101,25 @@ export function fieldRow(name: string, extra: FieldRow = {}): FieldRow {
         DisplayName: name, AutoUpdateDisplayName: true, Configuration: null, ...extra,
     };
 }
+
+/** What a SQL Server field update does to the record of its field. */
+export interface RecordWrite {
+    Field: string;
+    Kind: 'combine stored' | 'combine next' | 'replace' | 'clear' | 'none';
+    /** The record the statement carries. */
+    Record?: IDeclaredColumnRecord;
+}
+
+/** Reads a T-SQL field update. What the statement does on a real database is tested in declared-columns-replay.integration.test.ts. */
+export function recordWrite(sql: string): RecordWrite {
+    const Field = /\[Name\] = N?'((?:[^']|'')*)'$/.exec(sql)?.[1] ?? '';
+    if (sql.includes("JSON_MODIFY(k.Doc, '$.DeclaredColumn', NULL)")) return { Field, Kind: 'clear' };
+    const text = /'\$\.DeclaredColumn', JSON_QUERY\(N?'((?:[^']|'')*)'\)/.exec(sql)?.[1];
+    if (text === undefined) return { Field, Kind: 'none' };
+    const Record: IDeclaredColumnRecord = JSON.parse(text.replace(/''/g, "'"));
+    if (!sql.includes('r.Sources')) return { Field, Kind: 'replace', Record };
+    return { Field, Kind: sql.includes('JSON_MODIFY(r.Record,') ? 'combine stored' : 'combine next', Record };
+}
+
+/** How the stand-in databases store the expression of a computed column. */
+export const storedForm = (sql: string): string => `(${sql})`;
