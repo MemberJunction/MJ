@@ -283,8 +283,8 @@ export function DescribeReplayedStep(traceStep: TraceStep): string {
 /** How the live element at a recorded selector compares with the recorded element. */
 export type TargetIdentity = 'confirmed' | 'similar' | 'different' | 'absent' | 'unknown';
 
-/** Semantic operator/directional symbols that invert meaning when swapped on both sides (e.g. "Zoom +" vs "Zoom -", "Sort ⬆" vs "Sort ⬇"). */
-const IDENTITY_OPERATOR_SYMBOL_RE = /\p{S}+|[+\-#*/<>=%&!?]+/gu;
+/** Individual semantic operator/directional symbols that invert meaning when swapped on both sides (e.g. "Zoom +" vs "Zoom -", "Sort ⬆" vs "Sort ⬇", "Sort Name ↑ Date ↓" vs "Sort Name ↓ Date ↑"). */
+const IDENTITY_OPERATOR_SYMBOL_RE = /\p{S}|[+\-#*/<>=%&!?]/gu;
 
 /** Return semantic operator/directional symbol tokens present in a control label, ignoring numeric signs like "-3%". */
 function extractIdentityOperatorSymbols(text: string): string[] {
@@ -318,29 +318,31 @@ function nameSimilarity(a: string, b: string): number {
 /** Lowest name similarity at which a changed name still counts as the same element. */
 const SIMILAR_NAME_THRESHOLD = 0.5;
 
-/** True when two symbol lists contain genuinely opposing/differing symbols after cancelling shared punctuation (so "Zoom +" vs "Zoom -" is opposing, while "Save & Close" vs "Save & Close *" and "E-mail" vs "E-mail ↑" are one-sided). */
+/** True when every symbol in `sub` appears in `sup` in the same relative order. */
+function isOrderedSubsequence(sub: readonly string[], sup: readonly string[]): boolean {
+    let i = 0;
+    for (let j = 0; j < sup.length && i < sub.length; j++) {
+        if (sup[j] === sub[i]) {
+            i++;
+        }
+    }
+    return i === sub.length;
+}
+
+/**
+ * True when two symbol sequences contain genuinely opposing or transposed symbols —
+ * i.e. NEITHER sequence is an ordered subsequence of the other.
+ * - One-sided markers/decorations (including adjacent symbols like "Price $" -> "Price $↑",
+ *   "Order #" -> "Order #*", "Required?" -> "Required?*", "Save & Close" -> "Save & Close *",
+ *   "E-mail" -> "E-mail ↑") keep the shorter sequence as an ordered subsequence -> false.
+ * - Opposing or transposed operators ("Zoom +" vs "Zoom -", "C++" vs "C#", "Sort ↑ *" vs "Sort ↓ *",
+ *   "Sort Name ↑ Date ↓" vs "Sort Name ↓ Date ↑") fail both subsequence checks -> true.
+ */
 function hasOpposingOperatorSymbols(liveOps: readonly string[], targetOps: readonly string[]): boolean {
     if (liveOps.length === 0 || targetOps.length === 0) {
         return false;
     }
-    const remainingTarget = new Map<string, number>();
-    for (const op of targetOps) {
-        remainingTarget.set(op, (remainingTarget.get(op) ?? 0) + 1);
-    }
-    let liveOnlyCount = 0;
-    for (const op of liveOps) {
-        const count = remainingTarget.get(op) ?? 0;
-        if (count > 0) {
-            remainingTarget.set(op, count - 1);
-        } else {
-            liveOnlyCount++;
-        }
-    }
-    let targetOnlyCount = 0;
-    for (const count of remainingTarget.values()) {
-        targetOnlyCount += count;
-    }
-    return liveOnlyCount > 0 && targetOnlyCount > 0;
+    return !isOrderedSubsequence(liveOps, targetOps) && !isOrderedSubsequence(targetOps, liveOps);
 }
 
 /**

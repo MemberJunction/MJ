@@ -2089,24 +2089,32 @@ export class ComputerUseEngine {
 
         if (ShouldAcceptHeal(deterministic.confidence)) {
             if (isSynonymHeal) {
-                // M1: check whole-page literal matches before ever accepting a visible synonym in reactive healing.
-                const wholePageLiteral = await this.findTargetInWholePage(recorded, traceStep.Instruction, true, adapter);
+                // Check whole-page literal precedence AND whole-page synonym disambiguation before
+                // accepting a viewport-only synonym match so an offscreen exact target or offscreen
+                // row-anchored synonym twin always wins over a viewport-clipped synonym.
+                const wholePage = await this.resolveTargetInWholePage(recorded, traceStep.Instruction, false, true, adapter);
                 this.ensureContextActive(context);
-                if (wholePageLiteral === 'recorded-selector-valid' && recorded.Selector) {
+                if (wholePage.status === 'recorded-selector-valid' && recorded.Selector) {
                     return { selector: recorded.Selector, confidence: 0.9, reason: 'recorded selector valid offscreen' };
                 }
-                if (wholePageLiteral && wholePageLiteral !== 'recorded-selector-valid') {
-                    return { selector: wholePageLiteral, confidence: 0.9, reason: 'exact offscreen match (whole-page literal precedence)' };
+                if (wholePage.status === 'resolved') {
+                    const wholePageIsSynonym = wholePage.reason.includes('synonym');
+                    if (!wholePageIsSynonym || !synonymGraceDeclined) {
+                        return { selector: wholePage.selector, confidence: wholePage.confidence, reason: wholePage.reason };
+                    }
+                } else if (wholePage.status === 'unavailable' && !synonymGraceDeclined) {
+                    return deterministic;
                 }
-            }
-            if (!synonymGraceDeclined) {
+                if ((context.Params.ReplayHeal ?? 'llm') !== 'llm') {
+                    return {
+                        confidence: 0,
+                        reason: wholePage.status === 'not-found'
+                            ? `${deterministic.reason} (declined: ambiguous across whole page)`
+                            : `${deterministic.reason} (declined: synonym grace period ${ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS}ms not elapsed)`,
+                    };
+                }
+            } else {
                 return deterministic;
-            }
-            if ((context.Params.ReplayHeal ?? 'llm') !== 'llm') {
-                return {
-                    confidence: 0,
-                    reason: `${deterministic.reason} (declined: synonym grace period ${ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS}ms not elapsed)`,
-                };
             }
         }
         if ((context.Params.ReplayHeal ?? 'llm') !== 'llm') {
@@ -2479,27 +2487,42 @@ export class ComputerUseEngine {
             const isSynonymHeal = resolution.reason.includes('synonym');
             const synonymGraceSatisfied = !isSynonymHeal || elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS;
 
-            // M1: Before accepting a visible synonym heal, check the whole page for an exact/literal
-            // offscreen target (or the still-valid recorded selector offscreen) so exact always beats synonym.
+            // Before accepting a visible synonym heal, check the whole page for BOTH an exact/literal
+            // offscreen target AND whole-page synonym twins so exact always beats synonym and an
+            // offscreen row-anchored synonym twin always beats a viewport-clipped synonym.
+            const allowSameSelector = identity === 'different';
+            let viewportSynonymBlockedByWholePage = false;
             if (identity !== 'unknown' && isSynonymHeal && synonymGraceSatisfied && ShouldAcceptHeal(resolution.confidence)) {
-                const wholePageLiteral = await this.findTargetInWholePage(recorded, traceStep.Instruction, true);
-                if (wholePageLiteral === 'recorded-selector-valid') {
+                const wholePage = await this.resolveTargetInWholePage(recorded, traceStep.Instruction, false, allowSameSelector);
+                if (wholePage.status === 'recorded-selector-valid') {
                     return { elements, repointed: false, identity: 'confirmed' };
                 }
-                if (wholePageLiteral) {
-                    this.log(`Replay step ${stepNumber} — "${label}" is outside the viewport; re-pointed to exact offscreen target`);
-                    recorded.Selector = wholePageLiteral;
+                if (wholePage.status === 'resolved') {
+                    this.log(`Replay step ${stepNumber} — "${label}" resolved across whole page (${wholePage.reason})`);
+                    recorded.Selector = wholePage.selector;
                     return { elements, repointed: true, identity: 'confirmed' };
+                }
+                if (wholePage.status === 'not-found') {
+                    // Whole page was available and did not unambiguously confirm this synonym
+                    // (e.g. an offscreen synonym twin made the page ambiguous) — do not trust viewport-only uniqueness.
+                    viewportSynonymBlockedByWholePage = true;
                 }
             }
 
-            if (identity !== 'unknown' && synonymGraceSatisfied && ShouldAcceptHeal(resolution.confidence) && resolution.selector && resolution.selector !== recorded.Selector) {
+            if (
+                !viewportSynonymBlockedByWholePage &&
+                identity !== 'unknown' &&
+                synonymGraceSatisfied &&
+                ShouldAcceptHeal(resolution.confidence) &&
+                resolution.selector &&
+                (allowSameSelector || resolution.selector !== recorded.Selector)
+            ) {
                 this.log(`Replay step ${stepNumber} — recorded selector no longer identifies "${label}"; re-pointed (${resolution.reason})`);
                 recorded.Selector = resolution.selector;
                 return { elements, repointed: true, identity: 'confirmed' };
             }
-            const offscreen = elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS && identity !== 'unknown'
-                ? await this.findTargetInWholePage(recorded, traceStep.Instruction, false)
+            const offscreen = !viewportSynonymBlockedByWholePage && elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS && identity !== 'unknown'
+                ? await this.findTargetInWholePage(recorded, traceStep.Instruction, false, this.browserAdapter, allowSameSelector)
                 : undefined;
             if (offscreen === 'recorded-selector-valid') {
                 return { elements, repointed: false, identity: 'confirmed' };
@@ -2548,6 +2571,83 @@ export class ComputerUseEngine {
     }
 
     /**
+     * Resolve `recorded` against the whole-page interactive element snapshot, enforcing
+     * literal-before-synonym precedence and row-proximity disambiguation across all twins
+     * (both visible and offscreen). Distinguishes `'unavailable'` (adapter has no whole-page
+     * snapshot) from `'not-found'` (whole page was checked and remained unmatched or ambiguous).
+     */
+    private async resolveTargetInWholePage(
+        recorded: TraceTarget,
+        instruction?: string,
+        literalOnly: boolean = false,
+        allowSameSelector: boolean = false,
+        adapter: BaseBrowserAdapter = this.browserAdapter
+    ): Promise<
+        | { status: 'unavailable' }
+        | { status: 'recorded-selector-valid' }
+        | { status: 'resolved'; selector: string; reason: string; confidence: number }
+        | { status: 'not-found' }
+    > {
+        let all: InteractiveElement[];
+        try {
+            all = await adapter.ExtractAllInteractiveElements();
+        } catch {
+            return { status: 'unavailable' };
+        }
+        if (all.length === 0) {
+            return { status: 'unavailable' };
+        }
+        const opts = this.buildReresolveOptions(undefined, instruction);
+        const wholeIdentity = recorded.Selector ? ClassifyTargetIdentity(recorded, all) : 'unknown';
+        if (wholeIdentity === 'confirmed') {
+            // Apply row-anchor disambiguation across offscreen/whole-page twins BEFORE confirming a positional selector.
+            if (opts.EnableRowProximity && instruction) {
+                const reordered = this.settleConfirmedTwinByRow(recorded, all, instruction);
+                if (reordered) {
+                    return {
+                        status: 'resolved',
+                        selector: reordered.Selector,
+                        reason: `row proximity match offscreen ("${reordered.AnchorName}")`,
+                        confidence: 0.9,
+                    };
+                }
+            }
+            return { status: 'recorded-selector-valid' };
+        }
+        const canReuseSameSelector = allowSameSelector || wholeIdentity === 'different';
+        // Literal whole-page resolution ALWAYS takes precedence over synonym matching.
+        const literalRes = ReresolveTarget(recorded, all, { ...opts, EnableSynonyms: false });
+        if (
+            ShouldAcceptHeal(literalRes.confidence) &&
+            literalRes.selector &&
+            (canReuseSameSelector || literalRes.selector !== recorded.Selector)
+        ) {
+            return {
+                status: 'resolved',
+                selector: literalRes.selector,
+                reason: literalRes.reason,
+                confidence: literalRes.confidence,
+            };
+        }
+        if (!literalOnly && opts.EnableSynonyms) {
+            const fullRes = ReresolveTarget(recorded, all, opts);
+            if (
+                ShouldAcceptHeal(fullRes.confidence) &&
+                fullRes.selector &&
+                (canReuseSameSelector || fullRes.selector !== recorded.Selector)
+            ) {
+                return {
+                    status: 'resolved',
+                    selector: fullRes.selector,
+                    reason: fullRes.reason,
+                    confidence: fullRes.confidence,
+                };
+            }
+        }
+        return { status: 'not-found' };
+    }
+
+    /**
      * Looks for the recorded element in the whole page, not only near the viewport.
      * Returns its selector when one element matches with enough confidence.
      */
@@ -2555,28 +2655,17 @@ export class ComputerUseEngine {
         recorded: TraceTarget,
         instruction?: string,
         literalOnly: boolean = false,
-        adapter: BaseBrowserAdapter = this.browserAdapter
+        adapter: BaseBrowserAdapter = this.browserAdapter,
+        allowSameSelector: boolean = false
     ): Promise<string | undefined> {
-        let all: InteractiveElement[];
-        try {
-            all = await adapter.ExtractAllInteractiveElements();
-        } catch {
-            return undefined;
-        }
-        const opts = this.buildReresolveOptions(undefined, instruction);
-        if (recorded.Selector && ClassifyTargetIdentity(recorded, all) === 'confirmed') {
-            // H2: Apply row-anchor disambiguation across offscreen/whole-page twins BEFORE confirming a positional selector.
-            if (opts.EnableRowProximity && instruction) {
-                const reordered = this.settleConfirmedTwinByRow(recorded, all, instruction);
-                if (reordered) {
-                    return reordered.Selector;
-                }
-            }
+        const res = await this.resolveTargetInWholePage(recorded, instruction, literalOnly, allowSameSelector, adapter);
+        if (res.status === 'recorded-selector-valid') {
             return 'recorded-selector-valid';
         }
-        const resolution = ReresolveTarget(recorded, all, literalOnly ? { ...opts, EnableSynonyms: false } : opts);
-        const found = ShouldAcceptHeal(resolution.confidence) && resolution.selector && resolution.selector !== recorded.Selector;
-        return found ? resolution.selector : undefined;
+        if (res.status === 'resolved') {
+            return res.selector;
+        }
+        return undefined;
     }
 
     /** Poll for an element to become attached + visible, bounded by `timeoutMs`. */

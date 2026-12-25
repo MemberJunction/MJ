@@ -1611,4 +1611,190 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         expect(llmGraceRes.Status).toBe('Failed');
         expect(llmGraceAdapter.Clicked).toEqual([]);
     });
+
+    it('preserves structural noun+qualifier pairs, target-name phrases, token multiplicity, leading identifiers, ordered operator symbols, whole-page synonyms, and same-selector synonym renames', async () => {
+        // Opus H1 + M1 + Astra H1 + H2: ExtractAnchorTokens / ClassifyTargetIdentity unit coverage
+        expect(ClassifyTargetIdentity(
+            Object.assign(new TraceTarget(), { Role: 'button', Name: 'Price $', Selector: '#p' }),
+            [makeEl({ Index: 0, Role: 'button', Name: 'Price $↑', Selector: '#p' })]
+        )).toBe('similar');
+        expect(ClassifyTargetIdentity(
+            Object.assign(new TraceTarget(), { Role: 'button', Name: 'Order #', Selector: '#o' }),
+            [makeEl({ Index: 0, Role: 'button', Name: 'Order #*', Selector: '#o' })]
+        )).toBe('similar');
+        expect(ClassifyTargetIdentity(
+            Object.assign(new TraceTarget(), { Role: 'button', Name: 'Required?', Selector: '#r' }),
+            [makeEl({ Index: 0, Role: 'button', Name: 'Required?*', Selector: '#r' })]
+        )).toBe('similar');
+        expect(ClassifyTargetIdentity(
+            Object.assign(new TraceTarget(), { Role: 'button', Name: 'Sort Name ↑ Date ↓', Selector: '#s' }),
+            [makeEl({ Index: 0, Role: 'button', Name: 'Sort Name ↓ Date ↑', Selector: '#s' })]
+        )).toBe('different');
+        expect(ClassifyTargetIdentity(
+            Object.assign(new TraceTarget(), { Role: 'button', Name: 'Sort ↑ *', Selector: '#s2' }),
+            [makeEl({ Index: 0, Role: 'button', Name: 'Sort ↓ *', Selector: '#s2' })]
+        )).toBe('different');
+
+        // Replay adapter helper
+        class EdgeCaseAdapter extends BaseBrowserAdapter {
+            private Url = 'https://example.test/items';
+            public Visible: InteractiveElement[] = [];
+            public WholePage: InteractiveElement[] = [];
+            public Clicked: string[] = [];
+            public async Launch(): Promise<void> {}
+            public async Close(): Promise<void> {}
+            public async Navigate(url: string): Promise<void> { this.Url = url; }
+            public async CaptureScreenshot(): Promise<string> { return 'FAKE'; }
+            public async QueryElement(selector: string): Promise<ElementInfo> {
+                const info = new ElementInfo();
+                info.Exists = this.Visible.some(e => e.Selector === selector) || this.WholePage.some(e => e.Selector === selector);
+                info.Visible = info.Exists;
+                return info;
+            }
+            public async ExtractInteractiveElements(): Promise<InteractiveElement[]> { return this.Visible; }
+            public override async ExtractAllInteractiveElements(): Promise<InteractiveElement[]> { return this.WholePage; }
+            public async ExecuteAction(action: BrowserAction): Promise<ActionExecutionResult> {
+                const r = new ActionExecutionResult(action);
+                r.Success = true;
+                if (action.Type === 'Click' && action.Selector) {
+                    this.Clicked.push(action.Selector);
+                }
+                return r;
+            }
+            public async SetExtraHeaders(): Promise<void> {}
+            public async SetCookies(_c: CookieEntry[]): Promise<void> {}
+            public async SetLocalStorage(): Promise<void> {}
+            public get CurrentUrl(): string { return this.Url; }
+            public get IsOpen(): boolean { return true; }
+            public get ViewportWidth(): number { return 1280; }
+            public get ViewportHeight(): number { return 720; }
+        }
+
+        const makeFastParams = (timeoutMs: number = 1800): RunComputerUseParams => {
+            const p = new RunComputerUseParams();
+            p.Goal = 'Verify replay edge cases';
+            const profile = new AppProfile();
+            const settle = new SettleConfig();
+            settle.MaxWaitMs = 20;
+            settle.PollMs = 5;
+            settle.NetworkIdleCapMs = 5;
+            settle.MinWaitMs = 0;
+            profile.Settle = settle;
+            p.AppProfile = profile;
+            const bc = new BrowserConfig();
+            bc.ActionTimeoutMs = timeoutMs;
+            p.BrowserConfig = bc;
+            p.ReplayHeal = 'deterministic';
+            return p;
+        };
+
+        // Opus H1: "Click Delete in row 2" / "Click Delete for Section B" must NEVER hijack Bob's recorded Delete to Invoice 2 / Team B
+        for (const [instruction, thirdRowLabel] of [
+            ['Click Delete in row 2', 'Invoice 2'],
+            ['Click Delete for Section B', 'Team B'],
+        ] as const) {
+            const adapter = new EdgeCaseAdapter();
+            adapter.Visible = [
+                makeEl({ Index: 1, Role: 'link', Name: 'Alice', Selector: '#l1', BoundingBox: makeBox(10, 100, 150, 120) }),
+                makeEl({ Index: 2, Role: 'button', Name: 'Delete', Selector: '#del1', BoundingBox: makeBox(300, 100, 380, 120) }),
+                makeEl({ Index: 3, Role: 'link', Name: 'Bob', Selector: '#l2', BoundingBox: makeBox(10, 200, 150, 220) }),
+                makeEl({ Index: 4, Role: 'button', Name: 'Delete', Selector: '#del2', BoundingBox: makeBox(300, 200, 380, 220) }),
+                makeEl({ Index: 5, Role: 'link', Name: thirdRowLabel, Selector: '#l3', BoundingBox: makeBox(10, 300, 150, 320) }),
+                makeEl({ Index: 6, Role: 'button', Name: 'Delete', Selector: '#del3', BoundingBox: makeBox(300, 300, 380, 320) }),
+            ];
+            adapter.WholePage = adapter.Visible;
+            const engine = new ComputerUseEngine();
+            engine.SetBrowserAdapter(adapter);
+            const step = new TraceStep();
+            step.Instruction = instruction;
+            step.Action.Method = 'click';
+            step.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete', Selector: '#del2' });
+            step.Precondition.WaitForTarget = true;
+            await engine.Replay(Object.assign(new ComputerUseTrace(), { TestId: instruction, Steps: [step] }), makeFastParams(200));
+            expect(adapter.Clicked, instruction).toEqual(['#del2']);
+        }
+
+        // Opus M1 + Astra H1 + Astra H2 + Astra H3: mixed visible/offscreen & repeated-initial & synonym-twin cases all click #row60
+        const cases: Array<{
+            label: string;
+            other: string;
+            wanted: string;
+            selector: string;
+            btnName: string;
+            targetName: string;
+            instruction: string;
+            visibleCount: number;
+        }> = [
+            { label: 'Opus M1 Section A Math', other: 'Section B Math', wanted: 'Section A Math', selector: '#row40', btnName: 'Delete', targetName: 'Delete', instruction: 'Click Delete for Section A Math', visibleCount: 2 },
+            { label: 'Opus M1 Add a note Team A', other: 'Team B', wanted: 'Team A', selector: '#row40', btnName: 'Add a note', targetName: 'Add a note', instruction: 'Click Add a note for Team A', visibleCount: 2 },
+            { label: 'Astra H1 John Q Q Smith', other: 'John Q Smith', wanted: 'John Q Q Smith', selector: '#row60', btnName: 'Delete', targetName: 'Delete', instruction: 'Click Delete for John Q Q Smith', visibleCount: 4 },
+            { label: 'Astra H2 A. Smith', other: 'B. Smith', wanted: 'A. Smith', selector: '#row40', btnName: 'Delete', targetName: 'Delete', instruction: 'Click Delete for A. Smith', visibleCount: 2 },
+            { label: 'Astra H2 A-123', other: 'B-123', wanted: 'A-123', selector: '#row40', btnName: 'Delete', targetName: 'Delete', instruction: 'Click Delete for A-123', visibleCount: 2 },
+            { label: "Astra H2 Team 'S'", other: 'Team T', wanted: "Team 'S'", selector: '#row40', btnName: 'Delete', targetName: 'Delete', instruction: "Click Delete for Team 'S'", visibleCount: 2 },
+            { label: 'Astra H3 visible+offscreen synonym twins', other: 'John R Smith', wanted: 'John Q Smith', selector: '#old', btnName: 'Remove', targetName: 'Delete', instruction: 'Click Delete for John Q Smith', visibleCount: 2 },
+        ];
+        for (const c of cases) {
+            const adapter = new EdgeCaseAdapter();
+            const whole = [
+                makeEl({ Index: 1, Role: 'link', Name: c.other, Selector: '#l40', BoundingBox: makeBox(10, 100, 150, 120) }),
+                makeEl({ Index: 2, Role: 'button', Name: c.btnName, Selector: '#row40', BoundingBox: makeBox(300, 100, 380, 120) }),
+                makeEl({ Index: 3, Role: 'link', Name: c.wanted, Selector: '#l60', BoundingBox: makeBox(10, 1400, 150, 1420) }),
+                makeEl({ Index: 4, Role: 'button', Name: c.btnName, Selector: '#row60', BoundingBox: makeBox(300, 1400, 380, 1420) }),
+            ];
+            adapter.Visible = whole.slice(0, c.visibleCount);
+            adapter.WholePage = whole;
+            const engine = new ComputerUseEngine();
+            engine.SetBrowserAdapter(adapter);
+            const step = new TraceStep();
+            step.Instruction = c.instruction;
+            step.Action.Method = 'click';
+            step.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: c.targetName, Selector: c.selector });
+            step.Precondition.WaitForTarget = true;
+            await engine.Replay(Object.assign(new ComputerUseTrace(), { TestId: c.label, Steps: [step] }), makeFastParams(1800));
+            expect(adapter.Clicked, c.label).toEqual(['#row60']);
+        }
+
+        // Astra M3: Sole Settings button renamed in-place to Preferences at unchanged selector #row40 heals after grace window
+        const sameSelAdapter = new EdgeCaseAdapter();
+        sameSelAdapter.Visible = [makeEl({ Index: 0, Role: 'button', Name: 'Preferences', Selector: '#row40' })];
+        sameSelAdapter.WholePage = sameSelAdapter.Visible;
+        const sameSelEngine = new ComputerUseEngine();
+        sameSelEngine.SetBrowserAdapter(sameSelAdapter);
+        const sameSelStep = new TraceStep();
+        sameSelStep.Instruction = 'Open Settings';
+        sameSelStep.Action.Method = 'click';
+        sameSelStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Settings', Selector: '#row40' });
+        sameSelStep.Precondition.WaitForTarget = true;
+        const sameSelRes = await sameSelEngine.Replay(
+            Object.assign(new ComputerUseTrace(), { TestId: 'M3-same-selector-synonym', Steps: [sameSelStep] }),
+            makeFastParams(1800)
+        );
+        expect(sameSelRes.Status).toBe('Completed');
+        expect(sameSelAdapter.Clicked).toEqual(['#row40']);
+        expect(sameSelRes.Replay?.Healed).toBe(1);
+
+        // Astra H3 ambiguity: visible #row40 (John R Smith, Remove) + offscreen #row60 (John S Smith, Remove) for "John Q Smith" must NOT click #row40
+        const ambigSynAdapter = new EdgeCaseAdapter();
+        const ambigSynWhole = [
+            makeEl({ Index: 1, Role: 'link', Name: 'John R Smith', Selector: '#l40', BoundingBox: makeBox(10, 100, 150, 120) }),
+            makeEl({ Index: 2, Role: 'button', Name: 'Remove', Selector: '#row40', BoundingBox: makeBox(300, 100, 380, 120) }),
+            makeEl({ Index: 3, Role: 'link', Name: 'John S Smith', Selector: '#l60', BoundingBox: makeBox(10, 1400, 150, 1420) }),
+            makeEl({ Index: 4, Role: 'button', Name: 'Remove', Selector: '#row60', BoundingBox: makeBox(300, 1400, 380, 1420) }),
+        ];
+        ambigSynAdapter.Visible = ambigSynWhole.slice(0, 2);
+        ambigSynAdapter.WholePage = ambigSynWhole;
+        const ambigSynEngine = new ComputerUseEngine();
+        ambigSynEngine.SetBrowserAdapter(ambigSynAdapter);
+        const ambigSynStep = new TraceStep();
+        ambigSynStep.Instruction = 'Click Delete for John Q Smith';
+        ambigSynStep.Action.Method = 'click';
+        ambigSynStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete', Selector: '#old' });
+        ambigSynStep.Precondition.WaitForTarget = true;
+        const ambigSynRes = await ambigSynEngine.Replay(
+            Object.assign(new ComputerUseTrace(), { TestId: 'H3-ambiguous-synonym-twins', Steps: [ambigSynStep] }),
+            makeFastParams(1700)
+        );
+        expect(ambigSynRes.Status).toBe('Failed');
+        expect(ambigSynAdapter.Clicked).toEqual([]);
+    }, 20_000);
 });

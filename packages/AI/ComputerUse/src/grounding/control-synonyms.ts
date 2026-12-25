@@ -66,6 +66,12 @@ const RANKING_EXTRA_SYNONYM_GROUPS: readonly (readonly string[])[] = [
 /** Destructive verb tokens that a non-destructive recorded control label may never be mapped into. */
 const DESTRUCTIVE_CONTROL_TOKENS: ReadonlySet<string> = new Set(['delete', 'remove', 'trash', 'erase']);
 
+/** Structural UI nouns that are normally stop-words EXCEPT when immediately followed by a number or single-letter identifier (e.g. "Row 2", "Section B", "Section A Math"). */
+const STRUCTURAL_ANCHOR_NOUNS = new Set<string>([
+    'row', 'item', 'record', 'line', 'entry', 'table', 'grid', 'list',
+    'panel', 'modal', 'dialog', 'page', 'section',
+]);
+
 /** Common UI instruction stop-words excluded when extracting row-anchor keywords. */
 const ANCHOR_STOP_WORDS = new Set<string>([
     'the', 'for', 'row', 'item', 'record', 'line', 'entry', 'click', 'press', 'tap',
@@ -219,30 +225,172 @@ function horizontalGap(a: BoundingBox, b: BoundingBox): number {
     return 0;
 }
 
-/** Strip English possessive "'s" before anchor tokenization so "Women's Health" tokenizes cleanly as ["women", "health"]. */
+/** Strip English possessive "'s" (preceded by a letter and not closed by a quote) so "Women's Health" -> ["women", "health"] while preserving quoted identifiers like "Team 'S'". */
 function stripPossessiveSuffix(text: string): string {
-    return text.replace(/['’]s\b/gi, '');
+    return text.replace(/(?<=\p{L})['’]s\b(?!['’])/giu, '');
+}
+
+interface PositionedToken {
+    Raw: string;
+    Lower: string;
+    Start: number;
+    End: number;
+    PrevChar: string;
+    NextChar: string;
+}
+
+/** Tokenize alphanumeric words while retaining original casing and adjacent punctuation for identifier vs article disambiguation. */
+function tokenizeWithPositions(text: string): PositionedToken[] {
+    const tokens: PositionedToken[] = [];
+    for (const match of text.matchAll(/[\p{L}\p{N}]+/gu)) {
+        const raw = match[0];
+        const start = match.index ?? 0;
+        const end = start + raw.length;
+        tokens.push({
+            Raw: raw,
+            Lower: raw.toLowerCase(),
+            Start: start,
+            End: end,
+            PrevChar: start > 0 ? text[start - 1] : '',
+            NextChar: end < text.length ? text[end] : '',
+        });
+    }
+    return tokens;
+}
+
+/** True when a token is immediately joined to identifier punctuation (e.g. "A.", "A-123", "'S'"). */
+function hasIdentifierPunctuation(token: PositionedToken): boolean {
+    return (
+        token.NextChar === '.' ||
+        token.NextChar === '-' ||
+        token.NextChar === '/' ||
+        token.PrevChar === '-' ||
+        token.PrevChar === '/' ||
+        token.PrevChar === "'" ||
+        token.PrevChar === '’' ||
+        token.PrevChar === '"'
+    );
+}
+
+/** True when a token is a numeric or single-letter qualifier that turns a preceding structural noun into an identifier (e.g. "Row 2", "Section B", "Section A Math"). */
+function isStructuralQualifier(token: PositionedToken): boolean {
+    return /^\p{N}+$/u.test(token.Lower) || /^\p{L}$/u.test(token.Lower);
 }
 
 /**
- * Filter a token stream for row-anchor matching: drops UI/glue stop-words while preserving
- * numeric qualifiers ("Order 7") and distinguishing single-letter identifiers ("John Q Smith",
- * "Team A" vs "Team B"). Drops standalone article "a" ONLY when not following a kept identifier.
+ * Strip the first contiguous occurrence of `targetName` (or a recognized synonym
+ * phrase of `targetName`) from an instruction token stream so words inside a
+ * multi-word button name like "Add a note" never leak out to strip tokens in
+ * the row anchor (e.g. "Team A").
  */
-function filterRowAnchorTokens(rawTokens: readonly string[], excluded: ReadonlySet<string>): string[] {
+function stripTargetNamePhrase(tokens: readonly PositionedToken[], targetName: string): PositionedToken[] {
+    const rawTarget = TokenizeControlText(stripPossessiveSuffix(targetName));
+    if (rawTarget.length === 0 || tokens.length === 0) {
+        return [...tokens];
+    }
+
+    // Build candidate token phrases to match, longest first: exact target tokens,
+    // any multi-word synonym phrases in the same group (e.g. "Sign In" <-> "Log In"),
+    // and finally the non-stop-word subset (e.g. "Edit Record" -> ["edit"]) as fallback.
+    const candidates: string[][] = [rawTarget];
+    const joinedRaw = rawTarget.join(' ');
+    const groupCanonical = SYNONYM_LOOKUP.get(joinedRaw);
+    if (groupCanonical) {
+        for (const group of CONTROL_SYNONYM_GROUPS) {
+            if (group[0] === groupCanonical) {
+                for (const phrase of group) {
+                    const phraseTokens = TokenizeControlText(phrase);
+                    if (phraseTokens.length > 0) {
+                        candidates.push(phraseTokens);
+                    }
+                }
+                break;
+            }
+        }
+    }
+    if (rawTarget.length > 1) {
+        const coreTokens = rawTarget.filter(t => t !== 'a' && !ANCHOR_STOP_WORDS.has(t));
+        if (coreTokens.length > 0 && coreTokens.length < rawTarget.length) {
+            candidates.push(coreTokens);
+        }
+    }
+
+    const tokenMatchesPhraseWord = (tok: PositionedToken, phraseWord: string): boolean => {
+        if (tok.Lower === phraseWord) {
+            return true;
+        }
+        const tokCanon = SYNONYM_LOOKUP.get(tok.Lower);
+        const wordCanon = SYNONYM_LOOKUP.get(phraseWord);
+        return Boolean(tokCanon && wordCanon && tokCanon === wordCanon);
+    };
+
+    for (const phrase of candidates) {
+        if (phrase.length > tokens.length) {
+            continue;
+        }
+        for (let start = 0; start <= tokens.length - phrase.length; start++) {
+            let matched = true;
+            for (let offset = 0; offset < phrase.length; offset++) {
+                if (!tokenMatchesPhraseWord(tokens[start + offset], phrase[offset])) {
+                    matched = false;
+                    break;
+                }
+            }
+            if (matched) {
+                return [...tokens.slice(0, start), ...tokens.slice(start + phrase.length)];
+            }
+        }
+    }
+    return [...tokens];
+}
+
+/**
+ * Filter a positioned token stream for row-anchor matching: drops UI/glue stop-words
+ * while preserving:
+ *  - Structural noun + qualifier pairs ("Row 2", "Section B", "Section A Math")
+ *  - Numeric qualifiers ("Order 7") and token multiplicity ("John Q Q Smith")
+ *  - Distinguishing single-letter initials/identifiers ("John Q Smith", "Team A", "A. Smith", "A-123", "Team 'S'")
+ * Drops English indefinite article "a" ONLY when it is unpunctuated, precedes another token,
+ * does not follow a kept identifier, and is either lowercase or a sentence-initial "A" before an excluded word.
+ */
+function filterRowAnchorTokens(tokens: readonly PositionedToken[], excluded: ReadonlySet<string>): string[] {
+    const isExcluded = (tok: PositionedToken): boolean => {
+        const canonical = SYNONYM_LOOKUP.get(tok.Lower) ?? tok.Lower;
+        return excluded.has(tok.Lower) || excluded.has(canonical);
+    };
+
     const kept: string[] = [];
     let prevKept = false;
-    for (const token of rawTokens) {
-        const canonical = SYNONYM_LOOKUP.get(token) ?? token;
-        if (excluded.has(token) || excluded.has(canonical)) {
+    for (let i = 0; i < tokens.length; i++) {
+        const tok = tokens[i];
+        const nextTok = i + 1 < tokens.length ? tokens[i + 1] : undefined;
+
+        // Keep structural nouns like "row" or "section" when immediately paired with a
+        // number or single-letter identifier ("Row 2", "Section B", "Section A Math") so
+        // bare qualifiers never leak to unrelated rows ("Invoice 2", "Team B").
+        if (STRUCTURAL_ANCHOR_NOUNS.has(tok.Lower) && nextTok && isStructuralQualifier(nextTok)) {
+            kept.push(tok.Lower);
+            prevKept = true;
+            continue;
+        }
+
+        if (isExcluded(tok)) {
             prevKept = false;
             continue;
         }
-        if (token === 'a' && !prevKept) {
+
+        if (
+            tok.Lower === 'a' &&
+            !prevKept &&
+            nextTok !== undefined &&
+            !hasIdentifierPunctuation(tok) &&
+            (tok.Raw === 'a' || (tok.Start === 0 && isExcluded(nextTok)))
+        ) {
             prevKept = false;
             continue;
         }
-        kept.push(token);
+
+        kept.push(tok.Lower);
         prevKept = true;
     }
     return kept;
@@ -250,42 +398,31 @@ function filterRowAnchorTokens(rawTokens: readonly string[], excluded: ReadonlyS
 
 /**
  * Extract discriminating anchor tokens from an instruction / explicit anchor
- * text by excluding the target's own tokens and generic action stop-words,
- * while preserving numeric qualifiers and distinguishing single-letter initials/identifiers.
+ * text by stripping the target's name as a whole phrase and excluding generic
+ * action stop-words, while preserving token multiplicity, structural noun + qualifier
+ * pairs ("Row 2", "Section B"), numeric qualifiers ("Order 7"), and distinguishing
+ * single-letter initials/identifiers ("John Q Smith", "Team A", "A. Smith", "A-123").
  */
 export function ExtractAnchorTokens(anchorContext: string, targetName?: string, targetRole?: string): string[] {
     const excluded = new Set<string>(ANCHOR_STOP_WORDS);
-    if (targetName) {
-        for (const token of TokenizeControlText(stripPossessiveSuffix(targetName))) {
-            excluded.add(token);
-        }
-        for (const canonical of CanonicalizeControlName(targetName)) {
-            excluded.add(canonical);
-        }
-    }
     if (targetRole) {
         for (const token of TokenizeControlText(targetRole)) {
             excluded.add(token);
         }
     }
-    const filtered = filterRowAnchorTokens(TokenizeControlText(stripPossessiveSuffix(anchorContext)), excluded);
-    const seen = new Set<string>();
-    const result: string[] = [];
-    for (const token of filtered) {
-        if (!seen.has(token)) {
-            seen.add(token);
-            result.push(token);
-        }
+    let tokens = tokenizeWithPositions(stripPossessiveSuffix(anchorContext));
+    if (targetName) {
+        tokens = stripTargetNamePhrase(tokens, targetName);
     }
-    return result;
+    return filterRowAnchorTokens(tokens, excluded);
 }
 
-/** True when `anchorTokens` appear as a contiguous sub-sequence inside a single field's filtered token stream (preserving initials/identifiers like "John Q Smith" vs "John R Smith" and "Team A" vs "Team B"). */
+/** True when `anchorTokens` appear as a contiguous sub-sequence inside a single field's filtered token stream (preserving multiplicity, structural pairs, and initials/identifiers). */
 function fieldMatchesAnchorTokensContiguous(fieldText: string | undefined, anchorTokens: readonly string[]): boolean {
     if (!fieldText?.trim() || anchorTokens.length === 0) {
         return false;
     }
-    const fieldTokens = filterRowAnchorTokens(TokenizeControlText(stripPossessiveSuffix(fieldText)), ANCHOR_STOP_WORDS);
+    const fieldTokens = filterRowAnchorTokens(tokenizeWithPositions(stripPossessiveSuffix(fieldText)), ANCHOR_STOP_WORDS);
     if (fieldTokens.length < anchorTokens.length) {
         return false;
     }
