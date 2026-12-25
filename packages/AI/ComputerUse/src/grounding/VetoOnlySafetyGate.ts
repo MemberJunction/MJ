@@ -159,8 +159,8 @@ const RISKY_VERB_PATTERNS: readonly RegExp[] = [
     /\b(irreversible|cannot be undone|can not be undone|will permanently|publish to production|terminate instance)\b/i,
 ];
 
-/** Broad destructive verb pattern checked specifically on target control labels or dialog titles. */
-const RISKY_TARGET_LABEL_PATTERN = /(?:^\s*remove\s*$|\b(?:delete|trash|purge|wipe|destroy|nuke|erase|drop\s+table|drop\s+database|revoke|terminate|close\s+(?:account|workspace|organization|org|project)|remove\s+(?:all\s+)?(?:accounts?|files?|folders?|records?|members?|users?|projects?|workspaces?|orgs?|organizations?|tenants?|teams?|repos?|repositories|tables?|databases?|keys?|secrets?|tokens?|admins?|roles?|permissions?|access|items?))\b)/i;
+/** Broad destructive verb pattern checked specifically on target control labels or dialog titles (preserves benign "Remove all filters" / "Remove filter"). */
+const RISKY_TARGET_LABEL_PATTERN = /(?:^\s*remove\s*$|\b(?:delete|trash|purge|wipe|destroy|nuke|erase|drop\s+table|drop\s+database|revoke|terminate|close\s+(?:account|workspace|organization|org|project)|remove(?!\s+(?:all\s+)?filters?\b)\s+(?:all(?:\b|\s+)|(?:\d+\s+)?(?:accounts?|files?|folders?|records?|members?|users?|projects?|workspaces?|orgs?|organizations?|tenants?|teams?|repos?|repository|repositories|tables?|databases?|keys?|secrets?|tokens?|admins?|roles?|permissions?|access|items?)))\b)/i;
 
 /** Anchored safe-negative cancel labels (e.g. "Don't delete", "No, don't remove") checked before destructive verbs. */
 const EXACT_SAFE_NEGATIVE_LABEL_PATTERN = /^(no,?\s*)?don['’]?t\s+(delete|remove|proceed|confirm)(\s+(it|this|anything))?$/i;

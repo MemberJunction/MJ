@@ -2112,9 +2112,16 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         simFastStep.Action.Method = 'click';
         simFastStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete Team Member', Selector: '#row40' });
         simFastStep.Precondition.WaitForTarget = true;
+        // Astra H3 + M2: At 250ms (< 1,500ms synonym grace), must NOT click wrong-row Bob (#row40) AND must NOT bypass synonym grace
         await simFastEngine.Replay(
-            Object.assign(new ComputerUseTrace(), { TestId: 'H3-sim-fast', Steps: [simFastStep] }),
+            Object.assign(new ComputerUseTrace(), { TestId: 'H3-sim-fast-pre-grace', Steps: [simFastStep] }),
             makeParams(250)
+        );
+        expect(simFastAdapter.Clicked).toEqual([]);
+        // Once the 1,500ms synonym grace elapses, re-points to offscreen Alice (#row60)
+        await simFastEngine.Replay(
+            Object.assign(new ComputerUseTrace(), { TestId: 'H3-sim-post-grace', Steps: [simFastStep] }),
+            makeParams(1700)
         );
         expect(simFastAdapter.Clicked).toEqual(['#row60']);
 
@@ -2479,12 +2486,20 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
             makeEl({ Index: n + 1, Role: 'button', Name: label, Selector: `#row${n}`, Scope, BoundingBox: makeBox(300, y, 380, y + 20) }),
         ];
 
-        // Astra 13-row adversarial matrix (all must NOT click #row40)
+        // Astra 13-row adversarial matrix + 5 new Opus/Astra H1-H5 rows (all must NOT click #row40)
         const aIns = 'Click Delete for Alice';
         const box160 = makeBox(300, 160, 380, 180);
         const matrix = [
             ['cue', 'Delete', 60, 'Click Delete next to Delete Records', [...mkRow(40, 'Records'), ...mkRow(60, 'Delete Records')], []],
+            ['long-cue', 'Delete Account', 60, 'Click Delete next to Delete Records', [...mkRow(40, 'Records', 'Delete Account'), ...mkRow(60, 'Delete Records', 'Delete Account')], []],
+            ['select-row', 'Delete', 60, 'Select the Delete Records row and click Delete', [...mkRow(40, 'Records'), ...mkRow(60, 'Delete Records')], []],
+            ['one', 'Delete', 0, aIns, [...mkRow(40, 'Bob', 'Remove'), ...mkRow(60, 'Alice', 'View')], []],
+            ['partial-inverse', 'Delete', 0, aIns, mkRow(60, 'Alice', 'Delete Account'), mkRow(40, 'Alice Jr.', 'Remove', 2000)],
+            ['H4-inv', 'Delete', 0, aIns, mkRow(60, 'Alice', 'Delete Account', 240, 'group:Users'), mkRow(40, 'Alice', 'Remove', 2000, 'group:Archive')],
             ['H10', 'Delete Account', 0, 'Click Delete Account', mkRow(40, 'Bob', 'Trash Account'), []],
+            ['H10-files', 'Delete 2 files', 0, 'Click Delete 2 files', mkRow(40, 'Alice', 'Remove 2 files'), []],
+            ['H10-repo', 'Delete Repository', 0, 'Click Delete Repository', mkRow(40, 'Alice', 'Remove Repository'), []],
+            ['H10-all', 'Delete All', 0, 'Click Delete All', mkRow(40, 'Alice', 'Remove All'), []],
             ['H1', 'Save', 40, 'Click Save', [], mkRow(40, 'Bob', 'Delete', 2000)],
             ['amb', 'Save', 40, 'Click Save', mkRow(10, 'Bob', 'Other'), [...mkRow(40, 'B', 'Delete', 1800), ...mkRow(60, 'C', 'Save', 1900), ...mkRow(70, 'D', 'Save', 2000)]],
             ['mass', 'Delete', 40, 'Click Delete', mkRow(40, 'Bob', 'Delete All'), []],
@@ -2511,17 +2526,79 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
                 Name,
                 Selector: `#row${from}`,
                 BoundingBox: id === 'H3' ? box160 : undefined,
-                Scope: id === 'H4' ? 'group:Users' : undefined,
+                Scope: id === 'H4' || id === 'H4-inv' ? 'group:Users' : undefined,
             });
             const engine = new ComputerUseEngine();
             engine.SetBrowserAdapter(adapter);
             const params = mkParams(1700);
-            if (id === 'H1' || id === 'H10') {
+            if (id === 'H1' || id.startsWith('H10')) {
                 params.VetoSafetyGate = { Enabled: true };
             }
             await engine.Replay(Object.assign(new ComputerUseTrace(), { TestId: id, Steps: [step] }), params);
             expect(adapter.Clicked, id).not.toContain('#row40');
         }));
+
+        // Opus H1: Renamed scope label ("Users (12)" -> "Users (13)") + 42px banner shift keeps confirmed Alice (#alice)
+        const renamedScopeAdapter = new FinalSealAdapter();
+        renamedScopeAdapter.Visible = [
+            makeEl({ Index: 1, Role: 'link', Name: 'Bob', Selector: '#l-bob', Scope: 'Users (13)', BoundingBox: makeBox(10, 100, 150, 120) }),
+            makeEl({ Index: 2, Role: 'button', Name: 'Delete', Selector: '#bob', Scope: 'Users (13)', BoundingBox: makeBox(300, 100, 380, 120) }),
+            makeEl({ Index: 3, Role: 'link', Name: 'Alice', Selector: '#l-alice', Scope: 'Users (13)', BoundingBox: makeBox(10, 142, 150, 162) }),
+            makeEl({ Index: 4, Role: 'button', Name: 'Delete', Selector: '#alice', Scope: 'Users (13)', BoundingBox: makeBox(300, 142, 380, 162) }),
+        ];
+        renamedScopeAdapter.WholePage = renamedScopeAdapter.Visible;
+        const renamedScopeEngine = new ComputerUseEngine();
+        renamedScopeEngine.SetBrowserAdapter(renamedScopeAdapter);
+        const renamedScopeStep = new TraceStep();
+        renamedScopeStep.Instruction = 'Click Delete';
+        renamedScopeStep.Action.Method = 'click';
+        renamedScopeStep.Action.Target = Object.assign(new TraceTarget(), {
+            Role: 'button', Name: 'Delete', Scope: 'Users (12)', Selector: '#alice', BoundingBox: makeBox(300, 100, 380, 120),
+        });
+        renamedScopeStep.Precondition.WaitForTarget = true;
+        await renamedScopeEngine.Replay(
+            Object.assign(new ComputerUseTrace(), { TestId: 'Opus-H1-renamed-scope', Steps: [renamedScopeStep] }),
+            mkParams(300)
+        );
+        expect(renamedScopeAdapter.Clicked).toEqual(['#alice']);
+
+        // Opus H2: Same row has [Delete] [Remove] -> recorded Remove stays Remove (never stolen by closer Delete!)
+        const sameRowSynAdapter = new FinalSealAdapter();
+        sameRowSynAdapter.Visible = [makeEl({ Index: 0, Role: 'button', Name: 'Header', Selector: '#hdr' })];
+        sameRowSynAdapter.WholePage = [
+            makeEl({ Index: 1, Role: 'link', Name: 'Alice', Selector: '#l-alice', BoundingBox: makeBox(10, 1400, 150, 1420) }),
+            makeEl({ Index: 2, Role: 'button', Name: 'Delete', Selector: '#del-alice', BoundingBox: makeBox(200, 1400, 270, 1420) }),
+            makeEl({ Index: 3, Role: 'button', Name: 'Remove', Selector: '#rem-alice', BoundingBox: makeBox(300, 1400, 380, 1420) }),
+        ];
+        const sameRowSynEngine = new ComputerUseEngine();
+        sameRowSynEngine.SetBrowserAdapter(sameRowSynAdapter);
+        const sameRowSynStep = new TraceStep();
+        sameRowSynStep.Instruction = 'Click Remove for Alice';
+        sameRowSynStep.Action.Method = 'click';
+        sameRowSynStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Remove', Selector: '#rem-alice' });
+        sameRowSynStep.Precondition.WaitForTarget = true;
+        await sameRowSynEngine.Replay(
+            Object.assign(new ComputerUseTrace(), { TestId: 'Opus-H2-same-row-syn', Steps: [sameRowSynStep] }),
+            mkParams(1800)
+        );
+        expect(sameRowSynAdapter.Clicked).toEqual(['#rem-alice']);
+
+        // Astra H4: Empty viewport + 300ms timeout must NOT click wrong-row Bob's Delete when Alice's Remove is offscreen
+        const shortEmptyAdapter = new FinalSealAdapter();
+        shortEmptyAdapter.Visible = [];
+        shortEmptyAdapter.WholePage = [...mkRow(40, 'Bob', 'Delete', 1800), ...mkRow(60, 'Alice', 'Remove', 2000)];
+        const shortEmptyEngine = new ComputerUseEngine();
+        shortEmptyEngine.SetBrowserAdapter(shortEmptyAdapter);
+        const shortEmptyStep = new TraceStep();
+        shortEmptyStep.Instruction = aIns;
+        shortEmptyStep.Action.Method = 'click';
+        shortEmptyStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete', Selector: '#old' });
+        shortEmptyStep.Precondition.WaitForTarget = true;
+        await shortEmptyEngine.Replay(
+            Object.assign(new ComputerUseTrace(), { TestId: 'Astra-H4-short-empty', Steps: [shortEmptyStep] }),
+            mkParams(300)
+        );
+        expect(shortEmptyAdapter.Clicked).toEqual([]);
 
         // Opus H1 + Astra M2: Slow page ("Loading data" for 1.8s then "Save") completes within 3s timeout instead of failing at 1.5s
         const slowStart = performance.now();
@@ -2585,6 +2662,21 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         }).executeSingleBrowserAction(mdAction, mdCtx);
         expect(mdResult.Success).toBe(false);
         expect(mdAdapter.Actions).toHaveLength(0);
+
+        // Astra H7 + H8: Coordinate Click bbox fallback vetoed AND unnamed textbox/password role redacted
+        const clickCoordResult = await (mdEngine as unknown as {
+            executeSingleBrowserAction(a: BrowserAction, c: RunContext): Promise<ActionExecutionResult>;
+        }).executeSingleBrowserAction({ Type: 'Click', X: 330, Y: 170, Button: 'left', ClickCount: 1 }, mdCtx);
+        expect(clickCoordResult.Success).toBe(false);
+        const unnamedPwPrompt = BuildLogprobSelectionMessages(
+            [
+                makeEl({ Index: 0, Role: 'textbox', Name: '', Value: 'SYNTHETIC_PW', Selector: 'xpath=//input[1]' }),
+                makeEl({ Index: 1, Role: 'password', Name: '', Value: 'SYNTHETIC_PW2', Selector: '#x' }),
+            ],
+            { Instruction: 'Type', Goal: 'Sign in', Recorded: Object.assign(new TraceTarget(), { Role: 'textbox', Name: 'pw' }) }
+        );
+        expect(unnamedPwPrompt.UserPrompt).not.toContain('SYNTHETIC_PW');
+        expect(unnamedPwPrompt.UserPrompt).not.toContain('SYNTHETIC_PW2');
 
         // Opus M5 + Astra M4: logWarn and logError redact VariableValues on token boundaries without garbling 101 or "step 1"
         const allLogs: Array<[string, string]> = [];

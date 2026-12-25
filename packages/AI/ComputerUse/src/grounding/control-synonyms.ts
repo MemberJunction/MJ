@@ -95,9 +95,9 @@ const INSTRUCTION_ACTION_CUES = new Set<string>([
     'click', 'press', 'tap', 'select', 'choose', 'the', 'a', 'to',
 ]);
 
-/** Strong action cues immediately preceding a target-control mention ("click Delete", "to delete", "press Edit"). */
+/** Strong action cues immediately preceding a target-control mention ("click Delete", "to delete", "press Edit"). Intentionally omits "select"/"choose" so "Select the Delete Records row and click Delete" preserves the row name. */
 const STRONG_TARGET_ACTION_CUES = new Set<string>([
-    'click', 'press', 'tap', 'select', 'choose', 'to',
+    'click', 'press', 'tap', 'to',
 ]);
 
 /** Bridging determiners/prepositions allowed between a strong action cue and the target ("click on Edit", "click the Delete", "click on the New"). */
@@ -465,21 +465,12 @@ function stripTargetNamePhrase(tokens: readonly PositionedToken[], targetName: s
         }
 
         // Pass 2d: Leading action verb of a multi-word targetName ("Save changes" -> "Save", "Remove User" -> "Remove")
-        // ONLY when positioned at index 0 or immediately following an instruction action/determiner cue.
+        // using the exact same cue-positioned span remover (respecting "next to" exclusion and strong action cues).
         const leadWord = rawTarget[0];
         if (leadWord.length >= MIN_MEANINGFUL_TOKEN_LENGTH) {
-            const stripped: PositionedToken[] = [];
-            let removedLead = false;
-            for (let i = 0; i < tokens.length; i++) {
-                const precededByCue = i === 0 || INSTRUCTION_ACTION_CUES.has(tokens[i - 1].Lower);
-                if (precededByCue && synonymMatch(tokens[i], leadWord)) {
-                    removedLead = true;
-                    continue;
-                }
-                stripped.push(tokens[i]);
-            }
-            if (removedLead) {
-                return stripped;
+            const leadPass = removeTargetPhraseSpans(tokens, [leadWord], synonymMatch);
+            if (leadPass.RemovedAny) {
+                return leadPass.Tokens;
             }
         }
     }
@@ -605,6 +596,28 @@ function matchFieldAnchorQuality(fieldText: string | undefined, anchorTokens: re
         }
     }
     return 'none';
+}
+
+/** True when another element on the page (distinct from `excludeSelector`) coherently matches the discriminating row-anchor tokens extracted from `anchorContext`. */
+export function PageHasMatchingRowAnchor(
+    allElements: readonly InteractiveElement[],
+    anchorContext: string,
+    excludeSelector?: string,
+    targetName?: string,
+    targetRole?: string
+): boolean {
+    if (!anchorContext.trim()) {
+        return false;
+    }
+    const anchorTokens = ExtractAnchorTokens(anchorContext, targetName, targetRole);
+    if (anchorTokens.length === 0) {
+        return false;
+    }
+    return allElements.some(el =>
+        el.Selector !== excludeSelector &&
+        Boolean(el.BoundingBox) &&
+        elementAnchorMatchQuality(el, anchorTokens) !== 'none'
+    );
 }
 
 /** Best match quality across an element's Name and Value fields (never mixing Name + Scope). */

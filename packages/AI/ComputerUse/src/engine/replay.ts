@@ -8,7 +8,13 @@
 
 import { TraceStep, StepPrecondition, StepPostcondition, TraceTarget, ComputerUseTrace, GoalPostcondition } from '../types/trace.js';
 import { ResolveElementByBox, TraceUrlMatches } from './trace.js';
-import { AreControlNamesSynonymous, HasDestructiveControlToken, SettleTwinByRowProximity } from '../grounding/control-synonyms.js';
+import {
+    AreControlNamesSynonymous,
+    GetRowAnchorMatchQuality,
+    HasDestructiveControlToken,
+    PageHasMatchingRowAnchor,
+    SettleTwinByRowProximity,
+} from '../grounding/control-synonyms.js';
 import {
     BrowserAction,
     ClickAction,
@@ -798,6 +804,17 @@ export function ReresolveTarget(
         );
         const synonymous = narrowByScope(roleScoped, target.Scope);
         if (synonymous.length === 1) {
+            // Never accept a sole synonym when row-anchor evidence proves the instruction's target
+            // row exists elsewhere on the page (e.g. "Click Delete for Alice" with Bob's "Remove" and Alice's "View").
+            const anchorContext = options?.AnchorText ?? options?.Instruction ?? '';
+            if (
+                options?.EnableRowProximity === true &&
+                anchorContext &&
+                GetRowAnchorMatchQuality(synonymous[0], elements, anchorContext, target.Name, target.Role) === 'none' &&
+                PageHasMatchingRowAnchor(elements, anchorContext, synonymous[0].Selector, target.Name, target.Role)
+            ) {
+                return { confidence: 0, reason: 'unique synonym does not match target row anchor' };
+            }
             return {
                 selector: synonymous[0].Selector,
                 element: synonymous[0],

@@ -330,8 +330,11 @@ function normalizeCandidateToken(rawToken: string, validIds: ReadonlySet<string>
 /** Maximum tolerated difference between `firstToken.logprob` and its matching entry in `top_logprobs`. */
 const LOGPROB_EMITTED_CONSISTENCY_TOLERANCE = 0.05; // Rejects contradictory emitted vs top_logprobs records (e.g. -0.01 vs -8)
 
+/** Form-input roles whose live typed values must ALWAYS be redacted from logprob heal prompts so unnamed `<input type="password">` or user-typed PII/secrets never leave the browser. */
+const TEXT_INPUT_ROLES = new Set<string>(['textbox', 'input', 'textarea', 'password', 'searchbox']);
+
 /** Pattern matching sensitive form inputs whose live values must be redacted from heal prompts (matches `perception.ts`). */
-const SENSITIVE_LOGPROB_FIELD_PATTERN = /(password|passcode|otp|one[-_ ]?time|pin|cvv|cvc|ssn|secret|token|api[-_ ]?key)/i;
+const SENSITIVE_LOGPROB_FIELD_PATTERN = /(password|passcode|otp|one[-_ ]?time|pin|cvv|cvc|ssn|secret|token|api[-_ ]?key|(?<![a-z])(?:pw|pwd|passwd)(?![a-z]))/i;
 
 /** Small tolerance above 1.0 when checking that observed token probabilities do not exceed a valid probability distribution. */
 const LOGPROB_TOTAL_MASS_TOLERANCE = 0.01; // Rejects contradictory emitted-token vs top_logprobs payloads summing > 1.01
@@ -513,9 +516,11 @@ export function BuildLogprobSelectionMessages(
         const role = SanitizePromptLabel(el.Role || 'element', MAX_SANITIZED_ROLE_CHARS);
         const name = SanitizePromptLabel(el.Name, MAX_SANITIZED_LABEL_CHARS);
         const scope = el.Scope ? ` [${SanitizePromptLabel(el.Scope, MAX_SANITIZED_SCOPE_CHARS)}]` : '';
-        const isSensitiveField = SENSITIVE_LOGPROB_FIELD_PATTERN.test(`${el.Name ?? ''} ${el.Selector ?? ''} ${el.Scope ?? ''}`);
+        const roleLower = (el.Role ?? '').trim().toLowerCase();
+        const isSensitiveOrTextInput = TEXT_INPUT_ROLES.has(roleLower)
+            || SENSITIVE_LOGPROB_FIELD_PATTERN.test(`${el.Role ?? ''} ${el.Name ?? ''} ${el.Selector ?? ''} ${el.Scope ?? ''}`);
         const value = el.Value
-            ? ` = '${isSensitiveField ? '[REDACTED]' : SanitizePromptLabel(el.Value, MAX_SANITIZED_VALUE_CHARS)}'`
+            ? ` = '${isSensitiveOrTextInput ? '[REDACTED]' : SanitizePromptLabel(el.Value, MAX_SANITIZED_VALUE_CHARS)}'`
             : '';
         lines.push(`${id} ${role} '${name}'${value}${scope}`);
     }

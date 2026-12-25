@@ -2121,10 +2121,12 @@ export class ComputerUseEngine {
                 }
                 if (wholePage.status === 'resolved') {
                     const wholePageIsSynonym = wholePage.reason.includes('synonym');
-                    if (!wholePageIsSynonym || !synonymGraceDeclined) {
+                    const wholePageGraceDeclined = wholePageIsSynonym && elapsedMs < ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS;
+                    if (!wholePageGraceDeclined) {
                         context.LastInteractiveElements = this.mergeResolvedElement(context.LastInteractiveElements ?? elements, wholePage.element);
                         return { selector: wholePage.selector, confidence: wholePage.confidence, reason: wholePage.reason };
                     }
+                    wholePageDeclined = true;
                 } else if (wholePage.status === 'unavailable' && !synonymGraceDeclined) {
                     return deterministic;
                 } else if (wholePage.status === 'ambiguous' || wholePage.status === 'not-found' || wholePage.status === 'different') {
@@ -2147,6 +2149,7 @@ export class ComputerUseEngine {
         }
         const redactedRecorded = this.redactTraceTargetForExternal(recorded, context.Params.VariableValues);
         const redactedGoal = this.redactVariableValues(context.Params.Goal, context.Params.VariableValues) ?? context.Params.Goal;
+        const redactedElements = this.redactElementsForExternal(elements, context.Params.VariableValues);
         if (context.Params.LogprobHeal) {
             this.ensureContextActive(context);
             const logprobResult = await SelectElementByLogprobs(
@@ -2156,7 +2159,7 @@ export class ComputerUseEngine {
                     Instruction: traceStep.Instruction,
                     Goal: redactedGoal,
                     Recorded: redactedRecorded,
-                    Elements: elements,
+                    Elements: redactedElements,
                 },
                 {
                     ...context.Params.LogprobHeal.Options,
@@ -2195,7 +2198,7 @@ export class ComputerUseEngine {
         const llm = await this.healTargetViaLLM({
             instruction: traceStep.Instruction,
             goal: redactedGoal,
-            elements,
+            elements: redactedElements,
             recorded: redactedRecorded,
             signal,
         });
@@ -2409,6 +2412,11 @@ export class ComputerUseEngine {
                 : 0;
             if (wait > 0) {
                 await this.delay(wait);
+                // Re-extract live elements AFTER the same-selector delay when VetoSafetyGate is enabled
+                // so a control that morphed during the wait (e.g. "Next" -> "Delete") is screened against live DOM.
+                if (context.Params.VetoSafetyGate?.Enabled) {
+                    context.LastInteractiveElements = await this.safeExtractElements();
+                }
             }
         }
         const result = await this.executeSingleBrowserAction(action, context);
@@ -2494,14 +2502,13 @@ export class ComputerUseEngine {
                 (identity === 'confirmed' || similarSynonymCheckDue) &&
                 heal !== 'off' &&
                 recorded &&
-                (reresolveOpts.EnableRowProximity || scopeMismatched)
+                reresolveOpts.EnableRowProximity
             ) {
                 const hasAnchorTokens = Boolean(
-                    reresolveOpts.EnableRowProximity &&
                     groundingInstruction &&
                     ExtractAnchorTokens(groundingInstruction, recorded.Name, recorded.Role).length > 0
                 );
-                const allowConfirmedSynonyms = Boolean(reresolveOpts.EnableSynonyms && (graceElapsed || liveIsSimilarSynonym));
+                const allowConfirmedSynonyms = Boolean(reresolveOpts.EnableSynonyms && graceElapsed);
                 const reordered = hasAnchorTokens && groundingInstruction
                     ? this.settleConfirmedTwinByRow(recorded, elements, groundingInstruction, liveAtRecorded?.Name, allowConfirmedSynonyms)
                     : undefined;
@@ -2523,12 +2530,12 @@ export class ComputerUseEngine {
                     const wholePage = await this.resolveTargetInWholePage(
                         recorded,
                         groundingInstruction,
-                        !(graceElapsed || liveIsSimilarSynonym),
+                        !graceElapsed,
                         false
                     );
                     if (wholePage.status === 'resolved' && wholePage.selector !== recorded.Selector) {
                         const wholeIsSynonym = wholePage.reason.includes('synonym');
-                        if (!wholeIsSynonym || graceElapsed || liveIsSimilarSynonym) {
+                        if (!wholeIsSynonym || graceElapsed) {
                             const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
                             this.log(`Replay step ${stepNumber} — "${label}" moved to an offscreen row; re-pointed by row proximity`);
                             recorded.Selector = wholePage.selector;
@@ -2563,13 +2570,15 @@ export class ComputerUseEngine {
                 }
             }
 
-            if (similarSynonymRejectedByWholePage) {
+            // Never terminate prematurely on ambiguous similar synonyms before timeoutMs (the real literal
+            // control may still render before timeoutMs!). Only return 'different' once timeoutMs expires.
+            if (similarSynonymRejectedByWholePage && elapsed >= timeoutMs) {
                 return { elements, repointed: false, identity: 'different' };
             }
 
             const settled = identity === 'confirmed'
                 || (identity === 'unknown' && elements.length > 0)
-                || (identity === 'similar' && graceElapsed);
+                || (identity === 'similar' && graceElapsed && !similarSynonymRejectedByWholePage);
             if (heal === 'off' || !recorded || settled) {
                 return { elements, repointed: false, identity };
             }
@@ -2708,12 +2717,23 @@ export class ComputerUseEngine {
                         };
                     }
                     if (finalOffscreen.status === 'resolved') {
-                        recorded.Selector = finalOffscreen.selector;
-                        return {
-                            elements: this.mergeResolvedElement(elements, finalOffscreen.element),
-                            repointed: true,
-                            identity: 'confirmed',
-                        };
+                        // Before grace expires, never accept a wrong-row literal at timeout when an
+                        // offscreen row-anchored synonym (e.g. Alice's "Remove") supersedes it!
+                        let superseded = false;
+                        if (!graceElapsed && reresolveOpts.EnableSynonyms && !finalOffscreen.reason.includes('synonym')) {
+                            const synPreview = await this.resolveTargetInWholePage(recorded, groundingInstruction, false, false, this.browserAdapter);
+                            if (synPreview.status === 'resolved' && synPreview.selector !== finalOffscreen.selector) {
+                                superseded = true;
+                            }
+                        }
+                        if (!superseded) {
+                            recorded.Selector = finalOffscreen.selector;
+                            return {
+                                elements: this.mergeResolvedElement(elements, finalOffscreen.element),
+                                repointed: true,
+                                identity: 'confirmed',
+                            };
+                        }
                     }
                 }
                 this.log(
@@ -2744,6 +2764,23 @@ export class ComputerUseEngine {
             redacted = redacted.replace(boundaryRe, () => `%${key}%`);
         }
         return redacted;
+    }
+
+    /** Clone interactive elements with substituted `VariableValues` redacted for external LLM heal prompts. */
+    private redactElementsForExternal(
+        elements: readonly InteractiveElement[],
+        values: Record<string, string> | undefined
+    ): InteractiveElement[] {
+        if (!values || Object.keys(values).length === 0) {
+            return [...elements];
+        }
+        return elements.map(el => ({
+            ...el,
+            Name: this.redactVariableValues(el.Name, values) ?? el.Name,
+            Value: this.redactVariableValues(el.Value, values),
+            Scope: this.redactVariableValues(el.Scope, values),
+            Selector: this.redactVariableValues(el.Selector, values) ?? el.Selector,
+        }));
     }
 
     /** Clone a {@link TraceTarget} with substituted `VariableValues` replaced back with `%key%` placeholders for external LLM heal prompts. */
@@ -2785,27 +2822,48 @@ export class ComputerUseEngine {
         const role = recorded.Role?.trim().toLowerCase();
         const targetName = (liveNameOverride ?? recorded.Name)?.trim().toLowerCase();
         const scope = recorded.Scope?.trim().toLowerCase();
-        const roleNameTwins = elements.filter(e => {
+        const filterByScope = (list: InteractiveElement[]): InteractiveElement[] => {
+            if (!scope) {
+                return list;
+            }
+            const scoped = list.filter(e => (e.Scope ?? '').trim().toLowerCase() === scope);
+            return scoped.length > 0 ? scoped : list;
+        };
+
+        // Always try EXACT-name twins first so a synonym sitting in the SAME row (e.g. "[Delete] [Remove]"
+        // for recorded "Remove") can NEVER beat the exact recorded button in that row!
+        const exactOnly = filterByScope(elements.filter(e =>
+            (!role || (e.Role ?? '').trim().toLowerCase() === role) &&
+            (!targetName || (e.Name ?? '').trim().toLowerCase() === targetName)
+        ));
+        if (exactOnly.length > 1) {
+            const exactSettled = SettleTwinByRowProximity(exactOnly, elements, instruction, recorded.Name, recorded.Role);
+            if (exactSettled?.Element.Selector) {
+                return exactSettled.Element.Selector !== recorded.Selector
+                    ? { Selector: exactSettled.Element.Selector, MatchQuality: exactSettled.MatchQuality, Element: exactSettled.Element }
+                    : undefined;
+            }
+        } else if (exactOnly.length === 1 && exactOnly[0].Selector === recorded.Selector) {
+            // Recorded selector is the sole exact-name match; check if it already sits in the target row before considering synonyms.
+            if (GetRowAnchorMatchQuality(exactOnly[0], elements, instruction, recorded.Name, recorded.Role) !== 'none') {
+                return undefined;
+            }
+        }
+
+        if (!includeSynonyms || !recorded.Name) {
+            return undefined;
+        }
+        const combinedTwins = filterByScope(elements.filter(e => {
             if (role && (e.Role ?? '').trim().toLowerCase() !== role) {
                 return false;
             }
-            if (!targetName) {
-                return true;
-            }
             const candName = (e.Name ?? '').trim().toLowerCase();
-            if (candName === targetName) {
-                return true;
-            }
-            return includeSynonyms && Boolean(recorded.Name) && AreControlNamesSynonymous(recorded.Name ?? '', e.Name ?? '');
-        });
-        const scopedTwins = scope
-            ? roleNameTwins.filter(e => (e.Scope ?? '').trim().toLowerCase() === scope)
-            : [];
-        const exactTwins = scopedTwins.length > 0 ? scopedTwins : roleNameTwins;
-        if (exactTwins.length <= 1) {
+            return candName === targetName || AreControlNamesSynonymous(recorded.Name ?? '', e.Name ?? '');
+        }));
+        if (combinedTwins.length <= 1) {
             return undefined;
         }
-        const settled = SettleTwinByRowProximity(exactTwins, elements, instruction, recorded.Name, recorded.Role);
+        const settled = SettleTwinByRowProximity(combinedTwins, elements, instruction, recorded.Name, recorded.Role);
         if (settled && settled.Element.Selector && settled.Element.Selector !== recorded.Selector) {
             return { Selector: settled.Element.Selector, MatchQuality: settled.MatchQuality, Element: settled.Element };
         }
@@ -2845,8 +2903,11 @@ export class ComputerUseEngine {
         const wholeIdentity = recorded.Selector ? ClassifyTargetIdentity(recorded, all) : 'unknown';
         const liveOffscreenEl = recorded.Selector ? all.find(e => e.Selector === recorded.Selector) : undefined;
         const recordedScope = recorded.Scope?.trim().toLowerCase();
+        const recordedScopeStillExists = Boolean(
+            recordedScope && all.some(e => (e.Scope ?? '').trim().toLowerCase() === recordedScope)
+        );
         const liveOffscreenScopeMismatch = Boolean(
-            recordedScope &&
+            recordedScopeStillExists &&
             liveOffscreenEl?.Scope &&
             liveOffscreenEl.Scope.trim().toLowerCase() !== recordedScope
         );
@@ -2917,6 +2978,21 @@ export class ComputerUseEngine {
                     : [];
                 const combinedTwins = scopedCombined.length > 0 ? scopedCombined : allCombined;
                 if (combinedTwins.length >= 2) {
+                    // Always test exact-name twins first so a synonym in the same row (e.g. "[Delete] [Remove]")
+                    // never beats the exact recorded button sitting in the target row!
+                    const exactSubset = combinedTwins.filter(e => (e.Name ?? '').trim().toLowerCase() === recName);
+                    const exactSettled = exactSubset.length >= 2
+                        ? SettleTwinByRowProximity(exactSubset, all, instruction, recorded.Name, recorded.Role)
+                        : undefined;
+                    if (exactSettled?.Element.Selector) {
+                        return {
+                            status: 'resolved',
+                            selector: exactSettled.Element.Selector,
+                            element: exactSettled.Element,
+                            reason: `row proximity match offscreen (${exactSettled.MatchQuality})`,
+                            confidence: 0.78,
+                        };
+                    }
                     const settledCombined = SettleTwinByRowProximity(combinedTwins, all, instruction, recorded.Name, recorded.Role);
                     if (settledCombined?.Element.Selector) {
                         const isSyn = settledCombined.Element.Name.trim().toLowerCase() !== recName;
@@ -2935,10 +3011,12 @@ export class ComputerUseEngine {
                     }
                 } else if (combinedTwins.length === 1 && literalIsSubstring) {
                     const soleSyn = combinedTwins[0];
-                    if (
-                        soleSyn.Selector &&
-                        GetRowAnchorMatchQuality(soleSyn, all, instruction, recorded.Name, recorded.Role) !== 'none'
-                    ) {
+                    const soleSynScopeOk = !recordedScopeStillExists
+                        || (soleSyn.Scope ?? '').trim().toLowerCase() === recordedScope;
+                    const synQuality = GetRowAnchorMatchQuality(soleSyn, all, instruction, recorded.Name, recorded.Role);
+                    const synStrictlyBetterRow = (synQuality === 'exact' && literalRowQuality !== 'exact')
+                        || (synQuality === 'contiguous' && literalRowQuality === 'none');
+                    if (soleSyn.Selector && soleSynScopeOk && synStrictlyBetterRow) {
                         return {
                             status: 'resolved',
                             selector: soleSyn.Selector,
@@ -3941,11 +4019,21 @@ export class ComputerUseEngine {
     ): Promise<ActionExecutionResult | undefined> {
         const dialogText = await this.captureActiveDialogTextForSafety(context.LastInteractiveElements ?? [], adapter);
         this.ensureContextActive(context);
-        const input = await this.buildVetoSafetyInput(action, context, groundedElement, dialogText);
+        const rawInput = await this.buildVetoSafetyInput(action, context, groundedElement, dialogText);
         this.ensureContextActive(context);
-        if (!input) {
+        if (!rawInput) {
             return undefined;
         }
+        const vars = context.Params.VariableValues;
+        const input: VetoSafetyInput = vars && Object.keys(vars).length > 0
+            ? {
+                ...rawInput,
+                ActionSummary: this.redactVariableValues(rawInput.ActionSummary, vars) ?? rawInput.ActionSummary,
+                TargetLabel: this.redactVariableValues(rawInput.TargetLabel, vars),
+                DialogOrNearbyText: this.redactVariableValues(rawInput.DialogOrNearbyText, vars),
+                RecentActions: rawInput.RecentActions?.map(r => this.redactVariableValues(r, vars) ?? r),
+            }
+            : rawInput;
         const gateOptions = context.Params.VetoSafetyGate?.Options;
         const decision = await EvaluateVetoOnlySafety(input, {
             ...gateOptions,
@@ -4007,7 +4095,22 @@ export class ComputerUseEngine {
 
         switch (action.Type) {
             case 'Click': {
-                const target = groundedElement ?? (action.Selector ? elements.find(e => e.Selector === action.Selector) : undefined);
+                const coordX = action.BoundingBox
+                    ? (action.BoundingBox.XMin + action.BoundingBox.XMax) / 2
+                    : action.X;
+                const coordY = action.BoundingBox
+                    ? (action.BoundingBox.YMin + action.BoundingBox.YMax) / 2
+                    : action.Y;
+                const bboxTarget = !action.Selector && typeof coordX === 'number' && typeof coordY === 'number'
+                    ? elements.find(e =>
+                        e.BoundingBox &&
+                        coordX >= e.BoundingBox.XMin &&
+                        coordX <= e.BoundingBox.XMax &&
+                        coordY >= e.BoundingBox.YMin &&
+                        coordY <= e.BoundingBox.YMax
+                    )
+                    : undefined;
+                const target = groundedElement ?? (action.Selector ? elements.find(e => e.Selector === action.Selector) : bboxTarget);
                 const resolvedLabel = target?.Name || (action.Selector ? await this.resolveSelectorLabelForSafety(action.Selector) : undefined);
                 const role = target?.Role;
                 const actionSummary = resolvedLabel
