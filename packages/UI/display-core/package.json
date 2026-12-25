@@ -90,6 +90,6 @@
     "esbuild": "^0.28.2",
     "rimraf": "^5.0.10",
     "typescript": "5.9.3",
-    "vitest": "^4.0.18"
+    "vitest": "^4.1.11"
   }
 }
