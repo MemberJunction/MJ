@@ -6,10 +6,13 @@
  * and their stable `tabBarButtonTestID` values.
  */
 
-import type { MobileTabContribution } from '@/host/BaseMobileModulePlugin';
+import type { MobileTabContribution, MobileTabIconName } from '@/host/BaseMobileModulePlugin';
 
 /** Core companion tab keys owned by built-in Expo Router groups under `app/(tabs)/`. */
 export type BuiltInTabKey = 'home' | 'chats' | 'apps' | 'you';
+
+/** Expo Router tab group folder names for the four built-in companion tabs. */
+export type BuiltInTabGroupName = '(home)' | '(chats)' | '(apps)' | '(you)';
 
 /** Canonical default companion tab list when `extra.mjBrand.capabilities.tabs` is unset. */
 export const DEFAULT_COMPANION_TABS: readonly BuiltInTabKey[] = ['home', 'chats', 'apps', 'you'];
@@ -22,6 +25,26 @@ export const BUILT_IN_TAB_TEST_IDS: Readonly<Record<BuiltInTabKey, string>> = {
     you: 'tab-you',
 };
 
+const BUILT_IN_TAB_METADATA: Readonly<
+    Record<BuiltInTabKey, { readonly Label: string; readonly Icon: MobileTabIconName; readonly GroupName: BuiltInTabGroupName }>
+> = {
+    home: { Label: 'Home', Icon: 'Home', GroupName: '(home)' },
+    chats: { Label: 'Chats', Icon: 'MessageSquare', GroupName: '(chats)' },
+    apps: { Label: 'Apps', Icon: 'Grid', GroupName: '(apps)' },
+    you: { Label: 'You', Icon: 'User', GroupName: '(you)' },
+};
+
+/** One rendered tab entry in exact manifest / plugin order consumed by `MobileShellTabBar`. */
+export interface ResolvedShellTabItem {
+    readonly Kind: 'built-in' | 'plugin';
+    readonly Slug: string;
+    readonly Label: string;
+    readonly Icon: MobileTabIconName;
+    readonly TestID: string;
+    readonly BuiltInGroupName?: BuiltInTabGroupName;
+    readonly PluginContribution?: MobileTabContribution;
+}
+
 /** Input parameters for {@link ResolveShellTabPlan}. */
 export interface ResolveShellTabPlanParams {
     /** Tabs requested by `extra.mjBrand.capabilities.tabs`. */
@@ -32,7 +55,7 @@ export interface ResolveShellTabPlanParams {
     readonly ContributedTabs: readonly MobileTabContribution[];
 }
 
-/** Resolved tab visibility plan consumed by `app/(tabs)/_layout.tsx`. */
+/** Resolved tab visibility plan consumed by `app/(tabs)/_layout.tsx` and `MobileShellTabBar`. */
 export interface ResolvedShellTabPlan {
     /** Built-in tab keys that remain visible in the tab bar. */
     readonly VisibleBuiltInTabs: ReadonlySet<BuiltInTabKey>;
@@ -42,6 +65,8 @@ export interface ResolvedShellTabPlan {
     readonly ActivePluginTabs: readonly MobileTabContribution[];
     /** Ordered summary of active tab slugs for diagnostics and testing. */
     readonly ActiveTabSlugs: readonly string[];
+    /** Complete ordered tab descriptors rendered by the shell tab bar. */
+    readonly OrderedTabs: readonly ResolvedShellTabItem[];
 }
 
 const BUILT_IN_SET = new Set<string>(DEFAULT_COMPANION_TABS);
@@ -52,7 +77,7 @@ function isBuiltInTab(slug: string): slug is BuiltInTabKey {
 
 /**
  * Resolves which built-in and plugin-contributed tabs are active for the current
- * brand manifest and module registry state.
+ * brand manifest and module registry state, preserving exact manifest ordering.
  */
 export function ResolveShellTabPlan(params: ResolveShellTabPlanParams): ResolvedShellTabPlan {
     const normalizedBrandTabs = (params.BrandTabs && params.BrandTabs.length > 0
@@ -104,18 +129,50 @@ export function ResolveShellTabPlan(params: ResolveShellTabPlanParams): Resolved
     const showInboxTab = includedPluginSlugs.has('inbox');
 
     const activeTabSlugs: string[] = [];
-    for (const slug of normalizedBrandTabs) {
+    const orderedTabs: ResolvedShellTabItem[] = [];
+    const seenSlugs = new Set<string>();
+
+    const appendSlug = (slug: string) => {
+        if (seenSlugs.has(slug)) return;
         if (isBuiltInTab(slug) && visibleBuiltIn.has(slug)) {
+            seenSlugs.add(slug);
             activeTabSlugs.push(slug);
-        } else if (includedPluginSlugs.has(slug)) {
-            activeTabSlugs.push(slug);
+            const meta = BUILT_IN_TAB_METADATA[slug];
+            orderedTabs.push({
+                Kind: 'built-in',
+                Slug: slug,
+                Label: meta.Label,
+                Icon: meta.Icon,
+                TestID: BUILT_IN_TAB_TEST_IDS[slug],
+                BuiltInGroupName: meta.GroupName,
+            });
+            return;
         }
+        if (includedPluginSlugs.has(slug)) {
+            const contribution = contributedBySlug.get(slug);
+            if (!contribution) return;
+            seenSlugs.add(slug);
+            activeTabSlugs.push(slug);
+            orderedTabs.push({
+                Kind: 'plugin',
+                Slug: slug,
+                Label: contribution.Label,
+                Icon: contribution.Icon,
+                TestID: `tab-${slug}`,
+                PluginContribution: contribution,
+            });
+        }
+    };
+
+    for (const slug of normalizedBrandTabs) {
+        appendSlug(slug);
+    }
+    // Guarantee fallback 'home' appears when manifest omitted every valid tab.
+    if (visibleBuiltIn.has('home') && !seenSlugs.has('home')) {
+        appendSlug('home');
     }
     for (const tab of activePluginTabs) {
-        const slug = tab.RouteSlug.trim().toLowerCase();
-        if (!activeTabSlugs.includes(slug)) {
-            activeTabSlugs.push(slug);
-        }
+        appendSlug(tab.RouteSlug.trim().toLowerCase());
     }
 
     return {
@@ -123,5 +180,51 @@ export function ResolveShellTabPlan(params: ResolveShellTabPlanParams): Resolved
         ShowInboxTab: showInboxTab,
         ActivePluginTabs: activePluginTabs,
         ActiveTabSlugs: activeTabSlugs,
+        OrderedTabs: orderedTabs,
     };
+}
+
+const ROUTE_GROUP_TO_SLUG: Readonly<Record<string, string>> = {
+    '(home)': 'home',
+    '(inbox)': 'inbox',
+    '(chats)': 'chats',
+    '(apps)': 'apps',
+    '(you)': 'you',
+};
+
+/**
+ * Determines which tab slug should display as active given the current React Navigation
+ * focused tab group name and Expo Router pathname (including `/plugin/[slug]` routes).
+ */
+export function ResolveActiveTabSlug(params: {
+    readonly FocusedRouteName?: string | null;
+    readonly Pathname?: string | null;
+    readonly OrderedTabs: readonly ResolvedShellTabItem[];
+}): string {
+    const allowedSlugs = new Set(params.OrderedTabs.map((t) => t.Slug));
+    const pathname = (params.Pathname ?? '').trim().toLowerCase();
+
+    const pluginMatch = /^\/plugin\/([^/?#]+)/.exec(pathname);
+    if (pluginMatch?.[1]) {
+        let decodedSlug = pluginMatch[1];
+        try {
+            decodedSlug = decodeURIComponent(pluginMatch[1]).trim().toLowerCase();
+        } catch {
+            // Keep raw slug on malformed percent-encoding
+        }
+        if (allowedSlugs.has(decodedSlug)) {
+            return decodedSlug;
+        }
+    }
+
+    if ((pathname === '/inbox' || pathname.startsWith('/inbox/')) && allowedSlugs.has('inbox')) {
+        return 'inbox';
+    }
+
+    const fromGroup = params.FocusedRouteName ? ROUTE_GROUP_TO_SLUG[params.FocusedRouteName] : undefined;
+    if (fromGroup && allowedSlugs.has(fromGroup)) {
+        return fromGroup;
+    }
+
+    return params.OrderedTabs[0]?.Slug ?? 'home';
 }
