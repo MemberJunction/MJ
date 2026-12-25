@@ -5,6 +5,8 @@
  * - Case-insensitive allow-list literal terms/phrases matched on token boundaries
  */
 
+import { type CaseFoldedTextMapping, FoldCaseWithOffsetMap } from './OffsetMappedNormalizer.js';
+
 /** Category of an immune text interval. */
 export type ImmuneIntervalKind = 'UUID' | 'Placeholder' | 'RedactionMarker' | 'AllowList';
 
@@ -17,7 +19,7 @@ export interface ImmuneInterval {
 
 const UUID_REGEX = /(?<![0-9a-fA-F])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F])/g;
 const PLACEHOLDER_REGEX = /\[\[PII:[A-Z0-9_:]{1,48}\]\]/g;
-const REDACTION_MARKER_REGEX = /\[(?:REDACTED_[A-Z0-9_:]{1,64}|HASH:[A-Z0-9_:]{1,64})\]/g;
+const REDACTION_MARKER_REGEX = /\[(?:REDACTED_[A-Za-z0-9_:-]{1,128}|HASH:[A-Za-z0-9_:-]{1,128})\]/g;
 
 /** Returns true if a UTF-16 code unit is an ASCII alphanumeric character. */
 function isWordCharCode(code: number): boolean {
@@ -40,32 +42,55 @@ function collectRegexIntervals(text: string, regex: RegExp, kind: ImmuneInterval
 }
 
 /**
- * Finds all case-insensitive literal occurrences of `term` on word boundaries using linear `indexOf`.
- * Zero regex compilation means zero ReDoS risk even for adversarial caller-provided allow-lists.
+ * Finds all case-insensitive literal occurrences of `term` on word boundaries using offset-mapped
+ * case folding and linear `indexOf` (safe against length-changing Unicode chars like `İ` and zero ReDoS risk).
  */
-function collectAllowListTermIntervals(lowerText: string, term: string, out: ImmuneInterval[]): void {
+function collectAllowListTermIntervals(folded: CaseFoldedTextMapping, term: string, out: ImmuneInterval[]): void {
     const trimmed = term.trim();
     if (trimmed.length === 0) {
         return;
     }
     const lowerTerm = trimmed.toLowerCase();
-    const startsWithWord = isWordCharCode(lowerTerm.charCodeAt(0));
-    const endsWithWord = isWordCharCode(lowerTerm.charCodeAt(lowerTerm.length - 1));
+    const foldedText = folded.FoldedText;
+    const origText = folded.OriginalText;
+    const startsWithWord = isWordCharCode(trimmed.charCodeAt(0));
+    const endsWithWord = isWordCharCode(trimmed.charCodeAt(trimmed.length - 1));
 
     let searchFrom = 0;
-    while (searchFrom <= lowerText.length - lowerTerm.length) {
-        const idx = lowerText.indexOf(lowerTerm, searchFrom);
+    while (searchFrom <= foldedText.length - lowerTerm.length) {
+        const idx = foldedText.indexOf(lowerTerm, searchFrom);
         if (idx < 0) {
             break;
         }
-        const end = idx + lowerTerm.length;
-        const leftOk = !startsWithWord || idx === 0 || !isWordCharCode(lowerText.charCodeAt(idx - 1));
-        const rightOk = !endsWithWord || end === lowerText.length || !isWordCharCode(lowerText.charCodeAt(end));
-        if (leftOk && rightOk) {
-            out.push({ Start: idx, End: end, Kind: 'AllowList' });
+        const foldedEnd = idx + lowerTerm.length;
+        if (folded.IsAlignedRange(idx, foldedEnd)) {
+            const origRange = folded.MapRangeToOriginal(idx, foldedEnd);
+            const leftOk = !startsWithWord || origRange.Start === 0 || !isWordCharCode(origText.charCodeAt(origRange.Start - 1));
+            const rightOk = !endsWithWord || origRange.End === origText.length || !isWordCharCode(origText.charCodeAt(origRange.End));
+            if (leftOk && rightOk) {
+                out.push({ Start: origRange.Start, End: origRange.End, Kind: 'AllowList' });
+            }
         }
         searchFrom = idx + 1;
     }
+}
+
+/**
+ * Finds sorted, merged intervals of synthetic placeholders (`[[PII:...]]`) and redaction/hash markers
+ * (`[REDACTED_...]`, `[HASH:...]`) in `text`. Used both by immunity masking and context-window exclusion.
+ */
+export function FindSyntheticMarkerIntervals(text: string): ImmuneInterval[] {
+    if (text.length === 0) {
+        return [];
+    }
+    const intervals: ImmuneInterval[] = [];
+    if (text.includes('[[PII:')) {
+        collectRegexIntervals(text, PLACEHOLDER_REGEX, 'Placeholder', intervals);
+    }
+    if (text.includes('[REDACTED_') || text.includes('[HASH:')) {
+        collectRegexIntervals(text, REDACTION_MARKER_REGEX, 'RedactionMarker', intervals);
+    }
+    return sortAndMergeIntervals(intervals);
 }
 
 /** Sorts intervals by `Start ASC, End DESC` and merges overlapping intervals. */
@@ -105,9 +130,9 @@ export function BuildImmunityMask(normalizedText: string, allowList?: readonly s
         collectRegexIntervals(normalizedText, REDACTION_MARKER_REGEX, 'RedactionMarker', intervals);
     }
     if (allowList && allowList.length > 0) {
-        const lowerText = normalizedText.toLowerCase();
+        const folded = FoldCaseWithOffsetMap(normalizedText);
         for (const term of allowList) {
-            collectAllowListTermIntervals(lowerText, term, intervals);
+            collectAllowListTermIntervals(folded, term, intervals);
         }
     }
     return sortAndMergeIntervals(intervals);

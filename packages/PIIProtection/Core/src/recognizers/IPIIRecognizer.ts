@@ -2,6 +2,7 @@
  * Recognizer interface and candidate types for Stage-1 deterministic PII detection.
  */
 
+import type { NormalizedTextMapping } from '../normalizer/OffsetMappedNormalizer.js';
 import type { PIIEntityType } from '../types.js';
 
 /** Unresolved candidate span emitted by a Stage-1 recognizer in normalized-text coordinates. */
@@ -25,6 +26,8 @@ export interface PIIRawCandidate {
 export interface PIIRecognizerContext {
     IgnoreLoopbackAndPrivateIPs: boolean;
     EnabledEntityTypes: ReadonlySet<PIIEntityType>;
+    /** Offset mapping from normalized text back to original text (used for Unicode dash checks). */
+    NormalizedMapping?: NormalizedTextMapping;
 }
 
 /** Contract implemented by all built-in and custom Stage-1 PII recognizers. */

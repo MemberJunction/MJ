@@ -5,6 +5,7 @@
  * - Pure-TS verbatim string anchoring (`AnchorVerbatimSpans`) so LLM character indices are never trusted
  */
 
+import { type CaseFoldedTextMapping, FoldCaseWithOffsetMap } from '../normalizer/OffsetMappedNormalizer.js';
 import type { PIIEntityType, PIISpan } from '../types.js';
 
 /** Default character window on each side of a target span when building Stage-2 snippets. */
@@ -219,22 +220,21 @@ function passesBoundaryCheck(text: string, start: number, end: number, requireBo
     return leftOk && rightOk;
 }
 
-/** Finds all non-overlapping occurrences of `needle` inside `haystack` honoring optional word boundaries. */
-function findOccurrences(
-    haystack: string,
-    originalText: string,
+/** Finds all non-overlapping exact occurrences of `needle` inside `text` honoring optional word boundaries. */
+function findExactOccurrences(
+    text: string,
     needle: string,
     requireBoundaries: boolean
 ): Array<{ Start: number; End: number }> {
     const matches: Array<{ Start: number; End: number }> = [];
     let searchFrom = 0;
-    while (searchFrom <= haystack.length - needle.length) {
-        const idx = haystack.indexOf(needle, searchFrom);
+    while (searchFrom <= text.length - needle.length) {
+        const idx = text.indexOf(needle, searchFrom);
         if (idx < 0) {
             break;
         }
         const end = idx + needle.length;
-        if (passesBoundaryCheck(originalText, idx, end, requireBoundaries)) {
+        if (passesBoundaryCheck(text, idx, end, requireBoundaries)) {
             matches.push({ Start: idx, End: end });
             searchFrom = end;
         } else {
@@ -245,8 +245,42 @@ function findOccurrences(
 }
 
 /**
+ * Finds all non-overlapping case-folded occurrences mapped back to exact UTF-16 offsets in
+ * `folded.OriginalText`, safely handling length-expanding Unicode chars such as `İ`.
+ */
+function findCaseFoldedOccurrences(
+    folded: CaseFoldedTextMapping,
+    needle: string,
+    requireBoundaries: boolean
+): Array<{ Start: number; End: number }> {
+    const matches: Array<{ Start: number; End: number }> = [];
+    const lowerNeedle = needle.toLowerCase();
+    const haystack = folded.FoldedText;
+    const origText = folded.OriginalText;
+
+    let searchFrom = 0;
+    while (searchFrom <= haystack.length - lowerNeedle.length) {
+        const idx = haystack.indexOf(lowerNeedle, searchFrom);
+        if (idx < 0) {
+            break;
+        }
+        const foldedEnd = idx + lowerNeedle.length;
+        if (folded.IsAlignedRange(idx, foldedEnd)) {
+            const origRange = folded.MapRangeToOriginal(idx, foldedEnd);
+            if (passesBoundaryCheck(origText, origRange.Start, origRange.End, requireBoundaries)) {
+                matches.push(origRange);
+                searchFrom = foldedEnd;
+                continue;
+            }
+        }
+        searchFrom = idx + 1;
+    }
+    return matches;
+}
+
+/**
  * Anchors Stage-2 extracted verbatim strings back to exact UTF-16 `[Start, End)` offsets
- * in `originalText` (exact match first, optional case-folded fallback).
+ * in `originalText` (exact match first, optional offset-mapped case-folded fallback).
  */
 export function AnchorVerbatimSpans(
     originalText: string,
@@ -260,7 +294,7 @@ export function AnchorVerbatimSpans(
     const requireWordBoundaries = options?.RequireWordBoundaries ?? true;
     const defaultRecognizer = options?.DefaultRecognizerName ?? 'Stage2VerbatimAnchor';
 
-    const lowerOriginal = caseInsensitiveFallback ? originalText.toLowerCase() : '';
+    let foldedOriginal: CaseFoldedTextMapping | null = null;
     const seen = new Set<string>();
     const spans: PIISpan[] = [];
 
@@ -269,9 +303,12 @@ export function AnchorVerbatimSpans(
         if (value.length === 0) {
             continue;
         }
-        let positions = findOccurrences(originalText, originalText, value, requireWordBoundaries);
+        let positions = findExactOccurrences(originalText, value, requireWordBoundaries);
         if (positions.length === 0 && caseInsensitiveFallback) {
-            positions = findOccurrences(lowerOriginal, originalText, value.toLowerCase(), requireWordBoundaries);
+            if (foldedOriginal === null) {
+                foldedOriginal = FoldCaseWithOffsetMap(originalText);
+            }
+            positions = findCaseFoldedOccurrences(foldedOriginal, value, requireWordBoundaries);
         }
 
         const score = Math.max(0, Math.min(1, item.Score ?? DEFAULT_ANCHOR_SCORE));

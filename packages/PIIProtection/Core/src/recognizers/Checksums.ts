@@ -149,10 +149,9 @@ export function ValidateCreditCardBin(digits: string): boolean {
 }
 
 /**
- * Full payment card validator combining IIN/BIN prefix checks, degenerate sequence rejection, and Luhn mod-10.
+ * Full payment card validator on a pre-stripped ASCII digit string (zero regex overhead for hot scanner paths).
  */
-export function ValidateCreditCard(raw: string): boolean {
-    const digits = StripDigitSeparators(raw);
+export function ValidateCreditCardDigits(digits: string): boolean {
     if (!ValidateCreditCardBin(digits)) {
         return false;
     }
@@ -160,6 +159,13 @@ export function ValidateCreditCard(raw: string): boolean {
         return false;
     }
     return ValidateLuhn(digits);
+}
+
+/**
+ * Full payment card validator combining IIN/BIN prefix checks, degenerate sequence rejection, and Luhn mod-10.
+ */
+export function ValidateCreditCard(raw: string): boolean {
+    return ValidateCreditCardDigits(StripDigitSeparators(raw));
 }
 
 /**
@@ -292,32 +298,53 @@ export function ValidateUSEIN(raw: string): boolean {
  * Validates an IPv4 address string and reports whether it is loopback, unspecified, link-local, or RFC-1918 private.
  */
 export function ValidateIPv4(text: string): IPValidationResult {
-    const parts = text.split('.');
-    if (parts.length !== 4) {
+    const len = text.length;
+    if (len < 7 || len > 15) {
         return { Valid: false, IsLoopbackOrPrivate: false };
     }
-    const octets: number[] = [];
-    for (const part of parts) {
-        if (part.length === 0 || part.length > 3 || !isAllDigits(part)) {
+    let octetIndex = 0;
+    let octetVal = 0;
+    let octetDigits = 0;
+    let firstOctet = 0;
+    let secondOctet = 0;
+
+    for (let i = 0; i <= len; i++) {
+        const code = i < len ? text.charCodeAt(i) : 0x2e; // sentinel '.' at end
+        if (code === 0x2e) {
+            if (octetDigits === 0 || octetVal > 255 || octetIndex >= 4) {
+                return { Valid: false, IsLoopbackOrPrivate: false };
+            }
+            if (octetIndex === 0) {
+                firstOctet = octetVal;
+            } else if (octetIndex === 1) {
+                secondOctet = octetVal;
+            }
+            octetIndex++;
+            octetVal = 0;
+            octetDigits = 0;
+        } else if (code >= ASCII_ZERO && code <= ASCII_NINE) {
+            if (octetDigits === 1 && octetVal === 0) {
+                return { Valid: false, IsLoopbackOrPrivate: false }; // Reject leading zero (e.g. `01`)
+            }
+            octetDigits++;
+            if (octetDigits > 3) {
+                return { Valid: false, IsLoopbackOrPrivate: false };
+            }
+            octetVal = octetVal * 10 + (code - ASCII_ZERO);
+        } else {
             return { Valid: false, IsLoopbackOrPrivate: false };
         }
-        if (part.length > 1 && part[0] === '0') {
-            return { Valid: false, IsLoopbackOrPrivate: false };
-        }
-        const value = Number(part);
-        if (value > 255) {
-            return { Valid: false, IsLoopbackOrPrivate: false };
-        }
-        octets.push(value);
     }
-    const [a, b] = octets;
+    if (octetIndex !== 4) {
+        return { Valid: false, IsLoopbackOrPrivate: false };
+    }
     const isPrivateOrLoopback =
-        a === 0 ||
-        a === 10 ||
-        a === 127 ||
-        (a === 169 && b === 254) ||
-        (a === 172 && b >= 16 && b <= 31) ||
-        (a === 192 && b === 168);
+        firstOctet === 0 ||
+        firstOctet === 10 ||
+        firstOctet === 127 ||
+        (firstOctet === 169 && secondOctet === 254) ||
+        (firstOctet === 172 && secondOctet >= 16 && secondOctet <= 31) ||
+        (firstOctet === 192 && secondOctet === 168);
     return { Valid: true, IsLoopbackOrPrivate: isPrivateOrLoopback };
 }
 

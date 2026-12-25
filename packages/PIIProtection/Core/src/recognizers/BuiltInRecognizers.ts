@@ -5,10 +5,11 @@
  * zero catastrophic backtracking) so 100 KB hostile inputs finish in milliseconds.
  */
 
+import { IsUnicodeDashCodeUnit } from '../normalizer/OffsetMappedNormalizer.js';
 import type { PIIEntityType } from '../types.js';
 import {
     IBAN_COUNTRY_LENGTHS,
-    ValidateCreditCard,
+    ValidateCreditCardDigits,
     ValidateIBAN,
     ValidateIPv4,
     ValidateIPv6,
@@ -19,6 +20,12 @@ import {
     ValidateUSSSN,
 } from './Checksums.js';
 import { DEFAULT_NEGATIVE_CONTEXT_WORDS } from './ContextBooster.js';
+import {
+    APIKeyRecognizer,
+    BearerTokenRecognizer,
+    JWTRecognizer,
+    PEMPrivateKeyRecognizer,
+} from './CredentialRecognizers.js';
 import type { IPIIRecognizer, PIIRawCandidate, PIIRecognizerContext } from './IPIIRecognizer.js';
 
 const MAX_EMAIL_LOCAL_LENGTH = 64; // RFC 5321 maximum email local-part length
@@ -28,8 +35,7 @@ const MIN_TLD_LENGTH = 2; // Shortest valid IANA top-level domain length
 const MAX_TLD_LENGTH = 24; // Longest practical top-level domain length
 const MIN_CREDIT_CARD_DIGITS = 13; // Shortest valid Visa/PAN length
 const MAX_CREDIT_CARD_DIGITS = 19; // ISO/IEC 7812 maximum PAN length
-const MIN_JWT_SEGMENT_LENGTH = 11; // Minimum length of a valid base64url-encoded JSON JWT header/payload (`eyJ...`)
-const MIN_JWT_SIGNATURE_LENGTH = 8; // Minimum length of a JWT signature segment
+const MAX_CREDIT_CARD_GROUPS = 6; // Real formatted PANs use at most 5 groups (e.g. 4-4-4-4-3); 6 bounds adversarial single-digit floods
 
 const IGNORED_AT_DIRECTIVES: readonly string[] = [
     'lookup:',
@@ -82,24 +88,76 @@ function isHexOrColon(code: number): boolean {
     );
 }
 
-function hasCleanTokenBoundaries(text: string, start: number, end: number, forbidAdjacentHyphen: boolean): boolean {
+function isOriginalUnicodeDash(pos: number, context?: PIIRecognizerContext): boolean {
+    const mapping = context?.NormalizedMapping;
+    if (!mapping || mapping.IsIdentity || !mapping.OriginalIndexMap) {
+        return false;
+    }
+    if (pos < 0 || pos >= mapping.NormalizedText.length) {
+        return false;
+    }
+    const origIdx = mapping.OriginalIndexMap[pos];
+    return IsUnicodeDashCodeUnit(mapping.OriginalText.charCodeAt(origIdx));
+}
+
+function isOriginalEmOrEnDash(pos: number, context?: PIIRecognizerContext): boolean {
+    const mapping = context?.NormalizedMapping;
+    if (!mapping || mapping.IsIdentity || !mapping.OriginalIndexMap) {
+        return false;
+    }
+    if (pos < 0 || pos >= mapping.NormalizedText.length) {
+        return false;
+    }
+    const code = mapping.OriginalText.charCodeAt(mapping.OriginalIndexMap[pos]);
+    return code >= 0x2013 && code <= 0x2015;
+}
+
+/** Rejects a preceding `-` only when it continues a numeric identifier (a digit on its far side). */
+function isLeftNumericHyphen(text: string, start: number, context?: PIIRecognizerContext): boolean {
+    if (start < 2 || text.charCodeAt(start - 1) !== 0x2d) {
+        return false;
+    }
+    if (isOriginalEmOrEnDash(start - 1, context)) {
+        return false;
+    }
+    return isAsciiDigit(text.charCodeAt(start - 2));
+}
+
+/** Rejects a following `-` only when it continues a numeric identifier (a digit on its far side). */
+function isRightNumericHyphen(text: string, end: number, context?: PIIRecognizerContext): boolean {
+    if (end + 1 >= text.length || text.charCodeAt(end) !== 0x2d) {
+        return false;
+    }
+    if (isOriginalEmOrEnDash(end, context)) {
+        return false;
+    }
+    return isAsciiDigit(text.charCodeAt(end + 1));
+}
+
+function hasCleanTokenBoundaries(
+    text: string,
+    start: number,
+    end: number,
+    forbidAdjacentHyphen: boolean,
+    context?: PIIRecognizerContext
+): boolean {
     if (start > 0) {
         const prev = text.charCodeAt(start - 1);
-        if (isAsciiAlnum(prev) || (forbidAdjacentHyphen && prev === 0x2d)) {
+        if (isAsciiAlnum(prev) || (forbidAdjacentHyphen && isLeftNumericHyphen(text, start, context))) {
             return false;
         }
     }
     if (end < text.length) {
         const next = text.charCodeAt(end);
-        if (isAsciiAlnum(next) || (forbidAdjacentHyphen && next === 0x2d)) {
+        if (isAsciiAlnum(next) || (forbidAdjacentHyphen && isRightNumericHyphen(text, end, context))) {
             return false;
         }
     }
     return true;
 }
 
-/** Collects all maximal contiguous ASCII digit runs in `O(n)` time. */
-function scanDigitRuns(text: string): Array<{ Start: number; End: number; Value: string }> {
+/** Collects all maximal contiguous ASCII digit runs of exact `targetLength` in `O(n)` time without allocating non-matching runs. */
+function scanDigitRuns(text: string, targetLength: number): Array<{ Start: number; End: number; Value: string }> {
     const runs: Array<{ Start: number; End: number; Value: string }> = [];
     let i = 0;
     while (i < text.length) {
@@ -111,7 +169,9 @@ function scanDigitRuns(text: string): Array<{ Start: number; End: number; Value:
         while (i < text.length && isAsciiDigit(text.charCodeAt(i))) {
             i++;
         }
-        runs.push({ Start: start, End: i, Value: text.slice(start, i) });
+        if (i - start === targetLength) {
+            runs.push({ Start: start, End: i, Value: text.slice(start, i) });
+        }
     }
     return runs;
 }
@@ -158,24 +218,25 @@ export class USSSNRecognizer implements IPIIRecognizer {
     private static readonly BARE_BASE_SCORE = 0.40; // Context/Stage-2 gated for unformatted 9-digit numbers
     private static readonly BARE_PRIORITY = 45; // Lower priority than ABA routing / formatted IDs
 
-    public Detect(normalizedText: string): PIIRawCandidate[] {
+    public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
         USSSNRecognizer.FORMATTED_SSN_REGEX.lastIndex = 0;
         let match = USSSNRecognizer.FORMATTED_SSN_REGEX.exec(normalizedText);
         while (match !== null) {
             const start = match.index;
             const end = start + match[0].length;
-            if (hasCleanTokenBoundaries(normalizedText, start, end, true) && ValidateUSSSN(match[0])) {
+            if (hasCleanTokenBoundaries(normalizedText, start, end, true, context) && ValidateUSSSN(match[0])) {
                 candidates.push({
                     ...makeCandidate(this, start, end, USSSNRecognizer.FORMATTED_BASE_SCORE, true),
                     ContextBoostDelta: 0.10,
+                    NegativeContextPenalty: 0,
                 });
             }
             match = USSSNRecognizer.FORMATTED_SSN_REGEX.exec(normalizedText);
         }
 
-        for (const run of scanDigitRuns(normalizedText)) {
-            if (run.Value.length === 9 && hasCleanTokenBoundaries(normalizedText, run.Start, run.End, true) && ValidateUSSSN(run.Value)) {
+        for (const run of scanDigitRuns(normalizedText, 9)) {
+            if (hasCleanTokenBoundaries(normalizedText, run.Start, run.End, true, context) && ValidateUSSSN(run.Value)) {
                 candidates.push(
                     makeCandidate(this, run.Start, run.End, USSSNRecognizer.BARE_BASE_SCORE, true, USSSNRecognizer.BARE_PRIORITY)
                 );
@@ -198,14 +259,14 @@ export class USITINRecognizer implements IPIIRecognizer {
     private static readonly FORMATTED_ITIN_REGEX = /(9\d{2})([- ])(\d{2})\2(\d{4})/g;
     private static readonly BASE_SCORE = 0.80; // High confidence for IRS middle-group-validated ITIN
 
-    public Detect(normalizedText: string): PIIRawCandidate[] {
+    public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
         USITINRecognizer.FORMATTED_ITIN_REGEX.lastIndex = 0;
         let match = USITINRecognizer.FORMATTED_ITIN_REGEX.exec(normalizedText);
         while (match !== null) {
             const start = match.index;
             const end = start + match[0].length;
-            if (hasCleanTokenBoundaries(normalizedText, start, end, true) && ValidateUSITIN(match[0])) {
+            if (hasCleanTokenBoundaries(normalizedText, start, end, true, context) && ValidateUSITIN(match[0])) {
                 candidates.push(makeCandidate(this, start, end, USITINRecognizer.BASE_SCORE, true));
             }
             match = USITINRecognizer.FORMATTED_ITIN_REGEX.exec(normalizedText);
@@ -229,14 +290,14 @@ export class USEINRecognizer implements IPIIRecognizer {
     private static readonly EIN_REGEX = /(\d{2})-(\d{7})/g;
     private static readonly BASE_SCORE = 0.50; // Context-boosted to 0.88 to prevent numeric ID collisions
 
-    public Detect(normalizedText: string): PIIRawCandidate[] {
+    public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
         USEINRecognizer.EIN_REGEX.lastIndex = 0;
         let match = USEINRecognizer.EIN_REGEX.exec(normalizedText);
         while (match !== null) {
             const start = match.index;
             const end = start + match[0].length;
-            if (hasCleanTokenBoundaries(normalizedText, start, end, true) && ValidateUSEIN(match[0])) {
+            if (hasCleanTokenBoundaries(normalizedText, start, end, true, context) && ValidateUSEIN(match[0])) {
                 candidates.push(makeCandidate(this, start, end, USEINRecognizer.BASE_SCORE, true));
             }
             match = USEINRecognizer.EIN_REGEX.exec(normalizedText);
@@ -259,7 +320,7 @@ export class CreditCardRecognizer implements IPIIRecognizer {
 
     private static readonly BASE_SCORE = 0.92; // Luhn + IIN/BIN validated PAN
 
-    public Detect(normalizedText: string): PIIRawCandidate[] {
+    public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
         let i = 0;
         while (i < normalizedText.length) {
@@ -268,13 +329,18 @@ export class CreditCardRecognizer implements IPIIRecognizer {
                 i++;
                 continue;
             }
-            if (i > 0 && (isAsciiAlnum(normalizedText.charCodeAt(i - 1)) || normalizedText.charCodeAt(i - 1) === 0x2d)) {
+            // Major card BIN prefixes only begin with digits 2, 3, 4, 5, or 6; skip other digit runs immediately.
+            const validStartDigit = c >= 0x32 && c <= 0x36;
+            if (
+                !validStartDigit ||
+                (i > 0 && (isAsciiAlnum(normalizedText.charCodeAt(i - 1)) || isLeftNumericHyphen(normalizedText, i, context)))
+            ) {
                 while (i < normalizedText.length && isAsciiDigit(normalizedText.charCodeAt(i))) {
                     i++;
                 }
                 continue;
             }
-            const parsed = this.readCardCandidate(normalizedText, i);
+            const parsed = this.readCardCandidate(normalizedText, i, context);
             if (parsed.Valid) {
                 candidates.push(makeCandidate(this, i, parsed.End, CreditCardRecognizer.BASE_SCORE, true));
                 i = parsed.End;
@@ -285,55 +351,72 @@ export class CreditCardRecognizer implements IPIIRecognizer {
         return candidates;
     }
 
-    private readCardCandidate(text: string, start: number): { Valid: boolean; End: number; NextScanIndex: number } {
+    private readCardCandidate(
+        text: string,
+        start: number,
+        context?: PIIRecognizerContext
+    ): { Valid: boolean; End: number; NextScanIndex: number } {
         let pos = start;
         let digitCount = 0;
+        let groupCount = 0;
         let separator: number | null = null;
-        let lastWasSep = false;
-        let endOfDigits = start;
+        let firstGroupEnd = -1;
+        let digits = '';
+        const candidateEnds: Array<{ End: number; DigitLength: number }> = [];
 
-        while (pos < text.length) {
-            const code = text.charCodeAt(pos);
-            if (isAsciiDigit(code)) {
-                digitCount++;
-                lastWasSep = false;
-                endOfDigits = pos + 1;
+        while (pos < text.length && groupCount < MAX_CREDIT_CARD_GROUPS) {
+            const groupStart = pos;
+            while (pos < text.length && isAsciiDigit(text.charCodeAt(pos))) {
                 pos++;
-                if (digitCount > MAX_CREDIT_CARD_DIGITS) {
-                    while (pos < text.length && isAsciiDigit(text.charCodeAt(pos))) {
-                        pos++;
-                    }
-                    return { Valid: false, End: start, NextScanIndex: pos };
-                }
-            } else if ((code === 0x20 || code === 0x2d) && !lastWasSep) {
-                if (separator === null) {
-                    separator = code;
-                } else if (separator !== code) {
-                    break;
-                }
-                lastWasSep = true;
-                pos++;
-                if (pos < text.length && text.charCodeAt(pos) === 0x0a) {
-                    pos++;
-                }
-            } else {
+            }
+            const groupLen = pos - groupStart;
+            if (groupLen === 0) {
                 break;
             }
+            groupCount++;
+            if (firstGroupEnd < 0) {
+                firstGroupEnd = pos;
+            }
+            digitCount += groupLen;
+            if (digitCount > MAX_CREDIT_CARD_DIGITS) {
+                break;
+            }
+            digits += text.slice(groupStart, pos);
+            const rightBoundaryOk = pos >= text.length || !isAsciiAlnum(text.charCodeAt(pos));
+            if (digitCount >= MIN_CREDIT_CARD_DIGITS && rightBoundaryOk) {
+                candidateEnds.push({ End: pos, DigitLength: digitCount });
+            }
+            if (digitCount === MAX_CREDIT_CARD_DIGITS || pos >= text.length) {
+                break;
+            }
+            const sepCode = text.charCodeAt(pos);
+            if ((sepCode !== 0x20 && sepCode !== 0x2d) || isOriginalEmOrEnDash(pos, context)) {
+                break;
+            }
+            if (separator === null) {
+                separator = sepCode;
+            } else if (separator !== sepCode) {
+                break;
+            }
+            let nextPos = pos + 1;
+            if (nextPos < text.length && text.charCodeAt(nextPos) === 0x0a) {
+                nextPos++;
+            }
+            if (nextPos >= text.length || !isAsciiDigit(text.charCodeAt(nextPos))) {
+                break;
+            }
+            pos = nextPos;
         }
 
-        const rightBoundaryOk = endOfDigits >= text.length || !isAsciiAlnum(text.charCodeAt(endOfDigits));
-        if (digitCount >= MIN_CREDIT_CARD_DIGITS && rightBoundaryOk) {
-            const slice = text.slice(start, endOfDigits);
-            if (ValidateCreditCard(slice)) {
-                return { Valid: true, End: endOfDigits, NextScanIndex: endOfDigits };
+        for (const candidate of candidateEnds) {
+            const sliceDigits =
+                candidate.DigitLength === digits.length ? digits : digits.slice(0, candidate.DigitLength);
+            if (ValidateCreditCardDigits(sliceDigits)) {
+                return { Valid: true, End: candidate.End, NextScanIndex: candidate.End };
             }
         }
-        // Advance past the initial contiguous digit group so we stay strictly linear O(n).
-        let next = start;
-        while (next < text.length && isAsciiDigit(text.charCodeAt(next))) {
-            next++;
-        }
-        return { Valid: false, End: start, NextScanIndex: Math.max(next, start + 1) };
+        // Resume at the next group so leading non-card groups or runs > 19 digits never hide a following card.
+        return { Valid: false, End: start, NextScanIndex: Math.max(firstGroupEnd, start + 1) };
     }
 }
 
@@ -422,10 +505,10 @@ export class USNPIRecognizer implements IPIIRecognizer {
 
     private static readonly BASE_SCORE = 0.55; // Below 0.70 threshold unless boosted by clinical/provider context
 
-    public Detect(normalizedText: string): PIIRawCandidate[] {
+    public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
-        for (const run of scanDigitRuns(normalizedText)) {
-            if (run.Value.length === 10 && hasCleanTokenBoundaries(normalizedText, run.Start, run.End, true) && ValidateUSNPI(run.Value)) {
+        for (const run of scanDigitRuns(normalizedText, 10)) {
+            if (hasCleanTokenBoundaries(normalizedText, run.Start, run.End, true, context) && ValidateUSNPI(run.Value)) {
                 candidates.push(makeCandidate(this, run.Start, run.End, USNPIRecognizer.BASE_SCORE, true));
             }
         }
@@ -447,10 +530,10 @@ export class USABARoutingRecognizer implements IPIIRecognizer {
 
     private static readonly BASE_SCORE = 0.55; // Context-boosted to 0.92 with banking/routing terms
 
-    public Detect(normalizedText: string): PIIRawCandidate[] {
+    public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
-        for (const run of scanDigitRuns(normalizedText)) {
-            if (run.Value.length === 9 && hasCleanTokenBoundaries(normalizedText, run.Start, run.End, true) && ValidateUSABARouting(run.Value)) {
+        for (const run of scanDigitRuns(normalizedText, 9)) {
+            if (hasCleanTokenBoundaries(normalizedText, run.Start, run.End, true, context) && ValidateUSABARouting(run.Value)) {
                 candidates.push(makeCandidate(this, run.Start, run.End, USABARoutingRecognizer.BASE_SCORE, true));
             }
         }
@@ -470,7 +553,7 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
 
     private static readonly BASE_SCORE = 0.90; // High precision RFC-5322 email scanner
 
-    public Detect(normalizedText: string): PIIRawCandidate[] {
+    public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
         let searchFrom = 0;
         while (searchFrom < normalizedText.length) {
@@ -478,40 +561,62 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
             if (atIdx < 0) {
                 break;
             }
-            if (this.isIgnoredDirective(normalizedText, atIdx)) {
+            if (this.isIgnoredDirective(normalizedText, atIdx, context)) {
                 searchFrom = atIdx + 1;
                 continue;
             }
-            const localStart = this.findLocalPartStart(normalizedText, atIdx);
-            const domainEnd = this.findDomainEnd(normalizedText, atIdx);
-            if (localStart >= 0 && domainEnd > atIdx + 1) {
-                const local = normalizedText.slice(localStart, atIdx);
-                const domain = normalizedText.slice(atIdx + 1, domainEnd);
-                if (this.isValidLocalAndDomain(local, domain)) {
-                    candidates.push(makeCandidate(this, localStart, domainEnd, EmailAddressRecognizer.BASE_SCORE, false));
-                    searchFrom = domainEnd;
-                    continue;
-                }
+            const localStart = this.findLocalPartStart(normalizedText, atIdx, context);
+            const domainEnd = this.findDomainEnd(normalizedText, atIdx, context);
+            if (
+                localStart >= 0 &&
+                domainEnd > atIdx + 1 &&
+                this.isValidLocalAndDomainRange(normalizedText, localStart, atIdx, domainEnd)
+            ) {
+                candidates.push(makeCandidate(this, localStart, domainEnd, EmailAddressRecognizer.BASE_SCORE, false));
+                searchFrom = domainEnd;
+                continue;
             }
             searchFrom = atIdx + 1;
         }
         return candidates;
     }
 
-    private isIgnoredDirective(text: string, atIdx: number): boolean {
+    private isIgnoredDirective(text: string, atIdx: number, context?: PIIRecognizerContext): boolean {
+        if (atIdx > 0) {
+            const prevCode = text.charCodeAt(atIdx - 1);
+            const prevIsUnicodeDash = prevCode === 0x2d && isOriginalUnicodeDash(atIdx - 1, context);
+            if (isEmailLocalChar(prevCode) && !prevIsUnicodeDash) {
+                return false;
+            }
+        }
         const after = text.slice(atIdx + 1, atIdx + 16).toLowerCase();
         for (const directive of IGNORED_AT_DIRECTIVES) {
-            if (after.startsWith(directive)) {
+            if (!after.startsWith(directive)) {
+                continue;
+            }
+            if (directive.endsWith(':')) {
+                return true;
+            }
+            const boundaryPos = atIdx + 1 + directive.length;
+            if (boundaryPos >= text.length) {
+                return true;
+            }
+            const boundaryCode = text.charCodeAt(boundaryPos);
+            if (!isAsciiAlnum(boundaryCode) && boundaryCode !== 0x2d) {
                 return true;
             }
         }
         return false;
     }
 
-    private findLocalPartStart(text: string, atIdx: number): number {
+    private findLocalPartStart(text: string, atIdx: number, context?: PIIRecognizerContext): number {
         const minStart = Math.max(0, atIdx - MAX_EMAIL_LOCAL_LENGTH);
         let pos = atIdx - 1;
-        while (pos >= minStart && isEmailLocalChar(text.charCodeAt(pos))) {
+        while (pos >= minStart) {
+            const code = text.charCodeAt(pos);
+            if (!isEmailLocalChar(code) || (code === 0x2d && isOriginalUnicodeDash(pos, context))) {
+                break;
+            }
             pos--;
         }
         let start = pos + 1;
@@ -521,10 +626,14 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
         return start < atIdx ? start : -1;
     }
 
-    private findDomainEnd(text: string, atIdx: number): number {
+    private findDomainEnd(text: string, atIdx: number, context?: PIIRecognizerContext): number {
         const maxEnd = Math.min(text.length, atIdx + 1 + MAX_EMAIL_DOMAIN_LENGTH);
         let pos = atIdx + 1;
-        while (pos < maxEnd && isEmailDomainChar(text.charCodeAt(pos))) {
+        while (pos < maxEnd) {
+            const code = text.charCodeAt(pos);
+            if (!isEmailDomainChar(code) || (code === 0x2d && isOriginalUnicodeDash(pos, context))) {
+                break;
+            }
             pos++;
         }
         while (pos > atIdx + 1 && text.charCodeAt(pos - 1) === 0x2e) {
@@ -533,28 +642,56 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
         return pos;
     }
 
-    private isValidLocalAndDomain(local: string, domain: string): boolean {
-        if (local.length === 0 || local.length > MAX_EMAIL_LOCAL_LENGTH || local.endsWith('.') || local.includes('..')) {
+    /** Validates local and domain segments directly in-place on `text` with zero substring/array allocations. */
+    private isValidLocalAndDomainRange(text: string, localStart: number, atIdx: number, domainEnd: number): boolean {
+        const localLen = atIdx - localStart;
+        const domainStart = atIdx + 1;
+        const domainLen = domainEnd - domainStart;
+        if (localLen === 0 || localLen > MAX_EMAIL_LOCAL_LENGTH || text.charCodeAt(atIdx - 1) === 0x2e) {
             return false;
         }
-        if (domain.length < 4 || domain.length > MAX_EMAIL_DOMAIN_LENGTH || !domain.includes('.') || domain.includes('..')) {
+        if (domainLen < 4 || domainLen > MAX_EMAIL_DOMAIN_LENGTH) {
             return false;
         }
-        const labels = domain.split('.');
-        if (labels.length < 2) {
-            return false;
-        }
-        for (const label of labels) {
-            if (label.length === 0 || label.length > MAX_EMAIL_LABEL_LENGTH || label.startsWith('-') || label.endsWith('-')) {
+        for (let i = localStart + 1; i < atIdx; i++) {
+            if (text.charCodeAt(i) === 0x2e && text.charCodeAt(i - 1) === 0x2e) {
                 return false;
             }
         }
-        const tld = labels[labels.length - 1];
-        if (tld.length < MIN_TLD_LENGTH || tld.length > MAX_TLD_LENGTH) {
+
+        let labelStart = domainStart;
+        let labelCount = 0;
+        let lastLabelStart = domainStart;
+        let lastLabelEnd = domainStart;
+
+        for (let i = domainStart; i <= domainEnd; i++) {
+            const isDot = i === domainEnd || text.charCodeAt(i) === 0x2e;
+            if (!isDot) {
+                continue;
+            }
+            const labelLen = i - labelStart;
+            if (
+                labelLen === 0 ||
+                labelLen > MAX_EMAIL_LABEL_LENGTH ||
+                text.charCodeAt(labelStart) === 0x2d ||
+                text.charCodeAt(i - 1) === 0x2d
+            ) {
+                return false;
+            }
+            lastLabelStart = labelStart;
+            lastLabelEnd = i;
+            labelCount++;
+            labelStart = i + 1;
+        }
+        if (labelCount < 2) {
             return false;
         }
-        for (let i = 0; i < tld.length; i++) {
-            if (!isAsciiLetter(tld.charCodeAt(i))) {
+        const tldLen = lastLabelEnd - lastLabelStart;
+        if (tldLen < MIN_TLD_LENGTH || tldLen > MAX_TLD_LENGTH) {
+            return false;
+        }
+        for (let i = lastLabelStart; i < lastLabelEnd; i++) {
+            if (!isAsciiLetter(text.charCodeAt(i))) {
                 return false;
             }
         }
@@ -579,39 +716,52 @@ export class PhoneNumberRecognizer implements IPIIRecognizer {
     private static readonly ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
     private static readonly BASE_SCORE = 0.78; // Formatted E.164 / NANP phone number
 
-    public Detect(normalizedText: string): PIIRawCandidate[] {
+    public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
-        this.scanPattern(normalizedText, PhoneNumberRecognizer.E164_REGEX, candidates);
-        this.scanPattern(normalizedText, PhoneNumberRecognizer.NANP_REGEX, candidates);
+        this.scanPattern(normalizedText, PhoneNumberRecognizer.E164_REGEX, candidates, context);
+        this.scanPattern(normalizedText, PhoneNumberRecognizer.NANP_REGEX, candidates, context);
         return candidates;
     }
 
-    private scanPattern(text: string, regex: RegExp, out: PIIRawCandidate[]): void {
+    private scanPattern(
+        text: string,
+        regex: RegExp,
+        out: PIIRawCandidate[],
+        context?: PIIRecognizerContext
+    ): void {
         regex.lastIndex = 0;
         let match = regex.exec(text);
         while (match !== null) {
             const start = match.index;
             const end = start + match[0].length;
-            if (this.isValidPhoneMatch(text, start, end, match[0])) {
+            if (this.isValidPhoneMatch(text, start, end, match[0], context)) {
                 out.push(makeCandidate(this, start, end, PhoneNumberRecognizer.BASE_SCORE, false));
             }
             match = regex.exec(text);
         }
     }
 
-    private isValidPhoneMatch(text: string, start: number, end: number, raw: string): boolean {
+    private isValidPhoneMatch(
+        text: string,
+        start: number,
+        end: number,
+        raw: string,
+        context?: PIIRecognizerContext
+    ): boolean {
         if (PhoneNumberRecognizer.ISO_DATE_REGEX.test(raw)) {
             return false;
         }
         if (start > 0) {
             const prev = text.charCodeAt(start - 1);
-            if (isAsciiAlnum(prev) || prev === 0x2e || prev === 0x2d) {
+            if (isAsciiAlnum(prev) || prev === 0x2e || isLeftNumericHyphen(text, start, context)) {
                 return false;
             }
         }
         if (end < text.length) {
             const next = text.charCodeAt(end);
-            if (isAsciiAlnum(next) || next === 0x2e || next === 0x2d) {
+            const trailingDotContinuesToken =
+                next === 0x2e && end + 1 < text.length && isAsciiAlnum(text.charCodeAt(end + 1));
+            if (isAsciiAlnum(next) || trailingDotContinuesToken || isRightNumericHyphen(text, end, context)) {
                 return false;
             }
         }
@@ -699,7 +849,9 @@ export class IPAddressRecognizer implements IPIIRecognizer {
         }
         if (end < text.length) {
             const next = text.charCodeAt(end);
-            if (isAsciiAlnum(next) || next === 0x2e) {
+            const trailingDotContinuesToken =
+                next === 0x2e && end + 1 < text.length && isAsciiAlnum(text.charCodeAt(end + 1));
+            if (isAsciiAlnum(next) || trailingDotContinuesToken) {
                 return false;
             }
         }
@@ -722,14 +874,14 @@ export class USPassportRecognizer implements IPIIRecognizer {
     private static readonly PASSPORT_REGEX = /[A-Z]\d{8}|\d{9}/g;
     private static readonly BASE_SCORE = 0.30; // Strict context-gated base score (0.85 with passport context)
 
-    public Detect(normalizedText: string): PIIRawCandidate[] {
+    public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
         USPassportRecognizer.PASSPORT_REGEX.lastIndex = 0;
         let match = USPassportRecognizer.PASSPORT_REGEX.exec(normalizedText);
         while (match !== null) {
             const start = match.index;
             const end = start + match[0].length;
-            if (hasCleanTokenBoundaries(normalizedText, start, end, true)) {
+            if (hasCleanTokenBoundaries(normalizedText, start, end, true, context)) {
                 candidates.push(makeCandidate(this, start, end, USPassportRecognizer.BASE_SCORE, false));
             }
             match = USPassportRecognizer.PASSPORT_REGEX.exec(normalizedText);
@@ -753,177 +905,17 @@ export class USDriverLicenseRecognizer implements IPIIRecognizer {
     private static readonly DL_REGEX = /[A-Z]{1,2}\d{6,12}|\d{7,9}/g;
     private static readonly BASE_SCORE = 0.30; // Strict context-gated base score (0.82 with DL/DMV context)
 
-    public Detect(normalizedText: string): PIIRawCandidate[] {
+    public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
         USDriverLicenseRecognizer.DL_REGEX.lastIndex = 0;
         let match = USDriverLicenseRecognizer.DL_REGEX.exec(normalizedText);
         while (match !== null) {
             const start = match.index;
             const end = start + match[0].length;
-            if (hasCleanTokenBoundaries(normalizedText, start, end, true)) {
+            if (hasCleanTokenBoundaries(normalizedText, start, end, true, context)) {
                 candidates.push(makeCandidate(this, start, end, USDriverLicenseRecognizer.BASE_SCORE, false));
             }
             match = USDriverLicenseRecognizer.DL_REGEX.exec(normalizedText);
-        }
-        return candidates;
-    }
-}
-
-/** 13. Known API Key / Secret Token linear-time recognizer (aligned with `@memberjunction/diagnostics`). */
-export class APIKeyRecognizer implements IPIIRecognizer {
-    public readonly Name = 'APIKeyRecognizer';
-    public readonly EntityType: PIIEntityType = 'API_KEY';
-    public readonly Priority = 94;
-    public readonly PositiveContextWords: readonly string[] = ['api', 'apikey', 'key', 'secret', 'token', 'credential'];
-    public readonly NegativeContextWords: readonly string[] = [];
-    public readonly ContextBoostDelta = 0.03;
-    public readonly NegativeContextPenalty = 0;
-
-    private static readonly KNOWN_API_KEY_REGEX =
-        /\b(?:sk-proj-[A-Za-z0-9_-]{12,}|sk-ant-[A-Za-z0-9_-]{12,}|sk-[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|ASIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}|mj_sk_[A-Za-z0-9_-]{12,})\b/g;
-    private static readonly BASE_SCORE = 0.96; // High-entropy known vendor key prefix
-
-    public Detect(normalizedText: string): PIIRawCandidate[] {
-        const candidates: PIIRawCandidate[] = [];
-        APIKeyRecognizer.KNOWN_API_KEY_REGEX.lastIndex = 0;
-        let match = APIKeyRecognizer.KNOWN_API_KEY_REGEX.exec(normalizedText);
-        while (match !== null) {
-            candidates.push(makeCandidate(this, match.index, match.index + match[0].length, APIKeyRecognizer.BASE_SCORE, false));
-            match = APIKeyRecognizer.KNOWN_API_KEY_REGEX.exec(normalizedText);
-        }
-        return candidates;
-    }
-}
-
-/** 14. Linear-time 3-part JWT (`eyJ...`) scanner. */
-export class JWTRecognizer implements IPIIRecognizer {
-    public readonly Name = 'JWTRecognizer';
-    public readonly EntityType: PIIEntityType = 'JWT';
-    public readonly Priority = 95;
-    public readonly PositiveContextWords: readonly string[] = ['jwt', 'token', 'bearer', 'authorization', 'id_token', 'access_token'];
-    public readonly NegativeContextWords: readonly string[] = [];
-    public readonly ContextBoostDelta = 0.03;
-    public readonly NegativeContextPenalty = 0;
-
-    private static readonly JWT_CANDIDATE_REGEX = /[A-Za-z0-9_.-]{32,}/g;
-    private static readonly BASE_SCORE = 0.96; // Structural 3-part base64url JSON token
-
-    public Detect(normalizedText: string): PIIRawCandidate[] {
-        if (!normalizedText.includes('eyJ')) {
-            return [];
-        }
-        const candidates: PIIRawCandidate[] = [];
-        JWTRecognizer.JWT_CANDIDATE_REGEX.lastIndex = 0;
-        let match = JWTRecognizer.JWT_CANDIDATE_REGEX.exec(normalizedText);
-        while (match !== null) {
-            if (match[0].includes('.eyJ')) {
-                this.extractJwtsFromToken(match[0], match.index, candidates);
-            }
-            match = JWTRecognizer.JWT_CANDIDATE_REGEX.exec(normalizedText);
-        }
-        return candidates;
-    }
-
-    private extractJwtsFromToken(token: string, tokenOffset: number, out: PIIRawCandidate[]): void {
-        const segments = token.split('.');
-        const segmentOffsets: number[] = [];
-        let cursor = 0;
-        for (const seg of segments) {
-            segmentOffsets.push(cursor);
-            cursor += seg.length + 1;
-        }
-
-        let i = 0;
-        while (i + 2 < segments.length) {
-            const headerStart = this.findHeaderStart(segments[i]);
-            const isValid =
-                headerStart >= 0 &&
-                segments[i + 1].startsWith('eyJ') &&
-                segments[i + 1].length >= MIN_JWT_SEGMENT_LENGTH &&
-                segments[i + 2].length >= MIN_JWT_SIGNATURE_LENGTH;
-
-            if (isValid) {
-                const start = tokenOffset + segmentOffsets[i] + headerStart;
-                const end = tokenOffset + segmentOffsets[i + 2] + segments[i + 2].length;
-                out.push(makeCandidate(this, start, end, JWTRecognizer.BASE_SCORE, false));
-                i += 3;
-            } else {
-                i++;
-            }
-        }
-    }
-
-    private findHeaderStart(segment: string): number {
-        let idx = segment.indexOf('eyJ');
-        while (idx >= 0) {
-            if ((idx === 0 || segment[idx - 1] === '-') && segment.length - idx >= MIN_JWT_SEGMENT_LENGTH) {
-                return idx;
-            }
-            idx = segment.indexOf('eyJ', idx + 1);
-        }
-        return -1;
-    }
-}
-
-/** 15. HTTP Bearer Token linear-time recognizer. */
-export class BearerTokenRecognizer implements IPIIRecognizer {
-    public readonly Name = 'BearerTokenRecognizer';
-    public readonly EntityType: PIIEntityType = 'BEARER_TOKEN';
-    public readonly Priority = 92;
-    public readonly PositiveContextWords: readonly string[] = ['authorization', 'header', 'bearer', 'token', 'oauth'];
-    public readonly NegativeContextWords: readonly string[] = [];
-    public readonly ContextBoostDelta = 0.03;
-    public readonly NegativeContextPenalty = 0;
-
-    private static readonly BEARER_REGEX = /\b(Bearer[ \t]+)([A-Za-z0-9._~+/=-]{8,})/gi;
-    private static readonly BASE_SCORE = 0.96; // Explicit HTTP Bearer credential scheme
-
-    public Detect(normalizedText: string): PIIRawCandidate[] {
-        const candidates: PIIRawCandidate[] = [];
-        BearerTokenRecognizer.BEARER_REGEX.lastIndex = 0;
-        let match = BearerTokenRecognizer.BEARER_REGEX.exec(normalizedText);
-        while (match !== null) {
-            const tokenStart = match.index + match[1].length;
-            const tokenEnd = tokenStart + match[2].length;
-            candidates.push(makeCandidate(this, tokenStart, tokenEnd, BearerTokenRecognizer.BASE_SCORE, false));
-            match = BearerTokenRecognizer.BEARER_REGEX.exec(normalizedText);
-        }
-        return candidates;
-    }
-}
-
-/** 16. PEM Private Key index-loop recognizer (supersedes embedded immune spans). */
-export class PEMPrivateKeyRecognizer implements IPIIRecognizer {
-    public readonly Name = 'PEMPrivateKeyRecognizer';
-    public readonly EntityType: PIIEntityType = 'PEM_PRIVATE_KEY';
-    public readonly Priority = 100;
-    public readonly PositiveContextWords: readonly string[] = ['private', 'key', 'pem', 'rsa', 'ec', 'pkcs'];
-    public readonly NegativeContextWords: readonly string[] = [];
-    public readonly ContextBoostDelta = 0.01;
-    public readonly NegativeContextPenalty = 0;
-    public readonly SupersedesImmunity = true;
-
-    private static readonly PEM_BEGIN_REGEX = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/g;
-    private static readonly PEM_END_REGEX = /-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
-    private static readonly BASE_SCORE = 0.99; // Unambiguous cryptographic private key envelope
-
-    public Detect(normalizedText: string): PIIRawCandidate[] {
-        if (!normalizedText.includes('PRIVATE KEY-----')) {
-            return [];
-        }
-        const candidates: PIIRawCandidate[] = [];
-        PEMPrivateKeyRecognizer.PEM_BEGIN_REGEX.lastIndex = 0;
-        let begin = PEMPrivateKeyRecognizer.PEM_BEGIN_REGEX.exec(normalizedText);
-        while (begin !== null) {
-            PEMPrivateKeyRecognizer.PEM_END_REGEX.lastIndex = begin.index + begin[0].length;
-            const end = PEMPrivateKeyRecognizer.PEM_END_REGEX.exec(normalizedText);
-            if (end === null) {
-                break; // No END after this BEGIN means no later BEGIN has one either -> strict O(n)
-            }
-            const blockEnd = end.index + end[0].length;
-            candidates.push(makeCandidate(this, begin.index, blockEnd, PEMPrivateKeyRecognizer.BASE_SCORE, false));
-            PEMPrivateKeyRecognizer.PEM_BEGIN_REGEX.lastIndex = blockEnd;
-            begin = PEMPrivateKeyRecognizer.PEM_BEGIN_REGEX.exec(normalizedText);
         }
         return candidates;
     }

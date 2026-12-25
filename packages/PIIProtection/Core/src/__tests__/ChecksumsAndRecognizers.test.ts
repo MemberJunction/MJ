@@ -150,12 +150,110 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
         expect(withContext.Spans[0].EntityType).toBe('US_SSN');
         expect(withContext.Spans[0].Score).toBeGreaterThanOrEqual(0.85);
 
-        // Negative context (`order`, `invoice`, `ticket`, `zip`, `commit`, `build`, `port`) penalizes formatted SSN when no positive cue
-        const negContext = engine.DetectSync('Invoice order ticket 123-45-6789 build port');
-        expect(negContext.HasPII).toBe(false);
+        // Formatted SSA-valid SSN stays detected in invoice/order/ticket contexts and above HighConfidenceFloor (F-9)
+        for (const text of [
+            'Invoice for Jane Doe, 123-45-6789',
+            'Order 123-45-6789 confirmed',
+            'Ticket 123-45-6789 closed',
+        ]) {
+            const formattedNeg = engine.DetectSync(text);
+            expect(formattedNeg.HasPII).toBe(true);
+            expect(formattedNeg.Spans[0].EntityType).toBe('US_SSN');
+            expect(formattedNeg.Spans[0].Score).toBeGreaterThanOrEqual(0.85);
+        }
+
+        // Bare 9-digit candidates STILL receive the full negative penalty in invoice/order/ticket contexts
+        for (const text of [
+            'Invoice 123456789 total',
+            'Order 123456789 confirmed',
+            'Ticket 123456789 closed',
+        ]) {
+            const bareNeg = engine.DetectSync(text);
+            expect(bareNeg.HasPII).toBe(false);
+        }
 
         // Context-gated passport and driver license do not fire without context
         expect(engine.DetectSync('Code A12345678 and batch D9876543').HasPII).toBe(false);
+    });
+
+    it('detects NANP, E.164, IPv4, and IPv6 at the end of a sentence while rejecting numeric continuations (F-1)', () => {
+        expect(engine.RedactSync('Call me at 703-555-0199.').RedactedText).toBe('Call me at [REDACTED_PHONE_NUMBER].');
+        expect(engine.RedactSync('Call (703) 555-0199. Thanks!').RedactedText).toBe(
+            'Call [REDACTED_PHONE_NUMBER]. Thanks!'
+        );
+        expect(engine.RedactSync('Phone +442071838750.').RedactedText).toBe('Phone [REDACTED_PHONE_NUMBER].');
+        expect(engine.RedactSync('Client IP was 8.8.8.8.').RedactedText).toBe('Client IP was [REDACTED_IP_ADDRESS].');
+        expect(engine.RedactSync('Client IP was 2001:db8::8a2e:370:7334.').RedactedText).toBe(
+            'Client IP was [REDACTED_IP_ADDRESS].'
+        );
+
+        // Trailing dot followed by alphanumeric continues a version/compound token and must remain ignored
+        expect(engine.DetectSync('Version 1.2.3.4.5 and code 703.555.0199.1').HasPII).toBe(false);
+    });
+
+    it('detects payment cards followed by expiry, CVV, adjacent cards, or preceded by non-card groups (F-2)', () => {
+        const expiry = engine.RedactSync('Visa card 4111 1111 1111 1111 12/27');
+        expect(expiry.RedactedText).toBe('Visa card [REDACTED_CREDIT_CARD] 12/27');
+        expect(expiry.RedactionCount).toBe(1);
+
+        const cvv = engine.RedactSync('card 4111111111111111 123');
+        expect(cvv.RedactedText).toBe('card [REDACTED_CREDIT_CARD] 123');
+        expect(cvv.RedactionCount).toBe(1);
+
+        // Even when a trailing 3-digit CVV happens to make a 19-digit Luhn-valid prefix, stop at the 16-digit PAN
+        const luhnCvv = engine.RedactSync('card 4111111111111111 128');
+        expect(luhnCvv.RedactedText).toBe('card [REDACTED_CREDIT_CARD] 128');
+
+        const adjacent = engine.RedactSync('cards 4111111111111111 5500000000000004');
+        expect(adjacent.RedactedText).toBe('cards [REDACTED_CREDIT_CARD] [REDACTED_CREDIT_CARD]');
+        expect(adjacent.RedactionCount).toBe(2);
+
+        const adjacentSpaced = engine.RedactSync('cards 4111 1111 1111 1111 5500 0000 0000 0004');
+        expect(adjacentSpaced.RedactedText).toBe('cards [REDACTED_CREDIT_CARD] [REDACTED_CREDIT_CARD]');
+        expect(adjacentSpaced.RedactionCount).toBe(2);
+
+        // Leading 4-digit non-card group causes run > 19 digits; resuming at the next group catches the card
+        const preceded = engine.RedactSync('Ref 1234 4111 1111 1111 1111');
+        expect(preceded.RedactedText).toBe('Ref 1234 [REDACTED_CREDIT_CARD]');
+    });
+
+    it('detects real emails whose domains start with CSS/metadata directive words while ignoring @directives (F-3)', () => {
+        const realEmails = [
+            'bob@mediacorp.com',
+            'bob@pagerduty.com',
+            'bob@important.com',
+            'bob@layer3.com',
+            'bob@supports.org',
+            'bob@media.com',
+            'bob@page.io',
+        ];
+        for (const email of realEmails) {
+            const res = engine.RedactSync(`Contact ${email} today`);
+            expect(res.RedactedText, `Failed to redact ${email}`).toBe('Contact [REDACTED_EMAIL_ADDRESS] today');
+        }
+
+        // Standalone CSS & MJ metadata directives remain unredacted
+        expect(
+            engine.DetectSync('@lookup:MJ: Entities.Name=Users @media (min-width: 1px) @import "a.css" @layer base').HasPII
+        ).toBe(false);
+    });
+
+    it('is strictly idempotent across multi-value inputs, hash markers, and lowercase CUSTOM labels (F-12)', () => {
+        for (const mode of ['redact', 'hash', 'pseudonymize'] as const) {
+            const pass1 = engine.RedactSync('123-45-6789 and 234567891', { Mode: mode });
+            expect(pass1.RedactionCount).toBe(1);
+            expect(pass1.RedactedText).toContain('234567891');
+
+            const pass2 = engine.RedactSync(pass1.RedactedText, { Mode: mode });
+            expect(pass2.RedactedText).toBe(pass1.RedactedText);
+            expect(pass2.RedactionCount).toBe(0);
+        }
+
+        // Lowercase CUSTOM marker label containing 'ssn' must not act as positive context for an adjacent bare number
+        const customMarkerText = '[REDACTED_CUSTOM:patient_ssn_field] and 234567891';
+        const customPass = engine.RedactSync(customMarkerText);
+        expect(customPass.RedactedText).toBe(customMarkerText);
+        expect(customPass.RedactionCount).toBe(0);
     });
 
     it('ignores @lookup/@media/@import, semver, ISO dates, and loopback IPs by default', () => {
@@ -211,5 +309,62 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
         expect(resolved).toHaveLength(2);
         expect(resolved[0]).toMatchObject({ Start: 0, End: 10, EntityType: 'PERSON', Score: 0.90 });
         expect(resolved[1]).toMatchObject({ Start: 12, End: 25, EntityType: 'JWT' });
+    });
+
+    it('prevents overlapping output spans when same-type merging crosses another span (F-8)', () => {
+        // Exact F-8 repro: PERSON[0,8) outranks LOCATION[8,12), then PERSON[5,20) merges across LOCATION
+        const reproSpans: PIISpan[] = [
+            { Start: 0, End: 8, EntityType: 'PERSON', Score: 0.95, Priority: 60 },
+            { Start: 8, End: 12, EntityType: 'LOCATION', Score: 0.90, Priority: 60 },
+            { Start: 5, End: 20, EntityType: 'PERSON', Score: 0.80, Priority: 60 },
+        ];
+        const resolved = ResolveSpanConflicts(reproSpans, { ScoreThreshold: 0.70 });
+        expect(resolved).toEqual([{ Start: 0, End: 20, EntityType: 'PERSON', Score: 0.95, Priority: 60 }]);
+
+        // Reverse rank: LOCATION[8,12) outranks PERSON[0,8) -> merge blocked, strictly disjoint output
+        const reverseSpans: PIISpan[] = [
+            { Start: 8, End: 12, EntityType: 'LOCATION', Score: 0.98, Priority: 60 },
+            { Start: 0, End: 8, EntityType: 'PERSON', Score: 0.95, Priority: 60 },
+            { Start: 5, End: 20, EntityType: 'PERSON', Score: 0.80, Priority: 60 },
+        ];
+        const resolvedReverse = ResolveSpanConflicts(reverseSpans, { ScoreThreshold: 0.70 });
+        expect(resolvedReverse).toHaveLength(2);
+        expect(resolvedReverse[0]).toMatchObject({ Start: 0, End: 8, EntityType: 'PERSON' });
+        expect(resolvedReverse[1]).toMatchObject({ Start: 8, End: 12, EntityType: 'LOCATION' });
+    });
+
+    it('satisfies the strictly-disjoint output property across 400 randomized overlapping span sets (F-8)', () => {
+        const types = ['PERSON', 'LOCATION', 'ORGANIZATION', 'US_SSN', 'EMAIL_ADDRESS'] as const;
+        let state = 0x12345678;
+        const rand = (): number => {
+            state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+            return state / 4294967296;
+        };
+
+        for (let trial = 0; trial < 400; trial++) {
+            const count = 3 + Math.floor(rand() * 25);
+            const spans: PIISpan[] = [];
+            for (let i = 0; i < count; i++) {
+                const start = Math.floor(rand() * 40);
+                const end = start + 1 + Math.floor(rand() * 18);
+                spans.push({
+                    Start: start,
+                    End: end,
+                    EntityType: types[Math.floor(rand() * types.length)],
+                    Score: Number((0.65 + rand() * 0.35).toFixed(2)),
+                    Priority: 50 + Math.floor(rand() * 4) * 10,
+                });
+            }
+
+            const resolved = ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 });
+            for (let i = 1; i < resolved.length; i++) {
+                const prev = resolved[i - 1];
+                const curr = resolved[i];
+                expect(prev.End).toBeLessThanOrEqual(curr.Start);
+                if (prev.End === curr.Start) {
+                    expect(prev.EntityType).not.toBe(curr.EntityType);
+                }
+            }
+        }
     });
 });

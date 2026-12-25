@@ -126,4 +126,18 @@ describe('PIIStreamingRehydrator', () => {
         });
         expect(restored).toBe('Name: Jane Doe, SSN: [[PII:US_SSN_1]]');
     });
+
+    it('does not rehydrate tokens from an expired PIIVault during streaming (F-14)', () => {
+        const expiredVault = new PIIVault({ CreatedAt: 1_000, ExpiresAt: 2_000 });
+        const token = expiredVault.GetOrCreateToken('US_SSN', '123-45-6789');
+        expect(expiredVault.IsExpired()).toBe(true);
+
+        const chunks = ['SSN: ', token.slice(0, 7), token.slice(7), ' end'];
+        expect(streamWithChunks(expiredVault, chunks, { UnknownTokenBehavior: 'KeepLiteral' })).toBe(
+            `SSN: ${token} end`
+        );
+        expect(streamWithChunks(expiredVault, chunks, { UnknownTokenBehavior: 'Redact' })).toBe(
+            'SSN: [REDACTED_UNKNOWN] end'
+        );
+    });
 });

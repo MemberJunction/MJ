@@ -15,7 +15,12 @@ import type {
     PIICandidateVerdict,
 } from '../decision/IPIIDecisionModel.js';
 import { BuildVerificationSnippet } from '../decision/LogprobScoring.js';
-import { BuildImmunityMask, type ImmuneInterval, OverlapsImmuneInterval } from '../normalizer/ImmunityMask.js';
+import {
+    BuildImmunityMask,
+    FindSyntheticMarkerIntervals,
+    type ImmuneInterval,
+    OverlapsImmuneInterval,
+} from '../normalizer/ImmunityMask.js';
 import { type NormalizedTextMapping, NormalizeWithOffsetMap } from '../normalizer/OffsetMappedNormalizer.js';
 import { GetProfileDefinition, IsSemanticEntityType } from '../profiles.js';
 import { CreateBuiltInRecognizers } from '../recognizers/BuiltInRecognizers.js';
@@ -176,8 +181,10 @@ export class PIIProtectionEngine {
     }
 
     /**
-     * Synchronous Stage-1 deterministic detection (`< 2 ms`, zero async overhead).
-     * Ideal for `.mjdiag` ring buffers and hot synchronous paths.
+     * Synchronous **Stage-1 only** deterministic detection (`< 2 ms`, zero async overhead).
+     * Never invokes a Stage-2 decision model (even for semantic/PHI profiles or `FailClosed` mode).
+     * Ideal for `.mjdiag` ring buffers and hot synchronous paths; use async {@link Detect} for Stage-2
+     * semantic/PHI detection and fail-closed enforcement.
      */
     public DetectSync(text: string, options?: PIIDetectOptions): PIIDetectResult {
         const policy = this.resolvePolicy(options);
@@ -186,7 +193,9 @@ export class PIIProtectionEngine {
     }
 
     /**
-     * Synchronous Stage-1 deterministic redaction (`< 2 ms`, zero async overhead).
+     * Synchronous **Stage-1 only** deterministic redaction (`< 2 ms`, zero async overhead).
+     * Never invokes a Stage-2 decision model; use async {@link Redact} when semantic/PHI detection
+     * or `FailClosed` Stage-2 enforcement is required.
      */
     public RedactSync(text: string, options?: PIIRedactOptions): PIIRedactResult {
         const detectResult = this.DetectSync(text, options);
@@ -218,15 +227,20 @@ export class PIIProtectionEngine {
 
         const verificationTickets = this.collectVerificationTickets(docs);
         const extractDocIndices = this.collectExtractDocIndices(docs);
-        const needsVerify = Boolean(this.stage2Model?.SupportsCandidateVerification && verificationTickets.length > 0);
-        const needsExtract = Boolean(this.stage2Model?.SupportsSpanExtraction && extractDocIndices.length > 0);
+        const verifyRequired = verificationTickets.length > 0;
+        const extractRequired = extractDocIndices.length > 0;
 
-        if (!needsVerify && !needsExtract) {
+        if (!verifyRequired && !extractRequired) {
             return docs.map((doc) => this.finalizeDetectResult(doc, false, false));
         }
 
         const primaryPolicy = docs[0].Policy;
-        const failureMode = this.resolveBatchFailureMode(docs);
+        const failureMode = this.resolveBatchFailureMode(docs, verificationTickets, extractDocIndices);
+
+        const missingCapabilityReason = this.checkStage2Capabilities(verifyRequired, extractRequired);
+        if (missingCapabilityReason !== null) {
+            return this.handleStage2Failure(docs, failureMode, missingCapabilityReason);
+        }
 
         if (this.isCircuitOpen()) {
             return this.handleStage2Failure(
@@ -237,7 +251,14 @@ export class PIIProtectionEngine {
         }
 
         try {
-            await this.executeStage2Batch(docs, verificationTickets, extractDocIndices, needsVerify, needsExtract, primaryPolicy);
+            await this.executeStage2Batch(
+                docs,
+                verificationTickets,
+                extractDocIndices,
+                verifyRequired,
+                extractRequired,
+                primaryPolicy
+            );
             this.consecutiveStage2Failures = 0;
             this.circuitOpenUntilMs = 0;
             return docs.map((doc) => this.finalizeDetectResult(doc, true, false));
@@ -353,9 +374,11 @@ export class PIIProtectionEngine {
         const candidates: PIISpan[] = [];
 
         if (mapping.NormalizedText.length > 0) {
+            const markerIntervals = FindSyntheticMarkerIntervals(mapping.NormalizedText);
             const recognizerCtx: PIIRecognizerContext = {
                 IgnoreLoopbackAndPrivateIPs: policy.IgnoreLoopbackAndPrivateIPs,
                 EnabledEntityTypes: policy.EnabledSet,
+                NormalizedMapping: mapping,
             };
 
             for (const recognizer of this.recognizers) {
@@ -380,6 +403,7 @@ export class PIIProtectionEngine {
                             LookbehindChars: this.contextLookbehindChars,
                             LookaheadChars: this.contextLookaheadChars,
                             CallerContextWords: policy.ContextWords,
+                            ExcludedIntervals: markerIntervals,
                         }
                     );
                     const origRange = mapping.MapRangeToOriginal(raw.Start, raw.End);
@@ -468,8 +492,37 @@ export class PIIProtectionEngine {
         return indices;
     }
 
-    private resolveBatchFailureMode(docs: readonly Stage1DocState[]): PIIStage2FailureMode {
-        return docs.some((d) => d.Policy.Stage2FailureMode === 'FailClosed') ? 'FailClosed' : 'FallbackToStage1';
+    private resolveBatchFailureMode(
+        docs: readonly Stage1DocState[],
+        verificationTickets: readonly VerificationTicket[],
+        extractDocIndices: readonly number[]
+    ): PIIStage2FailureMode {
+        const activeDocIndices = new Set<number>(extractDocIndices);
+        for (const ticket of verificationTickets) {
+            activeDocIndices.add(ticket.DocIndex);
+        }
+        for (const idx of activeDocIndices) {
+            if (docs[idx].Policy.Stage2FailureMode === 'FailClosed') {
+                return 'FailClosed';
+            }
+        }
+        return 'FallbackToStage1';
+    }
+
+    private checkStage2Capabilities(verifyRequired: boolean, extractRequired: boolean): string | null {
+        const model = this.stage2Model;
+        if (!model) {
+            return 'No Stage-2 decision model is configured';
+        }
+        const canVerify = Boolean(model.SupportsCandidateVerification && typeof model.VerifyCandidates === 'function');
+        const canExtract = Boolean(model.SupportsSpanExtraction && typeof model.ExtractSpans === 'function');
+        if (verifyRequired && !canVerify) {
+            return `Stage-2 model '${model.Name}' does not support required candidate verification`;
+        }
+        if (extractRequired && !canExtract) {
+            return `Stage-2 model '${model.Name}' does not support required span extraction`;
+        }
+        return null;
     }
 
     private isCircuitOpen(): boolean {
@@ -499,71 +552,138 @@ export class PIIProtectionEngine {
         docs: Stage1DocState[],
         verificationTickets: readonly VerificationTicket[],
         extractDocIndices: readonly number[],
-        needsVerify: boolean,
-        needsExtract: boolean,
+        verifyRequired: boolean,
+        extractRequired: boolean,
         primaryPolicy: ResolvedDetectPolicy
     ): Promise<void> {
         const model = this.stage2Model;
         if (!model) {
-            return;
+            throw new Error('No Stage-2 decision model is configured');
         }
-        await this.withTimeoutAndSignal(primaryPolicy.Stage2TimeoutMs, primaryPolicy.Signal, async (signal) => {
-            const tasks: Array<Promise<void>> = [];
+        const { Verdicts, BatchSpans } = await this.withTimeoutAndSignal(
+            primaryPolicy.Stage2TimeoutMs,
+            primaryPolicy.Signal,
+            async (signal) => {
+                let verdicts: PIICandidateVerdict[] | undefined;
+                let batchSpans: PIISpan[][] | undefined;
+                const tasks: Array<Promise<void>> = [];
 
-            if (needsVerify && model.VerifyCandidates) {
-                tasks.push(
-                    model.VerifyCandidates(
-                        verificationTickets.map((t) => t.Request),
-                        signal
-                    ).then((verdicts) => {
-                        this.applyVerificationVerdicts(docs, verificationTickets, verdicts);
-                    })
-                );
+                if (verifyRequired) {
+                    tasks.push(
+                        model.VerifyCandidates!(
+                            verificationTickets.map((t) => t.Request),
+                            signal
+                        ).then((result) => {
+                            verdicts = result;
+                        })
+                    );
+                }
+
+                if (extractRequired) {
+                    const requestedTexts = extractDocIndices.map((idx) => docs[idx].OriginalText);
+                    const unionEntityTypes = Array.from(
+                        new Set(extractDocIndices.flatMap((idx) => docs[idx].Policy.EntityTypes))
+                    );
+                    const unionAllowList = Array.from(
+                        new Set(extractDocIndices.flatMap((idx) => docs[idx].Policy.AllowList))
+                    );
+                    const unionContextWords = Array.from(
+                        new Set(extractDocIndices.flatMap((idx) => docs[idx].Policy.ContextWords))
+                    );
+
+                    tasks.push(
+                        model.ExtractSpans!(
+                            {
+                                Texts: requestedTexts,
+                                EntityTypes: unionEntityTypes,
+                                Language: primaryPolicy.Language,
+                                AllowList: unionAllowList,
+                                ContextWords: unionContextWords,
+                                ScoreThreshold: primaryPolicy.ScoreThreshold,
+                            },
+                            signal
+                        ).then((result) => {
+                            batchSpans = result;
+                        })
+                    );
+                }
+
+                await Promise.all(tasks);
+                return { Verdicts: verdicts, BatchSpans: batchSpans };
             }
+        );
 
-            if (needsExtract && model.ExtractSpans) {
-                const requestedTexts = extractDocIndices.map((idx) => docs[idx].OriginalText);
-                const unionEntityTypes = Array.from(
-                    new Set(extractDocIndices.flatMap((idx) => docs[idx].Policy.EntityTypes))
-                );
-                const unionAllowList = Array.from(
-                    new Set(extractDocIndices.flatMap((idx) => docs[idx].Policy.AllowList))
-                );
-                const unionContextWords = Array.from(
-                    new Set(extractDocIndices.flatMap((idx) => docs[idx].Policy.ContextWords))
-                );
+        // Validate ALL Stage-2 responses atomically before mutating any Stage-1 document candidates.
+        const validatedVerdictMap = verifyRequired
+            ? this.validateVerificationVerdicts(verificationTickets, Verdicts)
+            : null;
+        if (extractRequired) {
+            this.validateExtractedBatchSpans(extractDocIndices, BatchSpans);
+        }
 
-                tasks.push(
-                    model.ExtractSpans(
-                        {
-                            Texts: requestedTexts,
-                            EntityTypes: unionEntityTypes,
-                            Language: primaryPolicy.Language,
-                            AllowList: unionAllowList,
-                            ContextWords: unionContextWords,
-                            ScoreThreshold: primaryPolicy.ScoreThreshold,
-                        },
-                        signal
-                    ).then((batchSpans) => {
-                        this.mergeExtractedSpans(docs, extractDocIndices, batchSpans, model.Name);
-                    })
-                );
+        if (validatedVerdictMap) {
+            this.applyVerificationVerdicts(docs, verificationTickets, validatedVerdictMap);
+        }
+        if (extractRequired && BatchSpans) {
+            this.mergeExtractedSpans(docs, extractDocIndices, BatchSpans, model.Name);
+        }
+    }
+
+    private validateVerificationVerdicts(
+        tickets: readonly VerificationTicket[],
+        verdicts: readonly PIICandidateVerdict[] | undefined
+    ): Map<number, PIICandidateVerdict> {
+        if (!Array.isArray(verdicts)) {
+            throw new Error('Stage-2 VerifyCandidates returned a non-array response');
+        }
+        const byIndex = new Map<number, PIICandidateVerdict>();
+        for (const verdict of verdicts) {
+            if (
+                verdict &&
+                typeof verdict.CandidateIndex === 'number' &&
+                typeof verdict.IsPII === 'boolean' &&
+                Number.isFinite(verdict.Confidence)
+            ) {
+                byIndex.set(verdict.CandidateIndex, verdict);
             }
+        }
 
-            await Promise.all(tasks);
-        });
+        const missingIndices: number[] = [];
+        for (const ticket of tickets) {
+            if (!byIndex.has(ticket.Request.CandidateIndex)) {
+                missingIndices.push(ticket.Request.CandidateIndex);
+            }
+        }
+        if (missingIndices.length > 0) {
+            throw new Error(
+                `Stage-2 VerifyCandidates response is missing verdict(s) for candidate index(es): ${missingIndices.join(', ')}`
+            );
+        }
+        return byIndex;
+    }
+
+    private validateExtractedBatchSpans(
+        extractDocIndices: readonly number[],
+        batchSpans: readonly (readonly PIISpan[])[] | undefined
+    ): void {
+        if (!Array.isArray(batchSpans) || batchSpans.length !== extractDocIndices.length) {
+            const actualLen = Array.isArray(batchSpans) ? String(batchSpans.length) : 'non-array';
+            throw new Error(
+                `Stage-2 ExtractSpans returned ${actualLen} result(s) for ${extractDocIndices.length} requested text(s)`
+            );
+        }
+        for (let i = 0; i < batchSpans.length; i++) {
+            if (!Array.isArray(batchSpans[i])) {
+                throw new Error(`Stage-2 ExtractSpans returned non-array span list at batch index ${i}`);
+            }
+        }
     }
 
     private applyVerificationVerdicts(
         docs: Stage1DocState[],
         tickets: readonly VerificationTicket[],
-        verdicts: readonly PIICandidateVerdict[]
+        byIndex: ReadonlyMap<number, PIICandidateVerdict>
     ): void {
-        const byIndex = new Map<number, PIICandidateVerdict>();
-        for (const verdict of verdicts) {
-            byIndex.set(verdict.CandidateIndex, verdict);
-        }
-
         for (const ticket of tickets) {
             const verdict = byIndex.get(ticket.Request.CandidateIndex);
             if (!verdict) {
@@ -599,7 +719,7 @@ export class PIIProtectionEngine {
     ): void {
         for (let i = 0; i < extractDocIndices.length; i++) {
             const doc = docs[extractDocIndices[i]];
-            const extracted = batchSpans[i] ?? [];
+            const extracted = batchSpans[i];
             const origImmunity = BuildImmunityMask(doc.OriginalText, doc.Policy.AllowList);
 
             for (const span of extracted) {
@@ -762,7 +882,13 @@ export class PIIProtectionEngine {
 
         let out = '';
         let cursor = 0;
+        const appliedSpans: PIISpan[] = [];
+        const appliedCounts: Partial<Record<PIIEntityType, number>> = {};
         for (const span of detectResult.Spans) {
+            // Defense-in-depth monotonic cursor guard so overlapping/out-of-range spans never leak covered text.
+            if (span.Start < cursor || span.End > text.length || span.End <= span.Start) {
+                continue;
+            }
             const config = options?.EntityOperators?.[span.EntityType] ?? defaultConfig;
             const operator = this.operatorRegistry.Resolve(config.Type);
             const originalValue = text.slice(span.Start, span.End);
@@ -774,15 +900,17 @@ export class PIIProtectionEngine {
                 Vault: vault,
             });
             out += text.slice(cursor, span.Start) + replacement;
-            cursor = span.End;
+            cursor = Math.max(cursor, span.End);
+            appliedSpans.push(span);
+            appliedCounts[span.EntityType] = (appliedCounts[span.EntityType] ?? 0) + 1;
         }
         out += text.slice(cursor);
 
         return {
             RedactedText: out,
-            Spans: detectResult.Spans,
-            RedactionCount: detectResult.Spans.length,
-            EntityCounts: detectResult.EntityCounts,
+            Spans: appliedSpans,
+            RedactionCount: appliedSpans.length,
+            EntityCounts: appliedCounts,
             Vault: vault,
             Stage2Used: detectResult.Stage2Used,
             Stage2Degraded: detectResult.Stage2Degraded,

@@ -104,6 +104,48 @@ describe('Pure-TS SHA-256, Operators, PIIVault & Custom Plugin Operators', () =>
         expect(storage.Size).toBe(0);
     });
 
+    it('preserves exact case for credential and CUSTOM vault keys while folding natural-language types (F-13)', () => {
+        const vault = new PIIVault();
+
+        const apiKeyA = vault.GetOrCreateToken('API_KEY', 'sk-AbC1234567890123456');
+        const apiKeyB = vault.GetOrCreateToken('API_KEY', 'sk-aBc1234567890123456');
+        expect(apiKeyA).not.toBe(apiKeyB);
+        expect(vault.Rehydrate(`${apiKeyA} ${apiKeyB}`).Text).toBe('sk-AbC1234567890123456 sk-aBc1234567890123456');
+
+        const bearerA = vault.GetOrCreateToken('BEARER_TOKEN', 'AbCdEfGh1234');
+        const bearerB = vault.GetOrCreateToken('BEARER_TOKEN', 'aBcDeFgH1234');
+        expect(bearerA).not.toBe(bearerB);
+        expect(vault.Rehydrate(`${bearerA}|${bearerB}`).Text).toBe('AbCdEfGh1234|aBcDeFgH1234');
+
+        const customA = vault.GetOrCreateToken('CUSTOM:FORCED_REDACTION', 'SecretCaseA');
+        const customB = vault.GetOrCreateToken('CUSTOM:FORCED_REDACTION', 'secretcasea');
+        expect(customA).not.toBe(customB);
+        expect(vault.Rehydrate(`${customA}|${customB}`).Text).toBe('SecretCaseA|secretcasea');
+
+        // Natural-language types like PERSON still fold case/whitespace for coreference
+        const personA = vault.GetOrCreateToken('PERSON', 'Jane Doe');
+        const personB = vault.GetOrCreateToken('PERSON', '  jane   doe ');
+        expect(personA).toBe(personB);
+    });
+
+    it('treats tokens as unresolved in ResolveToken and Rehydrate once the vault has expired (F-14)', () => {
+        const expiredVault = new PIIVault({ CreatedAt: 1_000, ExpiresAt: 2_000 });
+        const token = expiredVault.GetOrCreateToken('US_SSN', '123-45-6789');
+
+        expect(expiredVault.IsExpired()).toBe(true);
+        expect(expiredVault.ResolveToken(token)).toBeUndefined();
+
+        const keepLiteral = expiredVault.Rehydrate(`SSN ${token}`);
+        expect(keepLiteral.Text).toBe(`SSN ${token}`);
+        expect(keepLiteral.TokensRestoredCount).toBe(0);
+        expect(keepLiteral.UnresolvedTokens).toEqual([token]);
+
+        const redactUnknown = expiredVault.Rehydrate(`SSN ${token}`, { UnknownTokenBehavior: 'Redact' });
+        expect(redactUnknown.Text).toBe('SSN [REDACTED_UNKNOWN]');
+        expect(redactUnknown.TokensRestoredCount).toBe(0);
+        expect(redactUnknown.UnresolvedTokens).toEqual([token]);
+    });
+
     it('supports custom redaction operator plugins dynamically across RedactSync, Redact, and ScrubStructured', async () => {
         const syntheticOperator: IPIIRedactionOperator = {
             Name: 'synthetic_token',

@@ -134,4 +134,97 @@ describe('ScrubStructuredPayload', () => {
         expect(result.ScrubbedData.secondaryContact).toBe('[[PII:PERSON_2]]');
         expect(result.ScrubbedData.nested.backup).toBe('[[PII:PERSON_2]]');
     });
+
+    it('unconditionally redacts numeric, bigint, boolean, Date, and whole object/array ForceRedactPaths (F-6)', async () => {
+        const extractSpy = vi.fn(async (req: { Texts: readonly string[] }) => req.Texts.map(() => []));
+        const mockModel: IPIIDecisionModel = {
+            Name: 'SkipForcedSubtreeMock',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: extractSpy,
+        };
+        const engine = new PIIProtectionEngine({ Stage2Model: mockModel });
+
+        // 1. Numeric, bigint, boolean, Date, and null leaves under ForceRedactPaths
+        const numericPayload = {
+            applicant: {
+                ssn: 123456789,
+                accountBigInt: 9007199254740993n,
+                flagged: true,
+                birthDate: new Date('1988-04-12T00:00:00Z'),
+                optionalEmpty: null as string | null,
+            },
+        };
+        const numRes = await engine.ScrubStructured(numericPayload, {
+            ForceRedactPaths: [
+                'applicant.ssn',
+                'applicant.accountBigInt',
+                'applicant.flagged',
+                'applicant.birthDate',
+                'applicant.optionalEmpty',
+            ],
+        });
+        expect(numRes.ScrubbedData.applicant.ssn).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
+        expect(numRes.ScrubbedData.applicant.accountBigInt).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
+        expect(numRes.ScrubbedData.applicant.flagged).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
+        expect(numRes.ScrubbedData.applicant.birthDate).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
+        expect(numRes.ScrubbedData.applicant.optionalEmpty).toBeNull();
+        expect(numRes.RedactionCount).toBe(4);
+        expect(numRes.TouchedPaths).toContain('applicant.ssn');
+
+        // 2. Forcing an object path redacts the whole subtree AND skips its children in Pass 1
+        const subtreePayload = {
+            applicant: {
+                name: 'Jane Doe',
+                ssn: '123-45-6789',
+                nested: { secret: 42n },
+            },
+            publicNote: 'General memo',
+        };
+        const subtreeRes = await engine.ScrubStructured(subtreePayload, {
+            Profile: 'EnterpriseNER',
+            ForceRedactPaths: ['applicant'],
+        });
+        expect(subtreeRes.ScrubbedData.applicant).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
+        expect(subtreeRes.ScrubbedData.publicNote).toBe('General memo');
+        expect(subtreeRes.RedactionCount).toBe(1);
+        expect(subtreeRes.TouchedPaths).toEqual(['applicant']);
+        // Pass 1 skipped the forced subtree — only `publicNote` was sent to ExtractSpans!
+        expect(extractSpy).toHaveBeenCalledTimes(1);
+        expect(extractSpy.mock.calls[0][0].Texts).toEqual(['General memo']);
+    });
+
+    it('prevents dotted-key and bracket-key path collisions between flat keys and nested paths (F-10)', async () => {
+        const engine = new PIIProtectionEngine();
+
+        const dottedCollision = {
+            'a.b': 'mail jane@example.com',
+            a: { b: 'harmless' },
+        };
+        const redactRes = await engine.ScrubStructured(dottedCollision, { Mode: 'redact' });
+        expect(redactRes.ScrubbedData['a.b']).toBe('mail [REDACTED_EMAIL_ADDRESS]');
+        expect(redactRes.ScrubbedData.a.b).toBe('harmless');
+        expect(redactRes.RedactionCount).toBe(1);
+
+        // In pseudonymize mode, colliding display paths receive distinct tokens and never overwrite each other
+        const pseudoCollision = {
+            'a.b': 'jane@example.com',
+            a: { b: 'bob@example.com' },
+        };
+        const pseudoRes = await engine.ScrubStructured(pseudoCollision, { Mode: 'pseudonymize' });
+        expect(pseudoRes.ScrubbedData['a.b']).toBe('[[PII:EMAIL_ADDRESS_1]]');
+        expect(pseudoRes.ScrubbedData.a.b).toBe('[[PII:EMAIL_ADDRESS_2]]');
+        expect(engine.Rehydrate(pseudoRes.ScrubbedData['a.b'], pseudoRes.Vault!).Text).toBe('jane@example.com');
+        expect(engine.Rehydrate(pseudoRes.ScrubbedData.a.b, pseudoRes.Vault!).Text).toBe('bob@example.com');
+
+        // Bracket-key collision (`'a[0]'` vs `a: ['harmless']`)
+        const bracketCollision = {
+            'a[0]': 'mail jane@example.com',
+            a: ['harmless'],
+        };
+        const bracketRes = await engine.ScrubStructured(bracketCollision, { Mode: 'redact' });
+        expect(bracketRes.ScrubbedData['a[0]']).toBe('mail [REDACTED_EMAIL_ADDRESS]');
+        expect(bracketRes.ScrubbedData.a[0]).toBe('harmless');
+    });
 });

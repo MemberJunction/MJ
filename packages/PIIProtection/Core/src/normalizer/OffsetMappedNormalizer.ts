@@ -169,6 +169,145 @@ export function NormalizeWithOffsetMap(input: string): NormalizedTextMapping {
     };
 }
 
+/** Returns true if a UTF-16 code unit is a Unicode dash normalized to ASCII `-`. */
+export function IsUnicodeDashCodeUnit(code: number): boolean {
+    return (
+        (code >= CHAR_UNICODE_DASH_START && code <= CHAR_UNICODE_DASH_END) ||
+        code === CHAR_MINUS_SIGN ||
+        code === CHAR_FULLWIDTH_HYPHEN
+    );
+}
+
+/** Result of case-folding text while preserving exact UTF-16 back-mapping (safe for length-changing chars like `İ`). */
+export interface CaseFoldedTextMapping {
+    OriginalText: string;
+    FoldedText: string;
+    /** True when `FoldedText[i]` maps 1:1 to `OriginalText[i]` (pure-ASCII fast path). */
+    IsOneToOne: boolean;
+    /** Inclusive original UTF-16 start index for each code unit in `FoldedText` (null when `IsOneToOne`). */
+    OrigStartMap: Uint32Array | null;
+    /** Exclusive original UTF-16 end index for each code unit in `FoldedText` (null when `IsOneToOne`). */
+    OrigEndMap: Uint32Array | null;
+    /** Returns true when `[foldedStart, foldedEnd)` does not split a multi-unit folded code point. */
+    IsAlignedRange(foldedStart: number, foldedEnd: number): boolean;
+    /** Maps a `[foldedStart, foldedEnd)` range in `FoldedText` back to exact `[Start, End)` in `OriginalText`. */
+    MapRangeToOriginal(foldedStart: number, foldedEnd: number): TextOffsetRange;
+}
+
+function isPureAscii(input: string): boolean {
+    for (let i = 0; i < input.length; i++) {
+        if (input.charCodeAt(i) >= 0x80) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * Case-folds `input` (`toLowerCase()`) in `O(n)` time while preserving exact UTF-16 offsets back to
+ * `input`, avoiding offset drift from length-expanding characters such as Turkish dotted `İ` (`U+0130`).
+ */
+export function FoldCaseWithOffsetMap(input: string): CaseFoldedTextMapping {
+    if (input.length === 0 || isPureAscii(input)) {
+        const folded = input.toLowerCase();
+        return {
+            OriginalText: input,
+            FoldedText: folded,
+            IsOneToOne: true,
+            OrigStartMap: null,
+            OrigEndMap: null,
+            IsAlignedRange(): boolean {
+                return true;
+            },
+            MapRangeToOriginal(foldedStart: number, foldedEnd: number): TextOffsetRange {
+                const start = Math.max(0, Math.min(foldedStart, input.length));
+                const end = Math.max(start, Math.min(foldedEnd, input.length));
+                return { Start: start, End: end };
+            },
+        };
+    }
+
+    const parts: string[] = [];
+    const origStarts: number[] = [];
+    const origEnds: number[] = [];
+    let isOneToOne = true;
+
+    let i = 0;
+    while (i < input.length) {
+        const code = input.charCodeAt(i);
+        const isHighSurrogate = code >= 0xd800 && code <= 0xdbff && i + 1 < input.length;
+        const nextCode = isHighSurrogate ? input.charCodeAt(i + 1) : 0;
+        const step = isHighSurrogate && nextCode >= 0xdc00 && nextCode <= 0xdfff ? 2 : 1;
+        const slice = step === 1 ? input[i] : input.slice(i, i + 2);
+        const foldedSlice = slice.toLowerCase();
+        parts.push(foldedSlice);
+
+        if (foldedSlice.length !== step) {
+            isOneToOne = false;
+        }
+        for (let k = 0; k < foldedSlice.length; k++) {
+            origStarts.push(i);
+            origEnds.push(i + step);
+        }
+        i += step;
+    }
+
+    const foldedText = parts.join('');
+    if (isOneToOne && foldedText.length === input.length) {
+        return {
+            OriginalText: input,
+            FoldedText: foldedText,
+            IsOneToOne: true,
+            OrigStartMap: null,
+            OrigEndMap: null,
+            IsAlignedRange(): boolean {
+                return true;
+            },
+            MapRangeToOriginal(foldedStart: number, foldedEnd: number): TextOffsetRange {
+                const start = Math.max(0, Math.min(foldedStart, input.length));
+                const end = Math.max(start, Math.min(foldedEnd, input.length));
+                return { Start: start, End: end };
+            },
+        };
+    }
+
+    const foldedLen = foldedText.length;
+    const origStartMap = new Uint32Array(foldedLen);
+    const origEndMap = new Uint32Array(foldedLen);
+    for (let k = 0; k < foldedLen; k++) {
+        origStartMap[k] = origStarts[k];
+        origEndMap[k] = origEnds[k];
+    }
+
+    return {
+        OriginalText: input,
+        FoldedText: foldedText,
+        IsOneToOne: false,
+        OrigStartMap: origStartMap,
+        OrigEndMap: origEndMap,
+        IsAlignedRange(foldedStart: number, foldedEnd: number): boolean {
+            if (foldedStart < 0 || foldedEnd > foldedLen || foldedStart >= foldedEnd) {
+                return false;
+            }
+            const leftClean = foldedStart === 0 || origStartMap[foldedStart] !== origStartMap[foldedStart - 1];
+            const rightClean = foldedEnd === foldedLen || origStartMap[foldedEnd] !== origStartMap[foldedEnd - 1];
+            return leftClean && rightClean;
+        },
+        MapRangeToOriginal(foldedStart: number, foldedEnd: number): TextOffsetRange {
+            const clampedStart = Math.max(0, Math.min(foldedStart, foldedLen));
+            const clampedEnd = Math.max(clampedStart, Math.min(foldedEnd, foldedLen));
+            if (clampedStart >= clampedEnd) {
+                const pos = clampedStart < foldedLen ? origStartMap[clampedStart] : input.length;
+                return { Start: pos, End: pos };
+            }
+            return {
+                Start: origStartMap[clampedStart],
+                End: origEndMap[clampedEnd - 1],
+            };
+        },
+    };
+}
+
 /** Stateful wrapper class over `NormalizeWithOffsetMap` for object-oriented consumers. */
 export class OffsetMappedNormalizer {
     /** Normalizes text and returns an offset-mapped descriptor. */

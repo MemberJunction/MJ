@@ -11,6 +11,7 @@ export * from './normalizer/ImmunityMask.js';
 export * from './recognizers/IPIIRecognizer.js';
 export * from './recognizers/Checksums.js';
 export * from './recognizers/ContextBooster.js';
+export * from './recognizers/CredentialRecognizers.js';
 export * from './recognizers/BuiltInRecognizers.js';
 export * from './engine/SpanConflictResolver.js';
 export * from './decision/IPIIDecisionModel.js';

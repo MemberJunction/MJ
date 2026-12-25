@@ -75,6 +75,13 @@ describe('Stage-2 Decision Helpers (Skyfall Logprob Math, Sanitizer, Verbatim An
             { Text: 'Al', Type: 'PERSON' },
         ]);
     });
+
+    it('anchors case-folded verbatim matches accurately after length-expanding chars like İ (F-11)', () => {
+        const text = 'İİİİ met JANE DOE today';
+        const spans = AnchorVerbatimSpans(text, [{ EntityType: 'PERSON', Value: 'jane doe', Score: 0.92 }]);
+        expect(spans).toHaveLength(1);
+        expect(text.slice(spans[0].Start, spans[0].End)).toBe('JANE DOE');
+    });
 });
 
 describe('PIIProtectionEngine Stage-2 Orchestration & Safety Invariants', () => {
@@ -214,5 +221,156 @@ describe('PIIProtectionEngine Stage-2 Orchestration & Safety Invariants', () => 
             Signal: callerAc.signal,
         });
         expect(abortedDegraded.Stage2Degraded).toBe(true);
+    });
+
+    it('enforces FailClosed and FallbackToStage1 when Stage 2 is missing or lacks required capability (F-4)', async () => {
+        // 1. Missing Stage2Model altogether
+        const noModelEngine = new PIIProtectionEngine();
+        await expect(
+            noModelEngine.Redact('Patient Jane Doe has diabetes', { Profile: 'HIPAA_SafeHarbor' })
+        ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+
+        const noModelFallback = await noModelEngine.Redact('Patient Jane Doe has diabetes', {
+            Profile: 'EnterpriseNER',
+            Stage2FailureMode: 'FallbackToStage1',
+        });
+        expect(noModelFallback.Stage2Used).toBe(false);
+        expect(noModelFallback.Stage2Degraded).toBe(true);
+
+        // Sync APIs are explicitly Stage-1 only and never throw for missing Stage 2
+        const syncResult = noModelEngine.RedactSync('Patient SSN 123-45-6789', { Profile: 'HIPAA_SafeHarbor' });
+        expect(syncResult.RedactedText).toBe('Patient SSN [REDACTED_US_SSN]');
+        expect(syncResult.Stage2Used).toBe(false);
+
+        // 2. Verify-only model cannot satisfy HIPAA_SafeHarbor semantic extraction
+        const verifyOnlyModel: IPIIDecisionModel = {
+            Name: 'VerifyOnlyMock',
+            SupportsCandidateVerification: true,
+            SupportsSpanExtraction: false,
+            TrustTier: 'Local',
+            VerifyCandidates: vi.fn(async (cands) =>
+                cands.map((c) => ({ CandidateIndex: c.CandidateIndex, IsPII: true, Confidence: 0.9 }))
+            ),
+        };
+        const verifyOnlyEngine = new PIIProtectionEngine({ Stage2Model: verifyOnlyModel });
+        await expect(
+            verifyOnlyEngine.Redact('Patient Jane Doe has diabetes', { Profile: 'HIPAA_SafeHarbor' })
+        ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+
+        const verifyOnlyDegraded = await verifyOnlyEngine.Detect('Patient Jane Doe', {
+            Profile: 'EnterpriseNER',
+            Stage2FailureMode: 'FallbackToStage1',
+        });
+        expect(verifyOnlyDegraded.Stage2Degraded).toBe(true);
+
+        // 3. Extract-only model cannot satisfy ambiguous Stage-1 candidate verification
+        const extractOnlyModel: IPIIDecisionModel = {
+            Name: 'ExtractOnlyMock',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: vi.fn(async (req) => req.Texts.map(() => [])),
+        };
+        const extractOnlyEngine = new PIIProtectionEngine({ Stage2Model: extractOnlyModel });
+        await expect(
+            extractOnlyEngine.Detect('Member value 123456789 recorded', {
+                Profile: 'StructuredPII',
+                Stage2FailureMode: 'FailClosed',
+            })
+        ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+
+        const extractOnlyDegraded = await extractOnlyEngine.Detect('Member value 123456789 recorded', {
+            Profile: 'StructuredPII',
+            Stage2FailureMode: 'FallbackToStage1',
+        });
+        expect(extractOnlyDegraded.Stage2Degraded).toBe(true);
+
+        // 4. Capability flag true but method missing -> also fails closed / degrades
+        const brokenCapModel: IPIIDecisionModel = {
+            Name: 'BrokenCapMock',
+            SupportsCandidateVerification: true,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+        };
+        const brokenEngine = new PIIProtectionEngine({ Stage2Model: brokenCapModel });
+        await expect(
+            brokenEngine.Detect('Patient Jane Doe', { Profile: 'HIPAA_SafeHarbor' })
+        ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+    });
+
+    it('rejects incomplete ExtractSpans or missing VerifyCandidates responses under FailClosed & FallbackToStage1 (F-5)', async () => {
+        // 1. Short ExtractSpans response (`[]` for 1 requested text)
+        const shortExtractModel: IPIIDecisionModel = {
+            Name: 'ShortExtractMock',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: vi.fn(async () => []),
+        };
+        const shortExtractEngine = new PIIProtectionEngine({
+            Stage2Model: shortExtractModel,
+            Stage2CircuitBreakerThreshold: 2,
+        });
+        await expect(
+            shortExtractEngine.Redact('Patient Jane Doe', { Profile: 'HIPAA_SafeHarbor' })
+        ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+
+        const shortDegraded = await shortExtractEngine.Detect('Patient Jane Doe', {
+            Profile: 'EnterpriseNER',
+            Stage2FailureMode: 'FallbackToStage1',
+        });
+        expect(shortDegraded.Stage2Used).toBe(false);
+        expect(shortDegraded.Stage2Degraded).toBe(true);
+
+        // Circuit breaker is now open after the 2 invalid responses
+        await expect(
+            shortExtractEngine.Detect('Patient Jane Doe', { Profile: 'HIPAA_SafeHarbor' })
+        ).rejects.toThrow(/circuit breaker/i);
+
+        // 2. Missing CandidateIndex verdict in VerifyCandidates
+        const shortVerifyModel: IPIIDecisionModel = {
+            Name: 'ShortVerifyMock',
+            SupportsCandidateVerification: true,
+            SupportsSpanExtraction: false,
+            TrustTier: 'Local',
+            VerifyCandidates: vi.fn(async () => []),
+        };
+        const shortVerifyEngine = new PIIProtectionEngine({ Stage2Model: shortVerifyModel });
+        await expect(
+            shortVerifyEngine.Detect('Member value 123456789 recorded', {
+                Profile: 'StructuredPII',
+                Stage2FailureMode: 'FailClosed',
+            })
+        ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+
+        const shortVerifyDegraded = await shortVerifyEngine.Detect('Member value 123456789 recorded', {
+            Profile: 'StructuredPII',
+            Stage2FailureMode: 'FallbackToStage1',
+        });
+        expect(shortVerifyDegraded.Stage2Used).toBe(false);
+        expect(shortVerifyDegraded.Stage2Degraded).toBe(true);
+    });
+
+    it('never leaks covered text end-to-end when Stage 2 emits crossing PERSON/LOCATION spans (F-8)', async () => {
+        const crossingModel: IPIIDecisionModel = {
+            Name: 'CrossingSpansMock',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: vi.fn(async () => [
+                [
+                    { Start: 0, End: 8, EntityType: 'PERSON', Score: 0.95, Priority: 60 },
+                    { Start: 8, End: 12, EntityType: 'LOCATION', Score: 0.90, Priority: 60 },
+                    { Start: 5, End: 20, EntityType: 'PERSON', Score: 0.80, Priority: 60 },
+                ],
+            ]),
+        };
+
+        const engine = new PIIProtectionEngine({ Stage2Model: crossingModel });
+        const result = await engine.Redact('Jane DoeOslo Smith-J end', { Profile: 'EnterpriseNER' });
+        expect(result.RedactedText).toBe('[REDACTED_PERSON] end');
+        expect(result.RedactedText).not.toContain('Smith-J');
+        expect(result.RedactedText).not.toContain('Jane');
+        expect(result.RedactedText).not.toContain('Oslo');
     });
 });

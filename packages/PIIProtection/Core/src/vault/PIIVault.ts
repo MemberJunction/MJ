@@ -28,6 +28,14 @@ const DIGIT_COREF_TYPES: ReadonlySet<string> = new Set([
     'US_NPI',
     'US_ABA_ROUTING',
 ]);
+const CASE_FOLD_COREF_TYPES: ReadonlySet<string> = new Set([
+    'PERSON',
+    'LOCATION',
+    'ORGANIZATION',
+    'DATE_TIME',
+    'MEDICAL_CONDITION',
+    'MEDICAL_MEDICATION',
+]);
 const MAX_TOKEN_TYPE_LABEL_LENGTH = 36; // Leaves room for `_${N}` inside the 48-char streaming token body limit
 
 /** Generates an isomorphic random vault handle using Web Crypto when available, with pure-TS fallback. */
@@ -52,9 +60,11 @@ export function GenerateVaultID(): string {
 
 /**
  * Normalizes a raw detected value per entity type to preserve coreference across formatting variants.
+ * Case-sensitive credentials (`API_KEY`, `JWT`, `BEARER_TOKEN`, `PEM_PRIVATE_KEY`), opaque IDs, and
+ * `CUSTOM:*` types retain their exact value so case-distinct secrets never collide on one token.
  */
 export function NormalizeCoreferenceValue(entityType: PIIEntityType, rawValue: string): string {
-    if (entityType === 'EMAIL_ADDRESS') {
+    if (entityType === 'EMAIL_ADDRESS' || entityType === 'IP_ADDRESS') {
         return rawValue.trim().toLowerCase();
     }
     if (DIGIT_COREF_TYPES.has(entityType)) {
@@ -62,12 +72,15 @@ export function NormalizeCoreferenceValue(entityType: PIIEntityType, rawValue: s
         if (entityType === 'PHONE_NUMBER' && digits.length === 11 && digits.startsWith('1')) {
             return digits.slice(1);
         }
-        return digits.length > 0 ? digits : rawValue.trim().toLowerCase();
+        return digits.length > 0 ? digits : rawValue;
     }
     if (entityType === 'IBAN_CODE') {
         return rawValue.replace(/[\s-]+/g, '').toUpperCase();
     }
-    return rawValue.trim().replace(/\s+/g, ' ').toLowerCase();
+    if (CASE_FOLD_COREF_TYPES.has(entityType)) {
+        return rawValue.trim().replace(/\s+/g, ' ').toLowerCase();
+    }
+    return rawValue;
 }
 
 /** Sanitizes an entity type (including `CUSTOM:*`) into `[A-Z0-9_]` token label characters. */
@@ -144,8 +157,14 @@ export class PIIVault {
         return token;
     }
 
-    /** Looks up a vault entry by its exact placeholder token (e.g., `[[PII:PERSON_1]]`). */
-    public ResolveToken(token: string): PIIVaultEntry | undefined {
+    /**
+     * Looks up a vault entry by its exact placeholder token (e.g., `[[PII:PERSON_1]]`).
+     * Returns `undefined` once this vault has expired (`IsExpired(nowMs) === true`).
+     */
+    public ResolveToken(token: string, nowMs: number = Date.now()): PIIVaultEntry | undefined {
+        if (this.IsExpired(nowMs)) {
+            return undefined;
+        }
         return this.entryByToken.get(token);
     }
 
@@ -156,12 +175,13 @@ export class PIIVault {
 
     /**
      * Restores `[[PII:TYPE_N]]` placeholders in `text` back to their original values,
-     * respecting optional `AllowedEntityTypes` and `UnknownTokenBehavior`.
+     * respecting optional `AllowedEntityTypes`, `UnknownTokenBehavior`, and vault expiration (`ExpiresAt`).
      */
     public Rehydrate(text: string, options?: PIIRehydrateOptions): PIIRehydrateResult {
         if (!text.includes('[[PII:')) {
             return { Text: text, TokensRestoredCount: 0, UnresolvedTokens: [] };
         }
+        const expired = this.IsExpired();
         const allowedSet = options?.AllowedEntityTypes ? new Set<PIIEntityType>(options.AllowedEntityTypes) : null;
         const unknownBehavior = options?.UnknownTokenBehavior ?? 'KeepLiteral';
         let restoredCount = 0;
@@ -169,7 +189,7 @@ export class PIIVault {
 
         TOKEN_REGEX.lastIndex = 0;
         const restored = text.replace(TOKEN_REGEX, (token: string) => {
-            const entry = this.entryByToken.get(token);
+            const entry = expired ? undefined : this.entryByToken.get(token);
             if (entry && (!allowedSet || allowedSet.has(entry.EntityType))) {
                 restoredCount++;
                 return entry.OriginalValue;

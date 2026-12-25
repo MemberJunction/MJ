@@ -66,4 +66,47 @@ describe('OffsetMappedNormalizer & Adversarial Evasion Matrix', () => {
             'Header\r\nEmail: [REDACTED_EMAIL_ADDRESS]\nPhone: [REDACTED_PHONE_NUMBER]\rTail: [REDACTED_US_SSN]\r\nDone'
         );
     });
+
+    it('detects SSNs, emails, phones, and cards adjacent to em dashes, en dashes, and label hyphens (F-7)', () => {
+        // SSNs with em dash, en dash, and label hyphen
+        expect(engine.RedactSync('SSN 123-45-6789—Jane').RedactedText).toBe('SSN [REDACTED_US_SSN]—Jane');
+        expect(engine.RedactSync('SSN—123-45-6789').RedactedText).toBe('SSN—[REDACTED_US_SSN]');
+        expect(engine.RedactSync('SSN-123-45-6789').RedactedText).toBe('SSN-[REDACTED_US_SSN]');
+        expect(engine.RedactSync('SSN–123-45-6789–end').RedactedText).toBe('SSN–[REDACTED_US_SSN]–end');
+
+        // Longer hyphenated numeric IDs are still rejected
+        expect(engine.DetectSync('ID 123-45-6789-01 and 01-123-45-6789').HasPII).toBe(false);
+
+        // Emails with em/en dashes before and after
+        expect(engine.RedactSync('Email jane@example.com—thanks').RedactedText).toBe(
+            'Email [REDACTED_EMAIL_ADDRESS]—thanks'
+        );
+        expect(engine.RedactSync('Email—jane@example.com').RedactedText).toBe('Email—[REDACTED_EMAIL_ADDRESS]');
+        expect(engine.RedactSync('Email–jane@example.com–thanks').RedactedText).toBe(
+            'Email–[REDACTED_EMAIL_ADDRESS]–thanks'
+        );
+
+        // Phones with em/en dashes before and after
+        expect(engine.RedactSync('Phone—703-555-0199—home').RedactedText).toBe(
+            'Phone—[REDACTED_PHONE_NUMBER]—home'
+        );
+        expect(engine.RedactSync('Phone–+442071838750–home').RedactedText).toBe(
+            'Phone–[REDACTED_PHONE_NUMBER]–home'
+        );
+
+        // Credit cards with em/en dashes before and after
+        expect(engine.RedactSync('Card—4111-1111-1111-1111—Visa').RedactedText).toBe(
+            'Card—[REDACTED_CREDIT_CARD]—Visa'
+        );
+        expect(engine.RedactSync('Card–4111 1111 1111 1111–Visa').RedactedText).toBe(
+            'Card–[REDACTED_CREDIT_CARD]–Visa'
+        );
+    });
+
+    it('preserves exact allow-list immunity offsets after length-expanding Unicode chars like İ (F-11)', () => {
+        const input = 'İİİİ contact safe@corp.example and jane@example.org today';
+        const res = engine.RedactSync(input, { AllowList: ['safe@corp.example'] });
+        expect(res.RedactedText).toBe('İİİİ contact safe@corp.example and [REDACTED_EMAIL_ADDRESS] today');
+        expect(res.RedactionCount).toBe(1);
+    });
 });
