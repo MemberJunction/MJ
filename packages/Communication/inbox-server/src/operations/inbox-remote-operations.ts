@@ -11,6 +11,7 @@ import {
   InboxArchiveOrSnoozeOperation,
   InboxAttachToRecordOperation,
   InboxCancelUndoOutboxOperation,
+  InboxDiscardDraftOperation,
   InboxDraftReplyOperation,
   InboxGetAgentSlotContributionsOperation,
   InboxGetEffectiveGovernancePolicyOperation,
@@ -30,10 +31,12 @@ import {
   InboxSendMessageOperation,
   InboxSubmitLinkFeedbackOperation,
   InboxSyncAccountOperation,
+  InboxUpdateDraftOperation,
   type InboxArchiveOrSnoozeInput,
   type InboxAttachToRecordInput,
   type InboxAttachToRecordOutput,
   type InboxCancelUndoOutboxInput,
+  type InboxDiscardDraftInput,
   type InboxDraftReplyInput,
   type InboxDraftReplyOutput,
   type InboxGetAgentSlotContributionsInput,
@@ -68,6 +71,8 @@ import {
   type InboxSubmitLinkFeedbackInput,
   type InboxSyncAccountInput,
   type InboxSyncAccountOutput,
+  type InboxUpdateDraftInput,
+  type InboxUpdateDraftOutput,
   type MJInboxEntityLinkEntity,
   type MJInboxGovernancePolicyEntity,
   type MJInboxMessageEntity,
@@ -293,10 +298,49 @@ export class InboxSendDraftServerOperation extends InboxSendDraftOperation {
       return { Success: false, OutboxState: 'None', ErrorMessage: 'RecipientsJSON is not valid JSON.' };
     }
     return await getSharedInboxService().SendDraft(provider, user, input.MessageID, {
+      Subject: input.Subject,
+      BodyPlainText: input.BodyPlainText,
+      BodyHTML: input.BodyHTML,
       Recipients: parsedRecipients,
       ExpectedAudienceHash: input.ExpectedAudienceHash,
       ExternalAcknowledged: input.ExternalAcknowledged,
     });
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.UpdateDraft')
+export class InboxUpdateDraftServerOperation extends InboxUpdateDraftOperation {
+  protected async InternalExecute(
+    input: InboxUpdateDraftInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxUpdateDraftOutput> {
+    let parsedRecipients: unknown;
+    try {
+      parsedRecipients =
+        input.RecipientsJSON && input.RecipientsJSON.trim()
+          ? parseJsonValue(input.RecipientsJSON)
+          : undefined;
+    } catch {
+      return { Success: false, ErrorMessage: 'RecipientsJSON is not valid JSON.' };
+    }
+    return await getSharedInboxService().UpdateDraft(provider, user, input.MessageID, {
+      Subject: input.Subject,
+      BodyPlainText: input.BodyPlainText,
+      BodyHTML: input.BodyHTML,
+      Recipients: parsedRecipients,
+    });
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.DiscardDraft')
+export class InboxDiscardDraftServerOperation extends InboxDiscardDraftOperation {
+  protected async InternalExecute(
+    input: InboxDiscardDraftInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSimpleActionOutput> {
+    return await getSharedInboxService().DiscardDraft(provider, user, input.MessageID);
   }
 }
 

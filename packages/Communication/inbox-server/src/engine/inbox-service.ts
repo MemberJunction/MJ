@@ -1295,6 +1295,7 @@ export class InboxService {
         user,
         msg,
         activeThread,
+        account.AccountScope === 'Org Shared',
         recipients,
         decision.Reasons,
         hasExternal,
@@ -1320,7 +1321,13 @@ export class InboxService {
       };
     }
 
-    await this.updateThreadAfterOutbound(provider, user, activeThread, hasExternal);
+    await this.updateThreadAfterOutbound(
+      provider,
+      user,
+      activeThread,
+      hasExternal,
+      account.AccountScope === 'Org Shared',
+    );
 
     // When UndoWindowSeconds === 0, dispatch immediately through the real channel driver
     // instead of marking Sent without calling DispatchMessage.
@@ -1359,12 +1366,26 @@ export class InboxService {
   /**
    * Turn a `Failed` outbound message back into an editable draft (`IsDraft = true`, `OutboxState = 'None'`)
    * ONLY after a definite, non-ambiguous dispatch failure (refuses `'Sending'` or ambiguous post-dispatch errors).
+   * Enforces caller Update permission and field-level update denies before any write, including on `Org Shared` accounts.
    */
   public async RevertFailedMessageToDraft(
     provider: IMetadataProvider,
     user: UserInfo,
     messageId: string,
   ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Messages')) {
+      return { Success: false, ErrorMessage: 'Caller lacks update permission on MJ: Inbox Messages.' };
+    }
+    const flsErr = this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', [
+      'OutboxState',
+      'IsDraft',
+      'OutboxError',
+      'OutboxSendsAt',
+    ]);
+    if (flsErr) {
+      return { Success: false, ErrorMessage: flsErr };
+    }
+
     return withMessageLock(messageId, async () => {
       const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId, true);
       if (!msg) {
@@ -1379,34 +1400,195 @@ export class InboxService {
           ErrorMessage: 'Cannot revert a message with an unknown or ambiguous dispatch failure; verify delivery in the channel first.',
         };
       }
-      msg.OutboxState = 'None';
-      msg.IsDraft = true;
-      msg.OutboxError = null;
-      msg.OutboxSendsAt = null;
-      const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
-      return saved
-        ? { Success: true }
-        : { Success: false, ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to revert message to draft.' };
+      const isShared = await this.isSharedAccountId(provider, user, msg.AccountID);
+      return this.writeGrantAuthorizedOwnedMessageUpdate(provider, user, msg, isShared, (record) => {
+        record.OutboxState = 'None';
+        record.IsDraft = true;
+        record.OutboxError = null;
+        record.OutboxSendsAt = null;
+      });
+    });
+  }
+
+  /**
+   * Edit an owner-only draft or cancelled message (including drafts on `Org Shared` accounts
+   * after live grant verification). Enforces entity Update permission and field-level update denies.
+   */
+  public async UpdateDraft(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    messageId: string,
+    patch: {
+      Subject?: string;
+      BodyPlainText?: string;
+      BodyHTML?: string | null;
+      Recipients?: unknown;
+    },
+  ): Promise<{ Success: boolean; MessageID?: string; AudienceHash?: string; ErrorMessage?: string }> {
+    if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Messages')) {
+      return { Success: false, ErrorMessage: 'Caller lacks update permission on MJ: Inbox Messages.' };
+    }
+    const fieldsToCheck: string[] = [];
+    if (patch.Subject !== undefined) fieldsToCheck.push('Subject');
+    if (patch.BodyPlainText !== undefined) fieldsToCheck.push('BodyPlainText', 'CanonicalDigest');
+    if (patch.BodyHTML !== undefined) fieldsToCheck.push('BodyHTML');
+    if (patch.Recipients !== undefined) fieldsToCheck.push('RecipientsJSON', 'AudienceHash');
+    const flsErr = this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', fieldsToCheck);
+    if (flsErr) {
+      return { Success: false, ErrorMessage: flsErr };
+    }
+
+    return withMessageLock(messageId, async () => {
+      const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId, true);
+      if (!msg) {
+        return { Success: false, ErrorMessage: 'Draft message not found.' };
+      }
+      const isEditable = (msg.OutboxState === 'None' && Boolean(msg.IsDraft)) || msg.OutboxState === 'Cancelled';
+      if (!isEditable) {
+        return {
+          Success: false,
+          ErrorMessage: `Message cannot be edited in state '${msg.OutboxState}'.`,
+        };
+      }
+
+      let normalizedRecipientsJson: string | undefined;
+      let nextAudienceHash: string | undefined = msg.AudienceHash ?? undefined;
+      if (patch.Recipients !== undefined) {
+        let validated: InboxRecipient[];
+        try {
+          validated = ValidateAndNormalizeRecipients(patch.Recipients);
+        } catch (err) {
+          return { Success: false, ErrorMessage: err instanceof Error ? err.message : String(err) };
+        }
+        const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+        const classified = ClassifyRecipientsServerSide(
+          validated,
+          resolvedPolicy.EffectivePolicy.InternalDomains,
+        );
+        normalizedRecipientsJson = JSON.stringify(classified);
+        nextAudienceHash = ComputeAudienceHash(classified, this.hmacSecret);
+      }
+
+      const contentChanged =
+        patch.Subject !== undefined ||
+        patch.BodyPlainText !== undefined ||
+        patch.BodyHTML !== undefined ||
+        patch.Recipients !== undefined;
+      if (contentChanged && msg.AuthoredBy === 'Agent Draft Unedited') {
+        const authErr = this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', ['AuthoredBy']);
+        if (authErr) {
+          return { Success: false, ErrorMessage: authErr };
+        }
+      }
+
+      const isShared = await this.isSharedAccountId(provider, user, msg.AccountID);
+      const writeRes = await this.writeGrantAuthorizedOwnedMessageUpdate(provider, user, msg, isShared, (record) => {
+        if (patch.Subject !== undefined) {
+          record.Subject = NormalizeCanonicalText(patch.Subject);
+        }
+        if (patch.BodyPlainText !== undefined) {
+          const normalizedBody = NormalizeCanonicalText(patch.BodyPlainText);
+          record.BodyPlainText = normalizedBody;
+          record.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
+        }
+        if (patch.BodyHTML !== undefined) {
+          record.BodyHTML = patch.BodyHTML;
+        }
+        if (normalizedRecipientsJson !== undefined) {
+          record.RecipientsJSON = normalizedRecipientsJson;
+          record.AudienceHash = nextAudienceHash ?? null;
+        }
+        if (contentChanged && record.AuthoredBy === 'Agent Draft Unedited') {
+          record.AuthoredBy = 'Agent Draft Edited';
+        }
+      });
+
+      if (!writeRes.Success) {
+        return { Success: false, ErrorMessage: writeRes.ErrorMessage };
+      }
+      return { Success: true, MessageID: msg.ID, AudienceHash: nextAudienceHash };
+    });
+  }
+
+  /**
+   * Delete an owner-only draft or cancelled message (including drafts on `Org Shared` accounts
+   * after live grant verification). Refuses queued, pending-approval, sending, sent, or failed messages.
+   */
+  public async DiscardDraft(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    messageId: string,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!this.canDeleteEntity(provider, user, 'MJ: Inbox Messages')) {
+      return { Success: false, ErrorMessage: 'Caller lacks delete permission on MJ: Inbox Messages.' };
+    }
+    return withMessageLock(messageId, async () => {
+      const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId, true);
+      if (!msg) {
+        return { Success: false, ErrorMessage: 'Draft message not found.' };
+      }
+      const isDiscardable = (msg.OutboxState === 'None' && Boolean(msg.IsDraft)) || msg.OutboxState === 'Cancelled';
+      if (!isDiscardable) {
+        return {
+          Success: false,
+          ErrorMessage: `Message cannot be discarded in state '${msg.OutboxState}'.`,
+        };
+      }
+      const isShared = await this.isSharedAccountId(provider, user, msg.AccountID);
+      return this.writeGrantAuthorizedOwnedMessageDelete(provider, user, msg, isShared);
     });
   }
 
   /**
    * Send a previously persisted draft message (`IsDraft = true`), cancelled message, or
    * definitely-failed outbound message through the full governance, AudienceHash TOCTOU,
-   * and Undo/Dispatch pipeline.
+   * and Undo/Dispatch pipeline. Supports optional inline `Subject`, `BodyPlainText`, and
+   * `BodyHTML` edits before queuing/sending.
    */
   public async SendDraft(
     provider: IMetadataProvider,
     user: UserInfo,
     messageId: string,
     options?: {
+      Subject?: string;
+      BodyPlainText?: string;
+      BodyHTML?: string | null;
       ExpectedAudienceHash?: string;
       ExternalAcknowledged?: boolean;
       Recipients?: unknown;
     },
   ): Promise<InboxSendOutcome> {
+    if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Messages')) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: 'Caller lacks update permission on MJ: Inbox Messages.',
+      };
+    }
+    const baseWriteFields = [
+      'RecipientsJSON',
+      'AudienceHash',
+      'ExternalAcknowledged',
+      'SourceChannelKind',
+      'AuthoredBy',
+      'SendAuthorizedByUserID',
+      'IsDraft',
+      'OutboxState',
+      'OutboxSendsAt',
+      'OutboxError',
+      'GovernanceDecisionJSON',
+      'CanonicalDigest',
+    ];
+    if (options?.Subject !== undefined) baseWriteFields.push('Subject');
+    if (options?.BodyPlainText !== undefined) baseWriteFields.push('BodyPlainText');
+    if (options?.BodyHTML !== undefined) baseWriteFields.push('BodyHTML');
+    const initialFlsErr = this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', baseWriteFields);
+    if (initialFlsErr) {
+      return { Success: false, OutboxState: 'None', ErrorMessage: initialFlsErr };
+    }
+
     return withMessageLock(messageId, async () => {
-      const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId);
+      const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId, true);
       if (!msg) {
         return { Success: false, OutboxState: 'None', ErrorMessage: 'Draft message not found.' };
       }
@@ -1501,32 +1683,66 @@ export class InboxService {
         };
       }
 
+      const rawSubject = options?.Subject !== undefined ? options.Subject : (msg.Subject ?? '');
+      const rawBody = options?.BodyPlainText !== undefined ? options.BodyPlainText : (msg.BodyPlainText ?? '');
+      const normalizedSubject = NormalizeCanonicalText(rawSubject);
+      const normalizedBody = NormalizeCanonicalText(rawBody);
+      const postFieldsToCheck: string[] = [];
+      if (normalizedSubject !== (msg.Subject ?? '')) postFieldsToCheck.push('Subject');
+      if (normalizedBody !== (msg.BodyPlainText ?? '')) postFieldsToCheck.push('BodyPlainText');
+      if (postFieldsToCheck.length > 0) {
+        const contentFlsErr = this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', postFieldsToCheck);
+        if (contentFlsErr) {
+          return { Success: false, OutboxState: 'None', ErrorMessage: contentFlsErr };
+        }
+      }
+
       const undoWindowSec = Math.max(0, decision.UndoWindowSeconds);
       const sendsAt = new Date(Date.now() + undoWindowSec * 1000);
-      msg.Subject = NormalizeCanonicalText(msg.Subject ?? '');
-      msg.BodyPlainText = NormalizeCanonicalText(msg.BodyPlainText ?? '');
-      msg.CanonicalDigest = ComputeCanonicalDigest(msg.BodyPlainText, this.hmacSecret);
-      msg.RecipientsJSON = JSON.stringify(classified);
-      msg.AudienceHash = audienceHash;
-      msg.ExternalAcknowledged = Boolean(options?.ExternalAcknowledged);
-      msg.SourceChannelKind = DeriveSourceChannelKind(channelType);
-      msg.AuthoredBy = msg.AuthoredBy === 'Agent Draft Unedited' ? 'Agent Draft Edited' : 'Human';
-      // Record human authorization separately while preserving InitiatedByAgentRunID for authoring audit (N-7).
-      msg.SendAuthorizedByUserID = user.ID;
-      msg.IsDraft = false;
-      msg.OutboxState = 'Queued Undo';
-      msg.OutboxSendsAt = sendsAt;
-      msg.OutboxError = null;
-      msg.GovernanceDecisionJSON = JSON.stringify(decision);
-
-      const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
-      if (!saved) {
-        return { Success: false, OutboxState: 'None', ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to queue draft.' };
+      const isSharedAccount = account.AccountScope === 'Org Shared';
+      const writeRes = await this.writeGrantAuthorizedOwnedMessageUpdate(
+        provider,
+        user,
+        msg,
+        isSharedAccount,
+        (record) => {
+          if (options?.Subject !== undefined || normalizedSubject !== (record.Subject ?? '')) {
+            record.Subject = normalizedSubject;
+          }
+          if (options?.BodyPlainText !== undefined || normalizedBody !== (record.BodyPlainText ?? '')) {
+            record.BodyPlainText = normalizedBody;
+          }
+          if (options?.BodyHTML !== undefined) {
+            record.BodyHTML = options.BodyHTML;
+          }
+          record.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
+          record.RecipientsJSON = JSON.stringify(classified);
+          record.AudienceHash = audienceHash;
+          record.ExternalAcknowledged = Boolean(options?.ExternalAcknowledged);
+          record.SourceChannelKind = DeriveSourceChannelKind(channelType);
+          record.AuthoredBy = record.AuthoredBy === 'Agent Draft Unedited' ? 'Agent Draft Edited' : 'Human';
+          // Record human authorization separately while preserving InitiatedByAgentRunID for authoring audit (N-7).
+          record.SendAuthorizedByUserID = user.ID;
+          record.IsDraft = false;
+          record.OutboxState = 'Queued Undo';
+          record.OutboxSendsAt = sendsAt;
+          record.OutboxError = null;
+          record.GovernanceDecisionJSON = JSON.stringify(decision);
+        },
+      );
+      if (!writeRes.Success) {
+        return { Success: false, OutboxState: 'None', ErrorMessage: writeRes.ErrorMessage ?? 'Failed to queue draft.' };
       }
 
       const threadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID);
       if (threadAccess) {
-        await this.updateThreadAfterOutbound(provider, user, threadAccess.Thread, hasExternal);
+        await this.updateThreadAfterOutbound(
+          provider,
+          user,
+          threadAccess.Thread,
+          hasExternal,
+          isSharedAccount,
+        );
       }
 
       if (undoWindowSec === 0) {
@@ -1555,7 +1771,8 @@ export class InboxService {
 
   /**
    * Cancel a message queued inside the Server Undo Outbox before its grace window elapses.
-   * Uses a conditional atomic DB UPDATE (`WHERE OutboxState = 'Queued Undo'`) on SQL providers
+   * Enforces caller Update permission and field-level update denies before cancelling, and
+   * uses a conditional atomic DB UPDATE (`WHERE OutboxState = 'Queued Undo'`) on SQL providers
    * so two MJAPI replicas can never cancel a message that has already been claimed as `'Sending'`.
    */
   public async CancelUndoOutbox(
@@ -1563,6 +1780,17 @@ export class InboxService {
     user: UserInfo,
     messageId: string,
   ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Messages')) {
+      return { Success: false, ErrorMessage: 'Caller lacks update permission on MJ: Inbox Messages.' };
+    }
+    const flsErr = this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', [
+      'OutboxState',
+      'IsDraft',
+    ]);
+    if (flsErr) {
+      return { Success: false, ErrorMessage: flsErr };
+    }
+
     return withMessageLock(messageId, async () => {
       const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId, true);
       if (!msg) {
@@ -1584,14 +1812,16 @@ export class InboxService {
 
   /**
    * Flush elapsed `Queued Undo` messages through their registered channel provider.
-   * Each message is atomically locked, re-read with `BypassCache: true`, re-checked against
-   * current monotonic governance policy + `AudienceHash`, and dispatched only once.
+   * Discovery runs as the system user so `Org Shared` rows hidden by UI Read RLS are included;
+   * each row is then loaded through {@link loadAccessibleOwnedMessage} and re-checked against
+   * live account grants, monotonic governance policy, and `AudienceHash` before dispatch.
    */
   public async FlushDueOutboxMessages(
     provider: IMetadataProvider,
     user: UserInfo,
     now: Date = new Date(),
   ): Promise<number> {
+    const systemUser = await this.resolveSystemUser(provider, user);
     const rv = RunView.FromMetadataProvider(provider);
     const res = await rv.RunView<{ ID: string; OutboxSendsAt: Date | null }>(
       {
@@ -1601,7 +1831,7 @@ export class InboxService {
         BypassCache: true,
         ResultType: 'simple',
       },
-      user,
+      systemUser,
     );
     if (!res.Success) {
       return 0;
@@ -1622,6 +1852,8 @@ export class InboxService {
 
   /**
    * Process resolved `MJ: AI Agent Requests` approvals for `user`'s `Pending Approval` messages:
+   * - Discovery runs as the system user so `Org Shared` rows hidden by UI Read RLS are included.
+   * - Each discovered message is loaded via {@link loadAccessibleOwnedMessage} so active grants are verified.
    * - `Approved` -> re-check channel allowlist & AudienceHash, dispatch via real driver, mark `Sent`.
    * - `Rejected` / `Expired` / `Canceled` -> move back to cancelled draft (`IsDraft = true`).
    */
@@ -1629,17 +1861,19 @@ export class InboxService {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<{ SentCount: number; CancelledCount: number; Errors: string[] }> {
+    const systemUser = await this.resolveSystemUser(provider, user);
     const rv = RunView.FromMetadataProvider(provider);
-    const pendingRes = await rv.RunView<MJInboxMessageEntity>(
+    const pendingRes = await rv.RunView<{ ID: string }>(
       {
         EntityName: 'MJ: Inbox Messages',
+        Fields: ['ID'],
         ExtraFilter:
           `OwnerUserID = '${EscapeSQLString(user.ID)}' AND ` +
           `OutboxState = 'Pending Approval' AND ApprovalRequestID IS NOT NULL`,
         BypassCache: true,
-        ResultType: 'entity_object',
+        ResultType: 'simple',
       },
-      user,
+      systemUser,
     );
     if (!pendingRes.Success) {
       return { SentCount: 0, CancelledCount: 0, Errors: [pendingRes.ErrorMessage || 'Failed to load pending approvals.'] };
@@ -1649,8 +1883,9 @@ export class InboxService {
     let cancelledCount = 0;
     const errors: string[] = [];
 
-    for (const msg of pendingRes.Results) {
-      if (!msg.ApprovalRequestID) continue;
+    for (const row of pendingRes.Results) {
+      const msg = await this.loadAccessibleOwnedMessage(provider, user, row.ID, true);
+      if (!msg || !msg.ApprovalRequestID) continue;
       const reqRes = await rv.RunView<MJAIAgentRequestEntity>(
         {
           EntityName: 'MJ: AI Agent Requests',
@@ -3050,6 +3285,7 @@ export class InboxService {
     user: UserInfo,
     msg: MJInboxMessageEntity,
     activeThread: MJInboxThreadEntity,
+    isSharedAccount: boolean,
     recipients: ReadonlyArray<InboxRecipient>,
     reasons: ReadonlyArray<string>,
     hasExternal: boolean,
@@ -3088,7 +3324,7 @@ export class InboxService {
           ErrorMessage: `Could not create approval request (${approvalResult.ErrorMessage ?? 'missing trusted AgentID'}) AND failed to save plain draft: ${saveErr}`,
         };
       }
-      await this.updateThreadAfterOutbound(provider, user, activeThread, hasExternal);
+      await this.updateThreadAfterOutbound(provider, user, activeThread, hasExternal, isSharedAccount);
       return {
         Success: false,
         ThreadID: activeThread.ID,
@@ -3109,7 +3345,7 @@ export class InboxService {
         ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to save pending-approval draft.',
       };
     }
-    await this.updateThreadAfterOutbound(provider, user, activeThread, hasExternal);
+    await this.updateThreadAfterOutbound(provider, user, activeThread, hasExternal, isSharedAccount);
     return {
       Success: true,
       ThreadID: activeThread.ID,
@@ -3125,11 +3361,12 @@ export class InboxService {
     user: UserInfo,
     thread: MJInboxThreadEntity,
     hasExternal: boolean,
+    isSharedAccount: boolean = false,
   ): Promise<void> {
     const now = new Date();
     const nextMessageCount = (thread.MessageCount ?? 0) + 1;
     const nextExternal = Boolean(thread.IsExternalAudience || hasExternal);
-    if (thread.OwnerUserID && !UUIDsEqual(thread.OwnerUserID, user.ID)) {
+    if (isSharedAccount || (thread.OwnerUserID && !UUIDsEqual(thread.OwnerUserID, user.ID))) {
       const outcome = await StampRecordAsSystem<MJInboxThreadEntity>({
         EntityName: 'MJ: Inbox Threads',
         Key: thread.PrimaryKey,
@@ -3492,6 +3729,129 @@ export class InboxService {
       return true;
     }
     return entityInfo.CheckPermissions(user, EntityPermissionType.Update, false);
+  }
+
+  private canDeleteEntity(provider: IMetadataProvider, user: UserInfo, entityName: string): boolean {
+    const entityInfo = provider.EntityByName(entityName);
+    if (!entityInfo) {
+      return true;
+    }
+    return entityInfo.CheckPermissions(user, EntityPermissionType.Delete, false);
+  }
+
+  private checkDeniedUpdateFields(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    entityName: string,
+    fieldNames: ReadonlyArray<string>,
+  ): string | null {
+    const denied = this.getDeniedUpdateFields(provider, user, entityName);
+    for (const fieldName of fieldNames) {
+      if (denied.has(fieldName.toLowerCase())) {
+        return `Caller lacks update permission on field '${fieldName}' of ${entityName}.`;
+      }
+    }
+    return null;
+  }
+
+  private async isSharedAccountId(provider: IMetadataProvider, user: UserInfo, accountId: string): Promise<boolean> {
+    const account = await this.loadAccount(provider, user, accountId);
+    return account?.AccountScope === 'Org Shared';
+  }
+
+  /**
+   * Dedicated server write path for grant-authorized, owner-only updates to `Org Shared`
+   * `MJ: Inbox Messages` rows (excluded from UI Update RLS). Callers reach this method ONLY
+   * after verifying entity Update permission, field-level update access (`GetDeniedUpdateFields`),
+   * message ownership, and live account grant membership via {@link loadAccessibleOwnedMessage}.
+   */
+  private async writeGrantAuthorizedOwnedMessageUpdate(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    msg: MJInboxMessageEntity,
+    isSharedAccount: boolean,
+    applyPatch: (record: MJInboxMessageEntity) => void,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!isSharedAccount) {
+      applyPatch(msg);
+      const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+      return saved
+        ? { Success: true }
+        : { Success: false, ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to save message update.' };
+    }
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+    if (!systemUser) {
+      LogError('InboxService.writeGrantAuthorizedOwnedMessageUpdate: MJ system user unavailable.');
+      return { Success: false, ErrorMessage: 'System authorization context unavailable for shared message update.' };
+    }
+    const record = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', systemUser);
+    if (
+      !record.CheckPermissions(EntityPermissionType.Read, false) ||
+      !record.CheckPermissions(EntityPermissionType.Update, false)
+    ) {
+      LogError('InboxService.writeGrantAuthorizedOwnedMessageUpdate: system user lacks read/update permission on MJ: Inbox Messages.');
+      return { Success: false, ErrorMessage: 'Server lacks permission to update shared message.' };
+    }
+    if (!(await record.InnerLoad(msg.PrimaryKey))) {
+      return { Success: false, ErrorMessage: 'Shared message no longer exists.' };
+    }
+    if (!record.OwnerUserID || !UUIDsEqual(record.OwnerUserID, user.ID)) {
+      return { Success: false, ErrorMessage: 'Caller does not own this message.' };
+    }
+    applyPatch(record);
+    const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => record.Save());
+    if (!saved) {
+      const errMsg = record.LatestResult?.CompleteMessage ?? 'Failed to save shared message update.';
+      LogError(`InboxService.writeGrantAuthorizedOwnedMessageUpdate failed on message '${msg.ID}': ${errMsg}`);
+      return { Success: false, ErrorMessage: errMsg };
+    }
+    return { Success: true };
+  }
+
+  /**
+   * Dedicated server delete path for grant-authorized, owner-only deletion of draft/cancelled
+   * `Org Shared` `MJ: Inbox Messages` rows (excluded from UI Delete RLS). Callers reach this
+   * method ONLY after verifying entity Delete permission, draft/cancelled state, message
+   * ownership, and live account grant membership via {@link loadAccessibleOwnedMessage}.
+   */
+  private async writeGrantAuthorizedOwnedMessageDelete(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    msg: MJInboxMessageEntity,
+    isSharedAccount: boolean,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!isSharedAccount) {
+      const deleted = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Delete());
+      return deleted
+        ? { Success: true }
+        : { Success: false, ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to delete draft.' };
+    }
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+    if (!systemUser) {
+      LogError('InboxService.writeGrantAuthorizedOwnedMessageDelete: MJ system user unavailable.');
+      return { Success: false, ErrorMessage: 'System authorization context unavailable for shared draft deletion.' };
+    }
+    const record = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', systemUser);
+    if (
+      !record.CheckPermissions(EntityPermissionType.Read, false) ||
+      !record.CheckPermissions(EntityPermissionType.Delete, false)
+    ) {
+      LogError('InboxService.writeGrantAuthorizedOwnedMessageDelete: system user lacks read/delete permission on MJ: Inbox Messages.');
+      return { Success: false, ErrorMessage: 'Server lacks permission to delete shared draft.' };
+    }
+    if (!(await record.InnerLoad(msg.PrimaryKey))) {
+      return { Success: false, ErrorMessage: 'Shared draft no longer exists.' };
+    }
+    if (!record.OwnerUserID || !UUIDsEqual(record.OwnerUserID, user.ID)) {
+      return { Success: false, ErrorMessage: 'Caller does not own this draft.' };
+    }
+    const deleted = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => record.Delete());
+    if (!deleted) {
+      const errMsg = record.LatestResult?.CompleteMessage ?? 'Failed to delete shared draft.';
+      LogError(`InboxService.writeGrantAuthorizedOwnedMessageDelete failed on message '${msg.ID}': ${errMsg}`);
+      return { Success: false, ErrorMessage: errMsg };
+    }
+    return { Success: true };
   }
 
   private getDeniedReadFields(provider: IMetadataProvider, user: UserInfo, entityName: string): Set<string> {
@@ -4038,7 +4398,13 @@ export class InboxService {
     return (await thread.Save()) ? thread : null;
   }
 
+  /**
+   * Count ALL `Agent Auto Send` messages authored by `user` over the last hour,
+   * including messages on `Org Shared` accounts hidden by UI Read RLS, so
+   * `MaxAutoSendsPerHour` can never be bypassed via shared mailboxes.
+   */
   private async countAgentSendsLastHour(provider: IMetadataProvider, user: UserInfo): Promise<number> {
+    const systemUser = await this.resolveSystemUser(provider, user);
     const cutoffIso = new Date(Date.now() - ONE_HOUR_MS).toISOString();
     const rv = RunView.FromMetadataProvider(provider);
     const res = await rv.RunView<{ ID: string }>(
@@ -4049,7 +4415,7 @@ export class InboxService {
         BypassCache: true,
         ResultType: 'simple',
       },
-      user,
+      systemUser,
     );
     return res.Success ? res.Results.length : 0;
   }

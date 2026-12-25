@@ -1,14 +1,22 @@
 import {
   BaseEntity,
   BaseEntityResult,
-  type EntityDeleteOptions,
-  type EntitySaveOptions,
+  RunView,
   ValidationErrorInfo,
   ValidationErrorType,
+  WellKnownUserSource,
+  type EntityDeleteOptions,
+  type EntitySaveOptions,
+  type IEntityDataProvider,
+  type IMetadataProvider,
   type ValidationResult,
 } from '@memberjunction/core';
-import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
-import { MJInboxMessageEntity } from '@memberjunction/core-entities';
+import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
+import {
+  MJInboxMessageEntity,
+  type MJInboxAccountEntity,
+  type MJInboxThreadEntity,
+} from '@memberjunction/core-entities';
 import { IsInboxServerWriteAuthorized } from './inbox-server-scope.js';
 
 /**
@@ -73,6 +81,13 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
     if (violation) {
       this.recordRefusal(this.IsSaved ? 'update' : 'create', violation.Message);
       return false;
+    }
+    if (!this.IsSaved && !IsInboxServerWriteAuthorized('MJ: Inbox Messages', this.ContextCurrentUser)) {
+      const targetViolation = await this.checkCreateTargetIntegrity();
+      if (targetViolation) {
+        this.recordRefusal('create', targetViolation.Message);
+        return false;
+      }
     }
     return super.Save(options);
   }
@@ -159,10 +174,97 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
         'ExternalAcknowledged can only be recorded by authorized Inbox server operations.',
       );
     }
+    if (this.Direction === 'Inbound') {
+      return this.failField(
+        'Direction',
+        'Direct creation of Inbound MJ: Inbox Messages is forbidden outside authorized Inbox server operations.',
+      );
+    }
     if (this.OwnerUserID && actorUserId && !UUIDsEqual(this.OwnerUserID, actorUserId)) {
       return this.failField(
         'OwnerUserID',
         'Cannot create an Inbox message owned by another user.',
+      );
+    }
+    return null;
+  }
+
+  /**
+   * Async target integrity check for direct (outside server write scope) creates on
+   * `MJ: Inbox Messages`. Refuses creating messages on an `Org Shared` account, inside
+   * a thread belonging to a different `AccountID`, or inside an `Org Shared` thread
+   * (failing closed if target account or thread cannot be verified as System).
+   */
+  private async checkCreateTargetIntegrity(): Promise<ValidationErrorInfo | null> {
+    if (!this.AccountID) {
+      return this.failField('AccountID', 'AccountID is required when creating an Inbox message.');
+    }
+    if (!this.ThreadID) {
+      return this.failField('ThreadID', 'ThreadID is required when creating an Inbox message.');
+    }
+    const provider = this.ProviderToUse;
+    if (!isMetadataProvider(provider)) {
+      return this.failField(
+        'AccountID',
+        'Cannot verify target account and thread without a metadata provider.',
+      );
+    }
+    const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+    if (!systemUser) {
+      return this.failField(
+        'AccountID',
+        'Cannot verify target account and thread without system authorization context.',
+      );
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const acctRes = await rv.RunView<Pick<MJInboxAccountEntity, 'ID' | 'AccountScope'>>(
+      {
+        EntityName: 'MJ: Inbox Accounts',
+        Fields: ['ID', 'AccountScope'],
+        ExtraFilter: `ID = '${EscapeSQLString(this.AccountID)}'`,
+        MaxRows: 1,
+        BypassCache: true,
+        ResultType: 'simple',
+      },
+      systemUser,
+    );
+    if (!acctRes.Success || acctRes.Results.length === 0) {
+      return this.failField(
+        'AccountID',
+        'Target Inbox account could not be verified for direct message creation.',
+      );
+    }
+    const account = acctRes.Results[0];
+    if (account.AccountScope === 'Org Shared') {
+      return this.failField(
+        'AccountID',
+        'Direct creation of MJ: Inbox Messages on an Org Shared account is forbidden; use authorized Inbox server operations.',
+      );
+    }
+
+    const threadRes = await rv.RunView<Pick<MJInboxThreadEntity, 'ID' | 'AccountID'>>(
+      {
+        EntityName: 'MJ: Inbox Threads',
+        Fields: ['ID', 'AccountID'],
+        ExtraFilter: `ID = '${EscapeSQLString(this.ThreadID)}'`,
+        MaxRows: 1,
+        BypassCache: true,
+        ResultType: 'simple',
+      },
+      systemUser,
+    );
+    if (!threadRes.Success || threadRes.Results.length === 0) {
+      return this.failField(
+        'ThreadID',
+        'Target Inbox thread could not be verified for direct message creation.',
+      );
+    }
+    const thread = threadRes.Results[0];
+    if (!UUIDsEqual(thread.AccountID, this.AccountID)) {
+      return this.failField(
+        'ThreadID',
+        'Message AccountID must match the target thread AccountID.',
       );
     }
     return null;
@@ -210,6 +312,12 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
     result.EndedAt = new Date();
     this.RegisterResultHistoryEntry(result);
   }
+}
+
+function isMetadataProvider(
+  p: IEntityDataProvider | null | undefined,
+): p is IEntityDataProvider & IMetadataProvider {
+  return Boolean(p && 'EntityByName' in p && typeof p.EntityByName === 'function');
 }
 
 function valuesEqual(a: unknown, b: unknown): boolean {

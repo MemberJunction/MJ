@@ -39,6 +39,8 @@ import {
   InboxAttachToRecordServerOperation,
   InboxChannelRegistry,
   InboxDepartmentResolutionError,
+  InboxCancelUndoOutboxServerOperation,
+  InboxDiscardDraftServerOperation,
   InboxDraftReplyServerOperation,
   InboxEntityResolverRegistry,
   InboxGetThreadServerOperation,
@@ -56,6 +58,7 @@ import {
   InboxSendDraftServerOperation,
   InboxService,
   InboxSubmitLinkFeedbackServerOperation,
+  InboxUpdateDraftServerOperation,
   CategorizeAndTagInboxThreadAction,
   GetInboxThreadAction,
   SearchInboxMessagesAction,
@@ -389,6 +392,15 @@ function createStrictInMemoryProvider(opts: {
       const existing = bucket.findIndex((r) => r.ID.toLowerCase() === rec.ID.toLowerCase());
       if (existing >= 0) bucket[existing] = rec;
       else bucket.push(rec);
+      return true;
+    };
+    rec.Delete = async () => {
+      const idx = bucket.findIndex((r) => r.ID.toLowerCase() === rec.ID.toLowerCase());
+      if (idx < 0) {
+        rec.LatestResult = { CompleteMessage: `Record '${rec.ID}' not found for delete.` };
+        return false;
+      }
+      bucket.splice(idx, 1);
       return true;
     };
     if (typeof rec.GetAll !== 'function') {
@@ -5443,5 +5455,732 @@ describe('Cycle 10 review fixes (F-1 through F-4)', () => {
     expect(readRes.Success).toBe(true);
     expect(tables['MJ: Inbox Threads'][0].IsRead).toBe(true);
     expect(tables['MJ: Inbox Threads'][0].UnreadCount).toBe(0);
+  });
+});
+
+describe('Cycle 11 review fixes (F-1 through F-4)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete process.env[INBOX_HMAC_SECRET_ENV];
+    delete process.env[MJ_MOCK_COMM_DIR_ENV];
+  });
+
+  it('F-1: FlushDueOutboxMessages, InboxOutboxDispatcher.RunOnce, ProcessApprovedSendRequests, and MaxAutoSendsPerHour include Org Shared rows under UI Read RLS', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob', Email: 'bob@example.org' });
+    const charlieId = '30000000-0000-4000-8000-000000000099';
+    const charlie = makeUser(charlieId, [ROLE_SALES_ID], { Name: 'Charlie', Email: 'charlie@example.org' });
+    vi.spyOn(UserCache.Instance, 'FindUser').mockImplementation(async (lookup: { ID?: string }) => {
+      if (lookup.ID?.toLowerCase() === USER_BOB_ID.toLowerCase()) return bob;
+      if (lookup.ID?.toLowerCase() === charlieId.toLowerCase()) return charlie;
+      return undefined;
+    });
+
+    const dispatchedIds: string[] = [];
+    const fakeDriver = {
+      DispatchMessage: vi.fn(async (req: { Subject?: string }) => {
+        dispatchedIds.push(req.Subject ?? '');
+        return { Success: true, ProviderMessageID: `prov-${dispatchedIds.length}` };
+      }),
+      ResolveReplyAudience: (recipients: Array<{ Address: string; Role: string; IsExternal: boolean }>, secret: string) => ({
+        Recipients: recipients,
+        HasExternalRecipient: recipients.some((r) => r.IsExternal),
+        AudienceHash: ComputeAudienceHash(
+          recipients.map((r) => ({ Address: r.Address, Role: r.Role as 'To' | 'Cc' | 'Bcc', IsExternal: r.IsExternal })),
+          secret,
+        ),
+      }),
+    };
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue(fakeDriver as never);
+
+    const sharedAccountId = '50000000-0000-4000-8000-000000001101';
+    const sharedThreadId = '70000000-0000-4000-8000-000000001101';
+    const internalRecipients = [{ Address: 'peer@example.org', Role: 'To' as const, IsExternal: false }];
+    const internalHash = ComputeAudienceHash(internalRecipients, TEST_SECRET);
+    const queuedMsgId = '80000000-0000-4000-8000-000000001101';
+    const revokedQueuedMsgId = '80000000-0000-4000-8000-000000001102';
+    const approvedMsgId = '80000000-0000-4000-8000-000000001103';
+    const rejectedMsgId = '80000000-0000-4000-8000-000000001104';
+    const approvedReqId = '90000000-0000-4000-8000-000000001103';
+    const rejectedReqId = '90000000-0000-4000-8000-000000001104';
+    const priorAgentSendId = '80000000-0000-4000-8000-000000001105';
+    const approvedBinding = ComputeApprovalBindingDigest(
+      approvedMsgId,
+      internalRecipients,
+      'Approved shared send',
+      'Approved body',
+      TEST_SECRET,
+    );
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Governance Policies': [
+        makePolicy({
+          AllowInternalAutoSend: true,
+          AllowExternalAutoSend: false,
+          RequireApprovalForExternal: true,
+          MaxAutoSendsPerHour: 1,
+          UndoWindowSeconds: 0,
+        }) as unknown as FakeRecord,
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: sharedAccountId,
+          ChannelTypeID: CH_SHARED,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Shared Sales',
+          AddressOrHandle: 'sales@example.org',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_BOB_ID] }), // Charlie revoked!
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        {
+          ID: sharedThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'c11-f1-thr',
+          Subject: 'Shared thread',
+          MessageCount: 1,
+          IsExternalAudience: false,
+          DeletionState: 'Active',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: queuedMsgId,
+          ThreadID: sharedThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_BOB_ID,
+          ProviderMessageID: 'pending-q-bob',
+          Direction: 'Outbound',
+          MessageKind: 'Reply',
+          AuthoredBy: 'Human',
+          SendAuthorizedByUserID: USER_BOB_ID,
+          IsDraft: false,
+          OutboxState: 'Queued Undo',
+          OutboxSendsAt: new Date(Date.now() - 5_000),
+          Subject: 'Queued shared send',
+          BodyPlainText: 'Queued body',
+          RecipientsJSON: JSON.stringify(internalRecipients),
+          AudienceHash: internalHash,
+          Save: async () => true,
+        },
+        {
+          ID: revokedQueuedMsgId,
+          ThreadID: sharedThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: charlieId,
+          ProviderMessageID: 'pending-q-charlie',
+          Direction: 'Outbound',
+          MessageKind: 'Reply',
+          AuthoredBy: 'Human',
+          SendAuthorizedByUserID: charlieId,
+          IsDraft: false,
+          OutboxState: 'Queued Undo',
+          OutboxSendsAt: new Date(Date.now() - 5_000),
+          Subject: 'Revoked queued send',
+          BodyPlainText: 'Must not send',
+          RecipientsJSON: JSON.stringify(internalRecipients),
+          AudienceHash: internalHash,
+          Save: async () => true,
+        },
+        {
+          ID: approvedMsgId,
+          ThreadID: sharedThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_BOB_ID,
+          ProviderMessageID: 'pending-app-bob',
+          Direction: 'Outbound',
+          MessageKind: 'Reply',
+          AuthoredBy: 'Agent Draft Unedited',
+          IsDraft: true,
+          OutboxState: 'Pending Approval',
+          ApprovalRequestID: approvedReqId,
+          Subject: 'Approved shared send',
+          BodyPlainText: 'Approved body',
+          RecipientsJSON: JSON.stringify(internalRecipients),
+          AudienceHash: internalHash,
+          Save: async () => true,
+        },
+        {
+          ID: rejectedMsgId,
+          ThreadID: sharedThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_BOB_ID,
+          ProviderMessageID: 'pending-rej-bob',
+          Direction: 'Outbound',
+          MessageKind: 'Reply',
+          AuthoredBy: 'Agent Draft Unedited',
+          IsDraft: true,
+          OutboxState: 'Pending Approval',
+          ApprovalRequestID: rejectedReqId,
+          Subject: 'Rejected shared send',
+          BodyPlainText: 'Rejected body',
+          RecipientsJSON: JSON.stringify(internalRecipients),
+          AudienceHash: internalHash,
+          Save: async () => true,
+        },
+        {
+          ID: priorAgentSendId,
+          ThreadID: sharedThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_BOB_ID,
+          ProviderMessageID: 'sent-agent-bob',
+          Direction: 'Outbound',
+          MessageKind: 'Reply',
+          AuthoredBy: 'Agent Auto Send',
+          IsDraft: false,
+          OutboxState: 'Sent',
+          SentAt: new Date(Date.now() - 60_000),
+          Subject: 'Earlier auto send',
+          BodyPlainText: 'Earlier body',
+          RecipientsJSON: JSON.stringify(internalRecipients),
+          AudienceHash: internalHash,
+          Save: async () => true,
+        },
+      ],
+      'MJ: AI Agent Requests': [
+        {
+          ID: approvedReqId,
+          AgentID: 'ag-1',
+          RequestedAt: new Date(Date.now() - 10_000),
+          RequestForUserID: USER_BOB_ID,
+          ResponseByUserID: USER_BOB_ID,
+          Status: 'Approved',
+          Request:
+            JSON.stringify({ Type: 'InboxSendApproval', MessageID: approvedMsgId }) +
+            ` [approval-binding:${approvedBinding}]`,
+          ResponseData: '{}',
+          Save: async () => true,
+        },
+        {
+          ID: rejectedReqId,
+          AgentID: 'ag-1',
+          RequestedAt: new Date(Date.now() - 10_000),
+          RequestForUserID: USER_BOB_ID,
+          ResponseByUserID: USER_BOB_ID,
+          Status: 'Rejected',
+          Request: JSON.stringify({ Type: 'InboxSendApproval', MessageID: rejectedMsgId }),
+          ResponseData: '{}',
+          Save: async () => true,
+        },
+      ],
+    };
+
+    const provider = createStrictInMemoryProvider({
+      tables,
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+    });
+
+    // 1. Dispatcher RunOnce flushes Bob's due Org Shared undo send, sends Approved, cancels Rejected,
+    //    and refuses Charlie's revoked Org Shared queued send!
+    const sweep = await InboxOutboxDispatcher.Instance.RunOnce(provider, sysUser, svc, new Date());
+    expect(sweep.FlushedCount).toBe(1);
+    expect(sweep.ApprovedSentCount).toBe(1);
+    expect(sweep.RejectedCancelledCount).toBe(1);
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ID === queuedMsgId)?.OutboxState).toBe('Sent');
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ID === revokedQueuedMsgId)?.OutboxState).toBe('Queued Undo');
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ID === approvedMsgId)?.OutboxState).toBe('Sent');
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ID === rejectedMsgId)?.OutboxState).toBe('Cancelled');
+
+    // 2. Direct FlushDueOutboxMessages also finds Org Shared rows (re-queue a new one)
+    const directQueuedId = '80000000-0000-4000-8000-000000001106';
+    tables['MJ: Inbox Messages'].push({
+      ID: directQueuedId,
+      ThreadID: sharedThreadId,
+      AccountID: sharedAccountId,
+      OwnerUserID: USER_BOB_ID,
+      ProviderMessageID: 'pending-direct-bob',
+      Direction: 'Outbound',
+      MessageKind: 'Reply',
+      AuthoredBy: 'Human',
+      SendAuthorizedByUserID: USER_BOB_ID,
+      IsDraft: false,
+      OutboxState: 'Queued Undo',
+      OutboxSendsAt: new Date(Date.now() - 5_000),
+      Subject: 'Direct flush shared send',
+      BodyPlainText: 'Direct body',
+      RecipientsJSON: JSON.stringify(internalRecipients),
+      AudienceHash: internalHash,
+      Save: async () => true,
+    });
+    expect(await svc.FlushDueOutboxMessages(provider, bob, new Date())).toBe(1);
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ID === directQueuedId)?.OutboxState).toBe('Sent');
+
+    // 3. MaxAutoSendsPerHour counts Bob's prior Org Shared Agent Auto Send (1/1 used -> next blocked!)
+    const capped = await svc.SendOrReply(provider, bob, {
+      ThreadID: sharedThreadId,
+      MessageKind: 'Reply',
+      Recipients: internalRecipients,
+      Subject: 'Second auto send',
+      BodyPlainText: 'Should hit cap',
+      ForceAgentGovernance: true,
+      TrustedAgentID: 'ag-1',
+    });
+    expect(capped.OutboxState).toBe('Pending Approval');
+    expect(capped.OutboxState).not.toBe('Sent');
+  });
+
+  it('F-2: real MJInboxMessageEntityServer refuses raw Inbound, Org Shared, and cross-account creates; Thread Create RLS excludes Org Shared', async () => {
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob', Email: 'bob@example.org' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const personalAcctId = '50000000-0000-4000-8000-000000001201';
+    const sharedAcctId = '50000000-0000-4000-8000-000000001202';
+    const personalThrId = '70000000-0000-4000-8000-000000001201';
+    const sharedThrId = '70000000-0000-4000-8000-000000001202';
+
+    const provider = createStrictInMemoryProvider({
+      tables: {
+        'MJ: Inbox Accounts': [
+          {
+            ID: personalAcctId,
+            OwnerUserID: USER_BOB_ID,
+            AccountScope: 'Personal',
+            IsActive: true,
+            Save: async () => true,
+          },
+          {
+            ID: sharedAcctId,
+            OwnerUserID: USER_ALICE_ID,
+            AccountScope: 'Org Shared',
+            SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [] }), // Bob revoked
+            IsActive: true,
+            Save: async () => true,
+          },
+        ],
+        'MJ: Inbox Threads': [
+          { ID: personalThrId, AccountID: personalAcctId, OwnerUserID: USER_BOB_ID, Save: async () => true },
+          { ID: sharedThrId, AccountID: sharedAcctId, OwnerUserID: USER_ALICE_ID, Save: async () => true },
+        ],
+      },
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+    });
+
+    const msgInfo = new EntityInfo({
+      ID: 'e-c11-msg',
+      Name: 'MJ: Inbox Messages',
+      BaseTable: 'InboxMessage',
+      BaseView: 'vwInboxMessages',
+      AllowCreateAPI: true,
+      AllowUpdateAPI: true,
+      AllowDeleteAPI: true,
+    });
+    const fieldNames = [
+      'ID', 'ThreadID', 'AccountID', 'OwnerUserID', 'ProviderMessageID',
+      'Direction', 'MessageKind', 'AuthoredBy', 'OutboxState', 'IsDraft',
+      'Subject', 'BodyPlainText',
+    ];
+    msgInfo.Fields.push(
+      ...fieldNames.map(
+        (fn) =>
+          new EntityFieldInfo({
+            ID: `f-c11-${fn}`,
+            EntityID: msgInfo.ID,
+            Name: fn,
+            IsPrimaryKey: fn === 'ID',
+            AllowsNull: fn !== 'ID',
+            AllowUpdateAPI: true,
+            Type: fn === 'IsDraft' ? 'bit' : 'nvarchar',
+            ValueListType: 'None',
+          }),
+      ),
+    );
+
+    const makeNewMsg = (fields: Record<string, unknown>): MJInboxMessageEntityServer => {
+      const entity = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEntity>(
+        BaseEntity,
+        'MJ: Inbox Messages',
+        msgInfo,
+      ) as MJInboxMessageEntityServer;
+      expect(entity).toBeInstanceOf(MJInboxMessageEntityServer);
+      entity.ContextCurrentUser = bob;
+      Object.defineProperty(entity, 'ProviderToUse', { get: () => provider, configurable: true });
+      for (const [k, v] of Object.entries(fields)) {
+        (entity as unknown as Record<string, unknown>)[k] = v;
+      }
+      return entity;
+    };
+
+    const superSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+    try {
+      // 1. Inbound message create refused outside server scope
+      const inbound = makeNewMsg({
+        AccountID: personalAcctId,
+        ThreadID: personalThrId,
+        OwnerUserID: bob.ID,
+        Direction: 'Inbound',
+        AuthoredBy: 'External Sender',
+        OutboxState: 'None',
+        IsDraft: false,
+      });
+      expect(await inbound.Save()).toBe(false);
+      expect(inbound.LatestResult?.Message).toMatch(/Inbound/i);
+
+      // 2. Revoked user create directly on Org Shared account refused
+      const onSharedAcct = makeNewMsg({
+        AccountID: sharedAcctId,
+        ThreadID: sharedThrId,
+        OwnerUserID: bob.ID,
+        Direction: 'Outbound',
+        AuthoredBy: 'Human',
+        OutboxState: 'None',
+        IsDraft: true,
+      });
+      expect(await onSharedAcct.Save()).toBe(false);
+      expect(onSharedAcct.LatestResult?.Message).toMatch(/Org Shared/i);
+
+      // 3. Cross-account planting (Personal AccountID targeting Org Shared ThreadID) refused
+      const crossAcct = makeNewMsg({
+        AccountID: personalAcctId,
+        ThreadID: sharedThrId,
+        OwnerUserID: bob.ID,
+        Direction: 'Outbound',
+        AuthoredBy: 'Human',
+        OutboxState: 'None',
+        IsDraft: true,
+      });
+      expect(await crossAcct.Save()).toBe(false);
+      expect(crossAcct.LatestResult?.Message).toMatch(/must match/i);
+
+      // 4. Legitimate Personal Outbound draft passes guard and delegates to super.Save()
+      const validPersonal = makeNewMsg({
+        AccountID: personalAcctId,
+        ThreadID: personalThrId,
+        OwnerUserID: bob.ID,
+        Direction: 'Outbound',
+        AuthoredBy: 'Human',
+        OutboxState: 'None',
+        IsDraft: true,
+      });
+      expect(await validPersonal.Save()).toBe(true);
+      expect(superSaveSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      superSaveSpy.mockRestore();
+    }
+
+    // 5. Verify metadata: Thread Create RLS uses Non-Shared filter; Message Create RLS stays OwnerUserID
+    const repoRoot = path.resolve(process.cwd(), '../../..');
+    const perms = JSON.parse(
+      fs.readFileSync(path.join(repoRoot, 'metadata/entity-permissions/.inbox-entity-permissions.json'), 'utf8'),
+    ) as Array<{ fields: Record<string, unknown> }>;
+    const threadUiPerm = perms.find(
+      (p) => String(p.fields.EntityID).endsWith('=MJ: Inbox Threads') && String(p.fields.RoleID).endsWith('=UI'),
+    );
+    const msgUiPerm = perms.find(
+      (p) => String(p.fields.EntityID).endsWith('=MJ: Inbox Messages') && String(p.fields.RoleID).endsWith('=UI'),
+    );
+    expect(threadUiPerm!.fields.CreateRLSFilterID).toContain('UI: Own Non-Shared Inbox Rows');
+    expect(msgUiPerm!.fields.CreateRLSFilterID).toContain('UI: Own Inbox Rows by OwnerUserID');
+  });
+
+  it('F-3: RevertFailedMessageToDraft, SendDraft, and CancelUndoOutbox enforce Update permission and FLS denies on BOTH personal and Org Shared messages', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const roleNormal = '40000000-0000-4000-8000-000000001301';
+    const roleNoUpdate = '40000000-0000-4000-8000-000000001302';
+    const roleFlsDeny = '40000000-0000-4000-8000-000000001303';
+    const roles = [roleNormal, roleNoUpdate, roleFlsDeny];
+
+    const bobNoUpdate = makeUser(USER_BOB_ID, [roleNoUpdate], { Name: 'BobNoUpd', Email: 'bob@example.org' });
+    const bobFlsDeny = makeUser(USER_BOB_ID, [roleFlsDeny], { Name: 'BobFls', Email: 'bob@example.org' });
+
+    const msgEntId = '60000000-0000-4000-8000-000000001302';
+    const mkMsgField = (seq: number, name: string, type: string, denyUpdateForFlsRole: boolean) => ({
+      ID: `c11-mf-${seq}`,
+      EntityID: msgEntId,
+      Sequence: seq,
+      Name: name,
+      Entity: 'MJ: Inbox Messages',
+      Type: type,
+      AllowUpdateAPI: true,
+      AllowsNull: true,
+      EntityFieldPermissions: roles.map((RoleID, idx) => ({
+        ID: `c11-mf-${seq}-p-${idx}`,
+        EntityFieldID: `c11-mf-${seq}`,
+        RoleID,
+        ReadAccess: FieldPermissionAccess.Allow,
+        UpdateAccess:
+          RoleID === roleFlsDeny && denyUpdateForFlsRole
+            ? FieldPermissionAccess.Deny
+            : FieldPermissionAccess.Allow,
+        CreateAccess: FieldPermissionAccess.Allow,
+      })),
+    });
+
+    const msgEntityInfo = new EntityInfo({
+      ID: msgEntId,
+      Name: 'MJ: Inbox Messages',
+      SchemaName: '__mj',
+      BaseTable: 'InboxMessage',
+      BaseView: 'vwInboxMessages',
+      IncludeInAPI: true,
+      AllowCreateAPI: true,
+      AllowUpdateAPI: true,
+      AllowDeleteAPI: true,
+      EnableFieldLevelSecurity: true,
+      Permissions: roles.map((RoleID) => ({
+        EntityID: msgEntId,
+        RoleID,
+        CanCreate: true,
+        CanRead: true,
+        CanUpdate: RoleID !== roleNoUpdate,
+        CanDelete: RoleID !== roleNoUpdate,
+      })),
+      Fields: [
+        mkMsgField(1, 'ID', 'uniqueidentifier', false),
+        mkMsgField(2, 'AccountID', 'uniqueidentifier', false),
+        mkMsgField(3, 'ThreadID', 'uniqueidentifier', false),
+        mkMsgField(4, 'OwnerUserID', 'uniqueidentifier', false),
+        mkMsgField(5, 'OutboxState', 'nvarchar', true),
+        mkMsgField(6, 'IsDraft', 'bit', true),
+        mkMsgField(7, 'OutboxError', 'nvarchar', false),
+        mkMsgField(8, 'OutboxSendsAt', 'datetimeoffset', false),
+        mkMsgField(9, 'Subject', 'nvarchar', false),
+        mkMsgField(10, 'BodyPlainText', 'nvarchar', true),
+        mkMsgField(11, 'RecipientsJSON', 'nvarchar', false),
+      ],
+    });
+
+    const sharedAcctId = '50000000-0000-4000-8000-000000001301';
+    const personalAcctId = '50000000-0000-4000-8000-000000001302';
+    const sharedThrId = '70000000-0000-4000-8000-000000001301';
+    const personalThrId = '70000000-0000-4000-8000-000000001302';
+    const recipientsJson = JSON.stringify([{ Address: 'peer@example.org', Role: 'To', IsExternal: false }]);
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+        { ID: CH_LOCAL, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Governance Policies': [
+        makePolicy({ AllowInternalAutoSend: true, UndoWindowSeconds: 10 }) as unknown as FakeRecord,
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: sharedAcctId,
+          ChannelTypeID: CH_SHARED,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Org Shared',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_BOB_ID] }),
+          IsActive: true,
+          Save: async () => true,
+        },
+        {
+          ID: personalAcctId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_BOB_ID,
+          AccountScope: 'Personal',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        { ID: sharedThrId, AccountID: sharedAcctId, OwnerUserID: USER_ALICE_ID, DeletionState: 'Active', Save: async () => true },
+        { ID: personalThrId, AccountID: personalAcctId, OwnerUserID: USER_BOB_ID, DeletionState: 'Active', Save: async () => true },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: '80000000-0000-4000-8000-000000001301',
+          AccountID: sharedAcctId, ThreadID: sharedThrId, OwnerUserID: USER_BOB_ID,
+          OutboxState: 'Failed', IsDraft: false,
+          GovernanceDecisionJSON: JSON.stringify({ DispatchFailureKind: 'Definite' }),
+          Save: async () => true,
+        },
+        {
+          ID: '80000000-0000-4000-8000-000000001302',
+          AccountID: personalAcctId, ThreadID: personalThrId, OwnerUserID: USER_BOB_ID,
+          OutboxState: 'Failed', IsDraft: false,
+          GovernanceDecisionJSON: JSON.stringify({ DispatchFailureKind: 'Definite' }),
+          Save: async () => true,
+        },
+        {
+          ID: '80000000-0000-4000-8000-000000001303',
+          AccountID: sharedAcctId, ThreadID: sharedThrId, OwnerUserID: USER_BOB_ID,
+          OutboxState: 'None', IsDraft: true, Subject: 'Draft', BodyPlainText: 'Body', RecipientsJSON: recipientsJson,
+          Save: async () => true,
+        },
+        {
+          ID: '80000000-0000-4000-8000-000000001304',
+          AccountID: sharedAcctId, ThreadID: sharedThrId, OwnerUserID: USER_BOB_ID,
+          OutboxState: 'Queued Undo', IsDraft: false, OutboxSendsAt: new Date(Date.now() + 10_000),
+          Save: async () => true,
+        },
+      ],
+    };
+
+    const provider = createStrictInMemoryProvider({
+      tables,
+      entities: [msgEntityInfo as unknown as FakeEntityDef],
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+    });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    // No Update permission -> refused for shared & personal across all 3 methods
+    expect((await svc.RevertFailedMessageToDraft(provider, bobNoUpdate, '80000000-0000-4000-8000-000000001301')).Success).toBe(false);
+    expect((await svc.RevertFailedMessageToDraft(provider, bobNoUpdate, '80000000-0000-4000-8000-000000001302')).Success).toBe(false);
+    expect((await svc.SendDraft(provider, bobNoUpdate, '80000000-0000-4000-8000-000000001303')).Success).toBe(false);
+    expect((await svc.CancelUndoOutbox(provider, bobNoUpdate, '80000000-0000-4000-8000-000000001304')).Success).toBe(false);
+
+    // FLS Update deny on OutboxState / IsDraft / BodyPlainText -> refused for shared & personal
+    expect((await svc.RevertFailedMessageToDraft(provider, bobFlsDeny, '80000000-0000-4000-8000-000000001301')).Success).toBe(false);
+    expect((await svc.RevertFailedMessageToDraft(provider, bobFlsDeny, '80000000-0000-4000-8000-000000001302')).Success).toBe(false);
+    expect((await svc.SendDraft(provider, bobFlsDeny, '80000000-0000-4000-8000-000000001303')).Success).toBe(false);
+    expect((await svc.CancelUndoOutbox(provider, bobFlsDeny, '80000000-0000-4000-8000-000000001304')).Success).toBe(false);
+
+    // None of the rows were mutated
+    expect(tables['MJ: Inbox Messages'][0].OutboxState).toBe('Failed');
+    expect(tables['MJ: Inbox Messages'][1].OutboxState).toBe('Failed');
+    expect(tables['MJ: Inbox Messages'][2].OutboxState).toBe('None');
+    expect(tables['MJ: Inbox Messages'][3].OutboxState).toBe('Queued Undo');
+  });
+
+  it('F-4: owner can edit (UpdateDraft / SendDraft inline edits) and discard (DiscardDraft) Org Shared drafts under UI RLS; non-owners and revoked authors are blocked', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Name: 'Alice', Email: 'alice@example.org' });
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob', Email: 'bob@example.org' });
+
+    const sharedAcctId = '50000000-0000-4000-8000-000000001401';
+    const sharedThrId = '70000000-0000-4000-8000-000000001401';
+    const draft1Id = '80000000-0000-4000-8000-000000001401';
+    const draft2Id = '80000000-0000-4000-8000-000000001402';
+    const queuedId = '80000000-0000-4000-8000-000000001403';
+    const origRecipients = [{ Address: 'peer@example.org', Role: 'To' as const, IsExternal: false }];
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Governance Policies': [
+        makePolicy({ AllowInternalAutoSend: true, UndoWindowSeconds: 10 }) as unknown as FakeRecord,
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: sharedAcctId,
+          ChannelTypeID: CH_SHARED,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Shared Support',
+          AddressOrHandle: 'support@example.org',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_BOB_ID] }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        { ID: sharedThrId, AccountID: sharedAcctId, OwnerUserID: USER_ALICE_ID, ProviderThreadID: 'c11-f4-thr', MessageCount: 1, DeletionState: 'Active', Save: async () => true },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: draft1Id, AccountID: sharedAcctId, ThreadID: sharedThrId, OwnerUserID: USER_BOB_ID,
+          ProviderMessageID: 'draft-sh-1', Direction: 'Outbound', MessageKind: 'Reply',
+          AuthoredBy: 'Agent Draft Unedited', OutboxState: 'None', IsDraft: true,
+          Subject: 'AI Subject', BodyPlainText: 'AI body text',
+          RecipientsJSON: JSON.stringify(origRecipients),
+          Save: async () => true,
+        },
+        {
+          ID: draft2Id, AccountID: sharedAcctId, ThreadID: sharedThrId, OwnerUserID: USER_BOB_ID,
+          ProviderMessageID: 'draft-sh-2', Direction: 'Outbound', MessageKind: 'Reply',
+          AuthoredBy: 'Agent Draft Unedited', OutboxState: 'None', IsDraft: true,
+          Subject: 'Orphan draft', BodyPlainText: 'Discard me',
+          RecipientsJSON: JSON.stringify(origRecipients),
+          Save: async () => true,
+        },
+        {
+          ID: queuedId, AccountID: sharedAcctId, ThreadID: sharedThrId, OwnerUserID: USER_BOB_ID,
+          ProviderMessageID: 'q-sh-3', Direction: 'Outbound', MessageKind: 'Reply',
+          AuthoredBy: 'Human', OutboxState: 'Queued Undo', IsDraft: false,
+          Subject: 'Queued', BodyPlainText: 'Do not discard',
+          RecipientsJSON: JSON.stringify(origRecipients),
+          Save: async () => true,
+        },
+      ],
+    };
+
+    const provider = createStrictInMemoryProvider({
+      tables,
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+    });
+
+    const updateOp = new InboxUpdateDraftServerOperation();
+    const sendOp = new InboxSendDraftServerOperation();
+    const discardOp = new InboxDiscardDraftServerOperation();
+    const cancelOp = new InboxCancelUndoOutboxServerOperation();
+
+    // 1. Non-owner grantee (Alice, account owner!) CANNOT edit or discard Bob's shared draft
+    const aliceUpd = await updateOp.ExecuteServer({ MessageID: draft1Id, BodyPlainText: 'Hijacked' }, { provider, user: alice });
+    expect(aliceUpd.Output?.Success).toBe(false);
+    const aliceDel = await discardOp.ExecuteServer({ MessageID: draft2Id }, { provider, user: alice });
+    expect(aliceDel.Output?.Success).toBe(false);
+
+    // 2. Author (Bob) edits shared AI draft via Inbox.UpdateDraft -> saved & marked Agent Draft Edited
+    const updRes = await updateOp.ExecuteServer(
+      { MessageID: draft1Id, Subject: 'Human Subject', BodyPlainText: 'Human edited body' },
+      { provider, user: bob },
+    );
+    expect(updRes.Success).toBe(true);
+    expect(updRes.Output?.ErrorMessage).toBeUndefined();
+    expect(updRes.Output?.Success).toBe(true);
+    const updated = tables['MJ: Inbox Messages'].find((m) => m.ID === draft1Id)!;
+    expect(updated.Subject).toBe('Human Subject');
+    expect(updated.BodyPlainText).toBe('Human edited body');
+    expect(updated.AuthoredBy).toBe('Agent Draft Edited');
+
+    // 3. Author (Bob) can send with inline Subject/Body edits via Inbox.SendDraft
+    const sendRes = await sendOp.ExecuteServer(
+      { MessageID: draft1Id, Subject: 'Final Subject', BodyPlainText: 'Final body' },
+      { provider, user: bob },
+    );
+    expect(sendRes.Success).toBe(true);
+    expect(sendRes.Output?.Success).toBe(true);
+    expect(sendRes.Output?.OutboxState).toBe('Queued Undo');
+    const afterSend = tables['MJ: Inbox Messages'].find((m) => m.ID === draft1Id)!;
+    expect(afterSend.Subject).toBe('Final Subject');
+    expect(afterSend.BodyPlainText).toBe('Final body');
+
+    // 4. Cannot discard a Queued Undo message (must cancel first)
+    const delQueued = await discardOp.ExecuteServer({ MessageID: queuedId }, { provider, user: bob });
+    expect(delQueued.Output?.Success).toBe(false);
+    const cancelRes = await cancelOp.ExecuteServer({ MessageID: queuedId }, { provider, user: bob });
+    expect(cancelRes.Output?.Success).toBe(true);
+
+    // 5. Author (Bob) discards orphan Org Shared draft cleanly
+    const delDraft = await discardOp.ExecuteServer({ MessageID: draft2Id }, { provider, user: bob });
+    expect(delDraft.Output?.Success).toBe(true);
+    expect(tables['MJ: Inbox Messages'].some((m) => m.ID === draft2Id)).toBe(false);
+
+    // 6. Revoked author (Bob after grant removal) cannot edit or discard his own remaining shared draft
+    tables['MJ: Inbox Accounts'][0].SyncPolicyJSON = JSON.stringify({ AuthorizedUserIDs: [] });
+    const revUpd = await updateOp.ExecuteServer({ MessageID: queuedId, BodyPlainText: 'After revoke' }, { provider, user: bob });
+    expect(revUpd.Output?.Success).toBe(false);
+    const revDel = await discardOp.ExecuteServer({ MessageID: queuedId }, { provider, user: bob });
+    expect(revDel.Output?.Success).toBe(false);
   });
 });

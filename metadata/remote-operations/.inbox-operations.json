@@ -506,5 +506,49 @@
       "lastModified": "2026-12-25T01:38:25.220Z",
       "checksum": "5ae8c4263cac848c403e07f28f3a7aeea7593894ed909785b80b9983833f0338"
     }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Update Draft",
+      "OperationKey": "Inbox.UpdateDraft",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Edits subject, body, or recipients on an owner-only Inbox draft (including drafts on Org Shared accounts after live grant verification).",
+      "InputTypeName": "InboxUpdateDraftInput",
+      "InputTypeDefinition": "@file:types/inbox-update-draft.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxUpdateDraftOutput",
+      "OutputTypeDefinition": "@file:types/inbox-update-draft.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "514B5B9B-B2A0-4089-83A8-9703C4227C8E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Inbox: Discard Draft",
+      "OperationKey": "Inbox.DiscardDraft",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Inbox",
+      "Description": "Deletes an owner-only Inbox draft or cancelled message (including drafts on Org Shared accounts after live grant verification).",
+      "InputTypeName": "InboxDiscardDraftInput",
+      "InputTypeDefinition": "@file:types/inbox-discard-draft.input.ts",
+      "InputTypeIsArray": false,
+      "OutputTypeName": "InboxSimpleActionOutput",
+      "OutputTypeDefinition": "@file:types/inbox-simple-action.output.ts",
+      "OutputTypeIsArray": false,
+      "ExecutionMode": "Sync",
+      "RequiresSystemUser": false,
+      "GenerationType": "Manual",
+      "CodeApprovalStatus": "Approved",
+      "Status": "Active"
+    },
+    "primaryKey": {
+      "ID": "EBB257FA-86D2-49F9-8B06-6422BBA4D9EF"
+    }
   }
 ]

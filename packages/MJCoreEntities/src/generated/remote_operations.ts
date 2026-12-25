@@ -1253,9 +1253,34 @@ export interface InboxSearchInput {
 /** Input for `Inbox.SendDraft`. */
 export interface InboxSendDraftInput {
   MessageID: string;
+  Subject?: string;
+  BodyPlainText?: string;
+  BodyHTML?: string;
   RecipientsJSON?: string;
   ExpectedAudienceHash?: string;
   ExternalAcknowledged?: boolean;
+}
+
+/** Input for `Inbox.DiscardDraft`. */
+export interface InboxDiscardDraftInput {
+  MessageID: string;
+}
+
+/** Input for `Inbox.UpdateDraft`. */
+export interface InboxUpdateDraftInput {
+  MessageID: string;
+  Subject?: string;
+  BodyPlainText?: string;
+  BodyHTML?: string;
+  RecipientsJSON?: string;
+}
+
+/** Output for `Inbox.UpdateDraft`. */
+export interface InboxUpdateDraftOutput {
+  Success: boolean;
+  MessageID?: string;
+  AudienceHash?: string;
+  ErrorMessage?: string;
 }
 
 /** Input for `Inbox.SendMessage`. */
@@ -4125,6 +4150,22 @@ export class InboxCancelUndoOutboxOperation extends BaseRemotableOperation<Inbox
 }
 
 // ============================================================
+// Inbox.DiscardDraft — Inbox: Discard Draft
+// ============================================================
+/**
+ * Inbox: Discard Draft
+ * Deletes an owner-only Inbox draft or cancelled message (including drafts on Org Shared accounts after live grant verification).
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.DiscardDraft'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxDiscardDraftOperation extends BaseRemotableOperation<InboxDiscardDraftInput, InboxSimpleActionOutput> {
+    public readonly OperationKey = "Inbox.DiscardDraft";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_a50a0807932de21f";
+}
+
+// ============================================================
 // Inbox.DraftReply — Inbox: Draft Reply
 // ============================================================
 /**
@@ -4377,7 +4418,7 @@ export class InboxSendDraftOperation extends BaseRemotableOperation<InboxSendDra
     public readonly OperationKey = "Inbox.SendDraft";
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
-    public readonly ContractFingerprint = "ro_fp_583537159b03e86e";
+    public readonly ContractFingerprint = "ro_fp_60e7804e5d66bd68";
 }
 
 // ============================================================
@@ -4426,6 +4467,22 @@ export class InboxSyncAccountOperation extends BaseRemotableOperation<InboxSyncA
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_bc8fb4517ce7b4d5";
+}
+
+// ============================================================
+// Inbox.UpdateDraft — Inbox: Update Draft
+// ============================================================
+/**
+ * Inbox: Update Draft
+ * Edits subject, body, or recipients on an owner-only Inbox draft (including drafts on Org Shared accounts after live grant verification).
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.UpdateDraft'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxUpdateDraftOperation extends BaseRemotableOperation<InboxUpdateDraftInput, InboxUpdateDraftOutput> {
+    public readonly OperationKey = "Inbox.UpdateDraft";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_6fb564adcad7baab";
 }
 
 // ============================================================
