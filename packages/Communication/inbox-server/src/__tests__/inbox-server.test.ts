@@ -8083,25 +8083,33 @@ describe('Cycle 16 Review Fixes — Chronological Sync, Ingestion Isolation & Ou
     const svc = new InboxService({ HmacSecret: TEST_SECRET });
     const first = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
     expect(first.Success).toBe(false);
-    expect(first.SyncedMessages).toBe(1);
+    // Record-and-continue (Cycle 17 F-1): msg 1 and msg 3 both persist & ingest even though msg 2 failed.
+    expect(first.SyncedMessages).toBe(2);
     expect(first.ErrorMessage).toContain('transient DB write failure on msg 2');
     expect(tables['MJ: Inbox Accounts'][0].LastSyncedAt).toBeNull();
-    // Cursor must advance only to msg 1 (t1), never past/equal to failed msg 2 (t2).
+    // Cursor must advance only to msg 1 (t1), strictly before failed msg 2 (t2).
     expect(tables['MJ: Inbox Accounts'][0].SyncCursorJSON).toBe(JSON.stringify({ syncedAt: t1.toISOString() }));
-    // Message 1 MUST already have entered the ingestion pipeline and received the rule's Priority.
+    // Messages 1 and 3 MUST already have entered the ingestion pipeline and received the rule's Priority.
     const thr1 = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'gthr-p1');
+    const thr3 = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'gthr-p3');
     expect(thr1?.TriagePriority).toBe('High');
-    expect(tables['MJ: Inbox Messages']).toHaveLength(1);
+    expect(thr3?.TriagePriority).toBe('High');
+    // Failed new thread gthr-p2 must be rolled back / cleaned up (no orphan thread with phantom count).
+    expect(tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'gthr-p2')).toBeUndefined();
+    expect(tables['MJ: Inbox Messages']).toHaveLength(2);
 
-    // Recover and re-sync: messages 2 and 3 are persisted and ingested.
+    // Recover and re-sync: msg 2 is persisted and ingested; msgs 1 & 3 are deduped and cursor advances to t3.
     failSecondMsg = false;
     const second = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
     expect(second.Success).toBe(true);
-    expect(second.SyncedMessages).toBe(2);
+    expect(second.SyncedMessages).toBe(1);
     expect(tables['MJ: Inbox Messages']).toHaveLength(3);
     expect(tables['MJ: Inbox Accounts'][0].SyncCursorJSON).toBe(JSON.stringify({ syncedAt: t3.toISOString() }));
     expect(tables['MJ: Inbox Accounts'][0].LastSyncedAt).toBeInstanceOf(Date);
-    expect(tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'gthr-p2')?.TriagePriority).toBe('High');
+    const thr2 = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'gthr-p2');
+    expect(thr2?.TriagePriority).toBe('High');
+    expect(thr2?.MessageCount).toBe(1);
+    expect(thr2?.UnreadCount).toBe(1);
     expect(tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'gthr-p3')?.TriagePriority).toBe('High');
   });
 
@@ -8261,5 +8269,625 @@ describe('Cycle 16 Review Fixes — Chronological Sync, Ingestion Isolation & Ou
     expect(reportedErrors.some((e) => e.includes('msg-f3-bob-fail') && e.includes('unexpected row error'))).toBe(true);
     expect(bobMsgOk.OutboxState).toBe('Sent');
     expect(dispatched).toContain('Bob Healthy Second Message');
+  });
+});
+
+describe('Cycle 17 Review Fixes — Over-Length Truncation, Record-and-Continue, Collab Partial Failure, Atomic Thread/Message & Draft Exclusion', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete process.env[INBOX_HMAC_SECRET_ENV];
+  });
+
+  it('F-1: truncates over-length provider strings (600-char subject, sender, AI summary & tags) to entity MaxLength and continues past a failing oldest message', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const t1 = new Date('2026-12-25T10:00:00.000Z');
+    const t2 = new Date('2026-12-25T10:10:00.000Z');
+    const t3 = new Date('2026-12-25T10:20:00.000Z');
+
+    const longSubject = 'S'.repeat(600);
+    const longSender = `${'a'.repeat(340)}@external.test`;
+    const longSummary = 'U'.repeat(1400);
+    const longTag = `tag-${'t'.repeat(300)}`;
+
+    const allMessages = [
+      {
+        ExternalSystemRecordID: 'gmsg-c17-1',
+        ThreadID: 'gthr-c17-1',
+        Direction: 'Inbound' as const,
+        From: 'oldest@external.test',
+        To: 'alice@example.org',
+        ToRecipients: ['alice@example.org'],
+        Subject: 'Oldest failing message',
+        Body: 'Oldest body',
+        ReceivedAt: t1,
+        SentAt: t1,
+        CreatedAt: t1,
+      },
+      {
+        ExternalSystemRecordID: 'gmsg-c17-2',
+        ThreadID: 'gthr-c17-2',
+        Direction: 'Inbound' as const,
+        From: longSender,
+        To: 'alice@example.org',
+        ToRecipients: ['alice@example.org'],
+        Subject: longSubject,
+        Body: 'Second message with 600-char subject',
+        ReceivedAt: t2,
+        SentAt: t2,
+        CreatedAt: t2,
+      },
+      {
+        ExternalSystemRecordID: 'gmsg-c17-3',
+        ThreadID: 'gthr-c17-3',
+        Direction: 'Inbound' as const,
+        From: 'vip@external.test',
+        To: 'alice@example.org',
+        ToRecipients: ['alice@example.org'],
+        Subject: 'Third normal message',
+        Body: 'Third body',
+        ReceivedAt: t3,
+        SentAt: t3,
+        CreatedAt: t3,
+      },
+    ];
+
+    const fakeGraph = {
+      GetMessages: vi.fn(async (params: { ReceivedAfter?: Date }) => {
+        const filtered = params.ReceivedAfter
+          ? allMessages.filter((m) => m.ReceivedAt.getTime() >= params.ReceivedAfter!.getTime())
+          : allMessages;
+        return {
+          Success: true,
+          Messages: filtered,
+          SourceData: filtered.map((m) => ({
+            id: m.ExternalSystemRecordID,
+            body: { contentType: 'text', content: m.Body },
+          })),
+        };
+      }),
+    };
+    const origCreate = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...rest) => {
+      if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+        return fakeGraph as unknown as ReturnType<typeof origCreate>;
+      }
+      return origCreate(base, key, ...rest);
+    });
+    vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
+      Provider: 'Microsoft 365',
+      TypeID: UCA_TYPE_M365,
+      ConnectedAccountID: 'uca-c17-f1',
+      ExternalEmail: 'alice@example.org',
+      AccessToken: 'tok',
+      ExpiresAt: null,
+    });
+
+    const entityMaxLengths: Record<string, Record<string, number>> = {
+      'MJ: Inbox Threads': { Subject: 500, Snippet: 1000, TriageSummary: 1000 },
+      'MJ: Inbox Messages': { Subject: 500, SenderName: 255, SenderAddress: 320 },
+      'MJ: Tags': { Name: 255, DisplayName: 255 },
+    };
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_OUTLOOK,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Outlook',
+          UserConnectedAccountID: 'uca-c17-f1',
+          SyncCursorJSON: null,
+          LastSyncedAt: null,
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        makePolicy({ EnableAITriage: true, ConfigJSON: JSON.stringify({ InternalDomains: ['example.org'] }) }) as unknown as FakeRecord,
+      ],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Rules': [
+        {
+          ID: 'rule-c17-ext',
+          Name: 'External High',
+          Scope: 'Org Default',
+          Priority: 10,
+          ConditionsJSON: JSON.stringify({ SenderDomain: 'external.test' }),
+          ActionsJSON: JSON.stringify({ Priority: 'High' }),
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+      'MJ: Inbox Categories': [],
+      'MJ: Tags': [],
+      'MJ: Tagged Items': [],
+    };
+
+    let failOldest = true;
+    const provider = createStrictInMemoryProvider({
+      tables,
+      entities: [
+        {
+          ID: ENTITY_THREADS_ID,
+          Name: 'MJ: Inbox Threads',
+          FirstPrimaryKey: { Name: 'ID' },
+          PrimaryKeys: [{ Name: 'ID' }],
+          Fields: [
+            { Name: 'ID' },
+            { Name: 'Subject', MaxLength: 500 } as unknown as { Name: string },
+            { Name: 'Snippet', MaxLength: 1000 } as unknown as { Name: string },
+            { Name: 'TriageSummary', MaxLength: 1000 } as unknown as { Name: string },
+          ],
+          CheckPermissions: () => true,
+        } as FakeEntityDef,
+        {
+          ID: '60000000-0000-4000-8000-000000000010',
+          Name: 'MJ: Inbox Messages',
+          FirstPrimaryKey: { Name: 'ID' },
+          PrimaryKeys: [{ Name: 'ID' }],
+          Fields: [
+            { Name: 'ID' },
+            { Name: 'Subject', MaxLength: 500 } as unknown as { Name: string },
+            { Name: 'SenderName', MaxLength: 255 } as unknown as { Name: string },
+            { Name: 'SenderAddress', MaxLength: 320 } as unknown as { Name: string },
+          ],
+          CheckPermissions: () => true,
+        } as FakeEntityDef,
+        {
+          ID: '60000000-0000-4000-8000-000000000011',
+          Name: 'MJ: Tags',
+          FirstPrimaryKey: { Name: 'ID' },
+          PrimaryKeys: [{ Name: 'ID' }],
+          Fields: [
+            { Name: 'ID' },
+            { Name: 'Name', MaxLength: 255 } as unknown as { Name: string },
+            { Name: 'DisplayName', MaxLength: 255 } as unknown as { Name: string },
+          ],
+          CheckPermissions: () => true,
+        } as FakeEntityDef,
+      ],
+      onSave: (entityName, rec) => {
+        if (failOldest && entityName === 'MJ: Inbox Messages' && rec.ProviderMessageID === 'gmsg-c17-1') {
+          return 'simulated permanent write failure on oldest message';
+        }
+        const limits = entityMaxLengths[entityName];
+        if (limits) {
+          for (const [col, maxLen] of Object.entries(limits)) {
+            const v = rec[col];
+            if (typeof v === 'string' && v.length > maxLen) {
+              return `${col} cannot be longer than ${maxLen} characters. Current value is ${v.length} characters`;
+            }
+          }
+        }
+        return undefined;
+      },
+    });
+
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    vi.spyOn(svc.AIService, 'TriageMessage').mockResolvedValue({
+      Skipped: false,
+      Priority: 'Urgent',
+      Summary: longSummary,
+      NeedsReply: true,
+      SuggestedTags: [longTag],
+    });
+
+    const first = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
+    expect(first.Success).toBe(false);
+    expect(first.SyncedMessages).toBe(2);
+    expect(first.ErrorMessage).toContain('simulated permanent write failure on oldest message');
+    // Cursor stays strictly before the failing oldest message (still null) so next sync retries it.
+    expect(tables['MJ: Inbox Accounts'][0].SyncCursorJSON).toBeNull();
+    expect(tables['MJ: Inbox Accounts'][0].LastSyncedAt).toBeNull();
+
+    // Newer messages 2 (with 600-char subject + over-length sender) and 3 were persisted AND ingested!
+    const msg2 = tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === 'gmsg-c17-2');
+    const msg3 = tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === 'gmsg-c17-3');
+    expect(msg2).toBeDefined();
+    expect(msg3).toBeDefined();
+    expect((msg2!.Subject as string).length).toBe(500);
+    expect((msg2!.SenderName as string).length).toBe(255);
+    expect((msg2!.SenderAddress as string).length).toBe(320);
+
+    const thr2 = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'gthr-c17-2');
+    const thr3 = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'gthr-c17-3');
+    expect((thr2!.Subject as string).length).toBe(500);
+    expect((thr2!.TriageSummary as string).length).toBe(1000);
+    expect(thr2!.TriagePriority).toBe('Urgent');
+    expect(thr3!.TriagePriority).toBe('Urgent');
+    expect(tables['MJ: Tags']).toHaveLength(1);
+    expect((tables['MJ: Tags'][0].Name as string).length).toBe(255);
+    expect((tables['MJ: Tags'][0].DisplayName as string).length).toBe(255);
+    expect(tables['MJ: Tagged Items']).toHaveLength(2);
+
+    // Once oldest message recovers, next sync retries msg 1, dedupes msgs 2-3, and advances cursor to t3.
+    failOldest = false;
+    const second = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
+    expect(second.Success).toBe(true);
+    expect(second.SyncedMessages).toBe(1);
+    expect(tables['MJ: Inbox Messages']).toHaveLength(3);
+    expect(tables['MJ: Inbox Accounts'][0].SyncCursorJSON).toBe(JSON.stringify({ syncedAt: t3.toISOString() }));
+    expect(tables['MJ: Inbox Accounts'][0].LastSyncedAt).toBeInstanceOf(Date);
+  });
+
+  it('F-2: MJCollaborationInboxProvider isolates per-message save failures, returns persisted NewMessageIDs for ingestion, and holds cursor strictly before failed __mj_UpdatedAt', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const t1 = new Date('2026-12-25T10:00:00.000Z');
+    const t2 = new Date('2026-12-25T10:10:00.000Z');
+    const t3 = new Date('2026-12-25T10:20:00.000Z');
+    const conv1Id = 'c1700000-0000-4000-8000-000000000001';
+    const conv2Id = 'c1700000-0000-4000-8000-000000000002';
+    const conv3Id = 'c1700000-0000-4000-8000-000000000003';
+    const det1Id = 'd1700000-0000-4000-8000-000000000001';
+    const det2Id = 'd1700000-0000-4000-8000-000000000002';
+    const det3Id = 'd1700000-0000-4000-8000-000000000003';
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [makePolicy({ ConfigJSON: JSON.stringify({ InternalDomains: ['example.org'] }) }) as unknown as FakeRecord],
+      'MJ: Inbox Channel Types': [
+        { ID: CH_COLLAB, Name: 'MJCollaboration', DriverClass: 'MJCollaboration', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_COLLAB,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Native Virtual',
+          DisplayLabel: 'Alice Collab',
+          AddressOrHandle: 'alice@example.org',
+          SyncCursorJSON: null,
+          LastSyncedAt: null,
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Users': [
+        { ID: USER_ALICE_ID, Name: 'Alice Example', Email: 'alice@example.org', IsActive: true, Save: async () => true },
+        { ID: USER_BOB_ID, Name: 'Bob External', Email: 'bob@external.test', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Conversations': [
+        { ID: conv1Id, UserID: USER_ALICE_ID, Name: 'Collab 1', IsArchived: false, Save: async () => true },
+        { ID: conv2Id, UserID: USER_ALICE_ID, Name: 'Collab 2', IsArchived: false, Save: async () => true },
+        { ID: conv3Id, UserID: USER_ALICE_ID, Name: 'Collab 3', IsArchived: false, Save: async () => true },
+      ],
+      'MJ: Resource Permissions': [
+        { ID: 'rp-c17-1', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: conv1Id, Type: 'User', UserID: USER_BOB_ID, Status: 'Approved', Save: async () => true },
+        { ID: 'rp-c17-2', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: conv2Id, Type: 'User', UserID: USER_BOB_ID, Status: 'Approved', Save: async () => true },
+        { ID: 'rp-c17-3', ResourceTypeID: '81D4BC3D-9FEB-EF11-B01A-286B35C04427', ResourceRecordID: conv3Id, Type: 'User', UserID: USER_BOB_ID, Status: 'Approved', Save: async () => true },
+      ],
+      'MJ: Conversation Details': [
+        { ID: det1Id, ConversationID: conv1Id, UserID: USER_BOB_ID, Role: 'User', Message: 'First collab msg', HiddenToUser: false, Status: 'Complete', __mj_CreatedAt: t1, __mj_UpdatedAt: t1, Save: async () => true },
+        { ID: det2Id, ConversationID: conv2Id, UserID: USER_BOB_ID, Role: 'User', Message: 'Second collab msg', HiddenToUser: false, Status: 'Complete', __mj_CreatedAt: t2, __mj_UpdatedAt: t2, Save: async () => true },
+        { ID: det3Id, ConversationID: conv3Id, UserID: USER_BOB_ID, Role: 'User', Message: 'Third collab msg', HiddenToUser: false, Status: 'Complete', __mj_CreatedAt: t3, __mj_UpdatedAt: t3, Save: async () => true },
+      ],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Rules': [
+        {
+          ID: 'rule-c17-collab',
+          Name: 'Collab High Priority',
+          Scope: 'Org Default',
+          Priority: 10,
+          ConditionsJSON: JSON.stringify({ SenderDomain: 'external.test' }),
+          ActionsJSON: JSON.stringify({ Priority: 'High' }),
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+    };
+
+    let failSecond = true;
+    const provider = createStrictInMemoryProvider({
+      tables,
+      onSave: (entityName, rec) => {
+        if (failSecond && entityName === 'MJ: Inbox Messages' && rec.ProviderMessageID === det2Id) {
+          return 'transient collab DB error on msg 2';
+        }
+        return undefined;
+      },
+    });
+
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const first = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
+    expect(first.Success).toBe(false);
+    expect(first.SyncedMessages).toBe(2);
+    expect(first.ErrorMessage).toContain('transient collab DB error on msg 2');
+    // Cursor must advance only to t1 (strictly before failed det2 at t2).
+    expect(tables['MJ: Inbox Accounts'][0].SyncCursorJSON).toBe(JSON.stringify({ syncedAt: t1.toISOString() }));
+    expect(tables['MJ: Inbox Accounts'][0].LastSyncedAt).toBeNull();
+    // Both msg 1 and msg 3 were ingested (rules ran on their threads!) and failed thread 2 was cleaned up.
+    expect(tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === conv1Id)?.TriagePriority).toBe('High');
+    expect(tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === conv3Id)?.TriagePriority).toBe('High');
+    expect(tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === conv2Id)).toBeUndefined();
+
+    // Recover and re-sync: msg 2 persists & ingests, msgs 1 & 3 dedupe, cursor advances to t3!
+    failSecond = false;
+    const second = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
+    expect(second.Success).toBe(true);
+    expect(second.SyncedMessages).toBe(1);
+    expect(tables['MJ: Inbox Messages']).toHaveLength(3);
+    expect(tables['MJ: Inbox Accounts'][0].SyncCursorJSON).toBe(JSON.stringify({ syncedAt: t3.toISOString() }));
+    expect(tables['MJ: Inbox Accounts'][0].LastSyncedAt).toBeInstanceOf(Date);
+    const thr2 = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === conv2Id);
+    expect(thr2?.TriagePriority).toBe('High');
+    expect(thr2?.MessageCount).toBe(1);
+    expect(thr2?.UnreadCount).toBe(1);
+  });
+
+  it('F-3: repeated failing reply on an existing thread never inflates MessageCount/UnreadCount, and uses RunInEntityTransaction when supported', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const t1 = new Date('2026-12-25T10:00:00.000Z');
+    const t2 = new Date('2026-12-25T10:10:00.000Z');
+
+    const batch = [
+      {
+        ExternalSystemRecordID: 'gmsg-c17-f3-1',
+        ThreadID: 'gthr-c17-f3',
+        Direction: 'Inbound' as const,
+        From: 'bob@external.test',
+        To: 'alice@example.org',
+        ToRecipients: ['alice@example.org'],
+        Subject: 'Thread Count Test',
+        Body: 'Initial message',
+        ReceivedAt: t1,
+        SentAt: t1,
+        CreatedAt: t1,
+      },
+      {
+        ExternalSystemRecordID: 'gmsg-c17-f3-2',
+        ThreadID: 'gthr-c17-f3',
+        Direction: 'Inbound' as const,
+        From: 'bob@external.test',
+        To: 'alice@example.org',
+        ToRecipients: ['alice@example.org'],
+        Subject: 'Thread Count Test',
+        Body: 'Failing reply body',
+        ReceivedAt: t2,
+        SentAt: t2,
+        CreatedAt: t2,
+      },
+    ];
+
+    const fakeGraph = {
+      GetMessages: vi.fn(async () => ({
+        Success: true,
+        Messages: batch,
+        SourceData: batch.map((m) => ({
+          id: m.ExternalSystemRecordID,
+          body: { contentType: 'text', content: m.Body },
+        })),
+      })),
+    };
+    const origCreate = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...rest) => {
+      if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+        return fakeGraph as unknown as ReturnType<typeof origCreate>;
+      }
+      return origCreate(base, key, ...rest);
+    });
+    vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
+      Provider: 'Microsoft 365',
+      TypeID: UCA_TYPE_M365,
+      ConnectedAccountID: 'uca-c17-f3',
+      ExternalEmail: 'alice@example.org',
+      AccessToken: 'tok',
+      ExpiresAt: null,
+    });
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Outlook', UserConnectedAccountID: 'uca-c17-f3', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+    };
+
+    let failReply = true;
+    const baseProvider = createStrictInMemoryProvider({
+      tables,
+      onSave: (entityName, rec) => {
+        if (failReply && entityName === 'MJ: Inbox Messages' && rec.ProviderMessageID === 'gmsg-c17-f3-2') {
+          return 'permanent reply save failure';
+        }
+        return undefined;
+      },
+    });
+    let commits = 0;
+    let rollbacks = 0;
+    const provider = {
+      ...baseProvider,
+      SupportsEntityTransactions: true,
+      BeginEntityTransaction: async () => ({
+        IsNested: false,
+        Commit: async () => {
+          commits++;
+        },
+        Rollback: async () => {
+          rollbacks++;
+        },
+      }),
+    } as unknown as IMetadataProvider;
+
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    // Run two consecutive syncs where the reply on the existing thread fails both times.
+    const run1 = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
+    const run2 = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
+    expect(run1.Success).toBe(false);
+    expect(run2.Success).toBe(false);
+    expect(commits).toBe(1);
+    expect(rollbacks).toBe(2);
+
+    const thread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'gthr-c17-f3')!;
+    expect(thread.MessageCount).toBe(1);
+    expect(thread.UnreadCount).toBe(1);
+    expect(thread.Snippet).toBe('Initial message');
+    expect(new Date(thread.LastMessageAt as Date).toISOString()).toBe(t1.toISOString());
+
+    // Once the reply succeeds, counts become 2 cleanly.
+    failReply = false;
+    const run3 = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, false);
+    expect(run3.Success).toBe(true);
+    expect(thread.MessageCount).toBe(2);
+    expect(thread.UnreadCount).toBe(2);
+    expect(thread.Snippet).toBe('Failing reply body');
+    expect(commits).toBe(2);
+  });
+
+  it('F-4: OutlookGraph and SharedMailbox exclude Drafts/Deleted Items/Junk Email and skip SourceData items with isDraft=true', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const t1 = new Date('2026-12-25T10:00:00.000Z');
+    const t2 = new Date('2026-12-25T10:05:00.000Z');
+
+    const getMessagesCalls: Array<{ ExcludeFolders?: string[]; Identifier?: string }> = [];
+    const fakeGraph = {
+      GetMessages: vi.fn(async (params: { ExcludeFolders?: string[]; Identifier?: string }) => {
+        getMessagesCalls.push({ ExcludeFolders: params.ExcludeFolders, Identifier: params.Identifier });
+        return {
+          Success: true,
+          Messages: [
+            {
+              ExternalSystemRecordID: 'gmsg-draft-1',
+              ThreadID: 'gthr-draft-1',
+              Direction: 'Outbound' as const,
+              From: params.Identifier ?? 'alice@example.org',
+              To: 'client@external.test',
+              ToRecipients: ['client@external.test'],
+              Subject: 'Unsent Draft Reply',
+              Body: 'Do NOT send or mark as Sent!',
+              ReceivedAt: t1,
+              SentAt: t1,
+              CreatedAt: t1,
+            },
+            {
+              ExternalSystemRecordID: 'gmsg-real-1',
+              ThreadID: 'gthr-real-1',
+              Direction: 'Inbound' as const,
+              From: 'client@external.test',
+              To: params.Identifier ?? 'alice@example.org',
+              ToRecipients: [params.Identifier ?? 'alice@example.org'],
+              Subject: 'Real Inbound Email',
+              Body: 'Hello from client',
+              ReceivedAt: t2,
+              SentAt: t2,
+              CreatedAt: t2,
+            },
+          ],
+          SourceData: [
+            {
+              id: 'gmsg-draft-1',
+              isDraft: true,
+              body: { contentType: 'text', content: 'Do NOT send or mark as Sent!' },
+            },
+            {
+              id: 'gmsg-real-1',
+              isDraft: false,
+              body: { contentType: 'text', content: 'Hello from client' },
+            },
+          ],
+        };
+      }),
+    };
+
+    const origCreate = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...rest) => {
+      if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+        return fakeGraph as unknown as ReturnType<typeof origCreate>;
+      }
+      return origCreate(base, key, ...rest);
+    });
+    vi.spyOn(DefaultUserDelegatedOAuthTokenResolver.prototype, 'ResolveTokenForCommunicationProvider').mockResolvedValue({
+      Provider: 'Microsoft 365',
+      TypeID: UCA_TYPE_M365,
+      ConnectedAccountID: 'uca-c17-f4',
+      ExternalEmail: 'alice@example.org',
+      AccessToken: 'tok',
+      ExpiresAt: null,
+    });
+    vi.spyOn(CredentialEngine.Instance, 'Config').mockResolvedValue(undefined as never);
+    vi.spyOn(CredentialEngine.Instance, 'GetCredential').mockResolvedValue({
+      credential: { ID: 'cred-shared-f4' },
+      values: {
+        tenantId: 'tenant-1',
+        clientId: 'client-1',
+        clientSecret: 'secret-1',
+        accountEmail: 'support@example.org',
+      },
+    } as never);
+
+    const systemUser = makeUser(SYSTEM_USER_ID, [], { Email: 'system@example.org', Name: 'System', Type: 'Owner' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(systemUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUser);
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_OUTLOOK,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Outlook',
+          UserConnectedAccountID: 'uca-c17-f4',
+          IsActive: true,
+          Save: async () => true,
+        },
+        {
+          ID: ACCOUNT_OTHER_ID,
+          ChannelTypeID: CH_SHARED,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Support Shared Mailbox',
+          CredentialID: 'cred-shared-f4',
+          AddressOrHandle: 'support@example.org',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    // 1. OutlookGraph sync
+    const outlookRes = await svc.SyncAccount(provider, makeUser(), ACCOUNT_ID, true);
+    expect(outlookRes).toMatchObject({ Success: true, SyncedThreads: 1, SyncedMessages: 1 });
+
+    // 2. SharedMailbox sync
+    const sharedRes = await svc.SyncAccount(provider, makeUser(), ACCOUNT_OTHER_ID, true);
+    expect(sharedRes).toMatchObject({ Success: true, SyncedThreads: 1, SyncedMessages: 1 });
+
+    expect(getMessagesCalls).toHaveLength(2);
+    for (const call of getMessagesCalls) {
+      expect(call.ExcludeFolders).toEqual(['Drafts', 'Deleted Items', 'Junk Email']);
+    }
+    // Draft item MUST NEVER be persisted for either OutlookGraph or SharedMailbox.
+    expect(tables['MJ: Inbox Messages'].some((m) => m.ProviderMessageID === 'gmsg-draft-1')).toBe(false);
+    expect(tables['MJ: Inbox Threads'].some((t) => t.ProviderThreadID === 'gthr-draft-1')).toBe(false);
+    expect(tables['MJ: Inbox Messages'].filter((m) => m.ProviderMessageID === 'gmsg-real-1')).toHaveLength(2);
   });
 });

@@ -65,6 +65,7 @@ import {
   DeriveSourceChannelKind,
   InboxChannelError,
   InboxChannelRegistry,
+  TruncateToEntityFieldMaxLength,
   type InboxChannelProviderContext,
   type InboxDispatchFailureKind,
 } from '../registries/base-channel-provider.js';
@@ -97,6 +98,15 @@ const ONE_HOUR_MS = 60 * 60 * 1000; // sliding 60-minute cap for MaxAutoSendsPer
 
 /** Default priority assigned when saving a rule without an explicit priority. */
 const DEFAULT_RULE_PRIORITY = 100; // allows Org Lock/Default rules to precede user rules cleanly
+
+/** Fallback MaxLength for InboxThread.TriageSummary (NVARCHAR(1000)). */
+const DEFAULT_TRIAGE_SUMMARY_MAX_LENGTH = 1000; // Matches InboxThread.TriageSummary NVARCHAR(1000) schema column
+
+/** Fallback MaxLength for MJ: Tags Name and DisplayName (NVARCHAR(255)). */
+const DEFAULT_TAG_NAME_MAX_LENGTH = 255; // Matches Tag.Name / Tag.DisplayName NVARCHAR(255) schema columns
+
+/** Fallback MaxLength for InboxMessage.Subject / InboxThread.Subject (NVARCHAR(500)). */
+const DEFAULT_INBOX_SUBJECT_MAX_LENGTH = 500; // Matches InboxThread.Subject / InboxMessage.Subject NVARCHAR(500) schema column
 
 /**
  * In-process per-key mutex preventing cancel/flush races, concurrent dispatch races,
@@ -1072,7 +1082,13 @@ export class InboxService {
       msg.SourceChannelKind = sourceChannelKind;
       msg.AuthoredBy = 'Agent Draft Unedited';
       msg.RecipientsJSON = JSON.stringify(canonicalRecipients);
-      msg.Subject = NormalizeCanonicalText(draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`);
+      msg.Subject = TruncateToEntityFieldMaxLength(
+        provider,
+        'MJ: Inbox Messages',
+        'Subject',
+        NormalizeCanonicalText(draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`),
+        DEFAULT_INBOX_SUBJECT_MAX_LENGTH,
+      );
       msg.BodyPlainText = NormalizeCanonicalText(draft.BodyPlainText ?? '');
       msg.IsDraft = true;
       msg.IsRead = true;
@@ -2220,9 +2236,27 @@ export class InboxService {
 
     const rv = RunView.FromMetadataProvider(provider);
     const applied: string[] = [];
+    const seenNormalized = new Set<string>();
     for (const rawName of tagNames) {
-      const name = rawName.trim();
-      if (!name) continue;
+      const trimmed = rawName.trim();
+      if (!trimmed) continue;
+      const name = TruncateToEntityFieldMaxLength(
+        provider,
+        'MJ: Tags',
+        'Name',
+        trimmed,
+        DEFAULT_TAG_NAME_MAX_LENGTH,
+      );
+      const displayName = TruncateToEntityFieldMaxLength(
+        provider,
+        'MJ: Tags',
+        'DisplayName',
+        trimmed,
+        DEFAULT_TAG_NAME_MAX_LENGTH,
+      );
+      const dedupeKey = name.toLowerCase();
+      if (seenNormalized.has(dedupeKey)) continue;
+      seenNormalized.add(dedupeKey);
       const existingTag = await rv.RunView<MJTagEntity>(
         { EntityName: 'MJ: Tags', ExtraFilter: `Name = '${EscapeSQLString(name)}'`, MaxRows: 1, ResultType: 'entity_object' },
         user,
@@ -2231,7 +2265,7 @@ export class InboxService {
       if (!tag) {
         tag = await provider.GetEntityObject<MJTagEntity>('MJ: Tags', user);
         tag.Name = name;
-        tag.DisplayName = name;
+        tag.DisplayName = displayName;
         if (!(await tag.Save())) {
           throw new Error(`Failed to create native tag '${name}': ${tag.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
@@ -3278,7 +3312,15 @@ export class InboxService {
         if (!triage.Skipped && !triage.ErrorMessage) {
           if (triage.CategoryID && !categoryLockedByOrgRule) thread.TriageCategoryID = triage.CategoryID;
           if (triage.Priority && !priorityLockedByOrgRule) thread.TriagePriority = triage.Priority;
-          if (triage.Summary) thread.TriageSummary = triage.Summary;
+          if (triage.Summary) {
+            thread.TriageSummary = TruncateToEntityFieldMaxLength(
+              provider,
+              'MJ: Inbox Threads',
+              'TriageSummary',
+              triage.Summary,
+              DEFAULT_TRIAGE_SUMMARY_MAX_LENGTH,
+            );
+          }
           if (triage.NeedsReply !== undefined) thread.NeedsReply = triage.NeedsReply;
           suggestedTags = triage.SuggestedTags;
           const savedTriageUpdate = await this.saveThreadForIngestion(provider, user, thread, threadIsSharedNonOwner);
@@ -3377,7 +3419,13 @@ export class InboxService {
         draft.MessageKind = 'Reply';
         draft.AuthoredBy = 'Agent Draft Unedited';
         draft.RecipientsJSON = JSON.stringify(canonicalAudience);
-        draft.Subject = NormalizeCanonicalText(`Re: ${thread.Subject ?? ''}`);
+        draft.Subject = TruncateToEntityFieldMaxLength(
+          provider,
+          'MJ: Inbox Messages',
+          'Subject',
+          NormalizeCanonicalText(`Re: ${thread.Subject ?? ''}`),
+          DEFAULT_INBOX_SUBJECT_MAX_LENGTH,
+        );
         draft.BodyPlainText = NormalizeCanonicalText(bodyPlainText);
         draft.IsDraft = true;
         draft.IsRead = true;
