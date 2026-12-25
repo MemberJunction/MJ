@@ -42,6 +42,9 @@ const INBOX_FETCH_PAGE_SIZE = 50; // RunView batch size per page when scanning p
 const MAX_INBOX_SCAN_PAGES = 20; // Bounds pagination scan against unbounded notification histories
 const MAX_SQL_EXCLUDED_INBOX_IDS = 200; // Caps SQL NOT IN clause length; pagination scans past any remainder
 const MS_PER_HOUR = 60 * 60 * 1000; // Standard 1-hour millisecond conversion
+const ARCHIVED_TRIAGE_RETENTION_DAYS = 90; // Retains archived notification IDs for 90 days before pruning
+const ARCHIVED_TRIAGE_RETENTION_MS = ARCHIVED_TRIAGE_RETENTION_DAYS * 24 * MS_PER_HOUR; // 90-day retention in ms
+const MAX_PERSISTED_ARCHIVED_TRIAGE_ENTRIES = 500; // Bounds single MJ: User Settings JSON payload and keeps older untriaged items reachable within scan budget
 
 /** Persisted per-notification triage state stored in `'MJ: User Settings'`. */
 export interface InboxTriageEntry {
@@ -176,17 +179,33 @@ export function ParseInboxTriageMap(raw: string | null | undefined): InboxTriage
     return result;
 }
 
-/** Removes expired snooze entries while preserving archived entries and active snoozes. */
+/**
+ * Removes expired snooze entries AND prunes archived entries older than
+ * {@link ARCHIVED_TRIAGE_RETENTION_DAYS} days (capping retained archived entries to the
+ * {@link MAX_PERSISTED_ARCHIVED_TRIAGE_ENTRIES} most recent) so the `'MJ: User Settings'`
+ * JSON payload remains bounded and older untriaged notifications always remain reachable.
+ */
 export function PruneExpiredInboxTriageEntries(
     triageMap: Readonly<InboxTriageMap>,
     nowMs: number = Date.now(),
 ): InboxTriageMap {
     const pruned: InboxTriageMap = {};
+    const archivedEntries: Array<{ Key: string; Entry: InboxTriageEntry; ArchivedMs: number }> = [];
+    const retentionCutoffMs = nowMs - ARCHIVED_TRIAGE_RETENTION_MS;
+
     for (const [rawKey, entry] of Object.entries(triageMap)) {
         const key = NormalizeUUID(rawKey);
         if (!key) continue;
         if (entry.State === 'archived') {
-            pruned[key] = entry;
+            const archivedMs = entry.ArchivedAt ? Date.parse(entry.ArchivedAt) : NaN;
+            if (Number.isFinite(archivedMs) && archivedMs < retentionCutoffMs) {
+                continue;
+            }
+            archivedEntries.push({
+                Key: key,
+                Entry: entry,
+                ArchivedMs: Number.isFinite(archivedMs) ? archivedMs : 0,
+            });
             continue;
         }
         const untilMs = entry.SnoozedUntil ? Date.parse(entry.SnoozedUntil) : NaN;
@@ -194,6 +213,12 @@ export function PruneExpiredInboxTriageEntries(
             pruned[key] = entry;
         }
     }
+
+    archivedEntries.sort((a, b) => b.ArchivedMs - a.ArchivedMs || a.Key.localeCompare(b.Key));
+    for (const item of archivedEntries.slice(0, MAX_PERSISTED_ARCHIVED_TRIAGE_ENTRIES)) {
+        pruned[item.Key] = item.Entry;
+    }
+
     return pruned;
 }
 
@@ -305,14 +330,20 @@ function buildUserSettingExtraFilter(userId: string): string {
     return `UserID='${EscapeSQLString(userId)}' AND Setting='${EscapeSQLString(MOBILE_INBOX_TRIAGE_SETTING_KEY)}'`;
 }
 
+interface LoadInboxTriageMapResult {
+    readonly Success: boolean;
+    readonly TriageMap: InboxTriageMap;
+    readonly Error: string | null;
+}
+
 async function loadInboxTriageMap(
     md: IMetadataProvider,
     userId: string,
     provider?: IMetadataProvider,
     contextUser?: UserInfo,
-): Promise<InboxTriageMap> {
+): Promise<LoadInboxTriageMapResult> {
     if (!userId || !md.EntityByName(MJ_USER_SETTINGS_ENTITY_NAME)) {
-        return {};
+        return { Success: true, TriageMap: {}, Error: null };
     }
     const rv = new RunView(provider as IRunViewProvider | undefined);
     const result = await rv.RunView<UserSettingValueRow>(
@@ -326,10 +357,21 @@ async function loadInboxTriageMap(
         },
         contextUser,
     );
-    if (!result.Success || !result.Results?.[0]) {
-        return {};
+    if (!result.Success) {
+        return {
+            Success: false,
+            TriageMap: {},
+            Error: result.ErrorMessage?.trim() || 'Could not load inbox triage settings.',
+        };
     }
-    return ParseInboxTriageMap(result.Results[0].Value);
+    if (!result.Results?.[0]) {
+        return { Success: true, TriageMap: {}, Error: null };
+    }
+    return {
+        Success: true,
+        TriageMap: ParseInboxTriageMap(result.Results[0].Value),
+        Error: null,
+    };
 }
 
 async function persistInboxTriageEntry(
@@ -474,7 +516,15 @@ export async function LoadInboxThreadsFromMJ(
         return { Available: true, Threads: [], Error: null };
     }
 
-    const triageMap = await loadInboxTriageMap(md, userId, provider, user);
+    const triageLoad = await loadInboxTriageMap(md, userId, provider, user);
+    if (!triageLoad.Success) {
+        return {
+            Available: false,
+            Threads: [],
+            Error: triageLoad.Error || 'Could not load inbox triage settings.',
+        };
+    }
+    const triageMap = triageLoad.TriageMap;
     const excludedIds = collectActiveHiddenIds(triageMap, nowMs);
     const extraFilter = BuildInboxExtraFilter(userId, excludedIds);
     const rv = new RunView(provider as IRunViewProvider | undefined);
@@ -573,7 +623,14 @@ export async function LoadInboxThreadByIdFromMJ(
         return { Status: 'unavailable', Error: null };
     }
 
-    const triageMap = await loadInboxTriageMap(md, userId, provider, user);
+    const triageLoad = await loadInboxTriageMap(md, userId, provider, user);
+    if (!triageLoad.Success) {
+        return {
+            Status: 'unavailable',
+            Error: triageLoad.Error || 'Could not load inbox triage settings.',
+        };
+    }
+    const triageMap = triageLoad.TriageMap;
     const rv = new RunView(provider as IRunViewProvider | undefined);
     const result = await rv.RunView<UserNotificationInboxRow>(
         {

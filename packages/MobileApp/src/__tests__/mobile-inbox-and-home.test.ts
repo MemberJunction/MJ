@@ -55,6 +55,7 @@ import {
     MapUserNotificationToInboxThread,
     ParseInboxTriageMap,
     PruneExpiredInboxTriageEntries,
+    type InboxTriageMap,
     type UserNotificationInboxRow,
 } from '@/data/services/inbox';
 import { RefreshEnabledCompanionStores } from '@/host/companion-store-refresh';
@@ -1554,5 +1555,152 @@ describe('Mobile Home KPI pulse strip, 1-Tap Approvals persistence, Module Gatin
                 WorkspaceExplorerUrl: 'http://untrusted.remote.example',
             }),
         ).toBeNull();
+    });
+
+    it('surfaces triage-settings RunView failures instead of re-showing archived/snoozed items (F-1)', async () => {
+        const provider = {
+            CurrentUser: { ID: '11111111-1111-4111-8111-111111111111' },
+            EntityByName: vi.fn((name: string) =>
+                name === 'MJ: User Notifications' || name === MJ_USER_SETTINGS_ENTITY_NAME
+                    ? { Name: name }
+                    : undefined,
+            ),
+            RunView: vi.fn(async (params: { EntityName: string }) => {
+                if (params.EntityName === MJ_USER_SETTINGS_ENTITY_NAME) {
+                    return {
+                        Success: false,
+                        Results: [],
+                        ErrorMessage: 'User Settings transient read error',
+                    };
+                }
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: '22222222-2222-4222-8222-222222222222',
+                            UserID: '11111111-1111-4111-8111-111111111111',
+                            Title: 'Previously archived item',
+                            Message: 'Should not reappear on settings read failure',
+                            Unread: false,
+                        },
+                    ],
+                };
+            }),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        const listResult = await LoadInboxThreadsFromMJ(provider);
+        expect(listResult.Available).toBe(false);
+        expect(listResult.Threads).toEqual([]);
+        expect(listResult.Error).toContain('User Settings transient read error');
+
+        const byIdResult = await LoadInboxThreadByIdFromMJ(
+            '22222222-2222-4222-8222-222222222222',
+            provider,
+        );
+        expect(byIdResult).toEqual({
+            Status: 'unavailable',
+            Error: 'User Settings transient read error',
+        });
+    });
+
+    it('keeps a just-archived thread X excluded when Refresh overlaps Archive(X) followed by Archive(Y) (F-2)', async () => {
+        const store = MobileInboxStore.Instance;
+        let releaseRefresh!: () => void;
+        let releaseCommitX!: () => void;
+
+        store.SetSnapshotForTesting({
+            Available: true,
+            Loaded: true,
+            State: CreateInitialInboxState({ Threads: TEST_INBOX_THREADS }),
+        });
+
+        store.SetCommitHandler(async (threadKey) => {
+            if (threadKey === 'notif-sponsor-1') {
+                await new Promise<void>((resolve) => {
+                    releaseCommitX = resolve;
+                });
+            }
+        });
+
+        const staleRefreshProvider = {
+            CurrentUser: { ID: '11111111-1111-4111-8111-111111111111' },
+            EntityByName: vi.fn((name: string) =>
+                name === 'MJ: User Notifications' ? { Name: name } : undefined,
+            ),
+            RunView: vi.fn(async () => {
+                await new Promise<void>((resolve) => {
+                    releaseRefresh = resolve;
+                });
+                return {
+                    Success: true,
+                    Results: TEST_INBOX_THREADS.map((t) => ({
+                        ID: t.ThreadKey,
+                        UserID: '11111111-1111-4111-8111-111111111111',
+                        Title: t.Subject,
+                        Message: t.Preview,
+                        Unread: t.IsUnread,
+                    })),
+                };
+            }),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        // 1. Start a Refresh (blocks waiting for server rows)
+        const refreshPromise = store.Refresh(staleRefreshProvider);
+        await Promise.resolve();
+        await Promise.resolve();
+
+        // 2. While Refresh is loading, user archives X then archives Y -> X enters in-flight commit, Y is PendingUndo
+        store.ApplyTriage('notif-sponsor-1', 'archive');
+        store.ApplyTriage('notif-ops-2', 'archive');
+
+        // 3. Even if X's commit settles BEFORE the stale Refresh finishes, X must STAY excluded!
+        releaseCommitX();
+        await Promise.resolve();
+        await Promise.resolve();
+
+        releaseRefresh();
+        await refreshPromise;
+
+        const visibleKeys = store.GetSnapshot().State.Threads.map((t) => t.ThreadKey);
+        expect(visibleKeys).not.toContain('notif-sponsor-1');
+        expect(visibleKeys).not.toContain('notif-ops-2');
+        expect(visibleKeys).toEqual(['notif-board-3', 'notif-member-4']);
+    });
+
+    it('prunes archived triage entries past 90-day retention and caps retained archived entries at 500 (F-3)', () => {
+        const nowMs = Date.parse('2026-12-25T12:00:00.000Z');
+        const map: InboxTriageMap = {
+            '00000000-0000-4000-8000-000000000001': {
+                State: 'archived',
+                ArchivedAt: '2026-09-01T00:00:00.000Z',
+            },
+            '00000000-0000-4000-8000-000000000002': {
+                State: 'archived',
+                ArchivedAt: '2026-12-20T00:00:00.000Z',
+            },
+            '00000000-0000-4000-8000-000000000003': {
+                State: 'snoozed',
+                SnoozedUntil: '2026-12-25T15:00:00.000Z',
+            },
+        };
+        const pruned = PruneExpiredInboxTriageEntries(map, nowMs);
+        expect(Object.keys(pruned)).not.toContain('00000000-0000-4000-8000-000000000001');
+        expect(Object.keys(pruned)).toContain('00000000-0000-4000-8000-000000000002');
+        expect(Object.keys(pruned)).toContain('00000000-0000-4000-8000-000000000003');
+
+        // Cap check: 600 recent archived entries trim down to the 500 newest
+        const oversized: InboxTriageMap = {};
+        for (let i = 0; i < 600; i += 1) {
+            const id = `10000000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+            oversized[id] = {
+                State: 'archived',
+                ArchivedAt: new Date(nowMs - (600 - i) * 60_000).toISOString(),
+            };
+        }
+        const capped = PruneExpiredInboxTriageEntries(oversized, nowMs);
+        const keptKeys = Object.keys(capped);
+        expect(keptKeys).toHaveLength(500);
+        expect(keptKeys).toContain('10000000-0000-4000-8000-000000000599');
+        expect(keptKeys).not.toContain('10000000-0000-4000-8000-000000000000');
     });
 });

@@ -10,7 +10,7 @@
 import { useEffect, useSyncExternalStore } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { BaseSingleton, UUIDsEqual } from '@memberjunction/global';
+import { BaseSingleton, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     CommitInboxTriageActionToMJ,
     LoadInboxThreadByIdFromMJ,
@@ -86,8 +86,14 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     private readonly listeners = new Set<StoreListener>();
     private refreshSeq = 0;
     private ensureSeq = 0;
+    private storeGen = 0;
     private commitTimer: ReturnType<typeof setTimeout> | null = null;
     private readonly inFlightCommits = new Set<Promise<boolean>>();
+    private readonly inFlightTriagedKeys = new Map<string, 'archive' | 'snooze'>();
+    private readonly settledTriagedKeys = new Map<
+        string,
+        { readonly Kind: 'archive' | 'snooze'; readonly SettledAtRefreshSeq: number }
+    >();
     private commitHandler: InboxTriageCommitHandler = (threadKey, kind) =>
         CommitInboxTriageActionToMJ(threadKey, kind);
 
@@ -141,9 +147,44 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             if (seq !== this.refreshSeq) return;
 
             const inFlightUndo = this.snapshot.State.PendingUndo;
-            const filteredThreads = inFlightUndo
-                ? loaded.Threads.filter((t) => t.ThreadKey !== inFlightUndo.Thread.ThreadKey)
-                : loaded.Threads;
+            const excludedKeys = new Set<string>();
+            const archivedKeys: string[] = [];
+            const snoozedKeys: string[] = [];
+            if (inFlightUndo) {
+                const normUndoKey = NormalizeUUID(inFlightUndo.Thread.ThreadKey);
+                excludedKeys.add(normUndoKey);
+                if (inFlightUndo.Kind === 'archive') {
+                    archivedKeys.push(inFlightUndo.Thread.ThreadKey);
+                } else {
+                    snoozedKeys.push(inFlightUndo.Thread.ThreadKey);
+                }
+            }
+            for (const [normKey, kind] of this.inFlightTriagedKeys.entries()) {
+                excludedKeys.add(normKey);
+                if (kind === 'archive') {
+                    archivedKeys.push(normKey);
+                } else {
+                    snoozedKeys.push(normKey);
+                }
+            }
+            for (const [normKey, entry] of this.settledTriagedKeys.entries()) {
+                if (entry.SettledAtRefreshSeq >= seq) {
+                    excludedKeys.add(normKey);
+                    if (entry.Kind === 'archive') {
+                        archivedKeys.push(normKey);
+                    } else {
+                        snoozedKeys.push(normKey);
+                    }
+                } else {
+                    // This refresh started strictly after the commit settled, so server results reflect it.
+                    this.settledTriagedKeys.delete(normKey);
+                }
+            }
+
+            const filteredThreads =
+                excludedKeys.size > 0
+                    ? loaded.Threads.filter((t) => !excludedKeys.has(NormalizeUUID(t.ThreadKey)))
+                    : loaded.Threads;
             const baseState = CreateInitialInboxState({
                 Threads: filteredThreads,
                 AiExtensionEnabled: this.snapshot.State.AiExtensionEnabled,
@@ -154,8 +195,8 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
                     ...baseState,
                     ActiveFilter: this.snapshot.State.ActiveFilter,
                     PendingUndo: inFlightUndo,
-                    ArchivedThreadKeys: inFlightUndo?.Kind === 'archive' ? [inFlightUndo.Thread.ThreadKey] : [],
-                    SnoozedThreadKeys: inFlightUndo?.Kind === 'snooze' ? [inFlightUndo.Thread.ThreadKey] : [],
+                    ArchivedThreadKeys: archivedKeys,
+                    SnoozedThreadKeys: snoozedKeys,
                     LastError: commitError ?? this.snapshot.State.LastError,
                 },
                 Loading: false,
@@ -354,19 +395,33 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             State: CommitPendingInboxUndo(this.snapshot.State),
         });
 
+        const normalizedKey = NormalizeUUID(pending.Thread.ThreadKey);
+        const gen = this.storeGen;
+        this.inFlightTriagedKeys.set(normalizedKey, pending.Kind);
+
         const work = (async (): Promise<boolean> => {
             try {
                 await this.commitHandler(pending.Thread.ThreadKey, pending.Kind);
+                if (this.storeGen === gen) {
+                    this.inFlightTriagedKeys.delete(normalizedKey);
+                    this.settledTriagedKeys.set(normalizedKey, {
+                        Kind: pending.Kind,
+                        SettledAtRefreshSeq: this.refreshSeq,
+                    });
+                }
                 return true;
             } catch (err) {
-                const message =
-                    err instanceof Error && err.message.trim()
-                        ? err.message.trim()
-                        : 'Could not save inbox triage change.';
-                this.setSnapshot({
-                    ...this.snapshot,
-                    State: RollbackInboxTriageAction(this.snapshot.State, pending, message),
-                });
+                if (this.storeGen === gen) {
+                    this.inFlightTriagedKeys.delete(normalizedKey);
+                    const message =
+                        err instanceof Error && err.message.trim()
+                            ? err.message.trim()
+                            : 'Could not save inbox triage change.';
+                    this.setSnapshot({
+                        ...this.snapshot,
+                        State: RollbackInboxTriageAction(this.snapshot.State, pending, message),
+                    });
+                }
                 return false;
             }
         })();
@@ -381,19 +436,25 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
 
     /** Replaces the store snapshot directly (for deterministic tests). */
     public SetSnapshotForTesting(next: Partial<MobileInboxStoreSnapshot>): void {
+        this.storeGen += 1;
         this.refreshSeq += 1;
         this.ensureSeq += 1;
         this.clearCommitTimer();
         this.inFlightCommits.clear();
+        this.inFlightTriagedKeys.clear();
+        this.settledTriagedKeys.clear();
         this.setSnapshot({ ...this.snapshot, ...next });
     }
 
     /** Clears all inbox state and cancels pending timers on sign-out / workspace switch. */
     public Reset(): void {
+        this.storeGen += 1;
         this.refreshSeq += 1;
         this.ensureSeq += 1;
         this.clearCommitTimer();
         this.inFlightCommits.clear();
+        this.inFlightTriagedKeys.clear();
+        this.settledTriagedKeys.clear();
         this.commitHandler = (threadKey, kind) => CommitInboxTriageActionToMJ(threadKey, kind);
         this.setSnapshot(createInitialSnapshot());
     }
