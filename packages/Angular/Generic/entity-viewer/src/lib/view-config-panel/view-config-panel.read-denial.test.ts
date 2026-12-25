@@ -23,6 +23,8 @@ function makeEntity(kind: DenialKind, denied: string[]): EntityInfo {
       { ID: 'f1', EntityID: ENTITY_ID, Sequence: 1, Name: 'AccountName', Type: 'nvarchar', DefaultInView: true },
       { ID: 'f2', EntityID: ENTITY_ID, Sequence: 2, Name: 'Status', Type: 'nvarchar', DefaultInView: true },
       { ID: 'f3', EntityID: ENTITY_ID, Sequence: 3, Name: 'RecordName', Type: 'nvarchar', DefaultInView: true },
+      { ID: 'f4', EntityID: ENTITY_ID, Sequence: 4, Name: 'StartDate', Type: 'datetime' },
+      { ID: 'f5', EntityID: ENTITY_ID, Sequence: 5, Name: 'EndDate', Type: 'datetime' },
     ],
   });
   const deniedSet = new Set(denied);
@@ -52,6 +54,14 @@ describe('ViewConfigPanelComponent — columns withheld from the current user', 
   it.each<DenialKind>(['field-security', 'declared-column'])('leaves a %s-withheld column out of the column list', (kind) => {
     const panel = openPanel(makeEntity(kind, ['recordname']));
 
-    expect(panel.Columns.map((c) => c.fieldName)).toEqual(['AccountName', 'Status']);
+    expect(panel.Columns.map((c) => c.fieldName)).toEqual(['AccountName', 'Status', 'StartDate', 'EndDate']);
+  });
+
+  it.each<DenialKind>(['field-security', 'declared-column'])('offers no %s-withheld column to sort by, for the timeline or to the aggregate dialog, since the server refuses the query', (kind) => {
+    const panel = openPanel(makeEntity(kind, ['recordname', 'enddate']));
+
+    expect(panel.SortableFields.map((f) => f.Name)).toEqual(['AccountName', 'Status', 'StartDate']);
+    expect(panel.AvailableDateFields.map((f) => f.Name)).toEqual(['StartDate']);
+    expect([...panel.DeniedFields].sort()).toEqual(['enddate', 'recordname']);
   });
 });

@@ -208,7 +208,7 @@ export class MjFormPlacementPreviewComponent extends BaseAngularComponent implem
     private async sampleRecord(entity: EntityInfo): Promise<{ Key: CompositeKey; Label: string } | null> {
         const provider = this.ProviderToUse;
         if (!provider) return null;
-        const nameField = entity.NameField?.Name;
+        const nameField = entity.ReadableNameField(provider.CurrentUser)?.Name;
         const keyFields = entity.PrimaryKeys.map((pk) => pk.Name);
         try {
             const result = await RunView.FromMetadataProvider(provider).RunView<Record<string, unknown>>({

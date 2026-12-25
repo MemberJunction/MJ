@@ -308,6 +308,8 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
 
   /** The selected record's subject record name, when resolved. */
   public SubjectRecordName: string | null = null;
+  /** True when looking up {@link SubjectRecordName} failed, so the drawer offers to try again. */
+  public SubjectNameFailed = false;
 
   /** How many times scrolling retries a failed record-name lookup before only the row's Retry does. */
   private static readonly MAX_AUTOMATIC_RECORD_NAME_RETRIES = 3; // Enough for a transient failure without asking a failing server on every scroll
@@ -1161,7 +1163,17 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
       for (const item of pending) {
         this.inFlightLookups.delete(item.key);
       }
+      this.refreshReloadedRows(entity, pending);
     }
+  }
+
+  /** Redraws rows that a reload put in place of the ones the lookup began with. */
+  private refreshReloadedRows(entity: EntityInfo, pending: PendingRecordNameLookup[]): void {
+    const keys = new Set(pending.map((item) => item.key));
+    const known = new Set(pending.flatMap((item) => item.nodes));
+    this.refreshRecordNameCells(this.getVisibleRowNodes().filter(
+      (n) => !known.has(n) && !!n.data?.recordId && keys.has(this.recordLookupKey(entity.Name, n.data.recordId)),
+    ));
   }
 
   private applyRecordNameResult(
@@ -1463,6 +1475,7 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
     this.SubjectEntityName = null;
     this.SubjectRecordId = null;
     this.SubjectRecordName = null;
+    this.SubjectNameFailed = false;
     this.cdr.markForCheck();
 
     void this.loadScoreHistory(row.recordId);
@@ -1481,6 +1494,7 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
     this.SubjectEntityName = null;
     this.SubjectRecordId = null;
     this.SubjectRecordName = null;
+    this.SubjectNameFailed = false;
     this.cdr.markForCheck();
   }
 
@@ -1542,21 +1556,39 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
 
       this.SubjectEntityName = targetRelatedEntityName;
       this.SubjectRecordId = subjectId;
-      const subjectName = await this.loadSubjectRecordName(provider, relatedEntity, targetRelatedEntityName, subjectId);
-      if (!this.DetailOpen || this.SelectedRow?.recordId !== recordId) return;
-      this.SubjectRecordName = subjectName;
       this.cdr.markForCheck();
+      await this.RetrySubjectName();
     } catch (err) {
       LogError(`PSPredictionsGridComponent.resolveSubjectRecord failed: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
+  /** Looks up the name of the drawer's subject record. */
+  public async RetrySubjectName(): Promise<void> {
+    const { SubjectEntityName: entityName, SubjectRecordId: subjectId, SelectedRow: row } = this;
+    if (!entityName || !subjectId) return;
+    this.SubjectNameFailed = false;
+    let name: string | null = null;
+    let failed = false;
+    try {
+      name = await this.loadSubjectRecordName(this.ProviderToUse, entityName, subjectId);
+    } catch (err) {
+      failed = true;
+      LogError(`PSPredictionsGridComponent.RetrySubjectName failed: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (!this.DetailOpen || this.SelectedRow !== row || this.SubjectRecordId !== subjectId) return;
+    this.SubjectRecordName = name;
+    this.SubjectNameFailed = failed;
+    this.cdr.markForCheck();
+  }
+
+  /** The record's name, or null when it has none the user may see. Throws when the lookup failed. */
   private async loadSubjectRecordName(
     provider: IMetadataProvider,
-    relatedEntity: EntityInfo | undefined,
     targetRelatedEntityName: string,
     subjectId: string,
   ): Promise<string | null> {
+    const relatedEntity = provider.EntityByName(targetRelatedEntityName);
     if (!relatedEntity) return null;
     const subjectKey = CompositeKey.FromURLSegment(relatedEntity, subjectId);
     const cached = typeof provider.GetCachedRecordNameOnlyIfCached === 'function'
@@ -1570,6 +1602,9 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
       provider.CurrentUser || undefined,
     );
     const first = names?.[0];
+    if (EntityRecordNameResult.IsLookupFailure(first)) {
+      throw EntityRecordNameResult.LookupFailureError(targetRelatedEntityName);
+    }
     if (first && first.Success && first.RecordName) {
       return first.RecordName;
     }

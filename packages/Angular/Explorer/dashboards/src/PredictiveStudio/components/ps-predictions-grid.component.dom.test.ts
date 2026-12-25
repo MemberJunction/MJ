@@ -628,6 +628,33 @@ describe('PSPredictionsGridComponent (DOM) — record-name subject, no ID seedin
     expect(query(fixture, '[data-testid="ps-open-subject-btn"]')).toBeNull();
   });
 
+  it('says that the subject name could not be looked up, and gets it on a retry', async () => {
+    const { fixture } = await openDetailForName('Role');
+    const grid = fixture.componentInstance;
+    const provider = grid.ProviderToUse;
+    const lookup = vi.fn<IMetadataProvider['GetEntityRecordNames']>();
+    Object.assign(provider, { GetCachedRecordNameOnlyIfCached: () => undefined, GetEntityRecordNames: lookup });
+    const answer = (partial: Partial<EntityRecordNameResult>) => [{ EntityName: 'MJ: Roles', CompositeKey: new CompositeKey(), Success: false, Status: 'NotFound', ...partial }];
+    const retry = async () => { await grid.RetrySubjectName(); fixture.detectChanges(); return query(fixture, '[data-testid="ps-retry-subject-name-btn"]') as HTMLButtonElement | null; };
+
+    lookup.mockResolvedValueOnce(answer({ Status: EntityRecordNameResult.ErrorStatus }));
+    expect(await retry()).not.toBeNull();
+    lookup.mockRejectedValueOnce(new Error('offline'));
+    const button = await retry();
+    expect(button).not.toBeNull();
+    expect(query(fixture, '[data-testid="ps-open-subject-btn"]')?.textContent).toContain('(role-1)');
+
+    lookup.mockResolvedValueOnce(answer({ Success: true, Status: 'Success', RecordName: 'Admin' }));
+    button?.click();
+    for (let i = 0; i < 4; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+    fixture.detectChanges();
+    expect(query(fixture, '[data-testid="ps-open-subject-btn"]')?.textContent).toContain('(Admin)');
+    expect(query(fixture, '[data-testid="ps-retry-subject-name-btn"]')).toBeNull();
+
+    lookup.mockResolvedValueOnce(answer({}));
+    expect(await retry()).toBeNull();
+  });
+
   it('ignores a slow subject name arriving after the user switches to another row', async () => {
     vi.spyOn(PredictiveStudioEngine.Instance, 'LoadRunDetails').mockResolvedValue({
       Rows: [detail('ar-1', 0.85), detail('ar-2', 0.45)],

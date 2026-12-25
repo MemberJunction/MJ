@@ -1321,8 +1321,9 @@ export class FormBuilderResourceComponent
             // Retrospective fix #7: order by NameField (then created-at) so
             // the "Top 1" is deterministic — different users see the same
             // record bound to the preview.
-            const orderBy = entityInfo.NameField?.Name
-                ? `${entityInfo.NameField.Name} ASC`
+            const nameField = entityInfo.ReadableNameField(user);
+            const orderBy = nameField
+                ? `${nameField.Name} ASC`
                 : `__mj_CreatedAt DESC`;
             const rv = RunView.FromMetadataProvider(provider);
             const result = await rv.RunView<BaseEntity>({

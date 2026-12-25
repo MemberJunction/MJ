@@ -231,6 +231,24 @@ describe('PSPredictionsGridComponent - Record Column & Lazy Viewport Lookup', ()
     };
   }
 
+  it('redraws the rows a reload put in place of those the lookup began with', async () => {
+    let answer: (() => void) | undefined;
+    const { rows, refreshCells, resolveVisible } = setupGridForRecordLookups({
+      responder: (inputs) => new Promise((resolve) => {
+        answer = () => resolve(inputs.map((i) => ({ EntityName: i.EntityName, CompositeKey: i.CompositeKey, Success: true, Status: 'Success', RecordName: 'Ada' })));
+      }),
+    });
+    const lookup = resolveVisible();
+    const reloaded = { data: { ...rows[0], recordName: '' } };
+    component.AllRows = [reloaded.data];
+    (component as unknown as { gridApi: { getRenderedNodes: () => unknown[] } }).gridApi.getRenderedNodes = () => [reloaded];
+    answer?.();
+    await lookup;
+
+    expect(reloaded.data.recordName).toBe('Ada');
+    expect(refreshCells.mock.calls.flatMap(([p]) => (p as { rowNodes: unknown[] }).rowNodes)).toContain(reloaded);
+  });
+
   it('uses the provider cache with no local recordNameCache Map', async () => {
     expect('recordNameCache' in component).toBe(false);
 

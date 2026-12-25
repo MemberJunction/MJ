@@ -220,6 +220,8 @@ export class MjRecordLinkComponent extends BaseAngularComponent implements OnCha
     private _nameLookupFailed = false;
     private _resolvedTargetKey = '';
     private _loadingAsyncName = false;
+    /** Counts lookups, so an answer to an earlier one never replaces a later one's. */
+    private _nameLookup = 0;
     private _copyTimer: ReturnType<typeof setTimeout> | null = null;
 
     public get Target(): ResolvedRecordLinkTarget | null {
@@ -330,6 +332,7 @@ export class MjRecordLinkComponent extends BaseAngularComponent implements OnCha
         this._resolvedAsyncName = undefined;
         this._nameLookupFailed = false;
         this._loadingAsyncName = false;
+        this._nameLookup++;
     }
 
     private ensureAsyncDisplayName(
@@ -342,6 +345,7 @@ export class MjRecordLinkComponent extends BaseAngularComponent implements OnCha
             this._resolvedAsyncName = undefined;
             this._nameLookupFailed = false;
             this._loadingAsyncName = false;
+            this._nameLookup++;
         }
         if (this.DisplayName?.trim() || target.DisplayName?.trim()) {
             this._nameLookupFailed = false;
@@ -352,10 +356,11 @@ export class MjRecordLinkComponent extends BaseAngularComponent implements OnCha
         }
         this._loadingAsyncName = true;
         this._nameLookupFailed = false;
+        const lookup = ++this._nameLookup;
         provider
             .GetEntityRecordName(target.EntityName, target.PrimaryKey)
             .then(name => {
-                if (this._destroyed || this._resolvedTargetKey !== sig) {
+                if (this._destroyed || lookup !== this._nameLookup) {
                     return;
                 }
                 this._resolvedAsyncName = name || null;
@@ -363,7 +368,7 @@ export class MjRecordLinkComponent extends BaseAngularComponent implements OnCha
                 this.cdr.markForCheck();
             })
             .catch(() => {
-                if (this._destroyed || this._resolvedTargetKey !== sig) {
+                if (this._destroyed || lookup !== this._nameLookup) {
                     return;
                 }
                 this._resolvedAsyncName = null;

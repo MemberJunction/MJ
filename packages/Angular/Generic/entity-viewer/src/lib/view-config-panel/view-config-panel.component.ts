@@ -61,6 +61,8 @@ import {
 import { ViewConfigSummary } from '../types';
 import { StagedViewPermissionGrant, ViewSharingPanelComponent } from './view-sharing-panel/view-sharing-panel.component';
 
+const NO_DENIED_FIELDS: ReadonlySet<string> = new Set<string>();
+
 /**
  * Column configuration for the view (internal use)
  */
@@ -774,6 +776,11 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
     return true;
   }
 
+  /** {@link deniedReadFields}, for the aggregate dialog: the server refuses an aggregate of a hidden field. */
+  public get DeniedFields(): ReadonlySet<string> {
+    return this.deniedReadFields();
+  }
+
   /**
    * Field names field-level security denies the current user READ on, lowercased, together with
    * any declared column hidden from them. Empty when
@@ -783,10 +790,10 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
    * Uses the BULK primitive rather than the per-field form: `GetEffectiveDeniedReadFields` aggregates the
    * user's roles once, where the per-field call would repeat that for every field.
    */
-  private deniedReadFields(): Set<string> {
+  private deniedReadFields(): ReadonlySet<string> {
     const user = this.ProviderToUse?.CurrentUser;
     if (!this.Entity || !user) {
-      return new Set<string>();
+      return NO_DENIED_FIELDS;
     }
     return this.Entity.GetEffectiveDeniedReadFields(user);
   }
@@ -2163,13 +2170,16 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
   }
 
   /**
-   * Get sortable fields for dropdown (hiding internal __mj_* fields in Standard Mode unless already sorted)
+   * Get sortable fields for dropdown (hiding internal __mj_* fields in Standard Mode unless already sorted).
+   * Fields hidden from the user are left out: the server refuses a sort by one.
    */
   get SortableFields(): EntityFieldInfo[] {
     if (!this.Entity) return [];
     const activeSortFields = new Set(this.SortItems.map(s => s.field.toLowerCase()));
+    const denied = this.deniedReadFields();
     return this.Entity.Fields.filter(f =>
       !f.IsBinaryFieldType &&
+      !denied.has(f.Name.trim().toLowerCase()) &&
       (this.IsAdvancedMode || !f.Name.startsWith('__mj_') || activeSortFields.has(f.Name.toLowerCase()))
     );
   }
@@ -2179,10 +2189,12 @@ export class ViewConfigPanelComponent extends BaseAngularComponent implements On
    */
   get AvailableDateFields(): EntityFieldInfo[] {
     if (!this.Entity) return [];
+    const denied = this.deniedReadFields();
     return this.Entity.Fields.filter(f =>
-      f.TSType === EntityFieldTSType.Date ||
-      f.Type.toLowerCase().includes('date') ||
-      f.Type.toLowerCase().includes('time')
+      !denied.has(f.Name.trim().toLowerCase()) &&
+      (f.TSType === EntityFieldTSType.Date ||
+        f.Type.toLowerCase().includes('date') ||
+        f.Type.toLowerCase().includes('time'))
     );
   }
 
