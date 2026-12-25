@@ -36,6 +36,7 @@ import {
     ValidateExtensionRelativeAssetPath,
 } from '@memberjunction/browser-extension-core';
 import {
+    AssertNoBroadExternallyConnectableMatches,
     FilterLoopbackMatchPatterns,
     RasterizeBrandSourceToPng,
     ResolvePublicCwsHostPermissions,
@@ -626,6 +627,7 @@ export class ExtensionBrandBuilder {
             HostPermissions: validated.HostPermissions,
             OptionalHostPermissions: validated.OptionalHostPermissions,
         });
+        AssertNoBroadExternallyConnectableMatches(validated.ExternallyConnectableMatches);
         const connectableMatches = FilterLoopbackMatchPatterns(
             validated.ExternallyConnectableMatches
         );

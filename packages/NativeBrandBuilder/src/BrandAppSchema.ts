@@ -11,6 +11,7 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { z } from 'zod';
+import { IsBroadHostMatchPattern } from './ExtensionMatchPatterns.js';
 
 /** Official JSON Schema ID for `brand-app.config.json` v1 documents. */
 export const NATIVE_BRAND_SCHEMA_ID = 'https://memberjunction.org/schemas/native-brand-app.v1.json';
@@ -56,7 +57,9 @@ export const TS_IDENTIFIER_REGEX = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
 export const SAFE_CSS_FONT_STACK_REGEX = /^[A-Za-z0-9 ,'"._-]{1,200}$/;
 const ROUTE_PATH_REGEX = /^[a-z0-9][a-z0-9/_-]*$/;
 const HOSTNAME_REGEX = /^(?=.{3,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/i;
-const SEMVER_REGEX = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const CHROME_MANIFEST_VERSION_PART_REGEX = /^(?:0|[1-9]\d{0,4})$/;
+const CHROME_MANIFEST_VERSION_MAX_PARTS = 4; // Chrome MV3 manifest.version allows 1-4 dot-separated integers
+const CHROME_MANIFEST_VERSION_MAX_PART = 65535; // Chrome MV3 manifest.version requires each integer in 0..65535
 const CHROME_VERSION_REGEX = /^\d+(?:\.\d+)*$/;
 const EXTENSION_SLUG_REGEX = /^[a-z0-9-]{2,40}$/;
 const CONTROL_OR_WHITESPACE_REGEX = /[\u0000-\u001f\u007f\s]/;
@@ -158,6 +161,10 @@ export interface NativeBrandBrowserExtensionIdentity {
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
     blockedDomains?: string[];
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
+    /**
+     * Declarative metadata reserved for future context-provider selection; NOT yet enforced at runtime.
+     * Use `blockedDomains` and `hostPermissions` / `optionalHostPermissions` to restrict site access.
+     */
     enabledContextProviders?: string[];
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 JSON schema field
     minimumChromeVersion?: string;
@@ -248,8 +255,17 @@ export interface NativeBrandCapabilitiesConfig {
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
     realtimeVoiceEnabled: boolean;
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 Decision D2 field
+    /**
+     * Enforced at Expo native build time (`ios.usesAppleSignIn: true` in `MobileApp/app.config.ts`)
+     * and stamped into `extra.mjBrand.capabilities`; not yet read by Mobile runtime (`ReadStampedMobileBrandConfig`)
+     * or Desktop runtime sanitizers.
+     */
     appleSignInEnabled?: boolean;
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v2 Decision D2 field
+    /**
+     * Declarative metadata stamped into `brand-stamped.json` and `extra.mjBrand.capabilities` for future
+     * module gating; not yet enforced at runtime by Mobile (`ReadStampedMobileBrandConfig`) or Desktop sanitizers.
+     */
     enabledModules?: string[];
     // case-violation-ok-legacy-back-compat: canonical brand-app.config.json v1 JSON schema field
     wearables?: NativeBrandWearablesConfig;
@@ -484,6 +500,36 @@ export interface StampedNativeBrandConfig {
     desktopRuntimeConfig: DesktopSafeRuntimeBrandConfig;
 }
 
+/**
+ * Validates Chrome / Chromium Manifest V3 `version` format:
+ * 1 to 4 dot-separated integers between `0` and `65535`, with no leading zeros on non-zero parts,
+ * not all zeros, and no SemVer prerelease or build-metadata suffix.
+ */
+export function IsValidChromeManifestVersion(raw: string): boolean {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return false;
+    }
+    const parts = trimmed.split('.');
+    if (parts.length < 1 || parts.length > CHROME_MANIFEST_VERSION_MAX_PARTS) {
+        return false;
+    }
+    let hasNonZero = false;
+    for (const part of parts) {
+        if (!CHROME_MANIFEST_VERSION_PART_REGEX.test(part)) {
+            return false;
+        }
+        const value = Number(part);
+        if (!Number.isInteger(value) || value < 0 || value > CHROME_MANIFEST_VERSION_MAX_PART) {
+            return false;
+        }
+        if (value > 0) {
+            hasNonZero = true;
+        }
+    }
+    return hasNonZero;
+}
+
 function isValidHttpUrl(raw: string): boolean {
     try {
         const parsed = new URL(raw);
@@ -704,7 +750,10 @@ const NativeBrandBrowserExtensionSchema = z
         version: z
             .string()
             .trim()
-            .regex(SEMVER_REGEX, 'identity.browserExtension.version must be a valid semantic version')
+            .refine(
+                IsValidChromeManifestVersion,
+                'identity.browserExtension.version must be a valid Chrome manifest version (1-4 dot-separated integers between 0 and 65535, not all zero, with no prerelease suffix — e.g. "6.3.0" or "6.3.0.1")'
+            )
             .optional(),
         description: z.string().trim().min(10).max(132).optional(),
         tagline: z.string().trim().min(2).max(96).optional(),
@@ -739,6 +788,19 @@ const NativeBrandBrowserExtensionSchema = z
                 message:
                     'allowDebuggerCDP cannot be true when distributionFlavor is "public-cws" (Decision D3). Set distributionFlavor to "enterprise-mdm" for managed CDP deployments.',
             });
+        }
+        if (ext.distributionFlavor === 'public-cws' && ext.externallyConnectableMatches) {
+            const broadPatterns = ext.externallyConnectableMatches.filter((pattern) =>
+                IsBroadHostMatchPattern(pattern)
+            );
+            if (broadPatterns.length > 0) {
+                ctx.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    path: ['externallyConnectableMatches'],
+                    message:
+                        `externallyConnectableMatches cannot contain broad wildcard patterns (${broadPatterns.join(', ')}) when distributionFlavor is "public-cws" (Decision D3). Restrict externallyConnectableMatches to explicit portal origins (e.g. "https://portal.example.com/*").`,
+                });
+            }
         }
     });
 
@@ -823,7 +885,26 @@ export const NativeBrandAppConfigSchema = z
                 explorerUrl: ExplorerUrlSchema.optional(),
                 allowedExplorerOrigins: z.array(ExplorerOriginSchema).optional(),
             })
-            .strict(),
+            .strict()
+            .superRefine((api, ctx) => {
+                if (typeof api.explorerUrl === 'string' && Array.isArray(api.allowedExplorerOrigins)) {
+                    let explorerOrigin: string;
+                    try {
+                        explorerOrigin = new URL(api.explorerUrl).origin.toLowerCase();
+                    } catch {
+                        // Invalid explorerUrl is already reported by ExplorerUrlSchema
+                        return;
+                    }
+                    if (!api.allowedExplorerOrigins.includes(explorerOrigin)) {
+                        ctx.addIssue({
+                            code: z.ZodIssueCode.custom,
+                            path: ['allowedExplorerOrigins'],
+                            message:
+                                `api.explorerUrl origin ("${explorerOrigin}") must be included in api.allowedExplorerOrigins when api.allowedExplorerOrigins is specified. Add "${explorerOrigin}" to api.allowedExplorerOrigins or omit api.allowedExplorerOrigins.`,
+                        });
+                    }
+                }
+            }),
         identity: z
             .object({
                 urlScheme: z

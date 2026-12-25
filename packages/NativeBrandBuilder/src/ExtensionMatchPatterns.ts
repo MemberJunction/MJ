@@ -169,6 +169,23 @@ export function FilterLoopbackMatchPatterns(patterns: readonly string[]): string
 }
 
 /**
+ * Throws an actionable error when `externally_connectable.matches` contains any broad wildcard
+ * pattern (matched by {@link IsBroadHostMatchPattern}, such as `<all_urls>` or wildcard host origins)
+ * in a Decision D3 `public-cws` build.
+ *
+ * The generated service worker authorizes external senders against `externally_connectable.matches`,
+ * so broad patterns would allow arbitrary websites to send session-handoff commands.
+ */
+export function AssertNoBroadExternallyConnectableMatches(patterns: readonly string[]): void {
+    const offenders = dedupeTrimmed(patterns).filter((pattern) => IsBroadHostMatchPattern(pattern));
+    if (offenders.length > 0) {
+        throw new Error(
+            `externally_connectable.matches cannot contain broad wildcard patterns (${offenders.join(', ')}) when distributionFlavor is "public-cws" (Decision D3). Restrict externally_connectable.matches to explicit portal origins (e.g. "https://portal.example.com/*").`
+        );
+    }
+}
+
+/**
  * Resolves `host_permissions` and `optional_host_permissions` under Decision D3 `public-cws` rules:
  * - Strips all loopback patterns under any scheme (`http`, `https`, `*`, etc.).
  * - Keeps narrow explicit host patterns in `host_permissions` (or `FallbackHostPermissions` when empty).

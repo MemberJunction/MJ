@@ -4,13 +4,13 @@
 
 import { z } from 'zod';
 import {
+    IsValidChromeManifestVersion,
     ValidateBrandProfileSchema,
     ValidateExtensionRelativeAssetPath,
     type ExtensionBrandProfile,
 } from '@memberjunction/browser-extension-core';
 
 const HexColorRegex = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-const SemverRegex = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
 const HttpUrlSchema = z
     .string()
     .trim()
@@ -137,7 +137,10 @@ export const ExtensionBrandProfileSchema = z.object({
     Version: z
         .string()
         .trim()
-        .regex(SemverRegex, 'Version must be a valid semantic version (e.g. 6.3.0)'),
+        .refine(
+            IsValidChromeManifestVersion,
+            'Version must be a valid Chrome manifest version (1-4 dot-separated integers between 0 and 65535, not all zero, with no prerelease suffix — e.g. 6.3.0)'
+        ),
     Description: z
         .string()
         .trim()
@@ -184,6 +187,7 @@ export const ExtensionBrandProfileSchema = z.object({
     ExternallyConnectableMatches: z.array(z.string().trim().min(1)),
     BlockedDomains: z.array(z.string()),
     SourceIconSvgPath: createSourceIconAssetPathSchema('BrandProfile.SourceIconSvgPath').optional(),
+    /** Declarative metadata reserved for future context-provider selection; not yet enforced at runtime. */
     EnabledContextProviders: z.array(z.string().trim().min(1)).optional(),
     ThemeSeeds: z.object({
         primary: z.string().regex(HexColorRegex, 'primary seed must be a valid hex color (#RRGGBB)'),

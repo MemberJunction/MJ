@@ -3381,5 +3381,72 @@ describe('@memberjunction/browser-extension-builder', () => {
                 RequiredOrigin: 'https://www.linkedin.com/*',
             });
         });
+
+        it('Cycle 2 F-1 & F-2: rejects prerelease SemVer Version and broad externally_connectable.matches in public-cws / ProductionStoreMode', () => {
+            const builder = new ExtensionBrandBuilder();
+            const baseProfile: ExtensionBrandProfile = {
+                BrandSlug: 'cws-strict-check',
+                BrandName: 'CWS Strict Brand',
+                ShortName: 'CWSStrict',
+                Version: '6.3.0',
+                Description: 'Validates Chrome numeric version and narrow externally_connectable matches.',
+                AssistantDisplayName: 'Assist',
+                Tagline: 'Strict CWS Check',
+                PrivacyPolicyURL: 'https://example.com/privacy',
+                SupportURL: 'https://example.com/support',
+                DistributionFlavor: 'public-cws',
+                DefaultControlBackend: 'content-script',
+                IncludeDebuggerPermission: false,
+                HostPermissions: ['https://portal.example.com/*'],
+                OptionalHostPermissions: ['https://*.linkedin.com/*'],
+                ExternallyConnectableMatches: ['https://portal.example.com/*'],
+                BlockedDomains: [],
+                ThemeSeeds: { primary: '#0076B6' },
+                Icons: {
+                    Icon16: 'icons/icon-16.png',
+                    Icon32: 'icons/icon-32.png',
+                    Icon48: 'icons/icon-48.png',
+                    Icon128: 'icons/icon-128.png',
+                },
+            };
+
+            // F-1: Reject prerelease SemVer & out-of-range Chrome manifest versions
+            for (const badVersion of ['6.3.0-beta.1', '6.3.0-edge.7', '65536.0.0', '0.0.0']) {
+                expect(() =>
+                    ValidateExtensionBrandProfile({ ...baseProfile, Version: badVersion })
+                ).toThrow(/Chrome manifest version/i);
+                expect(() =>
+                    builder.BuildManifestForBrowser({ ...baseProfile, Version: badVersion }, 'chrome')
+                ).toThrow(/Chrome manifest version/i);
+            }
+            expect(
+                builder.BuildManifestForBrowser({ ...baseProfile, Version: '6.3.0.7' }, 'chrome').version
+            ).toBe('6.3.0.7');
+
+            // F-2: Reject broad externally_connectable.matches under public-cws and ProductionStoreMode
+            const broadConnectable: ExtensionBrandProfile = {
+                ...baseProfile,
+                ExternallyConnectableMatches: ['<all_urls>', '*://*/*'],
+            };
+            expect(() => builder.ResolveEffectiveBrandProfile(broadConnectable)).toThrow(
+                /externally_connectable\.matches/i
+            );
+            expect(() => builder.BuildManifestForBrowser(broadConnectable, 'chrome')).toThrow(
+                /externally_connectable\.matches/i
+            );
+
+            // Also rejected when DistributionFlavor is omitted but ProductionStoreMode: true is passed
+            const prodModeBroad: ExtensionBrandProfile = {
+                ...baseProfile,
+                DistributionFlavor: undefined,
+                ExternallyConnectableMatches: ['https://*/*'],
+            };
+            expect(() =>
+                builder.ResolveEffectiveBrandProfile(prodModeBroad, { ProductionStoreMode: true })
+            ).toThrow(/externally_connectable\.matches/i);
+            expect(() =>
+                builder.BuildManifestForBrowser(prodModeBroad, 'chrome', { ProductionStoreMode: true })
+            ).toThrow(/externally_connectable\.matches/i);
+        });
     });
 });

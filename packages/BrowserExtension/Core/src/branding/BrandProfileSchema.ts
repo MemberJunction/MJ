@@ -42,10 +42,42 @@ const VALID_OAUTH_PROVIDER_KINDS: ReadonlySet<ExtensionOAuthProviderKind> = new 
 ]);
 
 const HEX_COLOR_PATTERN = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
-const SEMVER_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/;
+const CHROME_MANIFEST_VERSION_PART_PATTERN = /^(?:0|[1-9]\d{0,4})$/;
+const CHROME_MANIFEST_VERSION_MAX_PARTS = 4; // Chrome MV3 manifest.version permits 1-4 dot-separated integers
+const CHROME_MANIFEST_VERSION_MAX_PART = 65535; // Chrome MV3 manifest.version requires each integer in 0..65535
 const SLUG_PATTERN = /^[a-z0-9-]+$/;
 const CHROME_VERSION_PATTERN = /^\d+(?:\.\d+)*$/;
 const VALID_BROWSER_TARGETS: ReadonlySet<BrowserTarget> = new Set(['chrome', 'edge', 'firefox', 'safari']);
+
+/**
+ * Validates Chrome / Chromium Manifest V3 `version` format:
+ * 1 to 4 dot-separated integers between `0` and `65535`, with no leading zeros on non-zero parts,
+ * not all zeros, and no SemVer prerelease or build-metadata suffix.
+ */
+export function IsValidChromeManifestVersion(raw: string): boolean {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+        return false;
+    }
+    const parts = trimmed.split('.');
+    if (parts.length < 1 || parts.length > CHROME_MANIFEST_VERSION_MAX_PARTS) {
+        return false;
+    }
+    let hasNonZero = false;
+    for (const part of parts) {
+        if (!CHROME_MANIFEST_VERSION_PART_PATTERN.test(part)) {
+            return false;
+        }
+        const value = Number(part);
+        if (!Number.isInteger(value) || value < 0 || value > CHROME_MANIFEST_VERSION_MAX_PART) {
+            return false;
+        }
+        if (value > 0) {
+            hasNonZero = true;
+        }
+    }
+    return hasNonZero;
+}
 
 /**
  * Canonical strongly-typed schema contract for white-label {@link ExtensionBrandProfile} payloads.
@@ -77,12 +109,12 @@ export const BrandProfileSchema = {
         Required: true,
         Description: 'Short extension display name for toolbar badges (2-12 chars).',
     },
-    /** Semantic version string stamped into manifest.json. */
+    /** Chrome MV3 numeric version string stamped into manifest.json. */
     Version: {
         Name: 'Version',
         Type: 'string',
         Required: true,
-        Description: 'Semantic version string (e.g. 6.3.0).',
+        Description: 'Chrome MV3 numeric manifest version (1-4 dot-separated integers 0-65535, not all zero, no prerelease suffix — e.g. 6.3.0).',
     },
     /** Store listing summary description (max 132 chars). */
     Description: {
@@ -273,12 +305,12 @@ export const BrandProfileSchema = {
         Required: false,
         Description: 'Relative path to a single SVG or PNG icon source rasterized to 16/32/48/128px PNGs.',
     },
-    /** Optional list of enabled browser context providers for this brand build. */
+    /** Declarative metadata reserved for future context-provider selection; not yet enforced at runtime. */
     EnabledContextProviders: {
         Name: 'EnabledContextProviders',
         Type: 'array',
         Required: false,
-        Description: 'Optional allowlist of enabled browser context provider identifiers.',
+        Description: 'Declarative metadata reserved for future browser context-provider selection; not yet enforced at runtime.',
     },
     /** Theme engine color and typography seeds. */
     ThemeSeeds: {
@@ -560,8 +592,10 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
     const brandName = assertNonEmptyString(input, 'BrandName', 2, 45);
     const shortName = assertNonEmptyString(input, 'ShortName', 2, 12);
     const version = assertNonEmptyString(input, 'Version', 1);
-    if (!SEMVER_PATTERN.test(version)) {
-        throw new Error('BrandProfile.Version must be a valid semantic version.');
+    if (!IsValidChromeManifestVersion(version)) {
+        throw new Error(
+            'BrandProfile.Version must be a valid Chrome manifest version (1-4 dot-separated integers between 0 and 65535, not all zero, with no prerelease suffix — e.g. "6.3.0").'
+        );
     }
     const description = assertNonEmptyString(input, 'Description', 10, 132);
     const assistantDisplayName = assertNonEmptyString(input, 'AssistantDisplayName', 1, 32);

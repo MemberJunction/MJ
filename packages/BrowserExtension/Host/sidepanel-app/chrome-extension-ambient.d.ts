@@ -254,10 +254,24 @@ export type ChromeRuntimeMessageListener = (
 ) => boolean | void;
 
 /**
+ * Subset of `chrome.runtime.getManifest()` MV3 manifest metadata inspected by the Side Panel host.
+ */
+export interface ChromeExtensionManifest {
+  manifest_version?: number;
+  name?: string;
+  version?: string;
+  permissions?: string[];
+  optional_permissions?: string[];
+  host_permissions?: string[];
+  optional_host_permissions?: string[];
+}
+
+/**
  * Strongly typed `chrome.runtime` Manifest V3 WebExtension API surface.
  */
 export interface ChromeRuntimeApi {
   lastError?: { message?: string };
+  getManifest?: () => ChromeExtensionManifest;
   getURL?: (path: string) => string;
   sendMessage?: <TResponse = unknown>(
     message: ChromeRuntimeInboundMessage | Record<string, unknown>

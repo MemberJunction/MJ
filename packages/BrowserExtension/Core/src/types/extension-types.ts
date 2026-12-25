@@ -794,7 +794,7 @@ export interface ExtensionBrandProfile {
     BrandName: string;
     /** Short name for toolbar/launcher (max 12 chars). */
     ShortName: string;
-    /** Semver version string (e.g. `'6.3.0'`). */
+    /** Chrome MV3 numeric manifest version string (1-4 dot-separated integers 0-65535, not all zero, e.g. `'6.3.0'`). */
     Version: string;
     /** Store/package description (max 132 chars). */
     Description: string;
@@ -863,7 +863,11 @@ export interface ExtensionBrandProfile {
     BlockedDomains: string[];
     /** Optional relative path to a single `.svg` or `.png` master icon rasterized via `@resvg/resvg-js`. */
     SourceIconSvgPath?: string;
-    /** Optional list of enabled browser context provider keys for this brand build. */
+    /**
+     * Declarative metadata reserved for future context-provider selection; NOT yet enforced at runtime.
+     * Use `BlockedDomains` (`SensitivePageGuard`) and `HostPermissions` / `OptionalHostPermissions`
+     * to restrict which sites the extension may access.
+     */
     EnabledContextProviders?: string[];
     /** `@memberjunction/theme-engine` brand seeds (`primary`, `accent`, `tertiary`, `neutralChroma`, `vibrancy`, `radius`, `fontFamily`). */
     ThemeSeeds: {

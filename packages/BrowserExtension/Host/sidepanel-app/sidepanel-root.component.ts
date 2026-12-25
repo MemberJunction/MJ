@@ -697,6 +697,16 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
             {{ IsRequestingHostPermission ? 'Requesting…' : 'Allow Site' }}
           </button>
         </div>
+      } @else if (UnsupportedHostPermissionMessage) {
+        <div
+          id="mj-host-permission-unsupported-banner"
+          class="mj-host-permission-banner mj-host-permission-banner-muted"
+          role="status"
+        >
+          <span class="mj-host-permission-copy">
+            {{ UnsupportedHostPermissionMessage }}
+          </span>
+        </div>
       }
 
       <!-- Primary 3-Tab Strip (opens straight to Agent chat) -->
@@ -1916,6 +1926,11 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         gap: 8px;
         flex-shrink: 0;
       }
+      .mj-host-permission-banner-muted {
+        background: var(--mj-bg-surface-sunken);
+        color: var(--mj-text-secondary);
+        border: 1px solid var(--mj-border-default);
+      }
       .mj-host-permission-copy {
         flex: 1;
         min-width: 0;
@@ -2130,6 +2145,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public ToastMessage = '';
   public PendingHostPermissionOrigin: string | null = null;
   public PendingHostPermissionHostLabel: string | null = null;
+  public UnsupportedHostPermissionMessage: string | null = null;
   public IsRequestingHostPermission = false;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -3917,12 +3933,20 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       const fallbackTabUrl = tabResult.TabUrl ?? tabTarget.TabUrl;
       if (tabResult.HostPermissionRequired) {
         const originInfo = this.toOriginPermissionPattern(fallbackTabUrl);
+        const hostLabel = originInfo?.HostLabel || nextTabHostname || 'this site';
         this.ActiveTabId = fallbackTabId;
         this.clearPagePerceptionState({ keepDomainHostname: true });
         this.ActiveTabUrl = fallbackTabUrl || '';
         this.ActiveHostLabel = (originInfo?.HostLabel || nextTabHostname || 'Site').slice(0, 22);
-        this.PendingHostPermissionOrigin = originInfo?.OriginPattern ?? null;
-        this.PendingHostPermissionHostLabel = originInfo?.HostLabel ?? null;
+        if (originInfo && this.isOriginCoveredByOptionalHostPermissions(fallbackTabUrl)) {
+          this.PendingHostPermissionOrigin = originInfo.OriginPattern;
+          this.PendingHostPermissionHostLabel = originInfo.HostLabel;
+          this.UnsupportedHostPermissionMessage = null;
+        } else {
+          this.PendingHostPermissionOrigin = null;
+          this.PendingHostPermissionHostLabel = null;
+          this.UnsupportedHostPermissionMessage = `Page access is not supported on this site (${hostLabel}).`;
+        }
         this.rebuildAgentAppContext();
         this.cdr.markForCheck();
         return { Status: 'unavailable' };
@@ -4067,6 +4091,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.showToast(`Unable to request site access for ${hostLabel} in this browser context.`);
       return false;
     }
+    const targetUrl = this.ActiveTabUrl || originPattern;
+    if (!this.isOriginCoveredByOptionalHostPermissions(targetUrl)) {
+      this.PendingHostPermissionOrigin = null;
+      this.PendingHostPermissionHostLabel = null;
+      this.UnsupportedHostPermissionMessage = `Page access is not supported on this site (${hostLabel}).`;
+      this.showToast(this.UnsupportedHostPermissionMessage);
+      this.cdr.markForCheck();
+      return false;
+    }
     if (this.IsRequestingHostPermission) {
       return false;
     }
@@ -4099,6 +4132,92 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private clearPendingHostPermission(): void {
     this.PendingHostPermissionOrigin = null;
     this.PendingHostPermissionHostLabel = null;
+    this.UnsupportedHostPermissionMessage = null;
+  }
+
+  /**
+   * Checks whether `rawUrl` is covered by the extension manifest's `optional_host_permissions`
+   * (`chrome.runtime.getManifest().optional_host_permissions`) so we never show an `'Allow Site'`
+   * button for origins that `chrome.permissions.request()` would deterministically reject.
+   */
+  private isOriginCoveredByOptionalHostPermissions(rawUrl: string | null | undefined): boolean {
+    if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+      return false;
+    }
+    const chromeApi = this.getChromeApi();
+    let optionalPatterns: string[] | undefined;
+    if (typeof chromeApi?.runtime?.getManifest === 'function') {
+      const manifest = chromeApi.runtime.getManifest();
+      optionalPatterns = Array.isArray(manifest?.optional_host_permissions)
+        ? manifest.optional_host_permissions
+        : [];
+    } else if (Array.isArray(this.BrandProfile?.OptionalHostPermissions)) {
+      optionalPatterns = this.BrandProfile.OptionalHostPermissions;
+    }
+    if (optionalPatterns === undefined) {
+      try {
+        return new URL(rawUrl.trim()).protocol === 'https:';
+      } catch {
+        return false;
+      }
+    }
+    return optionalPatterns.some((pattern) => this.matchesChromeHostPattern(rawUrl, pattern));
+  }
+
+  private matchesChromeHostPattern(rawUrl: string, rawPattern: string): boolean {
+    const trimmedPattern = rawPattern.trim();
+    if (!trimmedPattern) {
+      return false;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl.trim());
+    } catch {
+      return false;
+    }
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname) {
+      return false;
+    }
+    if (trimmedPattern.toLowerCase() === '<all_urls>') {
+      return true;
+    }
+    const match = /^(\*|https?):\/\/(\[[^\]]+\]|[^/:?#]+)(?::(\d+|\*))?(\/.*)?$/i.exec(trimmedPattern);
+    if (!match) {
+      return false;
+    }
+    const patternScheme = match[1].toLowerCase();
+    if (patternScheme !== '*' && `${patternScheme}:` !== parsed.protocol) {
+      return false;
+    }
+    const patternHost = match[2].toLowerCase();
+    const urlHost = parsed.hostname.toLowerCase();
+    if (!this.hostMatchesPattern(urlHost, patternHost)) {
+      return false;
+    }
+    const patternPort = match[3];
+    if (patternPort && patternPort !== '*') {
+      const effectivePort = parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+      if (effectivePort !== patternPort) {
+        return false;
+      }
+    }
+    const patternPath = match[4] ?? '/*';
+    if (patternPath === '/*' || patternPath === '*') {
+      return true;
+    }
+    const escaped = patternPath.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*');
+    return new RegExp(`^${escaped}$`).test(`${parsed.pathname}${parsed.search}`);
+  }
+
+  private hostMatchesPattern(urlHost: string, patternHost: string): boolean {
+    if (patternHost === '*') {
+      return true;
+    }
+    if (patternHost.startsWith('*.')) {
+      const baseDomain = patternHost.slice(2);
+      return urlHost === baseDomain || urlHost.endsWith(`.${baseDomain}`);
+    }
+    return urlHost === patternHost;
   }
 
   private toOriginPermissionPattern(

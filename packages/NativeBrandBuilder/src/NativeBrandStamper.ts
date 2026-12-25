@@ -19,6 +19,7 @@ import {
 } from '@memberjunction/theme-engine';
 import { GenerateNativeBrandAssets } from './AssetGenerator.js';
 import {
+    AssertNoBroadExternallyConnectableMatches,
     FilterLoopbackMatchPatterns,
     IsLoopbackMatchPattern,
     ResolvePublicCwsHostPermissions,
@@ -108,6 +109,7 @@ export interface StampedExtensionBrandProfile {
     readonly OptionalHostPermissions?: string[];
     readonly ExternallyConnectableMatches: string[];
     readonly BlockedDomains: string[];
+    /** Declarative metadata reserved for future context-provider gating; not yet enforced at runtime. */
     readonly EnabledContextProviders?: string[];
     readonly ThemeSeeds: {
         // case-violation-ok-legacy-back-compat: mirrors ThemeSeeds camelCase keys from @memberjunction/theme-engine
@@ -383,6 +385,7 @@ export function BuildStampedExtensionBrandProfile(
 
     let externallyConnectableMatches = dedupeStrings(rawConnectable);
     if (isPublicCws) {
+        AssertNoBroadExternallyConnectableMatches(externallyConnectableMatches);
         externallyConnectableMatches = FilterLoopbackMatchPatterns(externallyConnectableMatches);
         if (externallyConnectableMatches.length === 0) {
             const fallbackServerMatch = toOriginMatchPattern(config.api.defaultServerUrl);
@@ -479,6 +482,9 @@ export function BuildStampedExtensionManifest(
         : profile.OptionalHostPermissions
           ? [...profile.OptionalHostPermissions]
           : undefined;
+    if (isPublicCws) {
+        AssertNoBroadExternallyConnectableMatches(profile.ExternallyConnectableMatches);
+    }
     const connectableMatches = isPublicCws
         ? FilterLoopbackMatchPatterns(profile.ExternallyConnectableMatches)
         : [...profile.ExternallyConnectableMatches];

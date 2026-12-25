@@ -1,7 +1,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
     GenerateExtensionIconSet,
@@ -10,10 +10,12 @@ import {
     RasterizeBrandSourceToPng,
 } from '../AssetGenerator.js';
 import {
+    IsValidChromeManifestVersion,
     ValidateNativeBrandConfig,
     ValidateNativeBrandConfigSafe,
 } from '../BrandAppSchema.js';
 import {
+    AssertNoBroadExternallyConnectableMatches,
     FilterLoopbackMatchPatterns,
     IsBroadHostMatchPattern,
     IsLoopbackMatchPattern,
@@ -621,5 +623,179 @@ describe('BrandManifest v2 — Matt Jan 1 Brand Builder & Decisions D1-D3', () =
         expect(rawManifest).not.toContain('[::1]');
         expect(rawManifest).not.toContain('https://*/foo*');
         expect(rawManifest).not.toContain('*://*:*/*');
+    });
+
+    it('Cycle 2 F-1: restricts identity.browserExtension.version to Chrome MV3 numeric format (1-4 ints 0..65535, no prerelease)', () => {
+        expect(IsValidChromeManifestVersion('6.3.0')).toBe(true);
+        expect(IsValidChromeManifestVersion('6.3.0.7')).toBe(true);
+        expect(IsValidChromeManifestVersion('0.1.0')).toBe(true);
+        expect(IsValidChromeManifestVersion('65535.0.0.1')).toBe(true);
+        expect(IsValidChromeManifestVersion('1')).toBe(true);
+
+        const invalidVersions = [
+            '6.3.0-beta.1',
+            '6.3.0-edge.7',
+            '6.3.0+build.1',
+            '65536.0.0',
+            '1.2.3.4.5',
+            '01.0.0',
+            '0.0.0',
+            '0',
+        ];
+        for (const badVersion of invalidVersions) {
+            expect(IsValidChromeManifestVersion(badVersion)).toBe(false);
+            const base = createMoreCheeseTier3Fixture();
+            const identity = base.identity as Record<string, unknown>;
+            const ext = identity.browserExtension as Record<string, unknown>;
+            const result = ValidateNativeBrandConfigSafe({
+                ...base,
+                identity: {
+                    ...identity,
+                    browserExtension: { ...ext, version: badVersion },
+                },
+            });
+            expect(result.Valid).toBe(false);
+            expect(result.Errors.join(' ')).toMatch(/Chrome manifest version/i);
+        }
+
+        const base = createMoreCheeseTier3Fixture();
+        const identity = base.identity as Record<string, unknown>;
+        const ext = identity.browserExtension as Record<string, unknown>;
+        const fourPart = ValidateNativeBrandConfig({
+            ...base,
+            identity: {
+                ...identity,
+                browserExtension: { ...ext, version: '6.3.0.7' },
+            },
+        });
+        expect(fourPart.identity.browserExtension?.version).toBe('6.3.0.7');
+    });
+
+    it('Cycle 2 F-2: rejects broad patterns in externallyConnectableMatches under public-cws', () => {
+        expect(() =>
+            AssertNoBroadExternallyConnectableMatches(['<all_urls>', '*://*/*'])
+        ).toThrow(/externally_connectable\.matches/i);
+        expect(() =>
+            AssertNoBroadExternallyConnectableMatches(['https://*/*'])
+        ).toThrow(/externally_connectable\.matches/i);
+        expect(() =>
+            AssertNoBroadExternallyConnectableMatches(['https://portal.morecheese.example/*'])
+        ).not.toThrow();
+
+        const base = createMoreCheeseTier3Fixture();
+        const identity = base.identity as Record<string, unknown>;
+        const ext = identity.browserExtension as Record<string, unknown>;
+
+        // 1. Zod schema rejects broad externallyConnectableMatches in public-cws
+        const invalid = ValidateNativeBrandConfigSafe({
+            ...base,
+            identity: {
+                ...identity,
+                browserExtension: {
+                    ...ext,
+                    distributionFlavor: 'public-cws',
+                    externallyConnectableMatches: ['<all_urls>', '*://*/*'],
+                },
+            },
+        });
+        expect(invalid.Valid).toBe(false);
+        expect(invalid.Errors.join(' ')).toMatch(/externallyConnectableMatches/i);
+
+        // 2. BuildStampedExtensionManifest directly rejects a hand-crafted public-cws profile with broad matches
+        const validConfig = ValidateNativeBrandConfig(base);
+        const validProfile = BuildStampedExtensionBrandProfile(validConfig);
+        expect(() =>
+            BuildStampedExtensionManifest({
+                ...validProfile,
+                DistributionFlavor: 'public-cws',
+                ExternallyConnectableMatches: ['<all_urls>', '*://*/*'],
+            })
+        ).toThrow(/externally_connectable\.matches/i);
+
+        // 3. BuildStampedExtensionBrandProfile also rejects broad matches if bypassed past Zod
+        expect(() =>
+            BuildStampedExtensionBrandProfile({
+                ...validConfig,
+                identity: {
+                    ...validConfig.identity,
+                    browserExtension: {
+                        ...validConfig.identity.browserExtension!,
+                        distributionFlavor: 'public-cws',
+                        externallyConnectableMatches: ['*://*/*'],
+                    },
+                },
+            })
+        ).toThrow(/externally_connectable\.matches/i);
+    });
+
+    it('Cycle 2 F-3: rejects api.explorerUrl outside api.allowedExplorerOrigins and round-trips stamped config cleanly into Desktop', async () => {
+        const base = createMoreCheeseTier3Fixture();
+        const api = base.api as Record<string, unknown>;
+
+        // 1. Validation fails with actionable diagnostic when explorerUrl origin is missing from allowedExplorerOrigins
+        const mismatched = ValidateNativeBrandConfigSafe({
+            ...base,
+            api: {
+                ...api,
+                explorerUrl: 'https://a.example.com/workspace',
+                allowedExplorerOrigins: ['https://b.example.com'],
+            },
+        });
+        expect(mismatched.Valid).toBe(false);
+        expect(mismatched.Errors.join(' ')).toContain('https://a.example.com');
+        expect(mismatched.Errors.join(' ')).toContain('allowedExplorerOrigins');
+
+        // 2. Omitting allowedExplorerOrigins still allows explorerUrl
+        const omittedAllowlist = ValidateNativeBrandConfigSafe({
+            ...base,
+            api: {
+                defaultServerUrl: api.defaultServerUrl,
+                allowServerSwitching: api.allowServerSwitching,
+                authDiscoveryMode: api.authDiscoveryMode,
+                explorerUrl: 'https://a.example.com/workspace',
+            },
+        });
+        expect(omittedAllowlist.Valid).toBe(true);
+
+        // 3. Stamp-to-Desktop round-trip: stamped brand-stamped.json preserves explorerUrl + allowedExplorerOrigins in DesktopApp
+        const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-stamp-desktop-roundtrip-'));
+        tempDirs.push(outDir);
+        const stamped = StampNativeBrand({
+            ConfigSource: ValidateNativeBrandConfig(base),
+            ConfigDir: exampleAssetsDir,
+            Target: 'desktop',
+            OutputDir: outDir,
+        });
+
+        const desktopBuilderConfigUrl = pathToFileURL(
+            path.resolve(pkgRoot, '..', 'DesktopApp', 'electron-builder.config.mjs')
+        ).href;
+        const desktopMod = (await import(desktopBuilderConfigUrl)) as {
+            LoadDesktopBrandConfig: (
+                env?: Record<string, string | undefined>,
+                explicitPath?: string
+            ) => { payload: Record<string, unknown> } | null;
+            BuildSafeDesktopBrandRuntimeConfig: (
+                loadedBrand?: { payload: Record<string, unknown> } | null
+            ) => {
+                api: {
+                    explorerUrl?: string;
+                    allowedExplorerOrigins?: string[];
+                };
+                capabilities: { desktopControlEnabled: boolean };
+                links?: Record<string, string>;
+            };
+        };
+
+        const loadedByDesktop = desktopMod.LoadDesktopBrandConfig({}, stamped.StampedConfigPath);
+        expect(loadedByDesktop).not.toBeNull();
+        const desktopRuntime = desktopMod.BuildSafeDesktopBrandRuntimeConfig(loadedByDesktop);
+        expect(desktopRuntime.api.explorerUrl).toBe('https://portal.morecheese.example');
+        expect(desktopRuntime.api.allowedExplorerOrigins).toEqual([
+            'https://portal.morecheese.example',
+            'http://localhost:4201',
+        ]);
+        expect(desktopRuntime.capabilities.desktopControlEnabled).toBe(false);
+        expect(desktopRuntime.links?.privacyPolicyUrl).toBe('https://morecheese.example/privacy');
     });
 });

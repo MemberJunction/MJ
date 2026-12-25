@@ -1244,6 +1244,18 @@ describe('@memberjunction/browser-extension-core', () => {
             expect(() => ValidateBrandProfileSchema({ ...baseProfile, OAuthProviders: [{ Type: 'msal', ClientId: 'cid', TokenEndpoint: 'javascript:alert(1)' }] })).toThrow();
             expect(() => ValidateBrandProfileSchema({ ...baseProfile, OAuthProviders: [{ Type: 'msal', ClientId: 'cid', DisplayName: 123 }] })).toThrow();
         });
+
+        it('Cycle 2 F-1: restricts Version to Chrome MV3 numeric format (1-4 ints 0..65535, no prerelease)', () => {
+            expect(ValidateBrandProfileSchema({ ...baseProfile, Version: '6.3.0' }).Version).toBe('6.3.0');
+            expect(ValidateBrandProfileSchema({ ...baseProfile, Version: '6.3.0.7' }).Version).toBe('6.3.0.7');
+            expect(ValidateBrandProfileSchema({ ...baseProfile, Version: '0.1.0' }).Version).toBe('0.1.0');
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, Version: '6.3.0-beta.1' })).toThrow(/Chrome manifest version/i);
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, Version: '6.3.0-edge.7' })).toThrow(/Chrome manifest version/i);
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, Version: '65536.0.0' })).toThrow(/Chrome manifest version/i);
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, Version: '1.2.3.4.5' })).toThrow(/Chrome manifest version/i);
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, Version: '01.0.0' })).toThrow(/Chrome manifest version/i);
+            expect(() => ValidateBrandProfileSchema({ ...baseProfile, Version: '0.0.0' })).toThrow(/Chrome manifest version/i);
+        });
     });
 
     describe('Fail-Closed MDM Ceilings, Agent Self-Approval Rejection & DomainPolicyPreferencesStore Sanitization', () => {

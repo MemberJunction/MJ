@@ -137,8 +137,16 @@ export interface MobileBrandConfigPayload {
         // case-violation-ok-legacy-back-compat: canonical brand-stamped.json contract
         realtimeVoiceEnabled?: boolean;
         // case-violation-ok-legacy-back-compat: canonical brand-stamped.json v2 Decision D2 contract
+        /**
+         * Enforced at Expo native build time (`ios.usesAppleSignIn: true`) and stamped into
+         * `extra.mjBrand.capabilities`; not yet read by Mobile runtime (`ReadStampedMobileBrandConfig`).
+         */
         appleSignInEnabled?: boolean;
         // case-violation-ok-legacy-back-compat: canonical brand-stamped.json v2 Decision D2 contract
+        /**
+         * Declarative metadata stamped into `extra.mjBrand.capabilities` for future module gating;
+         * not yet enforced at runtime by `ReadStampedMobileBrandConfig`.
+         */
         enabledModules?: string[];
         // case-violation-ok-legacy-back-compat: canonical brand-stamped.json contract
         wearables?: Record<string, boolean | undefined>;
