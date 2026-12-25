@@ -3382,4 +3382,137 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
             warnSpy.mockRestore();
         }
     });
+
+    it('Cycle 9 F-2: surfaces AmbiguousCandidates instead of silently binding when two distinct People share the same LinkedIn handle in Contact Methods, while deduplicating duplicate rows for the same PersonID', async () => {
+        const engine = BrowserContextEngine.Instance;
+
+        // 1. Two distinct PersonIDs share the same /in/jane-doe LinkedIn handle (duplicate CRM contacts)
+        //    Even if People also returned a single same-name row, PreferOverPrimary must surface ambiguity
+        //    instead of binding Matches[0] or falling back to a name-only match.
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: People') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [
+                                    {
+                                        ID: '11111111-1111-1111-1111-111111111111',
+                                        DisplayName: 'Jane Doe',
+                                        Title: 'VP Marketing',
+                                    },
+                                ],
+                            };
+                        }
+                        if (p.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 2,
+                                Results: [
+                                    {
+                                        ID: 'cm-jane-1',
+                                        PersonID: '11111111-1111-1111-1111-111111111111',
+                                        Person: 'Jane Doe (Acme)',
+                                        ContactType: 'LinkedIn',
+                                        Value: 'https://www.linkedin.com/in/jane-doe/',
+                                    },
+                                    {
+                                        ID: 'cm-jane-2',
+                                        PersonID: '22222222-2222-2222-2222-222222222222',
+                                        Person: 'Jane Doe (Duplicate)',
+                                        ContactType: 'LinkedIn',
+                                        Value: 'https://linkedin.com/in/jane-doe',
+                                    },
+                                ],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            },
+        });
+
+        const ambiguousHandleRes = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/jane-doe',
+                Hostname: 'www.linkedin.com',
+                Title: 'Jane Doe - VP Marketing | LinkedIn',
+                OpenGraph: { 'og:title': 'Jane Doe - VP Marketing | LinkedIn' },
+            })
+        );
+        expect(ambiguousHandleRes.Matches).toEqual([]);
+        expect(ambiguousHandleRes.UnmatchedCandidates).toEqual([]);
+        expect(ambiguousHandleRes.AmbiguousCandidates?.length).toBe(1);
+        expect(ambiguousHandleRes.AmbiguousCandidates?.[0].EntityName).toBe(
+            'MJ_BizApps_Common: People'
+        );
+        expect(ambiguousHandleRes.AmbiguousCandidates?.[0].CandidateCount).toBe(2);
+        expect(ambiguousHandleRes.AmbiguousCandidates?.[0].CandidateDisplayNames).toEqual([
+            'Jane Doe',
+            'Jane Doe (Duplicate)',
+        ]);
+
+        // 2. Two Contact Methods rows pointing to the SAME PersonID (case-insensitive UUID) still
+        //    deduplicate cleanly to a single confirmed identity match (no false ambiguity).
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: People') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [
+                                    {
+                                        ID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+                                        DisplayName: 'Jane Doe',
+                                    },
+                                ],
+                            };
+                        }
+                        if (p.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 2,
+                                Results: [
+                                    {
+                                        ID: 'cm-same-1',
+                                        PersonID: 'AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA',
+                                        Person: 'Jane Doe',
+                                        ContactType: 'LinkedIn',
+                                        Value: 'https://www.linkedin.com/in/jane-doe/',
+                                    },
+                                    {
+                                        ID: 'cm-same-2',
+                                        PersonID: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa',
+                                        Person: 'Jane Doe',
+                                        ContactType: 'LinkedIn',
+                                        Value: 'https://linkedin.com/in/jane-doe',
+                                    },
+                                ],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            },
+        });
+
+        const samePersonRes = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/jane-doe',
+                Hostname: 'www.linkedin.com',
+                Title: 'Jane Doe - VP Marketing | LinkedIn',
+                OpenGraph: { 'og:title': 'Jane Doe - VP Marketing | LinkedIn' },
+            })
+        );
+        expect(samePersonRes.AmbiguousCandidates).toEqual([]);
+        expect(samePersonRes.Matches.length).toBe(1);
+        expect(samePersonRes.Matches[0].Anchor.MatchConfidence).toBe('identity');
+        expect(samePersonRes.Matches[0].Anchor.RecordID.toLowerCase()).toBe(
+            'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+        );
+    });
 });

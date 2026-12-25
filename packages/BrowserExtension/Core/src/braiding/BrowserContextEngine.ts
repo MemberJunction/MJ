@@ -1090,16 +1090,18 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             : [];
 
         if (relatedSpec?.PreferOverPrimary) {
-            const relatedMatched = this.appendRelatedLookupMatches(
+            const relatedOutcome = this.appendRelatedLookupMatches(
                 rule,
                 extracted,
                 filteredRelatedRows,
                 primaryRowsById,
                 seenNormalizedKeys,
-                resolvedAnchors
+                resolvedAnchors,
+                ambiguousCandidates,
+                hasQueryFailure
             );
-            if (relatedMatched) {
-                return 'matched';
+            if (relatedOutcome !== 'unmatched') {
+                return relatedOutcome;
             }
             return this.appendPrimaryLookupMatches(
                 rule,
@@ -1121,18 +1123,23 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             ambiguousCandidates,
             hasQueryFailure
         );
-        const relatedMatched = this.appendRelatedLookupMatches(
+        const relatedOutcome = this.appendRelatedLookupMatches(
             rule,
             extracted,
             filteredRelatedRows,
             primaryRowsById,
             seenNormalizedKeys,
-            resolvedAnchors
+            resolvedAnchors,
+            ambiguousCandidates,
+            hasQueryFailure
         );
-        if (primaryOutcome === 'matched' || relatedMatched) {
+        if (primaryOutcome === 'matched' || relatedOutcome === 'matched') {
             return 'matched';
         }
-        return primaryOutcome;
+        if (primaryOutcome === 'ambiguous' || relatedOutcome === 'ambiguous') {
+            return 'ambiguous';
+        }
+        return 'unmatched';
     }
 
     private indexPrimaryRowsByNormalizedId(rows: BrowserEntityViewRow[]): Map<string, BrowserEntityViewRow> {
@@ -1272,13 +1279,22 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         relatedRows: BrowserEntityViewRow[],
         primaryRowsById: ReadonlyMap<string, BrowserEntityViewRow>,
         seenNormalizedKeys: Set<string>,
-        resolvedAnchors: ResolvedAnchorEntry[]
-    ): boolean {
+        resolvedAnchors: ResolvedAnchorEntry[],
+        ambiguousCandidates: AmbiguousPageEntityMatch[],
+        hasQueryFailure: boolean
+    ): 'matched' | 'ambiguous' | 'unmatched' {
         const relatedSpec = rule.RelatedLookup;
         if (!relatedSpec || relatedRows.length === 0) {
-            return false;
+            return 'unmatched';
         }
-        let matchedAny = false;
+
+        const uniqueRelated: Array<{
+            RecordId: string;
+            DedupeKey: string;
+            MatchingPrimaryRow: BrowserEntityViewRow | undefined;
+            DisplayName: string;
+        }> = [];
+        const localSeen = new Set<string>();
         for (const row of relatedRows) {
             const rawAnchorId = row[relatedSpec.AnchorIdField];
             const recordId = rawAnchorId != null ? String(rawAnchorId).trim() : '';
@@ -1287,10 +1303,10 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             }
             const normalizedId = NormalizeUUID(recordId);
             const dedupeKey = `${rule.TargetEntityName.toLowerCase()}:${normalizedId}`;
-            if (seenNormalizedKeys.has(dedupeKey)) {
+            if (localSeen.has(dedupeKey)) {
                 continue;
             }
-            seenNormalizedKeys.add(dedupeKey);
+            localSeen.add(dedupeKey);
 
             const matchingPrimaryRow = primaryRowsById.get(normalizedId);
             const displayFromPrimary = matchingPrimaryRow
@@ -1306,37 +1322,68 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 extracted.CandidateEntityFields['DisplayName'] ||
                 extracted.CandidateEntityFields['Name'] ||
                 recordId;
+
+            uniqueRelated.push({
+                RecordId: recordId,
+                DedupeKey: dedupeKey,
+                MatchingPrimaryRow: matchingPrimaryRow,
+                DisplayName: displayName,
+            });
+        }
+
+        if (uniqueRelated.length === 0) {
+            return 'unmatched';
+        }
+
+        if (rule.RequireUniquePrimaryMatch && uniqueRelated.length > 1) {
+            if (!hasQueryFailure) {
+                ambiguousCandidates.push({
+                    RuleName: rule.Name,
+                    EntityName: rule.TargetEntityName,
+                    CandidateCount: uniqueRelated.length,
+                    CandidateDisplayNames: uniqueRelated.map((item) => item.DisplayName),
+                });
+            }
+            return 'ambiguous';
+        }
+
+        let matchedAny = false;
+        for (const item of uniqueRelated) {
+            if (seenNormalizedKeys.has(item.DedupeKey)) {
+                continue;
+            }
+            seenNormalizedKeys.add(item.DedupeKey);
             // Never leak junction/related-lookup row columns into the target anchor's RecordFields.
             // When matchingPrimaryRow is absent, defer target-row hydration to the batched Stage 2 load.
-            const recordFields = matchingPrimaryRow
-                ? this.normalizeRowToStringMap(matchingPrimaryRow)
+            const recordFields = item.MatchingPrimaryRow
+                ? this.normalizeRowToStringMap(item.MatchingPrimaryRow)
                 : {};
             const anchor: BrowserAnchorEntityMatch = {
                 RuleName: rule.Name,
                 EntityName: rule.TargetEntityName,
-                RecordID: recordId,
-                RecordDisplayName: displayName,
+                RecordID: item.RecordId,
+                RecordDisplayName: item.DisplayName,
                 RecordFields: recordFields,
                 ExtractedPageSignals: extracted.CandidateEntityFields,
                 MatchConfidence: 'identity',
             };
-            const diffs = matchingPrimaryRow
+            const diffs = item.MatchingPrimaryRow
                 ? this.ComputeFieldDiffs(extracted.CandidateEntityFields, recordFields)
                 : [];
             resolvedAnchors.push({
                 Anchor: anchor,
                 Diffs: diffs,
-                PendingTargetHydration: matchingPrimaryRow
+                PendingTargetHydration: item.MatchingPrimaryRow
                     ? undefined
                     : {
                           EntityName: rule.TargetEntityName,
-                          RecordID: recordId,
+                          RecordID: item.RecordId,
                           ExtractedFields: extracted.CandidateEntityFields,
                       },
             });
             matchedAny = true;
         }
-        return matchedAny;
+        return matchedAny ? 'matched' : 'unmatched';
     }
 
     private buildTargetHydrationPlan(
