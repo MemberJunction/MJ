@@ -199,7 +199,15 @@ export class MJUserFormComponent extends BaseFormComponent {
             { sectionKey: 'mJTelemetryConfigs', sectionName: 'Telemetry Configs', isExpanded: false },
             { sectionKey: 'mJMessagingAppUserConversations', sectionName: 'Messaging App User Conversations', isExpanded: false },
             { sectionKey: 'mJUserPushDevices', sectionName: 'User Push Devices', isExpanded: false },
-            { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false }
+            { sectionKey: 'mJSplitTestRunObservations', sectionName: 'Split Test Run Observations', isExpanded: false },
+            { sectionKey: 'mJInboxThreadsOwnerUserID', sectionName: 'Inbox Threads (Owner User ID)', isExpanded: false },
+            { sectionKey: 'mJInboxThreadsAssignedUserID', sectionName: 'Inbox Threads (Assigned User ID)', isExpanded: false },
+            { sectionKey: 'mJInboxCategories', sectionName: 'Inbox Categories', isExpanded: false },
+            { sectionKey: 'mJInboxEntityLinks', sectionName: 'Inbox Entity Links', isExpanded: false },
+            { sectionKey: 'mJInboxAccounts', sectionName: 'Inbox Accounts', isExpanded: false },
+            { sectionKey: 'mJInboxRules', sectionName: 'Inbox Rules', isExpanded: false },
+            { sectionKey: 'mJInboxGovernancePolicies', sectionName: 'Inbox Governance Policies', isExpanded: false },
+            { sectionKey: 'mJInboxMessages', sectionName: 'Inbox Messages', isExpanded: false }
         ]);
     }
 }

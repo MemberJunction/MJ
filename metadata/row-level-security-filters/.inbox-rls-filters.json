@@ -1,0 +1,68 @@
+[
+  {
+    "fields": {
+      "Name": "UI: Own Inbox Rows by OwnerUserID",
+      "Description": "Restricts personal Unified Inbox threads and messages strictly to the owning user via OwnerUserID = '{{UserID}}'.",
+      "FilterText": "[OwnerUserID] = '{{UserID}}'",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"\\\"OwnerUserID\\\" = '{{UserID}}'\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "BCE0D7A5-DC2F-4F27-87F9-250BBF401214"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own or Shared Inbox Accounts",
+      "Description": "Allows users to read their own Personal Inbox accounts as well as Org Shared and Native Virtual channels.",
+      "FilterText": "([OwnerUserID] = '{{UserID}}' OR [AccountScope] IN (N'Org Shared', N'Native Virtual'))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' OR \\\"AccountScope\\\" IN ('Org Shared', 'Native Virtual'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "4A755068-10B3-4DEB-811D-B13C8A33E43B"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own or Org Inbox Categories",
+      "Description": "Allows users to read standard org/BizApp Inbox categories (OwnerUserID IS NULL) and their own custom categories.",
+      "FilterText": "([OwnerUserID] = '{{UserID}}' OR [OwnerUserID] IS NULL)",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' OR \\\"OwnerUserID\\\" IS NULL)\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "E5ED0618-76BA-4549-A240-AA9C096244D4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own Inbox Entity Links",
+      "Description": "Restricts Inline T0 and Private Link records strictly to ResolvedForUserID = '{{UserID}}'; allows reading Shared Snapshot promotions.",
+      "FilterText": "([ResolvedForUserID] = '{{UserID}}' OR [LinkKind] = N'Shared Snapshot')",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"ResolvedForUserID\\\" = '{{UserID}}' OR \\\"LinkKind\\\" = 'Shared Snapshot')\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "38C18DD1-A2C4-416C-92A8-91237263B8F4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Own or Org Inbox Rules",
+      "Description": "Allows users to read their personal rules alongside Org Default and Org Lock rules.",
+      "FilterText": "([OwnerUserID] = '{{UserID}}' OR [Scope] IN (N'Org Default', N'Org Lock'))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"OwnerUserID\\\" = '{{UserID}}' OR \\\"Scope\\\" IN ('Org Default', 'Org Lock'))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "25492655-390C-497D-A14D-D34B4D5EE31E"
+    }
+  },
+  {
+    "fields": {
+      "Name": "UI: Applicable Inbox Governance Policies",
+      "Description": "Allows users to read Organization, Department, matching Role, and their own User-level governance policies.",
+      "FilterText": "([ScopeLevel] IN (N'Organization', N'Department') OR [UserID] = '{{UserID}}' OR ([ScopeLevel] = N'Role' AND [RoleID] IN (SELECT [ur].[RoleID] FROM [__mj].[UserRole] [ur] WHERE [ur].[UserID] = '{{UserID}}')))",
+      "PlatformVariants": "{\"FilterText\":{\"postgresql\":\"(\\\"ScopeLevel\\\" IN ('Organization', 'Department') OR \\\"UserID\\\" = '{{UserID}}' OR (\\\"ScopeLevel\\\" = 'Role' AND \\\"RoleID\\\" IN (SELECT ur.\\\"RoleID\\\" FROM \\\"__mj\\\".\\\"UserRole\\\" ur WHERE ur.\\\"UserID\\\" = '{{UserID}}')))\"},\"_meta\":{\"translatedBy\":\"manual\",\"sourceDialect\":\"sqlserver\",\"verified\":true}}"
+    },
+    "primaryKey": {
+      "ID": "BE2AA66A-DE68-4A76-8035-A0B2182B9FF1"
+    }
+  }
+]

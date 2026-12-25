@@ -969,6 +969,305 @@ export interface GraphFindPathOutput {
     EndpointUnavailable?: boolean;
 }
 
+/** Input for `Inbox.ArchiveOrSnooze`. */
+export interface InboxArchiveOrSnoozeInput {
+  ThreadID: string;
+  Operation: string;
+  SnoozedUntil?: string;
+}
+
+/** Output for simple Inbox mutations. */
+export interface InboxSimpleActionOutput {
+  Success: boolean;
+  ErrorMessage?: string;
+}
+
+/** Input for `Inbox.AttachToRecord`. */
+export interface InboxAttachToRecordInput {
+  ThreadID: string;
+  MessageID?: string;
+  TargetEntityID: string;
+  TargetRecordID: string;
+  Mode: string;
+  SinkDriverClass?: string;
+  RedactionSpansJSON?: string;
+  AcknowledgeWarnings?: boolean;
+}
+
+/** Output of `Inbox.AttachToRecord`. */
+export interface InboxAttachToRecordOutput {
+  Success: boolean;
+  LinkID?: string;
+  LinkKind?: string;
+  SinkRecordID?: string;
+  ErrorMessage?: string;
+}
+
+/** Input for `Inbox.CancelUndoOutbox`. */
+export interface InboxCancelUndoOutboxInput {
+  MessageID: string;
+}
+
+/** Input for `Inbox.DraftReply`. */
+export interface InboxDraftReplyInput {
+  ThreadID: string;
+  MessageKind?: string;
+  Instructions?: string;
+  PersistDraft?: boolean;
+}
+
+/** Output of `Inbox.DraftReply`. */
+export interface InboxDraftReplyOutput {
+  Success: boolean;
+  DraftMessageID?: string;
+  Subject?: string;
+  BodyPlainText?: string;
+  CautionsJSON?: string;
+  PromptRunID?: string;
+  ErrorMessage?: string;
+}
+
+/** Input for `Inbox.GetAgentSlotContributions`. */
+export interface InboxGetAgentSlotContributionsInput {
+  ThreadID?: string;
+  SlotName?: string;
+}
+
+/** Output of `Inbox.GetAgentSlotContributions`. */
+export interface InboxGetAgentSlotContributionsOutput {
+  ContributionsJSON: string;
+  EnabledExtensionCount: number;
+}
+
+/** Input for `Inbox.GetEffectiveGovernancePolicy`. */
+export interface InboxGetEffectiveGovernancePolicyInput {
+  ChannelTypeID?: string;
+  DepartmentKey?: string;
+}
+
+/** Output of `Inbox.GetEffectiveGovernancePolicy`. */
+export interface InboxGetEffectiveGovernancePolicyOutput {
+  EffectivePolicyJSON: string;
+  LockedByTierJSON: string;
+  AppliedPolicyIDsJSON: string;
+}
+
+/** Input for `Inbox.GetThread`. */
+export interface InboxGetThreadInput {
+  ThreadID: string;
+}
+
+/** Output of `Inbox.GetThread`. */
+export interface InboxGetThreadOutput {
+  Found: boolean;
+  ThreadJSON?: string;
+  MessagesJSON?: string;
+  LinksJSON?: string;
+  TagsJSON?: string;
+  AudienceHash?: string;
+}
+
+/** Input for `Inbox.ListChannels`. */
+export interface InboxListChannelsInput {
+  IncludeInactive?: boolean;
+}
+
+/** Output of `Inbox.ListChannels`. */
+export interface InboxListChannelsOutput {
+  ChannelTypesJSON: string;
+  AccountsJSON: string;
+  ConnectedAccountsJSON: string;
+}
+
+/** Input for `Inbox.ListRules`. */
+export interface InboxListRulesInput {
+  IncludeInactive?: boolean;
+}
+
+/** Output of `Inbox.ListRules`. */
+export interface InboxListRulesOutput {
+  RulesJSON: string;
+}
+
+/** Input for `Inbox.ListThreads`. */
+export interface InboxListThreadsInput {
+  AccountID?: string;
+  Status?: string;
+  CategoryID?: string;
+  Priority?: string;
+  UnreadOnly?: boolean;
+  TagName?: string;
+  Limit?: number;
+}
+
+/** Output of `Inbox.ListThreads` and `Inbox.Search`. */
+export interface InboxListThreadsOutput {
+  ThreadsJSON: string;
+  TotalCount: number;
+}
+
+/** Input for `Inbox.MarkRead`. */
+export interface InboxMarkReadInput {
+  ThreadID: string;
+  IsRead: boolean;
+}
+
+/** Input for `Inbox.PreviewPromotion`. */
+export interface InboxPreviewPromotionInput {
+  ThreadID: string;
+  MessageID?: string;
+  TargetEntityID: string;
+  TargetRecordID: string;
+  RedactionSpansJSON?: string;
+}
+
+/** Output of `Inbox.PreviewPromotion`. */
+export interface InboxPreviewPromotionOutput {
+  Success: boolean;
+  RedactedText: string;
+  WarningsJSON: string;
+  HasBlockingWarnings: boolean;
+  ErrorMessage?: string;
+}
+
+/** Input for `Inbox.ReplyToThread`. */
+export interface InboxReplyToThreadInput {
+  ThreadID: string;
+  MessageKind: string;
+  RecipientsJSON: string;
+  Subject?: string;
+  BodyPlainText: string;
+  BodyHTML?: string;
+  ExpectedAudienceHash?: string;
+  ExternalAcknowledged?: boolean;
+}
+
+/** Output of `Inbox.SendMessage` and `Inbox.ReplyToThread`. */
+export interface InboxSendMessageOutput {
+  Success: boolean;
+  ThreadID?: string;
+  MessageID?: string;
+  OutboxState: string;
+  OutboxSendsAt?: string;
+  AudienceHash?: string;
+  ApprovalRequestID?: string;
+  ErrorMessage?: string;
+}
+
+/** Input for `Inbox.ResolveEntityHovercard`. */
+export interface InboxResolveEntityHovercardInput {
+  TargetEntityID: string;
+  TargetRecordID: string;
+}
+
+/** Output of `Inbox.ResolveEntityHovercard`. */
+export interface InboxResolveEntityHovercardOutput {
+  Allowed: boolean;
+  EntityName?: string;
+  RecordID?: string;
+  DisplayName?: string;
+  FieldsJSON?: string;
+  Reason?: string;
+}
+
+/** Input for `Inbox.SaveGovernancePolicy`. */
+export interface InboxSaveGovernancePolicyInput {
+  PolicyID?: string;
+  Name: string;
+  Description?: string;
+  ScopeLevel?: string;
+  RoleID?: string;
+  DepartmentKey?: string;
+  Priority?: number;
+  AllowExternalAutoSend?: boolean;
+  AllowInternalAutoSend?: boolean;
+  AllowAgentDrafting?: boolean;
+  RequireApprovalForExternal?: boolean;
+  MaxAutoSendsPerHour?: number;
+  UndoWindowSeconds?: number;
+  ReadDwellMs?: number;
+  BusyChatCollapseThreshold?: number;
+  BodyRetentionDays?: number;
+  AllowedChannelTypeIDsJSON?: string;
+  EnableAITriage?: boolean;
+  DefaultTriagePromptID?: string;
+  DefaultDraftPromptID?: string;
+  DefaultEntityLinkPromptID?: string;
+  ConfigJSON?: string;
+  IsActive?: boolean;
+}
+
+/** Output of `Inbox.SaveGovernancePolicy`. */
+export interface InboxSaveGovernancePolicyOutput {
+  Success: boolean;
+  PolicyID?: string;
+  EffectivePolicyJSON?: string;
+  LockedByTierJSON?: string;
+  ErrorMessage?: string;
+}
+
+/** Input for `Inbox.SaveRule`. */
+export interface InboxSaveRuleInput {
+  RuleID?: string;
+  Name: string;
+  Description?: string;
+  Scope?: string;
+  Priority?: number;
+  ConditionsJSON: string;
+  ActionsJSON: string;
+  IsActive?: boolean;
+}
+
+/** Output of `Inbox.SaveRule`. */
+export interface InboxSaveRuleOutput {
+  Success: boolean;
+  RuleID?: string;
+  ErrorMessage?: string;
+}
+
+/** Input for `Inbox.Search`. */
+export interface InboxSearchInput {
+  Query: string;
+  AccountID?: string;
+  Status?: string;
+  CategoryID?: string;
+  Limit?: number;
+}
+
+/** Input for `Inbox.SendMessage`. */
+export interface InboxSendMessageInput {
+  AccountID: string;
+  RecipientsJSON: string;
+  Subject: string;
+  BodyPlainText: string;
+  BodyHTML?: string;
+  ExpectedAudienceHash?: string;
+  ExternalAcknowledged?: boolean;
+}
+
+/** Input for `Inbox.SubmitLinkFeedback`. */
+export interface InboxSubmitLinkFeedbackInput {
+  LinkID: string;
+  Feedback: string;
+  CorrectedEntityID?: string;
+  CorrectedRecordID?: string;
+}
+
+/** Input for `Inbox.SyncAccount`. */
+export interface InboxSyncAccountInput {
+  AccountID: string;
+  ForceFullSync?: boolean;
+}
+
+/** Output of `Inbox.SyncAccount`. */
+export interface InboxSyncAccountOutput {
+  Success: boolean;
+  AccountID: string;
+  SyncedThreads: number;
+  SyncedMessages: number;
+  ErrorMessage?: string;
+}
+
 /** Per-artifact-type target format selection for bulk Library/Collection ZIP export. */
 export interface LibraryExportTargetFormats {
     /** Format for `Markdown Document` artifacts (`'docx' | 'odt' | 'md'`). Defaults to preserved source or `'docx'`. */
@@ -3751,6 +4050,326 @@ export class GraphFindPathOperation extends BaseRemotableOperation<GraphFindPath
     public readonly ExecutionMode = 'Sync' as const;
     public readonly RequiresSystemUser = false;
     public readonly ContractFingerprint = "ro_fp_63fd90dbc7130620";
+}
+
+// ============================================================
+// Inbox.ArchiveOrSnooze — Inbox: Archive Or Snooze
+// ============================================================
+/**
+ * Inbox: Archive Or Snooze
+ * Archives, reopens, or snoozes an Inbox thread.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.ArchiveOrSnooze'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxArchiveOrSnoozeOperation extends BaseRemotableOperation<InboxArchiveOrSnoozeInput, InboxSimpleActionOutput> {
+    public readonly OperationKey = "Inbox.ArchiveOrSnooze";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_5ee361aa7f97d694";
+}
+
+// ============================================================
+// Inbox.AttachToRecord — Inbox: Attach To Record
+// ============================================================
+/**
+ * Inbox: Attach To Record
+ * Attaches an Inbox thread/message to an MJ record as a Private Link or redacted immutable Shared Snapshot via the selected BaseInboxPromotionSink.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.AttachToRecord'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxAttachToRecordOperation extends BaseRemotableOperation<InboxAttachToRecordInput, InboxAttachToRecordOutput> {
+    public readonly OperationKey = "Inbox.AttachToRecord";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_043d43245a5ee138";
+}
+
+// ============================================================
+// Inbox.CancelUndoOutbox — Inbox: Cancel Undo Outbox
+// ============================================================
+/**
+ * Inbox: Cancel Undo Outbox
+ * Cancels a queued outbound Inbox message before its Server Undo Outbox grace window elapses.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.CancelUndoOutbox'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxCancelUndoOutboxOperation extends BaseRemotableOperation<InboxCancelUndoOutboxInput, InboxSimpleActionOutput> {
+    public readonly OperationKey = "Inbox.CancelUndoOutbox";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_53ae732bb52edd5f";
+}
+
+// ============================================================
+// Inbox.DraftReply — Inbox: Draft Reply
+// ============================================================
+/**
+ * Inbox: Draft Reply
+ * Invokes the swappable Inbox: Draft Reply AI prompt when AllowAgentDrafting is permitted by effective governance policy, returning an editable draft for human review.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.DraftReply'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxDraftReplyOperation extends BaseRemotableOperation<InboxDraftReplyInput, InboxDraftReplyOutput> {
+    public readonly OperationKey = "Inbox.DraftReply";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_4e1b6b81a30c94a4";
+}
+
+// ============================================================
+// Inbox.GetAgentSlotContributions — Inbox: Get Agent Slot Contributions
+// ============================================================
+/**
+ * Inbox: Get Agent Slot Contributions
+ * Returns declarative UI contribution payloads from enabled MJ: Inbox Agent Extensions (returns {} with 0 calls when 0 extensions are enabled).
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.GetAgentSlotContributions'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxGetAgentSlotContributionsOperation extends BaseRemotableOperation<InboxGetAgentSlotContributionsInput, InboxGetAgentSlotContributionsOutput> {
+    public readonly OperationKey = "Inbox.GetAgentSlotContributions";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_9e257e6988c178e9";
+}
+
+// ============================================================
+// Inbox.GetEffectiveGovernancePolicy — Inbox: Get Effective Governance Policy
+// ============================================================
+/**
+ * Inbox: Get Effective Governance Policy
+ * Resolves the calling user's 3-tier monotonic effective Inbox governance policy together with per-field LockedByTier metadata.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.GetEffectiveGovernancePolicy'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxGetEffectiveGovernancePolicyOperation extends BaseRemotableOperation<InboxGetEffectiveGovernancePolicyInput, InboxGetEffectiveGovernancePolicyOutput> {
+    public readonly OperationKey = "Inbox.GetEffectiveGovernancePolicy";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_9dfbaff23d7c3e07";
+}
+
+// ============================================================
+// Inbox.GetThread — Inbox: Get Thread
+// ============================================================
+/**
+ * Inbox: Get Thread
+ * Hydrates a full principal-scoped Inbox thread including ordered messages, live RLS/FLS-verified entity links, and native tags.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.GetThread'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxGetThreadOperation extends BaseRemotableOperation<InboxGetThreadInput, InboxGetThreadOutput> {
+    public readonly OperationKey = "Inbox.GetThread";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_b50053c4217f75da";
+}
+
+// ============================================================
+// Inbox.ListChannels — Inbox: List Channels
+// ============================================================
+/**
+ * Inbox: List Channels
+ * Lists available Inbox channel types, the user's connected Inbox accounts, and onboarding status from MJ: User Connected Accounts.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.ListChannels'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxListChannelsOperation extends BaseRemotableOperation<InboxListChannelsInput, InboxListChannelsOutput> {
+    public readonly OperationKey = "Inbox.ListChannels";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_7c3f95ad1b6bc318";
+}
+
+// ============================================================
+// Inbox.ListRules — Inbox: List Rules
+// ============================================================
+/**
+ * Inbox: List Rules
+ * Lists deterministic Inbox rules visible to the calling user ordered by scope and priority.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.ListRules'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxListRulesOperation extends BaseRemotableOperation<InboxListRulesInput, InboxListRulesOutput> {
+    public readonly OperationKey = "Inbox.ListRules";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_48e1737c6b258da5";
+}
+
+// ============================================================
+// Inbox.ListThreads — Inbox: List Threads
+// ============================================================
+/**
+ * Inbox: List Threads
+ * Lists principal-scoped Inbox threads with optional status, account, category, priority, tag, and unread filters.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.ListThreads'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxListThreadsOperation extends BaseRemotableOperation<InboxListThreadsInput, InboxListThreadsOutput> {
+    public readonly OperationKey = "Inbox.ListThreads";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_7d6b7d2338fdf5ce";
+}
+
+// ============================================================
+// Inbox.MarkRead — Inbox: Mark Read
+// ============================================================
+/**
+ * Inbox: Mark Read
+ * Marks an Inbox thread read or unread.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.MarkRead'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxMarkReadOperation extends BaseRemotableOperation<InboxMarkReadInput, InboxSimpleActionOutput> {
+    public readonly OperationKey = "Inbox.MarkRead";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_9921c6dfc664585f";
+}
+
+// ============================================================
+// Inbox.PreviewPromotion — Inbox: Preview Promotion
+// ============================================================
+/**
+ * Inbox: Preview Promotion
+ * Runs pre-flight governance scanning and returns a click-to-redact preview for promoting an Inbox thread/message to a Shared Snapshot.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.PreviewPromotion'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxPreviewPromotionOperation extends BaseRemotableOperation<InboxPreviewPromotionInput, InboxPreviewPromotionOutput> {
+    public readonly OperationKey = "Inbox.PreviewPromotion";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_8d374c6c397ebb41";
+}
+
+// ============================================================
+// Inbox.ReplyToThread — Inbox: Reply To Thread
+// ============================================================
+/**
+ * Inbox: Reply To Thread
+ * Creates a Reply, Reply All, or Forward on an existing thread with External-Audience AudienceHash TOCTOU verification and 10s Server Undo Outbox queueing.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.ReplyToThread'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxReplyToThreadOperation extends BaseRemotableOperation<InboxReplyToThreadInput, InboxSendMessageOutput> {
+    public readonly OperationKey = "Inbox.ReplyToThread";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_14d3cb46c45a36e3";
+}
+
+// ============================================================
+// Inbox.ResolveEntityHovercard — Inbox: Resolve Entity Hovercard
+// ============================================================
+/**
+ * Inbox: Resolve Entity Hovercard
+ * Resolves a live RLS/FLS-checked hovercard preview for a linked MJ record.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.ResolveEntityHovercard'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxResolveEntityHovercardOperation extends BaseRemotableOperation<InboxResolveEntityHovercardInput, InboxResolveEntityHovercardOutput> {
+    public readonly OperationKey = "Inbox.ResolveEntityHovercard";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_36f8ad2a364c99ce";
+}
+
+// ============================================================
+// Inbox.SaveGovernancePolicy — Inbox: Save Governance Policy
+// ============================================================
+/**
+ * Inbox: Save Governance Policy
+ * Saves a governance policy row (non-admin callers may save only their own User-scope override, bounded monotonically by upper tiers).
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.SaveGovernancePolicy'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxSaveGovernancePolicyOperation extends BaseRemotableOperation<InboxSaveGovernancePolicyInput, InboxSaveGovernancePolicyOutput> {
+    public readonly OperationKey = "Inbox.SaveGovernancePolicy";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_11e76ffb947b7cae";
+}
+
+// ============================================================
+// Inbox.SaveRule — Inbox: Save Rule
+// ============================================================
+/**
+ * Inbox: Save Rule
+ * Creates or updates a deterministic Inbox rule (non-admin users may only edit personal User-scope rules).
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.SaveRule'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxSaveRuleOperation extends BaseRemotableOperation<InboxSaveRuleInput, InboxSaveRuleOutput> {
+    public readonly OperationKey = "Inbox.SaveRule";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_8be60ea7dba27c93";
+}
+
+// ============================================================
+// Inbox.Search — Inbox: Search
+// ============================================================
+/**
+ * Inbox: Search
+ * Searches principal-scoped Inbox threads and messages.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.Search'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxSearchOperation extends BaseRemotableOperation<InboxSearchInput, InboxListThreadsOutput> {
+    public readonly OperationKey = "Inbox.Search";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_ac53f0f9f2eaccf8";
+}
+
+// ============================================================
+// Inbox.SendMessage — Inbox: Send Message
+// ============================================================
+/**
+ * Inbox: Send Message
+ * Composes and queues a new outbound Inbox message through the 10s Server Undo Outbox with External-Audience AudienceHash TOCTOU verification.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.SendMessage'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxSendMessageOperation extends BaseRemotableOperation<InboxSendMessageInput, InboxSendMessageOutput> {
+    public readonly OperationKey = "Inbox.SendMessage";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_4726c6475ea5af25";
+}
+
+// ============================================================
+// Inbox.SubmitLinkFeedback — Inbox: Submit Link Feedback
+// ============================================================
+/**
+ * Inbox: Submit Link Feedback
+ * Records owner-scoped Confirm, Dismiss, or Correct feedback on an Inbox entity link.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.SubmitLinkFeedback'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxSubmitLinkFeedbackOperation extends BaseRemotableOperation<InboxSubmitLinkFeedbackInput, InboxSimpleActionOutput> {
+    public readonly OperationKey = "Inbox.SubmitLinkFeedback";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_52e31def74533468";
+}
+
+// ============================================================
+// Inbox.SyncAccount — Inbox: Sync Account
+// ============================================================
+/**
+ * Inbox: Sync Account
+ * Triggers an incremental sync for an Inbox account via its registered BaseInboxChannelProvider.
+ * GenerationType=Manual — the server body is supplied by a hand-authored subclass registered
+ * under 'Inbox.SyncAccount'. This generated base provides the typed contract only (client-safe).
+ */
+export class InboxSyncAccountOperation extends BaseRemotableOperation<InboxSyncAccountInput, InboxSyncAccountOutput> {
+    public readonly OperationKey = "Inbox.SyncAccount";
+    public readonly ExecutionMode = 'Sync' as const;
+    public readonly RequiresSystemUser = false;
+    public readonly ContractFingerprint = "ro_fp_bc8fb4517ce7b4d5";
 }
 
 // ============================================================

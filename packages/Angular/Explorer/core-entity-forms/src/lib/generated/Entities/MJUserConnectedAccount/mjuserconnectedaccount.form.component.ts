@@ -19,7 +19,8 @@ export class MJUserConnectedAccountFormComponent extends BaseFormComponent {
             { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'mJUserWorkSurfacePreferences', sectionName: 'User Work Surface Preferences', isExpanded: false },
             { sectionKey: 'mJWorkActivities', sectionName: 'Work Activities', isExpanded: false },
-            { sectionKey: 'mJUserConnectedAccountBindings', sectionName: 'User Connected Account Bindings', isExpanded: false }
+            { sectionKey: 'mJUserConnectedAccountBindings', sectionName: 'User Connected Account Bindings', isExpanded: false },
+            { sectionKey: 'mJInboxAccounts', sectionName: 'Inbox Accounts', isExpanded: false }
         ]);
     }
 }

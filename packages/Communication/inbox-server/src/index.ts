@@ -1,0 +1,22 @@
+// MemberJunction Unified Inbox v3 — Core Primitive Server Engine
+// ZERO agent coupling: no imports of Chief of Staff or any specific agent.
+
+export * from './crypto/inbox-crypto.js';
+export * from './governance/governance-policy-engine.js';
+export * from './rules/deterministic-rule-engine.js';
+export * from './promotion/promotion-service.js';
+export * from './registries/base-agent-extension.js';
+export * from './registries/inbox-agent-extension-registry.js';
+export * from './registries/base-promotion-sink.js';
+export * from './registries/inbox-promotion-sink-registry.js';
+export * from './registries/base-entity-resolver.js';
+export * from './registries/base-channel-provider.js';
+export * from './ai/inbox-ai-service.js';
+export * from './engine/inbox-service.js';
+export * from './operations/inbox-remote-operations.js';
+export * from './actions/inbox-actions.js';
+
+/** Tree-shaking anchor called by ServerBootstrap / manifests to register all Inbox classes. */
+export function LoadInboxServer(): void {
+  // Importing this module executes all @RegisterClass decorators across registries, ops, and actions.
+}

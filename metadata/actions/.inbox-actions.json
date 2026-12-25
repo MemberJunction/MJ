@@ -1,0 +1,637 @@
+[
+  {
+    "fields": {
+      "Name": "Search Inbox Messages",
+      "Description": "Searches the calling user's Unified Inbox threads using principal-scoped RLS/FLS, returning matching thread summaries, categories, priorities, and tags.",
+      "DriverClass": "Search Inbox Messages",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-magnifying-glass",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Query",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Free-text search query across subject, snippet, sender, and message body.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100001-0001-4000-8000-000000000001"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Status",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional thread status filter (Open, Archived, Snoozed, Trash).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100001-0001-4000-8000-000000000002"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CategoryID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: Inbox Categories ID filter.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100001-0001-4000-8000-000000000003"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Limit",
+            "DefaultValue": "25",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Maximum number of matching threads to return.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100001-0001-4000-8000-000000000004"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadsJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": true,
+            "Description": "Matching principal-scoped thread summaries.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100001-0001-4000-8000-000000000005"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "3D3CB71E-414E-479D-8618-095064F2A457"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Get Inbox Thread",
+      "Description": "Retrieves a Unified Inbox thread with its ordered messages, principal-bound entity links (verified live under RLS/FLS), and native tags.",
+      "DriverClass": "Get Inbox Thread",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-envelope-open-text",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the MJ: Inbox Threads record to load.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "A1100002-0001-4000-8000-000000000001"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Thread details including messages, entity links, and tags.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100002-0001-4000-8000-000000000002"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "BF9B4908-0C5C-4876-B04B-A8E79B03BBD6"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Draft Inbox Reply",
+      "Description": "Generates and stores an editable reply draft for human review (AuthoredBy: Agent Draft Unedited) when AllowAgentDrafting is allowed by the resolved 3-tier governance policy.",
+      "DriverClass": "Draft Inbox Reply",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-pen-to-square",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the thread to draft a reply for.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "A1100003-0001-4000-8000-000000000001"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Instructions",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Guidance for the drafted reply.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100003-0001-4000-8000-000000000002"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageKind",
+            "DefaultValue": "Reply",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Reply, Reply All, or Forward.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100003-0001-4000-8000-000000000003"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DraftMessageID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the created draft MJ: Inbox Messages record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100003-0001-4000-8000-000000000004"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "DraftBody",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Generated plain-text reply draft.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100003-0001-4000-8000-000000000005"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "38D2E6B2-485D-416A-972F-45622AA1DDA8"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Send Inbox Message",
+      "Description": "Governance-enforced compose or reply action. ALWAYS evaluates the 3-tier monotonic governance policy server-side, checks internal vs. external recipients, hourly auto-send cap, and channel allowlist, writes InitiatedByAgentRunID + ActionExecutionLogID + GovernanceDecisionJSON, and routes to Draft + MJ: AI Agent Requests approval when auto-send is forbidden or approval is required.",
+      "DriverClass": "Send Inbox Message",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-paper-plane",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "AccountID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the MJ: Inbox Accounts record used to send.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "A1100004-0001-4000-8000-000000000001"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional thread ID when replying or forwarding.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100004-0001-4000-8000-000000000002"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RecipientsJSON",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "JSON array of recipient objects { Name?, Address, Role?, IsExternal }.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "A1100004-0001-4000-8000-000000000003"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Subject",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Message subject line.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "A1100004-0001-4000-8000-000000000004"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "BodyPlainText",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Plain-text message body.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "A1100004-0001-4000-8000-000000000005"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageKind",
+            "DefaultValue": "Original",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Original, Reply, Reply All, or Forward.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100004-0001-4000-8000-000000000006"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "InitiatedByAgentRunID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional MJ: AI Agent Runs ID initiating this send for audit tracking.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100004-0001-4000-8000-000000000007"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Outcome",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Queued Undo, Sent, or Pending Approval.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100004-0001-4000-8000-000000000008"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "MessageID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the created MJ: Inbox Messages record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100004-0001-4000-8000-000000000009"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApprovalRequestID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the created MJ: AI Agent Requests approval record when deferred.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100004-0001-4000-8000-000000000010"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "42B3AD7A-1FE6-4E6E-88FA-98257CC98576"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Categorize & Tag Inbox Thread",
+      "Description": "Assigns an MJ: Inbox Categories classification, TriagePriority, and summary to a thread, and attaches native MJ: Tags / MJ: Tagged Items rows.",
+      "DriverClass": "Categorize & Tag Inbox Thread",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-tags",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the MJ: Inbox Threads record.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "A1100005-0001-4000-8000-000000000001"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "CategoryName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Name of an active MJ: Inbox Categories row.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100005-0001-4000-8000-000000000002"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Priority",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Urgent, High, Normal, or Low.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100005-0001-4000-8000-000000000003"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Summary",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional concise thread summary.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100005-0001-4000-8000-000000000004"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Tags",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": true,
+            "Description": "Tag names to apply via native MJ: Tags & MJ: Tagged Items.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100005-0001-4000-8000-000000000005"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "C235C547-3760-479A-9FF4-05098B5EAA2C"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Attach Inbox Message to Record",
+      "Description": "Attaches an Inbox thread or message to an MJ record as either an owner-only Private Link or a redacted immutable Shared Snapshot through the selected BaseInboxPromotionSink.",
+      "DriverClass": "Attach Inbox Message to Record",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-paperclip",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the MJ: Inbox Threads record.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "A1100006-0001-4000-8000-000000000001"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TargetEntityName",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Entity name of the target MJ record.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "A1100006-0001-4000-8000-000000000002"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "TargetRecordID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Primary key of the target MJ record.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "A1100006-0001-4000-8000-000000000003"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Mode",
+            "DefaultValue": "Private Link",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Private Link or Shared Snapshot.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100006-0001-4000-8000-000000000004"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SinkDriverClass",
+            "DefaultValue": "CoreInboxSnapshot",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Promotion sink DriverClass for Shared Snapshot.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100006-0001-4000-8000-000000000005"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "LinkID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the created MJ: Inbox Entity Links record.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100006-0001-4000-8000-000000000006"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "7C9A4BE2-B48C-4F94-939B-317B57CC30AA"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Snooze or Archive Inbox Thread",
+      "Description": "Archives, reopens, marks read/unread, or snoozes an Inbox thread until a specified ISO timestamp.",
+      "DriverClass": "Snooze or Archive Inbox Thread",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-box-archive",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the MJ: Inbox Threads record.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "A1100007-0001-4000-8000-000000000001"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Operation",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Archive, Reopen, Snooze, MarkRead, or MarkUnread.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "A1100007-0001-4000-8000-000000000002"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SnoozedUntil",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ISO-8601 timestamp when Operation is Snooze.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "A1100007-0001-4000-8000-000000000003"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "C7AD20BC-A1EF-4CE5-961D-4FD277AB07FD"
+    }
+  }
+]

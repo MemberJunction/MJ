@@ -1,0 +1,304 @@
+import { RegisterClass, EscapeSQLString } from '@memberjunction/global';
+import { BaseAction } from '@memberjunction/actions';
+import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
+import { Metadata, RunView, type IMetadataProvider } from '@memberjunction/core';
+import type { MJInboxMessageEntity, MJInboxThreadEntity } from '@memberjunction/core-entities';
+import type { InboxRecipient } from '../crypto/inbox-crypto.js';
+import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-policy-engine.js';
+import { InboxService } from '../engine/inbox-service.js';
+
+const actionInboxService = new InboxService();
+
+function getParamValue<T>(params: RunActionParams, name: string): T | undefined {
+  const found = params.Params.find((p) => p.Name.toLowerCase() === name.toLowerCase());
+  return found?.Value as T | undefined;
+}
+
+function setOutputParam(params: RunActionParams, name: string, value: unknown): void {
+  const existing = params.Params.find((p) => p.Name.toLowerCase() === name.toLowerCase());
+  if (existing) {
+    existing.Value = value;
+  } else {
+    params.Params.push({ Name: name, Value: value, Type: 'Output' });
+  }
+}
+
+function getProvider(params: RunActionParams): IMetadataProvider {
+  const maybeProvider = (params as unknown as { Provider?: IMetadataProvider }).Provider;
+  return maybeProvider ?? Metadata.Provider;
+}
+
+function fail(code: string, message: string): ActionResultSimple {
+  return { Success: false, ResultCode: code, Message: message };
+}
+
+@RegisterClass(BaseAction, 'Search Inbox Messages')
+export class SearchInboxMessagesAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const provider = getProvider(params);
+    const res = await actionInboxService.ListThreads(provider, params.ContextUser, {
+      Query: getParamValue<string>(params, 'Query'),
+      Status: getParamValue<string>(params, 'Status'),
+      CategoryID: getParamValue<string>(params, 'CategoryID'),
+      Limit: Number(getParamValue<number | string>(params, 'Limit') ?? 25),
+    });
+    // fls-guard: loaded as the caller; width follows its user
+    setOutputParam(params, 'ThreadsJSON', res.Threads.map((t) => t.GetAll()));
+    return { Success: true, ResultCode: 'SUCCESS', Message: `Found ${res.TotalCount} thread(s).` };
+  }
+}
+
+@RegisterClass(BaseAction, 'Get Inbox Thread')
+export class GetInboxThreadAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const threadId = getParamValue<string>(params, 'ThreadID');
+    if (!threadId) return fail('MISSING_PARAM', 'ThreadID is required.');
+    const res = await actionInboxService.GetThread(getProvider(params), params.ContextUser, threadId);
+    if (!res.Thread) return fail('NOT_FOUND', 'Thread not found or access denied.');
+    setOutputParam(params, 'ThreadJSON', {
+      // fls-guard: loaded as the caller; width follows its user
+      Thread: res.Thread.GetAll(),
+      // fls-guard: loaded as the caller; width follows its user
+      Messages: res.Messages.map((m) => m.GetAll()),
+      // fls-guard: loaded as the caller; width follows its user
+      Links: res.Links.map((l) => l.GetAll()),
+      Tags: res.Tags,
+    });
+    return { Success: true, ResultCode: 'SUCCESS', Message: 'Thread retrieved.' };
+  }
+}
+
+@RegisterClass(BaseAction, 'Draft Inbox Reply')
+export class DraftInboxReplyAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const threadId = getParamValue<string>(params, 'ThreadID');
+    if (!threadId) return fail('MISSING_PARAM', 'ThreadID is required.');
+    const provider = getProvider(params);
+    const data = await actionInboxService.GetThread(provider, params.ContextUser, threadId);
+    if (!data.Thread) return fail('NOT_FOUND', 'Thread not found.');
+
+    const policy = await LoadAndResolveEffectiveInboxPolicy(provider, params.ContextUser);
+    const history = data.Messages.map((m) => `[${m.SenderName ?? m.SenderAddress ?? 'Sender'}]: ${m.BodyPlainText ?? ''}`).join('\n---\n');
+    const draft = await actionInboxService.AIService.GenerateDraftReply(provider, params.ContextUser, policy, {
+      ChannelKind: data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? 'Email',
+      MessageKind: getParamValue<string>(params, 'MessageKind') ?? 'Reply',
+      IsExternalAudience: data.Thread.IsExternalAudience,
+      Subject: data.Thread.Subject ?? '',
+      Instructions: getParamValue<string>(params, 'Instructions'),
+      ThreadHistory: history,
+    });
+    if (!draft.Success) return fail('DRAFT_BLOCKED', draft.ErrorMessage ?? 'Unable to generate draft.');
+
+    const msg = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', params.ContextUser);
+    msg.ThreadID = data.Thread.ID;
+    msg.AccountID = data.Thread.AccountID;
+    msg.OwnerUserID = params.ContextUser.ID;
+    msg.ProviderMessageID = `draft-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    msg.Direction = 'Outbound';
+    msg.MessageKind = 'Draft';
+    msg.AuthoredBy = 'Agent Draft Unedited';
+    msg.Subject = draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`;
+    msg.BodyPlainText = draft.BodyPlainText ?? '';
+    msg.IsDraft = true;
+    msg.IsRead = true;
+    msg.OutboxState = 'None';
+    if (!(await msg.Save())) {
+      return fail('SAVE_FAILED', msg.LatestResult?.CompleteMessage ?? 'Failed to persist draft.');
+    }
+
+    setOutputParam(params, 'DraftMessageID', msg.ID);
+    setOutputParam(params, 'DraftBody', msg.BodyPlainText);
+    return { Success: true, ResultCode: 'SUCCESS', Message: 'Draft created for human review.' };
+  }
+}
+
+@RegisterClass(BaseAction, 'Send Inbox Message')
+export class SendInboxMessageAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const accountId = getParamValue<string>(params, 'AccountID');
+    const subject = getParamValue<string>(params, 'Subject');
+    const body = getParamValue<string>(params, 'BodyPlainText');
+    const rawRecipients = getParamValue<string | InboxRecipient[]>(params, 'RecipientsJSON');
+    if (!accountId || !subject || !body || !rawRecipients) {
+      return fail('MISSING_PARAM', 'AccountID, RecipientsJSON, Subject, and BodyPlainText are required.');
+    }
+
+    const recipients = parseRecipientsParam(rawRecipients);
+    const rawKind = getParamValue<string>(params, 'MessageKind') ?? 'Original';
+    const messageKind: MJInboxMessageEntity['MessageKind'] =
+      rawKind === 'Reply' || rawKind === 'Reply All' || rawKind === 'Forward' || rawKind === 'Draft' ? rawKind : 'Original';
+
+    const initiatedByAgentRunId = getParamValue<string>(params, 'InitiatedByAgentRunID') ?? null;
+    const actionExecutionLogId = (params as unknown as { ActionExecutionLogID?: string }).ActionExecutionLogID ?? null;
+
+    const result = await actionInboxService.SendOrReply(getProvider(params), params.ContextUser, {
+      AccountID: accountId,
+      ThreadID: getParamValue<string>(params, 'ThreadID') ?? null,
+      MessageKind: messageKind,
+      Recipients: recipients,
+      Subject: subject,
+      BodyPlainText: body,
+      InitiatedByAgentRunID: initiatedByAgentRunId,
+      ActionExecutionLogID: actionExecutionLogId,
+      ForceAgentGovernance: true,
+    });
+
+    if (!result.Success) {
+      return fail('SEND_FAILED', result.ErrorMessage ?? 'Failed to queue or draft message.');
+    }
+
+    setOutputParam(params, 'Outcome', result.OutboxState);
+    setOutputParam(params, 'MessageID', result.MessageID);
+    if (result.ApprovalRequestID) {
+      setOutputParam(params, 'ApprovalRequestID', result.ApprovalRequestID);
+    }
+
+    const msg =
+      result.OutboxState === 'Pending Approval'
+        ? 'Draft created and routed for human approval under active 3-tier governance policy.'
+        : `Message ${result.OutboxState}.`;
+    return { Success: true, ResultCode: result.OutboxState === 'Pending Approval' ? 'PENDING_APPROVAL' : 'SUCCESS', Message: msg };
+  }
+}
+
+@RegisterClass(BaseAction, 'Categorize & Tag Inbox Thread')
+export class CategorizeAndTagInboxThreadAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const threadId = getParamValue<string>(params, 'ThreadID');
+    if (!threadId) return fail('MISSING_PARAM', 'ThreadID is required.');
+    const provider = getProvider(params);
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<MJInboxThreadEntity>(
+      {
+        EntityName: 'MJ: Inbox Threads',
+        ExtraFilter: `ID = '${EscapeSQLString(threadId)}' AND OwnerUserID = '${EscapeSQLString(params.ContextUser.ID)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+      params.ContextUser,
+    );
+    if (!res.Success || res.Results.length === 0) return fail('NOT_FOUND', 'Thread not found.');
+    const thread = res.Results[0];
+
+    const categoryName = getParamValue<string>(params, 'CategoryName');
+    if (categoryName) {
+      const cat = await actionInboxService.FindCategoryByName(provider, params.ContextUser, categoryName);
+      if (cat) thread.TriageCategoryID = cat.ID;
+    }
+    const priority = getParamValue<string>(params, 'Priority');
+    if (priority === 'Urgent' || priority === 'High' || priority === 'Normal' || priority === 'Low') {
+      thread.TriagePriority = priority;
+    }
+    const summary = getParamValue<string>(params, 'Summary');
+    if (summary !== undefined) thread.TriageSummary = summary;
+    if (!(await thread.Save())) {
+      return fail('SAVE_FAILED', thread.LatestResult?.CompleteMessage ?? 'Failed to update thread.');
+    }
+
+    const tags = getParamValue<string[]>(params, 'Tags');
+    if (Array.isArray(tags) && tags.length > 0) {
+      await actionInboxService.ApplyNativeTags(provider, params.ContextUser, thread.ID, tags);
+    }
+    return { Success: true, ResultCode: 'SUCCESS', Message: 'Thread categorized and tagged.' };
+  }
+}
+
+@RegisterClass(BaseAction, 'Attach Inbox Message to Record')
+export class AttachInboxMessageToRecordAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const threadId = getParamValue<string>(params, 'ThreadID');
+    const entityName = getParamValue<string>(params, 'TargetEntityName');
+    const recordId = getParamValue<string>(params, 'TargetRecordID');
+    if (!threadId || !entityName || !recordId) {
+      return fail('MISSING_PARAM', 'ThreadID, TargetEntityName, and TargetRecordID are required.');
+    }
+    const provider = getProvider(params);
+    const entityInfo = provider.EntityByName(entityName);
+    if (!entityInfo) return fail('INVALID_ENTITY', `Entity '${entityName}' not found.`);
+
+    const mode = getParamValue<string>(params, 'Mode') === 'Shared Snapshot' ? 'Shared Snapshot' : 'Private Link';
+    const res = await actionInboxService.AttachToRecord(provider, params.ContextUser, {
+      ThreadID: threadId,
+      TargetEntityID: entityInfo.ID,
+      TargetRecordID: recordId,
+      Mode: mode,
+      SinkDriverClass: getParamValue<string>(params, 'SinkDriverClass') ?? 'CoreInboxSnapshot',
+    });
+    if (!res.Success) return fail('ATTACH_FAILED', res.ErrorMessage ?? 'Failed to attach message.');
+    setOutputParam(params, 'LinkID', res.LinkID);
+    return { Success: true, ResultCode: 'SUCCESS', Message: `Attached as ${res.LinkKind}.` };
+  }
+}
+
+@RegisterClass(BaseAction, 'Snooze or Archive Inbox Thread')
+export class SnoozeOrArchiveInboxThreadAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const threadId = getParamValue<string>(params, 'ThreadID');
+    const op = getParamValue<string>(params, 'Operation');
+    if (!threadId || !op) return fail('MISSING_PARAM', 'ThreadID and Operation are required.');
+    const provider = getProvider(params);
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<MJInboxThreadEntity>(
+      {
+        EntityName: 'MJ: Inbox Threads',
+        ExtraFilter: `ID = '${EscapeSQLString(threadId)}' AND OwnerUserID = '${EscapeSQLString(params.ContextUser.ID)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+      params.ContextUser,
+    );
+    if (!res.Success || res.Results.length === 0) return fail('NOT_FOUND', 'Thread not found.');
+    const thread = res.Results[0];
+
+    switch (op) {
+      case 'Archive':
+        thread.Status = 'Archived';
+        thread.IsArchived = true;
+        thread.SnoozedUntil = null;
+        break;
+      case 'Reopen':
+        thread.Status = 'Open';
+        thread.IsArchived = false;
+        thread.SnoozedUntil = null;
+        break;
+      case 'Snooze': {
+        const until = getParamValue<string>(params, 'SnoozedUntil');
+        thread.Status = 'Snoozed';
+        thread.IsArchived = false;
+        thread.SnoozedUntil = until ? new Date(until) : null;
+        break;
+      }
+      case 'MarkRead':
+        thread.IsRead = true;
+        thread.UnreadCount = 0;
+        break;
+      case 'MarkUnread':
+        thread.IsRead = false;
+        thread.UnreadCount = Math.max(1, thread.UnreadCount);
+        break;
+      default:
+        return fail('INVALID_OP', `Unsupported Operation '${op}'.`);
+    }
+
+    return (await thread.Save())
+      ? { Success: true, ResultCode: 'SUCCESS', Message: `Applied '${op}'.` }
+      : fail('SAVE_FAILED', thread.LatestResult?.CompleteMessage ?? 'Failed to update thread.');
+  }
+}
+
+function parseRecipientsParam(raw: string | InboxRecipient[]): InboxRecipient[] {
+  if (Array.isArray(raw)) return raw;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as InboxRecipient[]) : [];
+  } catch {
+    return [];
+  }
+}

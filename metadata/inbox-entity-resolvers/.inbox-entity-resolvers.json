@@ -1,0 +1,19 @@
+[
+  {
+    "fields": {
+      "Name": "DeterministicT0",
+      "Description": "Built-in $0 deterministic entity self-linker using keyed HMAC-SHA-256 TextQuoteAnchors with live principal RLS/FLS verification.",
+      "DriverClass": "DeterministicT0",
+      "Priority": 100,
+      "IsEnabled": true,
+      "ConfigurationJSON": {
+        "RequireLiveReadAccess": true,
+        "DefaultConfidence": 0.9,
+        "MinTokenLength": 3
+      }
+    },
+    "primaryKey": {
+      "ID": "CDAC2EB0-2902-42BA-9E94-3D1D16977232"
+    }
+  }
+]

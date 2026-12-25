@@ -1,0 +1,47 @@
+[
+  {
+    "fields": {
+      "Name": "CoreInboxSnapshot",
+      "DisplayName": "Core Inbox Snapshot",
+      "Description": "Built-in promotion sink storing immutable redacted Shared Snapshot records directly in MJ: Inbox Entity Links.",
+      "DriverClass": "CoreInboxSnapshot",
+      "TargetEntitiesJSON": null,
+      "SupportsRedaction": true,
+      "SupportsWORM": false,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "B383B071-4DFF-4725-A319-360DDEA49044"
+    }
+  },
+  {
+    "fields": {
+      "Name": "BizAppsActivity",
+      "DisplayName": "BizApps Activity Timeline",
+      "Description": "Promotion sink bridging immutable redacted snapshots into BizApps activity timelines when installed.",
+      "DriverClass": "BizAppsActivity",
+      "TargetEntitiesJSON": null,
+      "SupportsRedaction": true,
+      "SupportsWORM": false,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "A0663718-0337-4AB7-A908-962404285BCA"
+    }
+  },
+  {
+    "fields": {
+      "Name": "BizAppsCollaboration",
+      "DisplayName": "BizApps Collaboration Space",
+      "Description": "Promotion sink posting immutable redacted snapshots into BizApps collaboration spaces when installed.",
+      "DriverClass": "BizAppsCollaboration",
+      "TargetEntitiesJSON": null,
+      "SupportsRedaction": true,
+      "SupportsWORM": false,
+      "IsActive": true
+    },
+    "primaryKey": {
+      "ID": "AD352825-4D9A-4785-A1F4-08011F1AE768"
+    }
+  }
+]
