@@ -431,6 +431,221 @@ class TestQuantOptimize:
         assert body["status"] == "optimal"
         assert body["objective_value"] == float(np.dot(obj, body["solution"]))
 
+    def test_cycle12_f1_big_m_with_outsourcing_repro_and_brute_force_sweep(self) -> None:
+        # Exact Cycle 11 F-1 repro: facility fixed cost 20 vs outsourcing at 10/unit.
+        # True optimum is 70 at [25, 1, 0], NOT 250 at [0, 0, 25].
+        repro_res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "minimize",
+                "objective": [2.0, 20.0, 10.0],
+                "integrality": ["continuous", "binary", "continuous"],
+                "A_ub": [[1.0, -1e8, 0.0], [-1.0, 0.0, -1.0]],
+                "b_ub": [0.0, -25.0],
+            },
+        )
+        assert repro_res.status_code == 200, repro_res.text
+        repro_body = repro_res.json()
+        assert repro_body["status"] == "optimal"
+        assert repro_body["feasible"] is True
+        assert abs(repro_body["objective_value"] - 70.0) < 1e-6
+        assert np.allclose(repro_body["solution"], [25.0, 1.0, 0.0], atol=1e-6)
+        assert repro_body["mip_gap"] is not None and repro_body["mip_gap"] <= 1e-8
+
+        def brute_force_facility(
+            var_cost: list[float], fixed_cost: list[float], outsource_cost: float, demand: float
+        ) -> float:
+            n = len(var_cost)
+            best = demand * outsource_cost
+            for mask in range(1, 1 << n):
+                chosen_fixed = sum(fixed_cost[j] for j in range(n) if (mask >> j) & 1)
+                best_var = min([outsource_cost] + [var_cost[j] for j in range(n) if (mask >> j) & 1])
+                best = min(best, chosen_fixed + demand * best_var)
+            return best
+
+        # Randomized 4-facility problems with outsourcing fallback at M=1e7 and M=1e8.
+        for big_m in (1e7, 1e8):
+            rng = np.random.default_rng(12345 + int(np.log10(big_m)))
+            for _ in range(30):
+                n_fac = 4
+                var_cost = rng.uniform(1.0, 5.0, size=n_fac).tolist()
+                fixed_cost = rng.uniform(10.0, 80.0, size=n_fac).tolist()
+                outsource_cost = float(rng.uniform(8.0, 15.0))
+                demand = float(rng.uniform(15.0, 40.0))
+                true_opt = brute_force_facility(var_cost, fixed_cost, outsource_cost, demand)
+
+                a_ub = []
+                b_ub = []
+                for j in range(n_fac):
+                    row = [0.0] * (2 * n_fac + 1)
+                    row[j] = 1.0
+                    row[n_fac + j] = -big_m
+                    a_ub.append(row)
+                    b_ub.append(0.0)
+                a_ub.append([-1.0] * n_fac + [0.0] * n_fac + [-1.0])
+                b_ub.append(-demand)
+
+                c_vec = var_cost + fixed_cost + [outsource_cost]
+                res = client.post(
+                    "/quant/optimize",
+                    json={
+                        "sense": "minimize",
+                        "objective": c_vec,
+                        "integrality": ["continuous"] * n_fac + ["binary"] * n_fac + ["continuous"],
+                        "A_ub": a_ub,
+                        "b_ub": b_ub,
+                    },
+                )
+                assert res.status_code == 200, res.text
+                body = res.json()
+                assert body["status"] == "optimal", body
+                assert body["feasible"] is True
+                assert abs(body["objective_value"] - true_opt) <= 1e-5 * max(1.0, abs(true_opt))
+                assert body["mip_gap"] is not None and body["mip_gap"] <= 1e-8
+                for slack in body["constraint_slacks"]["ub_slacks"]:
+                    assert slack >= -1e-4
+
+        # Maximization variant with big-M linking and fallback option.
+        max_res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [-2.0, -20.0, -10.0],
+                "integrality": ["continuous", "binary", "continuous"],
+                "A_ub": [[1.0, -1e8, 0.0], [-1.0, 0.0, -1.0]],
+                "b_ub": [0.0, -25.0],
+            },
+        )
+        assert max_res.status_code == 200, max_res.text
+        max_body = max_res.json()
+        assert max_body["status"] == "optimal"
+        assert abs(max_body["objective_value"] - (-70.0)) < 1e-6
+        assert np.allclose(max_body["solution"], [25.0, 1.0, 0.0], atol=1e-6)
+
+    def test_cycle12_f1_refit_with_large_gap_never_reports_optimal(self) -> None:
+        import time
+        from types import SimpleNamespace
+        from app.quant_optimize import _resolve_milp_solution
+
+        # Synthetic rounded-infeasible case with no strictly fractional integer variable
+        # (x1 is already exact 0.0, yet x0=25 violates x0 - 1e8*x1 <= 0). Continuous refit
+        # produces [0, 0, 25] (obj=250) against dual bound 50 -> must NOT report 'optimal'.
+        fake_res = SimpleNamespace(mip_dual_bound=50.0, mip_gap=0.0)
+        status, sol, gap, msg = _resolve_milp_solution(
+            mapped_status="optimal",
+            res=fake_res,
+            raw_sol=np.array([25.0, 0.0, 0.0], dtype=np.float64),
+            c=np.array([2.0, 20.0, 10.0], dtype=np.float64),
+            integ=np.array([0, 1, 0], dtype=np.int64),
+            lb=np.array([0.0, 0.0, 0.0], dtype=np.float64),
+            ub=np.array([np.inf, 1.0, np.inf], dtype=np.float64),
+            a_ub=np.array([[1.0, -1e8, 0.0], [-1.0, 0.0, -1.0]], dtype=np.float64),
+            b_ub=np.array([0.0, -25.0], dtype=np.float64),
+            a_eq=None,
+            b_eq=None,
+            mip_rel_gap=0.0,
+            deadline=time.monotonic() + 5.0,
+            message="mocked",
+        )
+        assert status == "error"
+        assert sol is not None
+        assert np.allclose(sol, [0.0, 0.0, 25.0], atol=1e-6)
+        assert gap is not None and abs(gap - 0.8) < 1e-6
+        assert "mip_rel_gap" in msg
+
+    def test_cycle12_f2_iteration_limit_returns_verified_incumbent(self) -> None:
+        # Cycle 11 F-2 repro: 60 binary projects, 5 budget constraints, short time_limit.
+        rng = np.random.default_rng(42)
+        n_projects = 60
+        n_budgets = 5
+        costs = rng.integers(1000, 10000, size=(n_budgets, n_projects)).astype(float)
+        values = costs.mean(axis=0) + rng.integers(0, 501, size=n_projects).astype(float)
+        budgets = 0.5 * costs.sum(axis=1)
+
+        res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": values.tolist(),
+                "integrality": ["binary"] * n_projects,
+                "A_ub": costs.tolist(),
+                "b_ub": budgets.tolist(),
+                "time_limit": 0.5,
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["status"] == "iteration_limit"
+        assert body["feasible"] is True
+        assert body["solution"] is not None
+        sol = np.asarray(body["solution"], dtype=np.float64)
+        assert sol.shape == (n_projects,)
+        assert np.all(np.isin(sol, [0.0, 1.0]))
+        expected_obj = float(np.dot(values, sol))
+        assert abs(body["objective_value"] - expected_obj) <= 1e-8 * max(1.0, abs(expected_obj))
+        assert body["constraint_slacks"] is not None
+        assert len(body["constraint_slacks"]["ub_slacks"]) == n_budgets
+        assert all(s >= -1e-6 for s in body["constraint_slacks"]["ub_slacks"])
+        assert body["mip_gap"] is not None and body["mip_gap"] >= 0.0
+
+    def test_cycle12_f2_helper_results_never_returned_as_incumbent(self, monkeypatch) -> None:
+        import time
+        from types import SimpleNamespace
+        from app import quant_optimize as qo
+
+        # Helper 1: LP relaxation hits iteration_limit with an x vector -> must return res=None.
+        monkeypatch.setattr(
+            qo,
+            "_solve_lp_with_disambiguation",
+            lambda *args, **kwargs: (
+                "iteration_limit",
+                SimpleNamespace(status=1, success=False, x=np.array([0.5]), message="lp timeout"),
+                "lp timeout",
+            ),
+        )
+        status, res, _ = qo._solve_milp_with_disambiguation(
+            c=np.array([-1.0]),
+            integ=np.array([1]),
+            lb=np.array([0.0]),
+            ub=np.array([1.0]),
+            a_ub=None,
+            b_ub=None,
+            a_eq=None,
+            b_eq=None,
+            mip_rel_gap=0.0,
+            deadline=time.monotonic() + 5.0,
+        )
+        assert status == "iteration_limit"
+        assert res is None
+
+        # Helper 2: Zero-objective MILP feasibility check hits iteration_limit with x -> must return res=None.
+        monkeypatch.setattr(
+            qo,
+            "_solve_lp_with_disambiguation",
+            lambda *args, **kwargs: ("unbounded", None, "unbounded lp"),
+        )
+        monkeypatch.setattr(
+            qo,
+            "milp",
+            lambda *args, **kwargs: SimpleNamespace(
+                status=1, success=False, x=np.array([0.0]), message="zero-obj timeout"
+            ),
+        )
+        status2, res2, _ = qo._solve_milp_with_disambiguation(
+            c=np.array([-1.0]),
+            integ=np.array([1]),
+            lb=np.array([0.0]),
+            ub=np.array([np.inf]),
+            a_ub=None,
+            b_ub=None,
+            a_eq=None,
+            b_eq=None,
+            mip_rel_gap=0.0,
+            deadline=time.monotonic() + 5.0,
+        )
+        assert status2 == "iteration_limit"
+        assert res2 is None
+
 
 class TestQuantSobol:
     def test_sobol_is_deterministic_for_seed_and_reports_discrepancy(self) -> None:

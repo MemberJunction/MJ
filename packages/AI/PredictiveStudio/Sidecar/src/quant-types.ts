@@ -32,7 +32,12 @@ export interface QuantOptimizeRequest {
   b_eq?: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
   /** Relative MIP optimality gap tolerance passed to HiGHS (defaults to `0.0` for proven global optimality). */
   mip_rel_gap?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
-  /** Maximum solver wall-clock time in seconds passed to HiGHS (defaults to `30.0` in the sidecar). */
+  /**
+   * Maximum solver wall-clock time in seconds passed to HiGHS (defaults to `30.0` in the sidecar).
+   * When a MILP reaches the limit with a verified feasible incumbent, the response returns
+   * `status: 'iteration_limit'` and `feasible: true` together with the incumbent solution,
+   * objective value, constraint slacks, and achieved `mip_gap`.
+   */
   time_limit?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
 }
 
@@ -44,13 +49,27 @@ export interface QuantConstraintSlacks {
 
 /** Response payload from `POST /quant/optimize`. */
 export interface QuantOptimizeResponse {
+  /**
+   * Terminal solver status. `'optimal'` is returned only when optimality is proven within
+   * `mip_rel_gap` against the dual bound (including after branching when rounding breaks
+   * feasibility under big-M scaling). On `'iteration_limit'`, `feasible` is `true` when the
+   * solver held a verified feasible incumbent and `false` only when none exists.
+   */
   status: QuantOptimizeStatus; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /**
+   * Whether `solution` is a verified constraint-satisfying point. May be `true` for
+   * `'iteration_limit'` (best verified incumbent) or `'error'` (best verified feasible point
+   * when optimality could not be proven within `mip_rel_gap`).
+   */
   feasible: boolean; // case-violation-ok-legacy-back-compat: sidecar wire name
   objective_value: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
   solution: number[] | null; // case-violation-ok-legacy-back-compat: sidecar wire name
   solution_by_name: Record<string, number> | null; // case-violation-ok-legacy-back-compat: sidecar wire name
   constraint_slacks: QuantConstraintSlacks | null; // case-violation-ok-legacy-back-compat: sidecar wire name
-  /** Achieved relative MIP gap reported by HiGHS (`0` at proven optimality, `null` when unavailable). */
+  /**
+   * Achieved relative MIP gap recomputed from the verified primal objective and HiGHS dual bound
+   * (`0` at proven optimality, `null` when unavailable).
+   */
   mip_gap: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
   message: string; // case-violation-ok-legacy-back-compat: sidecar wire name
 }
