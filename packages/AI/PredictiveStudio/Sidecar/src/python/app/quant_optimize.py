@@ -29,12 +29,16 @@ DEFAULT_TIME_LIMIT_SECONDS = 30.0
 MIN_POSITIVE_TIME_LIMIT_SECONDS = 1e-6
 FEASIBILITY_ABS_TOL = 1e-6
 FEASIBILITY_REL_TOL = 1e-7
+FEASIBILITY_EVAL_REL_TOL = 1e-14
 MIP_GAP_NUMERICAL_TOL = 1e-9
+MIP_ABS_GAP_TOL = 1e-6
+MIP_ABS_GAP_REL_TERM_TOL = 1e-9
 MIP_GAP_DENOM_FLOOR = 1e-10
 RAY_IMPROVEMENT_REL_TOL = 1e-9
 RAY_CONSTRAINT_REL_TOL = 1e-8
 MAX_BOUND_PROP_PASSES = 20
-BOUND_PROP_REL_PAD = 1e-12
+BOUND_PROP_REL_PAD = 1e-14
+BOUND_PROP_MAX_PAD = 1e-7
 BOUND_PROP_INT_PAD = 1e-9
 BOUND_PROP_REL_IMPROVE = 1e-9
 BOUND_PROP_REL_CHANGE = 1e-6
@@ -329,7 +333,7 @@ def _propagate_row_le(
 
         has_rounding_risk = (other_min != 0.0) or (a != 1.0 and a != -1.0)
         pad = (
-            BOUND_PROP_REL_PAD * max(1.0, abs(rhs), other_abs)
+            min(BOUND_PROP_REL_PAD * max(1.0, abs(rhs), other_abs), BOUND_PROP_MAX_PAD)
             if has_rounding_risk
             else 0.0
         )
@@ -756,12 +760,23 @@ def _solve_milp_with_disambiguation(
 ) -> Tuple[OptimizeStatus, Optional[object], str]:
     """Pre-check MILP boundedness via LP relaxation, propagate bounds, then solve with HiGHS."""
     prop_lb, prop_ub = _propagate_bounds(lb, ub, integ, a_ub, b_ub, a_eq, b_eq)
+    used_prop_bounds = not (np.array_equal(prop_lb, lb) and np.array_equal(prop_ub, ub))
+    eff_lb, eff_ub = prop_lb, prop_ub
     constraints = _build_linear_constraints(a_ub, b_ub, a_eq, b_eq)
-    bounds_obj = Bounds(prop_lb, prop_ub)
 
     lp_status, _lp_res, _lp_msg = _solve_lp_with_disambiguation(
-        c, a_ub, b_ub, a_eq, b_eq, prop_lb, prop_ub, deadline
+        c, a_ub, b_ub, a_eq, b_eq, eff_lb, eff_ub, deadline
     )
+    if lp_status in ("infeasible", "error") and used_prop_bounds:
+        orig_lp_status, _orig_lp_res, _orig_lp_msg = _solve_lp_with_disambiguation(
+            c, a_ub, b_ub, a_eq, b_eq, lb, ub, deadline
+        )
+        if orig_lp_status != lp_status:
+            eff_lb, eff_ub = lb, ub
+            used_prop_bounds = False
+            lp_status = orig_lp_status
+
+    bounds_obj = Bounds(eff_lb, eff_ub)
     if lp_status == "infeasible":
         return "infeasible", None, "Problem is infeasible (LP relaxation is infeasible)."
     if lp_status == "iteration_limit":
@@ -778,6 +793,21 @@ def _solve_milp_with_disambiguation(
             options={"time_limit": rem},
         )
         feas_code = int(feas_res.status)
+        if feas_code in (2, 4) and used_prop_bounds:
+            rem_fb = _remaining_time(deadline)
+            if rem_fb is None:
+                return "iteration_limit", None, "Time limit reached."
+            eff_lb, eff_ub = lb, ub
+            used_prop_bounds = False
+            bounds_obj = Bounds(eff_lb, eff_ub)
+            feas_res = milp(
+                c=np.zeros(c.shape[0], dtype=np.float64),
+                integrality=integ,
+                bounds=bounds_obj,
+                constraints=constraints,
+                options={"time_limit": rem_fb},
+            )
+            feas_code = int(feas_res.status)
         if bool(feas_res.success) or feas_code == 0:
             return (
                 "unbounded",
@@ -803,12 +833,28 @@ def _solve_milp_with_disambiguation(
         options={"mip_rel_gap": mip_rel_gap, "time_limit": rem},
     )
     status_code = int(res.status)
+    if status_code in (2, 4) and used_prop_bounds:
+        rem_fb = _remaining_time(deadline)
+        if rem_fb is None:
+            return "iteration_limit", None, "Time limit reached."
+        eff_lb, eff_ub = lb, ub
+        used_prop_bounds = False
+        bounds_obj = Bounds(eff_lb, eff_ub)
+        res = milp(
+            c=c,
+            integrality=integ,
+            bounds=bounds_obj,
+            constraints=constraints,
+            options={"mip_rel_gap": mip_rel_gap, "time_limit": rem_fb},
+        )
+        status_code = int(res.status)
+
     mapped_status = _map_scipy_status(status_code, bool(res.success))
     message = str(getattr(res, "message", mapped_status))
 
-    if mapped_status == "optimal" and _has_unbounded_large_ratio_risk(prop_lb, prop_ub, a_ub, a_eq):
+    if mapped_status == "optimal" and _has_unbounded_large_ratio_risk(eff_lb, eff_ub, a_ub, a_eq):
         return _crosscheck_presolve_disabled(
-            res, c, integ, prop_lb, prop_ub, a_ub, b_ub, a_eq, b_eq, mip_rel_gap, deadline, message
+            res, c, integ, eff_lb, eff_ub, a_ub, b_ub, a_eq, b_eq, mip_rel_gap, deadline, message
         )
 
     if status_code not in (2, 4):
@@ -832,8 +878,6 @@ def _solve_milp_with_disambiguation(
     if feas_code == 2:
         return "infeasible", None, "Problem is infeasible (confirmed infeasible with zero objective)."
     if bool(feas_res.success) or feas_code == 0:
-        if status_code == 4:
-            return "unbounded", None, "Problem is unbounded (confirmed feasible with zero objective)."
         rem = _remaining_time(deadline)
         if rem is None:
             return "iteration_limit", res, "Time limit reached."
@@ -846,9 +890,30 @@ def _solve_milp_with_disambiguation(
         )
         nopre_code = int(nopre_res.status)
         nopre_mapped = _map_scipy_status(nopre_code, bool(nopre_res.success))
-        return nopre_mapped, nopre_res, str(getattr(nopre_res, "message", nopre_mapped))
+        nopre_msg = str(getattr(nopre_res, "message", nopre_mapped))
+        if nopre_code == 4:
+            all_bounds_finite = bool(np.all(np.isfinite(lb)) and np.all(np.isfinite(ub)))
+            if (
+                not all_bounds_finite
+                and lp_status != "optimal"
+                and (
+                    lp_status == "unbounded"
+                    or _find_improving_ray(c, a_ub, a_eq, lb, ub, deadline) is not None
+                )
+            ):
+                return (
+                    "unbounded",
+                    None,
+                    "Problem is unbounded (confirmed feasible with improving recession ray).",
+                )
+        return nopre_mapped, nopre_res, nopre_msg
 
     return mapped_status, res, message
+
+
+def _row_feasibility_tol(rhs: float, row_dot: float) -> float:
+    """Return float64 evaluation tolerance for a linear constraint row."""
+    return FEASIBILITY_ABS_TOL + FEASIBILITY_EVAL_REL_TOL * (abs(rhs) + row_dot)
 
 
 def _check_solution_feasibility(
@@ -860,7 +925,7 @@ def _check_solution_feasibility(
     a_eq: Optional[np.ndarray],
     b_eq: Optional[np.ndarray],
 ) -> Tuple[bool, str]:
-    """Verify all bound, inequality, and equality constraints against scaled tolerances."""
+    """Verify all bound, inequality, and equality constraints against strict float64 tolerances."""
     for i in range(sol.shape[0]):
         val = float(sol[i])
         if np.isfinite(lb[i]):
@@ -879,8 +944,7 @@ def _check_solution_feasibility(
         if not np.all(np.isfinite(lhs)) or not np.all(np.isfinite(row_dots)):
             return False, "inequality constraint evaluation produced non-finite values"
         for i in range(b_ub.shape[0]):
-            scale = max(abs(float(b_ub[i])), float(row_dots[i]))
-            tol = FEASIBILITY_ABS_TOL + FEASIBILITY_REL_TOL * scale
+            tol = _row_feasibility_tol(float(b_ub[i]), float(row_dots[i]))
             if float(lhs[i]) > float(b_ub[i]) + tol:
                 return False, f"inequality constraint {i} violated by {float(lhs[i] - b_ub[i]):.6g}"
 
@@ -891,8 +955,7 @@ def _check_solution_feasibility(
         if not np.all(np.isfinite(lhs)) or not np.all(np.isfinite(row_dots)):
             return False, "equality constraint evaluation produced non-finite values"
         for i in range(b_eq.shape[0]):
-            scale = max(abs(float(b_eq[i])), float(row_dots[i]))
-            tol = FEASIBILITY_ABS_TOL + FEASIBILITY_REL_TOL * scale
+            tol = _row_feasibility_tol(float(b_eq[i]), float(row_dots[i]))
             if abs(float(lhs[i] - b_eq[i])) > tol:
                 return False, f"equality constraint {i} violated by {float(lhs[i] - b_eq[i]):.6g}"
 
@@ -998,8 +1061,7 @@ def _select_branch_variable(
             row_dots = np.abs(a_ub) @ np.abs(rounded_sol)
         if np.all(np.isfinite(lhs)) and np.all(np.isfinite(row_dots)):
             for r in range(b_ub.shape[0]):
-                scale = max(abs(float(b_ub[r])), float(row_dots[r]))
-                tol = FEASIBILITY_ABS_TOL + FEASIBILITY_REL_TOL * scale
+                tol = _row_feasibility_tol(float(b_ub[r]), float(row_dots[r]))
                 if float(lhs[r]) > float(b_ub[r]) + tol:
                     violated_ub_rows.append(r)
 
@@ -1010,8 +1072,7 @@ def _select_branch_variable(
             row_dots = np.abs(a_eq) @ np.abs(rounded_sol)
         if np.all(np.isfinite(lhs)) and np.all(np.isfinite(row_dots)):
             for r in range(b_eq.shape[0]):
-                scale = max(abs(float(b_eq[r])), float(row_dots[r]))
-                tol = FEASIBILITY_ABS_TOL + FEASIBILITY_REL_TOL * scale
+                tol = _row_feasibility_tol(float(b_eq[r]), float(row_dots[r]))
                 if abs(float(lhs[r] - b_eq[r])) > tol:
                     violated_eq_rows.append(r)
 
@@ -1065,8 +1126,33 @@ def _push_branch_children(
     return pushed
 
 
-def _gap_within_tolerance(gap: Optional[float], mip_rel_gap: float) -> bool:
-    return gap is not None and gap <= mip_rel_gap + MIP_GAP_NUMERICAL_TOL
+def _objective_term_scale(c: np.ndarray, sol: np.ndarray) -> float:
+    with np.errstate(over="ignore", invalid="ignore"):
+        scale = float(np.abs(c) @ np.abs(sol))
+    return max(1.0, scale) if math.isfinite(scale) else 1.0
+
+
+def _gap_within_tolerance(
+    gap: Optional[float],
+    mip_rel_gap: float,
+    primal_obj: Optional[float] = None,
+    dual_bound: Optional[float] = None,
+    obj_scale: float = 1.0,
+) -> bool:
+    if gap is not None and gap <= mip_rel_gap + MIP_GAP_NUMERICAL_TOL:
+        return True
+    if (
+        primal_obj is not None
+        and dual_bound is not None
+        and math.isfinite(primal_obj)
+        and math.isfinite(dual_bound)
+    ):
+        abs_gap = max(0.0, primal_obj - dual_bound)
+        scale = max(1.0, obj_scale) if math.isfinite(obj_scale) else 1.0
+        abs_tol = MIP_ABS_GAP_TOL + MIP_ABS_GAP_REL_TERM_TOL * scale
+        if abs_gap <= abs_tol:
+            return True
+    return False
 
 
 def _resolve_milp_solution(
@@ -1098,15 +1184,24 @@ def _resolve_milp_solution(
     is_feasible, reason = _check_solution_feasibility(rounded, lb, ub, a_ub, b_ub, a_eq, b_eq)
     if is_feasible:
         primal_obj = float(c @ rounded)
+        obj_scale = _objective_term_scale(c, rounded)
         recomputed_gap = _compute_mip_gap(primal_obj, root_dual) if root_dual is not None else raw_gap
         if mapped_status == "iteration_limit":
             return "iteration_limit", rounded, recomputed_gap, message
-        if root_dual is None or _gap_within_tolerance(recomputed_gap, mip_rel_gap):
+        if root_dual is None or _gap_within_tolerance(
+            recomputed_gap, mip_rel_gap, primal_obj, root_dual, obj_scale
+        ):
             return "optimal", rounded, recomputed_gap, message
         reason = (
             f"rounded integer objective ({primal_obj:.6g}) exceeded dual bound "
             f"({root_dual:.6g}) by gap {recomputed_gap:.6g} > {mip_rel_gap:.6g}"
         )
+
+    failure_prefix = (
+        "Rounded integer solution failed optimality gap verification"
+        if is_feasible
+        else "Rounded integer solution violated constraints"
+    )
 
     if mapped_status == "iteration_limit":
         refit_sol = _try_refit_fixed_integers(rounded, c, integ, lb, ub, a_ub, b_ub, a_eq, b_eq, deadline)
@@ -1153,15 +1248,21 @@ def _resolve_milp_solution(
     if branch_idx is None:
         if best_sol is not None:
             refit_gap = _compute_mip_gap(best_obj, root_dual)
-            if _gap_within_tolerance(refit_gap, mip_rel_gap):
+            best_scale = _objective_term_scale(c, best_sol)
+            if _gap_within_tolerance(refit_gap, mip_rel_gap, best_obj, root_dual, best_scale):
                 return "optimal", best_sol, refit_gap, message
+            feasible_clause = (
+                "solution is feasible"
+                if is_feasible
+                else "continuous refit is feasible"
+            )
             return (
                 "error",
                 best_sol,
                 refit_gap,
                 (
-                    f"Rounded integer solution violated constraints ({reason}); "
-                    "continuous refit is feasible but optimality could not be proven within "
+                    f"{failure_prefix} ({reason}); "
+                    f"{feasible_clause} but optimality could not be proven within "
                     f"mip_rel_gap={mip_rel_gap} (achieved gap={refit_gap})."
                 ),
             )
@@ -1170,7 +1271,7 @@ def _resolve_milp_solution(
             None,
             raw_gap,
             (
-                f"Rounded integer solution violated constraints ({reason}); "
+                f"{failure_prefix} ({reason}); "
                 "this is typically caused by HiGHS integrality tolerance interacting with "
                 "large coefficient scaling (e.g., big-M linking constants). "
                 "Tighten variable bounds or rescale constraints."
@@ -1193,7 +1294,8 @@ def _resolve_milp_solution(
         if best_sol is not None and not has_unknown_dual:
             active_lb = min(pruned_dual_bound, node_lb)
             gap = _compute_mip_gap(best_obj, active_lb)
-            if _gap_within_tolerance(gap, mip_rel_gap):
+            best_scale = _objective_term_scale(c, best_sol)
+            if _gap_within_tolerance(gap, mip_rel_gap, best_obj, active_lb, best_scale):
                 return (
                     "optimal",
                     best_sol,
@@ -1217,25 +1319,51 @@ def _resolve_milp_solution(
             )
 
         child_lb, child_ub = _propagate_bounds(cur_lb, cur_ub, integ, a_ub, b_ub, a_eq, b_eq)
+        used_child_prop = not (np.array_equal(child_lb, cur_lb) and np.array_equal(child_ub, cur_ub))
+        eff_child_lb, eff_child_ub = child_lb, child_ub
         child_res = milp(
             c=c,
             integrality=integ,
-            bounds=Bounds(child_lb, child_ub),
+            bounds=Bounds(eff_child_lb, eff_child_ub),
             constraints=constraints,
             options={"mip_rel_gap": mip_rel_gap, "time_limit": rem},
         )
         child_status = int(child_res.status)
+        if child_status in (2, 4) and used_child_prop:
+            rem_fb = _remaining_time(deadline)
+            if rem_fb is None:
+                remaining_lb = min(pruned_dual_bound, node_lb)
+                final_gap = (
+                    None
+                    if (best_sol is None or has_unknown_dual or not math.isfinite(remaining_lb))
+                    else _compute_mip_gap(best_obj, remaining_lb)
+                )
+                return (
+                    "iteration_limit",
+                    best_sol,
+                    final_gap,
+                    "Time limit reached while resolving integer tolerance violation by branching.",
+                )
+            eff_child_lb, eff_child_ub = cur_lb, cur_ub
+            child_res = milp(
+                c=c,
+                integrality=integ,
+                bounds=Bounds(eff_child_lb, eff_child_ub),
+                constraints=constraints,
+                options={"mip_rel_gap": mip_rel_gap, "time_limit": rem_fb},
+            )
+            child_status = int(child_res.status)
         if child_status == 2:
             continue
 
         saw_infeasible_only = False
-        if child_status == 0 and _has_unbounded_large_ratio_risk(child_lb, child_ub, a_ub, a_eq):
+        if child_status == 0 and _has_unbounded_large_ratio_risk(eff_child_lb, eff_child_ub, a_ub, a_eq):
             xc_status, xc_res, _xc_msg = _crosscheck_presolve_disabled(
                 child_res,
                 c,
                 integ,
-                child_lb,
-                child_ub,
+                eff_child_lb,
+                eff_child_ub,
                 a_ub,
                 b_ub,
                 a_eq,
@@ -1305,6 +1433,7 @@ def _resolve_milp_solution(
         c_ok, _ = _check_solution_feasibility(c_rounded, lb, ub, a_ub, b_ub, a_eq, b_eq)
         if c_ok:
             c_obj = float(c @ c_rounded)
+            c_scale = _objective_term_scale(c, c_rounded)
             if math.isfinite(c_obj) and c_obj < best_obj:
                 best_sol = c_rounded
                 best_obj = c_obj
@@ -1312,12 +1441,12 @@ def _resolve_milp_solution(
                 has_unknown_dual = True
                 continue
             c_gap = _compute_mip_gap(c_obj, child_dual)
-            if _gap_within_tolerance(c_gap, mip_rel_gap):
+            if _gap_within_tolerance(c_gap, mip_rel_gap, c_obj, child_dual, c_scale):
                 pruned_dual_bound = min(pruned_dual_bound, child_dual)
                 continue
 
         next_branch = _select_branch_variable(
-            c_raw_x, c_rounded, integ, child_lb, child_ub, a_ub, b_ub, a_eq, b_eq
+            c_raw_x, c_rounded, integ, eff_child_lb, eff_child_ub, a_ub, b_ub, a_eq, b_eq
         )
         if next_branch is not None:
             bound_for_children = child_dual if child_dual is not None else node_lb
@@ -1328,13 +1457,13 @@ def _resolve_milp_solution(
                 seq_counter,
                 next_branch,
                 float(c_raw_x[next_branch]),
-                child_lb,
-                child_ub,
+                eff_child_lb,
+                eff_child_ub,
                 bound_for_children,
             )
         else:
             c_refit = _try_refit_fixed_integers(
-                c_rounded, c, integ, child_lb, child_ub, a_ub, b_ub, a_eq, b_eq, deadline
+                c_rounded, c, integ, eff_child_lb, eff_child_ub, a_ub, b_ub, a_eq, b_eq, deadline
             )
             if c_refit is not None:
                 c_refit_obj = float(c @ c_refit)
@@ -1354,7 +1483,7 @@ def _resolve_milp_solution(
             None,
             raw_gap,
             (
-                f"Rounded integer solution violated constraints ({reason}) and branching could "
+                f"{failure_prefix} ({reason}) and branching could "
                 "not find a verified integer-feasible solution; this is typically caused by HiGHS "
                 "integrality tolerance interacting with large coefficient scaling (e.g., big-M "
                 "linking constants). Tighten variable bounds or rescale constraints."
@@ -1366,7 +1495,10 @@ def _resolve_milp_solution(
         if (has_unknown_dual or not math.isfinite(pruned_dual_bound))
         else _compute_mip_gap(best_obj, pruned_dual_bound)
     )
-    if _gap_within_tolerance(final_gap, mip_rel_gap):
+    best_scale = _objective_term_scale(c, best_sol)
+    if not has_unknown_dual and math.isfinite(pruned_dual_bound) and _gap_within_tolerance(
+        final_gap, mip_rel_gap, best_obj, pruned_dual_bound, best_scale
+    ):
         return (
             "optimal",
             best_sol,
@@ -1379,7 +1511,7 @@ def _resolve_milp_solution(
         best_sol,
         final_gap,
         (
-            f"Rounded integer solution violated constraints ({reason}); branching found a "
+            f"{failure_prefix} ({reason}); branching found a "
             "verified feasible solution but could not prove optimality within "
             f"mip_rel_gap={mip_rel_gap} (achieved gap={final_gap}). This is typically caused by "
             "HiGHS integrality tolerance interacting with large coefficient scaling."

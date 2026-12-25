@@ -9,7 +9,6 @@ const INV_SQRT_TWO = 0.707_106_781_186_547_6;
 
 // Acklam's rational approximation breakpoints for inverse standard normal CDF.
 const ACKLAM_P_LOW = 0.02425;
-const ACKLAM_P_HIGH = 1 - ACKLAM_P_LOW;
 
 const ACKLAM_A = [
   -3.969_683_028_665_376e1,
@@ -368,24 +367,24 @@ export function NormSInv(probability: number): number {
     throw new FinancialMathError('#NUM!', 'probability must lie strictly between 0 and 1.');
   }
 
+  if (probability > 0.5) {
+    // Exploit symmetry: 1 - probability is exact in float64 for p > 0.5, avoiding upper-tail erfc cancellation.
+    return -NormSInv(1 - probability);
+  }
+
   let z: number;
   if (probability < ACKLAM_P_LOW) {
     const q = Math.sqrt(-2 * Math.log(probability));
     z =
       (((((ACKLAM_C[0] * q + ACKLAM_C[1]) * q + ACKLAM_C[2]) * q + ACKLAM_C[3]) * q + ACKLAM_C[4]) * q + ACKLAM_C[5]) /
       ((((ACKLAM_D[0] * q + ACKLAM_D[1]) * q + ACKLAM_D[2]) * q + ACKLAM_D[3]) * q + 1);
-  } else if (probability <= ACKLAM_P_HIGH) {
+  } else {
     const q = probability - 0.5;
     const r = q * q;
     z =
       ((((((ACKLAM_A[0] * r + ACKLAM_A[1]) * r + ACKLAM_A[2]) * r + ACKLAM_A[3]) * r + ACKLAM_A[4]) * r + ACKLAM_A[5]) *
         q) /
       (((((ACKLAM_B[0] * r + ACKLAM_B[1]) * r + ACKLAM_B[2]) * r + ACKLAM_B[3]) * r + ACKLAM_B[4]) * r + 1);
-  } else {
-    const q = Math.sqrt(-2 * Math.log(1 - probability));
-    z =
-      -(((((ACKLAM_C[0] * q + ACKLAM_C[1]) * q + ACKLAM_C[2]) * q + ACKLAM_C[3]) * q + ACKLAM_C[4]) * q + ACKLAM_C[5]) /
-      ((((ACKLAM_D[0] * q + ACKLAM_D[1]) * q + ACKLAM_D[2]) * q + ACKLAM_D[3]) * q + 1);
   }
 
   // Two Halley refinement steps push error from ~1.15e-9 down to machine precision (~1e-15).

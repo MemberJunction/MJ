@@ -557,6 +557,14 @@ describe('statistics', () => {
     expect(Math.abs(NormSDist(1.959_963_984_540_054, true) - 0.975)).toBeLessThanOrEqual(1e-12);
     expect(Math.abs(NormSInv(0.975) - 1.959_963_984_540_054)).toBeLessThanOrEqual(1e-12);
     expect(Math.abs(NormSInv(0.001) - -3.090_232_306_167_813)).toBeLessThanOrEqual(1e-12);
+    // Regression (Cycle 14 F-4): upper-tail NormSInv matches scipy.stats.norm.ppf to <= 1e-12.
+    expect(Math.abs(NormSInv(0.999999) - 4.753_424_308_817_087)).toBeLessThanOrEqual(1e-12);
+    expect(Math.abs(NormSInv(1 - 1e-8) - 5.612_001_243_305_505)).toBeLessThanOrEqual(1e-12);
+    expect(Math.abs(NormSInv(1 - 1e-10) - 6.361_340_889_697_422)).toBeLessThanOrEqual(1e-12);
+    expect(Math.abs(NormSInv(1 - 1e-12) - 7.034_486_910_047_835_6)).toBeLessThanOrEqual(1e-12);
+    expect(Math.abs(NormSInv(1 - 1e-14) - 7.650_730_905_155_642)).toBeLessThanOrEqual(1e-12);
+    const upperP = 1 - 1e-10;
+    expect(NormSInv(upperP)).toBe(-NormSInv(1 - upperP));
     expect(Math.abs(NormDist(42, 40, 1.5, true) - 0.908_788_780_274_132_1)).toBeLessThanOrEqual(GOLDEN_TOL);
     expect(Math.abs(NormDist(42, 40, 1.5, false) - 0.109_340_049_783_995_77)).toBeLessThanOrEqual(GOLDEN_TOL);
     expect(Math.abs(NormInv(0.908_788_780_274_132_1, 40, 1.5) - 42)).toBeLessThanOrEqual(1e-10);

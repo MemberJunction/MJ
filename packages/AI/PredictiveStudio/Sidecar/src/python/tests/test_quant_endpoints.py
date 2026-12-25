@@ -846,6 +846,258 @@ class TestQuantOptimize:
         assert final_sol is not None
         assert final_gap is not None and final_gap > 0.0
 
+    def test_cycle14_f1_big_m_1e6_repro_and_finite_bounds_variant(self) -> None:
+        # Cycle 13 F-1 repro: optimal is 58 at [4, 1], never 'unbounded'.
+        for x_bounds, y_bounds in (
+            ([0.0, None], [0.0, 1.0]),
+            ([0.0, 36.0], [1.0, 1.0]),
+        ):
+            res = client.post(
+                "/quant/optimize",
+                json={
+                    "sense": "maximize",
+                    "objective": [2.0, 50.0],
+                    "bounds": [x_bounds, y_bounds],
+                    "integrality": ["continuous", "binary"],
+                    "A_ub": [[1.0, 1e6], [1.0, 0.0], [0.0, -1.0]],
+                    "b_ub": [1000004.0, 36.0, -1.0],
+                },
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["status"] == "optimal", body
+            assert body["feasible"] is True
+            assert abs(body["objective_value"] - 58.0) < 1e-6
+            assert np.allclose(body["solution"], [4.0, 1.0], atol=1e-6)
+            for slack in body["constraint_slacks"]["ub_slacks"]:
+                assert slack >= -1e-6
+
+    def test_cycle14_f1_status_4_never_maps_to_unbounded_without_proof(self, monkeypatch) -> None:
+        import time
+        from types import SimpleNamespace
+        from app import quant_optimize as qo
+
+        # Finite-bounded problem where HiGHS returns status 4 even with presolve=False
+        # must return 'error', never 'unbounded'.
+        monkeypatch.setattr(
+            qo,
+            "_solve_lp_with_disambiguation",
+            lambda *args, **kwargs: ("optimal", SimpleNamespace(status=0, success=True), "ok"),
+        )
+
+        def fake_milp(*args, **kwargs):
+            c = kwargs.get("c")
+            if c is not None and np.all(c == 0.0):
+                return SimpleNamespace(status=0, success=True, x=np.array([0.0, 0.0]), message="feasible")
+            return SimpleNamespace(status=4, success=False, x=None, message="Solve error")
+
+        monkeypatch.setattr(qo, "milp", fake_milp)
+        status, res, _ = qo._solve_milp_with_disambiguation(
+            c=np.array([-2.0, -50.0]),
+            integ=np.array([0, 1]),
+            lb=np.array([0.0, 0.0]),
+            ub=np.array([36.0, 1.0]),
+            a_ub=np.array([[1.0, 1e6]]),
+            b_ub=np.array([1000004.0]),
+            a_eq=None,
+            b_eq=None,
+            mip_rel_gap=0.0,
+            deadline=time.monotonic() + 5.0,
+        )
+        assert status == "error"
+        assert res is not None
+
+    def test_cycle14_f1_if_then_sweep_including_1e6(self) -> None:
+        # Brute-force sweep of if-then models (x + M*y <= M + limit) including M=1e6 exactly.
+        rng = np.random.default_rng(14001)
+        for big_m in (1e5, 1e6, 1e7):
+            for _ in range(40):
+                n_bin = int(rng.integers(1, 4))
+                cap = float(rng.integers(20, 60))
+                limit = float(rng.integers(1, 15))
+                cx = float(rng.integers(1, 10))
+                cy = rng.integers(5, 80, size=n_bin).astype(float).tolist()
+                force_one = bool(rng.integers(0, 2))
+
+                # If all y_j == 1 (or any y_j == 1 in sum row), x <= limit; else x <= cap.
+                a_ub = [[1.0] + [big_m if j == 0 else 0.0 for j in range(n_bin)]]
+                b_ub = [big_m + limit]
+                a_ub.append([1.0] + [0.0] * n_bin)
+                b_ub.append(cap)
+                if force_one:
+                    for j in range(n_bin):
+                        row = [0.0] * (1 + n_bin)
+                        row[1 + j] = -1.0
+                        a_ub.append(row)
+                        b_ub.append(-1.0)
+
+                # Exact optimum by enumerating binary vectors.
+                true_opt = -np.inf
+                for mask in range(1 << n_bin):
+                    bits = [(mask >> j) & 1 for j in range(n_bin)]
+                    if force_one and not all(b == 1 for b in bits):
+                        continue
+                    x_max = limit if bits[0] == 1 else cap
+                    val = cx * x_max + sum(cy[j] * bits[j] for j in range(n_bin))
+                    true_opt = max(true_opt, val)
+
+                res = client.post(
+                    "/quant/optimize",
+                    json={
+                        "sense": "maximize",
+                        "objective": [cx] + cy,
+                        "bounds": [[0.0, None]] + [[0.0, 1.0]] * n_bin,
+                        "integrality": ["continuous"] + ["binary"] * n_bin,
+                        "A_ub": a_ub,
+                        "b_ub": b_ub,
+                    },
+                )
+                assert res.status_code == 200, res.text
+                body = res.json()
+                assert body["status"] == "optimal", f"M={big_m}, body={body}"
+                assert body["feasible"] is True
+                assert abs(body["objective_value"] - true_opt) <= 1e-5 * max(1.0, abs(true_opt))
+                for slack in body["constraint_slacks"]["ub_slacks"]:
+                    assert slack >= -1e-5
+
+    def test_cycle14_f2_lot_sizing_repro_sweep_and_break_even(self) -> None:
+        # Cycle 13 F-2 exact repro: true optimum 214, residual HiGHS gap ~1.165e-9.
+        res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "minimize",
+                "objective": [4.0, 3.0, 0.0, 0.0, 30.0, 27.0],
+                "bounds": [[0.0, None]] * 4 + [[0.0, 1.0]] * 2,
+                "integrality": ["continuous"] * 4 + ["binary"] * 2,
+                "A_ub": [[1.0, 0.0, 0.0, 0.0, -1e4, 0.0], [0.0, 1.0, 0.0, 0.0, 0.0, -1e4]],
+                "b_ub": [0.0, 0.0],
+                "A_eq": [[1.0, 0.0, -1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 1.0, -1.0, 0.0, 0.0]],
+                "b_eq": [25.0, 21.0],
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["status"] == "optimal", body
+        assert body["feasible"] is True
+        assert abs(body["objective_value"] - 214.0) < 1e-6
+        assert all(s >= -1e-6 for s in body["constraint_slacks"]["ub_slacks"])
+        assert all(abs(r) <= 1e-6 for r in body["constraint_slacks"]["eq_residuals"])
+
+        # Small-M 2-to-6 period lot-sizing sweep.
+        rng = np.random.default_rng(14002)
+        for big_m in (200.0, 500.0, 1e3, 1e4):
+            for _ in range(30):
+                periods = int(rng.integers(2, 7))
+                n_vars = 3 * periods
+                obj = np.concatenate(
+                    [
+                        rng.integers(1, 10, periods),
+                        rng.integers(0, 4, periods),
+                        rng.integers(10, 60, periods),
+                    ]
+                ).astype(float)
+                a_ub = np.zeros((periods, n_vars), dtype=float)
+                for t in range(periods):
+                    a_ub[t, t] = 1.0
+                    a_ub[t, 2 * periods + t] = -big_m
+                a_eq = np.zeros((periods, n_vars), dtype=float)
+                demands = rng.integers(5, 40, periods).astype(float)
+                for t in range(periods):
+                    a_eq[t, t] = 1.0
+                    a_eq[t, periods + t] = -1.0
+                    if t > 0:
+                        a_eq[t, periods + t - 1] = 1.0
+
+                s_res = client.post(
+                    "/quant/optimize",
+                    json={
+                        "sense": "minimize",
+                        "objective": obj.tolist(),
+                        "bounds": [[0.0, None]] * (2 * periods) + [[0.0, 1.0]] * periods,
+                        "integrality": ["continuous"] * (2 * periods) + ["binary"] * periods,
+                        "A_ub": a_ub.tolist(),
+                        "b_ub": [0.0] * periods,
+                        "A_eq": a_eq.tolist(),
+                        "b_eq": demands.tolist(),
+                    },
+                )
+                assert s_res.status_code == 200, s_res.text
+                s_body = s_res.json()
+                assert s_body["status"] == "optimal", f"M={big_m}, body={s_body}"
+                assert s_body["feasible"] is True
+                assert all(s >= -1e-6 for s in s_body["constraint_slacks"]["ub_slacks"])
+                assert all(abs(r) <= 1e-6 for r in s_body["constraint_slacks"]["eq_residuals"])
+
+        # Break-even optimum (objective_value == 0.0).
+        be_res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "minimize",
+                "objective": [5.0, -5.0],
+                "bounds": [[0.0, 10.0], [0.0, 10.0]],
+                "integrality": ["continuous", "binary"],
+                "A_eq": [[1.0, -1.0]],
+                "b_eq": [0.0],
+            },
+        )
+        assert be_res.status_code == 200, be_res.text
+        be_body = be_res.json()
+        assert be_body["status"] == "optimal", be_body
+        assert be_body["feasible"] is True
+        assert abs(be_body["objective_value"]) < 1e-6
+
+        # Message accuracy: a feasible solution failing only gap verification must NOT claim constraint violation.
+        import time
+        from types import SimpleNamespace
+        from app import quant_optimize as qo
+
+        assert qo._gap_within_tolerance(1e-3, 0.0, primal_obj=0.0, dual_bound=-1e-7, obj_scale=1.0) is True
+        assert qo._gap_within_tolerance(1e-3, 0.0, primal_obj=250.0, dual_bound=50.0, obj_scale=250.0) is False
+        gap_status, gap_sol, _, gap_msg = qo._resolve_milp_solution(
+            mapped_status="optimal",
+            res=SimpleNamespace(mip_dual_bound=50.0, mip_gap=0.0),
+            raw_sol=np.array([1.0, 0.0], dtype=np.float64),
+            c=np.array([100.0, 0.0], dtype=np.float64),
+            integ=np.array([1, 1], dtype=np.int64),
+            lb=np.array([0.0, 0.0], dtype=np.float64),
+            ub=np.array([1.0, 1.0], dtype=np.float64),
+            a_ub=None,
+            b_ub=None,
+            a_eq=None,
+            b_eq=None,
+            mip_rel_gap=0.0,
+            deadline=time.monotonic() + 5.0,
+            message="mocked",
+        )
+        assert gap_status == "error"
+        assert gap_sol is not None
+        assert "violated constraints" not in gap_msg.lower()
+        assert "optimality gap" in gap_msg.lower()
+
+    def test_cycle14_f3_disjunctive_big_m_5e8_and_1e9(self) -> None:
+        # Cycle 13 F-3 repro: rounding y from 0.99999997 to 1 violates row 1 by 32 units.
+        # True optimum is -36 at [36, 0, 0].
+        for big_m in (5e8, 1e9):
+            res = client.post(
+                "/quant/optimize",
+                json={
+                    "sense": "minimize",
+                    "objective": [-1.0, -12.0, 3.0],
+                    "bounds": [[0.0, None], [0.0, 1.0], [0.0, None]],
+                    "integrality": ["continuous", "binary", "continuous"],
+                    "A_ub": [[-1.0, -big_m, 0.0], [1.0, big_m, 0.0], [1.0, 0.0, -1.0]],
+                    "b_ub": [-12.0, big_m + 4.0, 36.0],
+                },
+            )
+            assert res.status_code == 200, res.text
+            body = res.json()
+            assert body["status"] == "optimal", f"M={big_m}, body={body}"
+            assert body["feasible"] is True
+            assert abs(body["objective_value"] - (-36.0)) < 1e-6, f"M={big_m}, body={body}"
+            assert np.allclose(body["solution"], [36.0, 0.0, 0.0], atol=1e-6)
+            for slack in body["constraint_slacks"]["ub_slacks"]:
+                assert slack >= -1e-6, f"M={big_m}, slack={slack}"
+
 
 class TestQuantSobol:
     def test_sobol_is_deterministic_for_seed_and_reports_discrepancy(self) -> None:
