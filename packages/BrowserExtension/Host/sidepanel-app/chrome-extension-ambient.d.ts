@@ -174,7 +174,7 @@ export interface PersistedPendingInboxCapture {
 export interface PersistedInboxCaptureResolution {
   CaptureID: string;
   UserID: string;
-  Resolution: 'undone' | 'committed';
+  Resolution: 'undone' | 'committed' | 'failed';
   ResolvedAtIso: string;
 }
 

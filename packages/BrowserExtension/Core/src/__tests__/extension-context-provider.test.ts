@@ -3515,4 +3515,58 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
             'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
         );
     });
+
+    it('Cycle 2 F-1: CoachMarkPlaybookProvider.GetQuickActions strictly matches URL (no Start Guide on LinkedIn/Wikipedia/Entra; Start Guide on HubSpot & Azure Portal) while preserving Guide tab fallback', () => {
+        const provider = new CoachMarkPlaybookProvider();
+        const engine = BrowserContextEngine.Instance;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['coach-mark-playbooks'],
+        });
+
+        // Strict matching returns [] on unrelated sites, while GetPlaybooksForUrl preserves the Guide tab catalog fallback
+        for (const unrelatedUrl of [
+            'https://www.linkedin.com/in/henri-dubois',
+            'https://en.wikipedia.org/wiki/X',
+            'https://entra.microsoft.com/x',
+            '',
+        ]) {
+            expect(provider.GetMatchingPlaybooksForUrl(unrelatedUrl)).toEqual([]);
+            expect(provider.GetPlaybooksForUrl(unrelatedUrl).length).toBeGreaterThan(1);
+
+            const snap = createPageSnapshot({
+                Url: unrelatedUrl || 'https://example.com/',
+                Hostname: unrelatedUrl ? new URL(unrelatedUrl).hostname : 'example.com',
+            });
+            if (unrelatedUrl) {
+                expect(provider.GetQuickActions({ Snapshot: snap, Match: null })).toEqual([]);
+                expect(engine.GetQuickActionsForContext(snap, null)).toEqual([]);
+            }
+        }
+
+        // Strict matching succeeds on app.hubspot.com and emits Start Guide for hubspot-oauth-setup
+        const hubspotSnap = createPageSnapshot({
+            Url: 'https://app.hubspot.com/developer',
+            Hostname: 'app.hubspot.com',
+        });
+        expect(provider.GetMatchingPlaybooksForUrl(hubspotSnap.Url).map((p) => p.Id)).toEqual([
+            'hubspot-oauth-setup',
+        ]);
+        const hubspotActions = engine.GetQuickActionsForContext(hubspotSnap, null);
+        expect(hubspotActions.map((a) => `${a.ActionKey}:${a.Label}`)).toEqual([
+            'launch-playbook-hubspot-oauth-setup:Start Guide',
+        ]);
+
+        // Strict matching also succeeds on portal.azure.com for entra-id-oauth-setup
+        const azureSnap = createPageSnapshot({
+            Url: 'https://portal.azure.com/#view/Microsoft_AAD_RegisteredApps/ApplicationsListBlade',
+            Hostname: 'portal.azure.com',
+        });
+        expect(provider.GetMatchingPlaybooksForUrl(azureSnap.Url).map((p) => p.Id)).toEqual([
+            'entra-id-oauth-setup',
+        ]);
+        const azureActions = engine.GetQuickActionsForContext(azureSnap, null);
+        expect(azureActions.map((a) => `${a.ActionKey}:${a.Label}`)).toEqual([
+            'launch-playbook-entra-id-oauth-setup:Start Guide',
+        ]);
+    });
 });

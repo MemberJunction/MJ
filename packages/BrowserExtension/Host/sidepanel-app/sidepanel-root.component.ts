@@ -103,6 +103,7 @@ import {
   LocalBrowserChannel,
   MatchesBrowserContextRuleUrl,
   MatchesExternallyConnectable,
+  MatchWildcardPattern,
   ModelBlindSecretVaultPipe,
   type PreActSupervisorContext,
   type PreActSupervisorHook,
@@ -171,7 +172,7 @@ type SidePanelTabInput = SidePanelTabId | 'context' | 'playbooks';
 type PendingInboxClaimResult =
   | { Status: 'claimed'; ReclaimedFromOtherPanel: boolean }
   | { Status: 'already-claimed'; ClaimedAtIso: string }
-  | { Status: 'resolved'; Resolution: 'undone' | 'committed' }
+  | { Status: 'resolved'; Resolution: 'undone' | 'committed' | 'failed' }
   | { Status: 'not-found' }
   | { Status: 'no-storage' };
 
@@ -3269,7 +3270,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private static readonly PENDING_INBOX_CLAIM_STALE_MS = 60_000; // 60s timeout before an abandoned cross-panel commit claim can be reclaimed
   private static readonly PENDING_INBOX_CLAIM_RETRY_MIN_DELAY_MS = 50; // Minimum retry backoff after a stale claim deadline
   private static readonly PENDING_INBOX_CLAIM_RETRY_SKEW_MS = 25; // Clock-skew buffer past the 60s stale claim deadline
-  private static readonly RESOLVED_INBOX_TOMBSTONE_TTL_MS = 10 * 60_000; // 10m tombstone retention for explicit cross-panel undo/commit signals
+  private static readonly RESOLVED_INBOX_TOMBSTONE_TTL_MS = 10 * 60_000; // 10m tombstone retention for explicit cross-panel undo/commit/failure signals
+  private static readonly LAUNCH_PLAYBOOK_ACTION_PREFIX = 'launch-playbook-';
   private static readonly HERO_NATIVE_ACTION_COMPOSITE_KEYS: ReadonlySet<string> = new Set([
     BuildProviderQuickActionCompositeKey('linkedin-person', 'log-note'),
     BuildProviderQuickActionCompositeKey('linkedin-person', 'save'),
@@ -3687,6 +3689,18 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         compositeKey === BuildProviderQuickActionCompositeKey('inbox-capture', 'inbox-share-team')
       ) {
         return false;
+      }
+      if (
+        action.ActionKey.startsWith(
+          ExtensionSidePanelRootComponent.LAUNCH_PLAYBOOK_ACTION_PREFIX
+        )
+      ) {
+        const playbookId = action.ActionKey.slice(
+          ExtensionSidePanelRootComponent.LAUNCH_PLAYBOOK_ACTION_PREFIX.length
+        );
+        if (!playbookId || !this.AvailablePlaybooks.some((pb) => pb.Id === playbookId)) {
+          return false;
+        }
       }
       return true;
     });
@@ -4859,7 +4873,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       },
       LaunchPlaybook: async (playbookId: string, stepIndex?: number): Promise<void> => {
         const allCandidates =
-          this.AvailablePlaybooks.length > 0
+          this.AvailablePlaybooks.length > 0 || this.allConfiguredPlaybooks.length > 0
             ? this.AvailablePlaybooks
             : this.collectEnabledProviderPlaybooks(this.PageSnapshot?.Url || this.ActiveTabUrl);
         const found = allCandidates.find((pb) => pb.Id === playbookId);
@@ -5202,7 +5216,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private removeDurablePendingInboxCapture(
     captureId: string,
     userId?: string | null,
-    resolution?: 'undone' | 'committed'
+    resolution?: 'undone' | 'committed' | 'failed'
   ): Promise<void> {
     const area = this.getPendingInboxStorageArea();
     if (!area?.get || !area?.set) {
@@ -5292,7 +5306,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
                   entry &&
                     typeof entry.CaptureID === 'string' &&
                     typeof entry.UserID === 'string' &&
-                    (entry.Resolution === 'undone' || entry.Resolution === 'committed') &&
+                    (entry.Resolution === 'undone' ||
+                      entry.Resolution === 'committed' ||
+                      entry.Resolution === 'failed') &&
                     typeof entry.ResolvedAtIso === 'string'
                 )
             )
@@ -5623,10 +5639,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return false;
     }
     if (claimResult.Status === 'resolved') {
+      this.locallyQueuedCaptureIds.delete(draft.CaptureID);
       if (claimResult.Resolution === 'undone') {
         this.CapturedInboxItems = this.CapturedInboxItems.filter(
           (item) => !(item.CaptureID === draft.CaptureID && item.Status === 'pending')
         );
+      } else if (claimResult.Resolution === 'failed') {
+        this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
       } else {
         this.updateInboxCaptureItemStatus(draft.CaptureID, 'saved', 'Saved', null);
       }
@@ -5687,9 +5706,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return false;
       }
       if (!dedupe.Checked) {
-        if (claimResult.Status === 'claimed') {
-          await this.releaseDurablePendingInboxClaim(draft.CaptureID);
-        }
+        this.locallyQueuedCaptureIds.delete(draft.CaptureID);
+        await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'failed');
         const errMsg = dedupe.ErrorMessage || 'Could not verify existing inbox capture state.';
         this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
         this.showToast(`Inbox save failed: ${errMsg}`);
@@ -5697,6 +5715,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return false;
       }
       if (dedupe.ExistingRecordID !== null) {
+        this.locallyQueuedCaptureIds.delete(draft.CaptureID);
         await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'committed');
         this.updateInboxCaptureItemStatus(draft.CaptureID, 'saved', 'Saved', dedupe.ExistingRecordID);
         this.cdr.markForCheck();
@@ -5807,6 +5826,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           !activeInboxProvider?.TeamSharingEnabled ||
           typeof activeInboxProvider.PersistSharedCapture !== 'function'
         ) {
+          this.locallyQueuedCaptureIds.delete(draft.CaptureID);
+          await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'failed');
           this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
           this.showToast('Inbox save failed: Team sharing is not configured on this workspace.');
           this.cdr.markForCheck();
@@ -5820,9 +5841,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           Provider: provider,
           ContextUser: user,
         });
-        if (sharedRes.Success) {
-          await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'committed');
-        }
+        this.locallyQueuedCaptureIds.delete(draft.CaptureID);
+        await this.removeDurablePendingInboxCapture(
+          draft.CaptureID,
+          user.ID,
+          sharedRes.Success ? 'committed' : 'failed'
+        );
         if (
           expectedSignOutEpoch !== this.signOutEpoch ||
           expectedWorkspaceEpoch !== this.userWorkspaceEpoch
@@ -5879,9 +5903,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       notification.Unread = true;
 
       const saved = await notification.Save();
-      if (saved) {
-        await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'committed');
-      }
+      this.locallyQueuedCaptureIds.delete(draft.CaptureID);
+      await this.removeDurablePendingInboxCapture(
+        draft.CaptureID,
+        user.ID,
+        saved ? 'committed' : 'failed'
+      );
       if (
         expectedSignOutEpoch !== this.signOutEpoch ||
         expectedWorkspaceEpoch !== this.userWorkspaceEpoch
@@ -5902,6 +5929,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.cdr.markForCheck();
       return true;
     } catch (err) {
+      this.locallyQueuedCaptureIds.delete(draft.CaptureID);
+      await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'failed');
       if (
         expectedSignOutEpoch === this.signOutEpoch &&
         expectedWorkspaceEpoch === this.userWorkspaceEpoch
@@ -11279,6 +11308,91 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       : matchingPlaybooks;
 
     this.applyResolvedAvailablePlaybooks(effectivePlaybooks);
+    this.syncWorkspacePlaybookQuickAction(effectivePlaybooks);
+  }
+
+  private syncWorkspacePlaybookQuickAction(effectivePlaybooks: BrowserPlaybookDefinition[]): void {
+    if (this.allConfiguredPlaybooks.length === 0 || effectivePlaybooks.length === 0) {
+      return;
+    }
+    const currentUrl = (this.PageSnapshot?.Url || this.ActiveTabUrl || '').trim();
+    if (!currentUrl) {
+      return;
+    }
+    const matchedPlaybook = effectivePlaybooks.find((pb) =>
+      this.doesWorkspacePlaybookSpecificallyMatchUrl(pb as DynamicPlaybookEntry, currentUrl)
+    );
+    if (!matchedPlaybook) {
+      return;
+    }
+    const actionKey = `${ExtensionSidePanelRootComponent.LAUNCH_PLAYBOOK_ACTION_PREFIX}${matchedPlaybook.Id}`;
+    if (this.ActiveProviderQuickActions.some((action) => action.ActionKey === actionKey)) {
+      return;
+    }
+    this.ActiveProviderQuickActions = [
+      ...this.ActiveProviderQuickActions,
+      {
+        ActionKey: actionKey,
+        ProviderKey: 'coach-mark-playbooks',
+        Label: 'Start Guide',
+        Icon: 'fa-solid fa-compass',
+        Tone: 'Secondary',
+        Execute: async (execCtx: ExtensionActionExecutionContext) => {
+          await execCtx.LaunchPlaybook(matchedPlaybook.Id, 0);
+        },
+      },
+    ];
+  }
+
+  private doesWorkspacePlaybookSpecificallyMatchUrl(
+    playbook: DynamicPlaybookEntry,
+    url: string
+  ): boolean {
+    if (playbook.StartUrl) {
+      try {
+        const startHost = new URL(playbook.StartUrl).hostname.toLowerCase();
+        const currentHost = new URL(url).hostname.toLowerCase();
+        if (startHost && startHost === currentHost) {
+          return true;
+        }
+      } catch {
+        // fall through to pattern checks
+      }
+    }
+    if (
+      playbook.Steps.some(
+        (step) => Boolean(step.ExpectedUrlPattern) && MatchWildcardPattern(step.ExpectedUrlPattern!, url)
+      )
+    ) {
+      return true;
+    }
+    if (Array.isArray(playbook.UrlPatterns) && playbook.UrlPatterns.length > 0) {
+      let hostAndPathLower = '';
+      try {
+        const parsed = new URL(url);
+        hostAndPathLower = `${parsed.hostname}${parsed.pathname}`.toLowerCase();
+      } catch {
+        hostAndPathLower = url.toLowerCase();
+      }
+      return playbook.UrlPatterns.some((pat) => {
+        const trimmed = pat.trim();
+        const clean = trimmed
+          .replace(/\*/g, '')
+          .replace(/^https?:\/\//i, '')
+          .replace(/^:\/\//, '')
+          .replace(/^\/+|\/+$/g, '')
+          .trim()
+          .toLowerCase();
+        if (!clean) {
+          return false;
+        }
+        if (trimmed.includes('://')) {
+          return MatchWildcardPattern(trimmed, url);
+        }
+        return MatchWildcardPattern(`*://${trimmed}*`, url) || hostAndPathLower.includes(clean);
+      });
+    }
+    return false;
   }
 
   private collectEnabledProviderPlaybooks(url: string): BrowserPlaybookDefinition[] {

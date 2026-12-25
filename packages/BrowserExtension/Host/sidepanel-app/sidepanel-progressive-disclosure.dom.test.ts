@@ -6218,4 +6218,391 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
         panelIdem.ngOnDestroy();
     });
+
+    it('Cycle 2 F-1: hides Start Guide on LinkedIn/generic pages, shows Start Guide on app.hubspot.com, and never offers a failing launch action when workspace playbooks are configured', async () => {
+        const makeSnap = (url: string, title: string): BrowserPageStateSnapshot => ({
+            Url: url,
+            Title: title,
+            Hostname: new URL(url).hostname,
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: title,
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        });
+
+        let activeUrl = 'https://www.linkedin.com/in/henri-dubois';
+        let activeTitle = 'Henri Dubois | LinkedIn';
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 21, active: true, windowId: 1, url: activeUrl }]),
+                get: vi.fn(async () => ({ id: 21, active: true, windowId: 1, url: activeUrl })),
+                sendMessage: vi.fn(async (_tabId: number, msg: { Type: string }) => {
+                    if (msg.Type === 'MJ_CS_GET_PAGE_STATE') {
+                        return makeSnap(activeUrl, activeTitle);
+                    }
+                    return { Success: true };
+                }),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        // 1. LinkedIn profile: NO Start Guide action on Overview, while Guide tab catalog retains fallback guides
+        await comp.ScanActiveTab();
+        expect(
+            comp.VisibleProviderQuickActions.some(
+                (a) => a.ActionKey.startsWith('launch-playbook-') || a.Label === 'Start Guide'
+            )
+        ).toBe(false);
+        expect(comp.AvailablePlaybooks.length).toBeGreaterThan(1);
+
+        // 2. Generic Wikipedia page: NO Start Guide action on Overview
+        activeUrl = 'https://en.wikipedia.org/wiki/Cheese';
+        activeTitle = 'Cheese - Wikipedia';
+        await comp.ScanActiveTab();
+        expect(
+            comp.VisibleProviderQuickActions.some(
+                (a) => a.ActionKey.startsWith('launch-playbook-') || a.Label === 'Start Guide'
+            )
+        ).toBe(false);
+
+        // 3. Matching built-in portal URL (app.hubspot.com) with no workspace playbooks: Start Guide IS present and launches cleanly
+        activeUrl = 'https://app.hubspot.com/developer';
+        activeTitle = 'HubSpot Developer Portal';
+        await comp.ScanActiveTab();
+        const hubspotStart = comp.VisibleProviderQuickActions.find(
+            (a) => a.ActionKey === 'launch-playbook-hubspot-oauth-setup'
+        );
+        expect(hubspotStart).toBeDefined();
+        expect(hubspotStart?.Label).toBe('Start Guide');
+        const launchedBuiltIn = await comp.OnExecuteProviderQuickAction(hubspotStart!);
+        expect(launchedBuiltIn).toBe(true);
+        expect(comp.ActiveTab).toBe('guide');
+        expect(comp.SelectedPlaybook?.Id).toBe('hubspot-oauth-setup');
+        expect(comp.ToastMessage).not.toContain('not currently available');
+
+        // 4. Workspace has its OWN configured playbook matching app.hubspot.com -> never offers stale hubspot-oauth-setup;
+        //    offers workspace playbook instead and launching it succeeds with zero error toast
+        comp.SwitchTab('overview');
+        comp.ToastMessage = '';
+        (
+            comp as unknown as {
+                allConfiguredPlaybooks: Array<{
+                    Id: string;
+                    Name: string;
+                    Description: string;
+                    StartUrl?: string;
+                    UrlPatterns?: string[];
+                    Steps: Array<{
+                        StepId: string;
+                        Title: string;
+                        Instruction: string;
+                        Kind: 'HighlightElement';
+                        TargetSelector: string;
+                    }>;
+                }>;
+            }
+        ).allConfiguredPlaybooks = [
+            {
+                Id: 'ws-hubspot-crm-guide',
+                Name: 'Workspace HubSpot Onboarding',
+                Description: 'Workspace-owned HubSpot walkthrough',
+                StartUrl: 'https://app.hubspot.com/developer',
+                UrlPatterns: ['*://app.hubspot.com/*'],
+                Steps: [
+                    {
+                        StepId: 'ws-step-1',
+                        Title: 'Review CRM Sync',
+                        Instruction: 'Open CRM sync settings.',
+                        Kind: 'HighlightElement',
+                        TargetSelector: 'main',
+                    },
+                ],
+            },
+        ];
+        await comp.ScanActiveTab();
+        const wsLaunchActions = comp.VisibleProviderQuickActions.filter((a) =>
+            a.ActionKey.startsWith('launch-playbook-')
+        );
+        expect(wsLaunchActions.map((a) => a.ActionKey)).toEqual([
+            'launch-playbook-ws-hubspot-crm-guide',
+        ]);
+        for (const action of wsLaunchActions) {
+            await comp.OnExecuteProviderQuickAction(action);
+            expect(comp.ToastMessage).not.toContain('not currently available');
+        }
+        expect(comp.ActiveTab).toBe('guide');
+        expect(comp.SelectedPlaybook?.Id).toBe('ws-hubspot-crm-guide');
+
+        // 5. Workspace has configured playbooks that do NOT match app.hubspot.com -> ZERO Start Guide button,
+        //    and LaunchPlaybook never falls back to built-in HubSpot OAuth guide
+        comp.SwitchTab('overview');
+        comp.ToastMessage = '';
+        (
+            comp as unknown as {
+                allConfiguredPlaybooks: Array<{
+                    Id: string;
+                    Name: string;
+                    Description: string;
+                    UrlPatterns?: string[];
+                    Steps: Array<{
+                        StepId: string;
+                        Title: string;
+                        Instruction: string;
+                        Kind: 'HighlightElement';
+                        TargetSelector: string;
+                    }>;
+                }>;
+            }
+        ).allConfiguredPlaybooks = [
+            {
+                Id: 'ws-internal-erp-guide',
+                Name: 'Internal ERP Guide',
+                Description: 'Only for ERP portal',
+                UrlPatterns: ['*://erp.internal.example/*'],
+                Steps: [
+                    {
+                        StepId: 'erp-step-1',
+                        Title: 'Open Ledger',
+                        Instruction: 'Click Ledger.',
+                        Kind: 'HighlightElement',
+                        TargetSelector: 'main',
+                    },
+                ],
+            },
+        ];
+        await comp.ScanActiveTab();
+        expect(comp.AvailablePlaybooks).toEqual([]);
+        expect(
+            comp.VisibleProviderQuickActions.some((a) => a.ActionKey.startsWith('launch-playbook-'))
+        ).toBe(false);
+        await comp.BuildProviderActionExecutionContext().LaunchPlaybook('hubspot-oauth-setup', 0);
+        expect(comp.SelectedPlaybook).toBeNull();
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 2 F-2: removes failed Inbox captures from durable queue so manual re-save plus rehydration persists exactly one notification (and abandoned failed captures never auto-commit)', async () => {
+        vi.useFakeTimers();
+        const sessionStore: Record<string, unknown> = {};
+        vi.stubGlobal('chrome', {
+            storage: {
+                session: {
+                    get: vi.fn((keyOrKeys: string | string[], cb: (items: Record<string, unknown>) => void) => {
+                        const keys = Array.isArray(keyOrKeys) ? keyOrKeys : [keyOrKeys];
+                        const out: Record<string, unknown> = {};
+                        for (const k of keys) {
+                            if (k in sessionStore) {
+                                out[k] = structuredClone(sessionStore[k]);
+                            }
+                        }
+                        cb(out);
+                    }),
+                    set: vi.fn((items: Record<string, unknown>, cb?: () => void) => {
+                        for (const [k, v] of Object.entries(items)) {
+                            sessionStore[k] = structuredClone(v);
+                        }
+                        cb?.();
+                    }),
+                    remove: vi.fn((keys: string | string[], cb?: () => void) => {
+                        const arr = Array.isArray(keys) ? keys : [keys];
+                        for (const k of arr) {
+                            delete sessionStore[k];
+                        }
+                        cb?.();
+                    }),
+                },
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        try {
+            const persistedNotifications: Array<{
+                ID: string;
+                Title: string;
+                ResourceConfiguration: string;
+            }> = [];
+            let saveAttempt = 0;
+
+            const makeSequencedMockProvider = (failNextCount: number) => {
+                let remainingFailures = failNextCount;
+                const provider = {
+                    GetEntityObject: vi.fn(async () => {
+                        const rec: Record<string, unknown> = {
+                            ID: '',
+                            UserID: '',
+                            Title: '',
+                            Message: '',
+                            ResourceRecordID: null,
+                            ResourceConfiguration: '',
+                            Unread: true,
+                            LatestResult: { CompleteMessage: '' },
+                            NewRecord: () => undefined,
+                            Save: vi.fn(async () => {
+                                saveAttempt += 1;
+                                if (remainingFailures > 0) {
+                                    remainingFailures -= 1;
+                                    rec['LatestResult'] = {
+                                        CompleteMessage: 'Simulated transient server error',
+                                    };
+                                    return false;
+                                }
+                                const id = `notif-f2-${saveAttempt}`;
+                                rec['ID'] = id;
+                                persistedNotifications.push({
+                                    ID: id,
+                                    Title: String(rec['Title'] ?? ''),
+                                    ResourceConfiguration: String(rec['ResourceConfiguration'] ?? ''),
+                                });
+                                return true;
+                            }),
+                        };
+                        return rec;
+                    }),
+                    RunView: vi.fn(async () => ({
+                        Success: true,
+                        TotalRowCount: persistedNotifications.length,
+                        Results: persistedNotifications.map((n) => ({
+                            ID: n.ID,
+                            Title: n.Title,
+                            ResourceConfiguration: n.ResourceConfiguration,
+                            __mj_CreatedAt: new Date().toISOString(),
+                        })),
+                    })),
+                    RunViews: vi.fn(async (inputs: Array<{ EntityName: string }>) =>
+                        inputs.map((inp) => {
+                            if (inp.EntityName === 'MJ: User Notifications') {
+                                return {
+                                    Success: true,
+                                    TotalRowCount: persistedNotifications.length,
+                                    Results: persistedNotifications.map((n) => ({
+                                        ID: n.ID,
+                                        Title: n.Title,
+                                        ResourceConfiguration: n.ResourceConfiguration,
+                                        __mj_CreatedAt: new Date().toISOString(),
+                                    })),
+                                };
+                            }
+                            return { Success: true, TotalRowCount: 0, Results: [] };
+                        })
+                    ),
+                } as unknown as GraphQLDataProvider;
+                return provider;
+            };
+
+            const pageUrl = 'https://mail.google.com/mail/u/0/#inbox/f2-thread-1';
+            const pageSnap: BrowserPageStateSnapshot = {
+                Url: pageUrl,
+                Title: 'Q1 Renewal Approval — Gmail',
+                Hostname: 'mail.google.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 800,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'Approved for Q1 renewal',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            };
+
+            // 1. First save fails -> item marked 'failed' ('Save failed') AND removed from durable queue
+            const provider1 = makeSequencedMockProvider(1);
+            const panel1 = createComponent();
+            attachSignedInProvider(panel1, provider1);
+            panel1.ActiveTabUrl = pageUrl;
+            panel1.ActiveHostLabel = 'mail.google.com';
+            panel1.PageSnapshot = pageSnap;
+
+            expect(panel1.OnCaptureCurrentPageToInbox()).toBe(true);
+            await vi.advanceTimersByTimeAsync(10_500);
+
+            expect(persistedNotifications.length).toBe(0);
+            expect(panel1.CapturedInboxItems.length).toBe(1);
+            expect(panel1.CapturedInboxItems[0].Status).toBe('failed');
+            expect(panel1.CapturedInboxItems[0].TimeLabel).toBe('Save failed');
+            expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+
+            // 2. User manually clicks "Save to Record & Inbox" again -> succeeds once
+            expect(panel1.OnCaptureCurrentPageToInbox()).toBe(true);
+            await vi.advanceTimersByTimeAsync(10_500);
+
+            expect(persistedNotifications.length).toBe(1);
+            expect(panel1.CapturedInboxItems[0].Status).toBe('saved');
+            expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+            panel1.ngOnDestroy();
+
+            // 3. Rehydrate in a new Side Panel session -> must NOT commit the failed original draft;
+            //    total persisted notifications remains strictly 1!
+            const panel2 = createComponent();
+            const provider2 = makeSequencedMockProvider(0);
+            attachSignedInProvider(panel2, provider2);
+            await (
+                panel2 as unknown as {
+                    hydrateUserExtensionWorkspaceData: (
+                        p: GraphQLDataProvider,
+                        u: UserInfo,
+                        seq: number
+                    ) => Promise<void>;
+                }
+            ).hydrateUserExtensionWorkspaceData(provider2, TEST_USER, 0);
+            await vi.advanceTimersByTimeAsync(15_000);
+
+            expect(persistedNotifications.length).toBe(1);
+            panel2.ngOnDestroy();
+
+            // 4. Abandoned failed capture (user gave up after Save threw) -> rehydration persists 0 extra rows
+            const countBeforeGiveUp = persistedNotifications.length;
+            const throwingProvider = {
+                ...makeSequencedMockProvider(0),
+                GetEntityObject: vi.fn(async () => {
+                    throw new Error('Network offline');
+                }),
+            } as unknown as GraphQLDataProvider;
+            const panel3 = createComponent();
+            attachSignedInProvider(panel3, throwingProvider);
+            panel3.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/f2-abandoned';
+            panel3.ActiveHostLabel = 'mail.google.com';
+            panel3.PageSnapshot = {
+                ...pageSnap,
+                Url: panel3.ActiveTabUrl,
+                Title: 'Abandoned Thread — Gmail',
+            };
+            expect(panel3.OnCaptureCurrentPageToInbox()).toBe(true);
+            await vi.advanceTimersByTimeAsync(10_500);
+            expect(panel3.CapturedInboxItems[0].Status).toBe('failed');
+            expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+            panel3.ngOnDestroy();
+
+            const panel4 = createComponent();
+            const healthyProvider = makeSequencedMockProvider(0);
+            attachSignedInProvider(panel4, healthyProvider);
+            await (
+                panel4 as unknown as {
+                    hydrateUserExtensionWorkspaceData: (
+                        p: GraphQLDataProvider,
+                        u: UserInfo,
+                        seq: number
+                    ) => Promise<void>;
+                }
+            ).hydrateUserExtensionWorkspaceData(healthyProvider, TEST_USER, 0);
+            await vi.advanceTimersByTimeAsync(15_000);
+            expect(persistedNotifications.length).toBe(countBeforeGiveUp);
+            panel4.ngOnDestroy();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
 });

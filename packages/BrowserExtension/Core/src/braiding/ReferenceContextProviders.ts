@@ -529,13 +529,27 @@ export class CoachMarkPlaybookProvider extends BaseExtensionContextProvider {
     }
 
     /**
-     * Returns playbooks matching a given browser tab URL (matching `StartUrl` host or step `ExpectedUrlPattern`).
+     * Returns only the playbooks that strictly match a given browser tab URL by
+     * `StartUrl` host or step `ExpectedUrlPattern`. Returns an empty array when
+     * no registered playbook matches the URL.
+     */
+    public GetMatchingPlaybooksForUrl(url: string): BrowserPlaybookDefinition[] {
+        if (!url) {
+            return [];
+        }
+        return this.playbooks.filter((pb) => this.doesPlaybookMatchUrl(pb, url));
+    }
+
+    /**
+     * Returns playbooks matching a given browser tab URL (matching `StartUrl` host or step `ExpectedUrlPattern`),
+     * falling back to the full registered guide catalog for the Guide tab when none strictly match.
+     * Use {@link GetMatchingPlaybooksForUrl} when strict URL matching is required.
      */
     public GetPlaybooksForUrl(url: string): BrowserPlaybookDefinition[] {
         if (!url) {
             return [...this.playbooks];
         }
-        const matched = this.playbooks.filter((pb) => this.doesPlaybookMatchUrl(pb, url));
+        const matched = this.GetMatchingPlaybooksForUrl(url);
         return matched.length > 0 ? matched : [...this.playbooks];
     }
 
@@ -589,7 +603,7 @@ export class CoachMarkPlaybookProvider extends BaseExtensionContextProvider {
         Snapshot: BrowserPageStateSnapshot;
         Match: BraidedEntityContextMatch | null;
     }): ExtensionQuickAction[] {
-        const candidates = this.GetPlaybooksForUrl(context.Snapshot.Url);
+        const candidates = this.GetMatchingPlaybooksForUrl(context.Snapshot.Url);
         const firstPlaybook = candidates[0];
         if (!firstPlaybook) {
             return [];
