@@ -232,6 +232,18 @@ interface ProviderBraidingContribution {
     CustomExtractor: BaseBrowserPageExtractor | null;
 }
 
+interface PendingAnchorTargetHydration {
+    EntityName: string;
+    RecordID: string;
+    ExtractedFields: Record<string, string>;
+}
+
+interface ResolvedAnchorEntry {
+    Anchor: BrowserAnchorEntityMatch;
+    Diffs: BrowserEntityFieldDiff[];
+    PendingTargetHydration?: PendingAnchorTargetHydration;
+}
+
 /**
  * Multi-App Context Braiding Engine (`BaseSingleton`).
  */
@@ -310,12 +322,16 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
      */
     public ConfigureFromProviders(options?: {
         EnabledProviderKeys?: readonly string[];
+        ExactProviderKeys?: boolean;
         AdditionalContextRules?: readonly BrowserContextRuleSpec[];
         ViewRunner?: IBrowserEntityViewRunner;
         PersistenceAdapter?: IBrowserEntityPersistenceAdapter | null;
     }): MergedExtensionBraidingConfig {
         const merged = ExtensionContextProviderRegistry.Instance.BuildMergedBraidingConfig(
-            options?.EnabledProviderKeys
+            options?.EnabledProviderKeys,
+            options?.ExactProviderKeys !== undefined
+                ? { ExactProviderKeys: options.ExactProviderKeys }
+                : undefined
         );
         this.manualRules = options?.AdditionalContextRules
             ? [...options.AdditionalContextRules]
@@ -538,10 +554,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         // Stage 1: Single batched RunViews() call for all candidate Anchor Entities (plus related lookups)
         const stage1Results = await this.viewRunner.RunViews(stage1Params);
 
-        const resolvedAnchors: Array<{
-            Anchor: BrowserAnchorEntityMatch;
-            Diffs: BrowserEntityFieldDiff[];
-        }> = [];
+        const resolvedAnchors: ResolvedAnchorEntry[] = [];
         const unmatchedCandidates: UnmatchedPageEntityCandidate[] = [];
         const lookupErrors: BrowserContextLookupError[] = [];
         const ambiguousCandidates: AmbiguousPageEntityMatch[] = [];
@@ -653,8 +666,10 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             });
         }
 
-        // Stage 2: Collect all matching BrowserEntityFacetSpec across all resolved Anchor Entities
-        // and execute a single batched RunViews() call
+        // Stage 2: Collect target-row hydrations for anchors resolved solely via RelatedLookup
+        // alongside all matching BrowserEntityFacetSpec across all resolved Anchor Entities,
+        // executing both in a single batched RunViews() call.
+        const targetHydrationPlan = this.buildTargetHydrationPlan(resolvedAnchors);
         const stage2Plan: Array<{
             AnchorIndex: number;
             FacetSpec: BrowserEntityFacetSpec;
@@ -689,17 +704,36 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         const facetsByAnchorIndex = new Map<number, BraidedEntityFacetResult[]>();
         resolvedAnchors.forEach((_, idx) => facetsByAnchorIndex.set(idx, []));
 
-        if (stage2Plan.length > 0) {
-            const stage2Results = await this.viewRunner.RunViews(
-                stage2Plan.map((p) => p.Params)
-            );
+        const combinedStage2Params: RunViewParams[] = [
+            ...targetHydrationPlan.map((h) => h.Params),
+            ...stage2Plan.map((p) => p.Params),
+        ];
+
+        if (combinedStage2Params.length > 0) {
+            const combinedResults = await this.viewRunner.RunViews(combinedStage2Params);
+            const hydrationCount = targetHydrationPlan.length;
+
+            if (hydrationCount > 0) {
+                this.applyTargetHydrationResults(
+                    resolvedAnchors,
+                    targetHydrationPlan,
+                    combinedResults.slice(0, hydrationCount)
+                );
+            }
+
             stage2Plan.forEach((planItem, idx) => {
-                const res = stage2Results[idx];
-                const rows = res?.Success ? res.Results : [];
+                const res = combinedResults[hydrationCount + idx];
+                const failed = !res || !res.Success;
+                const rows = !failed ? res.Results : [];
+                const errorMessage = failed
+                    ? res?.ErrorMessage ||
+                      `Unable to load "${planItem.FacetSpec.CardTemplate.HeaderTitle}".`
+                    : undefined;
                 const facetResult = this.mapRowsToFacetResult(
                     planItem.FacetSpec,
                     rows,
-                    res?.TotalRowCount ?? rows.length
+                    failed ? 0 : (res.TotalRowCount ?? rows.length),
+                    errorMessage
                 );
                 facetsByAnchorIndex.get(planItem.AnchorIndex)?.push(facetResult);
             });
@@ -844,7 +878,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         extracted: ExtractedPageSignals,
         primaryRes: BrowserEntityViewResult | undefined,
         relatedRes: BrowserEntityViewResult | undefined,
-        resolvedAnchors: Array<{ Anchor: BrowserAnchorEntityMatch; Diffs: BrowserEntityFieldDiff[] }>,
+        resolvedAnchors: ResolvedAnchorEntry[],
         ambiguousCandidates: AmbiguousPageEntityMatch[],
         isFallback: boolean,
         hasQueryFailure: boolean
@@ -985,7 +1019,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         extracted: ExtractedPageSignals,
         primaryRows: BrowserEntityViewRow[],
         seenNormalizedKeys: Set<string>,
-        resolvedAnchors: Array<{ Anchor: BrowserAnchorEntityMatch; Diffs: BrowserEntityFieldDiff[] }>,
+        resolvedAnchors: ResolvedAnchorEntry[],
         ambiguousCandidates: AmbiguousPageEntityMatch[],
         hasQueryFailure: boolean
     ): 'matched' | 'ambiguous' | 'unmatched' {
@@ -1048,7 +1082,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         relatedRows: BrowserEntityViewRow[],
         primaryRowsById: ReadonlyMap<string, BrowserEntityViewRow>,
         seenNormalizedKeys: Set<string>,
-        resolvedAnchors: Array<{ Anchor: BrowserAnchorEntityMatch; Diffs: BrowserEntityFieldDiff[] }>
+        resolvedAnchors: ResolvedAnchorEntry[]
     ): boolean {
         const relatedSpec = rule.RelatedLookup;
         if (!relatedSpec || relatedRows.length === 0) {
@@ -1082,12 +1116,11 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 extracted.CandidateEntityFields['DisplayName'] ||
                 extracted.CandidateEntityFields['Name'] ||
                 recordId;
+            // Never leak junction/related-lookup row columns into the target anchor's RecordFields.
+            // When matchingPrimaryRow is absent, defer target-row hydration to the batched Stage 2 load.
             const recordFields = matchingPrimaryRow
-                ? {
-                      ...this.normalizeRowToStringMap(row),
-                      ...this.normalizeRowToStringMap(matchingPrimaryRow),
-                  }
-                : this.normalizeRowToStringMap(row);
+                ? this.normalizeRowToStringMap(matchingPrimaryRow)
+                : {};
             const anchor: BrowserAnchorEntityMatch = {
                 RuleName: rule.Name,
                 EntityName: rule.TargetEntityName,
@@ -1097,11 +1130,100 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 ExtractedPageSignals: extracted.CandidateEntityFields,
                 MatchConfidence: 'identity',
             };
-            const diffs = this.ComputeFieldDiffs(extracted.CandidateEntityFields, recordFields);
-            resolvedAnchors.push({ Anchor: anchor, Diffs: diffs });
+            const diffs = matchingPrimaryRow
+                ? this.ComputeFieldDiffs(extracted.CandidateEntityFields, recordFields)
+                : [];
+            resolvedAnchors.push({
+                Anchor: anchor,
+                Diffs: diffs,
+                PendingTargetHydration: matchingPrimaryRow
+                    ? undefined
+                    : {
+                          EntityName: rule.TargetEntityName,
+                          RecordID: recordId,
+                          ExtractedFields: extracted.CandidateEntityFields,
+                      },
+            });
             matchedAny = true;
         }
         return matchedAny;
+    }
+
+    private buildTargetHydrationPlan(
+        resolvedAnchors: readonly ResolvedAnchorEntry[]
+    ): Array<{
+        EntityName: string;
+        AnchorIndices: number[];
+        Params: RunViewParams;
+    }> {
+        const groupedByEntity = new Map<string, { EntityName: string; AnchorIndices: number[]; RecordIDs: string[] }>();
+        resolvedAnchors.forEach((entry, idx) => {
+            const pending = entry.PendingTargetHydration;
+            if (!pending) {
+                return;
+            }
+            const entityKey = pending.EntityName.toLowerCase();
+            let bucket = groupedByEntity.get(entityKey);
+            if (!bucket) {
+                bucket = { EntityName: pending.EntityName, AnchorIndices: [], RecordIDs: [] };
+                groupedByEntity.set(entityKey, bucket);
+            }
+            bucket.AnchorIndices.push(idx);
+            bucket.RecordIDs.push(pending.RecordID);
+        });
+
+        const plan: Array<{ EntityName: string; AnchorIndices: number[]; Params: RunViewParams }> = [];
+        for (const bucket of groupedByEntity.values()) {
+            const uniqueSafeIds = Array.from(new Set(bucket.RecordIDs.map((id) => EscapeSQLString(id))));
+            const extraFilter =
+                uniqueSafeIds.length === 1
+                    ? `ID = '${uniqueSafeIds[0]}'`
+                    : `ID IN (${uniqueSafeIds.map((id) => `'${id}'`).join(', ')})`;
+            plan.push({
+                EntityName: bucket.EntityName,
+                AnchorIndices: bucket.AnchorIndices,
+                Params: {
+                    EntityName: bucket.EntityName,
+                    ExtraFilter: extraFilter,
+                    MaxRows: uniqueSafeIds.length,
+                    ResultType: 'simple',
+                },
+            });
+        }
+        return plan;
+    }
+
+    private applyTargetHydrationResults(
+        resolvedAnchors: ResolvedAnchorEntry[],
+        plan: ReadonlyArray<{ EntityName: string; AnchorIndices: number[]; Params: RunViewParams }>,
+        results: readonly BrowserEntityViewResult[]
+    ): void {
+        plan.forEach((planItem, idx) => {
+            const res = results[idx];
+            if (!res?.Success || res.Results.length === 0) {
+                // Target row could not be loaded -> keep RecordFields empty and FieldDiffs empty
+                return;
+            }
+            const rowsById = this.indexPrimaryRowsByNormalizedId(res.Results);
+            for (const anchorIdx of planItem.AnchorIndices) {
+                const entry = resolvedAnchors[anchorIdx];
+                const pending = entry?.PendingTargetHydration;
+                if (!entry || !pending) {
+                    continue;
+                }
+                const targetRow = rowsById.get(NormalizeUUID(pending.RecordID));
+                if (!targetRow) {
+                    continue;
+                }
+                const hydratedFields = this.normalizeRowToStringMap(targetRow);
+                entry.Anchor.RecordFields = hydratedFields;
+                entry.Anchor.RecordDisplayName = this.extractDisplayNameFromRow(
+                    targetRow,
+                    entry.Anchor.RecordDisplayName
+                );
+                entry.Diffs = this.ComputeFieldDiffs(pending.ExtractedFields, hydratedFields);
+            }
+        });
     }
 
     private extractDisplayNameFromRow(row: BrowserEntityViewRow, fallback: string): string {
@@ -1224,7 +1346,8 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
     private mapRowsToFacetResult(
         facet: BrowserEntityFacetSpec,
         rows: BrowserEntityViewRow[],
-        totalCount: number
+        totalCount: number,
+        errorMessage?: string
     ): BraidedEntityFacetResult {
         const items: BraidedEntityFacetItem[] = rows.map((row) => {
             const recordId = String(row['ID'] ?? row['Id'] ?? row['id'] ?? '');
@@ -1261,6 +1384,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             OpenAppSlug: facet.OpenAppSlug,
             TotalCount: totalCount,
             Items: items,
+            ...(errorMessage ? { ErrorMessage: errorMessage } : {}),
         };
     }
 

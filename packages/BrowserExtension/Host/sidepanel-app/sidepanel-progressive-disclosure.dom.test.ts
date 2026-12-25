@@ -2045,4 +2045,298 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         expect(mockApps.createdEntities.length).toBe(0);
         compApps.ngOnDestroy();
     });
+
+    it('Cycle 5 F-2: Connected Apps toggles filter by exact ProviderKey so providers sharing a built-in slug or matching an alias can be reliably disabled', async () => {
+        class CustomSalesHelperProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'custom-sales-helper';
+            public readonly OpenAppSlug = 'bizapps-sales';
+            public readonly FriendlyName = 'Custom Sales Helper';
+            public readonly FriendlyDescription = 'Extra sales signals';
+            public readonly DisplayName = 'Custom Sales Helper';
+            public readonly Priority = 41;
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [];
+            }
+        }
+        class CustomAliasKeyProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'crm';
+            public readonly OpenAppSlug = 'custom-crm-app';
+            public readonly FriendlyName = 'Custom CRM';
+            public readonly FriendlyDescription = 'Alias key provider';
+            public readonly DisplayName = 'Custom CRM';
+            public readonly Priority = 42;
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [];
+            }
+        }
+
+        ExtensionContextProviderRegistry.Instance.RegisterProvider(new CustomSalesHelperProvider());
+        ExtensionContextProviderRegistry.Instance.RegisterProvider(new CustomAliasKeyProvider());
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        // 1. Turning OFF custom-sales-helper while bizapps-sales stays ON MUST remove custom-sales-helper from active providers
+        comp.OnToggleConnectedApp('custom-sales-helper');
+        const activeAfterHelperOff = BrowserContextEngine.Instance.GetActiveContextProviders().map(
+            (p) => p.ProviderKey
+        );
+        expect(activeAfterHelperOff).toContain('bizapps-sales');
+        expect(activeAfterHelperOff).not.toContain('custom-sales-helper');
+
+        // 2. Turning OFF bizapps-sales while 'crm' (which is an alias for bizapps-sales) stays ON MUST disable bizapps-sales!
+        comp.OnToggleConnectedApp('bizapps-sales');
+        const activeAfterSalesOff = BrowserContextEngine.Instance.GetActiveContextProviders().map(
+            (p) => p.ProviderKey
+        );
+        expect(activeAfterSalesOff).toContain('crm');
+        expect(activeAfterSalesOff).not.toContain('bizapps-sales');
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 5 F-4: company website hero keeps a single primary CTA (Log Note) for both matched and unmatched organizations', async () => {
+        const companyUrl = 'https://fromageriesaintclair.fr/about';
+        const companySnap: BrowserPageStateSnapshot = {
+            Url: companyUrl,
+            Title: 'Fromagerie Saint-Clair',
+            Hostname: 'fromageriesaintclair.fr',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Fromagerie Saint-Clair artisan cheese producer',
+            OpenGraph: { 'og:site_name': 'Fromagerie Saint-Clair' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 55, active: true, windowId: 1, url: companyUrl }]),
+                sendMessage: vi.fn(async () => companySnap),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        // 1. Unmatched company website -> zero Primary provider quick actions (hero Log Note is the sole primary CTA)
+        await comp.ScanActiveTab();
+        expect(comp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(comp.VisibleProviderQuickActions.some((a) => a.ActionKey === 'update-details')).toBe(false);
+        expect(comp.VisibleProviderQuickActions.filter((a) => a.Tone === 'Primary')).toEqual([]);
+
+        // 2. Matched company website -> still zero Primary provider quick actions (hero Log Note remains the sole primary CTA)
+        comp.PageDossier = {
+            ...comp.PageDossier!,
+            MatchedInMJ: true,
+            MatchedEntityName: 'MJ_BizApps_Common: Organizations',
+            MatchedRecordID: TEST_RECORD_ID_A,
+            MatchConfidence: 'identity',
+        };
+        (comp as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+        expect(comp.VisibleProviderQuickActions.some((a) => a.ActionKey === 'update-details')).toBe(false);
+        expect(comp.VisibleProviderQuickActions.filter((a) => a.Tone === 'Primary')).toEqual([]);
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 5 F-5: CanCreateFromPage gates both the hero create button and capture-candidate-to-mj quick action on ambiguous matches and lookup errors', async () => {
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        comp.IsSignedIn = true;
+        comp.ActiveTabUrl = 'https://www.linkedin.com/in/john-smith';
+        comp.ActiveHostLabel = 'www.linkedin.com';
+
+        const baseDossier = {
+            EntityType: 'MJ_BizApps_Common: People',
+            RuleName: 'LinkedIn Person Profile -> MJ_BizApps_Common: People',
+            TargetEntityName: 'MJ_BizApps_Common: People',
+            LookupFilter: "DisplayName = 'John Smith'",
+            SearchQuery: 'John Smith',
+            DisplayName: 'John Smith',
+            Subtitle: 'VP Sales',
+            BadgeText: 'LinkedIn',
+            MatchedInMJ: false,
+            MatchedRecordID: null,
+            MatchedEntityName: null,
+            Fields: { DisplayName: 'John Smith' },
+            FieldEntries: [{ Key: 'DisplayName', Value: 'John Smith' }],
+            Facets: [],
+        };
+
+        // 1. Clean unmatched dossier -> creation allowed
+        comp.PageDossier = { ...baseDossier, LookupError: null, AmbiguousMatchCount: 0 };
+        (comp as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+        expect(comp.CanCreateFromPage).toBe(true);
+        expect(comp.ContextualQuickActions.some((a) => a.Id === 'capture-candidate-to-mj')).toBe(true);
+
+        // 2. Ambiguous multi-record match -> creation MUST be suppressed in both hero and quick actions
+        comp.PageDossier = { ...baseDossier, LookupError: null, AmbiguousMatchCount: 2 };
+        (comp as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+        expect(comp.CanCreateFromPage).toBe(false);
+        expect(comp.ContextualQuickActions.some((a) => a.Id === 'capture-candidate-to-mj')).toBe(false);
+
+        // 3. Lookup error -> creation MUST be suppressed in both hero and quick actions
+        comp.PageDossier = { ...baseDossier, LookupError: 'SQL timeout', AmbiguousMatchCount: 0 };
+        (comp as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+        expect(comp.CanCreateFromPage).toBe(false);
+        expect(comp.ContextualQuickActions.some((a) => a.Id === 'capture-candidate-to-mj')).toBe(false);
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 5 F-6: surfaces failed Stage 2 facet queries as Unavailable in VisibleDossierFacets, HeroSecondaryMetric, and AgentAppContext', async () => {
+        const liUrl = 'https://www.linkedin.com/in/henri-dubois';
+        const liSnap: BrowserPageStateSnapshot = {
+            Url: liUrl,
+            Title: 'Henri Dubois - Master Affineur | LinkedIn',
+            Hostname: 'www.linkedin.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'Henri Dubois',
+            OpenGraph: { 'og:title': 'Henri Dubois - Master Affineur | LinkedIn' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: { PrimaryHeading: 'Henri Dubois' },
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 66, active: true, windowId: 1, url: liUrl }]),
+                sendMessage: vi.fn(async () => liSnap),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const body = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName?: string }> };
+                };
+                const inputs = body.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName === 'MJ_BizApps_Common: People') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: TEST_RECORD_ID_A,
+                                                    DisplayName: 'Henri Dubois',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (inp.EntityName === 'Deals') {
+                                    return {
+                                        Success: false,
+                                        TotalRowCount: 0,
+                                        Results: [],
+                                        ErrorMessage: 'Permission denied on Deals',
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        comp.IsSignedIn = true;
+        comp.IsProviderReady = true;
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+        Reflect.set(comp, 'installedAppNames', ['BizApps']);
+
+        await comp.ScanActiveTab();
+        const dealsFacet = comp.VisibleDossierFacets.find((f) => f.Header === 'Deals');
+        expect(dealsFacet).toBeDefined();
+        expect(dealsFacet?.Badge).toBe('Unavailable');
+        expect(dealsFacet?.ErrorMessage).toContain('Permission denied');
+        expect(comp.HeroSecondaryMetric.Value).toBe('Unavailable');
+
+        const addCtx = comp.AgentAppContext?.AdditionalContext as Record<string, unknown>;
+        const matchedCtx = Object.entries(addCtx).find(([k]) => k.startsWith('Matched'))?.[1] as {
+            RelatedFacets?: Array<{ Header: string; Unavailable?: boolean; ErrorMessage?: string }>;
+        };
+        const dealsAgentFacet = matchedCtx?.RelatedFacets?.find((f) => f.Header === 'Deals');
+        expect(dealsAgentFacet?.Unavailable).toBe(true);
+        expect(dealsAgentFacet?.ErrorMessage).toContain('Permission denied');
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 5 F-7: propagates MatchConfidence to AgentAppContext and BuildProviderActionExecutionContext and instructs the agent to confirm name-only matches before writing', async () => {
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        comp.ActiveTabUrl = 'https://www.linkedin.com/in/john-smith-unlinked';
+        comp.ActiveHostLabel = 'www.linkedin.com';
+
+        // 1. Name-only match
+        comp.PageDossier = {
+            EntityType: 'MJ_BizApps_Common: People',
+            RuleName: 'LinkedIn Person Profile -> MJ_BizApps_Common: People',
+            TargetEntityName: 'MJ_BizApps_Common: People',
+            LookupFilter: "DisplayName = 'John Smith'",
+            SearchQuery: 'John Smith',
+            DisplayName: 'John Smith',
+            Subtitle: 'VP Sales',
+            BadgeText: 'LinkedIn',
+            MatchedInMJ: true,
+            MatchedRecordID: TEST_RECORD_ID_A,
+            MatchedEntityName: 'MJ_BizApps_Common: People',
+            MatchConfidence: 'name-only',
+            Fields: { DisplayName: 'John Smith' },
+            FieldEntries: [{ Key: 'DisplayName', Value: 'John Smith' }],
+            Facets: [],
+        };
+        (comp as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+
+        const addCtx = comp.AgentAppContext?.AdditionalContext as Record<string, unknown>;
+        const matchedKey = Object.keys(addCtx).find((k) => k.startsWith('Matched'))!;
+        const matchedPayload = addCtx[matchedKey] as {
+            MatchConfidence?: string;
+            RequiresConfirmationBeforeWrite?: boolean;
+        };
+        expect(matchedPayload.MatchConfidence).toBe('name-only');
+        expect(matchedPayload.RequiresConfirmationBeforeWrite).toBe(true);
+        expect(String(addCtx['SpecialAgentInstructions'] ?? '')).toMatch(
+            /name-only.*confirm.*before/i
+        );
+
+        const execCtx = comp.BuildProviderActionExecutionContext();
+        expect(execCtx.Match?.Anchor.MatchConfidence).toBe('name-only');
+
+        // 2. Identity match
+        comp.PageDossier = { ...comp.PageDossier, MatchConfidence: 'identity' };
+        (comp as unknown as { rebuildAgentAppContext: () => void }).rebuildAgentAppContext();
+        const addCtxIdentity = comp.AgentAppContext?.AdditionalContext as Record<string, unknown>;
+        const identityPayload = addCtxIdentity[matchedKey] as {
+            MatchConfidence?: string;
+            RequiresConfirmationBeforeWrite?: boolean;
+        };
+        expect(identityPayload.MatchConfidence).toBe('identity');
+        expect(identityPayload.RequiresConfirmationBeforeWrite).toBeUndefined();
+        expect(comp.BuildProviderActionExecutionContext().Match?.Anchor.MatchConfidence).toBe('identity');
+        comp.ngOnDestroy();
+    });
 });

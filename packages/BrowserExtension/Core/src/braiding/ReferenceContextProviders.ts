@@ -60,6 +60,64 @@ export const WEBMAIL_HOST_URL_PATTERNS: readonly string[] = [
 ];
 
 /**
+ * Multi-tenant shared social, code, hosting, and cloud workspace hosts that must never
+ * be treated as a single organization's website identity by {@link CompanyWebsiteOrgProvider}.
+ */
+export const MULTI_TENANT_SHARED_HOST_URL_PATTERNS: readonly string[] = [
+    // LinkedIn (all paths: /in/*, /company/*, /feed*, /jobs/*, etc.)
+    '*://*.linkedin.com/*',
+    '*://linkedin.com/*',
+    // Shared social & content publishing platforms
+    '*://*.facebook.com/*',
+    '*://facebook.com/*',
+    '*://*.instagram.com/*',
+    '*://instagram.com/*',
+    '*://*.x.com/*',
+    '*://x.com/*',
+    '*://*.twitter.com/*',
+    '*://twitter.com/*',
+    '*://*.youtube.com/*',
+    '*://youtube.com/*',
+    '*://*.reddit.com/*',
+    '*://reddit.com/*',
+    '*://*.tiktok.com/*',
+    '*://tiktok.com/*',
+    '*://*.medium.com/*',
+    '*://medium.com/*',
+    '*://*.substack.com/*',
+    '*://substack.com/*',
+    // Shared code, developer, hosting, and multi-tenant SaaS hosts
+    '*://*.github.com/*',
+    '*://github.com/*',
+    '*://*.github.io/*',
+    '*://*.gitlab.com/*',
+    '*://gitlab.com/*',
+    '*://*.bitbucket.org/*',
+    '*://bitbucket.org/*',
+    '*://*.google.com/*',
+    '*://google.com/*',
+    '*://*.notion.so/*',
+    '*://notion.so/*',
+    '*://*.notion.site/*',
+    '*://*.slack.com/*',
+    '*://slack.com/*',
+    '*://*.atlassian.net/*',
+    '*://*.vercel.app/*',
+    '*://*.netlify.app/*',
+    '*://*.herokuapp.com/*',
+    '*://*.pages.dev/*',
+    '*://*.appspot.com/*',
+    '*://*.azurewebsites.net/*',
+    '*://*.cloudfront.net/*',
+    '*://*.amazonaws.com/*',
+    '*://*.wixsite.com/*',
+    '*://*.wordpress.com/*',
+    '*://*.blogspot.com/*',
+    '*://*.squarespace.com/*',
+    '*://*.myshopify.com/*',
+];
+
+/**
  * Visibility mode for Unified Inbox v3 captures (`'private'` = Only Me, `'shared'` = Share With Team).
  */
 export type InboxCaptureVisibilityMode = 'private' | 'shared';
@@ -186,8 +244,11 @@ export class LinkedInPersonContextProvider extends BaseExtensionContextProvider 
         Snapshot: BrowserPageStateSnapshot;
         Match: BraidedEntityContextMatch | null;
     }): ExtensionQuickAction[] {
-        const entityName = context.Match?.Anchor.EntityName ?? 'MJ_BizApps_Common: People';
         const recordId = context.Match?.Anchor.RecordID;
+        if (!recordId) {
+            return [];
+        }
+        const entityName = context.Match?.Anchor.EntityName ?? 'MJ_BizApps_Common: People';
 
         return [
             {
@@ -198,8 +259,8 @@ export class LinkedInPersonContextProvider extends BaseExtensionContextProvider 
                 Execute: async (execCtx: ExtensionActionExecutionContext) => {
                     const targetId = execCtx.Match?.Anchor.RecordID ?? recordId;
                     const path = targetId
-                        ? `/entity/${encodeURIComponent(entityName)}/${encodeURIComponent(targetId)}?action=log-note`
-                        : `/entity/${encodeURIComponent(entityName)}?action=log-note`;
+                        ? `/resource/record/${encodeURIComponent(entityName)}/${encodeURIComponent(targetId)}?action=log-note`
+                        : `/resource/view/dynamic/${encodeURIComponent(entityName)}`;
                     await execCtx.OpenPortalUrl(path);
                 },
             },
@@ -238,7 +299,7 @@ export class LinkedInPersonContextProvider extends BaseExtensionContextProvider 
                     const targetId = execCtx.Match?.Anchor.RecordID ?? recordId;
                     const targetPath = targetId
                         ? `/resource/record/${encodeURIComponent(entityName)}/${encodeURIComponent(targetId)}`
-                        : `/resource/entity/${encodeURIComponent(entityName)}`;
+                        : `/resource/view/dynamic/${encodeURIComponent(entityName)}`;
                     await execCtx.OpenPortalUrl(targetPath);
                 },
             },
@@ -272,7 +333,7 @@ export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
                 Name: 'Company Website -> MJ_BizApps_Common: Organizations',
                 UrlPattern: '*://*/*',
                 ExcludeUrlPatterns: [
-                    ...LINKEDIN_PROFILE_URL_PATTERNS,
+                    ...MULTI_TENANT_SHARED_HOST_URL_PATTERNS,
                     ...WEBMAIL_HOST_URL_PATTERNS,
                 ],
                 Signals: [
@@ -283,6 +344,7 @@ export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
                 ],
                 TargetEntityName: 'MJ_BizApps_Common: Organizations',
                 LookupFilterTemplate: "WebsiteDomain = '{{HostnameRoot}}'",
+                RequireUniquePrimaryMatch: true,
                 FallbackLookupFilterTemplate:
                     "Website LIKE '%://{{HostnameRoot}}%' OR Website LIKE '%.{{HostnameRoot}}%' OR Website LIKE '{{HostnameRoot}}%'",
                 FallbackExactSignalMatch: {
@@ -340,23 +402,13 @@ export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
         Snapshot: BrowserPageStateSnapshot;
         Match: BraidedEntityContextMatch | null;
     }): ExtensionQuickAction[] {
-        const entityName = context.Match?.Anchor.EntityName ?? 'MJ_BizApps_Common: Organizations';
         const recordId = context.Match?.Anchor.RecordID;
+        if (!recordId) {
+            return [];
+        }
+        const entityName = context.Match?.Anchor.EntityName ?? 'MJ_BizApps_Common: Organizations';
 
         return [
-            {
-                ActionKey: 'update-details',
-                Label: 'Update Details',
-                Icon: 'fa-solid fa-arrows-rotate',
-                Tone: 'Primary',
-                Execute: async (execCtx: ExtensionActionExecutionContext) => {
-                    const targetId = execCtx.Match?.Anchor.RecordID ?? recordId;
-                    const path = targetId
-                        ? `/resource/record/${encodeURIComponent(entityName)}/${encodeURIComponent(targetId)}`
-                        : `/resource/entity/${encodeURIComponent(entityName)}`;
-                    await execCtx.OpenPortalUrl(path);
-                },
-            },
             {
                 ActionKey: 'attach-org',
                 Label: 'Attach',
@@ -379,7 +431,7 @@ export class CompanyWebsiteOrgProvider extends BaseExtensionContextProvider {
                     const targetId = execCtx.Match?.Anchor.RecordID ?? recordId;
                     const path = targetId
                         ? `/resource/record/${encodeURIComponent(entityName)}/${encodeURIComponent(targetId)}`
-                        : `/resource/entity/${encodeURIComponent(entityName)}`;
+                        : `/resource/view/dynamic/${encodeURIComponent(entityName)}`;
                     await execCtx.OpenPortalUrl(path);
                 },
             },

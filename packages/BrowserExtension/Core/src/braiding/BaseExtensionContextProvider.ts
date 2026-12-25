@@ -193,6 +193,20 @@ export interface ExtensionContextProviderDescriptor {
 }
 
 /**
+ * Options controlling how {@link ExtensionContextProviderRegistry.GetActiveProviders} and
+ * {@link ExtensionContextProviderRegistry.BuildMergedBraidingConfig} match `enabledKeys`.
+ */
+export interface ActiveContextProviderFilterOptions {
+    /**
+     * When `true`, matches providers strictly by exact normalized `ProviderKey` without
+     * `OpenAppSlug` matching or {@link CONTEXT_PROVIDER_KEY_ALIASES} expansion.
+     * Use for resolved runtime user toggles; leave `false` (default) for brand allowlist
+     * (`BrandProfile.EnabledContextProviders`) resolution.
+     */
+    ExactProviderKeys?: boolean;
+}
+
+/**
  * Merged braiding configuration produced by {@link ExtensionContextProviderRegistry.BuildMergedBraidingConfig}
  * for direct consumption by {@link BrowserContextEngine}.
  */
@@ -469,12 +483,29 @@ export class ExtensionContextProviderRegistry extends BaseSingleton<ExtensionCon
     /**
      * Returns active {@link BaseExtensionContextProvider} instances filtered by `enabledKeys`.
      * - When `enabledKeys` is omitted (`undefined`), returns all providers where `EnabledByDefault === true`.
-     * - When `enabledKeys` is provided, returns providers whose `ProviderKey` or `OpenAppSlug` is listed.
+     * - When `options?.ExactProviderKeys === true`, matches strictly by exact normalized `ProviderKey`
+     *   (no `OpenAppSlug` matching and no {@link CONTEXT_PROVIDER_KEY_ALIASES} expansion) so runtime
+     *   Connected Apps user toggles reliably disable individual providers.
+     * - Otherwise (default brand-allowlist mode), expands aliases via {@link ResolveContextProviderAllowlistKeys}
+     *   and matches either `ProviderKey` or `OpenAppSlug`.
      */
-    public GetActiveProviders(enabledKeys?: readonly string[]): BaseExtensionContextProvider[] {
+    public GetActiveProviders(
+        enabledKeys?: readonly string[],
+        options?: ActiveContextProviderFilterOptions
+    ): BaseExtensionContextProvider[] {
         const allProviders = this.DiscoverRegisteredProviders();
         if (enabledKeys === undefined) {
             return allProviders.filter((p) => p.EnabledByDefault);
+        }
+        if (options?.ExactProviderKeys) {
+            const exactSet = new Set<string>();
+            for (const key of enabledKeys) {
+                const normalized = key.trim().toLowerCase();
+                if (normalized) {
+                    exactSet.add(normalized);
+                }
+            }
+            return allProviders.filter((p) => exactSet.has(p.ProviderKey.trim().toLowerCase()));
         }
         const allowSet = ResolveContextProviderAllowlistKeys(enabledKeys);
         return allProviders.filter(
@@ -489,9 +520,10 @@ export class ExtensionContextProviderRegistry extends BaseSingleton<ExtensionCon
      * map across all active providers for consumption by {@link BrowserContextEngine}.
      */
     public BuildMergedBraidingConfig(
-        enabledKeys?: readonly string[]
+        enabledKeys?: readonly string[],
+        options?: ActiveContextProviderFilterOptions
     ): MergedExtensionBraidingConfig {
-        const activeProviders = this.GetActiveProviders(enabledKeys);
+        const activeProviders = this.GetActiveProviders(enabledKeys, options);
         const contextRules: BrowserContextRuleSpec[] = [];
         const entityFacets: BrowserEntityFacetSpec[] = [];
         const playbooks: BrowserPlaybookDefinition[] = [];

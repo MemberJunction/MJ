@@ -1099,4 +1099,88 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
             }
         }
     );
+
+    it.skipIf(!hasPlaywrightChromium)(
+        'Cycle 5 F-4 & F-8: permission select equals SupportPermissionLevel on first render and company website hero renders exactly one primary CTA',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs4-f4-f8-dom-'));
+            const builder = new ExtensionBrandBuilder();
+            const res = builder.BuildFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+                TargetBrowsers: ['chrome'],
+                OutputRootDir: outDir,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(res.PrimaryResult.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage({ viewport: { width: 420, height: 840 } });
+                const pageErrors: string[] = [];
+                const consoleErrors: string[] = [];
+                page.on('pageerror', (err) => pageErrors.push(err.message));
+                page.on('console', (msg) => {
+                    if (msg.type() === 'error') {
+                        consoleErrors.push(msg.text());
+                    }
+                });
+                await page.addInitScript(() => {
+                    const w = window as MockTestWindow;
+                    w.chrome = {
+                        storage: {
+                            local: { get: (_k: string[], cb: (v: object) => void) => cb({}), set: () => {}, remove: () => {} },
+                            onChanged: { addListener: () => {} },
+                        },
+                        tabs: {
+                            query: async () => [
+                                { id: 1, active: true, url: 'https://fromageriesaintclair.fr/' },
+                            ],
+                            sendMessage: async () => ({
+                                Url: 'https://fromageriesaintclair.fr/',
+                                Title: 'Fromagerie Saint-Clair',
+                                Hostname: 'fromageriesaintclair.fr',
+                                ViewportWidth: 1280,
+                                ViewportHeight: 800,
+                                InteractiveElements: [],
+                                VisibleTextExcerpt: 'Fromagerie Saint-Clair artisan dairy',
+                                OpenGraph: { 'og:site_name': 'Fromagerie Saint-Clair' },
+                                SchemaOrgEntities: [],
+                                MetaTags: {},
+                                CapturedSignals: {},
+                                IsAuthOrMfaScreen: false,
+                                ActiveBackend: 'content-script',
+                                CapturedAtIso: new Date().toISOString(),
+                            }),
+                            onActivated: { addListener: () => {} },
+                            onUpdated: { addListener: () => {} },
+                        },
+                        runtime: { getURL: (p: string) => `chrome-extension://test/${p}`, onMessage: { addListener: () => {} } },
+                    };
+                });
+
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'networkidle' });
+                await page.waitForSelector('.mj-hero-card', { timeout: 10000 });
+
+                // F-4: Hero card on a company website MUST have exactly ONE primary CTA (Log Note)
+                const heroPrimaryCount = await page.locator('.mj-hero-card .mj-ext-btn-primary').count();
+                expect(heroPrimaryCount).toBe(1);
+                const heroPrimaryText = (
+                    await page.locator('.mj-hero-card .mj-ext-btn-primary').first().textContent()
+                )?.trim();
+                expect(heroPrimaryText).toBe('Log Note');
+
+                // F-8: Open Connected Apps drawer and verify #mj-select-support-permission matches default SupportPermissionLevel ('ActSupervised'), NOT 'Disabled'
+                await page.click('#mj-btn-toggle-settings');
+                await page.waitForSelector('#mj-select-support-permission', { timeout: 5000 });
+                const permSelectValue = await page.locator('#mj-select-support-permission').inputValue();
+                expect(permSelectValue).toBe('ActSupervised');
+
+                expect(pageErrors).toEqual([]);
+                expect(consoleErrors).toEqual([]);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
 });

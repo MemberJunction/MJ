@@ -796,9 +796,9 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
             [value]="ExposureMode"
             (change)="OnExposureChange($event)"
           >
-            <option value="state" [disabled]="IsExposureOptionRestricted('state')">Read this page</option>
-            <option value="pixels" [disabled]="IsExposureOptionRestricted('pixels')">See &amp; read this page</option>
-            <option value="none">Paused (don't read)</option>
+            <option value="state" [selected]="ExposureMode === 'state'" [disabled]="IsExposureOptionRestricted('state')">Read this page</option>
+            <option value="pixels" [selected]="ExposureMode === 'pixels'" [disabled]="IsExposureOptionRestricted('pixels')">See &amp; read this page</option>
+            <option value="none" [selected]="ExposureMode === 'none'">Paused (don't read)</option>
           </select>
         </div>
         <div class="mj-permission-row">
@@ -811,7 +811,11 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
             (change)="OnSupportPermissionChange($event)"
           >
             @for (tier of SupportPermissionOptions; track tier.Value) {
-              <option [value]="tier.Value" [disabled]="IsSupportPermissionOptionRestricted(tier.Value)">
+              <option
+                [value]="tier.Value"
+                [selected]="tier.Value === SupportPermissionLevel"
+                [disabled]="IsSupportPermissionOptionRestricted(tier.Value)"
+              >
                 {{ tier.Label }}
               </option>
             }
@@ -881,10 +885,10 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
               [value]="ControlBackendMode"
               (change)="OnBackendModeChange($event)"
             >
-              <option value="content-script">Standard (In-Page)</option>
-              <option value="auto" [disabled]="!AllowDebuggerCDP">Automatic</option>
+              <option value="content-script" [selected]="ControlBackendMode === 'content-script'">Standard (In-Page)</option>
+              <option value="auto" [selected]="ControlBackendMode === 'auto'" [disabled]="!AllowDebuggerCDP">Automatic</option>
               @if (BrandProfile.IncludeDebuggerPermission && AllowDebuggerCDP) {
-                <option value="debugger-cdp">Deep Browser Control (CDP)</option>
+                <option value="debugger-cdp" [selected]="ControlBackendMode === 'debugger-cdp'">Deep Browser Control (CDP)</option>
               }
             </select>
           </div>
@@ -1159,12 +1163,13 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                   }
                 }
 
-                @if (PageDossier && !PageDossier.MatchedInMJ && !PageDossier.LookupError && IsSignedIn) {
+                @if (CanCreateFromPage && IsSignedIn) {
                   <div class="mj-top-gap">
                     <button
+                      id="mj-btn-create-in-platform"
                       type="button"
                       class="mj-ext-btn mj-ext-btn-compact"
-                      (click)="OnCaptureCandidateToMj(PageDossier)"
+                      (click)="OnCaptureCandidateToMj(PageDossier!)"
                     >
                       <i class="fa-solid fa-plus" aria-hidden="true"></i>
                       <span>Create in {{ PlatformDisplayName }}</span>
@@ -1177,26 +1182,42 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
               <div class="mj-disclosure-stack">
                 @if (VisibleDossierFacets.length > 0) {
                   @for (facet of VisibleDossierFacets; track facet.Header) {
-                    <details class="mj-sp-disclosure" [attr.data-disclosure-facet]="facet.Header">
+                    <details
+                      class="mj-sp-disclosure"
+                      [attr.data-disclosure-facet]="facet.Header"
+                      [attr.data-facet-unavailable]="facet.ErrorMessage ? 'true' : null"
+                    >
                       <summary>
                         <span class="mj-disc-title">
                           <span>{{ facet.Header }}</span>
-                          <span class="mj-disc-count">({{ facet.Items.length }})</span>
+                          @if (facet.ErrorMessage) {
+                            <span class="mj-disc-count">(Unavailable)</span>
+                          } @else {
+                            <span class="mj-disc-count">({{ facet.Items.length }})</span>
+                          }
                           @if (UnderTheHoodEnabled) {
                             <span class="mj-disc-slug">{{ facet.OpenAppSlug || facet.App }}</span>
                           }
                         </span>
-                        <span class="mj-disc-preview">{{ facet.Badge || (facet.Items[0]?.Title ?? '') }}</span>
+                        <span class="mj-disc-preview">
+                          {{ facet.ErrorMessage ? 'Temporarily unavailable' : (facet.Badge || (facet.Items[0]?.Title ?? '')) }}
+                        </span>
                       </summary>
                       <div class="mj-disc-body">
-                        @for (item of facet.Items; track item.RecordID) {
-                          <div class="mj-facet-item">
-                            <div class="mj-facet-item-main">
-                              <div class="mj-facet-item-title">{{ item.Title }}</div>
-                              <div class="mj-facet-item-sub">{{ item.Subtitle }}</div>
+                        @if (facet.ErrorMessage) {
+                          <p class="mj-card-body-copy" role="status">
+                            Unavailable right now — could not load {{ facet.Header }}.
+                          </p>
+                        } @else {
+                          @for (item of facet.Items; track item.RecordID) {
+                            <div class="mj-facet-item">
+                              <div class="mj-facet-item-main">
+                                <div class="mj-facet-item-title">{{ item.Title }}</div>
+                                <div class="mj-facet-item-sub">{{ item.Subtitle }}</div>
+                              </div>
+                              <span class="mj-badge mj-badge-success">{{ item.Badge }}</span>
                             </div>
-                            <span class="mj-badge mj-badge-success">{{ item.Badge }}</span>
-                          </div>
+                          }
                         }
                       </div>
                     </details>
@@ -3549,6 +3570,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return Boolean(this.IsSignedIn && this.IsProviderReady && this.CurrentUser && this.GraphQLProvider);
   }
 
+  /**
+   * True only when the current page dossier is definitively unmatched (no existing match,
+   * no lookup failure, and no ambiguous multi-record collision), making record creation safe.
+   */
+  public get CanCreateFromPage(): boolean {
+    return Boolean(
+      this.PageDossier &&
+      !this.PageDossier.MatchedInMJ &&
+      !this.PageDossier.LookupError &&
+      (this.PageDossier.AmbiguousMatchCount ?? 0) <= 1
+    );
+  }
+
   public get CurrentRecordKey(): string | null {
     if (!this.PageDossier?.MatchedInMJ || !this.PageDossier.MatchedRecordID) {
       return null;
@@ -3597,11 +3631,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public get HeroSecondaryMetric(): { Label: string; Value: string; Sub: string } {
     const visibleFacets = this.VisibleDossierFacets;
     if (visibleFacets.length > 0) {
-      const totalItems = visibleFacets.reduce((sum, f) => sum + f.Items.length, 0);
+      const availableFacets = visibleFacets.filter((f) => !f.ErrorMessage);
+      const unavailableCount = visibleFacets.length - availableFacets.length;
+      if (availableFacets.length === 0) {
+        return {
+          Label: 'Related Items',
+          Value: 'Unavailable',
+          Sub: `${unavailableCount} view${unavailableCount === 1 ? '' : 's'} unavailable`,
+        };
+      }
+      const totalItems = availableFacets.reduce((sum, f) => sum + f.Items.length, 0);
       return {
         Label: 'Related Items',
         Value: `${totalItems}`,
-        Sub: `${visibleFacets.length} connected views`,
+        Sub:
+          unavailableCount > 0
+            ? `${availableFacets.length} loaded · ${unavailableCount} unavailable`
+            : `${availableFacets.length} connected views`,
       };
     }
     return {
@@ -5980,6 +6026,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         : enabledKeys;
     BrowserContextEngine.Instance.ConfigureFromProviders({
       EnabledProviderKeys: effectiveEnabledKeys,
+      ExactProviderKeys: true,
       AdditionalContextRules: dynamicRules,
     });
   }
@@ -6198,6 +6245,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         RecordDisplayName: this.PageDossier.DisplayName,
         RecordFields: { ...this.PageDossier.Fields },
         ExtractedPageSignals: { ...this.PageDossier.Fields },
+        MatchConfidence: this.PageDossier.MatchConfidence ?? 'identity',
       },
       Facets: [],
       FieldDiffs: [],
@@ -9924,6 +9972,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const sanitizedSnapUrl = snap?.Url ? this.sanitizeUrlForPrivacy(snap.Url) : '';
     const sanitizedActiveUrl = this.sanitizeUrlForPrivacy(this.ActiveTabUrl);
 
+    const matchConfidence = dossier?.MatchedInMJ ? (dossier.MatchConfidence ?? 'identity') : undefined;
+    const effectiveDynamicInstructions =
+      !perceptionSuppressed && matchConfidence === 'name-only'
+        ? [
+            ...this.dynamicAgentPromptInstructions,
+            `IMPORTANT: The record in ${matchedRecordContextKey} was matched by display name only (MatchConfidence: "name-only"), not a unique identifier. Confirm with the user that this is the right record before updating, linking, or writing any data.`,
+          ]
+        : this.dynamicAgentPromptInstructions;
+
     const basePromptInstructions = RenderSidePanelBasePromptInstructions(
       {
         PerceptionSuppressed: perceptionSuppressed,
@@ -9931,7 +9988,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         BrandName: this.BrandProfile.BrandName,
         MatchedRecordContextKey: matchedRecordContextKey,
         DisabledByPolicy: this.SupportPermissionLevel === 'Disabled' || this.SupportPermissionCeiling === 'Disabled',
-        DynamicInstructions: this.dynamicAgentPromptInstructions,
+        DynamicInstructions: effectiveDynamicInstructions,
       },
       this.instructionTemplateOverrides
     );
@@ -9977,10 +10034,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             EntityName: dossier.MatchedEntityName,
             RecordID: dossier.MatchedRecordID,
             DisplayName: dossier.DisplayName,
+            MatchConfidence: matchConfidence ?? 'identity',
+            ...(matchConfidence === 'name-only'
+              ? {
+                  RequiresConfirmationBeforeWrite: true,
+                  ConfirmationGuidance:
+                    'Matched by display name only. Confirm with the user that this is the right record before writing or linking.',
+                }
+              : {}),
             RelatedFacets: visibleFacets.map((f) => ({
               App: f.App,
               Header: f.Header,
               Badge: f.Badge,
+              ...(f.ErrorMessage ? { Unavailable: true, ErrorMessage: f.ErrorMessage } : {}),
               Items: f.Items.slice(0, 5).map((item) => ({
                 RecordID: item.RecordID,
                 Title: item.Title,
@@ -10135,7 +10201,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         IconClass: 'fa-solid fa-arrow-up-right-from-square',
         Kind: 'open-in-explorer',
       });
-    } else if (this.PageDossier) {
+    } else if (this.CanCreateFromPage && this.PageDossier) {
       const capturePrompt =
         this.RunPrivacyMode === 'EphemeralPayload'
           ? `Create or enrich a ${this.PageDossier.TargetEntityName} record in ${this.PlatformDisplayName} for "${this.PageDossier.DisplayName}" using the ephemeral live page context fields (${this.PageDossier.FieldEntries.map((e) => e.Key).join(', ') || 'active tab metadata'}) without persisting raw DOM text.`
@@ -12510,16 +12576,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
         const facetGroups: LiveBraidedFacetGroup[] = [];
         for (const facetRes of primary.Facets) {
-          if (facetRes.Items.length === 0) {
+          if (facetRes.Items.length === 0 && !facetRes.ErrorMessage) {
             continue;
           }
           const friendlyFacetSub = this.GetFriendlyEntityLabel(facetRes.EntityName);
           const group: LiveBraidedFacetGroup = {
             App: facetRes.OpenAppSlug || `${this.PlatformDisplayName} App`,
             Header: facetRes.HeaderTitle,
-            Badge: `${facetRes.TotalCount} in ${this.PlatformDisplayName}`,
+            Badge: facetRes.ErrorMessage
+              ? 'Unavailable'
+              : `${facetRes.TotalCount} in ${this.PlatformDisplayName}`,
             ProviderKey: facetRes.ProviderKey,
             OpenAppSlug: facetRes.OpenAppSlug,
+            ErrorMessage: facetRes.ErrorMessage,
             Items: facetRes.Items.map((item) => ({
               RecordID: item.RecordID,
               EntityName: facetRes.EntityName,
@@ -12705,11 +12774,25 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const facetGroups: LiveBraidedFacetGroup[] = [];
     stage2Res.forEach((rv, idx) => {
       const spec = matchingFacets[idx];
-      if (rv?.Success && rv.Results.length > 0) {
-        const facetEntity = spec.Query?.EntityName || spec.FacetEntityName || spec.RelatedEntityName || 'Records';
+      const facetEntity = spec.Query?.EntityName || spec.FacetEntityName || spec.RelatedEntityName || 'Records';
+      const header = spec.HeaderLabel || spec.Title || facetEntity;
+      if (!rv || !rv.Success) {
+        const failedGroup: LiveBraidedFacetGroup = {
+          App: spec.ApplicationName || spec.SourceApp || `${this.PlatformDisplayName} App`,
+          Header: header,
+          Badge: 'Unavailable',
+          ErrorMessage: rv?.ErrorMessage || `Unable to load "${header}".`,
+          Items: [],
+        };
+        if (this.isFacetEnabledByConnectedApps(failedGroup)) {
+          facetGroups.push(failedGroup);
+        }
+        return;
+      }
+      if (rv.Results.length > 0) {
         const group: LiveBraidedFacetGroup = {
           App: spec.ApplicationName || spec.SourceApp || `${this.PlatformDisplayName} App`,
-          Header: spec.HeaderLabel || spec.Title || facetEntity,
+          Header: header,
           Badge: `${rv.TotalRowCount} in ${this.PlatformDisplayName}`,
           Items: rv.Results.map((row) => ({
             RecordID: String(row['ID'] ?? ''),

@@ -161,12 +161,20 @@ export interface ApplyPageEntityDiffsEvent {
                                 @if (match.Facets.length > 0) {
                                     <div class="mj-facets-grid">
                                         @for (facet of match.Facets; track facet.HeaderTitle) {
-                                            <details [attr.open]="ExpandFacetsByDefault ? '' : null" class="mj-facet-card">
+                                            <details [attr.open]="ExpandFacetsByDefault ? '' : null" class="mj-facet-card" [class.mj-facet-card-unavailable]="facet.ErrorMessage">
                                                 <summary class="mj-facet-header">
                                                     <span class="mj-facet-title">{{ facet.HeaderTitle }}</span>
-                                                    <span class="mj-facet-badge">{{ facet.TotalCount }}</span>
+                                                    @if (facet.ErrorMessage) {
+                                                        <span class="mj-facet-badge mj-facet-badge-unavailable">Unavailable</span>
+                                                    } @else {
+                                                        <span class="mj-facet-badge">{{ facet.TotalCount }}</span>
+                                                    }
                                                 </summary>
-                                                @if (facet.Items.length > 0) {
+                                                @if (facet.ErrorMessage) {
+                                                    <p class="mj-facet-unavailable" role="status">
+                                                        Unavailable: {{ facet.ErrorMessage }}
+                                                    </p>
+                                                } @else if (facet.Items.length > 0) {
                                                     <ul class="mj-facet-rows">
                                                         @for (item of facet.Items; track item.RecordID) {
                                                             <li class="mj-facet-row">
@@ -412,6 +420,14 @@ export interface ApplyPageEntityDiffsEvent {
                 border-radius: var(--mj-radius-full, 9999px);
                 background: var(--mj-bg-surface-sunken, var(--mj-bg-surface));
                 color: var(--mj-brand-primary);
+            }
+            .mj-facet-badge-unavailable {
+                color: var(--mj-status-warning);
+            }
+            .mj-facet-unavailable {
+                margin: 0;
+                font-size: var(--mj-text-xs, 12px);
+                color: var(--mj-status-warning);
             }
             .mj-facet-rows {
                 list-style: none;

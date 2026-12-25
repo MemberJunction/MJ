@@ -631,6 +631,8 @@ export interface BraidedEntityFacetResult {
     OpenAppSlug?: string;
     TotalCount: number;
     Items: BraidedEntityFacetItem[];
+    /** Populated when the Stage 2 facet view query failed (`Success === false`), distinguishing unavailable facets from confirmed zero rows. */
+    ErrorMessage?: string;
 }
 
 /**

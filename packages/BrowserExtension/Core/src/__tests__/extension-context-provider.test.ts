@@ -995,11 +995,11 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(nameOnlyPayload.Matches[0].Anchor.MatchConfidence).toBe('name-only');
     });
 
-    it('Cycle 3 F-4: CompanyWebsiteOrgProvider runs exact WebsiteDomain primary lookup and rejects substring collisions like netflix.com/fedex.com/dropbox.com on x.com', async () => {
+    it('Cycle 3 F-4: CompanyWebsiteOrgProvider runs exact WebsiteDomain primary lookup and rejects substring collisions like dropbox.com/sandbox.com/inbox.com on box.com', async () => {
         const filtersObserved: string[] = [];
         const engine = BrowserContextEngine.Instance;
 
-        // 1. Exact WebsiteDomain primary lookup matches x.com directly without running fallback
+        // 1. Exact WebsiteDomain primary lookup matches box.com directly without running fallback
         engine.ConfigureFromProviders({
             EnabledProviderKeys: ['company-website-org'],
             ViewRunner: {
@@ -1014,10 +1014,10 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
                                 TotalRowCount: 1,
                                 Results: [
                                     {
-                                        ID: 'org-x-exact',
-                                        Name: 'X Corp',
-                                        WebsiteDomain: 'x.com',
-                                        Website: 'https://x.com',
+                                        ID: 'org-box-exact',
+                                        Name: 'Box Inc',
+                                        WebsiteDomain: 'box.com',
+                                        Website: 'https://box.com',
                                     },
                                 ],
                             };
@@ -1029,14 +1029,14 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         });
         const exactPayload = await engine.ResolveBraidedContext(
             createPageSnapshot({
-                Url: 'https://x.com/home',
-                Hostname: 'x.com',
-                Title: 'X',
-                OpenGraph: { 'og:site_name': 'X' },
+                Url: 'https://box.com/home',
+                Hostname: 'box.com',
+                Title: 'Box',
+                OpenGraph: { 'og:site_name': 'Box' },
             })
         );
-        expect(filtersObserved[0]).toBe("WebsiteDomain = 'x.com'");
-        expect(exactPayload.Matches.map((m) => m.Anchor.RecordID)).toEqual(['org-x-exact']);
+        expect(filtersObserved[0]).toBe("WebsiteDomain = 'box.com'");
+        expect(exactPayload.Matches.map((m) => m.Anchor.RecordID)).toEqual(['org-box-exact']);
 
         // 2. When WebsiteDomain returns 0 rows, fallback anchors host boundaries AND post-filters registrable domain
         filtersObserved.length = 0;
@@ -1054,17 +1054,17 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
                         return params.map(() => ({ Success: true, TotalRowCount: 0, Results: [] }));
                     }
                     if (callIdx === 2) {
-                        // Fallback query: even if DB returned substring-colliding domains alongside x.com,
-                        // post-filtering by registrable domain MUST reject netflix.com, fedex.com, dropbox.com, x.company.org
+                        // Fallback query: even if DB returned substring-colliding domains alongside box.com,
+                        // post-filtering by registrable domain MUST reject dropbox.com, sandbox.com, inbox.com, box.company.org
                         return params.map(() => ({
                             Success: true,
                             TotalRowCount: 5,
                             Results: [
-                                { ID: 'org-netflix', Name: 'Netflix', Website: 'https://www.netflix.com' },
-                                { ID: 'org-fedex', Name: 'FedEx', Website: 'https://www.fedex.com' },
-                                { ID: 'org-dropbox', Name: 'Dropbox', Website: 'https://dropbox.com' },
-                                { ID: 'org-xcompany', Name: 'X Company', Website: 'https://x.company.org' },
-                                { ID: 'org-x-fallback', Name: 'X Corp', Website: 'https://www.x.com/about' },
+                                { ID: 'org-dropbox', Name: 'Dropbox', Website: 'https://www.dropbox.com' },
+                                { ID: 'org-sandbox', Name: 'Sandbox', Website: 'https://www.sandbox.com' },
+                                { ID: 'org-inbox', Name: 'Inbox', Website: 'https://inbox.com' },
+                                { ID: 'org-boxcompany', Name: 'Box Company', Website: 'https://box.company.org' },
+                                { ID: 'org-box-fallback', Name: 'Box Inc', Website: 'https://www.box.com/about' },
                             ],
                         }));
                     }
@@ -1074,16 +1074,16 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         });
         const fallbackPayload = await engine.ResolveBraidedContext(
             createPageSnapshot({
-                Url: 'https://x.com/',
-                Hostname: 'x.com',
-                Title: 'X',
-                OpenGraph: { 'og:site_name': 'X' },
+                Url: 'https://box.com/',
+                Hostname: 'box.com',
+                Title: 'Box',
+                OpenGraph: { 'og:site_name': 'Box' },
             })
         );
-        expect(filtersObserved[0]).toBe("WebsiteDomain = 'x.com'");
-        expect(filtersObserved[1]).toContain("Website LIKE '%://x.com%'");
-        expect(filtersObserved[1]).not.toContain("Website LIKE '%x.com%'");
-        expect(fallbackPayload.Matches.map((m) => m.Anchor.RecordID)).toEqual(['org-x-fallback']);
+        expect(filtersObserved[0]).toBe("WebsiteDomain = 'box.com'");
+        expect(filtersObserved[1]).toContain("Website LIKE '%://box.com%'");
+        expect(filtersObserved[1]).not.toContain("Website LIKE '%box.com%'");
+        expect(fallbackPayload.Matches.map((m) => m.Anchor.RecordID)).toEqual(['org-box-fallback']);
     });
 
     it('Cycle 3 F-5: records LookupError and suppresses UnmatchedCandidate when People succeeds with 0 rows and Contact Methods fails', async () => {
@@ -1154,5 +1154,434 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         const mangled = new MangledProvider2();
         mangled.SetRegisteredDriverClassName('CanonicalRegisteredDriver');
         expect(mangled.GetDescriptor().DriverClassName).toBe('CanonicalRegisteredDriver');
+    });
+
+    it('Cycle 5 F-1: excludes all linkedin.com paths and multi-tenant hosts from CompanyWebsiteOrgProvider and surfaces duplicate-domain organizations as AmbiguousCandidates in primary and fallback passes', async () => {
+        const orgProvider = new CompanyWebsiteOrgProvider();
+        expect(orgProvider.GetContextRules()[0].RequireUniquePrimaryMatch).toBe(true);
+
+        // Multi-tenant hosts MUST be excluded
+        expect(orgProvider.MatchesUrl('https://www.linkedin.com/company/acme')).toBe(false);
+        expect(orgProvider.MatchesUrl('https://www.linkedin.com/feed/')).toBe(false);
+        expect(orgProvider.MatchesUrl('https://linkedin.com/jobs/view/123')).toBe(false);
+        expect(orgProvider.MatchesUrl('https://github.com/MemberJunction/MJ')).toBe(false);
+        expect(orgProvider.MatchesUrl('https://x.com/memberjunction')).toBe(false);
+        expect(orgProvider.MatchesUrl('https://preview.vercel.app/home')).toBe(false);
+        expect(orgProvider.MatchesUrl('https://fromageriesaintclair.fr/about')).toBe(true);
+
+        const queriedEntities: string[] = [];
+        const engine = BrowserContextEngine.Instance;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person', 'company-website-org'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    for (const p of params) {
+                        queriedEntities.push(p.EntityName ?? '');
+                    }
+                    return params.map(() => ({
+                        Success: true,
+                        TotalRowCount: 1,
+                        Results: [
+                            {
+                                ID: 'org-linkedin-corp',
+                                Name: 'LinkedIn Corporation',
+                                WebsiteDomain: 'linkedin.com',
+                                Website: 'https://www.linkedin.com',
+                            },
+                        ],
+                    }));
+                },
+            },
+        });
+
+        // 1. linkedin.com/company/* and linkedin.com/feed MUST NOT bind an unrelated org
+        const liCompany = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/company/acme-corp/',
+                Hostname: 'www.linkedin.com',
+                Title: 'Acme Corp | LinkedIn',
+            })
+        );
+        expect(liCompany.Matches).toEqual([]);
+        expect(queriedEntities).toEqual([]);
+
+        const liFeed = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/feed/',
+                Hostname: 'www.linkedin.com',
+                Title: 'Feed | LinkedIn',
+            })
+        );
+        expect(liFeed.Matches).toEqual([]);
+        expect(queriedEntities).toEqual([]);
+
+        // 2. Two organizations sharing one domain in the PRIMARY WebsiteDomain pass -> AmbiguousCandidates
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['company-website-org'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map(() => ({
+                        Success: true,
+                        TotalRowCount: 2,
+                        Results: [
+                            { ID: 'org-dup-1', Name: 'Acme US', WebsiteDomain: 'acme.example.com' },
+                            { ID: 'org-dup-2', Name: 'Acme EMEA', WebsiteDomain: 'acme.example.com' },
+                        ],
+                    })),
+            },
+        });
+        const dupPrimary = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://acme.example.com/about',
+                Hostname: 'acme.example.com',
+                Title: 'Acme',
+            })
+        );
+        expect(dupPrimary.Matches).toEqual([]);
+        expect(dupPrimary.UnmatchedCandidates).toEqual([]);
+        expect(dupPrimary.AmbiguousCandidates?.length).toBe(1);
+        expect(dupPrimary.AmbiguousCandidates?.[0].CandidateCount).toBe(2);
+        expect(dupPrimary.AmbiguousCandidates?.[0].CandidateDisplayNames).toEqual([
+            'Acme US',
+            'Acme EMEA',
+        ]);
+
+        // 3. Two organizations sharing one domain in the FALLBACK Website pass -> AmbiguousCandidates
+        let pass = 0;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['company-website-org'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    pass += 1;
+                    if (pass === 1) {
+                        return params.map(() => ({ Success: true, TotalRowCount: 0, Results: [] }));
+                    }
+                    return params.map(() => ({
+                        Success: true,
+                        TotalRowCount: 2,
+                        Results: [
+                            { ID: 'org-fb-1', Name: 'Acme West', Website: 'https://acme.example.com' },
+                            { ID: 'org-fb-2', Name: 'Acme East', Website: 'https://www.acme.example.com/team' },
+                        ],
+                    }));
+                },
+            },
+        });
+        const dupFallback = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.acme.example.com/',
+                Hostname: 'www.acme.example.com',
+                Title: 'Acme',
+            })
+        );
+        expect(dupFallback.Matches).toEqual([]);
+        expect(dupFallback.UnmatchedCandidates).toEqual([]);
+        expect(dupFallback.AmbiguousCandidates?.length).toBe(1);
+        expect(dupFallback.AmbiguousCandidates?.[0].CandidateCount).toBe(2);
+    });
+
+    it('Cycle 5 F-2: separates exact ProviderKey filtering from brand-allowlist slug and alias expansion', () => {
+        class SharedSlugProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'custom-sales-helper';
+            public readonly OpenAppSlug = 'bizapps-sales';
+            public readonly FriendlyName = 'Custom Sales Helper';
+            public readonly FriendlyDescription = 'Shares built-in bizapps-sales slug';
+            public readonly DisplayName = 'Custom Sales Helper';
+            public readonly Priority = 41;
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [];
+            }
+        }
+
+        class AliasKeyProvider extends BaseExtensionContextProvider {
+            public readonly ProviderKey = 'crm';
+            public readonly OpenAppSlug = 'custom-crm';
+            public readonly FriendlyName = 'Custom CRM';
+            public readonly FriendlyDescription = 'ProviderKey equals built-in alias crm';
+            public readonly DisplayName = 'Custom CRM';
+            public readonly Priority = 42;
+            public override GetContextRules(): BrowserContextRuleSpec[] {
+                return [];
+            }
+        }
+
+        const registry = ExtensionContextProviderRegistry.Instance;
+        registry.RegisterProvider(new SharedSlugProvider());
+        registry.RegisterProvider(new AliasKeyProvider());
+
+        // ExactProviderKeys: true MUST NOT expand slug 'bizapps-sales' to 'custom-sales-helper'
+        const exactBuiltInSales = registry.BuildMergedBraidingConfig(['bizapps-sales'], {
+            ExactProviderKeys: true,
+        });
+        expect(exactBuiltInSales.Providers.map((p) => p.ProviderKey)).toEqual(['bizapps-sales']);
+
+        // ExactProviderKeys: true MUST NOT expand alias key 'crm' to 'bizapps-sales'
+        const exactAliasKey = registry.BuildMergedBraidingConfig(['crm'], {
+            ExactProviderKeys: true,
+        });
+        expect(exactAliasKey.Providers.map((p) => p.ProviderKey)).toEqual(['crm']);
+
+        // Brand-allowlist default mode (ExactProviderKeys omitted) keeps alias & slug expansion
+        const allowlistExpanded = registry.BuildMergedBraidingConfig(['crm']);
+        expect(allowlistExpanded.Providers.map((p) => p.ProviderKey)).toContain('crm');
+        expect(allowlistExpanded.Providers.map((p) => p.ProviderKey)).toContain('bizapps-sales');
+        expect(allowlistExpanded.Providers.map((p) => p.ProviderKey)).toContain('custom-sales-helper');
+
+        // BrowserContextEngine.ConfigureFromProviders honors ExactProviderKeys: true
+        const engine = BrowserContextEngine.Instance;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['crm'],
+            ExactProviderKeys: true,
+        });
+        expect(engine.GetActiveContextProviders().map((p) => p.ProviderKey)).toEqual(['crm']);
+    });
+
+    it('Cycle 5 F-3: hydrates target entity row for RelatedLookup-only matches before computing RecordFields and FieldDiffs, and never leaks junction fields', async () => {
+        const engine = BrowserContextEngine.Instance;
+        let callCount = 0;
+
+        // 1. Page name ("H. Dubois") differs from CRM People.DisplayName ("Henri J. Dubois"), so
+        // Stage 1 People returns 0 rows while Contact Methods resolves PersonID = 'person-diff-1'.
+        // Stage 2 batched load fetches People by ID and computes accurate diffs against real People fields.
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    callCount += 1;
+                    if (callCount === 1) {
+                        return params.map((p) => {
+                            if (p.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                                return {
+                                    Success: true,
+                                    TotalRowCount: 1,
+                                    Results: [
+                                        {
+                                            ID: 'cm-diff-1',
+                                            PersonID: 'person-diff-1',
+                                            Person: 'Henri J. Dubois',
+                                            ContactType: 'LinkedIn',
+                                            Value: 'https://www.linkedin.com/in/henri-dubois',
+                                        },
+                                    ],
+                                };
+                            }
+                            return { Success: true, TotalRowCount: 0, Results: [] };
+                        });
+                    }
+                    // Batched target-row hydration query by resolved ID
+                    return params.map((p) => {
+                        if (
+                            p.EntityName === 'MJ_BizApps_Common: People' &&
+                            String(p.ExtraFilter ?? '').includes('person-diff-1')
+                        ) {
+                            return {
+                                Success: true,
+                                TotalRowCount: 1,
+                                Results: [
+                                    {
+                                        ID: 'person-diff-1',
+                                        DisplayName: 'Henri J. Dubois',
+                                        FirstName: 'Henri',
+                                        LastName: 'Dubois',
+                                        Title: 'Master Affineur',
+                                    },
+                                ],
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    });
+                },
+            },
+        });
+
+        const hydrated = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/henri-dubois/',
+                Title: 'H. Dubois - Master Affineur - Fromagerie Saint-Clair | LinkedIn',
+                OpenGraph: {
+                    'og:title': 'H. Dubois - Master Affineur - Fromagerie Saint-Clair | LinkedIn',
+                },
+            })
+        );
+        expect(hydrated.Matches.length).toBe(1);
+        const match = hydrated.Matches[0];
+        expect(match.Anchor.RecordID).toBe('person-diff-1');
+        expect(match.Anchor.RecordDisplayName).toBe('Henri J. Dubois');
+        // RecordFields MUST reflect the People row, NEVER Contact Methods junction columns
+        expect(match.Anchor.RecordFields['Title']).toBe('Master Affineur');
+        expect(match.Anchor.RecordFields['FirstName']).toBe('Henri');
+        expect(match.Anchor.RecordFields['ContactType']).toBeUndefined();
+        expect(match.Anchor.RecordFields['PersonID']).toBeUndefined();
+        // Existing CRM Title ("Master Affineur") & LastName ("Dubois") MUST be 'unchanged', NOT 'add'!
+        const titleDiff = match.FieldDiffs.find((d) => d.FieldName === 'Title');
+        const lastNameDiff = match.FieldDiffs.find((d) => d.FieldName === 'LastName');
+        const displayNameDiff = match.FieldDiffs.find((d) => d.FieldName === 'DisplayName');
+        expect(titleDiff?.Status).toBe('unchanged');
+        expect(lastNameDiff?.Status).toBe('unchanged');
+        expect(displayNameDiff?.Status).toBe('update');
+        expect(displayNameDiff?.CurrentEntityValue).toBe('Henri J. Dubois');
+
+        // 2. When target row cannot be loaded, RecordFields stays empty (no junction fields) and FieldDiffs is []
+        callCount = 0;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    callCount += 1;
+                    if (callCount === 1) {
+                        return params.map((p) => {
+                            if (p.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                                return {
+                                    Success: true,
+                                    TotalRowCount: 1,
+                                    Results: [
+                                        {
+                                            ID: 'cm-unloaded',
+                                            PersonID: 'person-unloaded-1',
+                                            Person: 'Henri J. Dubois',
+                                            ContactType: 'LinkedIn',
+                                            Value: 'https://www.linkedin.com/in/henri-dubois',
+                                        },
+                                    ],
+                                };
+                            }
+                            return { Success: true, TotalRowCount: 0, Results: [] };
+                        });
+                    }
+                    return params.map(() => ({
+                        Success: false,
+                        TotalRowCount: 0,
+                        Results: [],
+                        ErrorMessage: 'Row not readable',
+                    }));
+                },
+            },
+        });
+        const unloaded = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/henri-dubois/',
+                Title: 'H. Dubois - Master Affineur | LinkedIn',
+                OpenGraph: { 'og:title': 'H. Dubois - Master Affineur | LinkedIn' },
+            })
+        );
+        expect(unloaded.Matches.length).toBe(1);
+        expect(unloaded.Matches[0].Anchor.RecordFields).toEqual({});
+        expect(unloaded.Matches[0].FieldDiffs).toEqual([]);
+    });
+
+    it('Cycle 5 F-4: CompanyWebsiteOrgProvider returns no record actions when unmatched, omits duplicate primary CTA when matched, and uses only defined Explorer routes', async () => {
+        const orgProvider = new CompanyWebsiteOrgProvider();
+        const linkedInProvider = new LinkedInPersonContextProvider();
+        const orgSnap = createPageSnapshot({
+            Url: 'https://fromageriesaintclair.fr/',
+            Hostname: 'fromageriesaintclair.fr',
+            Title: 'Fromagerie Saint-Clair',
+        });
+
+        // Unmatched -> no record actions
+        expect(orgProvider.GetQuickActions({ Snapshot: orgSnap, Match: null })).toEqual([]);
+        expect(linkedInProvider.GetQuickActions({ Snapshot: createPageSnapshot({}), Match: null })).toEqual([]);
+
+        // Matched -> no 'update-details' and zero Primary CTAs (only Secondary actions)
+        const matchedOrg = {
+            Anchor: {
+                RuleName: 'Company Website -> MJ_BizApps_Common: Organizations',
+                EntityName: 'MJ_BizApps_Common: Organizations',
+                RecordID: 'org-42',
+                RecordDisplayName: 'Fromagerie Saint-Clair',
+                RecordFields: {},
+                ExtractedPageSignals: {},
+                MatchConfidence: 'identity' as const,
+            },
+            Facets: [],
+            FieldDiffs: [],
+        };
+        const orgActions = orgProvider.GetQuickActions({ Snapshot: orgSnap, Match: matchedOrg });
+        expect(orgActions.some((a) => a.ActionKey === 'update-details')).toBe(false);
+        expect(orgActions.filter((a) => a.Tone === 'Primary')).toEqual([]);
+
+        const openedPaths: string[] = [];
+        for (const action of orgActions) {
+            await action.Execute({
+                Snapshot: orgSnap,
+                Match: matchedOrg,
+                OpenPortalUrl: (p) => {
+                    openedPaths.push(p);
+                },
+                OpenInboxCapture: () => {},
+                LaunchPlaybook: () => {},
+            });
+        }
+        const matchedPerson = {
+            ...matchedOrg,
+            Anchor: {
+                ...matchedOrg.Anchor,
+                EntityName: 'MJ_BizApps_Common: People',
+                RecordID: 'person-42',
+            },
+        };
+        for (const action of linkedInProvider.GetQuickActions({ Snapshot: createPageSnapshot({}), Match: matchedPerson })) {
+            await action.Execute({
+                Snapshot: createPageSnapshot({}),
+                Match: matchedPerson,
+                OpenPortalUrl: (p) => {
+                    openedPaths.push(p);
+                },
+                OpenInboxCapture: () => {},
+                LaunchPlaybook: () => {},
+            });
+        }
+        expect(openedPaths.length).toBeGreaterThanOrEqual(2);
+        for (const p of openedPaths) {
+            expect(p.startsWith('/resource/record/') || p.startsWith('/resource/view/dynamic/')).toBe(true);
+            expect(p.startsWith('/resource/entity/')).toBe(false);
+            expect(p.startsWith('/entity/')).toBe(false);
+        }
+    });
+
+    it('Cycle 5 F-6: carries ErrorMessage on failed Stage 2 BraidedEntityFacetResult distinct from confirmed empty facets', async () => {
+        const engine = BrowserContextEngine.Instance;
+        let call = 0;
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person', 'bizapps-sales', 'bizapps-events'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) => {
+                    call += 1;
+                    if (call === 1) {
+                        return params.map((p) => {
+                            if (p.EntityName === 'MJ_BizApps_Common: People') {
+                                return {
+                                    Success: true,
+                                    TotalRowCount: 1,
+                                    Results: [{ ID: 'person-facet-err-1', DisplayName: 'Henri Dubois' }],
+                                };
+                            }
+                            return { Success: true, TotalRowCount: 0, Results: [] };
+                        });
+                    }
+                    return params.map((p) => {
+                        if (p.EntityName === 'Deals') {
+                            return {
+                                Success: false,
+                                TotalRowCount: 0,
+                                Results: [],
+                                ErrorMessage: 'Read permission denied on Deals',
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    });
+                },
+            },
+        });
+
+        const payload = await engine.ResolveBraidedContext(createPageSnapshot({}));
+        expect(payload.Matches.length).toBe(1);
+        const dealsFacet = payload.Matches[0].Facets.find((f) => f.HeaderTitle === 'Deals');
+        const eventsFacet = payload.Matches[0].Facets.find((f) => f.HeaderTitle === 'Upcoming Events');
+        expect(dealsFacet?.ErrorMessage).toBe('Read permission denied on Deals');
+        expect(dealsFacet?.Items).toEqual([]);
+        expect(dealsFacet?.TotalCount).toBe(0);
+        expect(eventsFacet?.ErrorMessage).toBeUndefined();
+        expect(eventsFacet?.Items).toEqual([]);
     });
 });

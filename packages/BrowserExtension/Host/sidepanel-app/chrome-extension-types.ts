@@ -55,6 +55,8 @@ export interface LiveBraidedFacetGroup {
   Badge: string;
   ProviderKey?: string;
   OpenAppSlug?: string;
+  /** Populated when the Stage 2 facet query failed, rendering an unavailable state distinct from zero rows. */
+  ErrorMessage?: string;
   Items: LiveBraidedFacetItem[];
 }
 
