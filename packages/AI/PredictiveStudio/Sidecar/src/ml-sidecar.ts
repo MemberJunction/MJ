@@ -153,6 +153,7 @@ function validateQuantOptimizeRequest(req: QuantOptimizeRequest): void {
   if (req.A_eq !== undefined) assertFiniteQuantMatrix(req.A_eq, 'A_eq');
   if (req.b_eq !== undefined) assertFiniteQuantVector(req.b_eq, 'b_eq');
   assertFiniteOptionalQuantNumber(req.mip_rel_gap, 'mip_rel_gap');
+  assertFiniteOptionalQuantNumber(req.time_limit, 'time_limit');
 }
 
 function validateQuantSobolMarginal(marginal: QuantSobolMarginal, index: number): void {

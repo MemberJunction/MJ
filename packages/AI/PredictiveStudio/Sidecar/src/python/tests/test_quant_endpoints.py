@@ -270,6 +270,167 @@ class TestQuantOptimize:
         )
         assert nan_gap.status_code == 400
 
+    def test_cycle10_f1_unbounded_milp_returns_unbounded_quickly_and_validates_time_limit(self) -> None:
+        import time
+
+        payload = {
+            "objective": [2, -1],
+            "A_ub": [[-3, 5], [2, -4], [1, -4], [-4, 1]],
+            "b_ub": [9, 5, 1, 5],
+            "integrality": ["integer", "integer"],
+        }
+        t0 = time.monotonic()
+        res = client.post("/quant/optimize", json=payload)
+        elapsed = time.monotonic() - t0
+        assert res.status_code == 200, res.text
+        assert elapsed < 3.0, f"Unbounded MILP took {elapsed:.2f}s"
+        body = res.json()
+        assert body["status"] == "unbounded"
+        assert body["feasible"] is False
+        assert body["solution"] is None
+
+        # time_limit <= 0 or non-finite is rejected with 400.
+        assert client.post("/quant/optimize", json={**payload, "time_limit": 0}).status_code == 400
+        assert client.post("/quant/optimize", json={**payload, "time_limit": -1.5}).status_code == 400
+        assert (
+            client.post(
+                "/quant/optimize",
+                content=b'{"objective":[1.0],"time_limit":NaN}',
+                headers={"content-type": "application/json"},
+            ).status_code
+            == 400
+        )
+
+        # Positive finite time_limit is accepted on normal solves.
+        ok = client.post(
+            "/quant/optimize",
+            json={"sense": "maximize", "objective": [1.0, 2.0], "bounds": [[0, 3], [0, 4]], "time_limit": 5.0},
+        )
+        assert ok.status_code == 200, ok.text
+        assert ok.json()["status"] == "optimal"
+        assert abs(ok.json()["objective_value"] - 11.0) < 1e-8
+
+    def test_cycle10_f2_feasible_unbounded_lps_report_unbounded_not_infeasible_or_error(self) -> None:
+        # Payload reported as infeasible (HiGHS Status 8) before zero-objective + presolve=False disambiguation.
+        f2_res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [5, 5, 5],
+                "A_ub": [[2, 3, -5], [1, -1, -4], [4, -2, 1], [5, -4, -2]],
+                "b_ub": [7, 10, 8, 0],
+            },
+        )
+        assert f2_res.status_code == 200, f2_res.text
+        f2_body = f2_res.json()
+        assert f2_body["status"] == "unbounded"
+        assert f2_body["feasible"] is False
+        assert f2_body["solution"] is None
+
+        # LP relaxation of F-1 payload (HiGHS Status 15 / scipy status 4 even with presolve=False).
+        f1_lp_res = client.post(
+            "/quant/optimize",
+            json={
+                "objective": [2, -1],
+                "A_ub": [[-3, 5], [2, -4], [1, -4], [-4, 1]],
+                "b_ub": [9, 5, 1, 5],
+            },
+        )
+        assert f1_lp_res.status_code == 200, f1_lp_res.text
+        f1_lp_body = f1_lp_res.json()
+        assert f1_lp_body["status"] == "unbounded"
+        assert f1_lp_body["feasible"] is False
+        assert f1_lp_body["solution"] is None
+
+    def test_cycle10_f3_big_m_rounding_never_returns_infeasible_optimal(self) -> None:
+        obj = [2.0, 3.0, 20.0, 15.0]
+        res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "minimize",
+                "objective": obj,
+                "integrality": ["continuous", "continuous", "binary", "binary"],
+                "A_ub": [[1, 0, -1e8, 0], [0, 1, 0, -1e8], [-1, -1, 0, 0]],
+                "b_ub": [0, 0, -25],
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        if body["status"] == "optimal":
+            assert body["feasible"] is True
+            for slack in body["constraint_slacks"]["ub_slacks"]:
+                assert slack >= -1e-5, f"Violated inequality slack: {slack}"
+            expected_obj = float(np.dot(obj, body["solution"]))
+            assert abs(body["objective_value"] - expected_obj) <= 1e-8 * max(1.0, abs(expected_obj))
+        else:
+            assert body["status"] == "error"
+            assert body["feasible"] is False
+            assert body["solution"] is None
+            assert "integrality tolerance" in body["message"].lower()
+            assert "scaling" in body["message"].lower()
+
+        # Deterministic sweep of randomized big-M fixed-charge problems:
+        # no optimal response may ever violate constraints or misreport objective_value.
+        rng = np.random.default_rng(20261225)
+        for _ in range(25):
+            n_fac = 5
+            var_cost = rng.uniform(1.0, 10.0, size=n_fac).tolist()
+            fixed_cost = rng.uniform(10.0, 100.0, size=n_fac).tolist()
+            demand = float(rng.uniform(10.0, 50.0))
+            big_m = 1e8
+            a_ub = []
+            b_ub = []
+            for j in range(n_fac):
+                row = [0.0] * (2 * n_fac)
+                row[j] = 1.0
+                row[n_fac + j] = -big_m
+                a_ub.append(row)
+                b_ub.append(0.0)
+            a_ub.append([-1.0] * n_fac + [0.0] * n_fac)
+            b_ub.append(-demand)
+
+            c_vec = var_cost + fixed_cost
+            sweep_res = client.post(
+                "/quant/optimize",
+                json={
+                    "sense": "minimize",
+                    "objective": c_vec,
+                    "integrality": ["continuous"] * n_fac + ["binary"] * n_fac,
+                    "A_ub": a_ub,
+                    "b_ub": b_ub,
+                },
+            )
+            assert sweep_res.status_code == 200, sweep_res.text
+            s_body = sweep_res.json()
+            if s_body["status"] == "optimal":
+                assert s_body["feasible"] is True
+                for slack in s_body["constraint_slacks"]["ub_slacks"]:
+                    assert slack >= -1e-4, f"Violated inequality slack in sweep: {slack}"
+                recomp = float(np.dot(c_vec, s_body["solution"]))
+                assert abs(s_body["objective_value"] - recomp) <= 1e-8 * max(1.0, abs(recomp))
+            else:
+                assert s_body["status"] == "error"
+                assert s_body["feasible"] is False
+
+    def test_cycle10_f3_objective_matches_rounded_solution_vector(self) -> None:
+        # Normal MILP returns exact c @ solution consistent with returned vector.
+        obj = [3.0, 5.0]
+        res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": obj,
+                "integrality": ["integer", "integer"],
+                "bounds": [[0, 10], [0, 10]],
+                "A_ub": [[1.0, 1.0]],
+                "b_ub": [7.0],
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["status"] == "optimal"
+        assert body["objective_value"] == float(np.dot(obj, body["solution"]))
+
 
 class TestQuantSobol:
     def test_sobol_is_deterministic_for_seed_and_reports_discrepancy(self) -> None:

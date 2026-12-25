@@ -8,6 +8,7 @@ beyond the already-pinned ``numpy`` and ``scipy`` packages.
 from __future__ import annotations
 
 import math
+import time
 from typing import Dict, List, Literal, Optional, Tuple
 
 import numpy as np
@@ -19,6 +20,15 @@ from .failures import RequestRefused
 Sense = Literal["maximize", "minimize"]
 IntegralityKind = Literal["continuous", "integer", "binary"]
 OptimizeStatus = Literal["optimal", "infeasible", "unbounded", "iteration_limit", "error"]
+
+# Well below the TypeScript MLSidecar default 300s request timeout so runaway MILPs
+# terminate cleanly inside Python instead of leaving worker threads and RSS tied up.
+DEFAULT_TIME_LIMIT_SECONDS = 30.0
+MIN_POSITIVE_TIME_LIMIT_SECONDS = 1e-6
+FEASIBILITY_ABS_TOL = 1e-6
+FEASIBILITY_REL_TOL = 1e-7
+RAY_IMPROVEMENT_REL_TOL = 1e-9
+RAY_CONSTRAINT_REL_TOL = 1e-8
 
 
 class OptimizeRequest(BaseModel):
@@ -34,6 +44,7 @@ class OptimizeRequest(BaseModel):
     A_eq: Optional[List[List[float]]] = None
     b_eq: Optional[List[float]] = None
     mip_rel_gap: float = 0.0
+    time_limit: Optional[float] = None
 
 
 class ConstraintSlacks(BaseModel):
@@ -177,6 +188,411 @@ def _extract_mip_gap(res: object) -> Optional[float]:
     return gap_val if math.isfinite(gap_val) else None
 
 
+def _remaining_time(deadline: float) -> Optional[float]:
+    rem = deadline - time.monotonic()
+    if rem <= 0.0:
+        return None
+    return max(rem, MIN_POSITIVE_TIME_LIMIT_SECONDS)
+
+
+def _to_scipy_bounds(lb: np.ndarray, ub: np.ndarray) -> List[Tuple[Optional[float], Optional[float]]]:
+    return [
+        (None if np.isinf(lo) else float(lo), None if np.isinf(hi) else float(hi))
+        for lo, hi in zip(lb, ub)
+    ]
+
+
+def _build_linear_constraints(
+    a_ub: Optional[np.ndarray],
+    b_ub: Optional[np.ndarray],
+    a_eq: Optional[np.ndarray],
+    b_eq: Optional[np.ndarray],
+) -> Optional[List[LinearConstraint]]:
+    constraints: List[LinearConstraint] = []
+    if a_ub is not None and b_ub is not None:
+        constraints.append(LinearConstraint(a_ub, -np.inf, b_ub))
+    if a_eq is not None and b_eq is not None:
+        constraints.append(LinearConstraint(a_eq, b_eq, b_eq))
+    return constraints if constraints else None
+
+
+def _find_improving_ray(
+    c: np.ndarray,
+    a_ub: Optional[np.ndarray],
+    a_eq: Optional[np.ndarray],
+    lb: np.ndarray,
+    ub: np.ndarray,
+    deadline: float,
+) -> Optional[np.ndarray]:
+    """Solve a compactly bounded recession-ray LP over ``[-1, 1]^n``.
+
+    Returns a verified improving feasible direction ``d`` with ``c @ d < 0`` if one
+    exists, or ``None`` otherwise. Because ``d = 0`` is always feasible and every
+    coordinate is bounded, this auxiliary LP is guaranteed bounded and feasible.
+    """
+    rem = _remaining_time(deadline)
+    if rem is None:
+        return None
+
+    ray_bounds = [
+        (0.0 if np.isfinite(lo) else -1.0, 0.0 if np.isfinite(hi) else 1.0)
+        for lo, hi in zip(lb, ub)
+    ]
+    b_ub_zero = np.zeros(a_ub.shape[0], dtype=np.float64) if a_ub is not None else None
+    b_eq_zero = np.zeros(a_eq.shape[0], dtype=np.float64) if a_eq is not None else None
+
+    ray_res = linprog(
+        c=c,
+        A_ub=a_ub,
+        b_ub=b_ub_zero,
+        A_eq=a_eq,
+        b_eq=b_eq_zero,
+        bounds=ray_bounds,
+        method="highs",
+        options={"time_limit": rem},
+    )
+    if int(ray_res.status) != 0 or ray_res.x is None:
+        return None
+
+    d = np.asarray(ray_res.x, dtype=np.float64)
+    if not np.all(np.isfinite(d)):
+        return None
+
+    c_scale = max(float(np.linalg.norm(c, ord=np.inf)), 1e-12)
+    with np.errstate(over="ignore", invalid="ignore"):
+        dir_deriv = float(c @ d)
+    if not math.isfinite(dir_deriv) or dir_deriv >= -RAY_IMPROVEMENT_REL_TOL * c_scale:
+        return None
+
+    if a_ub is not None:
+        with np.errstate(over="ignore", invalid="ignore"):
+            lhs = a_ub @ d
+        row_scales = np.maximum(1.0, np.sum(np.abs(a_ub), axis=1))
+        if not np.all(np.isfinite(lhs)) or np.any(lhs > RAY_CONSTRAINT_REL_TOL * row_scales):
+            return None
+
+    if a_eq is not None:
+        with np.errstate(over="ignore", invalid="ignore"):
+            lhs = a_eq @ d
+        row_scales = np.maximum(1.0, np.sum(np.abs(a_eq), axis=1))
+        if not np.all(np.isfinite(lhs)) or np.any(np.abs(lhs) > RAY_CONSTRAINT_REL_TOL * row_scales):
+            return None
+
+    return d
+
+
+def _solve_lp_with_disambiguation(
+    c: np.ndarray,
+    a_ub: Optional[np.ndarray],
+    b_ub: Optional[np.ndarray],
+    a_eq: Optional[np.ndarray],
+    b_eq: Optional[np.ndarray],
+    lb: np.ndarray,
+    ub: np.ndarray,
+    deadline: float,
+) -> Tuple[OptimizeStatus, Optional[object], str]:
+    """Solve a pure LP with HiGHS and disambiguate false infeasible/unknown statuses."""
+    rem = _remaining_time(deadline)
+    if rem is None:
+        return "iteration_limit", None, "Time limit reached."
+
+    scipy_bounds = _to_scipy_bounds(lb, ub)
+    res = linprog(
+        c=c,
+        A_ub=a_ub,
+        b_ub=b_ub,
+        A_eq=a_eq,
+        b_eq=b_eq,
+        bounds=scipy_bounds,
+        method="highs",
+        options={"time_limit": rem},
+    )
+    status_code = int(res.status)
+    mapped_status = _map_scipy_status(status_code, bool(res.success))
+    message = str(getattr(res, "message", mapped_status))
+
+    if status_code not in (2, 4):
+        return mapped_status, res, message
+
+    rem = _remaining_time(deadline)
+    if rem is None:
+        return "iteration_limit", res, "Time limit reached."
+
+    feas_res = linprog(
+        c=np.zeros(c.shape[0], dtype=np.float64),
+        A_ub=a_ub,
+        b_ub=b_ub,
+        A_eq=a_eq,
+        b_eq=b_eq,
+        bounds=scipy_bounds,
+        method="highs",
+        options={"presolve": False, "time_limit": rem},
+    )
+    feas_status = int(feas_res.status)
+    if feas_status == 1:
+        return "iteration_limit", feas_res, str(getattr(feas_res, "message", "Time limit reached."))
+    if feas_status == 2:
+        return "infeasible", feas_res, "Problem is infeasible (confirmed infeasible with zero objective)."
+    if not (bool(feas_res.success) or feas_status == 0):
+        return mapped_status, res, message
+
+    rem = _remaining_time(deadline)
+    if rem is None:
+        return "iteration_limit", res, "Time limit reached."
+
+    nopre_res = linprog(
+        c=c,
+        A_ub=a_ub,
+        b_ub=b_ub,
+        A_eq=a_eq,
+        b_eq=b_eq,
+        bounds=scipy_bounds,
+        method="highs",
+        options={"presolve": False, "time_limit": rem},
+    )
+    nopre_code = int(nopre_res.status)
+    nopre_mapped = _map_scipy_status(nopre_code, bool(nopre_res.success))
+    nopre_msg = str(getattr(nopre_res, "message", nopre_mapped))
+    if nopre_code == 3:
+        return "unbounded", nopre_res, "Problem is unbounded (confirmed with presolve disabled)."
+    if nopre_code in (0, 1) or bool(nopre_res.success):
+        return nopre_mapped, nopre_res, nopre_msg
+
+    # HiGHS can return status 4 (Unknown) even with presolve disabled on unbounded LPs;
+    # prove unboundedness directly via a bounded improving recession ray.
+    if _find_improving_ray(c, a_ub, a_eq, lb, ub, deadline) is not None:
+        return "unbounded", nopre_res, "Problem is unbounded (confirmed feasible with improving recession ray)."
+
+    return nopre_mapped, nopre_res, nopre_msg
+
+
+def _solve_milp_with_disambiguation(
+    c: np.ndarray,
+    integ: np.ndarray,
+    lb: np.ndarray,
+    ub: np.ndarray,
+    a_ub: Optional[np.ndarray],
+    b_ub: Optional[np.ndarray],
+    a_eq: Optional[np.ndarray],
+    b_eq: Optional[np.ndarray],
+    mip_rel_gap: float,
+    deadline: float,
+) -> Tuple[OptimizeStatus, Optional[object], str]:
+    """Pre-check MILP boundedness via LP relaxation, then solve with HiGHS and time limits."""
+    constraints = _build_linear_constraints(a_ub, b_ub, a_eq, b_eq)
+    bounds_obj = Bounds(lb, ub)
+
+    lp_status, _lp_res, _lp_msg = _solve_lp_with_disambiguation(
+        c, a_ub, b_ub, a_eq, b_eq, lb, ub, deadline
+    )
+    if lp_status == "infeasible":
+        return "infeasible", None, "Problem is infeasible (LP relaxation is infeasible)."
+    if lp_status == "iteration_limit":
+        return "iteration_limit", None, "Time limit reached during LP relaxation."
+    if lp_status == "unbounded":
+        rem = _remaining_time(deadline)
+        if rem is None:
+            return "iteration_limit", None, "Time limit reached."
+        feas_res = milp(
+            c=np.zeros(c.shape[0], dtype=np.float64),
+            integrality=integ,
+            bounds=bounds_obj,
+            constraints=constraints,
+            options={"time_limit": rem},
+        )
+        feas_code = int(feas_res.status)
+        if bool(feas_res.success) or feas_code == 0:
+            return (
+                "unbounded",
+                None,
+                "Problem is unbounded (LP relaxation is unbounded and MILP is feasible).",
+            )
+        if feas_code == 2:
+            return "infeasible", None, "Problem is infeasible (confirmed infeasible with zero objective)."
+        if feas_code == 1:
+            return "iteration_limit", feas_res, str(getattr(feas_res, "message", "Time limit reached."))
+        return "error", feas_res, str(getattr(feas_res, "message", "error"))
+
+    rem = _remaining_time(deadline)
+    if rem is None:
+        return "iteration_limit", None, "Time limit reached."
+
+    res = milp(
+        c=c,
+        integrality=integ,
+        bounds=bounds_obj,
+        constraints=constraints,
+        options={"mip_rel_gap": mip_rel_gap, "time_limit": rem},
+    )
+    status_code = int(res.status)
+    mapped_status = _map_scipy_status(status_code, bool(res.success))
+    message = str(getattr(res, "message", mapped_status))
+
+    if status_code not in (2, 4):
+        return mapped_status, res, message
+
+    rem = _remaining_time(deadline)
+    if rem is None:
+        return "iteration_limit", res, "Time limit reached."
+
+    feas_res = milp(
+        c=np.zeros(c.shape[0], dtype=np.float64),
+        integrality=integ,
+        bounds=bounds_obj,
+        constraints=constraints,
+        options={"presolve": False, "time_limit": rem},
+    )
+    feas_code = int(feas_res.status)
+    if feas_code == 1:
+        return "iteration_limit", feas_res, str(getattr(feas_res, "message", "Time limit reached."))
+    if feas_code == 2:
+        return "infeasible", feas_res, "Problem is infeasible (confirmed infeasible with zero objective)."
+    if bool(feas_res.success) or feas_code == 0:
+        if status_code == 4:
+            return "unbounded", res, "Problem is unbounded (confirmed feasible with zero objective)."
+        rem = _remaining_time(deadline)
+        if rem is None:
+            return "iteration_limit", res, "Time limit reached."
+        nopre_res = milp(
+            c=c,
+            integrality=integ,
+            bounds=bounds_obj,
+            constraints=constraints,
+            options={"mip_rel_gap": mip_rel_gap, "presolve": False, "time_limit": rem},
+        )
+        nopre_code = int(nopre_res.status)
+        nopre_mapped = _map_scipy_status(nopre_code, bool(nopre_res.success))
+        return nopre_mapped, nopre_res, str(getattr(nopre_res, "message", nopre_mapped))
+
+    return mapped_status, res, message
+
+
+def _check_solution_feasibility(
+    sol: np.ndarray,
+    lb: np.ndarray,
+    ub: np.ndarray,
+    a_ub: Optional[np.ndarray],
+    b_ub: Optional[np.ndarray],
+    a_eq: Optional[np.ndarray],
+    b_eq: Optional[np.ndarray],
+) -> Tuple[bool, str]:
+    """Verify all bound, inequality, and equality constraints against scaled tolerances."""
+    for i in range(sol.shape[0]):
+        val = float(sol[i])
+        if np.isfinite(lb[i]):
+            tol = FEASIBILITY_ABS_TOL + FEASIBILITY_REL_TOL * abs(float(lb[i]))
+            if val < float(lb[i]) - tol:
+                return False, f"variable x{i} ({val}) violates lower bound ({lb[i]})"
+        if np.isfinite(ub[i]):
+            tol = FEASIBILITY_ABS_TOL + FEASIBILITY_REL_TOL * abs(float(ub[i]))
+            if val > float(ub[i]) + tol:
+                return False, f"variable x{i} ({val}) violates upper bound ({ub[i]})"
+
+    if a_ub is not None and b_ub is not None:
+        with np.errstate(over="ignore", invalid="ignore"):
+            lhs = a_ub @ sol
+            row_dots = np.abs(a_ub) @ np.abs(sol)
+        if not np.all(np.isfinite(lhs)) or not np.all(np.isfinite(row_dots)):
+            return False, "inequality constraint evaluation produced non-finite values"
+        for i in range(b_ub.shape[0]):
+            scale = max(abs(float(b_ub[i])), float(row_dots[i]))
+            tol = FEASIBILITY_ABS_TOL + FEASIBILITY_REL_TOL * scale
+            if float(lhs[i]) > float(b_ub[i]) + tol:
+                return False, f"inequality constraint {i} violated by {float(lhs[i] - b_ub[i]):.6g}"
+
+    if a_eq is not None and b_eq is not None:
+        with np.errstate(over="ignore", invalid="ignore"):
+            lhs = a_eq @ sol
+            row_dots = np.abs(a_eq) @ np.abs(sol)
+        if not np.all(np.isfinite(lhs)) or not np.all(np.isfinite(row_dots)):
+            return False, "equality constraint evaluation produced non-finite values"
+        for i in range(b_eq.shape[0]):
+            scale = max(abs(float(b_eq[i])), float(row_dots[i]))
+            tol = FEASIBILITY_ABS_TOL + FEASIBILITY_REL_TOL * scale
+            if abs(float(lhs[i] - b_eq[i])) > tol:
+                return False, f"equality constraint {i} violated by {float(lhs[i] - b_eq[i]):.6g}"
+
+    return True, ""
+
+
+def _resolve_rounded_milp_feasibility(
+    sol_arr: np.ndarray,
+    c: np.ndarray,
+    integ: np.ndarray,
+    lb: np.ndarray,
+    ub: np.ndarray,
+    a_ub: Optional[np.ndarray],
+    b_ub: Optional[np.ndarray],
+    a_eq: Optional[np.ndarray],
+    b_eq: Optional[np.ndarray],
+    deadline: float,
+) -> Tuple[OptimizeStatus, Optional[np.ndarray], str]:
+    """Validate rounded integer solution; if violated, re-solve continuous LP with fixed integers."""
+    is_feasible, reason = _check_solution_feasibility(sol_arr, lb, ub, a_ub, b_ub, a_eq, b_eq)
+    if is_feasible:
+        return "optimal", sol_arr, ""
+
+    # If any rounded integer variable itself fell outside its bounds, do not force-fix it.
+    for i in range(sol_arr.shape[0]):
+        if integ[i] > 0 and (sol_arr[i] < lb[i] or sol_arr[i] > ub[i]):
+            return (
+                "error",
+                None,
+                (
+                    f"Rounded integer solution violated constraints ({reason}); "
+                    "this is typically caused by HiGHS integrality tolerance interacting with "
+                    "large coefficient scaling (e.g., big-M linking constants)."
+                ),
+            )
+
+    rem = _remaining_time(deadline)
+    if rem is None:
+        return "iteration_limit", None, "Time limit reached while validating rounded integer solution."
+
+    fixed_lb = lb.copy()
+    fixed_ub = ub.copy()
+    for i in range(sol_arr.shape[0]):
+        if integ[i] > 0:
+            fixed_lb[i] = sol_arr[i]
+            fixed_ub[i] = sol_arr[i]
+
+    refit_res = linprog(
+        c=c,
+        A_ub=a_ub,
+        b_ub=b_ub,
+        A_eq=a_eq,
+        b_eq=b_eq,
+        bounds=_to_scipy_bounds(fixed_lb, fixed_ub),
+        method="highs",
+        options={"time_limit": rem},
+    )
+    if int(refit_res.status) == 1:
+        return "iteration_limit", None, str(getattr(refit_res, "message", "Time limit reached."))
+    if (bool(refit_res.success) or int(refit_res.status) == 0) and refit_res.x is not None:
+        refit_sol = np.asarray(refit_res.x, dtype=np.float64).copy()
+        for i in range(refit_sol.shape[0]):
+            if integ[i] > 0:
+                refit_sol[i] = sol_arr[i]
+        if np.all(np.isfinite(refit_sol)):
+            ok_after, reason_after = _check_solution_feasibility(
+                refit_sol, lb, ub, a_ub, b_ub, a_eq, b_eq
+            )
+            if ok_after:
+                return "optimal", refit_sol, ""
+            reason = reason_after
+
+    return (
+        "error",
+        None,
+        (
+            f"Rounded integer solution violated constraints ({reason}) and re-solving continuous "
+            "variables with fixed integers failed; this is typically caused by HiGHS integrality "
+            "tolerance interacting with large coefficient scaling (e.g., big-M linking constants). "
+            "Tighten variable bounds or rescale constraints."
+        ),
+    )
+
+
 def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
     """Solve a linear or mixed-integer linear optimization problem with HiGHS."""
     n_vars = len(req.objective)
@@ -186,6 +602,12 @@ def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
     mip_rel_gap = float(req.mip_rel_gap)
     if not math.isfinite(mip_rel_gap) or mip_rel_gap < 0.0:
         raise RequestRefused("mip_rel_gap must be a finite non-negative number.")
+
+    effective_time_limit = (
+        DEFAULT_TIME_LIMIT_SECONDS if req.time_limit is None else float(req.time_limit)
+    )
+    if not math.isfinite(effective_time_limit) or effective_time_limit <= 0.0:
+        raise RequestRefused("time_limit must be a finite positive number.")
 
     c_raw = _assert_finite_vector(req.objective, "objective")
     names = req.variable_names if req.variable_names is not None else [f"x{i}" for i in range(n_vars)]
@@ -201,58 +623,22 @@ def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
 
     sign = -1.0 if req.sense == "maximize" else 1.0
     c = sign * c_raw
+    deadline = time.monotonic() + effective_time_limit
 
     has_integer = bool(np.any(integ > 0))
     if has_integer:
-        constraints: List[LinearConstraint] = []
-        if a_ub is not None and b_ub is not None:
-            constraints.append(LinearConstraint(a_ub, -np.inf, b_ub))
-        if a_eq is not None and b_eq is not None:
-            constraints.append(LinearConstraint(a_eq, b_eq, b_eq))
-        res = milp(
-            c=c,
-            integrality=integ,
-            bounds=Bounds(lb, ub),
-            constraints=constraints if constraints else None,
-            options={"mip_rel_gap": mip_rel_gap},
+        mapped_status, res, message = _solve_milp_with_disambiguation(
+            c, integ, lb, ub, a_ub, b_ub, a_eq, b_eq, mip_rel_gap, deadline
         )
     else:
-        scipy_bounds = [
-            (None if np.isinf(lo) else float(lo), None if np.isinf(hi) else float(hi))
-            for lo, hi in zip(lb, ub)
-        ]
-        res = linprog(
-            c=c,
-            A_ub=a_ub,
-            b_ub=b_ub,
-            A_eq=a_eq,
-            b_eq=b_eq,
-            bounds=scipy_bounds,
-            method="highs",
+        mapped_status, res, message = _solve_lp_with_disambiguation(
+            c, a_ub, b_ub, a_eq, b_eq, lb, ub, deadline
         )
 
-    mapped_status = _map_scipy_status(int(res.status), bool(res.success))
-    message = str(getattr(res, "message", mapped_status))
+    mip_gap = _extract_mip_gap(res) if res is not None else None
+    res_x = getattr(res, "x", None) if res is not None else None
 
-    # HiGHS reports status 4 ("Primal infeasible or unbounded") for unbounded MILPs;
-    # disambiguate with a zero-objective feasibility solve over the same constraints.
-    if has_integer and int(res.status) == 4 and "unbounded" in message.lower() and "infeasible" in message.lower():
-        feas_res = milp(
-            c=np.zeros(n_vars, dtype=np.float64),
-            integrality=integ,
-            bounds=Bounds(lb, ub),
-            constraints=constraints if constraints else None,
-        )
-        if bool(feas_res.success) or int(feas_res.status) == 0:
-            mapped_status = "unbounded"
-            message = "Problem is unbounded (confirmed feasible with zero objective)."
-        elif int(feas_res.status) == 2:
-            mapped_status = "infeasible"
-            message = "Problem is infeasible (confirmed infeasible with zero objective)."
-
-    mip_gap = _extract_mip_gap(res)
-
-    if mapped_status != "optimal" or res.x is None or res.fun is None:
+    if mapped_status != "optimal" or res_x is None:
         return OptimizeResponse(
             status=mapped_status,
             feasible=False,
@@ -264,15 +650,50 @@ def optimize_portfolio(req: OptimizeRequest) -> OptimizeResponse:
             message=message,
         )
 
-    sol_arr = np.asarray(res.x, dtype=np.float64)
+    sol_arr = np.asarray(res_x, dtype=np.float64).copy()
     if has_integer:
         for i in range(n_vars):
             if integ[i] > 0:
                 sol_arr[i] = float(round(sol_arr[i]))
     if not np.all(np.isfinite(sol_arr)):
         raise RequestRefused("Optimization produced non-finite solution values.")
+
+    if has_integer:
+        check_status, verified_sol, check_msg = _resolve_rounded_milp_feasibility(
+            sol_arr, c, integ, lb, ub, a_ub, b_ub, a_eq, b_eq, deadline
+        )
+        if check_status != "optimal" or verified_sol is None:
+            return OptimizeResponse(
+                status=check_status,
+                feasible=False,
+                objective_value=None,
+                solution=None,
+                solution_by_name=None,
+                constraint_slacks=None,
+                mip_gap=mip_gap,
+                message=check_msg,
+            )
+        sol_arr = verified_sol
+    else:
+        lp_ok, lp_reason = _check_solution_feasibility(sol_arr, lb, ub, a_ub, b_ub, a_eq, b_eq)
+        if not lp_ok:
+            return OptimizeResponse(
+                status="error",
+                feasible=False,
+                objective_value=None,
+                solution=None,
+                solution_by_name=None,
+                constraint_slacks=None,
+                mip_gap=mip_gap,
+                message=(
+                    f"Solution violated constraints ({lp_reason}); "
+                    "check constraint coefficient scaling."
+                ),
+            )
+
     sol_list = [float(v) for v in sol_arr.tolist()]
-    obj_val = float(sign * float(res.fun))
+    with np.errstate(over="ignore", invalid="ignore"):
+        obj_val = float(c_raw @ sol_arr)
     if not math.isfinite(obj_val):
         raise RequestRefused("Optimization produced a non-finite objective value.")
 

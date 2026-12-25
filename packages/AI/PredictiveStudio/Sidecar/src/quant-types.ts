@@ -32,6 +32,8 @@ export interface QuantOptimizeRequest {
   b_eq?: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
   /** Relative MIP optimality gap tolerance passed to HiGHS (defaults to `0.0` for proven global optimality). */
   mip_rel_gap?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** Maximum solver wall-clock time in seconds passed to HiGHS (defaults to `30.0` in the sidecar). */
+  time_limit?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
 }
 
 /** Constraint slacks and residuals evaluated at the returned optimum. */

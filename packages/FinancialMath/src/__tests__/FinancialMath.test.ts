@@ -332,6 +332,17 @@ describe('tvm', () => {
     expectNumError(() => Irr([100, -150, 100, ...Array<number>(30).fill(0)]));
     expect(Math.abs(Irr([-100, 60, 60, ...Array<number>(30).fill(0)], -1) - 0.13066238629)).toBeLessThanOrEqual(GOLDEN_TOL);
 
+    // Cycle 10 F-4: deep-loss IRR followed by many trailing or interior zeros still converges to -0.95.
+    for (const trailingZeros of [0, 100, 300, 360, 500]) {
+      const series = [-100, 5, ...Array<number>(trailingZeros).fill(0)];
+      expect(Math.abs(Irr(series) - -0.95), `trailingZeros=${trailingZeros}`).toBeLessThanOrEqual(GOLDEN_TOL);
+      expect(Math.abs(Irr(series, -0.9) - -0.95), `trailingZeros=${trailingZeros}, guess=-0.9`).toBeLessThanOrEqual(
+        GOLDEN_TOL
+      );
+    }
+    const interiorZerosSeries = [-100, ...Array<number>(350).fill(0), 100];
+    expect(Math.abs(Irr(interiorZerosSeries) - 0)).toBeLessThanOrEqual(GOLDEN_TOL);
+
     // F-2: reject rounding-noise sign changes and identically-zero RATE(1, -pv, pv, 0, 1).
     for (const pv of [-1, -100, -1e6, -12345.67]) {
       for (let n = 1; n <= 480; n++) {

@@ -659,26 +659,6 @@ export function Irr(values: ReadonlyArray<number>, guess: number = DEFAULT_RATE_
   const maxAbs = maxAbsValue(clean);
   const normClean = clean.map((v) => v / maxAbs);
 
-  const evalFn = (r: number): EvaluatedResidual => {
-    const base = 1 + r;
-    let value = 0;
-    let scale = 0;
-    for (let i = 0; i < normClean.length; i++) {
-      const term = normClean[i] / Math.pow(base, i);
-      value += term;
-      scale += Math.abs(term);
-    }
-    return { value, scale };
-  };
-  const dfn = (r: number): number => {
-    const base = 1 + r;
-    let sum = 0;
-    for (let i = 1; i < normClean.length; i++) {
-      sum -= (i * normClean[i]) / Math.pow(base, i + 1);
-    }
-    return sum;
-  };
-
   let lastNonZeroIndex = 0;
   for (let i = normClean.length - 1; i >= 0; i--) {
     if (normClean[i] !== 0) {
@@ -687,6 +667,31 @@ export function Irr(values: ReadonlyArray<number>, guess: number = DEFAULT_RATE_
     }
   }
   const activeClean = normClean.slice(0, lastNonZeroIndex + 1);
+
+  const evalFn = (r: number): EvaluatedResidual => {
+    const base = 1 + r;
+    let value = 0;
+    let scale = 0;
+    for (let i = 0; i < activeClean.length; i++) {
+      const cf = activeClean[i];
+      if (cf === 0) continue;
+      const term = cf / Math.pow(base, i);
+      value += term;
+      scale += Math.abs(term);
+    }
+    return { value, scale };
+  };
+  const dfn = (r: number): number => {
+    const base = 1 + r;
+    let sum = 0;
+    for (let i = 1; i < activeClean.length; i++) {
+      const cf = activeClean[i];
+      if (cf === 0) continue;
+      sum -= (i * cf) / Math.pow(base, i + 1);
+    }
+    return sum;
+  };
+
   const offsets = activeClean.map((_, i) => i);
   const maxOffset = lastNonZeroIndex;
   const fnU = (u: number): number => evalNormalizedCashFlowLogSpace(u, activeClean, offsets, maxOffset);

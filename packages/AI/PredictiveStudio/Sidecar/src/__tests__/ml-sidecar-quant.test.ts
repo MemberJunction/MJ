@@ -208,6 +208,9 @@ describe('MLSidecar quant endpoints', () => {
       await expect(
         sidecar.OptimizePortfolio({ objective: [1, 2], integrality: ['binary', 'binary'], mip_rel_gap: Number.NaN })
       ).rejects.toThrow(/mip_rel_gap/);
+      await expect(
+        sidecar.OptimizePortfolio({ objective: [1, 2], integrality: ['integer', 'integer'], time_limit: Number.POSITIVE_INFINITY })
+      ).rejects.toThrow(/time_limit/);
       expect(requestLog).toHaveLength(0);
     });
 

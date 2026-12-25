@@ -485,4 +485,22 @@ describe('SpreadsheetEngine — Financial & Statistical Functions', () => {
     expect(reimported.Worksheets[0].Cells['B1']?.Formula).toBe('=STDEV.S(A1:A4)');
     expect(reimported.Worksheets[0].Cells['B2']?.Formula).toBe('=NORM.S.INV(0.975)');
   });
+
+  it('converges on deep-loss IRR over a 361-row range with trailing zeros (Cycle 10 F-4)', () => {
+    const engine = SpreadsheetEngine.Instance;
+    const wb = engine.CreateEmptyWorkbook('IrrTrailingZeros', ['Sheet1'], 370, 5);
+    const sheet = wb.Worksheets[0];
+    engine.SetCell(wb, sheet.SheetID, 'A1', { Value: -100000 }, false);
+    engine.SetCell(wb, sheet.SheetID, 'A2', { Value: 5000 }, false);
+    for (let r = 3; r <= 361; r++) {
+      engine.SetCell(wb, sheet.SheetID, `A${r}`, { Value: 0 }, false);
+    }
+    engine.SetCell(wb, sheet.SheetID, 'B1', { Formula: '=IRR(A1:A361)' }, false);
+    engine.EvaluateWorkbook(wb);
+    expect(Math.abs((sheet.Cells['B1']?.ComputedValue as number) - -0.95)).toBeLessThanOrEqual(GOLDEN_TOL);
+
+    engine.SetCell(wb, sheet.SheetID, 'A2', { Value: 12000 }, false);
+    engine.EvaluateWorkbook(wb);
+    expect(Math.abs((sheet.Cells['B1']?.ComputedValue as number) - -0.88)).toBeLessThanOrEqual(GOLDEN_TOL);
+  });
 });
