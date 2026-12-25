@@ -1747,6 +1747,243 @@ qo._run_milp_presolve_disabled(
                 os.close(r_fd)
                 os.close(w_fd)
 
+    def test_cycle18_f1_bounded_big_m_repros_and_bruteforce_sweep(self, monkeypatch) -> None:
+        import time
+        from types import SimpleNamespace
+        from app import quant_optimize as qo
+
+        # Helper checks: single nonzero and sub-threshold ratios return False; large ratios
+        # in either A_ub or A_eq (or large coefficient vs small nonzero RHS) return True.
+        assert qo._row_has_large_coeff_ratio(np.array([1e9, 0.0, 0.0])) is False
+        assert qo._row_has_large_coeff_ratio(np.array([1e4, -1e4, 1.0])) is False
+        assert qo._row_has_large_coeff_ratio(np.array([1e5, -1e5, 1.0])) is True
+        assert qo._row_has_large_coeff_ratio(np.array([1e6, -1e6]), rhs=-1.0) is True
+        assert qo._row_has_large_coeff_ratio(np.array([1e6, -1e6]), rhs=0.0) is False
+        assert qo._has_large_coeff_ratio_risk(np.array([[1e7, -1e7, 1.0]]), None) is True
+        assert qo._has_large_coeff_ratio_risk(None, np.array([[1e7, -1e7, 1.0]])) is True
+        assert qo._has_large_coeff_ratio_risk(
+            np.array([[1e8, -1e8]]), None, np.array([-2.0]), None
+        ) is True
+        assert qo._has_large_coeff_ratio_risk(np.array([[10.0, -5.0, 1.0]]), None) is False
+
+        # (a) Minimal reproduction from Cycle 17 F-1: both integer and continuous 3rd variable.
+        for third_kind in ("integer", "continuous"):
+            res = client.post(
+                "/quant/optimize",
+                json={
+                    "sense": "maximize",
+                    "objective": [-3.0, -4.0, 12.0],
+                    "integrality": ["binary", "binary", third_kind],
+                    "bounds": [[0.0, 1.0], [0.0, 1.0], [0.0, 5.0]],
+                    "A_ub": [[1e7, -1e7, 1.0]],
+                    "b_ub": [0.0],
+                },
+            )
+            assert res.status_code == 200, f"third_kind={third_kind}: {res.text}"
+            body = res.json()
+            assert body["status"] == "optimal", f"third_kind={third_kind}: {body}"
+            assert body["feasible"] is True
+            assert abs(body["objective_value"] - 56.0) < 1e-6, body
+            assert np.allclose(body["solution"], [0.0, 1.0, 5.0], atol=1e-6), body
+            assert body["mip_gap"] is not None and body["mip_gap"] <= 1e-9, body
+            for slack in body["constraint_slacks"]["ub_slacks"]:
+                assert slack >= -1e-6
+
+        # (b) Multi-row bounded big-M reproduction: expected 30.8038 at [0, 1, 3].
+        res_multi = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [-4.8198, -1.0475, 10.6171],
+                "integrality": ["integer", "integer", "integer"],
+                "bounds": [[0.0, 4.0], [0.0, 4.0], [0.0, 3.0]],
+                "A_ub": [[7e7, -8e7, 8.0], [2.0, 4.0, 0.0], [-7.0, -5.0, -5.0]],
+                "b_ub": [3.0, 30.0, 1.0],
+            },
+        )
+        assert res_multi.status_code == 200, res_multi.text
+        multi_body = res_multi.json()
+        assert multi_body["status"] == "optimal", multi_body
+        assert multi_body["feasible"] is True
+        assert abs(multi_body["objective_value"] - 30.8038) < 1e-6, multi_body
+        assert np.allclose(multi_body["solution"], [0.0, 1.0, 3.0], atol=1e-6), multi_body
+        assert multi_body["mip_gap"] is not None and multi_body["mip_gap"] <= 1e-9, multi_body
+        for slack in multi_body["constraint_slacks"]["ub_slacks"]:
+            assert slack >= -1e-6
+
+        # (c) Child nodes inside _resolve_milp_solution also cross-check bounded big-M rows.
+        c_vec = np.array([3.0, 4.0, -12.0], dtype=np.float64)
+        integ = np.array([1, 1, 1], dtype=np.int64)
+        lb = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+        ub = np.array([1.0, 1.0, 5.0], dtype=np.float64)
+        a_ub = np.array([[1e7, -1e7, 1.0]], dtype=np.float64)
+        b_ub = np.array([0.0], dtype=np.float64)
+        # Fractional root forces branching on x1 (lb=0 -> ub=0 left child, lb=1 right child).
+        root_raw = np.array([0.0, 0.5, 5.0], dtype=np.float64)
+        root_res = SimpleNamespace(
+            status=0,
+            success=True,
+            x=root_raw,
+            fun=-58.0,
+            mip_dual_bound=-58.0,
+            mip_gap=0.0,
+            message="fractional root",
+        )
+        nopre_calls = [0]
+
+        def fake_child_milp(*args, **kwargs):
+            opts = kwargs.get("options", {})
+            bounds = kwargs["bounds"]
+            child_lb = np.asarray(bounds.lb, dtype=np.float64)
+            child_ub = np.asarray(bounds.ub, dtype=np.float64)
+            if opts.get("presolve") is False:
+                nopre_calls[0] += 1
+                if child_lb[1] >= 1.0:
+                    return SimpleNamespace(
+                        status=0,
+                        success=True,
+                        x=np.array([0.0, 1.0, 5.0], dtype=np.float64),
+                        fun=-56.0,
+                        mip_dual_bound=-56.0,
+                        mip_gap=0.0,
+                        message="nopre right child optimal",
+                    )
+                return SimpleNamespace(
+                    status=0,
+                    success=True,
+                    x=np.array([0.0, 0.0, 0.0], dtype=np.float64),
+                    fun=0.0,
+                    mip_dual_bound=0.0,
+                    mip_gap=0.0,
+                    message="nopre left child optimal",
+                )
+            # Presolve=True wrongly fixes every child at [0, 0, 0].
+            return SimpleNamespace(
+                status=0,
+                success=True,
+                x=np.array([0.0, float(child_lb[1]), 0.0], dtype=np.float64),
+                fun=4.0 * float(child_lb[1]),
+                mip_dual_bound=4.0 * float(child_lb[1]),
+                mip_gap=0.0,
+                message="presolve wrong zero",
+            )
+
+        with monkeypatch.context() as mp:
+            mp.setattr(qo, "milp", fake_child_milp)
+            c_status, c_sol, c_gap, _ = qo._resolve_milp_solution(
+                "optimal",
+                root_res,
+                root_raw,
+                c_vec,
+                integ,
+                lb,
+                ub,
+                a_ub,
+                b_ub,
+                None,
+                None,
+                0.0,
+                time.monotonic() + 5.0,
+                "root",
+            )
+            assert nopre_calls[0] >= 2
+            assert c_status == "optimal"
+            assert c_sol is not None and np.allclose(c_sol, [0.0, 1.0, 5.0], atol=1e-6)
+            assert c_gap is not None and c_gap <= 1e-9
+
+        # (d) Seeded brute-force sweep over bounded M*x0 - M*x1 + x2 <= 0 for M in {1e6, 1e7, 1e8}.
+        rng = np.random.default_rng(18001)
+        for big_m in (1e6, 1e7, 1e8):
+            for idx in range(30):
+                coeffs = np.round(rng.uniform(-10.0, 15.0, size=3), 4)
+                ubs = rng.integers(1, 10, size=3)
+                k3 = "continuous" if idx % 3 == 0 else "integer"
+
+                true_opt = -np.inf
+                for x0 in range(int(ubs[0]) + 1):
+                    for x1 in range(int(ubs[1]) + 1):
+                        if k3 == "integer":
+                            max_x2 = min(int(ubs[2]), int(np.floor(big_m * (x1 - x0))))
+                            if max_x2 < 0:
+                                continue
+                            x2_val = float(max_x2 if coeffs[2] >= 0.0 else 0)
+                        else:
+                            max_x2_f = min(float(ubs[2]), big_m * (x1 - x0))
+                            if max_x2_f < 0.0:
+                                continue
+                            x2_val = max_x2_f if coeffs[2] >= 0.0 else 0.0
+                        val = float(coeffs[0] * x0 + coeffs[1] * x1 + coeffs[2] * x2_val)
+                        if val > true_opt:
+                            true_opt = val
+
+                res_f = client.post(
+                    "/quant/optimize",
+                    json={
+                        "sense": "maximize",
+                        "objective": coeffs.tolist(),
+                        "integrality": ["integer", "integer", k3],
+                        "bounds": [
+                            [0.0, float(ubs[0])],
+                            [0.0, float(ubs[1])],
+                            [0.0, float(ubs[2])],
+                        ],
+                        "A_ub": [[big_m, -big_m, 1.0]],
+                        "b_ub": [0.0],
+                    },
+                )
+                assert res_f.status_code == 200, res_f.text
+                body_f = res_f.json()
+                assert body_f["status"] == "optimal", (
+                    f"M={big_m}, coeffs={coeffs}, ubs={ubs}, k3={k3}, body={body_f}"
+                )
+                assert body_f["feasible"] is True
+                assert abs(body_f["objective_value"] - true_opt) <= 1e-5 * max(1.0, abs(true_opt)), (
+                    f"M={big_m}, coeffs={coeffs}, ubs={ubs}, k3={k3}: "
+                    f"got={body_f['objective_value']}, true={true_opt}, sol={body_f['solution']}"
+                )
+                assert body_f["mip_gap"] is not None and body_f["mip_gap"] <= 1e-6
+                for slack in body_f["constraint_slacks"]["ub_slacks"]:
+                    assert slack >= -1e-6
+
+        # (e) Large-coefficient small-RHS row (1e8*x0 - 1e8*x1 <= -2) also triggers cross-check.
+        res_rhs = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [6.4873, -0.8856],
+                "integrality": ["integer", "integer"],
+                "bounds": [[0.0, 4.0], [0.0, 5.0]],
+                "A_ub": [[1e8, -1e8]],
+                "b_ub": [-2.0],
+            },
+        )
+        assert res_rhs.status_code == 200, res_rhs.text
+        rhs_body = res_rhs.json()
+        assert rhs_body["status"] == "optimal", rhs_body
+        assert rhs_body["feasible"] is True
+        assert abs(rhs_body["objective_value"] - 21.5212) < 1e-6, rhs_body
+        assert np.allclose(rhs_body["solution"], [4.0, 5.0], atol=1e-6), rhs_body
+
+        # (f) Equality big-M model where HiGHS MILP (even presolve=False) misses integral LP optimum.
+        res_eq = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [-8.0687, 6.2461, 7.0517, 0.0],
+                "integrality": ["integer", "integer", "integer", "continuous"],
+                "bounds": [[0.0, 3.0], [0.0, 5.0], [0.0, 1.0], [0.0, 5e8]],
+                "A_eq": [[1e8, -1e8, 1.0, 1.0]],
+                "b_eq": [0.0],
+            },
+        )
+        assert res_eq.status_code == 200, res_eq.text
+        eq_body = res_eq.json()
+        assert eq_body["status"] == "optimal", eq_body
+        assert eq_body["feasible"] is True
+        assert abs(eq_body["objective_value"] - 38.2822) < 1e-6, eq_body
+        assert np.allclose(eq_body["solution"], [0.0, 5.0, 1.0, 499999999.0], atol=1e-6), eq_body
+        assert eq_body["mip_gap"] is not None and eq_body["mip_gap"] <= 1e-9
+
 
 class TestQuantSobol:
     def test_sobol_is_deterministic_for_seed_and_reports_discrepancy(self) -> None:

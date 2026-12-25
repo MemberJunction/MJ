@@ -52,7 +52,6 @@ BOUND_PROP_REL_IMPROVE = 1e-9
 BOUND_PROP_REL_CHANGE = 1e-6
 BOUND_PROP_CONFLICT_TOL = 1e-7
 LARGE_COEFF_RATIO_THRESHOLD = 1e5
-LARGE_COEFF_SPAN_RATIO_THRESHOLD = 0.1
 CROSS_CHECK_REL_TOL = 1e-6
 CROSS_CHECK_ABS_TOL = 1e-6
 DIRECT_SUM_NZ_LIMIT = 64
@@ -809,51 +808,42 @@ def _propagate_bounds(
     return prop_lb, prop_ub
 
 
-def _row_has_unbounded_large_ratio(
-    row: np.ndarray, lb: np.ndarray, ub: np.ndarray
-) -> bool:
+def _row_has_large_coeff_ratio(row: np.ndarray, rhs: Optional[float] = None) -> bool:
+    """Return ``True`` when a row has >= 2 nonzeros with large coefficient or RHS scaling."""
     nz = np.flatnonzero(row != 0.0)
     if nz.size < 2:
         return False
     abs_vals = np.abs(row[nz])
     min_abs = float(np.min(abs_vals))
     max_abs = float(np.max(abs_vals))
-    if min_abs <= 0.0 or max_abs / min_abs < LARGE_COEFF_RATIO_THRESHOLD:
+    if min_abs <= 0.0:
         return False
-    for idx in nz:
-        j = int(idx)
-        lo = float(lb[j])
-        hi = float(ub[j])
-        if not math.isfinite(lo) or not math.isfinite(hi):
+    with np.errstate(over="ignore", invalid="ignore"):
+        if max_abs / min_abs >= LARGE_COEFF_RATIO_THRESHOLD:
             return True
-        a_abs = abs(float(row[j]))
-        # Detect variables whose finite bound is itself as large as the big-M term
-        # (e.g. derived only from x <= M * y with y <= 1 rather than a tight cap row).
-        if a_abs * LARGE_COEFF_RATIO_THRESHOLD <= max_abs:
-            with np.errstate(over="ignore", invalid="ignore"):
-                activity_span = a_abs * (hi - lo)
-            if (
-                not math.isfinite(activity_span)
-                or activity_span >= LARGE_COEFF_SPAN_RATIO_THRESHOLD * max_abs
-            ):
+        if rhs is not None:
+            abs_rhs = abs(float(rhs))
+            if abs_rhs > 0.0 and max_abs / abs_rhs >= LARGE_COEFF_RATIO_THRESHOLD:
                 return True
     return False
 
 
-def _has_unbounded_large_ratio_risk(
-    lb: np.ndarray,
-    ub: np.ndarray,
+def _has_large_coeff_ratio_risk(
     a_ub: Optional[np.ndarray],
     a_eq: Optional[np.ndarray],
+    b_ub: Optional[np.ndarray] = None,
+    b_eq: Optional[np.ndarray] = None,
 ) -> bool:
-    """Return ``True`` when a constraint mixes large/small coefficients without tight bounds."""
+    """Return ``True`` when any constraint row has >= 2 nonzeros with large coefficient/RHS ratio."""
     if a_ub is not None:
         for r in range(a_ub.shape[0]):
-            if _row_has_unbounded_large_ratio(a_ub[r], lb, ub):
+            rhs_val = float(b_ub[r]) if b_ub is not None else None
+            if _row_has_large_coeff_ratio(a_ub[r], rhs_val):
                 return True
     if a_eq is not None:
         for r in range(a_eq.shape[0]):
-            if _row_has_unbounded_large_ratio(a_eq[r], lb, ub):
+            rhs_val = float(b_eq[r]) if b_eq is not None else None
+            if _row_has_large_coeff_ratio(a_eq[r], rhs_val):
                 return True
     return False
 
@@ -895,10 +885,13 @@ def _crosscheck_presolve_disabled(
 ) -> Tuple[OptimizeStatus, Optional[object], str]:
     """Cross-check a presolved optimal MILP result with ``presolve=False``.
 
-    Triggered only when large coefficient ratios remain alongside unbounded or big-M-scale
-    variable domains. When the two solves disagree on objective or dual bound, preserves the
-    more conservative dual bound and routes fractional non-presolved solutions into verified
-    branching instead of trusting the presolved dual bound alone.
+    Triggered whenever any constraint row contains two or more nonzeros whose
+    ``max_abs / min_abs`` coefficient ratio reaches ``LARGE_COEFF_RATIO_THRESHOLD``,
+    regardless of whether variable bounds are tight or unbounded (HiGHS presolve can
+    incorrectly fix variables even on small, fully bounded big-M models). When the two
+    solves disagree on objective or dual bound, preserves the more conservative dual bound
+    and adopts a strictly better feasible non-presolved solution or routes fractional
+    iterates into verified branching instead of trusting the presolved result alone.
     """
     rem = _remaining_time(deadline)
     if rem is None:
@@ -969,19 +962,36 @@ def _crosscheck_presolve_disabled(
                     ),
                 )
             res_x = getattr(res, "x", None)
-            if res_x is not None:
-                pre_arr = np.asarray(res_x, dtype=np.float64)
-                if np.all(np.isfinite(pre_arr)):
-                    pre_rounded = _round_integer_vars(pre_arr, integ)
-                    pre_ok, _ = _check_solution_feasibility(
-                        pre_rounded, lb, ub, a_ub, b_ub, a_eq, b_eq
+            pre_arr = np.asarray(res_x, dtype=np.float64) if res_x is not None else None
+            if pre_arr is not None and np.all(np.isfinite(pre_arr)):
+                pre_rounded = _round_integer_vars(pre_arr, integ)
+                pre_ok, _ = _check_solution_feasibility(
+                    pre_rounded, lb, ub, a_ub, b_ub, a_eq, b_eq
+                )
+                if pre_ok and float(c @ nopre_rounded) < float(c @ pre_rounded):
+                    return (
+                        "optimal",
+                        _wrap_res_with_dual_bound(nopre_res, conservative_dual),
+                        f"{message} (presolve cross-check found a better feasible solution).",
                     )
-                    if pre_ok and float(c @ nopre_rounded) < float(c @ pre_rounded):
+                if not pre_ok and conservative_dual is not None:
+                    nopre_obj = float(c @ nopre_rounded)
+                    nopre_gap = _compute_mip_gap(nopre_obj, conservative_dual)
+                    nopre_scale = _objective_term_scale(c, nopre_rounded)
+                    if _gap_within_tolerance(
+                        nopre_gap, mip_rel_gap, nopre_obj, conservative_dual, nopre_scale
+                    ):
                         return (
                             "optimal",
                             _wrap_res_with_dual_bound(nopre_res, conservative_dual),
-                            f"{message} (presolve cross-check found a better feasible solution).",
+                            f"{message} (presolve cross-check found a verified optimal solution).",
                         )
+            else:
+                return (
+                    "optimal",
+                    _wrap_res_with_dual_bound(nopre_res, conservative_dual),
+                    f"{message} (presolve cross-check provided a verified feasible solution).",
+                )
 
     return (
         "optimal",
@@ -1153,6 +1163,90 @@ def _solve_lp_with_disambiguation(
     return nopre_mapped, nopre_res, nopre_msg
 
 
+def _reconcile_with_lp_relaxation(
+    mapped_status: OptimizeStatus,
+    res: Optional[object],
+    lp_status: OptimizeStatus,
+    lp_res: Optional[object],
+    c: np.ndarray,
+    integ: np.ndarray,
+    lb: np.ndarray,
+    ub: np.ndarray,
+    a_ub: Optional[np.ndarray],
+    b_ub: Optional[np.ndarray],
+    a_eq: Optional[np.ndarray],
+    b_eq: Optional[np.ndarray],
+    message: str,
+) -> Tuple[OptimizeStatus, Optional[object], str]:
+    """Guard against HiGHS MILP returning a suboptimal solution when the LP relaxation is integral."""
+    if mapped_status != "optimal" or res is None or lp_status != "optimal" or lp_res is None:
+        return mapped_status, res, message
+
+    lp_x = getattr(lp_res, "x", None)
+    if lp_x is None:
+        return mapped_status, res, message
+    lp_arr = np.asarray(lp_x, dtype=np.float64)
+    if not np.all(np.isfinite(lp_arr)):
+        return mapped_status, res, message
+
+    lp_rounded = _round_integer_vars(lp_arr, integ)
+    lp_ok, _ = _check_solution_feasibility(lp_rounded, lb, ub, a_ub, b_ub, a_eq, b_eq)
+    if not lp_ok:
+        return mapped_status, res, message
+
+    lp_obj = float(c @ lp_rounded)
+    if not math.isfinite(lp_obj):
+        return mapped_status, res, message
+
+    res_x = getattr(res, "x", None)
+    if res_x is None:
+        return mapped_status, res, message
+    res_arr = np.asarray(res_x, dtype=np.float64)
+    if not np.all(np.isfinite(res_arr)):
+        return mapped_status, res, message
+    res_rounded = _round_integer_vars(res_arr, integ)
+    res_ok, _ = _check_solution_feasibility(res_rounded, lb, ub, a_ub, b_ub, a_eq, b_eq)
+    if not res_ok:
+        return mapped_status, res, message
+
+    res_obj = float(c @ res_rounded)
+    scale = max(1.0, abs(res_obj), abs(lp_obj))
+    tol = CROSS_CHECK_ABS_TOL + CROSS_CHECK_REL_TOL * scale
+    if lp_obj >= res_obj - tol:
+        return mapped_status, res, message
+
+    raw_lp_fun = getattr(lp_res, "fun", None)
+    lp_fun = float(raw_lp_fun) if raw_lp_fun is not None and math.isfinite(float(raw_lp_fun)) else None
+    res_dual = _extract_mip_dual_bound(res)
+    dual_contradicted = res_dual is None or lp_obj < res_dual - tol
+    lp_is_exact_opt = lp_fun is not None and _values_agree(lp_fun, lp_obj)
+    if not dual_contradicted and not lp_is_exact_opt:
+        return mapped_status, res, message
+
+    if lp_fun is None:
+        return (
+            "error",
+            None,
+            (
+                "MILP solution was strictly dominated by an integer-feasible LP relaxation point "
+                "and no valid LP dual bound was available."
+            ),
+        )
+
+    dual_bound = min(lp_fun, lp_obj) if lp_is_exact_opt else lp_fun
+    reconciled_gap = _compute_mip_gap(lp_obj, dual_bound)
+    reconciled_res = SimpleNamespace(
+        status=0,
+        success=True,
+        x=lp_rounded,
+        fun=lp_obj,
+        mip_dual_bound=dual_bound,
+        mip_gap=reconciled_gap,
+        message=f"{message} (adopted strictly better integer-feasible LP relaxation optimum).",
+    )
+    return "optimal", reconciled_res, str(reconciled_res.message)
+
+
 def _solve_milp_with_disambiguation(
     c: np.ndarray,
     integ: np.ndarray,
@@ -1171,17 +1265,18 @@ def _solve_milp_with_disambiguation(
     eff_lb, eff_ub = prop_lb, prop_ub
     constraints = _build_linear_constraints(a_ub, b_ub, a_eq, b_eq)
 
-    lp_status, _lp_res, _lp_msg = _solve_lp_with_disambiguation(
+    lp_status, lp_res, _lp_msg = _solve_lp_with_disambiguation(
         c, a_ub, b_ub, a_eq, b_eq, eff_lb, eff_ub, deadline
     )
     if lp_status in ("infeasible", "error") and used_prop_bounds:
-        orig_lp_status, _orig_lp_res, _orig_lp_msg = _solve_lp_with_disambiguation(
+        orig_lp_status, orig_lp_res, _orig_lp_msg = _solve_lp_with_disambiguation(
             c, a_ub, b_ub, a_eq, b_eq, lb, ub, deadline
         )
         if orig_lp_status != lp_status:
             eff_lb, eff_ub = lb, ub
             used_prop_bounds = False
             lp_status = orig_lp_status
+            lp_res = orig_lp_res
 
     bounds_obj = Bounds(eff_lb, eff_ub)
     if lp_status == "infeasible":
@@ -1277,13 +1372,18 @@ def _solve_milp_with_disambiguation(
     mapped_status = _map_scipy_status(status_code, bool(res.success))
     message = str(getattr(res, "message", mapped_status))
 
-    if mapped_status == "optimal" and _has_unbounded_large_ratio_risk(eff_lb, eff_ub, a_ub, a_eq):
-        return _crosscheck_presolve_disabled(
+    if mapped_status == "optimal" and _has_large_coeff_ratio_risk(a_ub, a_eq, b_ub, b_eq):
+        xc_status, xc_res, xc_msg = _crosscheck_presolve_disabled(
             res, c, integ, eff_lb, eff_ub, a_ub, b_ub, a_eq, b_eq, mip_rel_gap, deadline, message
+        )
+        return _reconcile_with_lp_relaxation(
+            xc_status, xc_res, lp_status, lp_res, c, integ, lb, ub, a_ub, b_ub, a_eq, b_eq, xc_msg
         )
 
     if status_code not in (2, 4):
-        return mapped_status, res, message
+        return _reconcile_with_lp_relaxation(
+            mapped_status, res, lp_status, lp_res, c, integ, lb, ub, a_ub, b_ub, a_eq, b_eq, message
+        )
 
     rem = _remaining_time(deadline)
     if rem is None:
@@ -1340,7 +1440,21 @@ def _solve_milp_with_disambiguation(
                     None,
                     "Problem is unbounded (confirmed feasible with improving recession ray).",
                 )
-        return nopre_mapped, nopre_res, nopre_msg
+        return _reconcile_with_lp_relaxation(
+            nopre_mapped,
+            nopre_res,
+            lp_status,
+            lp_res,
+            c,
+            integ,
+            lb,
+            ub,
+            a_ub,
+            b_ub,
+            a_eq,
+            b_eq,
+            nopre_msg,
+        )
 
     feas_msg = str(getattr(feas_res, "message", "unknown error"))
     return (
@@ -1722,6 +1836,7 @@ def _resolve_milp_solution(
         )
 
     constraints = _build_linear_constraints(a_ub, b_ub, a_eq, b_eq)
+    has_large_coeff_ratio = _has_large_coeff_ratio_risk(a_ub, a_eq, b_ub, b_eq)
     heap: List[Tuple[float, int, np.ndarray, np.ndarray]] = []
     seq_counter = [0]
     root_bound = root_dual if root_dual is not None else -math.inf
@@ -1834,9 +1949,9 @@ def _resolve_milp_solution(
 
         saw_infeasible_only = False
         if (
-            child_status == 0
+            (bool(child_res.success) or child_status == 0)
             and not child_solved_nopre
-            and _has_unbounded_large_ratio_risk(eff_child_lb, eff_child_ub, a_ub, a_eq)
+            and has_large_coeff_ratio
         ):
             xc_status, xc_res, _xc_msg = _crosscheck_presolve_disabled(
                 child_res,
