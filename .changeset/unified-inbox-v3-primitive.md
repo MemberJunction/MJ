@@ -5,6 +5,7 @@
 "@memberjunction/communication-ms-graph": minor
 "@memberjunction/communication-types": minor
 "@memberjunction/core": minor
+"@memberjunction/core-actions": minor
 "@memberjunction/core-entities": minor
 "@memberjunction/inbox-server": minor
 "@memberjunction/ng-bootstrap": minor

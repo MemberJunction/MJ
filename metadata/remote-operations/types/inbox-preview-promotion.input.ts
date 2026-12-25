@@ -5,4 +5,5 @@ export interface InboxPreviewPromotionInput {
   TargetEntityID: string;
   TargetRecordID: string;
   RedactionSpansJSON?: string;
+  SubjectRedactionSpansJSON?: string;
 }

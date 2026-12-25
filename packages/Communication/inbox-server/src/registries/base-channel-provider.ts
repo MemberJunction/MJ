@@ -24,6 +24,7 @@ import type {
   MJInboxChannelTypeEntity,
   MJInboxMessageEntity,
   MJInboxThreadEntity,
+  MJResourcePermissionEntity,
   MJUserEntity,
 } from '@memberjunction/core-entities';
 import {
@@ -32,7 +33,17 @@ import {
   NormalizeCanonicalText,
   type InboxRecipient,
 } from '../crypto/inbox-crypto.js';
+import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 import type { InboxPrincipalContext } from './base-agent-extension.js';
+
+/** `MJ: Resource Types.ID` for `MJ: Conversations`. */
+const CONVERSATIONS_RESOURCE_TYPE_ID = '81D4BC3D-9FEB-EF11-B01A-286B35C04427';
+
+/** Default page size for incremental mailbox sync calls. */
+const SYNC_PAGE_SIZE = 50; // Graph-friendly page size preventing oversized payloads
+
+/** Safety bound on pages walked per single SyncAccount invocation. */
+const MAX_SYNC_PAGES = 100; // guards against misbehaving providers returning identical timestamps
 
 /**
  * Shape and push/cache/read-state capability contract stored in
@@ -69,6 +80,8 @@ export interface InboxChannelProviderContext {
   readonly ChannelType: MJInboxChannelTypeEntity;
   readonly Account: MJInboxAccountEntity;
   readonly HmacSecret: string;
+  /** Organization-tier internal domains used to classify synced sender/recipients (fail-closed when empty). */
+  readonly InternalDomains?: ReadonlyArray<string>;
 }
 
 /**
@@ -300,6 +313,7 @@ async function upsertSyncedMessage(
     Recipients: InboxRecipient[];
     Subject: string;
     BodyPlainText: string;
+    BodyHTML?: string | null;
     SentAt?: Date | null;
     ReceivedAt?: Date | null;
     IsRead?: boolean;
@@ -320,6 +334,59 @@ async function upsertSyncedMessage(
     return { CreatedThread: false, CreatedMessage: false };
   }
 
+  const normalizedSubject = NormalizeCanonicalText(data.Subject);
+  const normalizedBody = NormalizeCanonicalText(data.BodyPlainText);
+  const bodyDigest = ComputeCanonicalDigest(normalizedBody, ctx.HmacSecret);
+
+  // M-1: Reconcile any placeholder `graph-sent-<uuid>` outbound row instead of importing a duplicate.
+  if (data.Direction === 'Outbound') {
+    const sentinelRes = await rv.RunView<MJInboxMessageEntity>(
+      {
+        EntityName: 'MJ: Inbox Messages',
+        ExtraFilter:
+          `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ` +
+          `ProviderMessageID LIKE 'graph-sent-%' AND ` +
+          `CanonicalDigest = '${EscapeSQLString(bodyDigest)}'`,
+        MaxRows: 5,
+        ResultType: 'entity_object',
+      },
+      ctx.Principal.ContextUser,
+    );
+    const sentinelMatch = (sentinelRes.Success ? sentinelRes.Results : []).find(
+      (row) => NormalizeCanonicalText(row.Subject ?? '').toLowerCase() === normalizedSubject.toLowerCase(),
+    );
+    if (sentinelMatch) {
+      sentinelMatch.ProviderMessageID = data.ProviderMessageID;
+      if (data.SentAt) sentinelMatch.SentAt = data.SentAt;
+      if (data.BodyHTML && !sentinelMatch.BodyHTML) sentinelMatch.BodyHTML = data.BodyHTML;
+      const reconciled = await RunInInboxServerWriteScope(
+        ctx.Principal.UserID,
+        ['MJ: Inbox Messages'],
+        () => sentinelMatch.Save(),
+      );
+      if (!reconciled) {
+        throw new InboxChannelError(
+          `Failed to reconcile sentinel message '${sentinelMatch.ID}': ${sentinelMatch.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+        );
+      }
+      const thrRes = await rv.RunView<MJInboxThreadEntity>(
+        {
+          EntityName: 'MJ: Inbox Threads',
+          ExtraFilter: `ID = '${EscapeSQLString(sentinelMatch.ThreadID)}'`,
+          MaxRows: 1,
+          ResultType: 'entity_object',
+        },
+        ctx.Principal.ContextUser,
+      );
+      const thr = thrRes.Success && thrRes.Results.length > 0 ? thrRes.Results[0] : null;
+      if (thr && (!thr.ProviderThreadID || thr.ProviderThreadID.startsWith('graph-sent-') || thr.ProviderThreadID.startsWith('local-thr-'))) {
+        thr.ProviderThreadID = data.ProviderThreadID;
+        await thr.Save();
+      }
+      return { CreatedThread: false, CreatedMessage: false, MessageID: sentinelMatch.ID };
+    }
+  }
+
   let createdThread = false;
   const threadRes = await rv.RunView<MJInboxThreadEntity>(
     {
@@ -332,10 +399,19 @@ async function upsertSyncedMessage(
   );
   let thread = threadRes.Success && threadRes.Results.length > 0 ? threadRes.Results[0] : null;
   const eventTime = data.ReceivedAt ?? data.SentAt ?? new Date();
-  const hasExternal = data.Recipients.some((r) => r.IsExternal);
-
-  const normalizedSubject = NormalizeCanonicalText(data.Subject);
-  const normalizedBody = NormalizeCanonicalText(data.BodyPlainText);
+  const senderDomain = (() => {
+    const addr = (data.SenderAddress ?? '').trim().toLowerCase();
+    const at = addr.lastIndexOf('@');
+    return at >= 0 ? addr.slice(at + 1) : '';
+  })();
+  const internalSet = new Set(
+    (ctx.InternalDomains ?? []).map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean),
+  );
+  const senderIsExternal =
+    data.Direction === 'Inbound' &&
+    Boolean(data.SenderAddress?.trim()) &&
+    (internalSet.size === 0 || !senderDomain || !internalSet.has(senderDomain));
+  const hasExternal = senderIsExternal || data.Recipients.some((r) => r.IsExternal);
 
   if (!thread) {
     thread = await ctx.Provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', ctx.Principal.ContextUser);
@@ -390,14 +466,18 @@ async function upsertSyncedMessage(
   msg.RecipientsJSON = JSON.stringify(data.Recipients);
   msg.Subject = normalizedSubject;
   msg.BodyPlainText = normalizedBody;
-  msg.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, ctx.HmacSecret);
+  if (data.BodyHTML) {
+    msg.BodyHTML = data.BodyHTML;
+  }
+  msg.CanonicalDigest = bodyDigest;
   msg.SentAt = data.SentAt ?? null;
   msg.ReceivedAt = data.ReceivedAt ?? eventTime;
   msg.IsRead = Boolean(data.IsRead);
   msg.IsDraft = false;
   msg.OutboxState = data.Direction === 'Outbound' ? 'Sent' : 'None';
 
-  if (!(await msg.Save())) {
+  const saved = await RunInInboxServerWriteScope(ctx.Principal.UserID, ['MJ: Inbox Messages'], () => msg.Save());
+  if (!saved) {
     throw new InboxChannelError(
       `Failed to save synced message '${data.ProviderMessageID}': ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
     );
@@ -419,19 +499,132 @@ function parseStoredRecipients(raw: string | null | undefined): InboxRecipient[]
   }
 }
 
-function toInboxRecipients(msg: GetMessageMessage): InboxRecipient[] {
+function toInboxRecipients(msg: GetMessageMessage, internalDomains: ReadonlyArray<string>): InboxRecipient[] {
   const out: InboxRecipient[] = [];
   const toList = msg.ToRecipients && msg.ToRecipients.length > 0 ? msg.ToRecipients : msg.To ? [msg.To] : [];
   for (const addr of toList) {
-    if (addr.trim()) out.push({ Address: addr.trim(), Role: 'To', IsExternal: true });
+    if (addr.trim()) out.push({ Address: addr.trim(), Role: 'To', IsExternal: false });
   }
   for (const addr of msg.CCRecipients ?? []) {
-    if (addr.trim()) out.push({ Address: addr.trim(), Role: 'CC', IsExternal: true });
+    if (addr.trim()) out.push({ Address: addr.trim(), Role: 'CC', IsExternal: false });
   }
   for (const addr of msg.BCCRecipients ?? []) {
-    if (addr.trim()) out.push({ Address: addr.trim(), Role: 'BCC', IsExternal: true });
+    if (addr.trim()) out.push({ Address: addr.trim(), Role: 'BCC', IsExternal: false });
   }
-  return out;
+  return ClassifyRecipientsServerSide(out, internalDomains);
+}
+
+/**
+ * Strip HTML tags/entities cleanly when a provider returns HTML content despite `ReturnAsPlainText: true`.
+ */
+function stripHtmlToPlainText(raw: string): string {
+  if (!raw) return '';
+  if (!/<[a-zA-Z][^>]*>/.test(raw)) return raw;
+  return raw
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|li|tr|h[1-6])>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function extractRawHtmlFromSourceItem(sourceItem: unknown): string | null {
+  if (!sourceItem || typeof sourceItem !== 'object') return null;
+  const obj = sourceItem as { body?: { contentType?: unknown; content?: unknown } };
+  if (
+    obj.body &&
+    typeof obj.body.contentType === 'string' &&
+    obj.body.contentType.toLowerCase() === 'html' &&
+    typeof obj.body.content === 'string'
+  ) {
+    return obj.body.content;
+  }
+  return null;
+}
+
+interface PagedFetchResult {
+  Messages: GetMessageMessage[];
+  HtmlByMessageId: Map<string, string>;
+}
+
+/**
+ * Page through a communication provider's `GetMessages` until exhausted using `ReceivedBefore`
+ * window stepping, deduplicating by `ExternalSystemRecordID` and preventing infinite loops.
+ */
+async function fetchAllMessagesPaged(
+  driver: BaseCommunicationProvider,
+  credentials: ProviderCredentialsBase,
+  mailbox: string,
+  receivedAfter: Date | undefined,
+  extraContextData: Record<string, unknown>,
+  pageSize: number = SYNC_PAGE_SIZE,
+): Promise<PagedFetchResult> {
+  const seen = new Set<string>();
+  const collected: GetMessageMessage[] = [];
+  const htmlByMessageId = new Map<string, string>();
+  let receivedBefore: Date | undefined;
+
+  for (let page = 0; page < MAX_SYNC_PAGES; page++) {
+    const res = await driver.GetMessages(
+      {
+        Identifier: mailbox,
+        NumMessages: pageSize,
+        ReceivedAfter: receivedAfter,
+        ReceivedBefore: receivedBefore,
+        ContextData: extraContextData,
+      },
+      credentials,
+    );
+    if (!res.Success) {
+      const msg = res.ErrorMessage || 'GetMessages failed.';
+      const status: MJInboxAccountEntity['HealthStatus'] = /401|auth|token/i.test(msg)
+        ? 'Reauth Required'
+        : /429|throttl/i.test(msg)
+          ? 'Throttled'
+          : 'Disconnected';
+      throw new InboxChannelError(msg, status);
+    }
+    const batch = res.Messages ?? [];
+    const sourceArr = Array.isArray(res.SourceData) ? res.SourceData : [];
+    let addedThisPage = 0;
+    let oldestMs = Number.POSITIVE_INFINITY;
+
+    for (let i = 0; i < batch.length; i++) {
+      const raw = batch[i];
+      const id = raw.ExternalSystemRecordID?.trim();
+      if (!id) continue;
+      const msgDate = raw.ReceivedAt ?? raw.SentAt ?? raw.CreatedAt;
+      const msgMs = msgDate ? new Date(msgDate).getTime() : Number.NaN;
+      if (!Number.isNaN(msgMs) && msgMs < oldestMs) {
+        oldestMs = msgMs;
+      }
+      if (seen.has(id)) continue;
+      seen.add(id);
+      collected.push(raw);
+      const html = extractRawHtmlFromSourceItem(sourceArr[i]);
+      if (html) htmlByMessageId.set(id, html);
+      addedThisPage++;
+    }
+
+    if (batch.length < pageSize || addedThisPage === 0 || !Number.isFinite(oldestMs)) {
+      break;
+    }
+    if (receivedBefore && oldestMs >= receivedBefore.getTime()) {
+      break;
+    }
+    receivedBefore = new Date(oldestMs);
+  }
+
+  return { Messages: collected, HtmlByMessageId: htmlByMessageId };
 }
 
 function parseCursorReceivedAfter(cursorJson: string | null | undefined, forceFullSync: boolean): Date | undefined {
@@ -522,10 +715,11 @@ async function resolveGraphProviderAndCredentials(
       'Microsoft Graph',
       ctx.Principal.ContextUser,
       ctx.Provider,
+      { ConnectedAccountID: ctx.Account.UserConnectedAccountID },
     );
-    if (!token) {
+    if (!token || !UUIDsEqual(token.ConnectedAccountID, ctx.Account.UserConnectedAccountID)) {
       throw new InboxChannelError(
-        `Connected account '${ctx.Account.UserConnectedAccountID}' requires re-authentication.`,
+        `Connected account '${ctx.Account.UserConnectedAccountID}' requires re-authentication or does not belong to the caller.`,
         'Reauth Required',
       );
     }
@@ -612,20 +806,14 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
   ): Promise<InboxChannelSyncResult> {
     const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
     const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
-    const res = await driver.GetMessages(
-      { Identifier: mailbox, NumMessages: 50, ReceivedAfter: receivedAfter },
+    const fetched = await fetchAllMessagesPaged(
+      driver,
       credentials,
+      mailbox,
+      receivedAfter,
+      { Email: mailbox, ReturnAsPlainText: true },
     );
-    if (!res.Success) {
-      const msg = res.ErrorMessage || 'Microsoft Graph GetMessages failed.';
-      const status: MJInboxAccountEntity['HealthStatus'] = /401|auth|token/i.test(msg)
-        ? 'Reauth Required'
-        : /429|throttl/i.test(msg)
-          ? 'Throttled'
-          : 'Disconnected';
-      throw new InboxChannelError(msg, status);
-    }
-    return persistFetchedMessages(ctx, res.Messages);
+    return persistFetchedMessages(ctx, fetched.Messages, fetched.HtmlByMessageId);
   }
 
   public async DispatchMessage(
@@ -699,50 +887,136 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     _forceFullSync: boolean,
   ): Promise<InboxChannelSyncResult> {
     const rv = RunView.FromMetadataProvider(ctx.Provider);
-    const convRes = await rv.RunView<MJConversationEntity>(
-      {
-        EntityName: 'MJ: Conversations',
-        ExtraFilter: `UserID = '${EscapeSQLString(ctx.Principal.UserID)}' AND IsArchived = 0`,
-        OrderBy: '__mj_UpdatedAt DESC',
-        MaxRows: 50,
-        ResultType: 'entity_object',
-      },
-      ctx.Principal.ContextUser,
-    );
-    if (!convRes.Success) {
-      throw new InboxChannelError(`Failed to sync MJ Conversations: ${convRes.ErrorMessage}`, 'Disconnected');
+    const [ownedRes, sharedPermRes] = await Promise.all([
+      rv.RunView<MJConversationEntity>(
+        {
+          EntityName: 'MJ: Conversations',
+          ExtraFilter: `UserID = '${EscapeSQLString(ctx.Principal.UserID)}' AND IsArchived = 0`,
+          OrderBy: '__mj_UpdatedAt DESC',
+          ResultType: 'entity_object',
+        },
+        ctx.Principal.ContextUser,
+      ),
+      rv.RunView<Pick<MJResourcePermissionEntity, 'ResourceRecordID'>>(
+        {
+          EntityName: 'MJ: Resource Permissions',
+          Fields: ['ResourceRecordID'],
+          ExtraFilter:
+            `ResourceTypeID = '${CONVERSATIONS_RESOURCE_TYPE_ID}' AND ` +
+            `UserID = '${EscapeSQLString(ctx.Principal.UserID)}' AND ` +
+            `Status = 'Approved'`,
+          ResultType: 'simple',
+        },
+        ctx.Principal.ContextUser,
+      ),
+    ]);
+    if (!ownedRes.Success) {
+      throw new InboxChannelError(`Failed to sync MJ Conversations: ${ownedRes.ErrorMessage}`, 'Disconnected');
     }
 
-    let syncedThreads = 0;
-    let syncedMessages = 0;
-    const newMessageIds: string[] = [];
-
-    for (const conv of convRes.Results) {
-      const detailsRes = await rv.RunView<MJConversationDetailEntity>(
+    const conversationsById = new Map<string, MJConversationEntity>();
+    for (const c of ownedRes.Results) {
+      conversationsById.set(c.ID.toLowerCase(), c);
+    }
+    const sharedConvIds = (sharedPermRes.Success ? sharedPermRes.Results : [])
+      .map((p) => p.ResourceRecordID)
+      .filter((id) => id && !conversationsById.has(id.toLowerCase()));
+    if (sharedConvIds.length > 0) {
+      const inList = sharedConvIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const sharedConvRes = await rv.RunView<MJConversationEntity>(
         {
-          EntityName: 'MJ: Conversation Details',
-          ExtraFilter: `ConversationID = '${EscapeSQLString(conv.ID)}' AND HiddenToUser = 0`,
-          OrderBy: '__mj_CreatedAt ASC',
+          EntityName: 'MJ: Conversations',
+          ExtraFilter: `ID IN (${inList}) AND IsArchived = 0`,
           ResultType: 'entity_object',
         },
         ctx.Principal.ContextUser,
       );
+      if (sharedConvRes.Success) {
+        for (const c of sharedConvRes.Results) {
+          conversationsById.set(c.ID.toLowerCase(), c);
+        }
+      }
+    }
+
+    const conversations = [...conversationsById.values()];
+    let syncedThreads = 0;
+    let syncedMessages = 0;
+    const newMessageIds: string[] = [];
+    let newestCursorMs = -1;
+
+    for (const conv of conversations) {
+      const [detailsRes, permRes] = await Promise.all([
+        rv.RunView<MJConversationDetailEntity>(
+          {
+            EntityName: 'MJ: Conversation Details',
+            ExtraFilter: `ConversationID = '${EscapeSQLString(conv.ID)}' AND HiddenToUser = 0`,
+            OrderBy: '__mj_CreatedAt ASC',
+            ResultType: 'entity_object',
+          },
+          ctx.Principal.ContextUser,
+        ),
+        rv.RunView<Pick<MJResourcePermissionEntity, 'UserID'>>(
+          {
+            EntityName: 'MJ: Resource Permissions',
+            Fields: ['UserID'],
+            ExtraFilter:
+              `ResourceTypeID = '${CONVERSATIONS_RESOURCE_TYPE_ID}' AND ` +
+              `ResourceRecordID = '${EscapeSQLString(conv.ID)}' AND ` +
+              `Type = 'User' AND Status = 'Approved' AND UserID IS NOT NULL`,
+            ResultType: 'simple',
+          },
+          ctx.Principal.ContextUser,
+        ),
+      ]);
       if (!detailsRes.Success) {
         continue;
       }
+
+      const participantIds = new Set<string>();
+      if (conv.UserID) participantIds.add(conv.UserID);
+      for (const p of permRes.Success ? permRes.Results : []) {
+        if (p.UserID) participantIds.add(p.UserID);
+      }
+      for (const d of detailsRes.Results) {
+        if (d.UserID) participantIds.add(d.UserID);
+      }
+
+      const userMap = await loadUsersByIds(ctx, [...participantIds]);
       for (const detail of detailsRes.Results) {
-        const isOutbound = detail.Role === 'User';
+        const senderId = detail.UserID || conv.UserID;
+        const isOutbound = Boolean(senderId && UUIDsEqual(senderId, ctx.Principal.UserID));
+        const senderInfo = senderId ? userMap.get(senderId.toLowerCase()) : undefined;
+        const senderEmail = senderInfo?.Email?.trim() || (isOutbound ? ctx.Principal.ContextUser.Email : null);
+        const senderName = senderInfo?.Name?.trim() || (isOutbound ? ctx.Principal.ContextUser.Name : 'Collaborator');
+
+        const recipients: InboxRecipient[] = [];
+        for (const [idLower, u] of userMap.entries()) {
+          if (senderId && idLower === senderId.toLowerCase()) continue;
+          if (!u.Email?.trim()) continue;
+          recipients.push({
+            Address: u.Email.trim(),
+            Name: u.Name?.trim() || undefined,
+            Role: 'To',
+            IsExternal: false,
+          });
+        }
+
+        const msgTime = detail.__mj_CreatedAt ? new Date(detail.__mj_CreatedAt) : new Date();
+        if (msgTime.getTime() > newestCursorMs) {
+          newestCursorMs = msgTime.getTime();
+        }
+
         const outcome = await upsertSyncedMessage(ctx, {
           ProviderThreadID: conv.ID,
           ProviderMessageID: detail.ID,
           Direction: isOutbound ? 'Outbound' : 'Inbound',
-          SenderName: isOutbound ? ctx.Principal.ContextUser.Name : 'Collaborator',
-          SenderAddress: isOutbound ? ctx.Principal.ContextUser.Email : null,
-          Recipients: [],
+          SenderName: senderName,
+          SenderAddress: senderEmail,
+          Recipients: recipients,
           Subject: conv.Name ?? 'MJ Collaboration',
           BodyPlainText: detail.Message,
-          SentAt: detail.__mj_CreatedAt,
-          ReceivedAt: detail.__mj_CreatedAt,
+          SentAt: msgTime,
+          ReceivedAt: msgTime,
           IsRead: isOutbound,
         });
         if (outcome.CreatedThread) syncedThreads++;
@@ -756,7 +1030,9 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     return {
       SyncedThreads: syncedThreads,
       SyncedMessages: syncedMessages,
-      NextCursorJSON: JSON.stringify({ syncedAt: new Date().toISOString() }),
+      NextCursorJSON: newestCursorMs >= 0
+        ? JSON.stringify({ syncedAt: new Date(newestCursorMs).toISOString() })
+        : ctx.Account.SyncCursorJSON ?? undefined,
       NewMessageIDs: newMessageIds,
     };
   }
@@ -765,7 +1041,8 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     ctx: InboxChannelProviderContext,
     input: InboxDispatchInput,
   ): Promise<InboxDispatchReceipt> {
-    // Reject unreachable/external recipients explicitly instead of silently dropping them (N-3).
+    // Resolve and validate all recipients as active MJ users (reject unreachable/external recipients).
+    const recipientUsers: Array<Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>> = [];
     if (input.Recipients.length > 0) {
       const rv = RunView.FromMetadataProvider(ctx.Provider);
       const emailFilters = input.Recipients.map((r) => `Email = '${EscapeSQLString(r.Address.trim().toLowerCase())}'`);
@@ -783,12 +1060,21 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
           `Unable to verify MJ Collaboration recipients: ${userRes.ErrorMessage ?? 'query failed'}`,
         );
       }
-      const activeEmails = new Set(
-        userRes.Results.filter((u) => u.IsActive !== false && u.Email).map((u) => u.Email.trim().toLowerCase()),
-      );
-      const unreachable = input.Recipients
-        .map((r) => r.Address.trim())
-        .filter((addr) => !activeEmails.has(addr.toLowerCase()));
+      const activeByEmail = new Map<string, Pick<MJUserEntity, 'ID' | 'Email' | 'IsActive'>>();
+      for (const u of userRes.Results) {
+        if (u.IsActive !== false && u.Email) {
+          activeByEmail.set(u.Email.trim().toLowerCase(), u);
+        }
+      }
+      const unreachable: string[] = [];
+      for (const r of input.Recipients) {
+        const match = activeByEmail.get(r.Address.trim().toLowerCase());
+        if (!match) {
+          unreachable.push(r.Address.trim());
+        } else {
+          recipientUsers.push(match);
+        }
+      }
       if (unreachable.length > 0) {
         throw new InboxChannelError(
           `MJ Collaboration cannot deliver to non-MJ or inactive recipient(s): ${unreachable.join(', ')}.`,
@@ -808,6 +1094,43 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
         );
       }
       conversationId = conv.ID;
+    }
+
+    // N-3: Grant real MJ: Resource Permissions to every recipient (other than sender) so they can actually read/reply!
+    const rv = RunView.FromMetadataProvider(ctx.Provider);
+    for (const recipient of recipientUsers) {
+      if (UUIDsEqual(recipient.ID, ctx.Principal.UserID)) continue;
+      const existingPerm = await rv.RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: Resource Permissions',
+          Fields: ['ID'],
+          ExtraFilter:
+            `ResourceTypeID = '${CONVERSATIONS_RESOURCE_TYPE_ID}' AND ` +
+            `ResourceRecordID = '${EscapeSQLString(conversationId)}' AND ` +
+            `UserID = '${EscapeSQLString(recipient.ID)}' AND Status = 'Approved'`,
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        ctx.Principal.ContextUser,
+      );
+      if (!existingPerm.Success || existingPerm.Results.length === 0) {
+        const perm = await ctx.Provider.GetEntityObject<MJResourcePermissionEntity>(
+          'MJ: Resource Permissions',
+          ctx.Principal.ContextUser,
+        );
+        perm.ResourceTypeID = CONVERSATIONS_RESOURCE_TYPE_ID;
+        perm.ResourceRecordID = conversationId;
+        perm.Type = 'User';
+        perm.UserID = recipient.ID;
+        perm.PermissionLevel = 'Edit';
+        perm.Status = 'Approved';
+        perm.SharedByUserID = ctx.Principal.UserID;
+        if (!(await perm.Save())) {
+          throw new InboxChannelError(
+            `Failed to share MJ Collaboration conversation with '${recipient.Email}': ${perm.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+          );
+        }
+      }
     }
 
     const detail = await ctx.Provider.GetEntityObject<MJConversationDetailEntity>(
@@ -860,14 +1183,14 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
   ): Promise<InboxChannelSyncResult> {
     const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
     const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
-    const res = await driver.GetMessages(
-      { Identifier: mailbox, NumMessages: 50, ReceivedAfter: receivedAfter },
+    const fetched = await fetchAllMessagesPaged(
+      driver,
       credentials,
+      mailbox,
+      receivedAfter,
+      { Email: mailbox, ReturnAsPlainText: true },
     );
-    if (!res.Success) {
-      throw new InboxChannelError(res.ErrorMessage || 'SharedMailbox sync failed.', 'Disconnected');
-    }
-    return persistFetchedMessages(ctx, res.Messages);
+    return persistFetchedMessages(ctx, fetched.Messages, fetched.HtmlByMessageId);
   }
 
   public async DispatchMessage(
@@ -943,17 +1266,15 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
   ): Promise<InboxChannelSyncResult> {
     const { driver, credentials, mailbox } = this.resolveLocalDriver(ctx.ChannelType, ctx.Account);
     const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
-    const res = await driver.GetMessages(
-      { Identifier: mailbox, NumMessages: 100, ReceivedAfter: receivedAfter },
+    const fetched = await fetchAllMessagesPaged(
+      driver,
       credentials,
+      mailbox,
+      receivedAfter,
+      { Email: mailbox },
+      100,
     );
-    if (!res.Success) {
-      throw new InboxChannelError(
-        res.ErrorMessage || `LocalJsonMultiSource GetMessages failed for '${mailbox}'.`,
-        'Disconnected',
-      );
-    }
-    return persistFetchedMessages(ctx, res.Messages);
+    return persistFetchedMessages(ctx, fetched.Messages, fetched.HtmlByMessageId);
   }
 
   public async DispatchMessage(
@@ -1002,13 +1323,41 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
   }
 }
 
+async function loadUsersByIds(
+  ctx: InboxChannelProviderContext,
+  userIds: ReadonlyArray<string>,
+): Promise<Map<string, Pick<MJUserEntity, 'ID' | 'Name' | 'Email'>>> {
+  const out = new Map<string, Pick<MJUserEntity, 'ID' | 'Name' | 'Email'>>();
+  if (userIds.length === 0) return out;
+  const rv = RunView.FromMetadataProvider(ctx.Provider);
+  const inList = userIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+  const res = await rv.RunView<Pick<MJUserEntity, 'ID' | 'Name' | 'Email'>>(
+    {
+      EntityName: 'MJ: Users',
+      Fields: ['ID', 'Name', 'Email'],
+      ExtraFilter: `ID IN (${inList})`,
+      ResultType: 'simple',
+    },
+    ctx.Principal.ContextUser,
+  );
+  if (res.Success) {
+    for (const u of res.Results) {
+      if (u.ID) out.set(u.ID.toLowerCase(), u);
+    }
+  }
+  return out;
+}
+
 async function persistFetchedMessages(
   ctx: InboxChannelProviderContext,
   messages: ReadonlyArray<GetMessageMessage>,
+  htmlByMessageId?: Map<string, string>,
 ): Promise<InboxChannelSyncResult> {
   let syncedThreads = 0;
   let syncedMessages = 0;
   const newMessageIds: string[] = [];
+  let newestTimestampMs = -1;
+  const internalDomains = ctx.InternalDomains ?? [];
 
   for (const raw of messages) {
     const providerMessageId = raw.ExternalSystemRecordID?.trim();
@@ -1016,17 +1365,28 @@ async function persistFetchedMessages(
       continue;
     }
     const providerThreadId = raw.ThreadID?.trim() || providerMessageId;
+    const rawBody = raw.Body ?? '';
+    const extractedHtml = htmlByMessageId?.get(providerMessageId) ?? (/<[a-zA-Z][^>]*>/.test(rawBody) ? rawBody : null);
+    const plainBody = stripHtmlToPlainText(rawBody);
+    const receivedAt = raw.ReceivedAt ?? raw.SentAt ?? raw.CreatedAt ?? new Date();
+    const receivedMs = new Date(receivedAt).getTime();
+    if (Number.isFinite(receivedMs) && receivedMs > newestTimestampMs) {
+      newestTimestampMs = receivedMs;
+    }
+
+    const recipients = toInboxRecipients(raw, internalDomains);
     const outcome = await upsertSyncedMessage(ctx, {
       ProviderThreadID: providerThreadId,
       ProviderMessageID: providerMessageId,
       Direction: raw.Direction ?? 'Inbound',
       SenderName: raw.From,
       SenderAddress: raw.From,
-      Recipients: toInboxRecipients(raw),
+      Recipients: recipients,
       Subject: raw.Subject ?? '(No Subject)',
-      BodyPlainText: raw.Body ?? '',
+      BodyPlainText: plainBody,
+      BodyHTML: extractedHtml,
       SentAt: raw.SentAt ?? null,
-      ReceivedAt: raw.ReceivedAt ?? raw.CreatedAt ?? new Date(),
+      ReceivedAt: receivedAt,
       IsRead: raw.Direction === 'Outbound',
     });
     if (outcome.CreatedThread) syncedThreads++;
@@ -1039,7 +1399,10 @@ async function persistFetchedMessages(
   return {
     SyncedThreads: syncedThreads,
     SyncedMessages: syncedMessages,
-    NextCursorJSON: JSON.stringify({ syncedAt: new Date().toISOString() }),
+    NextCursorJSON:
+      newestTimestampMs >= 0
+        ? JSON.stringify({ syncedAt: new Date(newestTimestampMs).toISOString() })
+        : ctx.Account.SyncCursorJSON ?? undefined,
     NewMessageIDs: newMessageIds,
   };
 }

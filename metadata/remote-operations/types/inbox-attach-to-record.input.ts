@@ -7,5 +7,6 @@ export interface InboxAttachToRecordInput {
   Mode: string;
   SinkDriverClass?: string;
   RedactionSpansJSON?: string;
+  SubjectRedactionSpansJSON?: string;
   AcknowledgeWarnings?: boolean;
 }

@@ -74,6 +74,7 @@ import type {
   PrincipalScopedInboxTools,
 } from '../registries/base-agent-extension.js';
 import { InboxAIService } from '../ai/inbox-ai-service.js';
+import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 
 /** Environment variable supplying the required server HMAC secret for Inbox digests & AudienceHash. */
 export const INBOX_HMAC_SECRET_ENV = 'INBOX_HMAC_SECRET';
@@ -237,7 +238,8 @@ function isRealProviderReplyTarget(msg: MJInboxMessageEntity, currentMessageId: 
   return (
     !pid.startsWith('pending-') &&
     !pid.startsWith('draft-') &&
-    !pid.startsWith('ext-draft-')
+    !pid.startsWith('ext-draft-') &&
+    !pid.startsWith('graph-sent-')
   );
 }
 
@@ -416,9 +418,13 @@ export class InboxService {
     }
 
     const driver = this.ChannelRegistry.ResolveDriver(channelType);
+    const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
     let syncResult;
     try {
-      syncResult = await driver.SyncAccount(this.buildChannelContext(provider, user, channelType, account), forceFullSync);
+      syncResult = await driver.SyncAccount(
+        this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
+        forceFullSync,
+      );
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : String(err);
       const healthStatus: MJInboxAccountEntity['HealthStatus'] =
@@ -1018,7 +1024,8 @@ export class InboxService {
     msg.OutboxState = 'Queued Undo';
     msg.OutboxSendsAt = sendsAt;
 
-    if (!(await msg.Save())) {
+    const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+    if (!saved) {
       return {
         Success: false,
         OutboxState: 'None',
@@ -1063,8 +1070,43 @@ export class InboxService {
   }
 
   /**
-   * Send a previously persisted draft message (`IsDraft = true`) through the full
-   * governance, AudienceHash TOCTOU, and Undo/Dispatch pipeline.
+   * Turn a `Failed` outbound message back into an editable draft (`IsDraft = true`, `OutboxState = 'None'`)
+   * ONLY after a definite, non-ambiguous dispatch failure (refuses `'Sending'` or ambiguous post-dispatch errors).
+   */
+  public async RevertFailedMessageToDraft(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    messageId: string,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    return withMessageLock(messageId, async () => {
+      const msg = await this.loadOwnedMessage(provider, user, messageId, true);
+      if (!msg) {
+        return { Success: false, ErrorMessage: 'Message not found.' };
+      }
+      if (msg.OutboxState !== 'Failed') {
+        return { Success: false, ErrorMessage: `Only Failed messages can be reverted to draft (current state '${msg.OutboxState}').` };
+      }
+      if (msg.OutboxError && /ambiguous/i.test(msg.OutboxError)) {
+        return {
+          Success: false,
+          ErrorMessage: 'Cannot revert a message with an ambiguous post-dispatch failure; verify delivery in the channel first.',
+        };
+      }
+      msg.OutboxState = 'None';
+      msg.IsDraft = true;
+      msg.OutboxError = null;
+      msg.OutboxSendsAt = null;
+      const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+      return saved
+        ? { Success: true }
+        : { Success: false, ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to revert message to draft.' };
+    });
+  }
+
+  /**
+   * Send a previously persisted draft message (`IsDraft = true`), cancelled message, or
+   * definitely-failed outbound message through the full governance, AudienceHash TOCTOU,
+   * and Undo/Dispatch pipeline.
    */
   public async SendDraft(
     provider: IMetadataProvider,
@@ -1081,16 +1123,10 @@ export class InboxService {
       if (!msg) {
         return { Success: false, OutboxState: 'None', ErrorMessage: 'Draft message not found.' };
       }
-      if (!msg.IsDraft && msg.OutboxState !== 'Cancelled') {
+      const isRetryableFailure =
+        msg.OutboxState === 'Failed' && !(msg.OutboxError && /ambiguous/i.test(msg.OutboxError));
+      if (!msg.IsDraft && msg.OutboxState !== 'Cancelled' && !isRetryableFailure) {
         return { Success: false, OutboxState: msg.OutboxState, ErrorMessage: `Message is not a sendable draft (state '${msg.OutboxState}').` };
-      }
-
-      const rawRecipients = options?.Recipients ?? parseRecipientsStrict(msg.RecipientsJSON);
-      let validatedRecipients: InboxRecipient[];
-      try {
-        validatedRecipients = ValidateAndNormalizeRecipients(rawRecipients);
-      } catch (err) {
-        return { Success: false, OutboxState: 'None', ErrorMessage: err instanceof Error ? err.message : String(err) };
       }
 
       const account = await this.loadAccount(provider, user, msg.AccountID);
@@ -1112,6 +1148,36 @@ export class InboxService {
       }
 
       const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+      const storedRecipients = parseRecipientsStrict(msg.RecipientsJSON);
+      const suppliedRecipients =
+        options?.Recipients !== undefined && options?.Recipients !== null
+          ? options.Recipients
+          : storedRecipients.length > 0
+            ? storedRecipients
+            : null;
+
+      let rawRecipients: unknown = suppliedRecipients;
+      if (
+        (rawRecipients === null || (Array.isArray(rawRecipients) && rawRecipients.length === 0)) &&
+        (msg.MessageKind === 'Reply' || msg.MessageKind === 'Reply All')
+      ) {
+        const threadMessages = await this.loadThreadMessages(provider, user, msg.ThreadID);
+        rawRecipients = BuildCanonicalReplyAudience(
+          threadMessages,
+          msg.MessageKind,
+          account.AddressOrHandle ?? user.Email,
+          [],
+          resolvedPolicy.EffectivePolicy.InternalDomains,
+        );
+      }
+
+      let validatedRecipients: InboxRecipient[];
+      try {
+        validatedRecipients = ValidateAndNormalizeRecipients(rawRecipients);
+      } catch (err) {
+        return { Success: false, OutboxState: 'None', ErrorMessage: err instanceof Error ? err.message : String(err) };
+      }
+
       const classified = ClassifyRecipientsServerSide(
         validatedRecipients,
         resolvedPolicy.EffectivePolicy.InternalDomains,
@@ -1153,7 +1219,8 @@ export class InboxService {
       msg.OutboxError = null;
       msg.GovernanceDecisionJSON = JSON.stringify(decision);
 
-      if (!(await msg.Save())) {
+      const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+      if (!saved) {
         return { Success: false, OutboxState: 'None', ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to queue draft.' };
       }
 
@@ -1188,7 +1255,8 @@ export class InboxService {
 
   /**
    * Cancel a message queued inside the Server Undo Outbox before its grace window elapses.
-   * Synchronized via {@link withMessageLock} so cancel and flush can never race.
+   * Uses a conditional atomic DB UPDATE (`WHERE OutboxState = 'Queued Undo'`) on SQL providers
+   * so two MJAPI replicas can never cancel a message that has already been claimed as `'Sending'`.
    */
   public async CancelUndoOutbox(
     provider: IMetadataProvider,
@@ -1203,12 +1271,14 @@ export class InboxService {
       if (msg.OutboxState !== 'Queued Undo') {
         return { Success: false, ErrorMessage: `Message cannot be undone in state '${msg.OutboxState}'.` };
       }
-      msg.OutboxState = 'Cancelled';
-      msg.IsDraft = true;
-      const saved = await msg.Save();
-      return saved
-        ? { Success: true }
-        : { Success: false, ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to cancel message.' };
+      const cancelled = await this.atomicallyCancelQueuedMessage(provider, user, msg);
+      if (!cancelled) {
+        return {
+          Success: false,
+          ErrorMessage: 'Message could not be cancelled (already claimed for sending or cancelled).',
+        };
+      }
+      return { Success: true };
     });
   }
 
@@ -1368,7 +1438,8 @@ export class InboxService {
       msg.OutboxState = 'Cancelled';
       msg.IsDraft = true;
       msg.OutboxError = 'Owner user account is deactivated; outbound dispatch cancelled.';
-      if (await msg.Save()) {
+      const saved = await RunInInboxServerWriteScope(discoveryUser.ID, ['MJ: Inbox Messages'], () => msg.Save());
+      if (saved) {
         cancelled++;
       } else {
         LogError(`CancelPendingForInactiveUser failed to save '${msg.ID}': ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`);
@@ -1592,6 +1663,13 @@ export class InboxService {
           ErrorMessage: 'Blocking pre-flight warnings detected in subject or body. Redact sensitive content before sharing.',
         };
       }
+      // Non-blocking warnings require explicit AcknowledgeWarnings = true before publishing a Shared Snapshot (M-3).
+      if (warnings.some((w) => w.Severity === 'Warning') && !input.AcknowledgeWarnings) {
+        return {
+          Success: false,
+          ErrorMessage: 'Non-blocking pre-flight warnings detected. Review warnings and set AcknowledgeWarnings = true to proceed.',
+        };
+      }
 
       const sinkRow = await this.loadPromotionSink(provider, user, input.SinkDriverClass ?? 'CoreInboxSnapshot');
       if (!sinkRow) {
@@ -1613,7 +1691,8 @@ export class InboxService {
       link.PreflightWarningsJSON = JSON.stringify(warnings);
       link.PromotedAt = promotedAt;
 
-      if (!(await link.Save())) {
+      const linkSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Entity Links'], () => link.Save());
+      if (!linkSaved) {
         return { Success: false, ErrorMessage: link.LatestResult?.CompleteMessage ?? 'Failed to persist entity link.' };
       }
 
@@ -1637,12 +1716,14 @@ export class InboxService {
       );
 
       link.SinkRecordID = sinkRes.SinkRecordID;
-      if (!(await link.Save())) {
+      const sinkUpdated = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Entity Links'], () => link.Save());
+      if (!sinkUpdated) {
         return { Success: false, ErrorMessage: link.LatestResult?.CompleteMessage ?? 'Failed to update link SinkRecordID.' };
       }
       thread.PromotionState = 'Shared Snapshot';
     } else {
-      if (!(await link.Save())) {
+      const privSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Entity Links'], () => link.Save());
+      if (!privSaved) {
         return { Success: false, ErrorMessage: link.LatestResult?.CompleteMessage ?? 'Failed to save entity link.' };
       }
       if (thread.PromotionState === 'None') {
@@ -2005,7 +2086,8 @@ export class InboxService {
           link.TextQuoteAnchorJSON = candidate.Anchor ? JSON.stringify(candidate.Anchor) : null;
           link.Confidence = candidate.Confidence;
           link.State = 'Active';
-          if (!(await link.Save())) {
+          const savedLink = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Entity Links'], () => link.Save());
+          if (!savedLink) {
             LogError(
               `InboxService.runIngestionPipeline failed to save entity link for thread '${thread.ID}': ${link.LatestResult?.CompleteMessage ?? 'unknown error'}`,
             );
@@ -2079,6 +2161,18 @@ export class InboxService {
       ProposeDraft: async (threadId: string, bodyPlainText: string) => {
         const thread = await this.loadOwnedThread(provider, user, threadId);
         if (!thread) throw new Error('Thread not found.');
+        const [threadMessages, account, resolvedPolicy] = await Promise.all([
+          this.loadThreadMessages(provider, user, thread.ID),
+          this.loadAccount(provider, user, thread.AccountID),
+          LoadAndResolveEffectiveInboxPolicy(provider, user),
+        ]);
+        const canonicalAudience = BuildCanonicalReplyAudience(
+          threadMessages,
+          'Reply',
+          account?.AddressOrHandle ?? user.Email,
+          [],
+          resolvedPolicy.EffectivePolicy.InternalDomains,
+        );
         const draft = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', user);
         draft.ThreadID = thread.ID;
         draft.AccountID = thread.AccountID;
@@ -2088,12 +2182,14 @@ export class InboxService {
         // Preserve intended reply kind on drafts instead of collapsing to 'Draft' (N-7).
         draft.MessageKind = 'Reply';
         draft.AuthoredBy = 'Agent Draft Unedited';
+        draft.RecipientsJSON = JSON.stringify(canonicalAudience);
         draft.Subject = NormalizeCanonicalText(`Re: ${thread.Subject ?? ''}`);
         draft.BodyPlainText = NormalizeCanonicalText(bodyPlainText);
         draft.IsDraft = true;
         draft.IsRead = true;
         draft.OutboxState = 'None';
-        if (!(await draft.Save())) {
+        const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => draft.Save());
+        if (!saved) {
           throw new Error(draft.LatestResult?.CompleteMessage ?? 'Failed to save extension draft.');
         }
         return { DraftMessageID: draft.ID };
@@ -2232,7 +2328,8 @@ export class InboxService {
       const errorMessage = err instanceof Error ? err.message : String(err);
       msg.OutboxState = 'Failed';
       msg.OutboxError = errorMessage;
-      if (!(await msg.Save())) {
+      const failSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+      if (!failSaved) {
         LogError(
           `InboxService failed to persist OutboxState='Failed' on message '${msg.ID}': ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
         );
@@ -2248,7 +2345,8 @@ export class InboxService {
     msg.ExternalAcknowledged = msg.ExternalAcknowledged || approvedByHuman;
     msg.GovernanceDecisionJSON = JSON.stringify(decision);
 
-    if (!(await msg.Save())) {
+    const sentSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+    if (!sentSaved) {
       // Ambiguous post-dispatch persistence failure: keep row in 'Sending' (NEVER revert to
       // 'Queued Undo') so it is never automatically re-dispatched (F-1).
       const saveErr = msg.LatestResult?.CompleteMessage ?? 'unknown error';
@@ -2313,7 +2411,7 @@ export class InboxService {
     if (!approvalResult.ApprovalRequestID) {
       msg.OutboxState = 'None';
       msg.ApprovalRequestID = null;
-      const draftSaved = await msg.Save();
+      const draftSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
       if (!draftSaved) {
         const saveErr = msg.LatestResult?.CompleteMessage ?? 'unknown error';
         LogError(`InboxService failed to save plain-draft fallback: ${saveErr}`);
@@ -2338,7 +2436,8 @@ export class InboxService {
 
     msg.OutboxState = 'Pending Approval';
     msg.ApprovalRequestID = approvalResult.ApprovalRequestID;
-    if (!(await msg.Save())) {
+    const pendingSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+    if (!pendingSaved) {
       return {
         Success: false,
         OutboxState: 'None',
@@ -2374,6 +2473,7 @@ export class InboxService {
     user: UserInfo,
     channelType: MJInboxChannelTypeEntity,
     account: MJInboxAccountEntity,
+    internalDomains?: ReadonlyArray<string>,
   ): InboxChannelProviderContext {
     return {
       Provider: provider,
@@ -2381,6 +2481,7 @@ export class InboxService {
       ChannelType: channelType,
       Account: account,
       HmacSecret: this.hmacSecret,
+      InternalDomains: internalDomains,
     };
   }
 
@@ -2493,14 +2594,52 @@ export class InboxService {
     msg.OutboxState = 'Sending';
     msg.OutboxClaimedAt = new Date();
     msg.OutboxError = null;
-    return await msg.Save();
+    return await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+  }
+
+  private async atomicallyCancelQueuedMessage(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    msg: MJInboxMessageEntity,
+  ): Promise<boolean> {
+    if (provider instanceof DatabaseProviderBase) {
+      const schema = provider.MJCoreSchemaName ?? '__mj';
+      const isPostgres = provider.PlatformKey === 'postgresql';
+      const cancelSql = isPostgres
+        ? `UPDATE "${schema}"."InboxMessage"
+           SET "OutboxState" = 'Cancelled', "IsDraft" = TRUE
+           WHERE "ID" = $1 AND "OwnerUserID" = $2 AND "OutboxState" = 'Queued Undo'
+           RETURNING "ID"`
+        : `DECLARE @Cancelled TABLE (ID UNIQUEIDENTIFIER);
+           UPDATE [${schema}].[InboxMessage]
+           SET [OutboxState] = N'Cancelled', [IsDraft] = 1
+           OUTPUT INSERTED.ID INTO @Cancelled
+           WHERE [ID] = @p0 AND [OwnerUserID] = @p1 AND [OutboxState] = N'Queued Undo';
+           SELECT ID FROM @Cancelled;`;
+      const result = await provider.ExecuteSQL(cancelSql, [msg.ID, user.ID], undefined, user);
+      const cancelledRows = Array.isArray(result) ? result : [];
+      if (cancelledRows.length !== 1) {
+        return false;
+      }
+      msg.OutboxState = 'Cancelled';
+      msg.IsDraft = true;
+      return true;
+    }
+
+    if (msg.OutboxState !== 'Queued Undo') {
+      return false;
+    }
+    msg.OutboxState = 'Cancelled';
+    msg.IsDraft = true;
+    return await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
   }
 
   private async cancelLoadedMessage(msg: MJInboxMessageEntity, reason: string): Promise<void> {
     msg.OutboxState = 'Cancelled';
     msg.IsDraft = true;
     msg.OutboxError = reason;
-    if (!(await msg.Save())) {
+    const saved = await RunInInboxServerWriteScope(msg.OwnerUserID, ['MJ: Inbox Messages'], () => msg.Save());
+    if (!saved) {
       LogError(
         `InboxService.cancelLoadedMessage failed for '${msg.ID}': ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
       );
@@ -2521,7 +2660,8 @@ export class InboxService {
       fresh.OutboxState = 'Cancelled';
       fresh.IsDraft = true;
       fresh.OutboxError = reason;
-      if (!(await fresh.Save())) {
+      const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => fresh.Save());
+      if (!saved) {
         const err = fresh.LatestResult?.CompleteMessage ?? 'unknown error';
         LogError(`InboxService.cancelMessageWithReason failed for '${fresh.ID}': ${err}`);
         return { Success: false, ErrorMessage: err };

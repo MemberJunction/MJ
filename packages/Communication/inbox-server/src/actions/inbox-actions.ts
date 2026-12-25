@@ -7,6 +7,8 @@ import type { MJInboxMessageEntity, MJInboxThreadEntity } from '@memberjunction/
 import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-policy-engine.js';
 import type { RedactionSpan } from '../promotion/promotion-service.js';
 import { NormalizeCanonicalText } from '../crypto/inbox-crypto.js';
+import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
+import { BuildCanonicalReplyAudience } from '../registries/base-channel-provider.js';
 import { InboxService } from '../engine/inbox-service.js';
 
 let cachedActionInboxService: InboxService | null = null;
@@ -122,6 +124,13 @@ export class DraftInboxReplyAction extends BaseAction {
       requestedKind === 'Reply All' || requestedKind === 'Forward' || requestedKind === 'Original'
         ? requestedKind
         : 'Reply';
+    const canonicalRecipients = BuildCanonicalReplyAudience(
+      data.Messages,
+      intendedKind,
+      params.ContextUser.Email,
+      [],
+      policy.EffectivePolicy.InternalDomains,
+    );
     const msg = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', params.ContextUser);
     msg.ThreadID = data.Thread.ID;
     msg.AccountID = data.Thread.AccountID;
@@ -132,12 +141,14 @@ export class DraftInboxReplyAction extends BaseAction {
     msg.MessageKind = intendedKind;
     msg.SourceChannelKind = data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? 'Email';
     msg.AuthoredBy = 'Agent Draft Unedited';
+    msg.RecipientsJSON = JSON.stringify(canonicalRecipients);
     msg.Subject = NormalizeCanonicalText(draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`);
     msg.BodyPlainText = NormalizeCanonicalText(draft.BodyPlainText ?? '');
     msg.IsDraft = true;
     msg.IsRead = true;
     msg.OutboxState = 'None';
-    if (!(await msg.Save())) {
+    const draftSaved = await RunInInboxServerWriteScope(params.ContextUser.ID, ['MJ: Inbox Messages'], () => msg.Save());
+    if (!draftSaved) {
       return fail('SAVE_FAILED', msg.LatestResult?.CompleteMessage ?? 'Failed to persist draft.');
     }
 
@@ -272,19 +283,31 @@ export class AttachInboxMessageToRecordAction extends BaseAction {
     const entityInfo = provider.EntityByName(entityName);
     if (!entityInfo) return fail('INVALID_ENTITY', `Entity '${entityName}' not found.`);
 
-    const rawSpans = getParamValue<string>(params, 'RedactionSpansJSON');
-    let redactionSpans: RedactionSpan[] = [];
-    if (rawSpans && rawSpans.trim()) {
+    const parseSpanArray = (raw: string | undefined, label: string): { Ok: true; Spans: RedactionSpan[] } | { Ok: false; Message: string } => {
+      if (!raw || !raw.trim()) return { Ok: true, Spans: [] };
       try {
-        const parsed: unknown = JSON.parse(rawSpans);
+        const parsed: unknown = JSON.parse(raw);
         if (!Array.isArray(parsed)) {
-          return fail('INVALID_REDACTION_SPANS', 'RedactionSpansJSON must be a JSON array.');
+          return { Ok: false, Message: `${label} must be a JSON array.` };
         }
-        redactionSpans = parsed as RedactionSpan[];
+        for (let i = 0; i < parsed.length; i++) {
+          if (!parsed[i] || typeof parsed[i] !== 'object' || Array.isArray(parsed[i])) {
+            return { Ok: false, Message: `${label}[${i}] must be a redaction span object.` };
+          }
+        }
+        return { Ok: true, Spans: parsed as RedactionSpan[] };
       } catch {
-        return fail('INVALID_REDACTION_SPANS', 'RedactionSpansJSON is not valid JSON.');
+        return { Ok: false, Message: `${label} is not valid JSON.` };
       }
-    }
+    };
+
+    const bodySpans = parseSpanArray(getParamValue<string>(params, 'RedactionSpansJSON'), 'RedactionSpansJSON');
+    if (bodySpans.Ok === false) return fail('INVALID_REDACTION_SPANS', bodySpans.Message);
+    const subjectSpans = parseSpanArray(getParamValue<string>(params, 'SubjectRedactionSpansJSON'), 'SubjectRedactionSpansJSON');
+    if (subjectSpans.Ok === false) return fail('INVALID_REDACTION_SPANS', subjectSpans.Message);
+
+    const acknowledgeWarningsRaw = getParamValue<boolean | string>(params, 'AcknowledgeWarnings');
+    const acknowledgeWarnings = acknowledgeWarningsRaw === true || acknowledgeWarningsRaw === 'true';
 
     const mode = getParamValue<string>(params, 'Mode') === 'Shared Snapshot' ? 'Shared Snapshot' : 'Private Link';
     const res = await getActionInboxService().AttachToRecord(provider, params.ContextUser, {
@@ -294,7 +317,9 @@ export class AttachInboxMessageToRecordAction extends BaseAction {
       TargetRecordID: recordId,
       Mode: mode,
       SinkDriverClass: getParamValue<string>(params, 'SinkDriverClass') ?? 'CoreInboxSnapshot',
-      RedactionSpans: redactionSpans,
+      RedactionSpans: bodySpans.Spans,
+      SubjectRedactionSpans: subjectSpans.Spans,
+      AcknowledgeWarnings: acknowledgeWarnings,
     });
     if (!res.Success) return fail('ATTACH_FAILED', res.ErrorMessage ?? 'Failed to attach message.');
     setOutputParam(params, 'LinkID', res.LinkID);

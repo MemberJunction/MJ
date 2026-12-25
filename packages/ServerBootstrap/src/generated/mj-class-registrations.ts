@@ -2424,7 +2424,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (38 classes)
+// @memberjunction/inbox-server (40 classes)
 import {
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
@@ -2458,6 +2458,8 @@ import {
     InboxSyncAccountServerOperation,
     LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
+    MJInboxEntityLinkEntityServer,
+    MJInboxMessageEntityServer,
     OutlookGraphInboxProvider,
     SearchInboxMessagesAction,
     SendInboxMessageAction,
@@ -4506,6 +4508,8 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxSyncAccountServerOperation,
     LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
+    MJInboxEntityLinkEntityServer,
+    MJInboxMessageEntityServer,
     OutlookGraphInboxProvider,
     SearchInboxMessagesAction,
     SendInboxMessageAction,
@@ -4614,7 +4618,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1981;
+export const CLASS_REGISTRATIONS_COUNT = 1983;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

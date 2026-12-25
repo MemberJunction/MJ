@@ -71,8 +71,9 @@ import { randomUUID } from 'node:crypto';
 import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-policy-engine.js';
 import type { RedactionSpan } from '../promotion/promotion-service.js';
 import { NormalizeCanonicalText } from '../crypto/inbox-crypto.js';
+import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 import type { InboxUISlotName } from '../registries/base-agent-extension.js';
-import { DeriveSourceChannelKind } from '../registries/base-channel-provider.js';
+import { BuildCanonicalReplyAudience, DeriveSourceChannelKind } from '../registries/base-channel-provider.js';
 import { InboxService } from '../engine/inbox-service.js';
 
 let cachedSharedInboxService: InboxService | null = null;
@@ -93,14 +94,34 @@ function parseJsonValue(raw: string | undefined): unknown {
   return JSON.parse(raw) as unknown;
 }
 
-function safeParseArray<T>(raw: string | undefined): T[] {
-  if (!raw) return [];
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as T[]) : [];
-  } catch {
-    return [];
+/**
+ * Strictly parse a JSON array of redaction span objects.
+ * Fails closed on invalid JSON, non-arrays, or arrays containing non-object entries
+ * so unredacted text can NEVER be silently published as a Shared Snapshot (F-4).
+ */
+function parseRedactionSpans(
+  raw: string | undefined,
+  fieldLabel: string,
+): { Ok: true; Spans: RedactionSpan[] } | { Ok: false; Error: string } {
+  if (raw === undefined || raw === null || raw.trim() === '') {
+    return { Ok: true, Spans: [] };
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return { Ok: false, Error: `${fieldLabel} is not valid JSON.` };
+  }
+  if (!Array.isArray(parsed)) {
+    return { Ok: false, Error: `${fieldLabel} must be a JSON array of redaction span objects.` };
+  }
+  for (let i = 0; i < parsed.length; i++) {
+    const item = parsed[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { Ok: false, Error: `${fieldLabel}[${i}] must be a redaction span object.` };
+    }
+  }
+  return { Ok: true, Spans: parsed as RedactionSpan[] };
 }
 
 @RegisterClass(BaseRemotableOperation, 'Inbox.ListChannels')
@@ -401,7 +422,7 @@ export class InboxSubmitLinkFeedbackServerOperation extends InboxSubmitLinkFeedb
       link.TargetEntityID = targetEntityId;
       link.TargetRecordID = targetRecordId;
     }
-    const saved = await link.Save();
+    const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Entity Links'], () => link.Save());
     return saved ? { Success: true } : { Success: false, ErrorMessage: link.LatestResult?.CompleteMessage };
   }
 }
@@ -413,12 +434,22 @@ export class InboxPreviewPromotionServerOperation extends InboxPreviewPromotionO
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxPreviewPromotionOutput> {
+    const bodySpans = parseRedactionSpans(input.RedactionSpansJSON, 'RedactionSpansJSON');
+    if (bodySpans.Ok === false) {
+      return { Success: false, RedactedText: '', WarningsJSON: '[]', HasBlockingWarnings: true, ErrorMessage: bodySpans.Error };
+    }
+    const subjectSpansRaw = (input as { SubjectRedactionSpansJSON?: string }).SubjectRedactionSpansJSON;
+    const subjectSpans = parseRedactionSpans(subjectSpansRaw, 'SubjectRedactionSpansJSON');
+    if (subjectSpans.Ok === false) {
+      return { Success: false, RedactedText: '', WarningsJSON: '[]', HasBlockingWarnings: true, ErrorMessage: subjectSpans.Error };
+    }
     const res = await getSharedInboxService().PreviewPromotion(
       provider,
       user,
       input.ThreadID,
       input.MessageID,
-      safeParseArray<RedactionSpan>(input.RedactionSpansJSON),
+      bodySpans.Spans,
+      subjectSpans.Spans,
     );
     return {
       Success: res.Success,
@@ -437,6 +468,15 @@ export class InboxAttachToRecordServerOperation extends InboxAttachToRecordOpera
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxAttachToRecordOutput> {
+    const bodySpans = parseRedactionSpans(input.RedactionSpansJSON, 'RedactionSpansJSON');
+    if (bodySpans.Ok === false) {
+      return { Success: false, ErrorMessage: bodySpans.Error };
+    }
+    const subjectSpansRaw = (input as { SubjectRedactionSpansJSON?: string }).SubjectRedactionSpansJSON;
+    const subjectSpans = parseRedactionSpans(subjectSpansRaw, 'SubjectRedactionSpansJSON');
+    if (subjectSpans.Ok === false) {
+      return { Success: false, ErrorMessage: subjectSpans.Error };
+    }
     const mode = input.Mode === 'Shared Snapshot' ? 'Shared Snapshot' : 'Private Link';
     return await getSharedInboxService().AttachToRecord(provider, user, {
       ThreadID: input.ThreadID,
@@ -445,7 +485,8 @@ export class InboxAttachToRecordServerOperation extends InboxAttachToRecordOpera
       TargetRecordID: input.TargetRecordID,
       Mode: mode,
       SinkDriverClass: input.SinkDriverClass,
-      RedactionSpans: safeParseArray<RedactionSpan>(input.RedactionSpansJSON),
+      RedactionSpans: bodySpans.Spans,
+      SubjectRedactionSpans: subjectSpans.Spans,
       AcknowledgeWarnings: input.AcknowledgeWarnings,
     });
   }
@@ -478,6 +519,14 @@ export class InboxDraftReplyServerOperation extends InboxDraftReplyOperation {
     let draftMessageId: string | undefined;
     if (input.PersistDraft) {
       const intendedKind = normalizeMessageKind(input.MessageKind ?? 'Reply');
+      const finalKind: MJInboxMessageEntity['MessageKind'] = intendedKind === 'Draft' ? 'Reply' : intendedKind;
+      const canonicalRecipients = BuildCanonicalReplyAudience(
+        data.Messages,
+        finalKind,
+        user.Email,
+        [],
+        policy.EffectivePolicy.InternalDomains,
+      );
       const msg = await provider.GetEntityObject<MJInboxMessageEntity>('MJ: Inbox Messages', user);
       msg.ThreadID = data.Thread.ID;
       msg.AccountID = data.Thread.AccountID;
@@ -485,15 +534,17 @@ export class InboxDraftReplyServerOperation extends InboxDraftReplyOperation {
       msg.ProviderMessageID = `draft-${randomUUID()}`;
       msg.Direction = 'Outbound';
       // Preserve intended Reply / Reply All / Forward kind on drafts instead of collapsing to 'Draft' (N-7).
-      msg.MessageKind = intendedKind === 'Draft' ? 'Reply' : intendedKind;
+      msg.MessageKind = finalKind;
       msg.SourceChannelKind = data.Messages[data.Messages.length - 1]?.SourceChannelKind ?? DeriveSourceChannelKind({ DriverClass: 'Other', Name: 'Other' });
       msg.AuthoredBy = 'Agent Draft Unedited';
+      msg.RecipientsJSON = JSON.stringify(canonicalRecipients);
       msg.Subject = NormalizeCanonicalText(draft.Subject ?? `Re: ${data.Thread.Subject ?? ''}`);
       msg.BodyPlainText = NormalizeCanonicalText(draft.BodyPlainText ?? '');
       msg.IsDraft = true;
       msg.IsRead = true;
       msg.OutboxState = 'None';
-      if (!(await msg.Save())) {
+      const draftSaved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+      if (!draftSaved) {
         return {
           Success: false,
           ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to persist generated draft.',

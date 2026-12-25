@@ -136,6 +136,8 @@ export interface DelegatedOAuthResolveOptions {
     readonly ApplicationId?: string | null;
     readonly RequiredScopes?: readonly string[];
     readonly RequireExplicitBinding?: boolean;
+    /** Optional specific `MJ: User Connected Accounts.ID` to bind resolution to (never falls back to another account). */
+    readonly ConnectedAccountID?: string | null;
     /**
      * When `true`, skips the mailbox-only `EnterpriseScopeMode === 'UtilityMailboxesOnly'` gate
      * on `MJ: Communication Providers` while still enforcing `Status`, `AllowUserDelegatedOAuth`,
