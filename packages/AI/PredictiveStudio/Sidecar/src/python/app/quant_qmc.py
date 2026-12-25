@@ -153,14 +153,22 @@ def sample_sobol_qmc(req: SobolRequest) -> SobolResponse:
     if req.marginals is not None:
         _validate_marginals(req.marginals, req.dimension)
 
+    needs_inverse_cdf = chol is not None or req.marginals is not None
     pow2 = _is_power_of_two(req.num_samples)
     warning: Optional[str] = None
     sampler = qmc.Sobol(d=req.dimension, scramble=req.scramble, seed=req.seed)
-    if pow2:
+    if not req.scramble and needs_inverse_cdf:
+        # Skip the canonical origin (0, ..., 0) so inverse-CDF transforms do not map
+        # the clipped origin to an artificial ~-7 sigma outlier in every dimension.
+        sampler.fast_forward(1)
+        base_unit = sampler.random(n=req.num_samples)
+    elif pow2:
         m = int(round(math.log2(req.num_samples)))
         base_unit = sampler.random_base2(m=m)
     else:
         base_unit = sampler.random(n=req.num_samples)
+
+    if not pow2:
         warning = (
             f"num_samples={req.num_samples} is not a power of two; balance properties of "
             "Sobol sequences are optimal when num_samples is 2^m."
@@ -170,7 +178,7 @@ def sample_sobol_qmc(req: SobolRequest) -> SobolResponse:
     if req.num_samples <= DISCREPANCY_MAX_SAMPLES:
         disc = float(qmc.discrepancy(base_unit))
 
-    if chol is not None or req.marginals is not None:
+    if needs_inverse_cdf:
         clipped_base = np.clip(base_unit, UNIT_CLIP_EPS, 1.0 - UNIT_CLIP_EPS)
         z_draws = norm.ppf(clipped_base)
         if chol is not None:

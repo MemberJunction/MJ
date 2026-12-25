@@ -12,8 +12,12 @@ const SOLVER_CONVERGENCE_STEPS = 200;
 const SOLVER_TOLERANCE = 1e-12;
 /** Lower bound just above `-1` so `(1 + r)^t` remains strictly positive and real. */
 const RATE_LOWER_BOUND = -0.999_999;
-/** Upper search bound for Brent bracketing of extreme positive IRRs (10,000% per period). */
+/** Initial upper search bound for Brent bracketing before geometric expansion (10,000% per period). */
 const RATE_UPPER_BOUND = 100;
+/** Geometric multiplier when expanding the upper bracket beyond `RATE_UPPER_BOUND`. */
+const RATE_EXPANSION_FACTOR = 2;
+/** Upper bound on geometric expansion doublings so `100 * 2^1024` covers the full IEEE-754 float64 range. */
+const RATE_EXPANSION_MAX_STEPS = 1024;
 /** Number of bracket intervals scanned across candidate rate ranges when Newton diverges. */
 const BRACKET_SCAN_STEPS = 80;
 /** Excel `DB` fixed-declining-balance rate rounding multiplier (3 decimal places). */
@@ -201,6 +205,30 @@ function solveBrent(
 }
 
 /**
+ * Geometrically expands the upper bracket past `startX` to locate roots above `RATE_UPPER_BOUND`
+ * (e.g. short-holding-period XIRRs or extreme positive IRRs/RATEs).
+ */
+function expandUpperBracket(fn: (x: number) => number, startX: number, startF: number): number | null {
+  if (startX <= 0 || !Number.isFinite(startF)) return null;
+  let prevX = startX;
+  let prevF = startF;
+  for (let step = 0; step < RATE_EXPANSION_MAX_STEPS; step++) {
+    const curX = prevX * RATE_EXPANSION_FACTOR;
+    if (!Number.isFinite(curX) || curX <= prevX) break;
+    const curF = fn(curX);
+    if (!Number.isFinite(curF)) break;
+    if (Math.abs(curF) <= SOLVER_TOLERANCE) return curX;
+    if (prevF * curF < 0) {
+      const root = solveBrent(fn, prevX, curX);
+      if (root !== null) return root;
+    }
+    prevX = curX;
+    prevF = curF;
+  }
+  return null;
+}
+
+/**
  * Hybrid Newton-Raphson + bracketed Brent solver for smooth 1D financial equations.
  */
 function solveHybrid(
@@ -211,7 +239,7 @@ function solveHybrid(
   upperBound: number = RATE_UPPER_BOUND
 ): number | null {
   let x = guess;
-  if (Number.isFinite(x) && x > lowerBound && x < upperBound) {
+  if (Number.isFinite(x) && x > lowerBound) {
     for (let iter = 0; iter < SOLVER_CONVERGENCE_STEPS; iter++) {
       const fx = fn(x);
       if (!Number.isFinite(fx)) break;
@@ -221,7 +249,7 @@ function solveHybrid(
       const dfx = dfn(x);
       if (!Number.isFinite(dfx) || Math.abs(dfx) < 1e-18) break;
       const next = x - fx / dfx;
-      if (!Number.isFinite(next) || next <= lowerBound || next > upperBound) break;
+      if (!Number.isFinite(next) || next <= lowerBound) break;
       if (Math.abs(next - x) <= SOLVER_TOLERANCE * (1 + Math.abs(next))) {
         const fNext = fn(next);
         if (Number.isFinite(fNext) && Math.abs(fNext) <= 1e-8) {
@@ -266,7 +294,7 @@ function solveHybrid(
     prevF = curF;
   }
 
-  return null;
+  return expandUpperBracket(fn, prevX, prevF);
 }
 
 /**

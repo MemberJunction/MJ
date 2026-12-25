@@ -288,3 +288,64 @@ class TestQuantSobol:
         assert abs(float(np.std(logs)) - sigma) < 0.03
         expected_mean = float(np.exp(mu + 0.5 * sigma * sigma))
         assert abs(float(np.mean(arr)) - expected_mean) / expected_mean < 0.05
+
+    def test_unscrambled_sobol_skips_origin_for_inverse_cdf_transforms(self) -> None:
+        # Regression (F-2): small unscrambled sample must not map (0, 0) to ~-7 sigma outliers.
+        small = client.post(
+            "/quant/sobol",
+            json={
+                "dimension": 2,
+                "num_samples": 4,
+                "scramble": False,
+                "marginals": [
+                    {"kind": "normal", "mean": 100.0, "std": 15.0},
+                    {"kind": "normal", "mean": 100.0, "std": 15.0},
+                ],
+            },
+        )
+        assert small.status_code == 200, small.text
+        small_arr = np.asarray(small.json()["samples"], dtype=np.float64)
+        assert small_arr.shape == (4, 2)
+        assert np.allclose(small_arr[0], [100.0, 100.0])
+        assert np.all(np.abs(small_arr - 100.0) < 3.0 * 15.0)
+
+        # Larger unscrambled normal sample must have no extreme tail artifact and match target moments.
+        large = client.post(
+            "/quant/sobol",
+            json={
+                "dimension": 2,
+                "num_samples": 1024,
+                "scramble": False,
+                "marginals": [
+                    {"kind": "normal", "mean": 100.0, "std": 15.0},
+                    {"kind": "normal", "mean": 100.0, "std": 15.0},
+                ],
+            },
+        )
+        assert large.status_code == 200, large.text
+        large_arr = np.asarray(large.json()["samples"], dtype=np.float64)
+        assert np.all(np.abs(large_arr - 100.0) < 4.0 * 15.0)
+        assert np.all(np.abs(np.mean(large_arr, axis=0) - 100.0) < 0.5)
+        assert np.all(np.abs(np.std(large_arr, axis=0) - 15.0) < 0.5)
+
+        # Unscrambled correlated uniform draws (correlation_matrix without marginals) also skip the origin.
+        corr_u = client.post(
+            "/quant/sobol",
+            json={
+                "dimension": 2,
+                "num_samples": 16,
+                "scramble": False,
+                "correlation_matrix": [[1.0, 0.6], [0.6, 1.0]],
+            },
+        )
+        assert corr_u.status_code == 200, corr_u.text
+        corr_u_arr = np.asarray(corr_u.json()["samples"], dtype=np.float64)
+        assert np.all((corr_u_arr > 1e-4) & (corr_u_arr < 1.0 - 1e-4))
+
+        # Raw unscrambled unit-cube Sobol draws without transforms still start at the canonical origin.
+        raw = client.post(
+            "/quant/sobol",
+            json={"dimension": 2, "num_samples": 4, "scramble": False},
+        )
+        assert raw.status_code == 200, raw.text
+        assert raw.json()["samples"][0] == [0.0, 0.0]

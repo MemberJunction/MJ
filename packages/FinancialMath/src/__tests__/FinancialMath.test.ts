@@ -183,6 +183,31 @@ describe('tvm', () => {
     expect(Math.abs(xirrVal - 0.37336253351883136)).toBeLessThanOrEqual(GOLDEN_TOL);
     expect(Math.abs(Xnpv(xirrVal, vals, dates))).toBeLessThanOrEqual(1e-6);
 
+    // Regression (F-1): extreme positive roots above 100 must converge without hitting an artificial ceiling.
+    const short14Dates = ['2025-01-01', '2025-01-15'];
+    const short14Expected = Math.pow(1.2, 365 / 14) - 1;
+    expect(Math.abs(Xirr([-100, 120], short14Dates) - short14Expected)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Xirr([-100, 120], short14Dates, short14Expected) - short14Expected)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Xnpv(Xirr([-100, 120], short14Dates), [-100, 120], short14Dates))).toBeLessThanOrEqual(1e-6);
+
+    const short5Dates = ['2025-01-01', '2025-01-06'];
+    const short5Expected = Math.pow(1.1, 365 / 5) - 1;
+    expect(Math.abs(Xirr([-100, 110], short5Dates) - short5Expected)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Xnpv(Xirr([-100, 110], short5Dates), [-100, 110], short5Dates))).toBeLessThanOrEqual(1e-6);
+
+    expect(Math.abs(Irr([-1, 1000]) - 999)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Irr([-1, 1000], 999) - 999)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Rate(1, -1000, 1) - 999)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs(Rate(1, -1000, 1, 0, 0, 999) - 999)).toBeLessThanOrEqual(GOLDEN_TOL);
+
+    // Cash flows with sign changes but no real root must still throw #NUM!.
+    expect(() => Irr([1, -1, 1])).toThrow(FinancialMathError);
+    try {
+      Irr([1, -1, 1]);
+    } catch (err) {
+      expect((err as FinancialMathError).Code).toBe('#NUM!');
+    }
+
     // Excel docs example: =MIRR({-120000,39000,30000,21000,37000,46000}, 0.1, 0.12)
     expect(Math.abs(Mirr([-120000, 39000, 30000, 21000, 37000, 46000], 0.1, 0.12) - 0.1260941303659051)).toBeLessThanOrEqual(
       GOLDEN_TOL

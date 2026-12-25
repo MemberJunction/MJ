@@ -84,6 +84,32 @@ describe('SpreadsheetEngine — Financial & Statistical Functions', () => {
       GOLDEN_TOL
     );
 
+    // Regression (F-1): extreme positive roots above 100 converge through SpreadsheetEngine.
+    const short14Expected = Math.pow(1.2, 365 / 14) - 1;
+    expect(
+      Math.abs(
+        (evalFormula('=XIRR(A1:A2, B1:B2)', {
+          A1: -100,
+          A2: 120,
+          B1: '2025-01-01',
+          B2: '2025-01-15',
+        }) as number) - short14Expected
+      )
+    ).toBeLessThanOrEqual(GOLDEN_TOL);
+    const short5Expected = Math.pow(1.1, 365 / 5) - 1;
+    expect(
+      Math.abs(
+        (evalFormula('=XIRR(A1:A2, B1:B2)', {
+          A1: -100,
+          A2: 110,
+          B1: '2025-01-01',
+          B2: '2025-01-06',
+        }) as number) - short5Expected
+      )
+    ).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=IRR(A1:A2)', { A1: -1, A2: 1000 }) as number) - 999)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=RATE(1, -1000, 1)') as number) - 999)).toBeLessThanOrEqual(GOLDEN_TOL);
+
     expect(evalFormula('=SLN(30000, 7500, 10)')).toBe(2250);
     expect(Math.abs((evalFormula('=DB(1000000, 100000, 6, 1, 7)') as number) - 186083.33333333334)).toBeLessThanOrEqual(
       GOLDEN_TOL
