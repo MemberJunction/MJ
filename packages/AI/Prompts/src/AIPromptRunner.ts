@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, type AICredentialScope } from '@memberjunction/ai';
+import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, MayContainJSONPayload, type AICredentialScope } from '@memberjunction/ai';
 import {
   BaseModelRunner,
   type ExecutionBound,
@@ -22,7 +22,7 @@ import { AIPromptTimeoutError } from './AIPromptTimeoutError';
 import { BuildNoModelFoundMessage, NOT_EVALUATED_REASON } from './no-model-found-message';
 import { ContainsPlaceholderPhrase, ParseManifestEntryMime, TrimSpacesAndTabs } from './linearTextScan';
 import { ResultSelectionConfig, type ExecutionTask, type IParallelExecutionCoordinator } from './ParallelExecution';
-import { AIEngine } from '@memberjunction/aiengine';
+import { AIEngine, CreateRegisteredLLMInstance } from '@memberjunction/aiengine';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { SystemPlaceholderManager } from '@memberjunction/ai-core-plus';
 import {
@@ -2874,12 +2874,10 @@ export class AIPromptRunner extends BaseModelRunner {
         );
       }
 
-      // Create LLM instance with vendor-specific driver class
+      // Create LLM instance with vendor-specific driver class (fail fast if provider registration is missing)
       const effectiveApiKey = !driverCapabilities.RequiresAPIKey ? (apiKey ?? '') : apiKey;
       const openAICompatibleConfig = this.ResolveOpenAICompatibleConfig(model.ID, vendorId ?? undefined);
-      llm = openAICompatibleConfig
-        ? MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, effectiveApiKey, openAICompatibleConfig)
-        : MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, effectiveApiKey);
+      llm = CreateRegisteredLLMInstance(driverClass, effectiveApiKey, openAICompatibleConfig);
 
       // Prepare chat parameters
       chatParams = new ChatParams();
@@ -4340,6 +4338,12 @@ export class AIPromptRunner extends BaseModelRunner {
       } catch {
         // Fall through to CleanJSON extraction
       }
+    }
+    // Plain prose (including Markdown links `[text](url)`, checkboxes `- [ ]`, and citations `[1]`)
+    // cannot parse as JSON; avoid invoking CleanJSON here so normal replies do not emit noisy
+    // "No JSON found in the input." warnings.
+    if (!MayContainJSONPayload(trimmed)) {
+      return false;
     }
     try {
       JSON.parse(CleanJSON(text) ?? text);
