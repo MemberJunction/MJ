@@ -284,7 +284,7 @@ export type DesktopWindowSurfaceMode =
             @if (state.IsOffline) {
               <div class="mj-desk-offline-banner" role="alert" data-testid="desktop-offline-banner">
                 <i class="fa-solid fa-wifi" aria-hidden="true"></i>
-                <span>Offline — MJAPI server unreachable. Reconnect or inspect offline diagnostics.</span>
+                <span>Offline — API server unreachable. Reconnect or inspect offline diagnostics.</span>
                 <button type="button" class="mj-desk-banner-btn" (click)="OnOpenOfflineFallback()">
                   Offline Shell
                 </button>

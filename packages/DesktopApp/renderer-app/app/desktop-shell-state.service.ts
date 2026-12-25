@@ -652,7 +652,9 @@ export class DesktopShellStateService implements OnDestroy {
         IsOffline: !reachable && typeof navigator !== 'undefined' && !navigator.onLine,
         StatusMessage: reachable
           ? `Server ready (${effectiveProviders.length} sign-in option${effectiveProviders.length === 1 ? '' : 's'} discovered)`
-          : 'Server did not respond to /auth/login-screen — verify MJAPI URL or use Local Dev Auth.',
+          : this.Snapshot.AllowDevAuth
+            ? 'Server did not respond to /auth/login-screen — verify API server URL or use Local Dev Auth.'
+            : 'Server did not respond to /auth/login-screen — verify your API server URL.',
       });
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : String(err);
@@ -695,7 +697,7 @@ export class DesktopShellStateService implements OnDestroy {
         this.patchState({
           ConnectionStatus: 'disconnected',
           StatusMessage: null,
-          ErrorMessage: `Local dev sign-in returned HTTP ${response.status}. Ensure MJ_DEV_AUTH_ENABLED=true on MJAPI.`,
+          ErrorMessage: `Local dev sign-in returned HTTP ${response.status}. Ensure MJ_DEV_AUTH_ENABLED=true on the API server.`,
         });
         return false;
       }
@@ -917,7 +919,7 @@ export class DesktopShellStateService implements OnDestroy {
     | { readonly Ready: false; readonly Error: string } {
     const trimmed = typeof rawUrl === 'string' ? rawUrl.trim() : '';
     if (!trimmed) {
-      return { Ready: false, Error: 'Enter a workspace or MJAPI server URL to connect.' };
+      return { Ready: false, Error: 'Enter a workspace or API server URL to connect.' };
     }
     const brandName = this.Snapshot.EffectiveDisplayName?.trim() || 'Desktop Workspace';
     if (!this.bridge.IsElectron) {

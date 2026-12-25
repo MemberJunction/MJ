@@ -1661,7 +1661,7 @@ interface CompanionSurfaceDocumentDescriptor {
     readonly TitleSuffix: string;
 }
 
-const COMPANION_SURFACE_DOCUMENTS: readonly CompanionSurfaceDocumentDescriptor[] = [
+export const COMPANION_SURFACE_DOCUMENTS: readonly CompanionSurfaceDocumentDescriptor[] = [
     { FileName: 'quick-summon.html', SurfaceName: 'quick-summon', TitleSuffix: 'Quick Summon' },
     { FileName: 'tray.html', SurfaceName: 'tray', TitleSuffix: 'Companion' },
     { FileName: 'mini-bar.html', SurfaceName: 'mini-bar', TitleSuffix: 'Realtime Mini-Bar' },

@@ -83,7 +83,7 @@ import type { DesktopShellViewState } from './desktop-shell-state.service';
         }
 
         <div class="mj-connect-section">
-          <label class="mj-connect-label" for="mj-desk-server-url">Workspace or MJAPI Server URL</label>
+          <label class="mj-connect-label" for="mj-desk-server-url">Workspace or API Server URL</label>
           <div class="mj-connect-url-stack">
             <input
               id="mj-desk-server-url"

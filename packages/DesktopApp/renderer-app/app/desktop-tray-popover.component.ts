@@ -30,11 +30,11 @@ import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
               <mj-desktop-brand-logo
                 [Logos]="summary.BrandLogos"
                 [Theme]="summary.Theme === 'dark' ? 'dark' : 'light'"
-                [DisplayName]="summary.BrandDisplayName || 'MemberJunction'"
+                [DisplayName]="summary.BrandDisplayName || 'Desktop Workspace'"
                 Size="md"
               ></mj-desktop-brand-logo>
               <div class="mj-tray-brand-text">
-                <span class="mj-tray-title">{{ summary.BrandDisplayName || 'MemberJunction' }}</span>
+                <span class="mj-tray-title">{{ summary.BrandDisplayName || 'Desktop Workspace' }}</span>
                 <span class="mj-tray-subtitle">
                   {{ summary.ServerUrl ? FormatHost(summary.ServerUrl) : 'Desktop Companion' }}
                 </span>
