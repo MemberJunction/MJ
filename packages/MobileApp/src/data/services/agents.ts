@@ -259,6 +259,38 @@ export async function SendMessage(args: {
     }
 }
 
+/** Outcome of {@link SaveConversationNote}: persist-only write with no agent execution. */
+export type SaveConversationNoteResult = {
+    Success: boolean;
+    UserMessageId: string;
+    ErrorMessage?: string;
+};
+
+/**
+ * Persists a user-authored note row in `MJ: Conversation Details` without invoking an AI agent,
+ * routing `@mention` tokens, or processing `/skill` commands.
+ */
+export async function SaveConversationNote(args: {
+    ConversationId: string;
+    Text: string;
+    ContextUser?: UserInfo;
+}): Promise<SaveConversationNoteResult> {
+    const md = new Metadata();  // global-provider-ok: single-provider mobile client (one MJAPI connection via useMJ()); no per-provider threading
+    const currentUser = args.ContextUser ?? md.CurrentUser;
+    const saved = await persistUserDetail(md, currentUser, args.ConversationId, args.Text);
+    if (!saved.Entity) {
+        return {
+            Success: false,
+            UserMessageId: '',
+            ErrorMessage: saved.ErrorMessage ?? 'Failed to save notes to conversation.',
+        };
+    }
+    return {
+        Success: true,
+        UserMessageId: saved.Entity.ID,
+    };
+}
+
 /**
  * Creates and saves the user's `Conversation Detail` row for a turn. (The agent's reply row is the
  * server's to write.)
@@ -271,6 +303,16 @@ async function createUserMessage(
     conversationId: string,
     message: string,
 ): Promise<MJConversationDetailEntity | null> {
+    const saved = await persistUserDetail(md, currentUser, conversationId, message);
+    return saved.Entity;
+}
+
+async function persistUserDetail(
+    md: Metadata,
+    currentUser: UserInfo | undefined,
+    conversationId: string,
+    message: string,
+): Promise<{ Entity: MJConversationDetailEntity | null; ErrorMessage?: string }> {
     const detail = await md.GetEntityObject<MJConversationDetailEntity>('MJ: Conversation Details', currentUser);
     detail.NewRecord();
     detail.ConversationID = conversationId;
@@ -281,10 +323,11 @@ async function createUserMessage(
     if (currentUser?.ID) detail.UserID = currentUser.ID;
 
     if (!(await detail.Save())) {
-        console.warn('[agents] detail save failed:', detail.LatestResult?.CompleteMessage ?? 'unknown error');
-        return null;
+        const errorMessage = detail.LatestResult?.CompleteMessage ?? 'unknown error';
+        console.warn('[agents] detail save failed:', errorMessage);
+        return { Entity: null, ErrorMessage: errorMessage };
     }
-    return detail;
+    return { Entity: detail };
 }
 
 /**

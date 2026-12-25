@@ -170,6 +170,13 @@ export default function HomeScreen() {
                 ) : null}
 
                 <Section Title="Explore">
+                    <Tile
+                        Icon="FileText"
+                        Tint={Colors.brand}
+                        Title="Notetaker"
+                        Body="Capture meeting notes, bookmarks & action items"
+                        OnPress={() => router.push('/notetaker')}
+                    />
                     {/* Data Explorer is not a tab — four keeps the bar comfortable — so it gets a
                         first-class door here rather than being reachable only by deep link. */}
                     <Tile

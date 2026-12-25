@@ -16,6 +16,8 @@ export const ScrollView = 'ScrollView';
 export const Pressable = 'Pressable';
 export const Image = 'Image';
 export const ActivityIndicator = 'ActivityIndicator';
+export const KeyboardAvoidingView = 'KeyboardAvoidingView';
+export const Keyboard = { addListener: vi.fn(() => ({ remove: vi.fn() })) };
 export const StyleSheet = { create: <T>(styles: T): T => styles, hairlineWidth: 0.5, absoluteFillObject: {} };
 export const Linking = { openURL: vi.fn(() => Promise.resolve(true)) };
 export const Platform = {
@@ -27,5 +29,8 @@ export const useColorScheme = vi.fn(() => 'light' as 'light' | 'dark' | null);
 export const useWindowDimensions = vi.fn(() => ({ width: 390, height: 844, scale: 3, fontScale: 1 }));
 export const AppState = {
     currentState: 'active' as const,
+    addEventListener: vi.fn(() => ({ remove: vi.fn() })),
+};
+export const BackHandler = {
     addEventListener: vi.fn(() => ({ remove: vi.fn() })),
 };
