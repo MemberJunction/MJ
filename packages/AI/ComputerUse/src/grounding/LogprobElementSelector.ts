@@ -327,6 +327,9 @@ function normalizeCandidateToken(rawToken: string, validIds: ReadonlySet<string>
     return undefined;
 }
 
+/** Small tolerance above 1.0 when checking that observed token probabilities do not exceed a valid probability distribution. */
+const LOGPROB_TOTAL_MASS_TOLERANCE = 0.01; // Rejects contradictory emitted-token vs top_logprobs payloads summing > 1.01
+
 /**
  * Compute calibrated softmax probabilities over the assigned single-token
  * candidate IDs + `'none'` from a provider's first-token logprob record.
@@ -362,14 +365,21 @@ export function ScoreLogprobDistribution(
     const validIds = new Set<string>(idToElement.keys());
     const hasTopLogProbsList = Array.isArray(firstToken.top_logprobs) && firstToken.top_logprobs.length > 0;
     const rawEntries: Array<{ token: string; logprob: number }> = [];
+    let emittedIncluded = false;
     if (hasTopLogProbsList && firstToken.top_logprobs) {
         for (const entry of firstToken.top_logprobs) {
             if (!entry || typeof entry.token !== 'string') {
                 return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
             }
+            if (entry.token === firstToken.token) {
+                emittedIncluded = true;
+            }
             rawEntries.push({ token: entry.token, logprob: entry.logprob });
         }
-    } else if (typeof firstToken.logprob === 'number') {
+    }
+    // Always include the emitted token when omitted from top_logprobs so a contradictory
+    // emitted "none" can never be silently overridden by top_logprobs alone.
+    if (!emittedIncluded) {
         rawEntries.push({ token: firstToken.token, logprob: firstToken.logprob });
     }
     if (rawEntries.length === 0) {
@@ -379,9 +389,15 @@ export function ScoreLogprobDistribution(
     const bucketLogProbs = new Map<string, number>();
     let minObservedLogProb = Infinity;
     let unmatchedLogProb = -Infinity;
+    let totalObservedProbMass = 0;
     for (const entry of rawEntries) {
         // Reject non-finite or positive logprobs (M4) so NaN / Infinity can never produce a valid selection.
         if (typeof entry.logprob !== 'number' || !Number.isFinite(entry.logprob) || entry.logprob > LOGPROB_POSITIVE_TOLERANCE) {
+            return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
+        }
+        totalObservedProbMass += Math.exp(Math.min(0, entry.logprob));
+        if (totalObservedProbMass > 1 + LOGPROB_TOTAL_MASS_TOLERANCE) {
+            // Contradictory distribution (e.g. emitted "none" at -0.01 + top_logprobs ["A": -0.01] sums to ~1.98).
             return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
         }
         const clampedLp = Math.min(0, entry.logprob);

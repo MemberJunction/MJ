@@ -93,9 +93,14 @@ const INSTRUCTION_ACTION_CUES = new Set<string>([
     'click', 'press', 'tap', 'select', 'choose', 'the', 'a', 'to',
 ]);
 
-/** Infinitive/action cues immediately before a repeated exact target verb ("Click the Delete button to delete Alice Chen"). */
-const REPEAT_TARGET_ACTION_CUES = new Set<string>([
-    'to', 'click', 'press', 'tap',
+/** Strong action cues immediately preceding a target-control mention ("click Delete", "to delete", "press Edit"). */
+const STRONG_TARGET_ACTION_CUES = new Set<string>([
+    'click', 'press', 'tap', 'select', 'choose', 'to',
+]);
+
+/** Role-noun suffixes immediately following a target-control mention ("Delete button", "Edit link", "Save icon"). */
+const TARGET_ROLE_SUFFIX_CUES = new Set<string>([
+    'button', 'link', 'icon', 'menu', 'tab', 'option', 'checkbox', 'switch', 'control',
 ]);
 
 /** Unresolved template/variable placeholder matcher (`%member%`, `%1%`, `{{member}}`). */
@@ -319,10 +324,14 @@ function isOrdinalOrPositionalWord(token: PositionedToken): boolean {
 }
 
 /**
- * Remove the first contiguous span matching `phrase`, plus any subsequent occurrences
- * ONLY when immediately preceded by an infinitive/action cue (`to`, `click`, `press`, `tap`) —
- * stripping repeated verbs ("Click the Delete button to delete Alice Chen") without eating
- * row names ("Click New for New York", "Click Edit for Edit Users", "Click Delete for Delete Records").
+ * Strip spans matching `phrase` preferring cue-positioned control mentions
+ * (preceded by a strong action cue like `click`/`press`/`tap`/`to` OR immediately followed
+ * by a role cue like `button`/`link`/`icon`):
+ *  - "For Delete Records, click Delete" strips ONLY "Delete" after "click" -> keeps "Delete Records".
+ *  - "For New York, click New" strips ONLY "New" after "click" -> keeps "New York".
+ *  - "In the Edit Users row, click Edit" strips ONLY "Edit" after "click" -> keeps "Edit Users".
+ *  - "Click the Delete button to delete Alice Chen" strips BOTH cue-positioned mentions -> "Alice Chen".
+ * Falls back to stripping only the first match if no occurrence is cue-positioned.
  */
 function removeTargetPhraseSpans(
     tokens: readonly PositionedToken[],
@@ -332,29 +341,43 @@ function removeTargetPhraseSpans(
     if (phrase.length === 0 || phrase.length > tokens.length) {
         return { Tokens: [...tokens], RemovedAny: false };
     }
-    const result: PositionedToken[] = [];
-    let removedAny = false;
+    const matches: Array<{ Start: number; End: number; CuePositioned: boolean }> = [];
     let i = 0;
-    while (i < tokens.length) {
-        if (i <= tokens.length - phrase.length) {
-            let matched = true;
-            for (let offset = 0; offset < phrase.length; offset++) {
-                if (!matcher(tokens[i + offset], phrase[offset])) {
-                    matched = false;
-                    break;
-                }
-            }
-            const precededByRepeatCue = i > 0 && REPEAT_TARGET_ACTION_CUES.has(tokens[i - 1].Lower);
-            if (matched && (!removedAny || precededByRepeatCue)) {
-                removedAny = true;
-                i += phrase.length;
-                continue;
+    while (i <= tokens.length - phrase.length) {
+        let matched = true;
+        for (let offset = 0; offset < phrase.length; offset++) {
+            if (!matcher(tokens[i + offset], phrase[offset])) {
+                matched = false;
+                break;
             }
         }
-        result.push(tokens[i]);
-        i++;
+        if (matched) {
+            const end = i + phrase.length;
+            const prevIsActionCue = i > 0 && STRONG_TARGET_ACTION_CUES.has(tokens[i - 1].Lower);
+            const nextIsRoleCue = end < tokens.length && TARGET_ROLE_SUFFIX_CUES.has(tokens[end].Lower);
+            matches.push({ Start: i, End: end, CuePositioned: prevIsActionCue || nextIsRoleCue });
+            i = end;
+        } else {
+            i++;
+        }
     }
-    return { Tokens: result, RemovedAny: removedAny };
+    if (matches.length === 0) {
+        return { Tokens: [...tokens], RemovedAny: false };
+    }
+    const cueMatches = matches.filter(m => m.CuePositioned);
+    const toRemove = cueMatches.length > 0 ? cueMatches : [matches[0]];
+    const result: PositionedToken[] = [];
+    let removeIdx = 0;
+    for (let idx = 0; idx < tokens.length; idx++) {
+        while (removeIdx < toRemove.length && idx >= toRemove[removeIdx].End) {
+            removeIdx++;
+        }
+        if (removeIdx < toRemove.length && idx >= toRemove[removeIdx].Start && idx < toRemove[removeIdx].End) {
+            continue;
+        }
+        result.push(tokens[idx]);
+    }
+    return { Tokens: result, RemovedAny: true };
 }
 
 /**
@@ -478,12 +501,18 @@ function filterRowAnchorTokens(tokens: readonly PositionedToken[], excluded: Rea
             continue;
         }
 
-        // Keep structural nouns like "row" or "section" when paired with a preceding ordinal/positional
-        // word ("first row") OR an immediately following qualifier ("Row 2", "Section B", "Section 3A", "Section II").
-        if (
-            STRUCTURAL_ANCHOR_NOUNS.has(tok.Lower) &&
-            ((prevTok && isOrdinalOrPositionalWord(prevTok)) || (nextTok && isStructuralQualifier(nextTok)))
-        ) {
+        // Keep structural nouns paired with an immediately following qualifier ("Row 2",
+        // "Section B", "Section IN", "Section OR", "Section 3A", "Section II") AND consume the
+        // qualifier immediately so stop-word codes like "IN" or "OR" are never discarded.
+        if (STRUCTURAL_ANCHOR_NOUNS.has(tok.Lower) && nextTok && isStructuralQualifier(nextTok)) {
+            kept.push(tok.Lower, nextTok.Lower);
+            prevKept = true;
+            i++;
+            continue;
+        }
+
+        // Keep structural nouns paired with a preceding ordinal/positional word ("first row", "eleventh row").
+        if (STRUCTURAL_ANCHOR_NOUNS.has(tok.Lower) && prevTok && isOrdinalOrPositionalWord(prevTok)) {
             kept.push(tok.Lower);
             prevKept = true;
             continue;

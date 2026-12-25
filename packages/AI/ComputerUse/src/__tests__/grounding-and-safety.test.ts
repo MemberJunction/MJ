@@ -2152,7 +2152,7 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         expect(offVetoRes.Status).toBe('Failed');
         expect(offVetoAdapter.Clicked).toEqual([]);
 
-        // Astra M4: Substituted variable value ("Alice Chen") must NOT be echoed to LogCallback during row-proximity heal
+        // Astra M4: Substituted variable value ("Alice Chen") must NOT be echoed to LogCallback message (2nd arg!)
         const logs: string[] = [];
         const piiLogAdapter = new SealAdapter();
         piiLogAdapter.Visible = [
@@ -2167,13 +2167,166 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         const piiLogStep = new TraceStep();
         piiLogStep.Instruction = 'Click Delete for %member%';
         piiLogStep.Action.Method = 'click';
-        piiLogStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete', Selector: '#row40' });
+        piiLogStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Edit %member%', Selector: '#row40' });
         piiLogStep.Precondition.WaitForTarget = true;
         const piiLogParams = makeParams(250);
         piiLogParams.VariableValues = { member: 'Alice Chen' };
-        piiLogParams.LogCallback = (msg: string) => logs.push(msg);
+        piiLogParams.LogCallback = (_level: string, msg: string) => logs.push(msg);
         await piiLogEngine.Replay(Object.assign(new ComputerUseTrace(), { TestId: 'M4-no-pii-log', Steps: [piiLogStep] }), piiLogParams);
-        expect(piiLogAdapter.Clicked).toEqual(['#row60']);
+        expect(logs.length).toBeGreaterThan(0);
         expect(logs.some(line => line.includes('Alice Chen'))).toBe(false);
+
+        // Opus H1 + M1 + M2 & Astra H1–H12 + M1–M3 + M5 complete seal matrix
+        expect(ExtractAnchorTokens('For Delete Records, click Delete', 'Delete', 'button')).toEqual(['delete', 'records']);
+        expect(ExtractAnchorTokens('For New York, click New', 'New', 'button')).toEqual(['new', 'york']);
+        expect(ExtractAnchorTokens('In the Edit Users row, click Edit', 'Edit', 'button')).toEqual(['edit', 'users']);
+        expect(ExtractAnchorTokens('Click Delete for Section IN', 'Delete', 'button')).toEqual(['section', 'in']);
+        expect(ExtractAnchorTokens('Click Delete for Section OR', 'Delete', 'button')).toEqual(['section', 'or']);
+
+        for (const [rec, live] of [
+            ['Week of Dec 24 - Dec 30', 'Week of Dec 30 - Jan 5'],
+            ['Week of Dec 31 - Jan 6', 'Week of Jan 7 - Jan 13'],
+            ['Page 1/10', 'Page 10/10'],
+            ['Due 2026-01-02', 'Due 2026-02-02'],
+            ['Last updated Jan 01/02', 'Last updated Jan 02/03'],
+            ['Step 1/3', 'Step 3/3'],
+        ] as const) {
+            expect(
+                ClassifyTargetIdentity(
+                    Object.assign(new TraceTarget(), { Role: 'button', Name: rec, Selector: '#dt' }),
+                    [makeEl({ Index: 0, Role: 'button', Name: live, Selector: '#dt' })]
+                ),
+                `similar: ${rec} -> ${live}`
+            ).toBe('similar');
+        }
+        for (const [rec, live] of [
+            ['Convert 10.00 → 20.00', 'Convert 20.00 → 10.00'],
+            ['Transfer 100 USD → 200 USD', 'Transfer 200 USD → 100 USD'],
+        ] as const) {
+            expect(
+                ClassifyTargetIdentity(
+                    Object.assign(new TraceTarget(), { Role: 'button', Name: rec, Selector: '#conv' }),
+                    [makeEl({ Index: 0, Role: 'button', Name: live, Selector: '#conv' })]
+                ),
+                `different: ${rec} -> ${live}`
+            ).toBe('different');
+        }
+
+        // Astra H9 + M3 substring rejections
+        for (const [rec, live] of [
+            ['Save', "Don't Save"],
+            ['Delete', 'Delete All'],
+            ['Next >', 'Next >>'],
+            ['C+', 'C++'],
+            ['Price <', 'Price <>'],
+        ] as const) {
+            expect(
+                ReresolveTarget(
+                    Object.assign(new TraceTarget(), { Role: 'button', Name: rec, Selector: '#stale' }),
+                    [makeEl({ Index: 0, Role: 'button', Name: live, Selector: '#live' })],
+                    { EnableSynonyms: true, EnableRowProximity: true }
+                ).selector,
+                `substring reject: ${rec} -> ${live}`
+            ).toBeUndefined();
+        }
+
+        // Opus M1: Sole renamed similar button with extra controller-reasoning words still completes
+        const soleAdapter = new SealAdapter();
+        soleAdapter.Visible = [makeEl({ Index: 0, Role: 'button', Name: 'Remove Team Member', Selector: '#sole' })];
+        soleAdapter.WholePage = soleAdapter.Visible;
+        const soleEngine = new ComputerUseEngine();
+        soleEngine.SetBrowserAdapter(soleAdapter);
+        const soleStep = new TraceStep();
+        soleStep.Instruction = 'Click Delete Team Member to clean up the roster';
+        soleStep.Action.Method = 'click';
+        soleStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete Team Member', Selector: '#sole' });
+        soleStep.Precondition.WaitForTarget = true;
+        const soleRes = await soleEngine.Replay(
+            Object.assign(new ComputerUseTrace(), { TestId: 'Opus-M1-sole', Steps: [soleStep] }),
+            makeParams(1800)
+        );
+        expect(soleRes.Status).toBe('Completed');
+        expect(soleAdapter.Clicked).toEqual(['#sole']);
+
+        // Astra H1–H10 full Replay() seal matrix
+        const mkRow2 = (n: number, Name: string, label: string = 'Delete', y: number = n * 4, Scope?: string) => [
+            makeEl({ Index: n, Role: 'link', Name, Selector: `#l${n}`, Scope, BoundingBox: makeBox(10, y, 150, y + 20) }),
+            makeEl({ Index: n + 1, Role: 'button', Name: label, Selector: `#row${n}`, Scope, BoundingBox: makeBox(300, y, 380, y + 20) }),
+        ];
+        const aIns = 'Click Delete for Alice';
+        const dtm = 'Delete Team Member';
+        const rtm = 'Remove Team Member';
+        const box160 = makeBox(300, 160, 380, 180);
+        const sealCases = [
+            ['H1', 'Save', 40, 'Click Save', mkRow2(50, 'Bob', 'Other'), mkRow2(40, 'Alice', 'Delete', 2000)],
+            ['H2', 'New User Account', 40, 'Click New User Account', mkRow2(40, 'Bob', 'Delete New User Account'), []],
+            ['H3', 'Delete', 0, aIns, [...mkRow2(40, 'Bob'), ...mkRow2(50, 'Carol')], mkRow2(60, 'Alice', 'Delete', 2000)],
+            ['H3b', 'Delete', 0, aIns, mkRow2(40, 'Bob', 'Delete account'), mkRow2(60, 'Alice', 'Delete', 2000)],
+            ['H4', 'Delete', 40, aIns, mkRow2(40, 'Bob', 'Delete', 160, 'group:Members'), mkRow2(60, 'Alice', 'Delete', 2000, 'group:Members')],
+            ['H5', dtm, 40, `Click ${dtm} for Alice`, mkRow2(40, 'Alice Jr.', rtm), mkRow2(60, 'Alice Sr.', rtm, 2000)],
+            ['H6', 'Delete', 60, aIns, mkRow2(40, 'Bob'), mkRow2(60, 'Alice', 'Remove', 2000)],
+            ['H7', 'Delete', 60, 'For Delete Records, click Delete', [...mkRow2(40, 'Records'), ...mkRow2(60, 'Delete Records')], []],
+            ['H8', 'Delete', 60, 'Click Delete for Section IN', mkRow2(40, 'Section OR'), mkRow2(60, 'Section IN', 'Delete', 2000)],
+            ['H9', 'Save', 0, 'Click Save', mkRow2(40, 'Bob', "Don't Save"), []],
+            ['H10', 'Delete', 40, aIns, mkRow2(40, 'Alice', 'Trash'), []],
+        ] as const;
+
+        await Promise.all(sealCases.map(async ([id, Name, from, ins, visible, off]) => {
+            const adapter = new SealAdapter();
+            adapter.Visible = [...visible];
+            adapter.WholePage = [...visible, ...off];
+            const step = new TraceStep();
+            step.Instruction = ins;
+            step.Action.Method = 'click';
+            step.Precondition.WaitForTarget = true;
+            step.Action.Target = Object.assign(new TraceTarget(), {
+                Role: 'button',
+                Name,
+                Selector: `#row${from}`,
+                BoundingBox: id === 'H3' ? box160 : undefined,
+                Scope: id === 'H4' ? 'group:Users' : undefined,
+            });
+            const engine = new ComputerUseEngine();
+            engine.SetBrowserAdapter(adapter);
+            const params = makeParams(1700);
+            if (id === 'H1' || id === 'H10') {
+                params.VetoSafetyGate = { Enabled: true };
+            }
+            await engine.Replay(Object.assign(new ComputerUseTrace(), { TestId: id, Steps: [step] }), params);
+            expect(adapter.Clicked, id).not.toContain('#row40');
+        }));
+
+        // Astra H11 + H12: Emitted firstToken preserved / contradictory top_logprobs rejected
+        const badYes = { token: 'yes', logprob: -0.01, bytes: null, top_logprobs: [{ token: 'no', logprob: -5, bytes: null }] };
+        expect((await EvaluateVetoOnlySafety(
+            { PriorDecision: { Allow: true }, ActionSummary: 'Click Continue' },
+            { LLM: new MockLogprobLLM(() => badYes), Model: 'mock', FailClosedOnLLMError: true }
+        )).Allow, 'H11').toBe(false);
+
+        const badNone = { token: 'none', logprob: -0.01, bytes: null, top_logprobs: [{ token: 'A', logprob: -0.01, bytes: null }] };
+        expect(ScoreLogprobDistribution(badNone, candidates).WinnerElement, 'H12').toBeUndefined();
+
+        // Astra M5: LogprobHeal prompt must NOT receive substituted variable values via Recorded target
+        const capturedPrompts: string[] = [];
+        const promptSpyLLM = new MockLogprobLLM((params: ChatParams) => {
+            capturedPrompts.push(params.messages.map(m => String(m.content)).join('\n'));
+            return { token: 'none', logprob: -0.01, bytes: null, top_logprobs: [{ token: 'none', logprob: -0.01, bytes: null }] };
+        });
+        const m5Adapter = new SealAdapter();
+        m5Adapter.Visible = [makeEl({ Index: 0, Role: 'button', Name: 'Other', Selector: '#other' })];
+        m5Adapter.WholePage = m5Adapter.Visible;
+        const m5Engine = new ComputerUseEngine();
+        m5Engine.SetBrowserAdapter(m5Adapter);
+        const m5Step = new TraceStep();
+        m5Step.Instruction = 'Click Edit %member%';
+        m5Step.Action.Method = 'click';
+        m5Step.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Edit %member%', Selector: '#stale' });
+        m5Step.Precondition.WaitForTarget = true;
+        const m5Params = makeParams(150);
+        m5Params.VariableValues = { member: 'Alice Chen' };
+        m5Params.LogprobHeal = { LLM: promptSpyLLM, Model: 'mock' };
+        await m5Engine.Replay(Object.assign(new ComputerUseTrace(), { TestId: 'M5-no-prompt-pii', Steps: [m5Step] }), m5Params);
+        expect(capturedPrompts.length).toBeGreaterThan(0);
+        expect(capturedPrompts.join('\n')).not.toContain('Alice Chen');
     }, 30_000);
 });

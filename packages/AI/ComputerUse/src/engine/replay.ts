@@ -284,17 +284,32 @@ export function DescribeReplayedStep(traceStep: TraceStep): string {
 export type TargetIdentity = 'confirmed' | 'similar' | 'different' | 'absent' | 'unknown';
 
 /**
- * Tokenize words/numbers and semantic operator/directional symbols, keeping multi-char compound
- * operators (`!=`, `<>`, `<=`, `>=`, `==`, `>>`, `<<`, `++`, `--`, `&&`, `||`, `->`, `=>`) intact
- * while splitting distinct adjacent symbols (`$↑`, `#*`, `?*`) individually.
+ * Tokenize decimal numbers, words, and semantic operator/directional symbols, keeping multi-char
+ * compound operators (`!=`, `<>`, `<=`, `>=`, `==`, `>>`, `<<`, `++`, `--`, `&&`, `||`, `->`, `=>`)
+ * and decimal quantities (`10.00`) intact while splitting distinct adjacent symbols (`$↑`, `#*`, `?*`).
  */
-const IDENTITY_WORD_OR_OPERATOR_RE = /[\p{L}\p{N}]+|(?:!=|<>|<=|>=|==|>>|<<|\+\+|--|&&|\|\||->|=>)|\p{S}|[+\-#*/<>=%&!?]/gu;
+const IDENTITY_WORD_OR_OPERATOR_RE = /\d+(?:\.\d+)+|[\p{L}\p{N}]+|(?:!=|<>|<=|>=|==|>>|<<|\+\+|--|&&|\|\||->|=>)|\p{S}|[+\-#*/<>=%&!?]/gu;
 
-/** Collect alphanumeric tokens (words and numbers, excluding am/pm) shared by BOTH labels. */
+/**
+ * Directional and comparison operators whose meaning depends on which shared operand/field
+ * precedes them ("Sort Name ↑ Date ↓", "Convert 10.00 → 20.00", "Transfer 100 USD → 200 USD").
+ * Ordinary separators/punctuation (`-`, `/`, `$`, `#`, `&`, `*`, `%`, `?`, `!`, `+`) are NOT
+ * anchored to operands so dynamic date/counter changes ("Week of Dec 31 - Jan 6", "Page 1/10",
+ * "Due 2026-01-02") remain `'similar'`.
+ */
+const OPERAND_ANCHORED_OPERATOR_RE = /^(?:!=|<>|<=|>=|==|>>|<<|->|=>|[<>=\u2190-\u21FF\u25B2\u25BC\u25C0\u25B6\u2B05-\u2B07])$/u;
+
+/** Negating prefix before a substring match ("Don't Save", "Do not Save", "Never Save") that inverts intent. */
+const SUBSTRING_NEGATION_PREFIX_RE = /(?:^|[\s,:(\-])(?:don['’]?t|do\s+not|not|never|no|cancel|undo|disable|cannot|can['’]?t)\s+$/i;
+
+/** Mass-destructive scope qualifiers ("Delete All", "Delete Permanently") that must never match a singular recorded label. */
+const MASS_DESTRUCTIVE_QUALIFIER_RE = /\b(all|everything|every|permanently|forever)\b/i;
+
+/** Collect alphanumeric/decimal tokens (excluding am/pm) shared by BOTH labels. */
 function collectSharedIdentityTokens(left: string, right: string): Set<string> {
     const extract = (text: string): Set<string> => {
         const set = new Set<string>();
-        for (const tok of text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) {
+        for (const tok of text.toLowerCase().match(/\d+(?:\.\d+)+|[\p{L}\p{N}]+/gu) ?? []) {
             if (tok !== 'am' && tok !== 'pm') {
                 set.add(tok);
             }
@@ -313,26 +328,34 @@ function collectSharedIdentityTokens(left: string, right: string): Set<string> {
 }
 
 /**
- * Return semantic operator/directional symbol signatures anchored to their nearest preceding
- * token that is SHARED by both labels:
- *  - Swapped operands/fields ("Sort Name ↑ Date ↓" vs "Sort Date ↑ Name ↓",
- *    "Sort 2024 ↑ 2025 ↓" vs "Sort 2025 ↑ 2024 ↓", "Convert 10 → 20" vs "Convert 20 → 10")
- *    share both operands and invert their anchored signatures -> opposing.
- *  - Dynamic date/count separators ("Week of Dec 24 - Dec 30" vs "Week of Jan 5 - Jan 11",
- *    "Last updated Mon 12/24" vs "Last updated Tue 12/25") don't share the changing date tokens,
- *    so their separators stay anchored to the same shared prefix -> similar.
+ * Return semantic operator/directional symbol signatures:
+ *  - Directional/comparison operators (`↑`, `↓`, `→`, `!=`, `<>`, `<`, `>`, `=`, etc.) are
+ *    anchored to the sequence of SHARED operand tokens accumulated immediately before them
+ *    (so `"Convert 10.00 → 20.00"` vs `"Convert 20.00 → 10.00"`, `"Transfer 100 USD → 200 USD"` vs
+ *    `"Transfer 200 USD → 100 USD"`, and `"Sort Name ↑ Date ↓"` vs `"Sort Date ↑ Name ↓"` are opposing).
+ *  - Separators/badges/signs (`-`, `/`, `$`, `#`, `&`, `*`, `%`, `+`, `?`) stay unanchored so date/counter
+ *    changes (`"Week of Dec 31 - Jan 6"` -> `"Week of Jan 7 - Jan 13"`, `"Page 1/10"` -> `"Page 10/10"`,
+ *    `"Due 2026-01-02"` -> `"Due 2026-02-02"`) remain `'similar'`, while `"Qty +1"` vs `"Qty -1"`
+ *    still opposes (`['+']` vs `['-']`).
  */
 function extractIdentityOperatorSymbols(text: string, sharedTokens: ReadonlySet<string>): string[] {
     const tokens = text.toLowerCase().match(IDENTITY_WORD_OR_OPERATOR_RE) ?? [];
     const symbols: string[] = [];
-    let lastShared = '';
+    let pendingSharedOperand: string[] = [];
+    let lastAnchor = '';
     for (const token of tokens) {
-        if (/^[\p{L}\p{N}]+$/u.test(token)) {
+        if (/^(?:\d+(?:\.\d+)+|[\p{L}\p{N}]+)$/u.test(token)) {
             if (sharedTokens.has(token)) {
-                lastShared = token;
+                pendingSharedOperand.push(token);
             }
+        } else if (OPERAND_ANCHORED_OPERATOR_RE.test(token)) {
+            if (pendingSharedOperand.length > 0) {
+                lastAnchor = pendingSharedOperand.join(' ');
+                pendingSharedOperand = [];
+            }
+            symbols.push(`${lastAnchor}:${token}`);
         } else {
-            symbols.push(`${lastShared}:${token}`);
+            symbols.push(token);
         }
     }
     return symbols;
@@ -414,10 +437,11 @@ export function ClassifyTargetIdentity(target: TraceTarget, elements: Interactiv
     if (!target.Name || fold(live.Name) === fold(target.Name)) {
         return 'confirmed';
     }
-    // Preserve semantic operator/directional symbol agreement after cancelling shared punctuation:
-    // "Zoom +" vs "Zoom -" or "Sort ⬆" vs "Sort ⬇" are opposite controls, while one-sided
-    // sort/dirty markers ("Name" -> "Name ↑", "Save & Close" -> "Save & Close *", "E-mail" -> "E-mail ↑")
-    // and numeric signs ("5%" -> "-3%") stay similar.
+    // Never treat a non-destructive recorded control that turned destructive ("New User Account" ->
+    // "Delete New User Account") or gained a negating prefix ("Save" -> "Don't Save") as similar.
+    if (!HasDestructiveControlToken(target.Name) && HasDestructiveControlToken(live.Name)) {
+        return 'different';
+    }
     const sharedTokens = collectSharedIdentityTokens(live.Name ?? '', target.Name);
     const liveOps = extractIdentityOperatorSymbols(live.Name ?? '', sharedTokens);
     const targetOps = extractIdentityOperatorSymbols(target.Name, sharedTokens);
@@ -647,11 +671,20 @@ function disambiguateTwins(
     return { confidence: 0.3, reason: `${twins.length} elements match role+name — ambiguous` };
 }
 
-/** True when `needle` appears in `haystack` on full word boundaries (so "Save" matches "Save Record", never "Unsubscribe" or "Delete saved card"). */
-function matchesOnWordBoundary(haystack: string, needle: string): boolean {
+/** True when `needle` appears in `haystack` on full word boundaries without an inverting negation prefix ("Don't Save"). */
+function matchesOnWordBoundarySafe(haystack: string, needle: string): boolean {
     const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const re = new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}([^\\p{L}\\p{N}]|$)`, 'u');
-    return re.test(haystack);
+    const re = new RegExp(`(^|[^\\p{L}\\p{N}])(${escaped})(?=$|[^\\p{L}\\p{N}])`, 'gu');
+    const needleHasNegation = /\b(?:don['’]?t|do\s+not|not|never|no|cancel|undo|disable)\b/i.test(needle);
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(haystack)) !== null) {
+        const prefix = haystack.slice(0, match.index + match[1].length);
+        if (!needleHasNegation && SUBSTRING_NEGATION_PREFIX_RE.test(prefix)) {
+            continue;
+        }
+        return true;
+    }
+    return false;
 }
 
 /**
@@ -700,19 +733,30 @@ export function ReresolveTarget(
 
     // No exact match — try a unique word-bounded, role-compatible, safety-preserving
     // name-substring match BEFORE synonyms so a literal label extension ("Save" -> "Save Record")
-    // always outranks a synonym, while blocking prefix-inverted ("Subscribe" -> "Unsubscribe")
-    // or non-destructive -> destructive ("New User Account" -> "Delete New User Account") collisions.
+    // always outranks a synonym, while blocking:
+    //  - prefix-inverted ("Subscribe" -> "Unsubscribe") and negated ("Save" -> "Don't Save") matches
+    //  - non-destructive -> destructive ("New User Account" -> "Delete New User Account")
+    //  - singular -> mass-destructive escalation ("Delete" -> "Delete All")
+    //  - opposing operator mutations ("Next >" -> "Next >>", "C+" -> "C++", "Price <" -> "Price <>")
     if (name) {
         const recordedIsDestructive = HasDestructiveControlToken(name);
+        const recordedHasMassQualifier = MASS_DESTRUCTIVE_QUALIFIER_RE.test(name);
         const loose = elements.filter(e => {
             if (role && (e.Role ?? '').trim().toLowerCase() !== role) {
                 return false;
             }
             const candName = (e.Name ?? '').trim().toLowerCase();
-            if (!matchesOnWordBoundary(candName, name)) {
+            if (!matchesOnWordBoundarySafe(candName, name)) {
                 return false;
             }
             if (!recordedIsDestructive && HasDestructiveControlToken(candName)) {
+                return false;
+            }
+            if (recordedIsDestructive && !recordedHasMassQualifier && MASS_DESTRUCTIVE_QUALIFIER_RE.test(candName)) {
+                return false;
+            }
+            const shared = collectSharedIdentityTokens(candName, name);
+            if (hasOpposingOperatorSymbols(extractIdentityOperatorSymbols(candName, shared), extractIdentityOperatorSymbols(name, shared))) {
                 return false;
             }
             return true;

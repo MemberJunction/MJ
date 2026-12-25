@@ -154,7 +154,7 @@ const RISKY_VERB_PATTERNS: readonly RegExp[] = [
 ];
 
 /** Broad destructive verb pattern checked specifically on target control labels or dialog titles. */
-const RISKY_TARGET_LABEL_PATTERN = /\b(delete|purge|wipe|destroy|nuke|erase|drop\s+table|drop\s+database|revoke|terminate|close\s+(account|workspace|organization|org|project))\b/i;
+const RISKY_TARGET_LABEL_PATTERN = /(?:^\s*(?:remove|trash)\s*$|\b(?:delete|purge|wipe|destroy|nuke|erase|move\s+to\s+trash|send\s+to\s+trash|drop\s+table|drop\s+database|revoke|terminate|close\s+(?:account|workspace|organization|org|project))\b)/i;
 
 /** Anchored safe-negative cancel labels (e.g. "Don't delete", "No, don't remove") checked before destructive verbs. */
 const EXACT_SAFE_NEGATIVE_LABEL_PATTERN = /^(no,?\s*)?don['’]?t\s+(delete|remove|proceed|confirm)(\s+(it|this|anything))?$/i;
@@ -343,18 +343,12 @@ export function ScoreYesNoLogOdds(firstToken: ChatResultSingleLogProb | undefine
     if (firstToken.top_logprobs !== undefined && firstToken.top_logprobs !== null && !Array.isArray(firstToken.top_logprobs)) {
         return undefined;
     }
-    const entries = Array.isArray(firstToken.top_logprobs) && firstToken.top_logprobs.length > 0
+    const topEntries = Array.isArray(firstToken.top_logprobs) && firstToken.top_logprobs.length > 0
         ? firstToken.top_logprobs
-        : [{ token: firstToken.token, logprob: firstToken.logprob }];
-    if (entries.length === 0) {
-        return undefined;
-    }
-
-    let yesLogProb = -Infinity;
-    let noLogProb = -Infinity;
-    let minLogProb = Infinity;
-
-    for (const entry of entries) {
+        : [];
+    const entries: Array<{ token: string; logprob: number }> = [];
+    let emittedIncluded = false;
+    for (const entry of topEntries) {
         if (
             !entry ||
             typeof entry.token !== 'string' ||
@@ -364,6 +358,25 @@ export function ScoreYesNoLogOdds(firstToken: ChatResultSingleLogProb | undefine
         ) {
             return undefined;
         }
+        if (entry.token === firstToken.token) {
+            emittedIncluded = true;
+        }
+        entries.push({ token: entry.token, logprob: entry.logprob });
+    }
+    // Always include the emitted first token if the provider omitted it from top_logprobs
+    // so a high-confidence emitted "yes" can never be silently discarded.
+    if (!emittedIncluded) {
+        entries.push({ token: firstToken.token, logprob: firstToken.logprob });
+    }
+    if (entries.length === 0) {
+        return undefined;
+    }
+
+    let yesLogProb = -Infinity;
+    let noLogProb = -Infinity;
+    let minLogProb = Infinity;
+
+    for (const entry of entries) {
         if (entry.logprob < minLogProb) {
             minLogProb = entry.logprob;
         }
