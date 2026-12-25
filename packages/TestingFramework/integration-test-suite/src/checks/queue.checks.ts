@@ -455,15 +455,23 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('queue', {
         Assert(await queue.Save(), `creating the fixture queue failed: ${queue.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         fixture.QueueID = queue.ID;
     },
+    ResourceTeardown: async (ctx: IntegrationCheckContext) => {
+        if (!fixture) {
+            return;
+        }
+        // Stop every stub loop ALWAYS so no timer fires mid-delete (and the process can exit).
+        for (const stub of fixture.Stubs) {
+            try { stub.Stop(); } catch { /* best effort */ }
+        }
+        if (ctx.PreserveData) {
+            fixture = undefined;
+        }
+    },
     Teardown: async (ctx: IntegrationCheckContext) => {
         if (!fixture) {
             return;
         }
         const f = fixture;
-        // Stop every stub loop FIRST so no timer fires mid-delete (and the process can exit).
-        for (const stub of f.Stubs) {
-            try { stub.Stop(); } catch { /* best effort */ }
-        }
         // Task rows (children) → queue row → fixture type, all best-effort.
         for (const id of f.TaskIds) {
             const task = await ctx.Provider.GetEntityObject<MJQueueTaskEntity>('MJ: Queue Tasks', ctx.User).catch(() => undefined);

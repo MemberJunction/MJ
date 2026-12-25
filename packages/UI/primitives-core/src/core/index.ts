@@ -4,9 +4,11 @@
  */
 
 export * from './types.js';
+export * from './events.js';
 export * from './axis.js';
 export * from './document-seam.js';
 export * from './roving-tabindex.js';
+export * from './live-announcer.js';
 export * from './compute-surface.js';
 export * from './compute-row.js';
 export * from './compute-badge.js';

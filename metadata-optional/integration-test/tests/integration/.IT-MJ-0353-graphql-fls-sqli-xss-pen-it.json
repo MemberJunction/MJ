@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT-MJ-0353 - FLS Exfiltration, SQLi Escape and Stored-XSS Pen-IT",
+    "Description": "Adversarial live-wire GraphQL pen-test covering SQLi/query-escape probes (ExtraFilter, OrderBy, UserSearchString, AlternateBaseView, ExecuteAdhocQuery, TestQuerySQL, GetQueryDataByName params), FLS column-exfiltration and SQL-expression Fields projection stripping probes, and stored-XSS strict JSON serialization safety probes using z_neg_* tags.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "All FS1-FS4 probes fail closed without SQL engine leakage, stacked/DDL execution, unsafe field projection, or text/html XSS reflection."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "client",
+      "checks": [
+        {
+          "type": "graphql-fls-sqli-xss-pen-it"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "963999A1-DE0E-46F7-8603-2FE06DB389F9"
+  }
+}

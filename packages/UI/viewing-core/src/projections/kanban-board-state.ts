@@ -1,5 +1,10 @@
+import {
+  KanbanBoardStateMachine as DisplayKanbanBoardStateMachine,
+  type DisplayFieldValue,
+  type DisplayRecord,
+} from '@memberjunction/display-core';
 import type { ViewingFieldValue, ViewingRecord } from '../types/view-metadata.types.js';
-import { KANBAN_UNASSIGNED_KEY, KanbanGroupingEngine } from './kanban-grouping.engine.js';
+import { ToDisplayRecord } from '../schema/sql-type-mapping.util.js';
 
 /**
  * Request describing a card drag-and-drop move across columns and/or horizontal swimlanes.
@@ -37,9 +42,8 @@ export interface KanbanOptimisticMoveSnapshot {
 }
 
 /**
- * Framework-agnostic L0 state machine for Kanban board interactions:
- * optimistic drag-and-drop moves with instant rollback, Shift+click range multi-select,
- * column collapse/reorder toggles, and quick-add default field payload generation.
+ * MJ viewing-core delegating facade over `@memberjunction/display-core`'s `KanbanBoardStateMachine`.
+ * Eliminates duplicated state-machine logic while preserving `ViewingRecord` typing.
  */
 export class KanbanBoardStateMachine {
   /**
@@ -51,45 +55,33 @@ export class KanbanBoardStateMachine {
     request: KanbanMoveRequest,
     getRecordId: (record: ViewingRecord) => string
   ): KanbanOptimisticMoveSnapshot {
-    const targetColumnVal = KanbanGroupingEngine.ResolveTargetValueForColumn(request.ToColumnKey);
-    const patches: Record<string, ViewingFieldValue> = {
-      [request.GroupByField]: targetColumnVal,
-    };
-
-    const swimlaneChanged =
-      Boolean(request.SwimlaneField) &&
-      request.ToSwimlaneKey !== undefined &&
-      request.ToSwimlaneKey !== request.FromSwimlaneKey;
-
-    if (swimlaneChanged && request.SwimlaneField && request.ToSwimlaneKey !== undefined) {
-      patches[request.SwimlaneField] = KanbanGroupingEngine.ResolveTargetValueForColumn(request.ToSwimlaneKey);
+    const displayRecords: DisplayRecord[] = [];
+    const originByDisplay = new WeakMap<DisplayRecord, ViewingRecord>();
+    for (const rec of records) {
+      const dr = ToDisplayRecord(rec as Record<string, unknown>);
+      displayRecords.push(dr);
+      originByDisplay.set(dr, rec);
     }
 
-    const columnChanged = request.FromColumnKey !== request.ToColumnKey;
-    if (!columnChanged && !swimlaneChanged) {
-      return {
-        NextRecords: [...records],
-        PreviousRecords: [...records],
-        FieldPatches: {},
-        Changed: false,
-      };
-    }
+    const snap = DisplayKanbanBoardStateMachine.ApplyOptimisticMove(
+      displayRecords,
+      request,
+      (dr) => getRecordId(originByDisplay.get(dr) ?? (dr as ViewingRecord))
+    );
 
-    const targetIdLower = request.CardId.trim().toLowerCase();
-    let mutated = false;
-    const nextRecords = records.map((rec) => {
-      if (getRecordId(rec).trim().toLowerCase() !== targetIdLower) {
-        return rec;
+    const nextRecords: ViewingRecord[] = snap.NextRecords.map((dr) => {
+      const orig = originByDisplay.get(dr);
+      if (orig) {
+        return orig;
       }
-      mutated = true;
-      return { ...rec, ...patches };
+      return dr as ViewingRecord;
     });
 
     return {
       NextRecords: nextRecords,
       PreviousRecords: [...records],
-      FieldPatches: patches,
-      Changed: mutated,
+      FieldPatches: snap.FieldPatches as Record<string, ViewingFieldValue>,
+      Changed: snap.Changed,
     };
   }
 
@@ -110,58 +102,27 @@ export class KanbanBoardStateMachine {
     targetCardId: string,
     options: { ShiftKey?: boolean; Toggle?: boolean } = {}
   ): { SelectedIds: Set<string>; NextAnchorId: string } {
-    const next = new Set(currentSelection);
-
-    if (options.ShiftKey && anchorCardId) {
-      const anchorIdx = orderedCardIds.indexOf(anchorCardId);
-      const targetIdx = orderedCardIds.indexOf(targetCardId);
-      if (anchorIdx >= 0 && targetIdx >= 0) {
-        const start = Math.min(anchorIdx, targetIdx);
-        const end = Math.max(anchorIdx, targetIdx);
-        for (let i = start; i <= end; i++) {
-          next.add(orderedCardIds[i]);
-        }
-        return { SelectedIds: next, NextAnchorId: anchorCardId };
-      }
-    }
-
-    if (options.Toggle) {
-      if (next.has(targetCardId)) {
-        next.delete(targetCardId);
-      } else {
-        next.add(targetCardId);
-      }
-      return { SelectedIds: next, NextAnchorId: targetCardId };
-    }
-
-    return { SelectedIds: new Set([targetCardId]), NextAnchorId: targetCardId };
+    return DisplayKanbanBoardStateMachine.ComputeSelection(
+      orderedCardIds,
+      currentSelection,
+      anchorCardId,
+      targetCardId,
+      options
+    );
   }
 
   /**
    * Toggles a column or swimlane key in a collapsed-keys list immutably.
    */
   public static ToggleCollapsedKey(collapsedKeys: readonly string[], key: string): string[] {
-    const lower = key.toLowerCase();
-    const exists = collapsedKeys.some((k) => k.toLowerCase() === lower);
-    if (exists) {
-      return collapsedKeys.filter((k) => k.toLowerCase() !== lower);
-    }
-    return [...collapsedKeys, key];
+    return DisplayKanbanBoardStateMachine.ToggleCollapsedKey(collapsedKeys, key);
   }
 
   /**
    * Reorders column keys immutably when a user drags a column header.
    */
   public static ReorderColumns(columnKeys: readonly string[], fromKey: string, toKey: string): string[] {
-    const list = [...columnKeys];
-    const fromIdx = list.indexOf(fromKey);
-    const toIdx = list.indexOf(toKey);
-    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) {
-      return list;
-    }
-    const [moved] = list.splice(fromIdx, 1);
-    list.splice(toIdx, 0, moved);
-    return list;
+    return DisplayKanbanBoardStateMachine.ReorderColumns(columnKeys, fromKey, toKey);
   }
 
   /**
@@ -175,18 +136,7 @@ export class KanbanBoardStateMachine {
     SwimlaneField?: string;
     SwimlaneKey?: string;
   }): Record<string, ViewingFieldValue> {
-    const payload: Record<string, ViewingFieldValue> = {};
-    if (params.GroupByField) {
-      payload[params.GroupByField] =
-        params.ColumnKey === KANBAN_UNASSIGNED_KEY ? null : params.ColumnKey;
-    }
-    if (params.SwimlaneField && params.SwimlaneKey !== undefined) {
-      payload[params.SwimlaneField] =
-        params.SwimlaneKey === KANBAN_UNASSIGNED_KEY ? null : params.SwimlaneKey;
-    }
-    if (params.TitleField && params.TitleValue !== undefined) {
-      payload[params.TitleField] = params.TitleValue.trim();
-    }
-    return payload;
+    const payload: Record<string, DisplayFieldValue> = DisplayKanbanBoardStateMachine.BuildQuickAddPayload(params);
+    return payload as Record<string, ViewingFieldValue>;
   }
 }

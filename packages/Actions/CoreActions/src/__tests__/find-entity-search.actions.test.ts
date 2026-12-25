@@ -32,6 +32,33 @@ vi.mock('@memberjunction/global', () => ({
     RegisterClass: () => (target: unknown) => target,
     NormalizeUUID: (v: unknown) => String(v).toLowerCase(),
     UUIDsEqual: (a: unknown, b: unknown) => String(a).toLowerCase() === String(b).toLowerCase(),
+    SafeJSONParse: (s: string) => {
+        try {
+            return JSON.parse(s);
+        } catch {
+            return null;
+        }
+    },
+    IndexByUUID: (items: Array<{ ID: string }>) => {
+        const m = new Map<string, { ID: string }>();
+        for (const item of items) m.set(item.ID.toLowerCase(), item);
+        return { Get: (k: string) => m.get(k.toLowerCase()) };
+    },
+    UUIDMap: class UUIDMap<T> {
+        private m = new Map<string, T>();
+        public Set(k: string, v: T): void { this.m.set(k.toLowerCase(), v); }
+        public Get(k: string): T | undefined { return this.m.get(k.toLowerCase()); }
+    },
+}));
+
+vi.mock('@memberjunction/viewing-core', () => ({
+    NormalizeBuiltInViewTypeName: (v: string) => v,
+    QuerySchemaAdapter: { FromQuery: () => ({ Fields: [], DeniedFieldNames: [] }) },
+}));
+
+vi.mock('../custom/queries/query-display-validation', () => ({
+    CollectQueryDeniedFields: () => new Set<string>(),
+    QueryDisplayStateReferencesDeniedField: () => false,
 }));
 
 vi.mock('@memberjunction/actions-base', () => ({}));
@@ -44,13 +71,14 @@ vi.mock('@memberjunction/actions', () => ({
 
 vi.mock('@memberjunction/core', () => ({
     LogError: vi.fn(),
+    ProjectEntityValuesForUser: (_p: unknown, _e: unknown, row: Record<string, unknown>) => row,
     RunView: class RunView {
         public async RunView(): Promise<{ Success: boolean; Results: unknown[] }> {
             return { Success: true, Results: [] };
         }
     },
     // Global provider the helper falls back to when params.Provider is absent.
-    Metadata: { get Provider() { return { SearchEntity: globalSearchEntityMock }; } },
+    Metadata: { get Provider() { return { SearchEntity: globalSearchEntityMock, EntityByName: () => undefined }; } },
 }));
 
 vi.mock('@memberjunction/aiengine', () => ({
@@ -105,7 +133,7 @@ const makeParams = (
 ): { Params: Param[]; ContextUser?: unknown; Provider?: unknown } => ({
     Params: inputs.map(p => ({ Name: p.Name, Type: 'Input', Value: p.Value })),
     ContextUser: opts.withUser === false ? undefined : { ID: 'user-1', Name: 'Tester' },
-    Provider: opts.withProvider === false ? undefined : { SearchEntity: searchEntityMock },
+    Provider: opts.withProvider === false ? undefined : { SearchEntity: searchEntityMock, EntityByName: () => undefined },
 });
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const run = (action: any, params: unknown) => action.InternalRunAction(params);
@@ -321,8 +349,16 @@ describe('SearchQueryCatalogAction (wrapper)', () => {
 
     it('ranks via SearchEntity over MJ: Queries and filters to approved', async () => {
         queryState.queries = [
-            { ID: 'Q1', Name: 'Active Members', Description: 'list members', Category: 'Members', Status: 'Approved', Reusable: true, SQL: 'SELECT 1', UserQuestion: 'who is active' },
-            { ID: 'Q2', Name: 'Draft Query', Description: 'wip', Category: 'Misc', Status: 'Pending', Reusable: false, SQL: 'SELECT 2', UserQuestion: 'wip' },
+            {
+                ID: 'Q1', Name: 'Active Members', Description: 'list members', Category: 'Members',
+                Status: 'Approved', Reusable: true, SQL: 'SELECT 1', UserQuestion: 'who is active',
+                UserHasRunPermissions: () => true, UserCanRun: () => ({ canRun: true, deniedEntities: [] }),
+            },
+            {
+                ID: 'Q2', Name: 'Draft Query', Description: 'wip', Category: 'Misc',
+                Status: 'Pending', Reusable: false, SQL: 'SELECT 2', UserQuestion: 'wip',
+                UserHasRunPermissions: () => true, UserCanRun: () => ({ canRun: true, deniedEntities: [] }),
+            },
         ];
         searchEntityMock.mockResolvedValue([
             { recordId: 'Q1', score: 0.72, matchType: 'semantic', components: {}, entityRecordDocumentId: 'e1' },

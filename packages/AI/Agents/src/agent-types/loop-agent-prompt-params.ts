@@ -672,6 +672,15 @@ export interface LoopAgentTypePromptParams {
     decisionDiscovery?: boolean;
 
     /**
+     * Optional timeout in milliseconds for pre-execution decision discovery. Clamped to
+     * `[1, MAX_DECISION_DISCOVERY_TIMEOUT_MS]` (60000ms), falling back to
+     * `DECISION_DISCOVERY_TIMEOUT_MS` (4000ms) when unset or not a positive finite number.
+     * Note: offline Decision Evals (`DecisionEvalDriver` and scorecard) evaluate against the
+     * global `DECISION_DISCOVERY_TIMEOUT_MS` constant rather than per-agent overrides.
+     */
+    decisionDiscoveryTimeoutMS?: number;
+
+    /**
      * Action names whose outputs should be classified as `'Untrusted'` for this agent, overriding
      * the action's `Action.Config_Object.outputTrustLevel` metadata catalog setting. Untrusted action
      * outputs are wrapped in `<untrusted_external_data>`, have `AIDirectives` stripped, and mark the
@@ -730,6 +739,21 @@ export function ResolveFinishIfMode(value: unknown): FinishIfMode {
 }
 
 /**
+ * Default timeout in milliseconds for pre-execution decision discovery.
+ * Raised from 1500ms to 4000ms so live `Calibrated Decision` / `LLM Decision` calls complete
+ * reliably without stalling every opening turn for 10s on a slow/hung decision model.
+ * Agents that need a different budget can set `decisionDiscoveryTimeoutMS` explicitly.
+ */
+export const DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS = 4000;
+
+/**
+ * Hard upper bound in milliseconds for per-agent `decisionDiscoveryTimeoutMS` overrides.
+ * Prevents both unbounded multi-minute opening-turn stalls and Node.js 32-bit timer overflow
+ * (`> 2147483647ms`, which otherwise coerces to 1ms with `TimeoutOverflowWarning`).
+ */
+export const MAX_DECISION_DISCOVERY_TIMEOUT_MS = 60_000;
+
+/**
  * Default values for LoopAgentTypePromptParams.
  * Section flags default to true (include) and the prompt-content limits to -1 (include all); the
  * TSDoc on each property gives its own default.
@@ -774,6 +798,7 @@ export const DEFAULT_LOOP_AGENT_PROMPT_PARAMS: Required<LoopAgentTypePromptParam
     maxSkillDecisionCandidates: CODE_FALLBACK_LIMITS.Tuning.MaxSkillDecisionCandidates,
     clientToolResultMaxChars: -1,
     decisionDiscovery: false,
+    decisionDiscoveryTimeoutMS: DEFAULT_DECISION_DISCOVERY_TIMEOUT_MS,
     untrustedActionNames: [],
     trustedActionNames: [],
     actionTrustLevels: {}

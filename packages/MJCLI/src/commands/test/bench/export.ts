@@ -1,4 +1,4 @@
-import { Command, Flags } from '@oclif/core';
+import { Command, Errors, Flags } from '@oclif/core';
 
 export default class TestBenchExport extends Command {
   static description = 'Export existing database MJ Bench suite runs into mj-bench/runs/<mj-version>/';
@@ -34,10 +34,10 @@ export default class TestBenchExport extends Command {
   };
 
   async run(): Promise<void> {
-    const { MJBenchCommand } = await import('@memberjunction/testing-cli');
-    const { flags } = await this.parse(TestBenchExport);
-
     try {
+      const { MJBenchCommand } = await import('@memberjunction/testing-cli');
+      const { flags } = await this.parse(TestBenchExport);
+
       const cmd = new MJBenchCommand();
       await cmd.Export({
         Definition: flags.definition,
@@ -48,7 +48,10 @@ export default class TestBenchExport extends Command {
         Force: flags.force,
       });
     } catch (error) {
-      this.error(error as Error);
+      if (error instanceof Errors.ExitError) {
+        throw error;
+      }
+      this.error(error as Error, { exit: 1 });
     }
   }
 }

@@ -48,7 +48,6 @@
     "@memberjunction/ng-container-directives": "6.3.0-edge.7",
     "@memberjunction/ng-credentials": "6.3.0-edge.7",
     "@memberjunction/ng-notifications": "6.3.0-edge.7",
-    "@memberjunction/ng-shared": "6.3.0-edge.7",
     "@memberjunction/ng-shared-generic": "6.3.0-edge.7",
     "@memberjunction/ng-ui-components": "6.3.0-edge.7",
     "ag-grid-angular": "^35.0.1",
@@ -61,5 +60,5 @@
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
   },
-  "mjUILayer": "surface"
+  "mjUILayer": "L3A"
 }

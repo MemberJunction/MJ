@@ -13,32 +13,23 @@ import {
 import { trigger, transition, style, animate } from '@angular/animations';
 import { Subject } from 'rxjs';
 import { debounceTime, takeUntil } from 'rxjs/operators';
-import { MJQueryEntityExtended } from '@memberjunction/core-entities';
+import { MJQueryEntityExtended, UserInfoEngine } from '@memberjunction/core-entities';
 import { FormatDateOnly, IsDateOnlySQLType, LogError } from '@memberjunction/core';
 import { ExcelAddinClient } from '@memberjunction/excel-addin';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { PageChangeEvent } from '@memberjunction/ng-pagination';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
-import { UserInfoEngine } from '@memberjunction/core-entities';
+import { IsNonGroupedIntegerFieldName, type DisplayFieldValue, type DisplayRecord, type SortState } from '@memberjunction/display-core';
 import {
-    ColDef,
-    GridReadyEvent,
-    RowClickedEvent,
-    GridApi,
-    RowDoubleClickedEvent,
-    ModuleRegistry,
-    AllCommunityModule,
-    RowSelectionOptions,
-    GetRowIdParams,
-    themeAlpine,
-    SortChangedEvent as AgSortChangedEvent,
-    type Theme,
-    ColumnResizedEvent,
-    ColumnMovedEvent,
-    SelectionChangedEvent,
-    ICellRendererParams,
-    GridOptions
-} from 'ag-grid-community';
+    MJDataGridComponent,
+    type AfterDataGridRowClickEventArgs,
+    type AfterDataGridRowDoubleClickEventArgs,
+    type AfterDataGridSortChangeEventArgs,
+    type DataGridColumnDataType,
+    type DataGridColumnDef,
+    type DataGridDensity,
+    type DataGridState
+} from '@memberjunction/ng-data-grid';
 import {
     ExportService,
     ExportDialogConfig,
@@ -61,7 +52,6 @@ import {
     QueryEntityLinkClickEvent,
     QueryGridStateChangedEvent,
     QuerySelectionChangedEvent,
-    QueryExportOptions,
     BuildColumnsForResult,
     ResultColumnNames,
     GetQueryGridStateKey,
@@ -70,31 +60,33 @@ import {
 import { RowDetailEntityLinkEvent } from '../query-row-detail/query-row-detail.component';
 import { CanOpenQueryInExcel, OPEN_QUERY_IN_EXCEL_TOOLTIP, ToExcelParameterValues } from './open-in-excel';
 
-// Register AG Grid modules
-ModuleRegistry.registerModules([AllCommunityModule]);
+const QUERY_DENSITY_ROW_HEIGHTS: Readonly<Record<DataGridDensity, number>> = {
+    compact: 28,
+    comfortable: 36,
+    spacious: 44
+};
+
+const NATURAL_ROW_KEY_FIELDS = ['ID', 'Id', 'id', 'RowNumber', 'RowNum', '__row_index'] as const;
+
+/** Lightweight backwards-compatible column summary exposed alongside `DataGridColumns`. */
+export interface QueryGridColumnSummary {
+    field: string;
+    headerName: string;
+    headerTooltip?: string;
+}
 
 /**
- * A data grid component for displaying query results with full interactivity.
- * Features:
- * - Client-side sorting with multi-column support
- * - Column resizing, reordering, and visibility toggle
- * - Entity linking for columns with SourceEntityID
- * - State persistence to User Settings
- * - Export to Excel/CSV
- * - Row selection (single, multiple, checkbox modes)
+ * Thin L3A query results data grid wrapping pure L1A `<mj-data-grid>` (`@memberjunction/ng-data-grid`).
  *
- * @example
- * ```html
- * <mj-query-data-grid
- *   [queryInfo]="query"
- *   [data]="queryResults"
- *   [selectionMode]="'multiple'"
- *   (entityLinkClick)="onEntityLinkClick($event)">
- * </mj-query-data-grid>
- * ```
+ * Preserves all query-aware chrome and contracts:
+ * - Result-driven column derivation & `MJ: Query Fields` formatting/entity-linking
+ * - Unified Export Snapshot dialog & live Open-in-Excel workbook download
+ * - Server-side pagination footer (`<mj-pagination>`)
+ * - Row Detail slide-over drawer (`<mj-query-row-detail>`)
+ * - Per-user grid state persistence (`UserInfoEngine`)
  */
 @Component({
-  standalone: false,
+    standalone: false,
     selector: 'mj-query-data-grid',
     templateUrl: './query-data-grid.component.html',
     styleUrls: ['./query-data-grid.component.css'],
@@ -112,19 +104,19 @@ ModuleRegistry.registerModules([AllCommunityModule]);
     ]
 })
 export class QueryDataGridComponent extends BaseAngularComponent implements OnInit, OnDestroy {
+    private static _nextExcelMenuInstanceId = 0;
+
+    @ViewChild('dataGrid') public DataGrid?: MJDataGridComponent;
+    @ViewChild('excelMenuTrigger') private _excelMenuTrigger?: ElementRef<HTMLButtonElement>;
+
     // ========================================
     // Inputs
     // ========================================
 
     private _queryInfo: MJQueryEntityExtended | null = null;
-    /**
-     * The QueryInfo metadata for the query being displayed.
-     * Used to derive column configurations and entity linking.
-     */
     @Input()
     set QueryInfo(value: MJQueryEntityExtended | null) {
         const previous = this._queryInfo;
-        // Flush state for the previous query before switching
         if (previous && value !== previous) {
             this.FlushState();
         }
@@ -138,21 +130,16 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
     }
 
     private _columnConfigs: QueryGridColumnConfig[] | null = null;
-    /**
-     * Optional pre-built column configurations for ad-hoc queries without saved metadata.
-     * When provided, overrides both QueryInfo-derived columns and auto-inferred columns.
-     * Enables entity linking without requiring a saved Query or QueryInfo object.
-     *
-     * Set this BEFORE setting Data to ensure columns are configured before the grid renders.
-     */
     @Input()
     set ColumnConfigs(value: QueryGridColumnConfig[] | null) {
         this._columnConfigs = value;
-        this._resultColumnsSignature = null;
-        if (value && value.length > 0) {
-            this.Columns = value;
-            this.buildColumnDefs();
-            this.syncConfiguredColumnsToResult();
+        if (value) {
+            this._resultColumnsSignature = null;
+            this.Columns = [...value];
+            this.rebuildDataGridColumns();
+            if (this._data.length > 0) {
+                this.syncConfiguredColumnsToResult();
+            }
             this.cdr.markForCheck();
         }
     }
@@ -161,41 +148,17 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
     }
 
     private _data: Record<string, unknown>[] = [];
-
-    /**
-     * Per-row synthetic identity for rows that have no natural key column, so the
-     * `getRowId` fallback can never return duplicate ids (ag-Grid silently merges
-     * rows that share an id). Keyed by the row object reference; entries are added
-     * as Data is assigned. A WeakMap so it never retains rows past their lifetime.
-     */
-    private _syntheticRowIds = new WeakMap<object, string>();
-    private _syntheticRowIdSeq = 0;
-
-    /**
-     * The query result data to display in the grid.
-     */
     @Input()
     set Data(value: Record<string, unknown>[]) {
         this._data = value || [];
-
-        // Assign a stable synthetic id to each row up front, so the getRowId
-        // fallback (used only when a row has no natural key column) is
-        // collision-proof — rows with identical column values must NOT be merged.
-        for (const row of this._data) {
-            if (row && !this._syntheticRowIds.has(row)) {
-                this._syntheticRowIds.set(row, `mjrow_${this._syntheticRowIdSeq++}`);
+        this.SelectedRows = [];
+        this.ResolvedRowKeyField = this.detectRowKeyField(this._data);
+        if (this._data.length > 0) {
+            if (this._columnConfigs) {
+                this.syncConfiguredColumnsToResult();
+            } else {
+                this.syncColumnsToResult();
             }
-        }
-
-        // Columns follow the columns the result actually carries.
-        if (this._columnConfigs) {
-            this.syncConfiguredColumnsToResult();
-        } else {
-            this.syncColumnsToResult();
-        }
-
-        if (this.GridApi) {
-            this.GridApi.setGridOption('rowData', this._data);
         }
         this.cdr.markForCheck();
     }
@@ -203,200 +166,82 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         return this._data;
     }
 
-    /**
-     * Selection mode for the grid
-     */
-    @Input() SelectionMode: QueryGridSelectionMode = 'multiple';
-
-    /**
-     * Whether to show the toolbar
-     */
+    @Input() SelectionMode: QueryGridSelectionMode = 'single';
     @Input() ShowToolbar: boolean = true;
-
-    /**
-     * Whether to show row count in toolbar
-     */
     @Input() ShowRowCount: boolean = true;
-
-    /**
-     * Whether to show selection count in toolbar
-     */
     @Input() ShowSelectionCount: boolean = true;
-
-    /**
-     * Whether to show export button
-     */
     @Input() ShowExport: boolean = true;
-
-    /**
-     * Whether to show the Open in Excel button. It appears only for a saved query, when the
-     * MemberJunction host serves the Excel add-in and every required parameter has a value.
-     */
     @Input() ShowOpenInExcel: boolean = true;
-
-    /**
-     * The parameter values of the query's last run. Open in Excel carries them into the workbook
-     * (never server-set ones); the host that ran the query supplies them.
-     */
-    @Input() ParameterValues: QueryParameterValues | null = null;
-
-    /**
-     * Whether to show refresh button
-     */
     @Input() ShowRefresh: boolean = true;
-
-    /**
-     * Whether to allow sorting
-     */
     @Input() AllowSorting: boolean = true;
-
-    /**
-     * Whether to allow column resizing
-     */
     @Input() AllowColumnResize: boolean = true;
-
-    /**
-     * Whether to allow column reordering
-     */
     @Input() AllowColumnReorder: boolean = true;
-
-    /**
-     * Visual configuration
-     */
-    @Input() VisualConfig: QueryGridVisualConfig = {};
-
-    /**
-     * External loading state - when true, shows loading overlay
-     */
-    @Input() IsLoading: boolean = false;
-
-    /**
-     * Height of the grid container
-     */
     @Input() Height: string = '100%';
 
-    /**
-     * Initial grid state (for restoring from persistence)
-     */
-    @Input() InitialGridState: QueryGridState | null = null;
+    private _visualConfig: QueryGridVisualConfig = {};
+    @Input()
+    set VisualConfig(value: QueryGridVisualConfig) {
+        this._visualConfig = value || {};
+        this._mergedVisualConfig = { ...DEFAULT_QUERY_VISUAL_CONFIG, ...this._visualConfig };
+        this.applyVisualConfig();
+        this.rebuildDataGridColumns();
+        this.cdr.markForCheck();
+    }
+    get VisualConfig(): QueryGridVisualConfig {
+        return this._visualConfig;
+    }
 
-    /**
-     * Whether to automatically persist grid state (column widths, order, sort) to User Settings
-     */
+    @Input() InitialGridState: QueryGridState | null = null;
     @Input() PersistState: boolean = true;
+    @Input() IsLoading: boolean = false;
+    @Input() ParameterValues: QueryParameterValues | null = null;
+    @Input() TotalRowCount: number = 0;
+    @Input() PageNumber: number = 1;
+    @Input() PageSize: number = 100;
+    @Input() ExportDataProvider: (() => Promise<Record<string, unknown>[]>) | null = null;
 
     // ========================================
     // Outputs
     // ========================================
 
-    /**
-     * Fired when a row is clicked
-     */
     @Output() RowClick = new EventEmitter<QueryRowClickEvent>();
-
-    /**
-     * Fired when a row is double-clicked
-     */
     @Output() RowDoubleClick = new EventEmitter<QueryRowClickEvent>();
-
-    /**
-     * Fired when an entity link is clicked
-     */
     @Output() EntityLinkClick = new EventEmitter<QueryEntityLinkClickEvent>();
-
-    /**
-     * Fired when selection changes
-     */
     @Output() SelectionChange = new EventEmitter<QuerySelectionChangedEvent>();
-
-    /**
-     * Fired when grid state changes (for persistence)
-     */
     @Output() GridStateChange = new EventEmitter<QueryGridStateChangedEvent>();
-
-    /**
-     * Fired when refresh is requested
-     */
     @Output() RefreshRequest = new EventEmitter<void>();
-
-    /**
-     * Total row count for server-side paging (from RunQueryResult.TotalRowCount).
-     * When > 0 and TotalPages > 1, the data pager is displayed below the grid.
-     */
-    @Input() TotalRowCount: number = 0;
-
-    /** Current page number (1-based) for server-side paging */
-    @Input() PageNumber: number = 1;
-
-    /** Page size for server-side paging */
-    @Input() PageSize: number = 100;
-
-    /**
-     * Optional provider that returns the FULL result set for export. When the grid is server-side
-     * paged, `Data` only holds the current page (default 100 rows), so exporting `Data` would silently
-     * cap the export at the page size (bug B3/C1). A host that owns the query (with its parameters) can
-     * supply this callback to fetch every matching row on demand; the grid awaits it when the user
-     * exports without an explicit row selection. When not provided, export falls back to the loaded page.
-     */
-    @Input() ExportDataProvider: (() => Promise<Record<string, unknown>[]>) | null = null;
-
-    /** True while an export is fetching the full result set via ExportDataProvider. */
-    public IsPreparingExport: boolean = false;
-
-    /** Fired when the user navigates to a different page */
     @Output() PageChange = new EventEmitter<PageChangeEvent>();
 
     // ========================================
-    // Internal State
+    // Public State
     // ========================================
 
-    public GridApi: GridApi | null = null;
-    public ColumnDefs: ColDef[] = [];
     public Columns: QueryGridColumnConfig[] = [];
+    public DataGridColumns: DataGridColumnDef[] = [];
     public SortState: QueryGridSortState[] = [];
+    public DataGridSortState: SortState[] = [];
     public SelectedRows: Record<string, unknown>[] = [];
-    public Theme: Theme = themeAlpine.withParams({
-        backgroundColor: 'var(--mj-bg-surface)',
-        foregroundColor: 'var(--mj-text-primary)',
-        textColor: 'var(--mj-text-primary)',
-        borderColor: 'var(--mj-border-default)',
-        chromeBackgroundColor: 'var(--mj-bg-surface-card)',
-        headerBackgroundColor: 'var(--mj-bg-surface-card)',
-        headerTextColor: 'var(--mj-text-secondary)',
-        cellTextColor: 'var(--mj-text-primary)',
-        subtleTextColor: 'var(--mj-text-muted)',
-        dataBackgroundColor: 'var(--mj-bg-surface)',
-        oddRowBackgroundColor: 'var(--mj-bg-surface-card)',
-        rowHoverColor: 'var(--mj-bg-surface-hover, color-mix(in srgb, var(--mj-brand-primary) 5%, var(--mj-bg-surface)))',
-        selectedRowBackgroundColor: 'color-mix(in srgb, var(--mj-brand-primary) 10%, var(--mj-bg-surface))',
-        accentColor: 'var(--mj-brand-primary)',
-        borderRadius: 'var(--mj-radius-sm)',
-        browserColorScheme: 'inherit',
-    });
+    public ResolvedRowKeyField: string = 'ID';
 
+    public ShowExportDialog: boolean = false;
+    public ExportDialogConfig: ExportDialogConfig | null = null;
+    public IsPreparingExport: boolean = false;
+    public ShowExcelMenu: boolean = false;
+    public IsOpeningInExcel: boolean = false;
+    public readonly ExcelMenuId = `mj-query-grid-excel-menu-${++QueryDataGridComponent._nextExcelMenuInstanceId}`;
+    public readonly OpenInExcelTooltip = OPEN_QUERY_IN_EXCEL_TOOLTIP;
+
+    public ShowRowDetailPanel: boolean = false;
+    public RowDetailData: Record<string, unknown> | null = null;
+    public RowDetailIndex: number = 0;
+
+    private _excelAddinEnabled: boolean = false;
+    private _resultColumnsSignature: string | null = null;
+    private _mergedVisualConfig: Required<QueryGridVisualConfig> = DEFAULT_QUERY_VISUAL_CONFIG;
+    private _columnsByField = new Map<string, QueryGridColumnConfig>();
     private destroy$ = new Subject<void>();
     private stateChangeSubject = new Subject<QueryGridStateChangedEvent>();
     private statePersistSubject = new Subject<QueryGridState>();
-    private _mergedVisualConfig: Required<QueryGridVisualConfig> = DEFAULT_QUERY_VISUAL_CONFIG;
-    private _pendingState: QueryGridState | null = null;
-
-    // Grid options
-    public GridOptions: GridOptions = {
-        animateRows: true,
-        rowHeight: 36,
-        headerHeight: 40,
-        suppressCellFocus: false,
-        enableCellTextSelection: true,
-        ensureDomOrder: true,
-        suppressNoRowsOverlay: true
-    };
-
-    /** Default column settings - enables sorting, resizing */
-    public DefaultColDef: ColDef = {
-        sortable: true,
-        resizable: true,
-        minWidth: 50
-    };
 
     constructor(
         private cdr: ChangeDetectorRef,
@@ -404,24 +249,21 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         private exportService: ExportService
     ) {
         super();
-        // Debounce state changes for persistence
         this.stateChangeSubject.pipe(
             debounceTime(500),
             takeUntil(this.destroy$)
         ).subscribe(event => {
             this.GridStateChange.emit(event);
-            // Also persist to User Settings if enabled
             if (this.PersistState && this._queryInfo) {
                 this.statePersistSubject.next(event.state);
             }
         });
 
-        // Debounce state persistence to User Settings
         this.statePersistSubject.pipe(
             debounceTime(1000),
             takeUntil(this.destroy$)
         ).subscribe(state => {
-            this.persistGridState(state);
+            void this.persistGridState(state);
         });
     }
 
@@ -431,7 +273,6 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
     }
 
     ngOnDestroy(): void {
-        // Flush any pending state changes before destroy
         this.FlushState();
         document.removeEventListener('click', this.handleExcelMenuOutsideClick);
         this.destroy$.next();
@@ -439,49 +280,94 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
     }
 
     // ========================================
-    // Grid Setup
+    // Public Getters
     // ========================================
 
-    public OnGridReady(event: GridReadyEvent): void {
-        this.GridApi = event.api;
-
-        // Apply initial data if available
-        if (this._data.length > 0) {
-            this.GridApi.setGridOption('rowData', this._data);
-        }
-
-        // Apply initial state if provided via Input
-        if (this.InitialGridState) {
-            this.applyFullGridState(this.InitialGridState);
-        }
-        // Otherwise apply pending state from persistence
-        else if (this._pendingState) {
-            this.applyFullGridState(this._pendingState);
-            this._pendingState = null;
-        }
-        // Only auto-size if no persisted state was applied
-        else {
-            setTimeout(() => {
-                if (this.GridApi) {
-                    this.GridApi.autoSizeAllColumns();
-                }
-            }, 100);
-        }
+    public get DisplayRows(): DisplayRecord[] {
+        return this._data as DisplayRecord[];
     }
+
+    /** Backwards-compatible column metadata summary derived from `DataGridColumns`. */
+    public get ColumnDefs(): ReadonlyArray<QueryGridColumnSummary> {
+        return this.DataGridColumns.map(col => ({
+            field: col.Field,
+            headerName: col.HeaderName ?? col.Field,
+            ...(col.HeaderTooltip ? { headerTooltip: col.HeaderTooltip } : {})
+        }));
+    }
+
+    public get HasEntityLinkColumns(): boolean {
+        return this.Columns.some(c => c.visible && c.isEntityLink && Boolean(c.targetEntityName));
+    }
+
+    public get ResolvedDensity(): DataGridDensity {
+        const padding = this._mergedVisualConfig.cellPadding;
+        if (padding === 'compact') return 'compact';
+        if (padding === 'comfortable') return 'spacious';
+        return 'comfortable';
+    }
+
+    public get ResolvedRowHeight(): number {
+        return QUERY_DENSITY_ROW_HEIGHTS[this.ResolvedDensity];
+    }
+
+    public get RowCount(): number {
+        return this._data.length;
+    }
+
+    public get SelectionCount(): number {
+        return this.SelectedRows.length;
+    }
+
+    public get CanOpenInExcel(): boolean {
+        const query = this._queryInfo;
+        if (!query) return false;
+        return CanOpenQueryInExcel(this.ShowOpenInExcel, query.ID, this._excelAddinEnabled, this.ParameterValues, query.QueryParameters ?? []);
+    }
+
+    public GetSelectedRows(): Record<string, unknown>[] {
+        return this.SelectedRows;
+    }
+
+    public GetContainerClasses(): Record<string, boolean> {
+        const cfg = this._mergedVisualConfig;
+        return {
+            [`padding-${cfg.cellPadding}`]: true,
+            [`header-${cfg.headerStyle}`]: true,
+            [`alternate-rows-${cfg.alternateRowContrast}`]: cfg.alternateRows,
+            'hover-transitions': cfg.hoverTransitions
+        };
+    }
+
+    public GetEntityLinkColumn(field: string): QueryGridColumnConfig | null {
+        const col = this._columnsByField.get(field);
+        return col && col.isEntityLink && col.targetEntityName ? col : null;
+    }
+
+    public FormatFieldValue(value: DisplayFieldValue, field: string): string {
+        const col = this._columnsByField.get(field);
+        return col ? this.formatCellValue(value, col) : (value === null || value === undefined ? '' : String(value));
+    }
+
+    public FormatCellValue(value: unknown, col: QueryGridColumnConfig): string {
+        return this.formatCellValue(value, col);
+    }
+
+    // ========================================
+    // Column & State Synchronization
+    // ========================================
 
     private onQueryInfoChanged(): void {
         if (!this._queryInfo) {
             this.Columns = [];
-            this.ColumnDefs = [];
+            this.DataGridColumns = [];
+            this._columnsByField.clear();
             return;
         }
-
-        // Columns come from the result, not from the query's field metadata: a column the
-        // server left out (for example one the user may not read) must not appear. Until rows
-        // arrive there are no columns; the fields only format and link the columns present.
         this._resultColumnsSignature = null;
         this.Columns = [];
-        this.ColumnDefs = [];
+        this.DataGridColumns = [];
+        this._columnsByField.clear();
         if (!this._columnConfigs) {
             this.syncColumnsToResult();
         }
@@ -489,14 +375,6 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         this.cdr.markForCheck();
     }
 
-    /** The column names the current columns were built from, so a new page of the same shape keeps the user's layout. */
-    private _resultColumnsSignature: string | null = null;
-
-    /**
-     * Rebuilds the columns when the result's columns differ from the ones shown: the columns the
-     * rows carry, in the server's order, formatted and linked by the query's field metadata where a
-     * field describes them. Then the saved or initial grid state is applied.
-     */
     private syncColumnsToResult(): void {
         if (this._data.length === 0) return;
         const signature = ResultColumnNames(this._data).join('\u0000');
@@ -504,17 +382,9 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         this._resultColumnsSignature = signature;
         this.Columns = BuildColumnsForResult(this._data, this._queryInfo?.QueryFields ?? [], this.ProviderToUse);
         this.applyStartingGridState();
-        this.buildColumnDefs();
-        if (this.GridApi && this._pendingState) {
-            this.applyFullGridState(this._pendingState);
-            this._pendingState = null;
-        }
+        this.rebuildDataGridColumns();
     }
 
-    /**
-     * With explicit column configs, a configured column the result does not carry is not shown
-     * once rows arrive; the column definitions are rebuilt when the result's columns change.
-     */
     private syncConfiguredColumnsToResult(): void {
         if (this._data.length === 0) return;
         const signature = ResultColumnNames(this._data).join('\u0000');
@@ -522,10 +392,9 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         this._resultColumnsSignature = signature;
         const present = new Set(ResultColumnNames(this._data));
         this.Columns = (this._columnConfigs ?? []).filter(c => present.has(c.field));
-        this.buildColumnDefs();
+        this.rebuildDataGridColumns();
     }
 
-    /** The initial state passed in takes precedence over the user's saved state. */
     private applyStartingGridState(): void {
         if (!this._queryInfo) return;
         if (this.InitialGridState) {
@@ -536,363 +405,217 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
     }
 
     private applyColumnStateFromGridState(state: QueryGridState): void {
-        if (!state.columns) return;
-
-        for (const colState of state.columns) {
-            const column = this.Columns.find(c => c.field === colState.field);
-            if (column) {
-                if (colState.width !== undefined) column.width = colState.width;
-                column.visible = colState.visible;
-                column.order = colState.order;
-                column.pinned = colState.pinned || null;
+        if (state.columns) {
+            for (const colState of state.columns) {
+                const column = this.Columns.find(c => c.field === colState.field);
+                if (column) {
+                    if (colState.width !== undefined) column.width = colState.width;
+                    column.visible = colState.visible;
+                    column.order = colState.order;
+                    column.pinned = colState.pinned || null;
+                }
             }
+            this.Columns.sort((a, b) => a.order - b.order);
         }
-
-        // Apply sort state
         if (state.sort) {
             this.SortState = [...state.sort];
+            this.DataGridSortState = state.sort
+                .slice()
+                .sort((a, b) => a.index - b.index)
+                .map(s => ({ field: s.field, direction: s.direction }));
         }
-
-        // Re-sort columns by order
-        this.Columns.sort((a, b) => a.order - b.order);
     }
 
-    private buildColumnDefs(): void {
-        const visibleColumns = this.Columns.filter(c => c.visible);
-
-        // Add checkbox column if needed
-        const defs: ColDef[] = [];
-
-        if (this.SelectionMode === 'checkbox') {
-            defs.push({
-                headerName: '',
-                field: '__checkbox',
-                width: 50,
-                minWidth: 50,
-                maxWidth: 50,
-                checkboxSelection: true,
-                headerCheckboxSelection: true,
-                pinned: 'left',
-                suppressSizeToFit: true,
-                sortable: false,
-                filter: false,
-                resizable: false
-            });
+    private rebuildDataGridColumns(): void {
+        this._columnsByField.clear();
+        for (const col of this.Columns) {
+            this._columnsByField.set(col.field, col);
         }
 
-        // Add data columns
-        for (const col of visibleColumns) {
-            const colDef: ColDef = {
-                field: col.field,
-                headerName: col.title,
-                headerTooltip: col.description || undefined,
-                width: col.width,
-                minWidth: col.minWidth,
-                maxWidth: col.maxWidth,
-                sortable: this.AllowSorting && col.sortable,
-                resizable: this.AllowColumnResize && col.resizable,
-                pinned: col.pinned || undefined,
-                flex: col.flex,
-                cellStyle: this.getCellStyle(col),
-                headerClass: this.getHeaderClass(col),
-                comparator: (a, b) => this.defaultComparator(a, b, col)
-            };
+        this.DataGridColumns = this.Columns
+            .filter(c => c.visible)
+            .map((col): DataGridColumnDef => ({
+                Field: col.field,
+                HeaderName: col.title,
+                DataType: this.mapSqlTypeToGridDataType(col.sqlBaseType),
+                IsDateOnly: IsDateOnlySQLType(col.sqlBaseType),
+                Width: col.width,
+                MinWidth: col.minWidth,
+                MaxWidth: col.maxWidth,
+                Flex: col.flex,
+                Sortable: this.AllowSorting && col.sortable,
+                Resizable: this.AllowColumnResize && col.resizable,
+                Pinned: col.pinned ?? null,
+                Hidden: false,
+                HeaderTooltip: col.description || undefined,
+                ValueFormatter: (value: DisplayFieldValue) => this.formatCellValue(value, col)
+            }));
+    }
 
-            // Add entity link cell renderer if applicable
-            if (col.isEntityLink && col.targetEntityName) {
-                colDef.cellRenderer = (params: ICellRendererParams) =>
-                    this.renderEntityLinkCell(params, col);
-                // Add custom header with entity icon and column name
-                colDef.headerComponentParams = {
-                    template: this.getEntityLinkHeaderTemplate(col)
-                };
-            } else {
-                // Apply type-specific formatting
-                colDef.valueFormatter = (params) => this.formatCellValue(params.value, col);
+    private mapSqlTypeToGridDataType(sqlBaseType: string): DataGridColumnDataType {
+        const base = sqlBaseType.toLowerCase();
+        if (['int', 'bigint', 'smallint', 'tinyint', 'decimal', 'numeric', 'float', 'real', 'money', 'smallmoney'].includes(base)) {
+            return 'number';
+        }
+        if (base === 'bit') return 'boolean';
+        if (IsDateOnlySQLType(base)) return 'date';
+        if (['datetime', 'datetime2', 'smalldatetime', 'datetimeoffset'].includes(base)) {
+            return 'datetime';
+        }
+        if (base === 'uniqueidentifier') return 'uuid';
+        return 'string';
+    }
+
+    private detectRowKeyField(rows: Record<string, unknown>[]): string {
+        const first = rows[0];
+        if (!first) return 'ID';
+        for (const field of NATURAL_ROW_KEY_FIELDS) {
+            if (first[field] !== undefined && first[field] !== null) {
+                return field;
             }
-
-            defs.push(colDef);
         }
-
-        this.ColumnDefs = defs;
-
-        // Apply to grid if ready
-        if (this.GridApi) {
-            this.GridApi.setGridOption('columnDefs', this.ColumnDefs);
-        }
-    }
-
-    // ========================================
-    // Cell Rendering
-    // ========================================
-
-    private getCellStyle(col: QueryGridColumnConfig): Record<string, string> {
-        const style: Record<string, string> = {};
-
-        if (col.align === 'right') {
-            style['text-align'] = 'right';
-            style['justify-content'] = 'flex-end';
-        } else if (col.align === 'center') {
-            style['text-align'] = 'center';
-            style['justify-content'] = 'center';
-        }
-
-        return style;
-    }
-
-    private getHeaderClass(col: QueryGridColumnConfig): string {
-        const classes: string[] = [];
-
-        if (col.align === 'right') {
-            classes.push('header-right');
-        } else if (col.align === 'center') {
-            classes.push('header-center');
-        }
-
-        return classes.join(' ');
+        return 'ID';
     }
 
     private formatCellValue(value: unknown, col: QueryGridColumnConfig): string {
         if (value === null || value === undefined) {
             return '';
         }
-
         const baseType = col.sqlBaseType.toLowerCase();
-
-        // Boolean formatting
         if (baseType === 'bit') {
-            if (this._mergedVisualConfig.booleanIcons) {
-                return value ? '✓' : '✗';
-            }
-            return value ? 'Yes' : 'No';
+            return this._mergedVisualConfig.booleanIcons ? (value ? '✓' : '✗') : (value ? 'Yes' : 'No');
         }
-
-        // Date formatting
         if (['date', 'datetime', 'datetime2', 'smalldatetime', 'datetimeoffset'].includes(baseType)) {
             const date = new Date(value as string);
             if (isNaN(date.getTime())) return String(value);
-
-            // A SQL `date` is a calendar day delivered as UTC midnight: format it in UTC, or a
-            // reader west of Greenwich sees the day before.
             if (IsDateOnlySQLType(baseType)) {
                 return this._mergedVisualConfig.friendlyDates
                     ? FormatDateOnly(date, { year: 'numeric', month: 'short', day: 'numeric' }, 'en-US')
                     : date.toISOString().slice(0, 10);
             }
-
-            if (this._mergedVisualConfig.friendlyDates) {
-                return date.toLocaleString('en-US', {
-                    year: 'numeric', month: 'short', day: 'numeric',
-                    hour: 'numeric', minute: '2-digit'
-                });
-            }
-            return date.toISOString();
+            return this._mergedVisualConfig.friendlyDates
+                ? date.toLocaleString('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })
+                : date.toISOString();
         }
-
-        // Number formatting - check if value is actually numeric first
-        if (['int', 'bigint', 'smallint', 'tinyint'].includes(baseType)) {
-            const num = Number(value);
-            if (isNaN(num)) return String(value);
-            return num.toLocaleString();
-        }
-
-        if (['decimal', 'numeric', 'float', 'real'].includes(baseType)) {
-            const num = Number(value);
-            if (isNaN(num)) return String(value);
-            return num.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 4 });
-        }
-
         if (['money', 'smallmoney'].includes(baseType)) {
             const num = Number(value);
-            if (isNaN(num)) return String(value);
-            return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(num);
+            if (!isNaN(num)) {
+                return new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).format(num);
+            }
         }
-
+        if (['int', 'bigint', 'smallint', 'tinyint', 'decimal', 'numeric', 'float', 'real'].includes(baseType)) {
+            const num = Number(value);
+            if (!isNaN(num)) {
+                const isIntSql = ['int', 'bigint', 'smallint', 'tinyint'].includes(baseType);
+                if (isIntSql && (col.isPrimaryKey || col.isEntityLink || IsNonGroupedIntegerFieldName(col.field))) {
+                    return String(Math.round(num));
+                }
+                return num.toLocaleString('en-US');
+            }
+        }
         return String(value);
     }
 
-    private renderEntityLinkCell(params: ICellRendererParams, col: QueryGridColumnConfig): HTMLElement {
-        const container = document.createElement('div');
-        container.className = 'entity-link-cell';
-
-        if (params.value === null || params.value === undefined) {
-            return container;
-        }
-
-        const link = document.createElement('a');
-        link.href = 'javascript:void(0)';
-        link.className = 'entity-link';
-        link.textContent = String(params.value);
-        link.title = `Open ${col.targetEntityName} record`;
-
-        link.addEventListener('click', (e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            this.EntityLinkClick.emit({
-                entityName: col.targetEntityName!,
-                recordId: String(params.value),
-                column: col,
-                rowData: params.data
-            });
-        });
-
-        container.appendChild(link);
-
-        const icon = document.createElement('i');
-        icon.className = 'fa-solid fa-arrow-up-right-from-square entity-link-icon';
-        container.appendChild(icon);
-
-        return container;
-    }
-
-    /**
-     * Generates header template HTML with entity icon from metadata
-     * Shows: [Entity Icon] Column Name [Sort Icons]
-     */
-    private getEntityLinkHeaderTemplate(col: QueryGridColumnConfig): string {
-        // Use the target entity's icon from metadata, fallback to generic icons
-        const entityIcon = col.targetEntityIcon || (col.isPrimaryKey ? 'fa-solid fa-key' : 'fa-solid fa-link');
-        const tooltip = col.isPrimaryKey
-            ? `Primary key - links to ${col.targetEntityName}`
-            : `Foreign key - links to ${col.targetEntityName}`;
-        // Escape the title for safe HTML insertion
-        const escapedTitle = col.title.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-
-        return `
-            <div class="ag-cell-label-container" role="presentation">
-                <span ref="eMenu" class="ag-header-icon ag-header-cell-menu-button" aria-hidden="true"></span>
-                <div ref="eLabel" class="ag-header-cell-label" role="presentation">
-                    <i class="${entityIcon} entity-header-icon" style="color: #5c6bc0; margin-right: 6px; font-size: 12px;" title="${tooltip}"></i>
-                    <span ref="eText" class="ag-header-cell-text">${escapedTitle}</span>
-                    <span ref="eFilter" class="ag-header-icon ag-header-label-icon ag-filter-icon" aria-hidden="true"></span>
-                    <span ref="eSortOrder" class="ag-header-icon ag-header-label-icon ag-sort-order" aria-hidden="true"></span>
-                    <span ref="eSortAsc" class="ag-header-icon ag-header-label-icon ag-sort-ascending-icon" aria-hidden="true"></span>
-                    <span ref="eSortDesc" class="ag-header-icon ag-header-label-icon ag-sort-descending-icon" aria-hidden="true"></span>
-                    <span ref="eSortNone" class="ag-header-icon ag-header-label-icon ag-sort-none-icon" aria-hidden="true"></span>
-                </div>
-            </div>
-        `;
-    }
-
-    private defaultComparator(a: unknown, b: unknown, col: QueryGridColumnConfig): number {
-        if (a === null || a === undefined) return 1;
-        if (b === null || b === undefined) return -1;
-
-        const baseType = col.sqlBaseType.toLowerCase();
-
-        // Numeric comparison
-        if (['int', 'bigint', 'smallint', 'tinyint', 'decimal', 'numeric', 'float', 'real', 'money', 'smallmoney'].includes(baseType)) {
-            return Number(a) - Number(b);
-        }
-
-        // Date comparison
-        if (['date', 'datetime', 'datetime2', 'smalldatetime', 'datetimeoffset'].includes(baseType)) {
-            return new Date(a as string).getTime() - new Date(b as string).getTime();
-        }
-
-        // String comparison (case-insensitive)
-        return String(a).toLowerCase().localeCompare(String(b).toLowerCase());
-    }
-
     // ========================================
-    // Event Handlers
+    // L1A `<mj-data-grid>` Event Bridges
     // ========================================
 
-    public OnRowClicked(event: RowClickedEvent): void {
+    public OnDataGridRowClick(event: AfterDataGridRowClickEventArgs): void {
+        const rowData = event.Row as Record<string, unknown>;
         const clickEvent: QueryRowClickEvent = {
-            rowData: event.data,
-            rowIndex: event.rowIndex!,
-            mouseEvent: event.event as MouseEvent
+            rowData,
+            rowIndex: event.RowIndex,
+            mouseEvent: new MouseEvent('click')
         };
         this.RowClick.emit(clickEvent);
-
-        // Open row detail panel on single click
-        this.OpenRowDetailPanel(event.data, event.rowIndex!);
+        this.OpenRowDetailPanel(rowData, event.RowIndex);
     }
 
-    public OnRowDoubleClicked(event: RowDoubleClickedEvent): void {
-        const clickEvent: QueryRowClickEvent = {
-            rowData: event.data,
-            rowIndex: event.rowIndex!,
-            mouseEvent: event.event as MouseEvent
-        };
-        this.RowDoubleClick.emit(clickEvent);
+    public OnDataGridRowDoubleClick(event: AfterDataGridRowDoubleClickEventArgs): void {
+        this.RowDoubleClick.emit({
+            rowData: event.Row as Record<string, unknown>,
+            rowIndex: event.RowIndex,
+            mouseEvent: new MouseEvent('dblclick')
+        });
     }
 
-    public OnSelectionChanged(event: SelectionChangedEvent): void {
-        if (!this.GridApi) return;
-
-        this.SelectedRows = this.GridApi.getSelectedRows();
+    public OnDataGridSelectionChanged(keys: string[]): void {
+        const keySet = new Set(keys);
         const selectedIndices: number[] = [];
-
-        this.GridApi.forEachNode((node, index) => {
-            if (node.isSelected()) {
+        const selectedRows: Record<string, unknown>[] = [];
+        this._data.forEach((row, index) => {
+            const raw = row[this.ResolvedRowKeyField];
+            const key = raw !== null && raw !== undefined && String(raw).length > 0 ? String(raw) : `row-${index}`;
+            if (keySet.has(key)) {
                 selectedIndices.push(index);
+                selectedRows.push(row);
             }
         });
-
-        this.SelectionChange.emit({
-            selectedIndices,
-            selectedRows: this.SelectedRows
-        });
-
+        this.SelectedRows = selectedRows;
+        this.SelectionChange.emit({ selectedIndices, selectedRows });
         this.cdr.markForCheck();
     }
 
-    public OnSortChanged(event: AgSortChangedEvent): void {
-        if (!this.GridApi) return;
-
-        const columnState = this.GridApi.getColumnState();
-        const newSortState: QueryGridSortState[] = [];
-
-        columnState
-            .filter(cs => cs.sort)
-            .sort((a, b) => (a.sortIndex || 0) - (b.sortIndex || 0))
-            .forEach((cs, index) => {
-                newSortState.push({
-                    field: cs.colId,
-                    direction: cs.sort as 'asc' | 'desc',
-                    index
-                });
-            });
-
-        this.SortState = newSortState;
+    public OnDataGridSortChanged(event: AfterDataGridSortChangeEventArgs): void {
+        this.DataGridSortState = [...event.SortState];
+        this.SortState = event.SortState
+            .filter((s): s is { field: string; direction: 'asc' | 'desc' } => s.direction === 'asc' || s.direction === 'desc')
+            .map((s, index) => ({
+                field: s.field,
+                direction: s.direction,
+                index
+            }));
         this.emitStateChange('sort');
     }
 
-    public OnColumnResized(event: ColumnResizedEvent): void {
-        if (!event.finished || !event.column) return;
-
-        const field = event.column.getColId();
-        const column = this.Columns.find(c => c.field === field);
-        if (column) {
-            column.width = event.column.getActualWidth();
+    public OnDataGridStateChanged(state: DataGridState): void {
+        let resized = false;
+        let moved = false;
+        for (const [field, width] of Object.entries(state.ColumnWidths)) {
+            const col = this._columnsByField.get(field);
+            if (col && col.width !== width) {
+                col.width = width;
+                resized = true;
+            }
+        }
+        state.ColumnOrder.forEach((field, index) => {
+            const col = this._columnsByField.get(field);
+            if (col && col.order !== index) {
+                col.order = index;
+                moved = true;
+            }
+        });
+        if (resized) {
             this.emitStateChange('column-resize');
+        } else if (moved) {
+            this.emitStateChange('column-move');
         }
     }
 
-    public OnColumnMoved(event: ColumnMovedEvent): void {
-        if (!this.GridApi || !event.finished) return;
-
-        // Update column order from grid state
-        const columnState = this.GridApi.getColumnState();
-        columnState.forEach((cs, index) => {
-            const column = this.Columns.find(c => c.field === cs.colId);
-            if (column) {
-                column.order = index;
-            }
+    public OnEntityLinkCellClick(
+        col: QueryGridColumnConfig,
+        value: DisplayFieldValue,
+        row: DisplayRecord,
+        event: MouseEvent
+    ): void {
+        event.stopPropagation();
+        if (!col.targetEntityName || value === null || value === undefined || value === '') {
+            return;
+        }
+        this.EntityLinkClick.emit({
+            entityName: col.targetEntityName,
+            recordId: String(value),
+            column: col,
+            rowData: row as Record<string, unknown>
         });
-
-        this.emitStateChange('column-move');
     }
 
     // ========================================
-    // State Management
+    // State Management & Persistence
     // ========================================
 
     private emitStateChange(changeType: 'column-resize' | 'column-move' | 'column-visibility' | 'sort'): void {
-        const state = this.GetGridState();
-        this.stateChangeSubject.next({ state, changeType });
+        this.stateChangeSubject.next({ state: this.GetGridState(), changeType });
     }
 
     public GetGridState(): QueryGridState {
@@ -910,215 +633,65 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
 
     public ApplyGridState(state: QueryGridState): void {
         this.applyColumnStateFromGridState(state);
-        this.buildColumnDefs();
-
-        // Apply sort state to grid
-        if (this.GridApi && state.sort.length > 0) {
-            const columnState = state.sort.map(s => ({
-                colId: s.field,
-                sort: s.direction,
-                sortIndex: s.index
-            }));
-            this.GridApi.applyColumnState({ state: columnState });
-        }
+        this.rebuildDataGridColumns();
+        this.cdr.markForCheck();
     }
 
-    /**
-     * Loads persisted grid state from User Settings
-     */
     private loadPersistedState(): void {
-        if (!this.PersistState || !this._queryInfo) {
-            return;
-        }
-
+        if (!this.PersistState || !this._queryInfo) return;
         try {
-            const settingKey = GetQueryGridStateKey(this._queryInfo.ID);
-            const savedState = UserInfoEngine.Instance.GetSetting(settingKey);
-
+            const savedState = UserInfoEngine.Instance.GetSetting(GetQueryGridStateKey(this._queryInfo.ID));
             if (savedState) {
-                const state = JSON.parse(savedState) as QueryGridState;
-
-                // Apply column state immediately (affects buildColumnDefs)
-                this.applyColumnStateFromGridState(state);
-
-                // Store for applying via Grid API when ready
-                this._pendingState = state;
-
-                // If grid is already ready, apply full state now
-                if (this.GridApi) {
-                    this.applyFullGridState(state);
-                    this._pendingState = null;
-                }
+                this.applyColumnStateFromGridState(JSON.parse(savedState) as QueryGridState);
             }
         } catch (error) {
             console.error('[query-data-grid] Failed to load persisted state:', error);
         }
     }
 
-    /**
-     * Applies the full grid state (column widths, order, and sort) via the Grid API.
-     * This is called after grid is ready to ensure all state is applied correctly.
-     */
-    private applyFullGridState(state: QueryGridState): void {
-        if (!this.GridApi) {
-            return;
-        }
-
-        // Build column state array that includes widths and sort
-        const columnState: Array<{
-            colId: string;
-            width?: number;
-            sort?: 'asc' | 'desc' | null;
-            sortIndex?: number | null;
-        }> = [];
-
-        // First, add column widths from saved state
-        if (state.columns) {
-            for (const col of state.columns) {
-                const stateItem: {
-                    colId: string;
-                    width?: number;
-                    sort?: 'asc' | 'desc' | null;
-                    sortIndex?: number | null;
-                } = { colId: col.field };
-
-                if (col.width !== undefined) {
-                    stateItem.width = col.width;
-                }
-
-                // Check if this column has sort state
-                const sortInfo = state.sort?.find(s => s.field === col.field);
-                if (sortInfo) {
-                    stateItem.sort = sortInfo.direction;
-                    stateItem.sortIndex = sortInfo.index;
-                }
-
-                columnState.push(stateItem);
-            }
-        }
-
-        // Apply all column state at once
-        if (columnState.length > 0) {
-            this.GridApi.applyColumnState({
-                state: columnState,
-                applyOrder: true // Apply column order as well
-            });
-        }
-    }
-
-    /**
-     * Persists grid state to User Settings
-     */
     private async persistGridState(state: QueryGridState): Promise<void> {
-        if (!this.PersistState || !this._queryInfo) {
-            return;
-        }
-
+        if (!this.PersistState || !this._queryInfo) return;
         try {
-            const settingKey = GetQueryGridStateKey(this._queryInfo.ID);
-            await UserInfoEngine.Instance.SetSetting(settingKey, JSON.stringify(state));
+            await UserInfoEngine.Instance.SetSetting(GetQueryGridStateKey(this._queryInfo.ID), JSON.stringify(state));
         } catch (error) {
             console.error('[query-data-grid] Failed to persist grid state:', error);
         }
     }
 
-    /**
-     * Flushes any pending state changes immediately.
-     * Call this before destroying the component or switching queries
-     * to ensure all state changes are persisted.
-     */
     public FlushState(): void {
-        if (!this.PersistState || !this._queryInfo) {
-            return;
-        }
-
-        // Get current state and persist immediately
-        const state = this.GetGridState();
-        this.persistGridState(state);
+        if (!this.PersistState || !this._queryInfo) return;
+        void this.persistGridState(this.GetGridState());
     }
 
-    // ========================================
-    // Visual Config
-    // ========================================
-
     private applyVisualConfig(): void {
-        const el = this.elementRef.nativeElement;
-
-        // Apply CSS variables
+        const el = this.elementRef.nativeElement as HTMLElement;
         if (this._mergedVisualConfig.accentColor) {
             el.style.setProperty('--grid-accent-color', this._mergedVisualConfig.accentColor);
         }
-        if (this._mergedVisualConfig.selectionIndicatorColor) {
-            el.style.setProperty('--grid-selection-indicator', this._mergedVisualConfig.selectionIndicatorColor);
-        }
-        if (this._mergedVisualConfig.selectionBackground) {
-            el.style.setProperty('--grid-selection-bg', this._mergedVisualConfig.selectionBackground);
-        }
-    }
-
-    /**
-     * Returns CSS classes for the container based on visual config
-     */
-    public GetContainerClasses(): Record<string, boolean> {
-        const contrast = this._mergedVisualConfig.alternateRowContrast || 'medium';
-        return {
-            [`alternate-rows-${contrast}`]: true
-        };
     }
 
     // ========================================
-    // Export Dialog
-    // ========================================
-
-    public ShowExportDialog: boolean = false;
-    public ExportDialogConfig: ExportDialogConfig | null = null;
-
-    // ========================================
-    // Row Detail Panel State
-    // ========================================
-
-    public ShowRowDetailPanel: boolean = false;
-    public RowDetailData: Record<string, unknown> | null = null;
-    public RowDetailIndex: number = 0;
-
-    // ========================================
-    // Toolbar Actions
+    // Toolbar Actions: Refresh, Export & Open in Excel
     // ========================================
 
     public Refresh(): void {
         this.RefreshRequest.emit();
     }
 
-    private static _nextExcelMenuInstanceId = 0;
-    private _excelAddinEnabled = false;
-    @ViewChild('excelMenuTrigger') private _excelMenuTrigger?: ElementRef<HTMLButtonElement>;
-
-    /** Unique DOM id pairing the unified Export/Excel disclosure trigger with its action popover. */
-    public readonly ExcelMenuId = `mj-query-grid-excel-menu-${++QueryDataGridComponent._nextExcelMenuInstanceId}`;
-    /** True while the unified Export/Excel toolbar action popover is open. */
-    public ShowExcelMenu = false;
-    /** True while Open in Excel is building the workbook. */
-    public IsOpeningInExcel = false;
-    /** The Open in Excel button's tooltip. */
-    public readonly OpenInExcelTooltip = OPEN_QUERY_IN_EXCEL_TOOLTIP;
-
-    /**
-     * True when the toolbar offers Open in Excel: a saved query is loaded, the host serves the add-in,
-     * and every required parameter the person fills in has a value from the last run.
-     */
-    public get CanOpenInExcel(): boolean {
-        const query = this._queryInfo;
-        if (!query) {
-            return false;
-        }
-        return CanOpenQueryInExcel(this.ShowOpenInExcel, query.ID, this._excelAddinEnabled, this.ParameterValues, query.QueryParameters ?? []);
+    public OnPageChange(event: PageChangeEvent): void {
+        this.PageChange.emit(event);
     }
 
-    /** Toggles the unified Export/Excel action popover. */
+    public ClearSelection(): void {
+        this.SelectedRows = [];
+        this.DataGrid?.ClearSelection();
+        this.SelectionChange.emit({ selectedIndices: [], selectedRows: [] });
+        this.cdr.markForCheck();
+    }
+
     public ToggleExcelMenu(): void {
         this.ShowExcelMenu = !this.ShowExcelMenu;
-        this.cdr.markForCheck();
-
+        this.cdr.detectChanges();
         if (this.ShowExcelMenu) {
             setTimeout(() => {
                 document.addEventListener('click', this.handleExcelMenuOutsideClick);
@@ -1128,7 +701,6 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         }
     }
 
-    /** Closes the unified Export/Excel action popover, optionally restoring focus to the trigger button. */
     public CloseExcelMenu(restoreFocus = false): void {
         if (!this.ShowExcelMenu) {
             document.removeEventListener('click', this.handleExcelMenuOutsideClick);
@@ -1142,22 +714,17 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         }
     }
 
-    /** Handles Escape key dismissal inside the unified Export/Excel dropdown. */
     public OnExcelMenuEscape(event: Event): void {
-        if (!this.ShowExcelMenu) {
-            return;
-        }
+        if (!this.ShowExcelMenu) return;
         event.stopPropagation();
         this.CloseExcelMenu(true);
     }
 
-    /** Invokes Open in Excel from the unified toolbar popover. */
     public OnOpenInExcelFromMenu(): void {
         this.CloseExcelMenu();
         void this.OpenInExcel();
     }
 
-    /** Invokes static snapshot export from the unified toolbar popover. */
     public OnExportSnapshotFromMenu(): void {
         this.CloseExcelMenu();
         void this.OpenExportDialog();
@@ -1167,40 +734,38 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         this.CloseExcelMenu();
     };
 
-    /** Asks the host, once per provider (the client caches the answer), whether it serves the Excel add-in. */
     private async resolveExcelAddinAvailability(): Promise<void> {
         const provider = this.ProviderToUse;
-        if (!this._queryInfo || this._excelAddinEnabled || !provider) {
-            return;
-        }
+        if (!this._queryInfo || this._excelAddinEnabled || !provider) return;
         try {
             this._excelAddinEnabled = await ExcelAddinClient.Instance.IsEnabled(provider);
             if (this._excelAddinEnabled) {
                 this.cdr.markForCheck();
             }
         } catch (e) {
-            // Non-fatal: the button stays hidden. The client already treats an unreadable status as "off".
             LogError(`QueryDataGrid: Excel add-in status check failed: ${e instanceof Error ? e.message : String(e)}`);
         }
     }
 
-    /** Builds a workbook that loads this query, with the last run's parameters, in Excel, and downloads it. */
     public async OpenInExcel(): Promise<void> {
         const query = this._queryInfo;
-        if (!query || this.IsOpeningInExcel) {
-            return;
-        }
+        if (!query || this.IsOpeningInExcel) return;
         this.IsOpeningInExcel = true;
         this.cdr.markForCheck();
         try {
             const parameters = ToExcelParameterValues(this.ParameterValues, query.QueryParameters ?? []);
             const result = await ExcelAddinClient.Instance.OpenInExcel(
-                [{ Kind: 'Query', ID: query.ID, Parameters: parameters }], this.ProviderToUse);
+                [{ Kind: 'Query', ID: query.ID, Parameters: parameters }],
+                this.ProviderToUse
+            );
             if (result.Success) {
                 MJNotificationService.Instance?.CreateSimpleNotification(
-                    `Downloaded ${result.FileName}. Open it in Excel and sign in to load the data.`, 'success', 5000);
+                    `Downloaded ${result.FileName}. Open it in Excel and sign in to load the data.`, 'success', 5000
+                );
             } else {
-                MJNotificationService.Instance?.CreateSimpleNotification(result.ErrorMessage || 'The workbook could not be built.', 'error', 6000);
+                MJNotificationService.Instance?.CreateSimpleNotification(
+                    result.ErrorMessage || 'The workbook could not be built.', 'error', 6000
+                );
             }
         } catch (e) {
             const message = e instanceof Error ? e.message : String(e);
@@ -1212,12 +777,8 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         }
     }
 
-    /**
-     * Opens the export dialog with current grid data
-     */
     public async OpenExportDialog(): Promise<void> {
         if (!this._data.length) return;
-
         this.IsPreparingExport = true;
         this.cdr.detectChanges();
         let data: ExportData;
@@ -1228,7 +789,6 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         }
         const columns = this.getExportColumns();
         const fileName = this._queryInfo?.Name || 'query-export';
-
         this.ExportDialogConfig = {
             data,
             columns,
@@ -1243,23 +803,16 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         this.cdr.detectChanges();
     }
 
-    /**
-     * Handle export dialog close
-     */
-    public OnExportDialogClosed(result: ExportDialogResult): void {
+    public OnExportDialogClosed(_result: ExportDialogResult): void {
         this.ShowExportDialog = false;
         this.ExportDialogConfig = null;
         this.cdr.detectChanges();
     }
 
-    /**
-     * Export grid data directly without showing dialog
-     */
     public async Export(options?: Partial<ExportOptions>, download: boolean = true): Promise<ExportResult> {
         const data = await this.resolveExportData();
         const columns = this.getExportColumns();
         const fileName = options?.fileName || this._queryInfo?.Name || 'query-export';
-
         const exportOptions: Partial<ExportOptions> = {
             format: 'excel',
             fileName,
@@ -1267,22 +820,13 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
             includeHeaders: true,
             ...options
         };
-
         const result = await this.exportService.export(data, exportOptions);
-
         if (result.success && download) {
             this.exportService.downloadResult(result);
         }
-
         return result;
     }
 
-    /**
-     * Resolves the rows to export. An explicit row selection always wins. Otherwise, if a host
-     * supplied an ExportDataProvider, the full result set is fetched (so export isn't silently
-     * capped at the current page — bug B3/C1); if it isn't supplied or the fetch yields nothing,
-     * export falls back to the loaded page (`_data`).
-     */
     private async resolveExportData(): Promise<ExportData> {
         if (this.SelectedRows.length > 0) {
             return this.SelectedRows as ExportData;
@@ -1294,15 +838,12 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
                     return allRows as ExportData;
                 }
             } catch {
-                // Fall through to the loaded page on any fetch failure.
+                // Fall through to loaded page
             }
         }
         return this._data as ExportData;
     }
 
-    /**
-     * Get column definitions for export based on current grid columns
-     */
     private getExportColumns(): ExportColumn[] {
         return this.Columns
             .filter(c => c.visible)
@@ -1318,101 +859,18 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         if (['int', 'bigint', 'smallint', 'tinyint', 'decimal', 'numeric', 'float', 'real', 'money', 'smallmoney'].includes(baseType)) {
             return 'number';
         }
-        if (['bit'].includes(baseType)) {
-            return 'boolean';
-        }
-        if (IsDateOnlySQLType(baseType)) {
-            return 'dateonly';
-        }
+        if (baseType === 'bit') return 'boolean';
+        if (IsDateOnlySQLType(baseType)) return 'dateonly';
         if (['datetime', 'datetime2', 'smalldatetime', 'datetimeoffset'].includes(baseType)) {
             return 'date';
         }
         return 'string';
     }
 
-    public ClearSelection(): void {
-        if (this.GridApi) {
-            this.GridApi.deselectAll();
-        }
-    }
-
-    // ========================================
-    // Public API
-    // ========================================
-
-    public GetSelectedRows(): Record<string, unknown>[] {
-        return this.SelectedRows;
-    }
-
-    public get RowCount(): number {
-        return this._data.length;
-    }
-
-    public get SelectionCount(): number {
-        return this.SelectedRows.length;
-    }
-
-    // ========================================
-    // AG Grid Configuration
-    // ========================================
-
-    public GetRowSelectionConfig(): RowSelectionOptions | undefined {
-        if (this.SelectionMode === 'none') {
-            return undefined;
-        }
-
-        if (this.SelectionMode === 'single') {
-            return {
-                mode: 'singleRow',
-                enableClickSelection: true
-            };
-        }
-
-        // Multi-row selection (both 'multiple' and 'checkbox' modes)
-        return {
-            mode: 'multiRow',
-            enableClickSelection: true,
-            checkboxes: this.SelectionMode === 'checkbox',
-            enableSelectionWithoutKeys: this.SelectionMode === 'multiple'
-        };
-    }
-
-    public GetRowId = (params: GetRowIdParams): string => {
-        const data = params.data as Record<string, unknown>;
-        if (!data) return `mjrow_${this._syntheticRowIdSeq++}`;
-
-        // Prefer a natural unique key when the result exposes one — this keeps row
-        // identity (and selection) stable across data refreshes.
-        const idFields = ['ID', 'Id', 'id', 'RowNumber', 'RowNum', '__row_index'];
-        for (const field of idFields) {
-            if (data[field] !== undefined && data[field] !== null) {
-                return String(data[field]);
-            }
-        }
-
-        // No natural key — use the per-row synthetic id assigned when Data was set.
-        // The previous fallback hashed only the first 3 columns, so any rows that
-        // matched on those columns collided to the same id and ag-Grid dropped all
-        // but one (silently collapsing aggregate/GROUP BY results, or any query
-        // without an ID column). A per-row synthetic id can never collide.
-        // Trade-off: the id is per-object (not value-derived), so an id-less row
-        // loses its selection across a data refresh — acceptable for query results,
-        // where NOT dropping rows matters far more than preserving a selection.
-        let synthetic = this._syntheticRowIds.get(data);
-        if (!synthetic) {
-            synthetic = `mjrow_${this._syntheticRowIdSeq++}`;
-            this._syntheticRowIds.set(data, synthetic);
-        }
-        return synthetic;
-    };
-
     // ========================================
     // Row Detail Panel
     // ========================================
 
-    /**
-     * Opens the row detail panel with the given row data
-     */
     public OpenRowDetailPanel(rowData: Record<string, unknown>, rowIndex: number): void {
         this.RowDetailData = rowData;
         this.RowDetailIndex = rowIndex;
@@ -1420,21 +878,14 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
         this.cdr.markForCheck();
     }
 
-    /**
-     * Closes the row detail panel
-     */
     public CloseRowDetailPanel(): void {
         this.ShowRowDetailPanel = false;
         this.RowDetailData = null;
         this.cdr.markForCheck();
     }
 
-    /**
-     * Navigate to the previous row in the detail panel
-     */
     public NavigateRowDetail(direction: 'prev' | 'next'): void {
         if (!this._data.length) return;
-
         if (direction === 'prev' && this.RowDetailIndex > 0) {
             this.RowDetailIndex--;
             this.RowDetailData = this._data[this.RowDetailIndex];
@@ -1442,27 +893,20 @@ export class QueryDataGridComponent extends BaseAngularComponent implements OnIn
             this.RowDetailIndex++;
             this.RowDetailData = this._data[this.RowDetailIndex];
         }
-
-        // Select the row in the grid
-        if (this.GridApi) {
-            this.GridApi.deselectAll();
-            const node = this.GridApi.getRowNode(String(this.RowDetailIndex));
-            if (node) {
-                node.setSelected(true);
-                this.GridApi.ensureNodeVisible(node);
-            }
+        const row = this.RowDetailData;
+        if (row && this.DataGrid) {
+            const raw = row[this.ResolvedRowKeyField];
+            const key = raw !== null && raw !== undefined && String(raw).length > 0
+                ? String(raw)
+                : `row-${this.RowDetailIndex}`;
+            this.DataGrid.SelectRows([key]);
+            this.DataGrid.ScrollToRow(key);
         }
-
         this.cdr.markForCheck();
     }
 
-    /**
-     * Handle entity link click from the row detail panel
-     */
     public OnRowDetailEntityLinkClick(event: RowDetailEntityLinkEvent): void {
-        // Find the column config to include in the entity link event
         const column = this.Columns.find(c => c.field === event.fieldName);
-
         this.EntityLinkClick.emit({
             entityName: event.entityName,
             recordId: event.recordId,

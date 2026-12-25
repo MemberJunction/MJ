@@ -234,5 +234,22 @@
       "lastModified": "2026-12-22T19:06:14.868Z",
       "checksum": "233c935bae6aaef64eaaddda26efe76a28c21e3c51c42f629a571c061b603759"
     }
+  },
+  {
+    "fields": {
+      "Name": "User Views Search",
+      "EntityID": "@lookup:MJ: Entities.Name=MJ: User Views",
+      "TypeID": "@lookup:MJ: Entity Document Types.Name=Search",
+      "Status": "Active",
+      "VectorDatabaseID": "@lookup:MJ: Vector Databases.Name=Simple Vector Service Provider",
+      "VectorIndexID": "@lookup:MJ: Vector Indexes.Name=Default - SVS + gte-small (Local)",
+      "AIModelID": "@lookup:MJ: AI Models.Name=gte-small (Local)",
+      "TemplateText": "@file:templates/mj-user-views-search.njk",
+      "PotentialMatchThreshold": 0.7,
+      "AbsoluteMatchThreshold": 0.95
+    },
+    "primaryKey": {
+      "ID": "BC5C9F19-8122-4D4A-A3E6-CE76257870BC"
+    }
   }
 ]

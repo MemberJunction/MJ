@@ -1,0 +1,72 @@
+/* Pure L0 Display CSS Design Tokens — light/dark safe, prefers-reduced-motion aware, zero raw hex/rgb/hsl literals. */
+@layer foundation, display;
+
+@layer display {
+  :root {
+    /* Shared display surface & layout tokens */
+    --mj-display-bg: var(--mj-bg-surface);
+    --mj-display-bg-subtle: var(--mj-bg-surface-sunken);
+    --mj-display-bg-elevated: var(--mj-bg-surface-elevated);
+    --mj-display-border: var(--mj-border-default);
+    --mj-display-border-strong: var(--mj-border-strong);
+    --mj-display-text: var(--mj-text-primary);
+    --mj-display-text-muted: var(--mj-text-secondary);
+    --mj-display-accent: var(--mj-brand-primary);
+    --mj-display-radius: var(--mj-radius-md);
+    --mj-display-transition-ms: 160ms;
+
+    /* Grid & master-detail expansion slot */
+    --mj-display-grid-row-bg-hover: color-mix(in srgb, var(--mj-brand-primary) 6%, var(--mj-bg-surface));
+    --mj-display-grid-detail-bg: var(--mj-bg-surface-sunken);
+    --mj-display-grid-footer-bg: var(--mj-bg-surface-elevated);
+
+    /* Kanban */
+    --mj-display-kanban-lane-bg: var(--mj-bg-surface-sunken);
+    --mj-display-kanban-wip-over-border: var(--mj-status-error);
+    --mj-display-kanban-wip-over-bg: color-mix(in srgb, var(--mj-status-error) 10%, var(--mj-bg-surface));
+
+    /* Gantt (100% MJ-owned pure L0/L1 Gantt) */
+    --mj-display-gantt-bar-bg: var(--mj-brand-primary);
+    --mj-display-gantt-bar-progress-bg: color-mix(in srgb, var(--mj-brand-primary) 72%, var(--mj-text-primary));
+    --mj-display-gantt-summary-bg: var(--mj-text-secondary);
+    --mj-display-gantt-critical-bg: var(--mj-status-error);
+    --mj-display-gantt-critical-link: var(--mj-status-error);
+    --mj-display-gantt-baseline-bg: color-mix(in srgb, var(--mj-text-muted) 35%, transparent);
+    --mj-display-gantt-milestone-bg: var(--mj-status-warning);
+    --mj-display-gantt-today-line: var(--mj-status-info);
+    --mj-display-gantt-holiday-bg: color-mix(in srgb, var(--mj-text-muted) 10%, transparent);
+    --mj-display-gantt-resource-over-bg: color-mix(in srgb, var(--mj-status-error) 18%, var(--mj-bg-surface));
+
+    /* Graph & Hierarchy */
+    --mj-display-graph-edge: var(--mj-border-strong);
+    --mj-display-graph-edge-active: var(--mj-brand-primary);
+    --mj-display-graph-node-bg: var(--mj-bg-surface-elevated);
+    --mj-display-graph-node-border: var(--mj-border-default);
+    --mj-display-hierarchy-link: var(--mj-border-strong);
+    --mj-display-hierarchy-node-match: var(--mj-status-warning);
+    --mj-display-hierarchy-node-active: var(--mj-brand-primary);
+
+    /* Calendar / Timeline / Pivot / Cluster / TagCloud / Map */
+    --mj-display-calendar-event-bg: color-mix(in srgb, var(--mj-brand-primary) 16%, var(--mj-bg-surface));
+    --mj-display-pivot-subtotal-bg: color-mix(in srgb, var(--mj-brand-primary) 8%, var(--mj-bg-surface));
+    --mj-display-pivot-heatmap-high: color-mix(in srgb, var(--mj-brand-primary) 35%, var(--mj-bg-surface));
+    --mj-display-cluster-hull-fill: color-mix(in srgb, var(--mj-brand-primary) 14%, transparent);
+    --mj-display-tag-color-primary: var(--mj-brand-primary);
+    --mj-display-map-pin-bg: var(--mj-brand-primary);
+  }
+
+  [data-theme='dark'] {
+    --mj-display-grid-row-bg-hover: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+    --mj-display-kanban-wip-over-bg: color-mix(in srgb, var(--mj-status-error) 18%, var(--mj-bg-surface));
+    --mj-display-gantt-baseline-bg: color-mix(in srgb, var(--mj-text-muted) 45%, transparent);
+    --mj-display-gantt-holiday-bg: color-mix(in srgb, var(--mj-text-muted) 16%, transparent);
+    --mj-display-pivot-subtotal-bg: color-mix(in srgb, var(--mj-brand-primary) 16%, var(--mj-bg-surface));
+    --mj-display-cluster-hull-fill: color-mix(in srgb, var(--mj-brand-primary) 22%, transparent);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :root {
+      --mj-display-transition-ms: 0ms;
+    }
+  }
+}

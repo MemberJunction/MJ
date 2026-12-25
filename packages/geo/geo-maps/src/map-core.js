@@ -33,11 +33,14 @@ var MapCore = (function () {
     // Helpers
     // ================================================================
 
-    /** Escape HTML for safe popup content. */
+    /** Escape HTML for safe text and attribute popup content (including quotes). */
     function escapeHtml(text) {
-        var div = document.createElement('div');
-        div.textContent = String(text);
-        return div.innerHTML;
+        return String(text == null ? '' : text)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     /** Read a field from a record, supporting BaseEntity .Get() and plain objects. */
@@ -988,7 +991,9 @@ var MapCore = (function () {
             }
         }
 
-        if (unmatchedRecords.length > 0) {
+        // Only render a fallback circle for unmatched records when no country/state regions matched;
+        // averaging globally scattered unmatched points (e.g., coastal offsets) otherwise plots a stray grey dot in the ocean.
+        if (unmatchedRecords.length > 0 && countryIds.length === 0 && stateIds.length === 0) {
             renderCircleFallback(layer, 'Unmatched', unmatchedRecords, UNMATCHED_COLOR, config);
         }
 

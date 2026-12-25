@@ -59,6 +59,7 @@ interface AgentClientToolRow {
         relatedEntity: 'MJ: AI Agent Actions',
         relatedJoinField: 'AgentID',
         inclusion: 'Primary',
+        detailEligible: false,
     },
 })
 @Component({

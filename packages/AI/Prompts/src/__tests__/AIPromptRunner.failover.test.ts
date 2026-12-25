@@ -108,6 +108,8 @@ vi.mock('@memberjunction/credentials', async (importOriginal) => {
 import { AIPromptRunner } from '../AIPromptRunner';
 import { GetToolCallingMode } from '../nativeToolCallingGate';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
+import { MJGlobal } from '@memberjunction/global';
+import { BaseLLM } from '@memberjunction/ai';
 import { StubLLMCreation } from './__fixtures__/llm-class-factory';
 import type { ChatResult, AIPromptConfiguration } from '@memberjunction/ai'; // real types — the mock only replaces GetAIAPIKey
 import { TestLLM, makeFailedChatResult } from '@memberjunction/unit-testing';
@@ -1148,5 +1150,64 @@ describe('ExecutePrompt — caller cancellation stops failover', () => {
     expect(result.success).toBe(true);
     expect(result.result).toBe('recovered on failover model');
     expect(testLLM.CalledModels).toHaveLength(2);
+  });
+
+  it('stops failover on attempt 1 with Fatal errorInfo when zero BaseLLM providers are registered', async () => {
+    const factory = MJGlobal.Instance.ClassFactory;
+    let createCalls = 0;
+    vi.spyOn(factory, 'CreateInstance').mockImplementation((baseClass, key, ...args) => {
+      if (baseClass === BaseLLM) {
+        createCalls++;
+        return Object.create(BaseLLM.prototype) as BaseLLM;
+      }
+      return undefined as never;
+    });
+    vi.spyOn(factory, 'GetAllRegistrations').mockReturnValue([]);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const result = await runner.ExecutePrompt(
+      makeE2EParams(makeE2EPrompt({ FailoverStrategy: 'NextBestModel', MaxRetries: 0 })) as never
+    );
+
+    expect(result.success).toBe(false);
+    expect(createCalls).toBe(1);
+    expect(result.errorMessage).toContain('No BaseLLM providers are registered in this process');
+    expect(result.chatResult?.errorInfo).toMatchObject({
+      errorType: 'InvalidRequest',
+      severity: 'Fatal',
+      canFailover: false,
+    });
+  });
+
+  it('fails over immediately to another registered driver on the SAME vendor when one driver class is missing', async () => {
+    const c1 = candidate('m-missing', 'MissingSameVendorLLM', 'v-shared', 'Shared', 'api-missing', 100);
+    const c2 = candidate('m-healthy', 'OpenAILLM', 'v-shared', 'Shared', 'api-healthy', 95);
+    h.state.configuredDrivers.add('MissingSameVendorLLM');
+    h.state.configuredDrivers.add('OpenAILLM');
+
+    testLLM.Script({ kind: 'succeed', content: 'same-vendor failover succeeded' });
+    const factory = MJGlobal.Instance.ClassFactory;
+    let missingAttempts = 0;
+    vi.spyOn(factory, 'CreateInstance').mockImplementation((baseClass, key) => {
+      if (baseClass === BaseLLM) {
+        if (key === 'MissingSameVendorLLM') {
+          missingAttempts++;
+          return Object.create(BaseLLM.prototype) as BaseLLM;
+        }
+        return testLLM;
+      }
+      return undefined as never;
+    });
+    vi.spyOn(factory, 'GetAllRegistrations').mockReturnValue([
+      { BaseClass: BaseLLM, SubClass: testLLM.constructor, Key: 'OpenAILLM' } as never,
+    ]);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const result = await runFailover(runner, [c1, c2]);
+
+    expect(result.success).toBe(true);
+    expect(result.data?.choices?.[0]?.message?.content).toBe('same-vendor failover succeeded');
+    expect(missingAttempts).toBe(1);
+    expect(testLLM.CalledModels).toEqual(['api-healthy']);
   });
 });

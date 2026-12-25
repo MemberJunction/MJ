@@ -178,8 +178,8 @@ A single CDK-backed service pair replaces the four separate overlay implementati
 - **Ref-counted scroll lock**: Replaces direct `document.body.style.overflow = 'hidden'` mutations with a ref-counted lock (or CDK `BlockScrollStrategy`) so closing a nested modal never unlocks scroll while a parent sheet is still open.
 - **Responsive collapse**: A `layer` configured as `Kind="dialog"` automatically renders as a bottom sheet on phone viewports (`@media` / `PhoneViewport` breakpoint) unless `AllowPhoneSheet="false"`.
 
-### 5.2 `MJAnnouncerService` (on `@angular/cdk/a11y` `LiveAnnouncer`)
-- Wraps `LiveAnnouncer` with polite (`polite`) and assertive (`assertive`) channels, deduplicating rapid identical announcements and cleaning up on destroy.
+### 5.2 `MJAnnouncerService` (thin adapter over `@memberjunction/ui-primitives-core/core` `AnnounceLive`)
+- Delegates to the shared framework-free singleton live-region announcer in `@memberjunction/ui-primitives-core/core` (at most one `polite` and one `assertive` region per `Document`, clearing and writing across frame boundaries so repeated identical announcements are never dropped).
 - Used by `MJLayerService` (dialog/sheet open/close announcements when needed), toasts, pickers, and row selection changes.
 
 ---
@@ -236,7 +236,7 @@ A horizontal flex/grid item primitive for list items, nav rows, menu items, pick
 ## 7. Events
 
 1. **Cancelable `Before*` and `After*` outputs**:
-   - State-changing primitives (`mj-layer`, interactive `mj-row` selection/close) expose `BeforeOpen` / `BeforeClose` / `BeforeSelect` (emitting a cancelable event object `{ Cancel: boolean; Reason?: string }`) and `AfterOpen` / `AfterClose` / `AfterSelect`.
+   - State-changing primitives (`mj-layer`, interactive `mj-row` selection/close) expose `BeforeOpen` / `BeforeClose` / `BeforeSelect` (emitting a cancelable event object `{ Cancel: boolean; CancelReason?: string }`) and `AfterOpen` / `AfterClose` / `AfterSelect`.
    - Returning or setting `Cancel = true` (or returning `false` from a guard) aborts the transition before DOM/overlay state mutates.
 2. **Bubbling & Angular Elements compatibility**:
    - Angular `@Output()` / `output()` events do not bubble across native DOM / Angular Elements boundaries on their own.

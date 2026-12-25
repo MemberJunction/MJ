@@ -1,0 +1,53 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Computer Use",
+    "Name": "REG-MJ-0205 - Field Notes Sample Disabled Guard",
+    "Description": "Guards the disabled-by-default Field Notes (Sample) mobile example application.",
+    "InputDefinition": "{\n  \"goal\": \"Open the application switcher dropdown on Home and verify the disabled-by-default sample application Field Notes (Sample) does not appear in standard Explorer navigation, and that Explorer remains stable without errors. Pages can take 10-30s to load — wait, do not navigate away.\",\n  \"startUrl\": \"http://localhost:4200/app/home\",\n  \"allowedDomains\": [\n    \"localhost\"\n  ],\n  \"auth\": {\n    \"bindings\": [\n      {\n        \"domains\": [\n          \"localhost\"\n        ],\n        \"method\": {\n          \"Type\": \"APIKey\",\n          \"Key\": \"cu-reg-mj-0205@regression.test\",\n          \"HeaderName\": \"X-MJ-Dev-User\"\n        }\n      }\n    ]\n  }\n}",
+    "ExpectedOutcomes": "{\n  \"goalCompleted\": true,\n  \"finalUrlPattern\": \"^http://localhost:4200(?!/login|/callback)\",\n  \"minConfidence\": 0.7,\n  \"maxSteps\": 15,\n  \"judgeValidationCriteria\": [\n    \"Explorer Home and application switcher load cleanly\",\n    \"Field Notes (Sample) is absent from the application switcher\",\n    \"No console errors, blank screens, or crash pages\"\n  ]\n}",
+    "Configuration": {
+      "headless": true,
+      "maxSteps": 15,
+      "maxExecutionTime": 300000,
+      "screenshotHistoryDepth": 3,
+      "viewportWidth": 1280,
+      "viewportHeight": 720,
+      "controllerPromptName": "Computer Use - Controller",
+      "judgePromptName": "Computer Use - Judge",
+      "judgeFrequency": "EveryNSteps:3",
+      "oracles": [
+        {
+          "type": "no-console-errors",
+          "weight": 0.4,
+          "config": {
+            "failOnError": true
+          }
+        },
+        {
+          "type": "llm-judge",
+          "weight": 0.6,
+          "config": {
+            "minConfidence": 0.7
+          }
+        }
+      ],
+      "scoringWeights": {
+        "no-console-errors": 0.4,
+        "llm-judge": 0.6
+      }
+    },
+    "Status": "Active",
+    "Tags": "P3,regression,field-notes-sample",
+    "Priority": 0,
+    "EstimatedDurationSeconds": null,
+    "EstimatedCostUSD": null,
+    "RepeatCount": null,
+    "MaxExecutionTimeMS": null,
+    "Variables": null,
+    "SkipEmbeddings": false,
+    "RubricID": null
+  },
+  "primaryKey": {
+    "ID": "8E39091B-B075-47ED-B98A-C9F0B917A613"
+  }
+}

@@ -1,3 +1,4 @@
+// @world-module core-mj/record-artifact
 /**
  * Deterministic real-world multi-entity domain seed fixtures for Phase 0
  * MJ Docs Unification integration tests (`RecordArtifact` + delegated permissions).
