@@ -8,7 +8,7 @@
 
 import { TraceStep, StepPrecondition, StepPostcondition, TraceTarget, ComputerUseTrace, GoalPostcondition } from '../types/trace.js';
 import { ResolveElementByBox, TraceUrlMatches } from './trace.js';
-import { AreControlNamesSynonymous, SettleTwinByRowProximity } from '../grounding/control-synonyms.js';
+import { AreControlNamesSynonymous, HasDestructiveControlToken, SettleTwinByRowProximity } from '../grounding/control-synonyms.js';
 import {
     BrowserAction,
     ClickAction,
@@ -284,28 +284,55 @@ export function DescribeReplayedStep(traceStep: TraceStep): string {
 export type TargetIdentity = 'confirmed' | 'similar' | 'different' | 'absent' | 'unknown';
 
 /**
- * Tokenize words and semantic operator/directional symbols, keeping multi-char compound
- * operators (`!=`, `<=`, `>=`, `==`, `>>`, `<<`, `++`, `--`, `&&`, `||`, `->`, `=>`) intact
+ * Tokenize words/numbers and semantic operator/directional symbols, keeping multi-char compound
+ * operators (`!=`, `<>`, `<=`, `>=`, `==`, `>>`, `<<`, `++`, `--`, `&&`, `||`, `->`, `=>`) intact
  * while splitting distinct adjacent symbols (`$↑`, `#*`, `?*`) individually.
  */
-const IDENTITY_WORD_OR_OPERATOR_RE = /[\p{L}\p{N}]+|(?:!=|<=|>=|==|>>|<<|\+\+|--|&&|\|\||->|=>)|\p{S}|[+\-#*/<>=%&!?]/gu;
+const IDENTITY_WORD_OR_OPERATOR_RE = /[\p{L}\p{N}]+|(?:!=|<>|<=|>=|==|>>|<<|\+\+|--|&&|\|\||->|=>)|\p{S}|[+\-#*/<>=%&!?]/gu;
+
+/** Collect alphanumeric tokens (words and numbers, excluding am/pm) shared by BOTH labels. */
+function collectSharedIdentityTokens(left: string, right: string): Set<string> {
+    const extract = (text: string): Set<string> => {
+        const set = new Set<string>();
+        for (const tok of text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) {
+            if (tok !== 'am' && tok !== 'pm') {
+                set.add(tok);
+            }
+        }
+        return set;
+    };
+    const leftSet = extract(left);
+    const rightSet = extract(right);
+    const shared = new Set<string>();
+    for (const tok of leftSet) {
+        if (rightSet.has(tok)) {
+            shared.add(tok);
+        }
+    }
+    return shared;
+}
 
 /**
  * Return semantic operator/directional symbol signatures anchored to their nearest preceding
- * non-numeric word (e.g. `"Sort Name ↑ Date ↓"` -> `["name:↑", "date:↓"]`, `"Qty +1"` -> `["qty:+"]`,
- * `"Price != 10"` -> `["price:!="]`, `"Revenue -3%"` -> `["revenue:-", "revenue:%"]`).
+ * token that is SHARED by both labels:
+ *  - Swapped operands/fields ("Sort Name ↑ Date ↓" vs "Sort Date ↑ Name ↓",
+ *    "Sort 2024 ↑ 2025 ↓" vs "Sort 2025 ↑ 2024 ↓", "Convert 10 → 20" vs "Convert 20 → 10")
+ *    share both operands and invert their anchored signatures -> opposing.
+ *  - Dynamic date/count separators ("Week of Dec 24 - Dec 30" vs "Week of Jan 5 - Jan 11",
+ *    "Last updated Mon 12/24" vs "Last updated Tue 12/25") don't share the changing date tokens,
+ *    so their separators stay anchored to the same shared prefix -> similar.
  */
-function extractIdentityOperatorSymbols(text: string): string[] {
+function extractIdentityOperatorSymbols(text: string, sharedTokens: ReadonlySet<string>): string[] {
     const tokens = text.toLowerCase().match(IDENTITY_WORD_OR_OPERATOR_RE) ?? [];
     const symbols: string[] = [];
-    let lastWord = '';
+    let lastShared = '';
     for (const token of tokens) {
         if (/^[\p{L}\p{N}]+$/u.test(token)) {
-            if (!/^\p{N}+$/u.test(token) && token !== 'am' && token !== 'pm') {
-                lastWord = token;
+            if (sharedTokens.has(token)) {
+                lastShared = token;
             }
         } else {
-            symbols.push(`${lastWord}:${token}`);
+            symbols.push(`${lastShared}:${token}`);
         }
     }
     return symbols;
@@ -391,8 +418,9 @@ export function ClassifyTargetIdentity(target: TraceTarget, elements: Interactiv
     // "Zoom +" vs "Zoom -" or "Sort ⬆" vs "Sort ⬇" are opposite controls, while one-sided
     // sort/dirty markers ("Name" -> "Name ↑", "Save & Close" -> "Save & Close *", "E-mail" -> "E-mail ↑")
     // and numeric signs ("5%" -> "-3%") stay similar.
-    const liveOps = extractIdentityOperatorSymbols(live.Name ?? '');
-    const targetOps = extractIdentityOperatorSymbols(target.Name);
+    const sharedTokens = collectSharedIdentityTokens(live.Name ?? '', target.Name);
+    const liveOps = extractIdentityOperatorSymbols(live.Name ?? '', sharedTokens);
+    const targetOps = extractIdentityOperatorSymbols(target.Name, sharedTokens);
     if (hasOpposingOperatorSymbols(liveOps, targetOps)) {
         return 'different';
     }
@@ -590,7 +618,8 @@ function disambiguateTwins(
     target: TraceTarget,
     twins: InteractiveElement[],
     allElements: InteractiveElement[],
-    options?: ReresolveTargetOptions
+    options?: ReresolveTargetOptions,
+    allowPositionalFallback: boolean = true
 ): HealResolution {
     const anchorContext = options?.AnchorText ?? options?.Instruction ?? '';
     if (options?.EnableRowProximity === true && anchorContext) {
@@ -600,20 +629,29 @@ function disambiguateTwins(
                 selector: settled.Element.Selector,
                 element: settled.Element,
                 confidence: 0.78,
-                reason: `${twins.length} elements match — disambiguated by row proximity to "${settled.Anchor.Name}"`,
+                reason: `${twins.length} elements match — disambiguated by row proximity (${settled.MatchQuality})`,
             };
         }
     }
-    const positioned = ResolveElementByBox(target.BoundingBox, twins);
-    if (positioned) {
-        return {
-            selector: positioned.Selector,
-            element: positioned,
-            confidence: 0.75,
-            reason: `${twins.length} elements match role+name — disambiguated by recorded position`,
-        };
+    if (allowPositionalFallback) {
+        const positioned = ResolveElementByBox(target.BoundingBox, twins);
+        if (positioned) {
+            return {
+                selector: positioned.Selector,
+                element: positioned,
+                confidence: 0.75,
+                reason: `${twins.length} elements match role+name — disambiguated by recorded position`,
+            };
+        }
     }
     return { confidence: 0.3, reason: `${twins.length} elements match role+name — ambiguous` };
+}
+
+/** True when `needle` appears in `haystack` on full word boundaries (so "Save" matches "Save Record", never "Unsubscribe" or "Delete saved card"). */
+function matchesOnWordBoundary(haystack: string, needle: string): boolean {
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(^|[^\\p{L}\\p{N}])${escaped}([^\\p{L}\\p{N}]|$)`, 'u');
+    return re.test(haystack);
 }
 
 /**
@@ -660,10 +698,25 @@ export function ReresolveTarget(
         return disambiguateTwins(target, exact, elements, options);
     }
 
-    // No exact match — try a unique name-substring match BEFORE synonyms so a
-    // literal label extension ("Save" -> "Save Record") always outranks a synonym.
+    // No exact match — try a unique word-bounded, role-compatible, safety-preserving
+    // name-substring match BEFORE synonyms so a literal label extension ("Save" -> "Save Record")
+    // always outranks a synonym, while blocking prefix-inverted ("Subscribe" -> "Unsubscribe")
+    // or non-destructive -> destructive ("New User Account" -> "Delete New User Account") collisions.
     if (name) {
-        const loose = elements.filter(e => (e.Name ?? '').trim().toLowerCase().includes(name));
+        const recordedIsDestructive = HasDestructiveControlToken(name);
+        const loose = elements.filter(e => {
+            if (role && (e.Role ?? '').trim().toLowerCase() !== role) {
+                return false;
+            }
+            const candName = (e.Name ?? '').trim().toLowerCase();
+            if (!matchesOnWordBoundary(candName, name)) {
+                return false;
+            }
+            if (!recordedIsDestructive && HasDestructiveControlToken(candName)) {
+                return false;
+            }
+            return true;
+        });
         if (loose.length === 1) {
             return { selector: loose[0].Selector, element: loose[0], confidence: 0.6, reason: 'unique name-substring match' };
         }
@@ -686,7 +739,9 @@ export function ReresolveTarget(
             };
         }
         if (synonymous.length > 1) {
-            const twin = disambiguateTwins(target, synonymous, elements, options);
+            // Never fall back to stale recorded BoundingBox on synonym twins: if row proximity
+            // cannot settle which renamed row matches, stay ambiguous rather than guessing by coordinates.
+            const twin = disambiguateTwins(target, synonymous, elements, options, false);
             if (twin.selector) {
                 return {
                     ...twin,

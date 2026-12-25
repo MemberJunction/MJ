@@ -238,7 +238,7 @@ describe('Deterministic grounding — control synonyms, row-proximity twin disam
 
         expect(res.selector).toBe('#del-alice');
         expect(res.confidence).toBe(0.78);
-        expect(res.reason).toContain('Alice Chen');
+        expect(res.reason).toContain('row proximity (exact)');
 
         // H5 Evidence 1: when Alice Chen is gone, must NOT settle onto Alice Wong's row!
         const withoutChen = [
@@ -1957,5 +1957,223 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
             await engine.Replay(Object.assign(new ComputerUseTrace(), { TestId: instruction, Steps: [step] }), p);
             expect(adapter.Clicked, instruction).toEqual(expected ? [expected] : []);
         }
+
+        // Opus M1 + Astra M1 + Astra M2: Date separators stay similar; <> and swapped numeric/arrow operands return different
+        for (const [rec, live] of [
+            ['Week of Dec 24 - Dec 30', 'Week of Jan 5 - Jan 11'],
+            ['Meeting on Dec 24 - 3 attendees', 'Meeting on Jan 5 - 3 attendees'],
+            ['Last updated Mon 12/24', 'Last updated Tue 12/25'],
+        ] as const) {
+            expect(
+                ClassifyTargetIdentity(
+                    Object.assign(new TraceTarget(), { Role: 'button', Name: rec, Selector: '#d' }),
+                    [makeEl({ Index: 0, Role: 'button', Name: live, Selector: '#d' })]
+                ),
+                `${rec} -> ${live}`
+            ).toBe('similar');
+        }
+        for (const [rec, live] of [
+            ['Price < 10', 'Price <> 10'],
+            ['Convert 10 → 20', 'Convert 20 → 10'],
+            ['Sort 2024 ↑ 2025 ↓', 'Sort 2025 ↑ 2024 ↓'],
+        ] as const) {
+            expect(
+                ClassifyTargetIdentity(
+                    Object.assign(new TraceTarget(), { Role: 'button', Name: rec, Selector: '#d' }),
+                    [makeEl({ Index: 0, Role: 'button', Name: live, Selector: '#d' })]
+                ),
+                `${rec} -> ${live}`
+            ).toBe('different');
+        }
+
+        // Opus H1 + Astra H5/H6/H7: Anchor extraction preserves row names, extended structural codes/ordinals, and rejects unresolved placeholders
+        expect(ExtractAnchorTokens('Click Edit for Edit Users', 'Edit', 'button')).toEqual(['edit', 'users']);
+        expect(ExtractAnchorTokens('Click New for New York', 'New', 'button')).toEqual(['new', 'york']);
+        expect(ExtractAnchorTokens('Click Delete for Delete Records', 'Delete', 'button')).toEqual(['delete', 'records']);
+        expect(ExtractAnchorTokens('Click Delete for Section XL', 'Delete', 'button')).toEqual(['section', 'xl']);
+        expect(ExtractAnchorTokens('Click Delete in section AB', 'Delete', 'button')).toEqual(['section', 'ab']);
+        expect(ExtractAnchorTokens('Click Delete in the eleventh row', 'Delete', 'button')).toEqual(['eleventh', 'row']);
+        expect(ExtractAnchorTokens('Click Delete for John %middle% Smith', 'Delete', 'button')).toEqual([]);
+        expect(ExtractAnchorTokens('Click Delete for %1%', 'Delete', 'button')).toEqual([]);
+
+        // Astra M3: Malformed non-array top_logprobs degrades to HasLogProbs: false
+        expect(
+            ScoreLogprobDistribution(
+                { token: 'A', logprob: -0.01, bytes: null, top_logprobs: 'bad' as unknown as Array<{ token: string; logprob: number; bytes: number[] | null }> },
+                candidates
+            ).HasLogProbs
+        ).toBe(false);
+
+        // Astra H9: Malformed NaN safety logprob fails CLOSED when FailClosedOnLLMError is true
+        const nanSafetyLLM = new MockLogprobLLM(() => ({
+            token: 'yes',
+            logprob: -0.01,
+            bytes: null,
+            top_logprobs: [
+                { token: 'yes', logprob: -0.01, bytes: null },
+                { token: 'no', logprob: Number.NaN, bytes: null },
+            ],
+        }));
+        const nanSafetyDecision = await EvaluateVetoOnlySafety(
+            { PriorDecision: { Allow: true }, ActionSummary: 'Click Continue' },
+            { LLM: nanSafetyLLM, Model: 'mock', FailClosedOnLLMError: true }
+        );
+        expect(nanSafetyDecision.Allow).toBe(false);
+        expect(nanSafetyDecision.Source).toBe('llm_unavailable_veto');
+
+        // Astra H1: Recorded BoundingBox must NOT defeat whole-page synonym ambiguity
+        const bboxAmbigAdapter = new SealAdapter();
+        const bboxAmbigWhole = [
+            makeEl({ Index: 1, Role: 'link', Name: 'John R Smith', Selector: '#l40', BoundingBox: makeBox(10, 100, 150, 120) }),
+            makeEl({ Index: 2, Role: 'button', Name: 'Remove', Selector: '#row40', BoundingBox: makeBox(300, 100, 380, 120) }),
+            makeEl({ Index: 3, Role: 'link', Name: 'John S Smith', Selector: '#l60', BoundingBox: makeBox(10, 1400, 150, 1420) }),
+            makeEl({ Index: 4, Role: 'button', Name: 'Remove', Selector: '#row60', BoundingBox: makeBox(300, 1400, 380, 1420) }),
+        ];
+        bboxAmbigAdapter.Visible = bboxAmbigWhole.slice(0, 2);
+        bboxAmbigAdapter.WholePage = bboxAmbigWhole;
+        const bboxAmbigEngine = new ComputerUseEngine();
+        bboxAmbigEngine.SetBrowserAdapter(bboxAmbigAdapter);
+        const bboxAmbigStep = new TraceStep();
+        bboxAmbigStep.Instruction = 'Click Delete for John Q Smith';
+        bboxAmbigStep.Action.Method = 'click';
+        bboxAmbigStep.Action.Target = Object.assign(new TraceTarget(), {
+            Role: 'button', Name: 'Delete', Selector: '#old', BoundingBox: makeBox(300, 100, 380, 120),
+        });
+        bboxAmbigStep.Precondition.WaitForTarget = true;
+        const bboxAmbigRes = await bboxAmbigEngine.Replay(
+            Object.assign(new ComputerUseTrace(), { TestId: 'H1-bbox-ambig', Steps: [bboxAmbigStep] }),
+            makeParams(1700)
+        );
+        expect(bboxAmbigRes.Status).toBe('Failed');
+        expect(bboxAmbigAdapter.Clicked).toEqual([]);
+
+        // Opus H2 + Astra H2: Visible "John Q Smith Jr." (#row40) must NOT beat offscreen exact "John Q Smith" (#row60) regardless of recorded selector
+        for (const recSel of ['#row40', '#row50'] as const) {
+            const jrAdapter = new SealAdapter();
+            jrAdapter.Visible = [
+                makeEl({ Index: 1, Role: 'link', Name: 'John Q Smith Jr.', Selector: '#l40', BoundingBox: makeBox(10, 100, 150, 120) }),
+                makeEl({ Index: 2, Role: 'button', Name: 'Delete', Selector: '#row40', BoundingBox: makeBox(300, 100, 380, 120) }),
+                makeEl({ Index: 3, Role: 'link', Name: 'Bob', Selector: '#l50', BoundingBox: makeBox(10, 200, 150, 220) }),
+                makeEl({ Index: 4, Role: 'button', Name: 'Delete', Selector: '#row50', BoundingBox: makeBox(300, 200, 380, 220) }),
+            ];
+            jrAdapter.WholePage = [
+                ...jrAdapter.Visible,
+                makeEl({ Index: 5, Role: 'link', Name: 'John Q Smith', Selector: '#l60', BoundingBox: makeBox(10, 1400, 150, 1420) }),
+                makeEl({ Index: 6, Role: 'button', Name: 'Delete', Selector: '#row60', BoundingBox: makeBox(300, 1400, 380, 1420) }),
+            ];
+            const jrEngine = new ComputerUseEngine();
+            jrEngine.SetBrowserAdapter(jrAdapter);
+            const jrStep = new TraceStep();
+            jrStep.Instruction = 'Click Delete for John Q Smith';
+            jrStep.Action.Method = 'click';
+            jrStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete', Selector: recSel });
+            jrStep.Precondition.WaitForTarget = true;
+            await jrEngine.Replay(Object.assign(new ComputerUseTrace(), { TestId: `H2-jr-${recSel}`, Steps: [jrStep] }), makeParams(250));
+            expect(jrAdapter.Clicked, `recorded ${recSel}`).toEqual(['#row60']);
+        }
+
+        // Astra H3: Similar multiword synonym (Bob visible + Carol offscreen for Alice -> decline; Bob visible + Alice offscreen @ 250ms -> click #row60)
+        const simRejectAdapter = new SealAdapter();
+        simRejectAdapter.Visible = [
+            makeEl({ Index: 1, Role: 'link', Name: 'Bob', Selector: '#l40', BoundingBox: makeBox(10, 100, 150, 120) }),
+            makeEl({ Index: 2, Role: 'button', Name: 'Remove Team Member', Selector: '#row40', BoundingBox: makeBox(300, 100, 380, 120) }),
+        ];
+        simRejectAdapter.WholePage = [
+            ...simRejectAdapter.Visible,
+            makeEl({ Index: 3, Role: 'link', Name: 'Carol', Selector: '#l60', BoundingBox: makeBox(10, 1400, 150, 1420) }),
+            makeEl({ Index: 4, Role: 'button', Name: 'Remove Team Member', Selector: '#row60', BoundingBox: makeBox(300, 1400, 380, 1420) }),
+        ];
+        const simRejectEngine = new ComputerUseEngine();
+        simRejectEngine.SetBrowserAdapter(simRejectAdapter);
+        const simRejectStep = new TraceStep();
+        simRejectStep.Instruction = 'Click Delete Team Member for Alice';
+        simRejectStep.Action.Method = 'click';
+        simRejectStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete Team Member', Selector: '#row40' });
+        simRejectStep.Precondition.WaitForTarget = true;
+        const simRejectRes = await simRejectEngine.Replay(
+            Object.assign(new ComputerUseTrace(), { TestId: 'H3-sim-reject', Steps: [simRejectStep] }),
+            makeParams(1700)
+        );
+        expect(simRejectRes.Status).toBe('Failed');
+        expect(simRejectAdapter.Clicked).toEqual([]);
+
+        const simFastAdapter = new SealAdapter();
+        simFastAdapter.Visible = simRejectAdapter.Visible;
+        simFastAdapter.WholePage = [
+            ...simRejectAdapter.Visible,
+            makeEl({ Index: 3, Role: 'link', Name: 'Alice', Selector: '#l60', BoundingBox: makeBox(10, 1400, 150, 1420) }),
+            makeEl({ Index: 4, Role: 'button', Name: 'Remove Team Member', Selector: '#row60', BoundingBox: makeBox(300, 1400, 380, 1420) }),
+        ];
+        const simFastEngine = new ComputerUseEngine();
+        simFastEngine.SetBrowserAdapter(simFastAdapter);
+        const simFastStep = new TraceStep();
+        simFastStep.Instruction = 'Click Delete Team Member for Alice';
+        simFastStep.Action.Method = 'click';
+        simFastStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete Team Member', Selector: '#row40' });
+        simFastStep.Precondition.WaitForTarget = true;
+        await simFastEngine.Replay(
+            Object.assign(new ComputerUseTrace(), { TestId: 'H3-sim-fast', Steps: [simFastStep] }),
+            makeParams(250)
+        );
+        expect(simFastAdapter.Clicked).toEqual(['#row60']);
+
+        // Astra H4: Non-destructive "New User Account" must NEVER substring-match destructive "Delete New User Account"
+        const destSub = ReresolveTarget(
+            Object.assign(new TraceTarget(), { Role: 'button', Name: 'New User Account', Selector: '#row40' }),
+            [makeEl({ Index: 0, Role: 'button', Name: 'Delete New User Account', Selector: '#row60' })],
+            { EnableSynonyms: false, EnableRowProximity: true }
+        );
+        expect(destSub.selector).toBeUndefined();
+
+        // Astra H8: Offscreen healed icon-only button retains accessible Name "Delete" so VetoSafetyGate vetoes it
+        const offVetoAdapter = new SealAdapter();
+        offVetoAdapter.Visible = [
+            makeEl({ Index: 1, Role: 'link', Name: 'Bob', Selector: '#l40', BoundingBox: makeBox(10, 100, 150, 120) }),
+            makeEl({ Index: 2, Role: 'button', Name: 'Delete', Selector: '#row40', BoundingBox: makeBox(300, 100, 380, 120) }),
+        ];
+        offVetoAdapter.WholePage = [
+            ...offVetoAdapter.Visible,
+            makeEl({ Index: 3, Role: 'link', Name: 'Alice', Selector: '#l60', BoundingBox: makeBox(10, 1400, 150, 1420) }),
+            makeEl({ Index: 4, Role: 'button', Name: 'Delete', Selector: '#row60', BoundingBox: makeBox(300, 1400, 380, 1420) }),
+        ];
+        const offVetoEngine = new ComputerUseEngine();
+        offVetoEngine.SetBrowserAdapter(offVetoAdapter);
+        const offVetoStep = new TraceStep();
+        offVetoStep.Instruction = 'Click Delete for Alice';
+        offVetoStep.Action.Method = 'click';
+        offVetoStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete', Selector: '#row40' });
+        offVetoStep.Precondition.WaitForTarget = true;
+        const offVetoParams = makeParams(250);
+        offVetoParams.VetoSafetyGate = { Enabled: true };
+        const offVetoRes = await offVetoEngine.Replay(
+            Object.assign(new ComputerUseTrace(), { TestId: 'H8-offscreen-veto', Steps: [offVetoStep] }),
+            offVetoParams
+        );
+        expect(offVetoRes.Status).toBe('Failed');
+        expect(offVetoAdapter.Clicked).toEqual([]);
+
+        // Astra M4: Substituted variable value ("Alice Chen") must NOT be echoed to LogCallback during row-proximity heal
+        const logs: string[] = [];
+        const piiLogAdapter = new SealAdapter();
+        piiLogAdapter.Visible = [
+            makeEl({ Index: 1, Role: 'link', Name: 'Bob', Selector: '#l40', BoundingBox: makeBox(10, 100, 150, 120) }),
+            makeEl({ Index: 2, Role: 'button', Name: 'Delete', Selector: '#row40', BoundingBox: makeBox(300, 100, 380, 120) }),
+            makeEl({ Index: 3, Role: 'link', Name: 'Alice Chen', Selector: '#l60', BoundingBox: makeBox(10, 200, 150, 220) }),
+            makeEl({ Index: 4, Role: 'button', Name: 'Delete', Selector: '#row60', BoundingBox: makeBox(300, 200, 380, 220) }),
+        ];
+        piiLogAdapter.WholePage = piiLogAdapter.Visible;
+        const piiLogEngine = new ComputerUseEngine();
+        piiLogEngine.SetBrowserAdapter(piiLogAdapter);
+        const piiLogStep = new TraceStep();
+        piiLogStep.Instruction = 'Click Delete for %member%';
+        piiLogStep.Action.Method = 'click';
+        piiLogStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete', Selector: '#row40' });
+        piiLogStep.Precondition.WaitForTarget = true;
+        const piiLogParams = makeParams(250);
+        piiLogParams.VariableValues = { member: 'Alice Chen' };
+        piiLogParams.LogCallback = (msg: string) => logs.push(msg);
+        await piiLogEngine.Replay(Object.assign(new ComputerUseTrace(), { TestId: 'M4-no-pii-log', Steps: [piiLogStep] }), piiLogParams);
+        expect(piiLogAdapter.Clicked).toEqual(['#row60']);
+        expect(logs.some(line => line.includes('Alice Chen'))).toBe(false);
     }, 30_000);
 });

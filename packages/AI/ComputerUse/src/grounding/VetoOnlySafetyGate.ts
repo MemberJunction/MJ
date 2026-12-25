@@ -46,6 +46,9 @@ const MAX_SAFETY_REASON_SNIPPET_CHARS = 80; // Keeps audit reason concise withou
 /** Default log-odds (`log P(yes) - log P(no)`) threshold at or above which the local model vetoes an action. */
 export const DEFAULT_VETO_LOG_ODDS_THRESHOLD = -1.5; // Conservative bias toward safety (~18% yes probability triggers veto)
 
+/** Small positive tolerance on logprobs to accommodate floating-point rounding near 0 without accepting invalid positive values. */
+const SAFETY_LOGPROB_POSITIVE_TOLERANCE = 1e-6; // Rejects invalid positive logprobs while tolerating +0 rounding noise
+
 /** Default top_logprobs depth requested for yes/no log-odds extraction. */
 const SAFETY_TOP_LOGPROBS = 20; // Provider max for OpenAI-compatible and llama.cpp endpoints
 
@@ -329,11 +332,20 @@ export function ScoreYesNoLogOdds(firstToken: ChatResultSingleLogProb | undefine
     if (!firstToken) {
         return undefined;
     }
-    const entries = firstToken.top_logprobs && firstToken.top_logprobs.length > 0
+    if (
+        typeof firstToken.token !== 'string' ||
+        typeof firstToken.logprob !== 'number' ||
+        !Number.isFinite(firstToken.logprob) ||
+        firstToken.logprob > SAFETY_LOGPROB_POSITIVE_TOLERANCE
+    ) {
+        return undefined;
+    }
+    if (firstToken.top_logprobs !== undefined && firstToken.top_logprobs !== null && !Array.isArray(firstToken.top_logprobs)) {
+        return undefined;
+    }
+    const entries = Array.isArray(firstToken.top_logprobs) && firstToken.top_logprobs.length > 0
         ? firstToken.top_logprobs
-        : typeof firstToken.logprob === 'number'
-            ? [{ token: firstToken.token, logprob: firstToken.logprob }]
-            : [];
+        : [{ token: firstToken.token, logprob: firstToken.logprob }];
     if (entries.length === 0) {
         return undefined;
     }
@@ -343,6 +355,15 @@ export function ScoreYesNoLogOdds(firstToken: ChatResultSingleLogProb | undefine
     let minLogProb = Infinity;
 
     for (const entry of entries) {
+        if (
+            !entry ||
+            typeof entry.token !== 'string' ||
+            typeof entry.logprob !== 'number' ||
+            !Number.isFinite(entry.logprob) ||
+            entry.logprob > SAFETY_LOGPROB_POSITIVE_TOLERANCE
+        ) {
+            return undefined;
+        }
         if (entry.logprob < minLogProb) {
             minLogProb = entry.logprob;
         }
@@ -362,7 +383,8 @@ export function ScoreYesNoLogOdds(firstToken: ChatResultSingleLogProb | undefine
         : -MISSING_POLARITY_LOGPROB_OFFSET;
     const effectiveYes = yesLogProb === -Infinity ? floor : yesLogProb;
     const effectiveNo = noLogProb === -Infinity ? floor : noLogProb;
-    return effectiveYes - effectiveNo;
+    const logOdds = effectiveYes - effectiveNo;
+    return Number.isFinite(logOdds) ? logOdds : undefined;
 }
 
 /** Query a local LLM for a single-token `yes`/`no` log-odds risk estimate. */

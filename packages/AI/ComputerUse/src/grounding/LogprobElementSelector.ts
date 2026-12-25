@@ -356,6 +356,9 @@ export function ScoreLogprobDistribution(
     ) {
         return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
     }
+    if (firstToken.top_logprobs !== undefined && firstToken.top_logprobs !== null && !Array.isArray(firstToken.top_logprobs)) {
+        return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
+    }
     const validIds = new Set<string>(idToElement.keys());
     const hasTopLogProbsList = Array.isArray(firstToken.top_logprobs) && firstToken.top_logprobs.length > 0;
     const rawEntries: Array<{ token: string; logprob: number }> = [];
