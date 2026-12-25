@@ -640,8 +640,9 @@ describe('PSPredictionsGridComponent (DOM) — record-name subject, no ID seedin
       runViewResults: (p: RunViewParams) => {
         if (p.EntityName === 'MJ: ML Models') return [model];
         if (p.EntityName === 'MJ: Application Roles') {
-          if (p.ExtraFilter?.includes('ar-1')) return [{ ID: 'ar-1', RoleID: 'role-1' }];
-          if (p.ExtraFilter?.includes('ar-2')) return [{ ID: 'ar-2', RoleID: 'role-2' }];
+          const filter = typeof p.ExtraFilter === 'string' ? p.ExtraFilter : '';
+          if (filter.includes('ar-1')) return [{ ID: 'ar-1', RoleID: 'role-1' }];
+          if (filter.includes('ar-2')) return [{ ID: 'ar-2', RoleID: 'role-2' }];
         }
         return [];
       },
