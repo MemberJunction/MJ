@@ -717,10 +717,16 @@ export class MJInboxWorkspaceController {
       }
     }
 
+    const selectedAccountAddress = selectedThread
+      ? (this.data.Accounts.find((a) => InboxIdsEqual(a.ID, selectedThread.AccountID))
+          ?.AddressOrHandle ?? null)
+      : null;
+
     this.composerCtrl?.Update({
       Thread: selectedThread,
       Governance: this.data.Governance,
       CurrentUserAddress: this.currentUserAddress,
+      AccountAddress: selectedAccountAddress,
       OnBeforeReplySend: this.callbacks.OnBeforeReplySend,
       OnAfterReplySend: (args) => {
         this.callbacks.OnAfterReplySend?.(args);
@@ -1370,6 +1376,10 @@ export class MJInboxWorkspaceController {
     const doc = this.container.ownerDocument;
     this.globalListeners.Add(doc, 'keydown', (evt) => {
       const keyEvt = evt as KeyboardEvent;
+      if (keyEvt.defaultPrevented) return;
+      if (!this.isWorkspaceVisible()) return;
+      if (!this.isEventTargetForInbox(keyEvt.target, doc)) return;
+
       const command = ResolveInboxKeyboardCommand({
         Key: keyEvt.key,
         MetaKey: keyEvt.metaKey,
@@ -1380,6 +1390,10 @@ export class MJInboxWorkspaceController {
       });
       if (!command) return;
 
+      if (this.hasOpenModal() && command !== 'CloseModal') {
+        return;
+      }
+
       if (command === 'OpenSearch') {
         keyEvt.preventDefault();
         this.OpenSearchModal();
@@ -1387,6 +1401,60 @@ export class MJInboxWorkspaceController {
       }
       this.executeKeyboardCommand(command);
     });
+  }
+
+  private isWorkspaceVisible(): boolean {
+    if (!this.rootEl || !this.rootEl.isConnected) {
+      return false;
+    }
+    const win = this.rootEl.ownerDocument.defaultView;
+    let el: HTMLElement | null = this.rootEl;
+    while (el) {
+      if (el.hidden || el.getAttribute('aria-hidden') === 'true' || el.hasAttribute('inert')) {
+        return false;
+      }
+      if (el.style.display === 'none' || el.style.visibility === 'hidden') {
+        return false;
+      }
+      if (win) {
+        const computed = win.getComputedStyle(el);
+        if (computed.display === 'none' || computed.visibility === 'hidden') {
+          return false;
+        }
+      }
+      el = el.parentElement;
+    }
+    const checkVisibility = (
+      this.rootEl as HTMLElement & {
+        checkVisibility?: (opts?: { checkVisibilityCSS?: boolean }) => boolean;
+      }
+    ).checkVisibility;
+    if (typeof checkVisibility === 'function' && !checkVisibility.call(this.rootEl, { checkVisibilityCSS: true })) {
+      return false;
+    }
+    return true;
+  }
+
+  private isEventTargetForInbox(target: EventTarget | null, doc: Document): boolean {
+    if (!this.rootEl) {
+      return false;
+    }
+    if (target === doc || target === doc.body || target === doc.documentElement) {
+      return true;
+    }
+    if (target instanceof Node && this.rootEl.contains(target)) {
+      return true;
+    }
+    return false;
+  }
+
+  private hasOpenModal(): boolean {
+    return Boolean(
+      this.composeModalCtrl?.GetIsOpen() ||
+        this.channelRegistryCtrl?.GetIsOpen() ||
+        this.attachModalCtrl?.GetIsOpen() ||
+        this.rulesCtrl?.GetIsOpen(),
+    );
   }
 
   private executeKeyboardCommand(

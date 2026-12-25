@@ -1678,6 +1678,9 @@ export class InboxRemoteDataAdapter {
       ...thread,
       Subject: rawThread?.Subject ?? thread.Subject,
       Snippet: rawThread?.Snippet ?? thread.Snippet,
+      LastActivityAt: rawThread?.LastMessageAt
+        ? toIsoString(rawThread.LastMessageAt, thread.LastActivityAt)
+        : thread.LastActivityAt,
       Status: rawThread?.Status ? MapThreadStatus(rawThread.Status) : thread.Status,
       IsRead: rawThread ? Boolean(rawThread.IsRead) : thread.IsRead,
       IsStarred: rawThread ? Boolean(rawThread.IsStarred) : thread.IsStarred,
@@ -1739,6 +1742,10 @@ export class InboxRemoteDataAdapter {
 
     let hasSent = fallback.HasSentMessage;
     let mentionsSelf = fallback.MentionsCurrentUser;
+    const userMentionTokens = buildCurrentUserMentionTokens(
+      this.provider.CurrentUser?.Email,
+      this.provider.CurrentUser?.Name,
+    );
     const nowMs = Date.now();
     let recentCount = 0;
 
@@ -1762,7 +1769,16 @@ export class InboxRemoteDataAdapter {
       }
       for (const r of msg.Recipients) {
         addParticipant(r);
-        if (selfAddressLower && r.Address.trim().toLowerCase() === selfAddressLower) {
+      }
+      if (
+        !mentionsSelf &&
+        msg.Direction === 'Inbound' &&
+        typeof msg.BodyPlainText === 'string' &&
+        msg.BodyPlainText.length > 0 &&
+        userMentionTokens.length > 0
+      ) {
+        const lowerBody = msg.BodyPlainText.toLowerCase();
+        if (userMentionTokens.some((tok) => lowerBody.includes(tok))) {
           mentionsSelf = true;
         }
       }
@@ -2078,7 +2094,7 @@ export class InboxRemoteDataAdapter {
       FileName?: string;
       ContentType?: string;
       SizeBytes?: number;
-      ScanStatus?: 'Clean' | 'Pending' | 'Blocked';
+      ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
     }>(row.AttachmentsJSON);
     const recipients = safeParseArray<InboxParticipantModel>(row.RecipientsJSON);
     const hasExternalRecipient = recipients.some((r) => Boolean(r.IsExternal));
@@ -2169,4 +2185,28 @@ export class InboxRemoteDataAdapter {
       UserPolicyID: userPolicyID,
     };
   }
+}
+
+function buildCurrentUserMentionTokens(
+  userEmail: string | null | undefined,
+  userName: string | null | undefined,
+): string[] {
+  const tokens = new Set<string>();
+  const email = (userEmail ?? '').trim().toLowerCase();
+  if (email) {
+    tokens.add(email);
+    const local = email.split('@')[0];
+    if (local && local.length >= 2) {
+      tokens.add(`@${local}`);
+    }
+  }
+  const name = (userName ?? '').trim().toLowerCase();
+  if (name) {
+    tokens.add(`@${name}`);
+    const first = name.split(/\s+/)[0];
+    if (first && first.length >= 2) {
+      tokens.add(`@${first}`);
+    }
+  }
+  return [...tokens];
 }

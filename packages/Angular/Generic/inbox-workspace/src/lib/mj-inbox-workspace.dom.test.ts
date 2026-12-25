@@ -7,6 +7,7 @@ import {
   CreateFailClosedGovernancePolicy,
   CreateNewComposeDraft,
   CreateThreadReplyDraft,
+  DecideSurface,
   ValidateComposerDraft,
   type InboxEffectiveGovernanceState,
   type InboxParticipantModel,
@@ -1048,6 +1049,571 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
 
     // Restricted snapshot (AccessibleThreadID === null) MUST NOT render Open in Inbox!
     expect(el.querySelector('[data-testid="inbox-timeline-open-snap-restricted"]')).toBeNull();
+
+    fixture.destroy();
+  });
+
+  it('Cycle 2 F-2: Archive, Star, SaveRule, and Dismiss link persist in L3A WorkspaceData across subsequent selection & slot refreshes', async () => {
+    const channelTypes: InboxChannelTypeRow[] = [
+      {
+        ID: 'ch-1',
+        Name: 'Outlook',
+        DisplayName: 'Outlook Mail',
+        DriverClass: 'OutlookGraph',
+        Category: 'First Party',
+        AuthMode: 'OAuth Delegated',
+        CapabilitiesJSON: '{"Shape":"Mail"}',
+        Icon: 'fa-solid fa-envelope',
+        BrandToken: null,
+        IsActive: true,
+      },
+    ];
+    const accounts: InboxAccountRow[] = [
+      {
+        ID: 'acct-1',
+        ChannelTypeID: 'ch-1',
+        AccountScope: 'Personal',
+        DisplayLabel: 'Work',
+        AddressOrHandle: 'test@acme.internal',
+        HealthStatus: 'Healthy',
+        IsActive: true,
+        ChannelType: 'Outlook',
+      },
+    ];
+    const threads: InboxThreadRow[] = [
+      {
+        ID: 't-1',
+        AccountID: 'acct-1',
+        Subject: 'First Thread',
+        Snippet: 'Snippet 1',
+        LastMessageAt: '2026-12-25T10:00:00.000Z',
+        MessageCount: 1,
+        IsRead: false,
+        IsStarred: false,
+        NeedsReply: true,
+        SnoozedUntil: null,
+        IsExternalAudience: false,
+        PromotionState: 'None',
+        Status: 'Open',
+      },
+      {
+        ID: 't-2',
+        AccountID: 'acct-1',
+        Subject: 'Second Thread',
+        Snippet: 'Snippet 2',
+        LastMessageAt: '2026-12-25T09:00:00.000Z',
+        MessageCount: 1,
+        IsRead: true,
+        IsStarred: false,
+        NeedsReply: false,
+        SnoozedUntil: null,
+        IsExternalAudience: false,
+        PromotionState: 'None',
+        Status: 'Open',
+      },
+    ];
+    const linksForT1: InboxEntityLinkRow[] = [
+      {
+        ID: 'lnk-1',
+        ThreadID: 't-1',
+        MessageID: 'm-1',
+        TargetEntityID: 'ent-members',
+        TargetEntity: 'Members',
+        TargetRecordID: 'rec-101',
+        TargetDisplayName: 'Elena Vance',
+        TextQuoteAnchorJSON: JSON.stringify({ Exact: 'Elena Vance', StartOffset: 0, EndOffset: 11 }),
+        Confidence: 0.9,
+        State: 'Active',
+      },
+    ];
+
+    const provider = createMockProvider(async (key, input) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify(channelTypes),
+              AccountsJSON: JSON.stringify(accounts),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { ThreadsJSON: JSON.stringify(threads), ThreadSummariesJSON: '[]', TotalCount: 2 },
+          };
+        case 'Inbox.GetThread': {
+          const tid = String(input['ThreadID']);
+          const row = threads.find((t) => t.ID === tid)!;
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify(row),
+              MessagesJSON: JSON.stringify([
+                {
+                  ID: `m-${tid}`,
+                  ThreadID: tid,
+                  Direction: 'Inbound',
+                  MessageKind: 'Original',
+                  SenderName: 'Elena Vance',
+                  SenderAddress: 'elena@acme.internal',
+                  RecipientsJSON: '[]',
+                  Subject: row.Subject,
+                  BodyPlainText: 'Elena Vance update.',
+                  BodyHTML: null,
+                  AttachmentsJSON: null,
+                  SentAt: null,
+                  ReceivedAt: row.LastMessageAt,
+                  IsDraft: false,
+                  OutboxState: 'None',
+                  OutboxSendsAt: null,
+                },
+              ]),
+              LinksJSON: JSON.stringify(tid === 't-1' ? linksForT1 : []),
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+            },
+          };
+        }
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        case 'Inbox.GetAgentSlotContributions':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ContributionsJSON: JSON.stringify({
+                TopBannerSlot: [
+                  {
+                    ExtensionDriverClass: 'DemoExt',
+                    Slot: 'TopBannerSlot',
+                    Title: `Slots for ${String(input['ThreadID'] ?? 'none')}`,
+                  },
+                ],
+              }),
+            },
+          };
+        case 'Inbox.SaveRule':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true, RuleID: 'srv-rule-42' } };
+        case 'Inbox.SetStarred': {
+          const target = threads.find((t) => t.ID === input['ThreadID']);
+          if (target) target.IsStarred = Boolean(input['IsStarred']);
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+        }
+        case 'Inbox.ArchiveOrSnooze': {
+          const target = threads.find((t) => t.ID === input['ThreadID']);
+          if (target) {
+            target.Status =
+              input['Operation'] === 'Archive'
+                ? 'Archived'
+                : input['Operation'] === 'Snooze'
+                  ? 'Snoozed'
+                  : 'Open';
+          }
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+        }
+        case 'Inbox.SubmitLinkFeedback': {
+          const lnk = linksForT1.find((l) => l.ID === input['LinkID']);
+          if (lnk && input['Feedback'] === 'Dismiss') lnk.State = 'Dismissed';
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+        }
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const comp = fixture.componentInstance;
+    await comp.Refresh();
+    fixture.detectChanges();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    // 1. Star t-2, save a rule, dismiss link lnk-1 on t-1, and archive t-1
+    expect(await comp.WorkspaceCallbacks.OnThreadAction?.('t-2', 'Star')).toBe(true);
+    const savedRule = await comp.WorkspaceCallbacks.OnSaveRule?.({
+      ID: 'rule-temp-9',
+      Name: 'Tag VIP',
+      Scope: 'User',
+      Priority: 100,
+      ConditionField: 'SubjectContains',
+      ConditionValue: 'vip',
+      ActionType: 'AddTags',
+      ActionValue: 'VIP',
+      IsActive: true,
+    });
+    expect(savedRule).toMatchObject({ Success: true, RuleID: 'srv-rule-42' });
+    expect(await comp.WorkspaceCallbacks.OnSubmitLinkFeedback?.('lnk-1', 'Dismiss')).toBe(true);
+
+    // Archive t-1 via UI button (triggers selection change -> ViewStateChanged -> reloadSlotContributions -> WorkspaceData reassignment!)
+    const el = fixture.nativeElement as HTMLElement;
+    el.querySelector<HTMLButtonElement>('[data-testid="inbox-action-archive"]')!.click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    // All 4 mutations MUST survive slot refresh & WorkspaceData reassignment!
+    const t1 = comp.WorkspaceData.Threads.find((t) => t.ID === 't-1')!;
+    const t2 = comp.WorkspaceData.Threads.find((t) => t.ID === 't-2')!;
+    expect(t1.Status).toBe('Archived');
+    expect(t2.IsStarred).toBe(true);
+    expect(t1.EntityLinks.find((l) => l.ID === 'lnk-1')?.State).toBe('Dismissed');
+    expect(comp.WorkspaceData.Rules.some((r) => r.ID === 'srv-rule-42' && r.Name === 'Tag VIP')).toBe(true);
+    // And t-1 MUST NOT reappear in the rendered Inbox list!
+    expect(el.querySelector('[data-testid="inbox-thread-row-t-1"]')).toBeNull();
+    expect(el.querySelector('[data-testid="inbox-thread-row-t-2"]')).not.toBeNull();
+
+    fixture.destroy();
+  });
+
+  it('Cycle 2 F-5: hydrating a busy conversation where account is a recipient (no body mention) keeps MentionsCurrentUser false and still collapses', async () => {
+    const nowIso = new Date().toISOString();
+    const busyMessages: InboxMessageRow[] = Array.from({ length: 40 }, (_, i) => ({
+      ID: `m-busy-${i}`,
+      ThreadID: 't-busy',
+      Direction: 'Inbound' as const,
+      MessageKind: 'Original' as const,
+      SenderName: `Teammate ${i}`,
+      SenderAddress: `peer${i}@acme.internal`,
+      RecipientsJSON: JSON.stringify([
+        { Name: 'Test User', Address: 'test@acme.internal', Role: 'To', IsExternal: false },
+      ]),
+      Subject: '#eng-deployments',
+      BodyPlainText: `Deployment build #${i} completed cleanly.`,
+      BodyHTML: null,
+      AttachmentsJSON: null,
+      SentAt: null,
+      ReceivedAt: nowIso,
+      IsDraft: false,
+      OutboxState: 'None' as const,
+      OutboxSendsAt: null,
+    }));
+
+    const provider = createMockProvider(async (key) => {
+      if (key === 'Inbox.GetThread') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: 't-busy',
+              AccountID: 'acct-chat',
+              Subject: '#eng-deployments',
+              Snippet: 'Deployment build #39 completed cleanly.',
+              LastMessageAt: nowIso,
+              MessageCount: 40,
+              IsRead: false,
+              IsStarred: false,
+              NeedsReply: false,
+              SnoozedUntil: null,
+              IsExternalAudience: false,
+              PromotionState: 'None',
+              Status: 'Open',
+            }),
+            MessagesJSON: JSON.stringify(busyMessages),
+            LinksJSON: '[]',
+            ReanchoredLinksJSON: '[]',
+            TagsJSON: '[]',
+          },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: {} };
+    });
+
+    const adapter = new InboxRemoteDataAdapter(provider);
+    const hydrated = await adapter.HydrateThread(
+      {
+        ID: 't-busy',
+        AccountID: 'acct-chat',
+        ChannelTypeID: 'ch-slack',
+        ChannelDisplayName: 'Slack',
+        ChannelDriverClass: 'SlackChannels',
+        ChannelCategory: 'FirstParty',
+        ChannelShape: 'Conversation',
+        Subject: '#eng-deployments',
+        Snippet: 'Deployment build #39 completed cleanly.',
+        SenderName: 'Teammate 39',
+        SenderAddress: 'peer39@acme.internal',
+        Participants: [],
+        LastActivityAt: nowIso,
+        Status: 'Open',
+        IsRead: false,
+        IsStarred: false,
+        NeedsReply: false,
+        IsExternalAudience: false,
+        HasSentMessage: false,
+        MessageCount: 40,
+        MessagesPerHour: 40,
+        MentionsCurrentUser: false,
+        Tags: [],
+        EntityLinks: [],
+        Messages: [],
+      },
+      [
+        {
+          ID: 'acct-chat',
+          ChannelTypeID: 'ch-slack',
+          ChannelTypeName: 'Slack',
+          DriverClass: 'SlackChannels',
+          Category: 'FirstParty',
+          DisplayLabel: 'Eng Slack',
+          AddressOrHandle: 'test@acme.internal',
+          AccountScope: 'Personal',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      ['acme.internal'],
+    );
+
+    expect(hydrated.MentionsCurrentUser).toBe(false);
+    expect(DecideSurface(hydrated, 5).ShouldCollapse).toBe(true);
+  });
+
+  it('Cycle 2 F-7: sent replies appear immediately in reader via forced rehydration, and newer list summaries clear IsHydrated to trigger rehydration', async () => {
+    const channelTypes: InboxChannelTypeRow[] = [
+      {
+        ID: 'ch-1',
+        Name: 'Outlook',
+        DisplayName: 'Outlook Mail',
+        DriverClass: 'OutlookGraph',
+        Category: 'First Party',
+        AuthMode: 'OAuth Delegated',
+        CapabilitiesJSON: '{"Shape":"Mail"}',
+        Icon: 'fa-solid fa-envelope',
+        BrandToken: null,
+        IsActive: true,
+      },
+    ];
+    const accounts: InboxAccountRow[] = [
+      {
+        ID: 'acct-1',
+        ChannelTypeID: 'ch-1',
+        AccountScope: 'Personal',
+        DisplayLabel: 'Work',
+        AddressOrHandle: 'test@acme.internal',
+        HealthStatus: 'Healthy',
+        IsActive: true,
+        ChannelType: 'Outlook',
+      },
+    ];
+
+    let serverMessageCount = 1;
+    let serverLastMessageAt = '2026-12-25T10:00:00.000Z';
+    let serverAudienceHash = 'hmac-hash-v1';
+    const serverMessages: InboxMessageRow[] = [
+      {
+        ID: 'm-1',
+        ThreadID: 't-1',
+        Direction: 'Inbound',
+        MessageKind: 'Original',
+        SenderName: 'Jordan Lee',
+        SenderAddress: 'jordan@acme.internal',
+        RecipientsJSON: JSON.stringify([{ Name: 'Test', Address: 'test@acme.internal', Role: 'To', IsExternal: false }]),
+        Subject: 'Q1 Budget',
+        BodyPlainText: 'Initial inbound message.',
+        BodyHTML: null,
+        AttachmentsJSON: null,
+        SentAt: null,
+        ReceivedAt: '2026-12-25T10:00:00.000Z',
+        IsDraft: false,
+        OutboxState: 'None',
+        OutboxSendsAt: null,
+      },
+    ];
+
+    const provider = createMockProvider(async (key, input) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify(channelTypes),
+              AccountsJSON: JSON.stringify(accounts),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: 't-1',
+                  AccountID: 'acct-1',
+                  Subject: 'Q1 Budget',
+                  Snippet: serverMessages[serverMessages.length - 1]!.BodyPlainText,
+                  LastMessageAt: serverLastMessageAt,
+                  MessageCount: serverMessageCount,
+                  IsRead: true,
+                  IsStarred: false,
+                  NeedsReply: false,
+                  SnoozedUntil: null,
+                  IsExternalAudience: false,
+                  PromotionState: 'None',
+                  Status: 'Open',
+                },
+              ]),
+              ThreadSummariesJSON: '[]',
+              TotalCount: 1,
+            },
+          };
+        case 'Inbox.GetThread':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: 't-1',
+                AccountID: 'acct-1',
+                Subject: 'Q1 Budget',
+                Snippet: serverMessages[serverMessages.length - 1]!.BodyPlainText,
+                LastMessageAt: serverLastMessageAt,
+                MessageCount: serverMessageCount,
+                IsRead: true,
+                IsStarred: false,
+                NeedsReply: false,
+                SnoozedUntil: null,
+                IsExternalAudience: false,
+                PromotionState: 'None',
+                Status: 'Open',
+              }),
+              MessagesJSON: JSON.stringify(serverMessages),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+              AudienceHash: serverAudienceHash,
+            },
+          };
+        case 'Inbox.ReplyToThread': {
+          const body = String(input['BodyPlainText'] ?? '');
+          serverMessageCount++;
+          serverLastMessageAt = '2026-12-25T10:05:00.000Z';
+          serverAudienceHash = 'hmac-hash-v2';
+          serverMessages.push({
+            ID: 'm-reply-1',
+            ThreadID: 't-1',
+            Direction: 'Outbound',
+            MessageKind: 'Reply',
+            SenderName: 'Test User',
+            SenderAddress: 'test@acme.internal',
+            RecipientsJSON: String(input['RecipientsJSON'] ?? '[]'),
+            Subject: 'Re: Q1 Budget',
+            BodyPlainText: body,
+            BodyHTML: null,
+            AttachmentsJSON: null,
+            SentAt: serverLastMessageAt,
+            ReceivedAt: serverLastMessageAt,
+            IsDraft: false,
+            OutboxState: 'Queued Undo',
+            OutboxSendsAt: '2026-12-25T10:05:10.000Z',
+          });
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              ThreadID: 't-1',
+              MessageID: 'm-reply-1',
+              OutboxState: 'Queued Undo',
+              AudienceHash: serverAudienceHash,
+            },
+          };
+        }
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const comp = fixture.componentInstance;
+    await comp.Refresh();
+    fixture.detectChanges();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    // 1. Send a reply via UI composer -> MUST force-rehydrate and appear immediately in the reader DOM!
+    const el = fixture.nativeElement as HTMLElement;
+    const area = el.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+    area.value = 'Approved Q1 budget numbers!';
+    area.dispatchEvent(new Event('input'));
+    el.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+    await flushMicrotasks();
+    fixture.detectChanges();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(el.textContent).toContain('Approved Q1 budget numbers!');
+    expect(comp.WorkspaceData.Threads[0]?.Messages).toHaveLength(2);
+    expect(comp.WorkspaceData.Threads[0]?.AudienceHash).toBe('hmac-hash-v2');
+
+    // 2. Simulate a new inbound message arriving on the server (newer LastMessageAt + MessageCount + new AudienceHash)
+    serverMessageCount = 3;
+    serverLastMessageAt = '2026-12-25T10:15:00.000Z';
+    serverAudienceHash = 'hmac-hash-v3';
+    serverMessages.push({
+      ID: 'm-inbound-new',
+      ThreadID: 't-1',
+      Direction: 'Inbound',
+      MessageKind: 'Reply',
+      SenderName: 'Jordan Lee',
+      SenderAddress: 'jordan@acme.internal',
+      RecipientsJSON: JSON.stringify([{ Name: 'Test', Address: 'test@acme.internal', Role: 'To', IsExternal: false }]),
+      Subject: 'Re: Q1 Budget',
+      BodyPlainText: 'Brand new inbound follow-up after reload!',
+      BodyHTML: null,
+      AttachmentsJSON: null,
+      SentAt: null,
+      ReceivedAt: serverLastMessageAt,
+      IsDraft: false,
+      OutboxState: 'None',
+      OutboxSendsAt: null,
+    });
+
+    // Switch view to starred and back to inbox so loadThreadsForActiveView fetches the newer summary
+    comp.ApplyNavigationState({ View: 'starred' });
+    await flushMicrotasks();
+    comp.ApplyNavigationState({ View: 'inbox', SelectedThreadID: 't-1' });
+    await flushMicrotasks();
+    fixture.detectChanges();
+    await flushMicrotasks();
+    fixture.detectChanges();
+
+    expect(comp.WorkspaceData.Threads[0]?.Messages).toHaveLength(3);
+    expect(comp.WorkspaceData.Threads[0]?.AudienceHash).toBe('hmac-hash-v3');
+    expect(el.textContent).toContain('Brand new inbound follow-up after reload!');
 
     fixture.destroy();
   });

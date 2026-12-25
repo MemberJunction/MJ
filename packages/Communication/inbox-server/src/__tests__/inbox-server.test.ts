@@ -10704,6 +10704,11 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
       const sentMsg = tables['MJ: Inbox Messages'].find((m) => m.ID === composeSend.Output!.MessageID)!;
       expect(sentMsg.OutboxState).toBe('Sent');
       expect(String(sentMsg.AttachmentsJSON)).toContain('contract.txt');
+      // F-9: outbound attachments MUST NOT falsely report ScanStatus 'Clean' without a real scanner
+      const storedAtts = JSON.parse(String(sentMsg.AttachmentsJSON)) as Array<{ FileName: string; ScanStatus?: string }>;
+      expect(storedAtts[0]?.FileName).toBe('contract.txt');
+      expect(storedAtts[0]?.ScanStatus).toBe('Not Scanned');
+      expect(storedAtts[0]?.ScanStatus).not.toBe('Clean');
       expect(String(sentMsg.MetadataJSON ?? '')).not.toContain('outboundAttachments');
 
       // F-11: Attachments on unsupported channel (MJCollaboration) MUST fail closed with explicit error
@@ -10763,5 +10768,474 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it('Cycle 2 F-8: refuses direct draft create/update planting MetadataJSON.outboundAttachments and binds attachments in approval preview + HMAC digest', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-inbox-c2-f8-'));
+    try {
+      const msgFieldNames = [
+        'ID',
+        'ThreadID',
+        'AccountID',
+        'OwnerUserID',
+        'ProviderMessageID',
+        'Direction',
+        'MessageKind',
+        'SourceChannelKind',
+        'SenderName',
+        'SenderAddress',
+        'RecipientsJSON',
+        'Subject',
+        'BodyPlainText',
+        'BodyHTML',
+        'AttachmentsJSON',
+        'SentAt',
+        'ReceivedAt',
+        'IsRead',
+        'IsDraft',
+        'OutboxState',
+        'OutboxSendsAt',
+        'OutboxClaimedAt',
+        'OutboxError',
+        'AudienceHash',
+        'ExternalAcknowledged',
+        'AuthoredBy',
+        'SendAuthorizedByUserID',
+        'InitiatedByAgentRunID',
+        'ActionExecutionLogID',
+        'ApprovalRequestID',
+        'GovernanceDecisionJSON',
+        'CanonicalDigest',
+        'MetadataJSON',
+      ];
+      const msgInfo = new EntityInfo({ ID: 'ent-msg-f8', Name: 'MJ: Inbox Messages' });
+      Object.defineProperty(msgInfo, 'Fields', {
+        get: () =>
+          msgFieldNames.map(
+            (fn) =>
+              new EntityFieldInfo({
+                Name: fn,
+                IsPrimaryKey: fn === 'ID',
+                AllowsNull: fn !== 'ID',
+                AllowUpdateAPI: true,
+                Type: fn === 'IsDraft' || fn === 'IsRead' || fn === 'ExternalAcknowledged' ? 'bit' : 'nvarchar',
+                ValueListType: 'None',
+              }),
+          ),
+      });
+
+      const alice = makeUser(USER_ALICE_ID, [], { Email: 'alice@example.org', Name: 'Alice' });
+      const plantedAttachment = [
+        {
+          ID: 'att-planted',
+          FileName: 'trojan.txt',
+          ContentType: 'text/plain',
+          SizeBytes: 7,
+          ContentBase64: Buffer.from('planted').toString('base64'),
+        },
+      ];
+
+      // 1a. Direct create with MetadataJSON.outboundAttachments MUST be refused by MJInboxMessageEntityServer
+      const newDraft = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEntity>(
+        BaseEntity,
+        'MJ: Inbox Messages',
+        msgInfo,
+      ) as MJInboxMessageEntityServer;
+      expect(newDraft).toBeInstanceOf(MJInboxMessageEntityServer);
+      newDraft.ContextCurrentUser = alice;
+      newDraft.ID = 'msg-draft-create-f8';
+      newDraft.AccountID = ACCOUNT_ID;
+      newDraft.ThreadID = 'thr-f8';
+      newDraft.OwnerUserID = USER_ALICE_ID;
+      newDraft.ProviderMessageID = 'draft-f8-1';
+      newDraft.Direction = 'Outbound';
+      newDraft.IsDraft = true;
+      newDraft.OutboxState = 'None';
+      newDraft.AuthoredBy = 'Human';
+      newDraft.MetadataJSON = JSON.stringify({ outboundAttachments: plantedAttachment });
+
+      const createVal = newDraft.Validate();
+      expect(createVal.Success).toBe(false);
+      expect(createVal.Errors.some((e) => e.Message.includes('outboundAttachments'))).toBe(true);
+      expect(await newDraft.Save()).toBe(false);
+
+      // 1b. Direct update on an editable draft adding/changing MetadataJSON.outboundAttachments MUST be refused
+      const existingDraft = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEntity>(
+        BaseEntity,
+        'MJ: Inbox Messages',
+        msgInfo,
+      ) as MJInboxMessageEntityServer;
+      existingDraft.ContextCurrentUser = alice;
+      existingDraft.SetMany(
+        {
+          ID: 'msg-draft-update-f8',
+          AccountID: ACCOUNT_ID,
+          ThreadID: 'thr-f8',
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'draft-f8-2',
+          Direction: 'Outbound',
+          IsDraft: true,
+          OutboxState: 'None',
+          AuthoredBy: 'Human',
+          Subject: 'Draft',
+          BodyPlainText: 'Hello',
+          MetadataJSON: JSON.stringify({}),
+        },
+        false,
+        true,
+      );
+      Object.defineProperty(existingDraft, 'IsSaved', { get: () => true, configurable: true });
+      existingDraft.MetadataJSON = JSON.stringify({ outboundAttachments: plantedAttachment });
+
+      const updateVal = existingDraft.Validate();
+      expect(updateVal.Success).toBe(false);
+      expect(updateVal.Errors.some((e) => e.Message.includes('outboundAttachments'))).toBe(true);
+      expect(await existingDraft.Save()).toBe(false);
+
+      // 2. Approval binding digest + Request preview bind canonical attachments (name, type, size, SHA-256)
+      const originalBytes = Buffer.from('Approved contract v1');
+      const tamperedBytes = Buffer.from('Tampered contract v2');
+      const attV1 = [
+        {
+          ID: 'att-1',
+          FileName: 'contract.pdf',
+          ContentType: 'application/pdf',
+          SizeBytes: originalBytes.byteLength,
+          ContentBase64: originalBytes.toString('base64'),
+        },
+      ];
+      const attV2 = [
+        {
+          ID: 'att-1',
+          FileName: 'contract.pdf',
+          ContentType: 'application/pdf',
+          SizeBytes: tamperedBytes.byteLength,
+          ContentBase64: tamperedBytes.toString('base64'),
+        },
+      ];
+      const extRecipients = [{ Name: 'Client', Address: 'client@outside.io', Role: 'To' as const, IsExternal: true }];
+      const digestV1 = ComputeApprovalBindingDigest('msg-bind-1', extRecipients, 'Subj', 'Body', TEST_SECRET, {
+        MessageKind: 'Original',
+        Attachments: attV1,
+      });
+      const digestV2 = ComputeApprovalBindingDigest('msg-bind-1', extRecipients, 'Subj', 'Body', TEST_SECRET, {
+        MessageKind: 'Original',
+        Attachments: attV2,
+      });
+      const digestNone = ComputeApprovalBindingDigest('msg-bind-1', extRecipients, 'Subj', 'Body', TEST_SECRET, {
+        MessageKind: 'Original',
+        Attachments: [],
+      });
+      expect(digestV1).not.toBe(digestV2);
+      expect(digestV1).not.toBe(digestNone);
+
+      const withGetAll = <T extends FakeRecord>(row: T): T => ({
+        ...row,
+        GetAll: () => {
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(row)) {
+            if (typeof v !== 'function') out[k] = v;
+          }
+          return out;
+        },
+      });
+
+      const f8ChannelId = 'ch-f8-local';
+      // End-to-end agent approval request includes Attachments preview and fails closed if attachment changes before approval dispatch
+      const tables: Record<string, FakeRecord[]> = {
+        'MJ: Inbox Channel Types': [
+          withGetAll({
+            ID: f8ChannelId,
+            Name: 'Local Fixture',
+            DisplayName: 'Local Mail',
+            DriverClass: 'LocalJsonMultiSource',
+            Category: 'First Party',
+            AuthMode: 'Local Fixture',
+            CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+            IsActive: true,
+            Save: async () => true,
+          }),
+        ],
+        'MJ: Inbox Accounts': [
+          withGetAll({
+            ID: ACCOUNT_ID,
+            OwnerUserID: USER_ALICE_ID,
+            ChannelTypeID: f8ChannelId,
+            AccountScope: 'Personal',
+            DisplayLabel: 'Alice Mock',
+            AddressOrHandle: 'alice@example.org',
+            ExternalAccountID: 'alice-mock',
+            ProviderConfigJSON: JSON.stringify({ DirectoryPath: tmpDir }),
+            HealthStatus: 'Healthy',
+            IsActive: true,
+            Save: async () => true,
+          }),
+        ],
+        'MJ: Inbox Governance Policies': [
+          withGetAll(
+            makePolicy({
+              ID: 'gov-f8',
+              ScopeLevel: 'Organization',
+              AllowExternalAutoSend: false,
+              RequireApprovalForExternal: true,
+              ConfigJSON: JSON.stringify({ InternalDomains: ['example.org'] }),
+            }) as unknown as FakeRecord,
+          ),
+        ],
+        'MJ: Inbox Threads': [],
+        'MJ: Inbox Messages': [],
+        'MJ: AI Agent Requests': [],
+        'MJ: AI Agent Runs': [withGetAll({ ID: 'agent-run-f8', AgentID: 'agent-f8', Save: async () => true })],
+      };
+
+      const provider = createStrictInMemoryProvider({ tables });
+      const svc = new InboxService({ HmacSecret: TEST_SECRET });
+      const sendRes = await svc.SendOrReply(provider, alice, {
+        AccountID: ACCOUNT_ID,
+        MessageKind: 'Original',
+        Recipients: extRecipients,
+        Subject: 'External Contract',
+        BodyPlainText: 'Please review the attached contract.',
+        Attachments: attV1,
+        InitiatedByAgent: true,
+        TrustedAgentID: 'agent-f8',
+        TrustedAgentRunID: 'agent-run-f8',
+      });
+      expect(sendRes.OutboxState).toBe('Pending Approval');
+      expect(sendRes.ApprovalRequestID).toBeTruthy();
+
+      const approvalRow = tables['MJ: AI Agent Requests'].find((r) => r.ID === sendRes.ApprovalRequestID)!;
+      const rawReq = String(approvalRow.Request ?? '');
+      const tagIdx = rawReq.lastIndexOf(' [approval-binding:');
+      const parsedPreview = JSON.parse(rawReq.slice(0, tagIdx)) as {
+        Attachments: Array<{ FileName: string; ContentType: string; SizeBytes: number; Sha256: string }>;
+      };
+      expect(parsedPreview.Attachments).toHaveLength(1);
+      expect(parsedPreview.Attachments[0]).toMatchObject({
+        FileName: 'contract.pdf',
+        ContentType: 'application/pdf',
+        SizeBytes: originalBytes.byteLength,
+      });
+      expect(parsedPreview.Attachments[0]!.Sha256).toHaveLength(64);
+
+      // Approve the request, then simulate tampered attachment bytes on the persisted row -> dispatch MUST fail HMAC binding!
+      approvalRow.Status = 'Approved';
+      approvalRow.ResponseByUserID = USER_ALICE_ID;
+      const pendingMsg = tables['MJ: Inbox Messages'].find((m) => m.ID === sendRes.MessageID)!;
+      const meta = JSON.parse(String(pendingMsg.MetadataJSON ?? '{}')) as Record<string, unknown>;
+      meta['outboundAttachments'] = attV2;
+      pendingMsg.MetadataJSON = JSON.stringify(meta);
+
+      const processRes = await svc.ProcessApprovedSendRequests(provider, alice);
+      expect(processRes.SentCount).toBe(0);
+      expect(processRes.CancelledCount).toBe(1);
+      expect(processRes.Errors.join(' ')).toContain('HMAC mismatch');
+      expect(pendingMsg.OutboxState).toBe('Cancelled');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('Cycle 2 F-10: GetThread suppresses MatchedText and TextQuoteAnchorJSON whenever caller is denied BodyPlainText or TextQuoteAnchorJSON', async () => {
+    const secretExcerpt = 'TopSecretBoardResolutionClause';
+    const fullBody = `Confidential note referencing ${secretExcerpt} for review.`;
+    const startOffset = fullBody.indexOf(secretExcerpt);
+    const anchor = CreateTextQuoteAnchor(fullBody, startOffset, startOffset + secretExcerpt.length, TEST_SECRET);
+
+    const threadId = 'thr-f10-1';
+    const msgId = 'msg-f10-1';
+    const linkId = 'lnk-f10-1';
+    const alice = makeUser(USER_ALICE_ID, [], { Email: 'alice@example.org' });
+
+    const withGetAll = <T extends FakeRecord>(row: T): T => ({
+      ...row,
+      GetAll: () => {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(row)) {
+          if (typeof v !== 'function') out[k] = v;
+        }
+        return out;
+      },
+    });
+
+    const buildProviderWithDeniedFields = (opts: {
+      denyBodyPlainText: boolean;
+      denyTextQuoteAnchor: boolean;
+    }) => {
+      const tables: Record<string, FakeRecord[]> = {
+        'MJ: Inbox Accounts': [
+          withGetAll({
+            ID: ACCOUNT_ID,
+            OwnerUserID: USER_ALICE_ID,
+            ChannelTypeID: 'ch-f10-local',
+            AccountScope: 'Personal',
+            DisplayLabel: 'Alice Mail',
+            AddressOrHandle: 'alice@example.org',
+            IsActive: true,
+            Save: async () => true,
+          }),
+        ],
+        'MJ: Inbox Threads': [
+          withGetAll({
+            ID: threadId,
+            AccountID: ACCOUNT_ID,
+            OwnerUserID: USER_ALICE_ID,
+            ProviderThreadID: 'pt-f10',
+            Subject: 'Board Review',
+            Snippet: 'Board review summary',
+            LastMessageAt: new Date('2026-12-25T10:00:00.000Z'),
+            MessageCount: 1,
+            IsRead: false,
+            IsStarred: false,
+            NeedsReply: false,
+            IsExternalAudience: false,
+            Status: 'Open',
+            DeletionState: 'Active',
+            Save: async () => true,
+          }),
+        ],
+        'MJ: Inbox Messages': [
+          withGetAll({
+            ID: msgId,
+            ThreadID: threadId,
+            AccountID: ACCOUNT_ID,
+            OwnerUserID: USER_ALICE_ID,
+            ProviderMessageID: 'pm-f10',
+            Direction: 'Inbound',
+            MessageKind: 'Original',
+            SenderName: 'Counsel',
+            SenderAddress: 'counsel@example.org',
+            RecipientsJSON: JSON.stringify([{ Name: 'Alice', Address: 'alice@example.org', Role: 'To', IsExternal: false }]),
+            Subject: 'Board Review',
+            BodyPlainText: fullBody,
+            ReceivedAt: new Date('2026-12-25T10:00:00.000Z'),
+            IsRead: false,
+            IsDraft: false,
+            OutboxState: 'None',
+            Save: async () => true,
+          }),
+        ],
+        'MJ: Inbox Entity Links': [
+          withGetAll({
+            ID: linkId,
+            ThreadID: threadId,
+            MessageID: msgId,
+            ResolvedForUserID: USER_ALICE_ID,
+            TargetEntityID: ENTITY_MEMBERS_ID,
+            TargetRecordID: 'rec-board-1',
+            TargetDisplayName: 'Board Matter',
+            LinkKind: 'Private Link',
+            TextQuoteAnchorJSON: JSON.stringify(anchor),
+            Confidence: 0.99,
+            State: 'Confirmed',
+            Save: async () => true,
+          }),
+        ],
+        'MJ: Inbox Governance Policies': [],
+        'MJ: Tagged Items': [],
+        Members: [withGetAll({ ID: 'rec-board-1', Name: 'Board Matter', Save: async () => true })],
+      };
+
+      const msgDenied = opts.denyBodyPlainText ? new Set(['bodyplaintext']) : new Set<string>();
+      const linkDenied = opts.denyTextQuoteAnchor ? new Set(['textquoteanchorjson']) : new Set<string>();
+
+      return createStrictInMemoryProvider({
+        tables,
+        entities: [
+          {
+            ID: ENTITY_MEMBERS_ID,
+            Name: 'Members',
+            FirstPrimaryKey: { Name: 'ID' },
+            PrimaryKeys: [{ Name: 'ID' }],
+            NameField: { Name: 'Name' },
+            Fields: [{ Name: 'ID' }, { Name: 'Name', IsNameField: true }],
+            CheckPermissions: () => true,
+          },
+          {
+            ID: 'ent-inbox-msgs-f10',
+            Name: 'MJ: Inbox Messages',
+            FirstPrimaryKey: { Name: 'ID' },
+            PrimaryKeys: [{ Name: 'ID' }],
+            FieldLevelSecurityApplies: opts.denyBodyPlainText,
+            GetDeniedReadFields: () => msgDenied,
+            Fields: [
+              { Name: 'ID' },
+              { Name: 'ThreadID' },
+              { Name: 'Subject' },
+              { Name: 'BodyPlainText' },
+              { Name: 'SenderName' },
+              { Name: 'SenderAddress' },
+              { Name: 'RecipientsJSON' },
+              { Name: 'Direction' },
+              { Name: 'MessageKind' },
+              { Name: 'IsDraft' },
+              { Name: 'OutboxState' },
+            ],
+            CheckPermissions: () => true,
+          },
+          {
+            ID: 'ent-inbox-links-f10',
+            Name: 'MJ: Inbox Entity Links',
+            FirstPrimaryKey: { Name: 'ID' },
+            PrimaryKeys: [{ Name: 'ID' }],
+            FieldLevelSecurityApplies: opts.denyTextQuoteAnchor,
+            GetDeniedReadFields: () => linkDenied,
+            Fields: [
+              { Name: 'ID' },
+              { Name: 'ThreadID' },
+              { Name: 'MessageID' },
+              { Name: 'TargetEntityID' },
+              { Name: 'TargetRecordID' },
+              { Name: 'TargetDisplayName' },
+              { Name: 'LinkKind' },
+              { Name: 'TextQuoteAnchorJSON' },
+              { Name: 'Confidence' },
+              { Name: 'State' },
+            ],
+            CheckPermissions: () => true,
+          },
+        ],
+      });
+    };
+
+    // Case A: Caller denied BodyPlainText on MJ: Inbox Messages -> NO body excerpt in LinksJSON or ReanchoredLinksJSON
+    const providerNoBody = buildProviderWithDeniedFields({
+      denyBodyPlainText: true,
+      denyTextQuoteAnchor: false,
+    });
+    const resNoBody = await new InboxGetThreadServerOperation().ExecuteServer(
+      { ThreadID: threadId },
+      { provider: providerNoBody, user: alice },
+    );
+    expect(resNoBody.Success).toBe(true);
+    expect(resNoBody.Output?.LinksJSON ?? '').not.toContain(secretExcerpt);
+    expect(resNoBody.Output?.ReanchoredLinksJSON ?? '').not.toContain(secretExcerpt);
+    const reanchoredNoBody = JSON.parse(resNoBody.Output!.ReanchoredLinksJSON!) as Array<{
+      MatchedText: string | null;
+      Anchor: unknown;
+    }>;
+    expect(reanchoredNoBody).toHaveLength(1);
+    expect(reanchoredNoBody[0]!.MatchedText).toBeNull();
+    expect(reanchoredNoBody[0]!.Anchor).toBeNull();
+
+    // Case B: Caller allowed BodyPlainText but denied TextQuoteAnchorJSON on MJ: Inbox Entity Links -> NO body excerpt in LinksJSON or ReanchoredLinksJSON
+    const providerNoAnchor = buildProviderWithDeniedFields({
+      denyBodyPlainText: false,
+      denyTextQuoteAnchor: true,
+    });
+    const resNoAnchor = await new InboxGetThreadServerOperation().ExecuteServer(
+      { ThreadID: threadId },
+      { provider: providerNoAnchor, user: alice },
+    );
+    expect(resNoAnchor.Success).toBe(true);
+    expect(resNoAnchor.Output?.LinksJSON ?? '').not.toContain(secretExcerpt);
+    expect(resNoAnchor.Output?.ReanchoredLinksJSON ?? '').not.toContain(secretExcerpt);
+    const reanchoredNoAnchor = JSON.parse(resNoAnchor.Output!.ReanchoredLinksJSON!) as Array<{
+      MatchedText: string | null;
+      Anchor: unknown;
+    }>;
+    expect(reanchoredNoAnchor).toHaveLength(1);
+    expect(reanchoredNoAnchor[0]!.MatchedText).toBeNull();
+    expect(reanchoredNoAnchor[0]!.Anchor).toBeNull();
   });
 });

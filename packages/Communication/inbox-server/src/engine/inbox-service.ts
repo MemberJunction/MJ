@@ -1,4 +1,4 @@
-import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EscapeSQLString, GroupByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
   BaseEntity,
@@ -327,6 +327,14 @@ export interface ApprovalReplySourcePreview {
   BodyPreview: string;
 }
 
+/** Canonical attachment descriptor bound into an `InboxSendApproval` HMAC digest and preview. */
+export interface CanonicalApprovalAttachment {
+  FileName: string;
+  ContentType: string;
+  SizeBytes: number;
+  Sha256: string;
+}
+
 /** Optional dispatch-control fields bound into an `InboxSendApproval` HMAC digest. */
 export interface ApprovalBindingDispatchOptions {
   MessageKind?: MJInboxMessageEntity['MessageKind'] | null;
@@ -334,6 +342,53 @@ export interface ApprovalBindingDispatchOptions {
   CalendarResponse?: InboxCalendarRsvpResponse | null;
   ThreadProviderID?: string | null;
   ReplySource?: BoundReplySource | null;
+  Attachments?: ReadonlyArray<InboxOutboundAttachment | CanonicalApprovalAttachment> | null;
+}
+
+/**
+ * Normalize outbound attachments into a deterministic, content-hashed list
+ * `(FileName, ContentType, SizeBytes, Sha256)` for approval previews and HMAC binding.
+ */
+export function NormalizeApprovalAttachments(
+  attachments: ReadonlyArray<InboxOutboundAttachment | CanonicalApprovalAttachment> | null | undefined,
+): CanonicalApprovalAttachment[] {
+  if (!attachments || attachments.length === 0) {
+    return [];
+  }
+  const normalized: CanonicalApprovalAttachment[] = [];
+  for (const att of attachments) {
+    const fileName = typeof att.FileName === 'string' ? att.FileName.trim() : '';
+    if (!fileName) continue;
+    const contentType =
+      (typeof att.ContentType === 'string' ? att.ContentType.trim() : '') ||
+      'application/octet-stream';
+    let sizeBytes: number;
+    let sha256: string;
+    if ('ContentBase64' in att && typeof att.ContentBase64 === 'string') {
+      const buf = Buffer.from(att.ContentBase64.trim(), 'base64');
+      sizeBytes = buf.byteLength;
+      sha256 = createHash('sha256').update(buf).digest('hex');
+    } else if ('Sha256' in att && typeof att.Sha256 === 'string') {
+      sizeBytes =
+        typeof att.SizeBytes === 'number' && Number.isFinite(att.SizeBytes) ? att.SizeBytes : 0;
+      sha256 = att.Sha256.trim().toLowerCase();
+    } else {
+      continue;
+    }
+    normalized.push({
+      FileName: fileName,
+      ContentType: contentType.toLowerCase(),
+      SizeBytes: sizeBytes,
+      Sha256: sha256,
+    });
+  }
+  normalized.sort((a, b) => {
+    if (a.FileName !== b.FileName) return a.FileName.localeCompare(b.FileName);
+    if (a.ContentType !== b.ContentType) return a.ContentType.localeCompare(b.ContentType);
+    if (a.SizeBytes !== b.SizeBytes) return a.SizeBytes - b.SizeBytes;
+    return a.Sha256.localeCompare(b.Sha256);
+  });
+  return normalized;
 }
 
 /**
@@ -440,11 +495,11 @@ function normalizeApprovalCalendarResponse(
 
 /**
  * Compute a keyed HMAC-SHA-256 binding digest over the exact message content, dispatch
- * controls, and bound reply/forward source being approved:
+ * controls, bound reply/forward source, and canonical attachments being approved:
  * `(messageId, canonicalRecipients, subject, body, messageKind, composeTarget,
- * calendarResponse, threadProviderId, replySource)`. Used to bind `MJ: AI Agent Requests`
- * approvals to immutable message content, conversation target, and reply/forward source
- * (N-6 / Cycle 3 F-1 / Cycle 4 F-1 / Cycle 5 F-1 / Cycle 6 F-1).
+ * calendarResponse, threadProviderId, replySource, attachments)`. Used to bind
+ * `MJ: AI Agent Requests` approvals to immutable message content, conversation target,
+ * reply/forward source, and outbound attachment payloads.
  */
 export function ComputeApprovalBindingDigest(
   messageId: string,
@@ -463,8 +518,9 @@ export function ComputeApprovalBindingDigest(
   const normalizedRsvp = normalizeApprovalCalendarResponse(options?.CalendarResponse);
   const normalizedThreadProviderId = NormalizeThreadProviderTarget(options?.ThreadProviderID);
   const normalizedReplySource = NormalizeBoundReplySource(options?.ReplySource);
+  const normalizedAttachments = NormalizeApprovalAttachments(options?.Attachments);
   const payload = JSON.stringify({
-    v: 4,
+    v: 5,
     messageId: messageId.trim().toLowerCase(),
     recipients: canonicalRecipients,
     subject: NormalizeCanonicalText(subject),
@@ -474,6 +530,7 @@ export function ComputeApprovalBindingDigest(
     calendarResponse: normalizedRsvp,
     threadProviderId: normalizedThreadProviderId,
     replySource: normalizedReplySource,
+    attachments: normalizedAttachments,
   });
   return createHmac('sha256', secret).update(payload, 'utf8').digest('hex');
 }
@@ -1168,19 +1225,28 @@ export class InboxService {
       : new Set<string>();
     const canReadBody = canReadMessages && !deniedMsgFields.has('bodyplaintext');
 
+    const canReadLinks = this.canReadEntity(provider, user, 'MJ: Inbox Entity Links');
+    const deniedLinkFields = canReadLinks
+      ? this.getDeniedReadFields(provider, user, 'MJ: Inbox Entity Links')
+      : new Set<string>();
+    const canReadLinkAnchor = canReadLinks && !deniedLinkFields.has('textquoteanchorjson');
+    const canExposeAnchorQuote = canReadBody && canReadLinkAnchor;
+
     const rv = RunView.FromMetadataProvider(provider);
     const [rawMessages, linkRes, tags, resolvedPolicy, account] = await Promise.all([
       canReadMessages
         ? this.loadThreadMessages(provider, user, rawThread.ID, IsSharedGrant)
         : Promise.resolve([] as MJInboxMessageEntity[]),
-      rv.RunView<MJInboxEntityLinkEntity>(
-        {
-          EntityName: 'MJ: Inbox Entity Links',
-          ExtraFilter: `ThreadID = '${EscapeSQLString(rawThread.ID)}'`,
-          ResultType: 'entity_object',
-        },
-        user,
-      ),
+      canReadLinks
+        ? rv.RunView<MJInboxEntityLinkEntity>(
+            {
+              EntityName: 'MJ: Inbox Entity Links',
+              ExtraFilter: `ThreadID = '${EscapeSQLString(rawThread.ID)}'`,
+              ResultType: 'entity_object',
+            },
+            user,
+          )
+        : Promise.resolve({ Success: true, Results: [] as MJInboxEntityLinkEntity[] }),
       this.loadTagsForThread(provider, user, rawThread.ID),
       LoadAndResolveEffectiveInboxPolicy(provider, user),
       this.loadAccount(provider, user, rawThread.AccountID),
@@ -1205,8 +1271,11 @@ export class InboxService {
 
     const reanchoredLinks = accessibleLinks.map((link): ReanchoredInboxLink => {
       let anchorResult: ReanchorResult | null = null;
-      const parsedAnchor = link.TextQuoteAnchorJSON ? parseTextQuoteAnchor(link.TextQuoteAnchorJSON) : null;
-      if (canReadBody && parsedAnchor && link.MessageID) {
+      const parsedAnchor =
+        canExposeAnchorQuote && link.TextQuoteAnchorJSON
+          ? parseTextQuoteAnchor(link.TextQuoteAnchorJSON)
+          : null;
+      if (canExposeAnchorQuote && parsedAnchor && link.MessageID) {
         const msg = rawMessagesById.get(link.MessageID.toLowerCase());
         if (msg?.BodyPlainText) {
           anchorResult = ReanchorTextQuote(parsedAnchor, msg.BodyPlainText, this.hmacSecret);
@@ -1220,10 +1289,18 @@ export class InboxService {
         LinkKind: link.LinkKind,
         State: link.State,
         Confidence: link.Confidence,
-        MatchedText: parsedAnchor?.Exact ?? null,
+        MatchedText: canExposeAnchorQuote ? (parsedAnchor?.Exact ?? null) : null,
         Anchor: anchorResult,
       };
     });
+
+    const links = canExposeAnchorQuote
+      ? accessibleLinks
+      : await Promise.all(
+          accessibleLinks.map((link) =>
+            this.redactEntityLinkAnchorForCaller(provider, user, link, canReadLinkAnchor),
+          ),
+        );
 
     const canonicalReply = BuildCanonicalReplyAudience(
       rawMessages,
@@ -1253,7 +1330,7 @@ export class InboxService {
     return {
       Thread: thread,
       Messages: messages,
-      Links: accessibleLinks,
+      Links: links,
       ReanchoredLinks: reanchoredLinks,
       Tags: tags,
       AudienceHash: audienceHash,
@@ -2096,7 +2173,7 @@ export class InboxService {
             FileName: att.FileName,
             ContentType: att.ContentType,
             SizeBytes: att.SizeBytes,
-            ScanStatus: 'Clean',
+            ScanStatus: 'Not Scanned',
           })),
         );
       }
@@ -4579,7 +4656,17 @@ export class InboxService {
     }
     const composeTarget = parseComposeTargetFromMetadata(msg.MetadataJSON);
     const calendarResponse = parseCalendarResponseFromMetadata(msg.MetadataJSON);
-    const pendingAttachments = parseOutboundAttachmentsFromMetadata(msg.MetadataJSON);
+    const parsedAttachments = parseOutboundAttachmentsStrict(msg.MetadataJSON);
+    if (parsedAttachments.Valid === false) {
+      const reason = `Dispatch blocked: stored outboundAttachments metadata is malformed (${parsedAttachments.ErrorMessage}).`;
+      await this.cancelLoadedMessage(msg, reason);
+      return {
+        Dispatched: false,
+        OutboxState: 'Cancelled',
+        ErrorMessage: reason,
+      };
+    }
+    const pendingAttachments = parsedAttachments.Attachments;
     const driver = this.ChannelRegistry.ResolveDriver(channelType);
     const channelCtx = this.buildChannelContext(
       provider,
@@ -4886,6 +4973,17 @@ export class InboxService {
         }
       : null;
 
+    const parsedAttachments = parseOutboundAttachmentsStrict(msg.MetadataJSON);
+    if (parsedAttachments.Valid === false) {
+      return {
+        Success: false,
+        ThreadID: activeThread.ID,
+        OutboxState: 'None',
+        AudienceHash: audienceHash,
+        ErrorMessage: `Stored outboundAttachments metadata is malformed (${parsedAttachments.ErrorMessage}).`,
+      };
+    }
+
     const approvalResult = await this.createApprovalRequest(
       provider,
       user,
@@ -4902,6 +5000,7 @@ export class InboxService {
         CalendarResponse: parseCalendarResponseFromMetadata(msg.MetadataJSON),
         ThreadProviderID: activeThread.ProviderThreadID,
         ReplySource: boundReplySource,
+        Attachments: parsedAttachments.Attachments,
       },
       replySourcePreview,
     );
@@ -5799,6 +5898,29 @@ export class InboxService {
     return scoped;
   }
 
+  private async redactEntityLinkAnchorForCaller(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    link: MJInboxEntityLinkEntity,
+    canReadLinkAnchor: boolean,
+  ): Promise<MJInboxEntityLinkEntity> {
+    const entityInfo = provider.EntityByName('MJ: Inbox Entity Links');
+    // fls-guard: immediately projected for the caller via ProjectEntityValuesForUser below and anchor stripped
+    const raw = link.GetAll();
+    const projected = entityInfo
+      ? (ProjectEntityValuesForUser(provider, entityInfo, raw, user) ?? { ...raw })
+      : { ...raw };
+    const sanitized: Record<string, unknown> = { ...projected };
+    if (canReadLinkAnchor) {
+      sanitized['TextQuoteAnchorJSON'] = null;
+    } else {
+      delete sanitized['TextQuoteAnchorJSON'];
+    }
+    const scoped = await provider.GetEntityObject<MJInboxEntityLinkEntity>('MJ: Inbox Entity Links', user);
+    await scoped.LoadFromData(sanitized);
+    return scoped;
+  }
+
   /**
    * Return a sanitized copy of a non-owner `Org Shared` account for `ListChannels`
    * so grantees never see credential pointers, sync cursors, policy JSON, or raw errors (F-2).
@@ -6132,6 +6254,13 @@ export class InboxService {
     if (boundSourceCheck.Valid === false) {
       return { Valid: false, Reason: boundSourceCheck.Reason };
     }
+    const boundAttachments = parseOutboundAttachmentsStrict(msg.MetadataJSON);
+    if (boundAttachments.Valid === false) {
+      return {
+        Valid: false,
+        Reason: `Stored outboundAttachments metadata is malformed (${boundAttachments.ErrorMessage}).`,
+      };
+    }
     const expectedDigest = ComputeApprovalBindingDigest(
       msg.ID,
       parseRecipientsStrict(msg.RecipientsJSON),
@@ -6144,6 +6273,7 @@ export class InboxService {
         CalendarResponse: parseCalendarResponseFromMetadata(msg.MetadataJSON),
         ThreadProviderID: liveThreadProviderId,
         ReplySource: boundSourceCheck.BoundSource,
+        Attachments: boundAttachments.Attachments,
       },
     );
     if (!constantTimeDigestEquals(tagMatch[1], expectedDigest)) {
@@ -6518,6 +6648,7 @@ export class InboxService {
     const normalizedCalendarResponse = normalizeApprovalCalendarResponse(dispatchOptions?.CalendarResponse);
     const normalizedThreadProviderId = NormalizeThreadProviderTarget(dispatchOptions?.ThreadProviderID);
     const normalizedReplySource = NormalizeBoundReplySource(dispatchOptions?.ReplySource);
+    const normalizedAttachments = NormalizeApprovalAttachments(dispatchOptions?.Attachments);
     const bindingDigest = ComputeApprovalBindingDigest(
       messageId,
       recipients,
@@ -6530,6 +6661,7 @@ export class InboxService {
         CalendarResponse: normalizedCalendarResponse,
         ThreadProviderID: normalizedThreadProviderId,
         ReplySource: normalizedReplySource,
+        Attachments: normalizedAttachments,
       },
     );
     const req = await provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', user);
@@ -6548,6 +6680,7 @@ export class InboxService {
         ThreadProviderID: normalizedThreadProviderId,
         ComposeTarget: normalizedComposeTarget,
         CalendarResponse: normalizedCalendarResponse,
+        Attachments: normalizedAttachments,
         ReplySource: normalizedReplySource
           ? {
               MessageID: normalizedReplySource.MessageID,
@@ -7191,13 +7324,22 @@ export function ValidateAndNormalizeAttachments(
   return { Ok: true, Attachments: normalized };
 }
 
-function parseOutboundAttachmentsFromMetadata(metadataJson: string | null | undefined): InboxOutboundAttachment[] {
+function parseOutboundAttachmentsStrict(
+  metadataJson: string | null | undefined,
+): { Valid: true; Attachments: InboxOutboundAttachment[] } | { Valid: false; ErrorMessage: string } {
   const obj = parseJsonObject(metadataJson);
-  if (!Array.isArray(obj.outboundAttachments)) {
-    return [];
+  if (
+    !Object.prototype.hasOwnProperty.call(obj, 'outboundAttachments') ||
+    obj.outboundAttachments === undefined ||
+    obj.outboundAttachments === null
+  ) {
+    return { Valid: true, Attachments: [] };
   }
   const validated = ValidateAndNormalizeAttachments(obj.outboundAttachments);
-  return validated.Ok ? validated.Attachments : [];
+  if (validated.Ok === false) {
+    return { Valid: false, ErrorMessage: validated.ErrorMessage };
+  }
+  return { Valid: true, Attachments: validated.Attachments };
 }
 
 function stripOutboundAttachmentsFromMetadata(metadataJson: string | null | undefined): string {

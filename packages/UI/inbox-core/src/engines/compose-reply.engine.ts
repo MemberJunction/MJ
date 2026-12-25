@@ -161,8 +161,15 @@ export function CreateThreadReplyDraft(
   thread: InboxThreadModel,
   mode: 'reply' | 'replyAll' | 'forward',
   currentUserAddress?: string | null,
+  accountAddress?: string | null,
 ): InboxComposerDraftState {
-  const selfLower = (currentUserAddress ?? '').trim().toLowerCase();
+  const selfAddresses = new Set<string>();
+  for (const addr of [currentUserAddress, accountAddress]) {
+    const norm = (addr ?? '').trim().toLowerCase();
+    if (norm) {
+      selfAddresses.add(norm);
+    }
+  }
   let toList: InboxParticipantModel[] = [];
   let ccList: InboxParticipantModel[] = [];
 
@@ -172,13 +179,17 @@ export function CreateThreadReplyDraft(
   const latestInbound = [...nonDraftMessages].reverse().find((m) => m.Direction === 'Inbound');
   const latestAny = nonDraftMessages[nonDraftMessages.length - 1] ?? thread.Messages[thread.Messages.length - 1];
   const anchorMsg = latestInbound ?? latestAny;
+  const isOutboundOnly = Boolean(anchorMsg && anchorMsg.Direction === 'Outbound');
+  if (isOutboundOnly && anchorMsg?.SenderAddress.trim()) {
+    selfAddresses.add(anchorMsg.SenderAddress.trim().toLowerCase());
+  }
 
   if (mode === 'reply' || mode === 'replyAll') {
     const unique = new Map<string, InboxParticipantModel>();
     const add = (p: InboxParticipantModel, role: 'To' | 'CC') => {
       const addr = p.Address.trim();
       const key = addr.toLowerCase();
-      if (!addr || key === selfLower || unique.has(key)) return;
+      if (!addr || selfAddresses.has(key) || unique.has(key)) return;
       unique.set(key, {
         Name: p.Name.trim() || addr,
         Address: addr,
@@ -197,7 +208,7 @@ export function CreateThreadReplyDraft(
         },
         'To',
       );
-    } else if (thread.SenderAddress.trim()) {
+    } else if (!anchorMsg && thread.SenderAddress.trim()) {
       add(
         {
           Name: thread.SenderName,
@@ -212,19 +223,46 @@ export function CreateThreadReplyDraft(
     if (mode === 'replyAll' || unique.size === 0) {
       const sourceRecipients = anchorMsg?.Recipients ?? [];
       for (const rec of sourceRecipients) {
-        add(rec, rec.Role === 'CC' ? 'CC' : unique.size === 0 ? 'To' : 'CC');
+        const nextRole: 'To' | 'CC' = isOutboundOnly
+          ? rec.Role === 'CC'
+            ? 'CC'
+            : 'To'
+          : rec.Role === 'CC'
+            ? 'CC'
+            : unique.size === 0
+              ? 'To'
+              : 'CC';
+        add(rec, nextRole);
       }
-      for (const participant of thread.Participants) {
-        add(participant, participant.Role === 'CC' ? 'CC' : unique.size === 0 ? 'To' : 'CC');
+      if (mode === 'replyAll' || unique.size === 0) {
+        for (const participant of thread.Participants) {
+          const nextRole: 'To' | 'CC' = isOutboundOnly
+            ? participant.Role === 'CC'
+              ? 'CC'
+              : unique.size === 0
+                ? 'To'
+                : 'CC'
+            : participant.Role === 'CC'
+              ? 'CC'
+              : unique.size === 0
+                ? 'To'
+                : 'CC';
+          add(participant, nextRole);
+        }
       }
     }
 
     for (const participant of unique.values()) {
-      if (participant.Role === 'CC' && mode === 'replyAll') {
+      if (participant.Role === 'CC' && (mode === 'replyAll' || isOutboundOnly)) {
         ccList.push(participant);
       } else {
         toList.push({ ...participant, Role: 'To' });
       }
+    }
+    if (toList.length === 0 && ccList.length > 0) {
+      const [firstCc, ...restCc] = ccList;
+      toList = [{ ...firstCc!, Role: 'To' }];
+      ccList = restCc;
     }
   }
 

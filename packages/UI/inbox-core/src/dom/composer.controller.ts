@@ -43,6 +43,7 @@ export interface InboxComposerControllerOptions {
   Thread: InboxThreadModel | null;
   Governance: InboxEffectiveGovernanceState;
   CurrentUserAddress?: string | null;
+  AccountAddress?: string | null;
   InitialMode?: 'reply' | 'replyAll' | 'forward';
   OnBeforeReplySend?: (args: BeforeReplySendEventArgs) => void;
   OnAfterReplySend?: (args: AfterReplySendEventArgs) => void;
@@ -79,6 +80,8 @@ export class MJInboxComposerController {
   public Update(next: Partial<InboxComposerControllerOptions>): void {
     const prevThread = this.options.Thread;
     const prevGov = this.options.Governance;
+    const prevUserAddress = this.options.CurrentUserAddress ?? null;
+    const prevAccountAddress = this.options.AccountAddress ?? null;
     this.options = { ...this.options, ...next };
     const nextThread = next.Thread !== undefined ? next.Thread : this.options.Thread;
     const nextId = nextThread?.ID ?? null;
@@ -94,19 +97,26 @@ export class MJInboxComposerController {
       return;
     }
 
-    // Same thread updated (e.g. Starred, Read, Hydrated, Governance updated):
+    // Same thread updated (e.g. Starred, Read, Hydrated, Governance or AccountAddress updated):
     // NEVER discard the user's in-progress reply draft!
     if (nextThread && this.draft) {
+      const selfAddressesChanged =
+        (this.options.CurrentUserAddress ?? null) !== prevUserAddress ||
+        (this.options.AccountAddress ?? null) !== prevAccountAddress;
       const hydratedRecipients =
-        this.draft.To.length === 0 &&
-        this.draft.CC.length === 0 &&
-        this.draft.Mode !== 'forward' &&
-        !this.draft.BodyPlainText.trim();
+        (this.draft.To.length === 0 &&
+          this.draft.CC.length === 0 &&
+          this.draft.Mode !== 'forward' &&
+          !this.draft.BodyPlainText.trim()) ||
+        (selfAddressesChanged &&
+          this.draft.Mode !== 'forward' &&
+          !this.draft.BodyPlainText.trim());
       if (hydratedRecipients) {
         const fresh = CreateThreadReplyDraft(
           nextThread,
           this.draft.Mode === 'replyAll' ? 'replyAll' : 'reply',
           this.options.CurrentUserAddress,
+          this.options.AccountAddress,
         );
         this.draft = {
           ...this.draft,
@@ -114,6 +124,7 @@ export class MJInboxComposerController {
           CC: fresh.CC,
           ServerAudienceHash: fresh.ServerAudienceHash,
         };
+        this.saveActiveDraft();
         if (this.draft.Mode === 'replyAll' && this.draft.To.length + this.draft.CC.length > 0) {
           void this.refreshAudiencePreview();
         }
@@ -158,11 +169,14 @@ export class MJInboxComposerController {
 
   public SetMode(mode: 'reply' | 'replyAll' | 'forward'): void {
     if (!this.options.Thread) return;
+    this.previewSeq++;
+    this.isPreviewingAudience = false;
     const prevBody = this.draft?.BodyPlainText ?? '';
     const nextDraft = CreateThreadReplyDraft(
       this.options.Thread,
       mode,
       this.options.CurrentUserAddress,
+      this.options.AccountAddress,
     );
     // Preserve typed user text when switching between reply and replyAll.
     if (prevBody.trim() && mode !== 'forward') {
@@ -275,6 +289,8 @@ export class MJInboxComposerController {
   }
 
   private syncThread(thread: InboxThreadModel | null, mode: 'reply' | 'replyAll' | 'forward'): void {
+    this.previewSeq++;
+    this.isPreviewingAudience = false;
     this.lastThreadId = thread?.ID ?? null;
     this.statusNotice = null;
     if (!thread) {
@@ -286,16 +302,27 @@ export class MJInboxComposerController {
       this.draft = saved;
       return;
     }
-    this.draft = CreateThreadReplyDraft(thread, mode, this.options.CurrentUserAddress);
+    this.draft = CreateThreadReplyDraft(
+      thread,
+      mode,
+      this.options.CurrentUserAddress,
+      this.options.AccountAddress,
+    );
     this.saveActiveDraft();
   }
 
   private async refreshAudiencePreview(): Promise<void> {
-    if (!this.draft || !this.options.OnPreviewAudience) return;
-    const allRecipients = [...this.draft.To, ...this.draft.CC, ...this.draft.BCC];
-    if (allRecipients.length === 0) return;
-
     const seq = ++this.previewSeq;
+    if (!this.draft || !this.options.OnPreviewAudience) {
+      this.isPreviewingAudience = false;
+      return;
+    }
+    const allRecipients = [...this.draft.To, ...this.draft.CC, ...this.draft.BCC];
+    if (allRecipients.length === 0) {
+      this.isPreviewingAudience = false;
+      return;
+    }
+
     const targetThreadId = this.draft.ThreadID;
     const targetMode = this.draft.Mode;
     const messageKind =
@@ -581,7 +608,12 @@ export class MJInboxComposerController {
     this.isSending = false;
     if (result.Success && this.options.Thread) {
       this.draftsByThread.delete(this.options.Thread.ID.toLowerCase());
-      this.draft = CreateThreadReplyDraft(this.options.Thread, 'reply', this.options.CurrentUserAddress);
+      this.draft = CreateThreadReplyDraft(
+        this.options.Thread,
+        'reply',
+        this.options.CurrentUserAddress,
+        this.options.AccountAddress,
+      );
       this.statusNotice =
         result.OutboxState === 'Pending Approval'
           ? 'Queued for human approval (pending review).'

@@ -627,7 +627,9 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
   it('8. MJInboxWorkspaceController enforces keyboard persistence + Before veto (F-3), failure states (F-4), draft preservation (F-12), Pending Approval (F-13), and LoadError vs onboarding (F-15)', async () => {
     const host = document.createElement('div');
+    document.body.appendChild(host);
     const openConnectedSpy = vi.fn();
+    try {
 
     // Case A: LoadError renders error + Retry, NOT 0-accounts onboarding (F-15)
     const retrySpy = vi.fn();
@@ -763,5 +765,334 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     expect(actionSpy).toHaveBeenLastCalledWith('thread-2', 'Archive');
 
     activeCtrl.Destroy();
+    } finally {
+      host.remove();
+    }
+  });
+
+  it('9. Cycle 2 F-3: global shortcuts ignore detached hosts, hidden hosts, external event targets, and open modals without calling preventDefault', async () => {
+    const host = document.createElement('div');
+    const otherAppBtn = document.createElement('button');
+    otherAppBtn.textContent = 'Other Explorer App';
+    document.body.append(host, otherAppBtn);
+
+    const actionSpy = vi.fn(async () => true);
+    const ctrl = new MJInboxWorkspaceController({
+      Data: createFixtureData(),
+      Callbacks: { OnThreadAction: actionSpy },
+    });
+    ctrl.Mount(host);
+
+    try {
+      // Case 1: Detached host (simulating Explorer ComponentCacheManager detaching Inbox)
+      host.remove();
+      const detachedArchive = new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true });
+      otherAppBtn.dispatchEvent(detachedArchive);
+      const detachedSearch = new KeyboardEvent('keydown', {
+        key: 'k',
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      otherAppBtn.dispatchEvent(detachedSearch);
+      await flushMicrotasks();
+      expect(actionSpy).not.toHaveBeenCalled();
+      expect(detachedArchive.defaultPrevented).toBe(false);
+      expect(detachedSearch.defaultPrevented).toBe(false);
+      expect(host.querySelector('[data-testid="inbox-utility-modal-search"]')?.getAttribute('data-open')).not.toBe('true');
+
+      // Case 2: Connected but hidden host (display: none / visibility: hidden / hidden attr)
+      document.body.appendChild(host);
+      for (const hide of [
+        () => {
+          host.style.display = 'none';
+        },
+        () => {
+          host.style.display = '';
+          host.style.visibility = 'hidden';
+        },
+        () => {
+          host.style.visibility = '';
+          host.hidden = true;
+        },
+      ]) {
+        hide();
+        const hiddenArchive = new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true });
+        document.body.dispatchEvent(hiddenArchive);
+        const hiddenSearch = new KeyboardEvent('keydown', {
+          key: 'k',
+          metaKey: true,
+          bubbles: true,
+          cancelable: true,
+        });
+        document.body.dispatchEvent(hiddenSearch);
+        await flushMicrotasks();
+        expect(actionSpy).not.toHaveBeenCalled();
+        expect(hiddenArchive.defaultPrevented).toBe(false);
+        expect(hiddenSearch.defaultPrevented).toBe(false);
+      }
+      host.hidden = false;
+
+      // Case 3: Host visible, but event target is inside another element outside Inbox
+      const outsideEvt = new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true });
+      otherAppBtn.dispatchEvent(outsideEvt);
+      const outsideSearch = new KeyboardEvent('keydown', {
+        key: 'k',
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      otherAppBtn.dispatchEvent(outsideSearch);
+      await flushMicrotasks();
+      expect(actionSpy).not.toHaveBeenCalled();
+      expect(outsideEvt.defaultPrevented).toBe(false);
+      expect(outsideSearch.defaultPrevented).toBe(false);
+
+      // Case 4: Any Inbox modal open (Compose, Attach, Rules) blocks thread commands & Cmd+K without preventDefault
+      ctrl.OpenComposeModal();
+      const modalArchive = new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true });
+      document.body.dispatchEvent(modalArchive);
+      const modalSearch = new KeyboardEvent('keydown', {
+        key: 'k',
+        metaKey: true,
+        bubbles: true,
+        cancelable: true,
+      });
+      document.body.dispatchEvent(modalSearch);
+      await flushMicrotasks();
+      expect(actionSpy).not.toHaveBeenCalled();
+      expect(modalArchive.defaultPrevented).toBe(false);
+      expect(modalSearch.defaultPrevented).toBe(false);
+
+      // Escape still closes the open modal
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      expect(host.querySelector('[data-testid="inbox-compose-modal"]')?.getAttribute('data-open')).toBe('false');
+
+      // Attach modal open also blocks shortcuts
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-attach"]')?.click();
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 's', bubbles: true, cancelable: true }));
+      await flushMicrotasks();
+      expect(actionSpy).not.toHaveBeenCalled();
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+      // Rules modal open also blocks shortcuts
+      ctrl.OpenRulesModal();
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }));
+      await flushMicrotasks();
+      expect(actionSpy).not.toHaveBeenCalled();
+      document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+      // Once visible and no modal is open, 'e' inside Inbox works normally
+      const insideTarget = host.querySelector<HTMLElement>('[data-testid="inbox-workspace-root"]')!;
+      insideTarget.dispatchEvent(new KeyboardEvent('keydown', { key: 'e', bubbles: true, cancelable: true }));
+      await flushMicrotasks();
+      expect(actionSpy).toHaveBeenCalledWith('thread-1', 'Archive');
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+      otherAppBtn.remove();
+    }
+  });
+
+  it('10. Cycle 2 F-4: MJInboxWorkspaceController excludes the thread account AddressOrHandle and user Email from Reply All', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData({
+      Accounts: [
+        {
+          ID: 'acct-shared',
+          ChannelTypeID: 'ch-outlook',
+          ChannelTypeName: 'Outlook',
+          DriverClass: 'OutlookGraph',
+          Category: 'FirstParty',
+          DisplayLabel: 'Shared Support',
+          AddressOrHandle: 'support@acme.com',
+          AccountScope: 'OrgShared',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      Threads: [
+        {
+          ...createFixtureData().Threads[0]!,
+          ID: 'thr-shared-1',
+          AccountID: 'acct-shared',
+          Participants: [
+            { Name: 'Elena Vance', Address: 'elena@memberorg.org', Role: 'To', IsExternal: true },
+            { Name: 'Support', Address: 'support@acme.com', Role: 'To', IsExternal: false },
+            { Name: 'Jane', Address: 'jane@acme.com', Role: 'CC', IsExternal: false },
+            { Name: 'Bob', Address: 'bob@acme.com', Role: 'CC', IsExternal: false },
+          ],
+          Messages: [
+            {
+              ID: 'msg-s1',
+              ThreadID: 'thr-shared-1',
+              MessageKind: 'Original',
+              Direction: 'Inbound',
+              SenderName: 'Elena Vance',
+              SenderAddress: 'elena@memberorg.org',
+              Recipients: [
+                { Name: 'Support', Address: 'support@acme.com', Role: 'To', IsExternal: false },
+                { Name: 'Jane', Address: 'jane@acme.com', Role: 'CC', IsExternal: false },
+                { Name: 'Bob', Address: 'bob@acme.com', Role: 'CC', IsExternal: false },
+              ],
+              Subject: 'Renewal Contract Q1',
+              BodyPlainText: 'Need support.',
+              SentOrReceivedAt: '2026-12-25T10:00:00.000Z',
+              IsExternalAudience: true,
+            },
+          ],
+        },
+      ],
+    });
+
+    const sendReplySpy = vi.fn().mockResolvedValue({ Success: true, OutboxState: 'Queued' as const });
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      CurrentUserAddress: 'jane@acme.com',
+      Callbacks: { OnSendReply: sendReplySpy },
+    });
+    ctrl.Mount(host);
+
+    try {
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-replyAll"]')!.click();
+      const composerText = host.querySelector('[data-testid="inbox-composer"]')?.textContent ?? '';
+      expect(composerText).toContain('elena@memberorg.org');
+      expect(composerText).toContain('bob@acme.com');
+      expect(composerText).not.toContain('support@acme.com');
+      expect(composerText).not.toContain('jane@acme.com');
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
+
+  it('11. Cycle 2 F-6: MJInboxComposeModalController handles empty-recipient preview race, resetDraft race, focus preservation, and partial-address suggestion click', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+
+    type PreviewResolver = (res: {
+      Success: boolean;
+      Recipients: Array<{ Name: string; Address: string; Role?: 'To' | 'CC' | 'BCC'; IsExternal: boolean }>;
+      HasExternalRecipient: boolean;
+      AudienceHash: string | null;
+    }) => void;
+
+    const pendingPreviews: PreviewResolver[] = [];
+    const previewSpy = vi.fn(
+      () =>
+        new Promise<{
+          Success: boolean;
+          Recipients: Array<{ Name: string; Address: string; Role?: 'To' | 'CC' | 'BCC'; IsExternal: boolean }>;
+          HasExternalRecipient: boolean;
+          AudienceHash: string | null;
+        }>((resolve) => {
+          pendingPreviews.push(resolve);
+        }),
+    );
+
+    const ctrl = new MJInboxComposeModalController({
+      IsOpen: true,
+      Accounts: data.Accounts,
+      RecipientCandidates: data.RecipientCandidates,
+      Governance: data.Governance,
+      OnPreviewAudience: previewSpy,
+    });
+    ctrl.Mount(host);
+
+    try {
+      // Case 1: Empty-recipient race — removing the only recipient while preview is in flight MUST NOT put it back
+      const toInput1 = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+      toInput1.value = 'Elena';
+      toInput1.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-suggest-cand-1"]')!.click();
+      expect(pendingPreviews).toHaveLength(1);
+
+      // Remove Elena while preview #1 is still pending
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-chip-to-elena@memberorg.org"]')!.click();
+      expect(ctrl.GetDraftSnapshot().To).toHaveLength(0);
+
+      // Now stale preview #1 resolves -> MUST be ignored!
+      pendingPreviews[0]!({
+        Success: true,
+        Recipients: [{ Name: 'Elena Vance', Address: 'elena@memberorg.org', Role: 'To', IsExternal: true }],
+        HasExternalRecipient: true,
+        AudienceHash: 'stale-hash-empty-race',
+      });
+      await flushMicrotasks();
+      expect(ctrl.GetDraftSnapshot().To).toHaveLength(0);
+      expect(ctrl.GetDraftSnapshot().ServerAudienceHash).toBeNull();
+
+      // Case 2: resetDraft race — preview from closed draft MUST NOT fill a newly opened draft on the same account
+      const toInput2 = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+      toInput2.value = 'Elena';
+      toInput2.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-suggest-cand-1"]')!.click();
+      expect(pendingPreviews).toHaveLength(2);
+
+      ctrl.Close();
+      ctrl.Open();
+      expect(ctrl.GetDraftSnapshot().To).toHaveLength(0);
+
+      pendingPreviews[1]!({
+        Success: true,
+        Recipients: [{ Name: 'Elena Vance', Address: 'elena@memberorg.org', Role: 'To', IsExternal: true }],
+        HasExternalRecipient: true,
+        AudienceHash: 'stale-hash-closed-draft',
+      });
+      await flushMicrotasks();
+      expect(ctrl.GetDraftSnapshot().To).toHaveLength(0);
+      expect(ctrl.GetDraftSnapshot().ServerAudienceHash).toBeNull();
+
+      // Case 3: Focus preservation — preview completion updates guardrail & hash WITHOUT rebuilding focused Subject input
+      const toInput3 = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+      toInput3.value = 'Elena';
+      toInput3.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-suggest-cand-1"]')!.click();
+      expect(pendingPreviews).toHaveLength(3);
+
+      const subjectInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+      subjectInput.focus();
+      subjectInput.value = 'Drafting subject';
+      subjectInput.dispatchEvent(new Event('input'));
+      expect(document.activeElement).toBe(subjectInput);
+
+      pendingPreviews[2]!({
+        Success: true,
+        Recipients: [{ Name: 'Elena Vance', Address: 'elena@memberorg.org', Role: 'To', IsExternal: true }],
+        HasExternalRecipient: true,
+        AudienceHash: 'fresh-hash-1234567890',
+      });
+      await flushMicrotasks();
+      // Exact same input element remains mounted and focused!
+      expect(document.activeElement).toBe(subjectInput);
+      expect(host.querySelector('[data-testid="inbox-compose-audience-hash"]')?.textContent).toContain(
+        'fresh-hash-1',
+      );
+      expect(ctrl.GetDraftSnapshot().ServerAudienceHash).toBe('fresh-hash-1234567890');
+
+      // Case 4: Partial address containing '@' + clicking a suggestion commits the suggestion, NOT the partial address
+      const toInput4 = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+      toInput4.focus();
+      toInput4.value = 'jordan@acme';
+      toInput4.dispatchEvent(new Event('input'));
+      const suggestionBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-suggest-cand-2"]')!;
+      expect(suggestionBtn).not.toBeNull();
+
+      // Simulate browser pointer sequence: mousedown (preventDefault) + blur + click
+      const mdEvt = new MouseEvent('mousedown', { bubbles: true, cancelable: true });
+      suggestionBtn.dispatchEvent(mdEvt);
+      expect(mdEvt.defaultPrevented).toBe(true);
+      toInput4.dispatchEvent(new FocusEvent('blur', { relatedTarget: suggestionBtn }));
+      suggestionBtn.click();
+
+      const committedAddresses = ctrl.GetDraftSnapshot().To.map((r) => r.Address);
+      expect(committedAddresses).toContain('jordan@acme.internal');
+      expect(committedAddresses).not.toContain('jordan@acme');
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
   });
 });

@@ -18,13 +18,21 @@ import {
   RecordOpenRequestedEventArgs,
   SelectVisibleThreads,
   CreateInitialStreamState,
+  type InboxEntityLinkModel,
+  type InboxLinkFeedbackKind,
+  type InboxRuleModel,
+  type InboxThreadActionKind,
   type InboxThreadModel,
   type InboxViewKey,
   type InboxWorkspaceData,
 } from '@memberjunction/inbox-core';
 import type { InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-core/dom';
 import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
-import { DEFAULT_INBOX_PAGE_SIZE, InboxRemoteDataAdapter } from './inbox-remote-adapter';
+import {
+  DEFAULT_INBOX_PAGE_SIZE,
+  InboxRemoteDataAdapter,
+  RuleModelToServerJson,
+} from './inbox-remote-adapter';
 
 /**
  * L3A MJ-bound Unified Inbox workspace (`<mj-inbox-connected-workspace>`).
@@ -71,6 +79,7 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
   private slotSeq = 0;
   private viewQuerySeq = 0;
   private currentPageOffset = 0;
+  private readonly outboxThreadByMessageId = new UUIDMap<string>();
 
   public WorkspaceData: InboxWorkspaceData = {
     Threads: [],
@@ -292,7 +301,10 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
     return visible[0]?.ID ?? null;
   }
 
-  private async loadThreadsForActiveView(append: boolean): Promise<void> {
+  private async loadThreadsForActiveView(
+    append: boolean,
+    skipAutoHydrate = false,
+  ): Promise<void> {
     const provider = this.resolveProvider();
     if (!provider) return;
     const seq = ++this.viewQuerySeq;
@@ -319,9 +331,11 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
       };
       this.cdr.markForCheck();
 
-      const effectiveSelected = this.workspaceComp?.GetStreamState()?.SelectedThreadID ?? null;
-      if (effectiveSelected) {
-        await this.ensureThreadHydratedAndSlotsLoaded(effectiveSelected, false);
+      if (!skipAutoHydrate) {
+        const effectiveSelected = this.workspaceComp?.GetStreamState()?.SelectedThreadID ?? null;
+        if (effectiveSelected) {
+          await this.ensureThreadHydratedAndSlotsLoaded(effectiveSelected, false);
+        }
       }
     } catch {
       // Preserve currently loaded threads on transient view refresh error.
@@ -428,9 +442,11 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
       const idx = indexById.Get(next.ID);
       if (idx !== undefined) {
         const existing = merged[idx]!;
-        // Preserve already-hydrated messages/links/AudienceHash when a summary list row arrives
-        merged[idx] =
-          existing.IsHydrated && !next.IsHydrated
+        if (existing.IsHydrated && !next.IsHydrated) {
+          const summaryUnchanged =
+            existing.LastActivityAt === next.LastActivityAt &&
+            existing.MessageCount === next.MessageCount;
+          merged[idx] = summaryUnchanged
             ? {
                 ...next,
                 Messages: existing.Messages,
@@ -439,7 +455,17 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
                 IsHydrated: true,
                 HydrationError: null,
               }
-            : next;
+            : {
+                ...next,
+                Messages: existing.Messages,
+                EntityLinks: existing.EntityLinks,
+                AudienceHash: null,
+                IsHydrated: false,
+                HydrationError: null,
+              };
+        } else {
+          merged[idx] = next;
+        }
       } else {
         indexById.Set(next.ID, merged.length);
         merged.push(next);
@@ -448,25 +474,173 @@ export class MJInboxConnectedWorkspaceComponent extends BaseAngularComponent imp
     return merged;
   }
 
+  private applyLocalThreadActionToWorkspaceData(
+    threadID: string,
+    action: InboxThreadActionKind,
+  ): void {
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      Threads: this.WorkspaceData.Threads.map((t) => {
+        if (!UUIDsEqual(t.ID, threadID)) return t;
+        switch (action) {
+          case 'MarkRead':
+            return { ...t, IsRead: true };
+          case 'MarkUnread':
+            return { ...t, IsRead: false };
+          case 'Archive':
+            return { ...t, Status: 'Archived' };
+          case 'Reopen':
+            return { ...t, Status: 'Open', SnoozedUntil: null };
+          case 'Snooze':
+            return { ...t, Status: 'Snoozed' };
+          case 'Star':
+            return { ...t, IsStarred: true };
+          case 'Unstar':
+            return { ...t, IsStarred: false };
+          default:
+            return t;
+        }
+      }),
+    };
+    this.cdr.markForCheck();
+  }
+
+  private upsertRuleInWorkspaceData(rule: InboxRuleModel, serverRuleID: string | null): void {
+    const persistedId = serverRuleID ?? rule.ID;
+    const { ConditionsJSON, ActionsJSON } = RuleModelToServerJson(rule);
+    const persistedRule: InboxRuleModel = {
+      ...rule,
+      ID: persistedId,
+      RawConditionsJSON: ConditionsJSON,
+      RawActionsJSON: ActionsJSON,
+    };
+    const existingIdx = this.WorkspaceData.Rules.findIndex(
+      (r) => UUIDsEqual(r.ID, rule.ID) || UUIDsEqual(r.ID, persistedId),
+    );
+    const nextRules = [...this.WorkspaceData.Rules];
+    if (existingIdx >= 0) {
+      nextRules[existingIdx] = persistedRule;
+    } else {
+      nextRules.push(persistedRule);
+    }
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      Rules: nextRules,
+    };
+    this.cdr.markForCheck();
+  }
+
+  private applyLinkFeedbackToWorkspaceData(
+    linkID: string,
+    feedback: InboxLinkFeedbackKind,
+  ): void {
+    const nextState: InboxEntityLinkModel['State'] =
+      feedback === 'Dismiss' ? 'Dismissed' : feedback === 'Confirm' ? 'Confirmed' : 'Corrected';
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      Threads: this.WorkspaceData.Threads.map((t) => ({
+        ...t,
+        EntityLinks: t.EntityLinks.map((l) =>
+          UUIDsEqual(l.ID, linkID) ? { ...l, State: nextState } : l,
+        ),
+      })),
+    };
+    this.cdr.markForCheck();
+  }
+
+  private async refreshAfterOutboundMutation(affectedThreadID: string | null): Promise<void> {
+    try {
+      const selectedId = this.workspaceComp?.GetStreamState()?.SelectedThreadID ?? null;
+      const willForceHydrateSelected = Boolean(
+        affectedThreadID && selectedId && UUIDsEqual(affectedThreadID, selectedId),
+      );
+      await this.loadThreadsForActiveView(false, willForceHydrateSelected);
+      if (affectedThreadID) {
+        if (willForceHydrateSelected) {
+          await this.ensureThreadHydratedAndSlotsLoaded(affectedThreadID, true);
+        } else {
+          await this.hydrateOrFetchThreadByID(affectedThreadID, true);
+        }
+      }
+    } catch {
+      // Non-fatal; preserve current workspace state on transient refresh failure.
+    }
+  }
+
   private buildCallbacks(): InboxWorkspaceControllerCallbacks {
     const getAdapter = () => new InboxRemoteDataAdapter(this.ProviderToUse);
     return {
-      OnThreadAction: (threadID, action) => getAdapter().ApplyThreadAction(threadID, action),
+      OnThreadAction: async (threadID, action) => {
+        const ok = await getAdapter().ApplyThreadAction(threadID, action);
+        if (ok) {
+          this.applyLocalThreadActionToWorkspaceData(threadID, action);
+        }
+        return ok;
+      },
       OnPreviewAudience: (request) => getAdapter().PreviewAudience(request),
-      OnSendMessage: (payload) => getAdapter().SendMessage(payload),
-      OnSendReply: (payload) => getAdapter().ReplyToThread(payload),
-      OnCancelUndoOutbox: (messageID) => getAdapter().CancelUndoOutbox(messageID),
+      OnSendMessage: async (payload) => {
+        const res = await getAdapter().SendMessage(payload);
+        if (res.Success) {
+          const affectedThreadId = res.ThreadID ?? null;
+          if (res.MessageID && affectedThreadId) {
+            this.outboxThreadByMessageId.Set(res.MessageID, affectedThreadId);
+          }
+          await this.refreshAfterOutboundMutation(affectedThreadId);
+        }
+        return res;
+      },
+      OnSendReply: async (payload) => {
+        const res = await getAdapter().ReplyToThread(payload);
+        if (res.Success) {
+          const affectedThreadId = res.ThreadID ?? payload.ThreadID;
+          if (res.MessageID && affectedThreadId) {
+            this.outboxThreadByMessageId.Set(res.MessageID, affectedThreadId);
+          }
+          await this.refreshAfterOutboundMutation(affectedThreadId);
+        }
+        return res;
+      },
+      OnCancelUndoOutbox: async (messageID) => {
+        const ok = await getAdapter().CancelUndoOutbox(messageID);
+        if (ok) {
+          const affectedThreadId =
+            this.outboxThreadByMessageId.Get(messageID) ??
+            this.workspaceComp?.GetStreamState()?.SelectedThreadID ??
+            null;
+          this.outboxThreadByMessageId.Delete(messageID);
+          await this.refreshAfterOutboundMutation(affectedThreadId);
+        }
+        return ok;
+      },
       OnDraftReply: (request) => getAdapter().DraftReply(request),
       OnResolveHovercard: (link) => getAdapter().ResolveHovercard(link),
-      OnSubmitLinkFeedback: (linkID, feedback) => getAdapter().SubmitLinkFeedback(linkID, feedback),
-      OnAttachToRecord: (submission) => getAdapter().AttachToRecord(submission),
+      OnSubmitLinkFeedback: async (linkID, feedback) => {
+        const ok = await getAdapter().SubmitLinkFeedback(linkID, feedback);
+        if (ok) {
+          this.applyLinkFeedbackToWorkspaceData(linkID, feedback);
+        }
+        return ok;
+      },
+      OnAttachToRecord: async (submission) => {
+        const res = await getAdapter().AttachToRecord(submission);
+        if (res.Success && submission.ThreadID) {
+          await this.hydrateOrFetchThreadByID(submission.ThreadID, true);
+        }
+        return res;
+      },
       OnSearchPromotionTargets: (query) => getAdapter().SearchPromotionTargets(query),
       OnSearchRecipients: (query) =>
         getAdapter().SearchRecipientCandidates(
           query,
           this.WorkspaceData.Governance.EffectivePolicy.InternalDomains,
         ),
-      OnSaveRule: (rule) => getAdapter().SaveRule(rule),
+      OnSaveRule: async (rule) => {
+        const res = await getAdapter().SaveRule(rule);
+        if (res.Success) {
+          this.upsertRuleInWorkspaceData(rule, res.RuleID ?? null);
+        }
+        return res;
+      },
       OnSaveGovernance: async (patch) => {
         const res = await getAdapter().SaveGovernance(
           patch,

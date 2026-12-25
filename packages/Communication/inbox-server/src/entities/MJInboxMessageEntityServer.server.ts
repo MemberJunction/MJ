@@ -105,6 +105,7 @@ const SERVER_CONTROLLED_METADATA_KEYS: ReadonlyArray<string> = [
   'calendarResponse',
   'boundThreadProviderId',
   'boundReplySource',
+  'outboundAttachments',
 ];
 
 const ALLOWED_CREATE_AUTHORED_BY = new Set<string>(['Human', 'External Sender']);

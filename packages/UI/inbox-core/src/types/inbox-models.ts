@@ -146,7 +146,7 @@ export interface InboxAttachmentModel {
   ContentType: string;
   SizeBytes: number;
   ContentBase64?: string;
-  ScanStatus?: 'Clean' | 'Pending' | 'Blocked';
+  ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
 }
 
 /** Individual message inside a thread (`MJ: Inbox Messages`). */

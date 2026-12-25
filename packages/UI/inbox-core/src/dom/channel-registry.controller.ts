@@ -84,6 +84,10 @@ export class MJInboxChannelRegistryController {
     this.options.OnClose?.();
   }
 
+  public GetIsOpen(): boolean {
+    return this.options.IsOpen;
+  }
+
   public Render(): void {
     if (!this.container) return;
     this.listeners.Clear();

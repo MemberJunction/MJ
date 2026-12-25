@@ -272,6 +272,113 @@ describe('L0 Compose & Reply Engine (F-1 & F-2 invariants)', () => {
     expect(invalidValidation.BlockingReason).toContain('valid address');
   });
 
+  it('Cycle 2 F-4: excludes BOTH account AddressOrHandle and user Email on Reply, Reply All, and outbound-only threads', () => {
+    const sharedMailboxThread = makeThread({
+      AccountID: 'acct-support',
+      SenderName: 'External Client',
+      SenderAddress: 'client@outside.io',
+      Participants: [
+        { Name: 'External Client', Address: 'client@outside.io', Role: 'To', IsExternal: true },
+        { Name: 'Support Mailbox', Address: 'support@acme.com', Role: 'To', IsExternal: false },
+        { Name: 'Jane Doe', Address: 'jane@acme.com', Role: 'CC', IsExternal: false },
+        { Name: 'Bob Peer', Address: 'bob@acme.com', Role: 'CC', IsExternal: false },
+      ],
+      Messages: [
+        {
+          ID: 'msg-shared-in',
+          ThreadID: 'thread-1',
+          MessageKind: 'Original',
+          Direction: 'Inbound',
+          SenderName: 'External Client',
+          SenderAddress: 'client@outside.io',
+          Recipients: [
+            { Name: 'Support Mailbox', Address: 'support@acme.com', Role: 'To', IsExternal: false },
+            { Name: 'Jane Doe', Address: 'jane@acme.com', Role: 'CC', IsExternal: false },
+            { Name: 'Bob Peer', Address: 'bob@acme.com', Role: 'CC', IsExternal: false },
+          ],
+          Subject: 'Support Ticket #42',
+          BodyPlainText: 'Need help with renewal.',
+          SentOrReceivedAt: '2026-12-25T10:00:00.000Z',
+          IsExternalAudience: true,
+        },
+      ],
+    });
+
+    const reply = CreateThreadReplyDraft(
+      sharedMailboxThread,
+      'reply',
+      'jane@acme.com',
+      'support@acme.com',
+    );
+    expect(reply.To.map((r) => r.Address)).toEqual(['client@outside.io']);
+    expect(reply.CC).toEqual([]);
+
+    const replyAll = CreateThreadReplyDraft(
+      sharedMailboxThread,
+      'replyAll',
+      'jane@acme.com',
+      'support@acme.com',
+    );
+    expect(replyAll.To.map((r) => r.Address)).toEqual(['client@outside.io']);
+    expect(replyAll.CC.map((r) => r.Address)).toEqual(['bob@acme.com']);
+    const allAddrs = [...replyAll.To, ...replyAll.CC].map((r) => r.Address.toLowerCase());
+    expect(allAddrs).not.toContain('support@acme.com');
+    expect(allAddrs).not.toContain('jane@acme.com');
+
+    // Outbound-only thread sent from support@acme.com to client@outside.io + CC bob@acme.com + support@acme.com + jane@acme.com
+    const outboundOnlyThread = makeThread({
+      AccountID: 'acct-support',
+      SenderName: 'Support Mailbox',
+      SenderAddress: 'support@acme.com',
+      Participants: [
+        { Name: 'Support Mailbox', Address: 'support@acme.com', Role: 'To', IsExternal: false },
+        { Name: 'External Client', Address: 'client@outside.io', Role: 'To', IsExternal: true },
+        { Name: 'Jane Doe', Address: 'jane@acme.com', Role: 'CC', IsExternal: false },
+        { Name: 'Bob Peer', Address: 'bob@acme.com', Role: 'CC', IsExternal: false },
+      ],
+      Messages: [
+        {
+          ID: 'msg-out-only',
+          ThreadID: 'thread-1',
+          MessageKind: 'Original',
+          Direction: 'Outbound',
+          SenderName: 'Support Mailbox',
+          SenderAddress: 'support@acme.com',
+          Recipients: [
+            { Name: 'External Client', Address: 'client@outside.io', Role: 'To', IsExternal: true },
+            { Name: 'Support Mailbox', Address: 'support@acme.com', Role: 'CC', IsExternal: false },
+            { Name: 'Jane Doe', Address: 'jane@acme.com', Role: 'CC', IsExternal: false },
+            { Name: 'Bob Peer', Address: 'bob@acme.com', Role: 'CC', IsExternal: false },
+          ],
+          Subject: 'Outbound Follow-up',
+          BodyPlainText: 'Following up on your onboarding.',
+          SentOrReceivedAt: '2026-12-25T10:00:00.000Z',
+          IsExternalAudience: true,
+        },
+      ],
+    });
+
+    const outReply = CreateThreadReplyDraft(
+      outboundOnlyThread,
+      'reply',
+      'jane@acme.com',
+      'support@acme.com',
+    );
+    expect(outReply.To.map((r) => r.Address)).toEqual(['client@outside.io']);
+    expect(outReply.CC.map((r) => r.Address)).toEqual(['bob@acme.com']);
+    expect([...outReply.To, ...outReply.CC].map((r) => r.Address)).not.toContain('support@acme.com');
+    expect([...outReply.To, ...outReply.CC].map((r) => r.Address)).not.toContain('jane@acme.com');
+
+    const outReplyAll = CreateThreadReplyDraft(
+      outboundOnlyThread,
+      'replyAll',
+      'jane@acme.com',
+      'support@acme.com',
+    );
+    expect(outReplyAll.To.map((r) => r.Address)).toEqual(['client@outside.io']);
+    expect(outReplyAll.CC.map((r) => r.Address)).toEqual(['bob@acme.com']);
+  });
+
   it('builds new Compose drafts with recipient parsing, attachments, and never client FNV hash', () => {
     const draft = CreateNewComposeDraft('acct-1');
     draft.To = ParseRecipientInput('Jordan <jordan@acme.internal>, client@external.io', 'To', ['acme.internal']);
