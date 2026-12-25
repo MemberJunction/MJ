@@ -81,9 +81,9 @@ function scanWithTypeScriptAst(
 }
 
 describe('graphqlResolverCoverageRatchet (v2)', () => {
-    it('matches the real TypeScript AST 1:1 across all 84 *Resolver.ts files (resolvers/ + generic/)', () => {
+    it('matches the real TypeScript AST 1:1 across all 85 *Resolver.ts files (resolvers/ + generic/)', () => {
         const scanned = ScanAllMJServerResolvers(REPO_ROOT);
-        expect(scanned.ResolverFiles.length).toBe(84);
+        expect(scanned.ResolverFiles.length).toBe(85);
 
         const astOps: ResolverOperationRecord[] = [];
         for (const relFile of scanned.ResolverFiles) {
@@ -103,7 +103,7 @@ describe('graphqlResolverCoverageRatchet (v2)', () => {
         expect(subs.map((s) => s.OperationName)).toContain('cacheInvalidation');
     });
 
-    it('passes on the committed honest v2 resolver coverage manifest (84/84 files, verified metadata & probe inventories)', () => {
+    it('passes on the committed honest v2 resolver coverage manifest (85/85 files, verified metadata & probe inventories)', () => {
         const scanned = ScanAllMJServerResolvers(REPO_ROOT);
         const manifest = LoadResolverCoverageManifest(MANIFEST_PATH);
         const knownTestIds = LoadKnownTestIds(REPO_ROOT);
@@ -118,8 +118,8 @@ describe('graphqlResolverCoverageRatchet (v2)', () => {
         });
 
         expect(result.Ok, FormatCoverageReport(result)).toBe(true);
-        expect(result.CoveredResolverFileCount).toBe(84);
-        expect(result.ResolverFileCount).toBe(84);
+        expect(result.CoveredResolverFileCount).toBe(85);
+        expect(result.ResolverFileCount).toBe(85);
         expect(result.ManifestOperationCount).toBe(scanned.Operations.length);
         expect(result.Violations).toEqual([]);
     });

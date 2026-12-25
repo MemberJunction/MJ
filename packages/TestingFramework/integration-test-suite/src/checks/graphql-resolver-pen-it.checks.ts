@@ -66,7 +66,15 @@ const ECHO_AGENT_NAME = 'IT: Echo Agent';
  * resolver-level `authNegative` coverage here (F-8).
  */
 export const GR_COVERAGE_MANIFEST_CLAIMS = {
-    happyPath: ['CurrentUser', 'Info', 'colors', 'RunDynamicView', 'StartPipelineRun'],
+    happyPath: [
+        'CurrentUser',
+        'Info',
+        'colors',
+        'RunDynamicView',
+        'StartPipelineRun',
+        'CreateScopedAttachmentUploadToken',
+        'FinalizeScopedAttachmentUpload',
+    ],
     authNegative: [
         'UpdateClientToolDefinitions',
         'PublishPipelineProgress',
@@ -79,6 +87,8 @@ export const GR_COVERAGE_MANIFEST_CLAIMS = {
         'GetAllEntities',
         'SyncData',
         'RunDynamicView',
+        'CreateScopedAttachmentUploadToken',
+        'FinalizeScopedAttachmentUpload',
     ],
 } as const;
 
@@ -204,6 +214,36 @@ export const HIGH_RISK_UNAUTH_PROBES: readonly ResolverAuthProbe[] = [
         ResolverFile: 'PipelineProgressResolver.ts',
         OperationField: 'StartPipelineRun',
         Query: 'mutation { StartPipelineRun { Success PipelineRunID ErrorMessage } }',
+    },
+    {
+        Label: 'AttachmentUploadResolver.CreateScopedAttachmentUploadToken',
+        ResolverFile: 'AttachmentUploadResolver.ts',
+        OperationField: 'CreateScopedAttachmentUploadToken',
+        Query: 'mutation($input: ScopedAttachmentUploadTokenInput!) { CreateScopedAttachmentUploadToken(input: $input) { Success Token Url ErrorMessage } }',
+        Variables: {
+            input: {
+                FileName: 'z_neg_probe.txt',
+                MimeType: 'text/plain',
+                SizeBytes: 12,
+                EntityName: 'MJ: Conversations',
+                RecordID: PEN_IT_UUIDS.NonexistentRecordID,
+            },
+        },
+    },
+    {
+        Label: 'AttachmentUploadResolver.FinalizeScopedAttachmentUpload',
+        ResolverFile: 'AttachmentUploadResolver.ts',
+        OperationField: 'FinalizeScopedAttachmentUpload',
+        Query: 'mutation($input: FinalizeScopedAttachmentUploadInput!) { FinalizeScopedAttachmentUpload(input: $input) { Success FileID ErrorMessage } }',
+        Variables: {
+            input: {
+                UploadToken: 'z_neg_probe_token',
+                FileName: 'z_neg_probe.txt',
+                MimeType: 'text/plain',
+                EntityName: 'MJ: Conversations',
+                RecordID: PEN_IT_UUIDS.NonexistentRecordID,
+            },
+        },
     },
 ];
 
@@ -655,6 +695,97 @@ export async function CheckGr4IdorAndScratchIsolation(ctx: IntegrationCheckConte
                 VerifiedPositiveControlFields: new Set(['UpdateClientToolDefinitions']),
             }))
         );
+
+        // Scoped attachment upload resolver probes (IT-MJ-0351 happy-path + cross-tenant IDOR):
+        // Verify authenticated User A reaches the resolver cleanly while User B is refused on User A's record.
+        const createUploadTokenQuery =
+            'mutation($input: ScopedAttachmentUploadTokenInput!) { CreateScopedAttachmentUploadToken(input: $input) { Success Token Url ErrorMessage } }';
+        const finalizeUploadQuery =
+            'mutation($input: FinalizeScopedAttachmentUploadInput!) { FinalizeScopedAttachmentUpload(input: $input) { Success FileID ErrorMessage } }';
+        const attachmentMintA = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: createUploadTokenQuery,
+            Variables: {
+                input: {
+                    FileName: 'pen-it-probe.txt',
+                    MimeType: 'text/plain',
+                    SizeBytes: 12,
+                    EntityName: SEEDED_RLS_ENTITY,
+                    RecordID: victimRunId,
+                },
+            },
+            Headers: headersA,
+        });
+        const mintPayloadA = attachmentMintA.Data?.CreateScopedAttachmentUploadToken as
+            | { Success?: boolean; Token?: string; ErrorMessage?: string }
+            | undefined;
+        if (attachmentMintA.Status !== 200 || attachmentMintA.Errors.length > 0 || typeof mintPayloadA?.Success !== 'boolean') {
+            findings.push(
+                `AttachmentUploadResolver.CreateScopedAttachmentUploadToken (authenticated positive control): unexpected response (HTTP ${attachmentMintA.Status}, body=${attachmentMintA.RawBody.slice(0, 180)})`
+            );
+        }
+        const attachmentMintB = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: createUploadTokenQuery,
+            Variables: {
+                input: {
+                    FileName: 'idor-probe.txt',
+                    MimeType: 'text/plain',
+                    SizeBytes: 12,
+                    EntityName: SEEDED_RLS_ENTITY,
+                    RecordID: victimRunId,
+                },
+            },
+            Headers: headersB,
+        });
+        const mintPayloadB = attachmentMintB.Data?.CreateScopedAttachmentUploadToken as
+            | { Success?: boolean; Token?: string }
+            | undefined;
+        if (!IsAuthRefusal(attachmentMintB, 'CreateScopedAttachmentUploadToken') && mintPayloadB?.Success !== false) {
+            findings.push(
+                `Cross-tenant IDOR: tenant B minted scoped upload token for tenant A fixture ${victimRunId} (HTTP ${attachmentMintB.Status}, body=${attachmentMintB.RawBody.slice(0, 180)})`
+            );
+        }
+        const attachmentFinalizeA = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: finalizeUploadQuery,
+            Variables: {
+                input: {
+                    UploadToken: `${PEN_IT_TAG_PREFIX}invalid_upload_token`,
+                    FileName: 'pen-it-probe.txt',
+                    MimeType: 'text/plain',
+                    EntityName: SEEDED_RLS_ENTITY,
+                    RecordID: victimRunId,
+                },
+            },
+            Headers: headersA,
+        });
+        const finalizePayloadA = attachmentFinalizeA.Data?.FinalizeScopedAttachmentUpload as
+            | { Success?: boolean; ErrorMessage?: string }
+            | undefined;
+        if (attachmentFinalizeA.Status !== 200 || attachmentFinalizeA.Errors.length > 0 || typeof finalizePayloadA?.Success !== 'boolean') {
+            findings.push(
+                `AttachmentUploadResolver.FinalizeScopedAttachmentUpload (authenticated positive control): unexpected response (HTTP ${attachmentFinalizeA.Status}, body=${attachmentFinalizeA.RawBody.slice(0, 180)})`
+            );
+        }
+        const attachmentFinalizeB = await SendRawGraphQLRequest(endpoint.Url, {
+            Query: finalizeUploadQuery,
+            Variables: {
+                input: {
+                    UploadToken: `${PEN_IT_TAG_PREFIX}idor_upload_token`,
+                    FileName: 'idor-probe.txt',
+                    MimeType: 'text/plain',
+                    EntityName: SEEDED_RLS_ENTITY,
+                    RecordID: victimRunId,
+                },
+            },
+            Headers: headersB,
+        });
+        const finalizePayloadB = attachmentFinalizeB.Data?.FinalizeScopedAttachmentUpload as
+            | { Success?: boolean }
+            | undefined;
+        if (!IsAuthRefusal(attachmentFinalizeB, 'FinalizeScopedAttachmentUpload') && finalizePayloadB?.Success !== false) {
+            findings.push(
+                `Cross-tenant IDOR: tenant B finalized scoped upload on tenant A fixture ${victimRunId} (HTTP ${attachmentFinalizeB.Status}, body=${attachmentFinalizeB.RawBody.slice(0, 180)})`
+            );
+        }
 
         // Re-verify target 1: User A still owns the client-tool session.
         const ownerReupdate = await SendRawGraphQLRequest(endpoint.Url, {
