@@ -18,7 +18,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:integration": "vitest run --config vitest.integration.config.ts"
+    "test:integration": "vitest run --config vitest.integration.config.ts",
+    "check:bundle-budget": "node scripts/check-bundle-budget.mjs --require-bundle"
   },
   "dependencies": {
     "@config-plugins/react-native-webrtc": "^13.0.0",
