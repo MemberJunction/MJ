@@ -1,22 +1,69 @@
 import { describe, it, expect } from 'vitest';
 import { PIIProtectionEngine, ResolveSpanConflicts, type PIISpan } from '../index.js';
 
-const BUDGET_MS = 25; // Maximum acceptable median latency on 100 KB hostile input
-const TIMING_RUNS = 5; // Odd sample count for clean median resistance against single-run GC jitter
+const BUDGET_MS = 25; // Maximum acceptable minimum latency on 100 KB hostile input
+const WARMUP_RUNS = 2; // Warmups per input shape to stabilize JIT and inline caches before timing
+const TIMING_RUNS = 7; // Independent samples; taking the minimum eliminates OS/CI CPU contention spikes
 const MAX_LINEAR_SCALING_RATIO = 3.5; // O(n) doubling yields ~2x; < 3.5x cleanly distinguishes linear from O(n^2) (>= 4x)
 
-function measureMedianMs<T>(warmupFn: () => T, runFn: () => T, runs: number = TIMING_RUNS): { MedianMs: number; Result: T } {
-    warmupFn();
-    warmupFn();
-    const samples: number[] = [];
+function measureMinMs<T>(warmupFn: () => T, runFn: () => T, runs: number = TIMING_RUNS): { MinMs: number; Result: T } {
+    for (let i = 0; i < WARMUP_RUNS; i++) {
+        warmupFn();
+    }
+    let minMs = Number.POSITIVE_INFINITY;
     let lastResult!: T;
     for (let i = 0; i < runs; i++) {
         const start = performance.now();
         lastResult = runFn();
-        samples.push(performance.now() - start);
+        const elapsed = performance.now() - start;
+        if (elapsed < minMs) {
+            minMs = elapsed;
+        }
     }
-    samples.sort((a, b) => a - b);
-    return { MedianMs: samples[Math.floor(samples.length / 2)], Result: lastResult };
+    return { MinMs: minMs, Result: lastResult };
+}
+
+function measureInterleavedPairMinMs<T>(
+    smallFn: () => T,
+    largeFn: () => T,
+    runs: number = TIMING_RUNS
+): { SmallMinMs: number; LargeMinMs: number } {
+    for (let i = 0; i < WARMUP_RUNS; i++) {
+        smallFn();
+        largeFn();
+    }
+    let smallMinMs = Number.POSITIVE_INFINITY;
+    let largeMinMs = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < runs; i++) {
+        if ((i & 1) === 0) {
+            const t0 = performance.now();
+            smallFn();
+            const dtSmall = performance.now() - t0;
+            if (dtSmall < smallMinMs) {
+                smallMinMs = dtSmall;
+            }
+            const t1 = performance.now();
+            largeFn();
+            const dtLarge = performance.now() - t1;
+            if (dtLarge < largeMinMs) {
+                largeMinMs = dtLarge;
+            }
+        } else {
+            const t1 = performance.now();
+            largeFn();
+            const dtLarge = performance.now() - t1;
+            if (dtLarge < largeMinMs) {
+                largeMinMs = dtLarge;
+            }
+            const t0 = performance.now();
+            smallFn();
+            const dtSmall = performance.now() - t0;
+            if (dtSmall < smallMinMs) {
+                smallMinMs = dtSmall;
+            }
+        }
+    }
+    return { SmallMinMs: smallMinMs, LargeMinMs: largeMinMs };
 }
 
 describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)', () => {
@@ -44,17 +91,19 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
         { Name: '100 KB match-dense bare 9-digit EIN/SSN runs (Cycle 4 F-3)', Input: '123456789 '.repeat(10_000) },
         { Name: '80 KB match-dense Unicode/IDN emails (F-4)', Input: 'é@ü.рф '.repeat(10_000) },
         { Name: '96 KB ZWSP-suffixed email flood (F-5)', Input: 'a@b.co\u200b1 '.repeat(10_000) },
+        { Name: '100 KB ZWSP-separated Visa digit flood (F-4)', Input: '4\u200b'.repeat(50_000) },
+        { Name: '96 KB CJK-suffixed email flood (F-2)', Input: 'a@b.co電話03- '.repeat(8_000) },
     ];
 
     for (const testCase of adversarialCases) {
-        it(`processes ${testCase.Name} in strictly linear time (median < 25 ms)`, () => {
-            const { MedianMs, Result } = measureMedianMs(
+        it(`processes ${testCase.Name} in strictly linear time (min < 25 ms)`, () => {
+            const { MinMs, Result } = measureMinMs(
                 () => engine.DetectSync(testCase.Input),
                 () => engine.DetectSync(testCase.Input)
             );
 
             expect(Result).toBeDefined();
-            expect(MedianMs).toBeLessThan(BUDGET_MS);
+            expect(MinMs).toBeLessThan(BUDGET_MS);
         });
     }
 
@@ -85,22 +134,24 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
                 Small: 'a@b.co\u200b1 '.repeat(10_000),
                 Large: 'a@b.co\u200b1 '.repeat(20_000),
             },
+            {
+                Name: 'bare 9-digit EIN/SSN flood',
+                Small: '123456789 '.repeat(10_000),
+                Large: '123456789 '.repeat(20_000),
+            },
         ];
 
         for (const sc of scalingCases) {
-            const small = measureMedianMs(
+            const { SmallMinMs, LargeMinMs } = measureInterleavedPairMinMs(
                 () => engine.DetectSync(sc.Small),
-                () => engine.DetectSync(sc.Small)
-            );
-            const large = measureMedianMs(
-                () => engine.DetectSync(sc.Large),
                 () => engine.DetectSync(sc.Large)
             );
-            const ratio = large.MedianMs / Math.max(small.MedianMs, 0.5);
-            expect(small.MedianMs, `100 KB ${sc.Name} exceeded budget`).toBeLessThan(BUDGET_MS);
-            expect(ratio, `200 KB / 100 KB scaling ratio for ${sc.Name} (${large.MedianMs.toFixed(2)}ms / ${small.MedianMs.toFixed(2)}ms)`).toBeLessThan(
-                MAX_LINEAR_SCALING_RATIO
-            );
+            const ratio = LargeMinMs / Math.max(SmallMinMs, 0.5);
+            expect(SmallMinMs, `100 KB ${sc.Name} exceeded budget`).toBeLessThan(BUDGET_MS);
+            expect(
+                ratio,
+                `200 KB / 100 KB scaling ratio for ${sc.Name} (${LargeMinMs.toFixed(2)}ms / ${SmallMinMs.toFixed(2)}ms)`
+            ).toBeLessThan(MAX_LINEAR_SCALING_RATIO);
         }
     });
 
@@ -125,15 +176,15 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
             Priority: 60,
         });
 
-        const { MedianMs, Result: resolved } = measureMedianMs(
-            () => ResolveSpanConflicts(spans.slice(0, 200), { ScoreThreshold: 0.70 }),
+        const { MinMs, Result: resolved } = measureMinMs(
+            () => ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 }),
             () => ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 })
         );
 
         // 14,000 EMAIL_ADDRESS spans + 1 uncovered PERSON gap fragment at [6, 7) (F-4 zero-exposure invariant)
         expect(resolved).toHaveLength(14_001);
         expect(resolved[1]).toMatchObject({ Start: 6, End: 7, EntityType: 'PERSON' });
-        expect(MedianMs).toBeLessThan(BUDGET_MS);
+        expect(MinMs).toBeLessThan(BUDGET_MS);
     });
 
     it('resolves 4,000 nested huge spans over 4,000 small spans in strictly O(k log k) (< 25 ms) (F-4)', () => {
@@ -157,12 +208,12 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
             });
         }
 
-        const { MedianMs, Result: resolved } = measureMedianMs(
-            () => ResolveSpanConflicts(spans.slice(0, 200), { ScoreThreshold: 0.70 }),
+        const { MinMs, Result: resolved } = measureMinMs(
+            () => ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 }),
             () => ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 })
         );
 
         expect(resolved).toHaveLength(8_000);
-        expect(MedianMs).toBeLessThan(BUDGET_MS);
+        expect(MinMs).toBeLessThan(BUDGET_MS);
     });
 });

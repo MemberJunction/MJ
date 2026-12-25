@@ -985,4 +985,62 @@ describe('ScrubStructuredPayload', () => {
         expect(corefRes.ScrubbedData.ein).toBe('[[PII:US_EIN_1]]');
         expect(corefRes.ScrubbedData.formattedEin).toBe('[[PII:US_EIN_1]]');
     });
+
+    it('preserves plural acronyms and emits singular stems for plural field-name context hints across string and numeric arrays (F-3)', async () => {
+        const engine = new PIIProtectionEngine();
+
+        expect(SplitIdentifierToContextWords('SSNs')).toEqual(['ssn', 'ssns']);
+        expect(SplitIdentifierToContextWords('EINs')).toEqual(['ein', 'eins']);
+        expect(SplitIdentifierToContextWords('NPIs')).toEqual(['npi', 'npis']);
+        expect(SplitIdentifierToContextWords('PatientSSNs')).toEqual(['patient', 'ssn', 'ssns']);
+        expect(SplitIdentifierToContextWords('phones')).toEqual(['phone', 'phones']);
+        expect(SplitIdentifierToContextWords('Phones1')).toEqual(['phone', 'phones', 'phones1']);
+        expect(SplitIdentifierToContextWords('faxes')).toEqual(['fax', 'faxes']);
+        expect(SplitIdentifierToContextWords('addresses')).toEqual(['address', 'addresses']);
+        expect(SplitIdentifierToContextWords('SSNStatus')).toEqual(['ssn', 'status']);
+        expect(SplitIdentifierToContextWords('EINUser')).toEqual(['ein', 'user']);
+
+        // Exact F-3 string-array and numeric-array cases
+        const ssnsStr = await engine.ScrubStructured({ ssns: ['123456789'] });
+        expect(ssnsStr.ScrubbedData.ssns).toEqual(['[REDACTED_US_SSN]']);
+
+        const patientSsnsStr = await engine.ScrubStructured({ PatientSSNs: ['123456789'] });
+        expect(patientSsnsStr.ScrubbedData.PatientSSNs).toEqual(['[REDACTED_US_SSN]']);
+
+        const einsNum = await engine.ScrubStructured({ EINs: [123456789] });
+        expect(einsNum.ScrubbedData.EINs).toEqual(['[REDACTED_US_EIN]']);
+
+        const phonesStr = await engine.ScrubStructured({ phones: ['7035550199'] });
+        expect(phonesStr.ScrubbedData.phones).toEqual(['[REDACTED_PHONE_NUMBER]']);
+
+        // Combined string-array and numeric-array coverage including leading-zero numeric padding and NPIs
+        const combined = await engine.ScrubStructured({
+            ssns: [123456789, 12345678],
+            PatientSSNs: [123456789],
+            EINs: ['123456789', 12345678],
+            NPIs: ['1234567893', 1234567893],
+            phones: [7035550199, 17035550199],
+            phoneIds: [7035550199],
+            contactIds: [7035550199],
+            callIds: [9876543210],
+            einCounts: [123456789],
+            phoneCounts: [7035550199],
+            orders: ['123456789', 123456789],
+        });
+
+        expect(combined.ScrubbedData.ssns).toEqual(['[REDACTED_US_SSN]', '[REDACTED_US_SSN]']);
+        expect(combined.ScrubbedData.PatientSSNs).toEqual(['[REDACTED_US_SSN]']);
+        expect(combined.ScrubbedData.EINs).toEqual(['[REDACTED_US_EIN]', '[REDACTED_US_EIN]']);
+        expect(combined.ScrubbedData.NPIs).toEqual(['[REDACTED_US_NPI]', '[REDACTED_US_NPI]']);
+        expect(combined.ScrubbedData.phones).toEqual(['[REDACTED_PHONE_NUMBER]', '[REDACTED_PHONE_NUMBER]']);
+
+        // Pluralized CRM foreign-key IDs, counts, and negative-context arrays remain untouched
+        expect(combined.ScrubbedData.phoneIds).toEqual([7035550199]);
+        expect(combined.ScrubbedData.contactIds).toEqual([7035550199]);
+        expect(combined.ScrubbedData.callIds).toEqual([9876543210]);
+        expect(combined.ScrubbedData.einCounts).toEqual([123456789]);
+        expect(combined.ScrubbedData.phoneCounts).toEqual([7035550199]);
+        expect(combined.ScrubbedData.orders).toEqual(['123456789', 123456789]);
+        expect(combined.RedactionCount).toBe(9);
+    });
 });

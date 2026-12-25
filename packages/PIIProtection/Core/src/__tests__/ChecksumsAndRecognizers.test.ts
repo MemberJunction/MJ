@@ -1,8 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
     ExtractContextWindow,
+    GetOrBuildDigitRunIndex,
     PIIProtectionEngine,
     ResolveSpanConflicts,
+    USABARoutingRecognizer,
+    USEINRecognizer,
+    USITINRecognizer,
+    USSSNRecognizer,
     ValidateCreditCard,
     ValidateCreditCardBin,
     ValidateIBAN,
@@ -15,6 +20,7 @@ import {
     ValidateUSNPI,
     ValidateUSSSN,
     type IPIIRecognizer,
+    type PIIRecognizerContext,
     type PIISpan,
 } from '../index.js';
 
@@ -1143,5 +1149,92 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
         for (const neg of negativeCases) {
             expect(engine.DetectSync(neg).HasPII, `False positive on: ${neg}`).toBe(false);
         }
+    });
+
+    it('ends ASCII TLDs cleanly before trailing non-Latin text containing digits while preserving pure IDN TLDs (F-2)', () => {
+        const cases: Array<{ Input: string; Expected: string; ForbiddenSubstring: string }> = [
+            {
+                Input: 'メールjane@example.com電話03-1234-5678',
+                Expected: '[REDACTED_EMAIL_ADDRESS]電話03-1234-5678',
+                ForbiddenSubstring: 'jane@example.com',
+            },
+            {
+                Input: '邮箱jane.doe@example.com电话13800138000',
+                Expected: '[REDACTED_EMAIL_ADDRESS]电话13800138000',
+                ForbiddenSubstring: 'jane.doe@example.com',
+            },
+            {
+                Input: 'email jane@example.com2024年',
+                Expected: 'email [REDACTED_EMAIL_ADDRESS]2024年',
+                ForbiddenSubstring: 'jane@example.com',
+            },
+            {
+                Input: 'メールjane@example.com電話',
+                Expected: '[REDACTED_EMAIL_ADDRESS]電話',
+                ForbiddenSubstring: 'jane@example.com',
+            },
+            {
+                Input: `邮箱jane.doe@example.com电话13800138000${'中'.repeat(70)}`,
+                Expected: `[REDACTED_EMAIL_ADDRESS]电话13800138000${'中'.repeat(70)}`,
+                ForbiddenSubstring: 'jane.doe@example.com',
+            },
+        ];
+
+        for (const tc of cases) {
+            const det = engine.DetectSync(tc.Input);
+            expect(det.HasPII, `Missed email in: ${tc.Input}`).toBe(true);
+            expect(det.Spans[0].EntityType).toBe('EMAIL_ADDRESS');
+
+            const res = engine.RedactSync(tc.Input);
+            expect(res.RedactedText, `Wrong redaction for: ${tc.Input}`).toBe(tc.Expected);
+            expect(res.RedactedText).not.toContain(tc.ForbiddenSubstring);
+        }
+
+        // Pure IDN TLDs and mixed multi-label IDN domains remain fully detected
+        const idnCases: Array<{ Input: string; Raw: string }> = [
+            { Input: 'пользователь@пример.рф', Raw: 'пользователь@пример.рф' },
+            { Input: 'Contact user@пример.рф now', Raw: 'user@пример.рф' },
+            { Input: 'é@ü.рф', Raw: 'é@ü.рф' },
+            { Input: 'Contact jane@sub.café.com now', Raw: 'jane@sub.café.com' },
+        ];
+        for (const idn of idnCases) {
+            const det = engine.DetectSync(idn.Input, { IncludeRawValue: true });
+            expect(det.HasPII, `Missed IDN email: ${idn.Input}`).toBe(true);
+            expect(det.Spans[0].RawValue).toBe(idn.Raw);
+        }
+
+        // Pure ASCII numeric suffix without trailing non-ASCII text remains rejected
+        expect(engine.DetectSync('ref foo@bar.baz2024').HasPII).toBe(false);
+    });
+
+    it('caches digit runs once per normalized document across SSN, ITIN, EIN, and ABA recognizers (F-1)', () => {
+        const text = 'SSN 123456789 ITIN 912701234 EIN 123456789 ABA 021000021 NPI 1234567893 Phone 17035550199';
+        const context: PIIRecognizerContext = {
+            IgnoreLoopbackAndPrivateIPs: true,
+            EnabledEntityTypes: new Set(['US_SSN', 'US_ITIN', 'US_EIN', 'US_ABA_ROUTING']),
+        };
+        expect(context.DigitRunIndex).toBeUndefined();
+
+        const ssnCands = new USSSNRecognizer().Detect(text, context);
+        const firstIndexRef = context.DigitRunIndex;
+        expect(firstIndexRef).toBeDefined();
+        expect(firstIndexRef!.Starts9).toHaveLength(4);
+        expect(firstIndexRef!.Starts10).toHaveLength(1);
+        expect(firstIndexRef!.Starts11).toHaveLength(1);
+        expect(ssnCands.length).toBeGreaterThanOrEqual(2);
+
+        const itinCands = new USITINRecognizer().Detect(text, context);
+        const einCands = new USEINRecognizer().Detect(text, context);
+        const abaCands = new USABARoutingRecognizer().Detect(text, context);
+        expect(context.DigitRunIndex).toBe(firstIndexRef);
+        expect(GetOrBuildDigitRunIndex(text, context)).toBe(firstIndexRef);
+        expect(itinCands).toHaveLength(1);
+        expect(einCands.length).toBeGreaterThanOrEqual(3);
+        expect(abaCands).toHaveLength(1);
+
+        // Reusing the same context object on a different document rebuilds the index safely
+        const otherIndex = GetOrBuildDigitRunIndex('Only 123456789 here', context);
+        expect(otherIndex).not.toBe(firstIndexRef);
+        expect(otherIndex.Starts9).toEqual([5]);
     });
 });

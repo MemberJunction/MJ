@@ -67,7 +67,9 @@ interface CompiledWordList {
 
 const ASCII_TABLE_SIZE = 128; // Lookup table covering all ASCII token-start characters (`0-9`, `a-z`, `#`)
 const UNSET_MIN_LEN = 255; // Sentinel meaning no compiled context word starts with that ASCII character
+const ALL_ASCII_LETTERS_MASK = 0x03ff_ffff; // Bitmask with all 26 ASCII letter bits (`a`..`z`) set
 const COMPILED_LIST_CACHE = new WeakMap<readonly string[], CompiledWordList>();
+const LETTER_MASKS_CACHE = new WeakMap<readonly string[], readonly number[]>();
 
 // ASCII token lookup table: 0 = non-token, 1 = lowercase/digit, 2 = uppercase letter, 3 = '#' (trailing suffix)
 const TOKEN_CHAR_CLASS = new Uint8Array(ASCII_TABLE_SIZE);
@@ -147,6 +149,55 @@ function recordFirstCharBounds(minByChar: Uint8Array, maxByChar: Uint8Array, wor
     if (len > maxByChar[code]) {
         maxByChar[code] = len;
     }
+}
+
+/**
+ * Computes a 26-bit mask of ASCII letters (`a` = bit 0 .. `z` = bit 25) present anywhere in `text`.
+ * Exits early once all 26 letter bits are set.
+ */
+export function ComputeAsciiLetterMask(text: string): number {
+    let mask = 0;
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i);
+        if (code >= 0x61 && code <= 0x7a) {
+            mask |= 1 << (code - 0x61);
+            if (mask === ALL_ASCII_LETTERS_MASK) {
+                return mask;
+            }
+        } else if (code >= 0x41 && code <= 0x5a) {
+            mask |= 1 << (code - 0x41);
+            if (mask === ALL_ASCII_LETTERS_MASK) {
+                return mask;
+            }
+        }
+    }
+    return mask;
+}
+
+/**
+ * Returns `true` if `docLetterMask` contains every required ASCII letter for at least one entry in `entries`.
+ * When `false`, no entry in `entries` can mathematically match anywhere in the document or caller context.
+ */
+export function HasRequiredLettersForAnyWord(docLetterMask: number, entries: readonly string[]): boolean {
+    if (entries.length === 0) {
+        return false;
+    }
+    let masks = LETTER_MASKS_CACHE.get(entries);
+    if (!masks) {
+        const computed: number[] = [];
+        for (const entry of entries) {
+            computed.push(ComputeAsciiLetterMask(entry));
+        }
+        masks = computed;
+        LETTER_MASKS_CACHE.set(entries, masks);
+    }
+    for (let i = 0; i < masks.length; i++) {
+        const req = masks[i];
+        if ((docLetterMask & req) === req) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /** Compiles a recognizer's word/phrase list once and caches it via `WeakMap` tied to array lifetime. */

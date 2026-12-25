@@ -123,35 +123,71 @@ interface CloneOutcome extends TraversalOutcome {
     Value: unknown;
 }
 
-/**
- * Splits a camelCase, PascalCase, snake_case, or kebab-case property name into lowercase context words.
- * Trailing numeric indices on word tokens (e.g. `Phone1`, `Order2`) also emit their alphabetic stem
- * (`['phone', 'phone1']`) so numbered CRM/table columns receive proper context hints.
- * Example: `patientSocialSecurityNo` -> `['patient', 'social', 'security', 'no']`.
- */
-export function SplitIdentifierToContextWords(fieldName: string): string[] {
+/** Splits an identifier into raw lowercased tokens while keeping plural `'s'` attached to acronyms (e.g. `SSNs`, `EINs`, `NPIs`, `PatientSSNs`). */
+function splitRawIdentifierTokens(fieldName: string): string[] {
     if (!fieldName) {
         return [];
     }
     const spaced = fieldName
         .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-        .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+        .replace(/(?<=[A-Z])(?=[A-Z](?:[a-rt-z]|s[a-z]))/g, ' ')
         .replace(/[^A-Za-z0-9]+/g, ' ')
         .trim()
         .toLowerCase();
-    if (spaced.length === 0) {
-        return [];
+    return spaced.length === 0 ? [] : spaced.split(/\s+/);
+}
+
+/** Strips trailing numeric suffixes from an alphabetic word token (e.g. `phone1` -> `phone`, `ssns2` -> `ssns`). */
+function stripTrailingTokenDigits(word: string): string | null {
+    const match = /^([a-z]{2,})\d+$/.exec(word);
+    return match ? match[1] : null;
+}
+
+/** Returns a singular stem for plural English/acronym tokens (`ssns` -> `ssn`, `eins` -> `ein`, `phones` -> `phone`, `npis` -> `npi`), or `null` when singular. */
+function singularizeContextToken(word: string): string | null {
+    if (word.length < 3 || !word.endsWith('s') || word.endsWith('ss') || word.endsWith('us')) {
+        return null;
     }
-    const rawWords = spaced.split(/\s+/);
+    if (/(?:ch|sh|ss|x|z)es$/.test(word) && word.length >= 5) {
+        return word.slice(0, -2);
+    }
+    if (word.endsWith('ies') && word.length >= 4) {
+        return word.slice(0, -3) + 'y';
+    }
+    return word.slice(0, -1);
+}
+
+/** Expands raw identifier tokens with digit-stripped and singular stems in deterministic order. */
+function expandIdentifierTokens(rawWords: readonly string[]): string[] {
     const expanded: string[] = [];
     for (const word of rawWords) {
-        const trailingDigitsMatch = /^([a-z]{2,})\d+$/.exec(word);
-        if (trailingDigitsMatch) {
-            expanded.push(trailingDigitsMatch[1]);
+        const digitStem = stripTrailingTokenDigits(word);
+        const baseWord = digitStem ?? word;
+        const singular = singularizeContextToken(baseWord);
+        if (singular !== null) {
+            expanded.push(singular);
+        }
+        if (digitStem !== null) {
+            expanded.push(digitStem);
         }
         expanded.push(word);
     }
     return expanded;
+}
+
+/**
+ * Splits a camelCase, PascalCase, snake_case, or kebab-case property name into lowercase context words.
+ * Keeps trailing lowercase `'s'` attached to acronyms (`SSNs`, `EINs`, `NPIs`, `PatientSSNs`), strips
+ * trailing numeric column indices (`Phone1` -> `['phone', 'phone1']`), and emits singular stems for
+ * plural tokens (`ssns` -> `['ssn', 'ssns']`, `phones` -> `['phone', 'phones']`).
+ * Example: `patientSocialSecurityNo` -> `['patient', 'social', 'security', 'no']`.
+ */
+export function SplitIdentifierToContextWords(fieldName: string): string[] {
+    const rawWords = splitRawIdentifierTokens(fieldName);
+    if (rawWords.length === 0) {
+        return [];
+    }
+    return expandIdentifierTokens(rawWords);
 }
 
 /** Normalizes concrete array indices (`items[0]`) to generic `items[]` for glob matching. */
@@ -808,26 +844,24 @@ function deriveEffectiveFieldContextWords(fieldName: string, useHints: boolean):
     if (!useHints) {
         return [];
     }
-    const words = SplitIdentifierToContextWords(fieldName);
-    if (words.length === 0) {
-        return words;
-    }
-    let tailIdx = words.length - 1;
-    if (
-        tailIdx >= 1 &&
-        words[tailIdx].startsWith(words[tailIdx - 1]) &&
-        /^\d+$/.test(words[tailIdx].slice(words[tailIdx - 1].length))
-    ) {
-        tailIdx--;
-    }
-    const tail = words[tailIdx];
-    if (tail === 'count' || tail === 'counts') {
+    const rawWords = splitRawIdentifierTokens(fieldName);
+    if (rawWords.length === 0) {
         return [];
     }
-    if (tail === 'id' && tailIdx >= 1 && TELEPHONY_FK_PREFIX_WORDS.has(words[tailIdx - 1])) {
+    const lastRaw = rawWords[rawWords.length - 1];
+    const lastBase = stripTrailingTokenDigits(lastRaw) ?? lastRaw;
+    if (lastBase === 'count' || lastBase === 'counts') {
         return [];
     }
-    return words;
+    if ((lastBase === 'id' || lastBase === 'ids') && rawWords.length >= 2) {
+        const prevRaw = rawWords[rawWords.length - 2];
+        const prevBase = stripTrailingTokenDigits(prevRaw) ?? prevRaw;
+        const prevSingular = singularizeContextToken(prevBase) ?? prevBase;
+        if (TELEPHONY_FK_PREFIX_WORDS.has(prevBase) || TELEPHONY_FK_PREFIX_WORDS.has(prevSingular)) {
+            return [];
+        }
+    }
+    return expandIdentifierTokens(rawWords);
 }
 
 /** Converts an eligible integer `number` or `bigint` leaf to its decimal string representation for scanning. */

@@ -26,6 +26,12 @@ export interface NormalizedTextMapping {
      * for character `NormalizedText[i]`, and `OriginalIndexMap[NormalizedText.length] = OriginalText.length`.
      */
     OriginalIndexMap: Uint32Array | null;
+    /**
+     * Length `NormalizedText.length` on the normalized path (`null` on fast path).
+     * `OriginalCharEndMap[i]` holds the exclusive UTF-16 end offset in `OriginalText`
+     * for character `NormalizedText[i]`, enabling zero-allocation boundary checks.
+     */
+    OriginalCharEndMap?: Uint32Array | null;
     /** Maps a `[normStart, normEnd)` range in `NormalizedText` back to exact `[origStart, origEnd)` in `OriginalText`. */
     MapRangeToOriginal(normStart: number, normEnd: number): TextOffsetRange;
 }
@@ -121,6 +127,7 @@ export function NormalizeWithOffsetMap(input: string): NormalizedTextMapping {
             NormalizedText: input,
             IsIdentity: true,
             OriginalIndexMap: null,
+            OriginalCharEndMap: null,
             MapRangeToOriginal(normStart: number, normEnd: number): TextOffsetRange {
                 const clampedStart = Math.max(0, Math.min(normStart, input.length));
                 const clampedEnd = Math.max(clampedStart, Math.min(normEnd, input.length));
@@ -181,6 +188,7 @@ export function NormalizeWithOffsetMap(input: string): NormalizedTextMapping {
         NormalizedText: normalizedText,
         IsIdentity: false,
         OriginalIndexMap: originalIndexMap,
+        OriginalCharEndMap: originalCharEndMap,
         MapRangeToOriginal(normStart: number, normEnd: number): TextOffsetRange {
             const clampedStart = Math.max(0, Math.min(normStart, normLen));
             const clampedEnd = Math.max(clampedStart, Math.min(normEnd, normLen));

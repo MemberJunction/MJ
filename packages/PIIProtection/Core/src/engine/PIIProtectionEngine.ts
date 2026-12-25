@@ -26,9 +26,11 @@ import { GetProfileDefinition, IsSemanticEntityType } from '../profiles.js';
 import { CreateBuiltInRecognizers } from '../recognizers/BuiltInRecognizers.js';
 import {
     ApplyContextBoost,
+    ComputeAsciiLetterMask,
     DEFAULT_CONTEXT_LOOKAHEAD_CHARS,
     DEFAULT_CONTEXT_LOOKBEHIND_CHARS,
     DocumentContextIndex,
+    HasRequiredLettersForAnyWord,
 } from '../recognizers/ContextBooster.js';
 import type { IPIIRecognizer, PIIRecognizerContext } from '../recognizers/IPIIRecognizer.js';
 import { ScrubStructuredPayload } from '../structured/ScrubStructuredPayload.js';
@@ -75,6 +77,8 @@ export const DEFAULT_STAGE2_CIRCUIT_BREAKER_THRESHOLD = 3; // Trips quickly on s
 export const DEFAULT_STAGE2_CIRCUIT_BREAKER_COOLDOWN_MS = 30_000; // 30s cooldown before probing Stage-2 recovery
 
 const DOCUMENT_CONTEXT_INDEX_MIN_CANDIDATES = 16; // Threshold above which a single-pass context index beats repeated per-span window scans
+const PRECHECK_DOC_INDEX_MIN_LENGTH = 256; // Minimum text length where a whole-document positive-context index beats scanning candidate regex/digit runs
+const EMPTY_WORD_LIST: readonly string[] = [];
 
 interface ResolvedDetectPolicy {
     EntityTypes: readonly PIIEntityType[];
@@ -217,7 +221,7 @@ export class PIIProtectionEngine {
      */
     public DetectSync(text: string, options?: PIIDetectOptions): PIIDetectResult {
         const policy = this.resolvePolicy(options);
-        const doc = this.runStage1OnText(text, policy);
+        const doc = this.runStage1OnText(text, policy, false);
         return this.finalizeDetectResult(doc, false, false);
     }
 
@@ -251,7 +255,8 @@ export class PIIProtectionEngine {
         }
         const docs: Stage1DocState[] = texts.map((text, idx) => {
             const perItemOptions = Array.isArray(options) ? options[idx] : (options as PIIDetectOptions | undefined);
-            return this.runStage1OnText(text, this.resolvePolicy(perItemOptions));
+            const policy = this.resolvePolicy(perItemOptions);
+            return this.runStage1OnText(text, policy, policy.Stage2Mode !== 'Off');
         });
 
         const verificationTickets = this.collectVerificationTickets(docs);
@@ -456,29 +461,75 @@ export class PIIProtectionEngine {
         return this.recognizers.some((r) => r.EntityType === entityType);
     }
 
-    private runStage1OnText(text: string, policy: ResolvedDetectPolicy): Stage1DocState {
+    private runStage1OnText(text: string, policy: ResolvedDetectPolicy, allowStage2: boolean): Stage1DocState {
         const mapping = NormalizeWithOffsetMap(text);
         const immunity = BuildImmunityMask(mapping.NormalizedText, policy.AllowList);
         const candidates: PIISpan[] = [];
 
         if (mapping.NormalizedText.length > 0) {
             const markerIntervals = FindSyntheticMarkerIntervals(mapping.NormalizedText);
-            const recognizerCtx: PIIRecognizerContext = {
-                IgnoreLoopbackAndPrivateIPs: policy.IgnoreLoopbackAndPrivateIPs,
-                EnabledEntityTypes: policy.EnabledSet,
-                NormalizedMapping: mapping,
-            };
             const contextOptions = {
                 LookbehindChars: this.contextLookbehindChars,
                 LookaheadChars: this.contextLookaheadChars,
                 CallerContextWords: policy.ContextWords,
                 ExcludedIntervals: markerIntervals,
             };
+            const thresholdOptions = {
+                ScoreThreshold: policy.ScoreThreshold,
+                EntityScoreThresholds: policy.EntityScoreThresholds,
+            };
+            let cachedDocLetterMask: number | null = null;
+            const getDocLetterMask = (): number => {
+                if (cachedDocLetterMask === null) {
+                    let mask = recognizerCtx.DigitRunIndex
+                        ? recognizerCtx.DigitRunIndex.AsciiLetterMask
+                        : ComputeAsciiLetterMask(mapping.NormalizedText);
+                    for (let cIdx = 0; cIdx < policy.ContextWords.length; cIdx++) {
+                        mask |= ComputeAsciiLetterMask(policy.ContextWords[cIdx]);
+                    }
+                    cachedDocLetterMask = mask;
+                }
+                return cachedDocLetterMask;
+            };
+            const positivePresenceCache = new Map<readonly string[], boolean>();
+            const recognizerCtx: PIIRecognizerContext = {
+                IgnoreLoopbackAndPrivateIPs: policy.IgnoreLoopbackAndPrivateIPs,
+                EnabledEntityTypes: policy.EnabledSet,
+                NormalizedMapping: mapping,
+                CanMatchPositiveContext: (positiveWords: readonly string[]): boolean => {
+                    const cached = positivePresenceCache.get(positiveWords);
+                    if (cached !== undefined) {
+                        return cached;
+                    }
+                    let possible = HasRequiredLettersForAnyWord(getDocLetterMask(), positiveWords);
+                    if (
+                        possible &&
+                        mapping.IsIdentity &&
+                        markerIntervals.length === 0 &&
+                        mapping.NormalizedText.length >= PRECHECK_DOC_INDEX_MIN_LENGTH
+                    ) {
+                        const posIndex = new DocumentContextIndex(
+                            mapping.NormalizedText,
+                            positiveWords,
+                            EMPTY_WORD_LIST,
+                            contextOptions
+                        );
+                        possible = posIndex.HasAnySignal;
+                    }
+                    positivePresenceCache.set(positiveWords, possible);
+                    return possible;
+                },
+            };
 
             for (const recognizer of this.recognizers) {
                 if (!policy.EnabledSet.has(recognizer.EntityType)) {
                     continue;
                 }
+                const acceptThreshold = GetEffectiveThreshold(recognizer.EntityType, thresholdOptions);
+                const minSurvivingScore = allowStage2
+                    ? Math.min(acceptThreshold, this.ambiguousMinScore)
+                    : acceptThreshold;
+                recognizerCtx.MinSurvivingScore = minSurvivingScore;
                 const rawCandidates = recognizer.Detect(mapping.NormalizedText, recognizerCtx);
                 if (rawCandidates.length === 0) {
                     continue;
@@ -486,6 +537,8 @@ export class PIIProtectionEngine {
                 const allowDocIndex =
                     rawCandidates.length >= DOCUMENT_CONTEXT_INDEX_MIN_CANDIDATES &&
                     markerIntervals.length === 0;
+                const letterMaskForBatch =
+                    rawCandidates.length >= DOCUMENT_CONTEXT_INDEX_MIN_CANDIDATES ? getDocLetterMask() : null;
                 let docIndexCache: Map<readonly string[], Map<readonly string[], DocumentContextIndex>> | null = null;
                 let lastPosWords: readonly string[] | null = null;
                 let lastNegWords: readonly string[] | null = null;
@@ -499,8 +552,16 @@ export class PIIProtectionEngine {
                     const negWords = raw.NegativeContextWords ?? recognizer.NegativeContextWords;
                     const boostDelta = raw.ContextBoostDelta ?? recognizer.ContextBoostDelta;
                     const negPenalty = raw.NegativeContextPenalty ?? recognizer.NegativeContextPenalty;
+                    const noContextLettersPossible =
+                        letterMaskForBatch !== null &&
+                        (boostDelta <= 0 || !HasRequiredLettersForAnyWord(letterMaskForBatch, posWords)) &&
+                        (negPenalty <= 0 || !HasRequiredLettersForAnyWord(letterMaskForBatch, negWords));
                     let docContextIndex: DocumentContextIndex | null = null;
-                    if (allowDocIndex && !this.splitsAsciiAlnumToken(mapping.NormalizedText, raw.Start, raw.End)) {
+                    if (
+                        !noContextLettersPossible &&
+                        allowDocIndex &&
+                        !this.splitsAsciiAlnumToken(mapping.NormalizedText, raw.Start, raw.End)
+                    ) {
                         if (posWords === lastPosWords && negWords === lastNegWords) {
                             docContextIndex = lastDocIndex;
                         } else {
@@ -520,7 +581,7 @@ export class PIIProtectionEngine {
                     let finalScore: number;
                     let contextBoostDelta: number;
                     let matchedPositiveWords: string[];
-                    if (docContextIndex !== null && !docContextIndex.HasAnySignal) {
+                    if (noContextLettersPossible || (docContextIndex !== null && !docContextIndex.HasAnySignal)) {
                         finalScore = Math.max(0, Math.min(1, Math.round(raw.BaseScore * 10_000) / 10_000));
                         contextBoostDelta = 0;
                         matchedPositiveWords = [];
@@ -541,6 +602,9 @@ export class PIIProtectionEngine {
                         finalScore = boost.FinalScore;
                         contextBoostDelta = boost.ContextBoost;
                         matchedPositiveWords = boost.MatchedPositiveWords;
+                    }
+                    if (finalScore < minSurvivingScore) {
+                        continue;
                     }
                     let origStart: number;
                     let origEnd: number;

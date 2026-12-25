@@ -314,4 +314,59 @@ describe('OffsetMappedNormalizer & Adversarial Evasion Matrix', () => {
             );
         }
     });
+
+    it('retries credit cards after zero-width boundaries following leading 2-6 digits while still joining interior ZWSP-obfuscated cards (F-4)', () => {
+        const cases: Array<{ Input: string; Expected: string; Count: number }> = [
+            // Exact F-4 repro: preceding digit starting with 5 + ZWSP + valid Visa PAN
+            {
+                Input: 'Order 5512\u200b4111111111111111 paid',
+                Expected: 'Order 5512\u200b[REDACTED_CREDIT_CARD] paid',
+                Count: 1,
+            },
+            {
+                Input: 'Order 5512\u200b4111 1111 1111 1111 paid',
+                Expected: 'Order 5512\u200b[REDACTED_CREDIT_CARD] paid',
+                Count: 1,
+            },
+            {
+                Input: 'Order 5512\u200b4111-1111-1111-1111 paid',
+                Expected: 'Order 5512\u200b[REDACTED_CREDIT_CARD] paid',
+                Count: 1,
+            },
+            {
+                Input: 'Order 55\u200b12\u200b4111111111111111 paid',
+                Expected: 'Order 55\u200b12\u200b[REDACTED_CREDIT_CARD] paid',
+                Count: 1,
+            },
+            // Interior zero-width obfuscation inside a card continues to join digits and redact cleanly
+            {
+                Input: 'Card 4111\u200b1111\u200b1111\u200b1111 paid',
+                Expected: 'Card [REDACTED_CREDIT_CARD] paid',
+                Count: 1,
+            },
+            {
+                Input: 'Order 5512\u200b4111\u200b1111\u200b1111\u200b1111 paid',
+                Expected: 'Order 5512\u200b[REDACTED_CREDIT_CARD] paid',
+                Count: 1,
+            },
+            // Two valid PANs separated directly by ZWSP both redact cleanly
+            {
+                Input: '4111111111111111\u200b5500000000000004',
+                Expected: '[REDACTED_CREDIT_CARD]\u200b[REDACTED_CREDIT_CARD]',
+                Count: 2,
+            },
+        ];
+
+        for (const tc of cases) {
+            const res = engine.RedactSync(tc.Input);
+            expect(res.RedactedText, `Failed F-4 card case: ${JSON.stringify(tc.Input)}`).toBe(tc.Expected);
+            expect(res.RedactionCount).toBe(tc.Count);
+        }
+
+        // Pseudonymization + rehydration round-trip preserves exact original ZWSP boundaries
+        const raw = 'Order 5512\u200b4111111111111111 paid';
+        const pseudo = engine.RedactSync(raw, { Mode: 'pseudonymize' });
+        expect(pseudo.RedactedText).toBe('Order 5512\u200b[[PII:CREDIT_CARD_1]] paid');
+        expect(engine.Rehydrate(pseudo.RedactedText, pseudo.Vault!).Text).toBe(raw);
+    });
 });
