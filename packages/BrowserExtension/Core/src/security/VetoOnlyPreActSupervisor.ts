@@ -61,10 +61,20 @@ export function CreateVetoOnlyPreActSupervisorHook(
             ? await options.GetLocalSupplement(context)
             : {};
 
+        // RunPlaybookStep executes its inner ActionKind (e.g. ClickElement) directly without
+        // re-entering PreActSupervisorHook, so propagate ActionKind into ActionSummary here
+        // (strictly scoped to RunPlaybookStep so passive WaitForUserAction verbs stay unaffected).
+        const playbookActionKind = context.Verb === 'RunPlaybookStep'
+            ? context.SanitizedMetadata.ActionKind?.trim()
+            : undefined;
+        const actionSummary = playbookActionKind
+            ? `${context.IntentSummary} [action=${playbookActionKind}]`
+            : context.IntentSummary;
+
         const verdict = await EvaluateVetoOnlySafety(
             {
                 PriorDecision: priorDecision,
-                ActionSummary: context.IntentSummary,
+                ActionSummary: actionSummary,
                 TargetLabel: supplement.TargetLabel,
                 TargetRole: supplement.TargetRole,
                 DialogOrNearbyText: supplement.DialogOrNearbyText,

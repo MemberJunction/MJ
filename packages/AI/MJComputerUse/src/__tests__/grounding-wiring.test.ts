@@ -394,6 +394,17 @@ describe('MJComputerUseEngine runtime grounding wiring', () => {
             detEffective.VetoSafetyGate?.Options
         );
         expect(detVerdict.Allow).toBe(true);
+
+        // R4-L2: prebuilt LogprobHeal + LogprobHealTarget reuses prebuilt LLM and does NOT falsely set LLMRequired
+        const prebuiltLlm = fakeLLM();
+        const prebuiltParams = new MJRunComputerUseParams();
+        prebuiltParams.LogprobHeal = { LLM: prebuiltLlm, Model: 'prebuilt-local' };
+        prebuiltParams.LogprobHealTarget = { Endpoint: 'https://ignored.example/v1' };
+        prebuiltParams.VetoSafetyEnabled = true;
+        prebuiltParams.VetoFailClosedOnLLMError = true;
+        const prebuiltEffective = await apply(prebuiltParams);
+        expect(prebuiltEffective.VetoSafetyGate?.Options?.LLM).toBe(prebuiltLlm);
+        expect(prebuiltEffective.VetoSafetyGate?.Options?.LLMRequired).toBe(false);
     });
 });
 

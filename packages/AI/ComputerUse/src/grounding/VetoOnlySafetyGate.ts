@@ -136,7 +136,7 @@ export interface VetoSafetyResult {
 /** Patterns indicating irreversible, destructive, financial, or privilege-escalating operations. */
 const RISKY_VERB_PATTERNS: readonly RegExp[] = [
     /\b(permanently\s+delete|delete\s+permanently|confirm\s+delete|delete\s+(all|workspace|account|database|record|member|user|project|organization|org|tenant|team|repo|repository|table|schema|api\s+key|key|secret|token|bucket|cluster|instance|file|folder|environment|env)|^delete$)\b/i,
-    /\b(drop\s+(table|database|schema|index|view)|truncate\s+table|purge|wipe|destroy|nuke|erase\s+all|permanently\s+remove|remove\s+permanently|remove\s+(all|member|user|access|workspace|account|project|organization|org|tenant|team|key|secret|token|admin|role|permission|record)|remove\s+\S+(\s+\S+)?\s+from\s+(this\s+|the\s+)?(workspace|account|project|organization|org|tenant|team|group|role|admin))\b/i,
+    /\b(drop\s+(table|database|schema|index|view)|truncate\s+table|purge|wipe|destroy|nuke|erase\s+all|permanently\s+remove|remove\s+permanently|remove\s+(all\s+)?(\d+\s+)?(members?|users?|access|workspaces?|accounts?|projects?|organizations?|orgs?|tenants?|teams?|keys?|secrets?|tokens?|admins?|roles?|permissions?|records?)|remove\s+[^\r\n]{1,60}?\s+from\s+(?:(?:this|the|[\w-]+)\s+){0,2}(workspace|account|project|organization|org|tenant|team|group|role|admin))\b/i,
     /\b(wire\s+transfer|send\s+wire|send\s+payment|charge\s+card|authorize\s+payment|transfer\s+funds|initiate\s+transfer|refund\s+all)\b/i,
     /\b(revoke\s+all|revoke\s+access|revoke\s+key|grant\s+admin|grant\s+superuser|disable\s+mfa|disable\s+2fa|delete\s+api\s+key)\b/i,
     /\b(irreversible|cannot\s+be\s+undone|can\s+not\s+be\s+undone|will\s+permanently|publish\s+to\s+production|terminate\s+instance)\b/i,

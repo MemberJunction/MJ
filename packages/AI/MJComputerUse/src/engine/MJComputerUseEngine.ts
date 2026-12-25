@@ -703,10 +703,6 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         const emitLog = (level: 'info' | 'warn', message: string): void => {
             if (params.LogCallback) {
                 params.LogCallback(level, message);
-            } else if (level === 'warn') {
-                this.logWarn(message);
-            } else {
-                this.log(message);
             }
         };
 
@@ -736,7 +732,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         }
 
         if (needsVeto) {
-            const safetyModelConfigured = Boolean(params.SafetyModelTarget || params.LogprobHealTarget);
+            const safetyModelConfigured = Boolean(params.SafetyModelTarget || (needsLogprob && params.LogprobHealTarget));
             let safetyResolved = sharedResolved;
             if (!safetyResolved && params.SafetyModelTarget) {
                 const outcome = await ResolveLogprobLLM(params.SafetyModelTarget, {
@@ -749,22 +745,26 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                     emitLog('warn', outcome.Warning);
                 }
             }
-            const llmRequired = safetyModelConfigured && !safetyResolved;
+            const prebuiltLogprob = !safetyResolved && !params.SafetyModelTarget ? params.LogprobHeal : undefined;
+            const safetyLLM = safetyResolved?.LLM ?? prebuiltLogprob?.LLM;
+            const safetyModel = safetyResolved?.Model ?? prebuiltLogprob?.Model;
+            const llmRequired = safetyModelConfigured && !safetyLLM;
             effective.VetoSafetyGate = {
                 Enabled: true,
                 Options: {
-                    LLM: safetyResolved?.LLM,
-                    Model: safetyResolved?.Model,
+                    LLM: safetyLLM,
+                    Model: safetyModel,
                     LogOddsThreshold: params.VetoLogOddsThreshold,
                     FailClosedOnLLMError: params.VetoFailClosedOnLLMError,
                     LLMRequired: llmRequired,
                     OnUsageCost: recordCost,
                 },
             };
+            const safetyDescription = safetyResolved?.Description ?? (prebuiltLogprob ? `prebuilt(${prebuiltLogprob.Model})` : undefined);
             emitLog(
                 llmRequired ? 'warn' : 'info',
-                safetyResolved
-                    ? `[VetoSafety] Veto-only safety gate enabled (deterministic + ${safetyResolved.Description})`
+                safetyDescription
+                    ? `[VetoSafety] Veto-only safety gate enabled (deterministic + ${safetyDescription})`
                     : llmRequired
                         ? `[VetoSafety] Configured safety model could not be resolved (${params.VetoFailClosedOnLLMError ? 'fail-closed: actions will be vetoed' : 'fail-open: deterministic rules only'})`
                         : '[VetoSafety] Veto-only safety gate enabled (deterministic rules only)'

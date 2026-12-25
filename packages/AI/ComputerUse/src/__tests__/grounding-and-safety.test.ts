@@ -929,14 +929,28 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
             TargetRole: 'button',
             DialogOrNearbyText: dialog,
         })).Allow).toBe(true);
-        // L-2: "Remove Alice from this workspace?" confirmation is vetoed
+        // L-2 / R4-L1: plural/counted/multi-word remove confirmations are vetoed, while "Remove all filters" stays allowed
+        for (const removeDialog of [
+            'Remove Alice from this workspace?',
+            'Remove members?',
+            'Remove 3 members?',
+            'Remove Mary Jane Watson from this workspace?',
+            'Remove Alice from Acme workspace?',
+        ]) {
+            expect((await EvaluateVetoOnlySafety({
+                PriorDecision: { Allow: true },
+                ActionSummary: 'Click button "Yes"',
+                TargetLabel: 'Yes',
+                TargetRole: 'button',
+                DialogOrNearbyText: removeDialog,
+            })).Allow, removeDialog).toBe(false);
+        }
         expect((await EvaluateVetoOnlySafety({
             PriorDecision: { Allow: true },
-            ActionSummary: 'Click button "Yes"',
-            TargetLabel: 'Yes',
+            ActionSummary: 'Click button "Remove all filters"',
+            TargetLabel: 'Remove all filters',
             TargetRole: 'button',
-            DialogOrNearbyText: 'Remove Alice from this workspace?',
-        })).Allow).toBe(false);
+        })).Allow).toBe(true);
         // M-1: unnamed ClickElement (missing target or unnamed div/generic/checkbox role) is vetoed inside a risky dialog
         for (const role of [undefined, 'generic', 'checkbox', 'switch', 'div', 'i']) {
             const unnamedRes = await EvaluateVetoOnlySafety({
@@ -1046,10 +1060,13 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         newlineType.Text = 'confirm\n';
         expect((await runSingle(newlineType, context)).Success).toBe(false);
 
-        // L-3: unfocused whitespace-only Type sends keyboard Space and is vetoed in a risky dialog
+        // L-3 / R4-L3: unfocused Type with spaces sends keyboard Space and is vetoed in a risky dialog
         const spaceType = new TypeAction();
         spaceType.Text = ' ';
         expect((await runSingle(spaceType, context)).Success).toBe(false);
+        const embeddedSpaceType = new TypeAction();
+        embeddedSpaceType.Text = 'a b';
+        expect((await runSingle(embeddedSpaceType, context)).Success).toBe(false);
 
         // M-1: unnamed ClickElement (missing target & unnamed generic element) is vetoed in a risky dialog
         context.LastInteractiveElements = [

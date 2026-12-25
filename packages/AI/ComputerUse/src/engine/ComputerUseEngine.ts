@@ -3366,11 +3366,11 @@ export class ComputerUseEngine {
                     || (action.Type === 'Type' && action.Selector ? await this.resolveSelectorLabelForSafety(action.Selector) : undefined);
                 const typedText = action.Text ?? '';
                 const hasNewline = /[\r\n]/.test(typedText);
-                // Playwright sends keyboard Space for unfocused whitespace-only Type, which activates focused buttons.
-                const isUnfocusedWhitespaceSubmit = action.Type === 'Type' && !action.Selector && typedText.length > 0 && /^\s+$/.test(typedText);
-                const submitsWithEnter = (action.Type === 'TypeIntoElement' && action.PressEnter === true) || hasNewline || isUnfocusedWhitespaceSubmit;
+                // Unfocused Type with any space character sends keyboard Space, which can activate a focused button.
+                const hasUnfocusedSpace = action.Type === 'Type' && !action.Selector && / /.test(typedText);
+                const submitsWithEnter = (action.Type === 'TypeIntoElement' && action.PressEnter === true) || hasNewline || hasUnfocusedSpace;
                 const baseSummary = resolvedLabel ? `Type into ${target?.Role ?? 'field'} "${resolvedLabel}"` : 'Type text';
-                const submitTag = hasNewline ? ' (newline)' : isUnfocusedWhitespaceSubmit ? ' (space)' : '';
+                const submitTag = hasNewline ? ' (newline)' : hasUnfocusedSpace ? ' (space)' : '';
                 return {
                     PriorDecision: { Allow: true },
                     ActionSummary: submitsWithEnter

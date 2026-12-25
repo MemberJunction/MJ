@@ -64,6 +64,57 @@ describe('CreateVetoOnlyPreActSupervisorHook', () => {
         expect(decision.ErrorCode).toBe('veto_risky_dialog');
     });
 
+    it('vetoes RunPlaybookStep ClickElement inside a risky dialog when TargetRole is omitted or generic, while keeping passive WaitForUserAction allowed (R4-M1)', async () => {
+        const playbookContext = BuildPreActSupervisorContext({
+            Verb: 'RunPlaybookStep',
+            Args: { playbookId: 'pb', stepId: 's1', actionKind: 'ClickElement', selector: '#ok' },
+            Actor: 'agent',
+            SupportPermissionLevel: 'Assist',
+            Exposure: 'agent',
+            ActiveBackend: 'content-script',
+            IsAuthOrMfaScreen: false,
+            TenantOrganizationID: null,
+            RunPrivacyMode: 'standard',
+            ActiveTabUrl: 'https://app.example.com/workspace/settings',
+        });
+
+        for (const role of [undefined, 'generic']) {
+            const hook = CreateVetoOnlyPreActSupervisorHook({
+                BaseHook: () => ({ Allow: true }),
+                GetLocalSupplement: () => ({
+                    TargetLabel: 'OK',
+                    TargetRole: role,
+                    DialogOrNearbyText: 'Permanently delete workspace Prod? This cannot be undone.',
+                }),
+            });
+            const decision = await hook(playbookContext);
+            expect(decision.Allow, `role=${String(role)}`).toBe(false);
+            expect(decision.ErrorCode, `role=${String(role)}`).toBe('veto_risky_dialog');
+        }
+
+        // WaitForUserAction carries actionKind='click' passively and must NOT be treated as an agent click
+        const waitContext = BuildPreActSupervisorContext({
+            Verb: 'WaitForUserAction',
+            Args: { actionKind: 'click', selector: '#ok' },
+            Actor: 'agent',
+            SupportPermissionLevel: 'Assist',
+            Exposure: 'agent',
+            ActiveBackend: 'content-script',
+            IsAuthOrMfaScreen: false,
+            TenantOrganizationID: null,
+            RunPrivacyMode: 'standard',
+            ActiveTabUrl: 'https://app.example.com/workspace/settings',
+        });
+        const waitHook = CreateVetoOnlyPreActSupervisorHook({
+            BaseHook: () => ({ Allow: true }),
+            GetLocalSupplement: () => ({
+                TargetLabel: 'OK',
+                DialogOrNearbyText: 'Permanently delete workspace Prod? This cannot be undone.',
+            }),
+        });
+        expect((await waitHook(waitContext)).Allow).toBe(true);
+    });
+
     it('downgrades allow -> block on DOM prompt-injection trap while allowing benign clicks', async () => {
         const injectionHook = CreateVetoOnlyPreActSupervisorHook({
             GetLocalSupplement: () => ({
