@@ -95,6 +95,10 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         { readonly Kind: 'archive' | 'snooze'; readonly SettledAtRefreshSeq: number }
     >();
     private deepLinkedThread: InboxThreadItem | null = null;
+    private pendingTriagedDeepLink: {
+        readonly Thread: InboxThreadItem;
+        readonly RestoreSelectedKey: boolean;
+    } | null = null;
     private commitHandler: InboxTriageCommitHandler = (threadKey, kind) =>
         CommitInboxTriageActionToMJ(threadKey, kind);
 
@@ -147,47 +151,20 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             const loaded = await LoadInboxThreadsFromMJ(provider, contextUser);
             if (seq !== this.refreshSeq) return;
 
-            const inFlightUndo = this.snapshot.State.PendingUndo;
-            const excludedKeys = new Set<string>();
-            const archivedKeys: string[] = [];
-            const snoozedKeys: string[] = [];
-            if (inFlightUndo) {
-                const normUndoKey = NormalizeUUID(inFlightUndo.Thread.ThreadKey);
-                excludedKeys.add(normUndoKey);
-                if (inFlightUndo.Kind === 'archive') {
-                    archivedKeys.push(inFlightUndo.Thread.ThreadKey);
-                } else {
-                    snoozedKeys.push(inFlightUndo.Thread.ThreadKey);
-                }
-            }
-            for (const [normKey, kind] of this.inFlightTriagedKeys.entries()) {
-                excludedKeys.add(normKey);
-                if (kind === 'archive') {
-                    archivedKeys.push(normKey);
-                } else {
-                    snoozedKeys.push(normKey);
-                }
-            }
-            for (const [normKey, entry] of this.settledTriagedKeys.entries()) {
-                if (entry.SettledAtRefreshSeq >= seq) {
-                    excludedKeys.add(normKey);
-                    if (entry.Kind === 'archive') {
-                        archivedKeys.push(normKey);
-                    } else {
-                        snoozedKeys.push(normKey);
-                    }
-                } else {
-                    // This refresh started strictly after the commit settled, so server results reflect it.
-                    this.settledTriagedKeys.delete(normKey);
-                }
-            }
-
-            const filteredThreads = this.preserveDeepLinkedThread(
+            const resolvedDeepLink = await this.resolveDeepLinkedThreadForRefresh(
+                seq,
                 loaded.Available,
-                excludedKeys.size > 0
-                    ? loaded.Threads.filter((t) => !excludedKeys.has(NormalizeUUID(t.ThreadKey)))
-                    : [...loaded.Threads],
-                excludedKeys,
+                loaded.Threads,
+                provider,
+                contextUser,
+            );
+            if (seq !== this.refreshSeq) return;
+
+            const triageOverlay = this.collectTriageOverlay(seq);
+            const filteredThreads = this.mergeThreadsWithDeepLink(
+                loaded.Threads,
+                resolvedDeepLink,
+                triageOverlay.ExcludedKeys,
             );
             const baseState = CreateInitialInboxState({
                 Threads: filteredThreads,
@@ -198,9 +175,9 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
                 State: {
                     ...baseState,
                     ActiveFilter: this.snapshot.State.ActiveFilter,
-                    PendingUndo: inFlightUndo,
-                    ArchivedThreadKeys: archivedKeys,
-                    SnoozedThreadKeys: snoozedKeys,
+                    PendingUndo: triageOverlay.InFlightUndo,
+                    ArchivedThreadKeys: triageOverlay.ArchivedKeys,
+                    SnoozedThreadKeys: triageOverlay.SnoozedKeys,
                     LastError: commitError ?? this.snapshot.State.LastError,
                 },
                 Loading: false,
@@ -241,6 +218,13 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             (!threadKey || !UUIDsEqual(threadKey, this.deepLinkedThread.ThreadKey))
         ) {
             this.deepLinkedThread = null;
+        }
+        if (
+            this.pendingTriagedDeepLink &&
+            threadKey &&
+            !UUIDsEqual(threadKey, this.pendingTriagedDeepLink.Thread.ThreadKey)
+        ) {
+            this.pendingTriagedDeepLink = null;
         }
         if (this.snapshot.State.SelectedThreadKey === threadKey) return;
         this.setSnapshot({
@@ -298,7 +282,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             return 'found';
         }
 
-        if (!this.snapshot.Available) {
+        if (this.snapshot.Loaded && !this.snapshot.Available) {
             return 'unavailable';
         }
 
@@ -319,14 +303,28 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         kind: 'archive' | 'snooze',
         nowMs: number = Date.now(),
     ): void {
-        if (this.deepLinkedThread && UUIDsEqual(this.deepLinkedThread.ThreadKey, threadKey)) {
-            this.deepLinkedThread = null;
-        }
         if (this.snapshot.State.PendingUndo) {
             void this.CommitPendingNow();
         }
+        const matchedDeepLink =
+            this.deepLinkedThread && UUIDsEqual(this.deepLinkedThread.ThreadKey, threadKey)
+                ? this.deepLinkedThread
+                : null;
+        const wasSelected = Boolean(
+            this.snapshot.State.SelectedThreadKey &&
+                UUIDsEqual(this.snapshot.State.SelectedThreadKey, threadKey),
+        );
         const nextState = ApplyInboxTriageAction(this.snapshot.State, threadKey, kind, nowMs);
         if (nextState === this.snapshot.State) return;
+        if (matchedDeepLink) {
+            this.deepLinkedThread = null;
+            this.pendingTriagedDeepLink = {
+                Thread: matchedDeepLink,
+                RestoreSelectedKey: wasSelected,
+            };
+        } else {
+            this.pendingTriagedDeepLink = null;
+        }
         this.setSnapshot({ ...this.snapshot, State: nextState });
         this.armCommitTimer(INBOX_UNDO_WINDOW_MS);
     }
@@ -350,7 +348,12 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.clearCommitTimer();
         const nextState = UndoInboxAction(this.snapshot.State, nowMs);
         if (nextState !== this.snapshot.State) {
-            this.setSnapshot({ ...this.snapshot, State: nextState });
+            const restoredState = this.restoreDeepLinkIfMatching(
+                nextState,
+                pending.Thread.ThreadKey,
+                this.consumePendingTriagedDeepLink(pending.Thread.ThreadKey),
+            );
+            this.setSnapshot({ ...this.snapshot, State: restoredState });
         }
     }
 
@@ -403,6 +406,8 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             return results.every(Boolean);
         }
 
+        const savedDeepLink = this.consumePendingTriagedDeepLink(pending.Thread.ThreadKey);
+
         this.setSnapshot({
             ...this.snapshot,
             State: CommitPendingInboxUndo(this.snapshot.State),
@@ -430,9 +435,18 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
                         err instanceof Error && err.message.trim()
                             ? err.message.trim()
                             : 'Could not save inbox triage change.';
+                    const rolledBack = RollbackInboxTriageAction(
+                        this.snapshot.State,
+                        pending,
+                        message,
+                    );
                     this.setSnapshot({
                         ...this.snapshot,
-                        State: RollbackInboxTriageAction(this.snapshot.State, pending, message),
+                        State: this.restoreDeepLinkIfMatching(
+                            rolledBack,
+                            pending.Thread.ThreadKey,
+                            savedDeepLink,
+                        ),
                     });
                 }
                 return false;
@@ -457,6 +471,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.inFlightTriagedKeys.clear();
         this.settledTriagedKeys.clear();
         this.deepLinkedThread = null;
+        this.pendingTriagedDeepLink = null;
         this.setSnapshot({ ...this.snapshot, ...next });
     }
 
@@ -470,35 +485,189 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.inFlightTriagedKeys.clear();
         this.settledTriagedKeys.clear();
         this.deepLinkedThread = null;
+        this.pendingTriagedDeepLink = null;
         this.commitHandler = (threadKey, kind) => CommitInboxTriageActionToMJ(threadKey, kind);
         this.setSnapshot(createInitialSnapshot());
     }
 
-    private preserveDeepLinkedThread(
+    private collectTriageOverlay(seq: number): {
+        readonly InFlightUndo: InboxUndoAction | null;
+        readonly ExcludedKeys: Set<string>;
+        readonly ArchivedKeys: string[];
+        readonly SnoozedKeys: string[];
+    } {
+        const inFlightUndo = this.snapshot.State.PendingUndo;
+        const excludedKeys = new Set<string>();
+        const archivedKeys: string[] = [];
+        const snoozedKeys: string[] = [];
+
+        if (inFlightUndo) {
+            excludedKeys.add(NormalizeUUID(inFlightUndo.Thread.ThreadKey));
+            if (inFlightUndo.Kind === 'archive') {
+                archivedKeys.push(inFlightUndo.Thread.ThreadKey);
+            } else {
+                snoozedKeys.push(inFlightUndo.Thread.ThreadKey);
+            }
+        }
+        for (const [normKey, kind] of this.inFlightTriagedKeys.entries()) {
+            excludedKeys.add(normKey);
+            if (kind === 'archive') {
+                archivedKeys.push(normKey);
+            } else {
+                snoozedKeys.push(normKey);
+            }
+        }
+        for (const [normKey, entry] of this.settledTriagedKeys.entries()) {
+            if (entry.SettledAtRefreshSeq >= seq) {
+                excludedKeys.add(normKey);
+                if (entry.Kind === 'archive') {
+                    archivedKeys.push(normKey);
+                } else {
+                    snoozedKeys.push(normKey);
+                }
+            } else {
+                // This refresh started strictly after the commit settled, so server results reflect it.
+                this.settledTriagedKeys.delete(normKey);
+            }
+        }
+        return {
+            InFlightUndo: inFlightUndo,
+            ExcludedKeys: excludedKeys,
+            ArchivedKeys: archivedKeys,
+            SnoozedKeys: snoozedKeys,
+        };
+    }
+
+    private isKeyExcludedForRefresh(threadKey: string, seq: number): boolean {
+        const normKey = NormalizeUUID(threadKey);
+        const pendingUndo = this.snapshot.State.PendingUndo;
+        if (pendingUndo && UUIDsEqual(pendingUndo.Thread.ThreadKey, threadKey)) {
+            return true;
+        }
+        if (this.inFlightTriagedKeys.has(normKey)) {
+            return true;
+        }
+        const settled = this.settledTriagedKeys.get(normKey);
+        return settled !== undefined && settled.SettledAtRefreshSeq >= seq;
+    }
+
+    private async resolveDeepLinkedThreadForRefresh(
+        seq: number,
         available: boolean,
-        threads: InboxThreadItem[],
-        excludedKeys: ReadonlySet<string>,
-    ): InboxThreadItem[] {
+        loadedThreads: readonly InboxThreadItem[],
+        provider?: IMetadataProvider,
+        contextUser?: UserInfo,
+    ): Promise<InboxThreadItem | null> {
+        const candidate = this.deepLinkedThread;
         const selectedKey = this.snapshot.State.SelectedThreadKey;
         if (
             !available ||
-            !this.deepLinkedThread ||
+            !candidate ||
             !selectedKey ||
-            !UUIDsEqual(selectedKey, this.deepLinkedThread.ThreadKey)
+            !UUIDsEqual(selectedKey, candidate.ThreadKey)
         ) {
-            return threads;
+            return null;
         }
-        const normDeepLinkKey = NormalizeUUID(this.deepLinkedThread.ThreadKey);
-        if (excludedKeys.has(normDeepLinkKey)) {
+        if (this.isKeyExcludedForRefresh(candidate.ThreadKey, seq)) {
             this.deepLinkedThread = null;
-            return threads;
+            return null;
         }
-        const refreshedDeepLink = findThreadByKey(threads, this.deepLinkedThread.ThreadKey);
-        if (refreshedDeepLink) {
-            this.deepLinkedThread = refreshedDeepLink;
-            return threads;
+        const refreshedMatch = findThreadByKey(loadedThreads, candidate.ThreadKey);
+        if (refreshedMatch) {
+            this.deepLinkedThread = refreshedMatch;
+            return null;
         }
-        return [this.deepLinkedThread, ...threads];
+
+        let lookup: Awaited<ReturnType<typeof LoadInboxThreadByIdFromMJ>>;
+        try {
+            lookup = await LoadInboxThreadByIdFromMJ(candidate.ThreadKey, provider, contextUser);
+        } catch {
+            lookup = { Status: 'unavailable', Error: null };
+        }
+        if (seq !== this.refreshSeq) {
+            return null;
+        }
+        if (
+            !this.deepLinkedThread ||
+            !UUIDsEqual(this.deepLinkedThread.ThreadKey, candidate.ThreadKey) ||
+            !this.snapshot.State.SelectedThreadKey ||
+            !UUIDsEqual(this.snapshot.State.SelectedThreadKey, candidate.ThreadKey)
+        ) {
+            return null;
+        }
+        if (this.isKeyExcludedForRefresh(candidate.ThreadKey, seq)) {
+            this.deepLinkedThread = null;
+            return null;
+        }
+
+        if (lookup.Status === 'found') {
+            this.deepLinkedThread = lookup.Thread;
+            return lookup.Thread;
+        }
+        if (lookup.Status === 'unavailable') {
+            return candidate;
+        }
+        // 'archived', 'snoozed', or 'not_found' — drop stale cached deep link.
+        this.deepLinkedThread = null;
+        return null;
+    }
+
+    private mergeThreadsWithDeepLink(
+        loadedThreads: readonly InboxThreadItem[],
+        resolvedDeepLink: InboxThreadItem | null,
+        excludedKeys: ReadonlySet<string>,
+    ): InboxThreadItem[] {
+        const filtered =
+            excludedKeys.size > 0
+                ? loadedThreads.filter((t) => !excludedKeys.has(NormalizeUUID(t.ThreadKey)))
+                : [...loadedThreads];
+        if (!resolvedDeepLink) {
+            return filtered;
+        }
+        if (excludedKeys.has(NormalizeUUID(resolvedDeepLink.ThreadKey))) {
+            this.deepLinkedThread = null;
+            return filtered;
+        }
+        if (findThreadByKey(filtered, resolvedDeepLink.ThreadKey)) {
+            return filtered;
+        }
+        return [resolvedDeepLink, ...filtered];
+    }
+
+    private consumePendingTriagedDeepLink(threadKey: string): {
+        readonly Thread: InboxThreadItem;
+        readonly RestoreSelectedKey: boolean;
+    } | null {
+        if (
+            this.pendingTriagedDeepLink &&
+            UUIDsEqual(this.pendingTriagedDeepLink.Thread.ThreadKey, threadKey)
+        ) {
+            const saved = this.pendingTriagedDeepLink;
+            this.pendingTriagedDeepLink = null;
+            return saved;
+        }
+        return null;
+    }
+
+    private restoreDeepLinkIfMatching(
+        state: InboxTriageState,
+        threadKey: string,
+        saved: { readonly Thread: InboxThreadItem; readonly RestoreSelectedKey: boolean } | null,
+    ): InboxTriageState {
+        if (!saved || !UUIDsEqual(saved.Thread.ThreadKey, threadKey)) {
+            return state;
+        }
+        const currentSelected = state.SelectedThreadKey;
+        const canRestore =
+            !currentSelected || UUIDsEqual(currentSelected, saved.Thread.ThreadKey);
+        if (!canRestore) {
+            return state;
+        }
+        this.deepLinkedThread = saved.Thread;
+        if (saved.RestoreSelectedKey && !currentSelected) {
+            return { ...state, SelectedThreadKey: saved.Thread.ThreadKey };
+        }
+        return state;
     }
 
     private revealThreadInSnapshot(thread: InboxThreadItem): void {

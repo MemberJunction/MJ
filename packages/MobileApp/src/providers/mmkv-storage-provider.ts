@@ -79,6 +79,13 @@ export class MMKVStorageProvider implements ILocalStorageProvider {
             this._mmkv.set(storageKey, serialized);
             this._memoryOverflow.delete(storageKey);
         } catch {
+            // Remove any prior persisted value so an app restart sees a clean cache miss
+            // rather than pairing a stale on-disk snapshot with newer persisted timestamps.
+            try {
+                this._mmkv.delete(storageKey);
+            } catch {
+                // Best-effort removal
+            }
             // Fall back to in-memory cache so large metadata snapshots never crash boot on quota limits.
             this._memoryOverflow.set(storageKey, serialized);
         }

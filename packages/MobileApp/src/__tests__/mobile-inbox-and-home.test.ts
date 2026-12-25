@@ -2043,4 +2043,332 @@ describe('Mobile Home KPI pulse strip, 1-Tap Approvals persistence, Module Gatin
         await store.Refresh(postTriageProvider);
         expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual([recentId]);
     });
+
+    it('re-validates deep-linked thread on Refresh: updates fresh row, drops on remote archive/snooze/delete, keeps cached on unavailable, and restores across archive-then-undo (Cycle 3 F-2)', async () => {
+        const store = MobileInboxStore.Instance;
+        const userId = '11111111-1111-4111-8111-111111111111';
+        const deepLinkId = '66666666-6666-4666-8666-666666666666';
+        const recentId = '77777777-7777-4777-8777-777777777777';
+
+        let deepLinkServerState: 'unread' | 'read' | 'archived' | 'snoozed' | 'deleted' | 'unavailable' =
+            'unread';
+        let byIdCalls = 0;
+
+        const provider = {
+            CurrentUser: { ID: userId },
+            EntityByName: vi.fn((name: string) =>
+                name === 'MJ: User Notifications' || name === MJ_USER_SETTINGS_ENTITY_NAME
+                    ? { Name: name }
+                    : undefined,
+            ),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === MJ_USER_SETTINGS_ENTITY_NAME) {
+                    if (deepLinkServerState === 'archived') {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: 'setting-remote',
+                                    Value: JSON.stringify({
+                                        [deepLinkId]: {
+                                            State: 'archived',
+                                            ArchivedAt: new Date().toISOString(),
+                                        },
+                                    }),
+                                },
+                            ],
+                        };
+                    }
+                    if (deepLinkServerState === 'snoozed') {
+                        return {
+                            Success: true,
+                            Results: [
+                                {
+                                    ID: 'setting-remote',
+                                    Value: JSON.stringify({
+                                        [deepLinkId]: {
+                                            State: 'snoozed',
+                                            SnoozedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+                                        },
+                                    }),
+                                },
+                            ],
+                        };
+                    }
+                    return { Success: true, Results: [] };
+                }
+
+                if (params.ExtraFilter?.includes(`ID='${deepLinkId}'`)) {
+                    byIdCalls += 1;
+                    if (deepLinkServerState === 'unavailable') {
+                        return { Success: false, ErrorMessage: 'Temporary network blip', Results: [] };
+                    }
+                    if (deepLinkServerState === 'deleted') {
+                        return { Success: true, Results: [] };
+                    }
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: deepLinkId,
+                                UserID: userId,
+                                Title:
+                                    deepLinkServerState === 'read'
+                                        ? 'Deep Link (Marked Read Remotely)'
+                                        : 'Deep Link (#80)',
+                                Message: 'Outside top 50',
+                                Unread: deepLinkServerState === 'unread',
+                                ResourceConfiguration: '{"channel":"email"}',
+                            },
+                        ],
+                    };
+                }
+
+                // Newest 50 list never includes deepLinkId
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: recentId,
+                            UserID: userId,
+                            Title: 'Newest Thread',
+                            Message: 'Inside top 50',
+                            Unread: true,
+                            ResourceConfiguration: '{"channel":"in-app"}',
+                        },
+                    ],
+                };
+            }),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        // 1. Open deep-linked thread outside top 50
+        expect(await store.EnsureThreadVisible(deepLinkId, provider)).toBe('found');
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual([
+            deepLinkId,
+            recentId,
+        ]);
+        expect(store.GetUnreadCount()).toBe(2);
+
+        // 2. Archive then Undo within 10s window -> deepLinkedThread MUST be restored so next Refresh keeps it!
+        const t0 = 1_700_000_000_000;
+        store.ApplyTriage(deepLinkId, 'archive', t0);
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual([recentId]);
+        store.UndoPending(t0 + 2_000);
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual([
+            deepLinkId,
+            recentId,
+        ]);
+        expect(store.GetSnapshot().State.SelectedThreadKey).toBe(deepLinkId);
+
+        await store.Refresh(provider);
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual([
+            deepLinkId,
+            recentId,
+        ]);
+
+        // 3. Remote update (marked read on another device) -> Refresh replaces stale cached row with fresh row
+        deepLinkServerState = 'read';
+        await store.Refresh(provider);
+        const updatedRow = store.GetSnapshot().State.Threads.find((t) => t.ThreadKey === deepLinkId);
+        expect(updatedRow?.IsUnread).toBe(false);
+        expect(updatedRow?.Subject).toBe('Deep Link (Marked Read Remotely)');
+        expect(store.GetUnreadCount()).toBe(1);
+
+        // 4. Transient 'unavailable' on by-ID check -> preserves cached copy
+        deepLinkServerState = 'unavailable';
+        await store.Refresh(provider);
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual([
+            deepLinkId,
+            recentId,
+        ]);
+
+        // 5. Remote archive on another device -> Refresh drops deepLinkId and stops inflating counts
+        deepLinkServerState = 'archived';
+        await store.Refresh(provider);
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual([recentId]);
+        expect(store.GetUnreadCount()).toBe(1);
+
+        // Subsequent refresh does NOT re-query the dropped deep link
+        const callsAfterDrop = byIdCalls;
+        await store.Refresh(provider);
+        expect(byIdCalls).toBe(callsAfterDrop);
+
+        // 6. Remote deletion -> re-open as unread, then delete on server and Refresh
+        deepLinkServerState = 'unread';
+        expect(await store.EnsureThreadVisible(deepLinkId, provider)).toBe('found');
+        expect(store.GetUnreadCount()).toBe(2);
+
+        deepLinkServerState = 'deleted';
+        await store.Refresh(provider);
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual([recentId]);
+        expect(store.GetUnreadCount()).toBe(1);
+
+        // 7. Remote snooze -> re-open as unread, then snooze on server and Refresh
+        deepLinkServerState = 'unread';
+        expect(await store.EnsureThreadVisible(deepLinkId, provider)).toBe('found');
+        expect(store.GetUnreadCount()).toBe(2);
+
+        deepLinkServerState = 'snoozed';
+        await store.Refresh(provider);
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual([recentId]);
+        expect(store.GetUnreadCount()).toBe(1);
+    });
+
+    it('resolves a cold-start deep link when a foreground Refresh supersedes its initial load (Cycle 3 F-4)', async () => {
+        const store = MobileInboxStore.Instance;
+        const userId = '11111111-1111-4111-8111-111111111111';
+        const deepLinkId = '88888888-8888-4888-8888-888888888888';
+        const archivedDeepLinkId = '99999999-9999-4999-8999-999999999999';
+        const recentId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+        // Cold-start case A: thread outside newest 50
+        store.Reset();
+        expect(store.GetSnapshot().Loaded).toBe(false);
+        expect(store.GetSnapshot().Available).toBe(false);
+
+        let listCallCount = 0;
+        let releaseEnsureRefresh!: () => void;
+        let releaseForegroundRefresh!: () => void;
+        let signalEnsureStarted!: () => void;
+        let signalForegroundStarted!: () => void;
+        let ensureStarted = new Promise<void>((r) => {
+            signalEnsureStarted = r;
+        });
+        let foregroundStarted = new Promise<void>((r) => {
+            signalForegroundStarted = r;
+        });
+
+        const resetGates = () => {
+            listCallCount = 0;
+            ensureStarted = new Promise<void>((r) => {
+                signalEnsureStarted = r;
+            });
+            foregroundStarted = new Promise<void>((r) => {
+                signalForegroundStarted = r;
+            });
+        };
+
+        const coldProvider = {
+            CurrentUser: { ID: userId },
+            EntityByName: vi.fn((name: string) =>
+                name === 'MJ: User Notifications' || name === MJ_USER_SETTINGS_ENTITY_NAME
+                    ? { Name: name }
+                    : undefined,
+            ),
+            RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === MJ_USER_SETTINGS_ENTITY_NAME) {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: 'setting-cold',
+                                Value: JSON.stringify({
+                                    [archivedDeepLinkId]: {
+                                        State: 'archived',
+                                        ArchivedAt: new Date().toISOString(),
+                                    },
+                                }),
+                            },
+                        ],
+                    };
+                }
+                if (params.ExtraFilter?.includes(`ID='${deepLinkId}'`)) {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: deepLinkId,
+                                UserID: userId,
+                                Title: 'Cold Deep-Linked Thread (#90)',
+                                Message: 'Outside top 50 on cold start',
+                                Unread: true,
+                                ResourceConfiguration: '{"channel":"email"}',
+                            },
+                        ],
+                    };
+                }
+                if (params.ExtraFilter?.includes(`ID='${archivedDeepLinkId}'`)) {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: archivedDeepLinkId,
+                                UserID: userId,
+                                Title: 'Cold Archived Thread',
+                                Message: 'Archived earlier',
+                                Unread: false,
+                                ResourceConfiguration: null,
+                            },
+                        ],
+                    };
+                }
+                listCallCount += 1;
+                const callNum = listCallCount;
+                await new Promise<void>((resolve) => {
+                    if (callNum === 1) {
+                        releaseEnsureRefresh = resolve;
+                        signalEnsureStarted();
+                    } else {
+                        releaseForegroundRefresh = resolve;
+                        signalForegroundStarted();
+                    }
+                });
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: recentId,
+                            UserID: userId,
+                            Title: 'Newest Cold Thread',
+                            Message: 'Inside top 50',
+                            Unread: true,
+                            ResourceConfiguration: '{"channel":"in-app"}',
+                        },
+                    ],
+                };
+            }),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        const ensurePromise = store.EnsureThreadVisible(deepLinkId, coldProvider);
+        await ensureStarted;
+
+        // Face ID / AppState inactive -> active triggers Refresh #2 superseding Refresh #1
+        const foregroundRefreshPromise = store.Refresh(coldProvider);
+        await foregroundStarted;
+
+        // Superseded Refresh #1 resolves early while snapshot is still Loaded: false, Available: false
+        releaseEnsureRefresh();
+        const ensureResult = await ensurePromise;
+        expect(ensureResult).toBe('found');
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toContain(deepLinkId);
+
+        // Superseding foreground Refresh #2 resolves later -> deepLinkId MUST remain visible
+        releaseForegroundRefresh();
+        await foregroundRefreshPromise;
+        expect(store.GetSnapshot().Loaded).toBe(true);
+        expect(store.GetSnapshot().Available).toBe(true);
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual([
+            deepLinkId,
+            recentId,
+        ]);
+
+        // Cold-start case B: archived thread must NOT be silently dropped when superseded
+        store.Reset();
+        resetGates();
+        const ensureArchivedPromise = store.EnsureThreadVisible(archivedDeepLinkId, coldProvider);
+        await ensureStarted;
+
+        const foregroundRefresh2Promise = store.Refresh(coldProvider);
+        await foregroundStarted;
+
+        releaseEnsureRefresh();
+        const archivedResult = await ensureArchivedPromise;
+        expect(archivedResult).toBe('archived');
+        expect(store.GetSnapshot().MissingThreadNotice?.Reason).toBe('archived');
+
+        releaseForegroundRefresh();
+        await foregroundRefresh2Promise;
+        expect(store.GetSnapshot().MissingThreadNotice?.Reason).toBe('archived');
+        expect(store.GetSnapshot().State.Threads.map((t) => t.ThreadKey)).toEqual([recentId]);
+    });
 });
