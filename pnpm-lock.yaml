@@ -9471,9 +9471,6 @@ importers:
       '@memberjunction/html-editor-core':
         specifier: 6.3.0-edge.7
         version: link:../../../UI/html-editor-core
-      '@memberjunction/ng-ui-components':
-        specifier: 6.3.0-edge.7
-        version: link:../ui-components
       tslib:
         specifier: ^2.8.1
         version: 2.8.1
@@ -17000,6 +16997,12 @@ importers:
       '@memberjunction/graphql-dataprovider':
         specifier: 6.3.0-edge.7
         version: link:../../GraphQLDataProvider
+      '@memberjunction/html-editor-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/html-editor-core
+      '@memberjunction/html-editor-react':
+        specifier: 6.3.0-edge.7
+        version: link:../../UI/html-editor-react
       '@memberjunction/ui-primitives-core':
         specifier: 6.3.0-edge.7
         version: link:../../UI/primitives-core
@@ -19990,6 +19993,43 @@ importers:
       jsdom:
         specifier: 26.1.0
         version: 26.1.0
+      rimraf:
+        specifier: ^5.0.10
+        version: 5.0.10
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+      vitest:
+        specifier: ^4.0.18
+        version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
+
+  packages/UI/html-editor-react:
+    dependencies:
+      '@memberjunction/html-editor-core':
+        specifier: 6.3.0-edge.7
+        version: link:../html-editor-core
+    devDependencies:
+      '@testing-library/react':
+        specifier: ^16.3.3
+        version: 16.3.3(@testing-library/dom@10.4.2)(@types/react-dom@19.2.3(@types/react@19.2.13))(@types/react@19.2.13)(react-dom@19.1.0(react@19.1.0))(react@19.1.0)
+      '@types/node':
+        specifier: 24.10.11
+        version: 24.10.11
+      '@types/react':
+        specifier: 19.2.13
+        version: 19.2.13
+      '@types/react-dom':
+        specifier: ^19.2.3
+        version: 19.2.3(@types/react@19.2.13)
+      jsdom:
+        specifier: 26.1.0
+        version: 26.1.0
+      react:
+        specifier: 19.1.0
+        version: 19.1.0
+      react-dom:
+        specifier: 19.1.0
+        version: 19.1.0(react@19.1.0)
       rimraf:
         specifier: ^5.0.10
         version: 5.0.10

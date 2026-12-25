@@ -198,6 +198,14 @@ describe('HtmlEditorComponent (DOM)', () => {
             expect(surfaceOf(f).getAttribute('aria-readonly')).toBe('true');
             expect(surfaceOf(f).getAttribute('aria-disabled')).toBeNull();
             expect(surfaceOf(f).getAttribute('tabindex')).toBe('0');
+
+            // Clearing ReadOnly to undefined must restore editability and toolbar buttons.
+            f.componentInstance.ReadOnly = undefined;
+            f.detectChanges();
+            expect(surfaceOf(f).getAttribute('contenteditable')).toBe('true');
+            expect(surfaceOf(f).getAttribute('aria-readonly')).toBeNull();
+            expect(surfaceOf(f).getAttribute('tabindex')).toBeNull();
+            expect((query(f, 'button[data-command="bold"]') as HTMLButtonElement).disabled).toBe(false);
         });
 
         it('ReadOnly surface ignores keyboard shortcuts and editing keys without emitting ContentChange', () => {
