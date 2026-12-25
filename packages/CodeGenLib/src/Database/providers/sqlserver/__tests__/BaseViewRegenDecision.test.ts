@@ -249,6 +249,20 @@ describe('extractViewSelectBody — the normalization contract the drift decisio
         expect(probe.Extract(singleLine)).toBe(singleLine);
     });
 
+    it('GM-EXTRACT-03B: passes over a same-line AS SELECT to the first one split across lines, lowercase included', () => {
+        const emission = '-- AS SELECT\nCREATE VIEW v\nas\r\n\r\n  select r.* FROM t AS r';
+        expect(probe.Extract(emission)).toBe('select r.* FROM t AS r');
+    });
+
+    it('GM-EXTRACT-03C: reads a long run of blank lines after AS in linear time', () => {
+        const blanks = `CREATE VIEW v AS${'\n'.repeat(200_000)}x`;
+        const start = process.cpuUsage();
+        probe.Extract(blanks);
+        const used = process.cpuUsage(start);
+        // Linear work takes milliseconds; rescanning the run from each newline takes tens of seconds.
+        expect((used.user + used.system) / 1000).toBeLessThan(2000);
+    });
+
     it('GM-EXTRACT-04: the GO batch separator is only honored at line start — an indented GO leaks the grants into the body', () => {
         const emission = `CREATE VIEW [__mj].[vwRegenTargets]
 AS

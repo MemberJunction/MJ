@@ -2124,13 +2124,14 @@ export class SQLCodeGenBase {
      */
     protected extractViewSelectBody(viewSQL: string): string {
         // Find the AS keyword that precedes the SELECT — match "AS" on its own line or followed by whitespace+SELECT
-        const asMatch = viewSQL.match(/\bAS\s*\r?\n\s*SELECT\b/i);
-        if (!asMatch || asMatch.index === undefined) {
+        // The newline is checked on the captured whitespace: asking the pattern for it rescans long blank runs.
+        const asMatch = Array.from(viewSQL.matchAll(/\bAS(\s+)SELECT\b/gi)).find(match => match[1].includes('\n'));
+        if (!asMatch) {
             return viewSQL.trim(); // fallback: compare the whole thing
         }
 
         // Start from the SELECT keyword
-        let body = viewSQL.substring(asMatch.index + asMatch[0].indexOf('SELECT'));
+        let body = viewSQL.substring(asMatch.index + asMatch[0].length - 'SELECT'.length);
 
         // Trim trailing GO and anything after it (permissions, etc.)
         const batchSep = this._dbProvider.BatchSeparator;
