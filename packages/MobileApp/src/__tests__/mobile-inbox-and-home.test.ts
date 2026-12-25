@@ -589,6 +589,83 @@ describe('Mobile Unified Inbox triage state, shared store persistence, 10s Undo 
         unsubscribe();
     });
 
+    it('FlushPendingCommit waits for both an earlier in-flight commit (A) and the current pending commit (B) (Cycle 4 F-3)', async () => {
+        const store = MobileInboxStore.Instance;
+        let resolveA!: () => void;
+        let rejectA!: (err: Error) => void;
+        const settled: string[] = [];
+
+        store.SetCommitHandler(async (threadKey, kind) => {
+            if (threadKey === 'notif-sponsor-1') {
+                await new Promise<void>((resolve, reject) => {
+                    resolveA = resolve;
+                    rejectA = reject;
+                });
+            }
+            settled.push(`${threadKey}:${kind}`);
+        });
+        store.SetSnapshotForTesting({
+            Available: true,
+            Loaded: true,
+            State: CreateInitialInboxState({ Threads: TEST_INBOX_THREADS }),
+        });
+
+        // 1. Archive A (arms pending undo for A), then Snooze B (starts in-flight commit for A, arms pending undo for B)
+        store.ApplyTriage('notif-sponsor-1', 'archive');
+        store.ApplyTriage('notif-ops-2', 'snooze');
+
+        // 2. Call FlushPendingCommit while A's commit is still deferred and B is pending
+        let flushDone = false;
+        let flushResult: boolean | undefined;
+        const flushPromise = store.FlushPendingCommit().then((ok) => {
+            flushDone = true;
+            flushResult = ok;
+            return ok;
+        });
+
+        // B's commit resolves immediately, but FlushPendingCommit MUST still wait for A!
+        for (let i = 0; i < 6; i += 1) {
+            await Promise.resolve();
+        }
+        expect(settled).toEqual(['notif-ops-2:snooze']);
+        expect(flushDone).toBe(false);
+
+        // 3. Now resolve A -> FlushPendingCommit completes with true
+        resolveA();
+        await flushPromise;
+        expect(flushDone).toBe(true);
+        expect(flushResult).toBe(true);
+        expect(settled).toEqual(['notif-ops-2:snooze', 'notif-sponsor-1:archive']);
+
+        // 4. Repeat when earlier in-flight commit A fails while B succeeds: FlushPendingCommit waits for A,
+        // rolls A back with its error message, and reports false.
+        settled.length = 0;
+        store.SetSnapshotForTesting({
+            Available: true,
+            Loaded: true,
+            State: CreateInitialInboxState({ Threads: TEST_INBOX_THREADS }),
+        });
+        store.ApplyTriage('notif-sponsor-1', 'archive');
+        store.ApplyTriage('notif-ops-2', 'snooze');
+
+        let failureFlushDone = false;
+        const failureFlushPromise = store.FlushPendingCommit().then((ok) => {
+            failureFlushDone = true;
+            return ok;
+        });
+        for (let i = 0; i < 6; i += 1) {
+            await Promise.resolve();
+        }
+        expect(failureFlushDone).toBe(false);
+
+        rejectA(new Error('Network timeout saving A'));
+        const okAfterFail = await failureFlushPromise;
+        expect(failureFlushDone).toBe(true);
+        expect(okAfterFail).toBe(false);
+        expect(store.GetSnapshot().State.Threads.some((t) => t.ThreadKey === 'notif-sponsor-1')).toBe(true);
+        expect(store.GetSnapshot().State.LastError).toContain('Network timeout saving A');
+    });
+
     it('excludes archived rows in SQL ExtraFilter and paginates past an entire page of archived/snoozed rows (F-6)', async () => {
         const nowMs = Date.parse('2026-12-25T10:00:00.000Z');
         const extraFilter = BuildInboxExtraFilter('user-42');

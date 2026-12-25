@@ -526,4 +526,114 @@ describe('LoadRecentArtifacts & standalone MJ: Artifacts fallback', () => {
         expect(loaded?.TypeName).toBe('Markdown Document');
         expect(requestedEntities).toEqual(['MJ: Artifacts']);
     });
+
+    it('LoadArtifact returns desktop-fallback state for file-backed MJ: Artifact Versions (ContentMode="File") instead of a blank body (Cycle 4 F-2)', async () => {
+        state.entityObject = (entityName: string) => {
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'F11E0001-1CF0-4D0C-A001-000000000001',
+                    Name: 'Annual Report PDF',
+                    Description: 'Audited financials',
+                    Type: 'PDF',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'ver-file-1',
+                            VersionNumber: 1,
+                            ContentMode: 'File',
+                            Content: null,
+                            FileID: 'FILE-9999',
+                            FileName: 'annual-report-2026.pdf',
+                            MimeType: 'application/pdf',
+                            ContentSizeBytes: 245760,
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const loaded = await LoadArtifact('F11E0001-1CF0-4D0C-A001-000000000001', undefined, 'artifact');
+        expect(loaded).not.toBeNull();
+        expect(loaded?.kind).toBe('desktop-fallback');
+        expect(loaded?.ContentMode).toBe('File');
+        expect(loaded?.FileName).toBe('annual-report-2026.pdf');
+        expect(loaded?.FileID).toBe('FILE-9999');
+        expect(loaded?.ContentType).toBe('application/pdf');
+        expect(loaded?.FallbackReason).toContain('annual-report-2026.pdf');
+        expect(loaded?.FallbackReason).toContain('application/pdf');
+    });
+
+    it('LoadArtifact returns desktop-fallback state when a standalone artifact version has no inline Content (Cycle 4 F-2)', async () => {
+        state.entityObject = (entityName: string) => {
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'E0000001-1CF0-4D0C-A001-000000000002',
+                    Name: 'Empty Version Artifact',
+                    Description: 'No inline payload',
+                    Type: 'Markdown',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: true,
+                    Results: [
+                        {
+                            ID: 'ver-empty-1',
+                            VersionNumber: 1,
+                            ContentMode: 'Text',
+                            Content: '   ',
+                        },
+                    ],
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        const loaded = await LoadArtifact('E0000001-1CF0-4D0C-A001-000000000002', undefined, 'artifact');
+        expect(loaded).not.toBeNull();
+        expect(loaded?.kind).toBe('desktop-fallback');
+        expect(loaded?.FallbackReason).toContain('no inline text content');
+    });
+
+    it('LoadArtifact throws when MJ: Artifact Versions RunView fails so the detail screen renders its error state (Cycle 4 F-2)', async () => {
+        state.entityObject = (entityName: string) => {
+            if (entityName === 'MJ: Artifacts') {
+                return {
+                    ID: 'ERR00001-1CF0-4D0C-A001-000000000003',
+                    Name: 'Restricted Report',
+                    Description: null,
+                    Type: 'Markdown',
+                    Load: async () => true,
+                };
+            }
+            return { Load: async () => false };
+        };
+        state.runView = (params) => {
+            if (params.EntityName === 'MJ: Artifact Versions') {
+                return {
+                    Success: false,
+                    Results: [],
+                    ErrorMessage: 'Permission denied reading MJ: Artifact Versions',
+                };
+            }
+            return { Success: true, Results: [] };
+        };
+
+        await expect(
+            LoadArtifact('ERR00001-1CF0-4D0C-A001-000000000003', undefined, 'artifact'),
+        ).rejects.toThrow('Permission denied reading MJ: Artifact Versions');
+    });
 });

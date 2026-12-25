@@ -1,6 +1,14 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as SecureStore from 'expo-secure-store';
-import { LocalCacheManager, type ILocalStorageProvider, type PublicAuthProviderInfo } from '@memberjunction/core';
+import {
+    BaseEngineRegistry,
+    LocalCacheManager,
+    type ILocalStorageProvider,
+    type IMetadataProvider,
+    type PublicAuthProviderInfo,
+    type UserInfo,
+} from '@memberjunction/core';
+import { QueryEngine, UserInfoEngine } from '@memberjunction/core-entities';
 import { ConversationsRuntime, MentionAutocomplete } from '@memberjunction/conversations-runtime';
 import { UUIDsEqual } from '@memberjunction/global';
 import {
@@ -93,6 +101,106 @@ class MobileGraphQLDataProvider extends GraphQLDataProvider {
 }
 
 let mobileGraphQLProviderSingleton: MobileGraphQLDataProvider | null = null;
+
+interface CompletedBootIdentity {
+    readonly ServerUrl: string;
+    readonly UserId: string | null;
+}
+
+/**
+ * Tracks the server URL and user ID of the last completed boot in this process so
+ * Tier 1 workspace switches or account switches without an app relaunch force a full
+ * metadata reload and reload all cached BaseEngine singletons for the new workspace/user.
+ */
+let lastCompletedBootIdentity: CompletedBootIdentity | null = null;
+
+/** Resets process-level boot identity and provider singleton state (for deterministic unit/integration tests). */
+export function ResetLastCompletedBootIdentityForTesting(): void {
+    lastCompletedBootIdentity = null;
+    mobileGraphQLProviderSingleton = null;
+}
+
+function areSameBootUserIds(a: string | null | undefined, b: string | null | undefined): boolean {
+    const cleanA = a?.trim() ?? '';
+    const cleanB = b?.trim() ?? '';
+    if (!cleanA && !cleanB) {
+        return true;
+    }
+    if (!cleanA || !cleanB) {
+        return false;
+    }
+    return UUIDsEqual(cleanA, cleanB);
+}
+
+interface RefreshableEngineLike {
+    readonly Loaded?: boolean;
+    Config?: (
+        forceRefresh?: boolean,
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider,
+    ) => Promise<unknown>;
+    RefreshAllItems?: () => Promise<void>;
+}
+
+/**
+ * Forces every engine currently registered in {@link BaseEngineRegistry} (plus core mobile
+ * engines if already loaded) to reload with `forceRefresh = true` against the new user and
+ * GraphQL provider. `StartupManager.Startup(true)` alone is insufficient because
+ * `BaseEngine.HandleStartup` calls `Config(false)`, which is a no-op on already-loaded engines.
+ */
+async function reloadLoadedEnginesForSwitch(
+    currentUser: UserInfo | undefined,
+    mobileProvider: MobileGraphQLDataProvider,
+): Promise<void> {
+    const refreshed = new Set<unknown>();
+    const tasks: Promise<unknown>[] = [];
+
+    const scheduleEngineReload = (rawEngine: unknown): void => {
+        const engine = rawEngine as RefreshableEngineLike | null | undefined;
+        if (!engine || typeof engine !== 'object' || refreshed.has(engine)) {
+            return;
+        }
+        refreshed.add(engine);
+        if (typeof engine.Config === 'function') {
+            tasks.push(
+                Promise.resolve()
+                    .then(() => engine.Config!(true, currentUser, mobileProvider))
+                    .catch((err) => {
+                        console.warn('[MJProvider] Failed to reload engine on workspace/user switch:', err);
+                    }),
+            );
+        } else if (typeof engine.RefreshAllItems === 'function') {
+            tasks.push(
+                Promise.resolve()
+                    .then(() => engine.RefreshAllItems!())
+                    .catch((err) => {
+                        console.warn('[MJProvider] Failed to refresh engine on workspace/user switch:', err);
+                    }),
+            );
+        }
+    };
+
+    const registeredEngines =
+        typeof BaseEngineRegistry?.Instance?.GetAllEngines === 'function'
+            ? BaseEngineRegistry.Instance.GetAllEngines()
+            : [];
+    for (const rawEngine of registeredEngines) {
+        scheduleEngineReload(rawEngine);
+    }
+
+    // Also cover core mobile engines (`QueryEngine`, `UserInfoEngine`) if loaded outside
+    // registry tracking.
+    for (const directEngine of [QueryEngine?.Instance, UserInfoEngine?.Instance]) {
+        const typed = directEngine as RefreshableEngineLike | null | undefined;
+        if (typed?.Loaded) {
+            scheduleEngineReload(typed);
+        }
+    }
+
+    if (tasks.length > 0) {
+        await Promise.all(tasks);
+    }
+}
 
 function getMobileGraphQLProvider(): MobileGraphQLDataProvider {
     if (!mobileGraphQLProviderSingleton) {
@@ -463,17 +571,66 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             if (!isCurrentBoot()) {
                 return;
             }
-            // Detect silent account switches (e.g., refresh token expired and a different user
-            // signed in without going through signOut()) and wipe prior-user caches before hydrating.
+            // Detect workspace or user switches relative to the last completed boot in this process.
+            // Because GraphQLDataProvider and BaseEngine singletons persist across sign-out / Tier 1
+            // server switches without an app relaunch, we must bypass the 30s metadata refresh
+            // throttle and force-reload every loaded engine for the new workspace and user.
             const previousOwnerId = GetLastPreferenceOwnerUserId();
-            const currentUser = mobileProvider.CurrentUser;
-            if (previousOwnerId && currentUser?.ID && !UUIDsEqual(previousOwnerId, currentUser.ID)) {
+            let currentUser = mobileProvider.CurrentUser;
+            const hasServerChanged =
+                lastCompletedBootIdentity !== null &&
+                !AreSameMobileServerEndpoints(lastCompletedBootIdentity.ServerUrl, sessionGraphqlUrl);
+            const hasUserChanged =
+                lastCompletedBootIdentity !== null &&
+                !areSameBootUserIds(lastCompletedBootIdentity.UserId, currentUser?.ID ?? null);
+            const isSilentOwnerSwitch = Boolean(
+                previousOwnerId && currentUser?.ID && !UUIDsEqual(previousOwnerId, currentUser.ID),
+            );
+
+            if (isSilentOwnerSwitch) {
                 await clearUserSessionState(false);
                 if (!isCurrentBoot()) {
                     return;
                 }
             }
 
+            if (hasServerChanged || hasUserChanged || isSilentOwnerSwitch) {
+                if (LocalCacheManager.Instance.IsInitialized) {
+                    await LocalCacheManager.Instance.ClearAll().catch(() => undefined);
+                    if (!isCurrentBoot()) {
+                        return;
+                    }
+                }
+                if (typeof mobileProvider.Refresh === 'function') {
+                    const metadataRefreshed = await mobileProvider.Refresh();
+                    if (metadataRefreshed === false) {
+                        throw new Error(`Failed to refresh metadata from ${sessionGraphqlUrl}.`);
+                    }
+                    if (!isCurrentBoot()) {
+                        return;
+                    }
+                }
+                currentUser = mobileProvider.CurrentUser;
+                // Re-check owner preference cache after refreshing CurrentUser in case the
+                // pre-refresh provider still held the prior workspace's user identity.
+                const refreshedOwnerId = GetLastPreferenceOwnerUserId();
+                if (refreshedOwnerId && currentUser?.ID && !UUIDsEqual(refreshedOwnerId, currentUser.ID)) {
+                    await clearUserSessionState(false);
+                    if (!isCurrentBoot()) {
+                        return;
+                    }
+                }
+                await reloadLoadedEnginesForSwitch(currentUser, mobileProvider);
+                ResetMentionCaches();
+                if (!isCurrentBoot()) {
+                    return;
+                }
+            }
+
+            lastCompletedBootIdentity = {
+                ServerUrl: sessionGraphqlUrl,
+                UserId: currentUser?.ID ?? null,
+            };
             sessionEstablished = true;
 
             const activeAuthTokenGetter = async (): Promise<string | null> => {

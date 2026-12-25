@@ -49,7 +49,27 @@ export function ResetMentionCaches(): void {
     const engine = MentionAutocomplete.Instance as unknown as {
         isInitialized: boolean;
         initializationPromise: Promise<void> | null;
+        agentsCache?: unknown[];
+        restrictedAgentsCache?: unknown[];
+        usersCache?: unknown[];
+        entitiesCache?: unknown[];
+        queriesCache?: unknown[];
+        skillsCache?: unknown[];
+        provider?: unknown;
+        currentUser?: unknown;
+        frecencyMap?: Map<string, unknown>;
+        lastSyncedFrecencyRaw?: string | null;
     };
     engine.isInitialized = false;
     engine.initializationPromise = null;
+    if (Array.isArray(engine.agentsCache)) engine.agentsCache = [];
+    if (Array.isArray(engine.restrictedAgentsCache)) engine.restrictedAgentsCache = [];
+    if (Array.isArray(engine.usersCache)) engine.usersCache = [];
+    if (Array.isArray(engine.entitiesCache)) engine.entitiesCache = [];
+    if (Array.isArray(engine.queriesCache)) engine.queriesCache = [];
+    if (Array.isArray(engine.skillsCache)) engine.skillsCache = [];
+    engine.provider = undefined;
+    engine.currentUser = undefined;
+    engine.frecencyMap?.clear?.();
+    engine.lastSyncedFrecencyRaw = null;
 }

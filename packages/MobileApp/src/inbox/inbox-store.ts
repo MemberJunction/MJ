@@ -87,7 +87,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     private refreshSeq = 0;
     private ensureSeq = 0;
     private commitTimer: ReturnType<typeof setTimeout> | null = null;
-    private inFlightCommit: Promise<boolean> | null = null;
+    private readonly inFlightCommits = new Set<Promise<boolean>>();
     private commitHandler: InboxTriageCommitHandler = (threadKey, kind) =>
         CommitInboxTriageActionToMJ(threadKey, kind);
 
@@ -287,18 +287,36 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
     }
 
     /**
-     * Immediately flushes any armed 10-second Undo triage action (or awaits an in-flight
-     * persistence call). Used before pull-to-refresh, sign-out (while credentials are still
-     * valid), and when the app transitions to background/inactive.
+     * Immediately flushes any armed 10-second Undo triage action AND awaits every earlier
+     * in-flight persistence call so no background commit can be orphaned across pull-to-refresh,
+     * sign-out, or app backgrounding.
      */
     public async FlushPendingCommit(): Promise<boolean> {
-        if (this.snapshot.State.PendingUndo) {
-            return this.CommitPendingNow();
+        const earlierCommits = Array.from(this.inFlightCommits);
+        const pendingPromise = this.snapshot.State.PendingUndo
+            ? this.CommitPendingNow()
+            : null;
+
+        const initialBatch: Promise<boolean>[] = pendingPromise
+            ? [...earlierCommits, pendingPromise]
+            : earlierCommits;
+
+        let allOk = true;
+        if (initialBatch.length > 0) {
+            const results = await Promise.all(initialBatch);
+            if (results.some((ok) => !ok)) {
+                allOk = false;
+            }
         }
-        if (this.inFlightCommit) {
-            return this.inFlightCommit;
+
+        while (this.inFlightCommits.size > 0) {
+            const remaining = Array.from(this.inFlightCommits);
+            const results = await Promise.all(remaining);
+            if (results.some((ok) => !ok)) {
+                allOk = false;
+            }
         }
-        return true;
+        return allOk;
     }
 
     /**
@@ -310,7 +328,11 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.clearCommitTimer();
         const pending: InboxUndoAction | null = this.snapshot.State.PendingUndo;
         if (!pending) {
-            return this.inFlightCommit ? this.inFlightCommit : true;
+            if (this.inFlightCommits.size === 0) {
+                return true;
+            }
+            const results = await Promise.all(Array.from(this.inFlightCommits));
+            return results.every(Boolean);
         }
 
         this.setSnapshot({
@@ -335,13 +357,11 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
             }
         })();
 
-        this.inFlightCommit = work;
+        this.inFlightCommits.add(work);
         try {
             return await work;
         } finally {
-            if (this.inFlightCommit === work) {
-                this.inFlightCommit = null;
-            }
+            this.inFlightCommits.delete(work);
         }
     }
 
@@ -350,7 +370,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.refreshSeq += 1;
         this.ensureSeq += 1;
         this.clearCommitTimer();
-        this.inFlightCommit = null;
+        this.inFlightCommits.clear();
         this.setSnapshot({ ...this.snapshot, ...next });
     }
 
@@ -359,7 +379,7 @@ export class MobileInboxStore extends BaseSingleton<MobileInboxStore> {
         this.refreshSeq += 1;
         this.ensureSeq += 1;
         this.clearCommitTimer();
-        this.inFlightCommit = null;
+        this.inFlightCommits.clear();
         this.commitHandler = (threadKey, kind) => CommitInboxTriageActionToMJ(threadKey, kind);
         this.setSnapshot(createInitialSnapshot());
     }

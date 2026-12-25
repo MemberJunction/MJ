@@ -29,7 +29,16 @@ import {
 } from '@/data/services/artifact-scope';
 
 /** The renderer the UI should use for an artifact's content, chosen by {@link classify}. */
-export type ArtifactRenderKind = 'json-table' | 'json' | 'markdown' | 'code' | 'html' | 'chart' | 'interactive' | 'text';
+export type ArtifactRenderKind =
+    | 'json-table'
+    | 'json'
+    | 'markdown'
+    | 'code'
+    | 'html'
+    | 'chart'
+    | 'interactive'
+    | 'text'
+    | 'desktop-fallback';
 
 /** A fully-loaded artifact: metadata, latest-version content, and any parsed payload the chosen renderer needs. */
 export type LoadedArtifact = {
@@ -61,6 +70,16 @@ export type LoadedArtifact = {
     Spec?: ComponentSpec;
     /** When kind is code, a best-effort source language hint for highlighting. */
     Language?: string;
+    /** Storage mode from `MJ: Artifact Versions.ContentMode` (`'File'` vs `'Text'`). */
+    ContentMode?: MJArtifactVersionEntity['ContentMode'] | null;
+    /** Original filename when `ContentMode === 'File'`. */
+    FileName?: string | null;
+    /** Stored file ID (`MJ: Files.ID`) when `ContentMode === 'File'`. */
+    FileID?: string | null;
+    /** Stored file size in bytes when `ContentMode === 'File'`. */
+    ContentSizeBytes?: number | null;
+    /** Human-readable explanation rendered by `DesktopFallback` when content cannot be shown inline. */
+    FallbackReason?: string;
 };
 
 /** Classified content: the render kind plus any parsed payload the UI needs. */
@@ -213,11 +232,40 @@ async function loadStandaloneArtifact(
         },
         currentUser,
     );
-    const versions: MJArtifactVersionEntity[] = versionsResult.Success ? (versionsResult.Results ?? []) : [];
+    if (!versionsResult.Success) {
+        throw new Error(
+            versionsResult.ErrorMessage ||
+                `Could not load versions for artifact "${standalone.Name || artifactId}".`,
+        );
+    }
+    const versions: MJArtifactVersionEntity[] = versionsResult.Results ?? [];
     const latest = versions[0];
-    const content = latest?.Content ?? '';
     const typeName = standalone.Type ?? 'Artifact';
-    const { kind, rows, json, chart, spec, language } = classify(typeName, content);
+    const rawContent = latest?.Content ?? '';
+    const isFileBacked = latest?.ContentMode === 'File';
+    const hasInlineContent = rawContent.trim().length > 0;
+
+    if (isFileBacked || !hasInlineContent) {
+        const fallbackReason = buildStandaloneFallbackReason(latest, isFileBacked);
+        return {
+            id: standalone.ID,
+            name: latest?.Name || standalone.Name,
+            description: latest?.Description ?? standalone.Description,
+            TypeName: typeName,
+            ContentType: latest?.MimeType ?? null,
+            Version: latest?.VersionNumber ?? 1,
+            VersionCount: versions.length,
+            content: '',
+            kind: 'desktop-fallback',
+            ContentMode: latest?.ContentMode ?? null,
+            FileName: latest?.FileName ?? null,
+            FileID: latest?.FileID ?? null,
+            ContentSizeBytes: latest?.ContentSizeBytes ?? null,
+            FallbackReason: fallbackReason,
+        };
+    }
+
+    const { kind, rows, json, chart, spec, language } = classify(typeName, rawContent);
 
     return {
         id: standalone.ID,
@@ -227,14 +275,39 @@ async function loadStandaloneArtifact(
         ContentType: latest?.MimeType ?? null,
         Version: latest?.VersionNumber ?? 1,
         VersionCount: versions.length,
-        content,
+        content: rawContent,
         kind,
         Rows: rows,
         Json: json,
         chart,
         Spec: spec,
         Language: language,
+        ContentMode: latest?.ContentMode ?? 'Text',
+        FileName: latest?.FileName ?? null,
+        FileID: latest?.FileID ?? null,
+        ContentSizeBytes: latest?.ContentSizeBytes ?? null,
     };
+}
+
+function buildStandaloneFallbackReason(
+    latest: MJArtifactVersionEntity | undefined,
+    isFileBacked: boolean,
+): string {
+    if (isFileBacked) {
+        const fileName = latest?.FileName?.trim();
+        const mimeType = latest?.MimeType?.trim();
+        if (fileName && mimeType) {
+            return `File-backed artifact (${fileName}, ${mimeType}) cannot be previewed inline on mobile. Open it on desktop to view or download.`;
+        }
+        if (fileName) {
+            return `File-backed artifact (${fileName}) cannot be previewed inline on mobile. Open it on desktop to view or download.`;
+        }
+        if (mimeType) {
+            return `File-backed artifact (${mimeType}) cannot be previewed inline on mobile. Open it on desktop to view or download.`;
+        }
+        return 'This file-backed artifact cannot be previewed inline on mobile. Open it on desktop to view or download.';
+    }
+    return 'This artifact version has no inline text content to display on mobile. Open it on desktop to inspect.';
 }
 
 /**
