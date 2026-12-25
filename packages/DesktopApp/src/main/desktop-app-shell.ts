@@ -208,6 +208,7 @@ export interface DesktopAppShellOptions {
     readonly OnWorkspaceChanged?: (workspace: SavedWorkspaceEntry | null) => void;
     readonly OnClearPartitionStorage?: (partitionId: string) => Promise<void> | void;
     readonly OnClearKeychainForPartition?: (partitionId: string) => Promise<void> | void;
+    readonly OnClearNotetakerForPartition?: (partitionId: string) => Promise<void> | void;
     readonly OnHandshakeTimeoutFallback?: (
         window: ElectronBrowserWindow,
         workspace: SavedWorkspaceEntry | null
@@ -250,6 +251,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     private readonly onWorkspaceChanged?: (workspace: SavedWorkspaceEntry | null) => void;
     private readonly onClearPartitionStorage?: (partitionId: string) => Promise<void> | void;
     private readonly onClearKeychainForPartition?: (partitionId: string) => Promise<void> | void;
+    private readonly onClearNotetakerForPartition?: (partitionId: string) => Promise<void> | void;
     private readonly onHandshakeTimeoutFallback?: (
         window: ElectronBrowserWindow,
         workspace: SavedWorkspaceEntry | null
@@ -316,6 +318,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         this.onWorkspaceChanged = options.OnWorkspaceChanged;
         this.onClearPartitionStorage = options.OnClearPartitionStorage;
         this.onClearKeychainForPartition = options.OnClearKeychainForPartition;
+        this.onClearNotetakerForPartition = options.OnClearNotetakerForPartition;
         this.onHandshakeTimeoutFallback = options.OnHandshakeTimeoutFallback;
         this.authAdapter?.SetActiveScope(this.ActiveWorkspacePartitionId);
     }
@@ -348,6 +351,11 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
     /** Returns the active connected Explorer origin, or `null` when running on the local shell. */
     public get ActiveWorkspaceOrigin(): string | null {
         return this.resolveMainWindowTarget().Origin;
+    }
+
+    /** Returns the bound remote origin of the currently open main window, or `null` when it hosts the local shell. */
+    public get MainWindowOrigin(): string | null {
+        return this.mainWindowOrigin;
     }
 
     /** Returns the active connected workspace's isolated partition ID, or `null` when running on the local shell. */
@@ -668,6 +676,7 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
         } else {
             await this.authAdapter?.ClearSession(target.PartitionId);
         }
+        await this.onClearNotetakerForPartition?.(target.PartitionId);
         if (wasActive) {
             const nextActive = this.workspaceRegistry.GetActive();
             if (nextActive) {

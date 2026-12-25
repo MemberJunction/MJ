@@ -24,6 +24,44 @@ export const NOTETAKER_SCRATCHPAD_HUD_PLACEMENT_ID = 'notetaker-scratchpad-hud';
 /** Default {@link DesktopStateStore} key persisting standalone Notetaker scratchpad notes across restarts. */
 export const DEFAULT_NOTETAKER_SCRATCHPAD_STORAGE_KEY = 'mj-desktop-notetaker-scratchpad';
 
+/** Sanitizes a workspace partition identifier into a filesystem-safe Notetaker scope suffix. */
+export function SanitizeNotetakerScopeKey(rawScopeKey: string): string {
+    const trimmed = typeof rawScopeKey === 'string' ? rawScopeKey.trim() : '';
+    const collapsed = trimmed.replace(/[^A-Za-z0-9_-]+/g, '-');
+    let start = 0;
+    let end = collapsed.length;
+    while (start < end && collapsed[start] === '-') {
+        start++;
+    }
+    while (end > start && collapsed[end - 1] === '-') {
+        end--;
+    }
+    const sanitized = collapsed.slice(start, end);
+    if (!sanitized) {
+        throw new Error(`Invalid Notetaker workspace scope key "${rawScopeKey}".`);
+    }
+    return sanitized;
+}
+
+/**
+ * Builds the deterministic {@link DesktopStateStore} key for standalone scratchpad notes.
+ * Connected workspaces are isolated by `PartitionId` (`<baseKey>.<sanitizedPartitionId>`);
+ * the unconnected local shell uses the dedicated `<baseKey>` key.
+ */
+export function BuildScopedNotetakerScratchpadKey(
+    scopeKey: string | null | undefined,
+    baseKey: string = DEFAULT_NOTETAKER_SCRATCHPAD_STORAGE_KEY
+): string {
+    if (scopeKey === null || scopeKey === undefined) {
+        return baseKey;
+    }
+    const trimmed = scopeKey.trim();
+    if (!trimmed) {
+        return baseKey;
+    }
+    return `${baseKey}.${SanitizeNotetakerScopeKey(trimmed)}`;
+}
+
 /** Permitted disclosure methods matching `MJ: Notetaker Sessions.DisclosureMethod`. */
 export type DesktopNotetakerDisclosureMethod =
     | 'Posted To Meeting'
@@ -102,6 +140,8 @@ export interface DesktopNotetakerControllerOptions {
     readonly StateStore?: DesktopStateStore;
     /** Optional storage key override for standalone scratchpad notes. */
     readonly ScratchpadStorageKey?: string;
+    /** Optional initial workspace partition scope key isolating standalone notes per workspace. */
+    readonly InitialScopeKey?: string | null;
     /** Active brand display name used in tray tooltips. */
     readonly AppName?: string;
     /** Active custom URL scheme used in actionable meeting notifications (default `'mj'`). */
@@ -155,6 +195,10 @@ export class DesktopNotetakerController {
     private disclosurePostedAt: Date | null = null;
     private readonly standaloneAnchors: DesktopScratchpadAnchor[] = [];
     private readonly sessionAnchors: DesktopScratchpadAnchor[] = [];
+    private readonly pendingStoreOps = new Map<string, Promise<void>>();
+    private activeScopeKey: string | null = null;
+    private scopeVersion = 0;
+    private activeLoad: { readonly Version: number; readonly Promise: Promise<void> } | null = null;
     private persistedAnchorsLoaded = false;
     private shortcutRegistered = false;
     private anchorSeq = 0;
@@ -167,6 +211,7 @@ export class DesktopNotetakerController {
         this.notifications = options.NotificationManager;
         this.stateStore = options.StateStore;
         this.scratchpadStorageKey = options.ScratchpadStorageKey?.trim() || DEFAULT_NOTETAKER_SCRATCHPAD_STORAGE_KEY;
+        this.activeScopeKey = normalizeNotetakerScopeKey(options.InitialScopeKey);
         this.appName = options.AppName?.trim() || 'MemberJunction';
         this.protocolScheme = options.ProtocolScheme?.trim().toLowerCase() || 'mj';
         this.hudShortcut = options.HudShortcutAccelerator ?? DEFAULT_NOTETAKER_HUD_SHORTCUT;
@@ -201,29 +246,94 @@ export class DesktopNotetakerController {
         return this.shortcutRegistered;
     }
 
-    /** Loads persisted standalone scratchpad notes from {@link DesktopStateStore} (idempotent). */
+    /** Active workspace partition scope key isolating scratchpad notes, or `null` for the unconnected shell. */
+    public get ActiveScope(): string | null {
+        return this.activeScopeKey;
+    }
+
+    /**
+     * Switches the active workspace scope synchronously (clearing in-memory anchors and emitting
+     * cleared state immediately so an open HUD refreshes before a new origin becomes trusted),
+     * then asynchronously loads the new scope's persisted notes with stale-load rejection.
+     */
+    public SetActiveScope(scopeKey: string | null): Promise<void> {
+        const nextScope = normalizeNotetakerScopeKey(scopeKey);
+        if (nextScope === this.activeScopeKey) {
+            if (this.persistedAnchorsLoaded) {
+                return Promise.resolve();
+            }
+            const currentVersion = this.scopeVersion;
+            return this.LoadPersistedAnchors().then(() => {
+                if (this.scopeVersion === currentVersion) {
+                    this.emitState();
+                }
+            });
+        }
+        this.scopeVersion += 1;
+        const targetVersion = this.scopeVersion;
+        this.activeScopeKey = nextScope;
+        this.standaloneAnchors.length = 0;
+        this.sessionAnchors.length = 0;
+        this.anchorSeq = 0;
+        this.persistedAnchorsLoaded = false;
+        this.activeLoad = null;
+        this.emitState();
+
+        return this.LoadPersistedAnchors().then(() => {
+            if (this.scopeVersion === targetVersion) {
+                this.emitState();
+            }
+        });
+    }
+
+    /**
+     * Deletes persisted standalone scratchpad notes for the given workspace scope key (serialized
+     * behind any in-flight write for that key). If the scope is currently active, clears in-memory
+     * anchors and notifies listeners immediately.
+     */
+    public async ClearScopeStorage(scopeKey: string | null): Promise<void> {
+        const normalized = normalizeNotetakerScopeKey(scopeKey);
+        const storageKey = this.resolveStorageKey(normalized);
+        if (normalized === this.activeScopeKey) {
+            this.scopeVersion += 1;
+            this.standaloneAnchors.length = 0;
+            this.sessionAnchors.length = 0;
+            this.anchorSeq = 0;
+            this.persistedAnchorsLoaded = true;
+            this.activeLoad = null;
+            this.emitState();
+        }
+        if (!this.stateStore) {
+            return;
+        }
+        await this.enqueueStoreOp(storageKey, async () => {
+            await this.stateStore?.DeleteItem(storageKey);
+        });
+    }
+
+    /** Loads persisted standalone scratchpad notes for the active scope from {@link DesktopStateStore} (idempotent). */
     public async LoadPersistedAnchors(): Promise<readonly DesktopScratchpadAnchor[]> {
         if (this.persistedAnchorsLoaded) {
             return this.GetScratchpadAnchors();
         }
-        this.persistedAnchorsLoaded = true;
         if (!this.stateStore) {
+            this.persistedAnchorsLoaded = true;
             return this.GetScratchpadAnchors();
         }
-        const raw = await this.stateStore.ReadItem(this.scratchpadStorageKey);
-        const restored = parsePersistedAnchorsJson(raw);
-        if (restored.length > 0) {
-            const existingIds = new Set(this.standaloneAnchors.map((a) => a.AnchorId));
-            const merged: DesktopScratchpadAnchor[] = [];
-            for (const entry of restored) {
-                if (!existingIds.has(entry.AnchorId)) {
-                    merged.push(entry);
-                }
+        const capturedVersion = this.scopeVersion;
+        if (this.activeLoad && this.activeLoad.Version === capturedVersion) {
+            await this.activeLoad.Promise;
+            return this.GetScratchpadAnchors();
+        }
+        const capturedKey = this.resolveStorageKey(this.activeScopeKey);
+        const loadPromise = this.performScopedAnchorLoad(capturedVersion, capturedKey);
+        this.activeLoad = { Version: capturedVersion, Promise: loadPromise };
+        try {
+            await loadPromise;
+        } finally {
+            if (this.activeLoad?.Version === capturedVersion) {
+                this.activeLoad = null;
             }
-            merged.push(...this.standaloneAnchors);
-            this.standaloneAnchors.length = 0;
-            this.standaloneAnchors.push(...merged);
-            this.anchorSeq = Math.max(this.anchorSeq, computeNextAnchorSequence(this.standaloneAnchors));
         }
         return this.GetScratchpadAnchors();
     }
@@ -257,8 +367,9 @@ export class DesktopNotetakerController {
     }
 
     /** Serializes {@link GetState} as a JSON-safe object for Electron IPC responses/events. */
-    public GetSerializableState(): JsonObject {
+    public GetSerializableState(options: { readonly IncludeAnchors?: boolean } = {}): JsonObject {
         const s = this.GetState();
+        const includeAnchors = options.IncludeAnchors !== false;
         return {
             Status: s.Status,
             SessionId: s.SessionId,
@@ -273,7 +384,7 @@ export class DesktopNotetakerController {
             ShardsUploaded: s.ShardsUploaded,
             ScratchpadHudVisible: s.ScratchpadHudVisible,
             AnchorCount: s.AnchorCount,
-            Anchors: s.Anchors.map(serializeScratchpadAnchor),
+            ...(includeAnchors ? { Anchors: s.Anchors.map(serializeScratchpadAnchor) } : {}),
             DisclosureMethod: s.DisclosureMethod,
             DisclosurePostedAtIso: s.DisclosurePostedAtIso,
         };
@@ -469,8 +580,12 @@ export class DesktopNotetakerController {
         if (!trimmed) {
             throw new Error('Scratchpad note line cannot be empty.');
         }
+        const capturedVersion = this.scopeVersion;
         if (!this.persistedAnchorsLoaded && this.stateStore) {
             await this.LoadPersistedAnchors();
+        }
+        if (this.scopeVersion !== capturedVersion) {
+            throw new Error('Notetaker workspace scope changed before scratchpad note could be saved.');
         }
         const isCapturing = Boolean(this.sessionId && (this.status === 'recording' || this.status === 'paused'));
         const anchorScopeId = isCapturing && this.sessionId ? this.sessionId : 'scratchpad';
@@ -485,12 +600,18 @@ export class DesktopNotetakerController {
             this.sessionAnchors.push(anchor);
         } else {
             this.standaloneAnchors.push(anchor);
-            await this.persistStandaloneAnchors();
+            const targetStorageKey = this.resolveStorageKey(this.activeScopeKey);
+            const serialized = JSON.stringify(this.standaloneAnchors.map(serializeScratchpadAnchor));
+            await this.persistStandaloneAnchorsToKey(targetStorageKey, serialized);
         }
-        if (this.onScratchpadAnchorAdded) {
-            await this.onScratchpadAnchorAdded(anchorScopeId, anchor);
+        if (this.scopeVersion === capturedVersion) {
+            if (this.onScratchpadAnchorAdded) {
+                await this.onScratchpadAnchorAdded(anchorScopeId, anchor);
+            }
+            if (this.scopeVersion === capturedVersion) {
+                this.emitState();
+            }
         }
-        this.emitState();
         return anchor;
     }
 
@@ -571,19 +692,74 @@ export class DesktopNotetakerController {
         this.trayHost.SetToolTip(`${this.appName} Notetaker (${this.status}): ${this.title ?? 'Recording'} — ${mm}:${ss}`);
     }
 
-    private async persistStandaloneAnchors(): Promise<void> {
+    private resolveStorageKey(scopeKey: string | null = this.activeScopeKey): string {
+        return BuildScopedNotetakerScratchpadKey(scopeKey, this.scratchpadStorageKey);
+    }
+
+    private async performScopedAnchorLoad(capturedVersion: number, storageKey: string): Promise<void> {
         if (!this.stateStore) {
             return;
         }
-        await this.stateStore.WriteItem(
-            this.scratchpadStorageKey,
-            JSON.stringify(this.standaloneAnchors.map(serializeScratchpadAnchor))
-        );
+        const pendingOp = this.pendingStoreOps.get(storageKey);
+        if (pendingOp) {
+            await pendingOp.catch(() => undefined);
+        }
+        if (this.scopeVersion !== capturedVersion) {
+            return;
+        }
+        const raw = await this.stateStore.ReadItem(storageKey);
+        if (this.scopeVersion !== capturedVersion) {
+            return;
+        }
+        const restored = parsePersistedAnchorsJson(raw);
+        if (restored.length > 0) {
+            const existingIds = new Set(this.standaloneAnchors.map((a) => a.AnchorId));
+            const merged: DesktopScratchpadAnchor[] = [];
+            for (const entry of restored) {
+                if (!existingIds.has(entry.AnchorId)) {
+                    merged.push(entry);
+                }
+            }
+            merged.push(...this.standaloneAnchors);
+            this.standaloneAnchors.length = 0;
+            this.standaloneAnchors.push(...merged);
+            this.anchorSeq = Math.max(this.anchorSeq, computeNextAnchorSequence(this.standaloneAnchors));
+        }
+        this.persistedAnchorsLoaded = true;
+    }
+
+    private async persistStandaloneAnchorsToKey(storageKey: string, serialized: string): Promise<void> {
+        if (!this.stateStore) {
+            return;
+        }
+        await this.enqueueStoreOp(storageKey, async () => {
+            await this.stateStore?.WriteItem(storageKey, serialized);
+        });
+    }
+
+    private enqueueStoreOp(storageKey: string, op: () => Promise<void>): Promise<void> {
+        const previous = this.pendingStoreOps.get(storageKey) ?? Promise.resolve();
+        const next = previous.catch(() => undefined).then(op);
+        const tracked = next.finally(() => {
+            if (this.pendingStoreOps.get(storageKey) === tracked) {
+                this.pendingStoreOps.delete(storageKey);
+            }
+        });
+        this.pendingStoreOps.set(storageKey, tracked);
+        return next;
     }
 
     private emitState(): void {
         this.onStateChanged?.(this.GetState());
     }
+}
+
+function normalizeNotetakerScopeKey(scopeKey: string | null | undefined): string | null {
+    if (scopeKey === null || scopeKey === undefined) {
+        return null;
+    }
+    const trimmed = scopeKey.trim();
+    return trimmed.length > 0 ? SanitizeNotetakerScopeKey(trimmed) : null;
 }
 
 function serializeScratchpadAnchor(anchor: DesktopScratchpadAnchor): JsonObject {

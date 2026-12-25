@@ -2293,6 +2293,7 @@ function wireDesktopShell(
         ShortcutHost: adapters.GlobalShortcutHost,
         NotificationManager: notificationManager,
         StateStore: stateStore,
+        InitialScopeKey: initialPartitionScope,
         AppName: brandDisplayName,
         ProtocolScheme: protocolScheme,
         OnUploadShard: async () => {
@@ -2356,6 +2357,7 @@ function wireDesktopShell(
         OnOpenExternalUrl: (url) => deepLinkRouter.OpenExternalSafeUrl(url),
         OnWorkspaceChanged: (ws) => {
             authAdapter.SetActiveScope(ws?.PartitionId ?? null);
+            void notetakerController.SetActiveScope(ws?.PartitionId ?? null);
             controlAuditSink.ResetCache();
             const resetSummary = miniBarController.UpdateCompanionSummary({ InboxAvailable: undefined });
             trayController.SetInboxAvailable(resetSummary.InboxAvailable !== false);
@@ -2364,6 +2366,7 @@ function wireDesktopShell(
         },
         OnClearPartitionStorage: (partitionId) => adapters.SessionPermissionsHost.ClearPartitionStorage?.(partitionId),
         OnClearKeychainForPartition: (partitionId) => authAdapter.ClearSession(partitionId),
+        OnClearNotetakerForPartition: (partitionId) => notetakerController.ClearScopeStorage(partitionId),
     });
     shellRef = appShell;
 

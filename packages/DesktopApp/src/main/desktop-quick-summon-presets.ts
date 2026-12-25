@@ -5,8 +5,12 @@
  * Built-in Explorer presets target existing Connected Explorer routes (`chat`, `dashboards`,
  * `/app/Notetaker`, `/app/Data%20Explorer`, and the `MJ: AI Agent Requests` dynamic view).
  * The `jump-inbox` preset (`/app/inbox`) is pre-wired for the Unified Inbox Explorer app
- * (path `inbox`, shipped outside `packages/DesktopApp`) and is hidden automatically when a
- * connected workspace reports `InboxAvailable: false`.
+ * (path `inbox`, shipped outside `packages/DesktopApp`). It is hidden when the companion
+ * summary reports `InboxAvailable: false` (currently computed only by the bundled desktop shell
+ * from the workspace application catalog; Connected Explorer's `DesktopCompanionSyncService` in
+ * `@memberjunction/ng-explorer-core` does not yet publish `InboxAvailable`, so in Connected
+ * Explorer mode the value remains `undefined` and the preset stays visible until `explorer-core`
+ * publishes it).
  */
 
 import type { QuickSummonSubmitPayload } from './desktop-app-shell.js';
@@ -45,9 +49,10 @@ export interface DesktopWorkspaceAppDescriptor {
 /** Capability options controlling which quick-jump presets are surfaced in Quick Summon. */
 export interface FilterQuickJumpOptions {
     /**
-     * Whether the connected workspace exposes the Unified Inbox Explorer application (`/app/inbox`).
+     * Whether the active workspace exposes the Unified Inbox Explorer application (`/app/inbox`).
      * When `false`, presets requiring `'inbox'` are hidden; when `true` or `undefined`
-     * (disconnected or capabilities not yet reported), they remain visible.
+     * (disconnected, capabilities not yet reported, or Connected Explorer mode where
+     * `DesktopCompanionSyncService` does not yet publish `InboxAvailable`), they remain visible.
      */
     readonly InboxAvailable?: boolean;
 }
@@ -60,7 +65,8 @@ export interface FilterQuickJumpOptions {
  * `/app/Data%20Explorer`, and the live `MJ: AI Agent Requests` dynamic view).
  * `jump-inbox` targets `/app/inbox` (matching `<scheme>://inbox` and `<scheme>://inbox/:threadKey`)
  * for workspaces that ship the Unified Inbox Explorer app, and is omitted by
- * {@link FilterQuickJumpPresets} when `InboxAvailable === false`.
+ * {@link FilterQuickJumpPresets} when `InboxAvailable === false` (reported by the bundled shell;
+ * pending `explorer-core` `DesktopCompanionSyncService` wiring for Connected Explorer mode).
  */
 export const DEFAULT_QUICK_JUMPS: readonly QuickJumpPreset[] = Object.freeze([
     {

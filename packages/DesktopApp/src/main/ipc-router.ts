@@ -52,6 +52,7 @@ import {
 import {
     DESKTOP_IPC_CHANNELS,
     DesktopSecurityError,
+    NormalizeShellOrigin,
     ValidateIpcChannel,
     ValidateTearOffRelativePath,
     type DesktopIpcChannel,
@@ -344,23 +345,43 @@ export function RegisterDesktopIpcHandlers(options: DesktopIpcRouterOptions): De
     };
 
     const emitNotetakerStateChanged = (snapshot: DesktopNotetakerStateSnapshot): void => {
-        if (!disposed) {
-            broadcast(DESKTOP_IPC_CHANNELS.NotetakerStateChanged, {
-                Status: snapshot.Status,
-                SessionId: snapshot.SessionId,
-                Title: snapshot.Title,
-                ElapsedMs: snapshot.ElapsedMs,
-                ShardsUploaded: snapshot.ShardsUploaded,
-                ScratchpadHudVisible: snapshot.ScratchpadHudVisible,
-                AnchorCount: snapshot.AnchorCount,
-                Anchors: snapshot.Anchors.map((a) => ({
-                    AnchorId: a.AnchorId,
-                    NoteLine: a.NoteLine,
-                    RecordingOffsetMs: a.RecordingOffsetMs,
-                    AnchoredAtIso: a.AnchoredAtIso,
-                })),
-            });
+        if (disposed) {
+            return;
         }
+        const redactedPayload: JsonObject = {
+            Status: snapshot.Status,
+            SessionId: snapshot.SessionId,
+            Title: snapshot.Title,
+            ElapsedMs: snapshot.ElapsedMs,
+            ShardsUploaded: snapshot.ShardsUploaded,
+            ScratchpadHudVisible: snapshot.ScratchpadHudVisible,
+            AnchorCount: snapshot.AnchorCount,
+        };
+        const fullPayload: JsonObject = {
+            ...redactedPayload,
+            Anchors: snapshot.Anchors.map((a) => ({
+                AnchorId: a.AnchorId,
+                NoteLine: a.NoteLine,
+                RecordingOffsetMs: a.RecordingOffsetMs,
+                AnchoredAtIso: a.AnchoredAtIso,
+            })),
+        };
+        if (options.BroadcastToWindows) {
+            const localOnly =
+                options.AppShell.ActiveWorkspaceOrigin === null && options.AppShell.MainWindowOrigin === null;
+            options.BroadcastToWindows(
+                DESKTOP_IPC_CHANNELS.NotetakerStateChanged,
+                localOnly ? fullPayload : redactedPayload
+            );
+            return;
+        }
+        broadcastNotetakerStateToShellWindows(
+            options.AppShell,
+            fullPayload,
+            redactedPayload,
+            options.GetConsentWindow?.() ?? null,
+            options.PinnedWidgetsManager
+        );
     };
 
     const emitDisplayPickerRequested = (request: DesktopDisplayPickerRequestPayload): void => {
@@ -659,12 +680,20 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
         return dispatchWidgetIntent(options, parseWidgetIntentPayload(payload));
     });
 
-    handlers.set(DESKTOP_IPC_CHANNELS.NotetakerGetState, (payload) => {
+    handlers.set(DESKTOP_IPC_CHANNELS.NotetakerGetState, async (payload, context) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotetakerGetState);
+        const includeAnchors = shouldIncludeNotetakerAnchorsForInvoke(options, context);
         if (!options.NotetakerController) {
-            return { Status: 'idle', SessionId: null, ScratchpadHudVisible: false, AnchorCount: 0, Anchors: [] };
+            return {
+                Status: 'idle',
+                SessionId: null,
+                ScratchpadHudVisible: false,
+                AnchorCount: 0,
+                ...(includeAnchors ? { Anchors: [] } : {}),
+            };
         }
-        return options.NotetakerController.GetSerializableState();
+        await options.NotetakerController.LoadPersistedAnchors();
+        return options.NotetakerController.GetSerializableState({ IncludeAnchors: includeAnchors });
     });
     handlers.set(DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud, async (payload) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud);
@@ -686,13 +715,14 @@ function buildInvokeHandlerMap(options: DesktopIpcRouterOptions): Map<DesktopIpc
             AnchoredAtIso: anchor.AnchoredAtIso,
         };
     });
-    handlers.set(DESKTOP_IPC_CHANNELS.NotetakerStopCapture, async (payload) => {
+    handlers.set(DESKTOP_IPC_CHANNELS.NotetakerStopCapture, async (payload, context) => {
         assertEmptyPayload(payload, DESKTOP_IPC_CHANNELS.NotetakerStopCapture);
         if (!options.NotetakerController) {
             throw new DesktopSecurityError('NotetakerController is not configured on this desktop shell.');
         }
         await options.NotetakerController.StopCapture();
-        return options.NotetakerController.GetSerializableState();
+        const includeAnchors = shouldIncludeNotetakerAnchorsForInvoke(options, context);
+        return options.NotetakerController.GetSerializableState({ IncludeAnchors: includeAnchors });
     });
 
     registerMediaIpcHandlers(handlers, options);
@@ -1093,6 +1123,78 @@ function broadcastToShellWindows(
     }
     for (const win of targets) {
         win.Send(channel, payload);
+    }
+}
+
+function shouldIncludeNotetakerAnchorsForInvoke(
+    options: DesktopIpcRouterOptions,
+    context?: ElectronIpcInvokeContext
+): boolean {
+    if (context !== undefined) {
+        return context.SenderOrigin?.trim().toLowerCase() === BUNDLED_SHELL_ORIGIN;
+    }
+    return options.AppShell.ActiveWorkspaceOrigin === null && options.AppShell.MainWindowOrigin === null;
+}
+
+function isBundledShellUrl(rawUrl: string): boolean {
+    try {
+        return NormalizeShellOrigin(rawUrl) === BUNDLED_SHELL_ORIGIN;
+    } catch {
+        return false;
+    }
+}
+
+function isTrustedLocalShellWindow(
+    win: ElectronBrowserWindow,
+    isLocalCompanionSurface: boolean,
+    shell: DesktopAppShell
+): boolean {
+    const currentUrl = win.GetURL?.()?.trim();
+    if (currentUrl) {
+        return isBundledShellUrl(currentUrl);
+    }
+    if (isLocalCompanionSurface) {
+        return true;
+    }
+    return shell.ActiveWorkspaceOrigin === null && shell.MainWindowOrigin === null;
+}
+
+function broadcastNotetakerStateToShellWindows(
+    shell: DesktopAppShell,
+    fullPayload: JsonObject,
+    redactedPayload: JsonObject,
+    consentWindow: ElectronBrowserWindow | null = null,
+    pinnedWidgetsManager?: PinnedDesktopWidgetsManager
+): void {
+    const delivered = new Set<ElectronBrowserWindow>();
+    const sendToWindow = (win: ElectronBrowserWindow | null, isLocalCompanionSurface: boolean): void => {
+        if (!win || win.IsDestroyed() || delivered.has(win)) {
+            return;
+        }
+        delivered.add(win);
+        const payload = isTrustedLocalShellWindow(win, isLocalCompanionSurface, shell) ? fullPayload : redactedPayload;
+        win.Send(DESKTOP_IPC_CHANNELS.NotetakerStateChanged, payload);
+    };
+
+    if (pinnedWidgetsManager) {
+        for (const entry of pinnedWidgetsManager.ListPinnedWidgets()) {
+            sendToWindow(entry.Window, true);
+        }
+    }
+    sendToWindow(shell.QuickSummonWindow, true);
+    sendToWindow(shell.TrayPopoverWindow, true);
+    sendToWindow(shell.MiniBarWindow, true);
+    sendToWindow(consentWindow, true);
+
+    sendToWindow(shell.MainWindow, false);
+    for (const win of shell.OpenDashboardWindows.values()) {
+        sendToWindow(win, false);
+    }
+    for (const win of shell.OpenTearOffUrlWindows.values()) {
+        sendToWindow(win, false);
+    }
+    for (const win of shell.SecondaryWindows) {
+        sendToWindow(win, false);
     }
 }
 

@@ -28,6 +28,7 @@ import {
 import { ResolveDesktopRuntimeBrandBundle } from '../main/desktop-brand-config.js';
 import { RegisterDesktopIpcHandlers } from '../main/ipc-router.js';
 import {
+    BuildScopedNotetakerScratchpadKey,
     DEFAULT_NOTETAKER_HUD_SHORTCUT,
     DesktopNotetakerController,
     NOTETAKER_SCRATCHPAD_HUD_PLACEMENT_ID,
@@ -200,6 +201,10 @@ function createRawElectronMock(
     readonly AppMenus: Array<readonly Record<string, unknown>[]>;
     readonly RegisteredShortcuts: Map<string, () => void>;
     readonly CreatedWindows: RawElectronBrowserWindow[];
+    readonly IpcHandlers: Map<
+        string,
+        (event: { readonly senderFrame?: { readonly origin?: string; readonly url?: string } | null; readonly sender?: object }, payload?: JsonValue) => Promise<JsonValue | void> | JsonValue | void
+    >;
 } {
     const openedExternalUrls: string[] = [];
     const createdWindowOptions: Array<Record<string, unknown>> = [];
@@ -209,15 +214,21 @@ function createRawElectronMock(
     const trayMenus: Array<readonly Record<string, unknown>[]> = [];
     const appMenus: Array<readonly Record<string, unknown>[]> = [];
     const registeredShortcuts = new Map<string, () => void>();
+    const ipcHandlers = new Map<
+        string,
+        (event: { readonly senderFrame?: { readonly origin?: string; readonly url?: string } | null; readonly sender?: object }, payload?: JsonValue) => Promise<JsonValue | void> | JsonValue | void
+    >();
     let nextWindowId = 1;
 
     class MockRawWindow implements RawElectronBrowserWindow {
         public readonly id = nextWindowId++;
+        private currentUrl = '';
         public readonly webContents = {
             send: (channel: string, payload?: JsonValue) => {
                 sentMessages.push({ WindowId: this.id, Channel: channel, Payload: payload });
             },
             capturePage: async () => ({ toPNG: () => Uint8Array.from([137, 80, 78, 71]) }),
+            getURL: () => this.currentUrl,
             setWindowOpenHandler: () => undefined,
             on: () => undefined,
         };
@@ -228,7 +239,9 @@ function createRawElectronMock(
             createdWindowOptions.push(opts as Record<string, unknown>);
             createdWindows.push(this);
         }
-        public async loadURL(): Promise<void> {}
+        public async loadURL(url: string): Promise<void> {
+            this.currentUrl = url;
+        }
         public show(): void { this.visible = true; }
         public hide(): void { this.visible = false; }
         public focus(): void {}
@@ -350,8 +363,12 @@ function createRawElectronMock(
             public on(): void {}
         },
         IpcMain: {
-            handle: () => undefined,
-            removeHandler: () => undefined,
+            handle: (channel, listener) => {
+                ipcHandlers.set(channel, listener);
+            },
+            removeHandler: (channel) => {
+                ipcHandlers.delete(channel);
+            },
             on: () => undefined,
         },
         Shell: {
@@ -376,6 +393,7 @@ function createRawElectronMock(
         AppMenus: appMenus,
         RegisteredShortcuts: registeredShortcuts,
         CreatedWindows: createdWindows,
+        IpcHandlers: ipcHandlers,
     };
 }
 
@@ -2113,5 +2131,233 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
                 sourcePkg: { homepage: 'https://memberjunction.org' },
             })
         ).toBe('https://memberjunction.org');
+    });
+
+    it('Cycle 4 F-1: isolates Notetaker scratchpad notes per workspace partition, redacts Anchors from remote Explorer origins, and deletes notes on RemoveWorkspace', async () => {
+        const rootDir = mkdtempSync(join(tmpdir(), 'mj-desktop-cs2-nt-isolation-'));
+        tempDirs.push(rootDir);
+        const brandPath = join(rootDir, 'brand-multi-ws.json');
+        writeFileSync(
+            brandPath,
+            JSON.stringify({
+                schemaVersion: '1.0',
+                slug: 'more-cheese-multi',
+                displayName: 'More Cheese',
+                productName: 'More Cheese Desktop',
+                distributionTier: 'client-store',
+                api: {
+                    defaultServerUrl: 'https://api.morecheese.example/graphql',
+                    allowServerSwitching: true,
+                    authDiscoveryMode: 'catalog',
+                },
+                identity: {
+                    urlScheme: 'morecheese',
+                    associatedDomains: ['ws-a.morecheese.example', 'ws-b.morecheese.example'],
+                },
+                links: {
+                    homepageUrl: 'https://morecheese.example',
+                },
+                openApps: [],
+            }),
+            'utf8'
+        );
+        const userDataDir = join(rootDir, 'userdata-nt-iso');
+        const harness = createRawElectronMock(userDataDir);
+
+        const booted = await StartDesktopElectronApp({
+            Argv: ['more-cheese'],
+            BrandConfigPath: brandPath,
+            ElectronModule: harness.ElectronMod,
+            UserDataDir: userDataDir,
+        });
+
+        const invokeAsOrigin = async (
+            channel: string,
+            origin: string,
+            payload?: JsonValue,
+            senderWebContents?: object
+        ): Promise<JsonValue | void> => {
+            const handler = harness.IpcHandlers.get(channel);
+            expect(handler).toBeDefined();
+            return handler!(
+                {
+                    senderFrame: { origin, url: `${origin}/` },
+                    ...(senderWebContents ? { sender: senderWebContents } : {}),
+                },
+                payload
+            );
+        };
+
+        try {
+            // Connect to Workspace A and open the always-on-top Scratchpad HUD (app://mj-shell/widget.html)
+            const wsA = await booted.AppShell.ConnectToWorkspace('https://ws-a.morecheese.example');
+            const wsAMainWin = booted.AppShell.MainWindow!;
+            expect(
+                await booted.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud)
+            ).toBe(true);
+            const hudWin = harness.CreatedWindows.at(-1)!;
+            expect(hudWin.webContents.getURL?.()).toMatch(/^app:\/\/mj-shell\/widget\.html/i);
+
+            // Add a private scratchpad note while connected to Workspace A
+            const addedA = (await invokeAsOrigin(
+                DESKTOP_IPC_CHANNELS.NotetakerAddScratchpadAnchor,
+                'app://mj-shell',
+                'Secret Q4 acquisition target in Workspace A',
+                hudWin.webContents
+            )) as Record<string, unknown>;
+            expect(addedA['NoteLine']).toBe('Secret Q4 acquisition target in Workspace A');
+
+            // Local HUD (app://mj-shell) reads full Anchors for Workspace A
+            const hudStateA = (await invokeAsOrigin(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState,
+                'app://mj-shell',
+                undefined,
+                hudWin.webContents
+            )) as { AnchorCount: number; Anchors?: Array<{ NoteLine: string }> };
+            expect(hudStateA.AnchorCount).toBe(1);
+            expect(hudStateA.Anchors?.map((a) => a.NoteLine)).toEqual([
+                'Secret Q4 acquisition target in Workspace A',
+            ]);
+
+            // Defense in depth: Workspace A's own remote Explorer origin receives AnchorCount only — never Anchors text
+            const remoteStateA = (await invokeAsOrigin(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState,
+                wsA.ExplorerOrigin,
+                undefined,
+                wsAMainWin
+            )) as Record<string, unknown>;
+            expect(remoteStateA['AnchorCount']).toBe(1);
+            expect(remoteStateA).not.toHaveProperty('Anchors');
+
+            // Switch to Workspace B on a different origin
+            const preSwitchMsgCount = harness.SentMessages.length;
+            const wsB = await booted.AppShell.ConnectToWorkspace('https://ws-b.morecheese.example');
+            const wsBMainWinId = booted.AppShell.MainWindow!.Id;
+            expect(wsB.PartitionId).not.toBe(wsA.PartitionId);
+
+            // Workspace B's remote Explorer GetState sees 0 anchors and NO Anchors property
+            const remoteStateB = (await invokeAsOrigin(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState,
+                wsB.ExplorerOrigin
+            )) as Record<string, unknown>;
+            expect(remoteStateB['AnchorCount']).toBe(0);
+            expect(remoteStateB).not.toHaveProperty('Anchors');
+            expect(JSON.stringify(remoteStateB)).not.toContain('Secret Q4 acquisition target');
+
+            // Local HUD GetState on Workspace B also contains NONE of A's notes
+            const hudStateB = (await invokeAsOrigin(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState,
+                'app://mj-shell',
+                undefined,
+                hudWin.webContents
+            )) as { AnchorCount: number; Anchors?: Array<{ NoteLine: string }> };
+            expect(hudStateB.AnchorCount).toBe(0);
+            expect(hudStateB.Anchors).toEqual([]);
+
+            // Add a Workspace B note and verify broadcasts to Workspace B's remote window never carry Anchors
+            await invokeAsOrigin(
+                DESKTOP_IPC_CHANNELS.NotetakerAddScratchpadAnchor,
+                'app://mj-shell',
+                'Public roadmap note in Workspace B',
+                hudWin.webContents
+            );
+
+            const postSwitchNotetakerBroadcasts = harness.SentMessages.slice(preSwitchMsgCount).filter(
+                (m) => m.Channel === DESKTOP_IPC_CHANNELS.NotetakerStateChanged
+            );
+            expect(postSwitchNotetakerBroadcasts.length).toBeGreaterThan(0);
+            for (const msg of postSwitchNotetakerBroadcasts) {
+                expect(JSON.stringify(msg.Payload)).not.toContain('Secret Q4 acquisition target');
+            }
+            const wsBRemoteBroadcasts = postSwitchNotetakerBroadcasts.filter((m) => m.WindowId === wsBMainWinId);
+            expect(wsBRemoteBroadcasts.length).toBeGreaterThan(0);
+            for (const msg of wsBRemoteBroadcasts) {
+                expect(msg.Payload as Record<string, unknown>).not.toHaveProperty('Anchors');
+            }
+            const hudBroadcastsInB = postSwitchNotetakerBroadcasts.filter((m) => m.WindowId === hudWin.id);
+            expect(hudBroadcastsInB.length).toBeGreaterThan(0);
+            const latestHudInB = hudBroadcastsInB.at(-1)?.Payload as {
+                AnchorCount?: number;
+                Anchors?: Array<{ NoteLine: string }>;
+            };
+            expect(latestHudInB.AnchorCount).toBe(1);
+            expect(latestHudInB.Anchors?.map((a) => a.NoteLine)).toEqual([
+                'Public roadmap note in Workspace B',
+            ]);
+
+            // Switch back to Workspace A: A's original note returns in the HUD, B's note is absent,
+            // and remote Explorer still receives AnchorCount only
+            await booted.AppShell.SwitchWorkspace(wsA.Id);
+            const hudStateBackInA = (await invokeAsOrigin(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState,
+                'app://mj-shell',
+                undefined,
+                hudWin.webContents
+            )) as { AnchorCount: number; Anchors?: Array<{ NoteLine: string }> };
+            expect(hudStateBackInA.AnchorCount).toBe(1);
+            expect(hudStateBackInA.Anchors?.map((a) => a.NoteLine)).toEqual([
+                'Secret Q4 acquisition target in Workspace A',
+            ]);
+            const remoteStateBackInA = (await invokeAsOrigin(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState,
+                wsA.ExplorerOrigin
+            )) as Record<string, unknown>;
+            expect(remoteStateBackInA['AnchorCount']).toBe(1);
+            expect(remoteStateBackInA).not.toHaveProperty('Anchors');
+
+            // Verify persisted scoped file exists on disk for Workspace A before removal
+            const wsAFilePath = join(
+                userDataDir,
+                `${BuildScopedNotetakerScratchpadKey(wsA.PartitionId)}.json`
+            );
+            const wsBFilePath = join(
+                userDataDir,
+                `${BuildScopedNotetakerScratchpadKey(wsB.PartitionId)}.json`
+            );
+            expect(existsSync(wsAFilePath)).toBe(true);
+            expect(existsSync(wsBFilePath)).toBe(true);
+
+            // Restart directly into active Workspace A to verify initial workspace scope loads at boot
+            booted.Dispose();
+            const harnessRestart = createRawElectronMock(userDataDir);
+            const rebooted = await StartDesktopElectronApp({
+                Argv: ['more-cheese'],
+                BrandConfigPath: brandPath,
+                ElectronModule: harnessRestart.ElectronMod,
+                UserDataDir: userDataDir,
+            });
+            try {
+                const rebootHudState = (await rebooted.IpcRouter.InvokeChannel(
+                    DESKTOP_IPC_CHANNELS.NotetakerGetState,
+                    undefined,
+                    { SenderOrigin: 'app://mj-shell' }
+                )) as { AnchorCount: number; Anchors?: Array<{ NoteLine: string }> };
+                expect(rebootHudState.AnchorCount).toBe(1);
+                expect(rebootHudState.Anchors?.map((a) => a.NoteLine)).toEqual([
+                    'Secret Q4 acquisition target in Workspace A',
+                ]);
+
+                // Remove Workspace A: its scoped scratchpad notes are deleted from disk while B's remain intact
+                expect(await rebooted.AppShell.RemoveWorkspace(wsA.Id)).toBe(true);
+                expect(existsSync(wsAFilePath)).toBe(false);
+                expect(existsSync(wsBFilePath)).toBe(true);
+
+                // Active workspace switched to B after removing A, so B's note is now active in the HUD
+                const afterRemoveHudState = (await rebooted.IpcRouter.InvokeChannel(
+                    DESKTOP_IPC_CHANNELS.NotetakerGetState,
+                    undefined,
+                    { SenderOrigin: 'app://mj-shell' }
+                )) as { AnchorCount: number; Anchors?: Array<{ NoteLine: string }> };
+                expect(afterRemoveHudState.AnchorCount).toBe(1);
+                expect(afterRemoveHudState.Anchors?.map((a) => a.NoteLine)).toEqual([
+                    'Public roadmap note in Workspace B',
+                ]);
+            } finally {
+                rebooted.Dispose();
+            }
+        } finally {
+            booted.Dispose();
+            await new Promise((resolve) => setTimeout(resolve, 20));
+        }
     });
 });
