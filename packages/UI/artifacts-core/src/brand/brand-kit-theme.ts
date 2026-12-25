@@ -577,6 +577,18 @@ export function MatchBrandPaletteToken(
 }
 
 /**
+ * Sanitizes a CSS font-family stack token, rejecting hex colors, functional syntax,
+ * and unsafe CSS delimiters or functions.
+ */
+export function SanitizeBrandFontStack(raw: string | undefined | null): string | undefined {
+    const candidate = SanitizeBrandCssValue(raw, '');
+    if (!candidate || candidate.startsWith('#') || candidate.includes('(')) {
+        return undefined;
+    }
+    return candidate;
+}
+
+/**
  * Extracts a sanitized font family matching the requested typography role.
  */
 export function ExtractBrandFont(
@@ -593,8 +605,8 @@ export function ExtractBrandFont(
             continue;
         }
         const roleLower = typeof item.Role === 'string' ? item.Role.trim().toLowerCase() : '';
-        const candidate = SanitizeBrandCssValue(item.FontFamily, '');
-        if (roleLower && candidate && !candidate.startsWith('#') && !candidate.includes('(')) {
+        const candidate = SanitizeBrandFontStack(item.FontFamily);
+        if (roleLower && candidate) {
             sanitizedEntries.push({ RoleLower: roleLower, Font: candidate });
         }
     }

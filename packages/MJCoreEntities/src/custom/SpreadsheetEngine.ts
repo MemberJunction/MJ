@@ -230,7 +230,6 @@ function createDefaultMJSpreadsheetHostAdapter(): SpreadsheetHostAdapter {
     return {
         GetDefaultProvider: () => Metadata.Provider, // global-provider-ok: fallback when caller omits explicit provider parameter
         LogError: (message) => LogError(message),
-        LogWarning: (message) => LogWarning(message),
         ResolveQueryMetadata: async (target, contextUser, provider) => {
             const effectiveProvider = (provider as IMetadataProvider | null | undefined) ?? Metadata.Provider;
             const queryEngine = QueryEngine.GetProviderInstance(effectiveProvider, QueryEngine) as QueryEngine;

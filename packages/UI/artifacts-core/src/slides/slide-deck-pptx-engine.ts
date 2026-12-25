@@ -9,7 +9,8 @@ import {
 } from '../docs/document-blocks.js';
 import {
     BuildSafeZipArchive,
-    ExtractSafeZipArchive
+    ExtractSafeZipArchive,
+    type OfficeZipLimits
 } from '../office/office-zip-util.js';
 import {
     ProjectSlideFrozenSnapshotForViewer,
@@ -1633,6 +1634,24 @@ function parseChartXmlToRegion(chartXml: string, regionId: string): SlideRegionS
 }
 
 /**
+ * ZIP extraction limits for `.pptx` import, preserving the pre-lift limits originally enforced
+ * via `SpreadsheetEngine.ExtractZipArchive`:
+ * - 15 MiB max compressed archive size
+ * - 64 MiB max cumulative uncompressed size
+ * - 32 MiB max single entry size
+ * - 12 MiB minimum expansion allowance floor (permitting highly compressible sparse XML parts)
+ * - 65,535 max entries (PKZIP 16-bit EOCD ceiling, supporting 255+ slide decks with notes/charts)
+ */
+export const PPTX_IMPORT_ZIP_LIMITS: Readonly<OfficeZipLimits> = {
+    MaxCompressedBytes: 15 * 1024 * 1024, // 15 MiB compressed PPTX ceiling matching legacy MAX_XLSX_COMPRESSED_BYTES
+    MaxEntries: 65535, // PKZIP 16-bit EOCD ceiling (previously uncapped; supports large decks with notes & charts)
+    MaxSingleEntryBytes: 32 * 1024 * 1024, // 32 MiB single-entry ceiling matching legacy MAX_XLSX_ENTRY_BYTES
+    MaxTotalUncompressedBytes: 64 * 1024 * 1024, // 64 MiB cumulative uncompressed ceiling matching legacy MAX_XLSX_UNCOMPRESSED_TOTAL_BYTES
+    MaxCompressionRatio: 150, // 150:1 expansion ratio ceiling above the 12 MiB floor against zip bombs
+    MinExpansionAllowanceBytes: 12 * 1024 * 1024, // 12 MiB expansion allowance floor matching legacy extractZipArchive
+};
+
+/**
  * Imports a `.pptx` archive (`Uint8Array`) headlessly into a normalized {@link SlideDeckSpec} (`NW-4`).
  */
 export function ImportDeckFromPptxBytesInternal(
@@ -1640,7 +1659,7 @@ export function ImportDeckFromPptxBytesInternal(
     fallbackTitle = 'Imported Presentation'
 ): SlideDeckSpec {
     const decoder = new TextDecoder();
-    const files = ExtractSafeZipArchive(pptxBytes);
+    const files = ExtractSafeZipArchive(pptxBytes, PPTX_IMPORT_ZIP_LIMITS);
 
     const readText = (path: string): string | null => {
         const bytes = files.get(path);

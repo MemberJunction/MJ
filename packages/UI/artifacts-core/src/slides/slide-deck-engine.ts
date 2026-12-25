@@ -5,6 +5,11 @@ import {
     DeriveThemeFromBrandKit as DeriveBrandKitThemeCore,
     IsDarkColorValue,
     ReadBrandConfiguration,
+    SanitizeBrandColorToken,
+    SanitizeBrandCssValue,
+    SanitizeBrandFontStack,
+    SanitizeBrandImageUrl,
+    SanitizeRasterDataUri,
     SelectBrandKitLogoAsset,
     type BrandCanonConceptRefSpec,
     type BrandKitThemeInput,
@@ -714,59 +719,7 @@ export class SlideDeckEngine {
      * Any value not matching the allow-list returns `fallback`.
      */
     public SanitizeCssValue(raw: string | undefined | null, fallback = ''): string {
-        const trimmed = String(raw ?? '').trim();
-        if (!trimmed || trimmed.length > 300) {
-            return fallback;
-        }
-        // Reject any comment delimiters, statement/block delimiters, escapes, or forbidden functions
-        if (/[;{}<>\\/*@]/.test(trimmed) || /\b(?:url|image-set|expression|javascript|vbscript)\b/i.test(trimmed)) {
-            return fallback;
-        }
-        // 1. Hex colors (#rgb, #rgba, #rrggbb, #rrggbbaa)
-        if (/^#[0-9a-f]{3,8}$/i.test(trimmed)) {
-            return trimmed;
-        }
-        // 2. Functional colors: rgb(), rgba(), hsl(), hsla()
-        if (/^(?:rgba?|hsla?)\(\s*[0-9.%\s,/+-]+\s*\)$/i.test(trimmed)) {
-            return trimmed;
-        }
-        // 3. CSS custom property reference: var(--name) or var(--name, #hex)
-        if (/^var\(\s*--[a-z0-9_-]+(?:\s*,\s*#[0-9a-f]{3,8})?\s*\)$/i.test(trimmed)) {
-            return trimmed;
-        }
-        // 4. Safe gradients: linear-gradient(...) or radial-gradient(...) with only color/angle/stop tokens
-        if (/^(?:linear|radial)-gradient\(\s*[#a-z0-9.%,\s()-]+\s*\)$/i.test(trimmed)) {
-            // Verify balanced parentheses (reject unbalanced ')' that could break out of CSS declarations)
-            let parenDepth = 0;
-            for (let i = 0; i < trimmed.length; i++) {
-                const ch = trimmed.charAt(i);
-                if (ch === '(') {
-                    parenDepth++;
-                } else if (ch === ')') {
-                    parenDepth--;
-                    if (parenDepth < 0) {
-                        return fallback;
-                    }
-                }
-            }
-            if (parenDepth !== 0) {
-                return fallback;
-            }
-            // Ensure the only nested functions inside a gradient are rgb/rgba/hsl/hsla
-            const innerFns = trimmed
-                .replace(/^(?:linear|radial)-gradient\(/i, '')
-                .match(/[a-z_-]+\s*\(/gi);
-            const allInnerSafe = !innerFns || innerFns.every((fn) => /^(?:rgba?|hsla?)\s*\($/i.test(fn));
-            if (allInnerSafe) {
-                return trimmed;
-            }
-            return fallback;
-        }
-        // 5. Font-family stacks, named colors, or simple numeric lengths (no colons, parens, or slashes)
-        if (/^[a-z0-9\s,'".%-]+$/i.test(trimmed)) {
-            return trimmed;
-        }
-        return fallback;
+        return SanitizeBrandCssValue(raw, fallback);
     }
 
     /**
@@ -779,7 +732,7 @@ export class SlideDeckEngine {
         raw: string | undefined | null,
         maxLength: number = MAX_PERSISTED_IMAGE_URL_CHARS
     ): string | undefined {
-        return isValidImageUrlInternal(raw, maxLength);
+        return SanitizeBrandImageUrl(raw, maxLength);
     }
 
     /**
@@ -1198,18 +1151,18 @@ export class SlideDeckEngine {
         const slides = (deck.Slides ?? []).filter((s) => includeHidden || !s.Hidden);
 
         const tokens: StandaloneHtmlThemeTokens = {
-            Primary: sanitizeBrandColorToken(this, deck.Theme?.PrimaryColor, false) ?? '#4f46e5',
-            Accent: sanitizeBrandColorToken(this, deck.Theme?.AccentColor, false) ?? '#0ea5e9',
-            Background: sanitizeBrandColorToken(this, deck.Theme?.BackgroundColor, false) ?? '#ffffff',
-            Surface: sanitizeBrandColorToken(this, deck.Theme?.SurfaceColor, false) ?? '#f8fafc',
-            Text: sanitizeBrandColorToken(this, deck.Theme?.TextColor, false) ?? '#0f172a',
-            Muted: sanitizeBrandColorToken(this, deck.Theme?.MutedTextColor, false) ?? '#475569',
-            HeadingFont: sanitizeBrandFontStack(this, deck.Theme?.HeadingFont) ?? 'Inter, system-ui, sans-serif',
-            BodyFont: sanitizeBrandFontStack(this, deck.Theme?.BodyFont) ?? 'Inter, system-ui, sans-serif',
+            Primary: SanitizeBrandColorToken(deck.Theme?.PrimaryColor, false) ?? '#4f46e5',
+            Accent: SanitizeBrandColorToken(deck.Theme?.AccentColor, false) ?? '#0ea5e9',
+            Background: SanitizeBrandColorToken(deck.Theme?.BackgroundColor, false) ?? '#ffffff',
+            Surface: SanitizeBrandColorToken(deck.Theme?.SurfaceColor, false) ?? '#f8fafc',
+            Text: SanitizeBrandColorToken(deck.Theme?.TextColor, false) ?? '#0f172a',
+            Muted: SanitizeBrandColorToken(deck.Theme?.MutedTextColor, false) ?? '#475569',
+            HeadingFont: SanitizeBrandFontStack(deck.Theme?.HeadingFont) ?? 'Inter, system-ui, sans-serif',
+            BodyFont: SanitizeBrandFontStack(deck.Theme?.BodyFont) ?? 'Inter, system-ui, sans-serif',
             CardRadiusPx: Math.max(0, Math.min(32, Math.round(Number(deck.Theme?.CardRadiusPx ?? 14)) || 0)),
             SecondaryGradient:
-                sanitizeBrandColorToken(this, deck.Theme?.SecondaryGradientColor, false) ??
-                sanitizeBrandColorToken(this, deck.Theme?.SurfaceColor, false) ??
+                SanitizeBrandColorToken(deck.Theme?.SecondaryGradientColor, false) ??
+                SanitizeBrandColorToken(deck.Theme?.SurfaceColor, false) ??
                 '#f8fafc',
             BackgroundStyle: deck.Theme?.BackgroundStyle ?? 'accent-strip',
             CardElevation: deck.Theme?.CardElevation ?? 'soft'
@@ -3248,7 +3201,7 @@ export class SlideDeckEngine {
                       BrandKitVersionID: sanitizeOptionalString(raw.Theme.BrandKitVersionID),
                       BrandName: sanitizeOptionalString(raw.Theme.BrandName),
                       LogoAssetID: sanitizeOptionalString(raw.Theme.LogoAssetID),
-                      LogoDataUri: sanitizeRasterDataUri(this.SanitizeImageUrl(raw.Theme.LogoDataUri, maxLogoDataUriChars))
+                      LogoDataUri: SanitizeRasterDataUri(this.SanitizeImageUrl(raw.Theme.LogoDataUri, maxLogoDataUriChars))
                   }
                 : { ...defaultTheme },
             Master: {
@@ -3402,36 +3355,6 @@ export function HasValidPngDataUri(raw: string | undefined | null): boolean {
     return HasValidPngDataUriInternal(raw);
 }
 
-/**
- * Validates an image or logo URL for slides (`ImageUrl` / `Master.LogoUrl`).
- * Allows `https://`, `http://`, same-origin relative `/...` paths (not `//`), and
- * raster `data:image/(png|jpeg|jpg|webp|gif);base64,...` data URLs.
- * Rejects `javascript:`, `vbscript:`, `data:text/html`, `data:image/svg+xml`, and control chars.
- */
-function isValidImageUrlInternal(raw: string | undefined | null, maxLength: number): string | undefined {
-    const trimmed = String(raw ?? '').trim();
-    if (!trimmed || trimmed.length > maxLength) {
-        return undefined;
-    }
-    if (/[\u0000-\u001F\u007F]/.test(trimmed)) {
-        return undefined;
-    }
-    if (/^(?:javascript|vbscript|file):/i.test(trimmed)) {
-        return undefined;
-    }
-    if (/^data:/i.test(trimmed)) {
-        const safeRasterDataUrl = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
-        return safeRasterDataUrl.test(trimmed) ? trimmed : undefined;
-    }
-    if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
-        return trimmed;
-    }
-    if (/^https?:\/\/[^\s"'<>]+$/i.test(trimmed)) {
-        return trimmed;
-    }
-    return undefined;
-}
-
 // Caps visible rows rendered inside a single standalone HTML slide table for 16:9 readability.
 const MAX_STANDALONE_HTML_TABLE_ROWS = 50;
 
@@ -3458,18 +3381,6 @@ function sanitizeOptionalString(raw: string | undefined | null): string | undefi
     return trimmed.length > 0 ? trimmed : undefined;
 }
 
-function sanitizeRasterDataUri(raw: string | undefined | null): string | undefined {
-    if (typeof raw !== 'string') {
-        return undefined;
-    }
-    const trimmed = raw.trim();
-    if (!trimmed.toLowerCase().startsWith('data:image/')) {
-        return undefined;
-    }
-    const safeRasterDataUrl = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
-    return safeRasterDataUrl.test(trimmed) ? trimmed : undefined;
-}
-
 function filterNonEmptyStrings(values: ReadonlyArray<unknown> | undefined | null): string[] {
     if (!Array.isArray(values)) {
         return [];
@@ -3481,34 +3392,6 @@ function filterNonEmptyStrings(values: ReadonlyArray<unknown> | undefined | null
         }
     }
     return out;
-}
-
-function sanitizeBrandColorToken(
-    engine: SlideDeckEngine,
-    raw: string | undefined | null,
-    allowCssVars = true
-): string | undefined {
-    const cssSafe = engine.SanitizeCssValue(raw, '');
-    if (!cssSafe) {
-        return undefined;
-    }
-    if (/^#[0-9a-f]{3,8}$/i.test(cssSafe)) {
-        return cssSafe;
-    }
-    if (/^(?:rgba?|hsla?)\(\s*[0-9.%\s,/+-]+\s*\)$/i.test(cssSafe)) {
-        return cssSafe;
-    }
-    if (/^var\(\s*--[a-z0-9_-]+(?:\s*,\s*#[0-9a-f]{3,8})?\s*\)$/i.test(cssSafe)) {
-        if (allowCssVars) {
-            return cssSafe;
-        }
-        const fallbackMatch = /,\s*(#[0-9a-f]{3,8})\s*\)$/i.exec(cssSafe);
-        return fallbackMatch ? fallbackMatch[1] : undefined;
-    }
-    if (/^[a-z]{3,24}$/i.test(cssSafe)) {
-        return cssSafe;
-    }
-    return undefined;
 }
 
 function clearBrandKitFromMaster(
@@ -3539,14 +3422,6 @@ function clearBrandKitFromMaster(
               ? { OrganizationName: 'MemberJunction' }
               : {})
     };
-}
-
-function sanitizeBrandFontStack(engine: SlideDeckEngine, raw: string | undefined | null): string | undefined {
-    const candidate = engine.SanitizeCssValue(raw, '');
-    if (!candidate || candidate.startsWith('#') || candidate.includes('(')) {
-        return undefined;
-    }
-    return candidate;
 }
 
 /** Linear O(n) HTML character escaper for text nodes and attribute values. */
@@ -3804,7 +3679,7 @@ function resolveOfflineHtmlImageSrc(
     }
     const mapped = lookupStringMapEntry(embedMap, trimmed);
     if (mapped) {
-        const safeMapped = sanitizeRasterDataUri(engine.SanitizeImageUrl(mapped, MAX_STANDALONE_HTML_DATA_URI_CHARS));
+        const safeMapped = SanitizeRasterDataUri(engine.SanitizeImageUrl(mapped, MAX_STANDALONE_HTML_DATA_URI_CHARS));
         if (safeMapped) {
             return safeMapped;
         }
@@ -3814,7 +3689,7 @@ function resolveOfflineHtmlImageSrc(
         return undefined;
     }
     if (strictOffline) {
-        return sanitizeRasterDataUri(sanitized);
+        return SanitizeRasterDataUri(sanitized);
     }
     return sanitized;
 }
@@ -3851,7 +3726,7 @@ function renderStandaloneHtmlBlockRegion(
         const rawRaster =
             lookupStringMapEntry(options?.RasterizedBlockDataUris, block.BlockID) ??
             lookupStringMapEntry(options?.RasterizedBlockDataUris, `${slide.SlideID}:${region.RegionID}`);
-        const safeRaster = sanitizeRasterDataUri(engine.SanitizeImageUrl(rawRaster, MAX_STANDALONE_HTML_DATA_URI_CHARS));
+        const safeRaster = SanitizeRasterDataUri(engine.SanitizeImageUrl(rawRaster, MAX_STANDALONE_HTML_DATA_URI_CHARS));
         if (safeRaster) {
             return {
                 Html:

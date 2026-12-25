@@ -117,10 +117,8 @@ export interface SpreadsheetHostAdapter {
         ContextUser: SpreadsheetHostUser;
         Provider?: SpreadsheetHostProvider | null;
     }) => Promise<SpreadsheetAiFormulaBatchResult>;
-    /** Optional error logger (falls back to `console.error`). */
+    /** Optional error logger for engine diagnostics such as missing worker isolation (falls back to `console.error`). */
     LogError?: (message: string) => void;
-    /** Optional warning logger (falls back to `console.warn`). */
-    LogWarning?: (message: string) => void;
 }
 
 /**

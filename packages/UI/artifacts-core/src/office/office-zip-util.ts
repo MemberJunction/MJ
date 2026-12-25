@@ -12,6 +12,8 @@ export interface OfficeZipLimits {
     MaxTotalUncompressedBytes: number;
     /** Maximum decompression ratio (`uncompressed / max(compressed, 1024)`) guarding against zip bombs. */
     MaxCompressionRatio: number;
+    /** Minimum uncompressed byte allowance floor before `MaxCompressionRatio` rejects small/sparse entries. */
+    MinExpansionAllowanceBytes: number;
 }
 
 /** Default safety bounds balancing real-world rich Office decks/docs against zip-bomb attacks. */
@@ -21,6 +23,7 @@ export const DEFAULT_OFFICE_ZIP_LIMITS: Readonly<OfficeZipLimits> = {
     MaxSingleEntryBytes: 24 * 1024 * 1024, // 24 MiB single XML/media part ceiling
     MaxTotalUncompressedBytes: 96 * 1024 * 1024, // 96 MiB cumulative uncompressed heap ceiling
     MaxCompressionRatio: 150, // 150:1 ratio catches bomb payloads while permitting sparse XML sheets
+    MinExpansionAllowanceBytes: 1024 * 1024, // 1 MiB minimum allowance floor before compression-ratio check triggers
 };
 
 const ZIP_LFH_SIG = 0x04034b50;
@@ -740,7 +743,8 @@ export function ExtractSafeZipArchive(
 
         const rawSlice = bytes.subarray(dataStart, dataStart + compSize);
         const remainingBudget = cfg.MaxTotalUncompressedBytes - totalUncompressed;
-        const ratioCap = Math.max(1024 * 1024, Math.max(compSize, 1024) * cfg.MaxCompressionRatio);
+        const ratioFloor = Math.max(0, cfg.MinExpansionAllowanceBytes);
+        const ratioCap = Math.max(ratioFloor, Math.max(compSize, 1024) * cfg.MaxCompressionRatio);
         const entryCap = Math.min(cfg.MaxSingleEntryBytes, remainingBudget, ratioCap);
 
         const extracted = extractSingleZipEntry(rawSlice, method, uncompSize, expectedCrc, entryCap, safeName);
@@ -850,7 +854,7 @@ export function BuildSafeZipArchive(entries: readonly OfficeZipEntry[]): Uint8Ar
         cv.setUint32(20, compSize, true);
         cv.setUint32(24, uncompSize, true);
         cv.setUint16(28, nameBytes.byteLength, true);
-        cv.setUint16(42, offset, true);
+        cv.setUint32(42, offset, true);
         cdh.set(nameBytes, 46);
 
         localParts.push(lfh, payload);

@@ -2467,7 +2467,7 @@ export function GetSpreadsheetWorkerRunner(): SpreadsheetWorkerIsolationRunner |
     return runner ?? null;
 }
 
-function handleMissingWorkerRunner(opName: string): void {
+function handleMissingWorkerRunner(opName: string, hostAdapter?: SpreadsheetHostAdapter | null): void {
     const isNode = typeof process !== 'undefined' && Boolean(process.versions?.node);
     if (!isNode) {
         return;
@@ -2480,9 +2480,12 @@ function handleMissingWorkerRunner(opName: string): void {
     }
     if (!store[SPREADSHEET_WORKER_WARNED_KEY]) {
         store[SPREADSHEET_WORKER_WARNED_KEY] = true;
-        console.error(
-            `SpreadsheetEngine.${opName}: no worker_threads isolation runner is registered in this Node process; falling back to main-thread execution.`
-        );
+        const message = `SpreadsheetEngine.${opName}: no worker_threads isolation runner is registered in this Node process; falling back to main-thread execution.`;
+        if (hostAdapter?.LogError) {
+            hostAdapter.LogError(message);
+        } else {
+            console.error(message);
+        }
     }
 }
 
@@ -6215,7 +6218,7 @@ export class SpreadsheetEngine {
     ): Promise<void> {
         const runner = GetSpreadsheetWorkerRunner();
         if (!runner) {
-            handleMissingWorkerRunner('EvaluateWorkbookIsolated');
+            handleMissingWorkerRunner('EvaluateWorkbookIsolated', this.hostAdapter);
             this.EvaluateWorkbook(workbook, editContext);
             return;
         }
@@ -6272,7 +6275,7 @@ export class SpreadsheetEngine {
     ): Promise<WorkbookSpec> {
         const runner = GetSpreadsheetWorkerRunner();
         if (!runner) {
-            handleMissingWorkerRunner('ImportFromXlsxBytesIsolated');
+            handleMissingWorkerRunner('ImportFromXlsxBytesIsolated', this.hostAdapter);
             return this.ImportFromXlsxBytes(bytes, configurationJson, options);
         }
         const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
@@ -6288,7 +6291,7 @@ export class SpreadsheetEngine {
     ): Promise<Uint8Array> {
         const runner = GetSpreadsheetWorkerRunner();
         if (!runner) {
-            handleMissingWorkerRunner('PatchXlsxBytesIsolated');
+            handleMissingWorkerRunner('PatchXlsxBytesIsolated', this.hostAdapter);
             return this.PatchXlsxBytes(originalBytes, workbook);
         }
         const u8 = originalBytes instanceof Uint8Array ? originalBytes : new Uint8Array(originalBytes);
