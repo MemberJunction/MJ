@@ -646,6 +646,206 @@ class TestQuantOptimize:
         assert status2 == "iteration_limit"
         assert res2 is None
 
+    def test_cycle13_f1_big_m_open_bounds_two_and_three_project_repros(self) -> None:
+        # Cycle 12 F-1 2-variable repro: true optimum is 80 at [20, 1], NOT 0 at [0, 0].
+        res_2var = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [5.0, -20.0],
+                "bounds": [[0.0, None], [0.0, 1.0]],
+                "integrality": ["continuous", "binary"],
+                "A_ub": [[1.0, -1e8], [1.0, 0.0]],
+                "b_ub": [0.0, 20.0],
+            },
+        )
+        assert res_2var.status_code == 200, res_2var.text
+        body_2var = res_2var.json()
+        assert body_2var["status"] == "optimal"
+        assert body_2var["feasible"] is True
+        assert abs(body_2var["objective_value"] - 80.0) < 1e-6
+        assert np.allclose(body_2var["solution"], [20.0, 1.0], atol=1e-6)
+        assert body_2var["mip_gap"] == 0.0
+
+        # Cycle 12 F-1 3-project repro: true optimum is 110 at [0, 20, 0, 0, 1, 0], NOT 0.
+        res_3proj = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [5.0, 7.0, 4.0, -20.0, -30.0, -10.0],
+                "bounds": [[0.0, None], [0.0, None], [0.0, None], [0.0, 1.0], [0.0, 1.0], [0.0, 1.0]],
+                "integrality": ["continuous", "continuous", "continuous", "binary", "binary", "binary"],
+                "A_ub": [
+                    [1.0, 0.0, 0.0, -1e8, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0, -1e8, 0.0],
+                    [0.0, 0.0, 1.0, 0.0, 0.0, -1e8],
+                    [1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+                ],
+                "b_ub": [0.0, 0.0, 0.0, 20.0],
+            },
+        )
+        assert res_3proj.status_code == 200, res_3proj.text
+        body_3proj = res_3proj.json()
+        assert body_3proj["status"] == "optimal"
+        assert body_3proj["feasible"] is True
+        assert abs(body_3proj["objective_value"] - 110.0) < 1e-6
+        assert np.allclose(body_3proj["solution"], [0.0, 20.0, 0.0, 0.0, 1.0, 0.0], atol=1e-6)
+        assert body_3proj["mip_gap"] == 0.0
+
+    def test_cycle13_f1_big_m_open_bounds_brute_force_maximize_sweep(self) -> None:
+        def brute_force_max(profits: list[float], fixed_costs: list[float], cap: float) -> float:
+            n = len(profits)
+            best = 0.0
+            for mask in range(1, 1 << n):
+                fc = sum(fixed_costs[j] for j in range(n) if (mask >> j) & 1)
+                best_profit = max(profits[j] for j in range(n) if (mask >> j) & 1)
+                best = max(best, cap * best_profit - fc)
+            return best
+
+        for big_m in (1e7, 3e7, 1e8, 1e9):
+            rng = np.random.default_rng(13000 + int(round(np.log10(big_m) * 100)))
+            for _ in range(50):
+                n = int(rng.integers(1, 5))
+                profits = rng.uniform(1.0, 10.0, size=n).tolist()
+                fixed_costs = rng.uniform(5.0, 80.0, size=n).tolist()
+                cap = float(rng.uniform(10.0, 40.0))
+                true_opt = brute_force_max(profits, fixed_costs, cap)
+
+                a_ub = []
+                b_ub = []
+                for j in range(n):
+                    row = [0.0] * (2 * n)
+                    row[j] = 1.0
+                    row[n + j] = -big_m
+                    a_ub.append(row)
+                    b_ub.append(0.0)
+                a_ub.append([1.0] * n + [0.0] * n)
+                b_ub.append(cap)
+
+                obj = profits + [-fc for fc in fixed_costs]
+                bounds = [[0.0, None]] * n + [[0.0, 1.0]] * n
+                integrality = ["continuous"] * n + ["binary"] * n
+
+                res = client.post(
+                    "/quant/optimize",
+                    json={
+                        "sense": "maximize",
+                        "objective": obj,
+                        "bounds": bounds,
+                        "integrality": integrality,
+                        "A_ub": a_ub,
+                        "b_ub": b_ub,
+                    },
+                )
+                assert res.status_code == 200, res.text
+                body = res.json()
+                assert body["status"] == "optimal", f"M={big_m}, body={body}"
+                assert body["feasible"] is True
+                assert (
+                    abs(body["objective_value"] - true_opt) <= 1e-5 * max(1.0, abs(true_opt))
+                ), f"M={big_m}, got={body['objective_value']}, true={true_opt}, sol={body['solution']}"
+                assert body["mip_gap"] is not None and body["mip_gap"] <= 1e-8
+                for slack in body["constraint_slacks"]["ub_slacks"]:
+                    assert slack >= -1e-4
+
+    def test_cycle13_f1_bound_propagation_and_unbounded_crosscheck(self, monkeypatch) -> None:
+        import time
+        from types import SimpleNamespace
+        from app import quant_optimize as qo
+
+        # Multi-hop propagation + integer rounding + equality row.
+        lb = np.array([0.0, 0.0, 0.0, 0.0], dtype=np.float64)
+        ub = np.array([np.inf, np.inf, np.inf, np.inf], dtype=np.float64)
+        integ = np.array([0, 0, 1, 0], dtype=np.int64)
+        a_ub = np.array([[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, -1.0], [0.0, 0.0, 2.0, 0.0]])
+        b_ub = np.array([20.0, 0.0, 9.0])
+        a_eq = np.array([[1.0, 0.0, 0.0, -1.0]])
+        b_eq = np.array([0.0])
+        prop_lb, prop_ub = qo._propagate_bounds(lb, ub, integ, a_ub, b_ub, a_eq, b_eq)
+        assert abs(prop_ub[0] - 20.0) < 1e-9
+        assert abs(prop_ub[3] - 20.0) < 1e-9
+        assert abs(prop_ub[1] - 20.0) < 1e-9
+        assert prop_ub[2] == 4.0
+        assert prop_lb[0] == 0.0
+
+        # End-to-end truly unbounded auxiliary variable with big-M linking row.
+        open_res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [5.0, -20.0, -10.0],
+                "bounds": [[0.0, None], [0.0, 1.0], [0.0, None]],
+                "integrality": ["continuous", "binary", "continuous"],
+                "A_ub": [[1.0, -1e8, 0.0], [1.0, 0.0, -1.0]],
+                "b_ub": [0.0, 20.0],
+            },
+        )
+        assert open_res.status_code == 200, open_res.text
+        open_body = open_res.json()
+        assert open_body["status"] == "optimal"
+        assert open_body["feasible"] is True
+        assert abs(open_body["objective_value"] - 80.0) < 1e-6
+        assert np.allclose(open_body["solution"], [20.0, 1.0, 0.0], atol=1e-6)
+
+        # Synthetic disagreement where presolve=True falsely claims optimal 0 at [0, 0, 0]
+        # while presolve=False returns a contradicting dual bound -50 -> must NEVER return optimal!
+        fake_pre = SimpleNamespace(
+            status=0,
+            success=True,
+            x=np.array([0.0, 0.0, 0.0], dtype=np.float64),
+            fun=0.0,
+            mip_dual_bound=0.0,
+            mip_gap=0.0,
+            message="presolved false opt",
+        )
+        fake_nopre = SimpleNamespace(
+            status=0,
+            success=True,
+            x=np.array([0.0, 0.0, 0.0], dtype=np.float64),
+            fun=0.0,
+            mip_dual_bound=-50.0,
+            mip_gap=0.0,
+            message="nopre contradicting dual",
+        )
+        monkeypatch.setattr(qo, "milp", lambda *args, **kwargs: fake_nopre)
+        c_vec = np.array([-5.0, 20.0, 10.0], dtype=np.float64)
+        a_ub_open = np.array([[1.0, -1e8, 0.0], [1.0, 0.0, -1.0]], dtype=np.float64)
+        b_ub_open = np.array([0.0, 20.0], dtype=np.float64)
+        xc_status, xc_res, xc_msg = qo._crosscheck_presolve_disabled(
+            fake_pre,
+            c_vec,
+            np.array([0, 1, 0], dtype=np.int64),
+            np.array([0.0, 0.0, 0.0], dtype=np.float64),
+            np.array([np.inf, 1.0, np.inf], dtype=np.float64),
+            a_ub_open,
+            b_ub_open,
+            None,
+            None,
+            0.0,
+            time.monotonic() + 5.0,
+            "mocked",
+        )
+        assert xc_res is not None
+        final_status, final_sol, final_gap, _ = qo._resolve_milp_solution(
+            xc_status,
+            xc_res,
+            np.asarray(xc_res.x, dtype=np.float64),
+            c_vec,
+            np.array([0, 1, 0], dtype=np.int64),
+            np.array([0.0, 0.0, 0.0], dtype=np.float64),
+            np.array([np.inf, 1.0, np.inf], dtype=np.float64),
+            a_ub_open,
+            b_ub_open,
+            None,
+            None,
+            0.0,
+            time.monotonic() + 5.0,
+            xc_msg,
+        )
+        assert final_status == "error"
+        assert final_sol is not None
+        assert final_gap is not None and final_gap > 0.0
+
 
 class TestQuantSobol:
     def test_sobol_is_deterministic_for_seed_and_reports_discrepancy(self) -> None:

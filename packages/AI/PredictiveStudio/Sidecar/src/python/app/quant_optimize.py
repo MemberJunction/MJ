@@ -10,6 +10,7 @@ from __future__ import annotations
 import heapq
 import math
 import time
+from types import SimpleNamespace
 from typing import Dict, List, Literal, Optional, Tuple
 
 import numpy as np
@@ -32,6 +33,17 @@ MIP_GAP_NUMERICAL_TOL = 1e-9
 MIP_GAP_DENOM_FLOOR = 1e-10
 RAY_IMPROVEMENT_REL_TOL = 1e-9
 RAY_CONSTRAINT_REL_TOL = 1e-8
+MAX_BOUND_PROP_PASSES = 20
+BOUND_PROP_REL_PAD = 1e-12
+BOUND_PROP_INT_PAD = 1e-9
+BOUND_PROP_REL_IMPROVE = 1e-9
+BOUND_PROP_REL_CHANGE = 1e-6
+BOUND_PROP_CONFLICT_TOL = 1e-7
+LARGE_COEFF_RATIO_THRESHOLD = 1e5
+LARGE_COEFF_SPAN_RATIO_THRESHOLD = 0.1
+CROSS_CHECK_REL_TOL = 1e-6
+CROSS_CHECK_ABS_TOL = 1e-6
+DIRECT_SUM_NZ_LIMIT = 64
 
 
 class OptimizeRequest(BaseModel):
@@ -239,6 +251,346 @@ def _build_linear_constraints(
     return constraints if constraints else None
 
 
+def _propagate_row_le(
+    row: np.ndarray,
+    rhs: float,
+    lb: np.ndarray,
+    ub: np.ndarray,
+    integ: np.ndarray,
+) -> bool:
+    """Apply activity-based bound tightening for a single ``row @ x <= rhs`` inequality.
+
+    Returns ``True`` when at least one variable bound tightened meaningfully. Never declares
+    infeasibility or cuts off feasible points due to floating-point rounding.
+    """
+    nz = np.flatnonzero(row != 0.0)
+    if nz.size == 0:
+        return False
+
+    term_lbs = np.empty(nz.size, dtype=np.float64)
+    inf_count = 0
+    inf_pos = -1
+    finite_sum = 0.0
+    finite_abs_sum = 0.0
+
+    for pos in range(nz.size):
+        j = int(nz[pos])
+        a = float(row[j])
+        bound_val = float(lb[j]) if a > 0.0 else float(ub[j])
+        if not math.isfinite(bound_val):
+            term_lbs[pos] = -math.inf
+            inf_count += 1
+            inf_pos = pos
+            if inf_count >= 2:
+                return False
+            continue
+        with np.errstate(over="ignore", invalid="ignore"):
+            term = a * bound_val
+        if not math.isfinite(term):
+            term_lbs[pos] = -math.inf
+            inf_count += 1
+            inf_pos = pos
+            if inf_count >= 2:
+                return False
+            continue
+        term_lbs[pos] = term
+        finite_sum += term
+        finite_abs_sum += abs(term)
+
+    if not math.isfinite(finite_sum) or not math.isfinite(finite_abs_sum):
+        return False
+
+    positions = (inf_pos,) if inf_count == 1 else range(nz.size)
+    changed = False
+
+    for pos in positions:
+        j = int(nz[pos])
+        a = float(row[j])
+        if inf_count == 1:
+            other_min = finite_sum
+            other_abs = finite_abs_sum
+        else:
+            t_j = float(term_lbs[pos])
+            other_abs = max(0.0, finite_abs_sum - abs(t_j))
+            if nz.size <= DIRECT_SUM_NZ_LIMIT and abs(t_j) > 0.5 * finite_abs_sum:
+                recomputed = 0.0
+                for k in range(nz.size):
+                    if k != pos:
+                        recomputed += float(term_lbs[k])
+                if math.isfinite(recomputed):
+                    other_min = recomputed
+                else:
+                    other_min = finite_sum - t_j
+            else:
+                other_min = finite_sum - t_j
+
+        if not math.isfinite(other_min):
+            continue
+
+        has_rounding_risk = (other_min != 0.0) or (a != 1.0 and a != -1.0)
+        pad = (
+            BOUND_PROP_REL_PAD * max(1.0, abs(rhs), other_abs)
+            if has_rounding_risk
+            else 0.0
+        )
+        with np.errstate(over="ignore", invalid="ignore"):
+            cand = (rhs - other_min + pad) / a
+        if not math.isfinite(cand):
+            continue
+
+        if a > 0.0:
+            if integ[j] > 0:
+                cand = float(math.floor(cand + BOUND_PROP_INT_PAD * max(1.0, abs(cand))))
+            cur_lo = float(lb[j])
+            if math.isfinite(cur_lo) and cand < cur_lo:
+                if cand >= cur_lo - BOUND_PROP_CONFLICT_TOL * max(1.0, abs(cur_lo)):
+                    cand = cur_lo
+                else:
+                    continue
+            cur_hi = float(ub[j])
+            if not math.isfinite(cur_hi):
+                ub[j] = cand
+                changed = True
+            elif cand < cur_hi - BOUND_PROP_REL_IMPROVE * max(1.0, abs(cur_hi)):
+                if cand < cur_hi - BOUND_PROP_REL_CHANGE * max(1.0, abs(cur_hi)):
+                    changed = True
+                ub[j] = cand
+        else:
+            if integ[j] > 0:
+                cand = float(math.ceil(cand - BOUND_PROP_INT_PAD * max(1.0, abs(cand))))
+            cur_hi = float(ub[j])
+            if math.isfinite(cur_hi) and cand > cur_hi:
+                if cand <= cur_hi + BOUND_PROP_CONFLICT_TOL * max(1.0, abs(cur_hi)):
+                    cand = cur_hi
+                else:
+                    continue
+            cur_lo = float(lb[j])
+            if not math.isfinite(cur_lo):
+                lb[j] = cand
+                changed = True
+            elif cand > cur_lo + BOUND_PROP_REL_IMPROVE * max(1.0, abs(cur_lo)):
+                if cand > cur_lo + BOUND_PROP_REL_CHANGE * max(1.0, abs(cur_lo)):
+                    changed = True
+                lb[j] = cand
+
+    return changed
+
+
+def _propagate_bounds(
+    lb: np.ndarray,
+    ub: np.ndarray,
+    integ: np.ndarray,
+    a_ub: Optional[np.ndarray],
+    b_ub: Optional[np.ndarray],
+    a_eq: Optional[np.ndarray],
+    b_eq: Optional[np.ndarray],
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Derive implied finite variable bounds via iterative activity-based propagation (FBBT)."""
+    prop_lb = lb.copy()
+    prop_ub = ub.copy()
+    if a_ub is None and a_eq is None:
+        return prop_lb, prop_ub
+
+    for _ in range(MAX_BOUND_PROP_PASSES):
+        changed = False
+        if a_ub is not None and b_ub is not None:
+            for r in range(b_ub.shape[0]):
+                if _propagate_row_le(a_ub[r], float(b_ub[r]), prop_lb, prop_ub, integ):
+                    changed = True
+        if a_eq is not None and b_eq is not None:
+            for r in range(b_eq.shape[0]):
+                rhs = float(b_eq[r])
+                if _propagate_row_le(a_eq[r], rhs, prop_lb, prop_ub, integ):
+                    changed = True
+                if _propagate_row_le(-a_eq[r], -rhs, prop_lb, prop_ub, integ):
+                    changed = True
+        if not changed:
+            break
+
+    return prop_lb, prop_ub
+
+
+def _row_has_unbounded_large_ratio(
+    row: np.ndarray, lb: np.ndarray, ub: np.ndarray
+) -> bool:
+    nz = np.flatnonzero(row != 0.0)
+    if nz.size < 2:
+        return False
+    abs_vals = np.abs(row[nz])
+    min_abs = float(np.min(abs_vals))
+    max_abs = float(np.max(abs_vals))
+    if min_abs <= 0.0 or max_abs / min_abs < LARGE_COEFF_RATIO_THRESHOLD:
+        return False
+    for idx in nz:
+        j = int(idx)
+        lo = float(lb[j])
+        hi = float(ub[j])
+        if not math.isfinite(lo) or not math.isfinite(hi):
+            return True
+        a_abs = abs(float(row[j]))
+        # Detect variables whose finite bound is itself as large as the big-M term
+        # (e.g. derived only from x <= M * y with y <= 1 rather than a tight cap row).
+        if a_abs * LARGE_COEFF_RATIO_THRESHOLD <= max_abs:
+            with np.errstate(over="ignore", invalid="ignore"):
+                activity_span = a_abs * (hi - lo)
+            if (
+                not math.isfinite(activity_span)
+                or activity_span >= LARGE_COEFF_SPAN_RATIO_THRESHOLD * max_abs
+            ):
+                return True
+    return False
+
+
+def _has_unbounded_large_ratio_risk(
+    lb: np.ndarray,
+    ub: np.ndarray,
+    a_ub: Optional[np.ndarray],
+    a_eq: Optional[np.ndarray],
+) -> bool:
+    """Return ``True`` when a constraint mixes large/small coefficients without tight bounds."""
+    if a_ub is not None:
+        for r in range(a_ub.shape[0]):
+            if _row_has_unbounded_large_ratio(a_ub[r], lb, ub):
+                return True
+    if a_eq is not None:
+        for r in range(a_eq.shape[0]):
+            if _row_has_unbounded_large_ratio(a_eq[r], lb, ub):
+                return True
+    return False
+
+
+def _values_agree(a: Optional[float], b: Optional[float]) -> bool:
+    if a is None or b is None:
+        return a is None and b is None
+    if not (math.isfinite(a) and math.isfinite(b)):
+        return False
+    scale = max(1.0, abs(a), abs(b))
+    return abs(a - b) <= CROSS_CHECK_ABS_TOL + CROSS_CHECK_REL_TOL * scale
+
+
+def _wrap_res_with_dual_bound(res: object, dual_bound: Optional[float]) -> object:
+    return SimpleNamespace(
+        status=getattr(res, "status", 0),
+        success=getattr(res, "success", True),
+        x=getattr(res, "x", None),
+        fun=getattr(res, "fun", None),
+        mip_dual_bound=dual_bound,
+        mip_gap=getattr(res, "mip_gap", None),
+        message=getattr(res, "message", ""),
+    )
+
+
+def _crosscheck_presolve_disabled(
+    res: object,
+    c: np.ndarray,
+    integ: np.ndarray,
+    lb: np.ndarray,
+    ub: np.ndarray,
+    a_ub: Optional[np.ndarray],
+    b_ub: Optional[np.ndarray],
+    a_eq: Optional[np.ndarray],
+    b_eq: Optional[np.ndarray],
+    mip_rel_gap: float,
+    deadline: float,
+    message: str,
+) -> Tuple[OptimizeStatus, Optional[object], str]:
+    """Cross-check a presolved optimal MILP result with ``presolve=False``.
+
+    Triggered only when large coefficient ratios remain alongside unbounded or big-M-scale
+    variable domains. When the two solves disagree on objective or dual bound, preserves the
+    more conservative dual bound and routes fractional non-presolved solutions into verified
+    branching instead of trusting the presolved dual bound alone.
+    """
+    rem = _remaining_time(deadline)
+    if rem is None:
+        return (
+            "iteration_limit",
+            res,
+            "Time limit reached before cross-checking MILP with presolve disabled.",
+        )
+
+    constraints = _build_linear_constraints(a_ub, b_ub, a_eq, b_eq)
+    bounds_obj = Bounds(lb, ub)
+    nopre_res = milp(
+        c=c,
+        integrality=integ,
+        bounds=bounds_obj,
+        constraints=constraints,
+        options={"mip_rel_gap": mip_rel_gap, "presolve": False, "time_limit": rem},
+    )
+    nopre_code = int(nopre_res.status)
+    if nopre_code == 1:
+        return (
+            "iteration_limit",
+            res,
+            "Cross-check with presolve disabled hit time limit before confirming optimality.",
+        )
+    if not (bool(nopre_res.success) or nopre_code == 0):
+        return (
+            "error",
+            None,
+            (
+                "Presolved and non-presolved MILP solves disagreed under large coefficient "
+                f"ratios (presolve=False status={nopre_code}: {getattr(nopre_res, 'message', '')})."
+            ),
+        )
+
+    raw_fun_pre = getattr(res, "fun", None)
+    raw_fun_nopre = getattr(nopre_res, "fun", None)
+    fun_pre = float(raw_fun_pre) if raw_fun_pre is not None else None
+    fun_nopre = float(raw_fun_nopre) if raw_fun_nopre is not None else None
+    dual_pre = _extract_mip_dual_bound(res)
+    dual_nopre = _extract_mip_dual_bound(nopre_res)
+
+    if _values_agree(fun_pre, fun_nopre) and _values_agree(dual_pre, dual_nopre):
+        return "optimal", res, message
+
+    # Disagreement: take the more conservative (lower, in minimization form) dual bound.
+    dual_candidates = [d for d in (dual_pre, dual_nopre) if d is not None]
+    conservative_dual = min(dual_candidates) if dual_candidates else None
+
+    nopre_x = getattr(nopre_res, "x", None)
+    if nopre_x is not None:
+        nopre_arr = np.asarray(nopre_x, dtype=np.float64)
+        if np.all(np.isfinite(nopre_arr)):
+            nopre_rounded = _round_integer_vars(nopre_arr, integ)
+            nopre_ok, _ = _check_solution_feasibility(
+                nopre_rounded, lb, ub, a_ub, b_ub, a_eq, b_eq
+            )
+            if not nopre_ok:
+                # Route the fractional non-presolved iterate through verified branching.
+                return (
+                    "optimal",
+                    _wrap_res_with_dual_bound(nopre_res, conservative_dual),
+                    (
+                        f"{message} (presolve cross-check disagreed; resolving via verified branching)."
+                    ),
+                )
+            res_x = getattr(res, "x", None)
+            if res_x is not None:
+                pre_arr = np.asarray(res_x, dtype=np.float64)
+                if np.all(np.isfinite(pre_arr)):
+                    pre_rounded = _round_integer_vars(pre_arr, integ)
+                    pre_ok, _ = _check_solution_feasibility(
+                        pre_rounded, lb, ub, a_ub, b_ub, a_eq, b_eq
+                    )
+                    if pre_ok and float(c @ nopre_rounded) < float(c @ pre_rounded):
+                        return (
+                            "optimal",
+                            _wrap_res_with_dual_bound(nopre_res, conservative_dual),
+                            f"{message} (presolve cross-check found a better feasible solution).",
+                        )
+
+    return (
+        "optimal",
+        _wrap_res_with_dual_bound(res, conservative_dual),
+        (
+            f"{message} (presolve cross-check disagreed on dual bound; "
+            "using conservative dual bound)."
+        ),
+    )
+
+
 def _find_improving_ray(
     c: np.ndarray,
     a_ub: Optional[np.ndarray],
@@ -402,12 +754,13 @@ def _solve_milp_with_disambiguation(
     mip_rel_gap: float,
     deadline: float,
 ) -> Tuple[OptimizeStatus, Optional[object], str]:
-    """Pre-check MILP boundedness via LP relaxation, then solve with HiGHS and time limits."""
+    """Pre-check MILP boundedness via LP relaxation, propagate bounds, then solve with HiGHS."""
+    prop_lb, prop_ub = _propagate_bounds(lb, ub, integ, a_ub, b_ub, a_eq, b_eq)
     constraints = _build_linear_constraints(a_ub, b_ub, a_eq, b_eq)
-    bounds_obj = Bounds(lb, ub)
+    bounds_obj = Bounds(prop_lb, prop_ub)
 
     lp_status, _lp_res, _lp_msg = _solve_lp_with_disambiguation(
-        c, a_ub, b_ub, a_eq, b_eq, lb, ub, deadline
+        c, a_ub, b_ub, a_eq, b_eq, prop_lb, prop_ub, deadline
     )
     if lp_status == "infeasible":
         return "infeasible", None, "Problem is infeasible (LP relaxation is infeasible)."
@@ -452,6 +805,11 @@ def _solve_milp_with_disambiguation(
     status_code = int(res.status)
     mapped_status = _map_scipy_status(status_code, bool(res.success))
     message = str(getattr(res, "message", mapped_status))
+
+    if mapped_status == "optimal" and _has_unbounded_large_ratio_risk(prop_lb, prop_ub, a_ub, a_eq):
+        return _crosscheck_presolve_disabled(
+            res, c, integ, prop_lb, prop_ub, a_ub, b_ub, a_eq, b_eq, mip_rel_gap, deadline, message
+        )
 
     if status_code not in (2, 4):
         return mapped_status, res, message
@@ -771,18 +1129,27 @@ def _resolve_milp_solution(
         )
 
     # Optimal status whose rounded solution violated constraints or exceeded mip_rel_gap:
-    # keep any verified refit strictly as an incumbent candidate (never assumed optimal),
+    # keep any verified incumbent strictly as a candidate (never assumed optimal),
     # then run best-first branch-and-bound on the affected strictly fractional integer variables.
     best_sol: Optional[np.ndarray] = None
     best_obj: float = math.inf
-    refit_seed = _try_refit_fixed_integers(rounded, c, integ, lb, ub, a_ub, b_ub, a_eq, b_eq, deadline)
-    if refit_seed is not None:
-        refit_obj = float(c @ refit_seed)
-        if math.isfinite(refit_obj):
-            best_sol = refit_seed
-            best_obj = refit_obj
+    if is_feasible:
+        feasible_obj = float(c @ rounded)
+        if math.isfinite(feasible_obj):
+            best_sol = rounded
+            best_obj = feasible_obj
+    else:
+        refit_seed = _try_refit_fixed_integers(
+            rounded, c, integ, lb, ub, a_ub, b_ub, a_eq, b_eq, deadline
+        )
+        if refit_seed is not None:
+            refit_obj = float(c @ refit_seed)
+            if math.isfinite(refit_obj):
+                best_sol = refit_seed
+                best_obj = refit_obj
 
-    branch_idx = _select_branch_variable(raw_sol, rounded, integ, lb, ub, a_ub, b_ub, a_eq, b_eq)
+    prop_lb, prop_ub = _propagate_bounds(lb, ub, integ, a_ub, b_ub, a_eq, b_eq)
+    branch_idx = _select_branch_variable(raw_sol, rounded, integ, prop_lb, prop_ub, a_ub, b_ub, a_eq, b_eq)
     if branch_idx is None:
         if best_sol is not None:
             refit_gap = _compute_mip_gap(best_obj, root_dual)
@@ -819,7 +1186,7 @@ def _resolve_milp_solution(
     saw_infeasible_only = True
     saw_solver_error = False
 
-    _push_branch_children(heap, seq_counter, branch_idx, float(raw_sol[branch_idx]), lb, ub, root_bound)
+    _push_branch_children(heap, seq_counter, branch_idx, float(raw_sol[branch_idx]), prop_lb, prop_ub, root_bound)
 
     while heap:
         node_lb, _, cur_lb, cur_ub = heapq.heappop(heap)
@@ -849,10 +1216,11 @@ def _resolve_milp_solution(
                 "Time limit reached while resolving integer tolerance violation by branching.",
             )
 
+        child_lb, child_ub = _propagate_bounds(cur_lb, cur_ub, integ, a_ub, b_ub, a_eq, b_eq)
         child_res = milp(
             c=c,
             integrality=integ,
-            bounds=Bounds(cur_lb, cur_ub),
+            bounds=Bounds(child_lb, child_ub),
             constraints=constraints,
             options={"mip_rel_gap": mip_rel_gap, "time_limit": rem},
         )
@@ -861,6 +1229,31 @@ def _resolve_milp_solution(
             continue
 
         saw_infeasible_only = False
+        if child_status == 0 and _has_unbounded_large_ratio_risk(child_lb, child_ub, a_ub, a_eq):
+            xc_status, xc_res, _xc_msg = _crosscheck_presolve_disabled(
+                child_res,
+                c,
+                integ,
+                child_lb,
+                child_ub,
+                a_ub,
+                b_ub,
+                a_eq,
+                b_eq,
+                mip_rel_gap,
+                deadline,
+                "",
+            )
+            if xc_status == "iteration_limit":
+                child_status = 1
+                child_res = xc_res if xc_res is not None else child_res
+            elif xc_status == "optimal" and xc_res is not None:
+                child_res = xc_res
+            else:
+                has_unknown_dual = True
+                saw_solver_error = True
+                continue
+
         child_dual = _extract_mip_dual_bound(child_res)
         child_x = getattr(child_res, "x", None)
 
@@ -924,7 +1317,7 @@ def _resolve_milp_solution(
                 continue
 
         next_branch = _select_branch_variable(
-            c_raw_x, c_rounded, integ, cur_lb, cur_ub, a_ub, b_ub, a_eq, b_eq
+            c_raw_x, c_rounded, integ, child_lb, child_ub, a_ub, b_ub, a_eq, b_eq
         )
         if next_branch is not None:
             bound_for_children = child_dual if child_dual is not None else node_lb
@@ -935,13 +1328,13 @@ def _resolve_milp_solution(
                 seq_counter,
                 next_branch,
                 float(c_raw_x[next_branch]),
-                cur_lb,
-                cur_ub,
+                child_lb,
+                child_ub,
                 bound_for_children,
             )
         else:
             c_refit = _try_refit_fixed_integers(
-                c_rounded, c, integ, cur_lb, cur_ub, a_ub, b_ub, a_eq, b_eq, deadline
+                c_rounded, c, integ, child_lb, child_ub, a_ub, b_ub, a_eq, b_eq, deadline
             )
             if c_refit is not None:
                 c_refit_obj = float(c @ c_refit)
