@@ -22,7 +22,7 @@
     "@memberjunction/actions": "6.3.0-edge.7",
     "@memberjunction/actions-base": "6.3.0-edge.7",
     "@memberjunction/scheduling-base-types": "6.3.0-edge.7",
-    "cron-parser": "^4.9.0",
+    "cron-parser": "^5.10.1",
     "luxon": "^3.2.1",
     "@memberjunction/scheduling-engine": "6.3.0-edge.7"
   },
