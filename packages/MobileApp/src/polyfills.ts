@@ -12,6 +12,11 @@
 import 'react-native-url-polyfill/auto';
 import { getRandomValues as expoGetRandomValues } from 'expo-crypto';
 import { LogBox } from 'react-native';
+import { EnsureLiveKitGlobalsRegistered } from '@/voice/livekit-globals';
+
+// Register LiveKit React Native / WebRTC globals cleanly at app startup before any
+// `livekit-client` Room or `LiveKitRoomController` is instantiated.
+EnsureLiveKitGlobalsRegistered();
 
 // The push-status WebSocket isn't reliably available on the RN/simulator client, so
 // agent runs fall back to polling the response detail. These dev-only LogBox entries

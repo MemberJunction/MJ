@@ -38,6 +38,7 @@ import {
     type CardGridWidgetRef,
 } from './card-grid-layout.js';
 import type { DashboardLayoutMode } from './dashboard-types.js';
+import { GetDashboardBoundEntityName } from './entity-bound-dashboard.js';
 import {
     ARTIFACT_PART_TYPE_ID,
     COMPONENT_PART_TYPE_ID,
@@ -78,6 +79,8 @@ export interface BuildDashboardConfigOptions {
     Columns?: number;
     GapPx?: number;
     Surface?: WidgetSurface;
+    /** Optional MJ entity name (`EntityInfo.Name`) binding this dashboard to a record primary key. */
+    BoundEntityName?: string;
 }
 
 /** Options controlling {@link ParseDashboardConfig}. */
@@ -107,6 +110,8 @@ export interface ParsedDashboardPanelEntry {
 export interface ParsedDashboardConfig {
     LayoutMode: DashboardLayoutMode;
     Panels: ParsedDashboardPanelEntry[];
+    /** Present when the dashboard is an entity-bound Record Dashboard. */
+    BoundEntityName?: string;
     CardGridColumns?: number;
     CardGridGapPx?: number;
     WinningScope?: 'role' | 'global';
@@ -210,10 +215,12 @@ function buildCardGridConfigJson(
         globalLayout: { columns, gapPx, placements },
     };
 
+    const boundEntityName = IsNonEmptyString(options.BoundEntityName) ? options.BoundEntityName.trim() : undefined;
     return JSON.stringify({
         layout: null,
         layoutMode: 'card-grid',
         cardGrid,
+        ...(boundEntityName ? { BoundEntityName: boundEntityName } : {}),
     });
 }
 
@@ -238,6 +245,7 @@ export function BuildDashboardConfig(
         });
     }
 
+    const boundEntityName = IsNonEmptyString(options.BoundEntityName) ? options.BoundEntityName.trim() : undefined;
     return JSON.stringify({
         layout: {
             settings: { hasHeaders: true, showPopoutIcon: false, showCloseIcon: true },
@@ -245,6 +253,7 @@ export function BuildDashboardConfig(
                 ? { type: 'column', content: [] }
                 : { type: 'column', content: rows },
         },
+        ...(boundEntityName ? { BoundEntityName: boundEntityName } : {}),
     });
 }
 
@@ -556,16 +565,19 @@ export function ParseDashboardConfig(
         return { LayoutMode: 'golden-layout', Panels: [] };
     }
 
+    const boundEntityName = GetDashboardBoundEntityName(parsedRaw as unknown as { BoundEntityName?: string });
+    const boundExtra = boundEntityName ? { BoundEntityName: boundEntityName } : {};
+
     const layoutModeRaw = parsedRaw['layoutMode'];
     const rawCardGrid = IsJsonObject(parsedRaw['cardGrid']) ? parsedRaw['cardGrid'] : undefined;
     if (layoutModeRaw === 'card-grid' && rawCardGrid) {
-        return parseCardGridConfig(rawCardGrid, options);
+        return { ...parseCardGridConfig(rawCardGrid, options), ...boundExtra };
     }
 
     const layoutObj = IsJsonObject(parsedRaw['layout']) ? parsedRaw['layout'] : undefined;
     const rootObj = layoutObj && IsJsonObject(layoutObj['root']) ? layoutObj['root'] : undefined;
     if (!rootObj && rawCardGrid) {
-        return parseCardGridConfig(rawCardGrid, options);
+        return { ...parseCardGridConfig(rawCardGrid, options), ...boundExtra };
     }
 
     const partTypeNameLookup = options.PartTypeNameById
@@ -590,7 +602,7 @@ export function ParseDashboardConfig(
         };
     });
 
-    return { LayoutMode: 'golden-layout', Panels: panels };
+    return { LayoutMode: 'golden-layout', Panels: panels, ...boundExtra };
 }
 
 function buildPanelSpecFromEntry(panel: ParsedDashboardPanelEntry, includeAllPartTypes: boolean): DashboardPanelSpec | null {

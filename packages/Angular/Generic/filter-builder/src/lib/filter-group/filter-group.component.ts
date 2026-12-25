@@ -12,18 +12,18 @@ import {
   ResolveRelatedOptionFields
 } from '../types/filter.types';
 import {
-  CompositeFilterDescriptor,
-  FilterDescriptor,
-  FilterLogic,
-  FilterNode,
   IsCompositeFilter,
   IsListFilter,
   IsRelatedFilter,
   IsSimpleFilter,
+  type CompositeFilterDescriptor,
+  type FilterDescriptor,
+  type FilterLogic,
+  type FilterNode,
   type ListFilterDescriptor,
   type RelatedFilterDescriptor,
-  type RelatedFilterQuantifier
-} from '@memberjunction/core';
+  type RelatedFilterQuantifier,
+} from '../types/filter-protocol';
 
 /**
  * FilterGroupComponent - A group of filter rules with AND/OR logic
@@ -55,7 +55,16 @@ export class FilterGroupComponent implements OnInit {
   /**
    * Available fields to filter on
    */
-  @Input() fields: FilterFieldInfo[] = [];
+  @Input() Fields: FilterFieldInfo[] = [];
+
+  /** @deprecated Use {@link Fields}. */
+  @Input() set fields(value: FilterFieldInfo[]) {
+    this.Fields = value;
+  }
+  /** @deprecated Use {@link Fields}. */
+  get fields(): FilterFieldInfo[] {
+    return this.Fields;
+  }
 
   /** Multi-entity sources. Empty = legacy single-entity field list. */
   @Input() Sources: FilterSource[] = [];

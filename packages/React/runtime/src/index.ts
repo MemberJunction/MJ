@@ -80,10 +80,43 @@ export {
   CreateViewingUtilities,
   SerializeUserViewEntity,
   StripDeniedFieldsFromUserViewInfo,
+  BuildQueryDatasetSchema,
+  CreateInRealmQueryingTransport,
+  CreateQueryingUtilities,
+  NormalizeQuerySearchParams,
+  NormalizeQuerySelector,
+  NormalizeQueryWireRows,
+  ParseDisplayConfiguration,
+  ScrubDeniedFieldsFromDisplayConfig,
+  SerializeDatasetSchemaSummary,
+  SerializeQueryInfo,
+  StripDeniedFieldsFromQueryInfo,
   type PureViewingUtilities,
   type ViewingHostTransport,
   type ViewingUserViewSource,
+  type QueryingHostTransport,
+  type QueryingMetadataSource,
+  type QueryingRunQuerySource,
 } from './utilities';
+
+export {
+  UI_PRIMITIVE_COMPONENT_NAMES,
+  PURE_DISPLAY_COMPONENT_NAMES,
+  MJ_COMPOSITE_DISPLAY_NAMES,
+  ALL_DISPLAY_COMPONENT_NAMES,
+  BeforeViewTypeChangeEventArgs,
+  AfterViewTypeChangeEventArgs,
+  NormalizeDisplayTypeName,
+  CreateMJDisplayRegistry,
+  type DisplayReactRuntime,
+  type DisplayReactChild,
+  type DisplayComponentFn,
+  type PureDisplayWidgetMap,
+  type MJDataViewerProps,
+  type MJUserViewViewerProps,
+  type MJQueryViewerProps,
+  type MJDisplayRegistry,
+} from './displays';
 
 export {
   ComponentHierarchyRegistrar,
@@ -189,7 +222,8 @@ export {
 
 export {
   RuntimeUtilities,
-  CreateRuntimeUtilities, createRuntimeUtilities
+  CreateRuntimeUtilities, createRuntimeUtilities,
+  type RuntimeUtilitiesOptions
 } from './utilities/runtime-utilities';
 
 export {

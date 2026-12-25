@@ -2,33 +2,33 @@ import { describe, it, expect } from 'vitest';
 import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { ComponentFixture } from '@angular/core/testing';
-import type { CompositeKey } from '@memberjunction/core';
-import type { TreeBranchConfig, TreeLeafConfig, TreeNode, TreeSelectableTypes, TreeSelectionMode } from '@memberjunction/ng-trees';
+import type { IMetadataProvider } from '@memberjunction/core';
+import type { ViewQueryItemKind, ViewQueryPickerMode, ViewQueryPickerSelectionEvent } from '@memberjunction/ng-entity-viewer';
 import { MJAccordionModule } from '@memberjunction/ng-ui-components';
 import { RenderComponentFixture, Query, QueryAll } from '@memberjunction/ng-test-utils';
 import { QueryConfigPanelComponent } from './query-config-panel.component';
 
-/** Inert double for <mj-tree-dropdown> (ng-trees) with the inputs and output the query panel binds. */
-@Component({ standalone: true, selector: 'mj-tree-dropdown', template: '' })
-class StubTreeDropdownComponent {
-  @Input() BranchConfig: TreeBranchConfig | null = null;
-  @Input() LeafConfig: TreeLeafConfig | null = null;
-  @Input() Value: CompositeKey | CompositeKey[] | null = null;
-  @Input() SelectableTypes: TreeSelectableTypes = 'both';
-  @Input() SelectionMode: TreeSelectionMode = 'single';
+/** Inert double for `<mj-view-query-picker>` matching the bindings used by the query config panel. */
+@Component({ standalone: true, selector: 'mj-view-query-picker', template: '' })
+class StubViewQueryPickerComponent {
+  @Input() Mode: ViewQueryPickerMode = 'both';
+  @Input() Provider: IMetadataProvider | null = null;
+  @Input() SelectedItemId: string | null = null;
+  @Input() SelectedItemKind: ViewQueryItemKind | null = null;
   @Input() Placeholder = '';
-  @Input() EnableSearch = true;
-  @Output() SelectionChange = new EventEmitter<TreeNode | TreeNode[] | null>();
+  @Input() AriaLabel = '';
+  @Output() ItemSelected = new EventEmitter<ViewQueryPickerSelectionEvent>();
+  @Output() SelectionCleared = new EventEmitter<void>();
 }
 
 /**
- * DOM coverage for the fields of <mj-query-config-panel> that the part dialog shows itself:
- * the title, the auto refresh interval and the parameter-controls checkbox.
+ * DOM coverage for the fields of `<mj-query-config-panel>` including the wired
+ * permission-aware `<mj-view-query-picker>`.
  */
 describe('QueryConfigPanelComponent (DOM)', () => {
   function render(inputs: Record<string, unknown> = {}): ComponentFixture<QueryConfigPanelComponent> {
     return RenderComponentFixture(QueryConfigPanelComponent, {
-      imports: [FormsModule, MJAccordionModule, StubTreeDropdownComponent],
+      imports: [FormsModule, MJAccordionModule, StubViewQueryPickerComponent],
       declarations: [QueryConfigPanelComponent],
       inputs,
       autoDetect: true,
@@ -44,12 +44,48 @@ describe('QueryConfigPanelComponent (DOM)', () => {
     expect(checkboxLabels(f)).toEqual(['Show Parameter Controls', 'Show Execution Metadata']);
   });
 
-  it('leaves out the fields the part dialog shows, and keeps the query picker and its other options', () => {
+  it('leaves out the fields the part dialog shows, and keeps the view-query picker and its other options', () => {
     const f = render({ ShowCommonFields: false });
     expect(Query(f, '#partTitle')).toBeNull();
     expect(Query(f, 'select.form-select')).toBeNull();
     expect(checkboxLabels(f)).toEqual(['Show Execution Metadata']);
-    expect(Query(f, 'mj-tree-dropdown')).not.toBeNull();
+    expect(Query(f, 'mj-view-query-picker')).not.toBeNull();
     expect(QueryAll(f, 'input[type="radio"][name="parameterLayout"]')).toHaveLength(3);
+  });
+
+  it('populates QueryId, QueryName, and smart title when OnPickerQuerySelected fires', () => {
+    const f = render();
+    const cmp = f.componentInstance;
+    cmp.OnPickerQuerySelected({
+      Kind: 'query',
+      Id: 'q-123',
+      Name: 'Approved Sales Summary',
+      EntityName: '',
+      Item: {
+        Id: 'q-123',
+        Kind: 'query',
+        Name: 'Approved Sales Summary',
+        Description: '',
+        EntityId: null,
+        EntityName: '',
+        CategoryId: null,
+        CategoryName: 'Finance',
+        ViewTypeId: null,
+        ViewTypeName: 'Chart',
+        ViewTypeDisplayName: 'Chart',
+        PreviewBadgeLabel: 'Chart · Donut',
+        PreviewSvg: '',
+        Icon: 'fa-solid fa-chart-column',
+        IsOwned: false,
+        IsShared: true,
+        Status: 'Approved',
+        SearchText: 'approved sales summary',
+        MatchType: 'none',
+        MatchScore: 0,
+      },
+    });
+    expect(cmp.QueryId).toBe('q-123');
+    expect(cmp.QueryName).toBe('Approved Sales Summary');
+    expect(cmp.title).toBe('Approved Sales Summary');
   });
 });

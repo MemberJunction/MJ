@@ -219,11 +219,11 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('fls-lifecycle', {
         fx.Usable = true;
     },
 
-    Teardown: async (ctx: IntegrationCheckContext): Promise<void> => {
+    ResourceTeardown: async (ctx: IntegrationCheckContext): Promise<void> => {
         if (!ctx.FlsFixture?.Usable) {
             return; // nothing was mutated
         }
-        // Restore role membership first (a failed check may have left a removal un-restored).
+        // Restore role membership and FLS state ALWAYS (even in noTeardown mode).
         if (captured) {
             for (const r of captured.SystemRoles) {
                 await restoreUserRole(ctx, captured.SystemUserID, r.RoleID, r.UserRoleID).catch(() => undefined);
@@ -233,6 +233,10 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle('fls-lifecycle', {
             }
         }
         await resetFls(ctx).catch(() => undefined);
+    },
+
+    Teardown: async (): Promise<void> => {
+        // Role membership and FLS flag restoration always run in ResourceTeardown.
     }
 });
 

@@ -104,6 +104,14 @@
 }
 
 /* Gallery Card Grid */
+.views-semantic-finder {
+  margin-bottom: 1rem;
+  padding: 0.75rem;
+  background: var(--mj-bg-surface-card);
+  border: 1px solid var(--mj-border-default);
+  border-radius: 8px;
+}
+
 .views-cards-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));

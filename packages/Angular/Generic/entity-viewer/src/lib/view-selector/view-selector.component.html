@@ -324,10 +324,14 @@
 
   <!-- Configure View Button -->
   <button
-    class="vs-icon-btn"
+    class="vs-icon-btn vs-config-btn"
+    data-testid="view-selector-configure-btn"
     (click)="OnConfigureView()"
-    title="Configure view settings (columns, filters, sorting)">
+    [title]="ShowConfigDiscoveryDot ? 'Configure view settings — New: Expandable Master-Detail Rows!' : 'Configure view settings (columns, filters, sorting)'">
     <i class="fa-solid fa-sliders-h"></i>
+    @if (ShowConfigDiscoveryDot) {
+      <span class="vs-discovery-dot" data-testid="config-discovery-dot" aria-hidden="true"></span>
+    }
   </button>
 
   <!-- Create New Record Button -->

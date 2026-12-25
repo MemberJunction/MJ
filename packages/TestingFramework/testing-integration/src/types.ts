@@ -50,4 +50,8 @@ export interface IntegrationTestConfig {
      *  'client' = also needs a running MJAPI + MJ_API_KEY. When omitted, inferred
      *  from the selected bundles (client-cache ⇒ client; everything else ⇒ server). */
     transport?: 'server' | 'client';
+    /** When true, skip BundleLifecycle.Teardown so created/mutated records persist for
+     *  downstream BizApp integration and UI regression runs (defaults to true whenever
+     *  MJ_ESTATE_CERTIFICATION=1 or MJ_IT_NO_TEARDOWN=1; explicit false overrides env). */
+    noTeardown?: boolean;
 }

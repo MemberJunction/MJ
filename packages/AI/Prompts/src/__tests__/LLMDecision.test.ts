@@ -1412,6 +1412,20 @@ describe('LLMDecision', () => {
             expect(result.errorMessage).toBe('Chat completion was cancelled');
             expect(result.errorInfo).toMatchObject({ errorType: 'Cancelled', canFailover: false });
         });
+
+        it('declares RequiresAPIKey = false so constructing LLMDecision with an empty key emits no BaseModel warning', () => {
+            expect(LLMDecision.RequiresAPIKey).toBe(false);
+            const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+            try {
+                new LLMDecision('', PROMPT_ID, mockUser);
+                const apiKeyWarnings = warnSpy.mock.calls.filter(call =>
+                    String(call[0] ?? '').includes('API key is empty')
+                );
+                expect(apiKeyWarnings).toHaveLength(0);
+            } finally {
+                warnSpy.mockRestore();
+            }
+        });
     });
 });
 

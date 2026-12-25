@@ -316,8 +316,11 @@ jobs:
         with:
           create-explorer-env: 'false'
 
-      - name: Build @memberjunction/native-brand-builder
-        run: pnpm --filter @memberjunction/native-brand-builder... --if-present run build
+      - name: Build, typecheck, and unit-test @memberjunction/native-brand-builder
+        run: |
+          pnpm --filter @memberjunction/native-brand-builder... --if-present run build
+          pnpm --filter @memberjunction/native-brand-builder run typecheck
+          pnpm --filter @memberjunction/native-brand-builder test
 
       - name: Validate inputs, brand-app.config.json, and plan release matrix
         id: plan
@@ -413,6 +416,68 @@ jobs:
             }
 
             const config = JSON.parse(fs.readFileSync(resolvedConfig, 'utf8'));
+            const configDir = path.dirname(resolvedConfig);
+
+            // Deterministic preflight: reject RFC 2606 `.example` placeholder domains in brand config
+            const extractHostname = (rawValue) => {
+              let candidate = rawValue.trim().replace(/^(?:applinks|webcredentials|activitycontinuation):/i, '');
+              try {
+                if (/^[a-z][a-z0-9+.-]*:\/\//i.test(candidate)) {
+                  return new URL(candidate).hostname.toLowerCase();
+                }
+              } catch {
+                // Fall back to host extraction below
+              }
+              return candidate.split('/')[0].split('?')[0].split('#')[0].split(':')[0].toLowerCase();
+            };
+            const hasPlaceholderDomain = (rawValue) => {
+              if (typeof rawValue !== 'string' || !rawValue.trim()) {
+                return false;
+              }
+              const host = extractHostname(rawValue);
+              return /(?:^|\.)example(?:\.(?:com|org|net))?$/i.test(host);
+            };
+
+            const logoEntries = config.assets && config.assets.logos ? Object.entries(config.assets.logos) : [];
+            const domainFields = [
+              ['api.defaultServerUrl', config.api && config.api.defaultServerUrl],
+              ['updates.mobileUpdateUrl', config.updates && config.updates.mobileUpdateUrl],
+              ['updates.desktopFeedUrl', config.updates && config.updates.desktopFeedUrl],
+              ...logoEntries.map(([k, v]) => [`assets.logos.${k}`, v]),
+              ...((config.identity && Array.isArray(config.identity.associatedDomains)
+                ? config.identity.associatedDomains
+                : []
+              ).map((d, idx) => [`identity.associatedDomains[${idx}]`, d])),
+            ];
+            for (const [label, value] of domainFields) {
+              if (hasPlaceholderDomain(value)) {
+                throw new Error(
+                  `Preflight failed: "${label}" uses a placeholder .example domain ("${value}"). Configure a real production domain before releasing.`
+                );
+              }
+            }
+
+            // Deterministic preflight: verify declared source brand assets exist, stay within brand root, and are non-empty
+            const assetKeys = ['iconSourceSvgOrPng', 'adaptiveForeground', 'trayTemplateIcon'];
+            for (const assetKey of assetKeys) {
+              const relAsset = config.assets && config.assets[assetKey];
+              if (typeof relAsset !== 'string' || !relAsset.trim()) {
+                continue;
+              }
+              const absAsset = path.resolve(configDir, relAsset);
+              const assetRel = path.relative(brandRoot, absAsset);
+              if (assetRel.startsWith('..') || path.isAbsolute(assetRel)) {
+                throw new Error(`Preflight failed: asset "${assetKey}" ("${relAsset}") escapes repository root.`);
+              }
+              if (!fs.existsSync(absAsset)) {
+                throw new Error(`Preflight failed: declared asset "${assetKey}" not found at "${absAsset}".`);
+              }
+              const stat = fs.statSync(absAsset);
+              if (!stat.isFile() || stat.size === 0) {
+                throw new Error(`Preflight failed: declared asset "${assetKey}" at "${absAsset}" is empty or not a regular file.`);
+              }
+            }
+
             const slug = config.slug;
             const displayName = config.displayName;
             const configTier = config.distributionTier || 'client-store';
@@ -431,6 +496,27 @@ jobs:
             const effectiveChannel = rawChannel || (config.updates && config.updates.mobileChannel) || `${slug}-prod`;
             if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(effectiveChannel)) {
               throw new Error(`Invalid update channel "${effectiveChannel}". Must match ^[a-z0-9][a-z0-9._-]{0,63}$.`);
+            }
+
+            // On live (non-dry-run) releases, reject localhost / loopback / plaintext HTTP endpoints
+            if (!dryRun) {
+              const liveUrls = [
+                ['api.defaultServerUrl', config.api && config.api.defaultServerUrl],
+                ['updates.mobileUpdateUrl', config.updates && config.updates.mobileUpdateUrl],
+                ['updates.desktopFeedUrl', config.updates && config.updates.desktopFeedUrl],
+              ];
+              for (const [label, rawUrl] of liveUrls) {
+                if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+                  continue;
+                }
+                const parsed = new URL(rawUrl.trim());
+                if (parsed.protocol !== 'https:') {
+                  throw new Error(`Live release preflight failed: "${label}" must use https:// (got "${rawUrl}").`);
+                }
+                if (/^(localhost|127\.0\.0\.1|10\.0\.2\.2|0\.0\.0\.0)$/i.test(parsed.hostname)) {
+                  throw new Error(`Live release preflight failed: "${label}" must not target loopback host "${parsed.hostname}".`);
+                }
+              }
             }
 
             const mobilePlatforms = requestedPlatforms.filter((p) => p === 'ios' || p === 'android');
@@ -515,6 +601,37 @@ jobs:
             --target all \
             --out "$RUNNER_TEMP/mj-brand-preflight-stamp" \
             --json
+          node - <<'NODE'
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const stampDir = path.resolve(process.env.RUNNER_TEMP, 'mj-brand-preflight-stamp');
+            const stampedFile = path.join(stampDir, 'brand-stamped.json');
+            if (!fs.existsSync(stampedFile)) {
+              throw new Error(`Preflight stamp failed: missing "${stampedFile}".`);
+            }
+            const stamped = JSON.parse(fs.readFileSync(stampedFile, 'utf8'));
+            const verifyFile = (label, filePath) => {
+              if (!filePath || typeof filePath !== 'string') {
+                return;
+              }
+              const resolved = path.isAbsolute(filePath) ? filePath : path.resolve(stampDir, filePath);
+              if (!fs.existsSync(resolved) || fs.statSync(resolved).size === 0) {
+                throw new Error(`Preflight stamp failed: missing or empty output for "${label}" at "${resolved}".`);
+              }
+            };
+            if (stamped.assets && stamped.assets.mobile) {
+              for (const [k, v] of Object.entries(stamped.assets.mobile)) {
+                verifyFile(`assets.mobile.${k}`, v);
+              }
+            }
+            if (stamped.assets && stamped.assets.desktop) {
+              for (const [k, v] of Object.entries(stamped.assets.desktop)) {
+                verifyFile(`assets.desktop.${k}`, v);
+              }
+            }
+            verifyFile('themeCssPath', stamped.themeCssPath);
+            console.log(`Preflight stamp verified all generated assets in ${stampDir}.`);
+          NODE
 
   mobile-release:
     name: Mobile Brand Build & OTA (${{ needs.validate-and-plan.outputs.slug }})
@@ -659,9 +776,37 @@ jobs:
               ['android.adaptiveIcon.foregroundImage', cfg.android?.adaptiveIcon?.foregroundImage],
             ];
             for (const [label, assetPath] of assetChecks) {
-              if (!assetPath || !assetPath.includes('.brand-stamp') || !fs.existsSync(assetPath)) {
-                throw new Error(`Resolved Expo config missing stamped mobile asset for ${label}: got "${assetPath}"`);
+              if (!assetPath || !assetPath.includes('.brand-stamp') || !fs.existsSync(assetPath) || fs.statSync(assetPath).size === 0) {
+                throw new Error(`Resolved Expo config missing or empty stamped mobile asset for ${label}: got "${assetPath}"`);
               }
+            }
+            const extractHost = (raw) => {
+              const stripped = raw.trim().replace(/^(?:applinks|webcredentials|activitycontinuation):/i, '');
+              try {
+                if (/^[a-z][a-z0-9+.-]*:\/\//i.test(stripped)) {
+                  return new URL(stripped).hostname.toLowerCase();
+                }
+              } catch {
+                // Fall back to direct host parsing below
+              }
+              return stripped.split('/')[0].split('?')[0].split('#')[0].split(':')[0].toLowerCase();
+            };
+            const isExampleHost = (raw) =>
+              typeof raw === 'string' && /(?:^|\.)example(?:\.(?:com|org|net))?$/i.test(extractHost(raw));
+            for (const domain of cfg.ios?.associatedDomains || []) {
+              if (isExampleHost(domain)) {
+                throw new Error(`Resolved Expo config ios.associatedDomains still contains placeholder .example domain: "${domain}"`);
+              }
+            }
+            for (const filter of cfg.android?.intentFilters || []) {
+              for (const datum of filter.data || []) {
+                if (isExampleHost(datum.host)) {
+                  throw new Error(`Resolved Expo config android.intentFilters still contains placeholder .example host: "${datum.host}"`);
+                }
+              }
+            }
+            if (isExampleHost(cfg.updates?.url)) {
+              throw new Error(`Resolved Expo config updates.url contains placeholder .example domain: "${cfg.updates.url}"`);
             }
             const isLive = process.env.EFFECTIVE_DRY_RUN === 'false';
             const releaseMode = process.env.EFFECTIVE_RELEASE_MODE || 'both';

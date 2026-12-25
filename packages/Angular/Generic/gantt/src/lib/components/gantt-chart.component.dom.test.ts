@@ -1,73 +1,152 @@
-import { TestBed } from '@angular/core/testing';
-import { describe, it, expect } from 'vitest';
-import { renderComponentFixture, query, text } from '@memberjunction/ng-test-utils';
+import { describe, expect, it } from 'vitest';
+import { capture, query, queryAll, renderComponentFixture } from '@memberjunction/ng-test-utils';
 import { MjGanttChartComponent } from './gantt-chart.component';
+import type { GanttItemData, GanttLinkData } from '../models/gantt.models';
 
-/**
- * DOM-level tests for MjGanttChartComponent.
- *
- * This component wraps DHTMLX Gantt, which it loads via a dynamic `import('dhtmlx-gantt')`
- * in `ngAfterViewInit`. The Gantt library renders into a real DOM canvas / measures layout,
- * which jsdom cannot honestly run — so the actual chart rendering, drag/resize, and the
- * `ItemClicked` / `ItemChanged` outputs (which are wired through DHTMLX's own event system)
- * are NOT unit-testable here and belong to a live/e2e test.
- *
- * What IS honestly testable is the component's OWN template surface, which renders
- * synchronously before the dynamic import resolves:
- *   - the `@if (loading)` loading placeholder
- *   - the `[style.height]` binding on the container
- *   - the `[style.display]` toggle driven by `loading`
- *
- * We assert immediately after the first `detectChanges()`, i.e. before the async
- * `import()` microtask flips `loading` to false — so these checks are deterministic
- * regardless of whether `dhtmlx-gantt` resolves in the jsdom environment.
- */
-describe('MjGanttChartComponent (DOM)', () => {
-  it('leaves a destroyed view untouched when the chart library finishes loading', async () => {
-    const fixture = TestBed.createComponent(MjGanttChartComponent);
-    const chart = fixture.componentInstance;
-    const loading = chart.ngAfterViewInit();
-    fixture.destroy();
+function buildFixtureData(): { items: GanttItemData[]; links: GanttLinkData[] } {
+    return {
+        items: [
+            {
+                ID: 'root-1',
+                Name: 'Release Train',
+                StartDate: new Date(2026, 5, 1),
+                EndDate: new Date(2026, 5, 12),
+                Type: 'project',
+            },
+            {
+                ID: 't-1',
+                Name: 'Build Pure Gantt',
+                ParentID: 'root-1',
+                StartDate: new Date(2026, 5, 1),
+                EndDate: new Date(2026, 5, 6),
+                BaselineStartDate: new Date(2026, 5, 1),
+                BaselineEndDate: new Date(2026, 5, 4),
+                Progress: 50,
+                ProgressScale: 'percent',
+                EffortHours: 40,
+                Assignee: 'Ada Lovelace',
+                Status: 'Active',
+                StatusTone: 'info',
+            },
+            {
+                ID: 't-2',
+                Name: 'Verify A11y',
+                ParentID: 'root-1',
+                StartDate: new Date(2026, 5, 6),
+                EndDate: new Date(2026, 5, 12),
+                Progress: 20,
+                ProgressScale: 'percent',
+                EffortHours: 36,
+                Assignee: 'Ada Lovelace',
+                Status: 'Queued',
+                StatusTone: 'neutral',
+            },
+        ],
+        links: [{ ID: 'lnk-1', SourceID: 't-1', TargetID: 't-2', Type: 'FS' }],
+    };
+}
 
-    await loading;
+describe('MjGanttChartComponent (DOM — L1A Pure Containment)', () => {
+    it('mounts MJGanttController into .mj-ng-l1-host and destroys cleanly on unmount', () => {
+        const { items, links } = buildFixtureData();
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: { Items: items, Links: links, Height: '640px' },
+        });
+        const comp = fixture.componentInstance;
+        const ctrl = comp.Controller;
+        expect(ctrl).not.toBeNull();
+        expect(ctrl?.IsMounted).toBe(true);
+        expect((query(fixture, '.mj-ng-l1-host') as HTMLElement).style.height).toBe('640px');
+        expect(query(fixture, '[data-mj-gantt-shell="true"]')).not.toBeNull();
 
-    expect(chart.Loading).toBe(true);
-  });
-
-  it('renders the loading placeholder while the chart library loads', () => {
-    const fixture = renderComponentFixture(MjGanttChartComponent);
-
-    const loading = query(fixture, '.mj-gantt-loading');
-    expect(loading).not.toBeNull();
-    expect(text(fixture, '.mj-gantt-loading')).toBe('Loading Gantt chart...');
-  });
-
-  it('always renders the container element', () => {
-    const fixture = renderComponentFixture(MjGanttChartComponent);
-
-    expect(query(fixture, '.mj-gantt-container')).not.toBeNull();
-  });
-
-  it('hides the container (display:none) while loading', () => {
-    const fixture = renderComponentFixture(MjGanttChartComponent);
-
-    const container = query(fixture, '.mj-gantt-container') as HTMLElement;
-    expect(container.style.display).toBe('none');
-  });
-
-  it('applies the default Height to the container', () => {
-    const fixture = renderComponentFixture(MjGanttChartComponent);
-
-    const container = query(fixture, '.mj-gantt-container') as HTMLElement;
-    expect(container.style.height).toBe('500px');
-  });
-
-  it('applies a custom Height input to the container', () => {
-    const fixture = renderComponentFixture(MjGanttChartComponent, {
-      inputs: { Height: '750px' },
+        fixture.destroy();
+        expect(ctrl?.IsDestroyed).toBe(true);
+        expect(comp.Controller).toBeNull();
     });
 
-    const container = query(fixture, '.mj-gantt-container') as HTMLElement;
-    expect(container.style.height).toBe('750px');
-  });
+    it('renders L1 treegrid, SVG bars, dependency links, toolbar, and resource load strip', () => {
+        const { items, links } = buildFixtureData();
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: {
+                Items: items,
+                Links: links,
+                ShowToolbar: true,
+                ShowBaselines: true,
+                ShowDependencies: true,
+                ShowCriticalPath: true,
+                ShowTodayMarker: true,
+                ShowResourceLoad: true,
+                Today: new Date(2026, 5, 5),
+                Height: '640px',
+            },
+        });
+
+        expect(query(fixture, '[data-mj-gantt-toolbar="true"]')).not.toBeNull();
+        expect(query(fixture, '[data-mj-gantt-wbs="true"]')?.getAttribute('role')).toBe('treegrid');
+        expect(query(fixture, '[data-mj-gantt-svg="true"]')).not.toBeNull();
+        expect(query(fixture, '[data-mj-gantt-bars="true"]')).not.toBeNull();
+        expect(query(fixture, '[data-mj-gantt-links="true"]')).not.toBeNull();
+        expect(query(fixture, '[data-mj-gantt-resource-load="true"]')).not.toBeNull();
+        expect(queryAll(fixture, '[data-task-id]').length).toBeGreaterThanOrEqual(3);
+    });
+
+    it('supports keyboard editing on L1 WBS rows (Alt+Arrow reschedule, Shift+Arrow resize, ] progress)', () => {
+        const { items, links } = buildFixtureData();
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: { Items: items, Links: links, ReadOnly: false },
+        });
+        const comp = fixture.componentInstance;
+        const rescheduled = capture(comp.AfterTaskReschedule);
+        const resized = capture(comp.AfterTaskResize);
+        const progressed = capture(comp.AfterProgressChange);
+
+        const rowEl = query(fixture, '[data-mj-gantt-wbs="true"] [data-task-id="t-1"]') as HTMLElement;
+        expect(rowEl).not.toBeNull();
+
+        rowEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
+        expect(rescheduled).toHaveLength(1);
+        expect(rescheduled[0].InputMethod).toBe('keyboard');
+
+        const rowAfterMove = query(fixture, '[data-mj-gantt-wbs="true"] [data-task-id="t-1"]') as HTMLElement;
+        rowAfterMove.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true }));
+        expect(resized).toHaveLength(1);
+
+        const rowAfterResize = query(fixture, '[data-mj-gantt-wbs="true"] [data-task-id="t-1"]') as HTMLElement;
+        rowAfterResize.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true }));
+        expect(progressed).toHaveLength(1);
+        expect(progressed[0].NewProgressPct).toBe(55);
+    });
+
+    it('cancels keyboard reschedule synchronously when BeforeTaskReschedule sets Cancel = true', () => {
+        const { items, links } = buildFixtureData();
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: { Items: items, Links: links, ReadOnly: false },
+        });
+        const comp = fixture.componentInstance;
+        const after = capture(comp.AfterTaskReschedule);
+        comp.BeforeTaskReschedule.subscribe((e) => {
+            e.Cancel = true;
+            e.CancelReason = 'Frozen sprint';
+        });
+
+        const rowEl = query(fixture, '[data-mj-gantt-wbs="true"] [data-task-id="t-1"]') as HTMLElement;
+        rowEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true }));
+
+        expect(after).toHaveLength(0);
+    });
+
+    it('supports AddQuickTask with cancelable BeforeTaskAdd / AfterTaskAdd', () => {
+        const { items, links } = buildFixtureData();
+        const fixture = renderComponentFixture(MjGanttChartComponent, {
+            inputs: { Items: items, Links: links, ReadOnly: false, EnableQuickAdd: true },
+        });
+        const comp = fixture.componentInstance;
+        const added = capture(comp.AfterTaskAdd);
+
+        const task = comp.AddQuickTask('Ship v6.3', 'root-1');
+        expect(task).not.toBeNull();
+        expect(task?.Name).toBe('Ship v6.3');
+        expect(added).toHaveLength(1);
+        expect(comp.Items).toHaveLength(4);
+    });
 });

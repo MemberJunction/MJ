@@ -3,10 +3,10 @@
  * Regression suite parity gate.
  *
  * Checks the MJ Explorer regression suite metadata in `metadata-optional/regression-test/`:
- *   - every `tests/regression/.T###-*.json` file is a member of `.regression-suite.json`, and
+ *   - every `tests/regression/.T###-*.json` or `.REG-MJ-####-*.json` file is a member of `.regression-suite.json`, and
  *     every member names an existing test;
  *   - test numbers, test names, member sequences and record IDs are unique, and each Name starts with the
- *     file's `T### - ` prefix;
+ *     file's `T### - ` or `REG-MJ-#### - ` prefix;
  *   - each test has a primaryKey UUID, the Computer Use TypeID, a Description, a Status, an
  *     InputDefinition goal and startUrl, judge criteria (judgeValidationCriteria or checkpoints),
  *     and Tags with exactly one of P0-P3 plus `regression`;
@@ -44,8 +44,34 @@ const MEMBER_ENTITY = 'MJ: Test Suite Tests';
 const MEMBER_LOOKUP_PREFIX = '@lookup:MJ: Tests.Name=';
 const FILE_REF_PREFIX = '@file:';
 const FILE_NAME_RE = /^\.T(\d{3,})-[a-z0-9]+(?:-[a-z0-9]+)*\.json$/;
+const REG_MJ_FILE_NAME_RE = /^\.REG-MJ-(\d{4,})-[a-z0-9]+(?:-[a-z0-9]+)*\.json$/;
 const UUID_RE = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/i;
 const PRIORITY_RE = /^P[0-3]$/;
+
+/** Parses a regression test file name into its ID family and number, or null if invalid. */
+function parseTestFileName(fileName) {
+    const tMatch = FILE_NAME_RE.exec(fileName);
+    if (tMatch) {
+        return {
+            family: 'T',
+            numberText: tMatch[1],
+            number: Number(tMatch[1]),
+            label: `T${tMatch[1]}`,
+            devUser: `cu-t${tMatch[1]}@regression.test`,
+        };
+    }
+    const regMatch = REG_MJ_FILE_NAME_RE.exec(fileName);
+    if (regMatch) {
+        return {
+            family: 'REG-MJ',
+            numberText: regMatch[1],
+            number: Number(regMatch[1]),
+            label: `REG-MJ-${regMatch[1]}`,
+            devUser: `cu-reg-mj-${regMatch[1]}@regression.test`,
+        };
+    }
+    return null;
+}
 
 function readJson(file) {
     try {
@@ -142,7 +168,7 @@ function checkAppTags(rel, tags, input, apps, problems) {
 }
 
 /** Checks one test record. Returns its summary, or null when it has no fields. */
-function checkTestRecord(rel, numberText, record, apps, problems) {
+function checkTestRecord(rel, idInfo, record, apps, problems) {
     const fields = record?.fields;
     if (!isPlainObject(fields)) {
         problems.push(`${rel}: missing "fields"`);
@@ -153,7 +179,7 @@ function checkTestRecord(rel, numberText, record, apps, problems) {
     }
     if (fields.TypeID !== COMPUTER_USE_TYPE) problems.push(`${rel}: TypeID must be "${COMPUTER_USE_TYPE}"`);
 
-    const prefix = `T${numberText} - `;
+    const prefix = `${idInfo.label} - `;
     const nameOk = isNonEmptyString(fields.Name) && fields.Name.startsWith(prefix) && fields.Name.length > prefix.length;
     if (!nameOk) problems.push(`${rel}: Name must start with "${prefix}" followed by a title`);
     if (!isNonEmptyString(fields.Description)) problems.push(`${rel}: Description is empty`);
@@ -165,7 +191,7 @@ function checkTestRecord(rel, numberText, record, apps, problems) {
     } else {
         if (!isNonEmptyString(input.goal)) problems.push(`${rel}: InputDefinition.goal is empty`);
         if (!isNonEmptyString(input.startUrl)) problems.push(`${rel}: InputDefinition.startUrl is empty`);
-        const devUser = `cu-t${numberText}@regression.test`;
+        const devUser = idInfo.devUser;
         const bindings = Array.isArray(input.auth?.bindings) ? input.auth.bindings : [];
         const hasOwnUser = bindings.length === 1
             && bindings[0]?.method?.Type === 'APIKey'
@@ -195,7 +221,9 @@ function checkTestRecord(rel, numberText, record, apps, problems) {
     return {
         rel,
         id: recordId(record),
-        number: Number(numberText),
+        family: idInfo.family,
+        number: idInfo.number,
+        label: idInfo.label,
         name: isNonEmptyString(fields.Name) ? fields.Name : null,
         configuration: isPlainObject(fields.Configuration) ? fields.Configuration : {},
     };
@@ -207,9 +235,9 @@ function readTests(repoRoot, problems) {
     for (const entry of readdirSync(join(repoRoot, TESTS_DIR), { withFileTypes: true })) {
         if (!entry.isFile() || !entry.name.startsWith('.') || !entry.name.endsWith('.json')) continue;
         const rel = `${TESTS_DIR}/${entry.name}`;
-        const match = FILE_NAME_RE.exec(entry.name);
-        if (!match) {
-            problems.push(`${rel}: file name must look like .T###-kebab-case-title.json`);
+        const idInfo = parseTestFileName(entry.name);
+        if (!idInfo) {
+            problems.push(`${rel}: file name must look like .T###-kebab-case-title.json or .REG-MJ-####-kebab-case-title.json`);
             continue;
         }
         const parsed = readJson(join(repoRoot, rel));
@@ -217,7 +245,7 @@ function readTests(repoRoot, problems) {
             problems.push(`${rel}: invalid JSON (${parsed.error})`);
             continue;
         }
-        const test = checkTestRecord(rel, match[1], parsed.value, apps, problems);
+        const test = checkTestRecord(rel, idInfo, parsed.value, apps, problems);
         if (test) tests.push(test);
     }
     return tests;
@@ -251,8 +279,11 @@ function readMembers(repoRoot, problems) {
 }
 
 function checkUniqueness(tests, members, problems) {
-    for (const [number, group] of findDuplicates(tests, (t) => t.number)) {
-        const label = `T${String(number).padStart(3, '0')}`;
+    for (const [key, group] of findDuplicates(tests, (t) => `${t.family}:${t.number}`)) {
+        const [family, num] = key.split(':');
+        const label = family === 'REG-MJ'
+            ? `REG-MJ-${String(num).padStart(4, '0')}`
+            : `T${String(num).padStart(3, '0')}`;
         problems.push(`test number ${label} is used by ${group.map((t) => t.rel).join(', ')} (renumber one to the next free number)`);
     }
     for (const [name, group] of findDuplicates(tests, (t) => t.name)) {

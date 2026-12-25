@@ -34,6 +34,8 @@ function EntityDataGrid({
   exportLabel,
   utilities,
   styles,
+  primitives,
+  displays,
   components,
   callbacks,
   savedUserSettings,
@@ -793,6 +795,8 @@ function EntityDataGrid({
           }}
           utilities={utilities}
           styles={styles}
+          primitives={primitives}
+          displays={displays}
           components={components}
           callbacks={callbacks}
           savedUserSettings={savedUserSettings}
@@ -808,6 +812,8 @@ function EntityDataGrid({
             onCardClick={onRowClick}
             utilities={utilities}
             styles={styles}
+            primitives={primitives}
+            displays={displays}
             components={components}
             callbacks={callbacks}
             savedUserSettings={savedUserSettings}
@@ -821,6 +827,8 @@ function EntityDataGrid({
             onCardClick={onRowClick}
             utilities={utilities}
             styles={styles}
+            primitives={primitives}
+            displays={displays}
             components={components}
             callbacks={callbacks}
             savedUserSettings={savedUserSettings}
@@ -842,6 +850,8 @@ function EntityDataGrid({
             }
             utilities={utilities}
             styles={styles}
+            primitives={primitives}
+            displays={displays}
             components={components}
             callbacks={callbacks}
             savedUserSettings={savedUserSettings}
@@ -867,6 +877,8 @@ function EntityDataGrid({
             onFilterChanged={handleFilter}
             utilities={utilities}
             styles={styles}
+            primitives={primitives}
+            displays={displays}
             components={components}
             callbacks={callbacks}
             savedUserSettings={savedUserSettings}

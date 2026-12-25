@@ -5,7 +5,7 @@
     <mj-page-header
       Title="Benchmarks"
       Icon="fa-solid fa-ranking-star"
-      Subtitle="Compare AI configurations, models, and versions across benchmark definitions and suites">
+      Subtitle="Compare AI configurations, model families, single models, and versions across benchmark definitions and suites">
       <div actions>
         @if (Definitions.length > 0) {
           <select
@@ -123,194 +123,308 @@
     @if (ActiveSection === 'leaderboard') {
       @if (IsLoading) {
         <div class="bench-loading"><mj-loading text="Loading benchmark leaderboard..."></mj-loading></div>
-      } @else if (SortedEntries.length === 0) {
+      } @else if (TotalEntryCount === 0) {
         <mj-empty-state
           Icon="fa-solid fa-ranking-star"
           Title="No benchmark runs recorded yet"
           Message="Run a benchmark suite via the CLI or select a live suite in Suite Matrix & Pareto." />
       } @else {
-        <!-- 1. Overall Sortable Leaderboard -->
-        <section class="bench-card">
-          <div class="bench-card-head">
-            <div>
-              <h3><i class="fa-solid fa-trophy" aria-hidden="true"></i> Overall Leaderboard</h3>
-              @if (ActiveDefinition?.Description) {
-                <p class="bench-subtitle">{{ ActiveDefinition!.Description }}</p>
-              }
+        <!-- Kind & Vendor Filter Pills -->
+        <div class="bench-filter-bar" data-testid="benchmark-filter-bar">
+          <div class="bench-filter-group" role="group" aria-label="Filter by configuration kind">
+            <span class="bench-filter-label">Kind:</span>
+            <div class="bench-view-pills">
+              <button
+                type="button"
+                class="bench-pill bench-filter-pill"
+                [class.active]="SelectedConfigKind === 'all'"
+                data-testid="filter-kind-all"
+                (click)="OnSelectConfigKind('all')">
+                All ({{ KindCounts.all }})
+              </button>
+              <button
+                type="button"
+                class="bench-pill bench-filter-pill"
+                [class.active]="SelectedConfigKind === 'single-model'"
+                data-testid="filter-kind-single-model"
+                (click)="OnSelectConfigKind('single-model')">
+                Single Models ({{ KindCounts['single-model'] }})
+              </button>
+              <button
+                type="button"
+                class="bench-pill bench-filter-pill"
+                [class.active]="SelectedConfigKind === 'model-family'"
+                data-testid="filter-kind-model-family"
+                (click)="OnSelectConfigKind('model-family')">
+                Model Families ({{ KindCounts['model-family'] }})
+              </button>
+              <button
+                type="button"
+                class="bench-pill bench-filter-pill"
+                [class.active]="SelectedConfigKind === 'blended-config'"
+                data-testid="filter-kind-blended-config"
+                (click)="OnSelectConfigKind('blended-config')">
+                Blended Configs ({{ KindCounts['blended-config'] }})
+              </button>
             </div>
-            <span class="bench-source-pill">
-              {{ DataSource === 'artifact' ? 'Verified Baseline Artifact' : 'Live Database Aggregation' }}
-            </span>
           </div>
 
-          <div class="bench-table-wrap">
-            <table class="bench-table" data-testid="benchmark-leaderboard-table">
-              <thead>
-                <tr>
-                  <th class="sortable num" (click)="OnSort('rank')">#</th>
-                  <th class="sortable" (click)="OnSort('aiConfigurationName')">AI Configuration</th>
-                  <th class="sortable" (click)="OnSort('mjVersion')">Version</th>
-                  <th class="sortable num" (click)="OnSort('intelligenceIndex')">Intelligence</th>
-                  <th class="sortable num" (click)="OnSort('reliabilityPassK')">Pass^k</th>
-                  <th class="sortable num" (click)="OnSort('latencyP50Ms')">p50 Latency</th>
-                  <th class="sortable num" (click)="OnSort('latencyP95Ms')">p95 Latency</th>
-                  <th class="sortable num" (click)="OnSort('totalCostUsd')">Total Cost</th>
-                  <th class="sortable num" (click)="OnSort('valueScore')">Value</th>
-                </tr>
-              </thead>
-              <tbody>
-                @for (entry of SortedEntries; track entry.benchmarkRunId) {
-                  <tr>
-                    <td class="num rank-cell">{{ entry.rank > 0 ? entry.rank : '—' }}</td>
-                    <td>
-                      <div class="config-cell">
-                        <span class="config-name">{{ entry.aiConfigurationName }}</span>
-                        @if (entry.paretoOptimal) {
-                          <span class="pareto-badge">Pareto Optimal</span>
-                        }
-                      </div>
-                    </td>
-                    <td><code>{{ entry.mjVersion }}</code></td>
-                    <td class="num score-strong">{{ FormatMetric(entry.intelligenceIndex, 1) }}</td>
-                    <td class="num">{{ FormatMetric(entry.reliabilityPassK, 1, '%') }}</td>
-                    <td class="num">{{ FormatLatency(entry.latencyP50Ms) }}</td>
-                    <td class="num">{{ FormatLatency(entry.latencyP95Ms) }}</td>
-                    <td class="num">{{ FormatCost(entry.totalCostUsd) }}</td>
-                    <td class="num">{{ FormatMetric(entry.valueScore, 1) }}</td>
-                  </tr>
+          @if (AvailableVendors.length > 1) {
+            <div class="bench-filter-group" role="group" aria-label="Filter by vendor" data-testid="benchmark-vendor-filters">
+              <span class="bench-filter-label">Vendor:</span>
+              <div class="bench-view-pills">
+                <button
+                  type="button"
+                  class="bench-pill bench-filter-pill"
+                  [class.active]="SelectedVendor === 'all'"
+                  data-testid="filter-vendor-all"
+                  (click)="OnSelectVendor('all')">
+                  All Vendors
+                </button>
+                @for (vendor of AvailableVendors; track vendor) {
+                  <button
+                    type="button"
+                    class="bench-pill bench-filter-pill"
+                    [class.active]="SelectedVendor === vendor"
+                    [attr.data-testid]="'filter-vendor-' + vendor.toLowerCase()"
+                    (click)="OnSelectVendor(vendor)">
+                    {{ vendor }}
+                  </button>
                 }
-              </tbody>
-            </table>
-          </div>
-        </section>
+              </div>
+            </div>
+          }
+        </div>
 
-        <!-- 2. AI Configuration × Target Heatmap -->
-        <section class="bench-card">
-          <div class="bench-card-head">
-            <h3><i class="fa-solid fa-table-cells-large" aria-hidden="true"></i> AI Configuration × Target Heatmap</h3>
-            @if (PillarOptions.length > 0) {
-              <select
-                class="bench-select"
-                aria-label="Filter heatmap by pillar"
-                [ngModel]="SelectedPillar"
-                (ngModelChange)="OnSelectPillar($event)">
-                <option value="all">All Pillars ({{ HeatmapRows.length }} targets)</option>
-                @for (pillar of PillarOptions; track pillar.Id) {
-                  <option [value]="pillar.Id">{{ pillar.Name }}</option>
+        @if (SortedEntries.length === 0 && HasActiveEntryFilters) {
+          <section class="bench-card bench-filter-empty">
+            <p class="bench-empty-inline">No benchmark entries match the selected Kind and Vendor filters.</p>
+            <div>
+              <button type="button" mjButton size="sm" variant="outline" (click)="OnResetEntryFilters()">
+                Reset Filters
+              </button>
+            </div>
+          </section>
+        } @else {
+          <!-- 1. Overall Sortable Leaderboard -->
+          <section class="bench-card">
+            <div class="bench-card-head">
+              <div>
+                <h3><i class="fa-solid fa-trophy" aria-hidden="true"></i> Overall Leaderboard</h3>
+                @if (ActiveDefinition?.Description) {
+                  <p class="bench-subtitle">{{ ActiveDefinition!.Description }}</p>
                 }
-              </select>
-            }
-          </div>
-          @if (HeatmapRows.length === 0) {
-            <p class="bench-empty-inline">Target-level scores appear once benchmark runs complete.</p>
-          } @else {
-            <div class="bench-table-wrap bench-heatmap-scroll">
-              <table class="bench-heatmap" data-testid="benchmark-heatmap-table">
+              </div>
+              <span class="bench-source-pill">
+                {{ DataSource === 'artifact' ? 'Verified Baseline Artifact' : 'Live Database Aggregation' }}
+              </span>
+            </div>
+
+            <div class="bench-table-wrap">
+              <table class="bench-table" data-testid="benchmark-leaderboard-table">
                 <thead>
                   <tr>
-                    <th>Target</th>
-                    <th>Kind</th>
-                    @for (cfg of HeatmapConfigs; track cfg.Slug) {
-                      <th class="num">{{ cfg.Name }}</th>
-                    }
+                    <th class="sortable num" (click)="OnSort('rank')">#</th>
+                    <th class="sortable" (click)="OnSort('aiConfigurationName')">Configuration / Model</th>
+                    <th class="sortable" (click)="OnSort('mjVersion')">Version</th>
+                    <th class="sortable num" (click)="OnSort('intelligenceIndex')">Intelligence</th>
+                    <th class="sortable num" (click)="OnSort('reliabilityPassK')">Pass^k</th>
+                    <th class="sortable num" (click)="OnSort('latencyP50Ms')">p50 Latency</th>
+                    <th class="sortable num" (click)="OnSort('latencyP95Ms')">p95 Latency</th>
+                    <th class="sortable num" (click)="OnSort('totalCostUsd')">Total Cost</th>
+                    <th class="sortable num" (click)="OnSort('valueScore')">Value</th>
                   </tr>
                 </thead>
                 <tbody>
-                  @for (row of HeatmapRows; track row.TargetId) {
+                  @for (entry of SortedEntries; track entry.benchmarkRunId) {
                     <tr>
-                      <td class="target-name">{{ row.TargetName }}</td>
-                      <td><span class="kind-pill">{{ row.Kind }}</span></td>
-                      @for (cfg of HeatmapConfigs; track cfg.Slug) {
-                        <td class="heat-cell" [ngStyle]="HeatCellStyle(row.ScoresByConfig[cfg.Slug])">
-                          {{ row.ScoresByConfig[cfg.Slug] !== null ? row.ScoresByConfig[cfg.Slug]!.toFixed(1) : '—' }}
-                        </td>
-                      }
+                      <td class="num rank-cell">{{ entry.rank > 0 ? entry.rank : '—' }}</td>
+                      <td>
+                        <div class="config-cell-stack">
+                          <div class="config-cell">
+                            <span class="config-name">{{ entry.aiConfigurationName }}</span>
+                            <span
+                              class="config-kind-pill"
+                              [class.kind-single]="entry.configKind === 'single-model'"
+                              [class.kind-family]="entry.configKind === 'model-family'"
+                              [class.kind-blended]="!entry.configKind || entry.configKind === 'blended-config'"
+                              data-testid="entry-kind-pill">
+                              {{ ConfigKindLabel(entry.configKind) }}
+                            </span>
+                            @if (entry.vendor) {
+                              <span class="vendor-pill" data-testid="entry-vendor-pill">{{ entry.vendor }}</span>
+                            }
+                            @if (entry.paretoOptimal) {
+                              <span class="pareto-badge">Pareto Optimal</span>
+                            }
+                            @if (entry.verdict === 'inconclusive') {
+                              <span
+                                class="verdict-inconclusive-badge"
+                                data-testid="verdict-inconclusive-badge"
+                                [title]="InconclusiveTooltip(entry)">
+                                <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i> Inconclusive
+                              </span>
+                            }
+                          </div>
+                          @if (ModelsUsedLabel(entry)) {
+                            <div class="config-models-subtext" [title]="ModelsUsedLabel(entry)" data-testid="entry-models-used">
+                              {{ ModelsUsedLabel(entry) }}
+                            </div>
+                          }
+                        </div>
+                      </td>
+                      <td><code>{{ entry.mjVersion }}</code></td>
+                      <td class="num score-strong">{{ FormatMetric(entry.intelligenceIndex, 1) }}</td>
+                      <td class="num">{{ FormatMetric(entry.reliabilityPassK, 1, '%') }}</td>
+                      <td class="num">{{ FormatLatency(entry.latencyP50Ms) }}</td>
+                      <td class="num">{{ FormatLatency(entry.latencyP95Ms) }}</td>
+                      <td class="num">{{ FormatCost(entry.totalCostUsd) }}</td>
+                      <td class="num">{{ FormatMetric(entry.valueScore, 1) }}</td>
                     </tr>
                   }
                 </tbody>
               </table>
             </div>
-          }
-        </section>
+          </section>
 
-        <!-- 3. Version Regression Trendline -->
-        <section class="bench-card">
-          <div class="bench-card-head">
-            <h3><i class="fa-solid fa-chart-line" aria-hidden="true"></i> Version Regression Trendline</h3>
-            <div class="bench-metric-toggle">
-              <button
-                type="button"
-                mjButton
-                size="sm"
-                [variant]="TrendMetric === 'intelligenceIndex' ? 'primary' : 'outline'"
-                (click)="SetTrendMetric('intelligenceIndex')">
-                Intelligence
-              </button>
-              <button
-                type="button"
-                mjButton
-                size="sm"
-                [variant]="TrendMetric === 'reliabilityPassK' ? 'primary' : 'outline'"
-                (click)="SetTrendMetric('reliabilityPassK')">
-                Pass^k
-              </button>
-            </div>
-          </div>
-          @if (TrendSeries.length === 0) {
-            <p class="bench-empty-inline">Add runs across versions to render the regression trendline.</p>
-          } @else {
-            <div class="bench-chart-wrap">
-              <svg
-                class="bench-chart"
-                data-testid="benchmark-trend-svg"
-                [attr.viewBox]="'0 0 ' + ChartWidth + ' ' + ChartHeight"
-                role="img"
-                aria-label="Benchmark version regression trendline">
-                @for (tick of [0, 25, 50, 75, 100]; track tick) {
-                  <line
-                    class="bench-grid-line"
-                    [attr.x1]="ChartPadX"
-                    [attr.x2]="ChartWidth - ChartPadX"
-                    [attr.y1]="AxisTickY(tick)"
-                    [attr.y2]="AxisTickY(tick)">
-                  </line>
-                  <text class="bench-axis-label" [attr.x]="ChartPadX - 8" [attr.y]="AxisTickY(tick) + 4" text-anchor="end">
-                    {{ tick }}
-                  </text>
-                }
-                @for (version of TrendVersions; track version; let idx = $index) {
-                  <text class="bench-axis-label" [attr.x]="VersionTickX(idx)" [attr.y]="ChartHeight - 6" text-anchor="middle">
-                    {{ version }}
-                  </text>
-                }
-                @for (series of TrendSeries; track series.ConfigSlug) {
-                  <polyline
-                    class="bench-trend-line"
-                    [attr.stroke]="series.Color"
-                    [attr.points]="series.Polyline">
-                  </polyline>
-                  @for (point of series.Points; track point.Version) {
-                    <circle
-                      [attr.cx]="point.X"
-                      [attr.cy]="point.Y"
-                      r="5"
-                      [attr.fill]="series.Color">
-                      <title>{{ series.ConfigName }} · {{ point.Version }}: {{ point.Value.toFixed(1) }}</title>
-                    </circle>
+          <!-- 2. AI Configuration × Target Heatmap -->
+          <section class="bench-card">
+            <div class="bench-card-head">
+              <h3><i class="fa-solid fa-table-cells-large" aria-hidden="true"></i> Configuration &amp; Model × Target Heatmap</h3>
+              @if (PillarOptions.length > 0) {
+                <select
+                  class="bench-select"
+                  aria-label="Filter heatmap by pillar"
+                  [ngModel]="SelectedPillar"
+                  (ngModelChange)="OnSelectPillar($event)">
+                  <option value="all">All Pillars ({{ HeatmapRows.length }} targets)</option>
+                  @for (pillar of PillarOptions; track pillar.Id) {
+                    <option [value]="pillar.Id">{{ pillar.Name }}</option>
                   }
-                }
-              </svg>
-              <div class="bench-legend">
-                @for (series of TrendSeries; track series.ConfigSlug) {
-                  <span class="bench-legend-item">
-                    <span class="bench-legend-swatch" [style.background]="series.Color"></span>
-                    <span>{{ series.ConfigName }}</span>
-                  </span>
-                }
+                </select>
+              }
+            </div>
+            @if (HeatmapRows.length === 0) {
+              <p class="bench-empty-inline">Target-level scores appear once benchmark runs complete.</p>
+            } @else {
+              <div class="bench-table-wrap bench-heatmap-scroll">
+                <table class="bench-heatmap" data-testid="benchmark-heatmap-table">
+                  <thead>
+                    <tr>
+                      <th>Target</th>
+                      <th>Kind</th>
+                      @for (cfg of HeatmapConfigs; track cfg.Slug) {
+                        <th class="num" [title]="cfg.ModelsUsedLabel || cfg.Name">
+                          <div class="heatmap-col-head">
+                            <span>{{ cfg.Name }}</span>
+                            <span class="heatmap-col-meta">
+                              {{ ConfigKindLabel(cfg.ConfigKind) }}@if (cfg.Vendor) { · {{ cfg.Vendor }} }@if (cfg.IsInconclusive) { · Inconclusive }
+                            </span>
+                            @if (cfg.ModelsUsedLabel) {
+                              <span class="heatmap-col-models">{{ cfg.ModelsUsedLabel }}</span>
+                            }
+                          </div>
+                        </th>
+                      }
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (row of HeatmapRows; track row.TargetId) {
+                      <tr>
+                        <td class="target-name">{{ row.TargetName }}</td>
+                        <td><span class="kind-pill">{{ row.Kind }}</span></td>
+                        @for (cfg of HeatmapConfigs; track cfg.Slug) {
+                          <td class="heat-cell" [ngStyle]="HeatCellStyle(row.ScoresByConfig[cfg.Slug])">
+                            {{ row.ScoresByConfig[cfg.Slug] !== null ? row.ScoresByConfig[cfg.Slug]!.toFixed(1) : '—' }}
+                          </td>
+                        }
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              </div>
+            }
+          </section>
+
+          <!-- 3. Version Regression Trendline -->
+          <section class="bench-card">
+            <div class="bench-card-head">
+              <h3><i class="fa-solid fa-chart-line" aria-hidden="true"></i> Version Regression Trendline</h3>
+              <div class="bench-metric-toggle">
+                <button
+                  type="button"
+                  mjButton
+                  size="sm"
+                  [variant]="TrendMetric === 'intelligenceIndex' ? 'primary' : 'outline'"
+                  (click)="SetTrendMetric('intelligenceIndex')">
+                  Intelligence
+                </button>
+                <button
+                  type="button"
+                  mjButton
+                  size="sm"
+                  [variant]="TrendMetric === 'reliabilityPassK' ? 'primary' : 'outline'"
+                  (click)="SetTrendMetric('reliabilityPassK')">
+                  Pass^k
+                </button>
               </div>
             </div>
-          }
-        </section>
+            @if (TrendSeries.length === 0) {
+              <p class="bench-empty-inline">Add runs across versions to render the regression trendline.</p>
+            } @else {
+              <div class="bench-chart-wrap">
+                <svg
+                  class="bench-chart"
+                  data-testid="benchmark-trend-svg"
+                  [attr.viewBox]="'0 0 ' + ChartWidth + ' ' + ChartHeight"
+                  role="img"
+                  aria-label="Benchmark version regression trendline">
+                  @for (tick of [0, 25, 50, 75, 100]; track tick) {
+                    <line
+                      class="bench-grid-line"
+                      [attr.x1]="ChartPadX"
+                      [attr.x2]="ChartWidth - ChartPadX"
+                      [attr.y1]="AxisTickY(tick)"
+                      [attr.y2]="AxisTickY(tick)">
+                    </line>
+                    <text class="bench-axis-label" [attr.x]="ChartPadX - 8" [attr.y]="AxisTickY(tick) + 4" text-anchor="end">
+                      {{ tick }}
+                    </text>
+                  }
+                  @for (version of TrendVersions; track version; let idx = $index) {
+                    <text class="bench-axis-label" [attr.x]="VersionTickX(idx)" [attr.y]="ChartHeight - 6" text-anchor="middle">
+                      {{ version }}
+                    </text>
+                  }
+                  @for (series of TrendSeries; track series.ConfigSlug) {
+                    <polyline
+                      class="bench-trend-line"
+                      [attr.stroke]="series.Color"
+                      [attr.points]="series.Polyline">
+                    </polyline>
+                    @for (point of series.Points; track point.Version) {
+                      <circle
+                        [attr.cx]="point.X"
+                        [attr.cy]="point.Y"
+                        r="5"
+                        [attr.fill]="series.Color">
+                        <title>{{ series.ConfigName }} · {{ point.Version }}: {{ point.Value.toFixed(1) }}</title>
+                      </circle>
+                    }
+                  }
+                </svg>
+                <div class="bench-legend">
+                  @for (series of TrendSeries; track series.ConfigSlug) {
+                    <span class="bench-legend-item">
+                      <span class="bench-legend-swatch" [style.background]="series.Color"></span>
+                      <span>{{ series.ConfigName }}</span>
+                    </span>
+                  }
+                </div>
+              </div>
+            }
+          </section>
+        }
       }
     }
 

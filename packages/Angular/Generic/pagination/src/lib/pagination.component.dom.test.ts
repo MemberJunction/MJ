@@ -126,4 +126,18 @@ describe('PaginationComponent (DOM)', () => {
     expect(buttonByTitle(host, 'Next page').disabled).toBe(true);
     expect(buttonByTitle(host, 'Previous page').disabled).toBe(true);
   });
+
+  it('renders semantic navigation landmark with aria-label and aria-current="page"', () => {
+    const { host } = render((c) => {
+      c.TotalRowCount = 250;
+      c.PageSize = 100;
+      c.PageNumber = 2;
+      c.AriaLabel = 'Customer results pagination';
+    });
+    const nav = host.querySelector('nav.pagination');
+    expect(nav?.getAttribute('role')).toBe('navigation');
+    expect(nav?.getAttribute('aria-label')).toBe('Customer results pagination');
+    expect(host.querySelector('.pager-page-info')?.getAttribute('aria-current')).toBe('page');
+    expect(buttonByTitle(host, 'Next page').getAttribute('aria-label')).toBe('Next page');
+  });
 });

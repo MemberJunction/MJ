@@ -21,10 +21,13 @@
     "test:integration": "vitest run --config vitest.integration.config.ts"
   },
   "dependencies": {
+    "@config-plugins/react-native-webrtc": "^13.0.0",
     "@expo/metro-config": "^54.0.17",
+    "@livekit/react-native": "^2.12.0",
+    "@livekit/react-native-expo-plugin": "1.1.0",
+    "@livekit/react-native-webrtc": "^144.2.0",
     "@memberjunction/ai": "6.3.0-edge.7",
     "@memberjunction/ai-core-plus": "6.3.0-edge.7",
-    "@memberjunction/ai-realtime-client": "6.3.0-edge.7",
     "@memberjunction/conversations-runtime": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
@@ -32,9 +35,10 @@
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.7",
     "@memberjunction/interactive-component-types": "6.3.0-edge.7",
+    "@memberjunction/livekit-room-core": "6.3.0-edge.7",
     "@memberjunction/markdown-core": "6.3.0-edge.7",
+    "@memberjunction/mj-livekit-core": "6.3.0-edge.7",
     "@memberjunction/react-runtime": "6.3.0-edge.7",
-    "@memberjunction/realtime-runtime": "6.3.0-edge.7",
     "@memberjunction/theme-engine": "6.3.0-edge.7",
     "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
     "@memberjunction/viewing-core": "6.3.0-edge.7",
@@ -57,6 +61,7 @@
     "expo-updates": "^29.0.20",
     "expo-web-browser": "~15.0.0",
     "graphql": "^16.11.0",
+    "livekit-client": "^2.19.2",
     "metro-runtime": "^0.83.0",
     "react": "19.1.0",
     "react-native": "0.81.5",
@@ -66,8 +71,8 @@
     "react-native-screens": "~4.16.0",
     "react-native-svg": "15.12.1",
     "react-native-url-polyfill": "^3.0.0",
-    "react-native-webrtc": "^124.0.8",
     "react-native-webview": "13.15.0",
+    "rxjs": "^7.8.2",
     "uuid": "13.0.1"
   },
   "devDependencies": {
@@ -76,6 +81,7 @@
     "@types/react": "^19.2.13",
     "marked": "^17.0.1",
     "typescript": "~5.9.0",
-    "vitest": "^4.0.18"
+    "vitest": "^4.0.18",
+    "yaml": "^2.8.2"
   }
 }

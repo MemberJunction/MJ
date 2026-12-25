@@ -42,23 +42,25 @@
     "styles"
   ],
   "dependencies": {
+    "@babel/standalone": "^7.29.1",
     "@memberjunction/ai-vectors-memory": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
+    "@memberjunction/display-react": "6.3.0-edge.7",
     "@memberjunction/global": "6.3.0-edge.7",
     "@memberjunction/graphql-dataprovider": "6.3.0-edge.7",
     "@memberjunction/interactive-component-types": "6.3.0-edge.7",
+    "@memberjunction/ng-base-types": "6.3.0-edge.7",
     "@memberjunction/ng-notifications": "6.3.0-edge.7",
     "@memberjunction/react-runtime": "6.3.0-edge.7",
-    "@babel/standalone": "^7.29.1",
+    "@memberjunction/ui-primitives-core": "6.3.0-edge.7",
+    "@memberjunction/viewing-core": "6.3.0-edge.7",
+    "@types/react": "^19.2.13",
+    "@types/react-dom": "^19.2.3",
     "html-to-image": "^1.11.11",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",
-    "rxjs": "^7.8.2",
-    "@types/react": "^19.2.13",
-    "@types/react-dom": "^19.2.3",
-    "@memberjunction/ng-base-types": "6.3.0-edge.7",
-    "@memberjunction/viewing-core": "6.3.0-edge.7"
+    "rxjs": "^7.8.2"
   },
   "devDependencies": {
     "@angular/compiler": "21.2.22",
@@ -66,7 +68,7 @@
     "typescript": "5.9.3",
     "vitest": "^4.0.18"
   },
-  "mjUILayer": "widgets",
+  "mjUILayer": "L3A",
   "peerDependencies": {
     "@angular/common": "^21.2.22",
     "@angular/core": "^21.2.22",

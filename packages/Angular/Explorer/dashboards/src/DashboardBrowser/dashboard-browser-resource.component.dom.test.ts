@@ -889,6 +889,7 @@ describe('DashboardBrowserResourceComponent (DOM)', () => {
         'Shared with me:2',
         'Favorites:2',
         'Recently opened:2',
+        'Record dashboards:0',
         'Sales:2',
         'Pipeline:1',
         'Uncategorized:2',
@@ -1245,7 +1246,7 @@ describe('DashboardBrowserResourceComponent (DOM)', () => {
       expect(navigation.params$.value).toEqual({ lib: 'shared' });
 
       const rejected = await tool(navigation, 'SelectLibraryFilter').Handler({ filter: 'starred' });
-      expect(rejected).toEqual({ Success: false, ErrorMessage: 'filter must be one of: all, mine, shared, favorites, recent.' });
+      expect(rejected).toEqual({ Success: false, ErrorMessage: 'filter must be one of: all, mine, shared, favorites, recent, record.' });
     });
 
     it('the ClearDashboardFilters agent tool also clears the Library filter', async () => {
@@ -1269,7 +1270,7 @@ describe('DashboardBrowserResourceComponent (DOM)', () => {
     it('reports the Library counts and the dashboards opened last to the agent', async () => {
       const { navigation } = await renderLibrary();
       const context = lastAgentContext(navigation);
-      expect(context?.['LibraryCounts']).toEqual({ all: 5, mine: 3, shared: 2, favorites: 2, recent: 2 });
+      expect(context?.['LibraryCounts']).toEqual({ all: 5, mine: 3, shared: 2, favorites: 2, recent: 2, record: 0 });
       expect(context?.['RecentlyOpenedNames']).toEqual(['Board Pack', 'Quota']);
     });
 

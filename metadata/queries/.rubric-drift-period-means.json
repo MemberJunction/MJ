@@ -11,7 +11,28 @@
       "QualityRank": 8,
       "ExecutionCostRank": 3,
       "UsesTemplate": true,
-      "IsMaterialized": false
+      "IsMaterialized": false,
+      "ViewTypeID": "@lookup:MJ: View Types.Name=Chart",
+      "DisplayState": {
+        "viewTypeConfigs": [
+          {
+            "viewTypeId": "@lookup:MJ: View Types.Name=Chart",
+            "config": {
+              "chartType": "combo",
+              "categoryField": "CriterionKey",
+              "valueField": "CurrentMean",
+              "op": "avg",
+              "secondaryValueField": "PreviousMean",
+              "secondaryOp": "avg",
+              "secondaryLabel": "Previous Mean",
+              "sortBy": "category",
+              "showDataLabels": true,
+              "legendPosition": "bottom",
+              "valueFormat": "number"
+            }
+          }
+        ]
+      }
     },
     "relatedEntities": {
       "MJ: Query SQLs": [

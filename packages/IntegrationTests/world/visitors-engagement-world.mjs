@@ -1,3 +1,4 @@
+// @world-module core-mj/visitors-engagement
 /**
  * Deterministic multi-organization, multi-jurisdiction, multi-channel domain seed fixtures
  * for cross-stack Visitor Lifecycle & High-Throughput Engagement Event verification.

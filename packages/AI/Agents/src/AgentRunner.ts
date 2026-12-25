@@ -1563,6 +1563,7 @@ export class AgentRunner {
             Audience: sourceParams.Audience,
             data: sourceParams.data,
             TrustReservedRunData: sourceParams.TrustReservedRunData,
+            ...(sourceParams.clientToolOwnerUser ? { clientToolOwnerUser: sourceParams.clientToolOwnerUser } : {}),
             inputArtifacts: sourceParams.inputArtifacts,
             planMode: sourceParams.planMode,
             requestedSkillIDs: sourceParams.requestedSkillIDs,

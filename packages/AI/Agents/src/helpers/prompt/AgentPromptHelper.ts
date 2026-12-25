@@ -193,8 +193,8 @@ export class AgentPromptHelper extends BaseAgentPromptHelper {
         return this._contextAndDiscovery.RunDecisionDiscovery(ctx, this, agent, contextUser, promptParams, hostAllowedIDs, rawEdgeHint);
     }
 
-    public override BoundDecisionDiscovery(ctx: AgentRunContext, discover: (signal: AbortSignal) => Promise<DecisionDiscoveryOutcome>, step?: MJAIAgentRunStepEntityExtended): Promise<DecisionDiscoveryOutcome> {
-        return this._contextAndDiscovery.BoundDecisionDiscovery(ctx, this, discover, step);
+    public override BoundDecisionDiscovery(ctx: AgentRunContext, discover: (signal: AbortSignal) => Promise<DecisionDiscoveryOutcome>, step?: MJAIAgentRunStepEntityExtended, timeoutMS?: number): Promise<DecisionDiscoveryOutcome> {
+        return this._contextAndDiscovery.BoundDecisionDiscovery(ctx, this, discover, step, timeoutMS);
     }
 
     public override DiscoverAgent(ctx: AgentRunContext, agent: MJAIAgentEntityExtended, contextUser: UserInfo, promptName: string, hostAllowedIDs: string[] | undefined, rawEdgeHint: unknown, signal: AbortSignal): Promise<DecisionDiscoveryOutcome> {
@@ -205,8 +205,8 @@ export class AgentPromptHelper extends BaseAgentPromptHelper {
         return this._contextAndDiscovery.DecisionDiscoveryOptionSet(ctx, agent, contextUser, promptName, hostAllowedIDs, runnableAgents, declaredCap, preferredCandidateIDs);
     }
 
-    public override StartDecisionDiscoveryStep(ctx: AgentRunContext, contextUser: UserInfo, promptName: string): Promise<MJAIAgentRunStepEntityExtended | undefined> {
-        return this._contextAndDiscovery.StartDecisionDiscoveryStep(ctx, contextUser, promptName);
+    public override StartDecisionDiscoveryStep(ctx: AgentRunContext, contextUser: UserInfo, promptName: string, timeoutMS?: number): Promise<MJAIAgentRunStepEntityExtended | undefined> {
+        return this._contextAndDiscovery.StartDecisionDiscoveryStep(ctx, contextUser, promptName, timeoutMS);
     }
 
     public override FinishDecisionDiscoveryStep(ctx: AgentRunContext, step: MJAIAgentRunStepEntityExtended | undefined, outcome: DecisionDiscoveryOutcome): Promise<void> {

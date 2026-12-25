@@ -44,21 +44,27 @@
             </div>
         </div>
 
-        <div class="lz-filter-bar">
+        <div class="lz-filter-bar" role="group" aria-label="Filter chunks by load state">
             <button type="button"
                     class="lz-filter"
+                    data-testid="lazy-filter-all"
+                    [attr.aria-pressed]="Filter === 'all'"
                     [class.lz-filter--active]="Filter === 'all'"
                     (click)="OnFilterClick('all')">
                 All <span class="lz-filter-count">{{ Stats.chunkCount }}</span>
             </button>
             <button type="button"
                     class="lz-filter"
+                    data-testid="lazy-filter-loaded"
+                    [attr.aria-pressed]="Filter === 'loaded'"
                     [class.lz-filter--active]="Filter === 'loaded'"
                     (click)="OnFilterClick('loaded')">
                 <i class="fa-solid fa-check-circle"></i> Loaded <span class="lz-filter-count">{{ Stats.loadedChunks }}</span>
             </button>
             <button type="button"
                     class="lz-filter"
+                    data-testid="lazy-filter-not-loaded"
+                    [attr.aria-pressed]="Filter === 'not-loaded'"
                     [class.lz-filter--active]="Filter === 'not-loaded'"
                     (click)="OnFilterClick('not-loaded')">
                 <i class="fa-regular fa-circle"></i> Not loaded <span class="lz-filter-count">{{ Stats.chunkCount - Stats.loadedChunks }}</span>

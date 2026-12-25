@@ -44,7 +44,7 @@ import type { CapturedAttachment } from './attachment-meta';
 
 /** Outcome of attaching a captured file to a message. */
 export type AttachResult =
-    | { ok: true; attachmentId: string; storedInline: true }  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
+    | { ok: true; attachmentId: string; storedInline: boolean; fileId?: string }  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
     | { ok: false; reason: 'too-large' | 'invalid' | 'save-failed'; message: string };  // case-violation-ok-legacy-back-compat: the old name is also read off a value typed `any`, where a rename would compile and silently return undefined
 
 /** Byte length of a base64 payload, without allocating the decoded buffer. */
@@ -191,6 +191,58 @@ export async function AttachCapturedFileToMessage(
             };
         }
         return { ok: true, attachmentId: row.ID, storedInline: true };
+    } catch (error) {
+        return { ok: false, reason: 'save-failed', message: error instanceof Error ? error.message : String(error) };
+    }
+}
+
+/**
+ * Attaches an already-uploaded `MJ: Files` record (`FileID`) to a chat message.
+ *
+ * This is the non-inline sibling of {@link AttachCapturedFileToMessage}: `FileID` is populated
+ * and `InlineData` stays `null`, preserving the entity's mutual-exclusivity invariant.
+ */
+export async function AttachFileIdToMessage(
+    conversationDetailId: string,
+    att: CapturedAttachment,
+    fileId: string,
+    sizeBytes: number,
+    contextUser?: UserInfo,
+): Promise<AttachResult> {
+    try {
+        const md = new Metadata();  // global-provider-ok: single-provider mobile client (one MJAPI connection via useMJ()); no per-provider threading
+        const user = contextUser ?? md.CurrentUser;
+
+        const attachmentType = ConversationUtility.GetAttachmentTypeFromMime(att.mimeType);
+        const modalityId = await resolveModalityId(modalityNameForAttachmentType(attachmentType), user);
+        if (!modalityId) {
+            return { ok: false, reason: 'invalid', message: 'This deployment has no matching modality configured.' };
+        }
+
+        const row = await md.GetEntityObject<MJConversationDetailAttachmentEntity>(
+            'MJ: Conversation Detail Attachments',
+            user,
+        );
+        row.NewRecord();
+        row.ConversationDetailID = conversationDetailId;
+        row.ModalityID = modalityId;
+        row.MimeType = att.mimeType;
+        row.FileName = att.name;
+        row.FileSizeBytes = sizeBytes;
+        row.DisplayOrder = 0;
+        // Mutually exclusive by contract: non-inline branch sets FileID and clears InlineData.
+        row.FileID = fileId;
+        row.InlineData = null;
+
+        const saved = await row.Save();
+        if (!saved) {
+            return {
+                ok: false,
+                reason: 'save-failed',
+                message: row.LatestResult?.CompleteMessage ?? 'The attachment could not be saved.',
+            };
+        }
+        return { ok: true, attachmentId: row.ID, storedInline: false, fileId };
     } catch (error) {
         return { ok: false, reason: 'save-failed', message: error instanceof Error ? error.message : String(error) };
     }
