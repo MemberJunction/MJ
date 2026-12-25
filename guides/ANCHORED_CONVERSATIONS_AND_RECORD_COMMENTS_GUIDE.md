@@ -177,15 +177,15 @@ Anchored conversations, comments, and field suggestions share one defense-in-dep
 Registered via `RegisterProviderHook('PostRunView', AnchoredConversationPostRunViewHook)` in `@memberjunction/core-entities-server` and `MJServer`, every server-side `RunView` against **`MJ: Conversations`**, **`MJ: Comments`**, **`MJ: Field Suggestions`**, or **`MJ: Conversation Details`** automatically filters out any row whose linked record fails `UserCanReadLinkedRecord` (RLS) or whose target/stamped fields fail `IsConversationHiddenByFieldSecurity` (FLS) for `contextUser` — even when callers request narrow `Fields` projections that omit `AnchorType`, `AnchorKey`, or `LinkedEntityID`.
 
 ### 4.2 Field-Level Security (FLS) — Read Gate & `quotedValue` Redaction
-When `entityInfo.FieldLevelSecurityApplies === true`, `IsConversationHiddenByFieldSecurity(entityInfo, user, anchorType, anchorKey, anchorMetadata)` computes `denied = entityInfo.GetDeniedReadFields(user)` and hides the note or suggestion in 0ms when:
+When `entityInfo.EffectiveReadFieldSecurityApplies === true` (field security, or a declared column), `IsConversationHiddenByFieldSecurity(entityInfo, user, anchorType, anchorKey, anchorMetadata)` computes `denied = entityInfo.GetEffectiveDeniedReadFields(user)` and hides the note or suggestion in 0ms when:
 1. `AnchorType === 'Field'` and `denied.has(anchorKey.toLowerCase())` — **a `Field Suggestion` on a field the user cannot read is completely invisible**, OR
 2. `AnchorMetadataObject.fieldName` is in `denied`, OR
 3. Any field listed in `AnchorMetadataObject.restrictedFields` is in `denied`.
 
-Both client-side (`<mj-form-field>` and `<mj-record-comments>`) and server-side (`MJConversationEntityServer.Save()`) strip `AnchorMetadataObject.quotedValue` whenever the target field has `HasFieldPermissions === true` or `Encrypt === true`.
+The server (`MJConversationEntityServer.Save()`) strips `AnchorMetadataObject.quotedValue` whenever reading the target field can be restricted (`entityInfo.IsReadRestrictable(field)`: it has field permissions, or it is a declared column or a copy of one) or `Encrypt === true`. The client (`<mj-form-field>` and `<mj-record-comments>`) already leaves it out for fields with field permissions or `Encrypt`.
 
 ### 4.3 Write-Time Unanchored Comment Classifier (`InspectAndStampRestrictedFieldsForComment`)
-On every `MJConversationDetailEntityServer.Save()` belonging to an anchored thread (`AnchorType != null`) on an FLS-governed entity, `InspectAndStampRestrictedFieldsForComment()` runs the two-stage lexical/author-readable-value + governed `AIPromptRunner` classifier (`'Anchored Comment Restricted Field Classifier'`), rejecting unauthorized restricted-field references with a generic non-oracle error and stamping authorized references into `AnchorMetadataObject.restrictedFields`.
+On every `MJConversationDetailEntityServer.Save()` belonging to an anchored thread (`AnchorType != null`) on an entity with field security or a declared column (`EffectiveReadFieldSecurityApplies`), `InspectAndStampRestrictedFieldsForComment()` runs the two-stage lexical/author-readable-value + governed `AIPromptRunner` classifier (`'Anchored Comment Restricted Field Classifier'`), rejecting unauthorized restricted-field references with a generic non-oracle error and stamping authorized references into `AnchorMetadataObject.restrictedFields`. If the record's values cannot be read, the comment is refused.
 
 ### 4.4 Dedicated `Comment Mention` Notifications & End-to-End Anchor Deep-Links
 

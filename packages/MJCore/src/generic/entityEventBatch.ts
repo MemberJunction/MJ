@@ -76,7 +76,7 @@ export class EntityEventBatch {
 
     /** Records one change. */
     public Add(change: BufferedEntityChange): void {
-        this.touchedEntities.set(change.EntityInfo.Name, change.EntityInfo);
+        this.Touch(change.EntityInfo);
         if (this.overflowed) {
             return;
         }
@@ -86,6 +86,13 @@ export class EntityEventBatch {
             return;
         }
         this.changes.push(change);
+    }
+
+    /** Records that `entityInfo` was touched in this batch, even when no row is buffered for it. */
+    public Touch(entityInfo: EntityInfo): boolean {
+        const isNewEntity = !this.touchedEntities.has(entityInfo.Name);
+        this.touchedEntities.set(entityInfo.Name, entityInfo);
+        return isNewEntity;
     }
 
     /** @internal */
@@ -161,6 +168,24 @@ export class EntityEventBatchSet {
                 const name = normalizeEntityName(change.EntityInfo.Name);
                 this.pendingEntities.set(name, (this.pendingEntities.get(name) ?? 0) + 1);
             }
+        }
+        return true;
+    }
+
+    /**
+     * Marks `entityInfo` as touched by the open batch for `owner` without buffering a row
+     * (for example, an uncached source entity whose declared-column dependents must still be
+     * invalidated when the batch closes).
+     * @returns False when no batch is open for `owner`.
+     */
+    public Touch(owner: object | null | undefined, entityInfo: EntityInfo): boolean {
+        const batch = this.Find(owner);
+        if (!batch) {
+            return false;
+        }
+        if (batch.Touch(entityInfo)) {
+            const name = normalizeEntityName(entityInfo.Name);
+            this.pendingEntities.set(name, (this.pendingEntities.get(name) ?? 0) + 1);
         }
         return true;
     }

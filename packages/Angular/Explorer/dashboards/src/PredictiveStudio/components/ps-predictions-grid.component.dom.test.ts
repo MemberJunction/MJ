@@ -627,4 +627,92 @@ describe('PSPredictionsGridComponent (DOM) — record-name subject, no ID seedin
     expect(grid.SubjectRecordId).toBeNull();
     expect(query(fixture, '[data-testid="ps-open-subject-btn"]')).toBeNull();
   });
+
+  it('ignores a slow subject name arriving after the user switches to another row', async () => {
+    vi.spyOn(PredictiveStudioEngine.Instance, 'LoadRunDetails').mockResolvedValue({
+      Rows: [detail('ar-1', 0.85), detail('ar-2', 0.45)],
+      Capped: false,
+    });
+    const entities: EntityInfo[] = [];
+    const baseProvider = createFakeProvider<ModelRow | Record<string, string>>({
+      entities,
+      entityByName: (name: string) => entities.find((e) => e.Name === name),
+      runViewResults: (p: RunViewParams) => {
+        if (p.EntityName === 'MJ: ML Models') return [model];
+        if (p.EntityName === 'MJ: Application Roles') {
+          if (p.ExtraFilter?.includes('ar-1')) return [{ ID: 'ar-1', RoleID: 'role-1' }];
+          if (p.ExtraFilter?.includes('ar-2')) return [{ ID: 'ar-2', RoleID: 'role-2' }];
+        }
+        return [];
+      },
+    });
+    const rolesEntity = new EntityInfo({
+      ID: 'e-roles',
+      Name: 'MJ: Roles',
+      EntityFields: [
+        { ID: 'f-r-id', Name: 'ID', Sequence: 1, IsPrimaryKey: true },
+        { ID: 'f-r-name', Name: 'Name', Sequence: 2, IsNameField: true },
+      ],
+    }, baseProvider);
+    const scoredEntity = new EntityInfo({
+      ID: 'e-app-roles',
+      Name: 'MJ: Application Roles',
+      EntityFields: [
+        { ID: 'f-ar-id', Name: 'ID', Sequence: 1, IsPrimaryKey: true },
+        { ID: 'f-ar-role', Name: 'RoleID', Sequence: 2, RelatedEntityID: 'e-roles', RelatedEntity: 'MJ: Roles', RelatedEntityNameFieldMap: 'Role' },
+        {
+          ID: 'f-ar-display', Name: 'DisplayName', Sequence: 3, IsVirtual: true, IsNameField: true,
+          Configuration: JSON.stringify({ DeclaredColumn: { Sources: [{ Entity: 'MJ: Application Roles', Field: 'Role' }] } }),
+        },
+      ],
+    }, baseProvider);
+    entities.push(rolesEntity, scoredEntity);
+
+    const pendingNames = new Map<string, (name: string) => void>();
+    const provider = Object.assign(baseProvider, {
+      GetCachedRecordNameOnlyIfCached: () => undefined,
+      GetEntityRecordNames: (inputs: EntityRecordNameInput[]): Promise<EntityRecordNameResult[]> => {
+        const inp = inputs[0];
+        const id = String(inp.CompositeKey.GetValueByIndex(0));
+        return new Promise<EntityRecordNameResult[]>((resolve) => {
+          pendingNames.set(id, (name: string) => {
+            resolve([{ EntityName: inp.EntityName, CompositeKey: inp.CompositeKey, Success: true, Status: 'Success', RecordName: name }]);
+          });
+        });
+      },
+    });
+
+    const fixture = renderComponentFixture(PSPredictionsGridComponent, {
+      inputs: { ModelId: model.ID, RunId: 'run-1', EntityName: 'MJ: Application Roles', Provider: provider },
+      providers: [
+        { provide: NavigationService, useValue: { OpenEntityRecord: vi.fn() } },
+        { provide: PredictiveStudioScoreHistoryService, useValue: { LoadRecordScoreHistory: vi.fn().mockResolvedValue([]) } },
+      ],
+    });
+    const flush = async (): Promise<void> => {
+      for (let i = 0; i < 6; i++) await new Promise((resolve) => setTimeout(resolve, 0));
+      fixture.detectChanges();
+    };
+    await flush();
+
+    const grid = fixture.componentInstance;
+    grid.OpenDetail(grid.AllRows[0]); // ar-1 -> role-1
+    await flush();
+    expect(pendingNames.has('role-1')).toBe(true);
+
+    grid.OpenDetail(grid.AllRows[1]); // ar-2 -> role-2
+    await flush();
+    expect(pendingNames.has('role-2')).toBe(true);
+
+    // Resolve row 2 first, then row 1 late.
+    pendingNames.get('role-2')!('Row B Role');
+    await flush();
+    expect(grid.SubjectRecordId).toBe('role-2');
+    expect(grid.SubjectRecordName).toBe('Row B Role');
+
+    pendingNames.get('role-1')!('Row A Role');
+    await flush();
+    expect(grid.SubjectRecordId).toBe('role-2');
+    expect(grid.SubjectRecordName).toBe('Row B Role');
+  });
 });

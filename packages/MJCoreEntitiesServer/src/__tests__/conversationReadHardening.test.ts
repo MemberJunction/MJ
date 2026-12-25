@@ -289,6 +289,10 @@ describe('Conversation read authorization hardening (hooks, children, counts, fa
             AllowRecordComments: true,
             CanUserComment: vi.fn().mockReturnValue(true),
             GetDeniedReadFields: vi.fn().mockReturnValue(new Set<string>()),
+            // No declared column here, so the effective read set is the FLS set, as on EntityInfo.
+            EffectiveReadFieldSecurityApplies: true,
+            GetEffectiveDeniedReadFields: vi.fn().mockReturnValue(new Set<string>()),
+            IsReadRestrictable: (f: EntityFieldInfo) => f.HasFieldPermissions,
         } as unknown as EntityInfo;
 
         const provider = makeProvider({
@@ -368,6 +372,10 @@ describe('Conversation read authorization hardening (hooks, children, counts, fa
             CanUserComment: vi.fn().mockReturnValue(true),
             GetUserPermisions: vi.fn().mockReturnValue({ CanRead: true }),
             GetDeniedReadFields: vi.fn().mockReturnValue(new Set<string>()),
+            // No declared column here, so the effective read set is the FLS set, as on EntityInfo.
+            EffectiveReadFieldSecurityApplies: true,
+            GetEffectiveDeniedReadFields: vi.fn().mockReturnValue(new Set<string>()),
+            IsReadRestrictable: (f: EntityFieldInfo) => f.HasFieldPermissions,
         } as unknown as EntityInfo;
 
         const provider = makeProvider({

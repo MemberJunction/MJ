@@ -178,6 +178,54 @@ describe.each(STORES)('LocalCacheManager declared-column cascade ($Label)', ({ C
         expect(await cachedSlots()).toEqual(AFTER_SOURCE_CHANGE);
     });
 
+    it.each([true, false] as const)(
+        'a source with AllowCaching off still invalidates its dependents when a batch closes (succeeded=%s)',
+        async (succeeded) => {
+            const accounts = info('Accounts');
+            Object.defineProperty(accounts, 'AllowCaching', { value: false, configurable: true });
+            expect(manager.IsCachingEnabledForEntity(accounts)).toBe(false);
+
+            manager.BeginEntityEventBatch(owner);
+            MJGlobal.Instance.RaiseEvent({
+                event: MJEventType.ComponentEvent,
+                eventCode: BaseEntity.BaseEventCode,
+                component: null,
+                args: localEvent(accounts, 'save', owner),
+            });
+            await settle();
+
+            // Dependents remain cached until the batch closes; the uncached source is marked pending.
+            expect(await cachedSlots()).toEqual(SLOT_ENTITIES);
+            const pendingSet = (manager as unknown as { _entityEventBatches: { HasPendingChanges(name: string): boolean } })._entityEventBatches;
+            expect(pendingSet.HasPendingChanges('Accounts')).toBe(true);
+
+            await manager.EndEntityEventBatch(owner, succeeded);
+
+            expect(pendingSet.HasPendingChanges('Accounts')).toBe(false);
+            expect(await cachedSlots()).toEqual(AFTER_SOURCE_CHANGE);
+        }
+    );
+
+    it('an uncached entity with no declared-column dependents is not marked pending in a batch', async () => {
+        const skills = info('Skills');
+        Object.defineProperty(skills, 'AllowCaching', { value: false, configurable: true });
+
+        manager.BeginEntityEventBatch(owner);
+        MJGlobal.Instance.RaiseEvent({
+            event: MJEventType.ComponentEvent,
+            eventCode: BaseEntity.BaseEventCode,
+            component: null,
+            args: localEvent(skills, 'save', owner),
+        });
+        await settle();
+
+        const pendingSet = (manager as unknown as { _entityEventBatches: { HasPendingChanges(name: string): boolean } })._entityEventBatches;
+        expect(pendingSet.HasPendingChanges('Skills')).toBe(false);
+
+        await manager.EndEntityEventBatch(owner, true);
+        expect(await cachedSlots()).toEqual(SLOT_ENTITIES);
+    });
+
     it('a manager that did not write the slots (another process, or after a restart) still finds and removes them', async () => {
         resetManager();
         const fresh = LocalCacheManager.Instance;

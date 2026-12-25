@@ -236,6 +236,8 @@ export class MjRecordLinkComponent extends BaseAngularComponent implements OnCha
         });
         if (target) {
             this.ensureAsyncDisplayName(target, provider);
+        } else if (this._resolvedTargetKey !== '' || this._nameLookupFailed || this._resolvedAsyncName !== undefined) {
+            this.resetAsyncNameState();
         }
         return target;
     }
@@ -274,6 +276,7 @@ export class MjRecordLinkComponent extends BaseAngularComponent implements OnCha
         event.preventDefault();
         event.stopPropagation();
         this._resolvedAsyncName = undefined;
+        this._nameLookupFailed = false;
         this.cdr.markForCheck();
     }
 
@@ -322,18 +325,27 @@ export class MjRecordLinkComponent extends BaseAngularComponent implements OnCha
         }, 1600);
     }
 
+    private resetAsyncNameState(): void {
+        this._resolvedTargetKey = '';
+        this._resolvedAsyncName = undefined;
+        this._nameLookupFailed = false;
+        this._loadingAsyncName = false;
+    }
+
     private ensureAsyncDisplayName(
         target: ResolvedRecordLinkTarget,
         provider: IMetadataProvider | null
     ): void {
-        if (this.DisplayName?.trim() || target.DisplayName?.trim()) {
-            return;
-        }
         const sig = `${target.EntityName}::${target.PrimaryKey.ToConcatenatedString()}`;
         if (this._resolvedTargetKey !== sig) {
             this._resolvedTargetKey = sig;
             this._resolvedAsyncName = undefined;
+            this._nameLookupFailed = false;
             this._loadingAsyncName = false;
+        }
+        if (this.DisplayName?.trim() || target.DisplayName?.trim()) {
+            this._nameLookupFailed = false;
+            return;
         }
         if (this._resolvedAsyncName !== undefined || this._loadingAsyncName || !provider) {
             return;
