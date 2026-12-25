@@ -27,8 +27,15 @@ const mocks = vi.hoisted(() => ({
     unregisterDeviceToken: vi.fn(),
     clearAuth0Tokens: vi.fn(async () => undefined),
     clearMsalTokens: vi.fn(async () => undefined),
-    loadAuth0Tokens: vi.fn(async () => null),
-    loadMsalTokens: vi.fn(async () => null),
+    loadAuth0Tokens: vi.fn(async () => null as Record<string, unknown> | null),
+    loadMsalTokens: vi.fn(async () => null as Record<string, unknown> | null),
+    doesAuth0TokenMatchServer: vi.fn(() => false),
+    doesMsalTokenMatchServer: vi.fn(() => false),
+    isAuth0Expired: vi.fn(() => false),
+    isMsalExpired: vi.fn(() => false),
+    getValidAuth0IdToken: vi.fn(async () => ''),
+    getValidMsalIdToken: vi.fn(async () => ''),
+    persistAuth0Tokens: vi.fn(async () => undefined),
     secureStoreGet: vi.fn(async () => null as string | null),
     secureStoreSet: vi.fn(async () => undefined),
     secureStoreDelete: vi.fn(async () => undefined),
@@ -128,18 +135,18 @@ vi.mock('@/brand/tier1-server-persistence', () => ({
 
 vi.mock('@/auth/auth0', () => ({
     ClearAuth0Tokens: mocks.clearAuth0Tokens,
-    DoesAuth0TokenMatchServer: () => false,
-    GetValidAuth0IdToken: vi.fn(async () => ''),
-    IsAuth0Expired: () => false,
+    DoesAuth0TokenMatchServer: mocks.doesAuth0TokenMatchServer,
+    GetValidAuth0IdToken: mocks.getValidAuth0IdToken,
+    IsAuth0Expired: mocks.isAuth0Expired,
     LoadAuth0Tokens: mocks.loadAuth0Tokens,
-    PersistAuth0Tokens: vi.fn(async () => undefined),
+    PersistAuth0Tokens: mocks.persistAuth0Tokens,
 }));
 
 vi.mock('@/auth/msal', () => ({
     ClearStoredTokens: mocks.clearMsalTokens,
-    DoesMsalTokenMatchServer: () => false,
-    GetValidIdToken: vi.fn(async () => ''),
-    IsExpired: () => false,
+    DoesMsalTokenMatchServer: mocks.doesMsalTokenMatchServer,
+    GetValidIdToken: mocks.getValidMsalIdToken,
+    IsExpired: mocks.isMsalExpired,
     LoadStoredTokens: mocks.loadMsalTokens,
 }));
 
@@ -248,6 +255,15 @@ beforeEach(() => {
     mocks.savePersistedOverride.mockReset();
     mocks.loadAuth0Tokens.mockReset().mockResolvedValue(null);
     mocks.loadMsalTokens.mockReset().mockResolvedValue(null);
+    mocks.doesAuth0TokenMatchServer.mockReset().mockReturnValue(false);
+    mocks.doesMsalTokenMatchServer.mockReset().mockReturnValue(false);
+    mocks.isAuth0Expired.mockReset().mockReturnValue(false);
+    mocks.isMsalExpired.mockReset().mockReturnValue(false);
+    mocks.getValidAuth0IdToken.mockReset().mockResolvedValue('');
+    mocks.getValidMsalIdToken.mockReset().mockResolvedValue('');
+    mocks.persistAuth0Tokens.mockReset().mockResolvedValue(undefined);
+    mocks.clearAuth0Tokens.mockReset().mockResolvedValue(undefined);
+    mocks.clearMsalTokens.mockReset().mockResolvedValue(undefined);
     mocks.secureStoreGet.mockReset().mockResolvedValue(null);
     mocks.persistedOverride = null;
     mocks.pathname = '/query-probe/item-1';
@@ -420,6 +436,182 @@ describe('MJProviderRoot bootWith cancellation guard & Tier 1 reset ordering (F-
 
         expect(stateRef.current?.status).toBe('no-token');
         expect(stateRef.current?.error).toBeNull();
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+    });
+
+    it('cancels a deferred boot-time Auth0 refresh after resetToDefaultServer so Workspace B token is never sent to default host (Cycle 2 F-2)', async () => {
+        mocks.persistedOverride = 'https://api.workspace-b.example.org';
+        mocks.loadAuth0Tokens.mockResolvedValue({
+            idToken: 'expired-b-jwt',
+            accessToken: 'expired-b-access',
+            refreshToken: 'refresh-b',
+            expiresAt: Date.now() - 60_000,
+            domain: 'b.us.auth0.com',
+            clientId: 'client-b',
+            serverUrl: 'https://api.workspace-b.example.org',
+        });
+        mocks.doesAuth0TokenMatchServer.mockReturnValue(true);
+        mocks.isAuth0Expired.mockReturnValue(true);
+
+        let resolveDeferredRefresh!: (token: string) => void;
+        mocks.getValidAuth0IdToken.mockImplementation(
+            () =>
+                new Promise<string>((resolve) => {
+                    resolveDeferredRefresh = resolve;
+                }),
+        );
+
+        const stateRef: { current: MJContextSnapshot | null } = { current: null };
+        function Probe() {
+            stateRef.current = UseMJ();
+            return null;
+        }
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <MJProviderRoot>
+                    <Probe />
+                </MJProviderRoot>,
+            );
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(mocks.getValidAuth0IdToken).toHaveBeenCalledTimes(1);
+        expect(mocks.setupGraphQLClient).not.toHaveBeenCalled();
+        expect(stateRef.current?.forceUpdateRequired).toBe(true);
+
+        // User taps 'Use a different workspace' while Auth0 refresh is still pending
+        await TestRenderer.act(async () => {
+            await stateRef.current!.resetToDefaultServer();
+            await Promise.resolve();
+        });
+
+        expect(stateRef.current?.status).toBe('no-token');
+        expect(stateRef.current?.activeServerUrl).toContain('api.default.example.org');
+        expect(mocks.clearAuth0Tokens).toHaveBeenCalledTimes(1);
+
+        // Now the slow Workspace B Auth0 refresh finally resolves -> MUST NOT call setupGraphQLClient or re-persist!
+        await TestRenderer.act(async () => {
+            resolveDeferredRefresh('refreshed-workspace-b-jwt');
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(mocks.setupGraphQLClient).not.toHaveBeenCalled();
+        expect(mocks.persistAuth0Tokens).not.toHaveBeenCalled();
+        expect(stateRef.current?.status).toBe('no-token');
+        expect(stateRef.current?.authMethod).toBeNull();
+        expect(stateRef.current?.activeServerUrl).toContain('api.default.example.org');
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+    });
+
+    it('cancels a deferred boot-time MSAL refresh after signOut ("Clear tokens & sign in again") with no setupGraphQLClient call (Cycle 2 F-2)', async () => {
+        mocks.persistedOverride = 'https://api.workspace-b.example.org';
+        mocks.loadMsalTokens.mockResolvedValue({
+            idToken: 'expired-msal-b-jwt',
+            accessToken: 'expired-msal-b-access',
+            refreshToken: 'msal-refresh-b',
+            expiresAt: Date.now() - 60_000,
+            authority: 'https://login.microsoftonline.com/tenant-b',
+            clientId: 'msal-client-b',
+            serverUrl: 'https://api.workspace-b.example.org',
+        });
+        mocks.doesMsalTokenMatchServer.mockReturnValue(true);
+        mocks.isMsalExpired.mockReturnValue(true);
+
+        let resolveDeferredMsalRefresh!: (token: string) => void;
+        mocks.getValidMsalIdToken.mockImplementation(
+            () =>
+                new Promise<string>((resolve) => {
+                    resolveDeferredMsalRefresh = resolve;
+                }),
+        );
+
+        const stateRef: { current: MJContextSnapshot | null } = { current: null };
+        function Probe() {
+            stateRef.current = UseMJ();
+            return null;
+        }
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <MJProviderRoot>
+                    <Probe />
+                </MJProviderRoot>,
+            );
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(mocks.getValidMsalIdToken).toHaveBeenCalledTimes(1);
+        expect(mocks.setupGraphQLClient).not.toHaveBeenCalled();
+
+        await TestRenderer.act(async () => {
+            await stateRef.current!.signOut();
+            await Promise.resolve();
+        });
+        expect(stateRef.current?.status).toBe('no-token');
+
+        // Stale MSAL refresh resolves after signOut -> MUST NOT sign the user back in!
+        await TestRenderer.act(async () => {
+            resolveDeferredMsalRefresh('refreshed-msal-b-jwt');
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(mocks.setupGraphQLClient).not.toHaveBeenCalled();
+        expect(stateRef.current?.status).toBe('no-token');
+        expect(stateRef.current?.authMethod).toBeNull();
+
+        await TestRenderer.act(async () => {
+            renderer.unmount();
+        });
+    });
+
+    it('refuses bootWithAuth0Tokens when token.serverUrl does not match the active workspace server (Cycle 2 F-2)', async () => {
+        const stateRef: { current: MJContextSnapshot | null } = { current: null };
+        function Probe() {
+            stateRef.current = UseMJ();
+            return null;
+        }
+
+        let renderer!: TestRendererInstance;
+        await TestRenderer.act(async () => {
+            renderer = TestRenderer.create(
+                <MJProviderRoot>
+                    <Probe />
+                </MJProviderRoot>,
+            );
+            await Promise.resolve();
+            await Promise.resolve();
+            await Promise.resolve();
+        });
+
+        expect(stateRef.current?.status).toBe('no-token');
+        await TestRenderer.act(async () => {
+            await stateRef.current!.bootWithAuth0Tokens({
+                idToken: 'workspace-b-jwt',
+                accessToken: 'workspace-b-access',
+                expiresAt: Date.now() + 3600_000,
+                serverUrl: 'https://api.workspace-b.example.org',
+            });
+        });
+
+        expect(mocks.setupGraphQLClient).not.toHaveBeenCalled();
+        expect(stateRef.current?.status).toBe('no-token');
 
         await TestRenderer.act(async () => {
             renderer.unmount();

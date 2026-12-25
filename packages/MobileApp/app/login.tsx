@@ -28,6 +28,7 @@ import { LockAwareModal } from '@/auth/LockAwareModal';
 import { useAuth0Auth } from '@/auth/useAuth0Auth';
 import { useMsalAuth } from '@/auth/useMsalAuth';
 import { Icons } from '@/components/Icon';
+import { Env } from '@/config/env';
 import { useMJ } from '@/providers/mj-provider';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -50,6 +51,7 @@ export default function LoginScreen() {
         status,
         error,
         activeServerUrl,
+        hasSwitchedServer,
         allowServerSwitching,
         stampedBrand,
         discoveredProviders,
@@ -90,6 +92,11 @@ export default function LoginScreen() {
                 MsalConfigured: msalConfigured,
                 MsalReady: msalReady,
                 AppleSignInEnabled: stampedBrand.Capabilities.AppleSignInEnabled,
+                EnvAuth0Domain: Env.auth0Domain,
+                EnvAuth0ClientId: Env.auth0ClientId,
+                EnvMsalAuthority: Env.msalAuthority,
+                EnvMsalClientId: Env.msalClientId,
+                IsDefaultWorkspace: !hasSwitchedServer,
             }),
         [
             discoveredProviders,
@@ -98,6 +105,7 @@ export default function LoginScreen() {
             msalConfigured,
             msalReady,
             stampedBrand.Capabilities.AppleSignInEnabled,
+            hasSwitchedServer,
         ],
     );
 
@@ -159,7 +167,10 @@ export default function LoginScreen() {
         }
     };
 
+    const busy = signingInKey !== null || status === 'loading' || switchingServer || retryingProviders;
+
     const handleSwitchServer = async () => {
+        if (busy) return;
         setServerSwitchError(null);
         const validation = ValidateServerSwitchUrl(serverUrlDraft);
         if (!validation.Valid) {
@@ -178,6 +189,7 @@ export default function LoginScreen() {
     };
 
     const handleRetryProviders = async () => {
+        if (busy) return;
         setLocalError(null);
         setRetryingProviders(true);
         try {
@@ -189,7 +201,6 @@ export default function LoginScreen() {
         }
     };
 
-    const busy = signingInKey !== null || status === 'loading' || switchingServer || retryingProviders;
     const anyProviderConfigured = authOptions.some((o) => o.Ready);
 
     return (
@@ -226,8 +237,9 @@ export default function LoginScreen() {
                         <Pressable
                             testID="login-server-switcher-toggle"
                             accessibilityRole="button"
+                            disabled={busy}
                             onPress={() => setServerSwitcherOpen((prev) => !prev)}
-                            style={styles.serverHeader}
+                            style={[styles.serverHeader, busy && styles.disabled]}
                         >
                             <Icons.Server size={15} color={Colors.brand} />
                             <View style={styles.serverMeta}>
@@ -247,6 +259,7 @@ export default function LoginScreen() {
                                     testID="login-server-url-input"
                                     value={serverUrlDraft}
                                     onChangeText={setServerUrlDraft}
+                                    editable={!busy}
                                     placeholder="https://api.your-workspace.org"
                                     placeholderTextColor={Colors.ink3}
                                     autoCapitalize="none"
@@ -257,9 +270,9 @@ export default function LoginScreen() {
                                 <Pressable
                                     testID="login-server-apply-button"
                                     accessibilityRole="button"
-                                    disabled={switchingServer}
+                                    disabled={busy}
                                     onPress={() => void handleSwitchServer()}
-                                    style={[styles.serverApplyBtn, switchingServer && styles.disabled]}
+                                    style={[styles.serverApplyBtn, busy && styles.disabled]}
                                 >
                                     {switchingServer ? (
                                         <ActivityIndicator color={Colors.inverse} size="small" />

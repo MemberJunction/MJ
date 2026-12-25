@@ -134,6 +134,16 @@ export function MobileShellTabBar({ Plan, State: state, Navigation: navigation }
                 return;
             }
 
+            if (item.Kind === 'route' && item.RoutePath) {
+                const routeHref = item.RoutePath as Href;
+                if (typeof router.navigate === 'function') {
+                    router.navigate(routeHref);
+                } else {
+                    router.push(routeHref);
+                }
+                return;
+            }
+
             if (item.Slug === 'inbox') {
                 const inboxRoute = state.routes.find((r) => r.name === '(inbox)');
                 const event = navigation.emit({

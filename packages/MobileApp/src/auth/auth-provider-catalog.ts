@@ -112,6 +112,19 @@ export interface ResolveLoginAuthOptionsParams {
     readonly MsalConfigured: boolean;
     readonly MsalReady: boolean;
     readonly AppleSignInEnabled: boolean;
+    /** Build-time Auth0 tenant domain (`Env.auth0Domain`) for same-tenant native clientId precedence. */
+    readonly EnvAuth0Domain?: string;
+    /** Build-time Auth0 native client ID (`Env.auth0ClientId`). */
+    readonly EnvAuth0ClientId?: string;
+    /** Build-time Microsoft Entra authority (`Env.msalAuthority`) for same-tenant native clientId precedence. */
+    readonly EnvMsalAuthority?: string;
+    /** Build-time Microsoft Entra native client ID (`Env.msalClientId`). */
+    readonly EnvMsalClientId?: string;
+    /**
+     * `true` when the active server is the build's default workspace (not switched via Tier 1).
+     * Allows incomplete catalog rows with no conflicting tenant to fall back to `Env` configuration.
+     */
+    readonly IsDefaultWorkspace?: boolean;
     /** Override for testability; defaults to `GetAppleSignInHandler() !== null`. */
     readonly HasAppleSignInHandler?: boolean;
     /** Override for testability; defaults to `GetOidcSignInHandler() !== null`. */
@@ -309,9 +322,176 @@ export function ResolveMsalAuthorityFromProvider(provider: {
     return undefined;
 }
 
+function resolveCatalogAuth0Option(
+    provider: PublicAuthProviderInfo,
+    params: ResolveLoginAuthOptionsParams,
+): LoginAuthButtonOption {
+    const catalogDomain = extractHostFromUrlOrDomain(provider.domain ?? provider.issuer);
+    const catalogClientId = provider.clientId?.trim() || undefined;
+    const envDomain = extractHostFromUrlOrDomain(params.EnvAuth0Domain);
+    const envClientId = params.EnvAuth0ClientId?.trim() || undefined;
+    const sameTenant = Boolean(
+        catalogDomain && envDomain && catalogDomain.toLowerCase() === envDomain.toLowerCase(),
+    );
+
+    if (sameTenant && envClientId) {
+        return {
+            Key: `auth0:${provider.name.toLowerCase()}`,
+            Kind: 'auth0',
+            DisplayName: provider.displayName,
+            ProviderName: provider.name,
+            Ready: true,
+            IsDefault: provider.isDefault,
+            FromCatalog: true,
+            ClientId: envClientId,
+            Domain: catalogDomain,
+            ...(provider.issuer ? { Issuer: provider.issuer } : {}),
+            ...(provider.scopes?.length ? { Scopes: provider.scopes } : {}),
+        };
+    }
+
+    const hasConflictingTenant = Boolean(catalogDomain && !sameTenant);
+    const isIncomplete = !catalogDomain || !catalogClientId;
+    if (isIncomplete && !hasConflictingTenant && params.IsDefaultWorkspace === true) {
+        if (envDomain && envClientId) {
+            return {
+                Key: `auth0:${provider.name.toLowerCase()}`,
+                Kind: 'auth0',
+                DisplayName: provider.displayName,
+                ProviderName: provider.name,
+                Ready: true,
+                IsDefault: provider.isDefault,
+                FromCatalog: true,
+                ClientId: envClientId,
+                Domain: envDomain,
+                ...(provider.scopes?.length ? { Scopes: provider.scopes } : {}),
+            };
+        }
+        if (params.Auth0Configured && params.Auth0Ready) {
+            return {
+                Key: `auth0:${provider.name.toLowerCase()}`,
+                Kind: 'auth0',
+                DisplayName: provider.displayName,
+                ProviderName: provider.name,
+                Ready: true,
+                IsDefault: provider.isDefault,
+                FromCatalog: false,
+                ...(provider.scopes?.length ? { Scopes: provider.scopes } : {}),
+            };
+        }
+    }
+
+    const ready = Boolean(catalogDomain && catalogClientId);
+    return {
+        Key: `auth0:${provider.name.toLowerCase()}`,
+        Kind: 'auth0',
+        DisplayName: provider.displayName,
+        ProviderName: provider.name,
+        Ready: ready,
+        IsDefault: provider.isDefault,
+        FromCatalog: true,
+        ...(catalogClientId ? { ClientId: catalogClientId } : {}),
+        ...(catalogDomain ? { Domain: catalogDomain } : {}),
+        ...(provider.issuer ? { Issuer: provider.issuer } : {}),
+        ...(provider.scopes?.length ? { Scopes: provider.scopes } : {}),
+    };
+}
+
+function resolveCatalogMsalOption(
+    provider: PublicAuthProviderInfo,
+    params: ResolveLoginAuthOptionsParams,
+): LoginAuthButtonOption {
+    const catalogAuthority = ResolveMsalAuthorityFromProvider({
+        Issuer: provider.issuer,
+        Domain: provider.domain,
+    });
+    const catalogClientId = provider.clientId?.trim() || undefined;
+    const envAuthority = ResolveMsalAuthorityFromProvider({
+        Issuer: params.EnvMsalAuthority,
+    });
+    const envClientId = params.EnvMsalClientId?.trim() || undefined;
+    const sameTenant = Boolean(
+        catalogAuthority &&
+            envAuthority &&
+            catalogAuthority.toLowerCase() === envAuthority.toLowerCase(),
+    );
+
+    if (sameTenant && envClientId) {
+        return {
+            Key: `msal:${provider.name.toLowerCase()}`,
+            Kind: 'msal',
+            DisplayName: provider.displayName,
+            ProviderName: provider.name,
+            Ready: true,
+            IsDefault: provider.isDefault,
+            FromCatalog: true,
+            ClientId: envClientId,
+            ...(provider.domain ? { Domain: provider.domain } : {}),
+            Issuer: catalogAuthority,
+            ...(provider.scopes?.length ? { Scopes: provider.scopes } : {}),
+        };
+    }
+
+    const hasConflictingTenant = Boolean(catalogAuthority && !sameTenant);
+    const isIncomplete = !catalogAuthority || !catalogClientId;
+    if (isIncomplete && !hasConflictingTenant && params.IsDefaultWorkspace === true) {
+        if (envAuthority && envClientId) {
+            return {
+                Key: `msal:${provider.name.toLowerCase()}`,
+                Kind: 'msal',
+                DisplayName: provider.displayName,
+                ProviderName: provider.name,
+                Ready: true,
+                IsDefault: provider.isDefault,
+                FromCatalog: true,
+                ClientId: envClientId,
+                Issuer: envAuthority,
+                ...(provider.scopes?.length ? { Scopes: provider.scopes } : {}),
+            };
+        }
+        if (params.MsalConfigured && params.MsalReady) {
+            return {
+                Key: `msal:${provider.name.toLowerCase()}`,
+                Kind: 'msal',
+                DisplayName: provider.displayName,
+                ProviderName: provider.name,
+                Ready: true,
+                IsDefault: provider.isDefault,
+                FromCatalog: false,
+                ...(provider.scopes?.length ? { Scopes: provider.scopes } : {}),
+            };
+        }
+    }
+
+    const ready = Boolean(catalogClientId && catalogAuthority);
+    return {
+        Key: `msal:${provider.name.toLowerCase()}`,
+        Kind: 'msal',
+        DisplayName: provider.displayName,
+        ProviderName: provider.name,
+        Ready: ready,
+        IsDefault: provider.isDefault,
+        FromCatalog: true,
+        ...(catalogClientId ? { ClientId: catalogClientId } : {}),
+        ...(provider.domain ? { Domain: provider.domain } : {}),
+        ...(catalogAuthority ? { Issuer: catalogAuthority } : {}),
+        ...(provider.scopes?.length ? { Scopes: provider.scopes } : {}),
+    };
+}
+
 /**
  * Merges discovered `/auth/providers` catalog rows with local Auth0/MSAL readiness and
  * optional registered Sign in with Apple / generic OIDC handlers.
+ *
+ * Client ID & fallback precedence for Auth0 / MSAL catalog rows:
+ * 1. **Same tenant as `Env` native config**: prefers `Env.auth0ClientId` / `Env.msalClientId`
+ *    so mobile uses the Native-type OAuth app with `memberjunction://auth` registered instead
+ *    of Explorer's web SPA `clientId`.
+ * 2. **Incomplete catalog row on the default workspace** (`IsDefaultWorkspace === true`, with
+ *    no conflicting tenant domain/authority): falls back to the complete build-time `Env` config.
+ * 3. **Different tenant**: NEVER applies build-time `Env` client IDs to another tenant; uses
+ *    the catalog row verbatim (or disables the button if incomplete).
+ * 4. **Empty catalog**: falls back to build-time `Env` Auth0 and MSAL options.
  *
  * Guarantees every button marked `Ready: true` has complete configuration and an executable
  * sign-in flow — never renders a button whose handler is missing or unconfigured.
@@ -370,47 +550,14 @@ export function ResolveLoginAuthOptions(params: ResolveLoginAuthOptionsParams): 
             }
 
             if (kind === 'auth0') {
-                const domain = extractHostFromUrlOrDomain(provider.domain ?? provider.issuer);
-                const clientId = provider.clientId?.trim() || undefined;
-                const ready = Boolean(domain && clientId);
                 seenKinds.add('auth0');
-                options.push({
-                    Key: `auth0:${provider.name.toLowerCase()}`,
-                    Kind: 'auth0',
-                    DisplayName: provider.displayName,
-                    ProviderName: provider.name,
-                    Ready: ready,
-                    IsDefault: provider.isDefault,
-                    FromCatalog: true,
-                    ...(clientId ? { ClientId: clientId } : {}),
-                    ...(domain ? { Domain: domain } : {}),
-                    ...(provider.issuer ? { Issuer: provider.issuer } : {}),
-                    ...(provider.scopes?.length ? { Scopes: provider.scopes } : {}),
-                });
+                options.push(resolveCatalogAuth0Option(provider, params));
                 continue;
             }
 
             // kind === 'msal'
-            const authority = ResolveMsalAuthorityFromProvider({
-                Issuer: provider.issuer,
-                Domain: provider.domain,
-            });
-            const clientId = provider.clientId?.trim() || undefined;
-            const ready = Boolean(clientId && authority);
             seenKinds.add('msal');
-            options.push({
-                Key: `msal:${provider.name.toLowerCase()}`,
-                Kind: 'msal',
-                DisplayName: provider.displayName,
-                ProviderName: provider.name,
-                Ready: ready,
-                IsDefault: provider.isDefault,
-                FromCatalog: true,
-                ...(clientId ? { ClientId: clientId } : {}),
-                ...(provider.domain ? { Domain: provider.domain } : {}),
-                ...(authority ? { Issuer: authority } : {}),
-                ...(provider.scopes?.length ? { Scopes: provider.scopes } : {}),
-            });
+            options.push(resolveCatalogMsalOption(provider, params));
         }
     } else {
         options.push({

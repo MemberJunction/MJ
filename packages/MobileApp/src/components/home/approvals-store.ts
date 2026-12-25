@@ -5,7 +5,7 @@
 
 import { useSyncExternalStore } from 'react';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { BaseSingleton } from '@memberjunction/global';
+import { BaseSingleton, UUIDMap, UUIDSet } from '@memberjunction/global';
 import {
     ApplyOptimisticApprovalDecision,
     CountPendingApprovals,
@@ -45,6 +45,8 @@ const INITIAL_SNAPSHOT: MobileApprovalsSnapshot = {
 export class MobileApprovalsStore extends BaseSingleton<MobileApprovalsStore> {
     private snapshot: MobileApprovalsSnapshot = INITIAL_SNAPSHOT;
     private readonly listeners = new Set<StoreListener>();
+    private readonly inFlightDecisions = new UUIDMap<ApprovalDecision>();
+    private readonly settledDecisions = new UUIDMap<ApprovalDecision>();
     private refreshSeq = 0;
 
     public constructor() {
@@ -81,8 +83,9 @@ export class MobileApprovalsStore extends BaseSingleton<MobileApprovalsStore> {
         try {
             const loaded = await LoadPendingApprovalsFromMJ(provider, contextUser);
             if (seq !== this.refreshSeq) return;
+            const mergedItems = this.overlayTrackedDecisions(loaded.Items);
             this.setSnapshot({
-                Items: loaded.Items,
+                Items: mergedItems,
                 Loading: false,
                 Loaded: true,
                 Available: loaded.Available,
@@ -124,6 +127,7 @@ export class MobileApprovalsStore extends BaseSingleton<MobileApprovalsStore> {
         }
 
         const handler = submitFn ?? SubmitApprovalDecisionToMJ;
+        this.inFlightDecisions.Set(approvalId, decision);
         this.setSnapshot({
             ...this.snapshot,
             Items: ApplyOptimisticApprovalDecision(this.snapshot.Items, approvalId, decision),
@@ -131,8 +135,15 @@ export class MobileApprovalsStore extends BaseSingleton<MobileApprovalsStore> {
 
         try {
             await handler(approvalId, decision);
+            this.inFlightDecisions.Delete(approvalId);
+            this.settledDecisions.Set(approvalId, decision);
+            this.setSnapshot({
+                ...this.snapshot,
+                Items: ApplyOptimisticApprovalDecision(this.snapshot.Items, approvalId, decision),
+            });
             return true;
         } catch (err) {
+            this.inFlightDecisions.Delete(approvalId);
             const message =
                 err instanceof Error && err.message.trim()
                     ? err.message.trim()
@@ -148,13 +159,46 @@ export class MobileApprovalsStore extends BaseSingleton<MobileApprovalsStore> {
     /** Replaces the store snapshot (used by tests to verify reactive state wiring). */
     public SetSnapshotForTesting(next: Partial<MobileApprovalsSnapshot>): void {
         this.refreshSeq += 1;
+        this.inFlightDecisions.Clear();
+        this.settledDecisions.Clear();
         this.setSnapshot({ ...this.snapshot, ...next });
     }
 
     /** Clears all approval state on sign-out or workspace switch. */
     public Reset(): void {
         this.refreshSeq += 1;
+        this.inFlightDecisions.Clear();
+        this.settledDecisions.Clear();
         this.setSnapshot(INITIAL_SNAPSHOT);
+    }
+
+    /**
+     * Overlays in-flight and recently settled Approve/Reject decisions onto server refresh results
+     * so an overlapping refresh that read `'Requested'` before a decision committed never reverts
+     * an approved/rejected item back to pending with live action buttons. Prunes settled IDs once
+     * the server stops returning them.
+     */
+    private overlayTrackedDecisions(items: readonly MobileApprovalItem[]): MobileApprovalItem[] {
+        const loadedIds = new UUIDSet(items.map((item) => item.ID));
+        for (const settledId of Array.from(this.settledDecisions.Keys())) {
+            if (!loadedIds.Has(settledId) && !this.inFlightDecisions.Has(settledId)) {
+                this.settledDecisions.Delete(settledId);
+            }
+        }
+        if (this.inFlightDecisions.Size === 0 && this.settledDecisions.Size === 0) {
+            return [...items];
+        }
+        return items.map((item) => {
+            const decision = this.inFlightDecisions.Get(item.ID) ?? this.settledDecisions.Get(item.ID);
+            if (!decision) {
+                return item;
+            }
+            return {
+                ...item,
+                Status: decision,
+                FeedbackMessage: decision === 'approved' ? 'Approved' : 'Rejected',
+            };
+        });
     }
 
     private setSnapshot(next: MobileApprovalsSnapshot): void {

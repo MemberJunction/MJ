@@ -25,6 +25,32 @@ import { AssertAuth0Configured, DEFAULT_AUTH0_SCOPES, Env } from '@/config/env';
 /** expo-secure-store key holding the persisted Auth0 token bundle (JSON). */
 const STORE_KEY = 'mj-auth0-tokens';
 
+/** OIDC scopes mandatory on native mobile so both `idToken` and rotating refresh tokens are issued. */
+const MANDATORY_NATIVE_AUTH0_SCOPES: readonly string[] = ['openid', 'profile', 'offline_access'];
+
+/** Monotonic session generation incremented on sign-out/clear and new login so stale refreshes never re-persist. */
+let auth0SessionGeneration = 0;
+
+/**
+ * Unions requested Auth0 scopes (from `GET /auth/providers` or `Env.auth0Scopes`) with
+ * mandatory native mobile scopes (`openid`, `profile`, `offline_access`), de-duplicated
+ * while preserving caller order and casing.
+ */
+export function MergeMandatoryAuth0Scopes(scopes?: readonly string[]): string[] {
+    const base = scopes && scopes.length > 0 ? scopes : DEFAULT_AUTH0_SCOPES;
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of [...base, ...MANDATORY_NATIVE_AUTH0_SCOPES]) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        const key = trimmed.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(trimmed);
+    }
+    return merged;
+}
+
 /** Runtime Auth0 tenant configuration (from `GET /auth/providers` or `Env`). */
 export interface Auth0ProviderConfig {
     readonly Domain: string;
@@ -59,14 +85,14 @@ function resolveEffectiveAuth0Config(override?: Partial<Auth0ProviderConfig>): A
         if (!domain || !clientId) {
             throw new Error('Discovered Auth0 provider is missing required domain or clientId.');
         }
-        const scopes = override.Scopes && override.Scopes.length > 0 ? [...override.Scopes] : [...DEFAULT_AUTH0_SCOPES];
+        const scopes = MergeMandatoryAuth0Scopes(override.Scopes);
         return { Domain: domain, ClientId: clientId, Scopes: scopes };
     }
     AssertAuth0Configured();
     return {
         Domain: normalizeAuth0Domain(Env.auth0Domain),
         ClientId: Env.auth0ClientId,
-        Scopes: [...Env.auth0Scopes],
+        Scopes: MergeMandatoryAuth0Scopes(Env.auth0Scopes),
     };
 }
 
@@ -184,9 +210,10 @@ export async function ExchangeAuth0Code(
     const tokens = bundleFromResponse(resp, {
         Domain: resolved.Domain,
         ClientId: resolved.ClientId,
-        Scopes: resolved.Scopes ?? DEFAULT_AUTH0_SCOPES,
+        Scopes: resolved.Scopes ?? MergeMandatoryAuth0Scopes(DEFAULT_AUTH0_SCOPES),
         ServerUrl: serverUrl,
     });
+    auth0SessionGeneration += 1;
     await PersistAuth0Tokens(tokens);
     return tokens;
 }
@@ -254,6 +281,7 @@ export async function loadAuth0Tokens(): Promise<Auth0Tokens | null> {
 
 /** Delete the persisted token bundle from secure-store (best-effort; swallows errors). */
 export async function ClearAuth0Tokens(): Promise<void> {
+    auth0SessionGeneration += 1;
     await SecureStore.deleteItemAsync(STORE_KEY).catch(() => undefined);
 }
 
@@ -281,7 +309,11 @@ export function DoesAuth0TokenMatchServer(
  * and persist the refreshed bundle while preserving its server binding.
  */
 export async function RefreshAuth0Tokens(): Promise<Auth0Tokens> {
+    const refreshGen = auth0SessionGeneration;
     const current = await LoadAuth0Tokens();
+    if (refreshGen !== auth0SessionGeneration) {
+        throw new Error('Auth0 session was cleared during token refresh.');
+    }
     if (!current?.refreshToken) {
         throw new Error('No Auth0 refresh token — re-authentication required.');
     }
@@ -294,18 +326,22 @@ export async function RefreshAuth0Tokens(): Promise<Auth0Tokens> {
               })
             : resolveEffectiveAuth0Config();
 
+    const mergedScopes = resolved.Scopes ?? MergeMandatoryAuth0Scopes(DEFAULT_AUTH0_SCOPES);
     const resp = await refreshAsync(
         {
             clientId: resolved.ClientId,
             refreshToken: current.refreshToken,
-            scopes: [...(resolved.Scopes ?? DEFAULT_AUTH0_SCOPES)],
+            scopes: [...mergedScopes],
         },
         GetAuth0Discovery(resolved.Domain),
     );
+    if (refreshGen !== auth0SessionGeneration) {
+        throw new Error('Auth0 session was cleared during token refresh.');
+    }
     const tokens = bundleFromResponse(resp, {
         Domain: resolved.Domain,
         ClientId: resolved.ClientId,
-        Scopes: resolved.Scopes ?? DEFAULT_AUTH0_SCOPES,
+        Scopes: mergedScopes,
         ServerUrl: current.serverUrl,
     });
     if (!tokens.refreshToken && current.refreshToken) {

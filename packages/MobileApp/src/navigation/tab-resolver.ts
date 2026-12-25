@@ -42,14 +42,54 @@ const BUILT_IN_TAB_METADATA: Readonly<
     you: { Label: 'You', Icon: 'User', GroupName: '(you)', Order: 100 },
 };
 
+/** Schema-valid built-in sub-route tabs hosted inside `(home)`. */
+export type BuiltInRouteTabKey = 'explorer' | 'dashboards' | 'artifacts';
+
+const BUILT_IN_ROUTE_TAB_METADATA: Readonly<
+    Record<
+        BuiltInRouteTabKey,
+        {
+            readonly Label: string;
+            readonly Icon: MobileTabIconName;
+            readonly RoutePath: string;
+            readonly TestID: string;
+            readonly Order: number;
+        }
+    >
+> = {
+    explorer: {
+        Label: 'Explorer',
+        Icon: 'Database',
+        RoutePath: '/explorer',
+        TestID: 'tab-explorer',
+        Order: 60,
+    },
+    dashboards: {
+        Label: 'Dashboards',
+        Icon: 'Sparkle',
+        RoutePath: '/explorer/dashboards',
+        TestID: 'tab-dashboards',
+        Order: 65,
+    },
+    artifacts: {
+        Label: 'Artifacts',
+        Icon: 'FileText',
+        RoutePath: '/artifacts',
+        TestID: 'tab-artifacts',
+        Order: 70,
+    },
+};
+
 /** One rendered tab entry in exact manifest / plugin order consumed by `MobileShellTabBar`. */
 export interface ResolvedShellTabItem {
-    readonly Kind: 'built-in' | 'plugin';
+    readonly Kind: 'built-in' | 'route' | 'plugin';
     readonly Slug: string;
     readonly Label: string;
     readonly Icon: MobileTabIconName;
     readonly TestID: string;
     readonly BuiltInGroupName?: BuiltInTabGroupName;
+    /** Target Expo Router path for schema-valid built-in route tabs (`explorer`, `dashboards`, `artifacts`). */
+    readonly RoutePath?: string;
     readonly PluginContribution?: MobileTabContribution;
 }
 
@@ -78,14 +118,23 @@ export interface ResolvedShellTabPlan {
 }
 
 const BUILT_IN_SET = new Set<string>(DEFAULT_COMPANION_TABS);
+const BUILT_IN_ROUTE_SET = new Set<string>(Object.keys(BUILT_IN_ROUTE_TAB_METADATA));
 
 function isBuiltInTab(slug: string): slug is BuiltInTabKey {
     return BUILT_IN_SET.has(slug);
 }
 
+function isBuiltInRouteTab(slug: string): slug is BuiltInRouteTabKey {
+    return BUILT_IN_ROUTE_SET.has(slug);
+}
+
 /**
- * Resolves which built-in and plugin-contributed tabs are active for the current
- * brand manifest and module registry state, preserving exact manifest ordering.
+ * Resolves which built-in, built-in route (`explorer`, `dashboards`, `artifacts`), and
+ * plugin-contributed tabs are active for the current brand manifest and module registry state,
+ * preserving exact manifest ordering.
+ *
+ * After computing the final `OrderedTabs`, guarantees at least one content tab by falling back
+ * to `'home'` whenever `OrderedTabs` would otherwise be empty or Profile-only (`['you']`).
  */
 export function ResolveShellTabPlan(params: ResolveShellTabPlanParams): ResolvedShellTabPlan {
     const normalizedBrandTabs = (params.BrandTabs && params.BrandTabs.length > 0
@@ -105,17 +154,13 @@ export function ResolveShellTabPlan(params: ResolveShellTabPlanParams): Resolved
             visibleBuiltIn.add(key);
         }
     }
-    // Always guarantee at least Home is visible so a misconfigured manifest cannot produce an empty bar.
-    if (visibleBuiltIn.size === 0 && params.ContributedTabs.length === 0) {
-        visibleBuiltIn.add('home');
-    }
 
     const activePluginTabs: MobileTabContribution[] = [];
     const includedPluginSlugs = new Set<string>();
 
     // 1. Honor plugin tabs explicitly named in `capabilities.tabs` in manifest order.
     for (const slug of normalizedBrandTabs) {
-        if (isBuiltInTab(slug)) continue;
+        if (isBuiltInTab(slug) || isBuiltInRouteTab(slug)) continue;
         const contributed = contributedBySlug.get(slug);
         if (contributed && !includedPluginSlugs.has(slug)) {
             includedPluginSlugs.add(slug);
@@ -156,6 +201,20 @@ export function ResolveShellTabPlan(params: ResolveShellTabPlanParams): Resolved
                 },
             };
         }
+        if (isBuiltInRouteTab(slug)) {
+            const meta = BUILT_IN_ROUTE_TAB_METADATA[slug];
+            return {
+                Order: meta.Order,
+                Item: {
+                    Kind: 'route',
+                    Slug: slug,
+                    Label: meta.Label,
+                    Icon: meta.Icon,
+                    TestID: meta.TestID,
+                    RoutePath: meta.RoutePath,
+                },
+            };
+        }
         if (includedPluginSlugs.has(slug)) {
             const contribution = contributedBySlug.get(slug);
             if (!contribution) return null;
@@ -185,10 +244,6 @@ export function ResolveShellTabPlan(params: ResolveShellTabPlanParams): Resolved
     for (const slug of normalizedBrandTabs) {
         appendExplicitSlug(slug);
     }
-    // Guarantee fallback 'home' appears when manifest omitted every valid tab.
-    if (visibleBuiltIn.has('home') && !seenSlugs.has('home')) {
-        appendExplicitSlug('home');
-    }
 
     // Merge auto-activated plugin tabs (e.g. `BizAppsEvents` with schema-valid `tabs: ['home', 'you']`)
     // by `Order` relative to built-in tab default orders so plugin tabs position naturally before `you`.
@@ -206,6 +261,20 @@ export function ResolveShellTabPlan(params: ResolveShellTabPlanParams): Resolved
             orderedEntries.push(entry);
         } else {
             orderedEntries.splice(insertIndex, 0, entry);
+        }
+    }
+
+    // Apply Home fallback AFTER computing the final OrderedTabs whenever the tab bar would
+    // otherwise be empty or contain no content tab (e.g. Profile-only `['you']` with no plugins).
+    const hasContentTab = orderedEntries.some((entry) => entry.Item.Slug !== 'you');
+    if (orderedEntries.length === 0 || !hasContentTab) {
+        visibleBuiltIn.add('home');
+        if (!seenSlugs.has('home')) {
+            const homeEntry = buildItemForSlug('home');
+            if (homeEntry) {
+                seenSlugs.add('home');
+                orderedEntries.unshift(homeEntry);
+            }
         }
     }
 
@@ -241,6 +310,9 @@ export function ResolveTabRoutePath(item: ResolvedShellTabItem): string {
     if (item.Kind === 'built-in' && isBuiltInTab(item.Slug)) {
         return BUILT_IN_SLUG_TO_ROUTE_PATH[item.Slug];
     }
+    if (item.Kind === 'route' && item.RoutePath) {
+        return item.RoutePath;
+    }
     if (item.Slug === 'inbox') {
         return '/inbox';
     }
@@ -271,6 +343,9 @@ export function ResolveInitialTabGroupName(plan: ResolvedShellTabPlan): string {
     }
     if (first.Kind === 'built-in' && first.BuiltInGroupName) {
         return first.BuiltInGroupName;
+    }
+    if (first.Kind === 'route') {
+        return '(home)';
     }
     if (first.Slug === 'inbox') {
         return '(inbox)';
@@ -334,6 +409,26 @@ export function ResolveActiveTabSlug(params: {
 
     if (pathname === '/inbox' || pathname.startsWith('/inbox/')) {
         return allowedSlugs.has('inbox') ? 'inbox' : null;
+    }
+
+    if (
+        (pathname === '/explorer/dashboards' || pathname.startsWith('/explorer/dashboard/')) &&
+        allowedSlugs.has('dashboards')
+    ) {
+        return 'dashboards';
+    }
+
+    if ((pathname === '/explorer' || pathname.startsWith('/explorer/')) && allowedSlugs.has('explorer')) {
+        return 'explorer';
+    }
+
+    if (
+        (pathname === '/artifacts' ||
+            pathname.startsWith('/artifacts/') ||
+            pathname.startsWith('/artifact/')) &&
+        allowedSlugs.has('artifacts')
+    ) {
+        return 'artifacts';
     }
 
     if (params.FocusedRouteName) {

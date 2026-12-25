@@ -25,6 +25,32 @@ import { AssertMsalConfigured, DEFAULT_MSAL_SCOPES, Env } from '@/config/env';
 /** expo-secure-store key holding the persisted MSAL token bundle (JSON). */
 const STORE_KEY = 'mj-msal-tokens';
 
+/** OIDC scopes mandatory on native mobile so both `idToken` and rotating refresh tokens are issued. */
+const MANDATORY_NATIVE_MSAL_SCOPES: readonly string[] = ['openid', 'profile', 'offline_access'];
+
+/** Monotonic session generation incremented on sign-out/clear and new login so stale refreshes never re-persist. */
+let msalSessionGeneration = 0;
+
+/**
+ * Unions requested MSAL/Entra scopes (from `GET /auth/providers` or `Env.msalScopes`) with
+ * mandatory native mobile scopes (`openid`, `profile`, `offline_access`), de-duplicated
+ * while preserving caller order and casing.
+ */
+export function MergeMandatoryMsalScopes(scopes?: readonly string[]): string[] {
+    const base = scopes && scopes.length > 0 ? scopes : DEFAULT_MSAL_SCOPES;
+    const merged: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of [...base, ...MANDATORY_NATIVE_MSAL_SCOPES]) {
+        const trimmed = raw.trim();
+        if (!trimmed) continue;
+        const key = trimmed.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        merged.push(trimmed);
+    }
+    return merged;
+}
+
 /** Runtime MSAL/Entra provider configuration (from `GET /auth/providers` or `Env`). */
 export interface MsalProviderConfig {
     readonly Authority: string;
@@ -64,14 +90,14 @@ function resolveEffectiveMsalConfig(override?: Partial<MsalProviderConfig>): Msa
         if (!authority || !clientId) {
             throw new Error('Discovered Microsoft provider is missing required authority/issuer or clientId.');
         }
-        const scopes = override.Scopes && override.Scopes.length > 0 ? [...override.Scopes] : [...DEFAULT_MSAL_SCOPES];
+        const scopes = MergeMandatoryMsalScopes(override.Scopes);
         return { Authority: authority, ClientId: clientId, Scopes: scopes };
     }
     AssertMsalConfigured();
     return {
         Authority: normalizeMsalAuthority(Env.msalAuthority),
         ClientId: Env.msalClientId,
-        Scopes: [...Env.msalScopes],
+        Scopes: MergeMandatoryMsalScopes(Env.msalScopes),
     };
 }
 
@@ -196,9 +222,10 @@ export async function ExchangeCodeForTokens(
     const tokens = bundleFromResponse(resp, {
         Authority: resolved.Authority,
         ClientId: resolved.ClientId,
-        Scopes: resolved.Scopes ?? DEFAULT_MSAL_SCOPES,
+        Scopes: resolved.Scopes ?? MergeMandatoryMsalScopes(DEFAULT_MSAL_SCOPES),
         ServerUrl: serverUrl,
     });
+    msalSessionGeneration += 1;
     await PersistTokens(tokens);
     return tokens;
 }
@@ -266,6 +293,7 @@ export async function loadStoredTokens(): Promise<MJAuthTokens | null> {
 
 /** Delete the persisted token bundle from secure-store (best-effort; swallows errors). */
 export async function ClearStoredTokens(): Promise<void> {
+    msalSessionGeneration += 1;
     await SecureStore.deleteItemAsync(STORE_KEY).catch(() => undefined);
 }
 
@@ -291,7 +319,11 @@ export function DoesMsalTokenMatchServer(
  * authority/clientId/scopes (or `Env` fallback), preserving its server binding.
  */
 export async function RefreshTokens(): Promise<MJAuthTokens> {
+    const refreshGen = msalSessionGeneration;
     const current = await LoadStoredTokens();
+    if (refreshGen !== msalSessionGeneration) {
+        throw new Error('Microsoft session was cleared during token refresh.');
+    }
     if (!current?.refreshToken) {
         throw new Error('No refresh token stored — user must re-authenticate.');
     }
@@ -304,18 +336,22 @@ export async function RefreshTokens(): Promise<MJAuthTokens> {
               })
             : resolveEffectiveMsalConfig();
 
+    const mergedScopes = resolved.Scopes ?? MergeMandatoryMsalScopes(DEFAULT_MSAL_SCOPES);
     const resp = await refreshAsync(
         {
             clientId: resolved.ClientId,
             refreshToken: current.refreshToken,
-            scopes: [...(resolved.Scopes ?? DEFAULT_MSAL_SCOPES)],
+            scopes: [...mergedScopes],
         },
         GetDiscovery(resolved.Authority),
     );
+    if (refreshGen !== msalSessionGeneration) {
+        throw new Error('Microsoft session was cleared during token refresh.');
+    }
     const tokens = bundleFromResponse(resp, {
         Authority: resolved.Authority,
         ClientId: resolved.ClientId,
-        Scopes: resolved.Scopes ?? DEFAULT_MSAL_SCOPES,
+        Scopes: mergedScopes,
         ServerUrl: current.serverUrl,
     });
     if (!tokens.refreshToken && current.refreshToken) {

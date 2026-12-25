@@ -789,6 +789,115 @@ describe('Mobile Home KPI pulse strip, 1-Tap Approvals persistence, Module Gatin
         expect(mapped.SupportsOneTap).toBe(true);
     });
 
+    it('preserves an approved/rejected item when an overlapping deferred Refresh() resolves with stale Requested status (Cycle 2 F-4)', async () => {
+        const store = MobileApprovalsStore.Instance;
+        store.Reset();
+
+        const user = { ID: 'user-1', Type: 'User' } as UserInfo;
+        store.SetSnapshotForTesting({
+            Available: true,
+            Loaded: true,
+            Items: [
+                {
+                    ID: 'req-race-1',
+                    Title: 'Approve Summit Catering Deposit',
+                    Requester: 'Finance Agent',
+                    Summary: '$1,500 catering hold',
+                    RequestType: 'Approval',
+                    SupportsOneTap: true,
+                    EntityName: MJ_APPROVALS_ENTITY_NAME,
+                    Status: 'pending',
+                },
+            ],
+        });
+
+        let resolveDeferredRunView!: (value: { Success: boolean; Results: unknown[] }) => void;
+        const staleRefreshProvider = {
+            CurrentUser: user,
+            EntityByName: vi.fn((name: string) =>
+                name === MJ_APPROVALS_ENTITY_NAME ? { Name: name } : undefined,
+            ),
+            RunView: vi.fn(
+                () =>
+                    new Promise<{ Success: boolean; Results: unknown[] }>((resolve) => {
+                        resolveDeferredRunView = resolve;
+                    }),
+            ),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        // 1. Foreground refresh starts (reads DB before the user's decision commits)
+        const refreshPromise = store.Refresh(staleRefreshProvider, user);
+
+        // 2. Before Refresh() resolves, user taps Approve and it succeeds
+        const decided = await store.SubmitDecision('req-race-1', 'approved', async () => undefined);
+        expect(decided).toBe(true);
+        expect(store.GetSnapshot().Items[0]?.Status).toBe('approved');
+        expect(store.GetPendingCount()).toBe(0);
+
+        // 3. Now the stale Refresh() resolves with req-race-1 still 'Requested' plus a new item req-race-2
+        resolveDeferredRunView({
+            Success: true,
+            Results: [
+                {
+                    ID: 'req-race-1',
+                    Agent: 'Finance Agent',
+                    Request: 'Approve Summit Catering Deposit',
+                    Status: 'Requested',
+                    RequestType: 'Approval',
+                    RequestForUserID: 'user-1',
+                    ExpiresAt: null,
+                    ResponseSchema: null,
+                },
+                {
+                    ID: 'req-race-2',
+                    Agent: 'Ops Agent',
+                    Request: 'Approve Venue Badge Printer',
+                    Status: 'Requested',
+                    RequestType: 'Approval',
+                    RequestForUserID: 'user-1',
+                    ExpiresAt: null,
+                    ResponseSchema: null,
+                },
+            ],
+        });
+        await refreshPromise;
+
+        // req-race-1 MUST stay 'approved' (never reverted to 'pending' with live buttons!) while req-race-2 loads
+        const snap = store.GetSnapshot();
+        expect(snap.Loading).toBe(false);
+        expect(snap.Items.find((i) => i.ID === 'req-race-1')?.Status).toBe('approved');
+        expect(snap.Items.find((i) => i.ID === 'req-race-1')?.FeedbackMessage).toBe('Approved');
+        expect(snap.Items.find((i) => i.ID === 'req-race-2')?.Status).toBe('pending');
+        expect(store.GetPendingCount()).toBe(1);
+
+        // 4. Subsequent refresh after DB commit stops returning req-race-1 -> prunes cleanly
+        const cleanProvider = {
+            CurrentUser: user,
+            EntityByName: vi.fn((name: string) =>
+                name === MJ_APPROVALS_ENTITY_NAME ? { Name: name } : undefined,
+            ),
+            RunView: vi.fn(async () => ({
+                Success: true,
+                Results: [
+                    {
+                        ID: 'req-race-2',
+                        Agent: 'Ops Agent',
+                        Request: 'Approve Venue Badge Printer',
+                        Status: 'Requested',
+                        RequestType: 'Approval',
+                        RequestForUserID: 'user-1',
+                        ExpiresAt: null,
+                        ResponseSchema: null,
+                    },
+                ],
+            })),
+        } as unknown as IMetadataProvider & IRunViewProvider;
+
+        await store.Refresh(cleanProvider, user);
+        expect(store.GetSnapshot().Items.map((i) => i.ID)).toEqual(['req-race-2']);
+        expect(store.GetPendingCount()).toBe(1);
+    });
+
     it('excludes Information, expired, and unauthorized unassigned rows, routes Choice/Custom/ResponseSchema to detail, and re-validates on SubmitApprovalDecisionToMJ (F-1)', async () => {
         const nowMs = Date.parse('2026-12-25T10:00:00.000Z');
         const regularUser = { ID: 'user-1', Type: 'User' } as UserInfo;

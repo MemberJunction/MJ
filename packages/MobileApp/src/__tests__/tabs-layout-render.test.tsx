@@ -621,4 +621,73 @@ describe('app/(tabs)/_layout.tsx + MobileShellTabBar render tests (F-1)', () => 
         (reviewBtn[0]!.props.onPress as () => void)();
         expect(navigated).toEqual(['/explorer/record/req-choice-2?entity=MJ%3A%20AI%20Agent%20Requests']);
     });
+
+    it('renders Explorer, Dashboards, and Artifacts schema-valid tabs in MobileShellTabBar, routes taps, and highlights active sub-routes (Cycle 2 F-3)', () => {
+        brandState.rawMjBrand = {
+            slug: 'analytics-brand',
+            displayName: 'Analytics Brand',
+            capabilities: {
+                tabs: ['home', 'explorer', 'dashboards', 'artifacts', 'you'],
+            },
+        };
+
+        const { tabButtons } = renderTabsLayoutAndTabBar();
+        expect(tabButtons.map((b) => ({ TestID: b.props.testID, Label: collectText(b) }))).toEqual([
+            { TestID: 'tab-home', Label: 'Home' },
+            { TestID: 'tab-explorer', Label: 'Explorer' },
+            { TestID: 'tab-dashboards', Label: 'Dashboards' },
+            { TestID: 'tab-artifacts', Label: 'Artifacts' },
+            { TestID: 'tab-you', Label: 'You' },
+        ]);
+
+        // Tapping each route tab navigates to its exact route path
+        (tabButtons.find((b) => b.props.testID === 'tab-explorer')!.props.onPress as () => void)();
+        expect(routerMocks.navigate).toHaveBeenCalledWith('/explorer');
+        (tabButtons.find((b) => b.props.testID === 'tab-dashboards')!.props.onPress as () => void)();
+        expect(routerMocks.navigate).toHaveBeenCalledWith('/explorer/dashboards');
+        (tabButtons.find((b) => b.props.testID === 'tab-artifacts')!.props.onPress as () => void)();
+        expect(routerMocks.navigate).toHaveBeenCalledWith('/artifacts');
+
+        // Active tab slug distinguishes /explorer/dashboards, /explorer, /artifacts, and / inside (home)
+        const plan = ResolveShellTabPlan({
+            BrandTabs: ['home', 'explorer', 'dashboards', 'artifacts', 'you'],
+            EnabledModules: null,
+            ContributedTabs: [],
+        });
+        expect(
+            ResolveActiveTabSlug({
+                FocusedRouteName: '(home)',
+                Pathname: '/explorer/dashboards',
+                OrderedTabs: plan.OrderedTabs,
+            }),
+        ).toBe('dashboards');
+        expect(
+            ResolveActiveTabSlug({
+                FocusedRouteName: '(home)',
+                Pathname: '/explorer/entities',
+                OrderedTabs: plan.OrderedTabs,
+            }),
+        ).toBe('explorer');
+        expect(
+            ResolveActiveTabSlug({
+                FocusedRouteName: '(home)',
+                Pathname: '/artifacts',
+                OrderedTabs: plan.OrderedTabs,
+            }),
+        ).toBe('artifacts');
+        expect(
+            ResolveActiveTabSlug({
+                FocusedRouteName: '(home)',
+                Pathname: '/artifact/art-123',
+                OrderedTabs: plan.OrderedTabs,
+            }),
+        ).toBe('artifacts');
+        expect(
+            ResolveActiveTabSlug({
+                FocusedRouteName: '(home)',
+                Pathname: '/',
+                OrderedTabs: plan.OrderedTabs,
+            }),
+        ).toBe('home');
+    });
 });

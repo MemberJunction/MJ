@@ -347,3 +347,41 @@ async function loadAgentNames(rv: RunView, user: UserInfo | undefined): Promise<
     }
     return out;
 }
+
+/** Narrow row projection for the top-level `/artifacts` tab list. */
+export interface RecentArtifactRow {
+    readonly ID: string;
+    readonly Name: string;
+    readonly Description: string | null;
+    readonly ArtifactType: string | null;
+    readonly __mj_UpdatedAt?: Date | string | null;
+}
+
+const DEFAULT_RECENT_ARTIFACTS_MAX_ROWS = 50; // Bounds compact mobile artifacts tab list fetch size
+
+/**
+ * Loads recent conversation artifacts across the user's workspace for the top-level
+ * `/artifacts` tab surface (`capabilities.tabs: ['artifacts']`).
+ */
+export async function LoadRecentArtifacts(
+    maxRows: number = DEFAULT_RECENT_ARTIFACTS_MAX_ROWS,
+    contextUser?: UserInfo,
+): Promise<RecentArtifactRow[]> {
+    const md = new Metadata(); // global-provider-ok: single-provider mobile client (one MJAPI connection via useMJ())
+    const currentUser = contextUser ?? md.CurrentUser;
+    const rv = new RunView();
+    const result = await rv.RunView<RecentArtifactRow>(
+        {
+            EntityName: 'MJ: Conversation Artifacts',
+            Fields: ['ID', 'Name', 'Description', 'ArtifactType', '__mj_UpdatedAt'],
+            OrderBy: '__mj_UpdatedAt DESC',
+            MaxRows: maxRows,
+            ResultType: 'simple',
+        },
+        currentUser,
+    );
+    if (!result.Success) {
+        throw new Error(result.ErrorMessage || 'Could not load artifacts.');
+    }
+    return result.Results ?? [];
+}

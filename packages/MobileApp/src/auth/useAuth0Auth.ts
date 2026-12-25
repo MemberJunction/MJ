@@ -5,6 +5,7 @@ import {
     ExchangeAuth0Code,
     GetAuth0Discovery,
     GetAuth0RedirectUri,
+    MergeMandatoryAuth0Scopes,
     SignInWithAuth0Provider,
     type Auth0ProviderConfig,
     type Auth0Tokens,
@@ -20,7 +21,7 @@ export function UseAuth0Auth() {
     const [request, , promptAsync] = useAuthRequest(
         {
             clientId: Env.auth0ClientId,
-            scopes: [...Env.auth0Scopes],
+            scopes: MergeMandatoryAuth0Scopes(Env.auth0Scopes),
             redirectUri: GetAuth0RedirectUri(),
             responseType: ResponseType.Code,
             usePKCE: true,

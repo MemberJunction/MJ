@@ -47,7 +47,11 @@ import {
     BuildExpoRouterPathStringForPluginMatch,
     RedirectPluginNativeIntentPath,
 } from '@/navigation/plugin-deep-link-matcher';
-import { ResolveShellTabPlan } from '@/navigation/tab-resolver';
+import {
+    ResolveInitialTabRoute,
+    ResolveShellTabPlan,
+    ResolveTabRoutePath,
+} from '@/navigation/tab-resolver';
 
 const sessionReadyCalls: MobilePluginSessionContext[] = [];
 
@@ -246,6 +250,77 @@ describe('BaseMobileModulePlugin & MobileModulePluginRegistry', () => {
             ],
         });
         expect(midOrderPlan.ActiveTabSlugs).toEqual(['home', 'chats', 'mid-tab', 'apps', 'you']);
+    });
+
+    it('maps schema-valid dashboards, explorer, and artifacts tabs cleanly and applies Home fallback after computing final OrderedTabs (Cycle 2 F-3)', () => {
+        const registry = MobileModulePluginRegistry.Instance;
+        const defaultContributed = registry.GetContributedTabs(); // includes default MJInbox contribution
+
+        // 1. ['dashboards', 'explorer'] with default Inbox contribution -> maps to /explorer/dashboards & /explorer (never empty!)
+        const dashboardsExplorerPlan = ResolveShellTabPlan({
+            BrandTabs: ['dashboards', 'explorer'],
+            EnabledModules: null,
+            ContributedTabs: defaultContributed,
+        });
+        expect(dashboardsExplorerPlan.ActiveTabSlugs).toEqual(['dashboards', 'explorer']);
+        expect(dashboardsExplorerPlan.OrderedTabs.map(ResolveTabRoutePath)).toEqual([
+            '/explorer/dashboards',
+            '/explorer',
+        ]);
+        expect(ResolveInitialTabRoute(dashboardsExplorerPlan)).toBe('/explorer/dashboards');
+
+        // 2. ['explorer', 'you'] with default Inbox contribution -> initial route is /explorer (NOT /profile!)
+        const explorerYouPlan = ResolveShellTabPlan({
+            BrandTabs: ['explorer', 'you'],
+            EnabledModules: null,
+            ContributedTabs: defaultContributed,
+        });
+        expect(explorerYouPlan.ActiveTabSlugs).toEqual(['explorer', 'you']);
+        expect(explorerYouPlan.OrderedTabs.map(ResolveTabRoutePath)).toEqual([
+            '/explorer',
+            '/profile',
+        ]);
+        expect(ResolveInitialTabRoute(explorerYouPlan)).toBe('/explorer');
+
+        // 3. ['home', 'explorer', 'dashboards', 'artifacts', 'you'] -> preserves all 5 schema-valid tabs in order
+        const fullSchemaPlan = ResolveShellTabPlan({
+            BrandTabs: ['home', 'explorer', 'dashboards', 'artifacts', 'you'],
+            EnabledModules: null,
+            ContributedTabs: defaultContributed,
+        });
+        expect(fullSchemaPlan.ActiveTabSlugs).toEqual([
+            'home',
+            'explorer',
+            'dashboards',
+            'artifacts',
+            'you',
+        ]);
+        expect(fullSchemaPlan.OrderedTabs.map(ResolveTabRoutePath)).toEqual([
+            '/',
+            '/explorer',
+            '/explorer/dashboards',
+            '/artifacts',
+            '/profile',
+        ]);
+
+        // 4. Profile-only ['you'] with default Inbox contribution (no content tab) -> Home fallback prepends 'home'
+        const profileOnlyPlan = ResolveShellTabPlan({
+            BrandTabs: ['you'],
+            EnabledModules: null,
+            ContributedTabs: defaultContributed,
+        });
+        expect(profileOnlyPlan.ActiveTabSlugs).toEqual(['home', 'you']);
+        expect(profileOnlyPlan.VisibleBuiltInTabs.has('home')).toBe(true);
+        expect(ResolveInitialTabRoute(profileOnlyPlan)).toBe('/');
+
+        // 5. Completely unrecognized tabs with default Inbox contribution -> Home fallback produces ['home'] (never empty!)
+        const unknownTabsPlan = ResolveShellTabPlan({
+            BrandTabs: ['nonexistent-tab'],
+            EnabledModules: null,
+            ContributedTabs: defaultContributed,
+        });
+        expect(unknownTabsPlan.ActiveTabSlugs).toEqual(['home']);
+        expect(ResolveInitialTabRoute(unknownTabsPlan)).toBe('/');
     });
 
     it('matches deep links for inbox/:threadKey, approval/:id (real MJ: AI Agent Requests entity), and BizAppsEvents routes while rejecting traversal and unsafe schemes', () => {

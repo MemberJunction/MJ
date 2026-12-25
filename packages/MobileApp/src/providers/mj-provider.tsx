@@ -18,6 +18,7 @@ import {
 } from '@/auth/dev-token-store';
 import { ReadExpoStampedMobileBrandConfig } from '@/brand/expo-brand-config';
 import {
+    AreSameMobileServerEndpoints,
     BuildMobileApiBaseUrl,
     MobileRuntimeBrandCoordinator,
     type MobileClientVersionPolicy,
@@ -319,6 +320,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                 );
             }
             if (isExplicitSwitch) {
+                bootGenerationRef.current += 1;
                 SavePersistedTier1ServerOverride(
                     next.ActiveServerUrl,
                     stampedBrand.AllowServerSwitching,
@@ -357,22 +359,39 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
      * @param token The bearer idToken to authenticate the GraphQL client.
      * @param method Which auth source produced `token` (drives token refresh).
      */
-    const bootWith = useCallback(async (token: string, method: AuthMethod) => {
+    const bootWith = useCallback(async (token: string, method: AuthMethod, expectedServerUrl?: string) => {
+        const activeEndpoints = brandCoordinatorRef.current?.GetActiveGraphqlEndpoints() ?? {
+            GraphqlUrl: Env.graphqlUrl,
+            GraphqlWsUrl: Env.graphqlWsUrl,
+        };
+        if (expectedServerUrl && !AreSameMobileServerEndpoints(expectedServerUrl, activeEndpoints.GraphqlUrl)) {
+            console.warn(
+                `[MJProvider] Refusing bootWith: token server (${expectedServerUrl}) does not match active server (${activeEndpoints.GraphqlUrl}).`,
+            );
+            return;
+        }
         const bootGen = ++bootGenerationRef.current;
+        const isCurrentBoot = (): boolean => {
+            if (!mountedRef.current || bootGenerationRef.current !== bootGen) {
+                return false;
+            }
+            const currentUrl =
+                brandCoordinatorRef.current?.GetActiveGraphqlEndpoints().GraphqlUrl ?? Env.graphqlUrl;
+            return AreSameMobileServerEndpoints(currentUrl, activeEndpoints.GraphqlUrl);
+        };
         console.log(`[MJProvider] bootWith method=${method} tokenLen=${token.length}`);
         setStatus('loading');
         setError(null);
         let setupTimeoutId: ReturnType<typeof setTimeout> | null = null;
         try {
-            const activeEndpoints = brandCoordinatorRef.current?.GetActiveGraphqlEndpoints() ?? {
-                GraphqlUrl: Env.graphqlUrl,
-                GraphqlWsUrl: Env.graphqlWsUrl,
-            };
             const config = new GraphQLProviderConfigData(
                 token,
                 activeEndpoints.GraphqlUrl,
                 activeEndpoints.GraphqlWsUrl,
                 async () => {
+                    if (!isCurrentBoot()) {
+                        return '';
+                    }
                     if (method === 'auth0') {
                         try { return await GetValidAuth0IdToken(); }
                         catch { return ''; }
@@ -391,7 +410,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             if (!LocalCacheManager.Instance.IsInitialized) {
                 await LocalCacheManager.Instance.Initialize(mmkvStorage);
             }
-            if (!mountedRef.current || bootGenerationRef.current !== bootGen) {
+            if (!isCurrentBoot()) {
                 return;
             }
             const mobileProvider = getMobileGraphQLProvider();
@@ -407,7 +426,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
                     );
                 }),
             ]);
-            if (!mountedRef.current || bootGenerationRef.current !== bootGen) {
+            if (!isCurrentBoot()) {
                 return;
             }
             // Detect silent account switches (e.g., refresh token expired and a different user
@@ -416,12 +435,15 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
             const currentUser = mobileProvider.CurrentUser;
             if (previousOwnerId && currentUser?.ID && !UUIDsEqual(previousOwnerId, currentUser.ID)) {
                 await clearUserSessionState(false);
-                if (!mountedRef.current || bootGenerationRef.current !== bootGen) {
+                if (!isCurrentBoot()) {
                     return;
                 }
             }
 
             const activeAuthTokenGetter = async (): Promise<string | null> => {
+                if (!isCurrentBoot()) {
+                    return null;
+                }
                 if (method === 'auth0') {
                     try {
                         return (await GetValidAuth0IdToken()) || null;
@@ -489,7 +511,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
      */
     const bootWithAuth0Tokens = useCallback(async (tokens: Auth0Tokens) => {
         if (!tokens.idToken) throw new Error('Auth0 response did not include an idToken.');
-        await bootWith(tokens.idToken, 'auth0');
+        await bootWith(tokens.idToken, 'auth0', tokens.serverUrl);
     }, [bootWith]);
 
     /**
@@ -500,14 +522,16 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
      */
     const bootWithMsalTokens = useCallback(async (tokens: MJAuthTokens) => {
         if (!tokens.idToken) throw new Error('MSAL response did not include an idToken.');
-        await bootWith(tokens.idToken, 'msal');
+        await bootWith(tokens.idToken, 'msal', tokens.serverUrl);
     }, [bootWith]);
 
     /** Boot the GraphQL client from a registered Apple Sign In or generic OIDC handler token. */
     const bootWithExternalToken = useCallback(async (token: string) => {
         const clean = token.trim();
         if (!clean) throw new Error('External sign-in provider did not return a token.');
-        await bootWith(clean, 'dev-token');
+        const activeGraphqlUrl =
+            brandCoordinatorRef.current?.GetActiveGraphqlEndpoints().GraphqlUrl ?? Env.graphqlUrl;
+        await bootWith(clean, 'dev-token', activeGraphqlUrl);
     }, [bootWith]);
 
     // One-time boot on mount: restore a session via the priority chain
@@ -516,93 +540,120 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
     // so bearer tokens are never sent to the wrong server after a Tier 1 switch or relaunch.
     useEffect(() => {
         let cancelled = false;
+        const bootEffectGen = bootGenerationRef.current;
+        const targetGraphqlUrl =
+            brandCoordinatorRef.current?.GetActiveGraphqlEndpoints().GraphqlUrl ?? Env.graphqlUrl;
+
+        const isBootStillValid = (): boolean => {
+            if (cancelled || !mountedRef.current) return false;
+            if (bootGenerationRef.current !== bootEffectGen) return false;
+            const currentGraphqlUrl =
+                brandCoordinatorRef.current?.GetActiveGraphqlEndpoints().GraphqlUrl ?? Env.graphqlUrl;
+            return AreSameMobileServerEndpoints(currentGraphqlUrl, targetGraphqlUrl);
+        };
+
         (async () => {
             try {
                 console.log('[MJProvider] boot start');
                 void refreshRuntimeBrandAndPolicy();
 
-                const activeGraphqlUrl =
-                    brandCoordinatorRef.current?.GetActiveGraphqlEndpoints().GraphqlUrl ?? Env.graphqlUrl;
-
                 // 0. Dev-mode seeding (no-op in committed code)
-                if (Env.devAuthToken && Env.devAuth0RefreshToken && !(await LoadAuth0Tokens())) {
-                    console.log('[MJProvider] seeding Auth0 secure-store from env (dev)');
-                    try {
-                        await PersistAuth0Tokens({
-                            idToken: Env.devAuthToken,
-                            accessToken: Env.devAuth0AccessToken,
-                            refreshToken: Env.devAuth0RefreshToken,
-                            expiresAt: Env.devAuth0ExpiresAtMs,
-                            serverUrl: BuildMobileApiBaseUrl(activeGraphqlUrl),
-                        });
-                    } catch (e) {
-                        console.warn('[MJProvider] Dev Auth0 secure-store seeding skipped (Keychain unavailable):', e);
+                if (Env.devAuthToken && Env.devAuth0RefreshToken) {
+                    const existingAuth0 = await LoadAuth0Tokens();
+                    if (!isBootStillValid()) return;
+                    if (!existingAuth0) {
+                        console.log('[MJProvider] seeding Auth0 secure-store from env (dev)');
+                        try {
+                            await PersistAuth0Tokens({
+                                idToken: Env.devAuthToken,
+                                accessToken: Env.devAuth0AccessToken,
+                                refreshToken: Env.devAuth0RefreshToken,
+                                expiresAt: Env.devAuth0ExpiresAtMs,
+                                serverUrl: BuildMobileApiBaseUrl(targetGraphqlUrl),
+                            });
+                        } catch (e) {
+                            console.warn('[MJProvider] Dev Auth0 secure-store seeding skipped (Keychain unavailable):', e);
+                        }
+                        if (!isBootStillValid()) return;
                     }
                 }
 
                 // 1. Try Auth0 stored tokens (bound to active server URL)
                 const auth0Tokens = await LoadAuth0Tokens();
-                if (auth0Tokens && DoesAuth0TokenMatchServer(auth0Tokens, activeGraphqlUrl)) {
+                if (!isBootStillValid()) return;
+                if (auth0Tokens && DoesAuth0TokenMatchServer(auth0Tokens, targetGraphqlUrl)) {
+                    const boundServer = auth0Tokens.serverUrl ?? targetGraphqlUrl;
                     if (!IsAuth0Expired(auth0Tokens)) {
                         console.log('[MJProvider] using stored Auth0 token');
-                        if (!cancelled) await bootWith(auth0Tokens.idToken, 'auth0');
+                        if (isBootStillValid()) await bootWith(auth0Tokens.idToken, 'auth0', boundServer);
                         return;
                     }
                     console.log('[MJProvider] Auth0 token expired, attempting refresh');
                     try {
                         const refreshed = await GetValidAuth0IdToken();
-                        if (refreshed && !cancelled) {
-                            await bootWith(refreshed, 'auth0');
+                        if (!isBootStillValid()) return;
+                        if (refreshed) {
+                            await bootWith(refreshed, 'auth0', boundServer);
                             return;
                         }
                     } catch (e) {
+                        if (!isBootStillValid()) return;
                         console.warn('[MJProvider] Auth0 refresh failed, clearing:', e);
                         await ClearAuth0Tokens();
+                        if (!isBootStillValid()) return;
                     }
                 }
 
                 // 2. Try MSAL stored tokens (bound to active server URL)
                 const msalTokens = await loadMsalTokens();
-                if (msalTokens && DoesMsalTokenMatchServer(msalTokens, activeGraphqlUrl)) {
+                if (!isBootStillValid()) return;
+                if (msalTokens && DoesMsalTokenMatchServer(msalTokens, targetGraphqlUrl)) {
+                    const boundServer = msalTokens.serverUrl ?? targetGraphqlUrl;
                     if (!isMsalExpired(msalTokens)) {
                         console.log('[MJProvider] using stored MSAL token');
-                        if (!cancelled) await bootWith(msalTokens.idToken, 'msal');
+                        if (isBootStillValid()) await bootWith(msalTokens.idToken, 'msal', boundServer);
                         return;
                     }
                     console.log('[MJProvider] MSAL token expired, attempting refresh');
                     try {
                         const refreshed = await getValidMsalIdToken();
-                        if (refreshed && !cancelled) {
-                            await bootWith(refreshed, 'msal');
+                        if (!isBootStillValid()) return;
+                        if (refreshed) {
+                            await bootWith(refreshed, 'msal', boundServer);
                             return;
                         }
                     } catch (e) {
+                        if (!isBootStillValid()) return;
                         console.warn('[MJProvider] MSAL refresh failed, clearing:', e);
                         await clearMsalTokens();
+                        if (!isBootStillValid()) return;
                     }
                 }
 
                 // 3. Try stored dev token (bound to active server URL)
                 const rawStoredDev = await SecureStore.getItemAsync(DEV_TOKEN_KEY).catch(() => null);
+                if (!isBootStillValid()) return;
                 const parsedDev = ParseStoredDevToken(rawStoredDev);
-                if (parsedDev && DoesDevTokenMatchServer(parsedDev, activeGraphqlUrl)) {
+                if (parsedDev && DoesDevTokenMatchServer(parsedDev, targetGraphqlUrl)) {
                     console.log('[MJProvider] using stored dev token');
-                    if (!cancelled) await bootWith(parsedDev.Token, 'dev-token');
+                    if (isBootStillValid()) {
+                        await bootWith(parsedDev.Token, 'dev-token', parsedDev.ServerUrl ?? targetGraphqlUrl);
+                    }
                     return;
                 }
 
                 // 4. Compile-time env token (rare)
                 if (Env.devAuthToken) {
                     console.log('[MJProvider] using env devAuthToken');
-                    if (!cancelled) await bootWith(Env.devAuthToken, 'dev-token');
+                    if (isBootStillValid()) await bootWith(Env.devAuthToken, 'dev-token', targetGraphqlUrl);
                     return;
                 }
 
                 // 5. Not authenticated — login screen takes over
                 console.log('[MJProvider] no token found, going to no-token');
-                if (!cancelled) setStatus('no-token');
+                if (isBootStillValid()) setStatus('no-token');
             } catch (e) {
-                if (cancelled) return;
+                if (!isBootStillValid()) return;
                 console.warn('[MJProvider] boot threw:', e);
                 setError(e instanceof Error ? e : new Error(String(e)));
                 setStatus('error');
@@ -626,7 +677,7 @@ export function MJProviderRoot({ children }: { children: ReactNode }) {
         } catch (e) {
             console.warn('[MJProvider] SecureStore unavailable for dev token; using in-memory session only:', e);
         }
-        await bootWith(token, 'dev-token');
+        await bootWith(token, 'dev-token', activeGraphqlUrl);
     }, [bootWith]);
 
     /**

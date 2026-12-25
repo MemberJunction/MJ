@@ -5,6 +5,7 @@ import {
     ExchangeCodeForTokens,
     GetDiscovery,
     GetRedirectUri,
+    MergeMandatoryMsalScopes,
     SignInWithMsalProvider,
     type MJAuthTokens,
     type MsalProviderConfig,
@@ -20,7 +21,7 @@ export function UseMsalAuth() {
     const [request, , promptAsync] = useAuthRequest(
         {
             clientId: Env.msalClientId,
-            scopes: [...Env.msalScopes],
+            scopes: MergeMandatoryMsalScopes(Env.msalScopes),
             redirectUri: GetRedirectUri(),
             responseType: ResponseType.Code,
             usePKCE: true,

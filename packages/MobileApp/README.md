@@ -187,6 +187,15 @@ Three auth paths are tried in priority order at boot ([`src/providers/mj-provide
 
 If an identity provider's `EXPO_PUBLIC_*` variables are not set, the login screen disables that provider cleanly and `AssertAuth0Configured()` / `AssertMsalConfigured()` throw actionable setup errors rather than issuing malformed OAuth requests.
 
+#### Catalog vs. `EXPO_PUBLIC_*` Precedence
+
+When MJAPI serves a non-empty `GET /auth/providers` catalog, `ResolveLoginAuthOptions` applies the following precedence:
+
+1. **Same tenant as build-time native config:** when a catalog Auth0 or MSAL row targets the same tenant (`domain` or Entra authority) as `EXPO_PUBLIC_AUTH0_DOMAIN` / `EXPO_PUBLIC_MSAL_TENANT_ID`, mobile prefers the build-time native `clientId` so sign-in uses the Native OAuth client with `memberjunction://auth` registered rather than Explorer's web SPA client.
+2. **Incomplete catalog row on the default workspace:** when a catalog row omits its tenant or `clientId` on the default workspace (with no conflicting tenant), mobile falls back to the complete `EXPO_PUBLIC_*` configuration.
+3. **Different tenant:** build-time `EXPO_PUBLIC_*` client IDs are never applied to a different tenant; discovered third-party workspaces always use their own catalog `clientId` and tenant endpoints.
+4. **Mandatory native scopes:** Auth0 and MSAL mobile auth always union catalog or env scopes with `openid`, `profile`, and `offline_access` (de-duplicated) so an `idToken` and rotating refresh token are always issued.
+
 ---
 
 ## Testing
