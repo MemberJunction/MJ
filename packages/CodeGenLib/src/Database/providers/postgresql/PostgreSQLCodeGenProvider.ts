@@ -1,4 +1,4 @@
-import type { ColumnChange, ColumnTarget, ViewName } from '../../declared-columns/computed-columns';
+import type { ColumnChange, ColumnTarget, ExpressionToStore, ViewName } from '../../declared-columns/computed-columns';
 import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, IsDatestampsOnlyReturnMode, IsValidSQLIdentifier, ResolveStartupMode, SetProvider, StartupManager } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -35,7 +35,7 @@ import { PGConnection, GetPgConfig } from '../../../Config/pg-connection';
 import { PostgreSQLCodeGenConnection } from './PostgreSQLCodeGenConnection';
 import * as fs from 'fs';
 import path from 'path';
-import { PostgreSQLColumnBlockerSQL, PostgreSQLColumnChangeSQL } from './computedColumnChange';
+import { PostgreSQLColumnBlockerSQL, PostgreSQLColumnChangeSQL, PostgreSQLStoredExpression } from './computedColumnChange';
 import { ExecuteWithFallback } from './viewFallback';
 import type { PGQueryable } from './viewDependencyCapture';
 
@@ -279,6 +279,16 @@ WHERE con.contype = 'f'
 
     override ComputedColumnBlockerSQL(target: ColumnTarget, writtenViews: readonly ViewName[]): string {
         return PostgreSQLColumnBlockerSQL(target, writtenViews);
+    }
+
+    override async StoredExpression(pool: CodeGenConnection, expression: ExpressionToStore): Promise<string | null> {
+        const transaction = await pool.beginTransaction();
+        try {
+            return await PostgreSQLStoredExpression(transaction, expression);
+        }
+        finally {
+            await transaction.rollback();
+        }
     }
 
     override GenerateDeclaredViewProbeSQL(context: BaseViewGenerationContext): string | null {

@@ -1,5 +1,5 @@
 import { SQLLogging } from '../Misc/sql_logging';
-import type { ColumnChange, ColumnTarget, ViewName } from './declared-columns/computed-columns';
+import type { ColumnChange, ColumnTarget, ExpressionToStore, ViewName } from './declared-columns/computed-columns';
 import { CodeNameFromString, EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IMetadataProvider, ResolveTrackUserAuditColumns, UserInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import { DatabasePlatform, SQLDialect } from '@memberjunction/sql-dialect';
@@ -682,6 +682,15 @@ export abstract class CodeGenDatabaseProvider {
         const { recordset } = await pool.query(this.ComputedColumnBlockerSQL(target, writtenViews));
         const blocker = recordset[0].Blocker;
         return typeof blocker === 'string' ? blocker : null;
+    }
+
+    /**
+     * The expression as this database would store it for a computed column of the table, written as
+     * `TableColumn.Expression` is, or null when the database refuses it. Changes nothing. Databases
+     * rewrite an expression when they store it, so only their own form can be compared with the catalog.
+     */
+    public async StoredExpression(_pool: CodeGenConnection, _expression: ExpressionToStore): Promise<string | null> {
+        throw new Error(`StoredExpression is not implemented for platform '${this.PlatformKey}'`);
     }
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────

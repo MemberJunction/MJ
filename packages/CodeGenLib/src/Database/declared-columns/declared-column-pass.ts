@@ -7,7 +7,8 @@ import type { SQLDialect } from '@memberjunction/sql-dialect';
 import { NormalizeUUID } from '@memberjunction/global';
 import type { DeclaredColumnRun } from './declared-column-run';
 import { MergeFieldConfiguration, type FieldRow } from './field-settings';
-import { PlanCombinedRecords, PlanEntityFieldSync, SQLLiteral, UpdateFieldSQL, type EntityFieldPlan, type FieldSyncResult } from './field-sync';
+import { PlanCombinedRecords, PlanEntityFieldSync, type EntityFieldPlan, type FieldSyncResult } from './field-sync';
+import { SQLLiteral, UpdateFieldSQL } from './field-update-sql';
 import { OrderViews, type ViewDependency } from './view-order';
 
 const lower = (name: string): string => name.toLowerCase();
@@ -73,10 +74,13 @@ export interface NewFieldConfiguration {
 /**
  * The update that saves a new column's record wherever the field already exists. It finds nothing
  * on this database, which has no such field. On another one the logged insert is skipped for that
- * field, so without this the new expression would be live before its sources are recorded.
+ * field, so without this the new expression would be live before its sources are recorded. What that
+ * field reads now stays recorded as well, until its view is written.
  */
 export function NewRecordSQL(entity: EntityInfo, field: string, configuration: NewFieldConfiguration, schema: string, dialect: SQLDialect): string {
-    return UpdateFieldSQL({ EntityID: entity.ID, Name: field }, { Configuration: JSON.stringify(configuration) }, schema, dialect);
+    const { DeclaredColumn, ...Keys } = configuration;
+    return UpdateFieldSQL({ EntityID: entity.ID, Name: field }, {}, schema, dialect,
+        { Keys, Record: { Kind: 'combine', Record: DeclaredColumn, Declaration: 'stored' } });
 }
 
 /**
@@ -120,21 +124,27 @@ export function NewDeclaredFields(run: DeclaredColumnRun, entities: EntityInfo[]
 }
 
 /**
- * The statements that finish the fields of every entity whose view was written. `unfinished` gives
- * the fields of an entity whose record must stay as it is.
+ * What the pass knows about an entity: whether its view was certainly written, the fields whose record
+ * must stay as it is, and the fields it created. Names are lower-case.
  */
+export interface FieldSyncState {
+    ViewWasWritten(entity: EntityInfo): boolean;
+    Unfinished(entity: EntityInfo): ReadonlySet<string>;
+    Created(entity: EntityInfo): ReadonlySet<string>;
+}
+
+/** The statements that finish the fields of every entity whose view was written. */
 export function FieldSyncStatements(
     run: DeclaredColumnRun,
     entities: EntityInfo[],
-    failedViews: ReadonlySet<string>,
-    unfinished: (entity: EntityInfo) => ReadonlySet<string>,
+    state: FieldSyncState,
     rows: ReadonlyMap<string, FieldRow[]>,
     schema: string,
     dialect: SQLDialect
 ): FieldSyncResult {
     const results = entities
-        .filter(e => !failedViews.has(e.Name))
-        .map(e => PlanEntityFieldSync(rows.get(NormalizeUUID(e.ID)) ?? [], { ...FieldPlanFor(run, e.Name), Unfinished: unfinished(e) }, schema, dialect));
+        .filter(e => state.ViewWasWritten(e))
+        .map(e => PlanEntityFieldSync(rows.get(NormalizeUUID(e.ID)) ?? [], { ...FieldPlanFor(run, e.Name), Unfinished: state.Unfinished(e), Created: state.Created(e) }, schema, dialect));
     return { Statements: results.flatMap(r => r.Statements), Failures: results.flatMap(r => r.Failures) };
 }
 

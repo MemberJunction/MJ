@@ -2,7 +2,7 @@
  * The declared columns of one CodeGen SQL pass: what applies to each entity, the SQL and sources
  * composed for them, the foreign-key names that copy them, and the order their views need.
  */
-import type { EntityFieldInfo, EntityInfo, IColumnSource, IDeclaredColumnRecord, IFieldSettings } from '@memberjunction/core';
+import type { EntityFieldInfo, EntityInfo, IColumnSource, IDeclaredColumn, IDeclaredColumnRecord, IFieldSettings } from '@memberjunction/core';
 import { NormalizeUUID } from '@memberjunction/global';
 import type { DeclaredTableName } from '@memberjunction/sql-parser';
 import { DeclarationError, type ColumnPlatform } from './column-declaration';
@@ -258,15 +258,7 @@ export class DeclaredColumnRun {
      */
     public Compose(entity: EntityInfo, column: ResolvedColumn, viewColumns: ReadonlyMap<string, ViewColumn>): ComposedColumn | null {
         try {
-            const own = this.ViewColumnNames(entity.Name);
-            const composed = ComposeColumnSQL(column.Column, {
-                EntityName: entity.Name,
-                Platform: this.inputs.Platform,
-                ViewColumns: viewColumns,
-                OwnDeclared: own,
-                EntityForTable: table => this.sourceEntityForTable(table),
-                EntityByName: name => this.sourceEntityByName(name),
-            });
+            const composed = this.composeSQL(entity, column.Column, viewColumns);
             const forEntity = this.composed.get(lower(entity.Name)) ?? new Map<string, ComposedColumn>();
             forEntity.set(lower(column.Column.Name), composed);
             this.composed.set(lower(entity.Name), forEntity);
@@ -277,6 +269,28 @@ export class DeclaredColumnRun {
             if (!this.Errors.some(known => known.message === e.message)) this.Errors.push(e);
             return null;
         }
+    }
+
+    /** What {@link Compose} would give, without keeping the result or the failure. Null when it fails. */
+    public Preview(entity: EntityInfo, column: IDeclaredColumn, viewColumns: ReadonlyMap<string, ViewColumn>): ComposedColumn | null {
+        try {
+            return this.composeSQL(entity, column, viewColumns);
+        }
+        catch (e) {
+            if (!(e instanceof DeclarationError)) throw e;
+            return null;
+        }
+    }
+
+    private composeSQL(entity: EntityInfo, column: IDeclaredColumn, viewColumns: ReadonlyMap<string, ViewColumn>): ComposedColumn {
+        return ComposeColumnSQL(column, {
+            EntityName: entity.Name,
+            Platform: this.inputs.Platform,
+            ViewColumns: viewColumns,
+            OwnDeclared: this.ViewColumnNames(entity.Name),
+            EntityForTable: table => this.sourceEntityForTable(table),
+            EntityByName: name => this.sourceEntityByName(name),
+        });
     }
 
     private sourceEntityForTable(table: DeclaredTableName) {

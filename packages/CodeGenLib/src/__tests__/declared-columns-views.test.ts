@@ -19,7 +19,7 @@ import { SQLLogging } from '../Misc/sql_logging';
 import type { CodeGenConnection, CodeGenDatabaseProvider, CodeGenQueryResult, PhasedExecutionResult } from '../Database/codeGenDatabaseProvider';
 import { SQLServerCodeGenProvider } from '../Database/providers/sqlserver/SQLServerCodeGenProvider';
 import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
-import { foreignKey, idOf, record, restoreMetadata, useMetadata, type EntitySpec, type World } from './fixtures/declared-columns';
+import { foreignKey, idOf, record, recordWrite, restoreMetadata, useMetadata, type EntitySpec, type World } from './fixtures/declared-columns';
 
 class TestCodeGen extends SQLCodeGenBase {
     public Prepare(pool: CodeGenConnection, entities: EntityInfo[]) { return this.PrepareDeclaredColumns(pool, entities.filter(e => e.IncludeInAPI), entities.filter(e => !e.IncludeInAPI)); }
@@ -163,6 +163,7 @@ describe('the base view holds the declared expression inline', () => {
         const first = new FakeConnection();
         const built = await prepare(appRoles(), undefined, first);
         ManageMetadataBase.ModifiedEntityList = [];
+        ManageMetadataBase.PendingDeclaredFields = new Map(); // the metadata pass of the second run does this
         const row = { ID: 'r1', Name: 'RecordName', EntityID: idOf('AppRoles'), IsNameField: true, AutoUpdateIsNameField: false };
         const stored = JSON.stringify({ DeclaredColumn: built.gen.Run!.Records().get('approles')!.get('recordname') });
         const second = new FakeConnection();
@@ -354,8 +355,10 @@ describe('PrepareDeclaredColumns', () => {
         const { ok } = await prepare(specs, undefined, connection);
         expect(ok).toBe(true);
         expect(connection.Writes).toHaveLength(1);
-        expect(connection.Writes[0]).toContain('"Secret"');
-        expect(connection.Writes[0]).toContain('"Roles"');
+        // "Secret" stays because the statement adds to what is stored.
+        const write = recordWrite(connection.Writes[0]);
+        expect([write.Field, write.Kind]).toEqual(['RecordName', 'combine stored']);
+        expect(write.Record?.Sources).toContainEqual({ Entity: 'Roles', Field: 'Name' });
         const pending = ManageMetadataBase.PendingDeclaredFields.get(ManageMetadataBase.DeclaredFieldKey(idOf('AppRoles'), 'RECORDNAME'))!;
         expect(pending.ID).toBe('chosen-id');
         expect(JSON.parse(pending.Configuration)).toMatchObject({ Clone: {}, DeclaredColumn: { DeclaredIn: 'Metadata' } });

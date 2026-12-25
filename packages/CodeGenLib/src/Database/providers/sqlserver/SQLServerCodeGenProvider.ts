@@ -1,4 +1,4 @@
-import type { ColumnChange, ColumnTarget, ViewName } from '../../declared-columns/computed-columns';
+import type { ColumnChange, ColumnTarget, ExpressionToStore, ViewName } from '../../declared-columns/computed-columns';
 import { EntityInfo, EntityFieldInfo, CodeNameFromString, ResolveStartupMode, IsDatestampsOnlyReturnMode } from '@memberjunction/core';
 import {
     BuildBoundedConstraintName,
@@ -10,6 +10,7 @@ import {
     MaterializedColumnSpec,
     DataSourceResult,
     OmittedTableColumns,
+    CodeGenConnection,
 } from '../../codeGenDatabaseProvider';
 import { SQLServerDialect, DatabasePlatform, SQLDialect } from '@memberjunction/sql-dialect';
 import { EscapeSQLString, ordinalCompare, RegisterClass } from '@memberjunction/global';
@@ -19,12 +20,13 @@ import { MSSQLConnection, GetSqlConfig } from '../../../Config/db-connection';
 import { logError, logStatus, LogWarning, StartSpinner, SucceedSpinner } from '../../../Misc/status_logging';
 import { SQLServerDataProvider, SQLServerProviderConfigData, setupSQLServerClient } from '@memberjunction/sqlserver-dataprovider';
 import { UserCache, GetServerPrincipal } from '@memberjunction/generic-database-provider';
-import { SQLServerColumnBlockerSQL, SQLServerColumnChangeSQL } from './computedColumnChange';
+import { SQLServerColumnBlockerSQL, SQLServerColumnChangeSQL, SQLServerStoredExpressionSQL } from './computedColumnChange';
 import { SQLServerCodeGenConnection } from './SQLServerCodeGenConnection';
 import { ClassifySQLServerDefaultValue } from './sqlServerDefaultValues';
 import { DescribeSQLBatchObject, NormalizeSQLServerRoutineDefinition, SplitSQLServerBatches } from './sqlServerScriptText';
 import * as fs from 'fs';
 import * as path from 'path';
+import { randomUUID } from 'crypto';
 
 const ssDialect = new SQLServerDialect();
 
@@ -217,6 +219,12 @@ WHERE (${tableFilter})
 
     override ComputedColumnBlockerSQL(target: ColumnTarget, writtenViews: readonly ViewName[]): string {
         return SQLServerColumnBlockerSQL(target, writtenViews);
+    }
+
+    override async StoredExpression(pool: CodeGenConnection, expression: ExpressionToStore): Promise<string | null> {
+        const { recordset } = await pool.query(SQLServerStoredExpressionSQL(expression, `__mj_expression_${randomUUID()}`));
+        const stored = recordset[0].Expression;
+        return typeof stored === 'string' ? stored : null;
     }
 
     // ─── BASE VIEWS ──────────────────────────────────────────────────────

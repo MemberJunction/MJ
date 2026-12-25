@@ -6,8 +6,13 @@
  * that have other views.
  */
 import { PostgreSQLDialect } from '@memberjunction/sql-dialect';
-import { AlterStatements, type ColumnChange, type ColumnTarget, type ViewName } from '../../declared-columns/computed-columns';
-import { SQLLiteral } from '../../declared-columns/field-sync';
+import {
+    AlterStatements, COLUMN_CHANGE_LOCK_WAIT_MS, ExpressionTypeSQL, TABLE_IN_USE_REASON, TableColumnsSQL,
+    type ColumnChange, type ColumnTarget, type ExpressionToStore, type ViewName,
+} from '../../declared-columns/computed-columns';
+import { DoBlockSQL } from '../../declared-columns/do-block';
+import { SQLLiteral } from '../../declared-columns/field-update-sql';
+import type { CodeGenTransaction } from '../../codeGenDatabaseProvider';
 
 const dialect = new PostgreSQLDialect();
 
@@ -206,16 +211,20 @@ const RESTORE_SQL = `PERFORM set_config('check_function_bodies', 'off', true);
     END LOOP;
     v_current := NULL;`;
 
-/** Wraps a body in a `DO` block whose quoting tag the body does not contain. */
-function doBlock(declarations: string, body: string): string {
-    let tag = '$mj_column$';
-    while (body.includes(tag)) tag = tag.replace(/\$$/, '_$');
-    return `DO ${tag}
-DECLARE
-    ${declarations}
-BEGIN
+/** Limits every lock wait up to the end of the transaction, unless the session has a limit already. */
+const LIMIT_LOCK_WAIT_SQL = `set_config('lock_timeout', CASE current_setting('lock_timeout') WHEN '0' THEN '${COLUMN_CHANGE_LOCK_WAIT_MS}' ELSE current_setting('lock_timeout') END, true)`;
+
+/**
+ * The `DO` block of one change. The caller's transaction can go on after it (a migration does), so
+ * the lock limit is put back. After an error PostgreSQL puts it back itself.
+ */
+function changeBlock(target: ColumnTarget, declarations: string, body: string, handlers = ''): string {
+    return DoBlockSQL('mj_column', `${failedDeclaration(target)}
+    v_lock_timeout CONSTANT text := current_setting('lock_timeout');${declarations}`, `PERFORM ${LIMIT_LOCK_WAIT_SQL};
     ${body}
-END ${tag}`;
+    PERFORM set_config('lock_timeout', v_lock_timeout, true);
+EXCEPTION WHEN lock_not_available THEN
+    RAISE EXCEPTION '% %', v_failed, ${literal(TABLE_IN_USE_REASON)} USING ERRCODE = 'lock_not_available';${handlers}`);
 }
 
 const failedDeclaration = (target: ColumnTarget): string =>
@@ -225,7 +234,7 @@ const failedDeclaration = (target: ColumnTarget): string =>
 const executeSQL = (statements: string[]): string => statements.map(s => `EXECUTE ${literal(s)};`).join('\n    ');
 
 function replaceColumnSQL(change: ColumnChange, alters: string[]): string {
-    return doBlock(`${failedDeclaration(change)}
+    return changeBlock(change, `
     v_check_bodies CONSTANT text := current_setting('check_function_bodies');
     v_child text[];
     v_parent text[];
@@ -246,8 +255,8 @@ function replaceColumnSQL(change: ColumnChange, alters: string[]): string {
     ${DROP_SQL}
     ${executeSQL(alters)}
     ${RESTORE_COMMENTS_SQL}
-    ${RESTORE_SQL}
-EXCEPTION WHEN OTHERS THEN
+    ${RESTORE_SQL}`, `
+WHEN OTHERS THEN
     IF v_current IS NULL THEN RAISE; END IF;
     RAISE EXCEPTION '% % cannot be put back: %', v_failed, v_current, SQLERRM USING ERRCODE = SQLSTATE;`);
 }
@@ -258,9 +267,9 @@ EXCEPTION WHEN OTHERS THEN
  */
 export function PostgreSQLColumnChangeSQL(change: ColumnChange): string {
     const alters = AlterStatements(change, 'postgresql', dialect);
-    if (!change.Drop) return alters[0];
+    if (!change.Drop) return changeBlock(change, '', executeSQL(alters));
     if (change.Add) return replaceColumnSQL(change, alters);
-    return doBlock(failedDeclaration(change), `${checkSQL(change, 'TRUE')}
+    return changeBlock(change, '', `${checkSQL(change, 'TRUE')}
     ${executeSQL(alters)}`);
 }
 
@@ -281,4 +290,32 @@ export function PostgreSQLColumnBlockerSQL(target: ColumnTarget, writtenViews: r
         LEFT JOIN pg_class v ON v.oid = r.ev_class
         WHERE a.attrelid = ANY (${written}) AND a.attname = ${literal(target.Column)} AND COALESCE(v.oid <> ALL (${written}), TRUE)
     ) b ORDER BY b.label LIMIT 1) AS "Blocker"`;
+}
+
+/** The classes of errors by which PostgreSQL refuses an expression: syntax or an unknown name, a bad value, an unsupported feature. */
+const REFUSED_EXPRESSION: ReadonlySet<string> = new Set(['42', '22', '0A']);
+
+function isRefusedExpression(e: unknown): boolean {
+    return e instanceof Error && 'code' in e && typeof e.code === 'string' && REFUSED_EXPRESSION.has(e.code.slice(0, 2));
+}
+
+/**
+ * The text and type PostgreSQL would store for a generated column, or null when it refuses the
+ * column. The column is added to an empty copy of the table, so `transaction` must be rolled back.
+ */
+export async function PostgreSQLStoredExpression(transaction: CodeGenTransaction, expression: ExpressionToStore): Promise<string | null> {
+    const copy = { Schema: 'pg_temp', Table: '__mj_expression_check', Column: '__mj_expression' };
+    await transaction.query(`SELECT ${LIMIT_LOCK_WAIT_SQL}`);
+    await transaction.query(`CREATE TEMPORARY TABLE ${dialect.QuoteIdentifier(copy.Table)} (LIKE ${dialect.QuoteSchema(expression.Schema, expression.Table)})`);
+    try {
+        const { recordset: [{ Type }] } = await transaction.query(ExpressionTypeSQL(copy.Schema, copy.Table, expression.SQL, dialect));
+        const [alter] = AlterStatements({ ...copy, Drop: false, Add: { SQL: expression.SQL, Type: String(Type) } }, 'postgresql', dialect);
+        await transaction.query(alter);
+    }
+    catch (e) {
+        if (isRefusedExpression(e)) return null;
+        throw e;
+    }
+    const { recordset } = await transaction.query(TableColumnsSQL(copy.Schema, copy.Table, 'postgresql', dialect));
+    return String(recordset.find(column => column.Name === copy.Column)!.Expression);
 }
