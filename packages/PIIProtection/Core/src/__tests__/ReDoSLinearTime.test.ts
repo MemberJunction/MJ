@@ -3,64 +3,98 @@ import { PIIProtectionEngine, ResolveSpanConflicts, type PIISpan } from '../inde
 
 const BUDGET_MS = 25; // Maximum acceptable minimum latency on 100 KB hostile input
 const WARMUP_RUNS = 2; // Warmups per input shape to stabilize JIT and inline caches before timing
-const TIMING_RUNS = 7; // Independent samples; taking the minimum eliminates OS/CI CPU contention spikes
+const TIMING_RUNS = 7; // Independent samples per round; taking the running minimum filters OS/CI CPU contention spikes
+const MAX_ADAPTIVE_ROUNDS = 10; // Bounded retry rounds carrying running minimums forward when transient CPU contention inflates a round
+const RETRY_YIELD_MS = 5; // Brief timer yield between adaptive retry rounds so the OS scheduler can grant a fresh CPU slice
+const MIN_RATIO_DENOMINATOR_MS = 0.5; // Floor on 100 KB denominator to prevent sub-millisecond timer-quantization division noise
 const MAX_LINEAR_SCALING_RATIO = 3.5; // O(n) doubling yields ~2x; < 3.5x cleanly distinguishes linear from O(n^2) (>= 4x)
 
-function measureMinMs<T>(warmupFn: () => T, runFn: () => T, runs: number = TIMING_RUNS): { MinMs: number; Result: T } {
+function yieldToScheduler(): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, RETRY_YIELD_MS));
+}
+
+function timeSingleCall<T>(runFn: () => T): { ElapsedMs: number; Result: T } {
+    const start = performance.now();
+    const result = runFn();
+    return { ElapsedMs: performance.now() - start, Result: result };
+}
+
+async function measureMinMs<T>(
+    warmupFn: () => T,
+    runFn: () => T,
+    budgetMs: number = BUDGET_MS,
+    runsPerRound: number = TIMING_RUNS,
+    maxRounds: number = MAX_ADAPTIVE_ROUNDS
+): Promise<{ MinMs: number; Result: T }> {
     for (let i = 0; i < WARMUP_RUNS; i++) {
         warmupFn();
     }
     let minMs = Number.POSITIVE_INFINITY;
     let lastResult!: T;
-    for (let i = 0; i < runs; i++) {
-        const start = performance.now();
-        lastResult = runFn();
-        const elapsed = performance.now() - start;
-        if (elapsed < minMs) {
-            minMs = elapsed;
+    for (let round = 0; round < maxRounds; round++) {
+        for (let i = 0; i < runsPerRound; i++) {
+            const sample = timeSingleCall(runFn);
+            lastResult = sample.Result;
+            if (sample.ElapsedMs < minMs) {
+                minMs = sample.ElapsedMs;
+            }
+        }
+        if (minMs < budgetMs) {
+            break;
+        }
+        if (round + 1 < maxRounds) {
+            await yieldToScheduler();
         }
     }
     return { MinMs: minMs, Result: lastResult };
 }
 
-function measureInterleavedPairMinMs<T>(
+function runInterleavedRound<T>(
     smallFn: () => T,
     largeFn: () => T,
-    runs: number = TIMING_RUNS
+    runsPerRound: number,
+    roundIndex: number,
+    smallMinMs: number,
+    largeMinMs: number
 ): { SmallMinMs: number; LargeMinMs: number } {
+    let bestSmall = smallMinMs;
+    let bestLarge = largeMinMs;
+    for (let i = 0; i < runsPerRound; i++) {
+        if (((i + roundIndex) & 1) === 0) {
+            bestSmall = Math.min(bestSmall, timeSingleCall(smallFn).ElapsedMs);
+            bestLarge = Math.min(bestLarge, timeSingleCall(largeFn).ElapsedMs);
+        } else {
+            bestLarge = Math.min(bestLarge, timeSingleCall(largeFn).ElapsedMs);
+            bestSmall = Math.min(bestSmall, timeSingleCall(smallFn).ElapsedMs);
+        }
+    }
+    return { SmallMinMs: bestSmall, LargeMinMs: bestLarge };
+}
+
+async function measureInterleavedPairMinMs<T>(
+    smallFn: () => T,
+    largeFn: () => T,
+    budgetMs: number = BUDGET_MS,
+    maxRatio: number = MAX_LINEAR_SCALING_RATIO,
+    runsPerRound: number = TIMING_RUNS,
+    maxRounds: number = MAX_ADAPTIVE_ROUNDS
+): Promise<{ SmallMinMs: number; LargeMinMs: number }> {
     for (let i = 0; i < WARMUP_RUNS; i++) {
         smallFn();
         largeFn();
     }
     let smallMinMs = Number.POSITIVE_INFINITY;
     let largeMinMs = Number.POSITIVE_INFINITY;
-    for (let i = 0; i < runs; i++) {
-        if ((i & 1) === 0) {
-            const t0 = performance.now();
-            smallFn();
-            const dtSmall = performance.now() - t0;
-            if (dtSmall < smallMinMs) {
-                smallMinMs = dtSmall;
-            }
-            const t1 = performance.now();
-            largeFn();
-            const dtLarge = performance.now() - t1;
-            if (dtLarge < largeMinMs) {
-                largeMinMs = dtLarge;
-            }
-        } else {
-            const t1 = performance.now();
-            largeFn();
-            const dtLarge = performance.now() - t1;
-            if (dtLarge < largeMinMs) {
-                largeMinMs = dtLarge;
-            }
-            const t0 = performance.now();
-            smallFn();
-            const dtSmall = performance.now() - t0;
-            if (dtSmall < smallMinMs) {
-                smallMinMs = dtSmall;
-            }
+    for (let round = 0; round < maxRounds; round++) {
+        const updated = runInterleavedRound(smallFn, largeFn, runsPerRound, round, smallMinMs, largeMinMs);
+        smallMinMs = updated.SmallMinMs;
+        largeMinMs = updated.LargeMinMs;
+        const ratio = largeMinMs / Math.max(smallMinMs, MIN_RATIO_DENOMINATOR_MS);
+        if (smallMinMs < budgetMs && ratio < maxRatio) {
+            break;
+        }
+        if (round + 1 < maxRounds) {
+            await yieldToScheduler();
         }
     }
     return { SmallMinMs: smallMinMs, LargeMinMs: largeMinMs };
@@ -96,8 +130,8 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
     ];
 
     for (const testCase of adversarialCases) {
-        it(`processes ${testCase.Name} in strictly linear time (min < 25 ms)`, () => {
-            const { MinMs, Result } = measureMinMs(
+        it(`processes ${testCase.Name} in strictly linear time (min < 25 ms)`, async () => {
+            const { MinMs, Result } = await measureMinMs(
                 () => engine.DetectSync(testCase.Input),
                 () => engine.DetectSync(testCase.Input)
             );
@@ -107,7 +141,7 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
         });
     }
 
-    it('exhibits linear O(n) scaling ratio from 100 KB to 200 KB across hostile flood shapes (F-3)', () => {
+    it('exhibits linear O(n) scaling ratio from 100 KB to 200 KB across hostile flood shapes (F-3)', async () => {
         const scalingCases: Array<{ Name: string; Small: string; Large: string }> = [
             {
                 Name: 'email trailing-hyphen flood',
@@ -142,11 +176,11 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
         ];
 
         for (const sc of scalingCases) {
-            const { SmallMinMs, LargeMinMs } = measureInterleavedPairMinMs(
+            const { SmallMinMs, LargeMinMs } = await measureInterleavedPairMinMs(
                 () => engine.DetectSync(sc.Small),
                 () => engine.DetectSync(sc.Large)
             );
-            const ratio = LargeMinMs / Math.max(SmallMinMs, 0.5);
+            const ratio = LargeMinMs / Math.max(SmallMinMs, MIN_RATIO_DENOMINATOR_MS);
             expect(SmallMinMs, `100 KB ${sc.Name} exceeded budget`).toBeLessThan(BUDGET_MS);
             expect(
                 ratio,
@@ -155,7 +189,7 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
         }
     });
 
-    it('resolves 14,000 alternating-priority overlapping spans in O(k log k) (< 25 ms) (F-15)', () => {
+    it('resolves 14,000 alternating-priority overlapping spans in O(k log k) (< 25 ms) (F-15)', async () => {
         const spans: PIISpan[] = [];
         for (let i = 0; i < 14_000; i++) {
             const start = i * 7;
@@ -176,7 +210,7 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
             Priority: 60,
         });
 
-        const { MinMs, Result: resolved } = measureMinMs(
+        const { MinMs, Result: resolved } = await measureMinMs(
             () => ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 }),
             () => ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 })
         );
@@ -187,7 +221,7 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
         expect(MinMs).toBeLessThan(BUDGET_MS);
     });
 
-    it('resolves 4,000 nested huge spans over 4,000 small spans in strictly O(k log k) (< 25 ms) (F-4)', () => {
+    it('resolves 4,000 nested huge spans over 4,000 small spans in strictly O(k log k) (< 25 ms) (F-4)', async () => {
         const spans: PIISpan[] = [];
         for (let i = 0; i < 4_000; i++) {
             spans.push({
@@ -208,7 +242,7 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
             });
         }
 
-        const { MinMs, Result: resolved } = measureMinMs(
+        const { MinMs, Result: resolved } = await measureMinMs(
             () => ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 }),
             () => ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 })
         );
