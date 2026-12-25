@@ -18,7 +18,16 @@ export interface PIIVaultOptions {
     CreatedAt?: number;
 }
 
-const TOKEN_REGEX = /\[\[PII:[A-Z0-9_:]{1,48}\]\]/g;
+/** Maximum body length inside `[[PII:<body>]]` placeholders (shared across vault, immunity mask, and streaming rehydrator). */
+export const MAX_PLACEHOLDER_BODY_LENGTH = 48; // Matches `[[PII:[A-Z0-9_:]{1,48}]]` bounded-holdback token body limit
+
+/** Maximum decimal digit width for placeholder counter indexes (`1..99_999_999`), keeping indexes below 9+-digit numeric PII widths. */
+export const MAX_PLACEHOLDER_INDEX_DIGITS = 8; // Keeps indexes strictly below 9-digit SSN/ITIN/EIN/ABA and 10-digit NPI/phone widths
+
+/** Maximum placeholder counter index (`10^8 - 1`) that `PIIVault` can reserve or mint and `ImmunityMask` recognizes. */
+export const MAX_PLACEHOLDER_INDEX = 99_999_999; // Largest 8-digit positive integer matching `MAX_PLACEHOLDER_INDEX_DIGITS`
+
+const TOKEN_REGEX = new RegExp(`\\[\\[PII:[A-Z0-9_:]{1,${MAX_PLACEHOLDER_BODY_LENGTH}}\\]\\]`, 'g');
 const DIGIT_COREF_TYPES: ReadonlySet<string> = new Set([
     'PHONE_NUMBER',
     'US_SSN',
@@ -36,8 +45,7 @@ const CASE_FOLD_COREF_TYPES: ReadonlySet<string> = new Set([
     'MEDICAL_CONDITION',
     'MEDICAL_MEDICATION',
 ]);
-const MAX_TOKEN_TYPE_LABEL_LENGTH = 36; // Leaves room for `_${N}` inside the 48-char streaming token body limit
-const MAX_RESERVABLE_COUNTER_INDEX = 1_000_000_000; // Caps counter advance from external tokens well below MAX_SAFE_INTEGER
+const MAX_TOKEN_TYPE_LABEL_LENGTH = 36; // Leaves room for `_${N}` (up to 8 digits) inside the 48-char streaming token body limit
 const FULLWIDTH_DIGIT_REGEX = /[\uFF10-\uFF19]/g;
 const ZERO_WIDTH_STRIP_REGEX = /[\u200B-\u200D\uFEFF\u00AD]+/g;
 const IBAN_SEPARATOR_REGEX = /[\s\-\u2010-\u2015\u2212\uFF0D]+/g;
@@ -161,9 +169,10 @@ export class PIIVault {
                 if (lastUnderscore > 0) {
                     const label = body.slice(0, lastUnderscore);
                     const indexStr = body.slice(lastUnderscore + 1);
-                    if (POSITIVE_INT_REGEX.test(indexStr)) {
+                    if (POSITIVE_INT_REGEX.test(indexStr) && indexStr.length <= MAX_PLACEHOLDER_INDEX_DIGITS) {
                         const parsed = Number(indexStr);
-                        if (Number.isSafeInteger(parsed) && parsed <= MAX_RESERVABLE_COUNTER_INDEX) {
+                        // Advance only strictly below `MAX_PLACEHOLDER_INDEX` so the next minted index stays within the shared 8-digit width.
+                        if (Number.isSafeInteger(parsed) && parsed < MAX_PLACEHOLDER_INDEX) {
                             const current = this.counters.get(label) ?? 0;
                             if (parsed > current) {
                                 this.counters.set(label, parsed);
@@ -188,12 +197,8 @@ export class PIIVault {
         }
 
         const label = formatTokenTypeLabel(entityType);
-        let nextIndex = (this.counters.get(label) ?? 0) + 1;
-        let token = `[[PII:${label}_${nextIndex}]]`;
-        while (this.entryByToken.has(token) || this.reservedTokens.has(token)) {
-            nextIndex++;
-            token = `[[PII:${label}_${nextIndex}]]`;
-        }
+        const nextIndex = this.nextAvailableIndex(label);
+        const token = `[[PII:${label}_${nextIndex}]]`;
         this.counters.set(label, nextIndex);
 
         const entry: PIIVaultEntry = {
@@ -207,6 +212,26 @@ export class PIIVault {
         this.tokenByKey.set(normalizedKey, token);
         this.entryByToken.set(token, entry);
         return token;
+    }
+
+    /** Finds the next unused counter index in `[1, MAX_PLACEHOLDER_INDEX]`, wrapping around to `1` at the ceiling. */
+    private nextAvailableIndex(label: string): number {
+        const rawStart = (this.counters.get(label) ?? 0) + 1;
+        const start =
+            Number.isSafeInteger(rawStart) && rawStart >= 1 && rawStart <= MAX_PLACEHOLDER_INDEX
+                ? rawStart
+                : 1;
+        let candidate = start;
+        for (let attempts = 0; attempts < MAX_PLACEHOLDER_INDEX; attempts++) {
+            const token = `[[PII:${label}_${candidate}]]`;
+            if (!this.entryByToken.has(token) && !this.reservedTokens.has(token)) {
+                return candidate;
+            }
+            candidate = candidate >= MAX_PLACEHOLDER_INDEX ? 1 : candidate + 1;
+        }
+        throw new Error(
+            `PIIVault exhausted all ${MAX_PLACEHOLDER_INDEX} placeholder indexes for entity label '${label}'.`
+        );
     }
 
     /**

@@ -4,11 +4,15 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it, expect } from 'vitest';
 import {
+    BuildImmunityMask,
     ComputeSha256Hex,
     InMemoryPIIVaultStorage,
+    MAX_PLACEHOLDER_INDEX,
+    MAX_PLACEHOLDER_INDEX_DIGITS,
     NormalizeCoreferenceValue,
     PIIProtectionEngine,
     PIIRedactionOperatorRegistry,
+    PIIStreamingRehydrator,
     PIIVault,
     type IPIIRedactionOperator,
 } from '../index.js';
@@ -242,6 +246,86 @@ describe('Pure-TS SHA-256, Operators, PIIVault & Custom Plugin Operators', () =>
         const vault = new PIIVault();
         vault.ReserveTokens('[[PII:EMAIL_ADDRESS_99999999999999999999]]');
         expect(vault.GetOrCreateToken('EMAIL_ADDRESS', 'carol@example.com')).toBe('[[PII:EMAIL_ADDRESS_1]]');
+    });
+
+    it('keeps vault reservation, minting, and immunity mask index widths in lockstep across 99999999 and 123456788', () => {
+        const engine = new PIIProtectionEngine();
+
+        // 1. 9-digit external placeholder index (123456788) exceeds the 8-digit immunity width:
+        //    Pass 1 must redact the embedded 9-digit SSN without advancing the vault counter into 9 digits,
+        //    Pass 2 must be strictly idempotent, and Rehydrate (batch & streaming) must restore the exact input.
+        const nineDigitInput = 'Prior [[PII:US_SSN_123456788]] then SSN is 123-45-6789';
+        const nineDigitPass1 = engine.RedactSync(nineDigitInput, { Mode: 'pseudonymize' });
+        expect(nineDigitPass1.RedactedText).toBe('Prior [[PII:US_SSN_[[PII:US_SSN_1]]]] then SSN is [[PII:US_SSN_2]]');
+        expect(nineDigitPass1.RedactedText).not.toContain('123456788');
+        expect(nineDigitPass1.RedactedText).not.toContain('123-45-6789');
+
+        const nineDigitPass2SameVault = engine.RedactSync(nineDigitPass1.RedactedText, {
+            Mode: 'pseudonymize',
+            Vault: nineDigitPass1.Vault,
+        });
+        expect(nineDigitPass2SameVault.RedactionCount).toBe(0);
+        expect(nineDigitPass2SameVault.RedactedText).toBe(nineDigitPass1.RedactedText);
+
+        const nineDigitPass2FreshVault = engine.RedactSync(nineDigitPass1.RedactedText, { Mode: 'pseudonymize' });
+        expect(nineDigitPass2FreshVault.RedactionCount).toBe(0);
+        expect(nineDigitPass2FreshVault.RedactedText).toBe(nineDigitPass1.RedactedText);
+
+        expect(engine.Rehydrate(nineDigitPass2SameVault.RedactedText, nineDigitPass1.Vault!).Text).toBe(nineDigitInput);
+        const rehydrator = new PIIStreamingRehydrator(nineDigitPass1.Vault!);
+        let streamed = '';
+        for (const ch of nineDigitPass2SameVault.RedactedText) {
+            streamed += rehydrator.Push(ch);
+        }
+        streamed += rehydrator.Flush();
+        expect(streamed).toBe(nineDigitInput);
+
+        // 2. Max 8-digit index (99999999): pre-existing token stays immune and newly minted token stays <= 8 digits
+        const maxEightInput = 'Prior [[PII:US_SSN_99999999]] then SSN is 123-45-6789';
+        const maxEightPass1 = engine.RedactSync(maxEightInput, { Mode: 'pseudonymize' });
+        expect(maxEightPass1.RedactedText).toBe('Prior [[PII:US_SSN_99999999]] then SSN is [[PII:US_SSN_1]]');
+        expect(BuildImmunityMask(maxEightPass1.RedactedText)).toHaveLength(2);
+
+        const maxEightPass2 = engine.RedactSync(maxEightPass1.RedactedText, { Mode: 'pseudonymize' });
+        expect(maxEightPass2.RedactionCount).toBe(0);
+        expect(maxEightPass2.RedactedText).toBe(maxEightPass1.RedactedText);
+        expect(engine.Rehydrate(maxEightPass2.RedactedText, maxEightPass1.Vault!).Text).toBe(maxEightInput);
+
+        // 3. Wraparound across 99999998 -> 99999999 -> 1 (with US_EIN, where 100000000 is a valid 9-digit EIN!)
+        const einWrapInput = 'Prior [[PII:US_EIN_99999998]] then EIN 12-3456789 and EIN 23-4567890';
+        const einWrapPass1 = engine.RedactSync(einWrapInput, { Mode: 'pseudonymize' });
+        expect(einWrapPass1.RedactedText).toBe(
+            'Prior [[PII:US_EIN_99999998]] then EIN [[PII:US_EIN_99999999]] and EIN [[PII:US_EIN_1]]'
+        );
+        const einWrapPass2 = engine.RedactSync(einWrapPass1.RedactedText, { Mode: 'pseudonymize' });
+        expect(einWrapPass2.RedactionCount).toBe(0);
+        expect(einWrapPass2.RedactedText).toBe(einWrapPass1.RedactedText);
+        expect(engine.Rehydrate(einWrapPass2.RedactedText, einWrapPass1.Vault!).Text).toBe(einWrapInput);
+
+        // 4. Wraparound skips already-reserved low indexes without collision
+        const skipReservedInput = 'Prior [[PII:US_SSN_1]] and [[PII:US_SSN_99999998]] then SSNs 123-45-6789 and 234-56-7890';
+        const skipReservedPass1 = engine.RedactSync(skipReservedInput, { Mode: 'pseudonymize' });
+        expect(skipReservedPass1.RedactedText).toBe(
+            'Prior [[PII:US_SSN_1]] and [[PII:US_SSN_99999998]] then SSNs [[PII:US_SSN_99999999]] and [[PII:US_SSN_2]]'
+        );
+        expect(engine.RedactSync(skipReservedPass1.RedactedText, { Mode: 'pseudonymize' }).RedactionCount).toBe(0);
+        expect(engine.Rehydrate(skipReservedPass1.RedactedText, skipReservedPass1.Vault!).Text).toBe(skipReservedInput);
+
+        // 5. Restored snapshot with out-of-range counter still mints an immune <= 8-digit token
+        const restored = PIIVault.FromSnapshot({
+            VaultID: 'snap-overflow',
+            CreatedAt: 1_000,
+            Counters: { US_SSN: 123_456_788 },
+            Entries: [],
+        });
+        const mintedFromSnapshot = restored.GetOrCreateToken('US_SSN', '123-45-6789');
+        expect(mintedFromSnapshot).toBe('[[PII:US_SSN_1]]');
+        expect(BuildImmunityMask(mintedFromSnapshot)).toHaveLength(1);
+
+        // 6. Shared boundary constants agree with immunity mask exact max width
+        expect(MAX_PLACEHOLDER_INDEX).toBe(10 ** MAX_PLACEHOLDER_INDEX_DIGITS - 1);
+        expect(BuildImmunityMask(`[[PII:US_SSN_${MAX_PLACEHOLDER_INDEX}]]`)).toHaveLength(1);
+        expect(BuildImmunityMask(`[[PII:US_SSN_${MAX_PLACEHOLDER_INDEX + 1}]]`)).toHaveLength(0);
     });
 
     it('masks full-width digits and accented/non-Latin letters properly and keeps distinct full-width SSNs separate (F-6)', () => {

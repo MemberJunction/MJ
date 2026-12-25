@@ -15,6 +15,7 @@ import {
     ValidateUSNPI,
     ValidateUSSSN,
 } from '../recognizers/Checksums.js';
+import { MAX_PLACEHOLDER_BODY_LENGTH, MAX_PLACEHOLDER_INDEX_DIGITS } from '../vault/PIIVault.js';
 import { type CaseFoldedTextMapping, FoldCaseWithOffsetMap } from './OffsetMappedNormalizer.js';
 
 /** Category of an immune text interval. */
@@ -32,9 +33,12 @@ const KNOWN_ENTITY_TYPES: ReadonlySet<string> = new Set([
     ...STAGE2_SEMANTIC_ENTITY_TYPES,
 ]);
 
-const MAX_PLACEHOLDER_BODY_LENGTH = 48; // Matches `PIIVault` / `PIIStreamingRehydrator` token body length cap
+const MAX_PLACEHOLDER_LABEL_TAIL_LENGTH = MAX_PLACEHOLDER_BODY_LENGTH - MAX_PLACEHOLDER_INDEX_DIGITS - 2; // Remaining label chars after leading letter, '_', and index digits
 const UUID_REGEX = /(?<![0-9a-fA-F])[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}(?![0-9a-fA-F])/g;
-const PLACEHOLDER_REGEX = /\[\[PII:([A-Z][A-Z0-9_]{0,38})_([1-9]\d{0,7})\]\]/g;
+const PLACEHOLDER_REGEX = new RegExp(
+    `\\[\\[PII:([A-Z][A-Z0-9_]{0,${MAX_PLACEHOLDER_LABEL_TAIL_LENGTH}})_([1-9]\\d{0,${MAX_PLACEHOLDER_INDEX_DIGITS - 1}})\\]\\]`,
+    'g'
+);
 const REDACTED_MARKER_REGEX = /\[REDACTED_([A-Za-z][A-Za-z0-9_:-]{0,127})\]/g;
 const HASH_MARKER_REGEX = /\[HASH:([A-Za-z][A-Za-z0-9_:-]{0,127}):([0-9a-f]{4,64})\]/g;
 const EMBEDDED_DIGIT_SEQ_REGEX = /\d(?:[\d-]{7,23}\d)/g;

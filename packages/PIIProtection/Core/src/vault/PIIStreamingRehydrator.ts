@@ -6,10 +6,9 @@
  */
 
 import type { PIIEntityType, PIIStreamingRehydratorOptions, PIIUnknownTokenBehavior } from '../types.js';
-import type { PIIVault } from './PIIVault.js';
+import { MAX_PLACEHOLDER_BODY_LENGTH, type PIIVault } from './PIIVault.js';
 
 const TOKEN_OPEN_PREFIX = '[[PII:';
-const MAX_TOKEN_BODY_LENGTH = 48; // Matches `[[PII:[A-Z0-9_:]{1,48}]]` grammar cap
 
 type CandidateStatus =
     | { Kind: 'Complete'; Length: number }
@@ -89,7 +88,7 @@ export class PIIStreamingRehydrator {
             : null;
         const configuredMaxLen = options?.MaxTokenLength ?? PIIStreamingRehydrator.DEFAULT_MAX_TOKEN_LENGTH;
         const maxPossibleBody = Math.max(1, configuredMaxLen - TOKEN_OPEN_PREFIX.length - 2);
-        this.maxBodyLength = Math.min(MAX_TOKEN_BODY_LENGTH, maxPossibleBody);
+        this.maxBodyLength = Math.min(MAX_PLACEHOLDER_BODY_LENGTH, maxPossibleBody);
     }
 
     /** Feeds the next stream chunk and returns the safe-to-emit rehydrated prefix immediately. */
