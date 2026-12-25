@@ -75,6 +75,7 @@ export const DEFAULT_STAGE2_CIRCUIT_BREAKER_COOLDOWN_MS = 30_000; // 30s cooldow
 
 interface ResolvedDetectPolicy {
     EntityTypes: readonly PIIEntityType[];
+    Stage2ExtractEntityTypes: readonly PIIEntityType[];
     EnabledSet: ReadonlySet<PIIEntityType>;
     ScoreThreshold: number;
     EntityScoreThresholds?: Readonly<Partial<Record<PIIEntityType, number>>>;
@@ -105,12 +106,22 @@ interface VerificationTicket {
     Request: PIICandidateForVerification;
 }
 
+interface ExtractPolicyGroup {
+    DocIndices: number[];
+    EntityTypes: readonly PIIEntityType[];
+    Language?: string;
+    AllowList: readonly string[];
+    ContextWords: readonly string[];
+    ScoreThreshold: number;
+}
+
 /**
  * Pure standalone TypeScript PII Detection, Redaction, Pseudonymization, and Re-hydration Engine.
  */
 export class PIIProtectionEngine {
     private readonly defaultProfile: PIIPolicyProfile;
     private readonly recognizers: IPIIRecognizer[];
+    private readonly customRecognizerEntityTypes = new Set<PIIEntityType>();
     private readonly stage2Model?: IPIIDecisionModel;
     private readonly operatorRegistry: PIIRedactionOperatorRegistry;
     private readonly defaultAllowList: readonly string[];
@@ -132,6 +143,16 @@ export class PIIProtectionEngine {
         this.recognizers = config.AdditionalRecognizers
             ? [...baseRecognizers, ...config.AdditionalRecognizers]
             : baseRecognizers;
+        if (config.Recognizers) {
+            for (const rec of config.Recognizers) {
+                this.customRecognizerEntityTypes.add(rec.EntityType);
+            }
+        }
+        if (config.AdditionalRecognizers) {
+            for (const rec of config.AdditionalRecognizers) {
+                this.customRecognizerEntityTypes.add(rec.EntityType);
+            }
+        }
         this.stage2Model = config.Stage2Model;
         this.operatorRegistry = config.OperatorRegistry
             ? config.OperatorRegistry
@@ -164,9 +185,14 @@ export class PIIProtectionEngine {
         return this.operatorRegistry;
     }
 
-    /** Registers an additional Stage-1 deterministic recognizer on this engine. */
+    /**
+     * Registers an additional Stage-1 deterministic recognizer on this engine.
+     * Its `EntityType` is automatically included whenever a call does not pass explicit `EntityTypes`,
+     * without marking that deterministic type as requiring Stage-2 semantic extraction.
+     */
     public RegisterRecognizer(recognizer: IPIIRecognizer): void {
         this.recognizers.push(recognizer);
+        this.customRecognizerEntityTypes.add(recognizer.EntityType);
     }
 
     /** Returns all Stage-1 recognizers currently registered on this engine. */
@@ -234,17 +260,20 @@ export class PIIProtectionEngine {
             return docs.map((doc) => this.finalizeDetectResult(doc, false, false));
         }
 
-        const primaryPolicy = docs[0].Policy;
-        const failureMode = this.resolveBatchFailureMode(docs, verificationTickets, extractDocIndices);
+        const activeDocIndices = this.collectActiveDocIndices(verificationTickets, extractDocIndices);
+        const failureMode = this.resolveBatchFailureMode(docs, activeDocIndices);
+        const effectiveTimeoutMs = this.resolveBatchTimeoutMs(docs, activeDocIndices);
+        const activeSignals = this.collectActiveSignals(docs, activeDocIndices);
 
         const missingCapabilityReason = this.checkStage2Capabilities(verifyRequired, extractRequired);
         if (missingCapabilityReason !== null) {
-            return this.handleStage2Failure(docs, failureMode, missingCapabilityReason);
+            return this.handleStage2Failure(docs, activeDocIndices, failureMode, missingCapabilityReason);
         }
 
         if (this.isCircuitOpen()) {
             return this.handleStage2Failure(
                 docs,
+                activeDocIndices,
                 failureMode,
                 'Stage-2 circuit breaker is open after consecutive failures'
             );
@@ -257,18 +286,19 @@ export class PIIProtectionEngine {
                 extractDocIndices,
                 verifyRequired,
                 extractRequired,
-                primaryPolicy
+                effectiveTimeoutMs,
+                activeSignals
             );
             this.consecutiveStage2Failures = 0;
             this.circuitOpenUntilMs = 0;
-            return docs.map((doc) => this.finalizeDetectResult(doc, true, false));
+            return docs.map((doc, idx) => this.finalizeDetectResult(doc, activeDocIndices.has(idx), false));
         } catch (err) {
-            const callerAborted = Boolean(primaryPolicy.Signal?.aborted);
+            const callerAborted = activeSignals.some((signal) => signal.aborted);
             if (!callerAborted) {
                 this.recordStage2Failure();
             }
             const reason = err instanceof Error ? err.message : String(err);
-            return this.handleStage2Failure(docs, failureMode, reason, err);
+            return this.handleStage2Failure(docs, activeDocIndices, failureMode, reason, err);
         }
     }
 
@@ -291,13 +321,45 @@ export class PIIProtectionEngine {
             return [];
         }
         const detectResults = await this.DetectBatch(texts, options);
+        const defaultConfig: PIIOperatorConfig = {
+            Type: options?.Mode ?? 'redact',
+            ...options?.OperatorConfig,
+        };
+        const defaultOperator = this.operatorRegistry.Resolve(defaultConfig.Type);
+        const anyNeedsVault =
+            defaultOperator.IsReversible ||
+            detectResults.some((res) =>
+                res.Spans.some((span) => {
+                    const cfg = options?.EntityOperators?.[span.EntityType] ?? defaultConfig;
+                    return this.operatorRegistry.Resolve(cfg.Type).IsReversible;
+                })
+            );
+
         let sharedVault = options?.Vault;
+        if (anyNeedsVault && !sharedVault) {
+            sharedVault = new PIIVault({
+                OwnerUserID: options?.VaultOwnerUserID,
+                ConversationID: options?.VaultConversationID,
+                TTLMs: options?.VaultTTLMs,
+            });
+        }
+        if (sharedVault) {
+            for (const text of texts) {
+                sharedVault.ReserveTokens(text);
+            }
+        }
+
         const results: PIIRedactResult[] = [];
         for (let i = 0; i < texts.length; i++) {
-            const redacted = this.applyRedaction(texts[i], detectResults[i], {
-                ...options,
-                Vault: sharedVault,
-            });
+            const redacted = this.applyRedaction(
+                texts[i],
+                detectResults[i],
+                {
+                    ...options,
+                    Vault: sharedVault,
+                },
+                true
+            );
             if (!sharedVault && redacted.Vault) {
                 sharedVault = redacted.Vault;
             }
@@ -340,7 +402,24 @@ export class PIIProtectionEngine {
 
     private resolvePolicy(options?: PIIDetectOptions): ResolvedDetectPolicy {
         const profileDef = GetProfileDefinition(options?.Profile ?? this.defaultProfile);
-        const entityTypes = options?.EntityTypes ?? profileDef.EntityTypes;
+        let entityTypes: readonly PIIEntityType[];
+        let stage2ExtractEntityTypes: readonly PIIEntityType[];
+
+        if (options?.EntityTypes) {
+            entityTypes = options.EntityTypes;
+            stage2ExtractEntityTypes = options.EntityTypes;
+        } else if (this.customRecognizerEntityTypes.size > 0) {
+            const merged = new Set<PIIEntityType>(profileDef.EntityTypes);
+            for (const customType of this.customRecognizerEntityTypes) {
+                merged.add(customType);
+            }
+            entityTypes = Array.from(merged);
+            stage2ExtractEntityTypes = profileDef.EntityTypes;
+        } else {
+            entityTypes = profileDef.EntityTypes;
+            stage2ExtractEntityTypes = profileDef.EntityTypes;
+        }
+
         const mergedAllowList =
             options?.AllowList && options.AllowList.length > 0
                 ? [...this.defaultAllowList, ...options.AllowList]
@@ -348,6 +427,7 @@ export class PIIProtectionEngine {
 
         return {
             EntityTypes: entityTypes,
+            Stage2ExtractEntityTypes: stage2ExtractEntityTypes,
             EnabledSet: new Set<PIIEntityType>(entityTypes),
             ScoreThreshold: options?.ScoreThreshold ?? profileDef.DefaultScoreThreshold,
             EntityScoreThresholds: options?.EntityScoreThresholds ?? profileDef.EntityScoreThresholds,
@@ -366,6 +446,10 @@ export class PIIProtectionEngine {
             FieldHint: options?.FieldHint,
             Signal: options?.Signal,
         };
+    }
+
+    private hasStage1RecognizerFor(entityType: PIIEntityType): boolean {
+        return this.recognizers.some((r) => r.EntityType === entityType);
     }
 
     private runStage1OnText(text: string, policy: ResolvedDetectPolicy): Stage1DocState {
@@ -484,29 +568,102 @@ export class PIIProtectionEngine {
             if (doc.OriginalText.length === 0 || doc.Policy.Stage2Mode === 'Off') {
                 continue;
             }
-            const hasSemanticType = doc.Policy.EntityTypes.some((t) => IsSemanticEntityType(t));
-            if (doc.Policy.Stage2Mode === 'Always' || hasSemanticType) {
+            const hasUnbackedSemanticType = doc.Policy.Stage2ExtractEntityTypes.some(
+                (t) => IsSemanticEntityType(t) && !this.hasStage1RecognizerFor(t)
+            );
+            if (doc.Policy.Stage2Mode === 'Always' || hasUnbackedSemanticType) {
                 indices.push(i);
             }
         }
         return indices;
     }
 
-    private resolveBatchFailureMode(
-        docs: readonly Stage1DocState[],
+    private collectActiveDocIndices(
         verificationTickets: readonly VerificationTicket[],
         extractDocIndices: readonly number[]
-    ): PIIStage2FailureMode {
-        const activeDocIndices = new Set<number>(extractDocIndices);
+    ): Set<number> {
+        const active = new Set<number>(extractDocIndices);
         for (const ticket of verificationTickets) {
-            activeDocIndices.add(ticket.DocIndex);
+            active.add(ticket.DocIndex);
         }
+        return active;
+    }
+
+    private resolveBatchFailureMode(
+        docs: readonly Stage1DocState[],
+        activeDocIndices: ReadonlySet<number>
+    ): PIIStage2FailureMode {
         for (const idx of activeDocIndices) {
             if (docs[idx].Policy.Stage2FailureMode === 'FailClosed') {
                 return 'FailClosed';
             }
         }
         return 'FallbackToStage1';
+    }
+
+    private resolveBatchTimeoutMs(
+        docs: readonly Stage1DocState[],
+        activeDocIndices: ReadonlySet<number>
+    ): number {
+        let minTimeout = Number.POSITIVE_INFINITY;
+        for (const idx of activeDocIndices) {
+            const timeout = docs[idx].Policy.Stage2TimeoutMs;
+            if (Number.isFinite(timeout) && timeout < minTimeout) {
+                minTimeout = timeout;
+            }
+        }
+        return Number.isFinite(minTimeout) ? Math.max(0, minTimeout) : this.defaultStage2TimeoutMs;
+    }
+
+    private collectActiveSignals(
+        docs: readonly Stage1DocState[],
+        activeDocIndices: ReadonlySet<number>
+    ): AbortSignal[] {
+        const unique = new Set<AbortSignal>();
+        for (const idx of activeDocIndices) {
+            const signal = docs[idx].Policy.Signal;
+            if (signal) {
+                unique.add(signal);
+            }
+        }
+        return Array.from(unique);
+    }
+
+    private buildExtractPolicyGroups(
+        docs: readonly Stage1DocState[],
+        extractDocIndices: readonly number[]
+    ): ExtractPolicyGroup[] {
+        const byKey = new Map<string, ExtractPolicyGroup>();
+        for (const docIdx of extractDocIndices) {
+            const policy = docs[docIdx].Policy;
+            const entityKey = [...new Set(policy.Stage2ExtractEntityTypes)].sort().join(',');
+            const allowKey = [...new Set(policy.AllowList.map((s) => s.trim().toLowerCase()))]
+                .sort()
+                .join('\u0000');
+            const groupKey = `${policy.Language ?? ''}\u0001${policy.ScoreThreshold}\u0001${entityKey}\u0001${allowKey}`;
+
+            const existing = byKey.get(groupKey);
+            if (existing) {
+                existing.DocIndices.push(docIdx);
+                if (policy.ContextWords.length > 0) {
+                    const mergedCtx = new Set(existing.ContextWords);
+                    for (const word of policy.ContextWords) {
+                        mergedCtx.add(word);
+                    }
+                    existing.ContextWords = Array.from(mergedCtx);
+                }
+            } else {
+                byKey.set(groupKey, {
+                    DocIndices: [docIdx],
+                    EntityTypes: [...policy.Stage2ExtractEntityTypes],
+                    Language: policy.Language,
+                    AllowList: [...policy.AllowList],
+                    ContextWords: Array.from(new Set(policy.ContextWords)),
+                    ScoreThreshold: policy.ScoreThreshold,
+                });
+            }
+        }
+        return Array.from(byKey.values());
     }
 
     private checkStage2Capabilities(verifyRequired: boolean, extractRequired: boolean): string | null {
@@ -538,6 +695,7 @@ export class PIIProtectionEngine {
 
     private handleStage2Failure(
         docs: readonly Stage1DocState[],
+        activeDocIndices: ReadonlySet<number>,
         failureMode: PIIStage2FailureMode,
         reason: string,
         causeError?: unknown
@@ -545,7 +703,7 @@ export class PIIProtectionEngine {
         if (failureMode === 'FailClosed') {
             throw new PIIStage2FailedClosedError(reason, causeError);
         }
-        return docs.map((doc) => this.finalizeDetectResult(doc, false, true));
+        return docs.map((doc, idx) => this.finalizeDetectResult(doc, false, activeDocIndices.has(idx)));
     }
 
     private async executeStage2Batch(
@@ -554,18 +712,21 @@ export class PIIProtectionEngine {
         extractDocIndices: readonly number[],
         verifyRequired: boolean,
         extractRequired: boolean,
-        primaryPolicy: ResolvedDetectPolicy
+        effectiveTimeoutMs: number,
+        activeSignals: readonly AbortSignal[]
     ): Promise<void> {
         const model = this.stage2Model;
         if (!model) {
             throw new Error('No Stage-2 decision model is configured');
         }
-        const { Verdicts, BatchSpans } = await this.withTimeoutAndSignal(
-            primaryPolicy.Stage2TimeoutMs,
-            primaryPolicy.Signal,
+        const extractGroups = extractRequired ? this.buildExtractPolicyGroups(docs, extractDocIndices) : [];
+
+        const { Verdicts, GroupBatchSpans } = await this.withTimeoutAndSignals(
+            effectiveTimeoutMs,
+            activeSignals,
             async (signal) => {
                 let verdicts: PIICandidateVerdict[] | undefined;
-                let batchSpans: PIISpan[][] | undefined;
+                const groupResults: Array<PIISpan[][] | undefined> = new Array(extractGroups.length);
                 const tasks: Array<Promise<void>> = [];
 
                 if (verifyRequired) {
@@ -579,37 +740,28 @@ export class PIIProtectionEngine {
                     );
                 }
 
-                if (extractRequired) {
-                    const requestedTexts = extractDocIndices.map((idx) => docs[idx].OriginalText);
-                    const unionEntityTypes = Array.from(
-                        new Set(extractDocIndices.flatMap((idx) => docs[idx].Policy.EntityTypes))
-                    );
-                    const unionAllowList = Array.from(
-                        new Set(extractDocIndices.flatMap((idx) => docs[idx].Policy.AllowList))
-                    );
-                    const unionContextWords = Array.from(
-                        new Set(extractDocIndices.flatMap((idx) => docs[idx].Policy.ContextWords))
-                    );
-
+                for (let g = 0; g < extractGroups.length; g++) {
+                    const group = extractGroups[g];
+                    const requestedTexts = group.DocIndices.map((idx) => docs[idx].OriginalText);
                     tasks.push(
                         model.ExtractSpans!(
                             {
                                 Texts: requestedTexts,
-                                EntityTypes: unionEntityTypes,
-                                Language: primaryPolicy.Language,
-                                AllowList: unionAllowList,
-                                ContextWords: unionContextWords,
-                                ScoreThreshold: primaryPolicy.ScoreThreshold,
+                                EntityTypes: group.EntityTypes,
+                                Language: group.Language,
+                                AllowList: group.AllowList,
+                                ContextWords: group.ContextWords,
+                                ScoreThreshold: group.ScoreThreshold,
                             },
                             signal
                         ).then((result) => {
-                            batchSpans = result;
+                            groupResults[g] = result;
                         })
                     );
                 }
 
                 await Promise.all(tasks);
-                return { Verdicts: verdicts, BatchSpans: batchSpans };
+                return { Verdicts: verdicts, GroupBatchSpans: groupResults };
             }
         );
 
@@ -617,15 +769,18 @@ export class PIIProtectionEngine {
         const validatedVerdictMap = verifyRequired
             ? this.validateVerificationVerdicts(verificationTickets, Verdicts)
             : null;
-        if (extractRequired) {
-            this.validateExtractedBatchSpans(extractDocIndices, BatchSpans);
+        for (let g = 0; g < extractGroups.length; g++) {
+            this.validateExtractedBatchSpans(docs, extractGroups[g].DocIndices, GroupBatchSpans[g]);
         }
 
         if (validatedVerdictMap) {
             this.applyVerificationVerdicts(docs, verificationTickets, validatedVerdictMap);
         }
-        if (extractRequired && BatchSpans) {
-            this.mergeExtractedSpans(docs, extractDocIndices, BatchSpans, model.Name);
+        for (let g = 0; g < extractGroups.length; g++) {
+            const batchSpans = GroupBatchSpans[g];
+            if (batchSpans) {
+                this.mergeExtractedSpans(docs, extractGroups[g].DocIndices, batchSpans, model.Name);
+            }
         }
     }
 
@@ -663,6 +818,7 @@ export class PIIProtectionEngine {
     }
 
     private validateExtractedBatchSpans(
+        docs: readonly Stage1DocState[],
         extractDocIndices: readonly number[],
         batchSpans: readonly (readonly PIISpan[])[] | undefined
     ): void {
@@ -673,9 +829,45 @@ export class PIIProtectionEngine {
             );
         }
         for (let i = 0; i < batchSpans.length; i++) {
-            if (!Array.isArray(batchSpans[i])) {
+            const spanList = batchSpans[i];
+            if (!Array.isArray(spanList)) {
                 throw new Error(`Stage-2 ExtractSpans returned non-array span list at batch index ${i}`);
             }
+            const textLen = docs[extractDocIndices[i]].OriginalText.length;
+            for (let j = 0; j < spanList.length; j++) {
+                this.validateSingleExtractedSpan(spanList[j], textLen, i, j);
+            }
+        }
+    }
+
+    private validateSingleExtractedSpan(
+        span: PIISpan,
+        textLen: number,
+        batchIndex: number,
+        spanIndex: number
+    ): void {
+        if (typeof span !== 'object' || span === null) {
+            throw new Error(`Stage-2 ExtractSpans returned non-object span at batch[${batchIndex}][${spanIndex}]`);
+        }
+        if (typeof span.EntityType !== 'string' || span.EntityType.length === 0) {
+            throw new Error(`Stage-2 ExtractSpans returned invalid EntityType at batch[${batchIndex}][${spanIndex}]`);
+        }
+        if (
+            !Number.isInteger(span.Start) ||
+            !Number.isInteger(span.End) ||
+            span.Start < 0 ||
+            span.End <= span.Start ||
+            span.End > textLen
+        ) {
+            throw new Error(
+                `Stage-2 ExtractSpans returned invalid offsets [${String(span.Start)}, ${String(span.End)}) for text length ${textLen} at batch[${batchIndex}][${spanIndex}]`
+            );
+        }
+        if (typeof span.Score !== 'number' || !Number.isFinite(span.Score)) {
+            throw new Error(`Stage-2 ExtractSpans returned non-finite Score at batch[${batchIndex}][${spanIndex}]`);
+        }
+        if (typeof span.Priority !== 'number' || !Number.isFinite(span.Priority)) {
+            throw new Error(`Stage-2 ExtractSpans returned non-finite Priority at batch[${batchIndex}][${spanIndex}]`);
         }
     }
 
@@ -747,24 +939,18 @@ export class PIIProtectionEngine {
         }
     }
 
-    private async withTimeoutAndSignal<T>(
+    private async withTimeoutAndSignals<T>(
         timeoutMs: number,
-        callerSignal: AbortSignal | undefined,
+        callerSignals: readonly AbortSignal[],
         fn: (signal: AbortSignal) => Promise<T>
     ): Promise<T> {
-        if (callerSignal?.aborted) {
+        if (callerSignals.some((s) => s.aborted)) {
             throw new Error('Stage-2 operation aborted by caller signal');
         }
         const controller = new AbortController();
-        const onCallerAbort = (): void => {
-            controller.abort(callerSignal?.reason ?? new Error('Aborted by caller signal'));
-        };
-        if (callerSignal) {
-            callerSignal.addEventListener('abort', onCallerAbort, { once: true });
-        }
+        const cleanupFns: Array<() => void> = [];
 
         let timer: ReturnType<typeof setTimeout> | undefined;
-        let onCallerAbortReject: (() => void) | undefined;
         try {
             const timeoutPromise = new Promise<never>((_resolve, reject) => {
                 timer = setTimeout(() => {
@@ -774,12 +960,17 @@ export class PIIProtectionEngine {
                 }, timeoutMs);
             });
             const racers: Array<Promise<T>> = [fn(controller.signal), timeoutPromise];
-            if (callerSignal) {
+            if (callerSignals.length > 0) {
                 racers.push(
                     new Promise<never>((_resolve, reject) => {
-                        onCallerAbortReject = () =>
-                            reject(new Error('Stage-2 operation aborted by caller signal'));
-                        callerSignal.addEventListener('abort', onCallerAbortReject, { once: true });
+                        for (const sig of callerSignals) {
+                            const onAbort = (): void => {
+                                controller.abort(sig.reason ?? new Error('Aborted by caller signal'));
+                                reject(new Error('Stage-2 operation aborted by caller signal'));
+                            };
+                            sig.addEventListener('abort', onAbort, { once: true });
+                            cleanupFns.push(() => sig.removeEventListener('abort', onAbort));
+                        }
                     })
                 );
             }
@@ -788,11 +979,8 @@ export class PIIProtectionEngine {
             if (timer !== undefined) {
                 clearTimeout(timer);
             }
-            if (callerSignal) {
-                callerSignal.removeEventListener('abort', onCallerAbort);
-                if (onCallerAbortReject) {
-                    callerSignal.removeEventListener('abort', onCallerAbortReject);
-                }
+            for (const cleanup of cleanupFns) {
+                cleanup();
             }
         }
     }
@@ -844,7 +1032,8 @@ export class PIIProtectionEngine {
     private applyRedaction(
         text: string,
         detectResult: PIIDetectResult,
-        options?: PIIRedactOptions
+        options?: PIIRedactOptions,
+        tokensAlreadyReserved: boolean = false
     ): PIIRedactResult {
         const defaultConfig: PIIOperatorConfig = {
             Type: options?.Mode ?? 'redact',
@@ -866,6 +1055,9 @@ export class PIIProtectionEngine {
                 ConversationID: options?.VaultConversationID,
                 TTLMs: options?.VaultTTLMs,
             });
+        }
+        if (vault && !tokensAlreadyReserved) {
+            vault.ReserveTokens(text);
         }
 
         if (detectResult.Spans.length === 0) {

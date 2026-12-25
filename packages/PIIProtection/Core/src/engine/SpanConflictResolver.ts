@@ -1,10 +1,10 @@
 /**
- * Deterministic `O(k log k)` span conflict resolver backed by a balanced AVL disjoint-interval tree.
+ * Deterministic `O(k log k)` span conflict resolver backed by balanced AVL disjoint-interval trees.
  *
  * Filters below threshold, sorts by `(Priority DESC, Score DESC, SpanLength DESC, Start ASC)`,
- * greedily resolves overlaps (merging overlapping/adjacent spans of identical `EntityType` while
- * re-checking the merged extent against all accepted spans so final spans are strictly disjoint
- * without exposing covered text), and returns final spans sorted by `Start ASC`.
+ * preserves the highest-ranking winner on every covered character, retains any uncovered
+ * non-overlapped fragments of lower-priority spans so zero covered text is ever exposed,
+ * merges adjacent same-type spans, and returns strictly disjoint spans sorted by `Start ASC`.
  */
 
 import type { PIIEntityType, PIISpan } from '../types.js';
@@ -13,6 +13,18 @@ import type { PIIEntityType, PIISpan } from '../types.js';
 export interface SpanConflictResolutionOptions {
     ScoreThreshold: number;
     EntityScoreThresholds?: Readonly<Partial<Record<PIIEntityType, number>>>;
+}
+
+interface IntervalBounds {
+    Start: number;
+    End: number;
+}
+
+interface IntervalNode<T extends IntervalBounds> {
+    Item: T;
+    Left: IntervalNode<T> | null;
+    Right: IntervalNode<T> | null;
+    Height: number;
 }
 
 /** Returns the effective acceptance threshold for a given entity type. */
@@ -40,41 +52,35 @@ function compareForArbitration(a: PIISpan, b: PIISpan): number {
     return a.Start - b.Start;
 }
 
-/** Returns true when two spans strictly overlap (`a.Start < b.End && a.End > b.Start`). */
-function strictlyOverlaps(a: PIISpan, b: PIISpan): boolean {
-    return a.Start < b.End && a.End > b.Start;
-}
-
-/** Merges same-type overlapping/adjacent spans while preserving highest score and priority. */
-function mergeSameTypeSpans(accepted: PIISpan, incoming: PIISpan): PIISpan {
-    const keepIncomingTrace = incoming.Score > accepted.Score;
-    return {
-        Start: Math.min(accepted.Start, incoming.Start),
-        End: Math.max(accepted.End, incoming.End),
-        EntityType: accepted.EntityType,
-        Score: Math.max(accepted.Score, incoming.Score),
-        Priority: Math.max(accepted.Priority, incoming.Priority),
-        RawValue: accepted.RawValue,
-        Trace: keepIncomingTrace ? incoming.Trace : accepted.Trace,
+/** Merges same-type adjacent/overlapping spans while preserving highest score and priority. */
+function mergeSameTypeSpans(left: PIISpan, right: PIISpan): PIISpan {
+    const keepRightTrace = right.Score > left.Score;
+    const merged: PIISpan = {
+        Start: Math.min(left.Start, right.Start),
+        End: Math.max(left.End, right.End),
+        EntityType: left.EntityType,
+        Score: Math.max(left.Score, right.Score),
+        Priority: Math.max(left.Priority, right.Priority),
     };
+    if (left.RawValue !== undefined && right.RawValue !== undefined && left.End === right.Start) {
+        merged.RawValue = left.RawValue + right.RawValue;
+    }
+    const chosenTrace = keepRightTrace ? right.Trace : left.Trace;
+    if (chosenTrace !== undefined) {
+        merged.Trace = chosenTrace;
+    }
+    return merged;
 }
 
-interface IntervalNode {
-    Span: PIISpan;
-    Left: IntervalNode | null;
-    Right: IntervalNode | null;
-    Height: number;
-}
-
-function nodeHeight(node: IntervalNode | null): number {
+function nodeHeight<T extends IntervalBounds>(node: IntervalNode<T> | null): number {
     return node ? node.Height : 0;
 }
 
-function updateHeight(node: IntervalNode): void {
+function updateHeight<T extends IntervalBounds>(node: IntervalNode<T>): void {
     node.Height = 1 + Math.max(nodeHeight(node.Left), nodeHeight(node.Right));
 }
 
-function rotateRight(y: IntervalNode): IntervalNode {
+function rotateRight<T extends IntervalBounds>(y: IntervalNode<T>): IntervalNode<T> {
     const x = y.Left!;
     y.Left = x.Right;
     x.Right = y;
@@ -83,7 +89,7 @@ function rotateRight(y: IntervalNode): IntervalNode {
     return x;
 }
 
-function rotateLeft(x: IntervalNode): IntervalNode {
+function rotateLeft<T extends IntervalBounds>(x: IntervalNode<T>): IntervalNode<T> {
     const y = x.Right!;
     x.Right = y.Left;
     y.Left = x;
@@ -92,7 +98,7 @@ function rotateLeft(x: IntervalNode): IntervalNode {
     return y;
 }
 
-function rebalance(node: IntervalNode): IntervalNode {
+function rebalance<T extends IntervalBounds>(node: IntervalNode<T>): IntervalNode<T> {
     updateHeight(node);
     const balance = nodeHeight(node.Left) - nodeHeight(node.Right);
     if (balance > 1) {
@@ -112,50 +118,50 @@ function rebalance(node: IntervalNode): IntervalNode {
 
 /**
  * Balanced AVL tree maintaining a set of strictly disjoint intervals (`a.End <= b.Start`)
- * keyed by `Start`. Provides `O(log k + m)` range overlap queries and `O(log k)` insert/delete.
+ * keyed by `Start`. Provides `O(log k + m)` range queries and `O(log k)` insert/delete.
  */
-class DisjointIntervalTree {
-    private root: IntervalNode | null = null;
+class DisjointIntervalTree<T extends IntervalBounds> {
+    private root: IntervalNode<T> | null = null;
 
-    public Insert(span: PIISpan): void {
-        this.root = this.insertNode(this.root, span);
+    public Insert(item: T): void {
+        this.root = this.insertNode(this.root, item);
     }
 
     public Delete(startKey: number): void {
         this.root = this.deleteNode(this.root, startKey);
     }
 
-    public FindTouchingOrOverlapping(start: number, end: number): PIISpan[] {
-        const result: PIISpan[] = [];
+    public FindTouchingOrOverlapping(start: number, end: number): T[] {
+        const result: T[] = [];
         this.queryTouching(this.root, start, end, result);
         return result;
     }
 
-    public ToSortedArray(): PIISpan[] {
-        const result: PIISpan[] = [];
+    public ToSortedArray(): T[] {
+        const result: T[] = [];
         this.collectInOrder(this.root, result);
         return result;
     }
 
-    private insertNode(node: IntervalNode | null, span: PIISpan): IntervalNode {
+    private insertNode(node: IntervalNode<T> | null, item: T): IntervalNode<T> {
         if (!node) {
-            return { Span: span, Left: null, Right: null, Height: 1 };
+            return { Item: item, Left: null, Right: null, Height: 1 };
         }
-        if (span.Start < node.Span.Start) {
-            node.Left = this.insertNode(node.Left, span);
+        if (item.Start < node.Item.Start) {
+            node.Left = this.insertNode(node.Left, item);
         } else {
-            node.Right = this.insertNode(node.Right, span);
+            node.Right = this.insertNode(node.Right, item);
         }
         return rebalance(node);
     }
 
-    private deleteNode(node: IntervalNode | null, startKey: number): IntervalNode | null {
+    private deleteNode(node: IntervalNode<T> | null, startKey: number): IntervalNode<T> | null {
         if (!node) {
             return null;
         }
-        if (startKey < node.Span.Start) {
+        if (startKey < node.Item.Start) {
             node.Left = this.deleteNode(node.Left, startKey);
-        } else if (startKey > node.Span.Start) {
+        } else if (startKey > node.Item.Start) {
             node.Right = this.deleteNode(node.Right, startKey);
         } else {
             if (!node.Left) {
@@ -168,35 +174,35 @@ class DisjointIntervalTree {
             while (successor.Left) {
                 successor = successor.Left;
             }
-            node.Span = successor.Span;
-            node.Right = this.deleteNode(node.Right, successor.Span.Start);
+            node.Item = successor.Item;
+            node.Right = this.deleteNode(node.Right, successor.Item.Start);
         }
         return rebalance(node);
     }
 
-    private queryTouching(node: IntervalNode | null, start: number, end: number, out: PIISpan[]): void {
+    private queryTouching(node: IntervalNode<T> | null, start: number, end: number, out: T[]): void {
         if (!node) {
             return;
         }
         // Because stored intervals are strictly disjoint, every left-subtree interval has End <= node.Start.
-        if (node.Left && node.Span.Start >= start) {
+        if (node.Left && node.Item.Start >= start) {
             this.queryTouching(node.Left, start, end, out);
         }
-        if (node.Span.Start <= end && node.Span.End >= start) {
-            out.push(node.Span);
+        if (node.Item.Start <= end && node.Item.End >= start) {
+            out.push(node.Item);
         }
         // Every right-subtree interval has Start >= node.End.
-        if (node.Right && node.Span.End <= end) {
+        if (node.Right && node.Item.End <= end) {
             this.queryTouching(node.Right, start, end, out);
         }
     }
 
-    private collectInOrder(node: IntervalNode | null, out: PIISpan[]): void {
+    private collectInOrder(node: IntervalNode<T> | null, out: T[]): void {
         if (!node) {
             return;
         }
         this.collectInOrder(node.Left, out);
-        out.push(node.Span);
+        out.push(node.Item);
         this.collectInOrder(node.Right, out);
     }
 }
@@ -217,67 +223,86 @@ function tryFastPathDisjoint(eligible: readonly PIISpan[]): PIISpan[] | null {
     return byStart.map((span) => ({ ...span }));
 }
 
-/**
- * Attempts to insert or merge `candidate` into the strictly disjoint interval tree while
- * re-checking the full merged extent against every conflicting accepted span.
- */
-function tryInsertCandidate(tree: DisjointIntervalTree, candidate: PIISpan): void {
-    let nearby = tree.FindTouchingOrOverlapping(candidate.Start, candidate.End);
-    if (nearby.length === 0) {
-        tree.Insert({ ...candidate });
-        return;
-    }
-
-    let merged: PIISpan = { ...candidate };
-    const sameTypeToRemove = new Map<number, PIISpan>();
-
-    // Step 1: Expand to fixed point over all touching/overlapping same-type spans.
-    while (true) {
-        let expanded = false;
-        for (const existing of nearby) {
-            if (existing.EntityType === merged.EntityType && !sameTypeToRemove.has(existing.Start)) {
-                sameTypeToRemove.set(existing.Start, existing);
-                const next = mergeSameTypeSpans(existing, merged);
-                if (next.Start < merged.Start || next.End > merged.End) {
-                    expanded = true;
-                }
-                merged = next;
-            }
+/** Computes the sorted uncovered sub-intervals of `[start, end)` after subtracting `covered`. */
+function computeUncoveredFragments(
+    start: number,
+    end: number,
+    covered: readonly IntervalBounds[]
+): IntervalBounds[] {
+    const fragments: IntervalBounds[] = [];
+    let cursor = start;
+    for (const cov of covered) {
+        if (cov.Start > cursor) {
+            fragments.push({ Start: cursor, End: Math.min(cov.Start, end) });
         }
-        if (!expanded) {
-            break;
-        }
-        nearby = tree.FindTouchingOrOverlapping(merged.Start, merged.End);
-    }
-
-    // Step 2: Re-check the final merged extent against all strictly overlapping different-type spans.
-    const diffTypeToRemove: number[] = [];
-    for (const existing of nearby) {
-        if (sameTypeToRemove.has(existing.Start)) {
-            continue;
-        }
-        if (strictlyOverlaps(existing, merged)) {
-            const coversExisting = merged.Start <= existing.Start && merged.End >= existing.End;
-            if (coversExisting && compareForArbitration(merged, existing) <= 0) {
-                diffTypeToRemove.push(existing.Start);
-            } else {
-                return;
-            }
+        if (cov.End > cursor) {
+            cursor = cov.End;
         }
     }
+    if (cursor < end) {
+        fragments.push({ Start: cursor, End: end });
+    }
+    return fragments;
+}
 
-    for (const startKey of sameTypeToRemove.keys()) {
-        tree.Delete(startKey);
+/** Inserts a strictly disjoint fragment into `spanTree`, merging with any touching same-type neighbor. */
+function insertDisjointFragment(spanTree: DisjointIntervalTree<PIISpan>, fragment: PIISpan): void {
+    const neighbors = spanTree.FindTouchingOrOverlapping(fragment.Start, fragment.End);
+    let merged = fragment;
+    for (const neighbor of neighbors) {
+        if (neighbor.EntityType === merged.EntityType) {
+            spanTree.Delete(neighbor.Start);
+            merged =
+                neighbor.Start < merged.Start
+                    ? mergeSameTypeSpans(neighbor, merged)
+                    : mergeSameTypeSpans(merged, neighbor);
+        }
     }
-    for (const startKey of diffTypeToRemove) {
-        tree.Delete(startKey);
-    }
-    tree.Insert(merged);
+    spanTree.Insert(merged);
 }
 
 /**
- * Filters spans below threshold, resolves overlaps deterministically in `O(k log k)` time,
- * and returns strictly disjoint spans sorted by `Start ASC`.
+ * Inserts only the uncovered fragments of `candidate` into `spanTree` while collapsing
+ * merged coverage in `coverageTree` so worst-case complexity stays strictly `O(k log k)`.
+ */
+function insertCandidateRetainingUncovered(
+    coverageTree: DisjointIntervalTree<IntervalBounds>,
+    spanTree: DisjointIntervalTree<PIISpan>,
+    candidate: PIISpan
+): void {
+    const covered = coverageTree.FindTouchingOrOverlapping(candidate.Start, candidate.End);
+    const fragments = computeUncoveredFragments(candidate.Start, candidate.End, covered);
+    if (fragments.length === 0) {
+        return;
+    }
+
+    const unionStart = covered.length > 0 ? Math.min(candidate.Start, covered[0].Start) : candidate.Start;
+    const unionEnd =
+        covered.length > 0 ? Math.max(candidate.End, covered[covered.length - 1].End) : candidate.End;
+    for (const cov of covered) {
+        coverageTree.Delete(cov.Start);
+    }
+    coverageTree.Insert({ Start: unionStart, End: unionEnd });
+
+    for (const frag of fragments) {
+        const fragSpan: PIISpan = {
+            ...candidate,
+            Start: frag.Start,
+            End: frag.End,
+        };
+        if (candidate.RawValue !== undefined) {
+            fragSpan.RawValue = candidate.RawValue.slice(frag.Start - candidate.Start, frag.End - candidate.Start);
+        } else {
+            delete fragSpan.RawValue;
+        }
+        insertDisjointFragment(spanTree, fragSpan);
+    }
+}
+
+/**
+ * Filters spans below threshold, resolves overlaps deterministically in `O(k log k)` time
+ * (preserving every higher-priority winner while retaining non-overlapped fragments of lower-priority
+ * spans so zero covered text is exposed), and returns strictly disjoint spans sorted by `Start ASC`.
  */
 export function ResolveSpanConflicts(
     spans: readonly PIISpan[],
@@ -299,9 +324,10 @@ export function ResolveSpanConflicts(
     }
 
     const sorted = [...eligible].sort(compareForArbitration);
-    const tree = new DisjointIntervalTree();
+    const coverageTree = new DisjointIntervalTree<IntervalBounds>();
+    const spanTree = new DisjointIntervalTree<PIISpan>();
     for (const candidate of sorted) {
-        tryInsertCandidate(tree, candidate);
+        insertCandidateRetainingUncovered(coverageTree, spanTree, candidate);
     }
-    return tree.ToSortedArray();
+    return spanTree.ToSortedArray();
 }

@@ -17,6 +17,8 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
         { Name: '100 KB single-digit Visa prefix flood', Input: '4 '.repeat(50_000) },
         { Name: '100 KB IBAN prefix flood', Input: 'DE89 '.repeat(20_000) },
         { Name: '100 KB colon IPv6 flood', Input: 'a:'.repeat(50_000) },
+        { Name: '100 KB email trailing-hyphen flood (F-2)', Input: 'a@b.co-'.repeat(14_000) },
+        { Name: '100 KB email trailing-numeric-label flood (F-2)', Input: 'a@b.c.1.2.3.'.repeat(8_000) },
         { Name: '98 KB match-dense 14,000 short emails (F-15)', Input: 'a@b.co '.repeat(14_000) },
         { Name: '100 KB match-dense public IPs (F-15)', Input: '8.8.8.8 '.repeat(12_500) },
         { Name: '100 KB match-dense NANP phones (F-15)', Input: '703-555-0199 '.repeat(7_700) },
@@ -58,7 +60,38 @@ describe('ReDoS Linear-Time Budget Guard (< 25 ms on 100 KB adversarial inputs)'
         const resolved = ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 });
         const elapsedMs = performance.now() - start;
 
-        expect(resolved).toHaveLength(14_000);
+        // 14,000 EMAIL_ADDRESS spans + 1 uncovered PERSON gap fragment at [6, 7) (F-4 zero-exposure invariant)
+        expect(resolved).toHaveLength(14_001);
+        expect(resolved[1]).toMatchObject({ Start: 6, End: 7, EntityType: 'PERSON' });
+        expect(elapsedMs).toBeLessThan(25);
+    });
+
+    it('resolves 4,000 nested huge spans over 4,000 small spans in strictly O(k log k) (< 25 ms) (F-4)', () => {
+        const spans: PIISpan[] = [];
+        for (let i = 0; i < 4_000; i++) {
+            spans.push({
+                Start: i * 10,
+                End: i * 10 + 5,
+                EntityType: 'EMAIL_ADDRESS',
+                Score: 0.90,
+                Priority: 80,
+            });
+        }
+        for (let i = 0; i < 4_000; i++) {
+            spans.push({
+                Start: 0,
+                End: 40_000,
+                EntityType: 'PERSON',
+                Score: 0.85,
+                Priority: 60,
+            });
+        }
+
+        const start = performance.now();
+        const resolved = ResolveSpanConflicts(spans, { ScoreThreshold: 0.70 });
+        const elapsedMs = performance.now() - start;
+
+        expect(resolved).toHaveLength(8_000);
         expect(elapsedMs).toBeLessThan(25);
     });
 });

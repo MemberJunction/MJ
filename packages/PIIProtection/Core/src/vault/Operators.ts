@@ -161,6 +161,9 @@ export class RedactOperator implements IPIIRedactionOperator {
     }
 }
 
+const UNICODE_LETTER_OR_NUMBER_REGEX = /[\p{L}\p{N}]/u;
+const UNICODE_COMBINING_MARK_REGEX = /\p{M}/u;
+
 /** 2. Format-preserving partial masking operator (`***-**-6789`, `j***@aha.org`). */
 export class MaskOperator implements IPIIRedactionOperator {
     public readonly Name = 'mask';
@@ -168,7 +171,10 @@ export class MaskOperator implements IPIIRedactionOperator {
     public readonly Description = 'Masks sensitive characters while preserving structural separators or trailing characters.';
 
     public Apply(context: PIIOperatorApplyContext): string {
-        const maskChar = (context.Config.MaskChar && context.Config.MaskChar.length > 0 ? context.Config.MaskChar[0] : '*');
+        const maskChar =
+            context.Config.MaskChar && context.Config.MaskChar.length > 0
+                ? Array.from(context.Config.MaskChar)[0]
+                : '*';
         const visibleTail = Math.max(0, context.Config.MaskVisibleTailChars ?? DEFAULT_MASK_VISIBLE_TAIL_CHARS);
         const value = context.OriginalValue;
 
@@ -181,33 +187,44 @@ export class MaskOperator implements IPIIRedactionOperator {
     private maskEmail(email: string, maskChar: string): string {
         const atIdx = email.indexOf('@');
         if (atIdx <= 0) {
-            return maskChar.repeat(Math.max(3, email.length));
+            return maskChar.repeat(Math.max(3, Array.from(email).length));
         }
-        const local = email.slice(0, atIdx);
+        const localChars = Array.from(email.slice(0, atIdx));
         const domain = email.slice(atIdx);
-        if (local.length === 1) {
+        if (localChars.length === 1) {
             return `${maskChar}${domain}`;
         }
-        return `${local[0]}${maskChar.repeat(Math.min(3, local.length - 1))}${domain}`;
+        return `${localChars[0]}${maskChar.repeat(Math.min(3, localChars.length - 1))}${domain}`;
     }
 
     private maskPreservingSeparators(value: string, maskChar: string, visibleTail: number): string {
+        const chars = Array.from(value);
         const alnumIndices: number[] = [];
-        for (let i = 0; i < value.length; i++) {
-            if (/[A-Za-z0-9]/.test(value[i])) {
+        for (let i = 0; i < chars.length; i++) {
+            if (UNICODE_LETTER_OR_NUMBER_REGEX.test(chars[i])) {
                 alnumIndices.push(i);
             }
         }
         if (alnumIndices.length === 0) {
-            return maskChar.repeat(value.length);
+            return maskChar.repeat(chars.length);
         }
         const effectiveVisible = Math.min(visibleTail, Math.floor(alnumIndices.length / 2));
         const maskCount = alnumIndices.length - effectiveVisible;
         const toMask = new Set(alnumIndices.slice(0, maskCount));
 
         let out = '';
-        for (let i = 0; i < value.length; i++) {
-            out += toMask.has(i) ? maskChar : value[i];
+        let prevWasMasked = false;
+        for (let i = 0; i < chars.length; i++) {
+            const ch = chars[i];
+            if (toMask.has(i)) {
+                out += maskChar;
+                prevWasMasked = true;
+            } else if (prevWasMasked && UNICODE_COMBINING_MARK_REGEX.test(ch)) {
+                continue;
+            } else {
+                out += ch;
+                prevWasMasked = false;
+            }
         }
         return out;
     }

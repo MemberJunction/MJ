@@ -13,6 +13,7 @@ import {
     ValidateUSITIN,
     ValidateUSNPI,
     ValidateUSSSN,
+    type IPIIRecognizer,
     type PIISpan,
 } from '../index.js';
 
@@ -311,29 +312,43 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
         expect(resolved[1]).toMatchObject({ Start: 12, End: 25, EntityType: 'JWT' });
     });
 
-    it('prevents overlapping output spans when same-type merging crosses another span (F-8)', () => {
-        // Exact F-8 repro: PERSON[0,8) outranks LOCATION[8,12), then PERSON[5,20) merges across LOCATION
+    it('prevents overlapping output spans and never exposes covered text when spans cross or nest (F-4, F-8)', () => {
+        // Crossing spans: every character in [0, 20) stays covered while preserving the higher-scoring LOCATION[8, 12)
         const reproSpans: PIISpan[] = [
             { Start: 0, End: 8, EntityType: 'PERSON', Score: 0.95, Priority: 60 },
             { Start: 8, End: 12, EntityType: 'LOCATION', Score: 0.90, Priority: 60 },
             { Start: 5, End: 20, EntityType: 'PERSON', Score: 0.80, Priority: 60 },
         ];
         const resolved = ResolveSpanConflicts(reproSpans, { ScoreThreshold: 0.70 });
-        expect(resolved).toEqual([{ Start: 0, End: 20, EntityType: 'PERSON', Score: 0.95, Priority: 60 }]);
+        expect(resolved).toEqual([
+            { Start: 0, End: 8, EntityType: 'PERSON', Score: 0.95, Priority: 60 },
+            { Start: 8, End: 12, EntityType: 'LOCATION', Score: 0.90, Priority: 60 },
+            { Start: 12, End: 20, EntityType: 'PERSON', Score: 0.80, Priority: 60 },
+        ]);
 
-        // Reverse rank: LOCATION[8,12) outranks PERSON[0,8) -> merge blocked, strictly disjoint output
+        // Reverse rank: LOCATION[8,12) outranks both PERSON spans -> retains uncovered [12, 20) fragment (zero leak!)
         const reverseSpans: PIISpan[] = [
             { Start: 8, End: 12, EntityType: 'LOCATION', Score: 0.98, Priority: 60 },
             { Start: 0, End: 8, EntityType: 'PERSON', Score: 0.95, Priority: 60 },
             { Start: 5, End: 20, EntityType: 'PERSON', Score: 0.80, Priority: 60 },
         ];
         const resolvedReverse = ResolveSpanConflicts(reverseSpans, { ScoreThreshold: 0.70 });
-        expect(resolvedReverse).toHaveLength(2);
-        expect(resolvedReverse[0]).toMatchObject({ Start: 0, End: 8, EntityType: 'PERSON' });
-        expect(resolvedReverse[1]).toMatchObject({ Start: 8, End: 12, EntityType: 'LOCATION' });
+        expect(resolvedReverse).toEqual([
+            { Start: 0, End: 8, EntityType: 'PERSON', Score: 0.95, Priority: 60 },
+            { Start: 8, End: 12, EntityType: 'LOCATION', Score: 0.98, Priority: 60 },
+            { Start: 12, End: 20, EntityType: 'PERSON', Score: 0.80, Priority: 60 },
+        ]);
+
+        // End-to-end SD-JWT repro: JWT wins the core token while BEARER_TOKEN retains trailing disclosures (F-4)
+        const sdJwt =
+            'Authorization: Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig12345678~WyJzYWx0MSIsIm5hbWUiLCJKYW5lIl0~WyJzYWx0MiIsInNzbiIsIjEyMy00NS02Nzg5Il0~';
+        const sdJwtRedacted = engine.RedactSync(sdJwt);
+        expect(sdJwtRedacted.RedactedText).toBe('Authorization: Bearer [REDACTED_JWT][REDACTED_BEARER_TOKEN]');
+        expect(sdJwtRedacted.RedactedText).not.toContain('WyJzYWx0');
+        expect(sdJwtRedacted.RedactedText).not.toContain('~');
     });
 
-    it('satisfies the strictly-disjoint output property across 400 randomized overlapping span sets (F-8)', () => {
+    it('satisfies strict disjointness, exact union coverage, and priority-winner invariants across 400 randomized trials (F-4, F-8)', () => {
         const types = ['PERSON', 'LOCATION', 'ORGANIZATION', 'US_SSN', 'EMAIL_ADDRESS'] as const;
         let state = 0x12345678;
         const rand = (): number => {
@@ -365,6 +380,161 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
                     expect(prev.EntityType).not.toBe(curr.EntityType);
                 }
             }
+
+            // Every character covered by an above-threshold span MUST be covered in the output (zero exposure!)
+            const eligible = spans.filter((s) => s.End > s.Start && s.Score >= 0.70);
+            for (let pos = 0; pos < 60; pos++) {
+                const coveringEligible = eligible.some((s) => pos >= s.Start && pos < s.End);
+                const coveringResolved = resolved.filter((s) => pos >= s.Start && pos < s.End);
+                expect(coveringResolved.length).toBe(coveringEligible ? 1 : 0);
+            }
         }
+    });
+
+    it('detects emails cleanly when adjacent punctuation, ellipses, hyphens, or numeric suffixes touch them (F-2)', () => {
+        const cases: Array<{ Input: string; Expected: string }> = [
+            {
+                Input: 'mail jane.doe@example.com...thanks',
+                Expected: 'mail [REDACTED_EMAIL_ADDRESS]...thanks',
+            },
+            {
+                Input: 'mail jane.doe@example.com- thanks',
+                Expected: 'mail [REDACTED_EMAIL_ADDRESS]- thanks',
+            },
+            {
+                Input: 'jane.doe@example.com-2024',
+                Expected: '[REDACTED_EMAIL_ADDRESS]-2024',
+            },
+            {
+                Input: 'jane.doe@example.com--',
+                Expected: '[REDACTED_EMAIL_ADDRESS]--',
+            },
+            {
+                Input: 'file jane.doe@example.com.2024',
+                Expected: 'file [REDACTED_EMAIL_ADDRESS].2024',
+            },
+            {
+                Input: 'Email...jane.doe@example.com',
+                Expected: 'Email...[REDACTED_EMAIL_ADDRESS]',
+            },
+            {
+                Input: 'Ref jane.doe@example.co.uk-2024 and bob@sub-domain.example.org',
+                Expected: 'Ref [REDACTED_EMAIL_ADDRESS]-2024 and [REDACTED_EMAIL_ADDRESS]',
+            },
+            {
+                Input: 'Edge jane.doe@example.com-.foo and jane.doe@example.com.-foo',
+                Expected: 'Edge [REDACTED_EMAIL_ADDRESS]-.foo and [REDACTED_EMAIL_ADDRESS].-foo',
+            },
+        ];
+
+        for (const tc of cases) {
+            const res = engine.RedactSync(tc.Input);
+            expect(res.RedactedText, `Input: ${tc.Input}`).toBe(tc.Expected);
+        }
+    });
+
+    it('rejects forged redaction/hash/placeholder markers embedding raw PII while keeping valid markers immune (F-9)', () => {
+        const bypassAttempts: Array<{ Input: string; Secret: string }> = [
+            { Input: '[REDACTED_123-45-6789]', Secret: '123-45-6789' },
+            { Input: '[HASH:4111111111111111]', Secret: '4111111111111111' },
+            { Input: '[[PII:4111111111111111]]', Secret: '4111111111111111' },
+            { Input: '[[PII:A_4111111111111111]]', Secret: '4111111111111111' },
+            { Input: '[[PII:CARD_4111111111111111_1]]', Secret: '4111111111111111' },
+            { Input: '[REDACTED_CUSTOM:ssn_123-45-6789]', Secret: '123-45-6789' },
+            { Input: '[REDACTED_CUSTOM:DE89370400440532013000]', Secret: 'DE89370400440532013000' },
+            { Input: '[HASH:US_SSN:4111111111111111]', Secret: '4111111111111111' },
+            { Input: '[HASH:CUSTOM:card_4111111111111111:deadbeef1234]', Secret: '4111111111111111' },
+            {
+                Input: '[REDACTED_CUSTOM:ghp_1234567890abcdefghij1234567890abcd]',
+                Secret: 'ghp_1234567890abcdefghij1234567890abcd',
+            },
+        ];
+
+        for (const attempt of bypassAttempts) {
+            const res = engine.RedactSync(attempt.Input);
+            expect(res.RedactionCount, `Expected bypass blocked for ${attempt.Input}`).toBeGreaterThanOrEqual(1);
+            expect(res.RedactedText, `Secret leaked in ${attempt.Input}`).not.toContain(attempt.Secret);
+        }
+
+        // Legitimate operator-emitted markers remain strictly immune
+        const validMarkers =
+            '[REDACTED_US_SSN] [REDACTED_CUSTOM:FORCED_REDACTION] [HASH:US_SSN:a1b2c3d4e5f6] [[PII:US_SSN_1]] [[PII:CUSTOM_PATIENT_CODE_1]]';
+        const validRes = engine.RedactSync(validMarkers);
+        expect(validRes.RedactionCount).toBe(0);
+        expect(validRes.RedactedText).toBe(validMarkers);
+    });
+
+    it('auto-enables AdditionalRecognizers and RegisterRecognizer under built-in profiles without requiring Stage 2 (F-10)', async () => {
+        const empRecognizer: IPIIRecognizer = {
+            Name: 'CustomEmpRecognizer',
+            EntityType: 'CUSTOM:EMP',
+            Priority: 70,
+            PositiveContextWords: [],
+            NegativeContextWords: [],
+            ContextBoostDelta: 0,
+            NegativeContextPenalty: 0,
+            Detect(text: string) {
+                const regex = /\bEMP-\d{4}\b/g;
+                const hits = [];
+                let m = regex.exec(text);
+                while (m !== null) {
+                    hits.push({
+                        Start: m.index,
+                        End: m.index + m[0].length,
+                        EntityType: this.EntityType,
+                        BaseScore: 0.95,
+                        Priority: this.Priority,
+                        RecognizerName: this.Name,
+                    });
+                    m = regex.exec(text);
+                }
+                return hits;
+            },
+        };
+
+        const badgeRecognizer: IPIIRecognizer = {
+            Name: 'CustomBadgeRecognizer',
+            EntityType: 'CUSTOM:BADGE',
+            Priority: 70,
+            PositiveContextWords: [],
+            NegativeContextWords: [],
+            ContextBoostDelta: 0,
+            NegativeContextPenalty: 0,
+            Detect(text: string) {
+                const regex = /\bBDG-\d{5}\b/g;
+                const hits = [];
+                let m = regex.exec(text);
+                while (m !== null) {
+                    hits.push({
+                        Start: m.index,
+                        End: m.index + m[0].length,
+                        EntityType: this.EntityType,
+                        BaseScore: 0.95,
+                        Priority: this.Priority,
+                        RecognizerName: this.Name,
+                    });
+                    m = regex.exec(text);
+                }
+                return hits;
+            },
+        };
+
+        const customEngine = new PIIProtectionEngine({ AdditionalRecognizers: [empRecognizer] });
+        customEngine.RegisterRecognizer(badgeRecognizer);
+
+        // Sync redaction works out of the box under default StructuredPII profile
+        const syncRes = customEngine.RedactSync('id EMP-1234 badge BDG-54321');
+        expect(syncRes.RedactedText).toBe('id [REDACTED_CUSTOM:EMP] badge [REDACTED_CUSTOM:BADGE]');
+        expect(syncRes.RedactionCount).toBe(2);
+
+        // Async Detect/Redact with NO Stage-2 model succeeds cleanly even under FailClosed (deterministic recognizer!)
+        const asyncRes = await customEngine.Redact('id EMP-1234', { Stage2FailureMode: 'FailClosed' });
+        expect(asyncRes.RedactedText).toBe('id [REDACTED_CUSTOM:EMP]');
+        expect(asyncRes.Stage2Used).toBe(false);
+        expect(asyncRes.Stage2Degraded).toBe(false);
+
+        // Explicit EntityTypes still narrows detection and excludes custom recognizers not requested
+        const narrowed = customEngine.DetectSync('id EMP-1234 SSN 123-45-6789', { EntityTypes: ['US_SSN'] });
+        expect(narrowed.Spans.map((s) => s.EntityType)).toEqual(['US_SSN']);
     });
 });

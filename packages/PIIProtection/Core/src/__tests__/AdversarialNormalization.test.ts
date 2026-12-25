@@ -109,4 +109,59 @@ describe('OffsetMappedNormalizer & Adversarial Evasion Matrix', () => {
         expect(res.RedactedText).toBe('İİİİ contact safe@corp.example and [REDACTED_EMAIL_ADDRESS] today');
         expect(res.RedactionCount).toBe(1);
     });
+
+    it('treats stripped zero-width characters directly before and after numeric identifiers as clean boundaries (F-8)', () => {
+        const cases: Array<{ Input: string; Expected: string }> = [
+            // Exact F-8 repro
+            { Input: 'SSN\u200B123-45-6789', Expected: 'SSN\u200B[REDACTED_US_SSN]' },
+            { Input: '123-45-6789\u200Bverified', Expected: '[REDACTED_US_SSN]\u200Bverified' },
+            { Input: 'SSN\u200B123456789\u200Bdone', Expected: 'SSN\u200B[REDACTED_US_SSN]\u200Bdone' },
+            { Input: 'ITIN\u200B912-75-1234\u200Btax', Expected: 'ITIN\u200B[REDACTED_US_ITIN]\u200Btax' },
+            { Input: 'EIN\u200B12-3456789\u200Bcorp', Expected: 'EIN\u200B[REDACTED_US_EIN]\u200Bcorp' },
+            {
+                Input: 'Card\u200B4111-1111-1111-1111\u200BVisa',
+                Expected: 'Card\u200B[REDACTED_CREDIT_CARD]\u200BVisa',
+            },
+            {
+                Input: 'Ref123\u200B4111-1111-1111-1111',
+                Expected: 'Ref123\u200B[REDACTED_CREDIT_CARD]',
+            },
+            {
+                Input: 'IBAN\u200BDE89 3704 0044 0532 0130 00\u200Bend',
+                Expected: 'IBAN\u200B[REDACTED_IBAN_CODE]\u200Bend',
+            },
+            { Input: 'NPI\u200B1234567893\u200Bmd', Expected: 'NPI\u200B[REDACTED_US_NPI]\u200Bmd' },
+            { Input: 'ABA\u200B021000021\u200Bbank', Expected: 'ABA\u200B[REDACTED_US_ABA_ROUTING]\u200Bbank' },
+            { Input: 'Phone\u200B703-555-0199\u200Bcall', Expected: 'Phone\u200B[REDACTED_PHONE_NUMBER]\u200Bcall' },
+            { Input: 'Tel\u200B+14155552671\u200Bext', Expected: 'Tel\u200B[REDACTED_PHONE_NUMBER]\u200Bext' },
+            { Input: 'IP\u200B203.0.113.42\u200Bhost', Expected: 'IP\u200B[REDACTED_IP_ADDRESS]\u200Bhost' },
+            {
+                Input: 'HostA\u200B2001:db8::8a2e:370:7334\u200Bok',
+                Expected: 'HostA\u200B[REDACTED_IP_ADDRESS]\u200Bok',
+            },
+            {
+                Input: 'PASSPORT\u200B123456789\u200Bend',
+                Expected: 'PASSPORT\u200B[REDACTED_US_PASSPORT]\u200Bend',
+            },
+            {
+                Input: 'Passport\u200BA12345678\u200Bend',
+                Expected: 'Passport\u200B[REDACTED_US_PASSPORT]\u200Bend',
+            },
+            {
+                Input: 'DL\u200BD9876543\u200Bdmv',
+                Expected: 'DL\u200B[REDACTED_US_DRIVER_LICENSE]\u200Bdmv',
+            },
+            {
+                Input: 'DL\u200B12345678\u200Bdmv',
+                Expected: 'DL\u200B[REDACTED_US_DRIVER_LICENSE]\u200Bdmv',
+            },
+            // ZWNJ and BOM variants
+            { Input: 'SSN\u200C123-45-6789\uFEFFend', Expected: 'SSN\u200C[REDACTED_US_SSN]\uFEFFend' },
+        ];
+
+        for (const tc of cases) {
+            const res = engine.RedactSync(tc.Input);
+            expect(res.RedactedText, `Failed zero-width boundary case: ${JSON.stringify(tc.Input)}`).toBe(tc.Expected);
+        }
+    });
 });

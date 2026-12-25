@@ -203,6 +203,102 @@ describe('Pure-TS SHA-256, Operators, PIIVault & Custom Plugin Operators', () =>
             /Unknown PII redaction operator/
         );
     });
+
+    it('reserves pre-existing [[PII:...]] tokens across RedactSync, Redact, and RedactBatch to prevent collisions (F-5)', async () => {
+        const engine = new PIIProtectionEngine();
+
+        // Exact F-5 repro in RedactSync
+        const firstRun = engine.RedactSync('alice@example.com wrote to bob@example.com', { Mode: 'pseudonymize' });
+        expect(firstRun.RedactedText).toBe('[[PII:EMAIL_ADDRESS_1]] wrote to [[PII:EMAIL_ADDRESS_2]]');
+
+        const secondPassOnMixed = engine.RedactSync('[[PII:EMAIL_ADDRESS_1]] wrote to bob@example.com', {
+            Mode: 'pseudonymize',
+        });
+        expect(secondPassOnMixed.RedactedText).toBe('[[PII:EMAIL_ADDRESS_1]] wrote to [[PII:EMAIL_ADDRESS_2]]');
+        expect(engine.Rehydrate(secondPassOnMixed.RedactedText, secondPassOnMixed.Vault!).Text).toBe(
+            '[[PII:EMAIL_ADDRESS_1]] wrote to bob@example.com'
+        );
+        // Applying original vault restores alice@example.com without cross-person data corruption
+        const fullyRestored = engine.Rehydrate(
+            engine.Rehydrate(secondPassOnMixed.RedactedText, secondPassOnMixed.Vault!).Text,
+            firstRun.Vault!
+        );
+        expect(fullyRestored.Text).toBe('alice@example.com wrote to bob@example.com');
+
+        // RedactBatch reserves tokens across ALL texts upfront (even when placeholder appears in a LATER text)
+        const batchResults = await engine.RedactBatch(
+            ['bob@example.com', 'Reply from [[PII:EMAIL_ADDRESS_1]] and [[PII:EMAIL_ADDRESS_4]]'],
+            { Mode: 'pseudonymize' }
+        );
+        expect(batchResults[0].RedactedText).toBe('[[PII:EMAIL_ADDRESS_5]]');
+        expect(batchResults[1].RedactedText).toBe('Reply from [[PII:EMAIL_ADDRESS_1]] and [[PII:EMAIL_ADDRESS_4]]');
+        const sharedVault = batchResults[0].Vault!;
+        expect(engine.Rehydrate(batchResults[0].RedactedText, sharedVault).Text).toBe('bob@example.com');
+        expect(engine.Rehydrate(batchResults[1].RedactedText, sharedVault).Text).toBe(
+            'Reply from [[PII:EMAIL_ADDRESS_1]] and [[PII:EMAIL_ADDRESS_4]]'
+        );
+
+        // Adversarial oversized index in ReserveTokens does not overflow counter arithmetic
+        const vault = new PIIVault();
+        vault.ReserveTokens('[[PII:EMAIL_ADDRESS_99999999999999999999]]');
+        expect(vault.GetOrCreateToken('EMAIL_ADDRESS', 'carol@example.com')).toBe('[[PII:EMAIL_ADDRESS_1]]');
+    });
+
+    it('masks full-width digits and accented/non-Latin letters properly and keeps distinct full-width SSNs separate (F-6)', () => {
+        const engine = new PIIProtectionEngine();
+
+        // Exact F-6 MaskOperator repros
+        expect(engine.RedactSync('SSN １２３-45-6789', { Mode: 'mask' }).RedactedText).toBe('SSN ***-**-6789');
+        expect(engine.RedactSync('card ４１１１-1111-1111-1111', { Mode: 'mask' }).RedactedText).toBe(
+            'card ****-****-****-1111'
+        );
+
+        // Accented, NFD-decomposed, and CJK names masked without leaking non-ASCII letters
+        const maskOp = engine.GetOperatorRegistry().Resolve('mask');
+        const dummySpan = { Start: 0, End: 10, EntityType: 'PERSON' as const, Score: 0.9, Priority: 60 };
+        expect(
+            maskOp.Apply({
+                OriginalValue: 'José García',
+                EntityType: 'PERSON',
+                Span: dummySpan,
+                Config: { Type: 'mask', MaskVisibleTailChars: 0 },
+            })
+        ).toBe('**** ******');
+        expect(
+            maskOp.Apply({
+                OriginalValue: 'Jose\u0301',
+                EntityType: 'PERSON',
+                Span: dummySpan,
+                Config: { Type: 'mask', MaskVisibleTailChars: 0 },
+            })
+        ).toBe('****');
+        expect(
+            maskOp.Apply({
+                OriginalValue: '田中太郎',
+                EntityType: 'PERSON',
+                Span: dummySpan,
+                Config: { Type: 'mask', MaskVisibleTailChars: 4 },
+            })
+        ).toBe('**太郎');
+
+        // Exact F-6 coreference repro: distinct full-width SSNs MUST receive distinct vault tokens
+        expect(NormalizeCoreferenceValue('US_SSN', '１２３-45-6789')).toBe('123456789');
+        expect(NormalizeCoreferenceValue('US_SSN', '４５６-45-6789')).toBe('456456789');
+
+        const pseudoDistinct = engine.RedactSync('SSN １２３-45-6789 and SSN ４５６-45-6789', {
+            Mode: 'pseudonymize',
+        });
+        expect(pseudoDistinct.RedactedText).toBe('SSN [[PII:US_SSN_1]] and SSN [[PII:US_SSN_2]]');
+        expect(engine.Rehydrate(pseudoDistinct.RedactedText, pseudoDistinct.Vault!).Text).toBe(
+            'SSN １２３-45-6789 and SSN ４５６-45-6789'
+        );
+
+        // Equivalent full-width and ASCII SSNs share coreference cleanly
+        const pseudoSame = engine.RedactSync('SSN １２３-45-6789 and SSN 123-45-6789', {
+            Mode: 'pseudonymize',
+        });
+        expect(pseudoSame.RedactedText).toBe('SSN [[PII:US_SSN_1]] and SSN [[PII:US_SSN_1]]');
+    });
 });
 
 describe('Runtime Purity Guard (Zero Dependencies & Zero Node Built-in Imports)', () => {

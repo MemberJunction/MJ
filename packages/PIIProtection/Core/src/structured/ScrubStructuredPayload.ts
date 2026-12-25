@@ -25,6 +25,8 @@ import { PIIVault } from '../vault/PIIVault.js';
 /** Default maximum object recursion depth during structured payload scrubbing. */
 export const DEFAULT_MAX_STRUCTURED_DEPTH = 24; // Bounds recursive object traversal against deeply nested payloads
 
+const MIN_SCANNABLE_NUMERIC_LEAF = 1_000_000; // Minimum 7-digit integer threshold for numeric PII IDs (SSN/CC/NPI/ABA/DL/MRN)
+const MIN_SCANNABLE_BIGINT_LEAF = 1_000_000n; // BigInt equivalent of 7-digit minimum numeric PII ID threshold
 const FORCED_REDACTION_ENTITY_TYPE: PIIEntityType = 'CUSTOM:FORCED_REDACTION';
 
 /** Batched detection callback invoked once per `ScrubStructuredPayload` execution. */
@@ -219,14 +221,65 @@ function serializeForcedValue(value: unknown): string {
     return String(value);
 }
 
-/** Immutably clones a value matched by `AllowPaths` without redacting while preserving cycle/depth safety. */
-function cloneUntouchedValue(
+/** Cycle-safe reservation pass marking all existing `[[PII:...]]` placeholders across the entire input graph. */
+function reserveTokensInStructuredValue(
     value: unknown,
     depth: number,
     maxDepth: number,
-    ancestors: WeakSet<object>
+    ancestors: WeakSet<object>,
+    vault: PIIVault
+): void {
+    if (value === null || value === undefined || depth > maxDepth) {
+        return;
+    }
+    if (typeof value === 'string') {
+        vault.ReserveTokens(value);
+        return;
+    }
+    if (typeof value !== 'object' || value instanceof Date || value instanceof RegExp) {
+        return;
+    }
+    if (ancestors.has(value)) {
+        return;
+    }
+    ancestors.add(value);
+    if (Array.isArray(value)) {
+        for (let i = 0; i < value.length; i++) {
+            reserveTokensInStructuredValue(value[i], depth + 1, maxDepth, ancestors, vault);
+        }
+    } else {
+        for (const propVal of Object.values(value as Record<string, unknown>)) {
+            reserveTokensInStructuredValue(propVal, depth + 1, maxDepth, ancestors, vault);
+        }
+    }
+    ancestors.delete(value);
+}
+
+interface StructuredVaultState {
+    Vault?: PIIVault;
+    TokensReserved: boolean;
+    RootData: unknown;
+    MaxDepth: number;
+}
+
+/**
+ * Immutably clones a value matched by `AllowPaths` without normal PII detection while still
+ * honoring unconditional `ForceRedactPaths` on any nested descendant, plus cycle and depth safety.
+ */
+function cloneUntouchedValue(
+    value: unknown,
+    currentPath: string,
+    depth: number,
+    ancestors: WeakSet<object>,
+    ctx: RebuildContext
 ): unknown {
-    if (value === null || value === undefined || typeof value !== 'object') {
+    if (value === null || value === undefined) {
+        return value;
+    }
+    if (currentPath.length > 0 && matchesAnyGlob(currentPath, ctx.Options.ForceRedactPaths)) {
+        return applyForcedRedaction(value, currentPath, ctx);
+    }
+    if (typeof value !== 'object') {
         return value;
     }
     if (value instanceof Date) {
@@ -238,17 +291,25 @@ function cloneUntouchedValue(
     if (ancestors.has(value)) {
         return '[Circular]';
     }
-    if (depth >= maxDepth) {
+    if (depth >= ctx.MaxDepth) {
         return '[MaxDepthExceeded]';
     }
     ancestors.add(value);
     let cloned: unknown;
     if (Array.isArray(value)) {
-        cloned = value.map((item) => cloneUntouchedValue(item, depth + 1, maxDepth, ancestors));
+        cloned = value.map((item, idx) =>
+            cloneUntouchedValue(item, joinArrayPath(currentPath, idx), depth + 1, ancestors, ctx)
+        );
     } else {
         const outObj: Record<string, unknown> = {};
         for (const [key, propVal] of Object.entries(value as Record<string, unknown>)) {
-            outObj[key] = cloneUntouchedValue(propVal, depth + 1, maxDepth, ancestors);
+            outObj[key] = cloneUntouchedValue(
+                propVal,
+                joinObjectPath(currentPath, key),
+                depth + 1,
+                ancestors,
+                ctx
+            );
         }
         cloned = outObj;
     }
@@ -256,12 +317,12 @@ function cloneUntouchedValue(
     return cloned;
 }
 
-/** Resolves operator config for an entity type and ensures a `PIIVault` when reversible. */
+/** Resolves operator config for an entity type, ensuring a `PIIVault` with reserved input tokens when reversible. */
 function resolveOperatorAndVault(
     entityType: PIIEntityType,
     options: StructuredScrubOptions,
     registry: PIIRedactionOperatorRegistry,
-    vaultRef: { Vault?: PIIVault }
+    vaultState: StructuredVaultState
 ): { Operator: ReturnType<PIIRedactionOperatorRegistry['Resolve']>; Config: PIIOperatorConfig } {
     const defaultConfig: PIIOperatorConfig = {
         Type: options.Mode ?? 'redact',
@@ -269,14 +330,26 @@ function resolveOperatorAndVault(
     };
     const config = options.EntityOperators?.[entityType] ?? defaultConfig;
     const operator = registry.Resolve(config.Type);
-    if (operator.IsReversible && !vaultRef.Vault) {
-        vaultRef.Vault =
-            options.Vault ??
-            new PIIVault({
-                OwnerUserID: options.VaultOwnerUserID,
-                ConversationID: options.VaultConversationID,
-                TTLMs: options.VaultTTLMs,
-            });
+    if (operator.IsReversible) {
+        if (!vaultState.Vault) {
+            vaultState.Vault =
+                options.Vault ??
+                new PIIVault({
+                    OwnerUserID: options.VaultOwnerUserID,
+                    ConversationID: options.VaultConversationID,
+                    TTLMs: options.VaultTTLMs,
+                });
+        }
+        if (!vaultState.TokensReserved) {
+            vaultState.TokensReserved = true;
+            reserveTokensInStructuredValue(
+                vaultState.RootData,
+                0,
+                vaultState.MaxDepth,
+                new WeakSet<object>(),
+                vaultState.Vault
+            );
+        }
     }
     return { Operator: operator, Config: config };
 }
@@ -287,7 +360,7 @@ function applySpansToLeaf(
     spans: readonly PIISpan[],
     options: StructuredScrubOptions,
     registry: PIIRedactionOperatorRegistry,
-    vaultRef: { Vault?: PIIVault },
+    vaultState: StructuredVaultState,
     entityCounts: Partial<Record<PIIEntityType, number>>
 ): { Scrubbed: string; Count: number } {
     if (spans.length === 0) {
@@ -300,13 +373,13 @@ function applySpansToLeaf(
             continue;
         }
         const originalValue = text.slice(span.Start, span.End);
-        const { Operator, Config } = resolveOperatorAndVault(span.EntityType, options, registry, vaultRef);
+        const { Operator, Config } = resolveOperatorAndVault(span.EntityType, options, registry, vaultState);
         const replacement = Operator.Apply({
             OriginalValue: originalValue,
             EntityType: span.EntityType,
             Span: span,
             Config: Config,
-            Vault: vaultRef.Vault,
+            Vault: vaultState.Vault,
         });
         out += text.slice(cursor, span.Start) + replacement;
         cursor = span.End;
@@ -316,7 +389,21 @@ function applySpansToLeaf(
     return { Scrubbed: out, Count: spans.length };
 }
 
-/** Pass 1: collects eligible leaf strings while tracking cycles via `WeakSet<object>`. */
+/** Converts an eligible integer `number` or `bigint` leaf to its decimal string representation for scanning. */
+function extractScannableNumericString(value: unknown, scanNumericLeaves: boolean): string | null {
+    if (!scanNumericLeaves) {
+        return null;
+    }
+    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= MIN_SCANNABLE_NUMERIC_LEAF) {
+        return String(value);
+    }
+    if (typeof value === 'bigint' && value >= MIN_SCANNABLE_BIGINT_LEAF) {
+        return value.toString();
+    }
+    return null;
+}
+
+/** Pass 1: collects eligible string and integer numeric leaves while tracking cycles via `WeakSet<object>`. */
 function collectLeaves(
     value: unknown,
     canonicalKey: string,
@@ -332,11 +419,12 @@ function collectLeaves(
         return;
     }
     if (currentPath.length > 0) {
-        if (matchesAnyGlob(currentPath, options.AllowPaths)) {
-            return;
-        }
+        // Evaluate unconditional ForceRedactPaths BEFORE AllowPaths
         if (matchesAnyGlob(currentPath, options.ForceRedactPaths)) {
             return; // Unconditionally redacted in Pass 2 (skip whole leaf or subtree in Pass 1)
+        }
+        if (matchesAnyGlob(currentPath, options.AllowPaths)) {
+            return; // Normal leaves inside allowed subtrees are skipped; forced descendants run in Pass 2
         }
     }
     if (typeof value === 'string') {
@@ -353,6 +441,19 @@ function collectLeaves(
             Path: currentPath,
             FieldName: fieldName,
             Value: value,
+            DerivedContextWords: derivedWords,
+        });
+        return;
+    }
+    const numericString = extractScannableNumericString(value, options.ScanNumericLeaves ?? true);
+    if (numericString !== null) {
+        const derivedWords =
+            (options.UseFieldNameContextHints ?? true) ? SplitIdentifierToContextWords(fieldName) : [];
+        leaves.push({
+            CanonicalKey: canonicalKey,
+            Path: currentPath,
+            FieldName: fieldName,
+            Value: numericString,
             DerivedContextWords: derivedWords,
         });
         return;
@@ -400,7 +501,7 @@ interface RebuildContext {
     MaxDepth: number;
     Options: StructuredScrubOptions;
     Registry: PIIRedactionOperatorRegistry;
-    VaultRef: { Vault?: PIIVault };
+    VaultState: StructuredVaultState;
     ScrubbedByKey: Map<string, string>;
     TouchedPaths: Set<string>;
     EntityCounts: Partial<Record<PIIEntityType, number>>;
@@ -421,7 +522,7 @@ function applyForcedRedaction(value: unknown, currentPath: string, ctx: RebuildC
         FORCED_REDACTION_ENTITY_TYPE,
         ctx.Options,
         ctx.Registry,
-        ctx.VaultRef
+        ctx.VaultState
     );
     ctx.RedactionCount++;
     ctx.TouchedPaths.add(currentPath);
@@ -432,7 +533,7 @@ function applyForcedRedaction(value: unknown, currentPath: string, ctx: RebuildC
         EntityType: FORCED_REDACTION_ENTITY_TYPE,
         Span: forcedSpan,
         Config: Config,
-        Vault: ctx.VaultRef.Vault,
+        Vault: ctx.VaultState.Vault,
     });
 }
 
@@ -449,17 +550,18 @@ function rebuildClonedValue(
         return value;
     }
     if (currentPath.length > 0) {
-        if (matchesAnyGlob(currentPath, ctx.Options.AllowPaths)) {
-            return cloneUntouchedValue(value, depth, ctx.MaxDepth, ancestors);
-        }
+        // Unconditional ForceRedactPaths MUST take precedence over AllowPaths
         if (matchesAnyGlob(currentPath, ctx.Options.ForceRedactPaths)) {
             return applyForcedRedaction(value, currentPath, ctx);
         }
+        if (matchesAnyGlob(currentPath, ctx.Options.AllowPaths)) {
+            return cloneUntouchedValue(value, currentPath, depth, ancestors, ctx);
+        }
     }
-    if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
+    if (typeof value === 'boolean') {
         return value;
     }
-    if (typeof value === 'string') {
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') {
         const replacement = ctx.ScrubbedByKey.get(canonicalKey);
         return replacement !== undefined ? replacement : value;
     }
@@ -524,7 +626,12 @@ export async function ScrubStructuredPayload<T>(
     const leaves: CollectedLeaf[] = [];
     collectLeaves(data, '', '', '', 0, maxDepth, options, new WeakSet<object>(), leaves);
 
-    const vaultRef: { Vault?: PIIVault } = { Vault: options.Vault };
+    const vaultState: StructuredVaultState = {
+        Vault: options.Vault,
+        TokensReserved: false,
+        RootData: data,
+        MaxDepth: maxDepth,
+    };
     const entityCounts: Partial<Record<PIIEntityType, number>> = {};
     const touchedPaths = new Set<string>();
     const scrubbedByKey = new Map<string, string>();
@@ -557,7 +664,7 @@ export async function ScrubStructuredPayload<T>(
                 stage2Degraded = true;
             }
             if (res.Spans.length > 0) {
-                const applied = applySpansToLeaf(leaf.Value, res.Spans, options, registry, vaultRef, entityCounts);
+                const applied = applySpansToLeaf(leaf.Value, res.Spans, options, registry, vaultState, entityCounts);
                 scrubbedByKey.set(leaf.CanonicalKey, applied.Scrubbed);
                 redactionCount += applied.Count;
                 touchedPaths.add(leaf.Path);
@@ -569,7 +676,7 @@ export async function ScrubStructuredPayload<T>(
         MaxDepth: maxDepth,
         Options: options,
         Registry: registry,
-        VaultRef: vaultRef,
+        VaultState: vaultState,
         ScrubbedByKey: scrubbedByKey,
         TouchedPaths: touchedPaths,
         EntityCounts: entityCounts,
@@ -582,7 +689,7 @@ export async function ScrubStructuredPayload<T>(
         RedactionCount: rebuildCtx.RedactionCount,
         TouchedPaths: Array.from(rebuildCtx.TouchedPaths),
         EntityCounts: rebuildCtx.EntityCounts,
-        Vault: vaultRef.Vault,
+        Vault: vaultState.Vault,
         Stage2Used: stage2Used,
         Stage2Degraded: stage2Degraded,
     };

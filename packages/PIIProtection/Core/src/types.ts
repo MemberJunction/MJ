@@ -201,14 +201,27 @@ export interface PIIStreamingRehydratorOptions extends PIIRehydrateOptions {
 
 /** Options controlling recursive structured payload scrubbing. */
 export interface StructuredScrubOptions extends PIIRedactOptions {
-    /** Dot/wildcard paths skipped completely (e.g., `['*.ID', 'metadata.traceId', 'items[].id']`). */
+    /**
+     * Dot/wildcard paths skipped during normal scanning (e.g., `['*.ID', 'metadata.traceId', 'items[].id']`).
+     * Unconditional `ForceRedactPaths` always take precedence over `AllowPaths` (including descendants of allowed parents).
+     */
     AllowPaths?: readonly string[];
-    /** Dot/wildcard paths always replaced unconditionally (e.g., `['applicant.ssn']`). */
+    /**
+     * Dot/wildcard paths always replaced unconditionally (e.g., `['applicant.ssn']`).
+     * Takes precedence over `AllowPaths` and redacts any non-null value type (string, number, bigint, boolean, Date, object/array).
+     */
     ForceRedactPaths?: readonly string[];
     /** Skip leaf strings matching RFC-4122 UUIDs (default: `true`). */
     SkipUUIDValues?: boolean;
     /** Derive context words from camelCase/snake_case field names (default: `true`). */
     UseFieldNameContextHints?: boolean;
+    /**
+     * Scan non-negative integer `number` and `bigint` leaves (7+ digits, e.g., numeric SSNs, cards, NPIs, ABA routing)
+     * via their decimal string form and replace the leaf only when a PII span is accepted (default: `true`).
+     * Unmatched numbers keep their original JS type. Object property keys and other non-string values (`boolean`,
+     * `Date`, `RegExp`, floats, small numbers) are not scanned automatically; use `ForceRedactPaths` when needed.
+     */
+    ScanNumericLeaves?: boolean;
     /** Maximum object nesting depth before emitting `'[MaxDepthExceeded]'` (default: `24`). */
     MaxDepth?: number;
 }
@@ -227,7 +240,9 @@ export interface StructuredScrubResult<T> {
 /** Top-level constructor configuration for `PIIProtectionEngine`. */
 export interface PIIProtectionConfig {
     DefaultProfile?: PIIPolicyProfile;
+    /** Replaces the default built-in Stage-1 recognizers; supplied types are auto-enabled when `EntityTypes` is omitted. */
     Recognizers?: readonly IPIIRecognizer[];
+    /** Additional Stage-1 deterministic recognizers appended to built-ins; supplied types are auto-enabled when `EntityTypes` is omitted without requiring Stage-2 extraction. */
     AdditionalRecognizers?: readonly IPIIRecognizer[];
     Stage2Model?: IPIIDecisionModel;
     OperatorRegistry?: PIIRedactionOperatorRegistry;

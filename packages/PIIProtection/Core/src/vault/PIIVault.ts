@@ -37,6 +37,15 @@ const CASE_FOLD_COREF_TYPES: ReadonlySet<string> = new Set([
     'MEDICAL_MEDICATION',
 ]);
 const MAX_TOKEN_TYPE_LABEL_LENGTH = 36; // Leaves room for `_${N}` inside the 48-char streaming token body limit
+const MAX_RESERVABLE_COUNTER_INDEX = 1_000_000_000; // Caps counter advance from external tokens well below MAX_SAFE_INTEGER
+const FULLWIDTH_DIGIT_REGEX = /[\uFF10-\uFF19]/g;
+const ZERO_WIDTH_STRIP_REGEX = /[\u200B-\u200D\uFEFF\u00AD]+/g;
+const POSITIVE_INT_REGEX = /^[1-9]\d*$/;
+
+/** Converts Unicode full-width ASCII digits (`\uFF10-\uFF19`) to standard ASCII `0-9`. */
+function normalizeFullWidthDigits(value: string): string {
+    return value.replace(FULLWIDTH_DIGIT_REGEX, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0xff10 + 0x30));
+}
 
 /** Generates an isomorphic random vault handle using Web Crypto when available, with pure-TS fallback. */
 export function GenerateVaultID(): string {
@@ -65,17 +74,20 @@ export function GenerateVaultID(): string {
  */
 export function NormalizeCoreferenceValue(entityType: PIIEntityType, rawValue: string): string {
     if (entityType === 'EMAIL_ADDRESS' || entityType === 'IP_ADDRESS') {
-        return rawValue.trim().toLowerCase();
+        return normalizeFullWidthDigits(rawValue).replace(ZERO_WIDTH_STRIP_REGEX, '').trim().toLowerCase();
     }
     if (DIGIT_COREF_TYPES.has(entityType)) {
-        const digits = rawValue.replace(/\D+/g, '');
+        const digits = normalizeFullWidthDigits(rawValue).replace(/\D+/g, '');
         if (entityType === 'PHONE_NUMBER' && digits.length === 11 && digits.startsWith('1')) {
             return digits.slice(1);
         }
         return digits.length > 0 ? digits : rawValue;
     }
     if (entityType === 'IBAN_CODE') {
-        return rawValue.replace(/[\s-]+/g, '').toUpperCase();
+        return normalizeFullWidthDigits(rawValue)
+            .replace(ZERO_WIDTH_STRIP_REGEX, '')
+            .replace(/[\s-\u2010-\u2015\u2212\uFF0D]+/g, '')
+            .toUpperCase();
     }
     if (CASE_FOLD_COREF_TYPES.has(entityType)) {
         return rawValue.trim().replace(/\s+/g, ' ').toLowerCase();
@@ -105,6 +117,7 @@ export class PIIVault {
     private readonly counters = new Map<string, number>();
     private readonly tokenByKey = new Map<string, string>();
     private readonly entryByToken = new Map<string, PIIVaultEntry>();
+    private readonly reservedTokens = new Set<string>();
 
     constructor(options?: PIIVaultOptions) {
         this.VaultID = options?.VaultID ?? GenerateVaultID();
@@ -129,6 +142,40 @@ export class PIIVault {
     }
 
     /**
+     * Reserves all `[[PII:...]]` placeholders already present in `text` that this vault does not own,
+     * advancing internal counters so newly minted tokens can never collide with pre-existing tokens.
+     */
+    public ReserveTokens(text: string): void {
+        if (!text.includes('[[PII:')) {
+            return;
+        }
+        TOKEN_REGEX.lastIndex = 0;
+        let match = TOKEN_REGEX.exec(text);
+        while (match !== null) {
+            const token = match[0];
+            if (!this.entryByToken.has(token)) {
+                this.reservedTokens.add(token);
+                const body = token.slice(6, -2);
+                const lastUnderscore = body.lastIndexOf('_');
+                if (lastUnderscore > 0) {
+                    const label = body.slice(0, lastUnderscore);
+                    const indexStr = body.slice(lastUnderscore + 1);
+                    if (POSITIVE_INT_REGEX.test(indexStr)) {
+                        const parsed = Number(indexStr);
+                        if (Number.isSafeInteger(parsed) && parsed <= MAX_RESERVABLE_COUNTER_INDEX) {
+                            const current = this.counters.get(label) ?? 0;
+                            if (parsed > current) {
+                                this.counters.set(label, parsed);
+                            }
+                        }
+                    }
+                }
+            }
+            match = TOKEN_REGEX.exec(text);
+        }
+    }
+
+    /**
      * Returns the existing `[[PII:TYPE_N]]` token for `(entityType, originalValue)` if already vaulted,
      * or mints a new sequential token and stores the original display value.
      */
@@ -140,10 +187,14 @@ export class PIIVault {
         }
 
         const label = formatTokenTypeLabel(entityType);
-        const nextIndex = (this.counters.get(label) ?? 0) + 1;
+        let nextIndex = (this.counters.get(label) ?? 0) + 1;
+        let token = `[[PII:${label}_${nextIndex}]]`;
+        while (this.entryByToken.has(token) || this.reservedTokens.has(token)) {
+            nextIndex++;
+            token = `[[PII:${label}_${nextIndex}]]`;
+        }
         this.counters.set(label, nextIndex);
 
-        const token = `[[PII:${label}_${nextIndex}]]`;
         const entry: PIIVaultEntry = {
             Token: token,
             EntityType: entityType,

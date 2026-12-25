@@ -351,7 +351,7 @@ describe('PIIProtectionEngine Stage-2 Orchestration & Safety Invariants', () => 
         expect(shortVerifyDegraded.Stage2Degraded).toBe(true);
     });
 
-    it('never leaks covered text end-to-end when Stage 2 emits crossing PERSON/LOCATION spans (F-8)', async () => {
+    it('never leaks covered text end-to-end when Stage 2 emits crossing or nested spans (F-4, F-8)', async () => {
         const crossingModel: IPIIDecisionModel = {
             Name: 'CrossingSpansMock',
             SupportsCandidateVerification: false,
@@ -368,9 +368,176 @@ describe('PIIProtectionEngine Stage-2 Orchestration & Safety Invariants', () => 
 
         const engine = new PIIProtectionEngine({ Stage2Model: crossingModel });
         const result = await engine.Redact('Jane DoeOslo Smith-J end', { Profile: 'EnterpriseNER' });
-        expect(result.RedactedText).toBe('[REDACTED_PERSON] end');
+        expect(result.RedactedText).toBe('[REDACTED_PERSON][REDACTED_LOCATION][REDACTED_PERSON] end');
         expect(result.RedactedText).not.toContain('Smith-J');
         expect(result.RedactedText).not.toContain('Jane');
         expect(result.RedactedText).not.toContain('Oslo');
+
+        // Exact F-4 HIPAA repro: Stage-1 US_ABA_ROUTING outranks Stage-2 FINANCIAL_ACCOUNT,
+        // yet the uncovered remainder 'Acct 0004412345' MUST still be redacted!
+        const hipaaModel: IPIIDecisionModel = {
+            Name: 'HipaaFinancialMock',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: vi.fn(async () => [
+                [
+                    {
+                        Start: 0,
+                        End: 'ABA 021000021 Acct 0004412345'.length,
+                        EntityType: 'FINANCIAL_ACCOUNT',
+                        Score: 0.92,
+                        Priority: 60,
+                    },
+                ],
+            ]),
+        };
+        const hipaaEngine = new PIIProtectionEngine({ Stage2Model: hipaaModel });
+        const hipaaRes = await hipaaEngine.Redact('ABA 021000021 Acct 0004412345', {
+            Profile: 'HIPAA_SafeHarbor',
+        });
+        expect(hipaaRes.RedactedText).toBe(
+            '[REDACTED_FINANCIAL_ACCOUNT][REDACTED_US_ABA_ROUTING][REDACTED_FINANCIAL_ACCOUNT]'
+        );
+        expect(hipaaRes.RedactedText).not.toContain('021000021');
+        expect(hipaaRes.RedactedText).not.toContain('0004412345');
+        expect(hipaaRes.RedactedText).not.toContain('Acct');
+    });
+
+    it('rejects malformed Stage-2 extracted spans in both FailClosed and FallbackToStage1 modes (F-3)', async () => {
+        const malformedPayloads: Array<{ Name: string; Span: unknown }> = [
+            { Name: 'missing Score', Span: { Start: 8, End: 16, EntityType: 'PERSON', Priority: 60 } },
+            { Name: 'End past text length', Span: { Start: 8, End: 99, EntityType: 'PERSON', Score: 0.9, Priority: 60 } },
+            { Name: 'NaN Start', Span: { Start: Number.NaN, End: 16, EntityType: 'PERSON', Score: 0.9, Priority: 60 } },
+            { Name: 'NaN End', Span: { Start: 8, End: Number.NaN, EntityType: 'PERSON', Score: 0.9, Priority: 60 } },
+            { Name: 'non-integer Start', Span: { Start: 8.5, End: 16, EntityType: 'PERSON', Score: 0.9, Priority: 60 } },
+            { Name: 'negative Start', Span: { Start: -1, End: 16, EntityType: 'PERSON', Score: 0.9, Priority: 60 } },
+            { Name: 'Start >= End', Span: { Start: 12, End: 12, EntityType: 'PERSON', Score: 0.9, Priority: 60 } },
+            { Name: 'missing Priority', Span: { Start: 8, End: 16, EntityType: 'PERSON', Score: 0.9 } },
+            { Name: 'Infinite Score', Span: { Start: 8, End: 16, EntityType: 'PERSON', Score: Infinity, Priority: 60 } },
+            { Name: 'null span', Span: null },
+            { Name: 'empty EntityType', Span: { Start: 8, End: 16, EntityType: '', Score: 0.9, Priority: 60 } },
+        ];
+
+        for (const tc of malformedPayloads) {
+            const badModel: IPIIDecisionModel = {
+                Name: `BadSpan:${tc.Name}`,
+                SupportsCandidateVerification: false,
+                SupportsSpanExtraction: true,
+                TrustTier: 'Local',
+                ExtractSpans: vi.fn(async () => [[tc.Span as never]]),
+            };
+            const engine = new PIIProtectionEngine({ Stage2Model: badModel });
+
+            // HIPAA_SafeHarbor (FailClosed) MUST throw PIIStage2FailedClosedError instead of silently passing cleartext
+            await expect(
+                engine.Redact('Patient Jane Roe', { Profile: 'HIPAA_SafeHarbor' }),
+                `FailClosed should reject ${tc.Name}`
+            ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+
+            // FallbackToStage1 MUST mark Stage2Used=false and Stage2Degraded=true
+            const fallback = await engine.Redact('Patient Jane Roe', {
+                Profile: 'EnterpriseNER',
+                Stage2FailureMode: 'FallbackToStage1',
+            });
+            expect(fallback.Stage2Used, `FallbackToStage1 Stage2Used for ${tc.Name}`).toBe(false);
+            expect(fallback.Stage2Degraded, `FallbackToStage1 Stage2Degraded for ${tc.Name}`).toBe(true);
+        }
+    });
+
+    it('derives batch Stage-2 timeout, AbortSignal, Language, ScoreThreshold, and AllowList from active documents (F-7)', async () => {
+        // 1. Timeout on docs[1] (when docs[0] does not need Stage 2) fires at ~40ms instead of waiting 300ms
+        const slowModel: IPIIDecisionModel = {
+            Name: 'SlowBatchMock',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: vi.fn(
+                (req, signal) =>
+                    new Promise((resolve, reject) => {
+                        const timer = setTimeout(() => resolve(req.Texts.map(() => [])), 300);
+                        signal?.addEventListener('abort', () => {
+                            clearTimeout(timer);
+                            reject(new Error('aborted'));
+                        });
+                    })
+            ),
+        };
+
+        const timeoutEngine = new PIIProtectionEngine({ Stage2Model: slowModel, Stage2TimeoutMs: 2_000 });
+        const timeoutStart = performance.now();
+        await expect(
+            timeoutEngine.DetectBatch(['plain', 'Jane'], [
+                {},
+                { Profile: 'HIPAA_SafeHarbor', Stage2TimeoutMs: 40 },
+            ])
+        ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+        expect(performance.now() - timeoutStart).toBeLessThan(200);
+
+        // 2. AbortSignal on docs[1] aborts immediately at ~20ms without tripping circuit breaker
+        const abortEngine = new PIIProtectionEngine({
+            Stage2Model: slowModel,
+            Stage2TimeoutMs: 2_000,
+            Stage2CircuitBreakerThreshold: 1,
+        });
+        const ac = new AbortController();
+        setTimeout(() => ac.abort(), 20);
+        const abortStart = performance.now();
+        await expect(
+            abortEngine.DetectBatch(['plain', 'Jane'], [
+                {},
+                { Profile: 'HIPAA_SafeHarbor', Signal: ac.signal, Stage2TimeoutMs: 500 },
+            ])
+        ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+        expect(performance.now() - abortStart).toBeLessThan(180);
+
+        // 3. Per-document AllowList, Language, and ScoreThreshold are isolated into separate ExtractSpans requests
+        const extractSpy = vi.fn(
+            async (req: {
+                Texts: readonly string[];
+                AllowList?: readonly string[];
+                Language?: string;
+                ScoreThreshold: number;
+            }) =>
+                req.Texts.map((t) => {
+                    const allow = new Set((req.AllowList ?? []).map((w) => w.toLowerCase()));
+                    if (allow.has('jane')) {
+                        return [];
+                    }
+                    return AnchorVerbatimSpans(t, [{ EntityType: 'PERSON', Value: 'Jane', Score: 0.9 }]);
+                })
+        );
+        const policyModel: IPIIDecisionModel = {
+            Name: 'PolicyIsolationMock',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: extractSpy,
+        };
+        const policyEngine = new PIIProtectionEngine({ Stage2Model: policyModel });
+        const results = await policyEngine.DetectBatch(
+            ['Jane', 'Jane'],
+            [
+                { Profile: 'EnterpriseNER', AllowList: ['Jane'], Language: 'en', ScoreThreshold: 0.7 },
+                { Profile: 'EnterpriseNER', Language: 'es', ScoreThreshold: 0.55 },
+            ]
+        );
+
+        expect(extractSpy).toHaveBeenCalledTimes(2);
+        expect(extractSpy.mock.calls[0][0]).toMatchObject({
+            Texts: ['Jane'],
+            AllowList: ['Jane'],
+            Language: 'en',
+            ScoreThreshold: 0.7,
+        });
+        expect(extractSpy.mock.calls[1][0]).toMatchObject({
+            Texts: ['Jane'],
+            AllowList: [],
+            Language: 'es',
+            ScoreThreshold: 0.55,
+        });
+        expect(results[0].HasPII).toBe(false);
+        expect(results[1].HasPII).toBe(true);
+        expect(results[1].Spans[0].EntityType).toBe('PERSON');
     });
 });

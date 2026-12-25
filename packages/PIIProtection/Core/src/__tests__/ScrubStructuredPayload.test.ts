@@ -227,4 +227,101 @@ describe('ScrubStructuredPayload', () => {
         expect(bracketRes.ScrubbedData['a[0]']).toBe('mail [REDACTED_EMAIL_ADDRESS]');
         expect(bracketRes.ScrubbedData.a[0]).toBe('harmless');
     });
+
+    it('enforces unconditional ForceRedactPaths over AllowPaths for same-path, wildcard, and allowed-parent cases (F-1)', async () => {
+        const engine = new PIIProtectionEngine();
+
+        // 1. Exact F-1 wildcard AllowPaths repro
+        const wildcardRes = await engine.ScrubStructured(
+            { applicant: { ssn: '123-45-6789', name: 'x', email: 'keep@example.org' } },
+            { AllowPaths: ['applicant.*'], ForceRedactPaths: ['applicant.ssn'] }
+        );
+        expect(wildcardRes.ScrubbedData.applicant.ssn).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
+        expect(wildcardRes.ScrubbedData.applicant.name).toBe('x');
+        expect(wildcardRes.ScrubbedData.applicant.email).toBe('keep@example.org');
+        expect(wildcardRes.RedactionCount).toBe(1);
+
+        // 2. Exact F-1 allowed-parent repro (forced child inside allowed subtree)
+        const parentRes = await engine.ScrubStructured(
+            {
+                applicant: {
+                    ssn: '123-45-6789',
+                    name: 'x',
+                    email: 'allowed@example.org',
+                    nested: { secret: 987654321, note: 'safe' },
+                },
+                items: [{ ssn: '123-45-6789', label: 'item-1' }],
+            },
+            {
+                AllowPaths: ['applicant', 'items'],
+                ForceRedactPaths: ['applicant.ssn', '**.secret', 'items[].ssn'],
+            }
+        );
+        expect(parentRes.ScrubbedData.applicant.ssn).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
+        expect(parentRes.ScrubbedData.applicant.email).toBe('allowed@example.org');
+        expect(parentRes.ScrubbedData.applicant.nested.secret).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
+        expect(parentRes.ScrubbedData.applicant.nested.note).toBe('safe');
+        expect(parentRes.ScrubbedData.items[0].ssn).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
+        expect(parentRes.ScrubbedData.items[0].label).toBe('item-1');
+        expect(parentRes.RedactionCount).toBe(3);
+
+        // 3. Identical path in both AllowPaths and ForceRedactPaths -> ForceRedactPaths wins
+        const samePathRes = await engine.ScrubStructured(
+            { applicant: { ssn: '123-45-6789' } },
+            { AllowPaths: ['applicant.ssn'], ForceRedactPaths: ['applicant.ssn'] }
+        );
+        expect(samePathRes.ScrubbedData.applicant.ssn).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
+        expect(samePathRes.RedactionCount).toBe(1);
+    });
+
+    it('reserves existing [[PII:...]] tokens across all leaves including allowed subtrees in ScrubStructured (F-5)', async () => {
+        const engine = new PIIProtectionEngine();
+        const payload = {
+            first: 'bob@example.com',
+            second: '[[PII:EMAIL_ADDRESS_1]]',
+            allowed: { note: 'See [[PII:EMAIL_ADDRESS_2]]' },
+        };
+        const res = await engine.ScrubStructured(payload, {
+            Mode: 'pseudonymize',
+            AllowPaths: ['allowed'],
+        });
+        expect(res.ScrubbedData.first).toBe('[[PII:EMAIL_ADDRESS_3]]');
+        expect(res.ScrubbedData.second).toBe('[[PII:EMAIL_ADDRESS_1]]');
+        expect(res.ScrubbedData.allowed.note).toBe('See [[PII:EMAIL_ADDRESS_2]]');
+        expect(engine.Rehydrate(res.ScrubbedData.first, res.Vault!).Text).toBe('bob@example.com');
+    });
+
+    it('scans integer number and bigint leaves for PII while preserving unmatched numeric types (F-11)', async () => {
+        const engine = new PIIProtectionEngine();
+
+        // Exact F-11 repro + bigint card + non-PII numeric fields
+        const payload = {
+            ssn: 123456789,
+            card: 4111111111111111,
+            discoverBigInt: 6011111111111117n,
+            orderNumber: 123456789, // Negative context 'order' keeps this numeric!
+            count: 42,
+            price: 19.99,
+            timestamp: 1735142400000,
+        };
+        const res = await engine.ScrubStructured(payload);
+
+        expect(res.ScrubbedData.ssn).toBe('[REDACTED_US_SSN]');
+        expect(res.ScrubbedData.card).toBe('[REDACTED_CREDIT_CARD]');
+        expect(res.ScrubbedData.discoverBigInt).toBe('[REDACTED_CREDIT_CARD]');
+        expect(res.ScrubbedData.orderNumber).toBe(123456789);
+        expect(typeof res.ScrubbedData.orderNumber).toBe('number');
+        expect(res.ScrubbedData.count).toBe(42);
+        expect(res.ScrubbedData.price).toBe(19.99);
+        expect(res.ScrubbedData.timestamp).toBe(1735142400000);
+        expect(res.RedactionCount).toBe(3);
+
+        // Opting out with ScanNumericLeaves: false preserves numeric leaves unchanged
+        const optedOut = await engine.ScrubStructured({ ssn: 123456789, card: 4111111111111111 }, {
+            ScanNumericLeaves: false,
+        });
+        expect(optedOut.ScrubbedData.ssn).toBe(123456789);
+        expect(optedOut.ScrubbedData.card).toBe(4111111111111111);
+        expect(optedOut.RedactionCount).toBe(0);
+    });
 });
