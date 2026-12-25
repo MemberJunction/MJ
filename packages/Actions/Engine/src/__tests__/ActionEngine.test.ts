@@ -79,52 +79,44 @@ const { mockClassFactory } = vi.hoisted(() => ({
         GetRegistration: vi.fn().mockReturnValue(null),
     },
 }));
-vi.mock('@memberjunction/global', async (importOriginal) => ({
-    // Real MJLruCache (used by the entity-action script cache) + KeyedSerialTaskQueue (backs the real
-    // BaseEntitySaveQueue that ActionEngine's action-log queue now uses) — pulled from the actual module.
-    MJLruCache: (await importOriginal<typeof import('@memberjunction/global')>()).MJLruCache,
-    KeyedSerialTaskQueue: (await importOriginal<typeof import('@memberjunction/global')>()).KeyedSerialTaskQueue,
-    // Real RequiresSubclass decorator — imported transitively through the ActionEngine
-    // module graph; the mocked module must re-export it or the suite fails to load.
-    RequiresSubclass: (await importOriginal<typeof import('@memberjunction/global')>()).RequiresSubclass,
-    // Same story for OptionalKeyedSpecialization (baseEntity.ts marks EntityField with it, B47).
-    OptionalKeyedSpecialization: (await importOriginal<typeof import('@memberjunction/global')>()).OptionalKeyedSpecialization,
-    // Real UUIDSet — actions-base's audience helpers (ActionAudienceReaders) dedupe readers with it.
-    UUIDSet: (await importOriginal<typeof import('@memberjunction/global')>()).UUIDSet,
-    IsBrowser: (await importOriginal<typeof import('@memberjunction/global')>()).IsBrowser,
-    MJGlobal: {
-        Instance: {
-            ClassFactory: mockClassFactory,
+vi.mock('@memberjunction/global', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@memberjunction/global')>();
+    return {
+        ...actual,
+        MJGlobal: {
+            Instance: {
+                ClassFactory: mockClassFactory,
+            },
         },
-    },
-    SafeJSONParse: vi.fn((str: string) => {
-        try {
-            return JSON.parse(str);
-        } catch {
-            return null;
-        }
-    }),
-    RegisterClass: () => (target: Function) => target,
-    // No-op decorator factory — some classes in the ActionEngine module graph declare
-    // `@RequiresSubclass()`; the mock must expose it or module init throws on the missing export.
-    RequiresSubclass: () => (target: Function) => target,
-    // Case-insensitive UUID equality. Used by ActionEngineServer when
-    // matching action result codes and by EntityActionInvocation*.MapParams.
-    UUIDsEqual: (a: unknown, b: unknown): boolean =>
-        typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase(),
-    NormalizeUUID: (value: unknown): string =>
-        typeof value === 'string' ? value.toLowerCase() : String(value),
-    IsValidUUID: (id: string) => /^[0-9a-f-]{36}$/i.test(id),
-    // Minimal BaseSingleton — transitive dep from @memberjunction/action-runtime
-    // which is pulled in as part of the ActionEngine module graph even though
-    // the existing tests don't exercise Runtime actions directly.
-    BaseSingleton: class BaseSingletonMock<T> {
-        protected constructor() {}
-        protected static getInstance<U>(this: new () => U): U {
-            return new this();
-        }
-    },
-}));
+        SafeJSONParse: vi.fn((str: string) => {
+            try {
+                return JSON.parse(str);
+            } catch {
+                return null;
+            }
+        }),
+        RegisterClass: () => (target: Function) => target,
+        // No-op decorator factory — some classes in the ActionEngine module graph declare
+        // `@RequiresSubclass()`; the mock must expose it or module init throws on the missing export.
+        RequiresSubclass: () => (target: Function) => target,
+        // Case-insensitive UUID equality. Used by ActionEngineServer when
+        // matching action result codes and by EntityActionInvocation*.MapParams.
+        UUIDsEqual: (a: unknown, b: unknown): boolean =>
+            typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase(),
+        NormalizeUUID: (value: unknown): string =>
+            typeof value === 'string' ? value.toLowerCase() : String(value),
+        IsValidUUID: (id: string) => /^[0-9a-f-]{36}$/i.test(id),
+        // Minimal BaseSingleton — transitive dep from @memberjunction/action-runtime
+        // which is pulled in as part of the ActionEngine module graph even though
+        // the existing tests don't exercise Runtime actions directly.
+        BaseSingleton: class BaseSingletonMock<T> {
+            protected constructor() {}
+            protected static getInstance<U>(this: new () => U): U {
+                return new this();
+            }
+        },
+    };
+});
 
 // Mock @memberjunction/actions-base
 vi.mock('@memberjunction/actions-base', async (importOriginal) => {
