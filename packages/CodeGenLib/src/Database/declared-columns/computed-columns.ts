@@ -100,7 +100,9 @@ function planColumn(column: IDeclaredColumn, inputs: ComputedColumnInputs, plan:
         return;
     }
     if (!existing.IsComputed || !IsOwnComputedColumn(record, origin)) {
-        plan.Errors.push(new DeclarationError(inputs.EntityName, column.Name, 'its name matches a column the table already has.'));
+        // A run that stopped before the field row existed left no record, so the column can be CodeGen's own.
+        const advice = existing.IsComputed && !record?.Declaration ? ' If a CodeGen run that stopped added it, drop it from the table and run again.' : '';
+        plan.Errors.push(new DeclarationError(inputs.EntityName, column.Name, `its name matches a column the table already has.${advice}`));
         return;
     }
     // A record that is behind the table means an earlier run stopped. The change is made again, so

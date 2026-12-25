@@ -6,6 +6,7 @@
 import type { EntityInfo, IDeclaredColumnRecord } from '@memberjunction/core';
 import { NormalizeUUID } from '@memberjunction/global';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
+import { LogWarning } from '../../Misc/status_logging';
 import {
     DROP_COMPUTED_ADVICE,
     ExpressionTypeSQL,
@@ -168,6 +169,7 @@ export async function ApplyPreparedChange(context: DeclaredMetadataContext, prep
         await save(recordAfter, `SQL text to record the new declaration of ${entity.Name}.${change.Column}`);
         return;
     }
+    LogWarning(`Declared column "${change.Column}" on ${entity.Name} is in the table already, so this run's log does not add it. Another database needs it from your own migration, or from the log of the run that stopped after adding it.`);
     await save(row ? recordAfter : created, `SQL text to record that the table has ${entity.Name}.${change.Column} as declared`);
 }
 

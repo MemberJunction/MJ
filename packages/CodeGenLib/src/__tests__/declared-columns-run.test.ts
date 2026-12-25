@@ -2,7 +2,14 @@
  * The declared columns of one CodeGen pass: validation, name fields, records, view order, and the
  * database steps around them (design §4, §6).
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+
+const warnings = vi.hoisted(() => [] as string[]);
+vi.mock('../Misc/status_logging', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../Misc/status_logging')>()),
+    LogWarning: (m: string) => { warnings.push(String(m)); },
+}));
+
 import { PostgreSQLDialect, SQLServerDialect } from '@memberjunction/sql-dialect';
 import type { ViewColumn } from '../Database/declared-columns/column-sql';
 import type { ColumnChange, ExpressionToStore } from '../Database/declared-columns/computed-columns';
@@ -401,7 +408,7 @@ describe('ApplyComputedColumns', () => {
         const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] }, { Fields: [{ Name: 'Name' }, { Name: 'Label', IsVirtual: true, IsComputed: true }] })]);
         db.Columns.push(tableColumn('Label', 1));
         expect(await ApplyComputedColumns(c)).toBeNull();
-        expect(messages(c.Run)[0]).toContain('matches a column the table already has');
+        expect(messages(c.Run)[0]).toContain('matches a column the table already has. If a CodeGen run that stopped added it, drop it from the table and run again.');
         expect(db.Journal).toEqual([]);
     });
 
@@ -412,8 +419,10 @@ describe('ApplyComputedColumns', () => {
         const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] }, { Fields: [{ Name: 'Name' }, ...fields] })]);
         db.Columns.push(tableColumn('Label', 1, 'nvarchar', 'UPPER([Name])'));
         db.Rows = fields.map(f => fieldRow(f.Name, { EntityID: idOf('Cats') }));
+        warnings.length = 0;
         const result = await ApplyComputedColumns(c);
         expect(messages(c.Run)).toEqual([]);
+        expect(warnings).toEqual([expect.stringContaining("this run's log does not add it")]);
         expect(db.Journal).toEqual([`combine ${fields.length ? 'next' : 'stored'} Label: Name`]);
         expect(result?.Records.map(r => r.Record.Declaration?.Computed)).toEqual([true]);
     });

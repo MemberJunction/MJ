@@ -938,6 +938,10 @@ Computed columns (`Computed: true`):
   your own stored procedures, triggers and functions for it: one that still reads it fails the next time it is called.
 - A computed column that is already in the table under a declared name is accepted when it has the declared expression.
   With any other expression it belongs to the author of the table, and CodeGen reports a name clash and changes nothing.
+  A run that stopped right after adding a new column can cause that clash too, if you then changed the declaration:
+  drop the column and run again.
+- A migration that adds a computed column fails, changing nothing, on a database that already has a column of that name,
+  for example from its own `additionalSchemaInfo.json`. Remove that declaration and run CodeGen before the upgrade.
 - A table change waits up to 30 seconds for locks, or as long as a lock timeout the session already has. If the table is
   in use for longer, the change is refused with an error and the next run tries again.
 - Removing a computed column, or turning `Computed` off, writes the views without the column first, drops the
