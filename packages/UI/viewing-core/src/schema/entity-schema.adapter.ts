@@ -145,11 +145,13 @@ function adaptEntityField(
   const dataType = MapSQLTypeToDataFieldType(field.Type, field.Name, field.ExtendedType);
   const isDateOnly = IsDateOnlySQLType(field.Type);
   const allowedValues = ExtractAllowedValues(field);
+  const entityHasExplicitNameField = allFields.some((f) => Boolean(f.IsNameField));
   const semanticRole = ResolveFieldSemanticRole({
     FieldName: field.Name,
     DataType: dataType,
     ExtendedType: field.ExtendedType,
     IsNameField: field.IsNameField,
+    EntityHasExplicitNameField: entityHasExplicitNameField,
     HasValueList: Boolean(allowedValues && allowedValues.length > 0),
     IsSelfReference: isSelfRef,
   });
