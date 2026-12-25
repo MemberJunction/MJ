@@ -114,8 +114,10 @@ import {
 import type {
   ChromeExtensionNamespace,
   ChromeStorageAreaApi,
+  ChromeStorageItems,
   ChromeWindowCreateResult,
   PersistedHandoffSession,
+  PersistedInboxCaptureResolution,
   PersistedPendingInboxCapture,
   SidePanelWindowGlobals,
 } from './chrome-extension-ambient';
@@ -162,6 +164,13 @@ async function withPendingInboxCaptureLock<T>(operation: () => Promise<T>): Prom
 
 type SidePanelTabId = 'overview' | 'chat' | 'inbox' | 'guide';
 type SidePanelTabInput = SidePanelTabId | 'context' | 'playbooks';
+
+type PendingInboxClaimResult =
+  | { Status: 'claimed'; ReclaimedFromOtherPanel: boolean }
+  | { Status: 'already-claimed'; ClaimedAtIso: string }
+  | { Status: 'resolved'; Resolution: 'undone' | 'committed' }
+  | { Status: 'not-found' }
+  | { Status: 'no-storage' };
 
 LoadReferenceExtensionContextProviders();
 
@@ -3168,6 +3177,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private static readonly RECORD_NOTES_SETTING_KEY = 'mj.browserExtension.recordNotes.v1';
   private static readonly CONNECTED_APPS_SETTING_KEY = 'mj.browserExtension.connectedApps.v1';
   private static readonly PENDING_INBOX_CLAIM_STALE_MS = 60_000; // 60s timeout before an abandoned cross-panel commit claim can be reclaimed
+  private static readonly PENDING_INBOX_CLAIM_RETRY_MIN_DELAY_MS = 50; // Minimum retry backoff after a stale claim deadline
+  private static readonly PENDING_INBOX_CLAIM_RETRY_SKEW_MS = 25; // Clock-skew buffer past the 60s stale claim deadline
+  private static readonly RESOLVED_INBOX_TOMBSTONE_TTL_MS = 10 * 60_000; // 10m tombstone retention for explicit cross-panel undo/commit signals
   private static readonly HERO_NATIVE_ACTION_KEYS: ReadonlySet<string> = new Set([
     'log-note',
     'save',
@@ -3197,6 +3209,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private readonly coachMarkPlaybookProvider = new CoachMarkPlaybookProvider();
   private readonly panelInstanceId = `panel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   private readonly pendingRecoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingInboxEnqueuePromises = new Map<string, Promise<void>>();
+  private readonly locallyQueuedCaptureIds = new Set<string>();
+  private readonly locallyUndoneCaptureIds = new Set<string>();
   private activeUndoCaptureHandle: UndoableInboxCaptureHandle | null = null;
   private lastHydratedWorkspaceScopeKey: string | null = null;
   private lastSessionIdentityHint: { ServerUrl: string; Email: string; Sub: string } | null = null;
@@ -4628,16 +4643,24 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const captureProvider = this.GraphQLProvider;
     const captureUser = this.CurrentUser;
 
-    // Persist the pending draft durably BEFORE starting the 10-second undo timer so closing
-    // the Side Panel mid-window never loses the capture (recovered on next panel boot).
-    this.enqueueDurablePendingInboxCapture(captureUser.ID, draft);
+    // Track locally queued capture and persist the pending draft durably under the shared lock
+    // BEFORE starting the 10-second undo timer so closing the Side Panel mid-window never loses it.
+    this.locallyQueuedCaptureIds.add(draft.CaptureID);
+    this.locallyUndoneCaptureIds.delete(draft.CaptureID);
+    void this.enqueueDurablePendingInboxCapture(
+      captureUser.ID,
+      draft,
+      captureSignOutEpoch,
+      captureWorkspaceEpoch
+    );
 
     this.activeUndoCaptureHandle = this.inboxCaptureProvider.CreateUndoableCapture(draft, {
       OnUndo: (undoneDraft) => {
         if (this.activeUndoCaptureHandle?.Draft.CaptureID === undoneDraft.CaptureID) {
           this.activeUndoCaptureHandle = null;
         }
-        this.removeDurablePendingInboxCapture(undoneDraft.CaptureID);
+        this.locallyUndoneCaptureIds.add(undoneDraft.CaptureID);
+        void this.removeDurablePendingInboxCapture(undoneDraft.CaptureID, captureUser.ID, 'undone');
         this.CapturedInboxItems = this.CapturedInboxItems.filter(
           (existing) => existing.CaptureID !== undoneDraft.CaptureID
         );
@@ -4653,7 +4676,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           captureProvider,
           captureUser,
           captureSignOutEpoch,
-          captureWorkspaceEpoch
+          captureWorkspaceEpoch,
+          { LocallyQueued: true }
         );
       },
     });
@@ -4673,91 +4697,182 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return chromeApi?.storage?.session ?? chromeApi?.storage?.local ?? null;
   }
 
-  private enqueueDurablePendingInboxCapture(userId: string, draft: InboxCaptureDraft): void {
-    const area = this.getPendingInboxStorageArea();
-    if (!area?.get || !area?.set) {
-      return;
-    }
-    try {
-      area.get(['mj_ext_pending_inbox_captures'], (items) => {
-        const existing = Array.isArray(items?.mj_ext_pending_inbox_captures)
-          ? items.mj_ext_pending_inbox_captures
-          : [];
-        const deduped = existing.filter((e) => e?.Draft?.CaptureID !== draft.CaptureID);
-        deduped.push({ UserID: userId, Draft: draft });
-        area.set({ mj_ext_pending_inbox_captures: deduped });
-      });
-    } catch {
-      // Non-extension test contexts without storage ignore cleanly
-    }
+  private pruneResolvedInboxCaptures(
+    entries: PersistedInboxCaptureResolution[]
+  ): PersistedInboxCaptureResolution[] {
+    const cutoffMs = Date.now() - ExtensionSidePanelRootComponent.RESOLVED_INBOX_TOMBSTONE_TTL_MS;
+    return entries.filter((entry) => {
+      const ts = Date.parse(entry.ResolvedAtIso);
+      return Number.isFinite(ts) && ts >= cutoffMs;
+    });
   }
 
-  private removeDurablePendingInboxCapture(captureId: string): void {
+  private enqueueDurablePendingInboxCapture(
+    userId: string,
+    draft: InboxCaptureDraft,
+    expectedSignOutEpoch: number,
+    expectedWorkspaceEpoch: number
+  ): Promise<void> {
     const area = this.getPendingInboxStorageArea();
     if (!area?.get || !area?.set) {
-      return;
+      return Promise.resolve();
     }
-    try {
-      area.get(['mj_ext_pending_inbox_captures'], (items) => {
-        const existing = Array.isArray(items?.mj_ext_pending_inbox_captures)
-          ? items.mj_ext_pending_inbox_captures
-          : [];
-        const remaining = existing.filter((e) => e?.Draft?.CaptureID !== captureId);
-        if (remaining.length !== existing.length) {
-          area.set({ mj_ext_pending_inbox_captures: remaining });
+    const enqueuePromise = withPendingInboxCaptureLock(async () => {
+      if (
+        expectedSignOutEpoch !== this.signOutEpoch ||
+        expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
+        this.locallyUndoneCaptureIds.has(draft.CaptureID)
+      ) {
+        return;
+      }
+      const { Pending: existing, Resolved: resolved } = await this.readPendingInboxStateFromArea(area);
+      if (resolved.some((r) => r.CaptureID === draft.CaptureID && UUIDsEqual(r.UserID, userId))) {
+        return;
+      }
+      const deduped = existing.filter((e) => e.Draft.CaptureID !== draft.CaptureID);
+      deduped.push({ UserID: userId, Draft: draft });
+      await this.writePendingInboxStateToArea(area, deduped);
+    })
+      .catch(() => {
+        // Non-extension test contexts without storage ignore cleanly
+      })
+      .finally(() => {
+        if (this.pendingInboxEnqueuePromises.get(draft.CaptureID) === enqueuePromise) {
+          this.pendingInboxEnqueuePromises.delete(draft.CaptureID);
         }
       });
-    } catch {
-      // Ignore storage errors
+    this.pendingInboxEnqueuePromises.set(draft.CaptureID, enqueuePromise);
+    return enqueuePromise;
+  }
+
+  private async waitForPendingInboxEnqueue(captureId: string): Promise<void> {
+    const pending = this.pendingInboxEnqueuePromises.get(captureId);
+    if (pending) {
+      await pending;
     }
   }
 
-  private clearDurablePendingInboxCapturesForUser(userId: string | null | undefined): void {
-    if (!userId) {
-      return;
-    }
+  private removeDurablePendingInboxCapture(
+    captureId: string,
+    userId?: string | null,
+    resolution?: 'undone' | 'committed'
+  ): Promise<void> {
     const area = this.getPendingInboxStorageArea();
     if (!area?.get || !area?.set) {
-      return;
+      return Promise.resolve();
     }
-    try {
-      area.get(['mj_ext_pending_inbox_captures'], (items) => {
-        const existing = Array.isArray(items?.mj_ext_pending_inbox_captures)
-          ? items.mj_ext_pending_inbox_captures
-          : [];
-        const remaining = existing.filter((e) => !UUIDsEqual(e?.UserID, userId));
-        if (remaining.length !== existing.length) {
-          area.set({ mj_ext_pending_inbox_captures: remaining });
-        }
-      });
-    } catch {
-      // Ignore storage errors
-    }
-  }
-
-  private readPendingInboxCapturesFromArea(
-    area: ChromeStorageAreaApi
-  ): Promise<PersistedPendingInboxCapture[]> {
-    return new Promise((resolve) => {
-      try {
-        area.get(['mj_ext_pending_inbox_captures'], (items) => {
-          const list = Array.isArray(items?.mj_ext_pending_inbox_captures)
-            ? items.mj_ext_pending_inbox_captures.filter(
-                (entry): entry is PersistedPendingInboxCapture =>
-                  Boolean(entry && typeof entry.UserID === 'string' && entry.Draft?.CaptureID)
-              )
-            : [];
-          resolve(list);
+    return withPendingInboxCaptureLock(async () => {
+      const { Pending: existing, Resolved: resolved } = await this.readPendingInboxStateFromArea(area);
+      const removedEntry = existing.find((e) => e.Draft.CaptureID === captureId);
+      const remaining = existing.filter((e) => e.Draft.CaptureID !== captureId);
+      const resolvedUserId = userId ?? removedEntry?.UserID ?? null;
+      let nextResolved: PersistedInboxCaptureResolution[] | undefined;
+      if (resolution && resolvedUserId) {
+        const dedupedResolved = resolved.filter(
+          (r) => !(r.CaptureID === captureId && UUIDsEqual(r.UserID, resolvedUserId))
+        );
+        dedupedResolved.push({
+          CaptureID: captureId,
+          UserID: resolvedUserId,
+          Resolution: resolution,
+          ResolvedAtIso: new Date().toISOString(),
         });
+        nextResolved = dedupedResolved;
+      }
+      if (remaining.length !== existing.length || nextResolved !== undefined) {
+        await this.writePendingInboxStateToArea(area, remaining, nextResolved);
+      }
+    }).catch(() => {
+      // Ignore storage errors
+    });
+  }
+
+  private clearDurablePendingInboxCapturesForUser(userId: string | null | undefined): Promise<void> {
+    if (!userId) {
+      return Promise.resolve();
+    }
+    const area = this.getPendingInboxStorageArea();
+    if (!area?.get || !area?.set) {
+      return Promise.resolve();
+    }
+    return withPendingInboxCaptureLock(async () => {
+      const { Pending: existing, Resolved: resolved } = await this.readPendingInboxStateFromArea(area);
+      const removed = existing.filter((e) => UUIDsEqual(e.UserID, userId));
+      const remaining = existing.filter((e) => !UUIDsEqual(e.UserID, userId));
+      if (removed.length === 0) {
+        return;
+      }
+      const nowIso = new Date().toISOString();
+      const removedIds = new Set(removed.map((e) => e.Draft.CaptureID));
+      const nextResolved: PersistedInboxCaptureResolution[] = [
+        ...resolved.filter((r) => !(removedIds.has(r.CaptureID) && UUIDsEqual(r.UserID, userId))),
+        ...removed.map(
+          (entry): PersistedInboxCaptureResolution => ({
+            CaptureID: entry.Draft.CaptureID,
+            UserID: entry.UserID,
+            Resolution: 'undone',
+            ResolvedAtIso: nowIso,
+          })
+        ),
+      ];
+      await this.writePendingInboxStateToArea(area, remaining, nextResolved);
+    }).catch(() => {
+      // Ignore storage errors
+    });
+  }
+
+  private readPendingInboxStateFromArea(area: ChromeStorageAreaApi): Promise<{
+    Pending: PersistedPendingInboxCapture[];
+    Resolved: PersistedInboxCaptureResolution[];
+  }> {
+    return new Promise((resolve) => {
+      let settled = false;
+      const finish = (items?: ChromeStorageItems): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        const pending = Array.isArray(items?.mj_ext_pending_inbox_captures)
+          ? items.mj_ext_pending_inbox_captures.filter(
+              (entry): entry is PersistedPendingInboxCapture =>
+                Boolean(entry && typeof entry.UserID === 'string' && entry.Draft?.CaptureID)
+            )
+          : [];
+        const resolved = Array.isArray(items?.mj_ext_resolved_inbox_captures)
+          ? items.mj_ext_resolved_inbox_captures.filter(
+              (entry): entry is PersistedInboxCaptureResolution =>
+                Boolean(
+                  entry &&
+                    typeof entry.CaptureID === 'string' &&
+                    typeof entry.UserID === 'string' &&
+                    (entry.Resolution === 'undone' || entry.Resolution === 'committed') &&
+                    typeof entry.ResolvedAtIso === 'string'
+                )
+            )
+          : [];
+        resolve({ Pending: pending, Resolved: this.pruneResolvedInboxCaptures(resolved) });
+      };
+      try {
+        const maybePromise = area.get(
+          ['mj_ext_pending_inbox_captures', 'mj_ext_resolved_inbox_captures'],
+          (items) => finish(items)
+        ) as unknown;
+        if (maybePromise && typeof (maybePromise as Promise<ChromeStorageItems>).then === 'function') {
+          void (maybePromise as Promise<ChromeStorageItems>).then(
+            (items) => finish(items),
+            () => finish(undefined)
+          );
+        }
       } catch {
-        resolve([]);
+        finish(undefined);
       }
     });
   }
 
-  private writePendingInboxCapturesToArea(
+  private writePendingInboxStateToArea(
     area: ChromeStorageAreaApi,
-    entries: PersistedPendingInboxCapture[]
+    entries: PersistedPendingInboxCapture[],
+    resolved?: PersistedInboxCaptureResolution[]
   ): Promise<void> {
     return new Promise((resolve) => {
       let settled = false;
@@ -4768,15 +4883,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         }
       };
       try {
-        const maybePromise = area.set({ mj_ext_pending_inbox_captures: entries }, done) as unknown;
+        const payload: ChromeStorageItems = {
+          mj_ext_pending_inbox_captures: entries,
+        };
+        if (resolved !== undefined) {
+          payload.mj_ext_resolved_inbox_captures = this.pruneResolvedInboxCaptures(resolved);
+        }
+        const maybePromise = area.set(payload, done) as unknown;
         if (maybePromise && typeof (maybePromise as Promise<void>).then === 'function') {
           void (maybePromise as Promise<void>).then(done, done);
-        } else if (!settled) {
-          // Wait for callback in real MV3 runtimes; resolve via microtask for sync mocks that ignore callback
-          const hasRuntime = Boolean(this.getChromeApi()?.runtime?.getManifest);
-          if (!hasRuntime) {
-            queueMicrotask(done);
-          }
         }
       } catch {
         done();
@@ -4784,39 +4899,48 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     });
   }
 
-  private readDurablePendingInboxCaptures(): Promise<PersistedPendingInboxCapture[]> {
+  private async readDurablePendingInboxCaptures(): Promise<PersistedPendingInboxCapture[]> {
     const area = this.getPendingInboxStorageArea();
     if (!area?.get) {
-      return Promise.resolve([]);
+      return [];
     }
-    return this.readPendingInboxCapturesFromArea(area);
+    const state = await this.readPendingInboxStateFromArea(area);
+    return state.Pending;
   }
 
   private async tryClaimDurablePendingInboxCapture(
     captureId: string,
     userId: string
-  ): Promise<'claimed' | 'not-found' | 'already-claimed' | 'no-storage'> {
+  ): Promise<PendingInboxClaimResult> {
     const area = this.getPendingInboxStorageArea();
     if (!area?.get || !area?.set) {
-      return 'no-storage';
+      return { Status: 'no-storage' };
     }
-    return withPendingInboxCaptureLock(async () => {
-      const entries = await this.readPendingInboxCapturesFromArea(area);
+    return withPendingInboxCaptureLock(async (): Promise<PendingInboxClaimResult> => {
+      const { Pending: entries, Resolved: resolved } = await this.readPendingInboxStateFromArea(area);
+      const tombstone = resolved.find(
+        (r) => r.CaptureID === captureId && UUIDsEqual(r.UserID, userId)
+      );
+      if (tombstone) {
+        return { Status: 'resolved', Resolution: tombstone.Resolution };
+      }
       const targetIndex = entries.findIndex(
         (e) => e.Draft.CaptureID === captureId && UUIDsEqual(e.UserID, userId)
       );
       if (targetIndex < 0) {
-        return 'not-found';
+        return { Status: 'not-found' };
       }
       const target = entries[targetIndex];
+      let reclaimedFromOtherPanel = false;
       if (target.ClaimedByInstanceId && target.ClaimedByInstanceId !== this.panelInstanceId) {
         const claimedAtMs = target.ClaimedAtIso ? Date.parse(target.ClaimedAtIso) : NaN;
         const isStillFresh =
           Number.isFinite(claimedAtMs) &&
           Date.now() - claimedAtMs < ExtensionSidePanelRootComponent.PENDING_INBOX_CLAIM_STALE_MS;
         if (isStillFresh) {
-          return 'already-claimed';
+          return { Status: 'already-claimed', ClaimedAtIso: target.ClaimedAtIso! };
         }
+        reclaimedFromOtherPanel = true;
       }
       const updated = entries.map((entry, idx) =>
         idx === targetIndex
@@ -4827,8 +4951,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
             }
           : entry
       );
-      await this.writePendingInboxCapturesToArea(area, updated);
-      return 'claimed';
+      await this.writePendingInboxStateToArea(area, updated);
+      return { Status: 'claimed', ReclaimedFromOtherPanel: reclaimedFromOtherPanel };
     });
   }
 
@@ -4838,7 +4962,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
     await withPendingInboxCaptureLock(async () => {
-      const entries = await this.readPendingInboxCapturesFromArea(area);
+      const { Pending: entries } = await this.readPendingInboxStateFromArea(area);
       let changed = false;
       const updated = entries.map((entry) => {
         if (entry.Draft.CaptureID === captureId && entry.ClaimedByInstanceId === this.panelInstanceId) {
@@ -4849,7 +4973,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return entry;
       });
       if (changed) {
-        await this.writePendingInboxCapturesToArea(area, updated);
+        await this.writePendingInboxStateToArea(area, updated);
       }
     });
   }
@@ -4861,41 +4985,98 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.pendingRecoveryTimers.clear();
   }
 
-  private async claimAndCommitInboxCapture(
+  private schedulePendingInboxRecoveryTimer(
     draft: InboxCaptureDraft,
     provider: GraphQLDataProvider,
     user: UserInfo,
     expectedSignOutEpoch: number,
-    expectedWorkspaceEpoch: number
-  ): Promise<boolean> {
-    if (
-      expectedSignOutEpoch !== this.signOutEpoch ||
-      expectedWorkspaceEpoch !== this.userWorkspaceEpoch
-    ) {
-      return false;
+    expectedWorkspaceEpoch: number,
+    delayMs: number,
+    options?: {
+      ForceServerDedupeCheck?: boolean;
     }
-    const claimResult = await this.tryClaimDurablePendingInboxCapture(draft.CaptureID, user.ID);
-    if (
-      expectedSignOutEpoch !== this.signOutEpoch ||
-      expectedWorkspaceEpoch !== this.userWorkspaceEpoch
-    ) {
-      if (claimResult === 'claimed') {
-        await this.releaseDurablePendingInboxClaim(draft.CaptureID);
+  ): void {
+    const captureId = draft.CaptureID;
+    if (this.pendingRecoveryTimers.has(captureId)) {
+      return;
+    }
+    const safeDelayMs = Math.max(0, delayMs);
+    const timer = setTimeout(() => {
+      this.pendingRecoveryTimers.delete(captureId);
+      if (
+        expectedSignOutEpoch !== this.signOutEpoch ||
+        expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
+        this.activeUndoCaptureHandle?.Draft.CaptureID === captureId
+      ) {
+        return;
       }
-      return false;
-    }
-    if (claimResult === 'not-found') {
-      // Capture was already undone or committed & removed by another window/panel
-      this.CapturedInboxItems = this.CapturedInboxItems.filter(
-        (item) => !(item.CaptureID === draft.CaptureID && item.Status === 'pending')
+      void this.claimAndCommitInboxCapture(
+        draft,
+        provider,
+        user,
+        expectedSignOutEpoch,
+        expectedWorkspaceEpoch,
+        {
+          LocallyQueued: this.locallyQueuedCaptureIds.has(captureId),
+          ForceServerDedupeCheck: options?.ForceServerDedupeCheck,
+        }
       );
-      this.cdr.markForCheck();
-      return false;
-    }
-    if (claimResult === 'already-claimed') {
-      return false;
-    }
+    }, safeDelayMs);
+    this.pendingRecoveryTimers.set(captureId, timer);
+  }
 
+  private async findExistingInboxNotificationId(
+    captureId: string,
+    provider: GraphQLDataProvider,
+    user: UserInfo
+  ): Promise<{ Checked: boolean; ExistingRecordID: string | null; ErrorMessage?: string }> {
+    try {
+      const rv = new RunView(provider);
+      const safeUserId = EscapeSQLString(user.ID);
+      const safeCaptureId = EscapeSQLString(captureId);
+      const res = await rv.RunView<Record<string, unknown>>(
+        {
+          EntityName: 'MJ: User Notifications',
+          ExtraFilter: `UserID = '${safeUserId}' AND ResourceConfiguration LIKE '%"CaptureID":"${safeCaptureId}"%'`,
+          Fields: ['ID', 'ResourceConfiguration'],
+          MaxRows: 5,
+          ResultType: 'simple',
+        },
+        user
+      );
+      if (!res.Success) {
+        return {
+          Checked: false,
+          ExistingRecordID: null,
+          ErrorMessage: res.ErrorMessage || 'Failed to verify existing inbox notifications.',
+        };
+      }
+      for (const row of res.Results) {
+        const cfgRaw = row['ResourceConfiguration'];
+        if (typeof cfgRaw !== 'string') {
+          continue;
+        }
+        try {
+          const cfg = JSON.parse(cfgRaw) as Record<string, unknown>;
+          if (cfg['CaptureID'] === captureId) {
+            const rowId = typeof row['ID'] === 'string' ? row['ID'] : null;
+            return { Checked: true, ExistingRecordID: rowId ?? 'existing' };
+          }
+        } catch {
+          // Skip malformed notification config rows
+        }
+      }
+      return { Checked: true, ExistingRecordID: null };
+    } catch (err) {
+      return {
+        Checked: false,
+        ExistingRecordID: null,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private ensurePendingInboxItemInList(draft: InboxCaptureDraft): void {
     if (!this.CapturedInboxItems.some((item) => item.CaptureID === draft.CaptureID)) {
       this.CapturedInboxItems = [
         {
@@ -4913,6 +5094,135 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         ...this.CapturedInboxItems,
       ];
     }
+  }
+
+  private async claimAndCommitInboxCapture(
+    draft: InboxCaptureDraft,
+    provider: GraphQLDataProvider,
+    user: UserInfo,
+    expectedSignOutEpoch: number,
+    expectedWorkspaceEpoch: number,
+    options?: {
+      LocallyQueued?: boolean;
+      ForceServerDedupeCheck?: boolean;
+    }
+  ): Promise<boolean> {
+    if (
+      expectedSignOutEpoch !== this.signOutEpoch ||
+      expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+    ) {
+      return false;
+    }
+    if (this.locallyUndoneCaptureIds.has(draft.CaptureID)) {
+      this.CapturedInboxItems = this.CapturedInboxItems.filter(
+        (item) => !(item.CaptureID === draft.CaptureID && item.Status === 'pending')
+      );
+      this.cdr.markForCheck();
+      return false;
+    }
+
+    // Wait for this capture's own durable enqueue to complete before claiming so rapid
+    // back-to-back captures can never outrun their own storage write.
+    await this.waitForPendingInboxEnqueue(draft.CaptureID);
+    if (
+      expectedSignOutEpoch !== this.signOutEpoch ||
+      expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
+      this.locallyUndoneCaptureIds.has(draft.CaptureID)
+    ) {
+      return false;
+    }
+
+    const claimResult = await this.tryClaimDurablePendingInboxCapture(draft.CaptureID, user.ID);
+    if (
+      expectedSignOutEpoch !== this.signOutEpoch ||
+      expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+    ) {
+      if (claimResult.Status === 'claimed') {
+        await this.releaseDurablePendingInboxClaim(draft.CaptureID);
+      }
+      return false;
+    }
+    if (claimResult.Status === 'resolved') {
+      if (claimResult.Resolution === 'undone') {
+        this.CapturedInboxItems = this.CapturedInboxItems.filter(
+          (item) => !(item.CaptureID === draft.CaptureID && item.Status === 'pending')
+        );
+      } else {
+        this.updateInboxCaptureItemStatus(draft.CaptureID, 'saved', 'Saved', null);
+      }
+      this.cdr.markForCheck();
+      return false;
+    }
+    if (claimResult.Status === 'already-claimed') {
+      // Another panel holds a fresh commit claim; schedule a retry for when that claim goes stale
+      // so closing the owning panel mid-commit never strands the capture.
+      const claimedAtMs = Date.parse(claimResult.ClaimedAtIso);
+      const claimExpiryMs = Number.isFinite(claimedAtMs)
+        ? claimedAtMs + ExtensionSidePanelRootComponent.PENDING_INBOX_CLAIM_STALE_MS
+        : Date.now() + ExtensionSidePanelRootComponent.PENDING_INBOX_CLAIM_STALE_MS;
+      const retryDelayMs = Math.max(
+        ExtensionSidePanelRootComponent.PENDING_INBOX_CLAIM_RETRY_MIN_DELAY_MS,
+        claimExpiryMs - Date.now() + ExtensionSidePanelRootComponent.PENDING_INBOX_CLAIM_RETRY_SKEW_MS
+      );
+      this.schedulePendingInboxRecoveryTimer(
+        draft,
+        provider,
+        user,
+        expectedSignOutEpoch,
+        expectedWorkspaceEpoch,
+        retryDelayMs,
+        { ForceServerDedupeCheck: true }
+      );
+      return false;
+    }
+
+    const wasLocallyQueued =
+      Boolean(options?.LocallyQueued) || this.locallyQueuedCaptureIds.has(draft.CaptureID);
+    if (claimResult.Status === 'not-found') {
+      if (!wasLocallyQueued || this.locallyUndoneCaptureIds.has(draft.CaptureID)) {
+        this.CapturedInboxItems = this.CapturedInboxItems.filter(
+          (item) => !(item.CaptureID === draft.CaptureID && item.Status === 'pending')
+        );
+        this.cdr.markForCheck();
+        return false;
+      }
+      // Never silently drop a capture queued by this panel without an explicit undo/commit tombstone.
+    }
+
+    this.ensurePendingInboxItemInList(draft);
+
+    const needsServerDedupeCheck =
+      Boolean(options?.ForceServerDedupeCheck) ||
+      (claimResult.Status === 'claimed' && claimResult.ReclaimedFromOtherPanel) ||
+      claimResult.Status === 'not-found';
+    if (needsServerDedupeCheck) {
+      const dedupe = await this.findExistingInboxNotificationId(draft.CaptureID, provider, user);
+      if (
+        expectedSignOutEpoch !== this.signOutEpoch ||
+        expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+      ) {
+        if (claimResult.Status === 'claimed') {
+          await this.releaseDurablePendingInboxClaim(draft.CaptureID);
+        }
+        return false;
+      }
+      if (!dedupe.Checked) {
+        if (claimResult.Status === 'claimed') {
+          await this.releaseDurablePendingInboxClaim(draft.CaptureID);
+        }
+        const errMsg = dedupe.ErrorMessage || 'Could not verify existing inbox capture state.';
+        this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
+        this.showToast(`Inbox save failed: ${errMsg}`);
+        this.cdr.markForCheck();
+        return false;
+      }
+      if (dedupe.ExistingRecordID !== null) {
+        await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'committed');
+        this.updateInboxCaptureItemStatus(draft.CaptureID, 'saved', 'Saved', dedupe.ExistingRecordID);
+        this.cdr.markForCheck();
+        return true;
+      }
+    }
 
     const saved = await this.commitInboxCaptureToMJ(
       draft,
@@ -4921,7 +5231,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       expectedSignOutEpoch,
       expectedWorkspaceEpoch
     );
-    if (!saved && claimResult === 'claimed') {
+    if (!saved && claimResult.Status === 'claimed') {
       await this.releaseDurablePendingInboxClaim(draft.CaptureID);
     }
     return saved;
@@ -4946,9 +5256,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         user
       );
 
+      if (!existingRes.Success) {
+        return {
+          Success: false,
+          ErrorMessage: existingRes.ErrorMessage || 'Failed to read existing notes from user settings.',
+        };
+      }
+
       let settingEntity: MJUserSettingEntity;
       let existingNotes: SidePanelRecentNote[] = [];
-      if (existingRes.Success && existingRes.Results.length > 0) {
+      if (existingRes.Results.length > 0) {
         settingEntity = existingRes.Results[0];
         existingNotes = this.parsePersistedNotesJson(settingEntity.Value);
       } else {
@@ -5027,11 +5344,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       notification.Unread = true;
 
       const saved = await notification.Save();
+      if (saved) {
+        await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'committed');
+      }
       if (
         expectedSignOutEpoch !== this.signOutEpoch ||
         expectedWorkspaceEpoch !== this.userWorkspaceEpoch
       ) {
-        return false;
+        return saved;
       }
       if (!saved) {
         const errMsg =
@@ -5042,7 +5362,6 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return false;
       }
 
-      this.removeDurablePendingInboxCapture(draft.CaptureID);
       this.updateInboxCaptureItemStatus(draft.CaptureID, 'saved', 'Saved', notification.ID);
       this.showToast(`Saved to Unified Inbox (${draft.VisibilityLabel}).`);
       this.cdr.markForCheck();
@@ -5137,6 +5456,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private resetUserScopedWorkspaceState(): void {
     this.userWorkspaceEpoch += 1;
     this.clearPendingInboxRecoveryTimers();
+    this.pendingInboxEnqueuePromises.clear();
+    this.locallyQueuedCaptureIds.clear();
+    this.locallyUndoneCaptureIds.clear();
     if (this.activeUndoCaptureHandle) {
       this.activeUndoCaptureHandle.Dispose();
       this.activeUndoCaptureHandle = null;
@@ -5347,7 +5669,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
       const draft = entry.Draft;
       if (alreadyPersistedCaptureIds.has(draft.CaptureID)) {
-        this.removeDurablePendingInboxCapture(draft.CaptureID);
+        await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'committed');
         continue;
       }
       // F-3: Never prematurely commit a capture currently owned by this panel's live undo handle
@@ -5362,26 +5684,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       const remainingMs = Number.isFinite(expiresAtMs) ? expiresAtMs - Date.now() : 0;
       if (remainingMs > 0) {
         // F-3: Wait until the 10-second undo window elapses, then re-read and claim atomically
-        const captureId = draft.CaptureID;
-        const timer = setTimeout(() => {
-          this.pendingRecoveryTimers.delete(captureId);
-          if (
-            expectedHydrationSeq !== this.sessionHydrationSeq ||
-            expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
-            startSignOutEpoch !== this.signOutEpoch ||
-            this.activeUndoCaptureHandle?.Draft.CaptureID === captureId
-          ) {
-            return;
-          }
-          void this.claimAndCommitInboxCapture(
-            draft,
-            provider,
-            user,
-            startSignOutEpoch,
-            expectedWorkspaceEpoch
-          );
-        }, remainingMs);
-        this.pendingRecoveryTimers.set(captureId, timer);
+        this.schedulePendingInboxRecoveryTimer(
+          draft,
+          provider,
+          user,
+          startSignOutEpoch,
+          expectedWorkspaceEpoch,
+          remainingMs
+        );
         continue;
       }
 
@@ -5630,8 +5940,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       if (expectedSignOutEpoch !== this.signOutEpoch) {
         return;
       }
+      if (!existingRes.Success) {
+        return;
+      }
       let settingEntity: MJUserSettingEntity;
-      if (existingRes.Success && existingRes.Results.length > 0) {
+      if (existingRes.Results.length > 0) {
         settingEntity = existingRes.Results[0];
       } else {
         settingEntity = await provider.GetEntityObject<MJUserSettingEntity>(
@@ -6246,12 +6559,17 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
     }
     if (this.activeUndoCaptureHandle) {
-      this.removeDurablePendingInboxCapture(this.activeUndoCaptureHandle.Draft.CaptureID);
+      const activeDraftId = this.activeUndoCaptureHandle.Draft.CaptureID;
+      this.locallyUndoneCaptureIds.add(activeDraftId);
+      void this.removeDurablePendingInboxCapture(activeDraftId, this.CurrentUser?.ID, 'undone');
       this.activeUndoCaptureHandle.Dispose();
       this.activeUndoCaptureHandle = null;
     }
     this.clearPendingInboxRecoveryTimers();
-    this.clearDurablePendingInboxCapturesForUser(this.CurrentUser?.ID);
+    this.pendingInboxEnqueuePromises.clear();
+    this.locallyQueuedCaptureIds.clear();
+    this.locallyUndoneCaptureIds.clear();
+    void this.clearDurablePendingInboxCapturesForUser(this.CurrentUser?.ID);
     this.lastHydratedWorkspaceScopeKey = null;
     this.lastSessionIdentityHint = null;
     this.userWorkspaceEpoch += 1;

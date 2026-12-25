@@ -62,7 +62,7 @@ jobs:
           (cd packages/BrowserExtension/Core && pnpm test)
           (cd packages/Angular/Generic/browser-extension && pnpm test)
           (cd packages/BrowserExtension/Host && pnpm test)
-          (cd packages/BrowserExtension/Builder && pnpm test -- src/__tests__/browser-extension-builder.test.ts src/__tests__/cws-compliance-cleanup.test.ts)
+          (cd packages/BrowserExtension/Builder && pnpm exec vitest run src/__tests__/browser-extension-builder.test.ts src/__tests__/cws-compliance-cleanup.test.ts)
 
       - name: Automated Chrome Web Store (CWS) Manifest Compliance Audit
         run: |

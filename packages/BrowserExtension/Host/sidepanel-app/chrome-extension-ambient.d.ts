@@ -168,6 +168,17 @@ export interface PersistedPendingInboxCapture {
 }
 
 /**
+ * Explicit tombstone persisted when a pending Unified Inbox capture is undone or committed so
+ * cross-panel recovery distinguishes intentional resolution from a missing storage entry.
+ */
+export interface PersistedInboxCaptureResolution {
+  CaptureID: string;
+  UserID: string;
+  Resolution: 'undone' | 'committed';
+  ResolvedAtIso: string;
+}
+
+/**
  * Typed key-value map persisted in `chrome.storage.local` / `chrome.storage.session` by the extension host.
  */
 export interface ChromeStorageItems {
@@ -176,6 +187,7 @@ export interface ChromeStorageItems {
   mj_ext_theme_preference?: 'dark' | 'light';
   mj_ext_connected_apps_prefs?: Record<string, boolean>;
   mj_ext_pending_inbox_captures?: PersistedPendingInboxCapture[];
+  mj_ext_resolved_inbox_captures?: PersistedInboxCaptureResolution[];
 }
 
 /**

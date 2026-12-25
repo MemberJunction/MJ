@@ -1224,6 +1224,7 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         panel1.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/survives-close';
         panel1.ActiveHostLabel = 'mail.google.com';
         expect(panel1.OnCaptureCurrentPageToInbox()).toBe(true);
+        await vi.advanceTimersByTimeAsync(0);
         expect(mock1.createdEntities.length).toBe(0);
         expect(Array.isArray(sessionStore['mj_ext_pending_inbox_captures'])).toBe(true);
         expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(1);
@@ -1276,8 +1277,10 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
 
         // 4. Undo removes the durable draft so reopening commits nothing
         expect(panel2.OnCaptureCurrentPageToInbox()).toBe(true);
+        await vi.advanceTimersByTimeAsync(0);
         expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(1);
         panel2.OnToastUndo();
+        await vi.advanceTimersByTimeAsync(0);
         expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
         panel2.ngOnDestroy();
     });
@@ -1747,5 +1750,299 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
 
         panelA.ngOnDestroy();
         panelB.ngOnDestroy();
+    });
+
+    it('Cycle 4 F-1: serializes all pending inbox storage RMW under lock with async chrome.storage.session callbacks so back-to-back captures A then B produce exactly two saves, and never silently drops un-tombstoned missing entries', async () => {
+        vi.useFakeTimers();
+        const sessionStore: Record<string, unknown> = {};
+        vi.stubGlobal('chrome', {
+            storage: {
+                session: {
+                    get: vi.fn((keys: string[], cb: (items: Record<string, unknown>) => void) => {
+                        setTimeout(() => {
+                            const out: Record<string, unknown> = {};
+                            for (const k of keys) {
+                                if (k in sessionStore) {
+                                    out[k] = structuredClone(sessionStore[k]);
+                                }
+                            }
+                            cb(out);
+                        }, 15);
+                    }),
+                    set: vi.fn((items: Record<string, unknown>, cb?: () => void) => {
+                        setTimeout(() => {
+                            for (const [k, v] of Object.entries(items)) {
+                                sessionStore[k] = structuredClone(v);
+                            }
+                            cb?.();
+                        }, 20);
+                    }),
+                    remove: vi.fn((keys: string | string[], cb?: () => void) => {
+                        setTimeout(() => {
+                            const arr = Array.isArray(keys) ? keys : [keys];
+                            for (const k of arr) {
+                                delete sessionStore[k];
+                            }
+                            cb?.();
+                        }, 10);
+                    }),
+                },
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const makePageSnap = (url: string, title: string): BrowserPageStateSnapshot => ({
+            Url: url,
+            Title: title,
+            Hostname: 'mail.google.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: title,
+            OpenGraph: {},
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        });
+
+        // 1. Queue Page A then immediately queue Page B back-to-back with async storage callbacks
+        const comp = createComponent();
+        const mock = createMockAuthenticatedProvider();
+        attachSignedInProvider(comp, mock.provider);
+
+        comp.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/rapid-page-a';
+        comp.ActiveHostLabel = 'mail.google.com';
+        comp.PageSnapshot = makePageSnap(comp.ActiveTabUrl, 'Rapid Capture Page A');
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+
+        // Immediately capture Page B (synchronously triggers FlushNow on A while B enqueues concurrently)
+        comp.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/rapid-page-b';
+        comp.PageSnapshot = makePageSnap(comp.ActiveTabUrl, 'Rapid Capture Page B');
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+
+        // Advance past async storage callbacks + 10s undo window for Page B
+        await vi.advanceTimersByTimeAsync(11_000);
+
+        const savedNotifs = mock.createdEntities.filter((e) => e.EntityName === 'MJ: User Notifications');
+        expect(savedNotifs.length).toBe(2);
+        const titles = savedNotifs.map((e) => e.Entity.Title).sort();
+        expect(titles).toEqual(['Rapid Capture Page A', 'Rapid Capture Page B']);
+        expect(comp.CapturedInboxItems.filter((item) => item.Status === 'saved').length).toBe(2);
+        expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+
+        // 2. If storage loses an entry without an explicit tombstone, a capture queued by this panel
+        //    and not undone MUST NOT be silently dropped (commits instead!)
+        mock.createdEntities.length = 0;
+        comp.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/missing-no-tombstone';
+        comp.PageSnapshot = makePageSnap(comp.ActiveTabUrl, 'Survives Unexpected Storage Clear');
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+        await vi.advanceTimersByTimeAsync(100);
+        // Simulate external wipe of pending array with NO tombstone written
+        sessionStore['mj_ext_pending_inbox_captures'] = [];
+
+        await vi.advanceTimersByTimeAsync(10_500);
+        const savedAfterWipe = mock.createdEntities.filter(
+            (e) => e.EntityName === 'MJ: User Notifications'
+        );
+        expect(savedAfterWipe.length).toBe(1);
+        expect(savedAfterWipe[0].Entity.Title).toBe('Survives Unexpected Storage Clear');
+
+        // 3. Explicit cross-panel 'undone' tombstone DOES suppress commit cleanly
+        mock.createdEntities.length = 0;
+        comp.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/cross-panel-tombstone';
+        comp.PageSnapshot = makePageSnap(comp.ActiveTabUrl, 'Cross-Panel Undone Item');
+        expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+        await vi.advanceTimersByTimeAsync(100);
+        const pendingNow = sessionStore['mj_ext_pending_inbox_captures'] as Array<{
+            UserID: string;
+            Draft: { CaptureID: string };
+        }>;
+        expect(pendingNow.length).toBe(1);
+        const crossPanelCaptureId = pendingNow[0].Draft.CaptureID;
+        sessionStore['mj_ext_pending_inbox_captures'] = [];
+        sessionStore['mj_ext_resolved_inbox_captures'] = [
+            {
+                CaptureID: crossPanelCaptureId,
+                UserID: TEST_USER.ID,
+                Resolution: 'undone',
+                ResolvedAtIso: new Date().toISOString(),
+            },
+        ];
+
+        await vi.advanceTimersByTimeAsync(10_500);
+        expect(mock.createdEntities.filter((e) => e.EntityName === 'MJ: User Notifications').length).toBe(0);
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 4 F-2: retries abandoned cross-panel commit claims after 60s stale timeout, deduplicates against server notifications, and cancels retry timers on sign-out/destroy', async () => {
+        vi.useFakeTimers();
+        vi.setSystemTime(new Date('2026-12-25T12:00:00.000Z'));
+        const sessionStore: Record<string, unknown> = {};
+        vi.stubGlobal('chrome', {
+            storage: {
+                session: {
+                    get: vi.fn((keys: string[], cb: (items: Record<string, unknown>) => void) => {
+                        const out: Record<string, unknown> = {};
+                        for (const k of keys) {
+                            if (k in sessionStore) {
+                                out[k] = structuredClone(sessionStore[k]);
+                            }
+                        }
+                        cb(out);
+                    }),
+                    set: vi.fn((items: Record<string, unknown>, cb?: () => void) => {
+                        for (const [k, v] of Object.entries(items)) {
+                            sessionStore[k] = structuredClone(v);
+                        }
+                        cb?.();
+                    }),
+                    remove: vi.fn((keys: string | string[], cb?: () => void) => {
+                        const arr = Array.isArray(keys) ? keys : [keys];
+                        for (const k of arr) {
+                            delete sessionStore[k];
+                        }
+                        cb?.();
+                    }),
+                },
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const makeAbandonedEntry = (captureId: string, subject: string) => ({
+            UserID: TEST_USER.ID,
+            ClaimedByInstanceId: 'panel-closed-mid-commit',
+            ClaimedAtIso: new Date(Date.now() - 5_000).toISOString(), // 5s old (fresh within 60s)
+            Draft: {
+                CaptureID: captureId,
+                Channel: 'Gmail' as const,
+                SourceUrl: `https://mail.google.com/mail/u/0/#inbox/${captureId}`,
+                Subject: subject,
+                SenderOrSite: 'mail.google.com',
+                LinkedEntityName: null,
+                LinkedRecordID: null,
+                LinkedRecordDisplayName: null,
+                VisibilityMode: 'private' as const,
+                VisibilityLabel: 'Only Me' as const,
+                PayloadStrategy: 'PrivateLink' as const,
+                CapturedAtIso: new Date(Date.now() - 20_000).toISOString(),
+                UndoExpiresAtIso: new Date(Date.now() - 10_000).toISOString(),
+                UndoWindowMs: 10_000,
+            },
+        });
+
+        // 1. Panel 2 reopens 5s after Panel 1 crashed mid-commit -> schedules retry, saves once after 60s expiry
+        sessionStore['mj_ext_pending_inbox_captures'] = [
+            makeAbandonedEntry('cap-abandoned-save', 'Abandoned Mid-Commit Capture'),
+        ];
+        const panelReopen = createComponent();
+        const mockReopen = createMockAuthenticatedProvider();
+        attachSignedInProvider(panelReopen, mockReopen.provider);
+        await (panelReopen as unknown as {
+            hydrateUserExtensionWorkspaceData: (p: GraphQLDataProvider, u: UserInfo, seq: number) => Promise<void>;
+        }).hydrateUserExtensionWorkspaceData(mockReopen.provider, TEST_USER, 0);
+
+        // Still within 60s claim window -> 0 saves yet
+        expect(mockReopen.createdEntities.length).toBe(0);
+
+        // Advance past the remaining 55s of the 60s stale timeout
+        await vi.advanceTimersByTimeAsync(56_000);
+        const saved = mockReopen.createdEntities.filter((e) => e.EntityName === 'MJ: User Notifications');
+        expect(saved.length).toBe(1);
+        expect(saved[0].Entity.Title).toBe('Abandoned Mid-Commit Capture');
+        expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+        panelReopen.ngOnDestroy();
+
+        // 2. Abandoned claim whose Save() DID reach the server -> dedupe RunView finds it and creates 0 duplicates!
+        sessionStore['mj_ext_pending_inbox_captures'] = [
+            makeAbandonedEntry('cap-already-on-server', 'Already Reached Server'),
+        ];
+        sessionStore['mj_ext_resolved_inbox_captures'] = [];
+        const panelDedupe = createComponent();
+        const mockDedupe = createMockAuthenticatedProvider();
+        mockDedupe.runView.mockImplementation(async () => ({
+            Success: true,
+            TotalRowCount: 1,
+            Results: [
+                {
+                    ID: 'existing-notif-999',
+                    ResourceConfiguration: JSON.stringify({
+                        Source: 'BrowserExtension',
+                        CaptureID: 'cap-already-on-server',
+                    }),
+                },
+            ],
+        }));
+        attachSignedInProvider(panelDedupe, mockDedupe.provider);
+        await (panelDedupe as unknown as {
+            hydrateUserExtensionWorkspaceData: (p: GraphQLDataProvider, u: UserInfo, seq: number) => Promise<void>;
+        }).hydrateUserExtensionWorkspaceData(mockDedupe.provider, TEST_USER, 0);
+
+        await vi.advanceTimersByTimeAsync(56_000);
+        expect(mockDedupe.createdEntities.length).toBe(0);
+        expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+        panelDedupe.ngOnDestroy();
+
+        // 3. ngOnDestroy cancels the pending stale-claim retry timer so nothing fires after teardown
+        sessionStore['mj_ext_pending_inbox_captures'] = [
+            makeAbandonedEntry('cap-cancel-on-destroy', 'Cancelled Retry'),
+        ];
+        sessionStore['mj_ext_resolved_inbox_captures'] = [];
+        const panelDestroyed = createComponent();
+        const mockDestroyed = createMockAuthenticatedProvider();
+        attachSignedInProvider(panelDestroyed, mockDestroyed.provider);
+        await (panelDestroyed as unknown as {
+            hydrateUserExtensionWorkspaceData: (p: GraphQLDataProvider, u: UserInfo, seq: number) => Promise<void>;
+        }).hydrateUserExtensionWorkspaceData(mockDestroyed.provider, TEST_USER, 0);
+
+        panelDestroyed.ngOnDestroy();
+        await vi.advanceTimersByTimeAsync(65_000);
+        expect(mockDestroyed.createdEntities.length).toBe(0);
+    });
+
+    it('Cycle 4 F-3: aborts without creating duplicate MJ: User Settings rows when RunView lookup fails for notes or connected apps, and preserves InlineNoteDraft', async () => {
+        // 1. Note persistence lookup failure must NOT call GetEntityObject/NewRecord and must keep InlineNoteDraft
+        const compNotes = createComponent();
+        const mockNotes = createMockAuthenticatedProvider();
+        mockNotes.runView.mockResolvedValue({
+            Success: false,
+            Results: [],
+            TotalRowCount: 0,
+            ErrorMessage: 'Simulated transient SQL timeout',
+        });
+        attachSignedInProvider(compNotes, mockNotes.provider);
+        compNotes.InlineNoteDraft = 'Do not lose my note draft';
+
+        const submitted = await compNotes.OnSubmitInlineNote(new Event('submit'));
+        expect(submitted).toBe(false);
+        expect(mockNotes.getEntityObject).not.toHaveBeenCalled();
+        expect(mockNotes.createdEntities.length).toBe(0);
+        expect(compNotes.InlineNoteDraft).toBe('Do not lose my note draft');
+        expect(compNotes.RecentNotes).toEqual([]);
+        expect(compNotes.ToastMessage).toContain('Simulated transient SQL timeout');
+        compNotes.ngOnDestroy();
+
+        // 2. Connected Apps fallback settings lookup failure must NOT call GetEntityObject/NewRecord
+        const compApps = createComponent();
+        const mockApps = createMockAuthenticatedProvider();
+        mockApps.runView.mockResolvedValue({
+            Success: false,
+            Results: [],
+            TotalRowCount: 0,
+            ErrorMessage: 'Settings read failed',
+        });
+        compApps.ngOnInit();
+        await vi.waitFor(() => expect(compApps.IsBootstrapped).toBe(true));
+        attachSignedInProvider(compApps, mockApps.provider);
+        compApps.OnToggleConnectedApp('bizapps-events');
+        await vi.waitFor(() => expect(mockApps.runView).toHaveBeenCalled());
+        // Flush any pending microtasks after RunView resolves
+        await Promise.resolve();
+        await Promise.resolve();
+        expect(mockApps.getEntityObject).not.toHaveBeenCalled();
+        expect(mockApps.createdEntities.length).toBe(0);
+        compApps.ngOnDestroy();
     });
 });
