@@ -20,11 +20,17 @@ import { DesktopStandaloneConsentController } from '../main/desktop-standalone-c
 import {
     CreateDefaultLocalAssetProtocolHandler,
     StartDesktopElectronApp,
+    type RawElectronAutoUpdater,
     type RawElectronBrowserWindow,
     type RawElectronMainModule,
 } from '../main/electron-main.js';
+import { ResolveDesktopRuntimeBrandBundle } from '../main/desktop-brand-config.js';
 import { RegisterDesktopIpcHandlers } from '../main/ipc-router.js';
-import { DesktopNotetakerController } from '../main/notetaker-capture-controller.js';
+import {
+    DEFAULT_NOTETAKER_HUD_SHORTCUT,
+    DesktopNotetakerController,
+    NOTETAKER_SCRATCHPAD_HUD_PLACEMENT_ID,
+} from '../main/notetaker-capture-controller.js';
 import {
     DesktopDeepLinkRouter,
     DesktopNotificationManager,
@@ -37,8 +43,13 @@ import {
     ParsePreloadAllowDevAuth,
     PRELOAD_ALLOW_DEV_AUTH_ARG_PREFIX,
     ShouldAllowDesktopDevAuth,
+    ValidateTearOffRelativePath,
 } from '../preload/desktop-preload-bridge.js';
 import { DesktopBrandLogoComponent } from '../../renderer-app/app/desktop-brand-logo.component.js';
+import {
+    BuildQuickJumpSubmitPayload,
+    DEFAULT_QUICK_JUMPS,
+} from '../main/desktop-quick-summon-presets.js';
 import {
     FakeApplicationMenuHost,
     FakeBrowserWindowFactory,
@@ -66,13 +77,22 @@ afterEach(() => {
     }
 });
 
-function createMoreCheeseBrandFixture(options: { readonly DesktopControlEnabled?: boolean } = {}): {
+function createMoreCheeseBrandFixture(options: {
+    readonly DesktopControlEnabled?: boolean;
+    readonly IncludeUpdates?: boolean;
+    readonly DesktopFeedUrl?: string;
+    readonly IncludeMaintainer?: boolean;
+    readonly IncludeLinks?: boolean;
+} = {}): {
     readonly RootDir: string;
     readonly StampedPath: string;
 } {
     const rootDir = mkdtempSync(join(tmpdir(), 'mj-desktop-cs2-morecheese-'));
     tempDirs.push(rootDir);
     const stampedPath = join(rootDir, 'brand-stamped.json');
+    const includeUpdates = options.IncludeUpdates !== false;
+    const includeMaintainer = options.IncludeMaintainer !== false;
+    const includeLinks = options.IncludeLinks !== false;
     writeFileSync(
         stampedPath,
         JSON.stringify(
@@ -89,14 +109,16 @@ function createMoreCheeseBrandFixture(options: { readonly DesktopControlEnabled?
                 },
                 identity: {
                     urlScheme: 'morecheese',
-                    associatedDomains: ['app.morecheese.example'],
+                    associatedDomains: includeLinks ? ['app.morecheese.example'] : [],
                     desktop: {
                         appId: 'org.morecheese.desktop',
                         productName: 'More Cheese',
                         executableName: 'more-cheese',
                         linuxDesktopName: 'More Cheese',
                         protocolScheme: 'morecheese',
-                        maintainer: 'More Cheese Engineering <ops@morecheese.example>',
+                        ...(includeMaintainer
+                            ? { maintainer: 'More Cheese Engineering <ops@morecheese.example>' }
+                            : {}),
                     },
                 },
                 themeFallback: {
@@ -110,16 +132,25 @@ function createMoreCheeseBrandFixture(options: { readonly DesktopControlEnabled?
                         : {}),
                     realtimeVoiceEnabled: true,
                 },
-                links: {
-                    homepageUrl: 'https://morecheese.example',
-                    docsUrl: 'https://docs.morecheese.example',
-                    supportUrl: 'https://support.morecheese.example',
-                    privacyPolicyUrl: 'https://morecheese.example/privacy',
-                },
-                updates: {
-                    desktopFeedUrl: 'https://updates.morecheese.example/desktop',
-                    desktopChannel: 'stable',
-                },
+                ...(includeLinks
+                    ? {
+                          links: {
+                              homepageUrl: 'https://morecheese.example',
+                              docsUrl: 'https://docs.morecheese.example',
+                              supportUrl: 'https://support.morecheese.example',
+                              privacyPolicyUrl: 'https://morecheese.example/privacy',
+                          },
+                      }
+                    : {}),
+                ...(includeUpdates
+                    ? {
+                          updates: {
+                              desktopFeedUrl:
+                                  options.DesktopFeedUrl ?? 'https://updates.morecheese.example/desktop',
+                              desktopChannel: 'stable',
+                          },
+                      }
+                    : {}),
                 openApps: [],
             },
             null,
@@ -164,13 +195,17 @@ function createRawElectronMock(
     readonly TrayTooltips: string[];
     readonly TrayMenus: Array<readonly Record<string, unknown>[]>;
     readonly AppMenus: Array<readonly Record<string, unknown>[]>;
+    readonly RegisteredShortcuts: Map<string, () => void>;
+    readonly CreatedWindows: RawElectronBrowserWindow[];
 } {
     const openedExternalUrls: string[] = [];
     const createdWindowOptions: Array<Record<string, unknown>> = [];
+    const createdWindows: RawElectronBrowserWindow[] = [];
     const sentMessages: Array<{ readonly Channel: string; readonly Payload?: JsonValue }> = [];
     const trayTooltips: string[] = [];
     const trayMenus: Array<readonly Record<string, unknown>[]> = [];
     const appMenus: Array<readonly Record<string, unknown>[]> = [];
+    const registeredShortcuts = new Map<string, () => void>();
     let nextWindowId = 1;
 
     class MockRawWindow implements RawElectronBrowserWindow {
@@ -185,21 +220,49 @@ function createRawElectronMock(
         };
         private destroyed = false;
         private visible = true;
+        private readonly listeners = new Map<string, Array<() => void>>();
         constructor(opts: object) {
             createdWindowOptions.push(opts as Record<string, unknown>);
+            createdWindows.push(this);
         }
         public async loadURL(): Promise<void> {}
         public show(): void { this.visible = true; }
         public hide(): void { this.visible = false; }
         public focus(): void {}
-        public close(): void { this.destroyed = true; }
-        public destroy(): void { this.destroyed = true; }
+        public close(): void {
+            if (this.destroyed) {
+                return;
+            }
+            this.destroyed = true;
+            this.visible = false;
+            for (const fn of this.listeners.get('closed') ?? []) {
+                fn();
+            }
+        }
+        public destroy(): void {
+            if (this.destroyed) {
+                return;
+            }
+            this.destroyed = true;
+            this.visible = false;
+            for (const fn of this.listeners.get('closed') ?? []) {
+                fn();
+            }
+        }
         public isDestroyed(): boolean { return this.destroyed; }
         public isVisible(): boolean { return this.visible; }
         public getBounds() { return { x: 0, y: 0, width: 1280, height: 820 }; }
         public setBounds(): void {}
         public setAlwaysOnTop(): void {}
-        public on(): void {}
+        public on(event: string, listener: () => void): void {
+            const list = this.listeners.get(event) ?? [];
+            list.push(listener);
+            this.listeners.set(event, list);
+        }
+        public removeListener(event: string, listener: () => void): void {
+            const list = this.listeners.get(event) ?? [];
+            this.listeners.set(event, list.filter((fn) => fn !== listener));
+        }
     }
 
     const display = {
@@ -238,10 +301,17 @@ function createRawElectronMock(
             decryptString: (b) => Buffer.from(b).toString('utf8'),
         },
         GlobalShortcut: {
-            register: () => true,
-            unregister: () => undefined,
-            unregisterAll: () => undefined,
-            isRegistered: () => false,
+            register: (accelerator: string, callback: () => void) => {
+                registeredShortcuts.set(accelerator, callback);
+                return true;
+            },
+            unregister: (accelerator: string) => {
+                registeredShortcuts.delete(accelerator);
+            },
+            unregisterAll: () => {
+                registeredShortcuts.clear();
+            },
+            isRegistered: (accelerator: string) => registeredShortcuts.has(accelerator),
         },
         Tray: class MockTray {
             public setToolTip(text: string): void { trayTooltips.push(text); }
@@ -301,6 +371,8 @@ function createRawElectronMock(
         TrayTooltips: trayTooltips,
         TrayMenus: trayMenus,
         AppMenus: appMenus,
+        RegisteredShortcuts: registeredShortcuts,
+        CreatedWindows: createdWindows,
     };
 }
 
@@ -648,7 +720,7 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
         expect(String(staged.runtimePackageJson['description'])).not.toMatch(/MemberJunction/i);
     });
 
-    it('wires DesktopNotetakerController in electron-main & ipc-router for end-to-end Notetaker IPC round-trips', async () => {
+    it('wires DesktopNotetakerController honestly in electron-main & ipc-router: fails audio capture loudly, supports standalone scratchpad anchors, registers HUD hotkey, and tracks HUD close/restore state (F-2, F-6)', async () => {
         const fixture = createMoreCheeseBrandFixture();
         const userDataDir = join(fixture.RootDir, 'userdata-nt');
         const harness = createRawElectronMock(userDataDir);
@@ -662,49 +734,199 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
         try {
             expect(booted.NotetakerController).toBeDefined();
 
+            // F-6: Startup registers the global HUD shortcut
+            expect(harness.RegisteredShortcuts.has(DEFAULT_NOTETAKER_HUD_SHORTCUT)).toBe(true);
+
             const initialState = (await booted.IpcRouter.InvokeChannel(
                 DESKTOP_IPC_CHANNELS.NotetakerGetState
             )) as Record<string, unknown>;
             expect(initialState['Status']).toBe('idle');
             expect(initialState['ScratchpadHudVisible']).toBe(false);
 
-            // Toggle Scratchpad HUD works end-to-end (no "NotetakerController is not configured" error) and emits state change
-            const hudVisible = await booted.IpcRouter.InvokeChannel(
-                DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud
-            );
-            expect(hudVisible).toBe(true);
-            const stateChangedEvents = harness.SentMessages.filter(
-                (m) => m.Channel === DESKTOP_IPC_CHANNELS.NotetakerStateChanged
-            );
-            expect(stateChangedEvents.length).toBeGreaterThanOrEqual(1);
+            // F-2: Until a native OS audio capture backend exists, StartCapture rejects loudly and returns state cleanly to idle
+            await expect(
+                booted.NotetakerController!.StartCapture({
+                    SessionId: 'nt-sess-99',
+                    Title: 'Q4 Cheese Strategy',
+                    Disclosure: {
+                        DisclosureMethod: 'Posted To Meeting',
+                        DisclosureNoticeText: 'Recording private meeting notes.',
+                        DisclosurePostedAt: new Date(),
+                    },
+                })
+            ).rejects.toThrow(/audio capture is not available in this build/i);
+            const afterFailedStart = (await booted.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState
+            )) as Record<string, unknown>;
+            expect(afterFailedStart['Status']).toBe('idle');
+            expect(afterFailedStart['SessionId']).toBeNull();
+            expect(afterFailedStart['Title']).toBeNull();
 
-            // Start capture, add scratchpad anchor over IPC, verify branded tooltip, then stop capture over IPC
-            await booted.NotetakerController!.StartCapture({
-                SessionId: 'nt-sess-99',
-                Title: 'Q4 Cheese Strategy',
-                Disclosure: {
-                    DisclosureMethod: 'Posted To Meeting',
-                    DisclosureNoticeText: 'Recording private meeting notes.',
-                    DisclosurePostedAt: new Date(),
-                },
-            });
-            expect(harness.TrayTooltips.at(-1)).toContain('More Cheese Notetaker');
-            expect(harness.TrayTooltips.at(-1)).not.toMatch(/MemberJunction/i);
-
+            // F-2: Standalone scratchpad anchor works end-to-end through the real production IPC path (no StartCapture required)
             const anchor = (await booted.IpcRouter.InvokeChannel(
                 DESKTOP_IPC_CHANNELS.NotetakerAddScratchpadAnchor,
                 'Confirm cheddar supply schedule'
             )) as Record<string, unknown>;
             expect(anchor['NoteLine']).toBe('Confirm cheddar supply schedule');
+            expect(anchor['RecordingOffsetMs']).toBe(0);
+            expect(String(anchor['AnchorId'])).toContain('anchor-scratchpad-');
+            const stateAfterAnchor = (await booted.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState
+            )) as Record<string, unknown>;
+            expect(stateAfterAnchor['AnchorCount']).toBe(1);
+
+            // F-6: Global shortcut toggles HUD open, and closing via WidgetUnpinDesktop syncs visibility + emits state
+            const hudHotkeyCb = harness.RegisteredShortcuts.get(DEFAULT_NOTETAKER_HUD_SHORTCUT);
+            hudHotkeyCb?.();
+            await new Promise((r) => setTimeout(r, 10));
+            const stateAfterHotkey = (await booted.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState
+            )) as Record<string, unknown>;
+            expect(stateAfterHotkey['ScratchpadHudVisible']).toBe(true);
+
+            // Close HUD through PinnedDesktopWidgetsManager (simulating widget's own close button)
+            const preCloseEvents = harness.SentMessages.filter(
+                (m) => m.Channel === DESKTOP_IPC_CHANNELS.NotetakerStateChanged
+            ).length;
+            await booted.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.WidgetUnpinDesktop,
+                NOTETAKER_SCRATCHPAD_HUD_PLACEMENT_ID
+            );
+            const postCloseState = (await booted.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState
+            )) as Record<string, unknown>;
+            expect(postCloseState['ScratchpadHudVisible']).toBe(false);
+            const postCloseEvents = harness.SentMessages.filter(
+                (m) => m.Channel === DESKTOP_IPC_CHANNELS.NotetakerStateChanged
+            );
+            expect(postCloseEvents.length).toBeGreaterThan(preCloseEvents);
+            expect((postCloseEvents.at(-1)?.Payload as Record<string, unknown>)['ScratchpadHudVisible']).toBe(false);
+
+            // Very next toggle reopens HUD in ONE toggle (not two)
+            expect(
+                await booted.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud)
+            ).toBe(true);
+
+            // Also test OS window close event directly on the HUD BrowserWindow
+            const hudWin = harness.CreatedWindows.at(-1);
+            hudWin?.close();
+            expect(
+                ((await booted.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.NotetakerGetState)) as Record<
+                    string,
+                    unknown
+                >)['ScratchpadHudVisible']
+            ).toBe(false);
+
+            // Leave HUD open so it persists in userDataDir for restore-then-toggle verification below
+            expect(
+                await booted.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud)
+            ).toBe(true);
 
             const stopped = (await booted.IpcRouter.InvokeChannel(
                 DESKTOP_IPC_CHANNELS.NotetakerStopCapture
             )) as Record<string, unknown>;
             expect(stopped['Status']).toBe('idle');
-            expect(harness.TrayTooltips.at(-1)).toBe('More Cheese — Notetaker Idle');
         } finally {
             booted.Dispose();
         }
+
+        // F-6: Restore-then-toggle across restart — restored HUD reports ScratchpadHudVisible: true and first toggle hides it
+        const harness2 = createRawElectronMock(userDataDir);
+        const rebooted = await StartDesktopElectronApp({
+            Argv: ['more-cheese'],
+            BrandConfigPath: fixture.StampedPath,
+            ElectronModule: harness2.ElectronMod,
+            UserDataDir: userDataDir,
+        });
+        try {
+            const restoredState = (await rebooted.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerGetState
+            )) as Record<string, unknown>;
+            expect(restoredState['ScratchpadHudVisible']).toBe(true);
+
+            // First toggle hides the restored HUD instead of re-pinning it
+            const toggledAfterRestore = await rebooted.IpcRouter.InvokeChannel(
+                DESKTOP_IPC_CHANNELS.NotetakerToggleScratchpadHud
+            );
+            expect(toggledAfterRestore).toBe(false);
+            expect(
+                ((await rebooted.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.NotetakerGetState)) as Record<
+                    string,
+                    unknown
+                >)['ScratchpadHudVisible']
+            ).toBe(false);
+        } finally {
+            rebooted.Dispose();
+        }
+
+        // F-2: Branded Notetaker controller with a throwing shard uploader fails loudly instead of discarding shards
+        const trayHost = new FakeTrayHost();
+        const winFactory = new FakeBrowserWindowFactory();
+        const screenHost = new FakeScreenHost();
+        const stateStore = new InMemoryDesktopStateStore();
+        let capturedOnShard: ((ev: {
+            SessionId: string;
+            Track: 'Mic';
+            ShardIndex: number;
+            StartSample: number;
+            SampleCount: number;
+            ShardBytes: Uint8Array;
+            RecordedAt: Date;
+        }) => Promise<void> | void) | null = null;
+        const unitNotetaker = new DesktopNotetakerController({
+            AudioCaptureHost: {
+                Backend: 'macos-core-audio-tap',
+                CheckPermissions: async () => ({ MicGranted: true, SystemAudioGranted: true }),
+                StartCapture: async (opts) => {
+                    capturedOnShard = opts.OnShard;
+                },
+                PauseCapture: async () => undefined,
+                ResumeCapture: async () => undefined,
+                StopCapture: async () => undefined,
+            },
+            TrayHost: trayHost,
+            PinnedWidgetsManager: new PinnedDesktopWidgetsManager({
+                WindowFactory: winFactory,
+                ScreenHost: screenHost,
+                StateStore: stateStore,
+            }),
+            ShortcutHost: new FakeGlobalShortcutHost(),
+            NotificationManager: new DesktopNotificationManager({
+                NotificationFactory: new FakeNotificationFactory(),
+                AppHost: new FakeElectronAppHost('darwin', '6.3.0'),
+            }),
+            AppName: 'More Cheese',
+            ProtocolScheme: 'morecheese',
+            OnUploadShard: async () => {
+                throw new Error('Notetaker audio shard upload is not available in this build.');
+            },
+        });
+        await unitNotetaker.StartCapture({
+            SessionId: 'nt-brand-1',
+            Title: 'Cheese Standup',
+            Disclosure: {
+                DisclosureMethod: 'Posted To Meeting',
+                DisclosureNoticeText: 'Recording notes.',
+                DisclosurePostedAt: new Date('2026-12-05T14:00:00Z'),
+            },
+        });
+        expect(trayHost.ToolTip).toContain('More Cheese Notetaker');
+        expect(trayHost.ToolTip).not.toMatch(/MemberJunction/i);
+        await expect(
+            capturedOnShard!({
+                SessionId: 'nt-brand-1',
+                Track: 'Mic',
+                ShardIndex: 0,
+                StartSample: 0,
+                SampleCount: 960,
+                ShardBytes: new Uint8Array([1, 2, 3]),
+                RecordedAt: new Date('2026-12-05T14:00:05Z'),
+            })
+        ).rejects.toThrow(/shard upload is not available/i);
+        expect(unitNotetaker.GetState().ShardsUploaded).toBe(0);
+        await unitNotetaker.StopCapture();
+        expect(trayHost.ToolTip).toBe('More Cheese — Notetaker Idle');
+        unitNotetaker.Dispose();
     });
 
     it('routes <scheme>://inbox and <scheme>://inbox/:threadKey deep links and surfaces Inbox in Quick Summon & System Tray', async () => {
@@ -799,15 +1021,72 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
             });
             expect(shell.CurrentNavigation.WebPath).toBe('/app/inbox');
 
-            // Verify Quick Summon & Tray Popover components expose Inbox entry points and zero MemberJunction leaks
+            // F-1: Every Quick Summon preset produces a valid destination handled by Connected Explorer's
+            // DispatchDesktopMainNavigateEvent rules, and never references non-existent 'MJ: Approvals'.
+            const dispatchExplorerRules = (nav: Record<string, unknown>): string | null => {
+                if (typeof nav['WebPath'] === 'string') {
+                    const validated = ValidateTearOffRelativePath(nav['WebPath']);
+                    return `NavigateByUrl:${validated}`;
+                }
+                if (typeof nav['EntityName'] === 'string' && typeof nav['RecordKey'] === 'string') {
+                    return `OpenEntityRecord:${nav['EntityName']}:${nav['RecordKey']}`;
+                }
+                if (typeof nav['ApprovalId'] === 'string') {
+                    return `Approval:${nav['ApprovalId']}`;
+                }
+                if (typeof nav['DashboardId'] === 'string') {
+                    return `OpenDashboard:${nav['DashboardId']}`;
+                }
+                if (typeof nav['AppSlug'] === 'string') {
+                    return `SwitchAppBySlug:${nav['AppSlug']}`;
+                }
+                if (nav['Route'] === 'chat' || nav['ChatConversationId'] || nav['PromptText'] || nav['VoiceSessionActive']) {
+                    return 'OpenChat';
+                }
+                if (nav['Route'] === 'dashboards') {
+                    return 'SwitchAppBySlug:Home';
+                }
+                return null;
+            };
+
+            const handledByPresetId = new Map<string, string>();
+            for (const preset of DEFAULT_QUICK_JUMPS) {
+                expect(preset.EntityName).not.toBe('MJ: Approvals');
+                await shell.SubmitQuickSummon(BuildQuickJumpSubmitPayload(preset));
+                const mainWin = shell.MainWindow!;
+                const sent = mainWin.SentMessages.filter((m) => m.Channel === 'mj:shell:navigate').at(-1);
+                expect(sent, `Preset ${preset.Id} must emit mj:shell:navigate`).toBeDefined();
+                const dispatched = dispatchExplorerRules(sent!.Payload as Record<string, unknown>);
+                expect(dispatched, `Preset ${preset.Id} must be handled by Connected Explorer`).not.toBeNull();
+                handledByPresetId.set(preset.Id, dispatched!);
+            }
+
+            expect(handledByPresetId.get('jump-chat')).toBe('OpenChat');
+            expect(handledByPresetId.get('jump-inbox')).toBe('NavigateByUrl:/app/inbox');
+            expect(handledByPresetId.get('jump-approvals')).toBe(
+                'NavigateByUrl:/app/Data%20Explorer/view/dynamic/MJ%3A%20AI%20Agent%20Requests'
+            );
+            expect(handledByPresetId.get('jump-notetaker')).toBe('NavigateByUrl:/app/Notetaker');
+            expect(handledByPresetId.get('jump-dashboards')).toBe('SwitchAppBySlug:Home');
+            expect(handledByPresetId.get('jump-explorer')).toBe('NavigateByUrl:/app/Data%20Explorer');
+
+            // Verify Quick Summon & Tray Popover components wire the shared presets and carry zero MemberJunction leaks
             const quickSummonSrc = readFileSync(
                 join(pkgRoot, 'renderer-app', 'app', 'desktop-quick-summon.component.ts'),
                 'utf8'
             );
-            expect(quickSummonSrc).toContain("Id: 'jump-inbox'");
-            expect(quickSummonSrc).toContain("Id: 'jump-approvals'");
-            expect(quickSummonSrc).toContain("Id: 'jump-notetaker'");
+            expect(quickSummonSrc).toContain('DEFAULT_QUICK_JUMPS');
+            expect(quickSummonSrc).toContain('BuildQuickJumpSubmitPayload');
             expect(quickSummonSrc).not.toContain('MemberJunction entity records');
+            expect(quickSummonSrc).not.toContain('MJ: Approvals');
+            expect(DEFAULT_QUICK_JUMPS.map((p) => p.Id)).toEqual([
+                'jump-chat',
+                'jump-inbox',
+                'jump-approvals',
+                'jump-notetaker',
+                'jump-dashboards',
+                'jump-explorer',
+            ]);
 
             const trayPopoverSrc = readFileSync(
                 join(pkgRoot, 'renderer-app', 'app', 'desktop-tray-popover.component.ts'),
@@ -817,6 +1096,178 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
         } finally {
             shell.Dispose();
         }
+    });
+
+    it('prevents MemberJunction update feed leaks, validates feed URLs, derives branded Linux maintainer, and keeps D1 entitlements and runtime config in sync (F-3, F-4, F-5)', async () => {
+        const configUrl = pathToFileURL(join(pkgRoot, 'electron-builder.config.mjs')).href;
+        const builderMod = (await import(configUrl)) as {
+            BuildElectronBuilderConfig: (
+                options?: Record<string, unknown>,
+                env?: Record<string, string | undefined>
+            ) => {
+                publish: Array<Record<string, unknown>>;
+                mac: {
+                    entitlements: string;
+                    extendInfo: Record<string, string | undefined>;
+                };
+                linux: { maintainer: string };
+            };
+        };
+        const prepareUrl = pathToFileURL(join(pkgRoot, 'scripts', 'prepare-package.mjs')).href;
+        const prepareMod = (await import(prepareUrl)) as {
+            PrepareDesktopPackageStage: (opts: {
+                pkgRoot?: string;
+                stageDir?: string;
+                brandConfigPath?: string;
+                env?: Record<string, string | undefined>;
+            }) => { stageDir: string; runtimePackageJson: Record<string, unknown> };
+        };
+
+        // F-3: Brand without updates block must omit publish (never leak MemberJunction/MJ GitHub feed)
+        const noFeedFixture = createMoreCheeseBrandFixture({ IncludeUpdates: false });
+        const noFeedCfg = builderMod.BuildElectronBuilderConfig(
+            {},
+            { MJ_BRAND_CONFIG: noFeedFixture.StampedPath }
+        );
+        expect(noFeedCfg.publish).toEqual([]);
+
+        // F-3: Brand with explicit GitHub owner/repo override is allowed
+        const explicitGhCfg = builderMod.BuildElectronBuilderConfig(
+            { githubOwner: 'MoreCheeseOrg', githubRepo: 'cheese-desktop' },
+            { MJ_BRAND_CONFIG: noFeedFixture.StampedPath }
+        );
+        expect(explicitGhCfg.publish).toEqual([
+            expect.objectContaining({
+                provider: 'github',
+                owner: 'MoreCheeseOrg',
+                repo: 'cheese-desktop',
+            }),
+        ]);
+
+        // F-3: Unsafe desktopFeedUrl (non-loopback http, credentials, javascript:) is rejected at build time
+        const insecureFeedFixture = createMoreCheeseBrandFixture({
+            DesktopFeedUrl: 'http://updates.morecheese.example/desktop',
+        });
+        expect(() =>
+            builderMod.BuildElectronBuilderConfig({}, { MJ_BRAND_CONFIG: insecureFeedFixture.StampedPath })
+        ).toThrow(/Invalid desktop update feed URL/i);
+        expect(() =>
+            builderMod.BuildElectronBuilderConfig(
+                { desktopFeedUrl: 'https://user:pass@updates.morecheese.example/desktop' },
+                {}
+            )
+        ).toThrow(/Invalid desktop update feed URL/i);
+
+        // F-3: At runtime, a packaged branded build with no update feed disables the auto-updater cleanly (never polls MJ)
+        const checkUpdatesSpy = vi.fn(async () => ({ isUpdateAvailable: false }));
+        const setFeedSpy = vi.fn();
+        const mockRawUpdater: RawElectronAutoUpdater = {
+            autoDownload: true,
+            autoInstallOnAppQuit: false,
+            setFeedURL: setFeedSpy,
+            checkForUpdates: checkUpdatesSpy,
+            downloadUpdate: async () => undefined,
+            quitAndInstall: () => undefined,
+            on: () => undefined,
+        };
+        const noFeedUserData = join(noFeedFixture.RootDir, 'userdata-nofeed');
+        const noFeedHarness = createRawElectronMock(noFeedUserData, { IsPackaged: true });
+        const noFeedBoot = await StartDesktopElectronApp({
+            Argv: ['more-cheese'],
+            BrandConfigPath: noFeedFixture.StampedPath,
+            ElectronModule: noFeedHarness.ElectronMod,
+            AutoUpdaterModule: mockRawUpdater,
+            AutoCheckUpdatesDelayMs: 0,
+            UserDataDir: noFeedUserData,
+        });
+        try {
+            await new Promise((r) => setTimeout(r, 20));
+            await noFeedBoot.IpcRouter.InvokeChannel(DESKTOP_IPC_CHANNELS.UpdateCheck);
+            expect(setFeedSpy).not.toHaveBeenCalled();
+            expect(checkUpdatesSpy).not.toHaveBeenCalled();
+        } finally {
+            noFeedBoot.Dispose();
+        }
+
+        // F-3: Branded build WITH valid desktopFeedUrl stamps it into packaged brand-config.json for runtime hydration
+        const withFeedFixture = createMoreCheeseBrandFixture({ IncludeUpdates: true });
+        const withFeedStage = prepareMod.PrepareDesktopPackageStage({
+            pkgRoot,
+            stageDir: join(withFeedFixture.RootDir, '.stage-feed'),
+            brandConfigPath: withFeedFixture.StampedPath,
+            env: {},
+        });
+        const stagedFeedBundle = ResolveDesktopRuntimeBrandBundle({
+            BrandConfigPath: join(withFeedStage.stageDir, 'assets', 'brand-config.json'),
+        });
+        expect(stagedFeedBundle.UpdateDefaults).toEqual({
+            FeedUrl: 'https://updates.morecheese.example/desktop',
+            Channel: 'stable',
+        });
+
+        // F-4: Brand omitting identity.desktop.maintainer derives branded Linux maintainer (zero MemberJunction leak)
+        const noMaintainerWithLinks = createMoreCheeseBrandFixture({ IncludeMaintainer: false, IncludeLinks: true });
+        const noMaintainerLinksCfg = builderMod.BuildElectronBuilderConfig(
+            {},
+            { MJ_BRAND_CONFIG: noMaintainerWithLinks.StampedPath }
+        );
+        expect(noMaintainerLinksCfg.linux.maintainer).toBe('More Cheese <support@morecheese.example>');
+        expect(noMaintainerLinksCfg.linux.maintainer).not.toMatch(/MemberJunction/i);
+
+        const noMaintainerNoLinks = createMoreCheeseBrandFixture({ IncludeMaintainer: false, IncludeLinks: false });
+        const noMaintainerNoLinksCfg = builderMod.BuildElectronBuilderConfig(
+            {},
+            { MJ_BRAND_CONFIG: noMaintainerNoLinks.StampedPath }
+        );
+        expect(noMaintainerNoLinksCfg.linux.maintainer).toBe('More Cheese');
+        expect(noMaintainerNoLinksCfg.linux.maintainer).not.toMatch(/MemberJunction/i);
+
+        // Default unbranded build retains MemberJunction maintainer
+        expect(builderMod.BuildElectronBuilderConfig({}, {}).linux.maintainer).toBe(
+            'MemberJunction <maintainers@memberjunction.org>'
+        );
+
+        // F-5: Mismatch case 1 — brand desktopControlEnabled: false + MJ_DESKTOP_CONTROL_ENABLED=1
+        const brandOffFixture = createMoreCheeseBrandFixture({ DesktopControlEnabled: false });
+        const overrideOnEnv = {
+            MJ_BRAND_CONFIG: brandOffFixture.StampedPath,
+            MJ_DESKTOP_CONTROL_ENABLED: '1',
+        };
+        const overrideOnBuilderCfg = builderMod.BuildElectronBuilderConfig({}, overrideOnEnv);
+        expect(overrideOnBuilderCfg.mac.entitlements).toMatch(/entitlements\.mac\.desktop-control\.plist$/);
+        expect(overrideOnBuilderCfg.mac.extendInfo.NSAppleEventsUsageDescription).toContain('More Cheese');
+
+        const overrideOnStage = prepareMod.PrepareDesktopPackageStage({
+            pkgRoot,
+            stageDir: join(brandOffFixture.RootDir, '.stage-d1-on'),
+            brandConfigPath: brandOffFixture.StampedPath,
+            env: overrideOnEnv,
+        });
+        const overrideOnRuntime = ResolveDesktopRuntimeBrandBundle({
+            BrandConfigPath: join(overrideOnStage.stageDir, 'assets', 'brand-config.json'),
+        });
+        expect(overrideOnRuntime.RuntimeConfig.capabilities.desktopControlEnabled).toBe(true);
+
+        // F-5: Mismatch case 2 — brand desktopControlEnabled: true + MJ_DESKTOP_CONTROL_ENABLED=0
+        const brandOnFixture = createMoreCheeseBrandFixture({ DesktopControlEnabled: true });
+        const overrideOffEnv = {
+            MJ_BRAND_CONFIG: brandOnFixture.StampedPath,
+            MJ_DESKTOP_CONTROL_ENABLED: '0',
+        };
+        const overrideOffBuilderCfg = builderMod.BuildElectronBuilderConfig({}, overrideOffEnv);
+        expect(overrideOffBuilderCfg.mac.entitlements).toMatch(/entitlements\.mac\.plist$/);
+        expect(overrideOffBuilderCfg.mac.extendInfo.NSAppleEventsUsageDescription).toBeUndefined();
+
+        const overrideOffStage = prepareMod.PrepareDesktopPackageStage({
+            pkgRoot,
+            stageDir: join(brandOnFixture.RootDir, '.stage-d1-off'),
+            brandConfigPath: brandOnFixture.StampedPath,
+            env: overrideOffEnv,
+        });
+        const overrideOffRuntime = ResolveDesktopRuntimeBrandBundle({
+            BrandConfigPath: join(overrideOffStage.stageDir, 'assets', 'brand-config.json'),
+        });
+        expect(overrideOffRuntime.RuntimeConfig.capabilities.desktopControlEnabled).toBe(false);
     });
 
     it('resolves App Store Connect API Key auth (ASC_API_KEY*) preferentially in notarize.mjs with Apple ID fallback and outer artifact stapling', async () => {

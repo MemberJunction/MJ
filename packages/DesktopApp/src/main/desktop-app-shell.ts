@@ -1127,6 +1127,8 @@ export class DesktopAppShell implements DesktopWorkspaceStateProvider {
                 Route: payload.Route ?? 'explorer',
                 AppSlug: payload.AppSlug,
                 WebPath: ValidateTearOffRelativePath(payload.WebPath),
+                ...(payload.EntityName ? { EntityName: payload.EntityName } : {}),
+                ...(payload.RecordKey ? { RecordKey: payload.RecordKey } : {}),
             });
             return;
         }

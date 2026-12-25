@@ -12,67 +12,12 @@ import {
 import { Subscription } from 'rxjs';
 import { UUIDsEqual } from '@memberjunction/global';
 import type { CompanionRecentItem } from '../../src/main/desktop-companion-windows';
+import {
+  BuildQuickJumpSubmitPayload,
+  DEFAULT_QUICK_JUMPS,
+  type QuickJumpPreset,
+} from '../../src/main/desktop-quick-summon-presets';
 import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
-
-interface QuickJumpPreset {
-  readonly Id: string;
-  readonly Label: string;
-  readonly Description: string;
-  readonly Icon: string;
-  readonly Route: 'chat' | 'dashboards' | 'explorer';
-  readonly AppSlug?: string;
-  readonly WebPath?: string;
-  readonly EntityName?: string;
-}
-
-const DEFAULT_QUICK_JUMPS: readonly QuickJumpPreset[] = [
-  {
-    Id: 'jump-chat',
-    Label: 'New Agent Conversation',
-    Description: 'Open a fresh conversation thread in the main workspace',
-    Icon: 'fa-solid fa-comments',
-    Route: 'chat',
-  },
-  {
-    Id: 'jump-inbox',
-    Label: 'Open Inbox',
-    Description: 'Review unified inbox threads, mentions, and desktop handoffs',
-    Icon: 'fa-solid fa-inbox',
-    Route: 'explorer',
-    AppSlug: 'inbox',
-    WebPath: '/app/inbox',
-  },
-  {
-    Id: 'jump-approvals',
-    Label: 'Review Approvals',
-    Description: 'Inspect pending approval requests awaiting your decision',
-    Icon: 'fa-solid fa-check-double',
-    Route: 'explorer',
-    EntityName: 'MJ: Approvals',
-  },
-  {
-    Id: 'jump-notetaker',
-    Label: 'Open Notetaker',
-    Description: 'Review private meeting notes and capture sessions',
-    Icon: 'fa-solid fa-note-sticky',
-    Route: 'explorer',
-    EntityName: 'MJ: Notetaker Sessions',
-  },
-  {
-    Id: 'jump-dashboards',
-    Label: 'Open Dashboards',
-    Description: 'Jump to live KPI dashboards and multi-window views',
-    Icon: 'fa-solid fa-gauge-high',
-    Route: 'dashboards',
-  },
-  {
-    Id: 'jump-explorer',
-    Label: 'Browse Data Explorer',
-    Description: 'Search and inspect workspace entity records',
-    Icon: 'fa-solid fa-table-cells-large',
-    Route: 'explorer',
-  },
-];
 
 /**
  * Spotlight-style Quick Summon overlay (`app://mj-shell/quick-summon.html`, `Option+Space` / `Alt+Space`).
@@ -653,12 +598,7 @@ export class DesktopQuickSummonComponent implements OnInit, OnDestroy {
   }
 
   public OnJumpToPreset(preset: QuickJumpPreset): void {
-    void this.companion.SubmitQuickSummon({
-      Route: preset.Route,
-      ...(preset.AppSlug ? { AppSlug: preset.AppSlug } : {}),
-      ...(preset.WebPath ? { WebPath: preset.WebPath } : {}),
-      ...(preset.EntityName ? { EntityName: preset.EntityName } : {}),
-    });
+    void this.companion.SubmitQuickSummon(BuildQuickJumpSubmitPayload(preset));
   }
 
   public OnJumpToRoute(route: 'chat' | 'dashboards' | 'explorer'): void {

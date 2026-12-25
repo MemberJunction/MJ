@@ -203,7 +203,11 @@ function readValidHttpUrl(value: unknown): string | undefined {
     }
 }
 
-function readSafeUpdateFeedUrl(value: unknown): string | undefined {
+/**
+ * Validates and normalizes an auto-updater feed URL (`https://` or loopback `http://`,
+ * with no embedded credentials, whitespace, or control characters). Returns `undefined` when invalid.
+ */
+export function SanitizeDesktopUpdateFeedUrl(value: unknown): string | undefined {
     const str = readNonEmptyString(value);
     if (!str || CONTROL_OR_WHITESPACE_REGEX.test(str) || rawAuthorityContainsCredentials(str)) {
         return undefined;
@@ -217,6 +221,10 @@ function readSafeUpdateFeedUrl(value: unknown): string | undefined {
     } catch {
         return undefined;
     }
+}
+
+function readSafeUpdateFeedUrl(value: unknown): string | undefined {
+    return SanitizeDesktopUpdateFeedUrl(value);
 }
 
 function rawAuthorityContainsCredentials(rawUrl: string): boolean {

@@ -139,6 +139,8 @@ export class DesktopNotetakerController {
     private systemLevel = 0;
     private shardsUploaded = 0;
     private hudVisible = false;
+    private togglingHud = false;
+    private unsubscribePinnedWidgetChanges?: () => void;
     private disclosureMethod: DesktopNotetakerDisclosureMethod | null = null;
     private disclosurePostedAt: Date | null = null;
     private readonly anchors: DesktopScratchpadAnchor[] = [];
@@ -159,6 +161,19 @@ export class DesktopNotetakerController {
         this.onScratchpadAnchorAdded = options.OnScratchpadAnchorAdded;
         this.onStateChanged = options.OnStateChanged;
         this.nowFn = options.Now ?? (() => new Date());
+        if (typeof this.pinnedWidgets.OnWidgetChanged === 'function') {
+            this.unsubscribePinnedWidgetChanges = this.pinnedWidgets.OnWidgetChanged((placementId) => {
+                if (placementId !== NOTETAKER_SCRATCHPAD_HUD_PLACEMENT_ID) {
+                    return;
+                }
+                const liveVisible = this.isScratchpadHudVisible();
+                const changed = liveVisible !== this.hudVisible;
+                this.hudVisible = liveVisible;
+                if (!this.togglingHud && changed) {
+                    this.emitState();
+                }
+            });
+        }
     }
 
     /** Registers the global hotkey that toggles the always-on-top Floating Scratchpad HUD. */
@@ -186,7 +201,7 @@ export class DesktopNotetakerController {
             MicLevel: this.micLevel,
             SystemLevel: this.systemLevel,
             ShardsUploaded: this.shardsUploaded,
-            ScratchpadHudVisible: this.hudVisible,
+            ScratchpadHudVisible: this.isScratchpadHudVisible(),
             AnchorCount: this.anchors.length,
             DisclosureMethod: this.disclosureMethod,
             DisclosurePostedAtIso: this.disclosurePostedAt ? this.disclosurePostedAt.toISOString() : null,
@@ -293,7 +308,7 @@ export class DesktopNotetakerController {
         } catch (err) {
             this.status = 'idle';
             this.sessionId = null;
-            this.title = '';
+            this.title = null;
             this.templateId = null;
             this.disclosureMethod = null;
             this.disclosurePostedAt = null;
@@ -363,48 +378,59 @@ export class DesktopNotetakerController {
 
     /** Toggles the always-on-top Floating Scratchpad HUD via {@link PinnedDesktopWidgetsManager}. */
     public async ToggleScratchpadHud(): Promise<boolean> {
-        if (this.hudVisible) {
-            await this.pinnedWidgets.UnpinWidget(NOTETAKER_SCRATCHPAD_HUD_PLACEMENT_ID);
-            this.hudVisible = false;
-        } else {
-            await this.pinnedWidgets.PinWidget({
-                PlacementId: NOTETAKER_SCRATCHPAD_HUD_PLACEMENT_ID,
-                ComponentName: 'Core.NotetakerScratchpadHud',
-                Title: this.title ? `Notes: ${this.title}` : 'Notetaker Scratchpad',
-                SurfaceKind: 'desktop-widget',
-                SizeClass: 'md',
-                PinMode: 'floating-hud',
-                Bounds: this.hudBounds,
-                Settings: {
-                    sessionId: this.sessionId,
-                    captureStatus: this.status,
-                },
-            });
-            this.hudVisible = true;
+        const currentlyVisible = this.isScratchpadHudVisible();
+        this.togglingHud = true;
+        try {
+            if (currentlyVisible) {
+                await this.pinnedWidgets.UnpinWidget(NOTETAKER_SCRATCHPAD_HUD_PLACEMENT_ID);
+                this.hudVisible = false;
+            } else {
+                await this.pinnedWidgets.PinWidget({
+                    PlacementId: NOTETAKER_SCRATCHPAD_HUD_PLACEMENT_ID,
+                    ComponentName: 'Core.NotetakerScratchpadHud',
+                    Title: this.title ? `Notes: ${this.title}` : 'Notetaker Scratchpad',
+                    SurfaceKind: 'desktop-widget',
+                    SizeClass: 'md',
+                    PinMode: 'floating-hud',
+                    Bounds: this.hudBounds,
+                    Settings: {
+                        sessionId: this.sessionId,
+                        captureStatus: this.status,
+                    },
+                });
+                this.hudVisible = true;
+            }
+            const nextVisible = this.isScratchpadHudVisible();
+            this.hudVisible = nextVisible;
+            this.emitState();
+            return nextVisible;
+        } finally {
+            this.togglingHud = false;
         }
-        this.emitState();
-        return this.hudVisible;
     }
 
-    /** Records a timestamped human scratchpad note anchored to the current recording offset. */
+    /**
+     * Records a timestamped human scratchpad note. When a native capture session is active,
+     * anchors the note to the live recording clock; otherwise stores a standalone scratchpad note
+     * at offset `0` so the Floating Scratchpad HUD works end-to-end alongside browser capture.
+     */
     public async AddScratchpadAnchor(noteLine: string): Promise<DesktopScratchpadAnchor> {
-        if (!this.sessionId || (this.status !== 'recording' && this.status !== 'paused')) {
-            throw new Error('Cannot add a scratchpad anchor when no capture session is active.');
-        }
         const trimmed = noteLine.trim();
         if (!trimmed) {
             throw new Error('Scratchpad note line cannot be empty.');
         }
+        const isCapturing = Boolean(this.sessionId && (this.status === 'recording' || this.status === 'paused'));
+        const anchorScopeId = isCapturing && this.sessionId ? this.sessionId : 'scratchpad';
         this.anchorSeq += 1;
         const anchor: DesktopScratchpadAnchor = {
-            AnchorId: `anchor-${this.sessionId}-${this.anchorSeq}`,
+            AnchorId: `anchor-${anchorScopeId}-${this.anchorSeq}`,
             NoteLine: trimmed,
-            RecordingOffsetMs: this.computeElapsedMs(),
+            RecordingOffsetMs: isCapturing ? this.computeElapsedMs() : 0,
             AnchoredAtIso: this.nowFn().toISOString(),
         };
         this.anchors.push(anchor);
         if (this.onScratchpadAnchorAdded) {
-            await this.onScratchpadAnchorAdded(this.sessionId, anchor);
+            await this.onScratchpadAnchorAdded(anchorScopeId, anchor);
         }
         this.emitState();
         return anchor;
@@ -436,12 +462,33 @@ export class DesktopNotetakerController {
         return res.Delivered;
     }
 
-    /** Cleans up global shortcuts and resets tray state. */
+    /** Cleans up global shortcuts, pinned widget subscriptions, and resets tray state. */
     public Dispose(): void {
+        if (this.unsubscribePinnedWidgetChanges) {
+            this.unsubscribePinnedWidgetChanges();
+            this.unsubscribePinnedWidgetChanges = undefined;
+        }
         if (this.shortcutRegistered) {
             this.shortcutHost.Unregister(this.hudShortcut);
             this.shortcutRegistered = false;
         }
+    }
+
+    private isScratchpadHudVisible(): boolean {
+        if (typeof this.pinnedWidgets.GetPinnedWidget === 'function') {
+            const entry = this.pinnedWidgets.GetPinnedWidget(NOTETAKER_SCRATCHPAD_HUD_PLACEMENT_ID);
+            if (!entry) {
+                return false;
+            }
+            if (entry.Window && typeof entry.Window.IsDestroyed === 'function' && entry.Window.IsDestroyed()) {
+                return false;
+            }
+            if (entry.Window && typeof entry.Window.IsVisible === 'function') {
+                return entry.Window.IsVisible();
+            }
+            return true;
+        }
+        return this.hudVisible;
     }
 
     private computeElapsedMs(): number {

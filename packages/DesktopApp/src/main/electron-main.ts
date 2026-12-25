@@ -110,7 +110,9 @@ import {
     LocalAssetProtocolHandler,
 } from './local-asset-protocol.js';
 import {
+    DEFAULT_DESKTOP_BRAND_SLUG,
     ResolveDesktopRuntimeBrandBundle,
+    SanitizeDesktopUpdateFeedUrl,
     type ResolvedDesktopBrandBundle,
 } from './desktop-brand-config.js';
 import { FetchDesktopClientVersionPolicy } from './desktop-runtime-policy.js';
@@ -1751,13 +1753,20 @@ export async function StartDesktopElectronApp(
             activeAllowedOrigins.add(NormalizeShellOrigin(workspaceOrigin));
         }
     };
-    const updateFeedUrl =
-        options.UpdateFeedUrl ?? process.env.MJ_DESKTOP_FEED_URL ?? brandBundle.UpdateDefaults.FeedUrl;
+    const updateFeedUrl = SanitizeDesktopUpdateFeedUrl(
+        options.UpdateFeedUrl ?? process.env.MJ_DESKTOP_FEED_URL ?? brandBundle.UpdateDefaults.FeedUrl
+    );
     const updateChannel =
         options.UpdateChannel ?? process.env.MJ_DESKTOP_UPDATE_CHANNEL ?? brandBundle.UpdateDefaults.Channel;
+    const isCustomBrand = brandBundle.RuntimeConfig.slug !== DEFAULT_DESKTOP_BRAND_SLUG;
+    const hasExplicitGitHubOverride = Boolean(
+        process.env.MJ_DESKTOP_GITHUB_OWNER?.trim() && process.env.MJ_DESKTOP_GITHUB_REPO?.trim()
+    );
+    // White-label builds without a configured per-brand update feed must never fall back to MemberJunction's GitHub feed.
+    const autoUpdaterEnabled = !isCustomBrand || Boolean(updateFeedUrl) || hasExplicitGitHubOverride;
     const adapters = BuildElectronHostAdapters(electronMod, {
         AllowedIpcOrigins: () => activeAllowedOrigins,
-        AutoUpdaterModule: autoUpdaterMod,
+        AutoUpdaterModule: autoUpdaterEnabled ? autoUpdaterMod : undefined,
         UpdateFeedUrl: updateFeedUrl,
         UpdateChannel: updateChannel,
     });
@@ -1846,6 +1855,7 @@ export async function StartDesktopElectronApp(
     });
     shell.SetRouterHandle(ipcRouter);
     await shell.AppShell.Start();
+    shell.NotetakerController.RegisterGlobalShortcut();
 
     // Route any cold-start branded deep link passed via OS argv (Windows / Linux protocol launches).
     const activeProtocolScheme = brandBundle.RuntimeConfig.identity.urlScheme;
@@ -1877,7 +1887,7 @@ export async function StartDesktopElectronApp(
         shell.AppShell.Dispose();
         adapters.AppHost.Quit();
     } else {
-        if (adapters.AppHost.IsPackaged() && process.env.MJ_DESKTOP_DISABLE_AUTO_UPDATE !== '1') {
+        if (autoUpdaterEnabled && adapters.AppHost.IsPackaged() && process.env.MJ_DESKTOP_DISABLE_AUTO_UPDATE !== '1') {
             const delayMs = options.AutoCheckUpdatesDelayMs ?? DEFAULT_AUTO_UPDATE_STARTUP_DELAY_MS;
             updateStartupTimer = setTimeout(() => {
                 updateStartupTimer = null;
@@ -2285,7 +2295,9 @@ function wireDesktopShell(
         NotificationManager: notificationManager,
         AppName: brandDisplayName,
         ProtocolScheme: protocolScheme,
-        OnUploadShard: async () => undefined,
+        OnUploadShard: async () => {
+            throw new Error('Notetaker audio shard upload is not available in this build.');
+        },
         OnStateChanged: (snapshot) => routerRef?.EmitNotetakerStateChanged(snapshot),
     });
     const updateAdapter = new ElectronUpdateHostAdapter({
@@ -2390,6 +2402,8 @@ function createDesktopAudioCaptureHost(
             : platform === 'win32'
               ? 'windows-wasapi-loopback'
               : 'linux-pipewire-monitor';
+    const unavailableError = (): Error =>
+        new Error('Native desktop audio capture is not available in this build.');
     return {
         Backend: backend,
         CheckPermissions: async () => {
@@ -2400,10 +2414,18 @@ function createDesktopAudioCaptureHost(
                 SystemAudioGranted: screenStatus === 'granted' || platform !== 'darwin',
             };
         },
-        StartCapture: async () => undefined,
-        PauseCapture: async () => undefined,
-        ResumeCapture: async () => undefined,
-        StopCapture: async () => undefined,
+        StartCapture: async () => {
+            throw unavailableError();
+        },
+        PauseCapture: async () => {
+            throw unavailableError();
+        },
+        ResumeCapture: async () => {
+            throw unavailableError();
+        },
+        StopCapture: async () => {
+            throw unavailableError();
+        },
     };
 }
 

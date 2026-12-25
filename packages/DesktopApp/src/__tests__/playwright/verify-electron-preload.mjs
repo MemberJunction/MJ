@@ -702,6 +702,12 @@ async function runVerification() {
             if (notetakerHudOpened !== true) {
                 throw new Error(`[notetaker] Expected ToggleScratchpadHud() === true, got ${notetakerHudOpened}`);
             }
+            const notetakerAnchor = await page.evaluate(() =>
+                window.mjDesktopBridge.Notetaker.AddScratchpadAnchor('Follow up on Q4 schedule')
+            );
+            if (notetakerAnchor?.NoteLine !== 'Follow up on Q4 schedule') {
+                throw new Error(`[notetaker] Expected AddScratchpadAnchor round-trip, got ${JSON.stringify(notetakerAnchor)}`);
+            }
             const notetakerHudClosed = await page.evaluate(() => window.mjDesktopBridge.Notetaker.ToggleScratchpadHud());
             if (notetakerHudClosed !== false) {
                 throw new Error(`[notetaker] Expected second ToggleScratchpadHud() === false, got ${notetakerHudClosed}`);

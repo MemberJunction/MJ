@@ -256,7 +256,7 @@ export function PrepareDesktopPackageStage(options = {}) {
 
     // 2b. Overlay stamped brand runtime fallback (`brand-config.json`), OpenApps manifest, and tray icons
     const loadedBrand = LoadDesktopBrandConfig(env, options.brandConfigPath);
-    const safeBrandRuntime = BuildSafeDesktopBrandRuntimeConfig(loadedBrand);
+    const safeBrandRuntime = BuildSafeDesktopBrandRuntimeConfig(loadedBrand, {}, env);
     mkdirSync(join(outDir, 'assets'), { recursive: true });
     writeFileSync(
         join(outDir, 'assets', 'brand-config.json'),

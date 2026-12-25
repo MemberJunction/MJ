@@ -407,6 +407,7 @@ export class PinnedDesktopWidgetsManager {
     private readonly onRecordOpenRequested?: (request: WidgetOpenRecordRequest) => Promise<void> | void;
 
     private readonly widgetsByPlacementId = new Map<string, LivePinnedWidgetEntry>();
+    private readonly changeListeners = new Set<(placementId: string, event: 'pinned' | 'unpinned' | 'closed') => void>();
 
     constructor(options: PinnedDesktopWidgetsManagerOptions) {
         this.windowFactory = options.WindowFactory;
@@ -426,6 +427,16 @@ export class PinnedDesktopWidgetsManager {
     /** Returns a single pinned widget entry by `placementId`, if mounted. */
     public GetPinnedWidget(placementId: string): LivePinnedWidgetEntry | undefined {
         return this.widgetsByPlacementId.get(placementId);
+    }
+
+    /** Subscribes to pinned widget lifecycle changes (`'pinned'`, `'unpinned'`, `'closed'`). */
+    public OnWidgetChanged(
+        listener: (placementId: string, event: 'pinned' | 'unpinned' | 'closed') => void
+    ): () => void {
+        this.changeListeners.add(listener);
+        return () => {
+            this.changeListeners.delete(listener);
+        };
     }
 
     /**
@@ -476,7 +487,9 @@ export class PinnedDesktopWidgetsManager {
             void this.syncWindowBounds(normalizedConfig.PlacementId);
         });
         win.On('closed', () => {
-            this.widgetsByPlacementId.delete(normalizedConfig.PlacementId);
+            if (this.widgetsByPlacementId.delete(normalizedConfig.PlacementId)) {
+                this.emitWidgetChanged(normalizedConfig.PlacementId, 'closed');
+            }
         });
 
         const widgetUrl = `${this.widgetBaseUrl}#/widget/${encodeURIComponent(normalizedConfig.PlacementId)}`;
@@ -486,6 +499,7 @@ export class PinnedDesktopWidgetsManager {
         const entry: LivePinnedWidgetEntry = { Config: normalizedConfig, Window: win };
         this.widgetsByPlacementId.set(normalizedConfig.PlacementId, entry);
         await this.PersistPinnedWidgets();
+        this.emitWidgetChanged(normalizedConfig.PlacementId, 'pinned');
         return entry;
     }
 
@@ -515,6 +529,7 @@ export class PinnedDesktopWidgetsManager {
             entry.Window.Destroy();
         }
         await this.PersistPinnedWidgets();
+        this.emitWidgetChanged(placementId, 'unpinned');
         return true;
     }
 
@@ -554,6 +569,13 @@ export class PinnedDesktopWidgetsManager {
             }
         }
         this.widgetsByPlacementId.clear();
+        this.changeListeners.clear();
+    }
+
+    private emitWidgetChanged(placementId: string, event: 'pinned' | 'unpinned' | 'closed'): void {
+        for (const listener of this.changeListeners) {
+            listener(placementId, event);
+        }
     }
 
     private async syncWindowBounds(placementId: string): Promise<void> {
