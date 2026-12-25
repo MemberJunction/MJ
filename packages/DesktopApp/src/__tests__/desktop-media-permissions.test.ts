@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ElectronDisplayMediaGrant, RawDesktopCaptureSource } from '../contracts/electron-host.js';
 import {
     ALLOWED_SESSION_MEDIA_PERMISSIONS,
+    BuildExcludedCaptureWindowTitles,
     ClassifyDesktopCaptureSourceKind,
     DesktopMediaPermissionsManager,
     EvaluateSessionPermission,
@@ -12,6 +13,7 @@ import {
     type DesktopDisplayPickerRequestPayload,
 } from '../main/desktop-media-permissions.js';
 import {
+    COMPANION_SURFACE_DOCUMENTS,
     CreateElectronSessionPermissionsHost,
     type RawElectronSessionInstance,
 } from '../main/electron-main.js';
@@ -438,5 +440,38 @@ describe('DesktopMediaPermissionsManager & desktopCapturer sanitization', () => 
         );
         mgr.Dispose();
         expect(dismissed[3]).toEqual({ RequestId: requests[3]!.RequestId, Reason: 'disposed' });
+    });
+
+    it('excludes all transient companion surface document titles including Quick Summon and Companion for branded shells', () => {
+        const brandName = 'More Cheese';
+        const excluded = BuildExcludedCaptureWindowTitles(brandName);
+        const transientSurfaces = COMPANION_SURFACE_DOCUMENTS.filter(
+            (doc) => doc.SurfaceName !== 'widget'
+        );
+        expect(transientSurfaces.length).toBeGreaterThanOrEqual(6);
+
+        const rawSources: RawDesktopCaptureSource[] = [
+            ...transientSurfaces.map((doc, idx) => ({
+                Id: `window:${100 + idx}:0`,
+                Name: `${brandName} ${doc.TitleSuffix}`,
+                ThumbnailDataUrl: SAMPLE_PNG_DATA_URL,
+                RawSourceHandle: { id: `window:${100 + idx}:0` },
+            })),
+            {
+                Id: 'window:200:0',
+                Name: 'More Cheese — Browser Window',
+                ThumbnailDataUrl: SAMPLE_PNG_DATA_URL,
+                RawSourceHandle: { id: 'window:200:0' },
+            },
+        ];
+
+        for (const doc of transientSurfaces) {
+            expect(excluded).toContain(`${brandName} ${doc.TitleSuffix}`);
+        }
+
+        const sanitized = SanitizeDesktopCapturerSources(rawSources, {
+            ExcludedWindowTitles: excluded,
+        });
+        expect(sanitized.map((s) => s.Id)).toEqual(['window:200:0']);
     });
 });

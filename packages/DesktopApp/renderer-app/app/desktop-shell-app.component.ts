@@ -3,6 +3,7 @@ import { ChangeDetectionStrategy, Component, OnDestroy, OnInit, inject } from '@
 import { Subscription } from 'rxjs';
 import type { PublicAuthProviderInfo } from '@memberjunction/core';
 import type { SupportPermissionLevel } from '@memberjunction/ai-control-security-core';
+import { HasInboxApplication } from '../../src/main/desktop-quick-summon-presets';
 import { DesktopBrandLogoComponent } from './desktop-brand-logo.component';
 import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
 import { DesktopConnectScreenComponent } from './desktop-connect-screen.component';
@@ -124,6 +125,7 @@ export type DesktopWindowSurfaceMode =
                   [Logos]="state.EffectiveLogos"
                   [Theme]="state.Theme"
                   [DisplayName]="GetBrandTitle(state)"
+                  [BrandSlug]="state.BrandConfig?.slug ?? null"
                   Size="sm"
                 ></mj-desktop-brand-logo>
                 <span class="mj-desk-header-title" data-testid="desktop-app-title">
@@ -283,7 +285,7 @@ export type DesktopWindowSurfaceMode =
             @if (state.IsOffline) {
               <div class="mj-desk-offline-banner" role="alert" data-testid="desktop-offline-banner">
                 <i class="fa-solid fa-wifi" aria-hidden="true"></i>
-                <span>Offline — MJAPI server unreachable. Reconnect or inspect offline diagnostics.</span>
+                <span>Offline — API server unreachable. Reconnect or inspect offline diagnostics.</span>
                 <button type="button" class="mj-desk-banner-btn" (click)="OnOpenOfflineFallback()">
                   Offline Shell
                 </button>
@@ -304,6 +306,7 @@ export type DesktopWindowSurfaceMode =
                         [Logos]="state.EffectiveLogos"
                         [Theme]="state.Theme"
                         [DisplayName]="GetBrandTitle(state)"
+                        [BrandSlug]="state.BrandConfig?.slug ?? null"
                         Size="lg"
                       ></mj-desktop-brand-logo>
                       <div class="mj-desk-connected-copy">
@@ -807,7 +810,7 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
       state.EffectiveDisplayName?.trim() ||
       state.BrandConfig?.productName?.trim() ||
       state.BrandConfig?.displayName?.trim() ||
-      'MemberJunction Desktop'
+      'Desktop Workspace'
     );
   }
 
@@ -961,6 +964,7 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
     if (state.EffectiveLogos.monochromeURL) {
       brandLogos['monochromeURL'] = state.EffectiveLogos.monochromeURL;
     }
+    const hasAppCatalog = state.ConnectionStatus === 'connected' && state.Applications.length > 0;
     await this.CompanionBridge.UpdateCompanionSummary({
       ConnectionStatus: state.ConnectionStatus,
       Theme: state.Theme,
@@ -988,6 +992,7 @@ export class DesktopShellAppComponent implements OnInit, OnDestroy {
         ...(n.DeepLinkUrl ? { DeepLinkUrl: n.DeepLinkUrl } : {}),
       })),
       UnreadNotificationCount: state.UnreadNotificationCount,
+      ...(hasAppCatalog ? { InboxAvailable: HasInboxApplication(state.Applications) } : {}),
     });
   }
 }

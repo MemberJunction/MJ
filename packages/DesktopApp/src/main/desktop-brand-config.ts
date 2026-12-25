@@ -10,7 +10,10 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { IsLoopbackHttpUrl } from '../preload/desktop-preload-bridge.js';
-import { IsSafeDesktopLogoUrl } from './desktop-runtime-policy.js';
+import {
+    DEFAULT_DESKTOP_CONTROL_ENABLED,
+    IsSafeDesktopLogoUrl,
+} from './desktop-runtime-policy.js';
 
 /** Default brand-neutral desktop runtime identity constants. */
 export const DEFAULT_DESKTOP_BRAND_SLUG = 'memberjunction';
@@ -135,8 +138,13 @@ export interface DesktopSafeRuntimeBrandConfig {
     // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
     readonly links?: DesktopRuntimeBrandLinks;
     // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
+    readonly allowDevAuth?: boolean;
+    // case-violation-ok-legacy-back-compat: canonical JSON contract for app://mj-shell/brand-config.json
     readonly openApps: readonly DesktopRuntimeOpenAppEntry[];
 }
+
+/** Auto-updater publish provider stamped at packaging time. */
+export type DesktopUpdateProviderKind = 'generic' | 'github';
 
 /** Optional update feed metadata extracted from `MJ_BRAND_CONFIG` for main-process autoUpdater. */
 export interface DesktopBrandUpdateDefaults {
@@ -149,6 +157,8 @@ export interface ResolvedDesktopBrandBundle {
     readonly RuntimeConfig: DesktopSafeRuntimeBrandConfig;
     readonly OpenAppsManifest: DesktopRuntimeOpenAppsManifest;
     readonly UpdateDefaults: DesktopBrandUpdateDefaults;
+    readonly AutoUpdateEnabled: boolean;
+    readonly UpdateProvider?: DesktopUpdateProviderKind;
     readonly SourcePath: string | null;
 }
 
@@ -196,6 +206,30 @@ function readValidHttpUrl(value: unknown): string | undefined {
     } catch {
         return undefined;
     }
+}
+
+/**
+ * Validates and normalizes an auto-updater feed URL (`https://` or loopback `http://`,
+ * with no embedded credentials, whitespace, or control characters). Returns `undefined` when invalid.
+ */
+export function SanitizeDesktopUpdateFeedUrl(value: unknown): string | undefined {
+    const str = readNonEmptyString(value);
+    if (!str || CONTROL_OR_WHITESPACE_REGEX.test(str) || rawAuthorityContainsCredentials(str)) {
+        return undefined;
+    }
+    try {
+        const parsed = new URL(str);
+        if (parsed.username !== '' || parsed.password !== '' || !parsed.hostname) {
+            return undefined;
+        }
+        return parsed.protocol === 'https:' || IsLoopbackHttpUrl(parsed) ? str : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function readSafeUpdateFeedUrl(value: unknown): string | undefined {
+    return SanitizeDesktopUpdateFeedUrl(value);
 }
 
 function rawAuthorityContainsCredentials(rawUrl: string): boolean {
@@ -448,7 +482,9 @@ export function SanitizeDesktopRuntimeBrandConfig(raw: unknown): DesktopSafeRunt
         capabilities: {
             tabs: tabs.length > 0 ? tabs : ['home', 'chats', 'apps', 'you'],
             desktopControlEnabled:
-                typeof capsRaw['desktopControlEnabled'] === 'boolean' ? capsRaw['desktopControlEnabled'] : false,
+                typeof capsRaw['desktopControlEnabled'] === 'boolean'
+                    ? capsRaw['desktopControlEnabled']
+                    : DEFAULT_DESKTOP_CONTROL_ENABLED,
             realtimeVoiceEnabled:
                 typeof capsRaw['realtimeVoiceEnabled'] === 'boolean' ? capsRaw['realtimeVoiceEnabled'] : true,
         },
@@ -498,8 +534,28 @@ export function ResolveDesktopRuntimeBrandBundle(options: {
     };
 
     const rawUpdates = isRecord(parsedRaw) && isRecord(parsedRaw['updates']) ? parsedRaw['updates'] : {};
-    const updateFeedUrl = readValidHttpUrl(rawUpdates['desktopFeedUrl']);
+    const updateFeedUrl = readSafeUpdateFeedUrl(rawUpdates['desktopFeedUrl']);
     const updateChannel = readNonEmptyString(rawUpdates['desktopChannel']);
+    const rawProvider = readNonEmptyString(rawUpdates['desktopProvider']);
+    const updateProvider: DesktopUpdateProviderKind | undefined =
+        rawProvider === 'generic' || rawProvider === 'github'
+            ? rawProvider
+            : updateFeedUrl
+              ? 'generic'
+              : undefined;
+    const isCustomBrand = runtimeConfig.slug !== DEFAULT_DESKTOP_BRAND_SLUG;
+    const explicitAutoUpdateFlag =
+        typeof rawUpdates['autoUpdateEnabled'] === 'boolean' ? rawUpdates['autoUpdateEnabled'] : undefined;
+    const autoUpdateEnabled =
+        explicitAutoUpdateFlag === false
+            ? false
+            : updateFeedUrl !== undefined
+              ? true
+              : updateProvider === 'github'
+                ? true
+                : explicitAutoUpdateFlag === true
+                  ? updateProvider !== 'generic'
+                  : !isCustomBrand;
 
     return {
         RuntimeConfig: runtimeConfig,
@@ -508,6 +564,8 @@ export function ResolveDesktopRuntimeBrandBundle(options: {
             ...(updateFeedUrl ? { FeedUrl: updateFeedUrl } : {}),
             ...(updateChannel ? { Channel: updateChannel } : {}),
         },
+        AutoUpdateEnabled: autoUpdateEnabled,
+        ...(updateProvider ? { UpdateProvider: updateProvider } : {}),
         SourcePath: sourcePath,
     };
 }

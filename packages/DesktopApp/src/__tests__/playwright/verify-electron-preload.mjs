@@ -137,10 +137,11 @@ function startLocalDevOriginServer() {
     });
 }
 
-function createSilentLauncher(mainEntry, userDataDir) {
+function createSilentLauncher(mainEntry, userDataDir, brandConfigPath = undefined) {
     const launcherDir = mkdtempSync(join(tmpdir(), 'mj-desktop-e2e-launcher-'));
     const launcherPath = join(launcherDir, 'silent-main.mjs');
     const mainEntryUrl = pathToFileURL(mainEntry).href;
+    const brandConfigLine = brandConfigPath ? `    BrandConfigPath: ${JSON.stringify(brandConfigPath)},\n` : '';
     const launcherSource = `import { createRequire } from 'node:module';
 import { StartDesktopElectronApp } from ${JSON.stringify(mainEntryUrl)};
 
@@ -217,7 +218,7 @@ StartDesktopElectronApp({
     Argv: process.argv.slice(1),
     ElectronModule: silentElectronModule,
     UserDataDir: ${JSON.stringify(userDataDir)},
-}).catch((err) => {
+${brandConfigLine}}).catch((err) => {
     console.error('[DesktopApp] Fatal E2E Electron startup error:', err);
     process.exit(1);
 });
@@ -235,13 +236,13 @@ StartDesktopElectronApp({
     };
 }
 
-async function launchAndInspectElectron({ executablePath, mainEntry, launchArgs, onAppReady }) {
+async function launchAndInspectElectron({ executablePath, mainEntry, launchArgs, brandConfigPath, onAppReady }) {
     const { _electron: electron } = require('@playwright/test');
     const stderrChunks = [];
     const consoleMessages = [];
     const pageErrors = [];
     const userDataDir = mkdtempSync(join(tmpdir(), 'mj-desktop-e2e-userdata-'));
-    const launcher = createSilentLauncher(mainEntry, userDataDir);
+    const launcher = createSilentLauncher(mainEntry, userDataDir, brandConfigPath);
 
     const electronApp = await electron.launch({
         executablePath,
@@ -420,6 +421,7 @@ async function runVerification() {
     const quickSummonPath = resolve(screenshotsDir, '1c-quick-summon.png');
     const trayPopoverPath = resolve(screenshotsDir, '1c-tray-popover.png');
     const miniBarPath = resolve(screenshotsDir, '1c-realtime-minibar.png');
+    const scratchpadHudPath = resolve(screenshotsDir, '1c-notetaker-scratchpad-hud.png');
     const screenPickerPath = resolve(screenshotsDir, '1c-screen-picker.png');
     const controlConsentModalPath = resolve(screenshotsDir, '1d-control-consent-modal.png');
     const controlHudActivePath = resolve(screenshotsDir, '1d-control-hud-active.png');
@@ -561,6 +563,7 @@ async function runVerification() {
             attachWindowCollectors(qsPage, 'quick-summon');
             await qsPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
             await qsPage.waitForSelector('[data-testid="desktop-quick-summon"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await qsPage.waitForSelector('[data-testid="jump-inbox"]', { timeout: LAUNCH_TIMEOUT_MS });
             await qsPage.waitForTimeout(350);
             const qsProbe = await probeBridgeInPage(qsPage);
             assertBridgeProbe(qsProbe, 'app://mj-shell', 'quick-summon');
@@ -577,6 +580,7 @@ async function runVerification() {
             attachWindowCollectors(trayPage, 'tray-popover');
             await trayPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
             await trayPage.waitForSelector('[data-testid="desktop-tray-popover"]', { timeout: LAUNCH_TIMEOUT_MS });
+            await trayPage.waitForSelector('[data-testid="tray-inbox-btn"]', { timeout: LAUNCH_TIMEOUT_MS });
             await trayPage.waitForTimeout(350);
             const trayProbe = await probeBridgeInPage(trayPage);
             assertBridgeProbe(trayProbe, 'app://mj-shell', 'tray-popover');
@@ -668,83 +672,85 @@ async function runVerification() {
             assertBridgeProbe(widgetProbe, 'app://mj-shell', 'pinned-widget');
             await page.evaluate(() => window.mjDesktopBridge.Shell.UnpinDesktopWidget('ops-kpi'));
 
-            // Slice 1D: Real Opt-In Agent Desktop Control Consent Modal, Border Overlay & Pause/Stop HUD
-            await page.evaluate(() =>
-                window.mjDesktopBridge.Control.RequestLease({
-                    RequestId: 'e2e-ctrl-1',
-                    SessionId: 'northstar-support-session',
-                    RequesterName: 'Northstar Ops Assistant',
-                    RequesterKind: 'agent',
-                    RequestedLevel: 'ActWithApproval',
-                    RequestedDurationMs: 5 * 60 * 1000,
-                    Reason: 'Assist Alex Rivera with configuring Acme Member Hub renewal settings.',
-                })
-            );
-            await page.waitForSelector('[data-testid="desktop-control-consent-modal"]', { timeout: LAUNCH_TIMEOUT_MS });
-            await page.waitForTimeout(300);
-            await page.screenshot({ path: controlConsentModalPath, animations: 'disabled' });
-
-            // Approve lease via real Allow button -> spawns real Border Overlay + Floating Pause/Stop HUD windows
-            const spawnedControlWindows = [];
-            const onControlWindow = (win) => {
-                spawnedControlWindows.push(win);
-            };
-            electronApp.on('window', onControlWindow);
-            await page.click('[data-testid="control-consent-allow-btn"]');
-
-            const waitForControlSurface = async (urlSuffix) => {
-                const deadline = Date.now() + LAUNCH_TIMEOUT_MS;
-                while (Date.now() < deadline) {
-                    const match = spawnedControlWindows.find((w) => w.url().includes(urlSuffix));
-                    if (match) {
-                        return match;
-                    }
-                    await page.waitForTimeout(100);
+            // Decision D1: Default desktop build strictly disables OS desktop control fail-closed
+            const d1Rejection = await page.evaluate(async () => {
+                try {
+                    await window.mjDesktopBridge.Control.RequestLease({
+                        RequestId: 'e2e-d1-default-off',
+                        SessionId: 'e2e-d1-session',
+                        RequesterName: 'Assistant',
+                        RequesterKind: 'agent',
+                        RequestedLevel: 'ActWithApproval',
+                        Reason: 'Verify D1 default-OFF gate.',
+                    });
+                    return { rejected: false };
+                } catch (err) {
+                    return { rejected: true, error: String(err) };
                 }
-                throw new Error(`[desktop-control] Timed out waiting for real Electron window "${urlSuffix}"`);
-            };
-
-            const borderPage = await waitForControlSurface('control-border.html');
-            const hudPage = await waitForControlSurface('control-hud.html');
-            electronApp.off('window', onControlWindow);
-
-            attachWindowCollectors(borderPage, 'control-border');
-            attachWindowCollectors(hudPage, 'control-hud');
-            await borderPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
-            await borderPage.waitForSelector('[data-testid="desktop-control-border-overlay"]', { timeout: LAUNCH_TIMEOUT_MS });
-            await hudPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
-            await hudPage.waitForSelector('[data-testid="desktop-control-hud"]', { timeout: LAUNCH_TIMEOUT_MS });
-            await hudPage.waitForTimeout(350);
-
-            const hudProbe = await probeBridgeInPage(hudPage);
-            assertBridgeProbe(hudProbe, 'app://mj-shell', 'control-hud');
-            const borderOverlayAttr = await borderPage.getAttribute('[data-testid="desktop-control-border-overlay"]', 'data-overlay-state');
-            if (borderOverlayAttr !== 'controlling') {
-                throw new Error(`[control-border] Expected data-overlay-state="controlling", got "${borderOverlayAttr}"`);
+            });
+            if (!d1Rejection.rejected || !String(d1Rejection.error).includes('desktopControlEnabled is false')) {
+                throw new Error(
+                    `[desktop-control-d1] Expected RequestLease to fail closed by default, got ${JSON.stringify(d1Rejection)}`
+                );
             }
-            await borderPage.screenshot({ path: controlBorderPath, animations: 'disabled' });
-            await hudPage.screenshot({ path: controlHudActivePath, animations: 'disabled' });
 
-            // Pause via real HUD Pause button -> verify amber paused state & capture screenshot
-            await hudPage.click('[data-testid="control-hud-pause-btn"]');
-            await hudPage.waitForSelector('[data-testid="control-hud-resume-btn"]', { timeout: 10_000 });
-            await hudPage.waitForTimeout(250);
-            const pausedBorderAttr = await borderPage.getAttribute('[data-testid="desktop-control-border-overlay"]', 'data-overlay-state');
-            if (pausedBorderAttr !== 'paused') {
-                throw new Error(`[control-border] Expected data-overlay-state="paused", got "${pausedBorderAttr}"`);
+            // CS2: Real Notetaker IPC & Floating Scratchpad HUD UI round-trip works end-to-end
+            const notetakerInitial = await page.evaluate(() => window.mjDesktopBridge.Notetaker.GetState());
+            if (notetakerInitial?.Status !== 'idle') {
+                throw new Error(`[notetaker] Expected initial Status="idle", got ${JSON.stringify(notetakerInitial)}`);
             }
-            await hudPage.screenshot({ path: controlHudPausedPath, animations: 'disabled' });
-
-            // Stop Now via real HUD Stop button -> verify lease revoked & audit log populated
-            await hudPage.click('[data-testid="control-hud-stop-btn"]');
-            await page.waitForTimeout(250);
-            const postStopState = await page.evaluate(() => window.mjDesktopBridge.Control.GetState());
-            const controlAuditLog = await page.evaluate(() => window.mjDesktopBridge.Control.GetAuditLog());
-            if (postStopState?.ActiveLease !== null || postStopState?.OverlayState !== 'off') {
-                throw new Error(`[desktop-control] Expected ActiveLease=null & OverlayState="off" after Stop Now, got ${JSON.stringify(postStopState)}`);
+            const scratchpadWindowPromise = electronApp.waitForEvent('window', { timeout: LAUNCH_TIMEOUT_MS });
+            const notetakerHudOpened = await page.evaluate(() => window.mjDesktopBridge.Notetaker.ToggleScratchpadHud());
+            if (notetakerHudOpened !== true) {
+                throw new Error(`[notetaker] Expected ToggleScratchpadHud() === true, got ${notetakerHudOpened}`);
             }
-            if (!Array.isArray(controlAuditLog) || controlAuditLog.length < 3) {
-                throw new Error(`[desktop-control] Expected >= 3 audit entries after Request/Approve/Pause/Stop, got ${JSON.stringify(controlAuditLog)}`);
+            const scratchpadPage = await scratchpadWindowPromise;
+            attachWindowCollectors(scratchpadPage, 'notetaker-scratchpad-hud');
+            await scratchpadPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
+            if (!scratchpadPage.url().includes('/widget/notetaker-scratchpad-hud')) {
+                throw new Error(`[notetaker] Unexpected Scratchpad HUD URL "${scratchpadPage.url()}"`);
+            }
+            await scratchpadPage.waitForSelector('[data-testid="notetaker-scratchpad-hud"]', {
+                timeout: LAUNCH_TIMEOUT_MS,
+            });
+            await scratchpadPage.fill('[data-testid="notetaker-scratchpad-input"]', 'Follow up on Q4 schedule');
+            await scratchpadPage.click('[data-testid="notetaker-scratchpad-submit"]');
+            await scratchpadPage.waitForFunction(
+                () =>
+                    document
+                        .querySelector('[data-testid="notetaker-scratchpad-list"]')
+                        ?.textContent?.includes('Follow up on Q4 schedule'),
+                null,
+                { timeout: LAUNCH_TIMEOUT_MS }
+            );
+            // Cross-window broadcast check (F-2): adding an anchor from the main window must update the open HUD live
+            await page.evaluate(() =>
+                window.mjDesktopBridge.Notetaker.AddScratchpadAnchor('Broadcast from main window')
+            );
+            await scratchpadPage.waitForFunction(
+                () =>
+                    document
+                        .querySelector('[data-testid="notetaker-scratchpad-list"]')
+                        ?.textContent?.includes('Broadcast from main window'),
+                null,
+                { timeout: LAUNCH_TIMEOUT_MS }
+            );
+            const notetakerAfterAdd = await page.evaluate(() => window.mjDesktopBridge.Notetaker.GetState());
+            if (
+                notetakerAfterAdd?.AnchorCount !== 2 ||
+                !Array.isArray(notetakerAfterAdd?.Anchors) ||
+                notetakerAfterAdd.Anchors[0]?.NoteLine !== 'Follow up on Q4 schedule' ||
+                notetakerAfterAdd.Anchors[1]?.NoteLine !== 'Broadcast from main window'
+            ) {
+                throw new Error(
+                    `[notetaker] Expected persisted scratchpad anchors in GetState(), got ${JSON.stringify(notetakerAfterAdd)}`
+                );
+            }
+            await scratchpadPage.waitForTimeout(150);
+            await scratchpadPage.screenshot({ path: scratchpadHudPath, animations: 'disabled' });
+            const notetakerHudClosed = await page.evaluate(() => window.mjDesktopBridge.Notetaker.ToggleScratchpadHud());
+            if (notetakerHudClosed !== false) {
+                throw new Error(`[notetaker] Expected second ToggleScratchpadHud() === false, got ${notetakerHudClosed}`);
             }
 
             if (companionDiagnostics.length > 0) {
@@ -761,6 +767,8 @@ async function runVerification() {
                 bridgeProbe,
                 menuLabels,
                 tearOffUrl,
+                d1DefaultOffVerified: true,
+                notetakerIpcVerified: true,
                 companionSurfaces: {
                     quickSummonUrl: qsPage.url(),
                     trayPopoverUrl: trayPage.url(),
@@ -768,10 +776,6 @@ async function runVerification() {
                     widgetUrl: widgetPage.url(),
                     captureSourceCount: Array.isArray(captureSources) ? captureSources.length : 0,
                     screenPickerVerified,
-                    controlConsentVerified: true,
-                    controlBorderUrl: borderPage.url(),
-                    controlHudUrl: hudPage.url(),
-                    controlAuditCount: controlAuditLog.length,
                 },
                 screenshots: {
                     bootLightPath,
@@ -781,15 +785,146 @@ async function runVerification() {
                     quickSummonPath,
                     trayPopoverPath,
                     miniBarPath,
-                    controlConsentModalPath,
-                    controlHudActivePath,
-                    controlHudPausedPath,
-                    controlBorderPath,
+                    scratchpadHudPath,
                     ...(screenPickerVerified ? { screenPickerPath } : {}),
                 },
             };
         },
     });
+
+    // Scenario 1D (Opt-In): Real Opt-In Agent Desktop Control Consent Modal, Border Overlay & Pause/Stop HUD
+    const optInBrandDir = mkdtempSync(join(tmpdir(), 'mj-desktop-e2e-optin-control-'));
+    const optInBrandPath = join(optInBrandDir, 'brand-optin.json');
+    writeFileSync(
+        optInBrandPath,
+        JSON.stringify({
+            schemaVersion: '1.0',
+            slug: 'memberjunction',
+            displayName: 'MemberJunction Desktop',
+            capabilities: {
+                tabs: ['home', 'chats', 'apps', 'you'],
+                desktopControlEnabled: true,
+                realtimeVoiceEnabled: true,
+            },
+        }),
+        'utf8'
+    );
+    let optInControlReport;
+    try {
+        optInControlReport = await launchAndInspectElectron({
+            executablePath,
+            mainEntry,
+            launchArgs: [],
+            brandConfigPath: optInBrandPath,
+            onAppReady: async (electronApp, page) => {
+                await page.waitForSelector('[data-testid="desktop-shell-root"]', { timeout: LAUNCH_TIMEOUT_MS });
+                const controlDiagnostics = [];
+                const attachControlCollectors = (winPage, label) => {
+                    winPage.on('console', (msg) => {
+                        if (msg.type() === 'error' || INSECURE_CSP_WARNING_PATTERN.test(msg.text())) {
+                            controlDiagnostics.push(`[${label}][${msg.type()}] ${msg.text()}`);
+                        }
+                    });
+                    winPage.on('pageerror', (err) => {
+                        controlDiagnostics.push(`[${label}][pageerror] ${String(err)}`);
+                    });
+                };
+
+                await page.evaluate(() =>
+                    window.mjDesktopBridge.Control.RequestLease({
+                        RequestId: 'e2e-ctrl-1',
+                        SessionId: 'northstar-support-session',
+                        RequesterName: 'Northstar Ops Assistant',
+                        RequesterKind: 'agent',
+                        RequestedLevel: 'ActWithApproval',
+                        RequestedDurationMs: 5 * 60 * 1000,
+                        Reason: 'Assist Alex Rivera with configuring Acme Member Hub renewal settings.',
+                    })
+                );
+                await page.waitForSelector('[data-testid="desktop-control-consent-modal"]', { timeout: LAUNCH_TIMEOUT_MS });
+                await page.waitForTimeout(300);
+                await page.screenshot({ path: controlConsentModalPath, animations: 'disabled' });
+
+                const spawnedControlWindows = [];
+                const onControlWindow = (win) => {
+                    spawnedControlWindows.push(win);
+                };
+                electronApp.on('window', onControlWindow);
+                await page.click('[data-testid="control-consent-allow-btn"]');
+
+                const waitForControlSurface = async (urlSuffix) => {
+                    const deadline = Date.now() + LAUNCH_TIMEOUT_MS;
+                    while (Date.now() < deadline) {
+                        const match = spawnedControlWindows.find((w) => w.url().includes(urlSuffix));
+                        if (match) {
+                            return match;
+                        }
+                        await page.waitForTimeout(100);
+                    }
+                    throw new Error(`[desktop-control] Timed out waiting for real Electron window "${urlSuffix}"`);
+                };
+
+                const borderPage = await waitForControlSurface('control-border.html');
+                const hudPage = await waitForControlSurface('control-hud.html');
+                electronApp.off('window', onControlWindow);
+
+                attachControlCollectors(borderPage, 'control-border');
+                attachControlCollectors(hudPage, 'control-hud');
+                await borderPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
+                await borderPage.waitForSelector('[data-testid="desktop-control-border-overlay"]', { timeout: LAUNCH_TIMEOUT_MS });
+                await hudPage.waitForLoadState('load', { timeout: LAUNCH_TIMEOUT_MS });
+                await hudPage.waitForSelector('[data-testid="desktop-control-hud"]', { timeout: LAUNCH_TIMEOUT_MS });
+                await hudPage.waitForTimeout(350);
+
+                const hudProbe = await probeBridgeInPage(hudPage);
+                assertBridgeProbe(hudProbe, 'app://mj-shell', 'control-hud');
+                const borderOverlayAttr = await borderPage.getAttribute('[data-testid="desktop-control-border-overlay"]', 'data-overlay-state');
+                if (borderOverlayAttr !== 'controlling') {
+                    throw new Error(`[control-border] Expected data-overlay-state="controlling", got "${borderOverlayAttr}"`);
+                }
+                await borderPage.screenshot({ path: controlBorderPath, animations: 'disabled' });
+                await hudPage.screenshot({ path: controlHudActivePath, animations: 'disabled' });
+
+                await hudPage.click('[data-testid="control-hud-pause-btn"]');
+                await hudPage.waitForSelector('[data-testid="control-hud-resume-btn"]', { timeout: 10_000 });
+                await hudPage.waitForTimeout(250);
+                const pausedBorderAttr = await borderPage.getAttribute('[data-testid="desktop-control-border-overlay"]', 'data-overlay-state');
+                if (pausedBorderAttr !== 'paused') {
+                    throw new Error(`[control-border] Expected data-overlay-state="paused", got "${pausedBorderAttr}"`);
+                }
+                await hudPage.screenshot({ path: controlHudPausedPath, animations: 'disabled' });
+
+                await hudPage.click('[data-testid="control-hud-stop-btn"]');
+                await page.waitForTimeout(250);
+                const postStopState = await page.evaluate(() => window.mjDesktopBridge.Control.GetState());
+                const controlAuditLog = await page.evaluate(() => window.mjDesktopBridge.Control.GetAuditLog());
+                if (postStopState?.ActiveLease !== null || postStopState?.OverlayState !== 'off') {
+                    throw new Error(`[desktop-control] Expected ActiveLease=null & OverlayState="off" after Stop Now, got ${JSON.stringify(postStopState)}`);
+                }
+                if (!Array.isArray(controlAuditLog) || controlAuditLog.length < 3) {
+                    throw new Error(`[desktop-control] Expected >= 3 audit entries after Request/Approve/Pause/Stop, got ${JSON.stringify(controlAuditLog)}`);
+                }
+                if (controlDiagnostics.length > 0) {
+                    throw new Error(`Control window errors/CSP warnings detected:\n${controlDiagnostics.join('\n')}`);
+                }
+
+                return {
+                    controlConsentVerified: true,
+                    controlBorderUrl: borderPage.url(),
+                    controlHudUrl: hudPage.url(),
+                    controlAuditCount: controlAuditLog.length,
+                    screenshots: {
+                        controlConsentModalPath,
+                        controlHudActivePath,
+                        controlHudPausedPath,
+                        controlBorderPath,
+                    },
+                };
+            },
+        });
+    } finally {
+        rmSync(optInBrandDir, { recursive: true, force: true });
+    }
 
     // Scenario 2: --url local dev origin + opaque-origin iframe isolation
     const devServer = await startLocalDevOriginServer();
@@ -835,9 +970,160 @@ async function runVerification() {
         await new Promise((res) => devServer.server.close(res));
     }
 
+    // Scenario 4: White-label branded "More Cheese" Option C boot — zero "MemberJunction" leaks + monogram logo
+    const brandedScreenshotPath = resolve(screenshotsDir, 'cs2-branded-morecheese.png');
+    const brandedApiServer = await new Promise((resolveServer, rejectServer) => {
+        const srv = createServer((req, res) => {
+            const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+            const corsHeaders = {
+                'Content-Type': 'application/json; charset=utf-8',
+                'Access-Control-Allow-Origin': '*',
+            };
+            if (reqUrl.pathname === '/auth/login-screen') {
+                res.writeHead(200, corsHeaders);
+                res.end(
+                    JSON.stringify({
+                        ThemeName: 'More Cheese',
+                        DisplayName: 'More Cheese',
+                        Design: null,
+                        Seeds: { primary: '#D97706', accent: '#1F2937', radius: 10 },
+                        Logos: {},
+                        AuthProviders: [],
+                    })
+                );
+                return;
+            }
+            if (reqUrl.pathname === '/client-version-policy') {
+                res.writeHead(200, corsHeaders);
+                res.end(
+                    JSON.stringify({
+                        minSupportedVersion: '6.0.0',
+                        recommendedVersion: '6.3.0',
+                        updateUrl: null,
+                        releaseNotesUrl: null,
+                        forceUpdate: false,
+                        message: null,
+                    })
+                );
+                return;
+            }
+            res.writeHead(404, corsHeaders);
+            res.end(JSON.stringify({ error: 'Not found' }));
+        });
+        srv.on('error', rejectServer);
+        srv.listen(0, '127.0.0.1', () => {
+            const addr = srv.address();
+            resolveServer({
+                server: srv,
+                url: `http://127.0.0.1:${addr.port}`,
+            });
+        });
+    });
+    const brandedDir = mkdtempSync(join(tmpdir(), 'mj-desktop-e2e-branded-'));
+    const brandedConfigPath = join(brandedDir, 'brand-morecheese.json');
+    writeFileSync(
+        brandedConfigPath,
+        JSON.stringify({
+            schemaVersion: '1.0',
+            slug: 'more-cheese',
+            displayName: 'More Cheese',
+            productName: 'More Cheese Desktop',
+            api: {
+                defaultServerUrl: brandedApiServer.url,
+                allowServerSwitching: false,
+                authDiscoveryMode: 'catalog',
+            },
+            identity: {
+                urlScheme: 'morecheese',
+                associatedDomains: [],
+            },
+            themeFallback: {
+                primary: '#D97706',
+                accent: '#1F2937',
+                radius: 10,
+            },
+            logos: {},
+            links: {
+                docsUrl: 'https://docs.morecheese.example',
+                supportUrl: 'https://support.morecheese.example',
+            },
+            capabilities: {
+                tabs: ['home', 'chats', 'apps', 'you'],
+                desktopControlEnabled: false,
+                realtimeVoiceEnabled: true,
+            },
+        }),
+        'utf8'
+    );
+    let brandedReport;
+    try {
+        brandedReport = await launchAndInspectElectron({
+            executablePath,
+            mainEntry,
+            launchArgs: [],
+            brandConfigPath: brandedConfigPath,
+            onAppReady: async (electronApp, page) => {
+                await page.waitForSelector('[data-testid="desktop-connect-screen"]', { timeout: LAUNCH_TIMEOUT_MS });
+                await page.waitForSelector('[data-testid="brand-monogram-logo"]', { timeout: LAUNCH_TIMEOUT_MS });
+                await page.waitForTimeout(300);
+
+                const brandedCheck = await page.evaluate(() => ({
+                    title: document.title,
+                    bodyText: document.body.innerText,
+                    monogramText: document.querySelector('[data-testid="brand-monogram-logo"]')?.textContent?.trim() ?? '',
+                    hasBowtieSvg: document.querySelector('.mj-bowtie-logo') !== null,
+                }));
+                if (!brandedCheck.bodyText.includes('More Cheese')) {
+                    throw new Error(`[branded] Expected "More Cheese" in Connect screen, got: ${brandedCheck.bodyText.slice(0, 300)}`);
+                }
+                if (/MemberJunction/i.test(brandedCheck.bodyText) || /MemberJunction/i.test(brandedCheck.title)) {
+                    throw new Error(`[branded] Hardcoded "MemberJunction" leaked on branded Connect screen (title="${brandedCheck.title}")`);
+                }
+                if (brandedCheck.monogramText !== 'MC' || brandedCheck.hasBowtieSvg) {
+                    throw new Error(`[branded] Expected monogram "MC" without MJ bowtie SVG, got ${JSON.stringify(brandedCheck)}`);
+                }
+
+                // Verify Help menu item uses branded displayName
+                const helpLabels = await electronApp.evaluate(({ Menu }) => {
+                    const appMenu = Menu.getApplicationMenu();
+                    const helpMenu = appMenu?.items.find((item) => item.label === 'Help');
+                    return helpMenu?.submenu ? helpMenu.submenu.items.map((i) => i.label) : [];
+                });
+                if (!helpLabels.includes('More Cheese Documentation') || helpLabels.some((l) => /MemberJunction/i.test(l))) {
+                    throw new Error(`[branded] Expected branded Help menu without MemberJunction leak, got ${JSON.stringify(helpLabels)}`);
+                }
+
+                await page.screenshot({ path: brandedScreenshotPath, animations: 'disabled' });
+
+                // Navigate to offline.html and verify zero MemberJunction leaks there too
+                await page.goto('app://mj-shell/offline.html', { waitUntil: 'load', timeout: LAUNCH_TIMEOUT_MS });
+                await page.waitForTimeout(250);
+                const offlineBrandCheck = await page.evaluate(() => ({
+                    title: document.title,
+                    bodyText: document.body.innerText,
+                }));
+                if (!offlineBrandCheck.bodyText.includes('More Cheese') || /MemberJunction/i.test(offlineBrandCheck.bodyText) || /MemberJunction/i.test(offlineBrandCheck.title)) {
+                    throw new Error(`[branded-offline] Unexpected offline screen branding: ${JSON.stringify(offlineBrandCheck)}`);
+                }
+
+                return {
+                    brandedVerified: true,
+                    monogramText: brandedCheck.monogramText,
+                    helpLabels,
+                    brandedScreenshotPath,
+                };
+            },
+        });
+    } finally {
+        rmSync(brandedDir, { recursive: true, force: true });
+        await new Promise((res) => brandedApiServer.server.close(res));
+    }
+
     const report = {
         ok: true,
         angularShell: angularAppReport,
+        optInControl: optInControlReport,
+        brandedMoreCheese: brandedReport,
         localDevUrl: devOriginReport,
     };
     if (reportPath) {

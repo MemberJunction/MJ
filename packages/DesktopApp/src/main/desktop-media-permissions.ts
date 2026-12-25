@@ -53,10 +53,42 @@ export const DEFAULT_PICKER_REQUEST_TIMEOUT_MS = 120_000; // 2m failsafe timeout
 /** Companion overlay window titles excluded from `desktopCapturer` lists so users never pick a transient HUD. */
 export const DEFAULT_EXCLUDED_CAPTURE_WINDOW_TITLES: readonly string[] = Object.freeze([
     'MemberJunction Quick Chat & Voice',
+    'MemberJunction Quick Summon',
     'MemberJunction Tray',
+    'MemberJunction Companion',
     'MemberJunction Realtime Mini-Bar',
+    'MemberJunction Desktop Control Indicator',
+    'MemberJunction Desktop Control HUD',
+    'MemberJunction Desktop Control Request',
+    'Desktop Workspace Quick Chat & Voice',
+    'Desktop Workspace Quick Summon',
+    'Desktop Workspace Tray',
+    'Desktop Workspace Companion',
+    'Desktop Workspace Realtime Mini-Bar',
+    'Desktop Workspace Desktop Control Indicator',
+    'Desktop Workspace Desktop Control HUD',
+    'Desktop Workspace Desktop Control Request',
     'Share your screen',
+    'Desktop Control Request',
 ]);
+
+/** Builds the transient overlay exclusion list dynamically for the active white-label brand name. */
+export function BuildExcludedCaptureWindowTitles(appName?: string): readonly string[] {
+    const trimmed = typeof appName === 'string' ? appName.trim() : '';
+    if (!trimmed) {
+        return DEFAULT_EXCLUDED_CAPTURE_WINDOW_TITLES;
+    }
+    const titles = new Set<string>(DEFAULT_EXCLUDED_CAPTURE_WINDOW_TITLES);
+    titles.add(`${trimmed} Quick Chat & Voice`);
+    titles.add(`${trimmed} Quick Summon`);
+    titles.add(`${trimmed} Tray`);
+    titles.add(`${trimmed} Companion`);
+    titles.add(`${trimmed} Realtime Mini-Bar`);
+    titles.add(`${trimmed} Desktop Control Indicator`);
+    titles.add(`${trimmed} Desktop Control HUD`);
+    titles.add(`${trimmed} Desktop Control Request`);
+    return Object.freeze(Array.from(titles));
+}
 
 /** Snapshot of OS-level media permission states across microphone, camera, and screen recording. */
 export interface DesktopAllMediaPermissionsSnapshot {

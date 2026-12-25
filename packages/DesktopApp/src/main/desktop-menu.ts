@@ -71,7 +71,7 @@ export function BuildDesktopApplicationMenuTemplate(
         buildEditSubmenu(isMac),
         buildViewSubmenu(options),
         buildWindowSubmenu(isMac, options),
-        buildHelpSubmenu(options)
+        buildHelpSubmenu(appName, options)
     );
 
     return items;
@@ -417,7 +417,10 @@ function buildWindowSubmenu(
     };
 }
 
-function buildHelpSubmenu(options: DesktopApplicationMenuCallbacks): ElectronApplicationMenuItem {
+function buildHelpSubmenu(
+    appName: string,
+    options: DesktopApplicationMenuCallbacks
+): ElectronApplicationMenuItem {
     return {
         Id: 'menu-help',
         Label: 'Help',
@@ -425,7 +428,7 @@ function buildHelpSubmenu(options: DesktopApplicationMenuCallbacks): ElectronApp
         Submenu: [
             {
                 Id: 'help-docs',
-                Label: 'MemberJunction Documentation',
+                Label: `${appName} Documentation`,
                 OnClick: options.OnOpenDocs,
             },
             {

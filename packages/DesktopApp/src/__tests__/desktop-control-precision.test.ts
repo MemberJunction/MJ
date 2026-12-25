@@ -106,6 +106,7 @@ describe('Part 1: Live SharedDisplayBounds refresh on OS resolution / scaling ch
         const { Backend, Clicks, CaptureTargets } = createActiveBackend();
 
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: Backend,
             WindowFactory: winFactory,
@@ -247,6 +248,7 @@ describe('Part 1: Live SharedDisplayBounds refresh on OS resolution / scaling ch
         ]);
         const { Backend } = createActiveBackend();
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: Backend,
             WindowFactory: new FakeBrowserWindowFactory(),
@@ -426,6 +428,7 @@ describe('Part 2A: Native OS Accessibility Tree bounds extraction & sanitization
             })),
         });
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: Backend,
             WindowFactory: new FakeBrowserWindowFactory(),
@@ -667,6 +670,7 @@ describe('Round 2: Multi-monitor window relocation & native AX slider value sett
             }),
         });
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: Backend,
             WindowFactory: new FakeBrowserWindowFactory(),
@@ -733,6 +737,7 @@ describe('Round 2: Multi-monitor window relocation & native AX slider value sett
             }),
         });
         const manager = new DesktopControlHostManager({
+            DesktopControlEnabled: true,
             Platform: 'darwin',
             InputBackend: Backend,
             WindowFactory: new FakeBrowserWindowFactory(),

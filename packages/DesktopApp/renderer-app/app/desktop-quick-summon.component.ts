@@ -11,40 +11,17 @@ import {
 } from '@angular/core';
 import { Subscription } from 'rxjs';
 import { UUIDsEqual } from '@memberjunction/global';
-import type { CompanionRecentItem } from '../../src/main/desktop-companion-windows';
+import type {
+  CompanionRecentItem,
+  DesktopCompanionSummaryState,
+} from '../../src/main/desktop-companion-windows';
+import {
+  BuildQuickJumpSubmitPayload,
+  DEFAULT_QUICK_JUMPS,
+  FilterQuickJumpPresets,
+  type QuickJumpPreset,
+} from '../../src/main/desktop-quick-summon-presets';
 import { DesktopCompanionBridgeService } from './desktop-companion-bridge.service';
-
-interface QuickJumpPreset {
-  readonly Id: string;
-  readonly Label: string;
-  readonly Description: string;
-  readonly Icon: string;
-  readonly Route: 'chat' | 'dashboards' | 'explorer';
-}
-
-const DEFAULT_QUICK_JUMPS: readonly QuickJumpPreset[] = [
-  {
-    Id: 'jump-chat',
-    Label: 'New Agent Conversation',
-    Description: 'Open a fresh conversation thread in the main workspace',
-    Icon: 'fa-solid fa-comments',
-    Route: 'chat',
-  },
-  {
-    Id: 'jump-dashboards',
-    Label: 'Open Dashboards',
-    Description: 'Jump to live KPI dashboards and multi-window views',
-    Icon: 'fa-solid fa-gauge-high',
-    Route: 'dashboards',
-  },
-  {
-    Id: 'jump-explorer',
-    Label: 'Browse Data Explorer',
-    Description: 'Search and inspect MemberJunction entity records',
-    Icon: 'fa-solid fa-table-cells-large',
-    Route: 'explorer',
-  },
-];
 
 /**
  * Spotlight-style Quick Summon overlay (`app://mj-shell/quick-summon.html`, `Option+Space` / `Alt+Space`).
@@ -168,12 +145,12 @@ const DEFAULT_QUICK_JUMPS: readonly QuickJumpPreset[] = [
             <section class="mj-qs-section">
               <div class="mj-qs-section-label">Quick Actions</div>
               <div class="mj-qs-list">
-                @for (preset of FilteredPresets; track preset.Id) {
+                @for (preset of GetFilteredPresets(summary); track preset.Id) {
                   <button
                     type="button"
                     class="mj-qs-row"
                     [attr.data-testid]="preset.Id"
-                    (click)="OnJumpToRoute(preset.Route)"
+                    (click)="OnJumpToPreset(preset)"
                   >
                     <span class="mj-qs-row-icon" aria-hidden="true">
                       <i [class]="preset.Icon"></i>
@@ -548,13 +525,13 @@ export class DesktopQuickSummonComponent implements OnInit, OnDestroy {
   }
 
   public get FilteredPresets(): readonly QuickJumpPreset[] {
-    const query = this.PromptText.trim().toLowerCase();
-    if (!query) {
-      return DEFAULT_QUICK_JUMPS;
-    }
-    return DEFAULT_QUICK_JUMPS.filter(
-      (p) => p.Label.toLowerCase().includes(query) || p.Description.toLowerCase().includes(query)
-    );
+    return this.GetFilteredPresets(this.companion.CurrentSummary);
+  }
+
+  public GetFilteredPresets(summary: DesktopCompanionSummaryState): readonly QuickJumpPreset[] {
+    return FilterQuickJumpPresets(DEFAULT_QUICK_JUMPS, this.PromptText, {
+      InboxAvailable: summary.InboxAvailable,
+    });
   }
 
   public ngOnInit(): void {
@@ -607,8 +584,9 @@ export class DesktopQuickSummonComponent implements OnInit, OnDestroy {
   }
 
   public OnStartVoiceCall(fallbackAgentId?: string, fallbackAgentName?: string): void {
+    const brandName = this.companion.CurrentSummary.BrandDisplayName?.trim();
     const agentId = this.SelectedAgentId || fallbackAgentId;
-    const agentName = this.SelectedAgentName || fallbackAgentName || 'MemberJunction Agent';
+    const agentName = this.SelectedAgentName || fallbackAgentName || (brandName ? `${brandName} Agent` : 'Workspace Agent');
     void this.companion.StartVoiceCall({
       ...(agentId ? { AgentId: agentId } : {}),
       AgentName: agentName,
@@ -621,6 +599,10 @@ export class DesktopQuickSummonComponent implements OnInit, OnDestroy {
       ...(item.EntityName ? { EntityName: item.EntityName, Route: 'explorer' } : {}),
       ...(item.RecordKey ? { RecordKey: item.RecordKey } : {}),
     });
+  }
+
+  public OnJumpToPreset(preset: QuickJumpPreset): void {
+    void this.companion.SubmitQuickSummon(BuildQuickJumpSubmitPayload(preset));
   }
 
   public OnJumpToRoute(route: 'chat' | 'dashboards' | 'explorer'): void {

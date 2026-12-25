@@ -190,6 +190,150 @@ export function ResolveRendererSourceDir(root, env = process.env) {
     };
 }
 
+const HOMEPAGE_CONTROL_OR_WHITESPACE_REGEX = /[\u0000-\u001f\u007f\s]/;
+
+function readValidHomepageUrl(value) {
+    if (typeof value !== 'string') {
+        return null;
+    }
+    const trimmed = value.trim();
+    if (!trimmed || HOMEPAGE_CONTROL_OR_WHITESPACE_REGEX.test(trimmed)) {
+        return null;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        if (
+            (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') ||
+            !parsed.hostname ||
+            parsed.username !== '' ||
+            parsed.password !== ''
+        ) {
+            return null;
+        }
+        return trimmed;
+    } catch {
+        return null;
+    }
+}
+
+function homepageUrlFromAssociatedDomain(rawDomain) {
+    if (typeof rawDomain !== 'string') {
+        return null;
+    }
+    const trimmed = rawDomain
+        .trim()
+        .replace(/^(?:applinks|webcredentials):/i, '')
+        .trim();
+    if (!trimmed || HOMEPAGE_CONTROL_OR_WHITESPACE_REGEX.test(trimmed) || trimmed.includes('/')) {
+        return null;
+    }
+    try {
+        const parsed = new URL(`https://${trimmed.toLowerCase()}`);
+        if (!parsed.hostname || parsed.username !== '' || parsed.password !== '' || parsed.port !== '') {
+            return null;
+        }
+        return `https://${parsed.hostname}`;
+    } catch {
+        return null;
+    }
+}
+
+function nonLoopbackHttpsOrigin(rawUrl) {
+    const valid = readValidHomepageUrl(rawUrl);
+    if (!valid) {
+        return null;
+    }
+    const parsed = new URL(valid);
+    if (
+        parsed.protocol !== 'https:' ||
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname === '[::1]'
+    ) {
+        return null;
+    }
+    return parsed.origin.toLowerCase();
+}
+
+/**
+ * Resolves the `homepage` written into `.package-stage/package.json` for `electron-builder`.
+ *
+ * `electron-builder` resolves `metadata.homepage || devMetadata.homepage` (in `AppInfo.computePackageUrl`),
+ * where `devMetadata` is `packages/DesktopApp/package.json` (`https://memberjunction.org`).
+ * Deleting `homepage` from the staged `package.json` therefore causes branded `.deb` / Windows signing
+ * metadata to inherit `https://memberjunction.org`.
+ *
+ * For branded builds, resolves in order:
+ *   1. `MJ_DESKTOP_HOMEPAGE` env override
+ *   2. `links.homepageUrl`
+ *   3. `links.supportUrl`
+ *   4. `links.docsUrl`
+ *   5. `https://<first associatedDomain>`
+ *   6. Non-loopback `https://` origin of `api.explorerUrl`
+ * If none resolve, throws at packaging time rather than silently falling back to MemberJunction.
+ */
+export function ResolveDesktopPackageHomepage({ loadedBrand, safeBrandRuntime, env = {}, sourcePkg = {} }) {
+    const rawEnvHomepage = typeof env?.MJ_DESKTOP_HOMEPAGE === 'string' ? env.MJ_DESKTOP_HOMEPAGE.trim() : '';
+    if (rawEnvHomepage.length > 0) {
+        const validEnvHomepage = readValidHomepageUrl(rawEnvHomepage);
+        if (!validEnvHomepage) {
+            throw new Error(
+                `Invalid MJ_DESKTOP_HOMEPAGE="${rawEnvHomepage}": must be a valid http:// or https:// URL without credentials or whitespace.`
+            );
+        }
+        return validEnvHomepage;
+    }
+
+    if (!loadedBrand) {
+        return sourcePkg?.homepage || 'https://memberjunction.org';
+    }
+
+    const safeLinks = safeBrandRuntime?.links ?? {};
+    const rawLinks = loadedBrand?.payload?.links ?? {};
+    const linkCandidates = [
+        safeLinks.homepageUrl,
+        rawLinks.homepageUrl,
+        safeLinks.supportUrl,
+        rawLinks.supportUrl,
+        safeLinks.docsUrl,
+        rawLinks.docsUrl,
+    ];
+    for (const candidate of linkCandidates) {
+        const valid = readValidHomepageUrl(candidate);
+        if (valid) {
+            return valid;
+        }
+    }
+
+    const associatedDomains = [
+        ...(Array.isArray(safeBrandRuntime?.identity?.associatedDomains)
+            ? safeBrandRuntime.identity.associatedDomains
+            : []),
+        ...(Array.isArray(loadedBrand?.payload?.identity?.associatedDomains)
+            ? loadedBrand.payload.identity.associatedDomains
+            : []),
+    ];
+    for (const domain of associatedDomains) {
+        const domainUrl = homepageUrlFromAssociatedDomain(domain);
+        if (domainUrl) {
+            return domainUrl;
+        }
+    }
+
+    const explorerOrigin = nonLoopbackHttpsOrigin(safeBrandRuntime?.api?.explorerUrl);
+    if (explorerOrigin) {
+        return explorerOrigin;
+    }
+
+    const slug = safeBrandRuntime?.slug || 'branded-desktop';
+    throw new Error(
+        `Cannot stage branded desktop package "${slug}" without a resolvable homepage URL. ` +
+            `Set links.homepageUrl, links.supportUrl, links.docsUrl, identity.associatedDomains, ` +
+            `api.explorerUrl, or MJ_DESKTOP_HOMEPAGE so electron-builder does not fall back to ` +
+            `packages/DesktopApp/package.json's MemberJunction homepage.`
+    );
+}
+
 export function PrepareDesktopPackageStage(options = {}) {
     const root = options.pkgRoot ?? pkgRoot;
     const outDir = options.stageDir ?? stageDir;
@@ -205,6 +349,15 @@ export function PrepareDesktopPackageStage(options = {}) {
     }
 
     const sourcePkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    const loadedBrand = LoadDesktopBrandConfig(env, options.brandConfigPath);
+    const safeBrandRuntime = BuildSafeDesktopBrandRuntimeConfig(loadedBrand, {}, env);
+    const resolvedHomepage = ResolveDesktopPackageHomepage({
+        loadedBrand,
+        safeBrandRuntime,
+        env,
+        sourcePkg,
+    });
+
     rmSync(outDir, { recursive: true, force: true });
     mkdirSync(join(outDir, 'dist', 'main'), { recursive: true });
     mkdirSync(join(outDir, 'dist', 'preload'), { recursive: true });
@@ -255,8 +408,6 @@ export function PrepareDesktopPackageStage(options = {}) {
     }
 
     // 2b. Overlay stamped brand runtime fallback (`brand-config.json`), OpenApps manifest, and tray icons
-    const loadedBrand = LoadDesktopBrandConfig(env, options.brandConfigPath);
-    const safeBrandRuntime = BuildSafeDesktopBrandRuntimeConfig(loadedBrand);
     mkdirSync(join(outDir, 'assets'), { recursive: true });
     writeFileSync(
         join(outDir, 'assets', 'brand-config.json'),
@@ -340,14 +491,20 @@ export function PrepareDesktopPackageStage(options = {}) {
     CopyRuntimePackageTree('electron-updater', root, join(outDir, 'node_modules'), visited);
 
     // 5. Write minimal runtime package.json for electron-builder
+    const brandDesktop = loadedBrand?.payload?.identity?.desktop ?? {};
     const runtimePkg = {
         name:
             env.MJ_DESKTOP_PACKAGE_NAME?.trim() ||
             (loadedBrand ? safeBrandRuntime.slug : 'memberjunction-desktop'),
         version: env.MJ_DESKTOP_VERSION?.trim() || sourcePkg.version,
-        description: sourcePkg.description,
-        homepage: env.MJ_DESKTOP_HOMEPAGE?.trim() || sourcePkg.homepage || 'https://memberjunction.org',
-        author: env.MJ_DESKTOP_AUTHOR?.trim() || 'MemberJunction',
+        description:
+            env.MJ_DESKTOP_DESCRIPTION?.trim() ||
+            (loadedBrand ? `${safeBrandRuntime.productName} Desktop Application` : sourcePkg.description),
+        homepage: resolvedHomepage,
+        author:
+            env.MJ_DESKTOP_AUTHOR?.trim() ||
+            brandDesktop.maintainer?.trim() ||
+            (loadedBrand ? safeBrandRuntime.displayName : 'MemberJunction'),
         license: sourcePkg.license || 'BUSL-1.1',
         type: 'module',
         main: 'dist/main/electron-main.js',

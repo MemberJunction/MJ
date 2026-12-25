@@ -20,7 +20,26 @@ import type {
   DesktopPreloadBridgeApi,
   DesktopPreloadCompanionBridge,
   DesktopPreloadMediaBridge,
+  DesktopPreloadNotetakerBridge,
 } from '../../src/preload/desktop-preload-bridge';
+
+/** Renderer-side view of a persisted or session-anchored Notetaker scratchpad note. */
+export interface DesktopScratchpadAnchorView {
+  readonly AnchorId: string;
+  readonly NoteLine: string;
+  readonly RecordingOffsetMs: number;
+  readonly AnchoredAtIso: string;
+}
+
+/** Renderer-side snapshot of the Desktop Notetaker & Floating Scratchpad HUD state. */
+export interface DesktopNotetakerHudViewState {
+  readonly Status: 'idle' | 'recording' | 'paused' | 'stopping';
+  readonly SessionId: string | null;
+  readonly Title: string | null;
+  readonly ScratchpadHudVisible: boolean;
+  readonly AnchorCount: number;
+  readonly Anchors: readonly DesktopScratchpadAnchorView[];
+}
 
 /** Renderer-side view of an active display-media picker request pushed from Electron main. */
 export interface DesktopDisplayPickerRequest {
@@ -45,7 +64,7 @@ const INITIAL_MINIBAR_STATE: RealtimeMiniBarState = {
   ScreenShareEnabled: false,
   AudioLevel: 0,
   DesktopControlActive: false,
-  DesktopControlAvailable: true,
+  DesktopControlAvailable: false,
 };
 
 const INITIAL_SUMMARY_STATE: DesktopCompanionSummaryState = {
@@ -54,6 +73,15 @@ const INITIAL_SUMMARY_STATE: DesktopCompanionSummaryState = {
   RecentThreads: [],
   RecentNotifications: [],
   UnreadNotificationCount: 0,
+};
+
+const INITIAL_NOTETAKER_STATE: DesktopNotetakerHudViewState = {
+  Status: 'idle',
+  SessionId: null,
+  Title: null,
+  ScratchpadHudVisible: false,
+  AnchorCount: 0,
+  Anchors: [],
 };
 
 /**
@@ -68,6 +96,7 @@ export class DesktopCompanionBridgeService implements OnDestroy {
   private readonly miniBarStateSubject = new BehaviorSubject<RealtimeMiniBarState>(INITIAL_MINIBAR_STATE);
   private readonly miniBarActionSubject = new Subject<RealtimeMiniBarActionType>();
   private readonly summarySubject = new BehaviorSubject<DesktopCompanionSummaryState>(INITIAL_SUMMARY_STATE);
+  private readonly notetakerStateSubject = new BehaviorSubject<DesktopNotetakerHudViewState>(INITIAL_NOTETAKER_STATE);
   private readonly quickSummonSubject = new Subject<{ readonly VoiceSessionActive: boolean }>();
   private readonly unsubscribers: Array<() => void> = [];
   private listenersWired = false;
@@ -95,6 +124,11 @@ export class DesktopCompanionBridgeService implements OnDestroy {
   public get QuickSummon$() {
     this.ensureListenersWired();
     return this.quickSummonSubject.asObservable();
+  }
+
+  public get NotetakerState$() {
+    this.ensureListenersWired();
+    return this.notetakerStateSubject.asObservable();
   }
 
   public get CurrentMiniBarState(): RealtimeMiniBarState {
@@ -305,6 +339,29 @@ export class DesktopCompanionBridgeService implements OnDestroy {
     await bridge.Shell.UnpinDesktopWidget(placementId);
   }
 
+  public async RefreshNotetakerState(): Promise<DesktopNotetakerHudViewState> {
+    this.ensureListenersWired();
+    const notetaker = this.getNotetakerBridge();
+    if (!notetaker) {
+      return this.notetakerStateSubject.value;
+    }
+    const raw = await notetaker.GetState();
+    const parsed = parseNotetakerHudState(raw);
+    this.notetakerStateSubject.next(parsed);
+    return parsed;
+  }
+
+  public async AddNotetakerScratchpadAnchor(noteLine: string): Promise<DesktopScratchpadAnchorView | null> {
+    const notetaker = this.getNotetakerBridge();
+    if (!notetaker) {
+      return null;
+    }
+    const raw = await notetaker.AddScratchpadAnchor(noteLine);
+    const parsed = parseScratchpadAnchor(raw);
+    await this.RefreshNotetakerState();
+    return parsed;
+  }
+
   public async QuitApp(): Promise<void> {
     const companion = this.getCompanionBridge();
     if (companion) {
@@ -322,6 +379,7 @@ export class DesktopCompanionBridgeService implements OnDestroy {
     this.miniBarStateSubject.complete();
     this.miniBarActionSubject.complete();
     this.summarySubject.complete();
+    this.notetakerStateSubject.complete();
     this.quickSummonSubject.complete();
   }
 
@@ -331,7 +389,8 @@ export class DesktopCompanionBridgeService implements OnDestroy {
     }
     const media = this.getMediaBridge();
     const companion = this.getCompanionBridge();
-    if (!media && !companion) {
+    const notetaker = this.getNotetakerBridge();
+    if (!media && !companion && !notetaker) {
       return;
     }
     this.listenersWired = true;
@@ -376,6 +435,13 @@ export class DesktopCompanionBridgeService implements OnDestroy {
         })
       );
     }
+    if (notetaker) {
+      this.unsubscribers.push(
+        notetaker.OnStateChanged((payload) => {
+          this.notetakerStateSubject.next(parseNotetakerHudState(payload));
+        })
+      );
+    }
   }
 
   private getFullBridge(): DesktopPreloadBridgeApi | null {
@@ -403,6 +469,15 @@ export class DesktopCompanionBridgeService implements OnDestroy {
     const companion = bridge ? Reflect.get(bridge, 'Companion') : null;
     if (typeof companion === 'object' && companion !== null && typeof Reflect.get(companion, 'GetState') === 'function') {
       return companion as DesktopPreloadCompanionBridge;
+    }
+    return null;
+  }
+
+  private getNotetakerBridge(): DesktopPreloadNotetakerBridge | null {
+    const bridge = this.getFullBridge();
+    const notetaker = bridge ? Reflect.get(bridge, 'Notetaker') : null;
+    if (typeof notetaker === 'object' && notetaker !== null && typeof Reflect.get(notetaker, 'GetState') === 'function') {
+      return notetaker as DesktopPreloadNotetakerBridge;
     }
     return null;
   }
@@ -495,7 +570,7 @@ function parseMiniBarState(raw: JsonObject): RealtimeMiniBarState {
     ...(typeof activeSpeaker === 'string' ? { ActiveSpeakerName: activeSpeaker } : {}),
     AudioLevel: typeof audioLevel === 'number' && Number.isFinite(audioLevel) ? audioLevel : 0,
     DesktopControlActive: Reflect.get(raw, 'DesktopControlActive') === true,
-    DesktopControlAvailable: Reflect.get(raw, 'DesktopControlAvailable') !== false,
+    DesktopControlAvailable: Reflect.get(raw, 'DesktopControlAvailable') === true,
     ...(typeof startedAt === 'number' && Number.isFinite(startedAt) ? { StartedAtEpochMs: startedAt } : {}),
   };
 }
@@ -519,6 +594,7 @@ function parseCompanionSummary(raw: JsonObject): DesktopCompanionSummaryState {
   const selectedAgentId = Reflect.get(raw, 'SelectedAgentId');
   const selectedAgentName = Reflect.get(raw, 'SelectedAgentName');
   const unread = Reflect.get(raw, 'UnreadNotificationCount');
+  const inboxAvailable = Reflect.get(raw, 'InboxAvailable');
   return {
     ConnectionStatus: connectionStatus,
     ...(theme ? { Theme: theme } : {}),
@@ -532,6 +608,7 @@ function parseCompanionSummary(raw: JsonObject): DesktopCompanionSummaryState {
     RecentThreads: parseRecentItems(Reflect.get(raw, 'RecentThreads')),
     RecentNotifications: parseRecentItems(Reflect.get(raw, 'RecentNotifications')),
     UnreadNotificationCount: typeof unread === 'number' && Number.isFinite(unread) ? unread : 0,
+    ...(typeof inboxAvailable === 'boolean' ? { InboxAvailable: inboxAvailable } : {}),
   };
 }
 
@@ -617,4 +694,52 @@ function isValidMiniBarAction(action: string): action is RealtimeMiniBarActionTy
     action === 'expand-main' ||
     action === 'hang-up'
   );
+}
+
+function parseScratchpadAnchor(
+  raw: object | string | number | boolean | null | undefined
+): DesktopScratchpadAnchorView | null {
+  if (!isPlainRecord(raw)) {
+    return null;
+  }
+  const anchorId = Reflect.get(raw, 'AnchorId');
+  const noteLine = Reflect.get(raw, 'NoteLine');
+  const offsetMs = Reflect.get(raw, 'RecordingOffsetMs');
+  const anchoredAtIso = Reflect.get(raw, 'AnchoredAtIso');
+  if (typeof anchorId !== 'string' || typeof noteLine !== 'string' || typeof anchoredAtIso !== 'string') {
+    return null;
+  }
+  return {
+    AnchorId: anchorId,
+    NoteLine: noteLine,
+    RecordingOffsetMs: typeof offsetMs === 'number' && Number.isFinite(offsetMs) ? offsetMs : 0,
+    AnchoredAtIso: anchoredAtIso,
+  };
+}
+
+function parseNotetakerHudState(raw: JsonObject): DesktopNotetakerHudViewState {
+  const statusRaw = Reflect.get(raw, 'Status');
+  const status: DesktopNotetakerHudViewState['Status'] =
+    statusRaw === 'recording' || statusRaw === 'paused' || statusRaw === 'stopping' ? statusRaw : 'idle';
+  const sessionId = Reflect.get(raw, 'SessionId');
+  const title = Reflect.get(raw, 'Title');
+  const anchorCount = Reflect.get(raw, 'AnchorCount');
+  const rawAnchors = Reflect.get(raw, 'Anchors');
+  const anchors: DesktopScratchpadAnchorView[] = [];
+  if (Array.isArray(rawAnchors)) {
+    for (const item of rawAnchors) {
+      const parsed = parseScratchpadAnchor(item);
+      if (parsed) {
+        anchors.push(parsed);
+      }
+    }
+  }
+  return {
+    Status: status,
+    SessionId: typeof sessionId === 'string' ? sessionId : null,
+    Title: typeof title === 'string' ? title : null,
+    ScratchpadHudVisible: Reflect.get(raw, 'ScratchpadHudVisible') === true,
+    AnchorCount: typeof anchorCount === 'number' && Number.isFinite(anchorCount) ? anchorCount : anchors.length,
+    Anchors: anchors,
+  };
 }
