@@ -1984,6 +1984,326 @@ qo._run_milp_presolve_disabled(
         assert np.allclose(eq_body["solution"], [0.0, 5.0, 1.0, 499999999.0], atol=1e-6), eq_body
         assert eq_body["mip_gap"] is not None and eq_body["mip_gap"] <= 1e-9
 
+    def test_cycle18_f1_infeasible_big_m_fixed_charge_milps_return_infeasible(
+        self, monkeypatch
+    ) -> None:
+        """Cycle 18 F-1: provably infeasible big-M fixed-charge MILPs must return 'infeasible'."""
+        import time
+        from types import SimpleNamespace
+        from app import quant_optimize as qo
+
+        # (a) Minimal fixed-charge infeasible repro for M in {1e6, 1e7, 1e8}:
+        # x >= 1 forces y = 1, so 5*x + 32*y >= 37 > 32 -> infeasible.
+        for big_m in (1e6, 1e7, 1e8):
+            res_inf = client.post(
+                "/quant/optimize",
+                json={
+                    "sense": "minimize",
+                    "objective": [1.0, 248.0],
+                    "bounds": [[0.0, 2000.0], [0.0, 1.0]],
+                    "integrality": ["continuous", "binary"],
+                    "A_ub": [[1.0, -big_m], [-1.0, 0.0], [5.0, 32.0]],
+                    "b_ub": [0.0, -1.0, 32.0],
+                },
+            )
+            assert res_inf.status_code == 200, res_inf.text
+            body_inf = res_inf.json()
+            assert body_inf["status"] == "infeasible", f"M={big_m}: {body_inf}"
+            assert body_inf["feasible"] is False
+            assert body_inf["solution"] is None
+
+        # (b) Feasible sibling (b_ub=[0, -1, 37]) must still return 'optimal' at [1, 1].
+        for big_m in (1e6, 1e7, 1e8):
+            res_feas = client.post(
+                "/quant/optimize",
+                json={
+                    "sense": "minimize",
+                    "objective": [1.0, 248.0],
+                    "bounds": [[0.0, 2000.0], [0.0, 1.0]],
+                    "integrality": ["continuous", "binary"],
+                    "A_ub": [[1.0, -big_m], [-1.0, 0.0], [5.0, 32.0]],
+                    "b_ub": [0.0, -1.0, 37.0],
+                },
+            )
+            assert res_feas.status_code == 200, res_feas.text
+            body_feas = res_feas.json()
+            assert body_feas["status"] == "optimal", f"M={big_m}: {body_feas}"
+            assert body_feas["feasible"] is True
+            assert np.allclose(body_feas["solution"], [1.0, 1.0], atol=1e-6), body_feas
+            assert abs(body_feas["objective_value"] - 249.0) < 1e-6, body_feas
+            assert body_feas["mip_gap"] is not None and body_feas["mip_gap"] <= 1e-9
+
+        # (c) Three-variable fixed-charge infeasible MILP requiring multi-level branching:
+        # internal branch node splits into leaves that are all proven infeasible.
+        for big_m in (1e6, 1e7, 1e8):
+            res_3v = client.post(
+                "/quant/optimize",
+                json={
+                    "sense": "minimize",
+                    "objective": [6.0, -2.0, 9.0, 50.0, 482.0, 44.0],
+                    "bounds": [
+                        [0.0, 10.0],
+                        [0.0, 30.0],
+                        [0.0, 30.0],
+                        [0.0, 1.0],
+                        [0.0, 1.0],
+                        [0.0, 1.0],
+                    ],
+                    "integrality": [
+                        "continuous",
+                        "continuous",
+                        "continuous",
+                        "binary",
+                        "binary",
+                        "binary",
+                    ],
+                    "A_ub": [
+                        [1.0, 0.0, 0.0, -big_m, 0.0, 0.0],
+                        [0.0, 1.0, 0.0, 0.0, -big_m, 0.0],
+                        [0.0, 0.0, 1.0, 0.0, 0.0, -big_m],
+                        [-1.0, -1.0, -1.0, 0.0, 0.0, 0.0],
+                        [5.0, 5.0, 4.0, 42.0, 17.0, 41.0],
+                    ],
+                    "b_ub": [0.0, 0.0, 0.0, -7.0, 51.0],
+                },
+            )
+            assert res_3v.status_code == 200, res_3v.text
+            body_3v = res_3v.json()
+            assert body_3v["status"] == "infeasible", f"M={big_m}: {body_3v}"
+            assert body_3v["feasible"] is False
+            assert body_3v["solution"] is None
+
+        # (d) Seeded mixed feasible/infeasible big-M fixed-charge sweep across M in {1e6, 1e7, 1e8}.
+        from scipy.optimize import linprog
+
+        rng = np.random.default_rng(18018)
+        for big_m in (1e6, 1e7, 1e8):
+            for _ in range(20):
+                n_bin = int(rng.integers(1, 4))
+                c_vec = (
+                    rng.integers(-4, 12, size=n_bin).astype(float).tolist()
+                    + rng.integers(15, 450, size=n_bin).astype(float).tolist()
+                )
+                cont_ubs = rng.integers(8, 35, size=n_bin).astype(float).tolist()
+                bounds = [[0.0, u] for u in cont_ubs] + [[0.0, 1.0] for _ in range(n_bin)]
+                integ_kinds = ["continuous"] * n_bin + ["binary"] * n_bin
+                a_rows = []
+                b_vals = []
+                for idx in range(n_bin):
+                    row = [0.0] * (2 * n_bin)
+                    row[idx] = 1.0
+                    row[n_bin + idx] = -big_m
+                    a_rows.append(row)
+                    b_vals.append(0.0)
+                demand = float(rng.integers(1, 10))
+                a_rows.append([-1.0] * n_bin + [0.0] * n_bin)
+                b_vals.append(-demand)
+                w_x = rng.integers(3, 8, size=n_bin).astype(float).tolist()
+                w_y = rng.integers(15, 50, size=n_bin).astype(float).tolist()
+                budget = float(rng.integers(18, 60))
+                a_rows.append(w_x + w_y)
+                b_vals.append(budget)
+
+                true_best = np.inf
+                for mask in range(1 << n_bin):
+                    bf_bounds = [(0.0, u) for u in cont_ubs] + [
+                        (float((mask >> j) & 1), float((mask >> j) & 1)) for j in range(n_bin)
+                    ]
+                    lp_r = linprog(
+                        c_vec,
+                        A_ub=a_rows,
+                        b_ub=b_vals,
+                        bounds=bf_bounds,
+                        method="highs",
+                        options={"presolve": False},
+                    )
+                    if lp_r.status == 0 and lp_r.x is not None:
+                        val = float(np.asarray(c_vec) @ np.asarray(lp_r.x))
+                        if val < true_best:
+                            true_best = val
+                expected_status = "infeasible" if not np.isfinite(true_best) else "optimal"
+
+                resp = client.post(
+                    "/quant/optimize",
+                    json={
+                        "sense": "minimize",
+                        "objective": c_vec,
+                        "bounds": bounds,
+                        "integrality": integ_kinds,
+                        "A_ub": a_rows,
+                        "b_ub": b_vals,
+                    },
+                )
+                assert resp.status_code == 200, resp.text
+                body = resp.json()
+                assert body["status"] == expected_status, (
+                    f"M={big_m}, expected={expected_status}, got={body}"
+                )
+                if expected_status == "optimal":
+                    assert body["feasible"] is True
+                    assert abs(body["objective_value"] - true_best) <= 1e-5 * max(
+                        1.0, abs(true_best)
+                    )
+                else:
+                    assert body["feasible"] is False
+
+        # (e) Unit coverage for _branch_split_values edge cases (interior, out-of-bounds, fixed).
+        assert qo._branch_split_values(1e-6, 0.0, 1.0) == (0.0, 1.0)
+        assert qo._branch_split_values(-1e-7, 0.0, 1.0) == (0.0, 1.0)
+        assert qo._branch_split_values(1.0 + 1e-7, 0.0, 1.0) == (0.0, 1.0)
+        assert qo._branch_split_values(1e-6, 0.0, 0.0) is None
+        assert qo._branch_split_values(1e-6, 1.0, 1.0) is None
+        assert qo._branch_split_values(0.5, 0.2, 0.8) is None
+        assert qo._branch_split_values(0.7, 0.5, 1.5) == (0.0, 1.0)
+        assert qo._branch_split_values(1.0, 0.0, 2.0) is None
+
+        # (f) _crosscheck_presolve_disabled: when presolve=True returns a tolerance-violating
+        # fractional iterate and presolve=False proves status=2 on original bounds, return
+        # 'infeasible'; if presolve=True had a verified feasible witness, still return 'error'.
+        c_xc = np.array([1.0, 248.0], dtype=np.float64)
+        integ_xc = np.array([0, 1], dtype=np.int64)
+        orig_lb_xc = np.array([0.0, 0.0], dtype=np.float64)
+        orig_ub_xc = np.array([2000.0, 1.0], dtype=np.float64)
+        prop_lb_xc = np.array([1.0, 0.0], dtype=np.float64)
+        prop_ub_xc = np.array([6.4, 0.0], dtype=np.float64)
+        a_xc = np.array([[1.0, -1e6], [-1.0, 0.0], [5.0, 32.0]], dtype=np.float64)
+        b_xc = np.array([0.0, -1.0, 32.0], dtype=np.float64)
+        fake_frac_pre = SimpleNamespace(
+            status=0,
+            success=True,
+            x=np.array([1.0, 1e-6], dtype=np.float64),
+            fun=1.000248,
+            mip_dual_bound=1.000248,
+            mip_gap=0.0,
+            message="fractional big-M artifact",
+        )
+        fake_inf_nopre = SimpleNamespace(
+            status=2,
+            success=False,
+            x=None,
+            fun=None,
+            mip_dual_bound=None,
+            mip_gap=None,
+            message="infeasible",
+        )
+        seen_bounds: list[tuple[np.ndarray, np.ndarray]] = []
+
+        def fake_nopre_inf(*args, **kwargs):
+            bnd = kwargs["bounds"]
+            seen_bounds.append((np.asarray(bnd.lb).copy(), np.asarray(bnd.ub).copy()))
+            return fake_inf_nopre
+
+        with monkeypatch.context() as mp:
+            mp.setattr(qo, "milp", fake_nopre_inf)
+            xc_st, xc_r, _ = qo._crosscheck_presolve_disabled(
+                fake_frac_pre,
+                c_xc,
+                integ_xc,
+                prop_lb_xc,
+                prop_ub_xc,
+                a_xc,
+                b_xc,
+                None,
+                None,
+                0.0,
+                time.monotonic() + 5.0,
+                "pre",
+                orig_lb=orig_lb_xc,
+                orig_ub=orig_ub_xc,
+            )
+            assert xc_st == "infeasible"
+            assert xc_r is None
+            assert len(seen_bounds) == 2
+            assert np.array_equal(seen_bounds[1][0], orig_lb_xc)
+            assert np.array_equal(seen_bounds[1][1], orig_ub_xc)
+
+            # With a genuinely feasible witness (b_ub=[0, -1, 37], x=[1, 1]), a contradicting
+            # status=2 from presolve=False MUST still return 'error', never 'infeasible'.
+            fake_valid_pre = SimpleNamespace(
+                status=0,
+                success=True,
+                x=np.array([1.0, 1.0], dtype=np.float64),
+                fun=249.0,
+                mip_dual_bound=249.0,
+                mip_gap=0.0,
+                message="valid feasible witness",
+            )
+            xc_err_st, _, _ = qo._crosscheck_presolve_disabled(
+                fake_valid_pre,
+                c_xc,
+                integ_xc,
+                orig_lb_xc,
+                orig_ub_xc,
+                a_xc,
+                np.array([0.0, -1.0, 37.0], dtype=np.float64),
+                None,
+                None,
+                0.0,
+                time.monotonic() + 5.0,
+                "pre",
+                orig_lb=orig_lb_xc,
+                orig_ub=orig_ub_xc,
+            )
+            assert xc_err_st == "error"
+
+        # (g) Unresolved non-infeasible leaf in _resolve_milp_solution MUST return 'error',
+        # never falsely claim 'infeasible'.
+        c_unres = np.array([1.0, 10.0, 10.0], dtype=np.float64)
+        integ_unres = np.array([0, 1, 1], dtype=np.int64)
+        lb_unres = np.array([0.0, 0.0, 0.0], dtype=np.float64)
+        ub_unres = np.array([10.0, 1.0, 1.0], dtype=np.float64)
+        a_unres = np.array([[1.0, -1e6, 0.0], [-1.0, 0.0, 0.0]], dtype=np.float64)
+        b_unres = np.array([0.0, -1.0], dtype=np.float64)
+        root_unres = SimpleNamespace(
+            status=0,
+            success=True,
+            x=np.array([1.0, 1e-6, 0.0], dtype=np.float64),
+            fun=1.0,
+            mip_dual_bound=1.0,
+            mip_gap=0.0,
+            message="root",
+        )
+
+        def fake_unres_milp(*args, **kwargs):
+            bnd = kwargs["bounds"]
+            c_lb = np.asarray(bnd.lb, dtype=np.float64)
+            if c_lb[1] >= 1.0:
+                return SimpleNamespace(
+                    status=2, success=False, x=None, fun=None, mip_dual_bound=None, mip_gap=None, message="inf"
+                )
+            # Integral y1=0, y2=0 (unfixed y2 in [0,1]) with infeasible continuous x=1.0:
+            # cannot branch (no fractional int) and cannot declare infeasible (y2=1 unexamined).
+            return SimpleNamespace(
+                status=0,
+                success=True,
+                x=np.array([1.0, 0.0, 0.0], dtype=np.float64),
+                fun=1.0,
+                mip_dual_bound=1.0,
+                mip_gap=0.0,
+                message="integral infeasible leaf",
+            )
+
+        with monkeypatch.context() as mp:
+            mp.setattr(qo, "milp", fake_unres_milp)
+            u_st, u_sol, _, _ = qo._resolve_milp_solution(
+                "optimal",
+                root_unres,
+                np.asarray(root_unres.x, dtype=np.float64),
+                c_unres,
+                integ_unres,
+                lb_unres,
+                ub_unres,
+                a_unres,
+                b_unres,
+                None,
+                None,
+                0.0,
+                time.monotonic() + 5.0,
+                "root",
+            )
+            assert u_st == "error"
+            assert u_sol is None
+
 
 class TestQuantSobol:
     def test_sobol_is_deterministic_for_seed_and_reports_discrepancy(self) -> None:

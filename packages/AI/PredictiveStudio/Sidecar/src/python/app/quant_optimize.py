@@ -882,6 +882,8 @@ def _crosscheck_presolve_disabled(
     mip_rel_gap: float,
     deadline: float,
     message: str,
+    orig_lb: Optional[np.ndarray] = None,
+    orig_ub: Optional[np.ndarray] = None,
 ) -> Tuple[OptimizeStatus, Optional[object], str]:
     """Cross-check a presolved optimal MILP result with ``presolve=False``.
 
@@ -900,6 +902,10 @@ def _crosscheck_presolve_disabled(
             res,
             "Time limit reached before cross-checking MILP with presolve disabled.",
         )
+
+    check_lb = orig_lb if orig_lb is not None else lb
+    check_ub = orig_ub if orig_ub is not None else ub
+    has_distinct_orig = not (np.array_equal(check_lb, lb) and np.array_equal(check_ub, ub))
 
     nopre_res = _run_milp_presolve_disabled(
         c=c,
@@ -920,6 +926,72 @@ def _crosscheck_presolve_disabled(
             res,
             "Cross-check with presolve disabled hit time limit before confirming optimality.",
         )
+    if nopre_code == 2:
+        # Check whether presolve=True actually produced a verified integer-feasible witness.
+        # If it only passed via HiGHS integrality tolerance on a big-M row, confirm infeasibility
+        # with presolve=False on the un-propagated bounds instead of returning 'error'.
+        res_x = getattr(res, "x", None)
+        pre_ok = False
+        if res_x is not None:
+            pre_arr = np.asarray(res_x, dtype=np.float64)
+            if np.all(np.isfinite(pre_arr)):
+                pre_rounded = _round_integer_vars(pre_arr, integ)
+                pre_ok, _ = _check_solution_feasibility(
+                    pre_rounded, check_lb, check_ub, a_ub, b_ub, a_eq, b_eq
+                )
+        if not pre_ok:
+            if not has_distinct_orig:
+                return (
+                    "infeasible",
+                    None,
+                    "Problem is infeasible (confirmed with presolve disabled).",
+                )
+            rem_orig = _remaining_time(deadline)
+            if rem_orig is None:
+                return (
+                    "iteration_limit",
+                    res,
+                    "Time limit reached before confirming MILP infeasibility with presolve disabled.",
+                )
+            orig_nopre_res = _run_milp_presolve_disabled(
+                c=c,
+                integ=integ,
+                lb=check_lb,
+                ub=check_ub,
+                a_ub=a_ub,
+                b_ub=b_ub,
+                a_eq=a_eq,
+                b_eq=b_eq,
+                timeout=rem_orig,
+                mip_rel_gap=mip_rel_gap,
+            )
+            orig_nopre_code = int(orig_nopre_res.status)
+            if orig_nopre_code == 1:
+                return (
+                    "iteration_limit",
+                    res,
+                    "Cross-check with presolve disabled hit time limit before confirming infeasibility.",
+                )
+            if orig_nopre_code == 2:
+                return (
+                    "infeasible",
+                    None,
+                    "Problem is infeasible (confirmed with presolve disabled).",
+                )
+            if bool(orig_nopre_res.success) or orig_nopre_code == 0:
+                nopre_res = orig_nopre_res
+                nopre_code = orig_nopre_code
+            else:
+                return (
+                    "error",
+                    None,
+                    (
+                        "Presolved and non-presolved MILP solves disagreed under large coefficient "
+                        f"ratios (presolve=False status={orig_nopre_code}: "
+                        f"{getattr(orig_nopre_res, 'message', '')})."
+                    ),
+                )
+
     if not (bool(nopre_res.success) or nopre_code == 0):
         return (
             "error",
@@ -950,7 +1022,7 @@ def _crosscheck_presolve_disabled(
         if np.all(np.isfinite(nopre_arr)):
             nopre_rounded = _round_integer_vars(nopre_arr, integ)
             nopre_ok, _ = _check_solution_feasibility(
-                nopre_rounded, lb, ub, a_ub, b_ub, a_eq, b_eq
+                nopre_rounded, check_lb, check_ub, a_ub, b_ub, a_eq, b_eq
             )
             if not nopre_ok:
                 # Route the fractional non-presolved iterate through verified branching.
@@ -966,7 +1038,7 @@ def _crosscheck_presolve_disabled(
             if pre_arr is not None and np.all(np.isfinite(pre_arr)):
                 pre_rounded = _round_integer_vars(pre_arr, integ)
                 pre_ok, _ = _check_solution_feasibility(
-                    pre_rounded, lb, ub, a_ub, b_ub, a_eq, b_eq
+                    pre_rounded, check_lb, check_ub, a_ub, b_ub, a_eq, b_eq
                 )
                 if pre_ok and float(c @ nopre_rounded) < float(c @ pre_rounded):
                     return (
@@ -1374,7 +1446,20 @@ def _solve_milp_with_disambiguation(
 
     if mapped_status == "optimal" and _has_large_coeff_ratio_risk(a_ub, a_eq, b_ub, b_eq):
         xc_status, xc_res, xc_msg = _crosscheck_presolve_disabled(
-            res, c, integ, eff_lb, eff_ub, a_ub, b_ub, a_eq, b_eq, mip_rel_gap, deadline, message
+            res,
+            c,
+            integ,
+            eff_lb,
+            eff_ub,
+            a_ub,
+            b_ub,
+            a_eq,
+            b_eq,
+            mip_rel_gap,
+            deadline,
+            message,
+            orig_lb=lb,
+            orig_ub=ub,
         )
         return _reconcile_with_lp_relaxation(
             xc_status, xc_res, lp_status, lp_res, c, integ, lb, ub, a_ub, b_ub, a_eq, b_eq, xc_msg
@@ -1582,6 +1667,33 @@ def _try_refit_fixed_integers(
     return refit_sol if ok_after else None
 
 
+def _branch_split_values(raw_val: float, lo: float, hi: float) -> Optional[Tuple[float, float]]:
+    """Return consecutive integers ``(split_floor, split_ceil)`` strictly partitioning ``[lo, hi]``.
+
+    Returns ``None`` when ``raw_val`` is already integral or no valid integer split exists
+    within ``[lo, hi]``.
+    """
+    floor_val = float(math.floor(raw_val))
+    ceil_val = floor_val + 1.0
+    if not (raw_val > floor_val and raw_val < ceil_val):
+        return None
+    if raw_val < lo and math.isfinite(lo):
+        lo_int = float(math.ceil(lo))
+        floor_val = lo_int
+        ceil_val = lo_int + 1.0
+    elif raw_val > hi and math.isfinite(hi):
+        hi_int = float(math.floor(hi))
+        floor_val = hi_int - 1.0
+        ceil_val = hi_int
+    if ceil_val <= floor_val:
+        return None
+    left_valid = floor_val >= lo and floor_val < hi
+    right_valid = ceil_val > lo and ceil_val <= hi
+    if not (left_valid or right_valid):
+        return None
+    return floor_val, ceil_val
+
+
 def _select_branch_variable(
     raw_sol: np.ndarray,
     rounded_sol: np.ndarray,
@@ -1598,14 +1710,7 @@ def _select_branch_variable(
     for i in range(raw_sol.shape[0]):
         if integ[i] <= 0:
             continue
-        raw_val = float(raw_sol[i])
-        floor_val = float(math.floor(raw_val))
-        ceil_val = floor_val + 1.0
-        if not (raw_val > floor_val and raw_val < ceil_val):
-            continue
-        left_valid = floor_val >= float(cur_lb[i]) and floor_val < float(cur_ub[i])
-        right_valid = ceil_val > float(cur_lb[i]) and ceil_val <= float(cur_ub[i])
-        if left_valid or right_valid:
+        if _branch_split_values(float(raw_sol[i]), float(cur_lb[i]), float(cur_ub[i])) is not None:
             candidates.append(i)
 
     if not candidates:
@@ -1665,16 +1770,20 @@ def _push_branch_children(
     cur_ub: np.ndarray,
     child_bound: float,
 ) -> int:
-    floor_val = float(math.floor(raw_val))
-    ceil_val = floor_val + 1.0
+    lo = float(cur_lb[branch_idx])
+    hi = float(cur_ub[branch_idx])
+    split = _branch_split_values(raw_val, lo, hi)
+    if split is None:
+        return 0
+    floor_val, ceil_val = split
     pushed = 0
-    if floor_val >= float(cur_lb[branch_idx]) and floor_val < float(cur_ub[branch_idx]):
+    if floor_val >= lo and floor_val < hi:
         left_ub = cur_ub.copy()
         left_ub[branch_idx] = floor_val
         seq_counter[0] += 1
         heapq.heappush(heap, (child_bound, seq_counter[0], cur_lb.copy(), left_ub))
         pushed += 1
-    if ceil_val > float(cur_lb[branch_idx]) and ceil_val <= float(cur_ub[branch_idx]):
+    if ceil_val > lo and ceil_val <= hi:
         right_lb = cur_lb.copy()
         right_lb[branch_idx] = ceil_val
         seq_counter[0] += 1
@@ -1800,8 +1909,12 @@ def _resolve_milp_solution(
                 best_sol = refit_seed
                 best_obj = refit_obj
 
-    prop_lb, prop_ub = _propagate_bounds(lb, ub, integ, a_ub, b_ub, a_eq, b_eq)
-    branch_idx = _select_branch_variable(raw_sol, rounded, integ, prop_lb, prop_ub, a_ub, b_ub, a_eq, b_eq)
+    # Select and branch on the exact un-propagated bounds (lb, ub) so bound propagation
+    # never hides a fractional big-M variable (e.g., when propagation fixes y to a singleton)
+    # and the branch-and-bound tree always forms an exact, lossless partition of (lb, ub).
+    # Each popped child still applies _propagate_bounds(cur_lb, cur_ub, ...) first with a
+    # fallback to exact (cur_lb, cur_ub) and presolve=False confirmation.
+    branch_idx = _select_branch_variable(raw_sol, rounded, integ, lb, ub, a_ub, b_ub, a_eq, b_eq)
     if branch_idx is None:
         if best_sol is not None:
             refit_gap = _compute_mip_gap(best_obj, root_dual)
@@ -1842,10 +1955,17 @@ def _resolve_milp_solution(
     root_bound = root_dual if root_dual is not None else -math.inf
     has_unknown_dual = root_dual is None
     pruned_dual_bound = math.inf
-    saw_infeasible_only = True
+    # Tracks whether every terminal leaf of the exact branch partition was proven infeasible.
+    # Internal nodes that exhaustively split into children preserve this invariant; only
+    # non-infeasible leaves (feasible points, solver errors, or unresolved leaves) clear it.
+    all_leaves_infeasible = best_sol is None
     saw_solver_error = False
 
-    _push_branch_children(heap, seq_counter, branch_idx, float(raw_sol[branch_idx]), prop_lb, prop_ub, root_bound)
+    pushed_root = _push_branch_children(
+        heap, seq_counter, branch_idx, float(raw_sol[branch_idx]), lb, ub, root_bound
+    )
+    if pushed_root == 0:
+        all_leaves_infeasible = False
 
     while heap:
         node_lb, _, cur_lb, cur_ub = heapq.heappop(heap)
@@ -1947,7 +2067,6 @@ def _resolve_milp_solution(
         if child_status == 2:
             continue
 
-        saw_infeasible_only = False
         if (
             (bool(child_res.success) or child_status == 0)
             and not child_solved_nopre
@@ -1966,15 +2085,20 @@ def _resolve_milp_solution(
                 mip_rel_gap,
                 deadline,
                 "",
+                orig_lb=cur_lb,
+                orig_ub=cur_ub,
             )
             if xc_status == "iteration_limit":
                 child_status = 1
                 child_res = xc_res if xc_res is not None else child_res
+            elif xc_status == "infeasible":
+                continue
             elif xc_status == "optimal" and xc_res is not None:
                 child_res = xc_res
             else:
                 has_unknown_dual = True
                 saw_solver_error = True
+                all_leaves_infeasible = False
                 continue
 
         child_dual = _extract_mip_dual_bound(child_res)
@@ -2016,17 +2140,20 @@ def _resolve_milp_solution(
         if not (bool(child_res.success) or child_status == 0) or child_x is None:
             has_unknown_dual = True
             saw_solver_error = True
+            all_leaves_infeasible = False
             continue
 
         c_raw_x = np.asarray(child_x, dtype=np.float64)
         if not np.all(np.isfinite(c_raw_x)):
             has_unknown_dual = True
             saw_solver_error = True
+            all_leaves_infeasible = False
             continue
 
         c_rounded = _round_integer_vars(c_raw_x, integ)
         c_ok, _ = _check_solution_feasibility(c_rounded, lb, ub, a_ub, b_ub, a_eq, b_eq)
         if c_ok:
+            all_leaves_infeasible = False
             c_obj = float(c @ c_rounded)
             c_scale = _objective_term_scale(c, c_rounded)
             if math.isfinite(c_obj) and c_obj < best_obj:
@@ -2040,38 +2167,105 @@ def _resolve_milp_solution(
                 pruned_dual_bound = min(pruned_dual_bound, child_dual)
                 continue
 
+        # Select and push children using exact (cur_lb, cur_ub) so propagation never hides
+        # fractional big-M variables or drops feasible integer regions from the partition.
         next_branch = _select_branch_variable(
-            c_raw_x, c_rounded, integ, eff_child_lb, eff_child_ub, a_ub, b_ub, a_eq, b_eq
+            c_raw_x, c_rounded, integ, cur_lb, cur_ub, a_ub, b_ub, a_eq, b_eq
         )
         if next_branch is not None:
             bound_for_children = child_dual if child_dual is not None else node_lb
             if not math.isfinite(bound_for_children):
                 has_unknown_dual = True
-            _push_branch_children(
+            pushed = _push_branch_children(
                 heap,
                 seq_counter,
                 next_branch,
                 float(c_raw_x[next_branch]),
-                eff_child_lb,
-                eff_child_ub,
+                cur_lb,
+                cur_ub,
                 bound_for_children,
             )
+            if pushed == 0:
+                all_leaves_infeasible = False
         else:
             c_refit = _try_refit_fixed_integers(
                 c_rounded, c, integ, eff_child_lb, eff_child_ub, a_ub, b_ub, a_eq, b_eq, deadline
             )
+            if c_refit is None and not (
+                np.array_equal(eff_child_lb, cur_lb) and np.array_equal(eff_child_ub, cur_ub)
+            ):
+                c_refit = _try_refit_fixed_integers(
+                    c_rounded, c, integ, cur_lb, cur_ub, a_ub, b_ub, a_eq, b_eq, deadline
+                )
             if c_refit is not None:
+                all_leaves_infeasible = False
                 c_refit_obj = float(c @ c_refit)
                 if math.isfinite(c_refit_obj) and c_refit_obj < best_obj:
                     best_sol = c_refit
                     best_obj = c_refit_obj
+            elif not c_ok:
+                # If every integer variable is fixed on (cur_lb, cur_ub), this leaf is a pure
+                # continuous LP: check whether that LP is provably infeasible before leaving
+                # the leaf unresolved.
+                int_mask = integ > 0
+                all_ints_fixed = bool(
+                    np.all(np.isfinite(cur_lb[int_mask]))
+                    and np.all(cur_lb[int_mask] == cur_ub[int_mask])
+                )
+                leaf_infeasible = False
+                if all_ints_fixed:
+                    leaf_lp_status, leaf_lp_res, _ = _solve_lp_with_disambiguation(
+                        c, a_ub, b_ub, a_eq, b_eq, cur_lb, cur_ub, deadline
+                    )
+                    if leaf_lp_status == "iteration_limit":
+                        remaining_candidates = [pruned_dual_bound]
+                        if heap:
+                            remaining_candidates.append(heap[0][0])
+                        if child_dual is not None:
+                            remaining_candidates.append(child_dual)
+                        elif math.isfinite(node_lb):
+                            remaining_candidates.append(node_lb)
+                        else:
+                            has_unknown_dual = True
+                        remaining_lb = min(remaining_candidates)
+                        final_gap = (
+                            None
+                            if (best_sol is None or has_unknown_dual or not math.isfinite(remaining_lb))
+                            else _compute_mip_gap(best_obj, remaining_lb)
+                        )
+                        return (
+                            "iteration_limit",
+                            best_sol,
+                            final_gap,
+                            "Time limit reached while resolving integer tolerance violation by branching.",
+                        )
+                    if leaf_lp_status == "infeasible":
+                        leaf_infeasible = True
+                    elif leaf_lp_status == "optimal" and leaf_lp_res is not None:
+                        leaf_x = getattr(leaf_lp_res, "x", None)
+                        if leaf_x is not None:
+                            leaf_arr = np.asarray(leaf_x, dtype=np.float64)
+                            if np.all(np.isfinite(leaf_arr)):
+                                leaf_rounded = _round_integer_vars(leaf_arr, integ)
+                                leaf_ok, _ = _check_solution_feasibility(
+                                    leaf_rounded, lb, ub, a_ub, b_ub, a_eq, b_eq
+                                )
+                                if leaf_ok:
+                                    all_leaves_infeasible = False
+                                    leaf_obj = float(c @ leaf_rounded)
+                                    if math.isfinite(leaf_obj) and leaf_obj < best_obj:
+                                        best_sol = leaf_rounded
+                                        best_obj = leaf_obj
+                if leaf_infeasible:
+                    continue
+                all_leaves_infeasible = False
             if child_dual is None:
                 has_unknown_dual = True
             else:
                 pruned_dual_bound = min(pruned_dual_bound, child_dual)
 
     if best_sol is None:
-        if saw_infeasible_only and not saw_solver_error:
+        if all_leaves_infeasible and not saw_solver_error:
             return "infeasible", None, None, "Problem is infeasible after integer branching."
         return (
             "error",
