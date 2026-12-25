@@ -4,7 +4,9 @@ export {
     IsVersionBelowMinimum,
     MobileUpdateHostAdapter,
     ParseSemVer,
+    ResolveDefaultMobileStoreUrl,
     type ExpoUpdatesClient,
+    type MobileStoreExpoConfig,
     type MobileUpdateHostAdapterOptions,
     type ParsedMobileSemVer,
 } from './mobile-update-host-adapter';

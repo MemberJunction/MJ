@@ -11,6 +11,11 @@ import { AgentPicker } from '@/components/AgentPicker';
 import { Env } from '@/config/env';
 import { FormatAppVersionFooter } from '@/config/app-version';
 import {
+    ResolveActiveWorkspaceUrl,
+    ResolveProfileDisplayName,
+    ResolveProfileInitials,
+} from '@/config/profile-identity';
+import {
     PrefsStorage,
     PrefKeys,
     APPEARANCE_LABEL,
@@ -46,9 +51,9 @@ function formatConnectionStatus(status: ReturnType<typeof useMJ>['status']): str
  * Voice responses controls live spoken agent audio output in LiveKit calls.
  */
 export default function ProfileScreen() {
-    const { Colors, Appearance, CycleAppearance } = UseTheme();
+    const { Colors, Appearance, CycleAppearance, BrandDisplayName } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const { signOut, authMethod, status } = useMJ();
+    const { signOut, authMethod, status, activeServerUrl } = useMJ();
     const [agentPickerOpen, setAgentPickerOpen] = useState(false);
 
     // Reactive preferences — synced with UserInfoEngine (`MJ: User Settings`) via preferences.ts.
@@ -91,16 +96,11 @@ export default function ProfileScreen() {
         return new Metadata().CurrentUser ?? null;  // global-provider-ok: single-provider mobile client
     }, [status]);
 
-    const displayName = user?.Name || [user?.FirstName, user?.LastName].filter(Boolean).join(' ') || 'MJ User';
+    const displayName = ResolveProfileDisplayName(user, BrandDisplayName);
     const email = user?.Email || '—';
     const title = user?.Title || 'Member';
-    const initials = (() => {
-        const f = user?.FirstName?.charAt(0) ?? '';
-        const l = user?.LastName?.charAt(0) ?? '';
-        const fromName = (user?.Name ?? '').trim().charAt(0);
-        return (f + l).toUpperCase() || fromName.toUpperCase() || 'MJ';
-    })();
-    const workspaceUrl = Env.graphqlUrl;
+    const initials = ResolveProfileInitials(user, BrandDisplayName);
+    const workspaceUrl = ResolveActiveWorkspaceUrl(activeServerUrl, Env.graphqlUrl);
     const connectionLabel = formatConnectionStatus(status);
 
     const handleWorkspacePress = () => {
@@ -202,7 +202,7 @@ export default function ProfileScreen() {
                 </Pressable>
 
                 <Text style={styles.versionFooter}>
-                    {FormatAppVersionFooter(authMethod)}
+                    {FormatAppVersionFooter(authMethod, { BrandDisplayName })}
                 </Text>
             </ScrollView>
 

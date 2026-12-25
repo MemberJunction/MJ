@@ -11,6 +11,7 @@
 import { useEffect, type ReactNode } from 'react';
 import { ActivityIndicator, BackHandler, Pressable, StyleSheet, Text, View } from 'react-native';
 import { AppLockContext } from '@/auth/app-lock-context';
+import { FormatAppLockTitle } from '@/auth/app-lock-copy';
 import { UseAppLock } from '@/auth/useAppLock';
 import { Icons } from '@/components/Icon';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
@@ -26,7 +27,8 @@ const LOCK_OVERLAY_Z_INDEX = 9999; // Full-screen lock overlay layer above mount
  * @param props.children The app content to protect (the router stack).
  */
 export function AppLockGate({ children }: { children: ReactNode }) {
-    const { State: state, Unlock: unlock } = UseAppLock();
+    const { BrandDisplayName } = UseTheme();
+    const { State: state, Unlock: unlock } = UseAppLock(BrandDisplayName);
     const styles = UseThemedStyles(createStyles);
     const isLocked = state !== 'unlocked';
 
@@ -72,14 +74,15 @@ export function AppLockGate({ children }: { children: ReactNode }) {
  * @param props.onUnlock Invoked when the user taps Unlock.
  */
 function LockScreen({ authenticating, onUnlock }: { authenticating: boolean; onUnlock: () => void }) {
-    const { Colors } = UseTheme();
+    const { Colors, BrandDisplayName } = UseTheme();
     const styles = UseThemedStyles(createStyles);
+    const lockTitle = FormatAppLockTitle(BrandDisplayName);
     return (
         <View style={styles.root}>
             <View style={styles.badge}>
                 <Icons.Pin size={30} color={Colors.brand} />
             </View>
-            <Text style={styles.title}>MJ Mobile is locked</Text>
+            <Text style={styles.title}>{lockTitle}</Text>
             <Text style={styles.sub}>Authenticate to continue</Text>
 
             <Pressable style={styles.unlockBtn} onPress={onUnlock} disabled={authenticating}>

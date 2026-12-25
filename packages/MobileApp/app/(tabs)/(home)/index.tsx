@@ -2,14 +2,24 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Metadata } from '@memberjunction/core';
 import { Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { router } from 'expo-router';
+import { Redirect, router, type Href } from 'expo-router';
 import { Icons } from '@/components/Icon';
+import { DesktopHandoffBanner } from '@/components/home/DesktopHandoffBanner';
+import { HomeKpiPulseStrip } from '@/components/home/HomeKpiPulseStrip';
+import { CountPendingApprovals } from '@/components/home/approvals-state';
+import { MobileApprovalsStore, UseMobileApprovalsStore } from '@/components/home/approvals-store';
+import { BuildHomeKpiPulseItems } from '@/components/home/kpi-pulse-model';
 import { AdaptConversationToSummary } from '@/data/adapt';
 import { useConversations } from '@/hooks/useConversations';
 import { useAgents } from '@/hooks/useAgents';
+import { MobileModulePluginRegistry } from '@/host/BaseMobileModulePlugin';
+import { MJ_APPROVALS_MODULE_KEY } from '@/host/plugins/MJApprovalsMobilePlugin';
+import { MJ_INBOX_MODULE_KEY } from '@/host/plugins/MJInboxMobilePlugin';
 import { useMJ } from '@/providers/mj-provider';
 import { LoadUserApplications, type MobileApplication } from '@/host/applications';
+import { MobileInboxStore, UseMobileInboxUnreadCount } from '@/inbox/inbox-store';
 import { Greeting } from '@/navigation/greeting';
+import { ResolveInitialTabRoute, ResolveShellTabPlan } from '@/navigation/tab-resolver';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
@@ -36,9 +46,41 @@ import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
  */
 
 export default function HomeScreen() {
-    const { Colors } = UseTheme();
+    const { stampedBrand } = useMJ();
+    const initialRedirect = useMemo(() => {
+        const enabledModules = stampedBrand.Capabilities.EnabledModules ?? null;
+        const contributedTabs = MobileModulePluginRegistry.Instance.GetContributedTabs(enabledModules);
+        const tabPlan = ResolveShellTabPlan({
+            BrandTabs: stampedBrand.Capabilities.Tabs,
+            EnabledModules: enabledModules,
+            ContributedTabs: contributedTabs,
+        });
+        if (!tabPlan.VisibleBuiltInTabs.has('home')) {
+            const firstRoute = ResolveInitialTabRoute(tabPlan);
+            if (firstRoute !== '/') {
+                return firstRoute;
+            }
+        }
+        return null;
+    }, [stampedBrand.Capabilities.Tabs, stampedBrand.Capabilities.EnabledModules]);
+
+    if (initialRedirect) {
+        return <Redirect href={initialRedirect as Href} />;
+    }
+
+    return <HomeScreenContent />;
+}
+
+function HomeScreenContent() {
+    const { Colors, BrandDisplayName } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const { status } = useMJ();
+    const {
+        status,
+        activeServerUrl,
+        hasSwitchedServer,
+        workspaceExplorerUrl,
+        stampedBrand,
+    } = useMJ();
     // Same read the profile screen does — the provider exposes connection state, not identity.
     const user = useMemo(
         () => (status === 'ready' ? new Metadata().CurrentUser ?? null : null),  // global-provider-ok: single-provider mobile client
@@ -47,6 +89,8 @@ export default function HomeScreen() {
     const { Conversations: conversations, Loading: loading, Refresh: refresh } = useConversations();
     const { agents } = useAgents();
     const [apps, setApps] = useState<MobileApplication[]>([]);
+    const inboxUnreadCount = UseMobileInboxUnreadCount();
+    const approvalsSnapshot = UseMobileApprovalsStore();
 
     const loadApps = useCallback(async () => {
         if (status !== 'ready') return;
@@ -58,6 +102,43 @@ export default function HomeScreen() {
         }
     }, [status]);
     useEffect(() => { void loadApps(); }, [loadApps]);
+
+    const enabledModules = stampedBrand.Capabilities.EnabledModules ?? null;
+    const enabledPluginKeySet = useMemo(() => {
+        const plugins = MobileModulePluginRegistry.Instance.ResolveEnabledPlugins(enabledModules);
+        return new Set(plugins.map((p) => p.ModuleKey.toLowerCase()));
+    }, [enabledModules]);
+    const isInboxEnabled = enabledPluginKeySet.has(MJ_INBOX_MODULE_KEY.toLowerCase());
+    const isApprovalsEnabled = enabledPluginKeySet.has(MJ_APPROVALS_MODULE_KEY.toLowerCase());
+
+    const contributedHomeCards = useMemo(
+        () => MobileModulePluginRegistry.Instance.GetContributedHomeCards(enabledModules),
+        [enabledModules],
+    );
+
+    const kpiItems = useMemo(
+        () =>
+            BuildHomeKpiPulseItems({
+                UnreadInboxCount: inboxUnreadCount,
+                PendingApprovalsCount: CountPendingApprovals(approvalsSnapshot.Items),
+                ActiveConversationsCount: (conversations ?? []).filter((c) => c.messageCount > 0).length,
+                AvailableAppsCount: apps.length,
+                IncludeInbox: isInboxEnabled,
+                IncludeApprovals: isApprovalsEnabled,
+            }),
+        [
+            inboxUnreadCount,
+            approvalsSnapshot.Items,
+            conversations,
+            apps.length,
+            isInboxEnabled,
+            isApprovalsEnabled,
+        ],
+    );
+
+    const handleNavigateRoute = useCallback((route: string) => {
+        router.push(route as Href);
+    }, []);
 
     // The three most recent threads, through the same adapter the Chats tab uses — so a title with
     // a mention in it reads the same on both screens rather than showing the raw wire format here.
@@ -83,7 +164,12 @@ export default function HomeScreen() {
                 refreshControl={
                     <RefreshControl
                         refreshing={loading && status === 'ready'}
-                        onRefresh={() => { void refresh(); void loadApps(); }}
+                        onRefresh={() => {
+                            void refresh();
+                            void loadApps();
+                            if (isInboxEnabled) void MobileInboxStore.Instance.Refresh();
+                            if (isApprovalsEnabled) void MobileApprovalsStore.Instance.Refresh();
+                        }}
                         tintColor={Colors.brand}
                     />
                 }
@@ -115,6 +201,36 @@ export default function HomeScreen() {
                         <Text style={styles.actionSecondaryText}>Talk</Text>
                     </Pressable>
                 </View>
+
+                {/* Compact L0/L1 KPI Pulse Strip (2-4 high-signal cards, never a desktop dashboard). */}
+                <HomeKpiPulseStrip Items={kpiItems} OnSelectRoute={handleNavigateRoute} />
+
+                {/* Plugin-contributed Home cards (e.g. 1-Tap Pending Approvals, Summit Live Event). */}
+                {contributedHomeCards.length > 0 ? (
+                    <View style={styles.pluginCards}>
+                        {contributedHomeCards.map((contribution) => {
+                            const CardComponent = contribution.Component;
+                            return (
+                                <CardComponent
+                                    key={contribution.CardID}
+                                    BrandDisplayName={BrandDisplayName}
+                                    ActiveServerUrl={activeServerUrl}
+                                    OnNavigate={handleNavigateRoute}
+                                />
+                            );
+                        })}
+                    </View>
+                ) : null}
+
+                {/* Crisp Continue on Desktop Explorer handoff banner. */}
+                <DesktopHandoffBanner
+                    BrandDisplayName={BrandDisplayName}
+                    BrandExplorerUrl={stampedBrand.ExplorerUrl}
+                    WorkspaceExplorerUrl={workspaceExplorerUrl}
+                    StampedDefaultServerUrl={stampedBrand.DefaultServerUrl}
+                    ActiveServerUrl={activeServerUrl}
+                    HasSwitchedServer={hasSwitchedServer}
+                />
 
                 {recent.length > 0 ? (
                     <Section
@@ -170,6 +286,15 @@ export default function HomeScreen() {
                 ) : null}
 
                 <Section Title="Explore">
+                    {isInboxEnabled ? (
+                        <Tile
+                            Icon="Inbox"
+                            Tint={Colors.brand}
+                            Title="Inbox"
+                            Body="Multi-channel triage with 1-tap archive & snooze"
+                            OnPress={() => router.push('/inbox')}
+                        />
+                    ) : null}
                     <Tile
                         Icon="FileText"
                         Tint={Colors.brand}
@@ -279,6 +404,7 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     actionSecondaryText: { color: Colors.brand, fontSize: 15, fontWeight: Type.semibold },
 
     section: { marginTop: 26 },
+    pluginCards: { marginTop: 18, gap: 12 },
     sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 2, marginBottom: 9 },
     sectionTitle: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1.3, color: Colors.ink3, textTransform: 'uppercase' },
     sectionAction: { fontSize: 13, fontWeight: Type.medium, color: Colors.brand },

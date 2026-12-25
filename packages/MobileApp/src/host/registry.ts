@@ -1,6 +1,9 @@
 import { LoadFieldNotesMobileResource } from '@/sample-app/FieldNotesResource';
 import { LoadDataExplorerMobileResources } from './data-explorer-resources';
 import { LoadGenericMobileResources } from './generic-resources';
+import { LoadMJInboxMobilePlugin } from './plugins/MJInboxMobilePlugin';
+import { LoadMJApprovalsMobilePlugin } from './plugins/MJApprovalsMobilePlugin';
+import { LoadReferenceEventsMobilePlugin } from './plugins/ReferenceEventsMobilePlugin';
 
 /**
  * @fileoverview The build-time manifest of hosted application surfaces.
@@ -45,4 +48,8 @@ export function LoadHostedMobileResources(): void {
     LoadDataExplorerMobileResources();
     // Sample application — the worked example behind the authoring guide.
     LoadFieldNotesMobileResource();
+    // Extensible Mobile Module Plugins — companion Inbox & Approvals plus reference OpenApp Events plugin.
+    LoadMJInboxMobilePlugin();
+    LoadMJApprovalsMobilePlugin();
+    LoadReferenceEventsMobilePlugin();
 }

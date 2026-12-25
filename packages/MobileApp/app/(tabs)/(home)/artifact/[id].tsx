@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Icons } from '@/components/Icon';
 import { useArtifact } from '@/hooks/useConversations';
+import type { ArtifactSource } from '@/data/services/artifacts';
 import { ArtifactContentView } from '@/artifacts/ArtifactContentView';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -38,8 +39,10 @@ const BODY_PADDING = 16;
 export default function ArtifactDetailScreen() {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const { id } = useLocalSearchParams<{ id: string }>();
-    const { artifact, loading, error } = useArtifact(id);
+    const { id, source } = useLocalSearchParams<{ id: string; source?: string }>();
+    const artifactSource: ArtifactSource | undefined =
+        source === 'artifact' || source === 'conversation-artifact' ? source : undefined;
+    const { artifact, loading, error } = useArtifact(id, artifactSource);
 
     return (
         <SafeAreaView style={styles.safe} edges={['top']}>
@@ -73,7 +76,9 @@ export default function ArtifactDetailScreen() {
                 <View style={styles.bottomBar}>
                     <Pressable style={styles.backBtn} onPress={() => router.back()}>
                         <Icons.ChevronLeft size={16} color={Colors.inverse} strokeWidth={2.2} />
-                        <Text style={styles.backBtnText}>Back to conversation</Text>
+                        <Text style={styles.backBtnText}>
+                            {artifactSource === 'artifact' ? 'Back to artifacts' : 'Back to conversation'}
+                        </Text>
                     </Pressable>
                     <Pressable style={styles.micBtn} onPress={() => router.push('/voice-mode')}>
                         <Icons.Mic size={18} color={Colors.inverse} strokeWidth={2.2} />

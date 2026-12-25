@@ -4,13 +4,14 @@
  */
 
 import { useCallback, useState } from 'react';
-import { Image, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { LockAwareModal } from '@/auth/LockAwareModal';
 import type { MobileClientVersionPolicy } from '@/brand/runtime-brand-hydration';
 import { Icons } from '@/components/Icon';
 import { ResolveAppVersion } from '@/config/app-version';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Spacing, Type, type MobileColorPalette } from '@/theme/tokens';
+import { ResolveDefaultMobileStoreUrl } from './mobile-update-host-adapter';
 
 /** Props accepted by {@link HardUpdateModal}. */
 export interface HardUpdateModalProps {
@@ -22,15 +23,17 @@ export interface HardUpdateModalProps {
     readonly CurrentVersion?: string;
     /** Optional URL opener override for unit tests (defaults to `Linking.openURL`). */
     readonly OpenUrl?: (url: string) => Promise<void>;
+    /**
+     * Enables the "Use a different workspace" escape hatch strictly for Tier 1 Container builds
+     * that have switched away from their stamped default server. Never enabled on Tier 3 builds.
+     */
+    readonly AllowWorkspaceReset?: boolean;
+    /** Clears the Tier 1 server override and returns the user to the default workspace login screen. */
+    readonly OnResetWorkspace?: () => Promise<void> | void;
 }
 
 const ALLOWED_STORE_SCHEMES = new Set(['https:', 'itms-apps:', 'market:']);
-
-function resolveDefaultStoreUrl(): string {
-    return Platform.OS === 'android'
-        ? 'market://details?id=org.memberjunction.mobile'
-        : 'itms-apps://itunes.apple.com/app/id0';
-}
+const MANUAL_STORE_UPDATE_COPY = 'Update link is unavailable. Please open your app store manually.';
 
 function isAllowedStoreLink(rawUrl: string): boolean {
     try {
@@ -57,15 +60,19 @@ export function HardUpdateModal({
     Policy,
     CurrentVersion,
     OpenUrl,
+    AllowWorkspaceReset = false,
+    OnResetWorkspace,
 }: HardUpdateModalProps): React.ReactElement | null {
     const { Colors, BrandDisplayName, ActiveLogoUrl } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const [linkError, setLinkError] = useState<string | null>(null);
     const [logoFailed, setLogoFailed] = useState(false);
+    const [resettingWorkspace, setResettingWorkspace] = useState(false);
 
     const installedVersion = CurrentVersion?.trim() || ResolveAppVersion();
     const minVersion = Policy?.minSupportedVersion;
-    const storeUrl = Policy?.updateUrl || resolveDefaultStoreUrl();
+    const storeUrl = Policy?.updateUrl?.trim() || ResolveDefaultMobileStoreUrl();
+    const hasStoreLink = storeUrl.length > 0 && isAllowedStoreLink(storeUrl);
     const releaseNotesUrl = Policy?.releaseNotesUrl;
     const storeLabel = Platform.OS === 'android' ? 'Update on Google Play' : 'Update on App Store';
 
@@ -79,7 +86,7 @@ export function HardUpdateModal({
         async (targetUrl: string) => {
             setLinkError(null);
             if (!isAllowedStoreLink(targetUrl)) {
-                setLinkError('Update link is unavailable. Please open your app store manually.');
+                setLinkError(MANUAL_STORE_UPDATE_COPY);
                 return;
             }
             try {
@@ -94,6 +101,21 @@ export function HardUpdateModal({
         },
         [OpenUrl],
     );
+
+    const handleResetWorkspace = useCallback(async () => {
+        if (!AllowWorkspaceReset || !OnResetWorkspace) {
+            return;
+        }
+        setLinkError(null);
+        setResettingWorkspace(true);
+        try {
+            await OnResetWorkspace();
+        } catch (err) {
+            setLinkError(err instanceof Error ? err.message : 'Unable to switch workspace.');
+        } finally {
+            setResettingWorkspace(false);
+        }
+    }, [AllowWorkspaceReset, OnResetWorkspace]);
 
     if (!Visible) {
         return null;
@@ -139,15 +161,21 @@ export function HardUpdateModal({
                         ) : null}
                     </View>
 
-                    <Pressable
-                        style={styles.primaryBtn}
-                        accessibilityRole="button"
-                        accessibilityLabel={storeLabel}
-                        testID="hard-update-action-btn"
-                        onPress={() => void openExternal(storeUrl)}
-                    >
-                        <Text style={styles.primaryBtnText}>{storeLabel}</Text>
-                    </Pressable>
+                    {hasStoreLink ? (
+                        <Pressable
+                            style={styles.primaryBtn}
+                            accessibilityRole="button"
+                            accessibilityLabel={storeLabel}
+                            testID="hard-update-action-btn"
+                            onPress={() => void openExternal(storeUrl)}
+                        >
+                            <Text style={styles.primaryBtnText}>{storeLabel}</Text>
+                        </Pressable>
+                    ) : (
+                        <Text style={styles.manualStoreNote} testID="hard-update-manual-note">
+                            {MANUAL_STORE_UPDATE_COPY}
+                        </Text>
+                    )}
 
                     {releaseNotesUrl ? (
                         <Pressable
@@ -158,6 +186,23 @@ export function HardUpdateModal({
                             onPress={() => void openExternal(releaseNotesUrl)}
                         >
                             <Text style={styles.secondaryBtnText}>What's new</Text>
+                        </Pressable>
+                    ) : null}
+
+                    {AllowWorkspaceReset && OnResetWorkspace ? (
+                        <Pressable
+                            style={[styles.resetWorkspaceBtn, resettingWorkspace && styles.disabledBtn]}
+                            accessibilityRole="button"
+                            accessibilityLabel="Use a different workspace"
+                            testID="hard-update-switch-workspace-btn"
+                            disabled={resettingWorkspace}
+                            onPress={() => void handleResetWorkspace()}
+                        >
+                            {resettingWorkspace ? (
+                                <ActivityIndicator color={Colors.ink} size="small" />
+                            ) : (
+                                <Text style={styles.resetWorkspaceBtnText}>Use a different workspace</Text>
+                            )}
                         </Pressable>
                     ) : null}
 
@@ -273,9 +318,35 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
         fontWeight: Type.semibold,
         color: Colors.brand,
     },
+    resetWorkspaceBtn: {
+        width: '100%',
+        minHeight: 44,
+        borderRadius: Radius.lg,
+        backgroundColor: Colors.surface2,
+        borderWidth: 1,
+        borderColor: Colors.line2,
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingHorizontal: Spacing.md,
+    },
+    resetWorkspaceBtnText: {
+        fontSize: Type.small,
+        fontWeight: Type.semibold,
+        color: Colors.ink,
+    },
+    disabledBtn: {
+        opacity: 0.5,
+    },
     errorText: {
         fontSize: Type.caption,
         color: Colors.danger,
         textAlign: 'center',
+    },
+    manualStoreNote: {
+        fontSize: Type.small,
+        color: Colors.ink2,
+        textAlign: 'center',
+        lineHeight: 20,
+        marginTop: Spacing.xs,
     },
 });

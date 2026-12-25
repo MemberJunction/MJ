@@ -52,6 +52,8 @@ export class MMKVStorageProvider implements ILocalStorageProvider {
     public readonly SupportsCrossProcessPersistence = true;
 
     private readonly _mmkv: MMKV;
+    /** In-memory overflow fallback when backing storage throws (e.g. web localStorage quota or low disk). */
+    private readonly _memoryOverflow = new Map<string, string>();
 
     /**
      * @param instance Optional pre-built MMKV instance (for tests / custom
@@ -61,9 +63,46 @@ export class MMKVStorageProvider implements ILocalStorageProvider {
         this._mmkv = instance ?? new MMKV({ id: 'mj-mobile-cache' });
     }
 
+    private readRaw(storageKey: string): string | undefined {
+        if (this._memoryOverflow.has(storageKey)) {
+            return this._memoryOverflow.get(storageKey);
+        }
+        try {
+            return this._mmkv.getString(storageKey);
+        } catch {
+            return undefined;
+        }
+    }
+
+    private writeRaw(storageKey: string, serialized: string): void {
+        try {
+            this._mmkv.set(storageKey, serialized);
+            this._memoryOverflow.delete(storageKey);
+        } catch {
+            // Remove any prior persisted value so an app restart sees a clean cache miss
+            // rather than pairing a stale on-disk snapshot with newer persisted timestamps.
+            try {
+                this._mmkv.delete(storageKey);
+            } catch {
+                // Best-effort removal
+            }
+            // Fall back to in-memory cache so large metadata snapshots never crash boot on quota limits.
+            this._memoryOverflow.set(storageKey, serialized);
+        }
+    }
+
+    private deleteRaw(storageKey: string): void {
+        this._memoryOverflow.delete(storageKey);
+        try {
+            this._mmkv.delete(storageKey);
+        } catch {
+            // Best-effort removal
+        }
+    }
+
     /** Read and parse the key-index Set for a category (empty on miss/corruption). */
     private getCategoryIndex(category: string): Set<string> {
-        const raw = this._mmkv.getString(categoryIndexKey(category));
+        const raw = this.readRaw(categoryIndexKey(category));
         if (!raw) return new Set();
         try {
             const arr = JSON.parse(raw) as string[];
@@ -76,10 +115,10 @@ export class MMKVStorageProvider implements ILocalStorageProvider {
     /** Persist a category's key-index Set (deletes the index entry when empty). */
     private setCategoryIndex(category: string, keys: Set<string>): void {
         if (keys.size === 0) {
-            this._mmkv.delete(categoryIndexKey(category));
+            this.deleteRaw(categoryIndexKey(category));
             return;
         }
-        this._mmkv.set(categoryIndexKey(category), JSON.stringify(Array.from(keys)));
+        this.writeRaw(categoryIndexKey(category), JSON.stringify(Array.from(keys)));
     }
 
     /**
@@ -90,7 +129,7 @@ export class MMKVStorageProvider implements ILocalStorageProvider {
      */
     async GetItem<T = unknown>(key: string, category?: string): Promise<T | null> {
         const cat = category || DEFAULT_CATEGORY;
-        const raw = this._mmkv.getString(compositeKey(cat, key));
+        const raw = this.readRaw(compositeKey(cat, key));
         if (raw === undefined) return null;
         try {
             return JSON.parse(raw) as T;
@@ -111,7 +150,7 @@ export class MMKVStorageProvider implements ILocalStorageProvider {
         if (keys.length === 0) return out;
         const cat = category || DEFAULT_CATEGORY;
         for (const key of new Set(keys)) {
-            const raw = this._mmkv.getString(compositeKey(cat, key));
+            const raw = this.readRaw(compositeKey(cat, key));
             if (raw === undefined) {
                 out.set(key, null);
                 continue;
@@ -133,7 +172,7 @@ export class MMKVStorageProvider implements ILocalStorageProvider {
      */
     async SetItem<T>(key: string, value: T, category?: string): Promise<void> {
         const cat = category || DEFAULT_CATEGORY;
-        this._mmkv.set(compositeKey(cat, key), JSON.stringify(value));
+        this.writeRaw(compositeKey(cat, key), JSON.stringify(value));
         const idx = this.getCategoryIndex(cat);
         if (!idx.has(key)) {
             idx.add(key);
@@ -148,7 +187,7 @@ export class MMKVStorageProvider implements ILocalStorageProvider {
      */
     async Remove(key: string, category?: string): Promise<void> {
         const cat = category || DEFAULT_CATEGORY;
-        this._mmkv.delete(compositeKey(cat, key));
+        this.deleteRaw(compositeKey(cat, key));
         const idx = this.getCategoryIndex(cat);
         if (idx.delete(key)) {
             this.setCategoryIndex(cat, idx);
@@ -163,9 +202,9 @@ export class MMKVStorageProvider implements ILocalStorageProvider {
         const cat = category || DEFAULT_CATEGORY;
         const idx = this.getCategoryIndex(cat);
         for (const key of idx) {
-            this._mmkv.delete(compositeKey(cat, key));
+            this.deleteRaw(compositeKey(cat, key));
         }
-        this._mmkv.delete(categoryIndexKey(cat));
+        this.deleteRaw(categoryIndexKey(cat));
     }
 
     /**

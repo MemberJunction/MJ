@@ -406,4 +406,206 @@ describe('MobileApp runtime brand hydration & version policy', () => {
             expect(stamped.Logos.lightMarkURL).toBeUndefined();
         }
     });
+
+    it('preserves previously discovered auth providers on the same server when /auth/providers returns 503 while /auth/login-screen succeeds (F-2)', async () => {
+        const defaultEnv = ResolveMobileEnv({}, 'ios');
+        const tier1Stamped = ReadStampedMobileBrandConfig(undefined);
+        const coordinator = new MobileRuntimeBrandCoordinator({
+            StampedBrand: tier1Stamped,
+            ExplicitGraphqlEnvUrl: defaultEnv.ExplicitGraphqlUrl,
+            FallbackEnvGraphqlUrl: defaultEnv.graphqlUrl,
+        });
+
+        // 1. Initial load succeeds for login-screen, version-policy, and /auth/providers
+        const healthyFetch = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/auth/providers')) {
+                return new Response(
+                    JSON.stringify({
+                        providers: [
+                            {
+                                name: 'auth0',
+                                driverClass: 'Auth0AuthProvider',
+                                displayName: 'Acme SSO',
+                                sequence: 1,
+                                isDefault: true,
+                                clientId: 'client-123',
+                                domain: 'acme.us.auth0.com',
+                            },
+                        ],
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                );
+            }
+            if (url.includes('/auth/login-screen')) {
+                return new Response(
+                    JSON.stringify({
+                        ThemeName: 'Acme',
+                        DisplayName: 'Acme Portal',
+                        Design: null,
+                        Seeds: { primary: '#1E3A8A' },
+                        Logos: {},
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                );
+            }
+            return new Response(JSON.stringify({}), { status: 200 });
+        }) as unknown as typeof fetch;
+
+        const first = await coordinator.Refresh({
+            OverrideServerUrl: 'https://api.acme-assoc.org/graphql',
+            CurrentVersion: '6.3.0',
+            PlatformOs: 'ios',
+            FetchImpl: healthyFetch,
+            RequireReachable: true,
+        });
+        expect(first?.Reachable).toBe(true);
+        expect(first?.DiscoveredProviders).toHaveLength(1);
+        expect(first?.DiscoveredProviders[0]?.displayName).toBe('Acme SSO');
+
+        // 2. Subsequent refresh on the SAME server: login-screen returns 200, but /auth/providers returns 503
+        const partialFailureFetch = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/auth/providers')) {
+                return new Response('Service Unavailable', { status: 503 });
+            }
+            if (url.includes('/auth/login-screen')) {
+                return new Response(
+                    JSON.stringify({
+                        ThemeName: 'Acme',
+                        DisplayName: 'Acme Portal',
+                        Design: null,
+                        Seeds: { primary: '#1E3A8A' },
+                        Logos: {},
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                );
+            }
+            return new Response(JSON.stringify({}), { status: 200 });
+        }) as unknown as typeof fetch;
+
+        const afterPartialFailure = await coordinator.Refresh({
+            CurrentVersion: '6.3.0',
+            PlatformOs: 'ios',
+            FetchImpl: partialFailureFetch,
+        });
+        expect(afterPartialFailure?.Reachable).toBe(true);
+        expect(afterPartialFailure?.CatalogReachable).toBe(false);
+        expect(afterPartialFailure?.DiscoveredProviders).toHaveLength(1);
+        expect(afterPartialFailure?.DiscoveredProviders[0]?.displayName).toBe('Acme SSO');
+
+        // 3. Switching to a DIFFERENT server whose /auth/providers returns 503 must NOT leak prior server's providers
+        const otherServerPartialFailure = await coordinator.Refresh({
+            OverrideServerUrl: 'https://api.other-tenant.org/graphql',
+            CurrentVersion: '6.3.0',
+            PlatformOs: 'ios',
+            FetchImpl: partialFailureFetch,
+            RequireReachable: true,
+        });
+        expect(otherServerPartialFailure?.Reachable).toBe(true);
+        expect(otherServerPartialFailure?.CatalogReachable).toBe(false);
+        expect(otherServerPartialFailure?.DiscoveredProviders).toEqual([]);
+
+        // 4. Authoritative 200 empty catalog on a previously healthy server DOES replace the list with []
+        await coordinator.Refresh({
+            OverrideServerUrl: 'https://api.acme-assoc.org/graphql',
+            CurrentVersion: '6.3.0',
+            PlatformOs: 'ios',
+            FetchImpl: healthyFetch,
+            RequireReachable: true,
+        });
+        const emptyCatalogFetch = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/auth/providers')) {
+                return new Response(JSON.stringify({ providers: [] }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                });
+            }
+            return new Response(JSON.stringify({}), { status: 200 });
+        }) as unknown as typeof fetch;
+
+        const afterAuthoritativeEmpty = await coordinator.Refresh({
+            CurrentVersion: '6.3.0',
+            PlatformOs: 'ios',
+            FetchImpl: emptyCatalogFetch,
+        });
+        expect(afterAuthoritativeEmpty?.CatalogReachable).toBe(true);
+        expect(afterAuthoritativeEmpty?.DiscoveredProviders).toEqual([]);
+    });
+
+    it('ResetToDefaultServer clears a switched Tier 1 forceUpdate lockout and is a strict no-op on Tier 3 locked builds (F-3)', async () => {
+        const forceUpdateFetch = vi.fn(async (input: string | URL | Request) => {
+            const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+            if (url.includes('/client-version-policy')) {
+                return new Response(
+                    JSON.stringify({
+                        minSupportedVersion: '9.0.0',
+                        recommendedVersion: '9.0.0',
+                        updateUrl: null,
+                        releaseNotesUrl: null,
+                        forceUpdate: true,
+                        message: 'Tenant requires v9.0.0',
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } },
+                );
+            }
+            if (url.includes('/auth/providers')) {
+                return new Response(JSON.stringify({ providers: [] }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                });
+            }
+            return new Response(JSON.stringify({}), { status: 200 });
+        }) as unknown as typeof fetch;
+
+        // 1. Tier 1 Container: switch to a strict workspace that returns forceUpdate: true, then reset back
+        const tier1Stamped = ReadStampedMobileBrandConfig({
+            slug: 'mj-mobile',
+            displayName: 'MemberJunction',
+            api: {
+                defaultServerUrl: 'https://default.mj.org/graphql',
+                allowServerSwitching: true,
+            },
+        });
+        const tier1Coordinator = new MobileRuntimeBrandCoordinator({
+            StampedBrand: tier1Stamped,
+            FallbackEnvGraphqlUrl: 'http://localhost:4000/graphql',
+        });
+
+        const lockedSnap = await tier1Coordinator.Refresh({
+            OverrideServerUrl: 'https://strict-tenant.example.org/graphql',
+            CurrentVersion: '6.3.0',
+            PlatformOs: 'ios',
+            FetchImpl: forceUpdateFetch,
+            RequireReachable: true,
+        });
+        expect(lockedSnap?.ForceUpdateRequired).toBe(true);
+        expect(lockedSnap?.HasSwitchedFromStampedServer).toBe(true);
+        expect(lockedSnap?.ActiveGraphqlUrl).toBe('https://strict-tenant.example.org/graphql');
+
+        const resetSnap = tier1Coordinator.ResetToDefaultServer();
+        expect(resetSnap.ForceUpdateRequired).toBe(false);
+        expect(resetSnap.HasSwitchedFromStampedServer).toBe(false);
+        expect(resetSnap.ActiveGraphqlUrl).toBe('https://default.mj.org/graphql');
+        expect(resetSnap.VersionPolicy).toBeNull();
+
+        // 2. Tier 3 Locked Build: ResetToDefaultServer is a strict no-op (never dismisses HardUpdateModal)
+        const tier3Stamped = ReadStampedMobileBrandConfig(ACME_STAMPED_EXTRA);
+        const tier3Coordinator = new MobileRuntimeBrandCoordinator({
+            StampedBrand: tier3Stamped,
+            FallbackEnvGraphqlUrl: 'http://localhost:4000/graphql',
+        });
+        const tier3Locked = await tier3Coordinator.Refresh({
+            CurrentVersion: '6.3.0',
+            PlatformOs: 'ios',
+            FetchImpl: forceUpdateFetch,
+        });
+        expect(tier3Locked?.ForceUpdateRequired).toBe(true);
+        expect(tier3Locked?.HasSwitchedFromStampedServer).toBe(false);
+
+        const afterTier3Reset = tier3Coordinator.ResetToDefaultServer();
+        expect(afterTier3Reset.ForceUpdateRequired).toBe(true);
+        expect(afterTier3Reset.ActiveGraphqlUrl).toBe('https://api.acme-assoc.org/graphql');
+    });
 });
