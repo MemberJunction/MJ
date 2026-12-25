@@ -1,5 +1,5 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
-import { EscapeSQLString, GroupByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, GroupByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
   BaseEntity,
   DatabaseProviderBase,
@@ -1469,15 +1469,28 @@ export class InboxService {
         nextAudienceHash = ComputeAudienceHash(classified, this.hmacSecret);
       }
 
+      const normalizedBody =
+        patch.BodyPlainText !== undefined ? NormalizeCanonicalText(patch.BodyPlainText) : undefined;
+      const bodyPlainTextChanged =
+        normalizedBody !== undefined && normalizedBody !== (msg.BodyPlainText ?? '');
+      const shouldClearBodyHtml = bodyPlainTextChanged && patch.BodyHTML === undefined;
+
       const contentChanged =
         patch.Subject !== undefined ||
         patch.BodyPlainText !== undefined ||
         patch.BodyHTML !== undefined ||
         patch.Recipients !== undefined;
+      const postFieldsToCheck: string[] = [];
+      if (shouldClearBodyHtml) {
+        postFieldsToCheck.push('BodyHTML');
+      }
       if (contentChanged && msg.AuthoredBy === 'Agent Draft Unedited') {
-        const authErr = this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', ['AuthoredBy']);
-        if (authErr) {
-          return { Success: false, ErrorMessage: authErr };
+        postFieldsToCheck.push('AuthoredBy');
+      }
+      if (postFieldsToCheck.length > 0) {
+        const postFlsErr = this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', postFieldsToCheck);
+        if (postFlsErr) {
+          return { Success: false, ErrorMessage: postFlsErr };
         }
       }
 
@@ -1486,13 +1499,14 @@ export class InboxService {
         if (patch.Subject !== undefined) {
           record.Subject = NormalizeCanonicalText(patch.Subject);
         }
-        if (patch.BodyPlainText !== undefined) {
-          const normalizedBody = NormalizeCanonicalText(patch.BodyPlainText);
+        if (normalizedBody !== undefined) {
           record.BodyPlainText = normalizedBody;
           record.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
         }
         if (patch.BodyHTML !== undefined) {
           record.BodyHTML = patch.BodyHTML;
+        } else if (shouldClearBodyHtml) {
+          record.BodyHTML = null;
         }
         if (normalizedRecipientsJson !== undefined) {
           record.RecipientsJSON = normalizedRecipientsJson;
@@ -1687,9 +1701,12 @@ export class InboxService {
       const rawBody = options?.BodyPlainText !== undefined ? options.BodyPlainText : (msg.BodyPlainText ?? '');
       const normalizedSubject = NormalizeCanonicalText(rawSubject);
       const normalizedBody = NormalizeCanonicalText(rawBody);
+      const bodyPlainTextChanged = normalizedBody !== (msg.BodyPlainText ?? '');
+      const shouldClearBodyHtml = bodyPlainTextChanged && options?.BodyHTML === undefined;
       const postFieldsToCheck: string[] = [];
       if (normalizedSubject !== (msg.Subject ?? '')) postFieldsToCheck.push('Subject');
-      if (normalizedBody !== (msg.BodyPlainText ?? '')) postFieldsToCheck.push('BodyPlainText');
+      if (bodyPlainTextChanged) postFieldsToCheck.push('BodyPlainText');
+      if (shouldClearBodyHtml) postFieldsToCheck.push('BodyHTML');
       if (postFieldsToCheck.length > 0) {
         const contentFlsErr = this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', postFieldsToCheck);
         if (contentFlsErr) {
@@ -1714,6 +1731,8 @@ export class InboxService {
           }
           if (options?.BodyHTML !== undefined) {
             record.BodyHTML = options.BodyHTML;
+          } else if (shouldClearBodyHtml) {
+            record.BodyHTML = null;
           }
           record.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
           record.RecipientsJSON = JSON.stringify(classified);
@@ -1823,10 +1842,10 @@ export class InboxService {
   ): Promise<number> {
     const systemUser = await this.resolveSystemUser(provider, user);
     const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<{ ID: string; OutboxSendsAt: Date | null }>(
+    const res = await rv.RunView<{ ID: string; AccountID: string; OutboxSendsAt: Date | null }>(
       {
         EntityName: 'MJ: Inbox Messages',
-        Fields: ['ID', 'OutboxSendsAt'],
+        Fields: ['ID', 'AccountID', 'OutboxSendsAt'],
         ExtraFilter: `OwnerUserID = '${EscapeSQLString(user.ID)}' AND OutboxState = 'Queued Undo'`,
         BypassCache: true,
         ResultType: 'simple',
@@ -1838,8 +1857,36 @@ export class InboxService {
     }
 
     let flushed = 0;
+    const accountGrantCache = new UUIDMap<boolean>();
     for (const row of res.Results) {
       if (row.OutboxSendsAt && new Date(row.OutboxSendsAt).getTime() > now.getTime()) {
+        // Cancel immediately even inside the undo window if the caller lost their send grant,
+        // so a later re-grant cannot dispatch a stale queued send.
+        if (row.AccountID) {
+          let hasGrant = accountGrantCache.Get(row.AccountID);
+          if (hasGrant === undefined) {
+            const acctRes = await rv.RunView<MJInboxAccountEntity>(
+              {
+                EntityName: 'MJ: Inbox Accounts',
+                ExtraFilter: `ID = '${EscapeSQLString(row.AccountID)}'`,
+                MaxRows: 1,
+                BypassCache: true,
+                ResultType: 'entity_object',
+              },
+              systemUser,
+            );
+            hasGrant =
+              acctRes.Success && acctRes.Results.length > 0
+                ? this.canSendFromAccount(user, acctRes.Results[0])
+                : true;
+            accountGrantCache.Set(row.AccountID, hasGrant);
+          }
+          if (!hasGrant) {
+            await withMessageLock(row.ID, () =>
+              this.cancelOwnedMessageIfGrantRevoked(provider, user, row.ID, 'Queued Undo'),
+            );
+          }
+        }
         continue;
       }
       const outcome = await this.claimAndDispatchMessage(provider, user, row.ID, now, false);
@@ -1885,7 +1932,16 @@ export class InboxService {
 
     for (const row of pendingRes.Results) {
       const msg = await this.loadAccessibleOwnedMessage(provider, user, row.ID, true);
-      if (!msg || !msg.ApprovalRequestID) continue;
+      if (!msg) {
+        const cancelledForRevoke = await withMessageLock(row.ID, () =>
+          this.cancelOwnedMessageIfGrantRevoked(provider, user, row.ID, 'Pending Approval'),
+        );
+        if (cancelledForRevoke) {
+          cancelledCount++;
+        }
+        continue;
+      }
+      if (!msg.ApprovalRequestID) continue;
       const reqRes = await rv.RunView<MJAIAgentRequestEntity>(
         {
           EntityName: 'MJ: AI Agent Requests',
@@ -3097,11 +3153,19 @@ export class InboxService {
     approvedByHuman: boolean,
     beforeDispatch?: () => Promise<{ Ok: boolean; ErrorMessage?: string }>,
   ): Promise<{ Dispatched: boolean; OutboxState: MJInboxMessageEntity['OutboxState']; ProviderMessageID?: string; ErrorMessage?: string }> {
+    const expectedState: MJInboxMessageEntity['OutboxState'] = approvedByHuman ? 'Pending Approval' : 'Queued Undo';
     const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId, true);
     if (!msg) {
+      const cancelledForRevoke = await this.cancelOwnedMessageIfGrantRevoked(provider, user, messageId, expectedState);
+      if (cancelledForRevoke) {
+        return {
+          Dispatched: false,
+          OutboxState: 'Cancelled',
+          ErrorMessage: 'Caller lost send grant on account before dispatch.',
+        };
+      }
       return { Dispatched: false, OutboxState: 'None', ErrorMessage: 'Message not found.' };
     }
-    const expectedState: MJInboxMessageEntity['OutboxState'] = approvedByHuman ? 'Pending Approval' : 'Queued Undo';
     if (msg.OutboxState !== expectedState) {
       return { Dispatched: false, OutboxState: msg.OutboxState };
     }
@@ -4036,27 +4100,107 @@ export class InboxService {
     });
   }
 
+  /**
+   * When a dispatcher/approval sweep discovers a row owned by `user` that {@link loadAccessibleOwnedMessage}
+   * refused (for example because the user's grant on an `Org Shared` account was revoked), inspect the row
+   * via the system user and atomically cancel it if the live send grant genuinely failed.
+   * User-facing read helpers remain refused.
+   */
+  private async cancelOwnedMessageIfGrantRevoked(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    messageId: string,
+    expectedState: MJInboxMessageEntity['OutboxState'],
+  ): Promise<boolean> {
+    const systemUser = await this.resolveSystemUser(provider, user);
+    const rv = RunView.FromMetadataProvider(provider);
+    const msgRes = await rv.RunView<MJInboxMessageEntity>(
+      {
+        EntityName: 'MJ: Inbox Messages',
+        ExtraFilter: `ID = '${EscapeSQLString(messageId)}' AND OwnerUserID = '${EscapeSQLString(user.ID)}'`,
+        MaxRows: 1,
+        BypassCache: true,
+        ResultType: 'entity_object',
+      },
+      systemUser,
+    );
+    if (!msgRes.Success || msgRes.Results.length === 0) {
+      return false;
+    }
+    const sysMsg = msgRes.Results[0];
+    if (!sysMsg.OwnerUserID || !UUIDsEqual(sysMsg.OwnerUserID, user.ID)) {
+      return false;
+    }
+    if (sysMsg.OutboxState !== expectedState) {
+      return false;
+    }
+    const acctRes = await rv.RunView<MJInboxAccountEntity>(
+      {
+        EntityName: 'MJ: Inbox Accounts',
+        ExtraFilter: `ID = '${EscapeSQLString(sysMsg.AccountID)}'`,
+        MaxRows: 1,
+        BypassCache: true,
+        ResultType: 'entity_object',
+      },
+      systemUser,
+    );
+    if (!acctRes.Success || acctRes.Results.length === 0) {
+      return false;
+    }
+    const account = acctRes.Results[0];
+    if (this.canSendFromAccount(user, account)) {
+      return false;
+    }
+    return this.atomicallyCancelMessageByState(
+      provider,
+      systemUser,
+      user.ID,
+      sysMsg,
+      expectedState,
+      'Caller lost send grant on account before dispatch.',
+    );
+  }
+
   private async atomicallyCancelPendingApprovalMessage(
     provider: IMetadataProvider,
     user: UserInfo,
     msg: MJInboxMessageEntity,
     reason: string,
   ): Promise<boolean> {
+    return this.atomicallyCancelMessageByState(provider, user, user.ID, msg, 'Pending Approval', reason);
+  }
+
+  private async atomicallyCancelMessageByState(
+    provider: IMetadataProvider,
+    executionUser: UserInfo,
+    ownerUserId: string,
+    msg: MJInboxMessageEntity,
+    expectedState: MJInboxMessageEntity['OutboxState'],
+    reason: string,
+  ): Promise<boolean> {
+    if (expectedState !== 'Queued Undo' && expectedState !== 'Pending Approval') {
+      return false;
+    }
     if (provider instanceof DatabaseProviderBase) {
       const schema = provider.MJCoreSchemaName ?? '__mj';
       const isPostgres = provider.PlatformKey === 'postgresql';
       const cancelSql = isPostgres
         ? `UPDATE "${schema}"."InboxMessage"
            SET "OutboxState" = 'Cancelled', "IsDraft" = TRUE, "OutboxError" = $3
-           WHERE "ID" = $1 AND "OwnerUserID" = $2 AND "OutboxState" = 'Pending Approval'
+           WHERE "ID" = $1 AND "OwnerUserID" = $2 AND "OutboxState" = '${expectedState}'
            RETURNING "ID"`
         : `DECLARE @Cancelled TABLE (ID UNIQUEIDENTIFIER);
            UPDATE [${schema}].[InboxMessage]
            SET [OutboxState] = N'Cancelled', [IsDraft] = 1, [OutboxError] = @p2
            OUTPUT INSERTED.ID INTO @Cancelled
-           WHERE [ID] = @p0 AND [OwnerUserID] = @p1 AND [OutboxState] = N'Pending Approval';
+           WHERE [ID] = @p0 AND [OwnerUserID] = @p1 AND [OutboxState] = N'${expectedState}';
            SELECT ID FROM @Cancelled;`;
-      const result = await provider.ExecuteSQL(cancelSql, [msg.ID, user.ID, reason], undefined, user);
+      const result = await provider.ExecuteSQL(
+        cancelSql,
+        [msg.ID, ownerUserId, reason],
+        undefined,
+        executionUser,
+      );
       const cancelledRows = Array.isArray(result) ? result : [];
       if (cancelledRows.length !== 1) {
         return false;
@@ -4067,16 +4211,16 @@ export class InboxService {
       return true;
     }
 
-    if (msg.OutboxState !== 'Pending Approval') {
+    if (msg.OutboxState !== expectedState) {
       return false;
     }
     msg.OutboxState = 'Cancelled';
     msg.IsDraft = true;
     msg.OutboxError = reason;
-    const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+    const saved = await RunInInboxServerWriteScope(ownerUserId, ['MJ: Inbox Messages'], () => msg.Save());
     if (!saved) {
       LogError(
-        `InboxService.atomicallyCancelPendingApprovalMessage failed for '${msg.ID}': ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+        `InboxService.atomicallyCancelMessageByState failed for '${msg.ID}': ${msg.LatestResult?.CompleteMessage ?? 'unknown error'}`,
       );
       return false;
     }
