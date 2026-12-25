@@ -77,12 +77,30 @@ export interface ResolvedInboxPolicyResult {
 }
 
 /**
+ * Error thrown when a principal has a linked record whose entity carries a department
+ * field, but reading that record fails (for example due to RLS or missing read permission).
+ * Callers must fail closed rather than dropping Department-tier governance ceilings.
+ */
+export class InboxDepartmentResolutionError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'InboxDepartmentResolutionError';
+  }
+}
+
+/**
  * Principal attributes used when matching Department / Role / User policies.
  */
 export interface GovernancePrincipal {
   UserID: string;
   RoleIDs?: ReadonlyArray<string>;
   DepartmentKey?: string | null;
+  /**
+   * Set when the principal's linked department record could not be read.
+   * When true, ALL active Department-tier policies are included monotonically
+   * so Department ceilings fail closed instead of being skipped.
+   */
+  DepartmentLookupFailed?: boolean;
 }
 
 /**
@@ -162,6 +180,9 @@ export function SelectApplicablePolicies(
         case 'Organization':
           return true;
         case 'Department':
+          if (principal.DepartmentLookupFailed) {
+            return true;
+          }
           return Boolean(deptKey && policy.DepartmentKey && policy.DepartmentKey.trim().toLowerCase() === deptKey);
         case 'Role':
           return Boolean(policy.RoleID && roleIdSet.Has(policy.RoleID));
@@ -476,8 +497,12 @@ export function EvaluateSendGovernance(
 
 /**
  * Resolve a principal's authoritative department key server-side from their linked
- * record (e.g. an Employee record linked via `MJ: Users.LinkedEntityID` / `LinkedRecordID`)
+ * record (e.g. an Employee record linked via `MJ: Users.LinkedEntityID` / `LinkedEntityRecordID`)
  * when available. Never trusts client-supplied department keys for enforcement.
+ *
+ * Fails closed by throwing {@link InboxDepartmentResolutionError} when the user has a linked
+ * record whose entity has a department field (or is missing from metadata) and the read fails
+ * or returns no rows. Users with no linked record or no department field return `null`.
  */
 export async function ResolvePrincipalDepartmentKey(
   provider: IMetadataProvider,
@@ -490,7 +515,9 @@ export async function ResolvePrincipalDepartmentKey(
   }
   const entityInfo = provider.Entities.find((e) => UUIDsEqual(e.ID, linkedEntityId));
   if (!entityInfo) {
-    return null;
+    throw new InboxDepartmentResolutionError(
+      `Cannot resolve department for user '${user.ID}': linked entity '${linkedEntityId}' is not accessible in metadata.`,
+    );
   }
   const deptField = entityInfo.Fields.find((f) => {
     const lower = f.Name.toLowerCase();
@@ -513,7 +540,9 @@ export async function ResolvePrincipalDepartmentKey(
     user,
   );
   if (!res.Success || res.Results.length === 0) {
-    return null;
+    throw new InboxDepartmentResolutionError(
+      `Cannot resolve department for user '${user.ID}' from '${entityInfo.Name}': ${res.Success ? 'linked record not found or hidden by RLS' : res.ErrorMessage ?? 'read failed'}.`,
+    );
   }
   const raw = res.Results[0][deptField.Name];
   return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
@@ -523,6 +552,9 @@ export async function ResolvePrincipalDepartmentKey(
  * Load active `MJ: Inbox Governance Policies` rows under `user` and resolve the
  * monotonic effective policy. Always resolves the principal's department server-side
  * so client-supplied keys can never skip Department-tier ceilings.
+ *
+ * When a user's linked department record cannot be read (e.g. RLS or missing permission),
+ * fails closed by applying the strictest intersection of ALL active Department-tier policies.
  */
 export async function LoadAndResolveEffectiveInboxPolicy(
   provider: IMetadataProvider,
@@ -542,16 +574,28 @@ export async function LoadAndResolveEffectiveInboxPolicy(
     throw new Error(`Failed to load Inbox governance policies: ${result.ErrorMessage}`);
   }
 
-  const resolvedDepartmentKey =
-    trustedServerDepartmentKey !== undefined
-      ? trustedServerDepartmentKey
-      : await ResolvePrincipalDepartmentKey(provider, user);
+  let resolvedDepartmentKey: string | null = null;
+  let departmentLookupFailed = false;
+  if (trustedServerDepartmentKey !== undefined) {
+    resolvedDepartmentKey = trustedServerDepartmentKey;
+  } else {
+    try {
+      resolvedDepartmentKey = await ResolvePrincipalDepartmentKey(provider, user);
+    } catch (err) {
+      if (err instanceof InboxDepartmentResolutionError) {
+        departmentLookupFailed = true;
+      } else {
+        throw err;
+      }
+    }
+  }
   const roleIds = user.UserRoles?.map((r) => r.RoleID) ?? [];
   return ResolveEffectiveInboxPolicy(
     {
       UserID: user.ID,
       RoleIDs: roleIds,
-      DepartmentKey: resolvedDepartmentKey ?? null,
+      DepartmentKey: resolvedDepartmentKey,
+      DepartmentLookupFailed: departmentLookupFailed,
     },
     result.Results,
   );

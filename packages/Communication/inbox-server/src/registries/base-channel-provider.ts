@@ -964,13 +964,15 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
   ): Promise<InboxChannelSyncResult> {
     const rv = RunView.FromMetadataProvider(ctx.Provider);
     const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
-    const updatedFilter = receivedAfter ? ` AND __mj_UpdatedAt >= '${receivedAfter.toISOString()}'` : '';
 
+    // Do NOT filter conversations by their own __mj_UpdatedAt (inserting ConversationDetail
+    // rows does not touch the parent Conversation). Select candidate conversations from membership
+    // and apply the incremental cursor to ConversationDetail.__mj_UpdatedAt instead (F-2).
     const [ownedRes, sharedPermRes] = await Promise.all([
       rv.RunView<MJConversationEntity>(
         {
           EntityName: 'MJ: Conversations',
-          ExtraFilter: `UserID = '${EscapeSQLString(ctx.Principal.UserID)}' AND IsArchived = 0${updatedFilter}`,
+          ExtraFilter: `UserID = '${EscapeSQLString(ctx.Principal.UserID)}' AND IsArchived = 0`,
           OrderBy: '__mj_UpdatedAt DESC',
           ResultType: 'entity_object',
         },
@@ -1005,7 +1007,7 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       const sharedConvRes = await rv.RunView<MJConversationEntity>(
         {
           EntityName: 'MJ: Conversations',
-          ExtraFilter: `ID IN (${inList}) AND IsArchived = 0${updatedFilter}`,
+          ExtraFilter: `ID IN (${inList}) AND IsArchived = 0`,
           ResultType: 'entity_object',
         },
         ctx.Principal.ContextUser,
@@ -1068,12 +1070,66 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     }
 
     const collabInList = collabConversations.map((c) => `'${EscapeSQLString(c.ID)}'`).join(', ');
-    const detailCursorClause = receivedAfter ? ` AND __mj_CreatedAt >= '${receivedAfter.toISOString()}'` : '';
+
+    // Identify conversations for which this account has no thread yet so newly shared
+    // older conversations backfill their full message history even during incremental sync (F-2).
+    const trackedConvIdSet = new UUIDSet();
+    if (receivedAfter) {
+      const existingThreadsRes = await rv.RunView<Pick<MJInboxThreadEntity, 'ProviderThreadID'>>(
+        {
+          EntityName: 'MJ: Inbox Threads',
+          Fields: ['ProviderThreadID'],
+          ExtraFilter:
+            `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ` +
+            `ProviderThreadID IN (${collabInList})`,
+          ResultType: 'simple',
+        },
+        ctx.Principal.ContextUser,
+      );
+      if (existingThreadsRes.Success) {
+        for (const t of existingThreadsRes.Results) {
+          if (t.ProviderThreadID) trackedConvIdSet.Add(t.ProviderThreadID);
+        }
+      }
+    }
+
+    const untrackedConvIdSet = new UUIDSet();
+    const trackedIds: string[] = [];
+    const untrackedIds: string[] = [];
+    for (const c of collabConversations) {
+      if (!receivedAfter || trackedConvIdSet.Has(c.ID)) {
+        trackedIds.push(c.ID);
+      } else {
+        untrackedConvIdSet.Add(c.ID);
+        untrackedIds.push(c.ID);
+      }
+    }
+
+    let detailFilter: string;
+    if (!receivedAfter) {
+      detailFilter = `ConversationID IN (${collabInList}) AND HiddenToUser = 0 AND Status = 'Complete'`;
+    } else if (untrackedIds.length === 0) {
+      detailFilter =
+        `ConversationID IN (${collabInList}) AND HiddenToUser = 0 AND Status = 'Complete' ` +
+        `AND __mj_UpdatedAt >= '${receivedAfter.toISOString()}'`;
+    } else if (trackedIds.length === 0) {
+      const untrackedInList = untrackedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      detailFilter = `ConversationID IN (${untrackedInList}) AND HiddenToUser = 0 AND Status = 'Complete'`;
+    } else {
+      const trackedInList = trackedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const untrackedInList = untrackedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      detailFilter =
+        `HiddenToUser = 0 AND Status = 'Complete' AND (` +
+        `(ConversationID IN (${trackedInList}) AND __mj_UpdatedAt >= '${receivedAfter.toISOString()}') OR ` +
+        `ConversationID IN (${untrackedInList})` +
+        `)`;
+    }
+
     const allDetailsRes = await rv.RunView<MJConversationDetailEntity>(
       {
         EntityName: 'MJ: Conversation Details',
-        ExtraFilter: `ConversationID IN (${collabInList}) AND HiddenToUser = 0 AND Status = 'Complete'${detailCursorClause}`,
-        OrderBy: '__mj_CreatedAt ASC',
+        ExtraFilter: detailFilter,
+        OrderBy: '__mj_UpdatedAt ASC',
         ResultType: 'entity_object',
       },
       ctx.Principal.ContextUser,
@@ -1087,13 +1143,18 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     }
 
     // Defense-in-depth filter for test fakes that ignore SQL ExtraFilter clauses.
-    const completedDetails = allDetailsRes.Results.filter(
-      (d) =>
-        collabConversationsById.Has(d.ConversationID) &&
-        !d.HiddenToUser &&
-        (d.Status === 'Complete' || d.Status === undefined || d.Status === null) &&
-        (!receivedAfter || !d.__mj_CreatedAt || new Date(d.__mj_CreatedAt).getTime() >= receivedAfter.getTime()),
-    );
+    // Uses __mj_UpdatedAt so rows that transition from In-Progress to Complete after the
+    // previous cursor are captured, and always backfills untracked (newly shared) conversations.
+    const completedDetails = allDetailsRes.Results.filter((d) => {
+      if (!collabConversationsById.Has(d.ConversationID)) return false;
+      if (d.HiddenToUser) return false;
+      if (d.Status !== 'Complete' && d.Status !== undefined && d.Status !== null) return false;
+      if (!receivedAfter) return true;
+      if (untrackedConvIdSet.Has(d.ConversationID)) return true;
+      const cursorSource = d.__mj_UpdatedAt ?? d.__mj_CreatedAt;
+      if (!cursorSource) return true;
+      return new Date(cursorSource).getTime() >= receivedAfter.getTime();
+    });
 
     if (completedDetails.length === 0) {
       return {
@@ -1145,8 +1206,9 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
       if (existingIds.has(detail.ID)) continue;
 
       const msgTime = detail.__mj_CreatedAt ? new Date(detail.__mj_CreatedAt) : new Date();
-      if (msgTime.getTime() > newestCursorMs) {
-        newestCursorMs = msgTime.getTime();
+      const cursorTime = detail.__mj_UpdatedAt ? new Date(detail.__mj_UpdatedAt) : msgTime;
+      if (cursorTime.getTime() > newestCursorMs) {
+        newestCursorMs = cursorTime.getTime();
       }
 
       const role = detail.Role;

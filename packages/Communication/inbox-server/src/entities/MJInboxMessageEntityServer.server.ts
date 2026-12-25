@@ -21,6 +21,7 @@ const PROTECTED_UPDATE_FIELDS: ReadonlyArray<string> = [
   'OutboxSendsAt',
   'OutboxClaimedAt',
   'OutboxError',
+  'IsDraft',
   'SendAuthorizedByUserID',
   'AuthoredBy',
   'InitiatedByAgentRunID',

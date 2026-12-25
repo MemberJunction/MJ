@@ -1125,10 +1125,20 @@ export class InboxService {
       if (!msg) {
         return { Success: false, OutboxState: 'None', ErrorMessage: 'Draft message not found.' };
       }
+      const state = msg.OutboxState;
+      const isDraftInNone = state === 'None' && msg.IsDraft;
+      const isCancelled = state === 'Cancelled';
       const isRetryableFailure =
-        msg.OutboxState === 'Failed' && getStoredDispatchFailureKind(msg) === 'Definite';
-      if (!msg.IsDraft && msg.OutboxState !== 'Cancelled' && !isRetryableFailure) {
-        return { Success: false, OutboxState: msg.OutboxState, ErrorMessage: `Message is not a sendable draft (state '${msg.OutboxState}').` };
+        state === 'Failed' && getStoredDispatchFailureKind(msg) === 'Definite';
+      if (!isDraftInNone && !isCancelled && !isRetryableFailure) {
+        return {
+          Success: false,
+          OutboxState: state,
+          ErrorMessage:
+            state === 'Failed'
+              ? 'Cannot re-send a message with an unknown or ambiguous dispatch failure; verify delivery in the channel first.'
+              : `Message is not a sendable draft (state '${state}').`,
+        };
       }
 
       const account = await this.loadAccount(provider, user, msg.AccountID);
@@ -2334,6 +2344,7 @@ export class InboxService {
           : ClassifyProviderFailureKind(errorMessage);
       const existingDecision = parseJsonObject(msg.GovernanceDecisionJSON);
       msg.OutboxState = 'Failed';
+      msg.IsDraft = false;
       msg.OutboxError = `[${failureKind.toUpperCase()}] ${errorMessage}`;
       msg.GovernanceDecisionJSON = JSON.stringify({
         ...existingDecision,
@@ -2579,12 +2590,12 @@ export class InboxService {
       const isPostgres = provider.PlatformKey === 'postgresql';
       const claimSql = isPostgres
         ? `UPDATE "${schema}"."InboxMessage"
-           SET "OutboxState" = 'Sending', "OutboxClaimedAt" = NOW(), "OutboxError" = NULL
+           SET "OutboxState" = 'Sending', "IsDraft" = FALSE, "OutboxClaimedAt" = NOW(), "OutboxError" = NULL
            WHERE "ID" = $1 AND "OwnerUserID" = $2 AND "OutboxState" = $3
            RETURNING "ID"`
         : `DECLARE @Claimed TABLE (ID UNIQUEIDENTIFIER);
            UPDATE [${schema}].[InboxMessage]
-           SET [OutboxState] = N'Sending', [OutboxClaimedAt] = SYSDATETIMEOFFSET(), [OutboxError] = NULL
+           SET [OutboxState] = N'Sending', [IsDraft] = 0, [OutboxClaimedAt] = SYSDATETIMEOFFSET(), [OutboxError] = NULL
            OUTPUT INSERTED.ID INTO @Claimed
            WHERE [ID] = @p0 AND [OwnerUserID] = @p1 AND [OutboxState] = @p2;
            SELECT ID FROM @Claimed;`;
@@ -2594,6 +2605,7 @@ export class InboxService {
         return false;
       }
       msg.OutboxState = 'Sending';
+      msg.IsDraft = false;
       msg.OutboxClaimedAt = new Date();
       msg.OutboxError = null;
       return true;
@@ -2604,6 +2616,7 @@ export class InboxService {
       return false;
     }
     msg.OutboxState = 'Sending';
+    msg.IsDraft = false;
     msg.OutboxClaimedAt = new Date();
     msg.OutboxError = null;
     return await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
