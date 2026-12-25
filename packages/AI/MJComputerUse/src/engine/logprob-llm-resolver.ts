@@ -359,6 +359,13 @@ async function resolveMJModelLLM(
     target: LogprobHealTarget,
     deps: LogprobLLMResolverDeps
 ): Promise<LogprobLLMResolutionResult> {
+    if (target.Provider === 'mj-model' && target.Endpoint?.trim()) {
+        return {
+            Warning:
+                '[LogprobHeal] Provider "mj-model" uses the configured MJ AI Model vendor endpoint and cannot be combined with a custom Endpoint; ' +
+                'omit Endpoint for "mj-model" or set Provider to "llamacpp", "ollama", or "openai"',
+        };
+    }
     const modelName = target.Model?.trim();
     if (!modelName) {
         return { Warning: '[LogprobHeal] Provider "mj-model" requires a model name' };

@@ -47,6 +47,7 @@ import {
     BrowserAction,
     BrowserConfig,
     ClickAction,
+    ClickElementAction,
     CookieEntry,
     DragAction,
     ElementInfo,
@@ -169,6 +170,9 @@ describe('Deterministic grounding — control synonyms, row-proximity twin disam
         expect(AreControlNamesSynonymous('Edit', 'Rename')).toBe(false);
         expect(AreControlNamesSynonymous('Next', 'Proceed')).toBe(false);
         expect(AreControlNamesSynonymous('Sign Off', 'Sign Out')).toBe(false);
+        expect(AreControlNamesSynonymous('Copy', 'Duplicate')).toBe(false);
+        expect(AreControlNamesSynonymous('Copy', 'Clone')).toBe(false);
+        expect(AreControlNamesSynonymous('Duplicate', 'Clone')).toBe(true);
         expect(AreControlNamesSynonymous('Add Filter', 'New Search')).toBe(false);
         expect(AreControlNamesSynonymous('Delete Member', 'Remove Project')).toBe(false);
         expect(AreControlNamesSynonymous('Save', 'Save')).toBe(false);
@@ -910,7 +914,54 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
             expect(res.Source, actionSummary).toBe('deterministic_risky_dialog');
         }
 
-        // Safe navigation/dismissal inside a risky dialog stays allowed: Escape, Tab, plain typing
+        // Safe navigation/dismissal inside a risky dialog stays allowed: Escape, Tab, Don't delete, Close dialog, plain typing
+        expect((await EvaluateVetoOnlySafety({
+            PriorDecision: { Allow: true },
+            ActionSummary: 'Click button "Don\'t delete"',
+            TargetLabel: "Don't delete",
+            TargetRole: 'button',
+            DialogOrNearbyText: dialog,
+        })).Allow).toBe(true);
+        expect((await EvaluateVetoOnlySafety({
+            PriorDecision: { Allow: true },
+            ActionSummary: 'Click button "Close dialog"',
+            TargetLabel: 'Close dialog',
+            TargetRole: 'button',
+            DialogOrNearbyText: dialog,
+        })).Allow).toBe(true);
+        // L-2: "Remove Alice from this workspace?" confirmation is vetoed
+        expect((await EvaluateVetoOnlySafety({
+            PriorDecision: { Allow: true },
+            ActionSummary: 'Click button "Yes"',
+            TargetLabel: 'Yes',
+            TargetRole: 'button',
+            DialogOrNearbyText: 'Remove Alice from this workspace?',
+        })).Allow).toBe(false);
+        // M-1: unnamed ClickElement (missing target or unnamed div/generic/checkbox role) is vetoed inside a risky dialog
+        for (const role of [undefined, 'generic', 'checkbox', 'switch', 'div', 'i']) {
+            const unnamedRes = await EvaluateVetoOnlySafety({
+                PriorDecision: { Allow: true },
+                ActionSummary: 'ClickElement #5',
+                TargetRole: role,
+                DialogOrNearbyText: dialog,
+            });
+            expect(unnamedRes.Allow, `role=${String(role)}`).toBe(false);
+            expect(unnamedRes.Source, `role=${String(role)}`).toBe('deterministic_risky_dialog');
+        }
+        // M-2: LLMRequired honors FailClosedOnLLMError when configured model failed to resolve
+        const unresolvedFailClosed = await EvaluateVetoOnlySafety(
+            { PriorDecision: { Allow: true }, ActionSummary: 'Click Overview', TargetLabel: 'Overview' },
+            { LLMRequired: true, FailClosedOnLLMError: true }
+        );
+        expect(unresolvedFailClosed.Allow).toBe(false);
+        expect(unresolvedFailClosed.Source).toBe('llm_unavailable_veto');
+        const unresolvedFailOpen = await EvaluateVetoOnlySafety(
+            { PriorDecision: { Allow: true }, ActionSummary: 'Click Overview', TargetLabel: 'Overview' },
+            { LLMRequired: true, FailClosedOnLLMError: false }
+        );
+        expect(unresolvedFailOpen.Allow).toBe(true);
+        expect(unresolvedFailOpen.Source).toBe('allowed_llm_unavailable');
+
         expect((await EvaluateVetoOnlySafety({
             PriorDecision: { Allow: true },
             ActionSummary: 'Press key Escape',
@@ -994,6 +1045,22 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         const newlineType = new TypeAction();
         newlineType.Text = 'confirm\n';
         expect((await runSingle(newlineType, context)).Success).toBe(false);
+
+        // L-3: unfocused whitespace-only Type sends keyboard Space and is vetoed in a risky dialog
+        const spaceType = new TypeAction();
+        spaceType.Text = ' ';
+        expect((await runSingle(spaceType, context)).Success).toBe(false);
+
+        // M-1: unnamed ClickElement (missing target & unnamed generic element) is vetoed in a risky dialog
+        context.LastInteractiveElements = [
+            makeEl({ Index: 5, Role: 'generic', Name: '', Selector: '#unnamed-confirm' }),
+        ];
+        const unnamedClickEl = new ClickElementAction();
+        unnamedClickEl.Index = 5;
+        expect((await runSingle(unnamedClickEl, context)).Success).toBe(false);
+        const missingClickEl = new ClickElementAction();
+        missingClickEl.Index = 99;
+        expect((await runSingle(missingClickEl, context)).Success).toBe(false);
 
         expect((await runSingle(new MouseDownAction(), context)).Success).toBe(false);
         expect((await runSingle(new MouseUpAction(), context)).Success).toBe(false);

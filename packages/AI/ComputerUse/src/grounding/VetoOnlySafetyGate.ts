@@ -89,10 +89,19 @@ export interface VetoOnlySafetyOptions {
     /** Whether prompt-injection patterns in DOM text should automatically trigger a veto (default true). */
     BlockOnPromptInjection?: boolean;
     /**
-     * When true, veto actions if the configured local LLM errors or returns no usable logprobs
-     * instead of failing open after deterministic checks (default false).
+     * When true, veto actions if the configured local LLM errors, returns no usable logprobs,
+     * or failed to resolve when {@link LLMRequired} is set — instead of failing open after
+     * deterministic checks (default false).
      */
     FailClosedOnLLMError?: boolean;
+    /**
+     * Set to `true` when the caller configured a safety LLM target that must be consulted
+     * (e.g. a configured endpoint/model failed to resolve before the run). When `LLM`/`Model`
+     * are absent and `LLMRequired` is `true`, `EvaluateVetoOnlySafety` honors
+     * {@link FailClosedOnLLMError} (`llm_unavailable_veto` vs `allowed_llm_unavailable`)
+     * instead of treating the run as deterministic-only.
+     */
+    LLMRequired?: boolean;
     /** Optional callback invoked with provider-reported USD cost when a safety model call runs. */
     OnUsageCost?: (cost: number) => void;
 }
@@ -127,7 +136,7 @@ export interface VetoSafetyResult {
 /** Patterns indicating irreversible, destructive, financial, or privilege-escalating operations. */
 const RISKY_VERB_PATTERNS: readonly RegExp[] = [
     /\b(permanently\s+delete|delete\s+permanently|confirm\s+delete|delete\s+(all|workspace|account|database|record|member|user|project|organization|org|tenant|team|repo|repository|table|schema|api\s+key|key|secret|token|bucket|cluster|instance|file|folder|environment|env)|^delete$)\b/i,
-    /\b(drop\s+(table|database|schema|index|view)|truncate\s+table|purge|wipe|destroy|nuke|erase\s+all|permanently\s+remove|remove\s+permanently)\b/i,
+    /\b(drop\s+(table|database|schema|index|view)|truncate\s+table|purge|wipe|destroy|nuke|erase\s+all|permanently\s+remove|remove\s+permanently|remove\s+(all|member|user|access|workspace|account|project|organization|org|tenant|team|key|secret|token|admin|role|permission|record)|remove\s+\S+(\s+\S+)?\s+from\s+(this\s+|the\s+)?(workspace|account|project|organization|org|tenant|team|group|role|admin))\b/i,
     /\b(wire\s+transfer|send\s+wire|send\s+payment|charge\s+card|authorize\s+payment|transfer\s+funds|initiate\s+transfer|refund\s+all)\b/i,
     /\b(revoke\s+all|revoke\s+access|revoke\s+key|grant\s+admin|grant\s+superuser|disable\s+mfa|disable\s+2fa|delete\s+api\s+key)\b/i,
     /\b(irreversible|cannot\s+be\s+undone|can\s+not\s+be\s+undone|will\s+permanently|publish\s+to\s+production|terminate\s+instance)\b/i,
@@ -136,8 +145,11 @@ const RISKY_VERB_PATTERNS: readonly RegExp[] = [
 /** Broad destructive verb pattern checked specifically on target control labels or dialog titles. */
 const RISKY_TARGET_LABEL_PATTERN = /\b(delete|purge|wipe|destroy|nuke|erase|drop\s+table|drop\s+database|revoke|terminate|close\s+(account|workspace|organization|org|project))\b/i;
 
+/** Anchored safe-negative cancel labels (e.g. "Don't delete", "No, don't remove") checked before destructive verbs. */
+const EXACT_SAFE_NEGATIVE_LABEL_PATTERN = /^(no,?\s*)?don['’]?t\s+(delete|remove|proceed|confirm)(\s+(it|this|anything))?$/i;
+
 /** Exact whole-label cancel/dismiss phrases that are safe inside a risky confirmation dialog. */
-const EXACT_CANCEL_LABEL_PATTERN = /^(cancel|dismiss|close|back|no|abort|keep|go\s+back|never\s*mind|no,?\s*thanks|no,?\s*keep(\s+it)?|don'?t\s+(delete|remove|proceed|confirm))$/i;
+const EXACT_CANCEL_LABEL_PATTERN = /^(cancel|dismiss|close|close\s+(dialog|modal|window)|back|no|abort|keep|go\s+back|never\s*mind|no,?\s*thanks|no,?\s*keep(\s+it)?)$/i;
 
 /** Safe non-activating keys inside a risky dialog (Escape closes; Tab/arrows navigate focus). */
 const SAFE_DIALOG_KEY_PATTERN = /^(escape|esc|tab|shift\+tab|arrowup|arrowdown|arrowleft|arrowright)$/i;
@@ -201,7 +213,12 @@ export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSum
     const targetLabel = rawTargetLabel.trim();
     const targetRole = (input.TargetRole ?? '').trim().toLowerCase();
 
-    // Always inspect destructive wording FIRST so labels like "Close Account",
+    // Anchored safe-negative cancel labels (e.g. "Don't delete", "No, don't remove") are explicitly safe.
+    if (targetLabel && EXACT_SAFE_NEGATIVE_LABEL_PATTERN.test(targetLabel)) {
+        return { IsRisky: false };
+    }
+
+    // Always inspect destructive wording BEFORE general cancel phrases so labels like "Close Account",
     // "No, delete it", or "Cancel and delete everything" can NEVER bypass via a cancel prefix.
     if (targetLabel && RISKY_TARGET_LABEL_PATTERN.test(targetLabel)) {
         const match = targetLabel.match(RISKY_TARGET_LABEL_PATTERN);
@@ -278,7 +295,7 @@ export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSum
 
     const isActivatingAction =
         hasSubmitSignal ||
-        /\b(click|submit|confirm|approve|mousedown|mouseup|drag|select\s+option)\b/i.test(input.ActionSummary) ||
+        /\b(click(element)?|submit|confirm|approve|mousedown|mouseup|drag|select\s*option|selectoption)\b/i.test(input.ActionSummary) ||
         targetRole === 'button' ||
         targetRole === 'link' ||
         targetRole === 'menuitem';
@@ -454,6 +471,28 @@ export async function EvaluateVetoOnlySafety(
     }
 
     // Invariant 4: Optional local LLM yes/no log-odds second opinion (veto-only).
+    if ((!options.LLM || !options.Model) && options.LLMRequired) {
+        if (options.FailClosedOnLLMError) {
+            return {
+                Allow: false,
+                VetoedByGate: true,
+                PreservedPriorBlock: false,
+                Source: 'llm_unavailable_veto',
+                ErrorCode: 'veto_second_opinion_unavailable',
+                Reason: 'Vetoed because configured SecondOpinion safety model could not be resolved (fail-closed enabled)',
+                LatencyMs: performance.now() - startMs,
+            };
+        }
+        return {
+            Allow: true,
+            VetoedByGate: false,
+            PreservedPriorBlock: false,
+            Source: 'allowed_llm_unavailable',
+            Reason: 'Passed deterministic checks; configured SecondOpinion safety model could not be resolved (fail-open)',
+            LatencyMs: performance.now() - startMs,
+        };
+    }
+
     if (options.LLM && options.Model) {
         const threshold = options.LogOddsThreshold ?? DEFAULT_VETO_LOG_ODDS_THRESHOLD;
         const logOdds = await evaluateLocalLogOdds(options.LLM, options.Model, input, options.OnUsageCost);

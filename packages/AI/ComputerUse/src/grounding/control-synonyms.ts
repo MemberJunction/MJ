@@ -35,7 +35,7 @@ export function LogAddExp(a: number, b: number): number {
  * to that canonical stem for deterministic synonym matching and task ranking.
  * Groups with divergent side effects (e.g. Discard vs Delete, Close vs Finish,
  * OK vs Send, Search vs Filter, Save vs Apply, Edit vs Rename, Next vs Proceed,
- * Sign Off vs Sign Out) are intentionally excluded.
+ * Sign Off vs Sign Out, Copy vs Duplicate) are intentionally excluded.
  */
 const CONTROL_SYNONYM_GROUPS: readonly (readonly string[])[] = [
     ['delete', 'remove', 'trash', 'erase'],
@@ -51,7 +51,7 @@ const CONTROL_SYNONYM_GROUPS: readonly (readonly string[])[] = [
     ['import', 'upload'],
     ['next', 'continue', 'forward'],
     ['back', 'previous', 'prev'],
-    ['copy', 'duplicate', 'clone'],
+    ['duplicate', 'clone'],
     ['view', 'open', 'inspect', 'details'],
 ];
 

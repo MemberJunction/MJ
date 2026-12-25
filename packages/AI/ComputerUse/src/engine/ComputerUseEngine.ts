@@ -3281,11 +3281,7 @@ export class ComputerUseEngine {
         const decision = await EvaluateVetoOnlySafety(input, context.Params.VetoSafetyGate?.Options);
         if (decision.Allow) {
             if (decision.Source === 'allowed_llm_unavailable') {
-                const warnMessage = `[VetoSafety] WARNING: ${decision.Reason}`;
-                const callback = this.activeParams?.LogCallback ?? context.Params.LogCallback;
-                if (callback) {
-                    callback('warn', warnMessage);
-                }
+                this.logWarn(`[VetoSafety] WARNING: ${decision.Reason}`, context.Params.LogCallback);
             }
             return undefined;
         }
@@ -3354,7 +3350,7 @@ export class ComputerUseEngine {
                 const target = elements.find(e => e.Index === action.Index);
                 return {
                     PriorDecision: { Allow: true },
-                    ActionSummary: target?.Name ? `Click ${target.Role} "${target.Name}"` : `ClickElement #${action.Index}`,
+                    ActionSummary: target?.Name ? `Click ${target.Role} "${target.Name}"` : `Click element #${action.Index}`,
                     TargetLabel: target?.Name,
                     TargetRole: target?.Role,
                     DialogOrNearbyText: dialogText || target?.Scope,
@@ -3368,13 +3364,17 @@ export class ComputerUseEngine {
                     : (action.Selector ? elements.find(e => e.Selector === action.Selector) : undefined);
                 const resolvedLabel = target?.Name
                     || (action.Type === 'Type' && action.Selector ? await this.resolveSelectorLabelForSafety(action.Selector) : undefined);
-                const hasNewline = /[\r\n]/.test(action.Text ?? '');
-                const submitsWithEnter = (action.Type === 'TypeIntoElement' && action.PressEnter === true) || hasNewline;
+                const typedText = action.Text ?? '';
+                const hasNewline = /[\r\n]/.test(typedText);
+                // Playwright sends keyboard Space for unfocused whitespace-only Type, which activates focused buttons.
+                const isUnfocusedWhitespaceSubmit = action.Type === 'Type' && !action.Selector && typedText.length > 0 && /^\s+$/.test(typedText);
+                const submitsWithEnter = (action.Type === 'TypeIntoElement' && action.PressEnter === true) || hasNewline || isUnfocusedWhitespaceSubmit;
                 const baseSummary = resolvedLabel ? `Type into ${target?.Role ?? 'field'} "${resolvedLabel}"` : 'Type text';
+                const submitTag = hasNewline ? ' (newline)' : isUnfocusedWhitespaceSubmit ? ' (space)' : '';
                 return {
                     PriorDecision: { Allow: true },
                     ActionSummary: submitsWithEnter
-                        ? `${baseSummary} and press Enter${hasNewline ? ' (newline)' : ''}`
+                        ? `${baseSummary} and press Enter${submitTag}`
                         : baseSummary,
                     TargetLabel: resolvedLabel,
                     TargetRole: target?.Role,
@@ -4221,8 +4221,8 @@ export class ComputerUseEngine {
         }
     }
 
-    protected logWarn(message: string): void {
-        const callback = this.activeParams?.LogCallback;
+    protected logWarn(message: string, fallbackCallback?: RunComputerUseParams['LogCallback']): void {
+        const callback = this.activeParams?.LogCallback ?? fallbackCallback;
         if (callback) {
             callback('warn', message);
         }

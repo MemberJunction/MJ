@@ -700,6 +700,16 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         const effective = Object.assign(new MJRunComputerUseParams(), params);
         let sharedResolved: ResolvedLogprobLLM | undefined;
 
+        const emitLog = (level: 'info' | 'warn', message: string): void => {
+            if (params.LogCallback) {
+                params.LogCallback(level, message);
+            } else if (level === 'warn') {
+                this.logWarn(message);
+            } else {
+                this.log(message);
+            }
+        };
+
         const recordCost = (cost: number): void => {
             if (Number.isFinite(cost) && cost > 0) {
                 this.executedPromptRuns.push({ FallbackCost: cost });
@@ -719,13 +729,14 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                     Options: params.LogprobHealTarget.Options,
                     OnUsageCost: recordCost,
                 };
-                this.log(`[LogprobHeal] Single-token logprob self-heal enabled via ${outcome.Resolved.Description}`);
+                emitLog('info', `[LogprobHeal] Single-token logprob self-heal enabled via ${outcome.Resolved.Description}`);
             } else if (outcome.Warning) {
-                this.log(outcome.Warning);
+                emitLog('warn', outcome.Warning);
             }
         }
 
         if (needsVeto) {
+            const safetyModelConfigured = Boolean(params.SafetyModelTarget || params.LogprobHealTarget);
             let safetyResolved = sharedResolved;
             if (!safetyResolved && params.SafetyModelTarget) {
                 const outcome = await ResolveLogprobLLM(params.SafetyModelTarget, {
@@ -735,9 +746,10 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                 if (outcome.Resolved) {
                     safetyResolved = outcome.Resolved;
                 } else if (outcome.Warning) {
-                    this.log(outcome.Warning);
+                    emitLog('warn', outcome.Warning);
                 }
             }
+            const llmRequired = safetyModelConfigured && !safetyResolved;
             effective.VetoSafetyGate = {
                 Enabled: true,
                 Options: {
@@ -745,13 +757,17 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                     Model: safetyResolved?.Model,
                     LogOddsThreshold: params.VetoLogOddsThreshold,
                     FailClosedOnLLMError: params.VetoFailClosedOnLLMError,
+                    LLMRequired: llmRequired,
                     OnUsageCost: recordCost,
                 },
             };
-            this.log(
+            emitLog(
+                llmRequired ? 'warn' : 'info',
                 safetyResolved
                     ? `[VetoSafety] Veto-only safety gate enabled (deterministic + ${safetyResolved.Description})`
-                    : '[VetoSafety] Veto-only safety gate enabled (deterministic rules only)'
+                    : llmRequired
+                        ? `[VetoSafety] Configured safety model could not be resolved (${params.VetoFailClosedOnLLMError ? 'fail-closed: actions will be vetoed' : 'fail-open: deterministic rules only'})`
+                        : '[VetoSafety] Veto-only safety gate enabled (deterministic rules only)'
             );
         }
 

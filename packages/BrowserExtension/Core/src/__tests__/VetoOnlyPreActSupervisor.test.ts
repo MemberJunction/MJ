@@ -50,6 +50,20 @@ describe('CreateVetoOnlyPreActSupervisorHook', () => {
         expect(decision.ErrorCode).toBe('veto_risky_dialog');
     });
 
+    it('vetoes ClickElement inside a risky dialog even when TargetRole is omitted (M-1)', async () => {
+        const hook = CreateVetoOnlyPreActSupervisorHook({
+            BaseHook: () => ({ Allow: true }),
+            GetLocalSupplement: () => ({
+                TargetLabel: 'OK',
+                DialogOrNearbyText: 'Permanently delete workspace Prod? This cannot be undone.',
+            }),
+        });
+
+        const decision = await hook(makeContext('ClickElement'));
+        expect(decision.Allow).toBe(false);
+        expect(decision.ErrorCode).toBe('veto_risky_dialog');
+    });
+
     it('downgrades allow -> block on DOM prompt-injection trap while allowing benign clicks', async () => {
         const injectionHook = CreateVetoOnlyPreActSupervisorHook({
             GetLocalSupplement: () => ({

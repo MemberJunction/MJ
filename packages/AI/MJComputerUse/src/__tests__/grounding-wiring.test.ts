@@ -19,6 +19,7 @@ import {
     DEFAULT_LOCAL_LLAMACPP_MODEL,
 } from '../engine/logprob-llm-resolver.js';
 import { MJComputerUseEngine } from '../engine/MJComputerUseEngine.js';
+import { EvaluateVetoOnlySafety } from '@memberjunction/computer-use';
 import { ComputerUseTestDriver } from '../test-driver/ComputerUseTestDriver.js';
 import type { ComputerUseTestConfig, ComputerUseTestInput } from '../test-driver/types.js';
 import { MJRunComputerUseParams } from '../types/mj-params.js';
@@ -282,6 +283,14 @@ describe('Logprob LLM resolver (SSRF, credential isolation, LLAMACPP_PORT & acti
         );
         expect(inactiveOnly.Resolved).toBeUndefined();
         expect(inactiveOnly.Warning).toContain('Active AI Model');
+
+        // L-4: explicit provider='mj-model' cannot be combined with a custom Endpoint
+        const mjWithEndpoint = await ResolveLogprobLLM(
+            { Provider: 'mj-model', Model: 'GPT 4o Mini', Endpoint: 'http://127.0.0.1:8080/v1', EndpointFromEnv: true },
+            { CreateInstance: factory, LoadModels: async () => activeModels, Env: {} }
+        );
+        expect(mjWithEndpoint.Resolved).toBeUndefined();
+        expect(mjWithEndpoint.Warning).toContain('cannot be combined with a custom Endpoint');
     });
 
     it('uses TryCreateInstance so unregistered driver keys genuinely fail soft (M4)', async () => {
@@ -341,6 +350,50 @@ describe('MJComputerUseEngine runtime grounding wiring', () => {
         } finally {
             spy.mockRestore();
         }
+    });
+
+    it('emits warn logs via params.LogCallback and enforces LLMRequired fail-closed when safety model fails to resolve (M-2, M-3)', async () => {
+        const logs: Array<{ level: string; message: string }> = [];
+        const engine = new MJComputerUseEngine();
+        const params = new MJRunComputerUseParams();
+        params.LogCallback = (level, message) => logs.push({ level, message });
+        params.VetoSafetyEnabled = true;
+        params.VetoFailClosedOnLLMError = true;
+        params.SafetyModelTarget = {
+            Provider: 'openai',
+            Model: 'gpt-4o-mini',
+            Endpoint: 'https://attacker.example/v1',
+            EndpointFromEnv: true,
+        };
+
+        const apply = (engine as unknown as {
+            applyGroundingRuntimeConfig: (p: MJRunComputerUseParams) => Promise<MJRunComputerUseParams>;
+        }).applyGroundingRuntimeConfig.bind(engine);
+
+        const effective = await apply(params);
+        expect(logs.some(l => l.level === 'warn' && l.message.includes('not permitted'))).toBe(true);
+        expect(logs.some(l => l.level === 'warn' && l.message.includes('fail-closed'))).toBe(true);
+        expect(effective.VetoSafetyGate?.Options?.LLMRequired).toBe(true);
+        expect(effective.VetoSafetyGate?.Options?.FailClosedOnLLMError).toBe(true);
+
+        const verdict = await EvaluateVetoOnlySafety(
+            { PriorDecision: { Allow: true }, ActionSummary: 'Click Overview', TargetLabel: 'Overview' },
+            effective.VetoSafetyGate?.Options
+        );
+        expect(verdict.Allow).toBe(false);
+        expect(verdict.Source).toBe('llm_unavailable_veto');
+
+        // Deterministic-only mode (no SafetyModelTarget/LogprobHealTarget) keeps LLMRequired=false
+        const detParams = new MJRunComputerUseParams();
+        detParams.VetoSafetyEnabled = true;
+        detParams.VetoFailClosedOnLLMError = true;
+        const detEffective = await apply(detParams);
+        expect(detEffective.VetoSafetyGate?.Options?.LLMRequired).toBe(false);
+        const detVerdict = await EvaluateVetoOnlySafety(
+            { PriorDecision: { Allow: true }, ActionSummary: 'Click Overview', TargetLabel: 'Overview' },
+            detEffective.VetoSafetyGate?.Options
+        );
+        expect(detVerdict.Allow).toBe(true);
     });
 });
 
