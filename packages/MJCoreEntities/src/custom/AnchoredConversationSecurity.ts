@@ -414,8 +414,9 @@ export const FilterReadableAnchoredConversations = FilterAnchoredConversationsFo
  *
  * Runs only when `entityInfo.EffectiveReadFieldSecurityApplies` is `true`. Checks:
  * 1. Whether `anchorType === 'Field'` and `anchorKey` names a restricted field.
- * 2. Whether `messageText` mentions a restricted field's code `Name` (exact or camelCase-split words)
- *    or `DisplayName` (case-insensitive word-boundary match).
+ * 2. Whether `messageText` mentions the code `Name` (exact or camelCase-split words) or `DisplayName`
+ *    (case-insensitive word-boundary match) of a field with field permissions. The name of a declared
+ *    column is no match: it is often an everyday word, such as `Account`, and gives no value away.
  * 3. Whether `recordValues` is provided and `messageText` contains the linked record's actual non-trivial
  *    value (or formatted number) for a restricted field (for example, commenting `"$185,000 is too high"`
  *    at the Record level when the restricted `Salary` field on that record has value `185000`).
@@ -460,8 +461,8 @@ export function DetectReferencedRestrictedFieldsDeterministic(
             continue;
         }
 
-        // 2. Match field Name, camelCase-spaced Name, or DisplayName on word boundaries
-        const candidateLabels = buildFieldCandidatePhrases(field);
+        // 2. Match a name of a field with field permissions (Name, camelCase-spaced Name or DisplayName) on word boundaries
+        const candidateLabels = field.HasFieldPermissions ? buildFieldCandidatePhrases(field) : [];
         if (candidateLabels.some((phrase) => containsWholePhrase(textLower, phrase))) {
             matched.add(field.Name);
             continue;

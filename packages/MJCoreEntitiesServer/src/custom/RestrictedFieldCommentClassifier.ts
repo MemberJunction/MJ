@@ -5,8 +5,7 @@ import {
     LogError,
     LogStatus,
     RunView,
-    UserInfo,
-    WellKnownUserSource
+    UserInfo
 } from '@memberjunction/core';
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -120,8 +119,8 @@ export interface RestrictedFieldInspectionResult {
  *
  * Two-stage detection:
  * 1. **Stage 1 (Deterministic, 0ms)**: Checks direct field anchors (`AnchorType === 'Field'`),
- *    restricted field names/labels (`Name`, camelCase words, `DisplayName`), and actual restricted
- *    field values loaded from the linked record.
+ *    names/labels (`Name`, camelCase words, `DisplayName`) of fields with field permissions, and actual
+ *    restricted field values loaded from the linked record.
  * 2. **Stage 2 (Semantic LLM Classifier)**: If `entityInfo` has remaining unmatched restricted fields and
  *    `messageText` is non-empty, invokes either the registered `RestrictedFieldLLMClassifierCallback`
  *    or a lightweight `AIEngine` language model to detect semantic/paraphrased references
@@ -304,11 +303,8 @@ async function loadLinkedRecordRestrictedFieldValues(
         return null;
     }
 
-    const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser;
-    // RunView leaves out columns its user may not read. A declared column can be hidden from the system
-    // user, whose roles may not cover everything it reads; the author may read every requested field.
-    const deniedToSystem = entityInfo.GetEffectiveDeniedReadFields(systemUser);
-    const reader = restrictedFields.some((f) => deniedToSystem.has(f.Name.trim().toLowerCase())) ? contextUser : systemUser;
+    // As the author, who may read every requested field. The system user may not: its roles can lack
+    // read permission on the entity, or on something a declared column is built from.
     const result = await RunView.FromMetadataProvider(provider).RunView<AnchoredRecordValues>(
         {
             EntityName: entityInfo.Name,
@@ -317,7 +313,7 @@ async function loadLinkedRecordRestrictedFieldValues(
             MaxRows: 1,
             ResultType: 'simple'
         },
-        reader
+        contextUser
     );
     if (!result.Success) {
         throw new Error(`could not read the restricted fields of ${entityInfo.Name} (${linkedRecordId}): ${result.ErrorMessage}`);

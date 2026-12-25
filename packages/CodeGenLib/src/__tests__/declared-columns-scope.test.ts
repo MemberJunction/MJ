@@ -33,6 +33,13 @@ class TestCodeGen extends SQLCodeGenBase {
     public Prepare(pool: CodeGenConnection, entities: EntityInfo[]) { return this.PrepareDeclaredColumns(pool, entities, []); }
     public Sync(pool: CodeGenConnection, entities: EntityInfo[]) { return this.SyncDeclaredFields(pool, entities); }
     public get Failures() { return this.sqlPassFailures; }
+    /** The steps of a whole pass that change views, tables and fields, as they ran. */
+    public Steps: string[] = [];
+    public TablesChange = true;
+    protected override async FinishColumnMoves(...args: Parameters<SQLCodeGenBase['FinishColumnMoves']>) {
+        this.Steps.push('tables');
+        return await super.FinishColumnMoves(...args) && this.TablesChange;
+    }
 }
 
 class TestManageMetadata extends ManageMetadataBase {
@@ -319,11 +326,11 @@ describe('CaptureEntitySQL (the PostgreSQL migration bake)', () => {
     });
 });
 
-describe('a view that fails inside a SQL Server batch file', () => {
+describe('the whole SQL pass', () => {
     const user = new UserInfo(undefined, { ID: idOf('User'), Name: 'Test', Email: 'test@example.com' });
 
     /** Runs the whole pass, with the steps that need a real database or files replaced. */
-    async function run(gen: TestCodeGen, world: World, connection: FakeConnection) {
+    async function run(gen: TestCodeGen, world: World, connection: FakeConnection, viewsWork: boolean) {
         const nothing = (): Promise<void> => Promise.resolve();
         const steps = gen as unknown as Record<'loadExistingRoutines' | 'loadExistingBaseViews' | 'loadExistingIndexes' | 'markEntitiesForCascadeDeleteRegeneration' |
             'prepareFieldSecurityRunContext' | 'validateAlternateBaseViewsForEntities', () => Promise<void>>;
@@ -337,29 +344,42 @@ describe('a view that fails inside a SQL Server batch file', () => {
         vi.spyOn(gen, 'ApplyPermissions').mockResolvedValue(true);
         vi.spyOn(gen, 'WarnOnOutOfScopeISAChildDrift').mockResolvedValue([]);
         // What runs from here on is what follows the views.
-        vi.spyOn(gen.SQLUtilityObject, 'executeSQLFiles').mockImplementation(async () => { connection.Queries.length = 0; return false; });
-        vi.spyOn(gen.DBProvider, 'SQLObjectFailures', 'get').mockReturnValue([{ File: 'f.sql', Object: 'CREATE VIEW [app].[vwCats]', Message: 'rejected' }]);
+        vi.spyOn(gen.SQLUtilityObject, 'executeSQLFiles').mockImplementation(async () => {
+            connection.Queries.length = 0;
+            gen.Steps.push('views');
+            return viewsWork;
+        });
+        vi.spyOn(gen.DBProvider, 'SQLObjectFailures', 'get').mockReturnValue(viewsWork ? [] : [{ File: 'f.sql', Object: 'CREATE VIEW [app].[vwCats]', Message: 'rejected' }]);
         vi.spyOn(ManageMetadataBase.prototype, 'FindVirtualFieldDriftEntities').mockResolvedValue([]);
         const excluded: string[][] = [];
         vi.spyOn(ManageMetadataBase.prototype, 'manageEntityFields').mockImplementation(async () => {
+            gen.Steps.push('fields');
             excluded.push([...ManageMetadataBase.FieldPruneExcludedEntityNames]);
             return true;
         });
         const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'declared-pass-'));
         try {
-            expect(await gen.ManageSQLScriptsAndExecution(connection.Pool, world.Entities, dir, user)).toBe(false);
+            return { ok: await gen.ManageSQLScriptsAndExecution(connection.Pool, world.Entities, dir, user), excluded };
         }
         finally {
             fs.rmSync(dir, { recursive: true, force: true });
         }
-        return excluded;
     }
 
-    it('keeps its entity out of the field prune, and its field rows as they were', async () => {
+    it.each([[true], [false]])('changes the tables between the views and the field prune, and reports that step: %s', async (tablesChange) => {
+        const s = sqlPass([cats]);
+        s.gen.TablesChange = tablesChange;
+        s.connection.FieldRows.push(fieldRow('Shout', { EntityID: idOf('Cats') }));
+        const { ok } = await run(s.gen, s.world, s.connection, true);
+        expect([ok, logged.errors]).toEqual([tablesChange, []]);
+        expect(s.gen.Steps).toEqual(['views', 'tables', 'fields']);
+    });
+
+    it('keeps an entity whose view failed in a SQL Server batch file out of the field prune, and its field rows as they were', async () => {
         const dogs: EntitySpec = { ...cats, Name: 'Dogs' };
         const s = sqlPass([cats, dogs]);
         s.connection.FieldRows.push(...['Cats', 'Dogs'].map(name => fieldRow('Shout', { EntityID: idOf(name) })));
-        expect(await run(s.gen, s.world, s.connection)).toEqual([['Cats']]);
+        expect(await run(s.gen, s.world, s.connection, false)).toEqual({ ok: false, excluded: [['Cats']] });
         expect(s.connection.Changes.join()).toContain(idOf('Dogs'));
         expect(s.connection.Changes.join()).not.toContain(idOf('Cats'));
     });

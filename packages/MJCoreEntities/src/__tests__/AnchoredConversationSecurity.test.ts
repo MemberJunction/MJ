@@ -296,7 +296,7 @@ describe('AnchoredConversationSecurity', () => {
             ).toEqual(['Salary']);
         });
 
-        it('detects a declared column by anchor, name and value with field security off, and leaves ordinary fields alone', () => {
+        it('detects a declared column by anchor and value, not by name, with field security off, and leaves ordinary fields alone', () => {
             const entity = makeEntityInfo({
                 flsApplies: false,
                 fields: [{ Name: 'ID', IsPrimaryKey: true }, { Name: 'Card', Declared: true }, { Name: 'Department' }]
@@ -306,7 +306,7 @@ describe('AnchoredConversationSecurity', () => {
                 DetectReferencedRestrictedFieldsDeterministic(entity, text, type, key, values);
 
             expect(detect('Looks good', 'Field', 'card')).toEqual(['Card']);
-            expect(detect('The card is out of date', 'Record', null)).toEqual(['Card']);
+            expect(detect('The card is out of date', 'Record', null)).toEqual([]);
             expect(detect('Why does it say acme · buyer?', 'Record', null)).toEqual(['Card']);
             expect(detect('Department is Finance', 'Record', null)).toEqual([]);
             expect(detect('Looks good', 'Field', 'Department')).toEqual([]);

@@ -4572,7 +4572,8 @@ export class SQLCodeGenBase {
             if (ef._RelatedEntityJoinFieldMappings.length > 0) {
                 ef._RelatedEntityTableAlias = ef.RelatedEntityClassName + '_' + ef.Name;
                 ef._RelatedEntityNameFieldIsVirtual = anyFieldIsVirtual;
-                ef._RelatedEntityNameFieldIsComputed = anyFieldIsComputed;
+                // The join target is one table or view for every mapping, and only the view has a view-only column.
+                ef._RelatedEntityNameFieldIsComputed = anyFieldIsComputed && !ef._RelatedEntityJoinFieldMappings.some(m => m.isVirtual && !m.isComputed);
 
                 this.RecordJoinedColumns(ef);
                 for (const mapping of ef._RelatedEntityJoinFieldMappings) {
@@ -4879,8 +4880,9 @@ export class SQLCodeGenBase {
 
     /**
      * Puts each column that is entering in its table, once every view over that table was written to
-     * leave it out, and adds those views to `rewrite`. When it cannot, the view goes on calculating
-     * the column, its record says so, and the next run tries again.
+     * leave it out, and adds those views to `rewrite`, with those that join the entity to show the
+     * column: they can join its table now. When it cannot, the view goes on calculating the column,
+     * its record says so, and the next run tries again.
      */
     protected async AddArrivingColumns(pool: CodeGenConnection, run: DeclaredColumnRun, entities: EntityInfo[], rewrite: Set<EntityInfo>): Promise<boolean> {
         let success = true;
@@ -4891,9 +4893,17 @@ export class SQLCodeGenBase {
                 continue;
             }
             this.markArrived(run, arrival);
-            for (const entity of views) rewrite.add(entity);
+            for (const entity of [...views, ...this.viewsJoiningColumn(arrival, entities)]) rewrite.add(entity);
         }
         return success;
+    }
+
+    /** Those of `entities` whose views, as this pass wrote them, show the column through a foreign key. */
+    private viewsJoiningColumn(arrival: PreparedChange, entities: EntityInfo[]): EntityInfo[] {
+        const column = arrival.Change.Column.toLowerCase();
+        const id = NormalizeUUID(arrival.Entity.ID);
+        return entities.filter(e => this.ViewWasWritten(e) && e.Fields.some(f => f.RelatedEntityID && NormalizeUUID(f.RelatedEntityID) === id
+            && f._RelatedEntityJoinFieldMappings?.some(m => m.sourceField.toLowerCase() === column)));
     }
 
     private async addArrivingColumn(pool: CodeGenConnection, run: DeclaredColumnRun, arrival: PreparedChange, views: EntityInfo[]): Promise<boolean> {

@@ -22,7 +22,7 @@ import type { CodeGenConnection, CodeGenDatabaseProvider, CodeGenQueryResult } f
 import type { ViewName } from '../Database/declared-columns/computed-columns';
 import { SQLServerCodeGenProvider } from '../Database/providers/sqlserver/SQLServerCodeGenProvider';
 import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
-import { fieldRow, idOf, record, recordWrite, restoreMetadata, storedForm, useMetadata, type EntitySpec, type World } from './fixtures/declared-columns';
+import { fieldRow, foreignKey, idOf, record, recordWrite, restoreMetadata, storedForm, useMetadata, type EntitySpec, type World } from './fixtures/declared-columns';
 
 class TestCodeGen extends SQLCodeGenBase {
     public Rewritten: string[][] = [];
@@ -436,6 +436,23 @@ describe('turning Computed on for a column the view calculates', () => {
         expect(await viewOf(s, 'Dogs')).toContain('__mj_isa_p1.[Label]');
         expect(await s.gen.Sync(s.connection.Pool, s.world.Entities)).toBe(true);
         expect(s.connection.Writes.at(-1)).toMatch(/"Computed":true.*"Sources":\[\{"Entity":"Pets","Field":"Name"\}\]/);
+    });
+
+    it('writes the views that show it through a foreign key again too, so the next run changes nothing', async () => {
+        const named = on();
+        named[0].Info = { NewColumns: [col('Label', 'UPPER(Name)', { Computed: true, Field: { IsNameField: true } })] };
+        const joins = (field: string) => foreignKey('PetID', 'Pets', { IncludeRelatedEntityNameFieldInBaseView: false, RelatedEntityJoinFields: JSON.stringify({ fields: [{ field }] }) });
+        const s = await prepare([...named,
+            { Name: 'Visits', Fields: [foreignKey('PetID', 'Pets')] },
+            { Name: 'Bills', Fields: [joins('Label')] },
+            { Name: 'Toys', Fields: [joins('Name')] },
+            { Name: 'Broken', Fields: [foreignKey('PetID', 'Pets')] },
+        ], { Table: plainTable });
+        for (const name of ['Visits', 'Bills', 'Toys', 'Broken']) expect(await viewOf(s, name)).toMatch(name === 'Toys' ? /\[Pets\] AS/ : /\[vwPets\] AS/);
+        s.gen.Fail('Broken');
+        expect((await finish(s)).ok).toBe(true);
+        expect(s.gen.Rewritten).toEqual([['Pets', 'Dogs', 'Visits', 'Bills']]);
+        for (const name of ['Visits', 'Bills']) expect(await viewOf(s, name)).toMatch(/\[Pets\] AS/);
     });
 
     it('a refused add leaves the view as it is, with a record that says what the view does', async () => {

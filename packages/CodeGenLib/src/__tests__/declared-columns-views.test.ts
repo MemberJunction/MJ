@@ -225,6 +225,18 @@ describe('the base view holds the declared expression inline', () => {
         expect(viewSQL).toContain('CREATE OR ALTER VIEW');
         expect(logged.errors.join()).toContain("Field 'Nope' not found");
     });
+
+    it('joins the view for a view column, also beside a computed name the table has', async () => {
+        const specs: EntitySpec[] = [
+            { Name: 'Actions', Fields: [{ Name: 'Title' }], Info: { NewColumns: [col('Name', 'UPPER(Title)', { Computed: true, Field: { IsNameField: true } }), col('Label', 'LOWER(Title)')] } },
+            { Name: 'Logs', Fields: [foreignKey('ActionID', 'Actions', { RelatedEntityJoinFields: JSON.stringify({ fields: [{ field: 'Label' }] }) })] },
+        ];
+        const { gen, world } = await prepare(specs);
+        const { viewSQL } = await view(gen, world, 'Logs');
+        expect(viewSQL).toContain('appActions_ActionID.[Name] AS [Action]');
+        expect(viewSQL).toContain('appActions_ActionID.[Label] AS');
+        expect(viewSQL).toMatch(/\[vwActions\] AS appActions_ActionID/);
+    });
 });
 
 describe('an entity that links to itself', () => {

@@ -934,6 +934,8 @@ Computed columns (`Computed: true`):
   on it (or, on PostgreSQL, a materialized view or a view with its own triggers, rules, or column grants), because
   dropping the column would lose it or it cannot be restored in full. Drop that object first, run CodeGen, and
   create it again afterwards.
+- A database does not record every routine that reads a column. Before removing or renaming a computed column, search
+  your own stored procedures, triggers and functions for it: one that still reads it fails the next time it is called.
 - A computed column that is already in the table under a declared name is accepted when it has the declared expression.
   With any other expression it belongs to the author of the table, and CodeGen reports a name clash and changes nothing.
 - A table change waits up to 30 seconds for locks, or as long as a lock timeout the session already has. If the table is

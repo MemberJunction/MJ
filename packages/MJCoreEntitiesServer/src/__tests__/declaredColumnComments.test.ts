@@ -1,5 +1,5 @@
 /**
- * Comments that quote, name or anchor to a declared column, with field security off on the entity they
+ * Comments that quote or anchor to a declared column, with field security off on the entity they
  * are about. A declared column is hidden from a user who may not read what it is built from, so such a
  * comment must be marked for it, and an author who may not see the column must learn nothing.
  *
@@ -106,6 +106,9 @@ let readers: string[];
 function runViewAs(params: RunViewParams, user: UserInfo) {
     readers.push(user.ID);
     const entity = provider.EntityByName(params.EntityName ?? '')!;
+    if (!entity.GetUserPermisions(user).CanRead) {
+        return { Success: false, Results: [], ErrorMessage: `User ${user.ID} does not have read permissions on ${entity.Name}` };
+    }
     const row: Record<string, unknown> = {};
     for (const name of params.Fields ?? []) {
         if (entity.IsFieldReadableByUser(name, user)) {
@@ -153,11 +156,10 @@ afterEach(() => {
     vi.restoreAllMocks();
 });
 
-describe('a comment that quotes or names a declared column', () => {
+describe('a comment that quotes a declared column', () => {
     it.each([
         ['the value of a declared column', CONTACTS, 'Is acme (boston) / buyer still right?', ['Account', 'Full Card']],
         ['the value of a foreign-key name that copies one', CONTACTS, 'We lost ACME (Boston) last year.', ['Account']],
-        ['the name of a declared column', CONTACTS, 'The full card is out of date.', ['Full Card']],
         ['the value of an IS-A child\'s copy of its parent\'s column', CATS, 'Call tel:555-0100 first.', ['Tag']]
     ])('is marked and hidden only from a reader who may not see it: %s', async (_case, entityID, text, expected) => {
         const conv = conversation(entityID);
@@ -172,10 +174,13 @@ describe('a comment that quotes or names a declared column', () => {
         expect(hiddenFrom(admin, conv)).toBe(false);
     });
 
-    it('leaves a comment about an ordinary field visible to everyone', async () => {
+    it.each([
+        ['is about an ordinary field', 'The title should not be Buyer.'],
+        ['only has the name of a declared column, often an everyday word', 'The account is two weeks late.']
+    ])('leaves a comment visible to everyone when it %s', async (_case, text) => {
         const conv = conversation(CONTACTS);
 
-        await inspect(admin, conv, 'The title should not be Buyer.');
+        await inspect(admin, conv, text);
 
         expect(conv.AnchorMetadataObject).toEqual({});
         expect(hiddenFrom(sales, conv)).toBe(false);
@@ -214,16 +219,28 @@ describe('an author who may not see the declared column', () => {
         expect(readers).toEqual([]);
     });
 
-    it('is refused when naming the column, whatever its value', async () => {
-        const result = await inspect(sales, conversation(CONTACTS), 'What is the full card?');
+    it('may use the column\'s name as an everyday word', async () => {
+        const conv = conversation(CONTACTS);
+
+        expect((await inspect(sales, conv, 'The account is two weeks late.')).Allowed).toBe(true);
+        expect(hiddenFrom(sales, conv)).toBe(false);
+    });
+
+    it('is refused when the classifier says the comment is about the column', async () => {
+        RegisterRestrictedFieldLLMClassifier(async () => ['Account']);
+
+        const result = await inspect(sales, conversation(CONTACTS), 'Which company is this?');
 
         expect([result.Allowed, result.Reason]).toEqual([false, REFUSED]);
     });
 });
 
 describe('reading the values to compare', () => {
-    it('reads as the author when the system user may not see a column the author may', async () => {
-        systemUser = buildUser('user-system', SALES_ROLE);
+    it.each([
+        ['a column', SALES_ROLE],
+        ['the entity', 'b1000000-0000-0000-0000-000000000009']
+    ])('reads as the author, also when the system user may not read %s', async (_case, systemRole) => {
+        systemUser = buildUser('user-system', systemRole);
         const conv = conversation(CONTACTS);
 
         await inspect(admin, conv, 'We lost Acme (Boston) last year.');
