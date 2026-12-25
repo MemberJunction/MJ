@@ -49,6 +49,14 @@ const lower = (name: string): string => name.toLowerCase();
 
 const recordOf = (field: EntityFieldInfo): IDeclaredColumnRecord | undefined => field.ConfigurationObject?.DeclaredColumn;
 
+/** CodeGen's records on the entity's fields, keyed by field name. */
+export function RecordsOf(entity: EntityInfo): Map<string, IDeclaredColumnRecord> {
+    return new Map(entity.Fields.flatMap(field => {
+        const record = recordOf(field);
+        return record ? [[field.Name, record] as const] : [];
+    }));
+}
+
 export class DeclaredColumnRun {
     public readonly Errors: DeclarationError[] = [];
     public readonly Warnings: string[] = [];
@@ -91,18 +99,13 @@ export class DeclaredColumnRun {
     private resolveEntity(entity: EntityInfo): void {
         const info = entity.ConfigurationObject?.AdditionalSchemaInfo;
         const file = FileColumnDeclarations(this.inputs.File, entity.SchemaName, entity.BaseTable);
-        const records = new Map<string, IDeclaredColumnRecord>();
-        for (const field of entity.Fields) {
-            const record = recordOf(field);
-            if (record) records.set(field.Name, record);
-        }
         const metadataColumns = this.newColumnsOf(entity.Name, info?.NewColumns);
         const metadataFields = this.fieldSettingsOf(entity.Name, info?.Fields);
         const resolved = ResolveDeclaredColumns({
             EntityName: entity.Name,
             Metadata: metadataColumns,
             File: file.NewColumns,
-            Records: records,
+            Records: RecordsOf(entity),
             // A file that could not be read is not an empty one, so nothing is removed because of it.
             RetractRemovedFileColumns: this.inputs.RetractRemovedFileColumns && this.inputs.File !== null,
         });

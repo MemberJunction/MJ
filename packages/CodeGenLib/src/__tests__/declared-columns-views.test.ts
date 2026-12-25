@@ -100,6 +100,7 @@ beforeEach(() => {
     logged.errors.length = 0;
     logged.warnings.length = 0;
     logged.status.length = 0;
+    ManageMetadataBase.ModifiedEntityList = [];
     vi.spyOn(SQLLogging, 'LogSQLAndExecute').mockImplementation(async (ds, sql) => (await ds.query(sql)).recordset);
     vi.spyOn(SQLLogging, 'AppendToSQLLogFile').mockResolvedValue();
 });
@@ -107,6 +108,7 @@ beforeEach(() => {
 afterEach(() => {
     vi.restoreAllMocks();
     restoreMetadata();
+    ManageMetadataBase.ModifiedEntityList = [];
     ManageMetadataBase.SetEntityDeclarations([]);
     ManageMetadataBase.PendingDeclaredFields = new Map();
 });
@@ -145,9 +147,22 @@ describe('the base view holds the declared expression inline', () => {
         expect(viewSQL).toContain(`appRoles_RoleID${column}`);
     });
 
+    it('marks the entity modified for a new column and for changed SQL with the same sources, so the view is logged', async () => {
+        await prepare(appRoles());
+        expect(ManageMetadataBase.ModifiedEntityList).toEqual(['AppRoles']);
+        const before = await prepare(appRoles('CONCAT(Application, Role)'));
+        const Configuration = JSON.stringify({ DeclaredColumn: before.gen.Run!.Records().get('approles')!.get('recordname') });
+        const second = new FakeConnection();
+        second.FieldRows = [{ ID: 'r1', Name: 'RecordName', EntityID: idOf('AppRoles'), Configuration }];
+        ManageMetadataBase.ModifiedEntityList = [];
+        await prepare(appRoles('CONCAT(Role, Application)'), undefined, second);
+        expect(ManageMetadataBase.ModifiedEntityList).toEqual(['AppRoles']);
+    });
+
     it('a second run over the fields the first one wrote changes nothing', async () => {
         const first = new FakeConnection();
         const built = await prepare(appRoles(), undefined, first);
+        ManageMetadataBase.ModifiedEntityList = [];
         const row = { ID: 'r1', Name: 'RecordName', EntityID: idOf('AppRoles'), IsNameField: true, AutoUpdateIsNameField: false };
         const stored = JSON.stringify({ DeclaredColumn: built.gen.Run!.Records().get('approles')!.get('recordname') });
         const second = new FakeConnection();
@@ -156,6 +171,7 @@ describe('the base view holds the declared expression inline', () => {
         specs[2].Fields.push({ Name: 'RecordName', IsVirtual: true, IsNameField: true, AutoUpdateIsNameField: false, Configuration: stored });
         const again = await prepare(specs, undefined, second);
         expect(again.ok).toBe(true);
+        expect(ManageMetadataBase.ModifiedEntityList).toEqual([]);
         expect(await again.gen.Sync(second.Pool, again.world.Entities)).toBe(true);
         expect(second.Writes).toEqual([]);
     });

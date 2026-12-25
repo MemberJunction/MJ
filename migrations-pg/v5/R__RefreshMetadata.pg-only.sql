@@ -847,6 +847,8 @@ LANGUAGE plpgsql AS $func$
 DECLARE
   v_is_scoped BOOLEAN := FALSE;
   v_has_include BOOLEAN := FALSE;
+  v_field RECORD;
+  v_declared UUID[] := '{}';
 BEGIN
   -- [Large Schema Series] Force hash/merge joins for this reconciliation.
   -- This SP runs in codegen Pass 2, immediately AFTER the SQL-generation phase
@@ -921,6 +923,19 @@ BEGIN
       SELECT e."ID" FROM __mj."vwEntities" e WHERE e."ExternalDataSourceID" IS NOT NULL;
   END IF;
 
+  -- The fields of declared columns. CodeGen records each one in "Configuration" and clears the record
+  -- when it has finished removing the column. Until then the field stays, whatever the view has. Text
+  -- that is not JSON holds no record. Whether it is can only be learned by trying the cast.
+  FOR v_field IN SELECT ef."ID", ef."Configuration" FROM __mj."EntityField" ef WHERE ef."Configuration" LIKE '%"Declaration"%' LOOP
+    BEGIN
+      IF json_typeof(v_field."Configuration"::json #> '{DeclaredColumn,Declaration}') = 'object' THEN
+        v_declared := v_declared || v_field."ID";
+      END IF;
+    EXCEPTION WHEN invalid_text_representation THEN
+      NULL;
+    END;
+  END LOOP;
+
   -- metadata-side fields for in-scope, non-virtual entities
   CREATE TEMP TABLE IF NOT EXISTS _del_ef (field_id UUID, entity_id UUID, entity_name TEXT, field_name TEXT);
   TRUNCATE _del_ef;
@@ -936,9 +951,7 @@ BEGIN
     AND LOWER(TRIM(ef."Name"::text)) NOT IN (SELECT pr.field_name FROM _del_protected pr) -- see _del_protected
     AND (NOT v_has_include OR e."SchemaName"::text IN (SELECT i.schema_name FROM _del_included i))
     AND (NOT v_is_scoped OR ef."EntityID" IN (SELECT s.entity_id FROM _del_scope s))
-    -- A column declared in additionalSchemaInfo.json keeps its field: a migrate runs without that
-    -- file. CodeGen clears the record when the declaration is retracted.
-    AND COALESCE(ef."Configuration", '') !~ '"DeclaredIn"[[:space:]]*:[[:space:]]*"File"';
+    AND ef."ID" <> ALL (v_declared);
   -- [Large Schema Series] ANALYZE so the planner has real cardinalities for the
   -- orphan join below. Without stats it estimates rows=1 and nested-loops.
   ANALYZE _del_ef;

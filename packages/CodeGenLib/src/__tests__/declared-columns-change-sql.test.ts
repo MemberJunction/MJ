@@ -44,6 +44,14 @@ describe('SQLServerColumnChangeSQL', () => {
         expect(SQLServerColumnChangeSQL(ADD)).not.toContain('IF @blocker IS NOT NULL');
     });
 
+    it('saves the column\'s extended properties before a replacement and adds them after', () => {
+        expectInOrder(SQLServerColumnChangeSQL(REPLACE), [
+            'BEGIN TRANSACTION;', 'INSERT @properties (Name, Value)', 'DROP COLUMN [Label]', 'ADD [Label] AS',
+            'sys.sp_addextendedproperty', "@level1name = 'Cat'", "@level2name = 'Label'", 'COMMIT TRANSACTION;',
+        ]);
+        for (const change of [ADD, DROP]) expect(SQLServerColumnChangeSQL(change)).not.toContain('extendedproperty');
+    });
+
     it.each([
         ['an index or unique constraint', 'sys.index_columns'],
         ['statistics', 's.user_created = 1'],
@@ -100,6 +108,11 @@ describe('PostgreSQLColumnChangeSQL', () => {
             "format('DROP %s %s'", 'EXECUTE \'ALTER TABLE "app"."Cat" DROP COLUMN "Label"\'', 'GENERATED ALWAYS AS', 'OWNER TO', 'REVOKE ALL ON', "-> 'Grants'",
             "-> 'Access'", 'lanvalidator', 'EXCEPTION WHEN OTHERS', 'cannot be put back',
         ]);
+    });
+
+    it('saves the column\'s comment before a replacement and restores it after', () => {
+        expectInOrder(PostgreSQLColumnChangeSQL(REPLACE), ['INTO v_comments', 'DROP COLUMN "Label"', 'ADD COLUMN "Label"', 'FOREACH v_sql IN ARRAY v_comments']);
+        for (const change of [ADD, DROP]) expect(PostgreSQLColumnChangeSQL(change)).not.toContain('v_comments');
     });
 
     it('never drops with CASCADE', () => {

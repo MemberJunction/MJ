@@ -71,6 +71,13 @@ describe.runIf(Boolean(PG_URL))('replacing a computed column on PostgreSQL', () 
         expect((await db.query(`SELECT "Label", "Secret" FROM ${S}.rows()`)).rows).toEqual([{ Label: 'tom', Secret: 'hidden' }]);
     });
 
+    it("keeps the column's own comment", async () => {
+        await db.query(`COMMENT ON COLUMN ${S}."Cat"."Label" IS 'Tom''s label'`);
+        await db.query(LOWER);
+        const { rows } = await db.query(`SELECT col_description(a.attrelid, a.attnum) AS comment, attnum FROM pg_attribute a WHERE a.attrelid = '${S}."Cat"'::regclass AND a.attname = 'Label'`);
+        expect(rows).toEqual([{ comment: "Tom's label", attnum: 5 }]);
+    });
+
     it.each([
         ['an index', `CREATE INDEX ix ON ${S}."Cat" ("Label")`, 'index'],
         ['a two-column UNIQUE', `ALTER TABLE ${S}."Cat" ADD CONSTRAINT uq UNIQUE ("ID", "Label")`, 'constraint uq'],

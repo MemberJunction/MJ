@@ -11,7 +11,7 @@ import {
     MaterializedColumnSpec,
     PhasedExecutionResult,
     DataSourceResult,
-    ExcludedBaseViewFieldNames,
+    OmittedTableColumns,
     OrderAlternateBaseViewsTopologically,
 } from '../../codeGenDatabaseProvider';
 import { configInfo, MjCoreSchema } from '../../../Config/config';
@@ -3548,13 +3548,9 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
     private buildBaseViewSelectParts(context: BaseViewGenerationContext, alias: string): string {
         // parentFieldsSelect and rootFieldsSelect have leading commas (e.g. ",\n    Field AS Alias").
         // relatedFieldsSelect does NOT have a leading comma for the first field (starts with "\n    Field...").
-        // `alias.*` unless this entity has a configured base-view column exclusion, in which case the
-        // base-table columns are enumerated instead. See baseTableSelectList / ExcludedBaseViewFieldNames.
-        let select = this.baseTableSelectList(
-            context.entity,
-            alias,
-            ExcludedBaseViewFieldNames(context.entity.Name, configInfo?.baseViewExcludedFields ?? [])
-        );
+        // `alias.*` unless the view leaves out a column of the base table, in which case the others
+        // are enumerated instead. See baseTableSelectList / OmittedTableColumns.
+        let select = this.baseTableSelectList(context.entity, alias, OmittedTableColumns(context, configInfo?.baseViewExcludedFields ?? []));
         if (context.parentFieldsSelect) select += context.parentFieldsSelect;
         if (context.relatedFieldsSelect) select += `,${context.relatedFieldsSelect}`;
         if (context.rootFieldsSelect) select += context.rootFieldsSelect;

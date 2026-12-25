@@ -112,23 +112,42 @@ const REFUSE_DROP_SQL = `IF ISNULL(COLUMNPROPERTY(@tableId, COL_NAME(@tableId, @
         THROW 51000, @message, 1;
     END;`;
 
+const DESCRIPTIONS_TABLE_SQL = `DECLARE @properties TABLE (Position int IDENTITY PRIMARY KEY, Name sysname NOT NULL, Value sql_variant NULL);
+DECLARE @position int, @property sysname, @value sql_variant;`;
+
+/** Dropping a column drops its extended properties, `MS_Description` among them. */
+const SAVE_DESCRIPTIONS_SQL = `INSERT @properties (Name, Value)
+    SELECT name, value FROM sys.extended_properties WHERE class = 1 AND major_id = @tableId AND minor_id = @columnId;`;
+
+const restoreDescriptionsSQL = (target: ColumnTarget): string => `SET @position = 0;
+    WHILE 1 = 1
+    BEGIN
+        SELECT TOP (1) @position = Position, @property = Name, @value = Value FROM @properties WHERE Position > @position ORDER BY Position;
+        IF @@ROWCOUNT = 0 BREAK;
+        EXEC sys.sp_addextendedproperty @name = @property, @value = @value, @level0type = N'SCHEMA', @level0name = ${literal(target.Schema)},
+            @level1type = N'TABLE', @level1name = ${literal(target.Table)}, @level2type = N'COLUMN', @level2name = ${literal(target.Column)};
+    END;`;
+
 /**
  * One batch for the whole change. The caller may have a transaction open (a migration replay does):
  * the change joins it, and a failure rolls all of it back, as `XACT_ABORT` would. The `ALTER`s run
- * through `sp_executesql` because a batch cannot be compiled against a column it replaces.
+ * through `sp_executesql` because a batch cannot be compiled against a column it replaces. A column
+ * that comes back keeps its description.
  */
 export function SQLServerColumnChangeSQL(change: ColumnChange): string {
     const alters = AlterStatements(change, 'sqlserver', dialect)
         .map(s => `SET @sql = ${singleLineLiteral(s)};\n    EXEC sys.sp_executesql @sql;`).join('\n    ');
+    const replaces = change.Drop === true && change.Add !== undefined;
+    const changeSQL = replaces ? `${SAVE_DESCRIPTIONS_SQL}\n    ${alters}\n    ${restoreDescriptionsSQL(change)}` : alters;
     const label = `${dialect.QuoteSchema(change.Schema, change.Table)}.${dialect.QuoteIdentifier(change.Column)}`;
     return `${targetSQL(change)}
 DECLARE @sql nvarchar(max), @message nvarchar(max), @current nvarchar(520), @blocker nvarchar(max), @nodeId int, @refreshable bit;
 DECLARE @abortWasOn bit = CASE WHEN @@OPTIONS & 16384 = 16384 THEN 1 ELSE 0 END;
-${NODE_TABLES_SQL}
+${NODE_TABLES_SQL}${replaces ? `\n${DESCRIPTIONS_TABLE_SQL}` : ''}
 SET XACT_ABORT ON;
 BEGIN TRY
     BEGIN TRANSACTION;
-    ${change.Drop ? `${REFUSE_DROP_SQL}\n    ` : ''}${alters}
+    ${change.Drop ? `${REFUSE_DROP_SQL}\n    ` : ''}${changeSQL}
     ${COLLECT_READERS_SQL}
     ${REFRESH_READERS_SQL}
     COMMIT TRANSACTION;

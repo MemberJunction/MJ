@@ -16,6 +16,7 @@ vi.mock('../Misc/status_logging', async (importOriginal) => ({
 
 import { ManageMetadataBase } from '../Database/manage-metadata';
 import { SQLLogging } from '../Misc/sql_logging';
+import { configInfo } from '../Config/config';
 import type { BaseViewGenerationContext, CodeGenConnection, CodeGenQueryResult } from '../Database/codeGenDatabaseProvider';
 import { SQLServerCodeGenProvider } from '../Database/providers/sqlserver/SQLServerCodeGenProvider';
 import { PostgreSQLCodeGenProvider } from '../Database/providers/postgresql/PostgreSQLCodeGenProvider';
@@ -58,6 +59,7 @@ beforeEach(() => {
     logged.errors.length = 0;
     savedModified = ManageMetadataBase.ModifiedEntityList;
     ManageMetadataBase.ModifiedEntityList = [];
+    ManageMetadataBase.EntitiesRequiringViewRegen.length = 0;
     vi.spyOn(SQLLogging, 'LogSQLAndExecute').mockImplementation(async (ds, sql) => (await ds.query(sql)).recordset);
 });
 
@@ -66,6 +68,7 @@ afterEach(() => {
     vi.unstubAllEnvs();
     restoreMetadata();
     ManageMetadataBase.ModifiedEntityList = savedModified;
+    ManageMetadataBase.EntitiesRequiringViewRegen.length = 0;
     ManageMetadataBase.SetEntityDeclarations([]);
     ManageMetadataBase.InvalidateSoftPKFKConfigCache();
     ManageMetadataBase.PendingDeclaredFields = new Map();
@@ -169,11 +172,26 @@ describe('ManageMetadata: field rows', () => {
 });
 
 describe('the PostgreSQL orphan-field prune', () => {
-    it('keeps the field of a column the external file declares, and only that one', () => {
-        const pattern = /COALESCE\(ef\."Configuration", ''\) !~ '([^']+)'/.exec(BuildMetadataSupportObjectsSQL('__mj'))![1];
-        const guard = new RegExp(pattern.replaceAll('[[:space:]]', '\\s'));
-        expect(guard.test(record([], { DeclaredIn: 'File' }))).toBe(true);
-        expect(guard.test(record([], { DeclaredIn: 'Metadata' }))).toBe(false);
+    const sql = BuildMetadataSupportObjectsSQL('__mj');
+
+    it('keeps the field of every declared column, wherever it is declared', () => {
+        expect(sql).toContain(`"Configuration"::json #> '{DeclaredColumn,Declaration}') = 'object'`);
+        expect(sql).toContain('AND ef."ID" <> ALL (v_declared);');
+        expect(sql).not.toContain('DeclaredIn');
+    });
+
+    it('reads text that is not JSON as no record', () => {
+        expect(sql).toMatch(/BEGIN\s+IF json_typeof[\s\S]*?END IF;\s+EXCEPTION WHEN invalid_text_representation THEN\s+NULL;\s+END;/);
+    });
+});
+
+describe('the SQL Server orphan-field prune', () => {
+    const sql = fs.readFileSync(new URL('../../../../migrations/R__RefreshMetadata.sql', import.meta.url), 'utf8');
+
+    it('keeps the field of every declared column, reading JSON only inside CASE', () => {
+        expect(sql).toContain("CASE WHEN ISJSON(ef.Configuration) = 1 THEN JSON_QUERY(ef.Configuration, '$.DeclaredColumn.Declaration') END IS NULL");
+        expect(sql.match(/JSON_(VALUE|QUERY)\(/g)).toHaveLength(1);
+        expect(sql).not.toContain('DeclaredIn');
     });
 });
 
@@ -191,7 +209,10 @@ describe('ManageMetadata: the step before fields are read', () => {
     });
 
     it('adds computed columns, queues their records and marks the entity modified', async () => {
-        useMetadata([{ Name: 'Cats', Fields: [{ Name: 'Name' }], Info: { NewColumns: [computed('UPPER(Name)')] } }]);
+        useMetadata([
+            { Name: 'Cats', Fields: [{ Name: 'Name' }], Info: { NewColumns: [computed('UPPER(Name)')] } },
+            { Name: 'Lions', Fields: [], Extra: { ParentID: idOf('Cats') } }, { Name: 'Dogs', Fields: [] },
+        ]);
         const md = manage();
         const c = connection();
         const context = (await md.Context(c.Pool))!;
@@ -199,7 +220,40 @@ describe('ManageMetadata: the step before fields are read', () => {
         expect(c.Queries.some(q => q.includes('ALTER TABLE [app].[Cats] ADD [Label]'))).toBe(true);
         const pending = ManageMetadataBase.PendingDeclaredFields.get(ManageMetadataBase.DeclaredFieldKey(idOf('Cats'), 'Label'));
         expect(JSON.parse(pending!.Configuration).DeclaredColumn.Sources).toEqual([{ Entity: 'Cats', Field: 'Name' }]);
-        expect(ManageMetadataBase.ModifiedEntityList).toContain('Cats');
+        expect([...ManageMetadataBase.ModifiedEntityList].sort()).toEqual(['Cats', 'Lions']);
+        expect(ManageMetadataBase.EntitiesRequiringViewRegen).toEqual([]);
+    });
+
+    it('on PostgreSQL, writes an IS-A child\'s view again once the parent has the new field', async () => {
+        useMetadata([
+            { Name: 'Cats', Fields: [{ Name: 'Name' }], Info: { NewColumns: [{ ...computed('x'), Expressions: [{ Platform: 'postgresql', SQL: 'upper("Name")' }] }] } },
+            { Name: 'Lions', Fields: [], Extra: { ParentID: idOf('Cats') } }, { Name: 'Tigers', Schema: 'elsewhere', Fields: [], Extra: { ParentID: idOf('Cats') } },
+        ]);
+        const excluded = configInfo.excludeSchemas;
+        configInfo.excludeSchemas = ['Elsewhere'];
+        try {
+            const md = manage(new PostgreSQLCodeGenProvider());
+            const c = connection();
+            c.Recordsets = [[/pg_typeof/, [{ Type: 'text' }]], [/pg_attribute/, [{ Name: 'Name', IsComputed: false, Type: 'text' }]]];
+            expect(await md.Computed((await md.Context(c.Pool))!)).toBe(true);
+            expect(logged.errors).toEqual([]);
+            expect(ManageMetadataBase.EntitiesRequiringViewRegen).toEqual([{ EntityName: 'Lions', Reason: 'InheritedComputedColumn' }]);
+        }
+        finally {
+            configInfo.excludeSchemas = excluded;
+        }
+    });
+
+    it('goes on after a refused table change, so the other columns get their field rows', async () => {
+        useMetadata([{ Name: 'Cats', Fields: [{ Name: 'Name' }], Info: { NewColumns: [computed('UPPER(Name)')] } }]);
+        const md = manage();
+        const c = connection();
+        const context = (await md.Context(c.Pool))!;
+        context.Database.ApplyColumnChange = async () => { throw new Error('refused'); };
+        expect(await md.Computed(context)).toBe(true);
+        expect(context.Run.Errors).toHaveLength(1);
+        expect(logged.errors.join()).toContain('refused');
+        expect(ManageMetadataBase.PendingDeclaredFields.size).toBe(0);
     });
 
     it('returns false with every problem logged, and alters nothing', async () => {

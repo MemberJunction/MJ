@@ -224,7 +224,7 @@ describe('PlanComputedColumns', () => {
     const applied = (c: IDeclaredColumn): [string, IDeclaredColumnRecord] => [c.Name, { Declaration: c, Sources: [] }];
     const table = (Name: string, IsComputed = true) => ({ Name, IsComputed, Type: 'nvarchar' });
     const plan = (inputs: Partial<ComputedColumnInputs>) => PlanComputedColumns({
-        EntityName: 'Cats', Platform: 'sqlserver', Declared: [], Removed: [], TableColumns: [], Fields: [], Records: new Map(), ...inputs,
+        EntityName: 'Cats', Platform: 'sqlserver', Declared: [], TableColumns: [], Fields: [], Records: new Map(), ...inputs,
     });
 
     it('adds a column the table does not have; a view column is not the table\'s concern', () => {
@@ -256,27 +256,6 @@ describe('PlanComputedColumns', () => {
         const result = plan({ Declared: [column('Label')], TableColumns: [existing], Fields });
         expect(result.Actions).toEqual([]);
         expect(result.Errors[0].message).toContain('matches a column the table already has');
-    });
-
-    it('drops a removed computed column and one that moved to the view', () => {
-        const result = plan({
-            Declared: [column('Moved', 'Name', false)],
-            Removed: ['Gone'],
-            TableColumns: [table('Moved'), table('GONE')],
-            Records: new Map([applied(column('Gone')), applied(column('Moved'))]),
-        });
-        expect(result.Actions).toEqual([{ Kind: 'drop', Name: 'GONE' }, { Kind: 'drop', Name: 'Moved' }]);
-    });
-
-    it('never drops a column it did not add, or one still declared Computed', () => {
-        const result = plan({
-            Declared: [column('Kept')],
-            Removed: ['Theirs', 'Plain', 'ViewOnly', 'Kept'],
-            TableColumns: [table('Theirs'), table('Plain', false), table('Kept')],
-            Fields: ['Kept'],
-            Records: new Map([applied(column('Plain')), applied(column('ViewOnly')), applied(column('Kept'))]),
-        });
-        expect(result.Actions).toEqual([]);
     });
 });
 

@@ -398,10 +398,34 @@ export interface BaseViewGenerationContext {
     /** Root ID JOIN clauses (for recursive FKs) */
     rootJoins: string;
     /**
-     * True when the SELECT holds a declared column's SQL, or joins one. A statement the database
-     * rejects must then leave the previous view in place.
+     * True when the SELECT holds a declared column's SQL, joins one, or drops one the view had. A
+     * statement the database rejects must then leave the previous view in place.
      */
     EmbedsDeclaredSQL?: boolean;
+    /** Lower-case names of columns that are about to leave the base table, so the view must not select them. */
+    LeavingTableColumns?: ReadonlySet<string>;
+    /** Lower-case names of columns already gone from the base table, which the entity's metadata may still have. */
+    DroppedTableColumns?: ReadonlySet<string>;
+}
+
+/**
+ * The lower-case names of base-table columns the view leaves out: the configured ones, and those
+ * leaving the table. Empty when there are none, so the view can select everything the table has.
+ */
+export function OmittedTableColumns(context: BaseViewGenerationContext, configuredEntries: readonly string[]): ReadonlySet<string> {
+    const omitted = new Set([...ExcludedBaseViewFieldNames(context.entity.Name, configuredEntries), ...(context.LeavingTableColumns ?? [])]);
+    if (omitted.size > 0) for (const name of context.DroppedTableColumns ?? []) omitted.add(name);
+    return omitted;
+}
+
+/**
+ * The fields that are columns of the entity's own base table. MJ marks a computed column virtual
+ * although it is in the table. An IS-A child has the same marks on its copy of a parent's computed
+ * column, which is in the parent's table.
+ */
+export function OwnTableFields(entity: EntityInfo): EntityFieldInfo[] {
+    const inherited = new Set((entity.ParentChain ?? []).flatMap(p => p.Fields.map(f => f.Name.trim().toLowerCase())));
+    return entity.Fields.filter(f => !f.IsVirtual || (f.IsComputed && !inherited.has(f.Name.trim().toLowerCase())));
 }
 
 /**
@@ -791,16 +815,16 @@ export abstract class CodeGenDatabaseProvider {
      * keeps the output byte-identical for every entity nobody has named — which, with the default
      * empty config, is all of them.
      *
-     * The enumerated list is BASE-TABLE columns only, in `Sequence` order. Virtual fields are the
-     * view's own joined columns and are appended by the caller from
+     * The enumerated list is BASE-TABLE columns only ({@link OwnTableFields}), computed ones
+     * included, in `Sequence` order. The view's own joined columns are appended by the caller from
      * {@link BaseViewGenerationContext}; including them here would project them twice.
      */
     protected baseTableSelectList(entity: EntityInfo, alias: string, excludedFieldNames: ReadonlySet<string>): string {
         if (excludedFieldNames.size === 0) {
             return `${alias}.*`;
         }
-        const columns = entity.Fields
-            .filter((f) => !f.IsVirtual && !excludedFieldNames.has(f.Name.trim().toLowerCase()))
+        const columns = OwnTableFields(entity)
+            .filter((f) => !excludedFieldNames.has(f.Name.trim().toLowerCase()))
             .sort((a, b) => a.Sequence - b.Sequence);
         // An exclusion that would leave nothing to select is a misconfiguration, not an instruction:
         // a zero-column view will not create. Fall back to the star and let the run continue.

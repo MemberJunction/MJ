@@ -49,6 +49,6 @@ Declared (virtual) columns: an entity's `Configuration.AdditionalSchemaInfo` (or
 
 - Eleven junction and action entities gain a `RecordName` name field, and four entities gain an `EntityAction` name column.
 - A declared column is hidden from users who may not read what it is built from.
-- `spDeleteUnneededEntityFields` keeps the fields of columns declared in `additionalSchemaInfo.json`.
+- `spDeleteUnneededEntityFields` keeps the field of every declared column until CodeGen has finished removing the column.
 - Only a metadata push may set `Entity.Configuration.AdditionalSchemaInfo`, and only CodeGen may set `EntityField.Configuration.DeclaredColumn`.
 - `GetEntityRecordNames` makes one query per entity batch and reports a failed lookup separately from "no name".

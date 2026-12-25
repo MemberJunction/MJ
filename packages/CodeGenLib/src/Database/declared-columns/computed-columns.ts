@@ -1,10 +1,12 @@
 /**
  * Declared columns stored in the table (`Computed: true`): deciding whether a column is added,
- * replaced, dropped or left alone, and the statements that do it (design §4).
+ * replaced or left alone, and the statements that do it (design §4). `computed-removals.ts` decides
+ * which ones leave the table.
  */
 import type { IDeclaredColumn, IDeclaredColumnRecord } from '@memberjunction/core';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 import { DeclarationError, ExpressionFor, type ColumnPlatform } from './column-declaration';
+import type { FieldRow } from './field-settings';
 
 /** A column the table has now, read from the database catalog. */
 export interface TableColumn {
@@ -18,8 +20,6 @@ export interface ComputedColumnInputs {
     Platform: ColumnPlatform;
     /** The columns declared on the entity, computed or not. */
     Declared: readonly IDeclaredColumn[];
-    /** Applied columns that are being removed. */
-    Removed: readonly string[];
     TableColumns: readonly TableColumn[];
     /** The entity's field names. */
     Fields: readonly string[];
@@ -28,8 +28,7 @@ export interface ComputedColumnInputs {
 
 export type ComputedColumnAction =
     | { Kind: 'add'; Column: IDeclaredColumn }
-    | { Kind: 'replace'; Column: IDeclaredColumn }
-    | { Kind: 'drop'; Name: string };
+    | { Kind: 'replace'; Column: IDeclaredColumn };
 
 export interface ComputedColumnPlan {
     Actions: ComputedColumnAction[];
@@ -47,6 +46,13 @@ function recordFor(records: ReadonlyMap<string, IDeclaredColumnRecord>, name: st
 
 const wasComputed = (record: IDeclaredColumnRecord | undefined): boolean => record?.Declaration?.Computed === true;
 
+/** True when the record says this computed column is in the table with the expression declared now. */
+export function IsComputedAsDeclared(column: IDeclaredColumn, record: IDeclaredColumnRecord | undefined, platform: ColumnPlatform): boolean {
+    const applied = record?.Declaration;
+    return !!applied && wasComputed(record) &&
+        ExpressionFor(applied as IDeclaredColumn, platform).SQL === ExpressionFor(column, platform).SQL;
+}
+
 function planColumn(column: IDeclaredColumn, inputs: ComputedColumnInputs, plan: ComputedColumnPlan): void {
     const existing = inputs.TableColumns.find(c => lower(c.Name) === lower(column.Name));
     if (!existing) {
@@ -60,32 +66,23 @@ function planColumn(column: IDeclaredColumn, inputs: ComputedColumnInputs, plan:
         plan.Errors.push(new DeclarationError(inputs.EntityName, column.Name, 'its name matches a column the table already has.'));
         return;
     }
-    const applied = record?.Declaration;
-    if (!applied || ExpressionFor(applied as IDeclaredColumn, inputs.Platform).SQL !== ExpressionFor(column, inputs.Platform).SQL) {
+    if (!IsComputedAsDeclared(column, record, inputs.Platform)) {
         plan.Actions.push({ Kind: 'replace', Column: column });
     }
 }
 
 /**
- * What to do to the table so its computed columns match the declarations. A column whose
- * declaration is merely missing stays in `Declared` (built from its record), so it is left alone.
+ * What to add to the table, or change in it, so it holds the computed columns declared. A column
+ * whose declaration is merely missing stays in `Declared` (built from its record), so it is left
+ * alone. One that is leaving is dropped later, once no view reads it.
  */
 export function PlanComputedColumns(inputs: ComputedColumnInputs): ComputedColumnPlan {
     const plan: ComputedColumnPlan = { Actions: [], Errors: [] };
     for (const column of inputs.Declared.filter(c => c.Computed)) planColumn(column, inputs, plan);
-    const stillComputed = new Set(inputs.Declared.filter(c => c.Computed).map(c => lower(c.Name)));
-    // Removed outright, or now calculated in the view: either way the table column goes.
-    const leaving = [...inputs.Removed, ...inputs.Declared.filter(c => !c.Computed).map(c => c.Name)];
-    for (const name of leaving.filter(n => !stillComputed.has(lower(n)))) {
-        const existing = inputs.TableColumns.find(c => lower(c.Name) === lower(name));
-        if (existing?.IsComputed && wasComputed(recordFor(inputs.Records, name))) {
-            plan.Actions.push({ Kind: 'drop', Name: existing.Name });
-        }
-    }
     return plan;
 }
 
-/** The catalog query for {@link TableColumn} rows. */
+/** The catalog query for {@link TableColumn} rows. Works for a view too. */
 export function TableColumnsSQL(schema: string, table: string, platform: ColumnPlatform, dialect: SQLDialect): string {
     const literal = (text: string): string => `'${text.replace(/'/g, "''")}'`;
     const qualified = dialect.QuoteSchema(schema, table);
@@ -93,6 +90,17 @@ export function TableColumnsSQL(schema: string, table: string, platform: ColumnP
         ? `SELECT c.name AS [Name], c.is_computed AS [IsComputed], TYPE_NAME(c.user_type_id) AS [Type] FROM sys.columns c WHERE c.object_id = OBJECT_ID(${literal(qualified)})`
         : `SELECT a.attname AS "Name", a.attgenerated <> '' AS "IsComputed", format_type(a.atttypid, NULL) AS "Type" FROM pg_attribute a ` +
           `WHERE a.attrelid = to_regclass(${literal(qualified)}) AND a.attnum > 0 AND NOT a.attisdropped`;
+}
+
+/** Runs {@link TableColumnsSQL}. A table or view that does not exist has no columns. */
+export async function LoadTableColumns(
+    query: (sql: string) => Promise<FieldRow[]>, schema: string, table: string, platform: ColumnPlatform, dialect: SQLDialect
+): Promise<TableColumn[]> {
+    return (await query(TableColumnsSQL(schema, table, platform, dialect))).map(row => ({
+        Name: String(row.Name),
+        IsComputed: row.IsComputed === true || row.IsComputed === 1,
+        Type: String(row.Type),
+    }));
 }
 
 /** The query whose one row gives the type PostgreSQL would give the expression. */

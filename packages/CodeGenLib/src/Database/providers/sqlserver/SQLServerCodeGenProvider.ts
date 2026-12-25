@@ -9,7 +9,7 @@ import {
     FullTextSearchResult,
     MaterializedColumnSpec,
     DataSourceResult,
-    ExcludedBaseViewFieldNames,
+    OmittedTableColumns,
 } from '../../codeGenDatabaseProvider';
 import { SQLServerDialect, DatabasePlatform, SQLDialect } from '@memberjunction/sql-dialect';
 import { EscapeSQLString, ordinalCompare, RegisterClass } from '@memberjunction/global';
@@ -233,13 +233,9 @@ WHERE (${tableFilter})
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
         const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
-        // `alias.*` unless this entity has a configured base-view column exclusion, in which case the
-        // base-table columns are enumerated instead. See baseTableSelectList / ExcludedBaseViewFieldNames.
-        const baseTableSelect = this.baseTableSelectList(
-            entity,
-            alias,
-            ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? [])
-        );
+        // `alias.*` unless the view leaves out a column of the base table, in which case the others
+        // are enumerated instead. See baseTableSelectList / OmittedTableColumns.
+        const baseTableSelect = this.baseTableSelectList(entity, alias, OmittedTableColumns(context, configInfo?.baseViewExcludedFields ?? []));
 
         // Declared SQL can parse and still be rejected. CREATE OR ALTER keeps the previous view, its
         // columns and its permissions when that happens. The GO makes it first in its batch.

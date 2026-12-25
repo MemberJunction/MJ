@@ -956,7 +956,7 @@ describe('PostgreSQLCodeGenProvider', () => {
                 queryWithParams: async () => ({ recordset: [] }),
                 beginTransaction: async () => ({ commit: async () => {}, rollback: async () => {} }),
             };
-            const codegen = Object.create(SQLCodeGenBase.prototype) as SQLCodeGenBase;
+            const codegen = new SQLCodeGenBase();
             codegen.DBProvider = provider;
             const res = await codegen.GenerateSingleEntitySQLToSeparateFiles({
                 pool,

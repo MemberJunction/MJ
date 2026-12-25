@@ -2,7 +2,7 @@
  * The PostgreSQL statement that replaces or drops a declared computed column, all or nothing
  * (declared columns design §4). PostgreSQL refuses to drop a column a view reads, so a replacement
  * saves the views and functions that depend on it, drops them, changes the column and puts them
- * back. It looks them up itself when it runs, because CodeGen logs it as a migration for databases
+ * back, with the column's own comment. It looks them up itself when it runs, because CodeGen logs it as a migration for databases
  * that have other views.
  */
 import { PostgreSQLDialect } from '@memberjunction/sql-dialect';
@@ -157,6 +157,15 @@ const SAVE_SQL = `v_saved := ARRAY(
             FROM pg_proc p WHERE k.classid = 'pg_proc'::regclass AND p.oid = k.objid
         ) o ORDER BY k.pos);`;
 
+/** The column's comments go with it, so they are saved as the statements that bring them back. */
+const saveCommentsSQL = (target: ColumnTarget): string => `WITH RECURSIVE ${columnsCTE(target)}
+    SELECT COALESCE(array_agg(format('COMMENT ON COLUMN %s.%I IS %L', cols.attrelid::regclass, ${literal(target.Column)}, s.description)), '{}') INTO v_comments
+    FROM cols JOIN pg_description s ON s.classoid = 'pg_class'::regclass AND s.objoid = cols.attrelid AND s.objsubid = cols.attnum;`;
+
+const RESTORE_COMMENTS_SQL = `FOREACH v_sql IN ARRAY v_comments LOOP
+        EXECUTE v_sql;
+    END LOOP;`;
+
 /** Without CASCADE: anything the checks above did not foresee stops the change instead of vanishing. */
 const DROP_SQL = `FOR v_i IN REVERSE cardinality(v_saved) .. 1 LOOP
         v_current := v_saved[v_i] ->> 'Name';
@@ -224,6 +233,7 @@ function replaceColumnSQL(change: ColumnChange, alters: string[]): string {
     v_next text[];
     v_order text[] := '{}';
     v_saved jsonb[];
+    v_comments text[];
     v_object jsonb;
     v_current text;
     v_role text;
@@ -232,8 +242,10 @@ function replaceColumnSQL(change: ColumnChange, alters: string[]): string {
     ${REFUSE_UNSAVEABLE_SQL}
     ${ORDER_SQL}
     ${SAVE_SQL}
+    ${saveCommentsSQL(change)}
     ${DROP_SQL}
     ${executeSQL(alters)}
+    ${RESTORE_COMMENTS_SQL}
     ${RESTORE_SQL}
 EXCEPTION WHEN OTHERS THEN
     IF v_current IS NULL THEN RAISE; END IF;
