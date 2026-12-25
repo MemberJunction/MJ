@@ -283,6 +283,14 @@ export function DescribeReplayedStep(traceStep: TraceStep): string {
 /** How the live element at a recorded selector compares with the recorded element. */
 export type TargetIdentity = 'confirmed' | 'similar' | 'different' | 'absent' | 'unknown';
 
+/** Semantic operator/directional symbols that invert meaning when swapped (e.g. "Zoom +" vs "Zoom -", "Add ⬆" vs "Add ⬇"). */
+const IDENTITY_OPERATOR_SYMBOL_RE = /\p{S}+|[+\-#*/<>=%&!?]+/gu;
+
+/** Return semantic operator/directional symbol tokens present in a control label. */
+function extractIdentityOperatorSymbols(text: string): string[] {
+    return text.match(IDENTITY_OPERATOR_SYMBOL_RE) ?? [];
+}
+
 /** Share of words two names have in common, from 0 to 1. Numbers and time-of-day markers do not count when other words exist. */
 function nameSimilarity(a: string, b: string): number {
     const words = (text: string) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
@@ -331,6 +339,13 @@ export function ClassifyTargetIdentity(target: TraceTarget, elements: Interactiv
     }
     if (!target.Name || fold(live.Name) === fold(target.Name)) {
         return 'confirmed';
+    }
+    // Preserve semantic operator/directional symbol agreement (H5): "Zoom +" and "Zoom -"
+    // or "Sort ⬆" and "Sort ⬇" are distinct opposite controls, never "similar".
+    const liveOps = extractIdentityOperatorSymbols(live.Name ?? '');
+    const targetOps = extractIdentityOperatorSymbols(target.Name);
+    if ((liveOps.length > 0 || targetOps.length > 0) && (liveOps.length !== targetOps.length || liveOps.some((op, i) => op !== targetOps[i]))) {
+        return 'different';
     }
     return nameSimilarity(live.Name ?? '', target.Name) >= SIMILAR_NAME_THRESHOLD ? 'similar' : 'different';
 }
@@ -672,7 +687,13 @@ export function shouldAcceptHeal(confidence: number, threshold: number = DEFAULT
  * An exclusion list also fails open — every divergence reason added later is
  * healable until someone remembers to exclude it. This fails closed.
  */
+/** Marker present in action errors produced by {@link VetoOnlySafetyGate} (terminal safety veto, never selector drift). */
+export const VETO_SAFETY_GATE_ERROR_MARKER = 'VetoOnlySafetyGate';
+
 export function IsSelectorHealable(divergenceReason: string): boolean {
+    if (divergenceReason.includes(VETO_SAFETY_GATE_ERROR_MARKER)) {
+        return false;
+    }
     return divergenceReason.includes(PRECONDITION_TARGET_MISSING) || ACTION_FAILED.test(divergenceReason);
 }
 

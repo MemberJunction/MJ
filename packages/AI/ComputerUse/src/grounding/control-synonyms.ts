@@ -89,8 +89,8 @@ const RANKING_SYNONYM_LOOKUP = buildSynonymLookup([...CONTROL_SYNONYM_GROUPS, ..
 /** Multi-word synonym phrases sorted longest-first for phrase canonicalization. */
 const MULTI_WORD_SYNONYMS = buildMultiWordSynonyms(CONTROL_SYNONYM_GROUPS);
 
-/** Semantic operator/symbol matcher preserved during synonym equivalence checks so "Zoom +" != "Zoom -" and "C++" != "C#". */
-const CONTROL_TOKEN_WITH_OPERATORS_RE = /[\p{L}\p{N}]+|[+\-#*/<>=%&!?×÷−↑↓←→▲▼◀▶]+/gu;
+/** Semantic operator and Unicode symbol matcher preserved during synonym equivalence checks so "Zoom +" != "Zoom -", "C++" != "C#", and "Add ⬆" != "Insert ⬇". */
+const CONTROL_TOKEN_WITH_OPERATORS_RE = /[\p{L}\p{N}]+|\p{S}+|[-#*/%&!?]+/gu;
 
 function buildSynonymLookup(groups: readonly (readonly string[])[]): Map<string, string> {
     const map = new Map<string, string>();
@@ -242,8 +242,9 @@ export function ExtractAnchorTokens(anchorContext: string, targetName?: string, 
     const result: string[] = [];
     for (const token of TokenizeControlText(anchorContext)) {
         const canonical = SYNONYM_LOOKUP.get(token) ?? token;
+        const isNumericQualifier = /^\p{N}+$/u.test(token);
         if (
-            token.length >= MIN_MEANINGFUL_TOKEN_LENGTH &&
+            (token.length >= MIN_MEANINGFUL_TOKEN_LENGTH || isNumericQualifier) &&
             !excluded.has(token) &&
             !excluded.has(canonical) &&
             !seen.has(token)
@@ -255,8 +256,8 @@ export function ExtractAnchorTokens(anchorContext: string, targetName?: string, 
     return result;
 }
 
-/** True when every token in `needle` appears in order inside a single field's token stream. */
-function fieldMatchesAnchorTokensInOrder(fieldText: string | undefined, anchorTokens: readonly string[]): boolean {
+/** True when `anchorTokens` appear as a contiguous sub-sequence inside a single field's token stream (rejecting split phrases like "Alice Wong and Bob Chen" for "Alice Chen"). */
+function fieldMatchesAnchorTokensContiguous(fieldText: string | undefined, anchorTokens: readonly string[]): boolean {
     if (!fieldText?.trim() || anchorTokens.length === 0) {
         return false;
     }
@@ -264,28 +265,26 @@ function fieldMatchesAnchorTokensInOrder(fieldText: string | undefined, anchorTo
     if (fieldTokens.length < anchorTokens.length) {
         return false;
     }
-    let pos = 0;
-    for (const token of anchorTokens) {
-        let found = false;
-        while (pos < fieldTokens.length) {
-            if (fieldTokens[pos] === token) {
-                found = true;
-                pos++;
+    const maxStart = fieldTokens.length - anchorTokens.length;
+    for (let start = 0; start <= maxStart; start++) {
+        let matched = true;
+        for (let offset = 0; offset < anchorTokens.length; offset++) {
+            if (fieldTokens[start + offset] !== anchorTokens[offset]) {
+                matched = false;
                 break;
             }
-            pos++;
         }
-        if (!found) {
-            return false;
+        if (matched) {
+            return true;
         }
     }
-    return true;
+    return false;
 }
 
-/** True when an element coherently matches ALL `anchorTokens` in order within its Name OR Value (never mixing Name + Scope). */
+/** True when an element coherently matches ALL `anchorTokens` contiguously within its Name OR Value (never mixing Name + Scope). */
 function elementMatchesRowAnchor(el: InteractiveElement, anchorTokens: readonly string[]): boolean {
-    return fieldMatchesAnchorTokensInOrder(el.Name, anchorTokens)
-        || fieldMatchesAnchorTokensInOrder(el.Value, anchorTokens);
+    return fieldMatchesAnchorTokensContiguous(el.Name, anchorTokens)
+        || fieldMatchesAnchorTokensContiguous(el.Value, anchorTokens);
 }
 
 /** True when two boxes share actual vertical row-band overlap (rejecting adjacent non-overlapping rows). */

@@ -472,12 +472,18 @@ export async function ResolveLogprobLLM(
 ): Promise<LogprobLLMResolutionResult> {
     try {
         const env = deps.Env ?? process.env;
-        if (target.Provider !== undefined && !NormalizeLogprobProvider(target.Provider)) {
+        const normalizedExplicitProvider = target.Provider !== undefined
+            ? NormalizeLogprobProvider(target.Provider)
+            : undefined;
+        if (target.Provider !== undefined && !normalizedExplicitProvider) {
             return {
                 Warning: `[LogprobHeal] Unsupported provider "${String(target.Provider)}" (expected one of: ${VALID_LOGPROB_PROVIDERS.join(', ')})`,
             };
         }
-        const rawEndpoint = typeof target.Endpoint === 'string' ? target.Endpoint.trim() : undefined;
+        const normalizedTarget: LogprobHealTarget = normalizedExplicitProvider
+            ? { ...target, Provider: normalizedExplicitProvider }
+            : target;
+        const rawEndpoint = typeof normalizedTarget.Endpoint === 'string' ? normalizedTarget.Endpoint.trim() : undefined;
         if (rawEndpoint && !IsAllowedLogprobEndpoint(rawEndpoint, env)) {
             return {
                 Warning:
@@ -485,11 +491,11 @@ export async function ResolveLogprobLLM(
                     `(must be credential-free http(s):// targeting loopback or a host listed in MJ_COMPUTER_USE_LOGPROB_ALLOW_REMOTE_HOSTS)`,
             };
         }
-        const provider = InferLogprobProvider(target, env);
+        const provider = InferLogprobProvider(normalizedTarget, env);
         if (provider === 'mj-model') {
-            return await resolveMJModelLLM(target, deps);
+            return await resolveMJModelLLM(normalizedTarget, deps);
         }
-        return resolveDirectProviderLLM(provider, target, deps);
+        return resolveDirectProviderLLM(provider, normalizedTarget, deps);
     } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         return { Warning: `[LogprobHeal] Unexpected error resolving logprob LLM: ${message}` };

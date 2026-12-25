@@ -483,8 +483,9 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         goal: string;
         elements: InteractiveElement[];
         recorded: TraceTarget;
+        signal?: AbortSignal;
     }): Promise<{ index?: number; confidence: number }> {
-        if (!this.healPromptEntity) {
+        if (!this.healPromptEntity || request.signal?.aborted) {
             return { confidence: 0 };
         }
         try {
@@ -502,7 +503,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                     name: e.Name,
                     selector: e.Selector,
                 })),
-            });
+            }, request.signal);
             if (!result.success) {
                 this.logError(`Heal prompt failed: ${result.errorMessage ?? 'unknown error'}`);
                 return { confidence: 0 };
@@ -885,12 +886,16 @@ export class MJComputerUseEngine extends ComputerUseEngine {
             params.conversationMessages = conversationMessages;
         }
 
+        // Capture the originating invocation's cost bucket BEFORE awaiting so an abandoned
+        // prompt call on a reused engine can never charge a subsequent run (H1).
+        const costBucket = this.executedPromptRuns;
+
         // Nest a child `Prompt` step under the goal's parent step (no-op when step-tracking is inactive),
         // finalizing it with the produced prompt-run id whether the prompt succeeds, fails, or throws.
         const step = this.stepTracker ? await this.stepTracker.BeginPromptStep(promptEntity) : null;
         try {
             const result = await this.promptRunner.ExecutePrompt(params);
-            this.executedPromptRuns.push({
+            costBucket.push({
                 PromptRun: result.promptRun,
                 FallbackCost: result.chatResult?.data?.usage?.cost,
             });

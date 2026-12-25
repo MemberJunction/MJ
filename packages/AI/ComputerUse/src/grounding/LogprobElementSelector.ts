@@ -343,6 +343,13 @@ export function ScoreLogprobDistribution(
     if (!firstToken) {
         return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
     }
+    // Validate the emitted token's own logprob independently of top_logprobs (M4).
+    if (
+        typeof firstToken.logprob === 'number' &&
+        (!Number.isFinite(firstToken.logprob) || firstToken.logprob > LOGPROB_POSITIVE_TOLERANCE)
+    ) {
+        return { HasLogProbs: false, WinnerProbability: 0, NoneProbability: 0, Margin: 0, Scores: [] };
+    }
     const validIds = new Set<string>(idToElement.keys());
     const hasTopLogProbsList = Boolean(firstToken.top_logprobs && firstToken.top_logprobs.length > 0);
     const rawEntries: Array<{ token: string; logprob: number }> = [];
@@ -423,16 +430,10 @@ export function ScoreLogprobDistribution(
     const noneScore = scores.find(s => s.TokenId === LOGPROB_ABSTENTION_TOKEN);
     const top1Prob = top1?.Probability ?? 0;
     const observedTop2Prob = top2?.Probability ?? 0;
-    // Conservative upper bound on any unobserved rival token:
-    // - If the provider returned a multi-entry top_logprobs list, no omitted token can exceed minObservedProb.
-    // - If only the single emitted token was returned (no alternatives list), a single rival could hold all unobservedMass.
-    const minObservedProb = Number.isFinite(minObservedLogProb)
-        ? Math.exp(minObservedLogProb - effectiveLogZ)
-        : 1;
-    const maxUnobservedRivalProb = (hasTopLogProbsList && rawEntries.length > 1)
-        ? Math.min(unobservedMass, minObservedProb)
-        : unobservedMass;
-    const worstCaseRunnerUpProb = Math.max(observedTop2Prob, maxUnobservedRivalProb);
+    // Conservative worst-case runner-up probability (M3):
+    // Omitted token variants (e.g. " B" normalized into B's bucket) or a missing rival token
+    // could add up to `unobservedMass` onto the runner-up, bounded above by `1 - top1Prob`.
+    const worstCaseRunnerUpProb = Math.min(1 - top1Prob, observedTop2Prob + unobservedMass);
     const margin = Math.max(0, top1Prob - worstCaseRunnerUpProb);
 
     return {

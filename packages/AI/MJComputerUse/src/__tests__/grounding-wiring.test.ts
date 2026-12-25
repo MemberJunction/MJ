@@ -284,13 +284,15 @@ describe('Logprob LLM resolver (SSRF, credential isolation, LLAMACPP_PORT & acti
         expect(inactiveOnly.Resolved).toBeUndefined();
         expect(inactiveOnly.Warning).toContain('Active AI Model');
 
-        // L-4: explicit provider='mj-model' cannot be combined with a custom Endpoint
-        const mjWithEndpoint = await ResolveLogprobLLM(
-            { Provider: 'mj-model', Model: 'GPT 4o Mini', Endpoint: 'http://127.0.0.1:8080/v1', EndpointFromEnv: true },
-            { CreateInstance: factory, LoadModels: async () => activeModels, Env: {} }
-        );
-        expect(mjWithEndpoint.Resolved).toBeUndefined();
-        expect(mjWithEndpoint.Warning).toContain('cannot be combined with a custom Endpoint');
+        // L-4 & M11: explicit provider='mj-model' (including uppercase 'MJ-MODEL') cannot be combined with a custom Endpoint
+        for (const prov of ['mj-model', 'MJ-MODEL'] as const) {
+            const mjWithEndpoint = await ResolveLogprobLLM(
+                { Provider: prov as 'mj-model', Model: 'GPT 4o Mini', Endpoint: 'http://127.0.0.1:8080/v1', EndpointFromEnv: true },
+                { CreateInstance: factory, LoadModels: async () => activeModels, Env: {} }
+            );
+            expect(mjWithEndpoint.Resolved, prov).toBeUndefined();
+            expect(mjWithEndpoint.Warning, prov).toContain('cannot be combined with a custom Endpoint');
+        }
 
         // M10: resolves active inference vendor DriverClass & APIName when model-level DriverClass is absent
         const vendorLlm = fakeLLM();
@@ -578,5 +580,20 @@ describe('ComputerUseTestDriver grounding param wiring & validation', () => {
         expect(safePolicy.Model).toBeUndefined();
         expect(safePolicy.LogprobHealEnabled).toBe(false);
         expect(safePolicy.Provider).toBe('ollama');
+
+        // M11: malformed grounding container fails Validate(); invalid config provider is preserved for explicit refusal (never silently inferred)
+        const badContainer = await driver.Validate(fakeTestForValidation({
+            grounding: ['not-an-object'] as unknown as ComputerUseTestConfig['grounding'],
+        }));
+        expect(badContainer.valid).toBe(false);
+        expect(badContainer.errors.map(e => e.field)).toContain('Configuration.grounding');
+
+        const invalidSuiteProviderPolicy = ResolveGroundingPolicy({
+            grounding: { provider: 'bogus-vendor' as unknown as 'llamacpp', model: 'gemma' },
+        }, {});
+        expect(invalidSuiteProviderPolicy.Provider).toBe('bogus-vendor');
+        const refusedSuiteProvider = await ResolveLogprobLLM({ Provider: invalidSuiteProviderPolicy.Provider, Model: 'gemma' });
+        expect(refusedSuiteProvider.Resolved).toBeUndefined();
+        expect(refusedSuiteProvider.Warning).toContain('Unsupported provider');
     });
 });

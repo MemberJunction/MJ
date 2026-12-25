@@ -333,6 +333,17 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             // substitution applies to both so authors can reference {{baseUrl}} etc.
             const applicationContext = this.resolveApplicationContext(context, input, variableValues);
 
+            // 1d. Validate merged grounding config (suite + per-test after variable substitution) (M11).
+            if (config.grounding !== undefined) {
+                const groundingErrors: ValidationError[] = [];
+                this.validateGroundingConfig(config.grounding, groundingErrors);
+                if (groundingErrors.length > 0) {
+                    throw new Error(
+                        `Invalid merged Configuration.grounding: ${groundingErrors.map(e => `${e.field}: ${e.message}`).join('; ')}`
+                    );
+                }
+            }
+
             // 2. Build engine params
             const runParams = this.buildRunParams(config, input, context);
 
@@ -2002,17 +2013,26 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             });
         }
 
-        // Validate optional grounding/logprob/safety config bounds
-        if (config.grounding) {
+        // Validate optional grounding/logprob/safety config container and field bounds (M11)
+        if (config.grounding !== undefined) {
             this.validateGroundingConfig(config.grounding, errors);
         }
     }
 
-    /** Validate optional `Configuration.grounding` runtime types, enum values, and numeric bounds (M11). */
+    /** Validate optional `Configuration.grounding` container, runtime types, enum values, and numeric bounds (M11). */
     private validateGroundingConfig(
-        grounding: NonNullable<ComputerUseTestConfig['grounding']>,
+        grounding: unknown,
         errors: ValidationError[]
     ): void {
+        if (!grounding || typeof grounding !== 'object' || Array.isArray(grounding)) {
+            errors.push({
+                category: 'configuration',
+                message: 'grounding must be a plain object',
+                field: 'Configuration.grounding',
+                suggestion: 'Set Configuration.grounding to an object (e.g. { "deterministicGrounding": true })',
+            });
+            return;
+        }
         const raw = grounding as Record<string, unknown>;
         const booleanFields = [
             'deterministicGrounding',

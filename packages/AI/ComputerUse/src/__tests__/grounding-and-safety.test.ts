@@ -38,7 +38,7 @@ import {
 } from '../grounding/VetoOnlySafetyGate.js';
 import { CreateUITreeProvider } from '../grounding/BaseUITreeProvider.js';
 import { PlaywrightDomTreeProvider } from '../grounding/PlaywrightDomTreeProvider.js';
-import { ReresolveTarget, ShouldAcceptHeal } from '../engine/replay.js';
+import { ClassifyTargetIdentity, IsSelectorHealable, ReresolveTarget, ShouldAcceptHeal } from '../engine/replay.js';
 import { SerializeInteractiveElements } from '../engine/perception.js';
 import { ComputerUseEngine } from '../engine/ComputerUseEngine.js';
 import { RunContext } from '../engine/RunContext.js';
@@ -1356,5 +1356,150 @@ describe('Deterministic grounding toggles and engine VetoSafetyGate wiring', () 
         expect(timedSnapshot.SurfaceIdentifier).toBe('http://localhost:4200/page-a');
         expect(timedSnapshot.SurfaceWidth).toBe(1000);
         expect(timedSnapshot.ActiveDialogText).toBeUndefined();
+    });
+
+    it('covers converged Opus + Astra Round 2 findings (H1/H2/H3/H5, M1/M2/M3/M4/M6 & terminal veto)', async () => {
+        // H3: single-digit qualifiers ("Order 7") and contiguous phrases ("Alice Chen" != "Alice Wong and Bob Chen")
+        const orderEdits = [
+            makeEl({ Index: 1, Role: 'button', Name: 'Edit', Selector: '#edit-7', BoundingBox: makeBox(300, 10, 380, 30) }),
+            makeEl({ Index: 2, Role: 'button', Name: 'Edit', Selector: '#edit-8', BoundingBox: makeBox(300, 60, 380, 80) }),
+        ];
+        const orderRows = [
+            makeEl({ Index: 0, Role: 'link', Name: 'Order 7', Selector: '#ord-7', BoundingBox: makeBox(10, 10, 120, 30) }),
+            makeEl({ Index: 3, Role: 'link', Name: 'Order 8', Selector: '#ord-8', BoundingBox: makeBox(10, 60, 120, 80) }),
+        ];
+        const ord7 = SettleTwinByRowProximity(orderEdits, [...orderRows, ...orderEdits], 'Click Edit for Order 7', 'Edit');
+        expect(ord7?.Element.Selector).toBe('#edit-7');
+        const onlyOrd8 = [orderRows[1], ...orderEdits];
+        expect(SettleTwinByRowProximity(orderEdits, onlyOrd8, 'Click Edit for Order 7', 'Edit')).toBeUndefined();
+
+        const splitPhraseAnchor = makeEl({
+            Index: 0,
+            Role: 'link',
+            Name: 'Alice Wong and Bob Chen',
+            Selector: '#split-phrase',
+            BoundingBox: makeBox(10, 60, 200, 80),
+        });
+        expect(SettleTwinByRowProximity(orderEdits, [splitPhraseAnchor, ...orderEdits], 'Click Edit for Alice Chen', 'Edit')).toBeUndefined();
+
+        // H5: directional Unicode symbols & ClassifyTargetIdentity operator preservation
+        expect(AreControlNamesSynonymous('Add ⬆', 'Insert ⬇')).toBe(false);
+        expect(AreControlNamesSynonymous('Add ⬆', 'Insert ⬆')).toBe(true);
+        const zoomTarget = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Zoom +', Selector: '#zoom' });
+        expect(ClassifyTargetIdentity(zoomTarget, [makeEl({ Index: 0, Role: 'button', Name: 'Zoom -', Selector: '#zoom' })])).toBe('different');
+
+        // M3 & M4: conservative runner-up margin accounts for unobserved mass accumulating in B's bucket; emitted NaN rejected even with valid top_logprobs
+        const idMap = new Map<string, InteractiveElement>([['A', orderEdits[0]], ['B', orderEdits[1]]]);
+        const truncatedMargin = ScoreLogprobDistribution(
+            makeTopLogProb([['A', Math.log(0.61)], ['B', Math.log(0.20)]]),
+            idMap
+        );
+        expect(truncatedMargin.Margin).toBeCloseTo(0.22, 6);
+
+        const badEmitted = ScoreLogprobDistribution(
+            {
+                token: 'A',
+                logprob: Number.NaN,
+                bytes: null,
+                top_logprobs: [{ token: 'A', logprob: -0.01, bytes: null }, { token: 'none', logprob: -6.0, bytes: null }],
+            },
+            idMap
+        );
+        expect(badEmitted.HasLogProbs).toBe(false);
+
+        // M6: zero maxChars returns empty string
+        expect(SerializeInteractiveElements(orderEdits, undefined, 0, { TaskContext: 'Edit' })).toBe('');
+
+        // New: VetoOnlySafetyGate denial is terminal, never selector-healable
+        expect(IsSelectorHealable('action Click failed — Action vetoed by VetoOnlySafetyGate (veto_risky_dialog): risky')).toBe(false);
+        expect(IsSelectorHealable('action Click failed — selector timed out')).toBe(true);
+
+        // H2 (offscreen reordered twins), M2 (default llm mode grace window), & H1 (reused engine isolation)
+        class OffscreenSortAdapter extends BaseBrowserAdapter {
+            public Url = 'http://localhost:4200/table';
+            public Visible: InteractiveElement[] = [];
+            public WholePage: InteractiveElement[] = [];
+            public Clicked: string[] = [];
+            public async Launch(): Promise<void> {}
+            public async Close(): Promise<void> {}
+            public async Navigate(url: string): Promise<void> { this.Url = url; }
+            public async CaptureScreenshot(): Promise<string> { return 'FAKE'; }
+            public async QueryElement(selector: string): Promise<ElementInfo> {
+                const info = new ElementInfo();
+                info.Exists = this.Visible.some(e => e.Selector === selector) || this.WholePage.some(e => e.Selector === selector);
+                info.Visible = info.Exists;
+                return info;
+            }
+            public async ExtractInteractiveElements(): Promise<InteractiveElement[]> { return this.Visible; }
+            public override async ExtractAllInteractiveElements(): Promise<InteractiveElement[]> { return this.WholePage; }
+            public async ExecuteAction(action: BrowserAction): Promise<ActionExecutionResult> {
+                const r = new ActionExecutionResult(action);
+                r.Success = true;
+                if (action.Type === 'Click' && action.Selector) {
+                    this.Clicked.push(action.Selector);
+                }
+                return r;
+            }
+            public async SetExtraHeaders(): Promise<void> {}
+            public async SetCookies(_c: CookieEntry[]): Promise<void> {}
+            public async SetLocalStorage(): Promise<void> {}
+            public get CurrentUrl(): string { return this.Url; }
+            public get IsOpen(): boolean { return true; }
+            public get ViewportWidth(): number { return 1280; }
+            public get ViewportHeight(): number { return 720; }
+        }
+
+        const makeFastParams = (timeoutMs: number = 1700): RunComputerUseParams => {
+            const p = new RunComputerUseParams();
+            p.Goal = 'Manage records';
+            const profile = new AppProfile();
+            const settle = new SettleConfig();
+            settle.MaxWaitMs = 20;
+            settle.PollMs = 5;
+            settle.NetworkIdleCapMs = 5;
+            settle.MinWaitMs = 0;
+            profile.Settle = settle;
+            p.AppProfile = profile;
+            const bc = new BrowserConfig();
+            bc.ActionTimeoutMs = timeoutMs;
+            p.BrowserConfig = bc;
+            return p;
+        };
+
+        // H2 offscreen: both rows offscreen (not in viewport), recorded #row40 now Bob, Alice at #row60
+        const offAdapter = new OffscreenSortAdapter();
+        offAdapter.Visible = [makeEl({ Index: 0, Role: 'button', Name: 'Header', Selector: '#hdr' })];
+        offAdapter.WholePage = [
+            makeEl({ Index: 1, Role: 'link', Name: 'Bob Smith', Selector: '#bob', BoundingBox: makeBox(10, 1200, 150, 1220) }),
+            makeEl({ Index: 2, Role: 'button', Name: 'Delete', Selector: '#row40', BoundingBox: makeBox(300, 1200, 380, 1220) }),
+            makeEl({ Index: 3, Role: 'link', Name: 'Alice Chen', Selector: '#alice', BoundingBox: makeBox(10, 1400, 150, 1420) }),
+            makeEl({ Index: 4, Role: 'button', Name: 'Delete', Selector: '#row60', BoundingBox: makeBox(300, 1400, 380, 1420) }),
+        ];
+        const offEngine = new ComputerUseEngine();
+        offEngine.SetBrowserAdapter(offAdapter);
+        const offStep = new TraceStep();
+        offStep.Instruction = 'Click Delete for Alice Chen';
+        offStep.Action.Method = 'click';
+        offStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete', Selector: '#row40' });
+        offStep.Precondition.WaitForTarget = true;
+        await offEngine.Replay(Object.assign(new ComputerUseTrace(), { TestId: 'H2-offscreen', Steps: [offStep] }), makeFastParams(1700));
+        expect(offAdapter.Clicked).toEqual(['#row60']);
+
+        // M2 default llm mode: 40ms timeout + declining LLM must NOT fall back to premature synonym Preferences
+        const llmGraceAdapter = new OffscreenSortAdapter();
+        llmGraceAdapter.Visible = [makeEl({ Index: 0, Role: 'button', Name: 'Preferences', Selector: '#prefs' })];
+        llmGraceAdapter.WholePage = llmGraceAdapter.Visible;
+        const llmGraceEngine = new ComputerUseEngine();
+        llmGraceEngine.SetBrowserAdapter(llmGraceAdapter);
+        const llmGraceStep = new TraceStep();
+        llmGraceStep.Instruction = 'Open Settings';
+        llmGraceStep.Action.Method = 'click';
+        llmGraceStep.Action.Target = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Settings', Selector: '#stale' });
+        llmGraceStep.Precondition.WaitForTarget = true;
+        const llmGraceParams = makeFastParams(40);
+        llmGraceParams.ReplayHeal = 'llm';
+        const llmGraceRes = await llmGraceEngine.Replay(Object.assign(new ComputerUseTrace(), { TestId: 'M2-llm', Steps: [llmGraceStep] }), llmGraceParams);
+        expect(llmGraceRes.Status).toBe('Failed');
+        expect(llmGraceAdapter.Clicked).toEqual([]);
     });
 });

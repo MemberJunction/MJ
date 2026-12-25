@@ -98,6 +98,9 @@ function serializeTaskRankedElements(
     taskContext: string,
     maxChars: number
 ): string {
+    if (maxChars <= 0) {
+        return '';
+    }
     const scored = rendered.map(item => ({
         ...item,
         Score: ScoreElementTaskRelevance(item.Element, taskContext, item.IsNew),

@@ -290,12 +290,22 @@ function readConfigNumber(val: unknown, min: number, max: number, exclusiveMin: 
     return val;
 }
 
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+    return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
 function readConfigProvider(val: unknown): LogprobHealProvider | undefined {
     if (typeof val !== 'string') {
         return undefined;
     }
     const lower = val.trim().toLowerCase();
-    return LOGPROB_HEAL_PROVIDERS.find(p => p === lower);
+    const matched = LOGPROB_HEAL_PROVIDERS.find(p => p === lower);
+    if (matched) {
+        return matched;
+    }
+    // Preserve non-empty unrecognized provider strings so ResolveLogprobLLM rejects them
+    // explicitly instead of silently falling back to provider inference (M11).
+    return lower ? (val.trim() as LogprobHealProvider) : undefined;
 }
 
 /**
@@ -307,7 +317,7 @@ export function ResolveGroundingPolicy(
     config: ComputerUseTestConfig,
     env: Record<string, string | undefined> = process.env
 ): ResolvedGroundingPolicy {
-    const cfg = config.grounding;
+    const cfg = isPlainRecord(config.grounding) ? config.grounding : undefined;
     const overrides = ReadGroundingRunOverrides(env);
     const configEndpoint = readConfigString(cfg?.endpoint);
     const endpoint = overrides.Endpoint ?? configEndpoint;
@@ -768,8 +778,14 @@ export function MergeComputerUseConfig(
     if (suite.appProfile || perTest.appProfile) {
         merged.appProfile = { ...suite.appProfile, ...perTest.appProfile };
     }
-    if (suite.grounding || perTest.grounding) {
-        merged.grounding = { ...suite.grounding, ...perTest.grounding };
+    if (suite.grounding !== undefined || perTest.grounding !== undefined) {
+        if (isPlainRecord(suite.grounding) && isPlainRecord(perTest.grounding)) {
+            merged.grounding = { ...suite.grounding, ...perTest.grounding };
+        } else if (perTest.grounding !== undefined) {
+            merged.grounding = perTest.grounding;
+        } else {
+            merged.grounding = suite.grounding;
+        }
     }
     return merged;
 }

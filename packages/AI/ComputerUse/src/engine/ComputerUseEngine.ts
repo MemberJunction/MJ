@@ -223,6 +223,9 @@ export class ComputerUseEngine {
         this.trajectorySeq = 0;
         this.mutatingActionsIssued = 0;
         const context = new RunContext(effectiveParams);
+        context.RunToken = runToken;
+        context.AbortSignal = this.abortController.signal;
+        context.Adapter = this.browserAdapter;
 
         this.log(`Run starting — Goal: "${effectiveParams.Goal}"`);
         this.log(`  StartUrl: ${effectiveParams.StartUrl ?? '(none)'}`);
@@ -355,9 +358,15 @@ export class ComputerUseEngine {
         }
     }
 
-    /** Throw {@link CancellationError} when the specific run token/signal was cancelled or superseded by a later run. */
-    private ensureRunActive(runToken: number, signal: AbortSignal): void {
-        if (this.cancelled || signal.aborted || runToken !== this.activeRunToken) {
+    /** Throw {@link CancellationError} when the run context's originating invocation was cancelled or superseded by a later run. */
+    private ensureContextActive(context: RunContext): void {
+        if (this.cancelled) {
+            throw new CancellationError();
+        }
+        if (context.AbortSignal?.aborted) {
+            throw new CancellationError();
+        }
+        if (context.RunToken !== undefined && context.RunToken !== this.activeRunToken) {
             throw new CancellationError();
         }
     }
@@ -379,6 +388,9 @@ export class ComputerUseEngine {
         this.abortController = new AbortController();
         this.activeParams = params;
         const context = new RunContext(params, ReplayScreenshotDepth(params.ScreenshotHistoryDepth, trace.Steps.length));
+        context.RunToken = runToken;
+        context.AbortSignal = this.abortController.signal;
+        context.Adapter = this.browserAdapter;
         const replay = new ReplayInfo();
 
         this.log(`Replay starting — Test ${trace.TestId}, ${trace.Steps.length} recorded steps`);
@@ -470,6 +482,7 @@ export class ComputerUseEngine {
         goal: string;
         elements: InteractiveElement[];
         recorded: TraceTarget;
+        signal?: AbortSignal;
     }): Promise<{ index?: number; confidence: number }> {
         return { confidence: 0 };
     }
@@ -1999,24 +2012,28 @@ export class ComputerUseEngine {
             return false;   // navigate/keypress (no target) or flow drift → re-derive territory
         }
 
+        const adapter = context.Adapter ?? this.browserAdapter;
         let elements: InteractiveElement[];
         try {
-            elements = await this.browserAdapter.ExtractInteractiveElements();
+            elements = await adapter.ExtractInteractiveElements();
         } catch {
             return false;
         }
+        this.ensureContextActive(context);
         if (elements.length === 0) {
             return false;
         }
         context.LastInteractiveElements = elements;
 
         const resolution = await this.resolveHealSelector(traceStep, context, recorded, elements, stepResolveStartMs);
+        this.ensureContextActive(context);
         if (!resolution || !ShouldAcceptHeal(resolution.confidence) || !resolution.selector) {
             this.log(`Replay step ${stepIndex + 1} heal declined — ${resolution?.reason ?? 'no candidate'} (a wrong cached click is worse than a slow one)`);
             return false;
         }
 
         const executed = await this.executeHealedAction(traceStep, resolution.selector, context, step);
+        this.ensureContextActive(context);
         if (!executed) {
             return false;
         }
@@ -2061,14 +2078,28 @@ export class ComputerUseEngine {
         elements: InteractiveElement[],
         stepResolveStartMs: number = performance.now()
     ): Promise<{ selector?: string; confidence: number; reason: string } | undefined> {
-        const runToken = this.activeRunToken;
-        const signal = this.abortController.signal;
+        const signal = context.AbortSignal ?? this.abortController.signal;
+        const adapter = context.Adapter ?? this.browserAdapter;
+        this.ensureContextActive(context);
         const deterministic = ReresolveTarget(recorded, elements, this.buildReresolveOptions(context, traceStep.Instruction));
-        // Enforce the same grace window on reactive synonym heals as proactive resolveReplayTarget (M2).
+        // Enforce the same grace window AND whole-page literal precedence on reactive synonym heals as proactive resolveReplayTarget (M1, M2).
         const isSynonymHeal = deterministic.reason.includes('synonym');
         const elapsedMs = performance.now() - stepResolveStartMs;
+        const synonymGraceDeclined = isSynonymHeal && elapsedMs < ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS;
+
         if (ShouldAcceptHeal(deterministic.confidence)) {
-            if (!isSynonymHeal || elapsedMs >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS) {
+            if (isSynonymHeal) {
+                // M1: check whole-page literal matches before ever accepting a visible synonym in reactive healing.
+                const wholePageLiteral = await this.findTargetInWholePage(recorded, traceStep.Instruction, true, adapter);
+                this.ensureContextActive(context);
+                if (wholePageLiteral === 'recorded-selector-valid' && recorded.Selector) {
+                    return { selector: recorded.Selector, confidence: 0.9, reason: 'recorded selector valid offscreen' };
+                }
+                if (wholePageLiteral && wholePageLiteral !== 'recorded-selector-valid') {
+                    return { selector: wholePageLiteral, confidence: 0.9, reason: 'exact offscreen match (whole-page literal precedence)' };
+                }
+            }
+            if (!synonymGraceDeclined) {
                 return deterministic;
             }
             if ((context.Params.ReplayHeal ?? 'llm') !== 'llm') {
@@ -2082,7 +2113,7 @@ export class ComputerUseEngine {
             return { ...deterministic, reason: `${deterministic.reason} (LLM disambiguation disabled)` };
         }
         if (context.Params.LogprobHeal) {
-            this.ensureRunActive(runToken, signal);
+            this.ensureContextActive(context);
             const logprobResult = await SelectElementByLogprobs(
                 context.Params.LogprobHeal.LLM,
                 context.Params.LogprobHeal.Model,
@@ -2097,7 +2128,7 @@ export class ComputerUseEngine {
                     Signal: signal,
                 }
             );
-            this.ensureRunActive(runToken, signal);
+            this.ensureContextActive(context);
             if (logprobResult.Cost && logprobResult.Cost > 0) {
                 context.Params.LogprobHeal.OnUsageCost?.(logprobResult.Cost);
             }
@@ -2125,17 +2156,27 @@ export class ComputerUseEngine {
             }
             this.log(`Logprob disambiguation unavailable (${logprobResult.Reason}); falling back to standard LLM heal`);
         }
+        this.ensureContextActive(context);
         const llm = await this.healTargetViaLLM({
             instruction: traceStep.Instruction,
             goal: context.Params.Goal,
             elements,
             recorded,
+            signal,
         });
+        this.ensureContextActive(context);
         if (llm.index !== undefined && ShouldAcceptHeal(llm.confidence)) {
             const el = elements.find(e => e.Index === llm.index);
             if (el) {
                 return { selector: el.Selector, confidence: llm.confidence, reason: 'LLM disambiguation' };
             }
+        }
+        // M2: Never return a synonym match that was held back by the grace window when LLM fallback declined.
+        if (synonymGraceDeclined) {
+            return {
+                confidence: 0,
+                reason: `${deterministic.reason} (declined: synonym grace period ${ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS}ms not elapsed)`,
+            };
         }
         return deterministic;   // best available (below the gate) — caller declines it
     }
@@ -2395,31 +2436,15 @@ export class ComputerUseEngine {
 
             // H2: When a positional selector still matches an identical twin's role+name (e.g. "Edit"
             // after table sorting), verify strong row-anchor evidence before accepting it as confirmed.
-            if (
-                identity === 'confirmed' &&
-                heal !== 'off' &&
-                recorded &&
-                reresolveOpts.EnableRowProximity &&
-                traceStep.Instruction
-            ) {
-                const role = recorded.Role?.trim().toLowerCase();
-                const name = recorded.Name?.trim().toLowerCase();
-                const scope = recorded.Scope?.trim().toLowerCase();
-                const exactTwins = elements.filter(e =>
-                    (!role || (e.Role ?? '').trim().toLowerCase() === role) &&
-                    (!name || (e.Name ?? '').trim().toLowerCase() === name) &&
-                    (!scope || (e.Scope ?? '').trim().toLowerCase() === scope)
-                );
-                if (exactTwins.length > 1) {
-                    const settled = SettleTwinByRowProximity(exactTwins, elements, traceStep.Instruction, recorded.Name, recorded.Role);
-                    if (settled && settled.Element.Selector && settled.Element.Selector !== recorded.Selector) {
-                        const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
-                        this.log(
-                            `Replay step ${stepNumber} — "${label}" moved across rows; re-pointed by row proximity to "${settled.Anchor.Name}"`
-                        );
-                        recorded.Selector = settled.Element.Selector;
-                        return { elements, repointed: true, identity: 'confirmed' };
-                    }
+            if (identity === 'confirmed' && heal !== 'off' && recorded && reresolveOpts.EnableRowProximity && traceStep.Instruction) {
+                const reordered = this.settleConfirmedTwinByRow(recorded, elements, traceStep.Instruction);
+                if (reordered) {
+                    const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
+                    this.log(
+                        `Replay step ${stepNumber} — "${label}" moved across rows; re-pointed by row proximity to "${reordered.AnchorName}"`
+                    );
+                    recorded.Selector = reordered.Selector;
+                    return { elements, repointed: true, identity: 'confirmed' };
                 }
             }
 
@@ -2478,24 +2503,59 @@ export class ComputerUseEngine {
     }
 
     /**
+     * When a positional selector still matches an identical twin's role+name, check whether
+     * strong row-anchor proximity points to a different twin (e.g. after table sorting).
+     */
+    private settleConfirmedTwinByRow(
+        recorded: TraceTarget,
+        elements: readonly InteractiveElement[],
+        instruction: string
+    ): { Selector: string; AnchorName: string } | undefined {
+        const role = recorded.Role?.trim().toLowerCase();
+        const name = recorded.Name?.trim().toLowerCase();
+        const scope = recorded.Scope?.trim().toLowerCase();
+        const exactTwins = elements.filter(e =>
+            (!role || (e.Role ?? '').trim().toLowerCase() === role) &&
+            (!name || (e.Name ?? '').trim().toLowerCase() === name) &&
+            (!scope || (e.Scope ?? '').trim().toLowerCase() === scope)
+        );
+        if (exactTwins.length <= 1) {
+            return undefined;
+        }
+        const settled = SettleTwinByRowProximity(exactTwins, elements, instruction, recorded.Name, recorded.Role);
+        if (settled && settled.Element.Selector && settled.Element.Selector !== recorded.Selector) {
+            return { Selector: settled.Element.Selector, AnchorName: settled.Anchor.Name };
+        }
+        return undefined;
+    }
+
+    /**
      * Looks for the recorded element in the whole page, not only near the viewport.
      * Returns its selector when one element matches with enough confidence.
      */
     private async findTargetInWholePage(
         recorded: TraceTarget,
         instruction?: string,
-        literalOnly: boolean = false
+        literalOnly: boolean = false,
+        adapter: BaseBrowserAdapter = this.browserAdapter
     ): Promise<string | undefined> {
         let all: InteractiveElement[];
         try {
-            all = await this.browserAdapter.ExtractAllInteractiveElements();
+            all = await adapter.ExtractAllInteractiveElements();
         } catch {
             return undefined;
         }
+        const opts = this.buildReresolveOptions(undefined, instruction);
         if (recorded.Selector && ClassifyTargetIdentity(recorded, all) === 'confirmed') {
+            // H2: Apply row-anchor disambiguation across offscreen/whole-page twins BEFORE confirming a positional selector.
+            if (opts.EnableRowProximity && instruction) {
+                const reordered = this.settleConfirmedTwinByRow(recorded, all, instruction);
+                if (reordered) {
+                    return reordered.Selector;
+                }
+            }
             return 'recorded-selector-valid';
         }
-        const opts = this.buildReresolveOptions(undefined, instruction);
         const resolution = ReresolveTarget(recorded, all, literalOnly ? { ...opts, EnableSynonyms: false } : opts);
         const found = ShouldAcceptHeal(resolution.confidence) && resolution.selector && resolution.selector !== recorded.Selector;
         return found ? resolution.selector : undefined;
@@ -3317,12 +3377,11 @@ export class ComputerUseEngine {
         context: RunContext
     ): Promise<ActionExecutionResult> {
         const startTime = performance.now();
-        const runToken = this.activeRunToken;
-        const signal = this.abortController.signal;
-        const adapter = this.browserAdapter;
+        const signal = context.AbortSignal ?? this.abortController.signal;
+        const adapter = context.Adapter ?? this.browserAdapter;
 
         try {
-            this.ensureRunActive(runToken, signal);
+            this.ensureContextActive(context);
 
             // For Navigate actions, check nav guard and apply auth
             if (action.Type === 'Navigate') {
@@ -3341,7 +3400,7 @@ export class ComputerUseEngine {
                     ? (action.BoundingBox.YMin + action.BoundingBox.YMax) / 2
                     : action.Y;
                 groundedElement = await adapter.ExtractElementAtPoint(targetX, targetY).catch(() => null);
-                this.ensureRunActive(runToken, signal);
+                this.ensureContextActive(context);
             }
 
             // Opt-in Veto-Only Safety Gate: screen interactive actions before execution;
@@ -3352,18 +3411,17 @@ export class ComputerUseEngine {
                     context,
                     groundedElement,
                     startTime,
-                    runToken,
                     signal,
                     adapter
                 );
-                this.ensureRunActive(runToken, signal);
+                this.ensureContextActive(context);
                 if (vetoed) {
                     return vetoed;
                 }
             }
 
             // Final cancellation check immediately before dispatching to the adapter (H1).
-            this.ensureRunActive(runToken, signal);
+            this.ensureContextActive(context);
 
             // All other actions: execute directly
             const result = await adapter.ExecuteAction(action);
@@ -3393,14 +3451,13 @@ export class ComputerUseEngine {
         context: RunContext,
         groundedElement: InteractiveElement | null,
         startTime: number,
-        runToken: number,
         signal: AbortSignal,
         adapter: BaseBrowserAdapter
     ): Promise<ActionExecutionResult | undefined> {
         const dialogText = await this.captureActiveDialogTextForSafety(context.LastInteractiveElements ?? [], adapter);
-        this.ensureRunActive(runToken, signal);
+        this.ensureContextActive(context);
         const input = await this.buildVetoSafetyInput(action, context, groundedElement, dialogText);
-        this.ensureRunActive(runToken, signal);
+        this.ensureContextActive(context);
         if (!input) {
             return undefined;
         }
@@ -3409,7 +3466,7 @@ export class ComputerUseEngine {
             ...gateOptions,
             Signal: signal,
         });
-        this.ensureRunActive(runToken, signal);
+        this.ensureContextActive(context);
         if (decision.Allow) {
             if (decision.Source === 'allowed_llm_unavailable') {
                 this.logWarn(`[VetoSafety] WARNING: ${decision.Reason}`, context.Params.LogCallback);
