@@ -19,6 +19,56 @@ export type InboxServerGuardedEntityName =
 export const INBOX_INTERNAL_WRITE_OPERATION_KEY = 'Inbox.InternalServerWrite';
 
 /**
+ * Prefix list permitted for `ProviderMessageID` when a direct client creates a draft
+ * `MJ: Inbox Messages` row outside {@link INBOX_INTERNAL_WRITE_OPERATION_KEY}.
+ * Every permitted prefix is a strict subset of {@link PLACEHOLDER_PROVIDER_MESSAGE_ID_PREFIXES}
+ * so a direct create can never plant a real provider reply/forward target row.
+ */
+const DIRECT_CREATE_PROVIDER_MESSAGE_ID_PREFIXES: ReadonlyArray<string> = [
+  'draft-',
+  'pending-',
+];
+
+/**
+ * All non-real placeholder prefixes recognized by Inbox server logic (`isRealProviderReplyTarget`,
+ * `isRealSyncedThreadMessage`, and `boundReplySource` validation).
+ */
+const PLACEHOLDER_PROVIDER_MESSAGE_ID_PREFIXES: ReadonlyArray<string> = [
+  ...DIRECT_CREATE_PROVIDER_MESSAGE_ID_PREFIXES,
+  'ext-draft-',
+  'graph-sent-',
+];
+
+/**
+ * Return `true` only when `raw` is a server-recognised draft or pending placeholder
+ * (`'draft-<non-empty>'` or `'pending-<non-empty>'`) with no surrounding whitespace.
+ * Case-sensitive by design so mixed-case lookalikes cannot bypass placeholder exclusion.
+ */
+export function IsAllowedDirectCreateProviderMessageId(raw: string | null | undefined): boolean {
+  if (typeof raw !== 'string' || raw !== raw.trim()) {
+    return false;
+  }
+  return DIRECT_CREATE_PROVIDER_MESSAGE_ID_PREFIXES.some(
+    (prefix) => raw.startsWith(prefix) && raw.length > prefix.length,
+  );
+}
+
+/**
+ * Return `true` when `raw` is empty/blank or uses any server-recognised non-real
+ * `ProviderMessageID` placeholder prefix (`draft-*`, `pending-*`, `ext-draft-*`, `graph-sent-*`).
+ */
+export function IsPlaceholderProviderMessageId(raw: string | null | undefined): boolean {
+  if (typeof raw !== 'string') {
+    return true;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return true;
+  }
+  return PLACEHOLDER_PROVIDER_MESSAGE_ID_PREFIXES.some((prefix) => trimmed.startsWith(prefix));
+}
+
+/**
  * Run `work` inside a narrow, user-bound {@link ServerOperationScopeManager} authority frame
  * permitting mutations on the specified Inbox entities.
  */

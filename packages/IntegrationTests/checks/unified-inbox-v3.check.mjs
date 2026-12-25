@@ -12,6 +12,7 @@ import {
     BaseEntity,
     CompositeKey,
     RunView,
+    ServerOperationScopeManager,
     SetProvider,
 } from '../../MJCore/dist/index.js';
 import { UserCache } from '../../GenericDatabaseProvider/dist/index.js';
@@ -1684,6 +1685,193 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
             'Agent external send MUST NOT write to source JSON driver before approval',
         );
         record('check-4-3tier-monotonic-governance-and-agent-action-approval');
+
+        // =====================================================================
+        // CHECK 4b (Cycle 6 F-1): BOUND REPLY/FORWARD SOURCE IMMUTABILITY & DIRECT CREATE GUARD
+        // =====================================================================
+        // 1. Live DB MJInboxMessageEntityServer refuses direct creates with real ProviderMessageID,
+        //    non-draft direct creates, and boundReplySource injection in MetadataJSON!
+        const plantedMsgEntity = await provider.GetEntityObject('MJ: Inbox Messages', execUser);
+        plantedMsgEntity.ThreadID = rulesThread.ID;
+        plantedMsgEntity.AccountID = localAccount.ID;
+        plantedMsgEntity.OwnerUserID = execUser.ID;
+        plantedMsgEntity.ProviderMessageID = 'uibx-em-001';
+        plantedMsgEntity.Direction = 'Outbound';
+        plantedMsgEntity.MessageKind = 'Original';
+        plantedMsgEntity.AuthoredBy = 'Human';
+        plantedMsgEntity.OutboxState = 'None';
+        plantedMsgEntity.IsDraft = true;
+        plantedMsgEntity.Subject = 'Planted Source Row';
+        plantedMsgEntity.BodyPlainText = 'Must be refused.';
+        assert.equal(
+            await plantedMsgEntity.Save(),
+            false,
+            'Direct create supplying a real ProviderMessageID MUST be refused by MJInboxMessageEntityServer',
+        );
+
+        const nonDraftDirectEntity = await provider.GetEntityObject('MJ: Inbox Messages', execUser);
+        nonDraftDirectEntity.ThreadID = rulesThread.ID;
+        nonDraftDirectEntity.AccountID = localAccount.ID;
+        nonDraftDirectEntity.OwnerUserID = execUser.ID;
+        nonDraftDirectEntity.ProviderMessageID = `draft-nondraft-${Date.now()}`;
+        nonDraftDirectEntity.Direction = 'Outbound';
+        nonDraftDirectEntity.MessageKind = 'Original';
+        nonDraftDirectEntity.AuthoredBy = 'Human';
+        nonDraftDirectEntity.OutboxState = 'None';
+        nonDraftDirectEntity.IsDraft = false;
+        nonDraftDirectEntity.Subject = 'Non-Draft Create';
+        nonDraftDirectEntity.BodyPlainText = 'Must be refused.';
+        assert.equal(
+            await nonDraftDirectEntity.Save(),
+            false,
+            'Direct create with IsDraft=false MUST be refused by MJInboxMessageEntityServer',
+        );
+
+        const injectedBoundMetaEntity = await provider.GetEntityObject('MJ: Inbox Messages', execUser);
+        injectedBoundMetaEntity.ThreadID = rulesThread.ID;
+        injectedBoundMetaEntity.AccountID = localAccount.ID;
+        injectedBoundMetaEntity.OwnerUserID = execUser.ID;
+        injectedBoundMetaEntity.ProviderMessageID = `draft-meta-${Date.now()}`;
+        injectedBoundMetaEntity.Direction = 'Outbound';
+        injectedBoundMetaEntity.MessageKind = 'Forward';
+        injectedBoundMetaEntity.AuthoredBy = 'Human';
+        injectedBoundMetaEntity.OutboxState = 'None';
+        injectedBoundMetaEntity.IsDraft = true;
+        injectedBoundMetaEntity.MetadataJSON = JSON.stringify({
+            boundReplySource: {
+                MessageID: rulesThreadDetail.Messages[0].ID,
+                ProviderMessageID: 'uibx-em-003',
+                CanonicalDigest: 'a'.repeat(64),
+            },
+        });
+        assert.equal(
+            await injectedBoundMetaEntity.Save(),
+            false,
+            'Direct create injecting boundReplySource in MetadataJSON MUST be refused by MJInboxMessageEntityServer',
+        );
+
+        // 2. Live DB Email Forward on BOTH Pending Approval and Queued Undo paths binds uibx-em-003
+        //    at queue/submit time and MUST NOT leak a newer confidential inbound message synced before dispatch!
+        const liveAgentFwd = await inboxService.SendOrReply(provider, execUser, {
+            ThreadID: rulesThread.ID,
+            MessageKind: 'Forward',
+            Recipients: externalRecipients,
+            Subject: 'Fwd: [P0 Security] TLS Certificate Rotation Schedule (Approval)',
+            BodyPlainText: 'Approved forward of TLS schedule.',
+            TrustedAgentID: testAgent.ID,
+            TrustedAgentRunID: testAgentRun.ID,
+            ActionExecutionLogID: testActionLog.ID,
+            ForceAgentGovernance: true,
+        });
+        assert.equal(liveAgentFwd.Success, true, liveAgentFwd.ErrorMessage);
+        assert.equal(liveAgentFwd.OutboxState, 'Pending Approval');
+        assert.ok(liveAgentFwd.ApprovalRequestID);
+        track('MJ: AI Agent Requests', liveAgentFwd.ApprovalRequestID);
+
+        const liveFwdReqEntity = await provider.GetEntityObject('MJ: AI Agent Requests', execUser);
+        assert.equal(await liveFwdReqEntity.Load(liveAgentFwd.ApprovalRequestID), true);
+        const liveFwdReqPayload = JSON.parse(
+            String(liveFwdReqEntity.Request).replace(/\s*\[approval-binding:[0-9a-fA-F]{64}\]\s*$/, ''),
+        );
+        assert.equal(liveFwdReqPayload.MessageKind, 'Forward', 'Forward approval Request JSON MUST include MessageKind=Forward');
+        assert.equal(
+            liveFwdReqPayload.ReplySource?.ProviderMessageID,
+            'uibx-em-003',
+            'Forward approval Request JSON MUST bind ReplySource.ProviderMessageID=uibx-em-003',
+        );
+        assert.equal(liveFwdReqPayload.ReplySource?.SenderAddress, 'alerts@vendor-monitor.example');
+        assert.equal(liveFwdReqPayload.ReplySource?.Subject, '[P0 Security] TLS Certificate Rotation Schedule');
+        assert.ok(
+            String(liveFwdReqPayload.ReplySource?.BodyPreview ?? '').includes('edge TLS certificate rotation'),
+            'Forward approval Request JSON MUST preview the source message content being forwarded',
+        );
+
+        // Also queue a human Email Forward in 10s Queued Undo on the same thread before the secret arrives!
+        const liveHumanFwd = await routeOp(provider, execUser, 'Inbox.ReplyToThread', {
+            ThreadID: rulesThread.ID,
+            MessageKind: 'Forward',
+            RecipientsJSON: JSON.stringify(externalRecipients),
+            Subject: 'Fwd: [P0 Security] TLS Certificate Rotation Schedule (Undo)',
+            BodyPlainText: 'Human queued forward of TLS schedule.',
+            ExpectedAudienceHash: validExternalHash,
+            ExternalAcknowledged: true,
+        });
+        assert.equal(liveHumanFwd.Success, true, liveHumanFwd.ErrorMessage);
+        assert.equal(liveHumanFwd.OutboxState, 'Queued Undo');
+
+        // Approve the agent Forward as execUser inside direct human client CRUD boundary
+        liveFwdReqEntity.Status = 'Approved';
+        liveFwdReqEntity.ResponseByUserID = execUser.ID;
+        const approvedSaved = await ServerOperationScopeManager.Instance.RunInClientCrudBoundary(() =>
+            liveFwdReqEntity.Save(),
+        );
+        assert.equal(approvedSaved, true, liveFwdReqEntity.LatestResult?.CompleteMessage);
+
+        // Append & sync a newer confidential inbound message into thr-uibx-em-rules BEFORE dispatch!
+        AppendLocalJsonItems(
+            tempMockDir,
+            UNIFIED_INBOX_WORLD.principals.exec.Email,
+            {
+                Messages: [
+                    {
+                        ID: 'uibx-em-003-secret-late',
+                        ThreadID: 'thr-uibx-em-rules',
+                        Folder: 'Inbox',
+                        Direction: 'Inbound',
+                        From: 'cfo@meridian.example',
+                        FromName: 'Claire Vance',
+                        To: UNIFIED_INBOX_WORLD.principals.exec.Email,
+                        ToRecipients: [UNIFIED_INBOX_WORLD.principals.exec.Email],
+                        CCRecipients: [],
+                        BCCRecipients: [],
+                        Subject: 'Re: [P0 Security] TLS Certificate Rotation Schedule',
+                        Body: 'INTERNAL ONLY: walk-away price is 4.2M — do not forward externally.',
+                        IsRead: false,
+                        IsArchived: false,
+                        IsStarred: false,
+                        CreatedAt: '2026-12-25T12:30:00.000Z',
+                        ReceivedAt: '2026-12-25T12:30:00.000Z',
+                    },
+                ],
+            },
+            { Format: 'chunk' },
+        );
+        const lateSecretSync = await inboxService.SyncAccount(provider, execUser, localAccount.ID, false);
+        assert.equal(lateSecretSync.Success, true, lateSecretSync.ErrorMessage);
+
+        const liveApprovedOut = await inboxService.ProcessApprovedSendRequests(provider, execUser);
+        assert.equal(liveApprovedOut.SentCount, 1, `Expected 1 approved Forward sent: ${JSON.stringify(liveApprovedOut)}`);
+        assert.equal(liveApprovedOut.Errors.length, 0, JSON.stringify(liveApprovedOut.Errors));
+
+        const liveFlushedFwd = await inboxService.FlushDueOutboxMessages(
+            provider,
+            execUser,
+            new Date(Date.now() + 20_000),
+        );
+        assert.equal(liveFlushedFwd, 1, 'Expected 1 Queued Undo Forward flushed');
+
+        const diskAfterBoundFwds = diskCheckDriver.LoadOrSeedMailbox(UNIFIED_INBOX_WORLD.principals.exec.Email);
+        const delivLiveApprovalFwd = diskAfterBoundFwds.Messages.find(
+            (m) => m.Direction === 'Outbound' && m.Subject === 'Fwd: [P0 Security] TLS Certificate Rotation Schedule (Approval)',
+        );
+        const delivLiveUndoFwd = diskAfterBoundFwds.Messages.find(
+            (m) => m.Direction === 'Outbound' && m.Subject === 'Fwd: [P0 Security] TLS Certificate Rotation Schedule (Undo)',
+        );
+        assert.ok(delivLiveApprovalFwd, 'Approved live Forward must be delivered to source JSON');
+        assert.ok(delivLiveUndoFwd, 'Queued Undo live Forward must be delivered to source JSON');
+        assert.equal(
+            delivLiveApprovalFwd.Body,
+            'Approved forward of TLS schedule.\n\n--- Forwarded message ---\nAutomated reminder: edge TLS certificate rotation completes at 02:00 UTC with zero downtime expected.',
+            'Approved live Forward MUST contain exact original uibx-em-003 body',
+        );
+        assert.equal(
+            delivLiveUndoFwd.Body,
+            'Human queued forward of TLS schedule.\n\n--- Forwarded message ---\nAutomated reminder: edge TLS certificate rotation completes at 02:00 UTC with zero downtime expected.',
+            'Queued Undo live Forward MUST contain exact original uibx-em-003 body',
+        );
+        assert.equal(delivLiveApprovalFwd.Body.includes('INTERNAL ONLY'), false, 'Approved Forward must NOT leak newer secret');
+        assert.equal(delivLiveUndoFwd.Body.includes('INTERNAL ONLY'), false, 'Queued Undo Forward must NOT leak newer secret');
+        record('check-4b-bound-reply-forward-source-immutability-and-direct-create-guard');
 
         // =====================================================================
         // CHECK 5: T0 DETERMINISTIC ENTITY SELF-LINKING + LIVE FLS/RLS ENFORCEMENT

@@ -5607,7 +5607,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
       'Approved shared send',
       'Approved body',
       TEST_SECRET,
-      { ThreadProviderID: 'c11-f1-thr' },
+      { MessageKind: 'Reply', ThreadProviderID: 'c11-f1-thr', ReplySource: null },
     );
     const revokedApprovedBinding = ComputeApprovalBindingDigest(
       revokedPendingApprovalMsgId,
@@ -5615,7 +5615,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
       'Revoked approved shared send',
       'Must not send after re-grant',
       TEST_SECRET,
-      { ThreadProviderID: 'c11-f1-thr' },
+      { MessageKind: 'Reply', ThreadProviderID: 'c11-f1-thr', ReplySource: null },
     );
 
     const tables: Record<string, FakeRecord[]> = {
@@ -5676,7 +5676,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
           BodyPlainText: 'Queued body',
           RecipientsJSON: JSON.stringify(internalRecipients),
           AudienceHash: internalHash,
-          MetadataJSON: JSON.stringify({ boundThreadProviderId: 'c11-f1-thr' }),
+          MetadataJSON: JSON.stringify({ boundThreadProviderId: 'c11-f1-thr', boundReplySource: null }),
           Save: async () => true,
         },
         {
@@ -5696,7 +5696,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
           BodyPlainText: 'Must not send',
           RecipientsJSON: JSON.stringify(internalRecipients),
           AudienceHash: internalHash,
-          MetadataJSON: JSON.stringify({ boundThreadProviderId: 'c11-f1-thr' }),
+          MetadataJSON: JSON.stringify({ boundThreadProviderId: 'c11-f1-thr', boundReplySource: null }),
           Save: async () => true,
         },
         {
@@ -5715,6 +5715,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
           BodyPlainText: 'Must not send after re-grant',
           RecipientsJSON: JSON.stringify(internalRecipients),
           AudienceHash: internalHash,
+          MetadataJSON: JSON.stringify({ boundThreadProviderId: 'c11-f1-thr', boundReplySource: null }),
           Save: async () => true,
         },
         {
@@ -5733,6 +5734,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
           BodyPlainText: 'Approved body',
           RecipientsJSON: JSON.stringify(internalRecipients),
           AudienceHash: internalHash,
+          MetadataJSON: JSON.stringify({ boundThreadProviderId: 'c11-f1-thr', boundReplySource: null }),
           Save: async () => true,
         },
         {
@@ -5870,7 +5872,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
       BodyPlainText: 'Direct body',
       RecipientsJSON: JSON.stringify(internalRecipients),
       AudienceHash: internalHash,
-      MetadataJSON: JSON.stringify({ boundThreadProviderId: 'c11-f1-thr' }),
+      MetadataJSON: JSON.stringify({ boundThreadProviderId: 'c11-f1-thr', boundReplySource: null }),
       Save: async () => true,
     });
     expect(await svc.FlushDueOutboxMessages(provider, bob, new Date())).toBe(1);
@@ -5994,6 +5996,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
         AccountID: sharedAcctId,
         ThreadID: sharedThrId,
         OwnerUserID: bob.ID,
+        ProviderMessageID: 'draft-shared-attempt',
         Direction: 'Outbound',
         AuthoredBy: 'Human',
         OutboxState: 'None',
@@ -6007,6 +6010,7 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
         AccountID: personalAcctId,
         ThreadID: sharedThrId,
         OwnerUserID: bob.ID,
+        ProviderMessageID: 'draft-cross-attempt',
         Direction: 'Outbound',
         AuthoredBy: 'Human',
         OutboxState: 'None',
@@ -6015,11 +6019,12 @@ describe('Cycle 11 review fixes (F-1 through F-4)', () => {
       expect(await crossAcct.Save()).toBe(false);
       expect(crossAcct.LatestResult?.Message).toMatch(/must match/i);
 
-      // 4. Legitimate Personal Outbound draft passes guard and delegates to super.Save()
+      // 4. Legitimate Personal Outbound draft with placeholder ProviderMessageID passes guard and delegates to super.Save()
       const validPersonal = makeNewMsg({
         AccountID: personalAcctId,
         ThreadID: personalThrId,
         OwnerUserID: bob.ID,
+        ProviderMessageID: 'draft-personal-1',
         Direction: 'Outbound',
         AuthoredBy: 'Human',
         OutboxState: 'None',

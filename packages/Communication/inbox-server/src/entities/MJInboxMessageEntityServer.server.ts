@@ -17,7 +17,10 @@ import {
   type MJInboxAccountEntity,
   type MJInboxThreadEntity,
 } from '@memberjunction/core-entities';
-import { IsInboxServerWriteAuthorized } from './inbox-server-scope.js';
+import {
+  IsAllowedDirectCreateProviderMessageId,
+  IsInboxServerWriteAuthorized,
+} from './inbox-server-scope.js';
 
 /**
  * Send-control, identity, and audit fields that direct client/agent CRUD may NEVER write or mutate.
@@ -63,6 +66,7 @@ const SERVER_CONTROLLED_METADATA_KEYS: ReadonlyArray<string> = [
   'composeTarget',
   'calendarResponse',
   'boundThreadProviderId',
+  'boundReplySource',
 ];
 
 const ALLOWED_CREATE_AUTHORED_BY = new Set<string>(['Human', 'External Sender']);
@@ -109,10 +113,13 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
     if (!IsInboxServerWriteAuthorized('MJ: Inbox Messages', this.ContextCurrentUser)) {
       const stateField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('OutboxState') : undefined;
       const storedState = String(stateField?.Dirty ? stateField.OldValue ?? 'None' : this.OutboxState ?? 'None');
-      if (storedState !== 'None' && storedState !== 'Cancelled') {
+      const isDraftField = typeof this.GetFieldByName === 'function' ? this.GetFieldByName('IsDraft') : undefined;
+      const storedIsDraft = Boolean(isDraftField?.Dirty ? isDraftField.OldValue : this.IsDraft);
+      const isDirectDeletable = (storedState === 'None' && storedIsDraft) || storedState === 'Cancelled';
+      if (!isDirectDeletable) {
         this.recordRefusal(
           'delete',
-          `Direct delete of MJ: Inbox Messages in state '${storedState}' is forbidden; use the Inbox server operations.`,
+          `Direct delete of MJ: Inbox Messages in state '${storedState}' (IsDraft=${storedIsDraft}) is forbidden; use the Inbox server operations.`,
         );
         return false;
       }
@@ -191,6 +198,18 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
       return this.failField(
         'Direction',
         'Direct creation of Inbound MJ: Inbox Messages is forbidden outside authorized Inbox server operations.',
+      );
+    }
+    if (!this.IsDraft) {
+      return this.failField(
+        'IsDraft',
+        'Direct creation of non-draft MJ: Inbox Messages is forbidden outside authorized Inbox server operations.',
+      );
+    }
+    if (!IsAllowedDirectCreateProviderMessageId(this.ProviderMessageID)) {
+      return this.failField(
+        'ProviderMessageID',
+        "Direct creation of MJ: Inbox Messages requires a server-recognised draft or pending ProviderMessageID placeholder ('draft-*' or 'pending-*').",
       );
     }
     if (this.OwnerUserID && actorUserId && !UUIDsEqual(this.OwnerUserID, actorUserId)) {
@@ -302,13 +321,17 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
     const storedOutboxState = String(
       outboxField?.Dirty ? outboxField.OldValue ?? 'None' : this.OutboxState ?? 'None',
     );
-    if (storedOutboxState !== 'None' && storedOutboxState !== 'Cancelled') {
+    const isDraftField = this.GetFieldByName('IsDraft');
+    const storedIsDraft = Boolean(isDraftField?.Dirty ? isDraftField.OldValue : this.IsDraft);
+    const isEditableDraft =
+      (storedOutboxState === 'None' && storedIsDraft) || storedOutboxState === 'Cancelled';
+    if (!isEditableDraft) {
       for (const fieldName of CONTENT_FIELDS_FROZEN_OUTSIDE_DRAFT) {
         const field = this.GetFieldByName(fieldName);
         if (field?.Dirty && !valuesEqual(field.OldValue, field.Value)) {
           return this.failField(
             fieldName,
-            `Field '${fieldName}' on MJ: Inbox Messages cannot be modified while OutboxState is '${storedOutboxState}'.`,
+            `Field '${fieldName}' on MJ: Inbox Messages cannot be modified while OutboxState is '${storedOutboxState}' (IsDraft=${storedIsDraft}).`,
           );
         }
       }

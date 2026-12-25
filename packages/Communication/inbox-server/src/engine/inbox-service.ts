@@ -90,7 +90,10 @@ import type {
   PrincipalScopedInboxTools,
 } from '../registries/base-agent-extension.js';
 import { InboxAIService } from '../ai/inbox-ai-service.js';
-import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
+import {
+  IsPlaceholderProviderMessageId,
+  RunInInboxServerWriteScope,
+} from '../entities/inbox-server-scope.js';
 
 /** Environment variable supplying the required server HMAC secret for Inbox digests & AudienceHash. */
 export const INBOX_HMAC_SECRET_ENV = 'INBOX_HMAC_SECRET';
@@ -115,6 +118,9 @@ const DEFAULT_TAG_NAME_MAX_LENGTH = 255; // Matches Tag.Name / Tag.DisplayName N
 
 /** Fallback MaxLength for InboxMessage.Subject / InboxThread.Subject (NVARCHAR(500)). */
 const DEFAULT_INBOX_SUBJECT_MAX_LENGTH = 500; // Matches InboxThread.Subject / InboxMessage.Subject NVARCHAR(500) schema column
+
+/** Maximum preview character length embedded in `MJ: AI Agent Requests.Request` for outgoing and forwarded/replied bodies. */
+const APPROVAL_BODY_PREVIEW_MAX_LENGTH = 500; // Concise human-review preview in approval request JSON
 
 /**
  * In-process per-key mutex preventing cancel/flush races, concurrent dispatch races,
@@ -270,12 +276,85 @@ export interface SharedSnapshotSummary {
 }
 
 const APPROVAL_BINDING_TAG_REGEX = /\[approval-binding:([0-9a-fA-F]{64})\]\s*$/;
+const SHA256_HEX_DIGEST_REGEX = /^[0-9a-fA-F]{64}$/;
+
+/**
+ * Immutable snapshot of the source message bound when a `Reply`, `Reply All`, or `Forward`
+ * is queued or submitted for approval. Prevents post-queue / post-approval message arrivals
+ * or row tampering from silently substituting which message is forwarded or replied to.
+ */
+export interface BoundReplySource {
+  MessageID: string;
+  ProviderMessageID: string;
+  CanonicalDigest: string;
+}
+
+/**
+ * Human-readable metadata preview of the bound source message embedded in `MJ: AI Agent Requests.Request`
+ * so human approvers can inspect the original sender, subject, and forwarded/replied content preview.
+ */
+export interface ApprovalReplySourcePreview {
+  SenderName: string | null;
+  SenderAddress: string | null;
+  Subject: string | null;
+  BodyPreview: string;
+}
 
 /** Optional dispatch-control fields bound into an `InboxSendApproval` HMAC digest. */
 export interface ApprovalBindingDispatchOptions {
+  MessageKind?: MJInboxMessageEntity['MessageKind'] | null;
   ComposeTarget?: InboxComposeTarget | null;
   CalendarResponse?: InboxCalendarRsvpResponse | null;
   ThreadProviderID?: string | null;
+  ReplySource?: BoundReplySource | null;
+}
+
+/**
+ * Normalize a {@link BoundReplySource} for stable HMAC digest calculation.
+ * Lowercases UUID `MessageID` and hex `CanonicalDigest` for cross-dialect (SQL Server / PostgreSQL)
+ * parity while preserving exact case-sensitive `ProviderMessageID`.
+ */
+export function NormalizeBoundReplySource(
+  source: BoundReplySource | null | undefined,
+): BoundReplySource | null {
+  if (!source) {
+    return null;
+  }
+  const messageId = typeof source.MessageID === 'string' ? source.MessageID.trim().toLowerCase() : '';
+  const providerMessageId = typeof source.ProviderMessageID === 'string' ? source.ProviderMessageID.trim() : '';
+  const canonicalDigest = typeof source.CanonicalDigest === 'string' ? source.CanonicalDigest.trim().toLowerCase() : '';
+  if (
+    !messageId ||
+    !providerMessageId ||
+    IsPlaceholderProviderMessageId(providerMessageId) ||
+    !SHA256_HEX_DIGEST_REGEX.test(canonicalDigest)
+  ) {
+    return null;
+  }
+  return {
+    MessageID: messageId,
+    ProviderMessageID: providerMessageId,
+    CanonicalDigest: canonicalDigest,
+  };
+}
+
+function normalizeApprovalMessageKind(
+  kind: MJInboxMessageEntity['MessageKind'] | null | undefined,
+): MJInboxMessageEntity['MessageKind'] | null {
+  if (
+    kind === 'Original' ||
+    kind === 'Reply' ||
+    kind === 'Reply All' ||
+    kind === 'Forward' ||
+    kind === 'Draft'
+  ) {
+    return kind;
+  }
+  return null;
+}
+
+function isReplyOrForwardMessageKind(kind: MJInboxMessageEntity['MessageKind'] | null | undefined): boolean {
+  return kind === 'Reply' || kind === 'Reply All' || kind === 'Forward';
 }
 
 /**
@@ -333,10 +412,12 @@ function normalizeApprovalCalendarResponse(
 }
 
 /**
- * Compute a keyed HMAC-SHA-256 binding digest over the exact message content and dispatch
- * controls being approved: `(messageId, canonicalRecipients, subject, body, composeTarget,
- * calendarResponse, threadProviderId)`. Used to bind `MJ: AI Agent Requests` approvals to
- * immutable message content and conversation target (N-6 / Cycle 3 F-1 / Cycle 4 F-1).
+ * Compute a keyed HMAC-SHA-256 binding digest over the exact message content, dispatch
+ * controls, and bound reply/forward source being approved:
+ * `(messageId, canonicalRecipients, subject, body, messageKind, composeTarget,
+ * calendarResponse, threadProviderId, replySource)`. Used to bind `MJ: AI Agent Requests`
+ * approvals to immutable message content, conversation target, and reply/forward source
+ * (N-6 / Cycle 3 F-1 / Cycle 4 F-1 / Cycle 5 F-1 / Cycle 6 F-1).
  */
 export function ComputeApprovalBindingDigest(
   messageId: string,
@@ -350,18 +431,22 @@ export function ComputeApprovalBindingDigest(
     .map((r) => `${(r.Role ?? 'To').toLowerCase()}:${r.Address.trim().toLowerCase()}:${r.IsExternal ? '1' : '0'}`)
     .sort()
     .join('|');
+  const normalizedMessageKind = normalizeApprovalMessageKind(options?.MessageKind);
   const normalizedTarget = normalizeApprovalComposeTarget(options?.ComposeTarget);
   const normalizedRsvp = normalizeApprovalCalendarResponse(options?.CalendarResponse);
   const normalizedThreadProviderId = NormalizeThreadProviderTarget(options?.ThreadProviderID);
+  const normalizedReplySource = NormalizeBoundReplySource(options?.ReplySource);
   const payload = JSON.stringify({
-    v: 3,
+    v: 4,
     messageId: messageId.trim().toLowerCase(),
     recipients: canonicalRecipients,
     subject: NormalizeCanonicalText(subject),
     body: NormalizeCanonicalText(bodyPlainText),
+    messageKind: normalizedMessageKind,
     composeTarget: normalizedTarget,
     calendarResponse: normalizedRsvp,
     threadProviderId: normalizedThreadProviderId,
+    replySource: normalizedReplySource,
   });
   return createHmac('sha256', secret).update(payload, 'utf8').digest('hex');
 }
@@ -396,15 +481,16 @@ function buildDefaultOutboundSubject(
 function isRealProviderReplyTarget(msg: MJInboxMessageEntity, currentMessageId: string): boolean {
   if (UUIDsEqual(msg.ID, currentMessageId)) return false;
   if (msg.IsDraft) return false;
-  if (msg.OutboxState === 'Cancelled' || msg.OutboxState === 'Failed') return false;
-  const pid = msg.ProviderMessageID?.trim();
-  if (!pid) return false;
-  return (
-    !pid.startsWith('pending-') &&
-    !pid.startsWith('draft-') &&
-    !pid.startsWith('ext-draft-') &&
-    !pid.startsWith('graph-sent-')
-  );
+  if (
+    msg.OutboxState === 'Cancelled' ||
+    msg.OutboxState === 'Failed' ||
+    msg.OutboxState === 'Queued Undo' ||
+    msg.OutboxState === 'Pending Approval' ||
+    msg.OutboxState === 'Sending'
+  ) {
+    return false;
+  }
+  return !IsPlaceholderProviderMessageId(msg.ProviderMessageID);
 }
 
 /**
@@ -1382,7 +1468,7 @@ export class InboxService {
           ErrorMessage: `AccountID '${input.AccountID}' does not match thread '${input.ThreadID}' account.`,
         };
       }
-      threadMessages = await this.loadThreadMessages(provider, user, existingThread.ID, existingThreadIsShared);
+      threadMessages = await this.loadThreadMessages(provider, user, existingThread.ID, existingThreadIsShared, true);
     }
 
     const accountId = input.AccountID ?? existingThread?.AccountID;
@@ -1472,7 +1558,7 @@ export class InboxService {
       existingThread = await this.findThreadByProviderThreadId(provider, user, account, composeTargetProviderThreadId);
       if (existingThread) {
         existingThreadIsShared = account.AccountScope === 'Org Shared';
-        threadMessages = await this.loadThreadMessages(provider, user, existingThread.ID, existingThreadIsShared);
+        threadMessages = await this.loadThreadMessages(provider, user, existingThread.ID, existingThreadIsShared, true);
       }
     }
 
@@ -1692,8 +1778,25 @@ export class InboxService {
       msg.ActionExecutionLogID = input.ActionExecutionLogID ?? null;
       msg.GovernanceDecisionJSON = JSON.stringify(decision);
       const boundThreadProviderId = NormalizeThreadProviderTarget(activeThread.ProviderThreadID);
+      const resolvedReplySource = resolveBoundReplySource(
+        threadMessages,
+        msg.ID,
+        input.MessageKind,
+        this.hmacSecret,
+      );
+      if (resolvedReplySource.Valid === false) {
+        return {
+          EarlyReturn: {
+            Success: false,
+            OutboxState: 'None',
+            AudienceHash: audienceHash,
+            ErrorMessage: resolvedReplySource.ErrorMessage,
+          },
+        };
+      }
       msg.MetadataJSON = MergeInboxMetadataJson(msg.MetadataJSON, {
         boundThreadProviderId,
+        boundReplySource: resolvedReplySource.BoundSource,
         ...(input.ComposeTarget ? { composeTarget: input.ComposeTarget } : {}),
         ...(input.CalendarResponse ? { calendarResponse: input.CalendarResponse } : {}),
       });
@@ -1711,6 +1814,8 @@ export class InboxService {
           audienceHash,
           input.TrustedAgentID ?? null,
           input.TrustedAgentRunID ?? null,
+          resolvedReplySource.BoundSource,
+          resolvedReplySource.SourceMessage,
         );
         return { EarlyReturn: approvalOutcome };
       }
@@ -2094,6 +2199,7 @@ export class InboxService {
         user,
         draftThread.ID,
         Boolean(draftThreadAccess?.IsSharedGrant),
+        true,
       );
       const draftComposeTarget = parseComposeTargetFromMetadata(msg.MetadataJSON);
       const draftCalendarResponse = parseCalendarResponseFromMetadata(msg.MetadataJSON);
@@ -2240,6 +2346,21 @@ export class InboxService {
         ChannelType: channelType,
       });
 
+      const resolvedDraftReplySource = resolveBoundReplySource(
+        draftThreadMessages,
+        msg.ID,
+        msg.MessageKind,
+        this.hmacSecret,
+      );
+      if (resolvedDraftReplySource.Valid === false) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          AudienceHash: audienceHash,
+          ErrorMessage: resolvedDraftReplySource.ErrorMessage,
+        };
+      }
+
       const undoWindowSec = Math.max(0, decision.UndoWindowSeconds);
       const sendsAt = new Date(Date.now() + undoWindowSec * 1000);
       const isSharedAccount = account.AccountScope === 'Org Shared';
@@ -2275,6 +2396,7 @@ export class InboxService {
           record.GovernanceDecisionJSON = JSON.stringify(decision);
           record.MetadataJSON = MergeInboxMetadataJson(record.MetadataJSON, {
             boundThreadProviderId: normalizedDraftThreadTarget,
+            boundReplySource: resolvedDraftReplySource.BoundSource,
             ...(options?.CalendarResponse !== undefined && effectiveCalendarResponse
               ? { calendarResponse: effectiveCalendarResponse }
               : {}),
@@ -2499,7 +2621,22 @@ export class InboxService {
         const req = reqRes.Results[0];
         if (req.Status === 'Approved') {
           const liveThreadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
-          const verification = this.verifyBoundApprovalRequest(req, msg, liveThreadAccess?.Thread ?? null, user);
+          const liveThreadMessages = liveThreadAccess
+            ? await this.loadThreadMessages(
+                provider,
+                user,
+                liveThreadAccess.Thread.ID,
+                liveThreadAccess.IsSharedGrant,
+                true,
+              )
+            : [];
+          const verification = this.verifyBoundApprovalRequest(
+            req,
+            msg,
+            liveThreadAccess?.Thread ?? null,
+            liveThreadMessages,
+            user,
+          );
           if (!verification.Valid) {
             // If another replica already consumed this approval for the exact same message,
             // skip cleanly instead of cancelling or overwriting an in-flight/sent message (F-4).
@@ -2520,16 +2657,29 @@ export class InboxService {
           }
           // Claim the message atomically ('Pending Approval' -> 'Sending') BEFORE consuming
           // the approval so another replica never observes consumedAt in a pre-claim gap (F-4).
-          // Re-verify the content/dispatch/thread binding against the freshly claimed row and
-          // live thread before consuming.
+          // Re-verify the content/dispatch/thread/reply-source binding against the freshly claimed
+          // row, live thread, and live thread messages before consuming.
           const outcome = await this.claimAndDispatchMessage(
             provider,
             user,
             msg.ID,
             new Date(),
             true,
-            async (claimedMsg, liveThread) => {
-              const recheck = this.verifyBoundApprovalRequest(req, claimedMsg, liveThread, user);
+            async (claimedMsg, liveThread, isSharedGrant) => {
+              const freshMessages = await this.loadThreadMessages(
+                provider,
+                user,
+                liveThread.ID,
+                isSharedGrant,
+                true,
+              );
+              const recheck = this.verifyBoundApprovalRequest(
+                req,
+                claimedMsg,
+                liveThread,
+                freshMessages,
+                user,
+              );
               if (!recheck.Valid) {
                 return { Ok: false, ErrorMessage: recheck.Reason ?? 'Approval binding validation failed.' };
               }
@@ -3970,6 +4120,7 @@ export class InboxService {
     beforeDispatch?: (
       claimedMsg: MJInboxMessageEntity,
       liveThread: MJInboxThreadEntity,
+      isSharedGrant: boolean,
     ) => Promise<{ Ok: boolean; ErrorMessage?: string }>,
   ): Promise<{ Dispatched: boolean; OutboxState: MJInboxMessageEntity['OutboxState']; ProviderMessageID?: string; ErrorMessage?: string }> {
     return withMessageLock(messageId, () =>
@@ -3986,6 +4137,7 @@ export class InboxService {
     beforeDispatch?: (
       claimedMsg: MJInboxMessageEntity,
       liveThread: MJInboxThreadEntity,
+      isSharedGrant: boolean,
     ) => Promise<{ Ok: boolean; ErrorMessage?: string }>,
   ): Promise<{ Dispatched: boolean; OutboxState: MJInboxMessageEntity['OutboxState']; ProviderMessageID?: string; ErrorMessage?: string }> {
     const expectedState: MJInboxMessageEntity['OutboxState'] = approvedByHuman ? 'Pending Approval' : 'Queued Undo';
@@ -4044,7 +4196,8 @@ export class InboxService {
         ErrorMessage: 'Dispatch blocked: target Inbox thread account does not match message account.',
       };
     }
-    const threadMessages = await this.loadThreadMessages(provider, user, thread.ID, Boolean(threadAccess?.IsSharedGrant));
+    const isSharedGrant = Boolean(threadAccess?.IsSharedGrant);
+    const threadMessages = await this.loadThreadMessages(provider, user, thread.ID, isSharedGrant, true);
     const threadProviderId = NormalizeThreadProviderTarget(thread.ProviderThreadID);
     const boundTarget = parseBoundThreadProviderIdFromMetadata(msg.MetadataJSON);
     if (!boundTarget.Valid) {
@@ -4072,6 +4225,15 @@ export class InboxService {
         Dispatched: false,
         OutboxState: 'Cancelled',
         ErrorMessage: reason,
+      };
+    }
+    const boundSourceCheck = verifyBoundReplySourceAgainstThread(msg, thread, threadMessages, this.hmacSecret);
+    if (boundSourceCheck.Valid === false) {
+      await this.cancelLoadedMessage(msg, boundSourceCheck.Reason);
+      return {
+        Dispatched: false,
+        OutboxState: 'Cancelled',
+        ErrorMessage: boundSourceCheck.Reason,
       };
     }
     const composeTarget = parseComposeTargetFromMetadata(msg.MetadataJSON);
@@ -4241,7 +4403,7 @@ export class InboxService {
     const decision = claimResult.Decision;
 
     if (beforeDispatch) {
-      const gate = await beforeDispatch(msg, thread);
+      const gate = await beforeDispatch(msg, thread, isSharedGrant);
       if (!gate.Ok) {
         const reason = gate.ErrorMessage ?? 'Pre-dispatch approval gate rejected send.';
         await this.cancelLoadedMessage(msg, reason);
@@ -4249,15 +4411,11 @@ export class InboxService {
       }
     }
 
-    const replyTarget = [...threadMessages]
-      .reverse()
-      .find((m) => isRealProviderReplyTarget(m, msg.ID));
-
     let receipt;
     try {
       receipt = await driver.DispatchMessage(channelCtx, {
         ThreadProviderID: threadProviderId,
-        ReplyToProviderMessageID: replyTarget?.ProviderMessageID ?? null,
+        ReplyToProviderMessageID: boundSourceCheck.BoundSource?.ProviderMessageID ?? null,
         MessageKind: msg.MessageKind,
         Recipients: classified,
         Subject: msg.Subject ?? '',
@@ -4363,7 +4521,25 @@ export class InboxService {
     audienceHash: string,
     trustedAgentId: string | null,
     trustedAgentRunId: string | null,
+    boundReplySource: BoundReplySource | null,
+    replySourceMessage: MJInboxMessageEntity | null,
   ): Promise<InboxSendOutcome> {
+    const projectedSource =
+      replySourceMessage && isSharedAccount
+        ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', replySourceMessage)
+        : replySourceMessage;
+    const replySourcePreview: ApprovalReplySourcePreview | null = projectedSource
+      ? {
+          SenderName: projectedSource.SenderName ?? null,
+          SenderAddress: projectedSource.SenderAddress ?? null,
+          Subject: projectedSource.Subject ?? null,
+          BodyPreview: NormalizeCanonicalText(projectedSource.BodyPlainText ?? '').slice(
+            0,
+            APPROVAL_BODY_PREVIEW_MAX_LENGTH,
+          ),
+        }
+      : null;
+
     const approvalResult = await this.createApprovalRequest(
       provider,
       user,
@@ -4375,10 +4551,13 @@ export class InboxService {
       trustedAgentId,
       trustedAgentRunId,
       {
+        MessageKind: msg.MessageKind,
         ComposeTarget: parseComposeTargetFromMetadata(msg.MetadataJSON),
         CalendarResponse: parseCalendarResponseFromMetadata(msg.MetadataJSON),
         ThreadProviderID: activeThread.ProviderThreadID,
+        ReplySource: boundReplySource,
       },
+      replySourcePreview,
     );
 
     msg.AuthoredBy = 'Agent Draft Unedited';
@@ -5252,6 +5431,7 @@ export class InboxService {
     req: MJAIAgentRequestEntity,
     msg: MJInboxMessageEntity,
     thread: MJInboxThreadEntity | null,
+    threadMessages: ReadonlyArray<MJInboxMessageEntity>,
     user: UserInfo,
   ): { Valid: boolean; Reason?: string; AlreadyConsumed?: boolean; SameMessage?: boolean } {
     if (req.Status !== 'Approved') {
@@ -5306,6 +5486,10 @@ export class InboxService {
         Reason: 'Target thread changed after approval (boundThreadProviderId mismatch).',
       };
     }
+    const boundSourceCheck = verifyBoundReplySourceAgainstThread(msg, thread, threadMessages, this.hmacSecret);
+    if (boundSourceCheck.Valid === false) {
+      return { Valid: false, Reason: boundSourceCheck.Reason };
+    }
     const expectedDigest = ComputeApprovalBindingDigest(
       msg.ID,
       parseRecipientsStrict(msg.RecipientsJSON),
@@ -5313,9 +5497,11 @@ export class InboxService {
       msg.BodyPlainText ?? '',
       this.hmacSecret,
       {
+        MessageKind: msg.MessageKind,
         ComposeTarget: parseComposeTargetFromMetadata(msg.MetadataJSON),
         CalendarResponse: parseCalendarResponseFromMetadata(msg.MetadataJSON),
         ThreadProviderID: liveThreadProviderId,
+        ReplySource: boundSourceCheck.BoundSource,
       },
     );
     if (!constantTimeDigestEquals(tagMatch[1], expectedDigest)) {
@@ -5551,6 +5737,7 @@ export class InboxService {
     user: UserInfo,
     threadId: string,
     isSharedGrant: boolean = false,
+    bypassCache: boolean = false,
   ): Promise<MJInboxMessageEntity[]> {
     const readUser = isSharedGrant ? await this.resolveSystemUser(provider, user) : user;
     const rv = RunView.FromMetadataProvider(provider);
@@ -5559,6 +5746,7 @@ export class InboxService {
         EntityName: 'MJ: Inbox Messages',
         ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}'`,
         OrderBy: 'ReceivedAt ASC, SentAt ASC',
+        BypassCache: bypassCache,
         ResultType: 'entity_object',
       },
       readUser,
@@ -5673,6 +5861,7 @@ export class InboxService {
     trustedAgentId: string | null,
     trustedAgentRunId: string | null,
     dispatchOptions?: ApprovalBindingDispatchOptions,
+    replySourcePreview?: ApprovalReplySourcePreview | null,
   ): Promise<{ ApprovalRequestID: string | null; ErrorMessage?: string }> {
     const agentId = trustedAgentId || (await this.resolveApprovalAgentId(provider, user, trustedAgentRunId));
     if (!agentId) {
@@ -5682,9 +5871,11 @@ export class InboxService {
       };
     }
 
+    const normalizedMessageKind = normalizeApprovalMessageKind(dispatchOptions?.MessageKind);
     const normalizedComposeTarget = normalizeApprovalComposeTarget(dispatchOptions?.ComposeTarget);
     const normalizedCalendarResponse = normalizeApprovalCalendarResponse(dispatchOptions?.CalendarResponse);
     const normalizedThreadProviderId = NormalizeThreadProviderTarget(dispatchOptions?.ThreadProviderID);
+    const normalizedReplySource = NormalizeBoundReplySource(dispatchOptions?.ReplySource);
     const bindingDigest = ComputeApprovalBindingDigest(
       messageId,
       recipients,
@@ -5692,9 +5883,11 @@ export class InboxService {
       bodyText,
       this.hmacSecret,
       {
+        MessageKind: normalizedMessageKind,
         ComposeTarget: normalizedComposeTarget,
         CalendarResponse: normalizedCalendarResponse,
         ThreadProviderID: normalizedThreadProviderId,
+        ReplySource: normalizedReplySource,
       },
     );
     const req = await provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', user);
@@ -5706,12 +5899,24 @@ export class InboxService {
       JSON.stringify({
         Type: 'InboxSendApproval',
         MessageID: messageId,
+        MessageKind: normalizedMessageKind,
         Subject: subject,
         Recipients: recipients,
-        BodyPreview: bodyText.slice(0, 500),
+        BodyPreview: bodyText.slice(0, APPROVAL_BODY_PREVIEW_MAX_LENGTH),
         ThreadProviderID: normalizedThreadProviderId,
         ComposeTarget: normalizedComposeTarget,
         CalendarResponse: normalizedCalendarResponse,
+        ReplySource: normalizedReplySource
+          ? {
+              MessageID: normalizedReplySource.MessageID,
+              ProviderMessageID: normalizedReplySource.ProviderMessageID,
+              CanonicalDigest: normalizedReplySource.CanonicalDigest,
+              SenderName: replySourcePreview?.SenderName ?? null,
+              SenderAddress: replySourcePreview?.SenderAddress ?? null,
+              Subject: replySourcePreview?.Subject ?? null,
+              BodyPreview: replySourcePreview?.BodyPreview ?? '',
+            }
+          : null,
         Reasons: reasons,
       }) + ` [approval-binding:${bindingDigest}]`;
     req.ExpiresAt = new Date(Date.now() + APPROVAL_REQUEST_TTL_MS);
@@ -5954,14 +6159,7 @@ function isRealSyncedThreadMessage(
 ): boolean {
   if (msg.IsDraft) return false;
   if (msg.OutboxState === 'Cancelled' || msg.OutboxState === 'Failed') return false;
-  const pid = msg.ProviderMessageID?.trim();
-  if (!pid) return false;
-  return (
-    !pid.startsWith('pending-') &&
-    !pid.startsWith('draft-') &&
-    !pid.startsWith('ext-draft-') &&
-    !pid.startsWith('graph-sent-')
-  );
+  return !IsPlaceholderProviderMessageId(msg.ProviderMessageID);
 }
 
 function computeSyncedThreadCursorTimestamp(
@@ -6071,6 +6269,174 @@ function parseBoundThreadProviderIdFromMetadata(
     return { Present: true, Valid: false, Value: null };
   }
   return { Present: true, Valid: true, Value: normalized };
+}
+
+type ParsedBoundReplySource =
+  | { Present: false; Valid: true; Value: null }
+  | { Present: true; Valid: true; Value: BoundReplySource | null }
+  | { Present: true; Valid: false; Value: null };
+
+function parseBoundReplySourceFromMetadata(
+  metadataJson: string | null | undefined,
+): ParsedBoundReplySource {
+  const obj = parseJsonObject(metadataJson);
+  if (!Object.prototype.hasOwnProperty.call(obj, 'boundReplySource')) {
+    return { Present: false, Valid: true, Value: null };
+  }
+  const raw = obj.boundReplySource;
+  if (raw === null) {
+    return { Present: true, Valid: true, Value: null };
+  }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { Present: true, Valid: false, Value: null };
+  }
+  const candidate = raw as Record<string, unknown>;
+  if (
+    typeof candidate.MessageID !== 'string' ||
+    typeof candidate.ProviderMessageID !== 'string' ||
+    typeof candidate.CanonicalDigest !== 'string'
+  ) {
+    return { Present: true, Valid: false, Value: null };
+  }
+  const rawMsgId = candidate.MessageID;
+  const rawProvId = candidate.ProviderMessageID;
+  const rawDigest = candidate.CanonicalDigest;
+  if (rawMsgId !== rawMsgId.trim() || rawProvId !== rawProvId.trim() || rawDigest !== rawDigest.trim()) {
+    return { Present: true, Valid: false, Value: null };
+  }
+  const normalized = NormalizeBoundReplySource({
+    MessageID: rawMsgId,
+    ProviderMessageID: rawProvId,
+    CanonicalDigest: rawDigest,
+  });
+  if (!normalized) {
+    return { Present: true, Valid: false, Value: null };
+  }
+  return {
+    Present: true,
+    Valid: true,
+    Value: {
+      MessageID: rawMsgId,
+      ProviderMessageID: rawProvId,
+      CanonicalDigest: rawDigest.toLowerCase(),
+    },
+  };
+}
+
+type ResolvedReplySourceAtQueue =
+  | { Valid: true; BoundSource: BoundReplySource | null; SourceMessage: MJInboxMessageEntity | null }
+  | { Valid: false; ErrorMessage: string };
+
+function resolveBoundReplySource(
+  threadMessages: ReadonlyArray<MJInboxMessageEntity>,
+  currentMessageId: string,
+  messageKind: MJInboxMessageEntity['MessageKind'],
+  hmacSecret: string,
+): ResolvedReplySourceAtQueue {
+  if (!isReplyOrForwardMessageKind(messageKind)) {
+    return { Valid: true, BoundSource: null, SourceMessage: null };
+  }
+  const sourceMsg = [...threadMessages]
+    .reverse()
+    .find((m) => isRealProviderReplyTarget(m, currentMessageId));
+  if (!sourceMsg) {
+    return { Valid: true, BoundSource: null, SourceMessage: null };
+  }
+  const providerMessageId = sourceMsg.ProviderMessageID.trim();
+  const liveDigest = ComputeCanonicalDigest(sourceMsg.BodyPlainText ?? '', hmacSecret);
+  if (sourceMsg.CanonicalDigest && !constantTimeDigestEquals(sourceMsg.CanonicalDigest, liveDigest)) {
+    return {
+      Valid: false,
+      ErrorMessage: `Cannot bind reply/forward source message '${sourceMsg.ID}': stored CanonicalDigest does not match live body.`,
+    };
+  }
+  return {
+    Valid: true,
+    BoundSource: {
+      MessageID: sourceMsg.ID,
+      ProviderMessageID: providerMessageId,
+      CanonicalDigest: liveDigest,
+    },
+    SourceMessage: sourceMsg,
+  };
+}
+
+type VerifiedBoundReplySource =
+  | { Valid: true; BoundSource: BoundReplySource | null }
+  | { Valid: false; Reason: string };
+
+function verifyBoundReplySourceAgainstThread(
+  msg: MJInboxMessageEntity,
+  thread: MJInboxThreadEntity,
+  threadMessages: ReadonlyArray<MJInboxMessageEntity>,
+  hmacSecret: string,
+): VerifiedBoundReplySource {
+  const parsed = parseBoundReplySourceFromMetadata(msg.MetadataJSON);
+  if (!parsed.Valid) {
+    return { Valid: false, Reason: 'Dispatch blocked: stored boundReplySource metadata is malformed.' };
+  }
+  const requiresBoundKey = isReplyOrForwardMessageKind(msg.MessageKind);
+  if (requiresBoundKey && !parsed.Present) {
+    return {
+      Valid: false,
+      Reason: 'Dispatch blocked: queued reply/forward message is missing boundReplySource metadata.',
+    };
+  }
+  if (!requiresBoundKey) {
+    if (parsed.Present && parsed.Value !== null) {
+      return {
+        Valid: false,
+        Reason: `Dispatch blocked: message of kind '${msg.MessageKind}' cannot carry a boundReplySource.`,
+      };
+    }
+    return { Valid: true, BoundSource: null };
+  }
+  if (parsed.Value === null) {
+    return { Valid: true, BoundSource: null };
+  }
+  const bound = parsed.Value;
+  const liveSource = threadMessages.find((m) => UUIDsEqual(m.ID, bound.MessageID));
+  if (!liveSource) {
+    return {
+      Valid: false,
+      Reason: `Dispatch blocked: bound reply/forward source message '${bound.MessageID}' is missing or moved to another thread.`,
+    };
+  }
+  if (!UUIDsEqual(liveSource.ThreadID, thread.ID) || !UUIDsEqual(liveSource.AccountID, msg.AccountID)) {
+    return {
+      Valid: false,
+      Reason: `Dispatch blocked: bound reply/forward source message '${bound.MessageID}' moved to another thread or account.`,
+    };
+  }
+  if (!isRealProviderReplyTarget(liveSource, msg.ID)) {
+    return {
+      Valid: false,
+      Reason: `Dispatch blocked: bound reply/forward source message '${bound.MessageID}' is no longer a valid provider message.`,
+    };
+  }
+  if ((liveSource.ProviderMessageID?.trim() ?? '') !== bound.ProviderMessageID) {
+    return {
+      Valid: false,
+      Reason: `Dispatch blocked: bound reply/forward source ProviderMessageID changed for message '${bound.MessageID}'.`,
+    };
+  }
+  const liveBodyDigest = ComputeCanonicalDigest(liveSource.BodyPlainText ?? '', hmacSecret);
+  if (!constantTimeDigestEquals(liveBodyDigest, bound.CanonicalDigest)) {
+    return {
+      Valid: false,
+      Reason: `Dispatch blocked: bound reply/forward source body digest changed for message '${bound.MessageID}'.`,
+    };
+  }
+  if (
+    liveSource.CanonicalDigest &&
+    !constantTimeDigestEquals(liveSource.CanonicalDigest, bound.CanonicalDigest)
+  ) {
+    return {
+      Valid: false,
+      Reason: `Dispatch blocked: bound reply/forward source CanonicalDigest mismatch for message '${bound.MessageID}'.`,
+    };
+  }
+  return { Valid: true, BoundSource: bound };
 }
 
 function parseRecipientsStrict(raw: string | null | undefined): InboxRecipient[] {

@@ -32,6 +32,7 @@ import {
   BaseInboxAgentExtension,
   ComputeApprovalBindingDigest,
   ComputeAudienceHash,
+  ComputeCanonicalDigest,
   INBOX_HMAC_SECRET_ENV,
   InboxAIService,
   InboxChannelRegistry,
@@ -39,12 +40,16 @@ import {
   InboxSendDraftServerOperation,
   InboxSendMessageServerOperation,
   InboxService,
+  IsAllowedDirectCreateProviderMessageId,
+  IsPlaceholderProviderMessageId,
   LocalJsonMultiSourceInboxProvider,
   MJInboxMessageEntityServer,
   MJInboxThreadEntityServer,
+  NormalizeBoundReplySource,
   NormalizeThreadProviderTarget,
   ParseSafeLocalJsonSyncPolicy,
   RunInInboxServerWriteScope,
+  type BoundReplySource,
   type InboxAgentEventPayload,
   type InboxPrincipalContext,
   type PrincipalScopedInboxTools,
@@ -2594,11 +2599,12 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
     expect(rsvpReqJson.ComposeTarget).toBeNull();
     expect(rsvpReqJson.CalendarResponse).toBe('Accept');
 
-    // Human approves 'Accept', then attacker mutates MetadataJSON to 'Decline'!
+    // Human approves 'Accept', then attacker mutates MetadataJSON to 'Decline' (preserving bound keys)!
     rsvpReq.Status = 'Approved';
     rsvpReq.ResponseByUserID = USER_EXEC_ID;
     const rsvpMsgRow = tables['MJ: Inbox Messages'].find((m) => m.ID === agentRsvp.MessageID)!;
-    rsvpMsgRow.MetadataJSON = JSON.stringify({ calendarResponse: 'Decline' });
+    const existingRsvpMeta = JSON.parse(String(rsvpMsgRow.MetadataJSON ?? '{}')) as Record<string, unknown>;
+    rsvpMsgRow.MetadataJSON = JSON.stringify({ ...existingRsvpMeta, calendarResponse: 'Decline' });
 
     const tamperedRsvpOutcome = await svc.ProcessApprovedSendRequests(provider, execUser);
     expect(tamperedRsvpOutcome.SentCount).toBe(0);
@@ -3635,6 +3641,986 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
       const reconciledEmailThread = liveThread(String(okEmail.ThreadID));
       expect(String(reconciledEmailThread.ProviderThreadID)).not.toMatch(/^local-thr-/);
     } finally {
+      getSysSpy.mockRestore();
+      isSysSpy.mockRestore();
+    }
+  });
+
+  // =========================================================================
+  // CYCLE 6 F-1 REGRESSION: BOUND REPLY/FORWARD SOURCE IMMUTABILITY & DIRECT CREATE GUARD
+  // =========================================================================
+  it('Cycle 6 F-1: binds reply/forward source at queue & approval time, rejects real ProviderMessageID direct creates, and prevents newer/injected rows from altering delivered Forward or Reply bodies', async () => {
+    const AGENT_ID = 'a6000000-0000-4000-8000-000000000001';
+    const AGENT_RUN_ID = 'b6000000-0000-4000-8000-000000000001';
+    const SYSTEM_USER_ID = 'ecafccec-6a37-ef11-86d4-000d3a4e707e';
+
+    const fixture = buildMultiSourceFixture(mailbox);
+    fixture.Messages = [
+      {
+        ID: 'em-init-1',
+        ThreadID: 'thr-em-init-1',
+        Folder: 'Inbox',
+        Direction: 'Inbound',
+        From: 'client@meridian.example',
+        To: mailbox,
+        ToRecipients: [mailbox],
+        CCRecipients: ['ops@meridian.example'],
+        Subject: 'Q1 Milestones',
+        Body: 'Please confirm Q1 milestones.',
+        IsRead: false,
+        CreatedAt: '2026-12-25T08:00:00.000Z',
+        ReceivedAt: '2026-12-25T08:00:00.000Z',
+      },
+      {
+        ID: 'em-q2-1',
+        ThreadID: 'thr-em-q2',
+        Folder: 'Inbox',
+        Direction: 'Inbound',
+        From: 'pm@meridian.example',
+        To: mailbox,
+        ToRecipients: [mailbox],
+        CCRecipients: [],
+        Subject: 'Q2 Partner Roadmap',
+        Body: 'Q2 roadmap approved for partners.',
+        IsRead: false,
+        CreatedAt: '2026-12-25T08:05:00.000Z',
+        ReceivedAt: '2026-12-25T08:05:00.000Z',
+      },
+      {
+        ID: 'em-draft-fwd-1',
+        ThreadID: 'thr-em-draft-fwd',
+        Folder: 'Inbox',
+        Direction: 'Inbound',
+        From: 'pm@meridian.example',
+        To: mailbox,
+        ToRecipients: [mailbox],
+        CCRecipients: [],
+        Subject: 'Customer Case Study',
+        Body: 'Approved public case study summary.',
+        IsRead: false,
+        CreatedAt: '2026-12-25T08:06:00.000Z',
+        ReceivedAt: '2026-12-25T08:06:00.000Z',
+      },
+      {
+        ID: 'em-rep-1',
+        ThreadID: 'thr-em-reply',
+        Folder: 'Inbox',
+        Direction: 'Inbound',
+        From: 'cfo@meridian.example',
+        To: mailbox,
+        ToRecipients: [mailbox],
+        CCRecipients: ['legal@meridian.example'],
+        Subject: 'Budget Sign-off',
+        Body: 'Original budget sign-off message.',
+        IsRead: false,
+        CreatedAt: '2026-12-25T08:10:00.000Z',
+        ReceivedAt: '2026-12-25T08:10:00.000Z',
+      },
+      {
+        ID: 'em-other-secret',
+        ThreadID: 'thr-em-other-secret',
+        Folder: 'Inbox',
+        Direction: 'Inbound',
+        From: 'counsel@meridian.example',
+        To: mailbox,
+        ToRecipients: [mailbox],
+        CCRecipients: [],
+        Subject: 'Confidential Deal Room',
+        Body: 'OTHER THREAD SECRET',
+        IsRead: false,
+        CreatedAt: '2026-12-25T08:15:00.000Z',
+        ReceivedAt: '2026-12-25T08:15:00.000Z',
+      },
+    ];
+    const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+    fs.writeFileSync(filePath, JSON.stringify(fixture, null, 2), 'utf8');
+
+    const tables: Record<string, FakeRow[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_LOCAL_ID,
+          OwnerUserID: USER_EXEC_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Exec Multi-Source',
+          AddressOrHandle: mailbox,
+          SyncPolicyJSON: JSON.stringify({ PersistWrites: true }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        {
+          ID: ORG_POLICY_ID,
+          Name: 'Strict Agent Approval + 10s Undo Policy',
+          ScopeLevel: 'Organization',
+          Priority: 1,
+          AllowExternalAutoSend: false,
+          AllowInternalAutoSend: false,
+          AllowAgentDrafting: true,
+          RequireApprovalForExternal: true,
+          MaxAutoSendsPerHour: 20,
+          UndoWindowSeconds: 10,
+          ReadDwellMs: 1500,
+          BusyChatCollapseThreshold: 5,
+          BodyRetentionDays: 90,
+          EnableAITriage: false,
+          ConfigJSON: JSON.stringify({ InternalDomains: ['meridian.example'] }),
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Entity Links': [],
+      'MJ: AI Agent Requests': [],
+      'MJ: AI Prompts': [
+        {
+          ID: 'p6000000-0000-4000-8000-000000000001',
+          Name: 'Inbox: Draft Reply',
+          Status: 'Active',
+        },
+      ],
+    };
+
+    const provider = makeInMemoryProvider(tables);
+    SetProvider(provider as unknown as typeof Metadata.Provider);
+    const execUser = makeUser();
+    const sysUser = {
+      ID: SYSTEM_USER_ID,
+      Name: 'System',
+      Email: 'system@meridian.example',
+      Type: 'Owner',
+      IsOwner: true,
+      UserRoles: [],
+    } as unknown as UserInfo;
+    const getSysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    const isSysSpy = vi
+      .spyOn(WellKnownUserSource.Instance, 'IsSystemUser')
+      .mockImplementation((u) => Boolean(u && u.ID === SYSTEM_USER_ID));
+    const svc = new InboxService({
+      HmacSecret: TEST_SECRET,
+      AIService: new InboxAIService(() => ({
+        async ExecutePrompt() {
+          return {
+            success: true,
+            result: { subject: 'Fwd: Customer Case Study', bodyPlainText: 'Draft forward summary.', cautions: [] },
+          };
+        },
+      })),
+    });
+    const replySpy = vi.spyOn(LocalJsonCommunicationProvider.prototype, 'ReplyToMessage');
+
+    try {
+      await svc.SyncAccount(provider, execUser, ACCOUNT_ID, true);
+      const findThread = (pid: string) => tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === pid)!;
+      const findMsgByProv = (pid: string) => tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === pid)!;
+
+      const initThread = findThread('thr-em-init-1');
+      const q2Thread = findThread('thr-em-q2');
+      const draftFwdThread = findThread('thr-em-draft-fwd');
+      const replyThread = findThread('thr-em-reply');
+      const otherSecretThread = findThread('thr-em-other-secret');
+      expect(initThread && q2Thread && draftFwdThread && replyThread && otherSecretThread).toBeTruthy();
+
+      // --- Part A: MJInboxMessageEntityServer refuses real ProviderMessageID creates, non-draft creates, synced deletes/edits, and boundReplySource tampering ---
+      expect(IsAllowedDirectCreateProviderMessageId('draft-abc')).toBe(true);
+      expect(IsAllowedDirectCreateProviderMessageId('pending-abc')).toBe(true);
+      expect(IsAllowedDirectCreateProviderMessageId('draft-')).toBe(false);
+      expect(IsAllowedDirectCreateProviderMessageId('pending-')).toBe(false);
+      expect(IsAllowedDirectCreateProviderMessageId('DRAFT-abc')).toBe(false);
+      expect(IsAllowedDirectCreateProviderMessageId(' draft-abc ')).toBe(false);
+      expect(IsAllowedDirectCreateProviderMessageId('ext-draft-abc')).toBe(false);
+      expect(IsAllowedDirectCreateProviderMessageId('graph-sent-abc')).toBe(false);
+      expect(IsAllowedDirectCreateProviderMessageId('em-other-secret')).toBe(false);
+      expect(IsPlaceholderProviderMessageId('draft-abc')).toBe(true);
+      expect(IsPlaceholderProviderMessageId('pending-abc')).toBe(true);
+      expect(IsPlaceholderProviderMessageId('ext-draft-abc')).toBe(true);
+      expect(IsPlaceholderProviderMessageId('graph-sent-abc')).toBe(true);
+      expect(IsPlaceholderProviderMessageId('em-other-secret')).toBe(false);
+
+      const msgInfo = new EntityInfo({
+        ID: 'e-c6-f1-msg',
+        Name: 'MJ: Inbox Messages',
+        BaseTable: 'InboxMessage',
+        BaseView: 'vwInboxMessages',
+        AllowCreateAPI: true,
+        AllowUpdateAPI: true,
+        AllowDeleteAPI: true,
+      });
+      const msgFields = [
+        'ID', 'ThreadID', 'AccountID', 'OwnerUserID', 'ProviderMessageID',
+        'Direction', 'MessageKind', 'AuthoredBy', 'OutboxState', 'IsDraft',
+        'Subject', 'BodyPlainText', 'BodyHTML', 'RecipientsJSON', 'MetadataJSON',
+      ];
+      msgInfo.Fields.push(
+        ...msgFields.map(
+          (fn) =>
+            new EntityFieldInfo({
+              ID: `f-c6-f1-${fn}`,
+              EntityID: msgInfo.ID,
+              Name: fn,
+              IsPrimaryKey: fn === 'ID',
+              AllowsNull: fn !== 'ID',
+              AllowUpdateAPI: true,
+              Type: fn === 'IsDraft' ? 'bit' : 'nvarchar',
+              ValueListType: 'None',
+            }),
+        ),
+      );
+
+      const buildMsgEntity = (isSaved: boolean, initial: Record<string, unknown>): MJInboxMessageEntityServer => {
+        const entity = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEntity>(
+          BaseEntity,
+          'MJ: Inbox Messages',
+          msgInfo,
+        ) as MJInboxMessageEntityServer;
+        expect(entity).toBeInstanceOf(MJInboxMessageEntityServer);
+        entity.ContextCurrentUser = execUser;
+        Object.defineProperty(entity, 'ProviderToUse', { get: () => provider, configurable: true });
+        if (isSaved) {
+          entity.SetMany(initial, false, true);
+          Object.defineProperty(entity, 'IsSaved', { get: () => true, configurable: true });
+        } else {
+          for (const [k, v] of Object.entries(initial)) {
+            (entity as unknown as Record<string, unknown>)[k] = v;
+          }
+        }
+        return entity;
+      };
+
+      const superSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+      const superDeleteSpy = vi.spyOn(BaseEntity.prototype, 'Delete').mockResolvedValue(true);
+      try {
+        // A1: Planting an Outbound row with a real provider ID (attack c) MUST be refused!
+        for (const badId of ['em-other-secret', 'em-init-1', 'graph-sent-123', 'ext-draft-123', 'DRAFT-123', 'draft-', ' pending-1 ', '']) {
+          const planted = buildMsgEntity(false, {
+            ID: randomUUID(),
+            ThreadID: initThread.ID,
+            AccountID: ACCOUNT_ID,
+            OwnerUserID: USER_EXEC_ID,
+            ProviderMessageID: badId,
+            Direction: 'Outbound',
+            AuthoredBy: 'Human',
+            OutboxState: 'None',
+            IsDraft: true,
+          });
+          expect(planted.Validate().Success).toBe(false);
+          expect(await planted.Save()).toBe(false);
+          expect(planted.LatestResult?.Message).toMatch(/ProviderMessageID.*placeholder/i);
+        }
+
+        // A2: Direct create with IsDraft=false MUST be refused even with a placeholder ID!
+        const nonDraftCreate = buildMsgEntity(false, {
+          ID: randomUUID(),
+          ThreadID: initThread.ID,
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderMessageID: 'draft-fake-sent',
+          Direction: 'Outbound',
+          AuthoredBy: 'Human',
+          OutboxState: 'None',
+          IsDraft: false,
+        });
+        expect(await nonDraftCreate.Save()).toBe(false);
+        expect(nonDraftCreate.LatestResult?.Message).toMatch(/non-draft/i);
+
+        // A3: Direct create with boundReplySource in MetadataJSON MUST be refused!
+        const injectedMetaCreate = buildMsgEntity(false, {
+          ID: randomUUID(),
+          ThreadID: initThread.ID,
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderMessageID: 'draft-meta-attack',
+          Direction: 'Outbound',
+          AuthoredBy: 'Human',
+          OutboxState: 'None',
+          IsDraft: true,
+          MetadataJSON: JSON.stringify({
+            boundReplySource: {
+              MessageID: String(findMsgByProv('em-other-secret').ID),
+              ProviderMessageID: 'em-other-secret',
+              CanonicalDigest: ComputeCanonicalDigest('OTHER THREAD SECRET', TEST_SECRET),
+            },
+          }),
+        });
+        expect(await injectedMetaCreate.Save()).toBe(false);
+        expect(injectedMetaCreate.LatestResult?.Message).toMatch(/boundReplySource.*server-controlled/i);
+
+        // A4: Legitimate draft create with 'draft-*' or 'pending-*' succeeds!
+        const legitDraft = buildMsgEntity(false, {
+          ID: randomUUID(),
+          ThreadID: initThread.ID,
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderMessageID: `draft-${randomUUID()}`,
+          Direction: 'Outbound',
+          AuthoredBy: 'Human',
+          OutboxState: 'None',
+          IsDraft: true,
+        });
+        expect(await legitDraft.Save()).toBe(true);
+
+        // A5: Direct Delete and direct BodyPlainText edit on a synced message (OutboxState='None', IsDraft=false) MUST be refused!
+        const syncedEntity = buildMsgEntity(true, {
+          ID: String(findMsgByProv('em-other-secret').ID),
+          ThreadID: otherSecretThread.ID,
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderMessageID: 'em-other-secret',
+          Direction: 'Inbound',
+          AuthoredBy: 'External Sender',
+          OutboxState: 'None',
+          IsDraft: false,
+          BodyPlainText: 'OTHER THREAD SECRET',
+        });
+        expect(await syncedEntity.Delete()).toBe(false);
+        expect(syncedEntity.LatestResult?.Message).toMatch(/Direct delete.*forbidden/i);
+        syncedEntity.BodyPlainText = 'Tampered body';
+        expect(await syncedEntity.Save()).toBe(false);
+        expect(syncedEntity.LatestResult?.Message).toMatch(/BodyPlainText.*cannot be modified/i);
+
+        // A6: Direct update injecting boundReplySource into an editable draft MUST be refused!
+        const draftUpdate = buildMsgEntity(true, {
+          ID: randomUUID(),
+          ThreadID: initThread.ID,
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderMessageID: 'draft-editable-1',
+          Direction: 'Outbound',
+          AuthoredBy: 'Human',
+          OutboxState: 'None',
+          IsDraft: true,
+          MetadataJSON: null,
+        });
+        draftUpdate.MetadataJSON = JSON.stringify({
+          boundReplySource: {
+            MessageID: String(findMsgByProv('em-init-1').ID),
+            ProviderMessageID: 'em-init-1',
+            CanonicalDigest: ComputeCanonicalDigest('Please confirm Q1 milestones.', TEST_SECRET),
+          },
+        });
+        expect(await draftUpdate.Save()).toBe(false);
+        expect(draftUpdate.LatestResult?.Message).toMatch(/boundReplySource.*server-controlled/i);
+
+        // A7: Server write scope permits creating real ProviderMessageID rows & deleting synced rows!
+        const serverSyncRow = buildMsgEntity(false, {
+          ID: randomUUID(),
+          ThreadID: initThread.ID,
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderMessageID: 'real-server-synced-1',
+          Direction: 'Inbound',
+          AuthoredBy: 'External Sender',
+          OutboxState: 'None',
+          IsDraft: false,
+        });
+        expect(
+          await RunInInboxServerWriteScope(execUser.ID, ['MJ: Inbox Messages'], () => serverSyncRow.Save()),
+        ).toBe(true);
+      } finally {
+        superSaveSpy.mockRestore();
+        superDeleteSpy.mockRestore();
+      }
+
+      // --- Part B: NormalizeBoundReplySource & ComputeApprovalBindingDigest invariants ---
+      const digest1 = ComputeCanonicalDigest('Please confirm Q1 milestones.', TEST_SECRET);
+      const digest2 = ComputeCanonicalDigest('INTERNAL ONLY: walk-away price is 4.2M', TEST_SECRET);
+      const srcLower: BoundReplySource = {
+        MessageID: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        ProviderMessageID: 'em-Init-1',
+        CanonicalDigest: digest1,
+      };
+      const srcUpperId: BoundReplySource = {
+        MessageID: 'AAAAAAAA-BBBB-4CCC-8DDD-EEEEEEEEEEEE',
+        ProviderMessageID: 'em-Init-1',
+        CanonicalDigest: digest1.toUpperCase(),
+      };
+      const srcDiffCaseProv: BoundReplySource = {
+        MessageID: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee',
+        ProviderMessageID: 'em-init-1',
+        CanonicalDigest: digest1,
+      };
+      expect(NormalizeBoundReplySource({ ...srcLower, ProviderMessageID: 'draft-1' })).toBeNull();
+      expect(NormalizeBoundReplySource({ ...srcLower, CanonicalDigest: 'not-hex' })).toBeNull();
+
+      const partnerRecip = [{ Address: 'partner@outside.example', Role: 'To' as const, IsExternal: true }];
+      const hFwdLower = ComputeApprovalBindingDigest('m-1', partnerRecip, 'Fwd: Q1', 'FYI', TEST_SECRET, {
+        MessageKind: 'Forward',
+        ThreadProviderID: 'thr-em-init-1',
+        ReplySource: srcLower,
+      });
+      const hFwdUpperId = ComputeApprovalBindingDigest('m-1', partnerRecip, 'Fwd: Q1', 'FYI', TEST_SECRET, {
+        MessageKind: 'Forward',
+        ThreadProviderID: 'thr-em-init-1',
+        ReplySource: srcUpperId,
+      });
+      const hFwdDiffProvCase = ComputeApprovalBindingDigest('m-1', partnerRecip, 'Fwd: Q1', 'FYI', TEST_SECRET, {
+        MessageKind: 'Forward',
+        ThreadProviderID: 'thr-em-init-1',
+        ReplySource: srcDiffCaseProv,
+      });
+      const hFwdDiffDigest = ComputeApprovalBindingDigest('m-1', partnerRecip, 'Fwd: Q1', 'FYI', TEST_SECRET, {
+        MessageKind: 'Forward',
+        ThreadProviderID: 'thr-em-init-1',
+        ReplySource: { ...srcLower, CanonicalDigest: digest2 },
+      });
+      const hReplySameSrc = ComputeApprovalBindingDigest('m-1', partnerRecip, 'Fwd: Q1', 'FYI', TEST_SECRET, {
+        MessageKind: 'Reply',
+        ThreadProviderID: 'thr-em-init-1',
+        ReplySource: srcLower,
+      });
+      expect(hFwdLower).toBe(hFwdUpperId);
+      expect(hFwdLower).not.toBe(hFwdDiffProvCase);
+      expect(hFwdLower).not.toBe(hFwdDiffDigest);
+      expect(hFwdLower).not.toBe(hReplySameSrc);
+
+      // --- Part C (Repro a): Email Forward on Approval path — newer confidential inbound message synced before dispatch ---
+      const origInitMsg = findMsgByProv('em-init-1');
+      const agentFwd = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(initThread.ID),
+        MessageKind: 'Forward',
+        Recipients: partnerRecip,
+        Subject: 'Fwd: Q1 Milestones',
+        BodyPlainText: 'FYI see below.',
+        TrustedAgentID: AGENT_ID,
+        TrustedAgentRunID: AGENT_RUN_ID,
+        ForceAgentGovernance: true,
+      });
+      expect(agentFwd.Success).toBe(true);
+      expect(agentFwd.OutboxState).toBe('Pending Approval');
+
+      const fwdMsgRow = tables['MJ: Inbox Messages'].find((m) => m.ID === agentFwd.MessageID)!;
+      const fwdMeta = JSON.parse(String(fwdMsgRow.MetadataJSON)) as { boundReplySource?: BoundReplySource };
+      expect(fwdMeta.boundReplySource).toEqual({
+        MessageID: String(origInitMsg.ID),
+        ProviderMessageID: 'em-init-1',
+        CanonicalDigest: digest1,
+      });
+
+      // Verify Approval Request JSON exposes MessageKind, source sender, subject, and forwarded body preview!
+      const fwdReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === agentFwd.ApprovalRequestID)!;
+      const fwdReqJson = JSON.parse(String(fwdReq.Request).replace(/\s*\[approval-binding:[0-9a-fA-F]{64}\]\s*$/, ''));
+      expect(fwdReqJson.MessageKind).toBe('Forward');
+      expect(fwdReqJson.ReplySource).toMatchObject({
+        MessageID: String(origInitMsg.ID).toLowerCase(),
+        ProviderMessageID: 'em-init-1',
+        CanonicalDigest: digest1,
+        SenderAddress: 'client@meridian.example',
+        Subject: 'Q1 Milestones',
+        BodyPreview: 'Please confirm Q1 milestones.',
+      });
+
+      // Human approves, THEN a confidential inbound message arrives in the same thread via append & sync!
+      fwdReq.Status = 'Approved';
+      fwdReq.ResponseByUserID = USER_EXEC_ID;
+      AppendLocalJsonItems(
+        tempDir,
+        mailbox,
+        {
+          Messages: [
+            {
+              ID: 'em-secret-walkaway',
+              ThreadID: 'thr-em-init-1',
+              Folder: 'Inbox',
+              Direction: 'Inbound',
+              From: 'cfo@meridian.example',
+              To: mailbox,
+              ToRecipients: [mailbox],
+              CCRecipients: [],
+              Subject: 'Re: Q1 Milestones',
+              Body: 'INTERNAL ONLY: walk-away price is 4.2M',
+              IsRead: false,
+              CreatedAt: '2026-12-25T09:00:00.000Z',
+              ReceivedAt: '2026-12-25T09:00:00.000Z',
+            },
+          ],
+        },
+        { Format: 'chunk' },
+      );
+      const syncAfterSecret = await svc.SyncAccount(provider, execUser, ACCOUNT_ID, false);
+      expect(syncAfterSecret.Success).toBe(true);
+      expect(findMsgByProv('em-secret-walkaway')).toBeTruthy();
+
+      const approvedFwdRes = await svc.ProcessApprovedSendRequests(provider, execUser);
+      expect(approvedFwdRes.SentCount).toBe(1);
+      expect(approvedFwdRes.Errors).toEqual([]);
+
+      let disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      const deliveredApprovalFwd = disk.Messages.find(
+        (m) => m.Direction === 'Outbound' && m.To === 'partner@outside.example' && m.Subject === 'Fwd: Q1 Milestones',
+      );
+      expect(deliveredApprovalFwd).toBeDefined();
+      expect(deliveredApprovalFwd!.Body).toBe(
+        'FYI see below.\n\n--- Forwarded message ---\nPlease confirm Q1 milestones.',
+      );
+      expect(deliveredApprovalFwd!.Body).not.toContain('INTERNAL ONLY');
+      expect(deliveredApprovalFwd!.Body).not.toContain('4.2M');
+
+      // --- Part D (Repro b): Email Forward on Queued Undo path (SendOrReply AND DraftReply -> SendDraft) ---
+      const extHash = ComputeAudienceHash(partnerRecip, TEST_SECRET);
+      const humanFwd = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(q2Thread.ID),
+        MessageKind: 'Forward',
+        Recipients: partnerRecip,
+        Subject: 'Fwd: Q2 Partner Roadmap',
+        BodyPlainText: 'Sharing Q2 roadmap.',
+        ExpectedAudienceHash: extHash,
+        ExternalAcknowledged: true,
+      });
+      expect(humanFwd.Success).toBe(true);
+      expect(humanFwd.OutboxState).toBe('Queued Undo');
+
+      const draftFwd = await svc.DraftReply(provider, execUser, {
+        ThreadID: String(draftFwdThread.ID),
+        MessageKind: 'Forward',
+        PersistDraft: true,
+      });
+      expect(draftFwd.Success).toBe(true);
+      const queuedDraftFwd = await svc.SendDraft(provider, execUser, draftFwd.DraftMessageID!, {
+        Subject: 'Fwd: Customer Case Study',
+        BodyPlainText: 'Approved draft forward.',
+        Recipients: partnerRecip,
+        ExpectedAudienceHash: extHash,
+        ExternalAcknowledged: true,
+      });
+      expect(queuedDraftFwd.Success).toBe(true);
+      expect(queuedDraftFwd.OutboxState).toBe('Queued Undo');
+
+      // Sync confidential inbound messages into BOTH threads while inside the 10s undo window!
+      AppendLocalJsonItems(
+        tempDir,
+        mailbox,
+        {
+          Messages: [
+            {
+              ID: 'em-q2-secret',
+              ThreadID: 'thr-em-q2',
+              Folder: 'Inbox',
+              Direction: 'Inbound',
+              From: 'cfo@meridian.example',
+              To: mailbox,
+              ToRecipients: [mailbox],
+              CCRecipients: [],
+              Subject: 'Re: Q2 Partner Roadmap',
+              Body: 'INTERNAL ONLY: M&A target is Helios',
+              IsRead: false,
+              CreatedAt: '2026-12-25T09:05:00.000Z',
+              ReceivedAt: '2026-12-25T09:05:00.000Z',
+            },
+            {
+              ID: 'em-draft-fwd-secret',
+              ThreadID: 'thr-em-draft-fwd',
+              Folder: 'Inbox',
+              Direction: 'Inbound',
+              From: 'cfo@meridian.example',
+              To: mailbox,
+              ToRecipients: [mailbox],
+              CCRecipients: [],
+              Subject: 'Re: Customer Case Study',
+              Body: 'INTERNAL ONLY: board dissent memo',
+              IsRead: false,
+              CreatedAt: '2026-12-25T09:06:00.000Z',
+              ReceivedAt: '2026-12-25T09:06:00.000Z',
+            },
+          ],
+        },
+        { Format: 'chunk' },
+      );
+      expect((await svc.SyncAccount(provider, execUser, ACCOUNT_ID, false)).Success).toBe(true);
+
+      const flushedFwds = await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000));
+      expect(flushedFwds).toBe(2);
+
+      disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      const deliveredQ2Fwd = disk.Messages.find(
+        (m) => m.Direction === 'Outbound' && m.Subject === 'Fwd: Q2 Partner Roadmap',
+      );
+      expect(deliveredQ2Fwd?.Body).toBe(
+        'Sharing Q2 roadmap.\n\n--- Forwarded message ---\nQ2 roadmap approved for partners.',
+      );
+      expect(deliveredQ2Fwd?.Body).not.toContain('Helios');
+
+      const deliveredDraftFwd = disk.Messages.find(
+        (m) => m.Direction === 'Outbound' && m.Subject === 'Fwd: Customer Case Study',
+      );
+      expect(deliveredDraftFwd?.Body).toBe(
+        'Approved draft forward.\n\n--- Forwarded message ---\nApproved public case study summary.',
+      );
+      expect(deliveredDraftFwd?.Body).not.toContain('board dissent memo');
+
+      // --- Part E: Email Reply & Reply All on BOTH Approval and Queued Undo paths ---
+      replySpy.mockClear();
+      const agentReply = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(replyThread.ID),
+        MessageKind: 'Reply',
+        BodyPlainText: 'Approved agent reply to em-rep-1.',
+        TrustedAgentID: AGENT_ID,
+        TrustedAgentRunID: AGENT_RUN_ID,
+        ForceAgentGovernance: true,
+      });
+      expect(agentReply.Success).toBe(true);
+      expect(agentReply.OutboxState).toBe('Pending Approval');
+      const replyReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === agentReply.ApprovalRequestID)!;
+      const replyReqJson = JSON.parse(String(replyReq.Request).replace(/\s*\[approval-binding:[0-9a-fA-F]{64}\]\s*$/, ''));
+      expect(replyReqJson.MessageKind).toBe('Reply');
+      expect(replyReqJson.ReplySource).toMatchObject({
+        ProviderMessageID: 'em-rep-1',
+        SenderAddress: 'cfo@meridian.example',
+        Subject: 'Budget Sign-off',
+        BodyPreview: 'Original budget sign-off message.',
+      });
+
+      const humanReplyAll = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(replyThread.ID),
+        MessageKind: 'Reply All',
+        BodyPlainText: 'Queued human Reply All to em-rep-1.',
+      });
+      expect(humanReplyAll.Success).toBe(true);
+      expect(humanReplyAll.OutboxState).toBe('Queued Undo');
+
+      // Sync a newer message into thr-em-reply BEFORE either Approval or Queued Undo dispatches!
+      replyReq.Status = 'Approved';
+      replyReq.ResponseByUserID = USER_EXEC_ID;
+      AppendLocalJsonItems(
+        tempDir,
+        mailbox,
+        {
+          Messages: [
+            {
+              ID: 'em-rep-newer',
+              ThreadID: 'thr-em-reply',
+              Folder: 'Inbox',
+              Direction: 'Inbound',
+              From: 'cfo@meridian.example',
+              To: mailbox,
+              ToRecipients: [mailbox],
+              CCRecipients: ['legal@meridian.example'],
+              Subject: 'Re: Budget Sign-off',
+              Body: 'Newer reply-thread message that must not replace bound target.',
+              IsRead: false,
+              CreatedAt: '2026-12-25T09:10:00.000Z',
+              ReceivedAt: '2026-12-25T09:10:00.000Z',
+            },
+          ],
+        },
+        { Format: 'chunk' },
+      );
+      expect((await svc.SyncAccount(provider, execUser, ACCOUNT_ID, false)).Success).toBe(true);
+
+      const approvedReplyOutcome = await svc.ProcessApprovedSendRequests(provider, execUser);
+      expect(approvedReplyOutcome.SentCount).toBe(1);
+      expect(await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000))).toBe(1);
+
+      expect(replySpy).toHaveBeenCalledTimes(2);
+      expect(replySpy.mock.calls[0][0].MessageID).toBe('em-rep-1');
+      expect(replySpy.mock.calls[1][0].MessageID).toBe('em-rep-1');
+      disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      expect(disk.Messages.find((m) => m.Body === 'Approved agent reply to em-rep-1.')?.ThreadID).toBe('thr-em-reply');
+      expect(disk.Messages.find((m) => m.Body === 'Queued human Reply All to em-rep-1.')?.CCRecipients).toContain('legal@meridian.example');
+
+      // --- Part F (Repro c): Injected Outbound row ignored at dispatch + tampered/missing/moved bound source cancels with 0 writes ---
+      AppendLocalJsonItems(
+        tempDir,
+        mailbox,
+        {
+          Messages: [
+            {
+              ID: 'em-clean-inject',
+              ThreadID: 'thr-em-clean-inject',
+              Folder: 'Inbox',
+              Direction: 'Inbound',
+              From: 'client@meridian.example',
+              To: mailbox,
+              ToRecipients: [mailbox],
+              CCRecipients: [],
+              Subject: 'Clean Partner Notice',
+              Body: 'Safe partner notice body.',
+              IsRead: false,
+              CreatedAt: '2026-12-25T09:20:00.000Z',
+              ReceivedAt: '2026-12-25T09:20:00.000Z',
+            },
+          ],
+        },
+        { Format: 'chunk' },
+      );
+      expect((await svc.SyncAccount(provider, execUser, ACCOUNT_ID, false)).Success).toBe(true);
+      const cleanInjectThread = findThread('thr-em-clean-inject');
+      const cleanInjectSource = findMsgByProv('em-clean-inject');
+
+      const approvalFwdInject = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(cleanInjectThread.ID),
+        MessageKind: 'Forward',
+        Recipients: partnerRecip,
+        Subject: 'Fwd: Clean Partner Notice (Approval)',
+        BodyPlainText: 'Approved forward with injected row present.',
+        TrustedAgentID: AGENT_ID,
+        TrustedAgentRunID: AGENT_RUN_ID,
+        ForceAgentGovernance: true,
+      });
+      const undoFwdInject = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(cleanInjectThread.ID),
+        MessageKind: 'Forward',
+        Recipients: partnerRecip,
+        Subject: 'Fwd: Clean Partner Notice (Undo)',
+        BodyPlainText: 'Undo forward with injected row present.',
+        ExpectedAudienceHash: extHash,
+        ExternalAcknowledged: true,
+      });
+      const approvalFwdInjectReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === approvalFwdInject.ApprovalRequestID)!;
+      approvalFwdInjectReq.Status = 'Approved';
+      approvalFwdInjectReq.ResponseByUserID = USER_EXEC_ID;
+
+      // Simulate Repro (c) directly in the in-memory table: remove em-other-secret from its thread and inject an Outbound row with em-other-secret into cleanInjectThread!
+      const otherSecretRowIdx = tables['MJ: Inbox Messages'].findIndex((m) => m.ProviderMessageID === 'em-other-secret');
+      expect(otherSecretRowIdx).toBeGreaterThanOrEqual(0);
+      const removedSecretRow = tables['MJ: Inbox Messages'].splice(otherSecretRowIdx, 1)[0];
+      const injectedRowId = randomUUID();
+      tables['MJ: Inbox Messages'].push({
+        ID: injectedRowId,
+        ThreadID: cleanInjectThread.ID,
+        AccountID: ACCOUNT_ID,
+        OwnerUserID: USER_EXEC_ID,
+        ProviderMessageID: 'em-other-secret',
+        Direction: 'Outbound',
+        MessageKind: 'Original',
+        AuthoredBy: 'Human',
+        OutboxState: 'None',
+        IsDraft: false,
+        Subject: 'Injected row',
+        BodyPlainText: 'Injected decoy body',
+        CanonicalDigest: ComputeCanonicalDigest('Injected decoy body', TEST_SECRET),
+        ReceivedAt: new Date('2026-12-25T10:00:00.000Z'),
+        Save: async () => true,
+      });
+
+      expect((await svc.ProcessApprovedSendRequests(provider, execUser)).SentCount).toBe(1);
+      expect(await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000))).toBe(1);
+
+      disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      const delivAppInj = disk.Messages.find((m) => m.Subject === 'Fwd: Clean Partner Notice (Approval)');
+      const delivUndoInj = disk.Messages.find((m) => m.Subject === 'Fwd: Clean Partner Notice (Undo)');
+      expect(delivAppInj?.Body).toBe('Approved forward with injected row present.\n\n--- Forwarded message ---\nSafe partner notice body.');
+      expect(delivUndoInj?.Body).toBe('Undo forward with injected row present.\n\n--- Forwarded message ---\nSafe partner notice body.');
+      expect(delivAppInj?.Body).not.toContain('OTHER THREAD SECRET');
+      expect(delivUndoInj?.Body).not.toContain('OTHER THREAD SECRET');
+
+      // Remove injected decoy and restore otherSecretRow before Part F2 tamper tests
+      tables['MJ: Inbox Messages'] = tables['MJ: Inbox Messages'].filter((m) => m.ID !== injectedRowId);
+      tables['MJ: Inbox Messages'].push(removedSecretRow);
+
+      // F2: Tampering checks — EVERY one MUST cancel cleanly with 0 source writes!
+      // Seed a dedicated fresh thread for F2 so cleanInjectThread's prior Sent outbound rows don't interfere
+      AppendLocalJsonItems(
+        tempDir,
+        mailbox,
+        {
+          Messages: [
+            {
+              ID: 'em-tamper-src',
+              ThreadID: 'thr-em-tamper',
+              Folder: 'Inbox',
+              Direction: 'Inbound',
+              From: 'client@meridian.example',
+              To: mailbox,
+              ToRecipients: [mailbox],
+              CCRecipients: [],
+              Subject: 'Tamper Check Source',
+              Body: 'Original tamper check body.',
+              IsRead: false,
+              CreatedAt: '2026-12-25T09:25:00.000Z',
+              ReceivedAt: '2026-12-25T09:25:00.000Z',
+            },
+          ],
+        },
+        { Format: 'chunk' },
+      );
+      expect((await svc.SyncAccount(provider, execUser, ACCOUNT_ID, false)).Success).toBe(true);
+      const tamperThread = findThread('thr-em-tamper');
+      const tamperSource = findMsgByProv('em-tamper-src');
+      disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      const msgCountBeforeTamper = disk.Messages.length;
+
+      // (i) Source message BodyPlainText mutated in DB -> Queued Undo cancels
+      const tamperBodyUndo = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(tamperThread.ID),
+        MessageKind: 'Forward',
+        Recipients: partnerRecip,
+        Subject: 'Fwd: Tampered Body',
+        BodyPlainText: 'Must cancel on body tamper.',
+        ExpectedAudienceHash: extHash,
+        ExternalAcknowledged: true,
+      });
+      const origTamperBody = tamperSource.BodyPlainText;
+      tamperSource.BodyPlainText = 'TAMPERED SOURCE BODY';
+      expect(await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000))).toBe(0);
+      expect(tables['MJ: Inbox Messages'].find((m) => m.ID === tamperBodyUndo.MessageID)?.OutboxState).toBe('Cancelled');
+      tamperSource.BodyPlainText = origTamperBody;
+
+      // (ii) Source message CanonicalDigest mutated -> Queued Undo cancels
+      const tamperDigestUndo = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(tamperThread.ID),
+        MessageKind: 'Forward',
+        Recipients: partnerRecip,
+        Subject: 'Fwd: Tampered Digest',
+        BodyPlainText: 'Must cancel on digest tamper.',
+        ExpectedAudienceHash: extHash,
+        ExternalAcknowledged: true,
+      });
+      const origTamperDigest = tamperSource.CanonicalDigest;
+      tamperSource.CanonicalDigest = '0'.repeat(64);
+      expect(await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000))).toBe(0);
+      expect(tables['MJ: Inbox Messages'].find((m) => m.ID === tamperDigestUndo.MessageID)?.OutboxState).toBe('Cancelled');
+      tamperSource.CanonicalDigest = origTamperDigest;
+
+      // (iii) Source message ProviderMessageID mutated -> Queued Undo cancels
+      const tamperProvUndo = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(tamperThread.ID),
+        MessageKind: 'Forward',
+        Recipients: partnerRecip,
+        Subject: 'Fwd: Tampered Provider ID',
+        BodyPlainText: 'Must cancel on provider ID tamper.',
+        ExpectedAudienceHash: extHash,
+        ExternalAcknowledged: true,
+      });
+      tamperSource.ProviderMessageID = 'em-other-secret';
+      expect(await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000))).toBe(0);
+      expect(tables['MJ: Inbox Messages'].find((m) => m.ID === tamperProvUndo.MessageID)?.OutboxState).toBe('Cancelled');
+      tamperSource.ProviderMessageID = 'em-tamper-src';
+
+      // (iv) Source message moved to another thread -> Approval cancels
+      const tamperMovedApproval = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(tamperThread.ID),
+        MessageKind: 'Forward',
+        Recipients: partnerRecip,
+        Subject: 'Fwd: Moved Source',
+        BodyPlainText: 'Must cancel on moved source.',
+        TrustedAgentID: AGENT_ID,
+        TrustedAgentRunID: AGENT_RUN_ID,
+        ForceAgentGovernance: true,
+      });
+      const movedReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === tamperMovedApproval.ApprovalRequestID)!;
+      movedReq.Status = 'Approved';
+      movedReq.ResponseByUserID = USER_EXEC_ID;
+      tamperSource.ThreadID = otherSecretThread.ID;
+      const movedOutcome = await svc.ProcessApprovedSendRequests(provider, execUser);
+      expect(movedOutcome.SentCount).toBe(0);
+      expect(movedOutcome.CancelledCount).toBe(1);
+      expect(tables['MJ: Inbox Messages'].find((m) => m.ID === tamperMovedApproval.MessageID)?.OutboxState).toBe('Cancelled');
+      tamperSource.ThreadID = tamperThread.ID;
+
+      // (v) Source message moved to another account -> Queued Undo cancels
+      const tamperAcctUndo = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(tamperThread.ID),
+        MessageKind: 'Forward',
+        Recipients: partnerRecip,
+        Subject: 'Fwd: Moved Account Source',
+        BodyPlainText: 'Must cancel on account move.',
+        ExpectedAudienceHash: extHash,
+        ExternalAcknowledged: true,
+      });
+      tamperSource.AccountID = '00000000-0000-4000-8000-999999999999';
+      expect(await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000))).toBe(0);
+      expect(tables['MJ: Inbox Messages'].find((m) => m.ID === tamperAcctUndo.MessageID)?.OutboxState).toBe('Cancelled');
+      tamperSource.AccountID = ACCOUNT_ID;
+
+      // (vi) Source message deleted -> Approval cancels
+      const tamperDeletedApproval = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(tamperThread.ID),
+        MessageKind: 'Forward',
+        Recipients: partnerRecip,
+        Subject: 'Fwd: Deleted Source',
+        BodyPlainText: 'Must cancel on deleted source.',
+        TrustedAgentID: AGENT_ID,
+        TrustedAgentRunID: AGENT_RUN_ID,
+        ForceAgentGovernance: true,
+      });
+      const delReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === tamperDeletedApproval.ApprovalRequestID)!;
+      delReq.Status = 'Approved';
+      delReq.ResponseByUserID = USER_EXEC_ID;
+      tables['MJ: Inbox Messages'] = tables['MJ: Inbox Messages'].filter((m) => m.ID !== tamperSource.ID);
+      const delOutcome = await svc.ProcessApprovedSendRequests(provider, execUser);
+      expect(delOutcome.SentCount).toBe(0);
+      expect(delOutcome.CancelledCount).toBe(1);
+      expect(tables['MJ: Inbox Messages'].find((m) => m.ID === tamperDeletedApproval.MessageID)?.OutboxState).toBe('Cancelled');
+      tables['MJ: Inbox Messages'].push(tamperSource);
+
+      // (vii) Post-approval swap of boundReplySource to another valid message in same thread -> HMAC mismatch cancels
+      const swapSrcApproval = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(initThread.ID),
+        MessageKind: 'Forward',
+        Recipients: partnerRecip,
+        Subject: 'Fwd: Swapped Source Meta',
+        BodyPlainText: 'Must cancel on boundReplySource swap.',
+        TrustedAgentID: AGENT_ID,
+        TrustedAgentRunID: AGENT_RUN_ID,
+        ForceAgentGovernance: true,
+      });
+      const swapReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === swapSrcApproval.ApprovalRequestID)!;
+      swapReq.Status = 'Approved';
+      swapReq.ResponseByUserID = USER_EXEC_ID;
+      const swapMsgRow = tables['MJ: Inbox Messages'].find((m) => m.ID === swapSrcApproval.MessageID)!;
+      const swapMeta = JSON.parse(String(swapMsgRow.MetadataJSON)) as Record<string, unknown>;
+      swapMsgRow.MetadataJSON = JSON.stringify({
+        ...swapMeta,
+        boundReplySource: {
+          MessageID: String(origInitMsg.ID),
+          ProviderMessageID: 'em-init-1',
+          CanonicalDigest: digest1,
+        },
+      });
+      const swapOutcome = await svc.ProcessApprovedSendRequests(provider, execUser);
+      expect(swapOutcome.SentCount).toBe(0);
+      expect(swapOutcome.CancelledCount).toBe(1);
+      expect(swapOutcome.Errors.join(' ')).toMatch(/content-binding HMAC mismatch/i);
+
+      // (viii) Post-approval MessageKind swap ('Reply' -> 'Forward') -> HMAC mismatch cancels
+      const swapKindApproval = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(tamperThread.ID),
+        MessageKind: 'Reply',
+        BodyPlainText: 'Approved as Reply only.',
+        TrustedAgentID: AGENT_ID,
+        TrustedAgentRunID: AGENT_RUN_ID,
+        ForceAgentGovernance: true,
+      });
+      const swapKindReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === swapKindApproval.ApprovalRequestID)!;
+      swapKindReq.Status = 'Approved';
+      swapKindReq.ResponseByUserID = USER_EXEC_ID;
+      tables['MJ: Inbox Messages'].find((m) => m.ID === swapKindApproval.MessageID)!.MessageKind = 'Forward';
+      const swapKindOutcome = await svc.ProcessApprovedSendRequests(provider, execUser);
+      expect(swapKindOutcome.SentCount).toBe(0);
+      expect(swapKindOutcome.CancelledCount).toBe(1);
+      expect(swapKindOutcome.Errors.join(' ')).toMatch(/content-binding HMAC mismatch/i);
+
+      // (ix) Stripped boundReplySource metadata on a Queued Undo Forward -> fails closed
+      const strippedFwd = await svc.SendOrReply(provider, execUser, {
+        ThreadID: String(tamperThread.ID),
+        MessageKind: 'Forward',
+        Recipients: partnerRecip,
+        Subject: 'Fwd: Stripped Source Meta',
+        BodyPlainText: 'Must cancel when boundReplySource stripped.',
+        ExpectedAudienceHash: extHash,
+        ExternalAcknowledged: true,
+      });
+      const strippedFwdRow = tables['MJ: Inbox Messages'].find((m) => m.ID === strippedFwd.MessageID)!;
+      const strippedMetaObj = JSON.parse(String(strippedFwdRow.MetadataJSON)) as Record<string, unknown>;
+      delete strippedMetaObj.boundReplySource;
+      strippedFwdRow.MetadataJSON = JSON.stringify(strippedMetaObj);
+      expect(await svc.FlushDueOutboxMessages(provider, execUser, new Date(Date.now() + 20_000))).toBe(0);
+      const strippedFwdAfter = tables['MJ: Inbox Messages'].find((m) => m.ID === strippedFwd.MessageID)!;
+      expect(strippedFwdAfter.OutboxState).toBe('Cancelled');
+      expect(String(strippedFwdAfter.OutboxError)).toMatch(/missing boundReplySource/i);
+
+      // Verify ZERO messages were written to LocalJson across all 9 tamper tests!
+      disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+      expect(disk.Messages).toHaveLength(msgCountBeforeTamper);
+    } finally {
+      replySpy.mockRestore();
       getSysSpy.mockRestore();
       isSysSpy.mockRestore();
     }
