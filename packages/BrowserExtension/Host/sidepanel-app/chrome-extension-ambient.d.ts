@@ -160,6 +160,8 @@ export interface PersistedHandoffSession extends Partial<ExtensionSessionHandoff
  */
 export interface PersistedPendingInboxCapture {
   UserID: string;
+  /** Normalized workspace scope key (`<normalizedUserId>@<normalizedServerUrl>`) isolating captures per server. */
+  WorkspaceScopeKey: string;
   Draft: InboxCaptureDraft;
   /** Panel instance ID currently committing this entry, preventing cross-window duplicate saves. */
   ClaimedByInstanceId?: string;
@@ -174,6 +176,8 @@ export interface PersistedPendingInboxCapture {
 export interface PersistedInboxCaptureResolution {
   CaptureID: string;
   UserID: string;
+  /** Normalized workspace scope key (`<normalizedUserId>@<normalizedServerUrl>`) isolating tombstones per server. */
+  WorkspaceScopeKey: string;
   Resolution: 'undone' | 'committed' | 'failed';
   ResolvedAtIso: string;
 }

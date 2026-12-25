@@ -33,6 +33,7 @@ const TEST_USER = {
 const TEST_ENTITY_ID = '22222222-2222-4222-8222-222222222222';
 const TEST_RECORD_ID_A = '33333333-3333-4333-8333-333333333333';
 const TEST_RECORD_ID_B = '44444444-4444-4444-8444-444444444444';
+const DEFAULT_TEST_WORKSPACE_SCOPE_KEY = `${TEST_USER.ID}@http://localhost:4000/graphql`;
 
 interface MockPersistedEntity {
     ID: string;
@@ -1887,15 +1888,18 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         await vi.advanceTimersByTimeAsync(100);
         const pendingNow = sessionStore['mj_ext_pending_inbox_captures'] as Array<{
             UserID: string;
+            WorkspaceScopeKey: string;
             Draft: { CaptureID: string };
         }>;
         expect(pendingNow.length).toBe(1);
         const crossPanelCaptureId = pendingNow[0].Draft.CaptureID;
+        const crossPanelScopeKey = pendingNow[0].WorkspaceScopeKey;
         sessionStore['mj_ext_pending_inbox_captures'] = [];
         sessionStore['mj_ext_resolved_inbox_captures'] = [
             {
                 CaptureID: crossPanelCaptureId,
                 UserID: TEST_USER.ID,
+                WorkspaceScopeKey: crossPanelScopeKey,
                 Resolution: 'undone',
                 ResolvedAtIso: new Date().toISOString(),
             },
@@ -1942,6 +1946,7 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
 
         const makeAbandonedEntry = (captureId: string, subject: string) => ({
             UserID: TEST_USER.ID,
+            WorkspaceScopeKey: DEFAULT_TEST_WORKSPACE_SCOPE_KEY,
             ClaimedByInstanceId: 'panel-closed-mid-commit',
             ClaimedAtIso: new Date(Date.now() - 5_000).toISOString(), // 5s old (fresh within 60s)
             Draft: {
@@ -6045,6 +6050,7 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
 
         const makeAbandonedSharedEntry = (captureId: string, subject: string) => ({
             UserID: TEST_USER.ID,
+            WorkspaceScopeKey: DEFAULT_TEST_WORKSPACE_SCOPE_KEY,
             ClaimedByInstanceId: 'panel-closed-after-team-post',
             ClaimedAtIso: new Date(Date.now() - 5_000).toISOString(),
             Draft: {
@@ -6656,6 +6662,7 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
             visibilityMode: 'private' | 'shared'
         ) => ({
             UserID: TEST_USER.ID,
+            WorkspaceScopeKey: DEFAULT_TEST_WORKSPACE_SCOPE_KEY,
             ClaimedByInstanceId: 'closed-panel-instance',
             ClaimedAtIso: new Date(Date.now() - 120_000).toISOString(),
             Draft: {
@@ -6911,6 +6918,311 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
                 resolvedC.some((r) => r.CaptureID === 'cap-f2-shared-reject' && r.Resolution === 'failed')
             ).toBe(true);
             panelC.ngOnDestroy();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('Cycle 4 F-2: propagates truncated lookup status to Side Panel dossier, hides Create button and quick action, and shows neutral Could not confirm copy', async () => {
+        const liUrl = 'https://www.linkedin.com/in/john';
+        const liSnap: BrowserPageStateSnapshot = {
+            Url: liUrl,
+            Title: 'John Doe - Staff Engineer | LinkedIn',
+            Hostname: 'www.linkedin.com',
+            ViewportWidth: 1280,
+            ViewportHeight: 800,
+            InteractiveElements: [],
+            VisibleTextExcerpt: 'John Doe Staff Engineer',
+            OpenGraph: { 'og:title': 'John Doe - Staff Engineer | LinkedIn' },
+            SchemaOrgEntities: [],
+            MetaTags: {},
+            CapturedSignals: {},
+            IsAuthOrMfaScreen: false,
+            ActiveBackend: 'content-script',
+            CapturedAtIso: new Date().toISOString(),
+        };
+
+        const truncatedContactMethodsRows = Array.from({ length: 25 }, (_, i) => ({
+            Data: JSON.stringify({
+                ID: `cm-trunc-${i}`,
+                PersonID: `person-other-${i}`,
+                Person: `Other Host ${i}`,
+                ContactType: 'LinkedIn',
+                Value: `https://mirror-${i}.example.com/in/john`,
+            }),
+        }));
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 88, active: true, windowId: 1, url: liUrl }]),
+                sendMessage: vi.fn(async () => liSnap),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+            storage: { local: { set: vi.fn(), get: vi.fn((_k, cb) => cb({})) } },
+        });
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = parsed.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 40,
+                                        Results: truncatedContactMethodsRows,
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+        comp.IsSignedIn = true;
+        comp.IsProviderReady = true;
+        comp.ConnectedServerUrl = 'https://api.example.com/graphql';
+
+        await comp.ScanActiveTab();
+
+        expect(comp.PageDossier).not.toBeNull();
+        expect(comp.PageDossier?.MatchedInMJ).toBe(false);
+        expect(comp.PageDossier?.LookupError).toBeNull();
+        expect(comp.PageDossier?.LookupTruncated).toBe(true);
+        expect(comp.CanCreateFromPage).toBe(false);
+        expect(comp.HeroSyncStatusLabel).toBe('Could not confirm match · Search in workspace');
+        expect(comp.HeroSyncStatusLabel).not.toContain('Not in');
+        expect(comp.HeroPrimaryMetric).toEqual({
+            Label: 'Record Status',
+            Value: 'Could not confirm',
+            Sub: 'Verify in workspace',
+        });
+        expect(
+            comp.ContextualQuickActions.some((a) => a.Id === 'capture-candidate-to-mj')
+        ).toBe(false);
+
+        // Control: non-truncated genuine 0-row unmatched lookup STILL allows Create
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string }> };
+                };
+                const inputs = parsed.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map(() => ({
+                                Success: true,
+                                TotalRowCount: 0,
+                                Results: [],
+                            })),
+                        },
+                    }),
+                    { status: 200, headers: { 'content-type': 'application/json' } }
+                );
+            })
+        );
+
+        await comp.ScanActiveTab();
+        expect(comp.PageDossier?.LookupTruncated).toBe(false);
+        expect(comp.CanCreateFromPage).toBe(true);
+        expect(
+            comp.ContextualQuickActions.some((a) => a.Id === 'capture-candidate-to-mj')
+        ).toBe(true);
+
+        comp.ngOnDestroy();
+    });
+
+    it('Cycle 4 F-3: scopes pending Inbox captures and tombstones by WorkspaceScopeKey so switching servers with the same UserID produces zero saves on Server B', async () => {
+        vi.useFakeTimers();
+        const sessionStore: Record<string, unknown> = {};
+        vi.stubGlobal('chrome', {
+            storage: {
+                session: {
+                    get: vi.fn((keyOrKeys: string | string[], cb: (items: Record<string, unknown>) => void) => {
+                        const keys = Array.isArray(keyOrKeys) ? keyOrKeys : [keyOrKeys];
+                        const out: Record<string, unknown> = {};
+                        for (const k of keys) {
+                            if (k in sessionStore) {
+                                out[k] = structuredClone(sessionStore[k]);
+                            }
+                        }
+                        cb(out);
+                    }),
+                    set: vi.fn((items: Record<string, unknown>, cb?: () => void) => {
+                        for (const [k, v] of Object.entries(items)) {
+                            sessionStore[k] = structuredClone(v);
+                        }
+                        cb?.();
+                    }),
+                    remove: vi.fn((keys: string | string[], cb?: () => void) => {
+                        const arr = Array.isArray(keys) ? keys : [keys];
+                        for (const k of arr) {
+                            delete sessionStore[k];
+                        }
+                        cb?.();
+                    }),
+                },
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const serverAUrl = 'https://prod.example.com/graphql';
+        const serverBUrl = 'https://staging.example.com/graphql';
+        const serverAScopeKey = `${TEST_USER.ID}@${serverAUrl}`;
+
+        try {
+            // 1. User captures a page on Server A (with LinkedRecordID from Server A)
+            const comp = createComponent();
+            const mockServerA = createMockAuthenticatedProvider();
+            attachSignedInProvider(comp, mockServerA.provider);
+            comp.ConnectedServerUrl = serverAUrl;
+            comp.ActiveTabUrl = 'https://mail.google.com/mail/u/0/#inbox/server-a-thread';
+            comp.ActiveHostLabel = 'mail.google.com';
+            comp.PageSnapshot = {
+                Url: comp.ActiveTabUrl,
+                Title: 'Confidential Prod Deal Thread — Gmail',
+                Hostname: 'mail.google.com',
+                ViewportWidth: 1280,
+                ViewportHeight: 800,
+                InteractiveElements: [],
+                VisibleTextExcerpt: 'Confidential prod deal',
+                OpenGraph: {},
+                SchemaOrgEntities: [],
+                MetaTags: {},
+                CapturedSignals: {},
+                IsAuthOrMfaScreen: false,
+                ActiveBackend: 'content-script',
+                CapturedAtIso: new Date().toISOString(),
+            };
+            comp.PageDossier = {
+                EntityType: 'MJ_BizApps_Common: People',
+                RuleName: 'LinkedIn',
+                TargetEntityName: 'MJ_BizApps_Common: People',
+                LookupFilter: '',
+                SearchQuery: '',
+                DisplayName: 'Prod Contact',
+                Subtitle: 'CEO',
+                BadgeText: 'Person',
+                MatchedInMJ: true,
+                MatchedRecordID: TEST_RECORD_ID_A,
+                MatchedEntityName: 'MJ_BizApps_Common: People',
+                Fields: {},
+                FieldEntries: [],
+                Facets: [],
+            };
+
+            expect(comp.OnCaptureCurrentPageToInbox()).toBe(true);
+            await vi.advanceTimersByTimeAsync(100);
+
+            const queuedOnA = sessionStore['mj_ext_pending_inbox_captures'] as Array<{
+                UserID: string;
+                WorkspaceScopeKey: string;
+                Draft: { CaptureID: string; LinkedRecordID: string | null };
+            }>;
+            expect(queuedOnA.length).toBe(1);
+            expect(queuedOnA[0].WorkspaceScopeKey).toBe(serverAScopeKey);
+            expect(queuedOnA[0].Draft.LinkedRecordID).toBe(TEST_RECORD_ID_A);
+            const capturedOnAId = queuedOnA[0].Draft.CaptureID;
+
+            // Also seed a second expired Server A capture (simulating a 'Will retry' dedupe-loop entry)
+            sessionStore['mj_ext_pending_inbox_captures'] = [
+                ...queuedOnA,
+                {
+                    UserID: TEST_USER.ID,
+                    WorkspaceScopeKey: serverAScopeKey,
+                    Draft: {
+                        CaptureID: 'cap-server-a-will-retry',
+                        Channel: 'Gmail',
+                        SourceUrl: 'https://mail.google.com/mail/u/0/#inbox/server-a-retry',
+                        Subject: 'Server A Retrying Thread',
+                        SenderOrSite: 'mail.google.com',
+                        LinkedEntityName: 'MJ_BizApps_Common: People',
+                        LinkedRecordID: TEST_RECORD_ID_A,
+                        LinkedRecordDisplayName: 'Prod Contact',
+                        VisibilityMode: 'private',
+                        VisibilityLabel: 'Only Me',
+                        PayloadStrategy: 'PrivateLink',
+                        CapturedAtIso: new Date(Date.now() - 60_000).toISOString(),
+                        UndoExpiresAtIso: new Date(Date.now() - 50_000).toISOString(),
+                        UndoWindowMs: 10_000,
+                    },
+                },
+            ];
+
+            // 2. Switch to Server B WITHOUT signing out, using the EXACT SAME TEST_USER.ID
+            const mockServerB = createMockAuthenticatedProvider();
+            comp.ConnectedServerUrl = serverBUrl;
+            comp.GraphQLProvider = mockServerB.provider;
+            comp.Provider = mockServerB.provider;
+            await (
+                comp as unknown as {
+                    hydrateUserExtensionWorkspaceData: (
+                        p: GraphQLDataProvider,
+                        u: UserInfo,
+                        seq: number
+                    ) => Promise<void>;
+                }
+            ).hydrateUserExtensionWorkspaceData(mockServerB.provider, TEST_USER, 0);
+
+            // Advance well past both the 10s undo window and retry windows
+            await vi.advanceTimersByTimeAsync(20_000);
+
+            // CRITICAL: ZERO saves on Server B, and Server A's durable entries remain untouched for Server A!
+            expect(mockServerB.createdEntities.length).toBe(0);
+            expect(mockServerB.getEntityObject).not.toHaveBeenCalled();
+            const stillQueuedAfterServerB = sessionStore['mj_ext_pending_inbox_captures'] as Array<{
+                WorkspaceScopeKey: string;
+                Draft: { CaptureID: string };
+            }>;
+            expect(stillQueuedAfterServerB.map((e) => e.Draft.CaptureID)).toEqual([
+                capturedOnAId,
+                'cap-server-a-will-retry',
+            ]);
+            expect(stillQueuedAfterServerB.every((e) => e.WorkspaceScopeKey === serverAScopeKey)).toBe(true);
+
+            // 3. Switching back to Server A DOES recover and commit Server A's captures onto Server A
+            comp.ConnectedServerUrl = serverAUrl;
+            comp.GraphQLProvider = mockServerA.provider;
+            comp.Provider = mockServerA.provider;
+            await (
+                comp as unknown as {
+                    hydrateUserExtensionWorkspaceData: (
+                        p: GraphQLDataProvider,
+                        u: UserInfo,
+                        seq: number
+                    ) => Promise<void>;
+                }
+            ).hydrateUserExtensionWorkspaceData(mockServerA.provider, TEST_USER, 0);
+
+            await vi.advanceTimersByTimeAsync(500);
+
+            const savedOnA = mockServerA.createdEntities.filter(
+                (e) => e.EntityName === 'MJ: User Notifications'
+            );
+            expect(savedOnA.length).toBe(2);
+            expect(mockServerB.createdEntities.length).toBe(0);
+            expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+            const resolvedOnA = sessionStore['mj_ext_resolved_inbox_captures'] as Array<{
+                CaptureID: string;
+                WorkspaceScopeKey: string;
+                Resolution: string;
+            }>;
+            expect(resolvedOnA.every((r) => r.WorkspaceScopeKey === serverAScopeKey)).toBe(true);
+            comp.ngOnDestroy();
         } finally {
             vi.useRealTimers();
         }

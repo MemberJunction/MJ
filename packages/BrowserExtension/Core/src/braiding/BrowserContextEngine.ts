@@ -46,6 +46,7 @@ import type {
     BrowserEntityFieldDiff,
     BrowserFacetCardFieldFormat,
     BrowserPageStateSnapshot,
+    TruncatedPageEntityLookup,
     UnmatchedPageEntityCandidate,
 } from '../types/extension-types.js';
 import {
@@ -561,6 +562,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 UnmatchedCandidates: [],
                 LookupErrors: [],
                 AmbiguousCandidates: [],
+                TruncatedLookups: [],
                 ResolvedAtIso: new Date().toISOString(),
             };
         }
@@ -643,6 +645,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 UnmatchedCandidates: [],
                 LookupErrors: [],
                 AmbiguousCandidates: [],
+                TruncatedLookups: [],
                 ResolvedAtIso: new Date().toISOString(),
             };
         }
@@ -654,11 +657,12 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
         const unmatchedCandidates: UnmatchedPageEntityCandidate[] = [];
         const lookupErrors: BrowserContextLookupError[] = [];
         const ambiguousCandidates: AmbiguousPageEntityMatch[] = [];
+        const truncatedLookups: TruncatedPageEntityLookup[] = [];
         const fallbackEntries: Array<{
             Rule: BrowserContextRuleSpec;
             Extracted: ExtractedPageSignals;
             FallbackFilter: string;
-            HadTruncatedStage1: boolean;
+            Stage1Truncation: TruncatedPageEntityLookup | null;
         }> = [];
 
         for (const entry of stage1Entries) {
@@ -727,8 +731,11 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 continue;
             }
 
-            const stage1Truncated =
-                this.isResultTruncated(primaryRes) || this.isResultTruncated(effectiveRelatedRes);
+            const stage1Truncation = this.detectStage1Truncation(
+                entry.Rule,
+                primaryRes,
+                effectiveRelatedRes
+            );
 
             const fallbackFilter = entry.Rule.FallbackLookupFilterTemplate
                 ? this.interpolateFilterTemplate(
@@ -741,9 +748,11 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                     Rule: entry.Rule,
                     Extracted: entry.Extracted,
                     FallbackFilter: fallbackFilter,
-                    HadTruncatedStage1: stage1Truncated,
+                    Stage1Truncation: stage1Truncation,
                 });
-            } else if (!stage1Truncated) {
+            } else if (stage1Truncation) {
+                truncatedLookups.push(stage1Truncation);
+            } else {
                 this.recordUnmatchedCandidateIfAllowed(entry.Rule, entry.Extracted, unmatchedCandidates);
             }
         }
@@ -793,7 +802,18 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 if (fbOutcome === 'ambiguous') {
                     return;
                 }
-                if (!fb.HadTruncatedStage1 && !this.isResultTruncated(fbRes)) {
+                const fbTruncation = this.isResultTruncated(fbRes)
+                    ? {
+                          RuleName: fb.Rule.Name,
+                          EntityName: fb.Rule.TargetEntityName,
+                          ReturnedCount: fbRes!.Results.length,
+                          TotalRowCount: fbRes!.TotalRowCount,
+                      }
+                    : null;
+                const effectiveTruncation = fb.Stage1Truncation ?? fbTruncation;
+                if (effectiveTruncation) {
+                    truncatedLookups.push(effectiveTruncation);
+                } else {
                     this.recordUnmatchedCandidateIfAllowed(fb.Rule, fb.Extracted, unmatchedCandidates);
                 }
             });
@@ -948,6 +968,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             UnmatchedCandidates: unmatchedCandidates,
             LookupErrors: lookupErrors,
             AmbiguousCandidates: ambiguousCandidates,
+            TruncatedLookups: truncatedLookups,
             ResolvedAtIso: new Date().toISOString(),
         };
     }
@@ -1483,6 +1504,30 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
 
     private isResultTruncated(res: BrowserEntityViewResult | undefined): boolean {
         return Boolean(res && res.Success && res.TotalRowCount > res.Results.length);
+    }
+
+    private detectStage1Truncation(
+        rule: BrowserContextRuleSpec,
+        primaryRes: BrowserEntityViewResult | undefined,
+        relatedRes: BrowserEntityViewResult | undefined
+    ): TruncatedPageEntityLookup | null {
+        if (this.isResultTruncated(relatedRes) && rule.RelatedLookup) {
+            return {
+                RuleName: rule.Name,
+                EntityName: rule.RelatedLookup.EntityName,
+                ReturnedCount: relatedRes!.Results.length,
+                TotalRowCount: relatedRes!.TotalRowCount,
+            };
+        }
+        if (this.isResultTruncated(primaryRes)) {
+            return {
+                RuleName: rule.Name,
+                EntityName: rule.TargetEntityName,
+                ReturnedCount: primaryRes!.Results.length,
+                TotalRowCount: primaryRes!.TotalRowCount,
+            };
+        }
+        return null;
     }
 
     private recordUnmatchedCandidateIfAllowed(

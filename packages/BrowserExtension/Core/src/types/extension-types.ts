@@ -725,6 +725,18 @@ export interface AmbiguousPageEntityMatch {
 }
 
 /**
+ * Recorded when a Stage 1 or fallback lookup returned a truncated result set
+ * (`TotalRowCount > Results.length`) without an exact match, making non-existence
+ * inconclusive so callers must not offer duplicate record creation.
+ */
+export interface TruncatedPageEntityLookup {
+    RuleName: string;
+    EntityName: string;
+    ReturnedCount: number;
+    TotalRowCount: number;
+}
+
+/**
  * Complete Multi-App Braided Context payload resolved for the active browser tab.
  */
 export interface BraidedPageContextPayload {
@@ -735,6 +747,8 @@ export interface BraidedPageContextPayload {
     LookupErrors?: BrowserContextLookupError[];
     /** Non-empty when a name-only lookup matched multiple distinct records without an identity match. */
     AmbiguousCandidates?: AmbiguousPageEntityMatch[];
+    /** Non-empty when a Stage 1 or fallback lookup was truncated (`TotalRowCount > Results.length`) without an exact match. */
+    TruncatedLookups?: TruncatedPageEntityLookup[];
     ResolvedAtIso: string;
 }
 

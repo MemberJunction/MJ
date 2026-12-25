@@ -74,9 +74,12 @@ export class LinkedInPageExtractor extends BaseBrowserPageExtractor {
             signalsByKey['FullUrl'] = canonicalLinkedInUrl;
             signalsByKey['signal_0'] = canonicalLinkedInUrl;
             candidateEntityFields['LinkedInURL'] = canonicalLinkedInUrl;
-            const handle = this.ExtractLinkedInHandle(canonicalLinkedInUrl);
+            const handle =
+                this.ExtractLinkedInHandle(snapshot.Url) ||
+                this.ExtractLinkedInHandle(canonicalLinkedInUrl);
             if (handle) {
                 signalsByKey['LinkedInHandle'] = handle;
+                signalsByKey['LinkedInHandleEncoded'] = encodeURIComponent(handle).toLowerCase();
             }
         }
 

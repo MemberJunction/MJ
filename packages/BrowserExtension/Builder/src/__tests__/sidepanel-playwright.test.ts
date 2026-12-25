@@ -1481,4 +1481,158 @@ describe('CR-3 MDM Server Lock Enforcement & OAuth PKCE State Verification', () 
             }
         }
     );
+
+    it.skipIf(!hasPlaywrightChromium)(
+        'Cycle 4 F-2: hides Create button and shows neutral Could not confirm status in compiled Side Panel DOM when Stage 1 lookup is truncated',
+        async () => {
+            const outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cs4-c4-f2-trunc-'));
+            const builder = new ExtensionBrandBuilder();
+            const res = builder.BuildFromMetadata({
+                MetadataDir: REPO_METADATA_DIR,
+                ApplicationName: 'Data Explorer',
+                TargetBrowsers: ['chrome'],
+                OutputRootDir: outDir,
+            });
+            const { server: srv, port } = await startStaticUnpackedServer(res.PrimaryResult.UnpackedDir);
+            const browser = await chromium.launch({ headless: true });
+            try {
+                const page = await browser.newPage({ viewport: { width: 420, height: 840 } });
+                const pageErrors: string[] = [];
+                page.on('pageerror', (err) => pageErrors.push(err.message));
+
+                await page.route(/\/auth\/login-screen(?:\?|$)/, async (route) => {
+                    await route.fulfill({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({}),
+                    });
+                });
+                const truncatedRows = Array.from({ length: 25 }, (_, i) => ({
+                    Data: JSON.stringify({
+                        ID: `cm-trunc-pw-${i}`,
+                        PersonID: `person-mirror-${i}`,
+                        Person: `Mirror Contact ${i}`,
+                        ContactType: 'LinkedIn',
+                        Value: `https://mirror-${i}.example.com/in/john`,
+                    }),
+                }));
+                await page.route(/\/graphql$/, async (route) => {
+                    const postData = route.request().postData() ?? '';
+                    const parsed = JSON.parse(postData || '{}') as {
+                        query?: string;
+                        variables?: { input?: Array<{ EntityName?: string }> };
+                    };
+                    const gql = parsed.query ?? '';
+                    if (gql.includes('__typename')) {
+                        await route.fulfill({
+                            status: 200,
+                            contentType: 'application/json',
+                            body: JSON.stringify({ data: { __typename: 'Query' } }),
+                        });
+                        return;
+                    }
+                    if (/\bRunViews\s*\(/.test(gql)) {
+                        const inputs = parsed.variables?.input ?? [];
+                        await route.fulfill({
+                            status: 200,
+                            contentType: 'application/json',
+                            body: JSON.stringify({
+                                data: {
+                                    RunViews: inputs.map((inp) => {
+                                        if (inp.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                                            return {
+                                                Success: true,
+                                                TotalRowCount: 40,
+                                                Results: truncatedRows,
+                                            };
+                                        }
+                                        return { Success: true, TotalRowCount: 0, Results: [] };
+                                    }),
+                                },
+                            }),
+                        });
+                        return;
+                    }
+                    await route.fulfill({
+                        status: 200,
+                        contentType: 'application/json',
+                        body: JSON.stringify({ data: {} }),
+                    });
+                });
+
+                await page.addInitScript(
+                    ({ srvPort }: { srvPort: number }) => {
+                        const w = window as MockTestWindow;
+                        w.chrome = {
+                            storage: {
+                                local: {
+                                    get: (_k: string[], cb: (v: Record<string, unknown>) => void) =>
+                                        cb({
+                                            mj_ext_auth_session: {
+                                                Provider: 'Portal Handoff',
+                                                IdToken:
+                                                    'eyJhbGciOiJub25lIn0.eyJzdWIiOiJ1MSIsImVtYWlsIjoiYWxpY2VAZXhhbXBsZS5jb20iLCJleHAiOjQxMDI0NDQ4MDB9.sig',
+                                                UserName: 'Alice',
+                                                Email: 'alice@example.com',
+                                                GraphQLUrl: `http://127.0.0.1:${srvPort}/graphql`,
+                                                ExplorerOrigin: 'https://explorer.example.com',
+                                            },
+                                        }),
+                                    set: () => {},
+                                    remove: () => {},
+                                },
+                                onChanged: { addListener: () => {} },
+                            },
+                            tabs: {
+                                query: async () => [
+                                    { id: 1, active: true, url: 'https://www.linkedin.com/in/john' },
+                                ],
+                                sendMessage: async () => ({
+                                    Url: 'https://www.linkedin.com/in/john',
+                                    Title: 'John Doe - Staff Engineer | LinkedIn',
+                                    Hostname: 'www.linkedin.com',
+                                    ViewportWidth: 1280,
+                                    ViewportHeight: 800,
+                                    InteractiveElements: [],
+                                    VisibleTextExcerpt: 'John Doe Staff Engineer',
+                                    OpenGraph: { 'og:title': 'John Doe - Staff Engineer | LinkedIn' },
+                                    SchemaOrgEntities: [],
+                                    MetaTags: {},
+                                    CapturedSignals: { PrimaryHeading: 'John Doe' },
+                                    IsAuthOrMfaScreen: false,
+                                    ActiveBackend: 'content-script',
+                                    CapturedAtIso: new Date().toISOString(),
+                                }),
+                                onActivated: { addListener: () => {} },
+                                onUpdated: { addListener: () => {} },
+                            },
+                            runtime: {
+                                getURL: (p: string) => `chrome-extension://test/${p}`,
+                                onMessage: { addListener: () => {} },
+                            },
+                        };
+                    },
+                    { srvPort: port }
+                );
+
+                await page.goto(`http://127.0.0.1:${port}/sidepanel.html`, { waitUntil: 'domcontentloaded' });
+                await page.waitForSelector('.mj-hero-card', { timeout: 10000 });
+                await page.waitForFunction(
+                    () => document.body.innerText.includes('Could not confirm'),
+                    null,
+                    { timeout: 10000 }
+                );
+
+                const heroText = await page.locator('.mj-hero-card').innerText();
+                expect(heroText).toContain('Could not confirm');
+                expect(heroText).not.toContain('Not in ');
+                expect(await page.locator('#mj-btn-create-in-platform').count()).toBe(0);
+                expect(pageErrors).toEqual([]);
+            } finally {
+                await browser.close();
+                srv.close();
+                fs.rmSync(outDir, { recursive: true, force: true });
+            }
+        }
+    );
 });

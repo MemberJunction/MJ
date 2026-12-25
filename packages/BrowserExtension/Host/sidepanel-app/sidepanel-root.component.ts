@@ -1055,6 +1055,8 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
                         <span class="mj-badge mj-badge-success">{{ HeroMatchedEntityLabel }}</span>
                       } @else if (PageDossier && (PageDossier.AmbiguousMatchCount ?? 0) > 1) {
                         <span class="mj-badge mj-badge-warn">Multiple matches</span>
+                      } @else if (PageDossier?.LookupTruncated) {
+                        <span class="mj-badge mj-badge-neutral">Could not confirm</span>
                       } @else if (PageDossier && IsSignedIn) {
                         <span class="mj-badge mj-badge-neutral">Not in {{ PlatformDisplayName }}</span>
                       } @else if (PageDossier) {
@@ -3614,6 +3616,9 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (this.PageDossier && (this.PageDossier.AmbiguousMatchCount ?? 0) > 1) {
       return `Multiple matching records (${this.PageDossier.AmbiguousMatchCount}) · Verify in workspace`;
     }
+    if (this.PageDossier?.LookupTruncated) {
+      return 'Could not confirm match · Search in workspace';
+    }
     if (this.PageDossier) {
       return this.IsSignedIn ? 'Live page detected · Ready to link' : 'Page detected · Sign in to sync';
     }
@@ -3639,6 +3644,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return {
         Label: 'Record Status',
         Value: 'Multiple matches',
+        Sub: 'Verify in workspace',
+      };
+    }
+    if (this.PageDossier?.LookupTruncated) {
+      return {
+        Label: 'Record Status',
+        Value: 'Could not confirm',
         Sub: 'Verify in workspace',
       };
     }
@@ -3715,13 +3727,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   /**
    * True only when the current page dossier is definitively unmatched (no existing match,
-   * no lookup failure, and no ambiguous multi-record collision), making record creation safe.
+   * no lookup failure, no truncated inconclusive lookup, and no ambiguous multi-record collision),
+   * making record creation safe.
    */
   public get CanCreateFromPage(): boolean {
     return Boolean(
       this.PageDossier &&
       !this.PageDossier.MatchedInMJ &&
       !this.PageDossier.LookupError &&
+      !this.PageDossier.LookupTruncated &&
       (this.PageDossier.AmbiguousMatchCount ?? 0) <= 1
     );
   }
@@ -5096,6 +5110,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     const captureWorkspaceEpoch = this.userWorkspaceEpoch;
     const captureProvider = this.GraphQLProvider;
     const captureUser = this.CurrentUser;
+    const captureWorkspaceScopeKey = this.buildWorkspaceScopeKey(
+      captureUser.ID,
+      this.ConnectedServerUrl
+    );
 
     // Track locally queued capture and persist the pending draft durably under the shared lock
     // BEFORE starting the 10-second undo timer so closing the Side Panel mid-window never loses it.
@@ -5103,6 +5121,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.locallyUndoneCaptureIds.delete(draft.CaptureID);
     void this.enqueueDurablePendingInboxCapture(
       captureUser.ID,
+      captureWorkspaceScopeKey,
       draft,
       captureSignOutEpoch,
       captureWorkspaceEpoch
@@ -5115,7 +5134,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         }
         this.locallyUndoneCaptureIds.add(undoneDraft.CaptureID);
         this.dedupeRetryAttemptsByCaptureId.delete(undoneDraft.CaptureID);
-        void this.removeDurablePendingInboxCapture(undoneDraft.CaptureID, captureUser.ID, 'undone');
+        void this.removeDurablePendingInboxCapture(
+          undoneDraft.CaptureID,
+          captureUser.ID,
+          captureWorkspaceScopeKey,
+          'undone'
+        );
         this.CapturedInboxItems = this.CapturedInboxItems.filter(
           (existing) => existing.CaptureID !== undoneDraft.CaptureID
         );
@@ -5135,6 +5159,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           finalizedDraft,
           captureProvider,
           captureUser,
+          captureWorkspaceScopeKey,
           captureSignOutEpoch,
           captureWorkspaceEpoch,
           { LocallyQueued: true }
@@ -5170,12 +5195,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   private enqueueDurablePendingInboxCapture(
     userId: string,
+    workspaceScopeKey: string,
     draft: InboxCaptureDraft,
     expectedSignOutEpoch: number,
     expectedWorkspaceEpoch: number
   ): Promise<void> {
     const area = this.getPendingInboxStorageArea();
-    if (!area?.get || !area?.set) {
+    if (!area?.get || !area?.set || !workspaceScopeKey) {
       return Promise.resolve();
     }
     const enqueuePromise = withPendingInboxCaptureLock(async () => {
@@ -5187,15 +5213,24 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return;
       }
       const { Pending: existing, Resolved: resolved } = await this.readPendingInboxStateFromArea(area);
-      if (resolved.some((r) => r.CaptureID === draft.CaptureID && UUIDsEqual(r.UserID, userId))) {
+      if (
+        resolved.some(
+          (r) =>
+            r.CaptureID === draft.CaptureID &&
+            UUIDsEqual(r.UserID, userId) &&
+            r.WorkspaceScopeKey === workspaceScopeKey
+        )
+      ) {
         return;
       }
-      const deduped = existing.filter((e) => e.Draft.CaptureID !== draft.CaptureID);
+      const deduped = existing.filter(
+        (e) => !(e.Draft.CaptureID === draft.CaptureID && e.WorkspaceScopeKey === workspaceScopeKey)
+      );
       const sanitizedDraft: InboxCaptureDraft = {
         ...draft,
         SourceUrl: this.sanitizeInboxCaptureUrlForPrivacy(draft.SourceUrl),
       };
-      deduped.push({ UserID: userId, Draft: sanitizedDraft });
+      deduped.push({ UserID: userId, WorkspaceScopeKey: workspaceScopeKey, Draft: sanitizedDraft });
       await this.writePendingInboxStateToArea(area, deduped);
     })
       .catch(() => {
@@ -5219,26 +5254,37 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   private removeDurablePendingInboxCapture(
     captureId: string,
-    userId?: string | null,
+    userId: string | null | undefined,
+    workspaceScopeKey: string,
     resolution?: 'undone' | 'committed' | 'failed'
   ): Promise<void> {
     const area = this.getPendingInboxStorageArea();
-    if (!area?.get || !area?.set) {
+    if (!area?.get || !area?.set || !workspaceScopeKey) {
       return Promise.resolve();
     }
     return withPendingInboxCaptureLock(async () => {
       const { Pending: existing, Resolved: resolved } = await this.readPendingInboxStateFromArea(area);
-      const removedEntry = existing.find((e) => e.Draft.CaptureID === captureId);
-      const remaining = existing.filter((e) => e.Draft.CaptureID !== captureId);
+      const matchesEntry = (entry: PersistedPendingInboxCapture): boolean =>
+        entry.Draft.CaptureID === captureId &&
+        entry.WorkspaceScopeKey === workspaceScopeKey &&
+        (!userId || UUIDsEqual(entry.UserID, userId));
+      const removedEntry = existing.find(matchesEntry);
+      const remaining = existing.filter((entry) => !matchesEntry(entry));
       const resolvedUserId = userId ?? removedEntry?.UserID ?? null;
       let nextResolved: PersistedInboxCaptureResolution[] | undefined;
       if (resolution && resolvedUserId) {
         const dedupedResolved = resolved.filter(
-          (r) => !(r.CaptureID === captureId && UUIDsEqual(r.UserID, resolvedUserId))
+          (r) =>
+            !(
+              r.CaptureID === captureId &&
+              UUIDsEqual(r.UserID, resolvedUserId) &&
+              r.WorkspaceScopeKey === workspaceScopeKey
+            )
         );
         dedupedResolved.push({
           CaptureID: captureId,
           UserID: resolvedUserId,
+          WorkspaceScopeKey: workspaceScopeKey,
           Resolution: resolution,
           ResolvedAtIso: new Date().toISOString(),
         });
@@ -5252,8 +5298,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     });
   }
 
-  private clearDurablePendingInboxCapturesForUser(userId: string | null | undefined): Promise<void> {
-    if (!userId) {
+  private clearDurablePendingInboxCapturesForScope(
+    userId: string | null | undefined,
+    workspaceScopeKey: string | null | undefined
+  ): Promise<void> {
+    if (!userId || !workspaceScopeKey) {
       return Promise.resolve();
     }
     const area = this.getPendingInboxStorageArea();
@@ -5262,19 +5311,29 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
     return withPendingInboxCaptureLock(async () => {
       const { Pending: existing, Resolved: resolved } = await this.readPendingInboxStateFromArea(area);
-      const removed = existing.filter((e) => UUIDsEqual(e.UserID, userId));
-      const remaining = existing.filter((e) => !UUIDsEqual(e.UserID, userId));
+      const matchesScope = (entry: PersistedPendingInboxCapture): boolean =>
+        UUIDsEqual(entry.UserID, userId) && entry.WorkspaceScopeKey === workspaceScopeKey;
+      const removed = existing.filter(matchesScope);
+      const remaining = existing.filter((entry) => !matchesScope(entry));
       if (removed.length === 0) {
         return;
       }
       const nowIso = new Date().toISOString();
       const removedIds = new Set(removed.map((e) => e.Draft.CaptureID));
       const nextResolved: PersistedInboxCaptureResolution[] = [
-        ...resolved.filter((r) => !(removedIds.has(r.CaptureID) && UUIDsEqual(r.UserID, userId))),
+        ...resolved.filter(
+          (r) =>
+            !(
+              removedIds.has(r.CaptureID) &&
+              UUIDsEqual(r.UserID, userId) &&
+              r.WorkspaceScopeKey === workspaceScopeKey
+            )
+        ),
         ...removed.map(
           (entry): PersistedInboxCaptureResolution => ({
             CaptureID: entry.Draft.CaptureID,
             UserID: entry.UserID,
+            WorkspaceScopeKey: entry.WorkspaceScopeKey,
             Resolution: 'undone',
             ResolvedAtIso: nowIso,
           })
@@ -5300,7 +5359,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         const pending = Array.isArray(items?.mj_ext_pending_inbox_captures)
           ? items.mj_ext_pending_inbox_captures.filter(
               (entry): entry is PersistedPendingInboxCapture =>
-                Boolean(entry && typeof entry.UserID === 'string' && entry.Draft?.CaptureID)
+                Boolean(
+                  entry &&
+                    typeof entry.UserID === 'string' &&
+                    typeof entry.WorkspaceScopeKey === 'string' &&
+                    entry.WorkspaceScopeKey.length > 0 &&
+                    entry.Draft?.CaptureID
+                )
             )
           : [];
         const resolved = Array.isArray(items?.mj_ext_resolved_inbox_captures)
@@ -5310,6 +5375,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
                   entry &&
                     typeof entry.CaptureID === 'string' &&
                     typeof entry.UserID === 'string' &&
+                    typeof entry.WorkspaceScopeKey === 'string' &&
+                    entry.WorkspaceScopeKey.length > 0 &&
                     (entry.Resolution === 'undone' ||
                       entry.Resolution === 'committed' ||
                       entry.Resolution === 'failed') &&
@@ -5377,7 +5444,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   private async tryClaimDurablePendingInboxCapture(
     captureId: string,
-    userId: string
+    userId: string,
+    workspaceScopeKey: string
   ): Promise<PendingInboxClaimResult> {
     const area = this.getPendingInboxStorageArea();
     if (!area?.get || !area?.set) {
@@ -5386,13 +5454,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return withPendingInboxCaptureLock(async (): Promise<PendingInboxClaimResult> => {
       const { Pending: entries, Resolved: resolved } = await this.readPendingInboxStateFromArea(area);
       const tombstone = resolved.find(
-        (r) => r.CaptureID === captureId && UUIDsEqual(r.UserID, userId)
+        (r) =>
+          r.CaptureID === captureId &&
+          UUIDsEqual(r.UserID, userId) &&
+          r.WorkspaceScopeKey === workspaceScopeKey
       );
       if (tombstone) {
         return { Status: 'resolved', Resolution: tombstone.Resolution };
       }
       const targetIndex = entries.findIndex(
-        (e) => e.Draft.CaptureID === captureId && UUIDsEqual(e.UserID, userId)
+        (e) =>
+          e.Draft.CaptureID === captureId &&
+          UUIDsEqual(e.UserID, userId) &&
+          e.WorkspaceScopeKey === workspaceScopeKey
       );
       if (targetIndex < 0) {
         return { Status: 'not-found' };
@@ -5423,16 +5497,23 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     });
   }
 
-  private async releaseDurablePendingInboxClaim(captureId: string): Promise<void> {
+  private async releaseDurablePendingInboxClaim(
+    captureId: string,
+    workspaceScopeKey: string
+  ): Promise<void> {
     const area = this.getPendingInboxStorageArea();
-    if (!area?.get || !area?.set) {
+    if (!area?.get || !area?.set || !workspaceScopeKey) {
       return;
     }
     await withPendingInboxCaptureLock(async () => {
       const { Pending: entries } = await this.readPendingInboxStateFromArea(area);
       let changed = false;
       const updated = entries.map((entry) => {
-        if (entry.Draft.CaptureID === captureId && entry.ClaimedByInstanceId === this.panelInstanceId) {
+        if (
+          entry.Draft.CaptureID === captureId &&
+          entry.WorkspaceScopeKey === workspaceScopeKey &&
+          entry.ClaimedByInstanceId === this.panelInstanceId
+        ) {
           changed = true;
           const { ClaimedByInstanceId: _c, ClaimedAtIso: _t, ...rest } = entry;
           return rest;
@@ -5464,6 +5545,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     draft: InboxCaptureDraft,
     provider: GraphQLDataProvider,
     user: UserInfo,
+    workspaceScopeKey: string,
     expectedSignOutEpoch: number,
     expectedWorkspaceEpoch: number,
     delayMs: number,
@@ -5481,7 +5563,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       if (
         expectedSignOutEpoch !== this.signOutEpoch ||
         expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
-        this.activeUndoCaptureHandle?.Draft.CaptureID === captureId
+        this.activeUndoCaptureHandle?.Draft.CaptureID === captureId ||
+        this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
       ) {
         return;
       }
@@ -5489,6 +5572,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         draft,
         provider,
         user,
+        workspaceScopeKey,
         expectedSignOutEpoch,
         expectedWorkspaceEpoch,
         {
@@ -5608,6 +5692,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     draft: InboxCaptureDraft,
     provider: GraphQLDataProvider,
     user: UserInfo,
+    workspaceScopeKey: string,
     expectedSignOutEpoch: number,
     expectedWorkspaceEpoch: number,
     options?: {
@@ -5617,7 +5702,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   ): Promise<boolean> {
     if (
       expectedSignOutEpoch !== this.signOutEpoch ||
-      expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+      expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
+      this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
     ) {
       return false;
     }
@@ -5635,18 +5721,24 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     if (
       expectedSignOutEpoch !== this.signOutEpoch ||
       expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
-      this.locallyUndoneCaptureIds.has(draft.CaptureID)
+      this.locallyUndoneCaptureIds.has(draft.CaptureID) ||
+      this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
     ) {
       return false;
     }
 
-    const claimResult = await this.tryClaimDurablePendingInboxCapture(draft.CaptureID, user.ID);
+    const claimResult = await this.tryClaimDurablePendingInboxCapture(
+      draft.CaptureID,
+      user.ID,
+      workspaceScopeKey
+    );
     if (
       expectedSignOutEpoch !== this.signOutEpoch ||
-      expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+      expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
+      this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
     ) {
       if (claimResult.Status === 'claimed') {
-        await this.releaseDurablePendingInboxClaim(draft.CaptureID);
+        await this.releaseDurablePendingInboxClaim(draft.CaptureID, workspaceScopeKey);
       }
       return false;
     }
@@ -5680,6 +5772,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         draft,
         provider,
         user,
+        workspaceScopeKey,
         expectedSignOutEpoch,
         expectedWorkspaceEpoch,
         retryDelayMs,
@@ -5712,10 +5805,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       if (
         expectedSignOutEpoch !== this.signOutEpoch ||
         expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
-        this.locallyUndoneCaptureIds.has(draft.CaptureID)
+        this.locallyUndoneCaptureIds.has(draft.CaptureID) ||
+        this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
       ) {
         if (claimResult.Status === 'claimed') {
-          await this.releaseDurablePendingInboxClaim(draft.CaptureID);
+          await this.releaseDurablePendingInboxClaim(draft.CaptureID, workspaceScopeKey);
         }
         return false;
       }
@@ -5724,12 +5818,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         // keep the draft queued so neither panel loses it or duplicates an earlier save,
         // display 'Will retry', and schedule another attempt with ForceServerDedupeCheck.
         if (claimResult.Status === 'claimed') {
-          await this.releaseDurablePendingInboxClaim(draft.CaptureID);
+          await this.releaseDurablePendingInboxClaim(draft.CaptureID, workspaceScopeKey);
         }
         if (
           expectedSignOutEpoch !== this.signOutEpoch ||
           expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
-          this.locallyUndoneCaptureIds.has(draft.CaptureID)
+          this.locallyUndoneCaptureIds.has(draft.CaptureID) ||
+          this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
         ) {
           return false;
         }
@@ -5739,6 +5834,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           draft,
           provider,
           user,
+          workspaceScopeKey,
           expectedSignOutEpoch,
           expectedWorkspaceEpoch,
           retryDelayMs,
@@ -5750,7 +5846,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       this.dedupeRetryAttemptsByCaptureId.delete(draft.CaptureID);
       if (dedupe.ExistingRecordID !== null) {
         this.locallyQueuedCaptureIds.delete(draft.CaptureID);
-        await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'committed');
+        await this.removeDurablePendingInboxCapture(
+          draft.CaptureID,
+          user.ID,
+          workspaceScopeKey,
+          'committed'
+        );
         this.updateInboxCaptureItemStatus(draft.CaptureID, 'saved', 'Saved', dedupe.ExistingRecordID);
         this.cdr.markForCheck();
         return true;
@@ -5761,11 +5862,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       draft,
       provider,
       user,
+      workspaceScopeKey,
       expectedSignOutEpoch,
       expectedWorkspaceEpoch
     );
     if (!saved && claimResult.Status === 'claimed') {
-      await this.releaseDurablePendingInboxClaim(draft.CaptureID);
+      await this.releaseDurablePendingInboxClaim(draft.CaptureID, workspaceScopeKey);
     }
     return saved;
   }
@@ -5843,12 +5945,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     draft: InboxCaptureDraft,
     provider: GraphQLDataProvider,
     user: UserInfo,
+    workspaceScopeKey: string,
     expectedSignOutEpoch: number,
     expectedWorkspaceEpoch: number = this.userWorkspaceEpoch
   ): Promise<boolean> {
     if (
       expectedSignOutEpoch !== this.signOutEpoch ||
-      expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+      expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
+      this.buildWorkspaceScopeKey(user.ID, this.ConnectedServerUrl) !== workspaceScopeKey
     ) {
       return false;
     }
@@ -5861,7 +5965,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           typeof activeInboxProvider.PersistSharedCapture !== 'function'
         ) {
           this.locallyQueuedCaptureIds.delete(draft.CaptureID);
-          await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'failed');
+          await this.removeDurablePendingInboxCapture(
+            draft.CaptureID,
+            user.ID,
+            workspaceScopeKey,
+            'failed'
+          );
           this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
           this.showToast('Inbox save failed: Team sharing is not configured on this workspace.');
           this.cdr.markForCheck();
@@ -5879,6 +5988,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         await this.removeDurablePendingInboxCapture(
           draft.CaptureID,
           user.ID,
+          workspaceScopeKey,
           sharedRes.Success ? 'committed' : 'failed'
         );
         if (
@@ -5941,6 +6051,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       await this.removeDurablePendingInboxCapture(
         draft.CaptureID,
         user.ID,
+        workspaceScopeKey,
         saved ? 'committed' : 'failed'
       );
       if (
@@ -5964,7 +6075,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return true;
     } catch (err) {
       this.locallyQueuedCaptureIds.delete(draft.CaptureID);
-      await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'failed');
+      await this.removeDurablePendingInboxCapture(
+        draft.CaptureID,
+        user.ID,
+        workspaceScopeKey,
+        'failed'
+      );
       if (
         expectedSignOutEpoch === this.signOutEpoch &&
         expectedWorkspaceEpoch === this.userWorkspaceEpoch
@@ -6284,10 +6400,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     // Recover and commit any pending durable Inbox captures left over from a prior panel close
-    // once their 10-second undo window expires (strictly scoped to the currently signed-in user).
+    // once their 10-second undo window expires (strictly scoped to the currently signed-in user AND server).
     await this.recoverDurablePendingInboxCaptures(
       provider,
       user,
+      nextScopeKey,
       persistedCaptureIds,
       expectedHydrationSeq,
       expectedWorkspaceEpoch
@@ -6297,6 +6414,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private async recoverDurablePendingInboxCaptures(
     provider: GraphQLDataProvider,
     user: UserInfo,
+    workspaceScopeKey: string,
     alreadyPersistedCaptureIds: ReadonlySet<string>,
     expectedHydrationSeq: number,
     expectedWorkspaceEpoch: number
@@ -6310,8 +6428,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
     const startSignOutEpoch = this.signOutEpoch;
-    const userEntries = pendingEntries.filter((e) => UUIDsEqual(e.UserID, user.ID));
-    for (const entry of userEntries) {
+    const scopedEntries = pendingEntries.filter(
+      (e) => UUIDsEqual(e.UserID, user.ID) && e.WorkspaceScopeKey === workspaceScopeKey
+    );
+    for (const entry of scopedEntries) {
       if (
         expectedHydrationSeq !== this.sessionHydrationSeq ||
         expectedWorkspaceEpoch !== this.userWorkspaceEpoch
@@ -6320,7 +6440,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       }
       const draft = entry.Draft;
       if (alreadyPersistedCaptureIds.has(draft.CaptureID)) {
-        await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'committed');
+        await this.removeDurablePendingInboxCapture(
+          draft.CaptureID,
+          user.ID,
+          workspaceScopeKey,
+          'committed'
+        );
         continue;
       }
       // F-3: Never prematurely commit a capture currently owned by this panel's live undo handle
@@ -6339,6 +6464,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           draft,
           provider,
           user,
+          workspaceScopeKey,
           startSignOutEpoch,
           expectedWorkspaceEpoch,
           remainingMs
@@ -6350,6 +6476,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         draft,
         provider,
         user,
+        workspaceScopeKey,
         startSignOutEpoch,
         expectedWorkspaceEpoch
       );
@@ -7563,10 +7690,22 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         void chromeApi.windows.remove(pendingWinId).catch(() => {});
       }
     }
+    const signOutScopeKey =
+      this.lastHydratedWorkspaceScopeKey ??
+      (this.CurrentUser?.ID
+        ? this.buildWorkspaceScopeKey(this.CurrentUser.ID, this.ConnectedServerUrl)
+        : null);
     if (this.activeUndoCaptureHandle) {
       const activeDraftId = this.activeUndoCaptureHandle.Draft.CaptureID;
       this.locallyUndoneCaptureIds.add(activeDraftId);
-      void this.removeDurablePendingInboxCapture(activeDraftId, this.CurrentUser?.ID, 'undone');
+      if (signOutScopeKey) {
+        void this.removeDurablePendingInboxCapture(
+          activeDraftId,
+          this.CurrentUser?.ID,
+          signOutScopeKey,
+          'undone'
+        );
+      }
       this.activeUndoCaptureHandle.Dispose();
       this.activeUndoCaptureHandle = null;
     }
@@ -7574,7 +7713,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.pendingInboxEnqueuePromises.clear();
     this.locallyQueuedCaptureIds.clear();
     this.locallyUndoneCaptureIds.clear();
-    void this.clearDurablePendingInboxCapturesForUser(this.CurrentUser?.ID);
+    void this.clearDurablePendingInboxCapturesForScope(this.CurrentUser?.ID, signOutScopeKey);
     this.lastHydratedWorkspaceScopeKey = null;
     this.lastSessionIdentityHint = null;
     this.userWorkspaceEpoch += 1;
@@ -8912,6 +9051,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         MatchedRecordID: null,
         MatchedEntityName: null,
         LookupError: err instanceof Error ? err.message : String(err),
+        LookupTruncated: false,
         Facets: [],
       };
     }
@@ -13644,6 +13784,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         MatchedRecordID: null,
         MatchedEntityName: null,
         LookupError: null,
+        LookupTruncated: false,
         Facets: [],
       };
     }
@@ -13747,6 +13888,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         dossier.MatchedRecordID = null;
         dossier.MatchedEntityName = null;
         dossier.LookupError = err instanceof Error ? err.message : String(err);
+        dossier.LookupTruncated = false;
         dossier.Facets = [];
         return dossier;
       }
@@ -13767,6 +13909,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         dossier.MatchConfidence = primary.Anchor.MatchConfidence ?? 'identity';
         dossier.AmbiguousMatchCount = 0;
         dossier.LookupError = null;
+        dossier.LookupTruncated = false;
         dossier.RuleName = primary.Anchor.RuleName;
         dossier.EntityType = primary.Anchor.EntityName;
         if (primary.Anchor.RecordDisplayName) {
@@ -13820,6 +13963,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         dossier.MatchConfidence = undefined;
         dossier.AmbiguousMatchCount = 0;
         dossier.LookupError = braided.LookupErrors[0].ErrorMessage;
+        dossier.LookupTruncated = false;
       } else if (braided.AmbiguousCandidates && braided.AmbiguousCandidates.length > 0) {
         dossier.MatchedInMJ = false;
         dossier.MatchedRecordID = null;
@@ -13827,10 +13971,20 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         dossier.MatchConfidence = undefined;
         dossier.AmbiguousMatchCount = braided.AmbiguousCandidates[0].CandidateCount;
         dossier.LookupError = null;
+        dossier.LookupTruncated = false;
+      } else if (braided.TruncatedLookups && braided.TruncatedLookups.length > 0) {
+        dossier.MatchedInMJ = false;
+        dossier.MatchedRecordID = null;
+        dossier.MatchedEntityName = null;
+        dossier.MatchConfidence = undefined;
+        dossier.AmbiguousMatchCount = 0;
+        dossier.LookupError = null;
+        dossier.LookupTruncated = true;
       } else {
         dossier.MatchConfidence = undefined;
         dossier.AmbiguousMatchCount = 0;
         dossier.LookupError = null;
+        dossier.LookupTruncated = false;
       }
       return dossier;
     }
@@ -13873,6 +14027,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       dossier.MatchedRecordID = null;
       dossier.MatchedEntityName = null;
       dossier.LookupError = null;
+      dossier.LookupTruncated = false;
       return dossier;
     }
 
@@ -13895,6 +14050,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       dossier.LookupError = IsEntityNotFoundInMetadataError(anchorRes.ErrorMessage)
         ? null
         : anchorRes.ErrorMessage || `Entity lookup failed for "${anchorEntity}".`;
+      dossier.LookupTruncated = false;
     } else if (anchorRes?.Success && anchorRes.Results.length > 0) {
       const matched = anchorRes.Results[0];
       const matchedId = String(matched['ID'] ?? '');
@@ -13902,6 +14058,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       dossier.MatchedRecordID = matchedId || null;
       dossier.MatchedEntityName = anchorEntity;
       dossier.LookupError = null;
+      dossier.LookupTruncated = false;
       const recordName = matched['DisplayName'] || matched['Name'] || matched['FullName'];
       if (recordName) {
         dossier.DisplayName = String(recordName);
@@ -13921,6 +14078,11 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           dossier.Facets = dynamicGroups;
         }
       }
+    } else {
+      dossier.LookupError = null;
+      dossier.LookupTruncated = Boolean(
+        anchorRes?.Success && anchorRes.TotalRowCount > anchorRes.Results.length
+      );
     }
 
     return dossier;

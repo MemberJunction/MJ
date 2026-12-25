@@ -89,6 +89,8 @@ export interface LivePageContextDossier {
   AmbiguousMatchCount?: number;
   /** Non-null when Stage 1 entity lookup failed (`Success === false`), distinct from unmatched. */
   LookupError?: string | null;
+  /** True when a Stage 1 or fallback lookup was truncated without an exact match, making non-existence inconclusive. */
+  LookupTruncated?: boolean;
   Fields: Record<string, string>;
   FieldEntries: Array<{ Key: string; Value: string }>;
   Facets: LiveBraidedFacetGroup[];

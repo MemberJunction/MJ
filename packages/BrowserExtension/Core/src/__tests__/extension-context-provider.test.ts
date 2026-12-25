@@ -619,7 +619,7 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         };
 
         const SQL_KEYWORDS = new Set([
-            'AND', 'OR', 'NOT', 'IN', 'LIKE', 'IS', 'NULL', 'ESCAPE', 'ASC', 'DESC', 'TRUE', 'FALSE',
+            'AND', 'OR', 'NOT', 'IN', 'LIKE', 'IS', 'NULL', 'ESCAPE', 'ASC', 'DESC', 'TRUE', 'FALSE', 'LOWER',
         ]);
 
         const extractSqlColumns = (sqlFragment: string): string[] => {
@@ -3604,18 +3604,23 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         ) => {
             const typeMatch = extraFilter.match(/ContactType\s*=\s*'([^']+)'/i);
             const requiredType = typeMatch?.[1] ?? '';
-            const likePatterns: string[] = [];
-            const likeRegex = /Value\s+LIKE\s+'((?:[^']|'')*)'(?:\s+ESCAPE\s+'\\')?/gi;
+            const likePatterns: Array<{ lowered: boolean; pattern: string }> = [];
+            const likeRegex = /(LOWER\(\s*Value\s*\)|Value)\s+LIKE\s+'((?:[^']|'')*)'(?:\s+ESCAPE\s+'\\')?/gi;
             let m: RegExpExecArray | null = likeRegex.exec(extraFilter);
             while (m !== null) {
-                likePatterns.push(m[1].replace(/''/g, "'"));
+                likePatterns.push({
+                    lowered: m[1].toUpperCase().startsWith('LOWER'),
+                    pattern: m[2].replace(/''/g, "'"),
+                });
                 m = likeRegex.exec(extraFilter);
             }
             return rows.filter((row) => {
                 if (requiredType && row.ContactType.toLowerCase() !== requiredType.toLowerCase()) {
                     return false;
                 }
-                return likePatterns.some((pat) => matchesSqlLike(row.Value, pat));
+                return likePatterns.some(({ lowered, pattern }) =>
+                    matchesSqlLike(lowered ? row.Value.toLowerCase() : row.Value, pattern)
+                );
             });
         };
 
@@ -3754,6 +3759,14 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(truncatedRes.AmbiguousCandidates).toEqual([]);
         expect(truncatedRes.LookupErrors).toEqual([]);
         expect(truncatedRes.UnmatchedCandidates).toEqual([]);
+        expect(truncatedRes.TruncatedLookups).toEqual([
+            {
+                RuleName: 'LinkedIn Person Profile -> MJ_BizApps_Common: People',
+                EntityName: 'MJ_BizApps_Common: Contact Methods',
+                ReturnedCount: 25,
+                TotalRowCount: 41,
+            },
+        ]);
 
         // 3. Fallback truncation safety net: CompanyWebsiteOrgProvider fallback query returning
         //    TotalRowCount > Results.length with 0 exact domain matches also suppresses UnmatchedCandidate.
@@ -3791,5 +3804,176 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
         expect(truncatedOrgRes.Matches).toEqual([]);
         expect(truncatedOrgRes.LookupErrors).toEqual([]);
         expect(truncatedOrgRes.UnmatchedCandidates).toEqual([]);
+        expect(truncatedOrgRes.TruncatedLookups).toEqual([
+            {
+                RuleName: 'Company Website -> MJ_BizApps_Common: Organizations',
+                EntityName: 'MJ_BizApps_Common: Organizations',
+                ReturnedCount: 5,
+                TotalRowCount: 12,
+            },
+        ]);
+    });
+
+    it('Cycle 4 F-1: matches non-ASCII LinkedIn handles under case-sensitive PostgreSQL LIKE for both percent-encoded and decoded CRM values and page URLs', async () => {
+        const engine = BrowserContextEngine.Instance;
+
+        // Strict CASE-SENSITIVE SQL LIKE evaluator (PostgreSQL semantics — NO 'i' flag!)
+        const matchesCaseSensitiveSqlLike = (value: string, pattern: string): boolean => {
+            let regexSrc = '^';
+            for (let i = 0; i < pattern.length; i++) {
+                const ch = pattern[i];
+                if (ch === '\\' && i + 1 < pattern.length) {
+                    const next = pattern[++i];
+                    regexSrc += next.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                } else if (ch === '%') {
+                    regexSrc += '.*';
+                } else if (ch === '_') {
+                    regexSrc += '.';
+                } else {
+                    regexSrc += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                }
+            }
+            regexSrc += '$';
+            return new RegExp(regexSrc).test(value);
+        };
+
+        const evaluatePostgresContactMethodsFilter = (
+            rows: Array<{
+                ID: string;
+                PersonID: string;
+                Person: string;
+                ContactType: string;
+                Value: string;
+            }>,
+            extraFilter: string
+        ) => {
+            const typeMatch = extraFilter.match(/ContactType\s*=\s*'([^']+)'/);
+            const requiredType = typeMatch?.[1] ?? '';
+            const clauses: Array<{ lowered: boolean; pattern: string }> = [];
+            const likeRegex = /(LOWER\(\s*Value\s*\)|Value)\s+LIKE\s+'((?:[^']|'')*)'(?:\s+ESCAPE\s+'\\')?/g;
+            let m: RegExpExecArray | null = likeRegex.exec(extraFilter);
+            while (m !== null) {
+                clauses.push({
+                    lowered: m[1].startsWith('LOWER'),
+                    pattern: m[2].replace(/''/g, "'"),
+                });
+                m = likeRegex.exec(extraFilter);
+            }
+            expect(clauses.length).toBeGreaterThanOrEqual(8);
+            return rows.filter((row) => {
+                if (requiredType && row.ContactType !== requiredType) {
+                    return false;
+                }
+                return clauses.some(({ lowered, pattern }) =>
+                    matchesCaseSensitiveSqlLike(lowered ? row.Value.toLowerCase() : row.Value, pattern)
+                );
+            });
+        };
+
+        const pageUrls = [
+            { label: 'percent-encoded Chrome page URL', url: 'https://www.linkedin.com/in/jos%C3%A9-garc%C3%ADa' },
+            { label: 'decoded Unicode page URL', url: 'https://www.linkedin.com/in/josé-garcía' },
+        ];
+
+        const storedVariants = [
+            { label: 'percent-encoded uppercase hex', value: 'https://www.linkedin.com/in/jos%C3%A9-garc%C3%ADa' },
+            { label: 'percent-encoded lowercase hex', value: 'https://www.linkedin.com/in/jos%c3%a9-garc%c3%ada' },
+            { label: 'percent-encoded mixed-case + trailing slash', value: 'https://www.linkedin.com/IN/Jos%C3%A9-Garc%C3%ADa/' },
+            { label: 'percent-encoded + hash fragment', value: 'https://www.linkedin.com/in/jos%C3%A9-garc%C3%ADa#experience' },
+            { label: 'decoded lowercase', value: 'https://www.linkedin.com/in/josé-garcía' },
+            { label: 'decoded mixed-case + query', value: 'https://www.linkedin.com/in/José-García?trk=public_profile' },
+        ];
+
+        for (const page of pageUrls) {
+            for (const stored of storedVariants) {
+                const candidateRows = [
+                    // Decoy 1: prefix collision with extra suffix
+                    {
+                        ID: 'cm-decoy-prefix',
+                        PersonID: 'person-decoy-prefix',
+                        Person: 'José García Jr.',
+                        ContactType: 'LinkedIn',
+                        Value: 'https://www.linkedin.com/in/jos%C3%A9-garc%C3%ADa-jr',
+                    },
+                    // Decoy 2: would falsely match if % in jos%c3%a9 were NOT escaped as \%
+                    {
+                        ID: 'cm-decoy-wildcard',
+                        PersonID: 'person-decoy-wildcard',
+                        Person: 'Wildcard Decoy',
+                        ContactType: 'LinkedIn',
+                        Value: 'https://www.linkedin.com/in/josXc3Xa9-garcXc3Xada',
+                    },
+                    // Real target row
+                    {
+                        ID: 'cm-real-jose',
+                        PersonID: 'person-real-jose',
+                        Person: 'José García',
+                        ContactType: 'LinkedIn',
+                        Value: stored.value,
+                    },
+                ];
+
+                let capturedFilter = '';
+                engine.ConfigureFromProviders({
+                    EnabledProviderKeys: ['linkedin-person'],
+                    ViewRunner: {
+                        RunViews: async (params: RunViewParams[]) =>
+                            params.map((p) => {
+                                if (p.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                                    capturedFilter = p.ExtraFilter ?? '';
+                                    const matched = evaluatePostgresContactMethodsFilter(
+                                        candidateRows,
+                                        capturedFilter
+                                    );
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: matched.length,
+                                        Results: matched.slice(0, p.MaxRows ?? matched.length),
+                                    };
+                                }
+                                if (
+                                    p.EntityName === 'MJ_BizApps_Common: People' &&
+                                    p.ExtraFilter?.includes('person-real-jose')
+                                ) {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                ID: 'person-real-jose',
+                                                DisplayName: 'José García',
+                                                Title: 'VP Engineering',
+                                            },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                    },
+                });
+
+                const res = await engine.ResolveBraidedContext(
+                    createPageSnapshot({
+                        Url: page.url,
+                        Hostname: 'www.linkedin.com',
+                        Title: 'José García - VP Engineering | LinkedIn',
+                        OpenGraph: { 'og:title': 'José García - VP Engineering | LinkedIn' },
+                    })
+                );
+
+                // Literal % in percent-encoded signal MUST be escaped for LIKE
+                expect(capturedFilter).toContain('jos\\%c3\\%a9-garc\\%c3\\%ada');
+                expect(capturedFilter).toContain("ESCAPE '\\'");
+                expect(res.LookupErrors, `${page.label} vs ${stored.label}`).toEqual([]);
+                expect(res.AmbiguousCandidates, `${page.label} vs ${stored.label}`).toEqual([]);
+                expect(res.UnmatchedCandidates, `${page.label} vs ${stored.label}`).toEqual([]);
+                expect(res.TruncatedLookups, `${page.label} vs ${stored.label}`).toEqual([]);
+                expect(
+                    res.Matches.map((m) => m.Anchor.RecordID),
+                    `${page.label} vs ${stored.label}`
+                ).toEqual(['person-real-jose']);
+                expect(res.Matches[0].Anchor.MatchConfidence).toBe('identity');
+            }
+        }
     });
 });
