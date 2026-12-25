@@ -442,6 +442,7 @@ import type {
   MJRecordProcessCategoryEntityType,
   MJRecordProcessWatermarkEntityType,
   MJRecordProcessEntityType,
+  MJRedactionModeEntityType,
   MJRemoteOperationCategoryEntityType,
   MJRemoteOperationEntityType,
   MJResourceLinkEntityType,
@@ -20366,6 +20367,20 @@ if this limit is exceeded.
     }
 
     /**
+    * * Field Name: RedactionModeID
+    * * Display Name: Redaction Mode ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+    * * Description: Optional foreign key to MJ: Redaction Modes enabling automatic PII scrubbing across prompts and tool outputs executed by this AI Agent when not overridden on AIPromptParams or AIPrompt. NULL inherits from AIConfiguration.
+    */
+    get RedactionModeID(): string | null {
+        return this.Get('RedactionModeID');
+    }
+    set RedactionModeID(value: string | null) {
+        this.Set('RedactionModeID', value);
+    }
+
+    /**
     * * Field Name: Parent
     * * Display Name: Parent
     * * SQL Data Type: nvarchar(255)
@@ -20480,6 +20495,15 @@ if this limit is exceeded.
     */
     get BaseAgent(): string | null {
         return this.Get('BaseAgent');
+    }
+
+    /**
+    * * Field Name: RedactionMode
+    * * Display Name: Redaction Mode
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RedactionMode(): string | null {
+        return this.Get('RedactionMode');
     }
 
     /**
@@ -21925,6 +21949,20 @@ export class MJAIConfigurationEntity extends BaseEntity<MJAIConfigurationEntityT
     }
 
     /**
+    * * Field Name: DefaultRedactionModeID
+    * * Display Name: Default Redaction Mode ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+    * * Description: Optional organization- or configuration-wide default foreign key to MJ: Redaction Modes applied to AI prompts and agents running under this AIConfiguration when no more specific RedactionModeID is set. NULL disables automatic egress redaction by default.
+    */
+    get DefaultRedactionModeID(): string | null {
+        return this.Get('DefaultRedactionModeID');
+    }
+    set DefaultRedactionModeID(value: string | null) {
+        this.Set('DefaultRedactionModeID', value);
+    }
+
+    /**
     * * Field Name: DefaultPromptForContextCompression
     * * Display Name: Default Prompt For Context Compression
     * * SQL Data Type: nvarchar(255)
@@ -21958,6 +21996,15 @@ export class MJAIConfigurationEntity extends BaseEntity<MJAIConfigurationEntityT
     */
     get Parent(): string | null {
         return this.Get('Parent');
+    }
+
+    /**
+    * * Field Name: DefaultRedactionMode
+    * * Display Name: Default Redaction Mode
+    * * SQL Data Type: nvarchar(100)
+    */
+    get DefaultRedactionMode(): string | null {
+        return this.Get('DefaultRedactionMode');
     }
 
     /**
@@ -32428,6 +32475,20 @@ export class MJAIPromptEntity extends BaseEntity<MJAIPromptEntityType> {
     }
 
     /**
+    * * Field Name: RedactionModeID
+    * * Display Name: Redaction Mode ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+    * * Description: Optional foreign key to MJ: Redaction Modes enabling automatic pre-LLM egress PII scrubbing (and streaming re-hydration when reversible) for executions of this AI Prompt. NULL inherits from AIAgent or AIConfiguration.
+    */
+    get RedactionModeID(): string | null {
+        return this.Get('RedactionModeID');
+    }
+    set RedactionModeID(value: string | null) {
+        this.Set('RedactionModeID', value);
+    }
+
+    /**
     * * Field Name: Template
     * * Display Name: Template Text
     * * SQL Data Type: nvarchar(255)
@@ -32470,6 +32531,15 @@ export class MJAIPromptEntity extends BaseEntity<MJAIPromptEntityType> {
     */
     get ResultSelectorPrompt(): string | null {
         return this.Get('ResultSelectorPrompt');
+    }
+
+    /**
+    * * Field Name: RedactionMode
+    * * Display Name: Redaction Mode
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RedactionMode(): string | null {
+        return this.Get('RedactionMode');
     }
 }
 
@@ -64156,6 +64226,20 @@ export class MJContentSourceEntity extends BaseEntity<MJContentSourceEntityType>
     }
 
     /**
+    * * Field Name: RedactionModeID
+    * * Display Name: Redaction Mode ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+    * * Description: Optional foreign key to MJ: Redaction Modes overriding ContentType.RedactionModeID when ContentPipeline ScrubPIIStage cleanses items ingested from this ContentSource. NULL inherits ContentType.RedactionModeID.
+    */
+    get RedactionModeID(): string | null {
+        return this.Get('RedactionModeID');
+    }
+    set RedactionModeID(value: string | null) {
+        this.Set('RedactionModeID', value);
+    }
+
+    /**
     * * Field Name: ContentType
     * * Display Name: Content Type Name
     * * SQL Data Type: nvarchar(255)
@@ -64234,6 +64318,15 @@ export class MJContentSourceEntity extends BaseEntity<MJContentSourceEntityType>
     */
     get Graph(): string | null {
         return this.Get('Graph');
+    }
+
+    /**
+    * * Field Name: RedactionMode
+    * * Display Name: Redaction Mode
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RedactionMode(): string | null {
+        return this.Get('RedactionMode');
     }
 }
 
@@ -64735,6 +64828,20 @@ export class MJContentTypeEntity extends BaseEntity<MJContentTypeEntityType> {
     }
 
     /**
+    * * Field Name: RedactionModeID
+    * * Display Name: Redaction Mode ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+    * * Description: Optional default foreign key to MJ: Redaction Modes applied by ContentPipeline ScrubPIIStage for content sources of this ContentType unless overridden on ContentSource.RedactionModeID. NULL disables redaction by default.
+    */
+    get RedactionModeID(): string | null {
+        return this.Get('RedactionModeID');
+    }
+    set RedactionModeID(value: string | null) {
+        this.Set('RedactionModeID', value);
+    }
+
+    /**
     * * Field Name: AIModel
     * * Display Name: AI Model Name
     * * SQL Data Type: nvarchar(50)
@@ -64759,6 +64866,15 @@ export class MJContentTypeEntity extends BaseEntity<MJContentTypeEntityType> {
     */
     get VectorIndex(): string | null {
         return this.Get('VectorIndex');
+    }
+
+    /**
+    * * Field Name: RedactionMode
+    * * Display Name: Redaction Mode
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RedactionMode(): string | null {
+        return this.Get('RedactionMode');
     }
 }
 
@@ -128530,6 +128646,20 @@ export class MJRecordProcessEntity extends BaseEntity<MJRecordProcessEntityType>
     }
 
     /**
+    * * Field Name: RedactionModeID
+    * * Display Name: Redaction Mode ID
+    * * SQL Data Type: uniqueidentifier
+    * * Related Entity/Foreign Key: MJ: Redaction Modes (vwRedactionModes.ID)
+    * * Description: Optional foreign key to MJ: Redaction Modes configuring automatic PII scrubbing for this Record Process (including Knowledge Hub Feature Pipelines). NULL leaves PII redaction off unless inherited from downstream AI prompt/agent policy.
+    */
+    get RedactionModeID(): string | null {
+        return this.Get('RedactionModeID');
+    }
+    set RedactionModeID(value: string | null) {
+        this.Set('RedactionModeID', value);
+    }
+
+    /**
     * * Field Name: Category
     * * Display Name: Category Name
     * * SQL Data Type: nvarchar(255)
@@ -128590,6 +128720,192 @@ export class MJRecordProcessEntity extends BaseEntity<MJRecordProcessEntityType>
     */
     get ScopeList(): string | null {
         return this.Get('ScopeList');
+    }
+
+    /**
+    * * Field Name: RedactionMode
+    * * Display Name: Redaction Mode
+    * * SQL Data Type: nvarchar(100)
+    */
+    get RedactionMode(): string | null {
+        return this.Get('RedactionMode');
+    }
+}
+
+
+/**
+ * MJ: Redaction Modes - strongly typed entity sub-class
+ * * Schema: __mj
+ * * Base Table: RedactionMode
+ * * Base View: vwRedactionModes
+ * * @description Platform-wide catalog of PII redaction and transformation modes (for example Redact, Mask, Hash, Replace, Pseudonymize, and customer-defined plugins). Each row binds to a registered BasePIIRedactionMode DriverClass via ClassFactory and is selectable across Feature Pipelines, Record Processes, ContentPipeline, AI Prompts, AI Agents, AI Configurations, Actions, and OpenApps.
+ * * Primary Key: ID
+ * @extends {BaseEntity}
+ * @class
+ * @public
+ */
+@RegisterClass(BaseEntity, 'MJ: Redaction Modes')
+export class MJRedactionModeEntity extends BaseEntity<MJRedactionModeEntityType> {
+    /**
+    * Loads the MJ: Redaction Modes record from the database
+    * @param ID: string - primary key value to load the MJ: Redaction Modes record.
+    * @param EntityRelationshipsToLoad - (optional) the relationships to load
+    * @returns {Promise<boolean>} - true if successful, false otherwise
+    * @public
+    * @async
+    * @memberof MJRedactionModeEntity
+    * @method
+    * @override
+    */
+    public async Load(ID: string, EntityRelationshipsToLoad?: string[]) : Promise<boolean> {
+        const compositeKey: CompositeKey = new CompositeKey();
+        compositeKey.KeyValuePairs.push({ FieldName: 'ID', Value: ID });
+        return await super.InnerLoad(compositeKey, EntityRelationshipsToLoad);
+    }
+
+    /**
+    * * Field Name: ID
+    * * Display Name: ID
+    * * SQL Data Type: uniqueidentifier
+    * * Default Value: newsequentialid()
+    * * Description: Unique identifier for this redaction mode.
+    */
+    get ID(): string {
+        return this.Get('ID');
+    }
+    set ID(value: string) {
+        this.Set('ID', value);
+    }
+
+    /**
+    * * Field Name: Name
+    * * Display Name: Name
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Unique human-readable name of the redaction mode (for example Redact, Mask, Hash, Replace, or Pseudonymize).
+    */
+    get Name(): string {
+        return this.Get('Name');
+    }
+    set Name(value: string) {
+        this.Set('Name', value);
+    }
+
+    /**
+    * * Field Name: Description
+    * * Display Name: Description
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Human-readable explanation of what this redaction mode produces and when administrators or pipeline authors should choose it.
+    */
+    get Description(): string | null {
+        return this.Get('Description');
+    }
+    set Description(value: string | null) {
+        this.Set('Description', value);
+    }
+
+    /**
+    * * Field Name: DriverClass
+    * * Display Name: Driver Class
+    * * SQL Data Type: nvarchar(255)
+    * * Description: Registered ClassFactory key of the BasePIIRedactionMode subclass implementing this mode (resolved via @RegisterClass(BasePIIRedactionMode, DriverClass)).
+    */
+    get DriverClass(): string {
+        return this.Get('DriverClass');
+    }
+    set DriverClass(value: string) {
+        this.Set('DriverClass', value);
+    }
+
+    /**
+    * * Field Name: IsReversible
+    * * Display Name: Is Reversible
+    * * SQL Data Type: bit
+    * * Default Value: 0
+    * * Description: True when this redaction mode stores reversible placeholders in a PIIVault (such as Pseudonymize); false for irreversible transformations (such as Redact, Mask, Hash, Replace).
+    */
+    get IsReversible(): boolean {
+        return this.Get('IsReversible');
+    }
+    set IsReversible(value: boolean) {
+        this.Set('IsReversible', value);
+    }
+
+    /**
+    * * Field Name: DefaultConfig
+    * * Display Name: Default Config
+    * * SQL Data Type: nvarchar(MAX)
+    * * Description: Optional JSON object holding default operator parameters passed to the mode driver (for example mask trailing visible character count, hash length, or replacement template).
+    */
+    get DefaultConfig(): string | null {
+        return this.Get('DefaultConfig');
+    }
+    set DefaultConfig(value: string | null) {
+        this.Set('DefaultConfig', value);
+    }
+
+    /**
+    * * Field Name: IconClass
+    * * Display Name: Icon Class
+    * * SQL Data Type: nvarchar(100)
+    * * Description: Optional Font Awesome icon class used when displaying this redaction mode in Explorer pickers and badges.
+    */
+    get IconClass(): string | null {
+        return this.Get('IconClass');
+    }
+    set IconClass(value: string | null) {
+        this.Set('IconClass', value);
+    }
+
+    /**
+    * * Field Name: DisplayOrder
+    * * Display Name: Display Order
+    * * SQL Data Type: int
+    * * Default Value: 100
+    * * Description: Sort order used when listing active redaction modes in configuration pickers. Lower values appear first.
+    */
+    get DisplayOrder(): number {
+        return this.Get('DisplayOrder');
+    }
+    set DisplayOrder(value: number) {
+        this.Set('DisplayOrder', value);
+    }
+
+    /**
+    * * Field Name: Status
+    * * Display Name: Status
+    * * SQL Data Type: nvarchar(20)
+    * * Default Value: Active
+    * * Value List Type: List
+    * * Possible Values 
+    *   * Active
+    *   * Disabled
+    * * Description: Lifecycle status of this redaction mode. Only Active modes are offered in configuration pickers.
+    */
+    get Status(): 'Active' | 'Disabled' {
+        return this.Get('Status');
+    }
+    set Status(value: 'Active' | 'Disabled') {
+        this.Set('Status', value);
+    }
+
+    /**
+    * * Field Name: __mj_CreatedAt
+    * * Display Name: Created At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_CreatedAt(): Date {
+        return this.Get('__mj_CreatedAt');
+    }
+
+    /**
+    * * Field Name: __mj_UpdatedAt
+    * * Display Name: Updated At
+    * * SQL Data Type: datetimeoffset
+    * * Default Value: getutcdate()
+    */
+    get __mj_UpdatedAt(): Date {
+        return this.Get('__mj_UpdatedAt');
     }
 }
 
