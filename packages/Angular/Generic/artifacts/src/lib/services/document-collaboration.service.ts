@@ -3,18 +3,68 @@ import { BehaviorSubject, Subject, Observable } from 'rxjs';
 import * as Y from 'yjs';
 import * as syncProtocol from 'y-protocols/sync';
 import * as awarenessProtocol from 'y-protocols/awareness';
-import * as encoding from 'lib0/encoding';
-import * as decoding from 'lib0/decoding';
+import {
+  ApplyMinimalTextDiffToYText,
+  BatchUpdateSpreadsheetCellsInYDoc,
+  COLLAB_SECRET_UNCONFIGURED_CODE as CoreCollabSecretUnconfiguredCode,
+  ComputeDocumentLineDiff,
+  ComputeDocumentWordDiff,
+  ComputeDocumentWordStats,
+  DecodeCollaborationBinaryFrame,
+  DeleteSharedSuggestionFromYDoc,
+  DeleteSlideFromYDoc,
+  DeleteSpreadsheetCellInYDoc,
+  EncodeAwarenessUpdateFrame,
+  EncodeControlSaveVersionFrame,
+  EncodeYjsSyncStep1Frame,
+  EncodeYjsUpdateFrame,
+  ExtractAnchoredCommentMentions as CoreExtractAnchoredCommentMentions,
+  ExtractCollaboratorsFromAwareness,
+  ExtractDocumentOutline,
+  FilterDocumentSlashCommands,
+  HydrateYDocFromRoomResetPayload,
+  MAX_RECONNECT_ATTEMPTS as CoreMaxReconnectAttempts,
+  MERGE_CONFLICT_WARNING_MESSAGE as CoreMergeConflictWarningMessage,
+  ParseDocumentSegments as CoreParseDocumentSegments,
+  ParseMergeConflictEvent,
+  PopulateSlideDeckCrdt,
+  PopulateSpreadsheetCrdt,
+  ReadEffectiveContentFromYDoc,
+  ReadSharedSuggestionsFromYDoc,
+  ReorderSlidesInYDoc,
+  SanitizeAwarenessColor as CoreSanitizeAwarenessColor,
+  UpdateDeckMetaInYDoc,
+  UpdateSlideInYDoc,
+  UpdateSpreadsheetCellInYDoc,
+  UpdateWorkbookMetadataInYDoc,
+  UpdateWorksheetStructureInYDoc,
+  WriteSharedSuggestionToYDoc,
+  type CollaborationConnectionStatus as CoreCollaborationConnectionStatus,
+  type CollaborationControlFramePayload,
+  type CollaborationMergeConflictEvent as CoreCollaborationMergeConflictEvent,
+  type CollaborationResetConflictDraft as CoreCollaborationResetConflictDraft,
+  type CollaboratorAgentLocation as CoreCollaboratorAgentLocation,
+  type CollaboratorPresence as CoreCollaboratorPresence,
+  type CommentAgentMode as CoreCommentAgentMode,
+  type DocumentAnchoredThread as CoreDocumentAnchoredThread,
+  type DocumentDiffLine as CoreDocumentDiffLine,
+  type DocumentDiffResult as CoreDocumentDiffResult,
+  type DocumentOutlineItem as CoreDocumentOutlineItem,
+  type DocumentRenderSegment as CoreDocumentRenderSegment,
+  type DocumentSlashCommand as CoreDocumentSlashCommand,
+  type DocumentSuggestionItem as CoreDocumentSuggestionItem,
+  type DocumentWordChangeHunk as CoreDocumentWordChangeHunk,
+  type DocumentWordDiffResult as CoreDocumentWordDiffResult,
+  type DocumentWordDiffSpan as CoreDocumentWordDiffSpan,
+} from '@memberjunction/artifacts-core';
 import { LogError, Metadata, type IMetadataProvider } from '@memberjunction/core';
 import { GetGlobalObjectStore, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
   ArtifactPermissionEngine,
   DocumentLiveBlockEngine,
-  SlideDeckEngine,
   SpreadsheetEngine,
   type DocumentBlockSpec,
-  type DocumentBlockKind,
   type MJConversationEntity,
   type MJScheduledJobEntity,
   type ResolvedArtifactPermissions,
@@ -23,11 +73,9 @@ import {
   type WorkbookSpec,
   type WorksheetSpec,
   type SpreadsheetCellSpec,
-  type SpreadsheetNamedRangeSpec,
 } from '@memberjunction/core-entities';
 import {
   ComputeBoundedSequenceDiff as computeBoundedSequenceDiffFromUtil,
-  ComputeLineDiff as computeLineDiffFromUtil,
   type SequenceDiffOp,
 } from '../utils/line-diff';
 import { ARTIFACT_AI_ASSISTANT_ENABLED } from './artifact-ai-assistant-bridge';
@@ -45,53 +93,13 @@ export interface VerifiedArtifactPermissions extends ResolvedArtifactPermissions
   PermissionVerifyError?: boolean;
 }
 
-const ANCHORED_COMMENT_MENTION_SOURCE = '(?:^|[\\s([{"\'])@([A-Za-z][A-Za-z0-9_-]*)';
-const SAFE_AWARENESS_COLOR_RE =
-  /^(#[0-9a-fA-F]{3,8}|var\(--mj-[a-zA-Z0-9-]+\)|(rgb|hsl)a?\([0-9.,\s%/]+\))$/;
-
-/**
- * Validates a CSS color or `--mj-*` design token from untrusted Yjs awareness state,
- * rejecting arbitrary CSS payloads such as `url(...)` exfiltration beacons.
- */
-export function SanitizeAwarenessColor(rawColor: string | null | undefined): string {
-  if (typeof rawColor !== 'string') {
-    return 'var(--mj-brand-primary)';
-  }
-  const trimmed = rawColor.trim();
-  return SAFE_AWARENESS_COLOR_RE.test(trimmed) ? trimmed : 'var(--mj-brand-primary)';
-}
-
-/**
- * Extracts unique `@handle` mentions from comment text while strictly ignoring email addresses
- * (such as `alice@example.com` or `foo.bar@baz.co`) by requiring `@` to appear at start-of-string
- * or immediately after whitespace or opening punctuation (`[\s([{"']`).
- */
-export function ExtractAnchoredCommentMentions(text: string): string[] {
-  if (!text) {
-    return [];
-  }
-  const seen = new Set<string>();
-  const handles: string[] = [];
-  const matcher = new RegExp(ANCHORED_COMMENT_MENTION_SOURCE, 'g');
-  for (const match of text.matchAll(matcher)) {
-    const handle = match[1];
-    if (handle && !seen.has(handle)) {
-      seen.add(handle);
-      handles.push(handle);
-    }
-  }
-  return handles;
-}
+export const SanitizeAwarenessColor = CoreSanitizeAwarenessColor;
+export const ExtractAnchoredCommentMentions = CoreExtractAnchoredCommentMentions;
 
 function isLoopbackHostname(hostname: string): boolean {
   const normalized = (hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
   return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
 }
-
-const MSG_SYNC = 0;
-const MSG_AWARENESS = 1;
-const MSG_CONTROL = 2;
-const MSG_PERMISSION_STATE = 3;
 
 const MINT_COLLABORATION_TICKET_MUTATION = `
   mutation MintArtifactCollaborationTicket($artifactId: String!) {
@@ -332,26 +340,10 @@ const DELETE_LIVING_REPORT_SCHEDULE_MUTATION = `
 `;
 
 const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 15000, 30000] as const;
-export const MAX_RECONNECT_ATTEMPTS = 10;
-export const COLLAB_SECRET_UNCONFIGURED_CODE = 'COLLAB_SECRET_UNCONFIGURED';
-export const MERGE_CONFLICT_WARNING_MESSAGE =
-  "Some agent edits weren't applied because you were editing the same text.";
-
-/**
- * Strongly-typed event emitted when the collaboration server rejects one or more incoming
- * agent edit hunks because concurrent live human edits touched the same region.
- */
-export interface CollaborationMergeConflictEvent {
-  ArtifactID: string;
-  VersionID?: string;
-  VersionNumber?: number;
-  RejectedHunksCount: number;
-  Source?: string;
-  RoomEpoch?: string;
-  Timestamp: string;
-  ActorUserID?: string;
-  LocalUserID?: string;
-}
+export const MAX_RECONNECT_ATTEMPTS = CoreMaxReconnectAttempts;
+export const COLLAB_SECRET_UNCONFIGURED_CODE = CoreCollabSecretUnconfiguredCode;
+export const MERGE_CONFLICT_WARNING_MESSAGE = CoreMergeConflictWarningMessage;
+export type CollaborationMergeConflictEvent = CoreCollaborationMergeConflictEvent;
 
 /**
  * Minimal structural contract for displaying non-blocking collaboration toast notifications.
@@ -362,23 +354,6 @@ export interface CollaborationNotificationSink {
     style?: 'none' | 'success' | 'error' | 'warning' | 'info',
     hideAfter?: number,
   ) => void;
-}
-
-interface CollaborationControlFramePayload {
-  type?: string;
-  action?: string;
-  payload?: string;
-  canEdit?: boolean;
-  canRead?: boolean;
-  artifactId?: string;
-  versionId?: string;
-  versionNumber?: number;
-  rejectedHunksCount?: number;
-  rejectedHunkCount?: number;
-  source?: string;
-  roomEpoch?: string;
-  timestamp?: string;
-  actorUserId?: string;
 }
 
 /**
@@ -465,7 +440,7 @@ export interface ServerAnchoredCommentAgentMentionPayload {
   ErrorMessage?: string | null;
 }
 
-export type CommentAgentMode = 'suggest' | 'edit' | 'comment';
+export type CommentAgentMode = CoreCommentAgentMode;
 
 export interface ServerInvokeAgentInCommentThreadPayload {
   Success: boolean;
@@ -919,27 +894,6 @@ function isUnsupportedRestoreMutationError(message: string): boolean {
   );
 }
 
-function decodeBase64ToUint8Array(input: string): Uint8Array | null {
-  try {
-    const trimmed = input.trim();
-    if (!trimmed || !/^[A-Za-z0-9+/=_-]+$/.test(trimmed)) {
-      return null;
-    }
-    const normalized = trimmed.replace(/-/g, '+').replace(/_/g, '/');
-    if (typeof atob === 'function') {
-      const bin = atob(normalized);
-      const out = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) {
-        out[i] = bin.charCodeAt(i);
-      }
-      return out;
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Bounded Myers O((M+N)D) sequence diff with common prefix/suffix trimming and
  * linear Patience-style unique-hash-anchor fallback when `(m + n) > maxSequenceSum`
@@ -963,204 +917,20 @@ export function ComputeBoundedSequenceDiff<T>(
   );
 }
 
-/**
- * Connection status for a collaborative document editing session.
- */
-export type CollaborationConnectionStatus =
-  | 'connected'
-  | 'connecting'
-  | 'local'
-  | 'readonly'
-  | 'revoked'
-  | 'disconnected'
-  | 'error';
-
-/**
- * Structural coordinate for live agent presence across Docs, Slides, Sheets, and Whiteboards.
- */
-export interface CollaboratorAgentLocation {
-  Domain: 'spreadsheet' | 'document' | 'slides' | 'whiteboard' | 'generic';
-  SheetID?: string;
-  SheetName?: string;
-  Range?: string;
-  SlideID?: string;
-  SlideNumber?: number;
-  ElementID?: string;
-  SectionHeading?: string;
-  BlockID?: string;
-  StartLine?: number;
-  EndLine?: number;
-}
-
-/**
- * Active collaborator presence metadata broadcast via Yjs awareness.
- */
-export interface CollaboratorPresence {
-  ClientID: number;
-  UserID: string;
-  Name: string;
-  Email?: string;
-  Color: string;
-  ActiveBlockID?: string;
-  CanEdit: boolean;
-  IsAgent?: boolean;
-  AgentPresenceKey?: string;
-  AgentRunID?: string;
-  AgentName?: string;
-  ActingForUserID?: string;
-  ActingForUserName?: string;
-  ActingForUserEmail?: string;
-  AgentPhase?: 'enter' | 'working' | 'settled' | 'exit';
-  ToolName?: string;
-  ActionSummary?: string;
-  AgentLocation?: CollaboratorAgentLocation;
-  TimestampMs?: number;
-}
-
-/**
- * Item in the Left Table of Contents (TOC) & Block Outline rail.
- */
-export interface DocumentOutlineItem {
-  ID: string;
-  Kind: 'heading' | 'block';
-  Level: number;
-  Title: string;
-  StartLine: number;
-  BlockType?: DocumentBlockKind;
-  BlockMode?: DocumentBlockSpec['Mode'];
-}
-
-/**
- * Rendered segment of a collaborative document (either a Markdown block or a `:::mj-block` directive).
- */
-export interface DocumentRenderSegment {
-  SegmentID: string;
-  Kind: 'markdown' | 'mj-block';
-  BlockKind: 'heading' | 'paragraph' | 'callout' | 'code' | 'table' | 'list' | 'mj-block';
-  StartLine: number;
-  EndLine: number;
-  RawMarkdown: string;
-  HeadingLevel?: number;
-  HeadingText?: string;
-  Descriptor?: DocumentBlockSpec;
-}
-
-/**
- * Slash command entry available when typing `/` in the Docs editor.
- */
-export interface DocumentSlashCommand {
-  Command: string;
-  Label: string;
-  Description: string;
-  Category: 'Structure' | 'Live Data' | 'Embedded Artifact' | 'AI Assistant';
-  Icon: string;
-  BlockType?: DocumentBlockKind;
-  Snippet?: string;
-}
-
-/**
- * Tracked suggestion item in Suggest mode or proposed by an `@mention` agent.
- */
-export interface DocumentSuggestionItem {
-  SuggestionID: string;
-  BlockID: string;
-  Heading?: string;
-  Quote?: string;
-  AuthorName: string;
-  AuthorUserID?: string;
-  CreatedAt: string;
-  OriginalMarkdown: string;
-  ProposedMarkdown: string;
-  Rationale: string;
-  Status: 'Pending' | 'Accepted' | 'Rejected';
-}
-
-/**
- * Anchored `DocBlock` comment thread (`MJ: Conversations` + `MJ: Conversation Details`).
- */
-export interface DocumentAnchoredThread {
-  ConversationID: string;
-  AnchorKey: string;
-  AnchorLabel: string;
-  QuotedText: string;
-  Status: 'Open' | 'Resolved';
-  AgentMode: 'suggest' | 'edit' | 'comment';
-  CreatedAt: string;
-  Messages: Array<{
-    DetailID: string;
-    UserName: string;
-    Role: 'User' | 'Agent';
-    Message: string;
-    CreatedAt: string;
-    Mentions: string[];
-  }>;
-}
-
-/**
- * Single line in a side-by-side / unified version diff.
- */
-export interface DocumentDiffLine {
-  Type: 'same' | 'added' | 'removed';
-  OldLineNumber: number | null;
-  NewLineNumber: number | null;
-  Content: string;
-}
-
-/**
- * Summary and line breakdown of a version diff comparison.
- */
-export interface DocumentDiffResult {
-  AddedLines: number;
-  RemovedLines: number;
-  UnchangedLines: number;
-  Lines: DocumentDiffLine[];
-}
-
-/**
- * Contiguous span in a word-level inline redline diff (`equal`, `delete`, or `insert`).
- */
-export interface DocumentWordDiffSpan {
-  Type: 'equal' | 'delete' | 'insert';
-  Text: string;
-  HunkID?: string;
-}
-
-/**
- * Granular word/phrase-level tracked edit hunk inside a block, supporting independent
- * Accept / Reject just like Word Track Changes and Google Docs Suggesting Mode.
- */
-export interface DocumentWordChangeHunk {
-  HunkID: string;
-  Kind: 'replace' | 'insert' | 'delete';
-  DeletedText: string;
-  InsertedText: string;
-  ContextBefore: string;
-  ContextAfter: string;
-  /** Resulting block Markdown if ONLY this hunk is accepted on top of OriginalMarkdown */
-  AcceptedMarkdown: string;
-  /** Resulting ProposedMarkdown if ONLY this hunk is rejected (reverted to Original) */
-  RejectedProposedMarkdown: string;
-}
-
-/**
- * Complete word-level redline diff and granular change hunks for a block suggestion.
- */
-export interface DocumentWordDiffResult {
-  Spans: DocumentWordDiffSpan[];
-  Hunks: DocumentWordChangeHunk[];
-}
-
-/**
- * Local unsent draft captured when a server `'room-reset'` replaces a diverged document,
- * so the editor can present a non-destructive recovery choice without clobbering the reset baseline.
- */
-export interface CollaborationResetConflictDraft {
-  ArtifactID: string;
-  BaseBeforeReset: string;
-  LocalDraft: string;
-  ResetBaseline: string;
-  CapturedAt: string;
-}
+export type CollaborationConnectionStatus = CoreCollaborationConnectionStatus;
+export type CollaboratorAgentLocation = CoreCollaboratorAgentLocation;
+export type CollaboratorPresence = CoreCollaboratorPresence;
+export type DocumentOutlineItem = CoreDocumentOutlineItem;
+export type DocumentRenderSegment = CoreDocumentRenderSegment;
+export type DocumentSlashCommand = CoreDocumentSlashCommand;
+export type DocumentSuggestionItem = CoreDocumentSuggestionItem;
+export type DocumentAnchoredThread = CoreDocumentAnchoredThread;
+export type DocumentDiffLine = CoreDocumentDiffLine;
+export type DocumentDiffResult = CoreDocumentDiffResult;
+export type DocumentWordDiffSpan = CoreDocumentWordDiffSpan;
+export type DocumentWordChangeHunk = CoreDocumentWordChangeHunk;
+export type DocumentWordDiffResult = CoreDocumentWordDiffResult;
+export type CollaborationResetConflictDraft = CoreCollaborationResetConflictDraft;
 
 const FROZEN_VERIFICATION_CACHE_MAX_SIZE = 200; // LRU cache ceiling for verified snapshot hashes per browser session
 
@@ -1342,33 +1112,22 @@ export class DocumentCollaborationSession {
   }
 
   public GetSharedSuggestionsRaw(): Map<string, string> {
-    const result = new Map<string, string>();
-    const map = this.Doc.getMap<string>('suggestions');
-    map.forEach((value, key) => {
-      result.set(key, value);
-    });
-    return result;
+    return ReadSharedSuggestionsFromYDoc(this.Doc);
   }
 
   public SetSharedSuggestionRaw(id: string, serializedJson: string): void {
     if (this.destroyed || !this.CanMutateDocument || !id) {
       return;
     }
-    const map = this.Doc.getMap<string>('suggestions');
-    this.Doc.transact(() => {
-      map.set(id, serializedJson);
-    }, 'local');
+    WriteSharedSuggestionToYDoc(this.Doc, id, serializedJson);
   }
 
   public DeleteSharedSuggestion(id: string): void {
     if (this.destroyed || !this.CanMutateDocument || !id) {
       return;
     }
-    const map = this.Doc.getMap<string>('suggestions');
-    if (map.has(id)) {
-      this.Doc.transact(() => {
-        map.delete(id);
-      }, 'local');
+    if (this.Doc.getMap<string>('suggestions').has(id)) {
+      DeleteSharedSuggestionFromYDoc(this.Doc, id);
     }
   }
 
@@ -1476,26 +1235,13 @@ export class DocumentCollaborationSession {
    * (or the reconstructed `SlideDeckSpec` / `WorkbookSpec` JSON when the room hosts a deck or workbook).
    */
   public GetContent(): string {
-    const slideOrder = this.Doc.getArray<string>('slideOrder');
-    if (slideOrder.length > 0) {
-      const reconstructed = this.reconstructSlideDeckJsonFromCrdt();
-      if (reconstructed) {
-        return reconstructed;
-      }
-    }
-    const worksheetsById = this.Doc.getMap<string>('worksheetsById');
-    if (worksheetsById.size > 0) {
-      const reconstructed = this.reconstructWorkbookJsonFromCrdt();
-      if (reconstructed) {
-        return reconstructed;
-      }
-    }
-    const yText = this.ContentText.toString();
     const seedFallback = this.overrideSeedContent ?? this.initialSeedContent;
-    if (yText.length === 0 && !this.seededInDoc && seedFallback.length > 0) {
-      return seedFallback;
-    }
-    return yText;
+    return ReadEffectiveContentFromYDoc(
+      this.Doc,
+      this.seededInDoc,
+      seedFallback,
+      SpreadsheetEngine.Instance,
+    );
   }
 
   constructor(
@@ -1534,8 +1280,8 @@ export class DocumentCollaborationSession {
     if (initialContent && this.transport === 'local-only') {
       this.Doc.transact(() => {
         this.ContentText.insert(0, initialContent);
-        this.populateSlideDeckCrdtIfPresentation(initialContent);
-        this.populateSpreadsheetCrdtIfWorkbook(initialContent);
+        PopulateSlideDeckCrdt(this.Doc, initialContent);
+        PopulateSpreadsheetCrdt(this.Doc, initialContent);
       }, 'init');
       this.seededInDoc = true;
     }
@@ -1580,13 +1326,7 @@ export class DocumentCollaborationSession {
       if (changedClients.length === 0) {
         return;
       }
-      const encoder = encoding.createEncoder();
-      encoding.writeVarUint(encoder, MSG_AWARENESS);
-      encoding.writeVarUint8Array(
-        encoder,
-        awarenessProtocol.encodeAwarenessUpdate(awareness, changedClients),
-      );
-      this.socket.send(encoding.toUint8Array(encoder));
+      this.socket.send(EncodeAwarenessUpdateFrame(awareness, changedClients));
     };
     this.awarenessChangeHandler = changeHandler;
     this.awarenessUpdateHandler = updateHandler;
@@ -1749,33 +1489,7 @@ export class DocumentCollaborationSession {
 
     this.applyingRemote = true;
     try {
-      const binaryBytes = decodeBase64ToUint8Array(payload);
-      let appliedBinary = false;
-      if (binaryBytes && binaryBytes.byteLength > 0) {
-        try {
-          Y.applyUpdate(nextDoc, binaryBytes, 'remote');
-          appliedBinary =
-            this.ContentText.length > 0 ||
-            nextDoc.getArray<string>('slideOrder').length > 0 ||
-            nextDoc.getMap<string>('worksheetsById').size > 0;
-        } catch {
-          appliedBinary = false;
-        }
-      }
-      if (!appliedBinary && payload.length > 0) {
-        nextDoc.transact(() => {
-          this.ContentText.insert(0, payload);
-          this.populateSlideDeckCrdtIfPresentation(payload);
-          this.populateSpreadsheetCrdtIfWorkbook(payload);
-        }, 'remote');
-      }
-      if (
-        this.ContentText.length > 0 ||
-        nextDoc.getArray<string>('slideOrder').length > 0 ||
-        nextDoc.getMap<string>('worksheetsById').size > 0
-      ) {
-        this.seededInDoc = true;
-      }
+      this.seededInDoc = HydrateYDocFromRoomResetPayload(nextDoc, payload);
     } finally {
       this.applyingRemote = false;
     }
@@ -1957,18 +1671,8 @@ export class DocumentCollaborationSession {
         // Standard Yjs state-vector handshake: send sync-step-1 (stateVector).
         // Server responds with sync-step-2 + its own sync-step-1, and ApplyBinaryFrame
         // replies with client sync-step-2 (missing client updates) without full-doc resends.
-        const encoder = encoding.createEncoder();
-        encoding.writeVarUint(encoder, MSG_SYNC);
-        syncProtocol.writeSyncStep1(encoder, this.Doc);
-        ws.send(encoding.toUint8Array(encoder));
-
-        const awarenessEncoder = encoding.createEncoder();
-        encoding.writeVarUint(awarenessEncoder, MSG_AWARENESS);
-        encoding.writeVarUint8Array(
-          awarenessEncoder,
-          awarenessProtocol.encodeAwarenessUpdate(this.Awareness, [this.Awareness.clientID]),
-        );
-        ws.send(encoding.toUint8Array(awarenessEncoder));
+        ws.send(EncodeYjsSyncStep1Frame(this.Doc));
+        ws.send(EncodeAwarenessUpdateFrame(this.Awareness, [this.Awareness.clientID]));
       };
 
       ws.onmessage = (event: MessageEvent) => {
@@ -2068,41 +1772,15 @@ export class DocumentCollaborationSession {
     if (!this.CanMutateDocument || this.applyingRemote) {
       return;
     }
-    const current = this.ContentText.toString();
-    if (current === newMarkdown) {
+    if (this.ContentText.toString() === newMarkdown) {
       return;
     }
     this.seededInDoc = true;
 
-    let prefixLen = 0;
-    const minLen = Math.min(current.length, newMarkdown.length);
-    while (prefixLen < minLen && current[prefixLen] === newMarkdown[prefixLen]) {
-      prefixLen++;
-    }
-
-    let oldSuffix = current.length;
-    let newSuffix = newMarkdown.length;
-    while (
-      oldSuffix > prefixLen &&
-      newSuffix > prefixLen &&
-      current[oldSuffix - 1] === newMarkdown[newSuffix - 1]
-    ) {
-      oldSuffix--;
-      newSuffix--;
-    }
-
-    const deleteLen = oldSuffix - prefixLen;
-    const insertText = newMarkdown.slice(prefixLen, newSuffix);
-
     this.Doc.transact(() => {
-      if (deleteLen > 0) {
-        this.ContentText.delete(prefixLen, deleteLen);
-      }
-      if (insertText.length > 0) {
-        this.ContentText.insert(prefixLen, insertText);
-      }
-      this.populateSlideDeckCrdtIfPresentation(newMarkdown);
-      this.populateSpreadsheetCrdtIfWorkbook(newMarkdown);
+      ApplyMinimalTextDiffToYText(this.ContentText, newMarkdown);
+      PopulateSlideDeckCrdt(this.Doc, newMarkdown);
+      PopulateSpreadsheetCrdt(this.Doc, newMarkdown);
     }, 'local');
   }
 
@@ -2115,21 +1793,8 @@ export class DocumentCollaborationSession {
       return;
     }
     this.seededInDoc = true;
-    this.Doc.transact(() => {
-      if (this.Doc.getArray<string>('slideOrder').length === 0 && fullDeckFallback) {
-        this.populateSlideDeckCrdtIfPresentation(SlideDeckEngine.Instance.SerializeDeckSpec(fullDeckFallback));
-      }
-      const slidesById = this.Doc.getMap<string>('slidesById');
-      const slideOrder = this.Doc.getArray<string>('slideOrder');
-      slidesById.set(slide.SlideID, JSON.stringify(slide));
-      const existingOrder = slideOrder.toArray();
-      if (!existingOrder.includes(slide.SlideID)) {
-        slideOrder.push([slide.SlideID]);
-      }
-      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-        this.syncContentTextFromSlideCrdt();
-      }
-    }, 'local');
+    const syncText = !this.socket || this.socket.readyState !== WebSocket.OPEN;
+    UpdateSlideInYDoc(this.Doc, slide, fullDeckFallback, syncText);
   }
 
   /**
@@ -2141,24 +1806,8 @@ export class DocumentCollaborationSession {
       return;
     }
     this.seededInDoc = true;
-    this.Doc.transact(() => {
-      if (this.Doc.getArray<string>('slideOrder').length === 0 && fullDeckFallback) {
-        this.populateSlideDeckCrdtIfPresentation(SlideDeckEngine.Instance.SerializeDeckSpec(fullDeckFallback));
-      }
-      const slideOrder = this.Doc.getArray<string>('slideOrder');
-      const existing = slideOrder.toArray();
-      const nextOrder = [...orderedSlideIds];
-      for (const id of existing) {
-        if (!nextOrder.includes(id)) {
-          nextOrder.push(id);
-        }
-      }
-      slideOrder.delete(0, slideOrder.length);
-      slideOrder.insert(0, nextOrder);
-      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-        this.syncContentTextFromSlideCrdt();
-      }
-    }, 'local');
+    const syncText = !this.socket || this.socket.readyState !== WebSocket.OPEN;
+    ReorderSlidesInYDoc(this.Doc, orderedSlideIds, fullDeckFallback, syncText);
   }
 
   /**
@@ -2169,20 +1818,8 @@ export class DocumentCollaborationSession {
       return;
     }
     this.seededInDoc = true;
-    this.Doc.transact(() => {
-      if (this.Doc.getArray<string>('slideOrder').length === 0 && fullDeckFallback) {
-        this.populateSlideDeckCrdtIfPresentation(SlideDeckEngine.Instance.SerializeDeckSpec(fullDeckFallback));
-      }
-      const slidesById = this.Doc.getMap<string>('slidesById');
-      const slideOrder = this.Doc.getArray<string>('slideOrder');
-      slidesById.delete(slideId);
-      const nextOrder = slideOrder.toArray().filter((id) => id !== slideId);
-      slideOrder.delete(0, slideOrder.length);
-      slideOrder.insert(0, nextOrder);
-      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-        this.syncContentTextFromSlideCrdt();
-      }
-    }, 'local');
+    const syncText = !this.socket || this.socket.readyState !== WebSocket.OPEN;
+    DeleteSlideFromYDoc(this.Doc, slideId, fullDeckFallback, syncText);
   }
 
   /**
@@ -2194,28 +1831,13 @@ export class DocumentCollaborationSession {
       return;
     }
     this.seededInDoc = true;
-    this.Doc.transact(() => {
-      if (this.Doc.getArray<string>('slideOrder').length === 0) {
-        this.populateSlideDeckCrdtIfPresentation(SlideDeckEngine.Instance.SerializeDeckSpec(deck));
-      }
-      const deckMeta = this.Doc.getMap<string>('deckMeta');
-      deckMeta.set('DeckID', deck.DeckID);
-      deckMeta.set('Title', deck.Title);
-      deckMeta.set('Subtitle', deck.Subtitle ?? '');
-      deckMeta.set('AspectRatio', deck.AspectRatio);
-      deckMeta.set('Theme', JSON.stringify(deck.Theme));
-      deckMeta.set('Master', JSON.stringify(deck.Master));
-      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-        this.syncContentTextFromSlideCrdt();
-      }
-    }, 'local');
+    const syncText = !this.socket || this.socket.readyState !== WebSocket.OPEN;
+    UpdateDeckMetaInYDoc(this.Doc, deck, syncText);
   }
 
   /**
    * Surgically updates a single spreadsheet cell in `sheetCellsByCoord` (`Y.Map`) keyed by
    * `${sheetId}::${cell.RowID}::${cell.ColumnID}` (`§ 6.2`, `Accept #1`).
-   * Concurrent row/column insertions (`worksheetsById`) and formula edits (`sheetCellsByCoord`)
-   * touch disjoint Yjs maps and merge cleanly without overwriting one another.
    */
   public UpdateSpreadsheetCell(
     sheetId: string,
@@ -2226,18 +1848,8 @@ export class DocumentCollaborationSession {
       return;
     }
     this.seededInDoc = true;
-    this.Doc.transact(() => {
-      if (this.Doc.getMap<string>('worksheetsById').size === 0 && fullWorkbookFallback) {
-        this.populateSpreadsheetCrdtIfWorkbook(
-          SpreadsheetEngine.Instance.SerializeWorkbook(fullWorkbookFallback),
-        );
-      }
-      const sheetCellsByCoord = this.Doc.getMap<string>('sheetCellsByCoord');
-      sheetCellsByCoord.set(`${sheetId}::${cell.RowID}::${cell.ColumnID}`, JSON.stringify(cell));
-      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-        this.syncContentTextFromSpreadsheetCrdt();
-      }
-    }, 'local');
+    const syncText = !this.socket || this.socket.readyState !== WebSocket.OPEN;
+    UpdateSpreadsheetCellInYDoc(this.Doc, sheetId, cell, fullWorkbookFallback, syncText);
   }
 
   /**
@@ -2253,18 +1865,8 @@ export class DocumentCollaborationSession {
       return;
     }
     this.seededInDoc = true;
-    this.Doc.transact(() => {
-      if (this.Doc.getMap<string>('worksheetsById').size === 0 && fullWorkbookFallback) {
-        this.populateSpreadsheetCrdtIfWorkbook(
-          SpreadsheetEngine.Instance.SerializeWorkbook(fullWorkbookFallback),
-        );
-      }
-      const sheetCellsByCoord = this.Doc.getMap<string>('sheetCellsByCoord');
-      sheetCellsByCoord.delete(`${sheetId}::${rowId}::${colId}`);
-      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-        this.syncContentTextFromSpreadsheetCrdt();
-      }
-    }, 'local');
+    const syncText = !this.socket || this.socket.readyState !== WebSocket.OPEN;
+    DeleteSpreadsheetCellInYDoc(this.Doc, sheetId, rowId, colId, fullWorkbookFallback, syncText);
   }
 
   /**
@@ -2284,29 +1886,12 @@ export class DocumentCollaborationSession {
       return;
     }
     this.seededInDoc = true;
-    this.Doc.transact(() => {
-      if (this.Doc.getMap<string>('worksheetsById').size === 0 && fullWorkbookFallback) {
-        this.populateSpreadsheetCrdtIfWorkbook(
-          SpreadsheetEngine.Instance.SerializeWorkbook(fullWorkbookFallback),
-        );
-      }
-      const sheetCellsByCoord = this.Doc.getMap<string>('sheetCellsByCoord');
-      for (const cell of updates) {
-        sheetCellsByCoord.set(`${sheetId}::${cell.RowID}::${cell.ColumnID}`, JSON.stringify(cell));
-      }
-      for (const del of deletes) {
-        sheetCellsByCoord.delete(`${sheetId}::${del.rowId}::${del.colId}`);
-      }
-      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-        this.syncContentTextFromSpreadsheetCrdt();
-      }
-    }, 'local');
+    const syncText = !this.socket || this.socket.readyState !== WebSocket.OPEN;
+    BatchUpdateSpreadsheetCellsInYDoc(this.Doc, sheetId, updates, deletes, fullWorkbookFallback, syncText);
   }
 
   /**
-   * Surgically updates worksheet structural metadata (`Rows`, `Columns`, `LiveTables`, `Charts`,
-   * `EmbeddedArtifacts`, `Sort`, `Filters`, `FrozenRows`, `FrozenColumns`) in `worksheetsById` (`Y.Map`)
-   * without touching individual cell entries in `sheetCellsByCoord` (`Accept #1`).
+   * Surgically updates worksheet structural metadata in `worksheetsById` (`Y.Map`).
    */
   public UpdateWorksheetStructure(
     sheet: WorksheetSpec,
@@ -2316,46 +1901,20 @@ export class DocumentCollaborationSession {
       return;
     }
     this.seededInDoc = true;
-    this.Doc.transact(() => {
-      if (this.Doc.getMap<string>('worksheetsById').size === 0 && fullWorkbookFallback) {
-        this.populateSpreadsheetCrdtIfWorkbook(
-          SpreadsheetEngine.Instance.SerializeWorkbook(fullWorkbookFallback),
-        );
-      }
-      const worksheetsById = this.Doc.getMap<string>('worksheetsById');
-      const sheetOrder = this.Doc.getArray<string>('sheetOrder');
-      const wsWithoutCells: WorksheetSpec = {
-        ...sheet,
-        Cells: {},
-      };
-      worksheetsById.set(sheet.SheetID, JSON.stringify(wsWithoutCells));
-      const existingOrder = sheetOrder.toArray();
-      if (!existingOrder.includes(sheet.SheetID)) {
-        sheetOrder.push([sheet.SheetID]);
-      }
-      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-        this.syncContentTextFromSpreadsheetCrdt();
-      }
-    }, 'local');
+    const syncText = !this.socket || this.socket.readyState !== WebSocket.OPEN;
+    UpdateWorksheetStructureInYDoc(this.Doc, sheet, fullWorkbookFallback, syncText);
   }
 
   /**
-   * Updates workbook-level metadata (`Title`, `ActiveSheetID`, `NamedRanges`, and `sheetOrder`)
-   * in `workbookMeta` (`Y.Map`) and `sheetOrder` (`Y.Array`).
+   * Updates workbook-level metadata in `workbookMeta` (`Y.Map`) and `sheetOrder` (`Y.Array`).
    */
   public UpdateWorkbookMetadata(workbook: WorkbookSpec): void {
     if (!this.CanMutateDocument || this.applyingRemote) {
       return;
     }
     this.seededInDoc = true;
-    this.Doc.transact(() => {
-      this.populateSpreadsheetCrdtIfWorkbook(
-        SpreadsheetEngine.Instance.SerializeWorkbook(workbook),
-      );
-      if (!this.socket || this.socket.readyState !== WebSocket.OPEN) {
-        this.syncContentTextFromSpreadsheetCrdt();
-      }
-    }, 'local');
+    const syncText = !this.socket || this.socket.readyState !== WebSocket.OPEN;
+    UpdateWorkbookMetadataInYDoc(this.Doc, workbook, syncText);
   }
 
   /**
@@ -2366,16 +1925,7 @@ export class DocumentCollaborationSession {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN || !this.canEdit) {
       return false;
     }
-    const encoder = encoding.createEncoder();
-    encoding.writeVarUint(encoder, MSG_CONTROL);
-    const framePayload: { action: 'save-version'; thumbnailDataUrl?: string } = {
-      action: 'save-version',
-    };
-    if (thumbnailDataUrl && thumbnailDataUrl.startsWith('data:image/')) {
-      framePayload.thumbnailDataUrl = thumbnailDataUrl;
-    }
-    encoding.writeVarString(encoder, JSON.stringify(framePayload));
-    this.socket.send(encoding.toUint8Array(encoder));
+    this.socket.send(EncodeControlSaveVersionFrame(thumbnailDataUrl));
     return true;
   }
 
@@ -2402,104 +1952,8 @@ export class DocumentCollaborationSession {
   /**
    * Returns all active collaborators from the Yjs Awareness state map.
    */
-  private deriveActiveBlockIdFromLocation(
-    loc: CollaboratorAgentLocation | undefined,
-  ): string | undefined {
-    if (!loc) {
-      return undefined;
-    }
-    if (loc.Domain === 'spreadsheet') {
-      const sheet = loc.SheetID || loc.SheetName;
-      if (sheet && loc.Range) {
-        return `${sheet}:${loc.Range}`;
-      }
-      return loc.Range || sheet || undefined;
-    }
-    if (loc.Domain === 'slides') {
-      if (loc.SlideID) {
-        return loc.SlideID;
-      }
-      if (typeof loc.SlideNumber === 'number') {
-        return `Slide ${loc.SlideNumber}`;
-      }
-    }
-    if (loc.Domain === 'document') {
-      return loc.BlockID || loc.SectionHeading || undefined;
-    }
-    return loc.ElementID || loc.BlockID || undefined;
-  }
-
   public GetCollaborators(): CollaboratorPresence[] {
-    const result: CollaboratorPresence[] = [];
-    this.Awareness.getStates().forEach(
-      (
-        state: {
-          agentPhase?: CollaboratorPresence['AgentPhase'];
-          agentLocation?: CollaboratorAgentLocation;
-          user?: {
-            userId?: string | number;
-            name?: string;
-            email?: string;
-            color?: string;
-            activeBlockId?: string;
-            canEdit?: boolean;
-            isAgent?: boolean;
-            role?: string;
-            agentPresenceKey?: string;
-            agentRunId?: string;
-            agentName?: string;
-            actingForUserId?: string;
-            actingForUserName?: string;
-            actingForUserEmail?: string;
-            agentPhase?: CollaboratorPresence['AgentPhase'];
-            toolName?: string;
-            actionSummary?: string;
-            agentLocation?: CollaboratorAgentLocation;
-            timestampMs?: number;
-          };
-        },
-        clientId: number,
-      ) => {
-        const u = state.user;
-        if (u && typeof u.name === 'string') {
-          const isAgent = u.isAgent === true;
-          const agentLocation = state.agentLocation ?? u.agentLocation;
-          const activeBlockId =
-            typeof u.activeBlockId === 'string'
-              ? u.activeBlockId
-              : this.deriveActiveBlockIdFromLocation(agentLocation);
-          result.push({
-            ClientID: clientId,
-            UserID: String(u.userId ?? clientId),
-            Name: u.name,
-            Email: typeof u.email === 'string' ? u.email : undefined,
-            Color: SanitizeAwarenessColor(typeof u.color === 'string' ? u.color : undefined),
-            ActiveBlockID: activeBlockId,
-            CanEdit: u.canEdit !== false,
-            IsAgent: isAgent,
-            AgentPresenceKey:
-              isAgent && typeof u.agentPresenceKey === 'string' ? u.agentPresenceKey : undefined,
-            AgentRunID: isAgent && typeof u.agentRunId === 'string' ? u.agentRunId : undefined,
-            AgentName: isAgent && typeof u.agentName === 'string' ? u.agentName : undefined,
-            ActingForUserID:
-              isAgent && typeof u.actingForUserId === 'string' ? u.actingForUserId : undefined,
-            ActingForUserName:
-              isAgent && typeof u.actingForUserName === 'string' ? u.actingForUserName : undefined,
-            ActingForUserEmail:
-              isAgent && typeof u.actingForUserEmail === 'string'
-                ? u.actingForUserEmail
-                : undefined,
-            AgentPhase: isAgent ? (state.agentPhase ?? u.agentPhase) : undefined,
-            ToolName: isAgent && typeof u.toolName === 'string' ? u.toolName : undefined,
-            ActionSummary:
-              isAgent && typeof u.actionSummary === 'string' ? u.actionSummary : undefined,
-            AgentLocation: isAgent ? agentLocation : undefined,
-            TimestampMs: isAgent && typeof u.timestampMs === 'number' ? u.timestampMs : undefined,
-          });
-        }
-      },
-    );
-    return result;
+    return ExtractCollaboratorsFromAwareness(this.Awareness);
   }
 
   /**
@@ -2536,24 +1990,19 @@ export class DocumentCollaborationSession {
    * `control = 2`, or `permission-status = 3`) from the collaboration server.
    */
   public ApplyBinaryFrame(frame: Uint8Array): void {
-    const decoder = decoding.createDecoder(frame);
-    const msgType = decoding.readVarUint(decoder);
+    this.applyingRemote = true;
+    let decoded;
+    try {
+      decoded = DecodeCollaborationBinaryFrame(frame, this.Doc, this.Awareness);
+    } finally {
+      this.applyingRemote = false;
+    }
 
-    if (msgType === MSG_SYNC) {
-      const subDecoder = decoding.clone(decoder);
-      const syncMsgType = decoding.readVarUint(subDecoder);
-      const encoder = encoding.createEncoder();
-      encoding.writeVarUint(encoder, MSG_SYNC);
-      this.applyingRemote = true;
-      try {
-        syncProtocol.readSyncMessage(decoder, encoder, this.Doc, 'remote');
-      } finally {
-        this.applyingRemote = false;
+    if (decoded.Kind === 'sync') {
+      if (decoded.ReplyFrame && this.socket?.readyState === WebSocket.OPEN) {
+        this.socket.send(decoded.ReplyFrame);
       }
-      if (encoding.length(encoder) > 1 && this.socket?.readyState === WebSocket.OPEN) {
-        this.socket.send(encoding.toUint8Array(encoder));
-      }
-      if (syncMsgType === syncProtocol.messageYjsSyncStep2) {
+      if (decoded.SyncMessageType === syncProtocol.messageYjsSyncStep2) {
         this.hasCompletedInitialSync = true;
         this.hasRetried4401Ticket = false;
         this.reconnectAttempts = 0;
@@ -2569,27 +2018,19 @@ export class DocumentCollaborationSession {
           this.seededInDoc = true;
           this.Doc.transact(() => {
             this.ContentText.insert(0, this.initialSeedContent);
-            this.populateSlideDeckCrdtIfPresentation(this.initialSeedContent);
-            this.populateSpreadsheetCrdtIfWorkbook(this.initialSeedContent);
+            PopulateSlideDeckCrdt(this.Doc, this.initialSeedContent);
+            PopulateSpreadsheetCrdt(this.Doc, this.initialSeedContent);
           }, 'local');
-        } else if (
-          this.ContentText.length > 0 ||
-          this.Doc.getArray<string>('slideOrder').length > 0 ||
-          this.Doc.getMap<string>('worksheetsById').size > 0
-        ) {
+        } else if (decoded.DocHasContent) {
           this.seededInDoc = true;
         }
         this.lastSyncedRemoteContent = this.GetContent();
         this.statusChanged$.next(this.status);
-      } else if (syncMsgType === syncProtocol.messageYjsUpdate) {
+      } else if (decoded.SyncMessageType === syncProtocol.messageYjsUpdate) {
         if (this.hasCompletedInitialSync) {
           this.reconnectAttempts = 0;
         }
-        if (
-          this.ContentText.length > 0 ||
-          this.Doc.getArray<string>('slideOrder').length > 0 ||
-          this.Doc.getMap<string>('worksheetsById').size > 0
-        ) {
+        if (decoded.DocHasContent) {
           this.seededInDoc = true;
         }
         this.lastSyncedRemoteContent = this.GetContent();
@@ -2601,16 +2042,8 @@ export class DocumentCollaborationSession {
           this.seededInDoc = true;
         }
       }
-    } else if (msgType === MSG_AWARENESS) {
-      const update = decoding.readVarUint8Array(decoder);
-      awarenessProtocol.applyAwarenessUpdate(this.Awareness, update, 'remote');
-    } else if (msgType === MSG_CONTROL || msgType === MSG_PERMISSION_STATE) {
-      const jsonStr = decoding.readVarString(decoder);
-      const parsed = SafeJSONParse<CollaborationControlFramePayload>(jsonStr);
-      if (!parsed) {
-        return;
-      }
-      this.handleControlPayload(parsed);
+    } else if (decoded.Kind === 'control') {
+      this.handleControlPayload(decoded.Payload);
     }
   }
 
@@ -2652,32 +2085,7 @@ export class DocumentCollaborationSession {
   }
 
   private emitMergeConflictFromPayload(parsed: CollaborationControlFramePayload): void {
-    const rejectedCount =
-      typeof parsed.rejectedHunksCount === 'number'
-        ? parsed.rejectedHunksCount
-        : typeof parsed.rejectedHunkCount === 'number'
-          ? parsed.rejectedHunkCount
-          : 0;
-    const conflictEvent: CollaborationMergeConflictEvent = {
-      ArtifactID:
-        typeof parsed.artifactId === 'string' && parsed.artifactId.trim().length > 0
-          ? parsed.artifactId
-          : this.ArtifactID,
-      VersionID: typeof parsed.versionId === 'string' ? parsed.versionId : undefined,
-      VersionNumber: typeof parsed.versionNumber === 'number' ? parsed.versionNumber : undefined,
-      RejectedHunksCount: rejectedCount,
-      Source: typeof parsed.source === 'string' ? parsed.source : undefined,
-      RoomEpoch: typeof parsed.roomEpoch === 'string' ? parsed.roomEpoch : undefined,
-      Timestamp:
-        typeof parsed.timestamp === 'string' && parsed.timestamp.trim().length > 0
-          ? parsed.timestamp
-          : new Date().toISOString(),
-      ActorUserID:
-        typeof parsed.actorUserId === 'string' && parsed.actorUserId.trim().length > 0
-          ? parsed.actorUserId.trim()
-          : undefined,
-      LocalUserID: this.localUser?.id,
-    };
+    const conflictEvent = ParseMergeConflictEvent(parsed, this.ArtifactID, this.localUser?.id);
     this.onMergeConflict?.(conflictEvent);
     if (!this.destroyed) {
       this.mergeConflict$.next(conflictEvent);
@@ -2743,367 +2151,9 @@ export class DocumentCollaborationSession {
       this.seededInDoc = true;
       this.Doc.transact(() => {
         this.ContentText.insert(0, this.initialSeedContent);
-        this.populateSlideDeckCrdtIfPresentation(this.initialSeedContent);
-        this.populateSpreadsheetCrdtIfWorkbook(this.initialSeedContent);
+        PopulateSlideDeckCrdt(this.Doc, this.initialSeedContent);
+        PopulateSpreadsheetCrdt(this.Doc, this.initialSeedContent);
       }, 'init');
-    }
-  }
-
-  private populateSlideDeckCrdtIfPresentation(rawContent: string): void {
-    const trimmed = (rawContent ?? '').trim();
-    if (!trimmed.startsWith('{') || !trimmed.includes('"Slides"')) {
-      return;
-    }
-    const parsed = SafeJSONParse<Partial<SlideDeckSpec>>(trimmed);
-    if (!parsed || !Array.isArray(parsed.Slides) || parsed.Slides.length === 0) {
-      return;
-    }
-    const deckMeta = this.Doc.getMap<string>('deckMeta');
-    const slidesById = this.Doc.getMap<string>('slidesById');
-    const slideOrder = this.Doc.getArray<string>('slideOrder');
-
-    deckMeta.set('DeckID', parsed.DeckID || 'deck-1');
-    deckMeta.set('Title', parsed.Title || 'Presentation');
-    deckMeta.set('Subtitle', parsed.Subtitle || '');
-    deckMeta.set('AspectRatio', parsed.AspectRatio === '4:3' ? '4:3' : '16:9');
-    if (parsed.Theme) {
-      deckMeta.set('Theme', JSON.stringify(parsed.Theme));
-    }
-    if (parsed.Master) {
-      deckMeta.set('Master', JSON.stringify(parsed.Master));
-    }
-
-    const nextIds: string[] = [];
-    const nextIdSet = new Set<string>();
-    for (const slide of parsed.Slides) {
-      if (slide && typeof slide.SlideID === 'string' && slide.SlideID.trim()) {
-        slidesById.set(slide.SlideID, JSON.stringify(slide));
-        nextIds.push(slide.SlideID);
-        nextIdSet.add(slide.SlideID);
-      }
-    }
-    const staleSlideIds: string[] = [];
-    slidesById.forEach((_raw, slideId) => {
-      if (!nextIdSet.has(slideId)) {
-        staleSlideIds.push(slideId);
-      }
-    });
-    for (const staleId of staleSlideIds) {
-      slidesById.delete(staleId);
-    }
-    const currentOrder = slideOrder.toArray();
-    const sameOrder =
-      currentOrder.length === nextIds.length &&
-      currentOrder.every((id, idx) => id === nextIds[idx]);
-    if (!sameOrder) {
-      slideOrder.delete(0, slideOrder.length);
-      slideOrder.insert(0, nextIds);
-    }
-  }
-
-  private reconstructSlideDeckJsonFromCrdt(): string | null {
-    const slideOrder = this.Doc.getArray<string>('slideOrder');
-    const slidesById = this.Doc.getMap<string>('slidesById');
-    const deckMeta = this.Doc.getMap<string>('deckMeta');
-    if (slideOrder.length === 0 || slidesById.size === 0) {
-      return null;
-    }
-
-    const orderedIds = slideOrder.toArray();
-    const placedIds = new Set<string>();
-    const slides: SlideSpec[] = [];
-
-    for (const id of orderedIds) {
-      const rawSlide = slidesById.get(id);
-      if (rawSlide && !placedIds.has(id)) {
-        const parsedSlide = SafeJSONParse<SlideSpec>(rawSlide);
-        if (parsedSlide) {
-          slides.push({
-            ...parsedSlide,
-            SlideNumber: slides.length + 1,
-          });
-          placedIds.add(id);
-        }
-      }
-    }
-
-    slidesById.forEach((rawSlide, id) => {
-      if (!placedIds.has(id)) {
-        const parsedSlide = SafeJSONParse<SlideSpec>(rawSlide);
-        if (parsedSlide) {
-          slides.push({
-            ...parsedSlide,
-            SlideNumber: slides.length + 1,
-          });
-          placedIds.add(id);
-        }
-      }
-    });
-
-    if (slides.length === 0) {
-      return null;
-    }
-
-    let baseDeck: Partial<SlideDeckSpec> = {};
-    const currentText = this.ContentText.toString().trim();
-    if (currentText.startsWith('{')) {
-      baseDeck = SafeJSONParse<Partial<SlideDeckSpec>>(currentText) ?? {};
-    }
-
-    let theme = baseDeck.Theme;
-    const rawTheme = deckMeta.get('Theme');
-    if (rawTheme) {
-      theme = SafeJSONParse<SlideDeckSpec['Theme']>(rawTheme) ?? theme;
-    }
-
-    let master = baseDeck.Master;
-    const rawMaster = deckMeta.get('Master');
-    if (rawMaster) {
-      master = SafeJSONParse<SlideDeckSpec['Master']>(rawMaster) ?? master;
-    }
-
-    const merged: Partial<SlideDeckSpec> = {
-      ...baseDeck,
-      SchemaVersion: '1.0',
-      DeckID: deckMeta.get('DeckID') || baseDeck.DeckID || 'deck-1',
-      Title: deckMeta.get('Title') || baseDeck.Title || 'Presentation',
-      Subtitle: deckMeta.has('Subtitle') ? (deckMeta.get('Subtitle') || undefined) : baseDeck.Subtitle,
-      AspectRatio: (deckMeta.get('AspectRatio') as '16:9' | '4:3') || baseDeck.AspectRatio || '16:9',
-      Theme: theme,
-      Master: master,
-      Slides: slides,
-      UpdatedAt: baseDeck.UpdatedAt || new Date().toISOString(),
-    };
-
-    return JSON.stringify(merged, null, 2);
-  }
-
-  private syncContentTextFromSlideCrdt(): void {
-    const reconstructed = this.reconstructSlideDeckJsonFromCrdt();
-    if (!reconstructed) {
-      return;
-    }
-    const current = this.ContentText.toString();
-    if (current !== reconstructed) {
-      if (current.length > 0) {
-        this.ContentText.delete(0, current.length);
-      }
-      this.ContentText.insert(0, reconstructed);
-    }
-  }
-
-  private populateSpreadsheetCrdtIfWorkbook(rawContent: string): void {
-    const trimmed = (rawContent ?? '').trim();
-    if (!trimmed.startsWith('{') || !trimmed.includes('"Worksheets"')) {
-      return;
-    }
-    const parsed = SafeJSONParse<Partial<WorkbookSpec>>(trimmed);
-    if (!parsed || !Array.isArray(parsed.Worksheets) || parsed.Worksheets.length === 0) {
-      return;
-    }
-    const workbookMeta = this.Doc.getMap<string>('workbookMeta');
-    const sheetOrder = this.Doc.getArray<string>('sheetOrder');
-    const worksheetsById = this.Doc.getMap<string>('worksheetsById');
-    const sheetCellsByCoord = this.Doc.getMap<string>('sheetCellsByCoord');
-
-    workbookMeta.set('WorkbookID', parsed.WorkbookID || 'wb-1');
-    workbookMeta.set('Title', parsed.Title || 'Workbook');
-    workbookMeta.set('ActiveSheetID', parsed.ActiveSheetID || parsed.Worksheets[0].SheetID);
-    workbookMeta.set('NamedRanges', JSON.stringify(parsed.NamedRanges ?? []));
-    if (typeof parsed.CreatedAt === 'string' && parsed.CreatedAt.length > 0) {
-      workbookMeta.set('CreatedAt', parsed.CreatedAt);
-    }
-    if (
-      typeof parsed.PreferredObjectsPaneHeightPx === 'number' &&
-      Number.isFinite(parsed.PreferredObjectsPaneHeightPx) &&
-      parsed.PreferredObjectsPaneHeightPx > 0
-    ) {
-      workbookMeta.set('PreferredObjectsPaneHeightPx', String(Math.round(parsed.PreferredObjectsPaneHeightPx)));
-    } else {
-      workbookMeta.delete('PreferredObjectsPaneHeightPx');
-    }
-
-    const nextSheetIds: string[] = [];
-    const activeCellKeys = new Set<string>();
-
-    for (const ws of parsed.Worksheets) {
-      if (!ws || typeof ws.SheetID !== 'string' || !ws.SheetID.trim()) {
-        continue;
-      }
-      nextSheetIds.push(ws.SheetID);
-      const wsWithoutCells: WorksheetSpec = {
-        ...ws,
-        Cells: {},
-      };
-      worksheetsById.set(ws.SheetID, JSON.stringify(wsWithoutCells));
-
-      for (const cell of Object.values(ws.Cells ?? {})) {
-        if (cell && cell.RowID && cell.ColumnID) {
-          const coordKey = `${ws.SheetID}::${cell.RowID}::${cell.ColumnID}`;
-          activeCellKeys.add(coordKey);
-          sheetCellsByCoord.set(coordKey, JSON.stringify(cell));
-        }
-      }
-    }
-
-    const staleCellKeys: string[] = [];
-    sheetCellsByCoord.forEach((_val, key) => {
-      if (!activeCellKeys.has(key)) {
-        staleCellKeys.push(key);
-      }
-    });
-    for (const k of staleCellKeys) {
-      sheetCellsByCoord.delete(k);
-    }
-
-    const staleSheetIds: string[] = [];
-    worksheetsById.forEach((_val, id) => {
-      if (!nextSheetIds.includes(id)) {
-        staleSheetIds.push(id);
-      }
-    });
-    for (const id of staleSheetIds) {
-      worksheetsById.delete(id);
-    }
-
-    const currentOrder = sheetOrder.toArray();
-    const sameOrder =
-      currentOrder.length === nextSheetIds.length &&
-      currentOrder.every((id, idx) => id === nextSheetIds[idx]);
-    if (!sameOrder) {
-      sheetOrder.delete(0, sheetOrder.length);
-      sheetOrder.insert(0, nextSheetIds);
-    }
-  }
-
-  private reconstructWorkbookJsonFromCrdt(): string | null {
-    const workbookMeta = this.Doc.getMap<string>('workbookMeta');
-    const sheetOrder = this.Doc.getArray<string>('sheetOrder');
-    const worksheetsById = this.Doc.getMap<string>('worksheetsById');
-    const sheetCellsByCoord = this.Doc.getMap<string>('sheetCellsByCoord');
-    if (worksheetsById.size === 0) {
-      return null;
-    }
-
-    const orderedIds = sheetOrder.toArray();
-    const placedIds = new Set<string>();
-    const worksheets: WorksheetSpec[] = [];
-
-    const hydrateSheet = (rawSheet: string): WorksheetSpec | null => {
-      const ws = SafeJSONParse<WorksheetSpec>(rawSheet);
-      if (!ws) {
-        return null;
-      }
-      ws.Cells = ws.Cells ?? {};
-      return ws;
-    };
-
-    for (const id of orderedIds) {
-      const raw = worksheetsById.get(id);
-      if (raw && !placedIds.has(id)) {
-        const ws = hydrateSheet(raw);
-        if (ws) {
-          worksheets.push(ws);
-          placedIds.add(id);
-        }
-      }
-    }
-    worksheetsById.forEach((raw, id) => {
-      if (!placedIds.has(id)) {
-        const ws = hydrateSheet(raw);
-        if (ws) {
-          worksheets.push(ws);
-          placedIds.add(id);
-        }
-      }
-    });
-
-    if (worksheets.length === 0) {
-      return null;
-    }
-
-    const sheetMap = new Map<string, WorksheetSpec>();
-    const rowMapBySheet = new Map<string, Map<string, WorksheetSpec['Rows'][number]>>();
-    const colMapBySheet = new Map<string, Map<string, WorksheetSpec['Columns'][number]>>();
-    for (const ws of worksheets) {
-      sheetMap.set(ws.SheetID, ws);
-      const rMap = new Map<string, WorksheetSpec['Rows'][number]>();
-      for (const r of ws.Rows) {
-        rMap.set(r.RowID, r);
-      }
-      rowMapBySheet.set(ws.SheetID, rMap);
-      const cMap = new Map<string, WorksheetSpec['Columns'][number]>();
-      for (const c of ws.Columns) {
-        cMap.set(c.ColumnID, c);
-      }
-      colMapBySheet.set(ws.SheetID, cMap);
-    }
-
-    sheetCellsByCoord.forEach((rawCell, coordKey) => {
-      const sep1 = coordKey.indexOf('::');
-      if (sep1 < 0) return;
-      const sheetId = coordKey.slice(0, sep1);
-      const ws = sheetMap.get(sheetId);
-      if (!ws) return;
-      const cell = SafeJSONParse<SpreadsheetCellSpec>(rawCell);
-      if (!cell) {
-        return;
-      }
-      const row = rowMapBySheet.get(sheetId)?.get(cell.RowID);
-      const col = colMapBySheet.get(sheetId)?.get(cell.ColumnID);
-      if (!row || !col) {
-        return;
-      }
-      const addr = `${col.Letter}${row.Index}`;
-      cell.Address = addr;
-      ws.Cells[addr] = cell;
-    });
-
-    let namedRanges: SpreadsheetNamedRangeSpec[] = [];
-    const rawNamedRanges = workbookMeta.get('NamedRanges');
-    if (rawNamedRanges) {
-      namedRanges = SafeJSONParse<SpreadsheetNamedRangeSpec[]>(rawNamedRanges) ?? [];
-    }
-
-    const rawPrefPaneHeight = workbookMeta.get('PreferredObjectsPaneHeightPx');
-    const parsedPrefPaneHeight = rawPrefPaneHeight ? Number(rawPrefPaneHeight) : NaN;
-
-    const nowIso = new Date().toISOString();
-    const preservedCreatedAt = workbookMeta.get('CreatedAt') || nowIso;
-    const wb: WorkbookSpec = {
-      WorkbookID: workbookMeta.get('WorkbookID') || 'wb-1',
-      Title: workbookMeta.get('Title') || 'Workbook',
-      ActiveSheetID: workbookMeta.get('ActiveSheetID') || worksheets[0].SheetID,
-      Worksheets: worksheets,
-      NamedRanges: namedRanges,
-      ...(Number.isFinite(parsedPrefPaneHeight) && parsedPrefPaneHeight > 0
-        ? { PreferredObjectsPaneHeightPx: Math.round(parsedPrefPaneHeight) }
-        : {}),
-      CreatedAt: preservedCreatedAt,
-      UpdatedAt: nowIso,
-    };
-
-    // Bind `wb` in SpreadsheetEngine before per-sheet reindex so cross-sheet
-    // `FormulaStable` references (@SHEET_CELL, @SHEET_RANGE, etc.) resolve instead of #REF!
-    SpreadsheetEngine.Instance.EvaluateWorkbook(wb);
-    for (const ws of wb.Worksheets) {
-      SpreadsheetEngine.Instance.ReindexWorksheetAndResolveFormulas(ws);
-    }
-    SpreadsheetEngine.Instance.EvaluateWorkbook(wb);
-    return SpreadsheetEngine.Instance.SerializeWorkbook(wb, { preserveTimestamps: true });
-  }
-
-  private syncContentTextFromSpreadsheetCrdt(): void {
-    const reconstructed = this.reconstructWorkbookJsonFromCrdt();
-    if (!reconstructed) {
-      return;
-    }
-    const current = this.ContentText.toString();
-    if (current !== reconstructed) {
-      if (current.length > 0) {
-        this.ContentText.delete(0, current.length);
-      }
-      this.ContentText.insert(0, reconstructed);
     }
   }
 
@@ -3111,10 +2161,7 @@ export class DocumentCollaborationSession {
     if (!this.socket || this.socket.readyState !== WebSocket.OPEN || !this.canEdit) {
       return false;
     }
-    const encoder = encoding.createEncoder();
-    encoding.writeVarUint(encoder, MSG_SYNC);
-    syncProtocol.writeUpdate(encoder, update);
-    this.socket.send(encoding.toUint8Array(encoder));
+    this.socket.send(EncodeYjsUpdateFrame(update));
     this.hasUnsentLocalEdits = false;
     return true;
   }
@@ -3285,174 +2332,6 @@ export class DocumentCollaborationService implements OnDestroy {
     }
     return true;
   }
-  private readonly slashCommands: ReadonlyArray<DocumentSlashCommand> = [
-    {
-      Command: '/ai',
-      Label: 'Ask AI',
-      Description: 'Open the slide-in AI Assistant to draft, rewrite, or summarize using this document',
-      Category: 'AI Assistant',
-      Icon: 'fa-wand-magic-sparkles',
-    },
-    {
-      Command: '/paragraph',
-      Label: 'Paragraph',
-      Description: 'Standard body text paragraph block',
-      Category: 'Structure',
-      Icon: 'fa-paragraph',
-      Snippet: '\n',
-    },
-    {
-      Command: '/heading-1',
-      Label: 'Heading 1',
-      Description: 'Large top-level section heading (#)',
-      Category: 'Structure',
-      Icon: 'fa-heading',
-      Snippet: '# Section Title\n',
-    },
-    {
-      Command: '/heading-2',
-      Label: 'Heading 2',
-      Description: 'Medium subsection heading (##)',
-      Category: 'Structure',
-      Icon: 'fa-heading',
-      Snippet: '## Subsection Title\n',
-    },
-    {
-      Command: '/heading-3',
-      Label: 'Heading 3',
-      Description: 'Compact topic heading (###)',
-      Category: 'Structure',
-      Icon: 'fa-heading',
-      Snippet: '### Topic Heading\n',
-    },
-    {
-      Command: '/bullet-list',
-      Label: 'Bulleted List',
-      Description: 'Unordered bulleted list (- item)',
-      Category: 'Structure',
-      Icon: 'fa-list-ul',
-      Snippet: '- \n',
-    },
-    {
-      Command: '/numbered-list',
-      Label: 'Numbered List',
-      Description: 'Ordered numbered list (1. item)',
-      Category: 'Structure',
-      Icon: 'fa-list-ol',
-      Snippet: '1. \n',
-    },
-    {
-      Command: '/table',
-      Label: 'Table',
-      Description: 'Insert a Markdown data table with headers',
-      Category: 'Structure',
-      Icon: 'fa-table',
-      Snippet: '| Column 1 | Column 2 | Column 3 |\n| --- | --- | --- |\n| Value 1 | Value 2 | Value 3 |\n',
-    },
-    {
-      Command: '/callout',
-      Label: 'Callout Box',
-      Description: 'Highlighted note, tip, or warning callout block',
-      Category: 'Structure',
-      Icon: 'fa-circle-info',
-      Snippet: '> [!NOTE]\n> Important context or decision takeaway for collaborators.\n',
-    },
-    {
-      Command: '/task-list',
-      Label: 'Task Checklist',
-      Description: 'Actionable checklist with completion checkboxes',
-      Category: 'Structure',
-      Icon: 'fa-list-check',
-      Snippet: '- [ ] First action item\n- [ ] Second action item\n',
-    },
-    {
-      Command: '/code',
-      Label: 'Code Block',
-      Description: 'Syntax-highlighted fenced code snippet',
-      Category: 'Structure',
-      Icon: 'fa-code',
-      Snippet: '```typescript\n// Code snippet\n```\n',
-    },
-    {
-      Command: '/embed',
-      Label: 'Embed View or Artifact',
-      Description: 'Open the universal picker for any User View (all 10 ViewTypes), Artifact, Component, Query, or Sheet',
-      Category: 'Embedded Artifact',
-      Icon: 'fa-layer-group',
-    },
-    {
-      Command: '/view',
-      Label: 'Embed User View',
-      Description: 'Pick any saved MemberJunction User View (Grid, Cards, Kanban, Chart, Pivot, Timeline, Map, Calendar, Cluster, TagCloud)',
-      Category: 'Embedded Artifact',
-      Icon: 'fa-table-cells-large',
-    },
-    {
-      Command: '/entity-view',
-      Label: 'Live View',
-      Description: 'Embed a live MemberJunction View (Default View or Saved View)',
-      Category: 'Live Data',
-      Icon: 'fa-table-list',
-      BlockType: 'EntityView',
-    },
-    {
-      Command: '/saved-query',
-      Label: 'Live Query',
-      Description: 'Embed a parameterized MemberJunction Query with live refresh or snapshot',
-      Category: 'Live Data',
-      Icon: 'fa-database',
-      BlockType: 'SavedQuery',
-    },
-    {
-      Command: '/dashboard',
-      Label: 'Dashboard Part',
-      Description: 'Embed an interactive MemberJunction dashboard KPI or chart part',
-      Category: 'Live Data',
-      Icon: 'fa-chart-pie',
-      BlockType: 'DashboardPart',
-    },
-    {
-      Command: '/component',
-      Label: 'Interactive Component',
-      Description: 'Embed a registered MemberJunction interactive component spec',
-      Category: 'Live Data',
-      Icon: 'fa-puzzle-piece',
-      BlockType: 'InteractiveComponent',
-    },
-    {
-      Command: '/whiteboard',
-      Label: 'Inline Whiteboard',
-      Description: 'Embed an interactive Whiteboard canvas with inline editing',
-      Category: 'Embedded Artifact',
-      Icon: 'fa-chalkboard',
-      BlockType: 'Artifact',
-    },
-    {
-      Command: '/artifact',
-      Label: 'Embed Existing Artifact',
-      Description: 'Embed any MemberJunction Artifact with version pinning and inline rendering',
-      Category: 'Embedded Artifact',
-      Icon: 'fa-cube',
-      BlockType: 'Artifact',
-    },
-    {
-      Command: '/sheet-chart',
-      Label: 'Spreadsheet Chart',
-      Description: 'Embed a live chart from an MJ Spreadsheet workbook with version pinning',
-      Category: 'Embedded Artifact',
-      Icon: 'fa-chart-column',
-      BlockType: 'Artifact',
-    },
-    {
-      Command: '/sheet-range',
-      Label: 'Spreadsheet Range',
-      Description: 'Embed a live cell range (e.g. A1:D8) from an MJ Spreadsheet workbook',
-      Category: 'Embedded Artifact',
-      Icon: 'fa-table-cells',
-      BlockType: 'Artifact',
-    },
-  ];
-
   /**
    * Returns true when either an explicit WebSocket override URL or a `GraphQLDataProvider`
    * capable of minting single-use collaboration tickets is available.
@@ -4695,86 +3574,21 @@ export class DocumentCollaborationService implements OnDestroy {
    * Returns `/slash` commands filtered by an optional query string.
    */
   public GetSlashCommands(query = ''): DocumentSlashCommand[] {
-    const enabledCommands = ARTIFACT_AI_ASSISTANT_ENABLED
-      ? this.slashCommands
-      : this.slashCommands.filter((cmd) => cmd.Command !== '/ai');
-    const trimmed = query.trim().toLowerCase().replace(/^\//, '');
-    if (!trimmed) {
-      return [...enabledCommands];
-    }
-    return enabledCommands.filter(
-      (cmd) =>
-        cmd.Command.toLowerCase().includes(trimmed) ||
-        cmd.Label.toLowerCase().includes(trimmed) ||
-        cmd.Description.toLowerCase().includes(trimmed) ||
-        cmd.Category.toLowerCase().includes(trimmed),
-    );
+    return FilterDocumentSlashCommands(query, ARTIFACT_AI_ASSISTANT_ENABLED);
   }
 
   /**
-   * Segments a Markdown document into discrete blocks and `:::mj-block` directives
-   * so each block can be rendered, edited, anchored with `DocBlock` comments, or toggled inline.
+   * Segments a Markdown document into discrete blocks and `:::mj-block` directives.
    */
   public ParseDocumentSegments(markdown: string): DocumentRenderSegment[] {
-    const normalized = (markdown ?? '').replace(/\r\n/g, '\n');
-    const rawSegments = DocumentLiveBlockEngine.Instance.ParseMarkdownDirectives(normalized);
-    const segments: DocumentRenderSegment[] = [];
-
-    for (const rawSeg of rawSegments) {
-      if (rawSeg.Type === 'mj-block' && rawSeg.BlockSpec) {
-        segments.push({
-          SegmentID: rawSeg.BlockSpec.BlockID,
-          Kind: 'mj-block',
-          BlockKind: 'mj-block',
-          StartLine: rawSeg.StartLine,
-          EndLine: rawSeg.EndLine,
-          RawMarkdown: rawSeg.RawText,
-          Descriptor: rawSeg.BlockSpec,
-        });
-      } else {
-        const trimmed = rawSeg.RawText.trim();
-        if (trimmed.length > 0) {
-          segments.push(
-            ...this.splitProseIntoLogicalBlocks(rawSeg.RawText, rawSeg.StartLine, rawSeg.EndLine),
-          );
-        }
-      }
-    }
-
-    return segments;
+    return CoreParseDocumentSegments(markdown);
   }
 
   /**
    * Extracts the Table of Contents (headings + embedded MJ blocks) from the Markdown document.
    */
   public ExtractOutline(markdown: string): DocumentOutlineItem[] {
-    const segments = this.ParseDocumentSegments(markdown);
-    const items: DocumentOutlineItem[] = [];
-
-    for (const seg of segments) {
-      if (seg.Kind === 'mj-block' && seg.Descriptor) {
-        const desc = seg.Descriptor;
-        items.push({
-          ID: desc.BlockID,
-          Kind: 'block',
-          Level: 2,
-          Title: desc.Title ?? desc.EntityName ?? desc.QueryName ?? desc.ArtifactType ?? desc.Kind,
-          StartLine: seg.StartLine,
-          BlockType: desc.Kind,
-          BlockMode: desc.Mode,
-        });
-      } else if (seg.BlockKind === 'heading' && seg.HeadingText) {
-        items.push({
-          ID: seg.SegmentID,
-          Kind: 'heading',
-          Level: seg.HeadingLevel ?? 1,
-          Title: seg.HeadingText,
-          StartLine: seg.StartLine,
-        });
-      }
-    }
-
-    return items;
+    return ExtractDocumentOutline(markdown);
   }
 
   /**
@@ -4787,309 +3601,20 @@ export class DocumentCollaborationService implements OnDestroy {
     LiveBlocks: number;
     EmbeddedArtifacts: number;
   } {
-    const normalized = (markdown ?? '').replace(/\r\n/g, '\n');
-    const parsed = DocumentLiveBlockEngine.Instance.ParseMarkdownDirectives(normalized);
-    const blockSegs = parsed.filter((d) => d.Type === 'mj-block' && d.BlockSpec);
-    const words = normalized
-      .trim()
-      .split(/\s+/)
-      .filter((w) => w.length > 0).length;
-    const lines = normalized.length === 0 ? 0 : normalized.split('\n').length;
-    const liveBlocks = blockSegs.filter((d) => d.BlockSpec?.Kind !== 'Artifact').length;
-    const embeddedArtifacts = blockSegs.filter((d) => d.BlockSpec?.Kind === 'Artifact').length;
-
-    return {
-      Words: normalized.trim().length === 0 ? 0 : words,
-      Characters: normalized.length,
-      Lines: lines,
-      LiveBlocks: liveBlocks,
-      EmbeddedArtifacts: embeddedArtifacts,
-    };
+    return ComputeDocumentWordStats(markdown);
   }
 
   /**
-   * Computes a deterministic line-by-line diff between two document versions using
-   * common prefix/suffix trimming, bounded Myers O((M+N)D), and linear unique-anchor fallback.
+   * Computes a deterministic line-by-line diff between two document versions.
    */
   public ComputeLineDiff(oldContent: string, newContent: string): DocumentDiffResult {
-    return computeLineDiffFromUtil(oldContent, newContent);
+    return ComputeDocumentLineDiff(oldContent, newContent);
   }
 
   /**
-   * Computes a Word / Google-Docs-style token-level redline diff and granular word/phrase change hunks
-   * between an original block and a proposed block using bounded Myers + prefix/suffix trimming.
+   * Computes a Word / Google-Docs-style token-level redline diff and granular word/phrase change hunks.
    */
   public ComputeWordLevelDiff(oldContent: string, newContent: string): DocumentWordDiffResult {
-    const tokenize = (text: string): string[] =>
-      (text ?? '').replace(/\r\n/g, '\n').match(/[A-Za-z0-9_]+|\s+|[^\sA-Za-z0-9_]+/g) ?? [];
-
-    const oldTokens = tokenize(oldContent);
-    const newTokens = tokenize(newContent);
-
-    const seqOps = ComputeBoundedSequenceDiff(
-      oldTokens,
-      newTokens,
-      (a, b) => a === b,
-      (tok) => tok,
-    );
-
-    const rawOps: Array<{ Type: 'equal' | 'delete' | 'insert'; Text: string }> = seqOps.map((op) => {
-      if (op.Kind === 'equal') {
-        return { Type: 'equal', Text: oldTokens[op.OldIndex] };
-      }
-      if (op.Kind === 'delete') {
-        return { Type: 'delete', Text: oldTokens[op.OldIndex] };
-      }
-      return { Type: 'insert', Text: newTokens[op.NewIndex] };
-    });
-
-    // Coalesce consecutive operations of the same type
-    const coalesced: DocumentWordDiffSpan[] = [];
-    for (const op of rawOps) {
-      const prev = coalesced[coalesced.length - 1];
-      if (prev && prev.Type === op.Type) {
-        prev.Text += op.Text;
-      } else {
-        coalesced.push({ Type: op.Type, Text: op.Text });
-      }
-    }
-
-    // Group adjacent non-equal spans (including single whitespace bridges inside a phrase edit) into granular Hunks
-    interface HunkGroup {
-      HunkID: string;
-      StartIdx: number;
-      EndIdx: number;
-      DeletedText: string;
-      InsertedText: string;
-    }
-
-    const groups: HunkGroup[] = [];
-    let idx = 0;
-    let hunkCounter = 1;
-    while (idx < coalesced.length) {
-      if (coalesced[idx].Type === 'equal') {
-        idx++;
-        continue;
-      }
-      const startIdx = idx;
-      let endIdx = idx;
-      let deletedText = '';
-      let insertedText = '';
-
-      while (endIdx < coalesced.length) {
-        const span = coalesced[endIdx];
-        if (span.Type === 'delete') {
-          deletedText += span.Text;
-          endIdx++;
-          continue;
-        }
-        if (span.Type === 'insert') {
-          insertedText += span.Text;
-          endIdx++;
-          continue;
-        }
-        // If an 'equal' span is purely horizontal whitespace between two edits, absorb it into the phrase hunk
-        if (
-          span.Type === 'equal' &&
-          /^[ \t]+$/.test(span.Text) &&
-          endIdx + 1 < coalesced.length &&
-          coalesced[endIdx + 1].Type !== 'equal'
-        ) {
-          deletedText += span.Text;
-          insertedText += span.Text;
-          endIdx++;
-          continue;
-        }
-        break;
-      }
-
-      const hunkId = `hunk-${hunkCounter++}`;
-      for (let k = startIdx; k < endIdx; k++) {
-        if (coalesced[k].Type !== 'equal') {
-          coalesced[k].HunkID = hunkId;
-        }
-      }
-      groups.push({
-        HunkID: hunkId,
-        StartIdx: startIdx,
-        EndIdx: endIdx,
-        DeletedText: deletedText,
-        InsertedText: insertedText,
-      });
-      idx = endIdx;
-    }
-
-    const hunks: DocumentWordChangeHunk[] = groups
-      .filter((g) => g.DeletedText.trim() !== g.InsertedText.trim())
-      .map((g) => {
-        const delTrim = g.DeletedText.trim();
-        const insTrim = g.InsertedText.trim();
-        const kind: DocumentWordChangeHunk['Kind'] =
-          delTrim && insTrim ? 'replace' : insTrim ? 'insert' : 'delete';
-
-        // Reconstruct text before and after this hunk
-        let beforeText = '';
-        for (let k = 0; k < g.StartIdx; k++) {
-          if (coalesced[k].Type !== 'insert') {
-            beforeText += coalesced[k].Text;
-          }
-        }
-        let afterText = '';
-        for (let k = g.EndIdx; k < coalesced.length; k++) {
-          if (coalesced[k].Type !== 'insert') {
-            afterText += coalesced[k].Text;
-          }
-        }
-
-        // AcceptedMarkdown: apply ONLY this hunk to oldContent
-        let acceptedMd = '';
-        for (let k = 0; k < coalesced.length; k++) {
-          const inCurrentHunk = k >= g.StartIdx && k < g.EndIdx;
-          const s = coalesced[k];
-          if (inCurrentHunk) {
-            if (s.Type === 'equal' || s.Type === 'insert') {
-              acceptedMd += s.Text;
-            }
-          } else {
-            if (s.Type === 'equal' || s.Type === 'delete') {
-              acceptedMd += s.Text;
-            }
-          }
-        }
-
-        // RejectedProposedMarkdown: revert ONLY this hunk in newContent back to oldContent
-        let rejectedProposedMd = '';
-        for (let k = 0; k < coalesced.length; k++) {
-          const inCurrentHunk = k >= g.StartIdx && k < g.EndIdx;
-          const s = coalesced[k];
-          if (inCurrentHunk) {
-            if (s.Type === 'equal' || s.Type === 'delete') {
-              rejectedProposedMd += s.Text;
-            }
-          } else {
-            if (s.Type === 'equal' || s.Type === 'insert') {
-              rejectedProposedMd += s.Text;
-            }
-          }
-        }
-
-        return {
-          HunkID: g.HunkID,
-          Kind: kind,
-          DeletedText: delTrim || g.DeletedText,
-          InsertedText: insTrim || g.InsertedText,
-          ContextBefore: beforeText.slice(-36).replace(/^\S*\s/, ''),
-          ContextAfter: afterText.slice(0, 36).replace(/\s\S*$/, ''),
-          AcceptedMarkdown: acceptedMd,
-          RejectedProposedMarkdown: rejectedProposedMd,
-        };
-      });
-
-    return {
-      Spans: coalesced,
-      Hunks: hunks,
-    };
-  }
-
-  private splitProseIntoLogicalBlocks(raw: string, baseStartLine: number, _endLine: number): DocumentRenderSegment[] {
-    const lines = raw.split('\n');
-    const result: DocumentRenderSegment[] = [];
-    let idx = 0;
-
-    while (idx < lines.length) {
-      while (idx < lines.length && lines[idx].trim().length === 0) {
-        idx++;
-      }
-      if (idx >= lines.length) {
-        break;
-      }
-
-      const blockStartIdx = idx;
-      const rawFirstLine = lines[idx].trimStart();
-      const firstLine = lines[idx].trim();
-
-      // Heading block (including freshly turned-into empty headings like "# " or "## ")
-      const headingMatch = /^(#{1,6})(?:\s+(.*)|$)$/.exec(rawFirstLine);
-      if (headingMatch) {
-        const level = headingMatch[1].length;
-        const text = (headingMatch[2] ?? '').trim();
-        const slug = text
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-|-$/g, '');
-        const startLine = baseStartLine + blockStartIdx;
-        result.push({
-          SegmentID: `heading-${startLine}-${slug || 'section'}`,
-          Kind: 'markdown',
-          BlockKind: 'heading',
-          StartLine: startLine,
-          EndLine: startLine,
-          RawMarkdown: lines[idx],
-          HeadingLevel: level,
-          HeadingText: text,
-        });
-        idx++;
-        continue;
-      }
-
-      // Fenced code block
-      if (firstLine.startsWith('```')) {
-        const codeLines = [lines[idx]];
-        idx++;
-        while (idx < lines.length && !lines[idx].trim().startsWith('```')) {
-          codeLines.push(lines[idx]);
-          idx++;
-        }
-        if (idx < lines.length) {
-          codeLines.push(lines[idx]);
-          idx++;
-        }
-        const startLine = baseStartLine + blockStartIdx;
-        result.push({
-          SegmentID: `code-${startLine}`,
-          Kind: 'markdown',
-          BlockKind: 'code',
-          StartLine: startLine,
-          EndLine: baseStartLine + idx - 1,
-          RawMarkdown: codeLines.join('\n'),
-        });
-        continue;
-      }
-
-      // Paragraph / table / callout / list until blank line or next heading
-      const chunkLines: string[] = [];
-      while (
-        idx < lines.length &&
-        lines[idx].trim().length > 0 &&
-        !/^#{1,6}(?:\s+|$)/.test(lines[idx].trimStart()) &&
-        !lines[idx].trim().startsWith('```')
-      ) {
-        chunkLines.push(lines[idx]);
-        idx++;
-      }
-
-      const chunkRaw = chunkLines.join('\n');
-      const startLine = baseStartLine + blockStartIdx;
-      const endLine = baseStartLine + idx - 1;
-      let blockKind: DocumentRenderSegment['BlockKind'] = 'paragraph';
-      if (firstLine.startsWith('>')) {
-        blockKind = 'callout';
-      } else if (firstLine.startsWith('|')) {
-        blockKind = 'table';
-      } else if (/^[-*+](?:\s+|$)/.test(rawFirstLine) || /^\d+\.(?:\s+|$)/.test(rawFirstLine)) {
-        blockKind = 'list';
-      }
-
-      result.push({
-        SegmentID: `${blockKind}-${startLine}`,
-        Kind: 'markdown',
-        BlockKind: blockKind,
-        StartLine: startLine,
-        EndLine: endLine,
-        RawMarkdown: chunkRaw,
-      });
-    }
-
-    return result;
+    return ComputeDocumentWordDiff(oldContent, newContent);
   }
 }

@@ -1,7 +1,8 @@
 /**
  * Pure L0 public entry point for `@memberjunction/artifacts-core`.
  * Zero framework, zero DOM, zero MemberJunction runtime dependencies.
- * For DOMPurify HTML/SVG sandboxing and sandboxed preview/print helpers, import `@memberjunction/artifacts-core/dom`.
+ * For DOMPurify HTML/SVG sandboxing, sandboxed preview/print helpers, and DOM context-menu
+ * event/touch utilities, import `@memberjunction/artifacts-core/dom`.
  */
 
 export * from './common/uuid.js';
@@ -9,6 +10,9 @@ export * from './common/global-store.js';
 export * from './diff/line-diff.js';
 export * from './docs/document-design-presets.js';
 export * from './docs/document-blocks.js';
+export * from './docs/docx-ooxml.util.js';
+export * from './docs/artifact-suggestion-normalizer.util.js';
+export * from './docs/doc-record-link.util.js';
 export * from './brand/brand-kit-theme.js';
 export * from './office/office-round-trip-types.js';
 export * from './office/office-zip-util.js';
@@ -18,6 +22,18 @@ export * from './office/docx-open-xml-adapter.js';
 export * from './office/odf-open-document-adapter.js';
 export * from './sheets/spreadsheet-host-adapter.js';
 export * from './sheets/spreadsheet-engine.js';
+export * from './sheets/spreadsheet-formula-pointing.helper.js';
 export * from './slides/slide-deck-host-adapter.js';
 export * from './slides/slide-deck-pptx-engine.js';
 export * from './slides/slide-deck-engine.js';
+export * from './collab/collab-types.js';
+export * from './collab/collab-helpers.js';
+export * from './collab/yjs-crdt-codec.js';
+export * from './context-menus/context-menu.types.js';
+export * from './context-menus/context-menu-position.util.js';
+export * from './context-menus/docs-context-menu.helper.js';
+export * from './context-menus/sheets-context-menu.helper.js';
+export * from './context-menus/slides-context-menu.helper.js';
+export * from './diff/artifact-version-diff.engine.js';
+export * from './export/document-export.util.js';
+export * from './export/slide-deck-export.util.js';
