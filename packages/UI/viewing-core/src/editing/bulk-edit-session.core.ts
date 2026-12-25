@@ -955,8 +955,8 @@ export class BulkEditSessionCore {
   }
 
   private resolveRowDisplayName(row: Readonly<Record<string, unknown>>, fallbackKey: string): string {
-    const denied = this.currentUser && typeof this.entity.GetDeniedReadFields === 'function'
-      ? this.entity.GetDeniedReadFields(this.currentUser)
+    const denied = this.currentUser && typeof this.entity.GetEffectiveDeniedReadFields === 'function'
+      ? this.entity.GetEffectiveDeniedReadFields(this.currentUser)
       : new Set<string>();
     const readSafe = (fieldName: string): string | null => {
       if (denied.has(fieldName.toLowerCase())) return null;
