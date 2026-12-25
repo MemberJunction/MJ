@@ -3348,6 +3348,9 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
             expect(res.Matches.length).toBe(1);
             expect(res.Matches[0].Anchor.EntityName).toBe('MJ_BizApps_Common: Organizations');
             expect(res.Matches[0].Anchor.RecordID).toBe('org-healthy-1');
+            expect(res.LookupErrors.length).toBe(1);
+            expect(res.LookupErrors[0].RuleName).toBe('Bad Extractor Wildcard Rule');
+            expect(res.LookupErrors[0].EntityName).toBe('Custom_Bad: Items');
 
             // 2. Healthy Key Contacts facet survives with its row intact
             const keyContactsFacet = res.Matches[0].Facets.find(
@@ -3378,6 +3381,32 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
                     String(args[0]).includes('Broken Filtered Facet')
                 )
             ).toBe(true);
+
+            // 5. When the throwing provider is the ONLY matching rule, ResolveBraidedContext fails closed
+            //    with a safe LookupError instead of returning empty arrays (which would look like a confirmed non-match).
+            engine.ConfigureFromProviders({
+                EnabledProviderKeys: ['third-party-throwing-extractor'],
+                ExactProviderKeys: true,
+                ViewRunner: {
+                    RunViews: async () => [],
+                },
+            });
+            const onlyThrowingRes = await engine.ResolveBraidedContext(
+                createPageSnapshot({
+                    Url: 'https://www.acme.com/about',
+                    Hostname: 'www.acme.com',
+                    Title: 'Acme Corp',
+                })
+            );
+            expect(onlyThrowingRes.Matches).toEqual([]);
+            expect(onlyThrowingRes.UnmatchedCandidates).toEqual([]);
+            expect(onlyThrowingRes.AmbiguousCandidates).toEqual([]);
+            expect(onlyThrowingRes.TruncatedLookups).toEqual([]);
+            expect(onlyThrowingRes.LookupErrors.length).toBe(1);
+            expect(onlyThrowingRes.LookupErrors[0].RuleName).toBe('Bad Extractor Wildcard Rule');
+            expect(onlyThrowingRes.LookupErrors[0].EntityName).toBe('Custom_Bad: Items');
+            expect(onlyThrowingRes.LookupErrors[0].ErrorMessage.length).toBeGreaterThan(0);
+            expect(onlyThrowingRes.LookupErrors[0].ErrorMessage).not.toContain('boom extract');
         } finally {
             warnSpy.mockRestore();
         }

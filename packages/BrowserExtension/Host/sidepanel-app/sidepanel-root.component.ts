@@ -3439,6 +3439,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private activeDomainHostname: string | null = null;
   private committedSnapshotTabId: number | null = null;
   private committedSnapshotUrl: string | null = null;
+  private committedSnapshotSignalSelectorKeys: Set<string> = new Set<string>();
   private activeWindowId: number | null = null;
   private tabActivatedEpoch = 0;
   private pageNavigationEpoch = 0;
@@ -4635,6 +4636,12 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.activeScanSeq += 1;
     this.syncEnabledProvidersToContextEngine();
     const activeUrl = this.PageSnapshot?.Url || this.ActiveTabUrl;
+    const willRescanFreshDomSignals =
+      !this.isPerceptionSuppressed() &&
+      Boolean(this.PageSnapshot) &&
+      this.hasAnyEnabledContextRuleMatchingUrl(this.PageSnapshot!.Url) &&
+      Boolean(this.getChromeApi()?.tabs) &&
+      this.needsFreshDomSignalScanForSnapshot(this.PageSnapshot!.Url);
     if (!this.hasAnyEnabledContextRuleMatchingUrl(activeUrl)) {
       this.PageDossier = null;
       this.MatchedEntityId = null;
@@ -4643,7 +4650,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         ...this.PageDossier,
         Facets: this.PageDossier.Facets.filter((f) => this.isFacetEnabledByConnectedApps(f)),
       };
-    } else if (!this.isPerceptionSuppressed() && this.PageSnapshot) {
+    } else if (!this.isPerceptionSuppressed() && this.PageSnapshot && !(this.IsSignedIn && willRescanFreshDomSignals)) {
       this.PageDossier = this.extractLivePageSignals(this.PageSnapshot);
     }
     this.rebuildAgentAppContext();
@@ -4665,6 +4672,19 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
     const scanSeq = ++this.activeScanSeq;
+    if (
+      this.needsFreshDomSignalScanForSnapshot(this.PageSnapshot.Url) &&
+      this.getChromeApi()?.tabs
+    ) {
+      const liveTabTarget = await this.resolveCurrentWindowActiveWebTabTarget();
+      if (this.isScanStaleOrPaused(scanSeq)) {
+        return;
+      }
+      if (liveTabTarget) {
+        await this.scanActiveTabInternal(scanSeq);
+        return;
+      }
+    }
     const baseDossier = this.extractLivePageSignals(this.PageSnapshot);
     const resolvedDossier = await this.resolveLiveMjBraiding(
       baseDossier,
@@ -8575,6 +8595,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.PendingInboxCaptureTarget = null;
     this.committedSnapshotTabId = null;
     this.committedSnapshotUrl = null;
+    this.committedSnapshotSignalSelectorKeys = new Set<string>();
     this.ActiveTabUrl = '';
     this.ActiveHostLabel = 'Ready';
     this.hasTemporarySnapshotInvalidation = Boolean(
@@ -8690,11 +8711,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return { Status: 'blocked' };
     }
 
+    const { Payload: pageStatePayload, DescriptorKeys: requestedSignalSelectorKeys } =
+      this.buildGetPageStatePayloadWithKeys(tabTarget.TabUrl);
     const tabResult = await this.sendMessageToTab<BrowserPageStateSnapshot>(
       tabTarget.TabId,
       tabTarget.TabUrl,
       'MJ_CS_GET_PAGE_STATE',
-      this.buildGetPageStatePayload(tabTarget.TabUrl)
+      pageStatePayload
     );
     if (scanSeq !== this.activeScanSeq) {
       return { Status: 'superseded' };
@@ -8822,6 +8845,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     this.ActiveTabId = tabResult.TabId;
     this.committedSnapshotTabId = tabResult.TabId;
     this.committedSnapshotUrl = snapNormalizedUrl ?? nextTabUrl ?? null;
+    this.committedSnapshotSignalSelectorKeys = requestedSignalSelectorKeys;
     this.PageSnapshot = snap;
     this.ActiveTabUrl = snap.Url;
     this.activeDomainHostname = snapHostname;
@@ -14744,9 +14768,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return matchingFacets.some((f) => this.IsFacetEntityInstalled(f.FacetEntityName));
   }
 
-  private buildGetPageStatePayload(
-    tabUrl?: string
-  ): Record<string, string | number | boolean | undefined> {
+  private collectDomSignalDescriptors(tabUrl?: string): {
+    Descriptors: Array<{
+      Source: 'DomCssSelector' | 'DomXPath';
+      Selector: string;
+      Attribute?: string;
+      Key?: string;
+    }>;
+    Keys: Set<string>;
+  } {
     const activeRules = BrowserContextEngine.Instance.GetContextRules();
     const descriptors: Array<{
       Source: 'DomCssSelector' | 'DomXPath';
@@ -14781,10 +14811,40 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         }
       }
     }
-    if (descriptors.length === 0) {
-      return {};
+    return { Descriptors: descriptors, Keys: seen };
+  }
+
+  private needsFreshDomSignalScanForSnapshot(snapshotUrl: string | null | undefined): boolean {
+    const neededKeys = this.collectDomSignalDescriptors(snapshotUrl ?? undefined).Keys;
+    if (neededKeys.size === 0) {
+      return false;
     }
-    return { SignalSelectorsJson: JSON.stringify(descriptors) };
+    for (const key of neededKeys) {
+      if (!this.committedSnapshotSignalSelectorKeys.has(key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private buildGetPageStatePayloadWithKeys(tabUrl?: string): {
+    Payload: Record<string, string | number | boolean | undefined>;
+    DescriptorKeys: Set<string>;
+  } {
+    const { Descriptors, Keys } = this.collectDomSignalDescriptors(tabUrl);
+    if (Descriptors.length === 0) {
+      return { Payload: {}, DescriptorKeys: Keys };
+    }
+    return {
+      Payload: { SignalSelectorsJson: JSON.stringify(Descriptors) },
+      DescriptorKeys: Keys,
+    };
+  }
+
+  private buildGetPageStatePayload(
+    tabUrl?: string
+  ): Record<string, string | number | boolean | undefined> {
+    return this.buildGetPageStatePayloadWithKeys(tabUrl).Payload;
   }
 
   private showToast(

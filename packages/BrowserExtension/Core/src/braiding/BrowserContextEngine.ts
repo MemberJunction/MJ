@@ -577,6 +577,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             RelatedParamIndex: number | null;
         }> = [];
         const stage1Params: RunViewParams[] = [];
+        const lookupErrors: BrowserContextLookupError[] = [];
 
         for (const rule of matchingRules) {
             const extractor = this.resolveExtractor(rule.CustomExtractorClass, rule.Name);
@@ -588,6 +589,11 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                     `[BrowserContextEngine] Extractor failed for rule "${rule.Name}":`,
                     err
                 );
+                lookupErrors.push({
+                    RuleName: rule.Name,
+                    EntityName: rule.TargetEntityName,
+                    ErrorMessage: `Page signal extraction failed for "${rule.TargetEntityName}".`,
+                });
                 continue;
             }
             const primaryFilter = this.interpolateFilterTemplate(
@@ -643,7 +649,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 PageSnapshot: snapshot,
                 Matches: [],
                 UnmatchedCandidates: [],
-                LookupErrors: [],
+                LookupErrors: lookupErrors,
                 AmbiguousCandidates: [],
                 TruncatedLookups: [],
                 ResolvedAtIso: new Date().toISOString(),
@@ -655,7 +661,6 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
 
         const resolvedAnchors: ResolvedAnchorEntry[] = [];
         const unmatchedCandidates: UnmatchedPageEntityCandidate[] = [];
-        const lookupErrors: BrowserContextLookupError[] = [];
         const ambiguousCandidates: AmbiguousPageEntityMatch[] = [];
         const truncatedLookups: TruncatedPageEntityLookup[] = [];
         const fallbackEntries: Array<{

@@ -6008,6 +6008,24 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
             expect(brokenFacet!.Badge).toBe('Unavailable');
             expect(brokenFacet!.Items).toEqual([]);
 
+            // When the throwing extractor provider is the ONLY enabled matching rule, the Side Panel
+            // must fail closed: LookupError populated, CanCreateFromPage === false, and AgentAppContext
+            // reports LookupStatus: 'error' with RequiresConfirmationBeforeWrite and no ProposedFields.
+            comp.OnToggleConnectedApp('bizapps-common');
+            await (comp as unknown as { scanActiveTabInternal: () => Promise<void> }).scanActiveTabInternal();
+            expect(comp.PageDossier).not.toBeNull();
+            expect(comp.PageDossier!.MatchedInMJ).toBe(false);
+            expect(comp.PageDossier!.LookupError).toBeTruthy();
+            expect(comp.PageDossier!.LookupError).not.toContain('host boom extract');
+            expect(comp.CanCreateFromPage).toBe(false);
+
+            const additional = (comp.AgentAppContext?.AdditionalContext ?? {}) as Record<string, unknown>;
+            const matchedKey = `Matched${comp.PlatformDisplayName.replace(/[^A-Za-z0-9]/g, '') || 'Workspace'}Record`;
+            const matchedCtx = (additional[matchedKey] ?? {}) as Record<string, unknown>;
+            expect(matchedCtx['LookupStatus']).toBe('error');
+            expect(matchedCtx['RequiresConfirmationBeforeWrite']).toBe(true);
+            expect(matchedCtx['ProposedFields']).toBeUndefined();
+
             comp.ngOnDestroy();
         } finally {
             warnSpy.mockRestore();
@@ -7456,5 +7474,190 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         } finally {
             vi.useRealTimers();
         }
+    });
+
+    it('Cycle 2 F-1: turning on a Connected App whose active rule needs uncaptured DOM selectors triggers a fresh ScanActiveTab so the existing record matches instead of offering Create', async () => {
+        const crmUrl = 'https://crm.acme.example.com/deals/99';
+        const pageStatePayloads: Array<Record<string, unknown> | undefined> = [];
+
+        vi.stubGlobal('chrome', {
+            tabs: {
+                query: vi.fn(async () => [{ id: 309, active: true, windowId: 1, url: crmUrl }]),
+                sendMessage: vi.fn(
+                    async (
+                        _tabId: number,
+                        msg: { Type: string; Payload?: Record<string, unknown> }
+                    ) => {
+                        if (msg.Type === 'MJ_CS_GET_PAGE_STATE') {
+                            pageStatePayloads.push(msg.Payload);
+                            const capturedSignals: Record<string, string> = {};
+                            const rawJson = String(msg.Payload?.['SignalSelectorsJson'] ?? '');
+                            if (rawJson) {
+                                const parsed = JSON.parse(rawJson) as Array<{
+                                    Selector?: string;
+                                    Key?: string;
+                                }>;
+                                if (parsed.some((d) => d.Selector === 'h1.deal-title')) {
+                                    capturedSignals['h1.deal-title'] = 'Acme Enterprise Renewal';
+                                }
+                            }
+                            return {
+                                Url: crmUrl,
+                                Title: 'Deal #99 | Acme CRM',
+                                Hostname: 'crm.acme.example.com',
+                                ViewportWidth: 1280,
+                                ViewportHeight: 800,
+                                InteractiveElements: [],
+                                VisibleTextExcerpt: 'Acme Enterprise Renewal',
+                                OpenGraph: {},
+                                SchemaOrgEntities: [],
+                                MetaTags: {},
+                                CapturedSignals: capturedSignals,
+                                IsAuthOrMfaScreen: false,
+                                ActiveBackend: 'content-script',
+                                CapturedAtIso: new Date().toISOString(),
+                            };
+                        }
+                        return { Success: true };
+                    }
+                ),
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        vi.stubGlobal(
+            'fetch',
+            vi.fn(async (_url: string, init?: RequestInit) => {
+                const parsed = JSON.parse(String(init?.body ?? '{}')) as {
+                    variables?: { input?: Array<{ EntityName: string; ExtraFilter?: string }> };
+                };
+                const inputs = parsed.variables?.input ?? [];
+                return new Response(
+                    JSON.stringify({
+                        data: {
+                            RunViews: inputs.map((inp) => {
+                                if (inp.EntityName === 'MJ: Applications') {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: 'app-bizapps-sales',
+                                                    Name: 'Sales',
+                                                    AgentSettings: JSON.stringify({
+                                                        BrowserExtension: {
+                                                            ContextRules: [
+                                                                {
+                                                                    Key: 'sales.deal.by-title',
+                                                                    SourceApp: 'bizapps-sales',
+                                                                    Name: 'Sales Deal by Heading Selector',
+                                                                    Priority: 12,
+                                                                    IsActive: true,
+                                                                    UrlMatch: {
+                                                                        IncludePatterns: [
+                                                                            '*://crm.acme.example.com/deals/*',
+                                                                        ],
+                                                                    },
+                                                                    Extractor: {
+                                                                        DriverClass: 'StandardPageExtractor',
+                                                                        Selectors: {
+                                                                            dealTitle: {
+                                                                                Source: 'css-text',
+                                                                                Expression: 'h1.deal-title',
+                                                                            },
+                                                                        },
+                                                                    },
+                                                                    EntityResolution: {
+                                                                        EntityName: 'MJ_BizApps_Sales: Deals',
+                                                                        FilterTemplate:
+                                                                            "Name = '{{dealTitle}}'",
+                                                                        MaxRows: 5,
+                                                                    },
+                                                                },
+                                                            ],
+                                                        },
+                                                    }),
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                if (
+                                    inp.EntityName === 'MJ_BizApps_Sales: Deals' &&
+                                    (inp.ExtraFilter ?? '').includes('Acme Enterprise Renewal')
+                                ) {
+                                    return {
+                                        Success: true,
+                                        TotalRowCount: 1,
+                                        Results: [
+                                            {
+                                                Data: JSON.stringify({
+                                                    ID: TEST_RECORD_ID_B,
+                                                    Name: 'Acme Enterprise Renewal',
+                                                }),
+                                            },
+                                        ],
+                                    };
+                                }
+                                return { Success: true, TotalRowCount: 0, Results: [] };
+                            }),
+                        },
+                    }),
+                    { status: 200, headers: { 'Content-Type': 'application/json' } }
+                );
+            })
+        );
+
+        const comp = createComponent();
+        comp.ngOnInit();
+        await vi.waitFor(() => expect(comp.IsBootstrapped).toBe(true));
+
+        const mock = createMockAuthenticatedProvider();
+        attachSignedInProvider(comp, mock.provider);
+        (comp as unknown as { installedEntityNameSet: Set<string> }).installedEntityNameSet =
+            new Set([
+                'mj_bizapps_common: organizations',
+                'mj_bizapps_sales: deals',
+            ]);
+        await (
+            comp as unknown as { loadInstalledOpenAppMetadata: () => Promise<void> }
+        ).loadInstalledOpenAppMetadata();
+
+        // 1. Turn Sales & Deals OFF and scan the CRM page
+        comp.OnToggleConnectedApp('bizapps-sales');
+        expect(comp.IsConnectedAppEnabled('bizapps-sales')).toBe(false);
+        pageStatePayloads.length = 0;
+
+        await comp.ScanActiveTab();
+        expect(pageStatePayloads.length).toBe(1);
+        expect(String(pageStatePayloads[0]?.['SignalSelectorsJson'] ?? '')).not.toContain(
+            'h1.deal-title'
+        );
+        expect(comp.PageDossier?.MatchedInMJ).toBe(false);
+
+        // 2. Turn Sales & Deals ON -> MUST trigger a second MJ_CS_GET_PAGE_STATE carrying h1.deal-title
+        //    and resolve the existing CRM deal instead of leaving it unmatched / offering Create.
+        comp.OnToggleConnectedApp('bizapps-sales');
+        expect(comp.IsConnectedAppEnabled('bizapps-sales')).toBe(true);
+
+        await vi.waitFor(() => {
+            expect(pageStatePayloads.length).toBeGreaterThanOrEqual(2);
+            expect(comp.PageDossier?.MatchedInMJ).toBe(true);
+        });
+
+        const secondSelectors = JSON.parse(
+            String(pageStatePayloads[pageStatePayloads.length - 1]?.['SignalSelectorsJson'] ?? '[]')
+        ) as Array<{ Source: string; Selector: string; Key?: string }>;
+        expect(secondSelectors).toContainEqual({
+            Source: 'DomCssSelector',
+            Selector: 'h1.deal-title',
+            Key: 'dealTitle',
+        });
+        expect(comp.PageDossier?.MatchedEntityName).toBe('MJ_BizApps_Sales: Deals');
+        expect(comp.PageDossier?.MatchedRecordID).toBe(TEST_RECORD_ID_B);
+        expect(comp.CanCreateFromPage).toBe(false);
+
+        comp.ngOnDestroy();
     });
 });
