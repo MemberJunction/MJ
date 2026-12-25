@@ -2322,6 +2322,10 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
      * Advance or rewind a Fake Slack channel's `LastReadTs` cursor (channel-level) or update
      * read state for a single Slack thread when `ThreadTs` is provided without touching sibling
      * threads or channel-level cursor state.
+     *
+     * When `MessageIDs` is supplied, updates are strictly restricted to those messages so
+     * unsynced messages (including out-of-order messages with older timestamps) are never
+     * silently marked read.
      */
     public MarkSlackChannelRead(
         params: {
@@ -2330,6 +2334,7 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             ThreadTs?: string | null;
             LastReadTs?: string;
             IsRead?: boolean;
+            MessageIDs?: ReadonlyArray<string>;
         },
         credentials?: ProviderCredentialsBase
     ): { Success: boolean; UpdatedCount: number; LastReadTs: string | null } {
@@ -2337,9 +2342,18 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
         const state = this.LoadOrSeedMailbox(mailbox, credentials);
         const isRead = params.IsRead !== false;
         const threadTs = params.ThreadTs?.trim() || null;
-        const targetMsgs = this.selectSlackScopeMessages(state.SlackMessages ?? [], params.ChannelID, threadTs);
-        const maxMsgTs = this.findHighestSlackTs(targetMsgs);
         const channel = (state.SlackChannels ?? []).find((c) => UUIDsEqual(c.ID, params.ChannelID));
+        const scopeMsgs = this.selectSlackScopeMessages(state.SlackMessages ?? [], params.ChannelID, threadTs);
+        const selection = this.restrictMessagesByIds(scopeMsgs, params.MessageIDs);
+        if (selection.HasFilter && selection.Filtered.length === 0) {
+            return {
+                Success: true,
+                UpdatedCount: 0,
+                LastReadTs: threadTs ? null : (channel?.LastReadTs ?? null),
+            };
+        }
+
+        const maxMsgTs = this.findHighestSlackTs(selection.Filtered);
         const latestTs = this.resolveSlackLastReadTs(params.LastReadTs, isRead, threadTs, maxMsgTs, channel);
 
         // Only update channel-level LastReadTs when acting on the channel-level thread (no ThreadTs).
@@ -2347,13 +2361,20 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             channel.LastReadTs = latestTs;
         }
         let updatedCount = 0;
-        for (const msg of targetMsgs) {
+        for (const msg of selection.Filtered) {
             if (!isRead || !latestTs || CompareSlackTs(msg.Ts, latestTs) <= 0) {
                 msg.IsRead = isRead;
                 updatedCount++;
             }
         }
-        if (updatedCount > 0 || (channel && !threadTs)) {
+        const pinnedUnread = this.pinUnsyncedSlackMessagesUnread(
+            selection,
+            isRead,
+            threadTs,
+            latestTs,
+            mailbox
+        );
+        if (updatedCount > 0 || pinnedUnread || (channel && !threadTs)) {
             this.SaveMailbox(state, credentials);
         }
         return {
@@ -2361,6 +2382,30 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
             UpdatedCount: updatedCount,
             LastReadTs: threadTs ? latestTs : (channel?.LastReadTs ?? latestTs),
         };
+    }
+
+    private pinUnsyncedSlackMessagesUnread(
+        selection: { Filtered: LocalJsonStoredSlackMessage[]; Excluded: LocalJsonStoredSlackMessage[]; HasFilter: boolean },
+        isRead: boolean,
+        threadTs: string | null,
+        latestTs: string | null,
+        mailbox: string
+    ): boolean {
+        if (!isRead || threadTs || !selection.HasFilter || !latestTs) {
+            return false;
+        }
+        let pinned = false;
+        for (const msg of selection.Excluded) {
+            if (
+                msg.IsRead === undefined &&
+                msg.SenderEmail.trim().toLowerCase() !== mailbox &&
+                CompareSlackTs(msg.Ts, latestTs) <= 0
+            ) {
+                msg.IsRead = false;
+                pinned = true;
+            }
+        }
+        return pinned;
     }
 
     private findHighestSlackTs(messages: ReadonlyArray<LocalJsonStoredSlackMessage>): string | null {
@@ -2397,27 +2442,43 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
     /**
      * Archive or reopen a Fake Slack thread (when `ThreadTs` is provided) or channel-level stream
      * (when `ThreadTs` is omitted/null) without affecting sibling threads in the same channel.
+     *
+     * When `MessageIDs` is supplied, restricts message-level updates to those synced IDs and
+     * avoids flagging the whole channel archived while unsynced messages exist.
      */
     public ArchiveSlackChannel(
-        params: { Identifier: string; ChannelID: string; ThreadTs?: string | null; IsArchived: boolean },
+        params: {
+            Identifier: string;
+            ChannelID: string;
+            ThreadTs?: string | null;
+            IsArchived: boolean;
+            MessageIDs?: ReadonlyArray<string>;
+        },
         credentials?: ProviderCredentialsBase
     ): { Success: boolean; UpdatedCount: number } {
         const mailbox = this.resolveMailboxIdentifier(params.Identifier);
         const state = this.LoadOrSeedMailbox(mailbox, credentials);
         const threadTs = params.ThreadTs?.trim() || null;
         const channel = (state.SlackChannels ?? []).find((c) => UUIDsEqual(c.ID, params.ChannelID));
-        if (channel && !threadTs) {
+        const scopeMsgs = this.selectSlackScopeMessages(state.SlackMessages ?? [], params.ChannelID, threadTs);
+        const selection = this.restrictMessagesByIds(scopeMsgs, params.MessageIDs);
+        if (selection.HasFilter && selection.Filtered.length === 0) {
+            return { Success: true, UpdatedCount: 0 };
+        }
+
+        const hasUnsynced = selection.HasFilter && selection.Excluded.length > 0;
+        const updateChannelFlag = Boolean(channel && !threadTs && (!params.IsArchived || !hasUnsynced));
+        if (updateChannelFlag && channel) {
             channel.IsArchived = params.IsArchived;
             channel.SnoozedUntil = null;
         }
-        const targetMsgs = this.selectSlackScopeMessages(state.SlackMessages ?? [], params.ChannelID, threadTs);
         let updatedCount = 0;
-        for (const msg of targetMsgs) {
+        for (const msg of selection.Filtered) {
             msg.IsArchived = params.IsArchived;
             msg.SnoozedUntil = null;
             updatedCount++;
         }
-        if (updatedCount > 0 || (channel && !threadTs)) {
+        if (updatedCount > 0 || updateChannelFlag) {
             this.SaveMailbox(state, credentials);
         }
         return { Success: true, UpdatedCount: updatedCount };
@@ -2426,34 +2487,70 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
     /**
      * Set or clear `SnoozedUntil` on a Fake Slack thread (when `ThreadTs` is provided) or
      * channel-level stream (when `ThreadTs` is omitted/null).
+     *
+     * When `MessageIDs` is supplied, restricts message-level updates to those synced IDs and
+     * avoids snoozing the whole channel while unsynced messages exist.
      */
     public SnoozeSlackChannel(
-        params: { Identifier: string; ChannelID: string; ThreadTs?: string | null; SnoozedUntil: string | null },
+        params: {
+            Identifier: string;
+            ChannelID: string;
+            ThreadTs?: string | null;
+            SnoozedUntil: string | null;
+            MessageIDs?: ReadonlyArray<string>;
+        },
         credentials?: ProviderCredentialsBase
     ): { Success: boolean; UpdatedCount: number } {
         const mailbox = this.resolveMailboxIdentifier(params.Identifier);
         const state = this.LoadOrSeedMailbox(mailbox, credentials);
         const threadTs = params.ThreadTs?.trim() || null;
         const channel = (state.SlackChannels ?? []).find((c) => UUIDsEqual(c.ID, params.ChannelID));
-        if (channel && !threadTs) {
+        const scopeMsgs = this.selectSlackScopeMessages(state.SlackMessages ?? [], params.ChannelID, threadTs);
+        const selection = this.restrictMessagesByIds(scopeMsgs, params.MessageIDs);
+        if (selection.HasFilter && selection.Filtered.length === 0) {
+            return { Success: true, UpdatedCount: 0 };
+        }
+
+        const hasUnsynced = selection.HasFilter && selection.Excluded.length > 0;
+        const updateChannelFlag = Boolean(channel && !threadTs && (params.SnoozedUntil === null || !hasUnsynced));
+        if (updateChannelFlag && channel) {
             channel.SnoozedUntil = params.SnoozedUntil;
             if (params.SnoozedUntil !== null) {
                 channel.IsArchived = false;
             }
         }
-        const targetMsgs = this.selectSlackScopeMessages(state.SlackMessages ?? [], params.ChannelID, threadTs);
         let updatedCount = 0;
-        for (const msg of targetMsgs) {
+        for (const msg of selection.Filtered) {
             msg.SnoozedUntil = params.SnoozedUntil;
             if (params.SnoozedUntil !== null) {
                 msg.IsArchived = false;
             }
             updatedCount++;
         }
-        if (updatedCount > 0 || (channel && !threadTs)) {
+        if (updatedCount > 0 || updateChannelFlag) {
             this.SaveMailbox(state, credentials);
         }
         return { Success: true, UpdatedCount: updatedCount };
+    }
+
+    private restrictMessagesByIds<T extends { ID: string }>(
+        messages: ReadonlyArray<T>,
+        messageIds: ReadonlyArray<string> | undefined
+    ): { Filtered: T[]; Excluded: T[]; HasFilter: boolean } {
+        if (messageIds === undefined) {
+            return { Filtered: [...messages], Excluded: [], HasFilter: false };
+        }
+        const allowed = new UUIDSet(messageIds.map((id) => id.trim()).filter(Boolean));
+        const filtered: T[] = [];
+        const excluded: T[] = [];
+        for (const msg of messages) {
+            if (allowed.Has(msg.ID)) {
+                filtered.push(msg);
+            } else {
+                excluded.push(msg);
+            }
+        }
+        return { Filtered: filtered, Excluded: excluded, HasFilter: true };
     }
 
     private selectSlackScopeMessages(
@@ -2532,81 +2629,218 @@ export class LocalJsonCommunicationProvider extends BaseCommunicationProvider {
         return created;
     }
 
-    /** Advance or clear a Fake Teams chat's whole-chat `LastReadAt` watermark. */
+    /**
+     * Advance or clear a Fake Teams chat's whole-chat `LastReadAt` watermark while honoring
+     * per-message timestamps and optional `MessageIDs` scoping. Never defaults `LastReadAt`
+     * to current wall-clock time; instead derives it from the latest target message `CreatedAt`.
+     */
     public MarkTeamsChatRead(
-        params: { Identifier: string; ChatID: string; LastReadAt?: string; IsRead?: boolean },
+        params: {
+            Identifier: string;
+            ChatID: string;
+            LastReadAt?: string;
+            IsRead?: boolean;
+            MessageIDs?: ReadonlyArray<string>;
+        },
         credentials?: ProviderCredentialsBase
     ): { Success: boolean; UpdatedCount: number; LastReadAt: string | null } {
         const mailbox = this.resolveMailboxIdentifier(params.Identifier);
         const state = this.LoadOrSeedMailbox(mailbox, credentials);
         const isRead = params.IsRead !== false;
-        const watermark = isRead ? (params.LastReadAt ?? new Date().toISOString()) : null;
         const chat = (state.TeamsChats ?? []).find((c) => UUIDsEqual(c.ID, params.ChatID));
+        const scopeMsgs = (state.TeamsMessages ?? []).filter((msg) => msg.ChatID === params.ChatID);
+        const selection = this.restrictMessagesByIds(scopeMsgs, params.MessageIDs);
+        if (selection.HasFilter && selection.Filtered.length === 0) {
+            return { Success: true, UpdatedCount: 0, LastReadAt: chat?.LastReadAt ?? null };
+        }
+
+        const maxMsgIso = this.findLatestTeamsCreatedAt(selection.Filtered);
+        const watermark = this.resolveTeamsLastReadAt(params.LastReadAt, isRead, maxMsgIso, chat);
+        const watermarkMs = watermark ? Date.parse(watermark) : NaN;
         if (chat) {
             chat.LastReadAt = watermark;
         }
-        let updatedCount = 0;
-        for (const msg of state.TeamsMessages ?? []) {
-            if (msg.ChatID === params.ChatID) {
-                msg.IsRead = isRead;
-                updatedCount++;
-            }
+
+        const updatedCount = this.applyTeamsReadStateToMessages(selection.Filtered, isRead, watermark, watermarkMs);
+        const pinnedUnread = this.pinUnsyncedTeamsMessagesUnread(selection, isRead, watermarkMs, mailbox);
+        if (updatedCount > 0 || pinnedUnread || Boolean(chat)) {
+            this.SaveMailbox(state, credentials);
         }
-        this.SaveMailbox(state, credentials);
         return { Success: true, UpdatedCount: updatedCount, LastReadAt: watermark };
     }
 
-    /** Archive or reopen a Fake Teams chat and its messages. */
+    private findLatestTeamsCreatedAt(messages: ReadonlyArray<LocalJsonStoredTeamsMessage>): string | null {
+        let latestIso: string | null = null;
+        let latestMs = -Infinity;
+        for (const msg of messages) {
+            const ms = Date.parse(msg.CreatedAt);
+            if (Number.isFinite(ms) && ms > latestMs) {
+                latestMs = ms;
+                latestIso = msg.CreatedAt;
+            }
+        }
+        return latestIso;
+    }
+
+    private resolveTeamsLastReadAt(
+        explicitWatermark: string | undefined,
+        isRead: boolean,
+        maxMsgIso: string | null,
+        chat: LocalJsonStoredTeamsChat | undefined
+    ): string | null {
+        if (!isRead) {
+            return explicitWatermark !== undefined ? explicitWatermark : null;
+        }
+        if (explicitWatermark !== undefined) {
+            return explicitWatermark;
+        }
+        // Never default to current wall-clock time or move an existing watermark backwards implicitly.
+        const existingIso = chat?.LastReadAt ?? null;
+        if (existingIso && maxMsgIso) {
+            const existingMs = Date.parse(existingIso);
+            const maxMs = Date.parse(maxMsgIso);
+            if (Number.isFinite(existingMs) && Number.isFinite(maxMs)) {
+                return existingMs >= maxMs ? existingIso : maxMsgIso;
+            }
+        }
+        return maxMsgIso ?? existingIso;
+    }
+
+    private applyTeamsReadStateToMessages(
+        messages: ReadonlyArray<LocalJsonStoredTeamsMessage>,
+        isRead: boolean,
+        watermark: string | null,
+        watermarkMs: number
+    ): number {
+        let updatedCount = 0;
+        for (const msg of messages) {
+            if (!isRead) {
+                msg.IsRead = false;
+                updatedCount++;
+                continue;
+            }
+            if (!Number.isFinite(watermarkMs)) {
+                if (!watermark) {
+                    msg.IsRead = true;
+                    updatedCount++;
+                }
+                continue;
+            }
+            const msgMs = Date.parse(msg.CreatedAt);
+            if (Number.isFinite(msgMs) && msgMs <= watermarkMs) {
+                msg.IsRead = true;
+                updatedCount++;
+            }
+        }
+        return updatedCount;
+    }
+
+    private pinUnsyncedTeamsMessagesUnread(
+        selection: { Filtered: LocalJsonStoredTeamsMessage[]; Excluded: LocalJsonStoredTeamsMessage[]; HasFilter: boolean },
+        isRead: boolean,
+        watermarkMs: number,
+        mailbox: string
+    ): boolean {
+        if (!isRead || !selection.HasFilter || !Number.isFinite(watermarkMs)) {
+            return false;
+        }
+        let pinned = false;
+        for (const msg of selection.Excluded) {
+            const msgMs = Date.parse(msg.CreatedAt);
+            if (
+                msg.IsRead === undefined &&
+                msg.SenderEmail.trim().toLowerCase() !== mailbox &&
+                Number.isFinite(msgMs) &&
+                msgMs <= watermarkMs
+            ) {
+                msg.IsRead = false;
+                pinned = true;
+            }
+        }
+        return pinned;
+    }
+
+    /**
+     * Archive or reopen a Fake Teams chat and its messages.
+     * When `MessageIDs` is supplied, updates only those synced messages and avoids marking
+     * the whole chat archived while unsynced messages exist.
+     */
     public ArchiveTeamsChat(
-        params: { Identifier: string; ChatID: string; IsArchived: boolean },
+        params: {
+            Identifier: string;
+            ChatID: string;
+            IsArchived: boolean;
+            MessageIDs?: ReadonlyArray<string>;
+        },
         credentials?: ProviderCredentialsBase
     ): { Success: boolean; UpdatedCount: number } {
         const mailbox = this.resolveMailboxIdentifier(params.Identifier);
         const state = this.LoadOrSeedMailbox(mailbox, credentials);
         const chat = (state.TeamsChats ?? []).find((c) => UUIDsEqual(c.ID, params.ChatID));
-        if (chat) {
+        const scopeMsgs = (state.TeamsMessages ?? []).filter((msg) => msg.ChatID === params.ChatID);
+        const selection = this.restrictMessagesByIds(scopeMsgs, params.MessageIDs);
+        if (selection.HasFilter && selection.Filtered.length === 0) {
+            return { Success: true, UpdatedCount: 0 };
+        }
+
+        const hasUnsynced = selection.HasFilter && selection.Excluded.length > 0;
+        const updateChatFlag = Boolean(chat && (!params.IsArchived || !hasUnsynced));
+        if (updateChatFlag && chat) {
             chat.IsArchived = params.IsArchived;
             chat.SnoozedUntil = null;
         }
         let updatedCount = 0;
-        for (const msg of state.TeamsMessages ?? []) {
-            if (msg.ChatID === params.ChatID) {
-                msg.IsArchived = params.IsArchived;
-                msg.SnoozedUntil = null;
-                updatedCount++;
-            }
+        for (const msg of selection.Filtered) {
+            msg.IsArchived = params.IsArchived;
+            msg.SnoozedUntil = null;
+            updatedCount++;
         }
-        if (updatedCount > 0 || chat) {
+        if (updatedCount > 0 || updateChatFlag) {
             this.SaveMailbox(state, credentials);
         }
         return { Success: true, UpdatedCount: updatedCount };
     }
 
-    /** Set or clear `SnoozedUntil` on a Fake Teams chat and its messages. */
+    /**
+     * Set or clear `SnoozedUntil` on a Fake Teams chat and its messages.
+     * When `MessageIDs` is supplied, updates only those synced messages and avoids snoozing
+     * the whole chat while unsynced messages exist.
+     */
     public SnoozeTeamsChat(
-        params: { Identifier: string; ChatID: string; SnoozedUntil: string | null },
+        params: {
+            Identifier: string;
+            ChatID: string;
+            SnoozedUntil: string | null;
+            MessageIDs?: ReadonlyArray<string>;
+        },
         credentials?: ProviderCredentialsBase
     ): { Success: boolean; UpdatedCount: number } {
         const mailbox = this.resolveMailboxIdentifier(params.Identifier);
         const state = this.LoadOrSeedMailbox(mailbox, credentials);
         const chat = (state.TeamsChats ?? []).find((c) => UUIDsEqual(c.ID, params.ChatID));
-        if (chat) {
+        const scopeMsgs = (state.TeamsMessages ?? []).filter((msg) => msg.ChatID === params.ChatID);
+        const selection = this.restrictMessagesByIds(scopeMsgs, params.MessageIDs);
+        if (selection.HasFilter && selection.Filtered.length === 0) {
+            return { Success: true, UpdatedCount: 0 };
+        }
+
+        const hasUnsynced = selection.HasFilter && selection.Excluded.length > 0;
+        const updateChatFlag = Boolean(chat && (params.SnoozedUntil === null || !hasUnsynced));
+        if (updateChatFlag && chat) {
             chat.SnoozedUntil = params.SnoozedUntil;
             if (params.SnoozedUntil !== null) {
                 chat.IsArchived = false;
             }
         }
         let updatedCount = 0;
-        for (const msg of state.TeamsMessages ?? []) {
-            if (msg.ChatID === params.ChatID) {
-                msg.SnoozedUntil = params.SnoozedUntil;
-                if (params.SnoozedUntil !== null) {
-                    msg.IsArchived = false;
-                }
-                updatedCount++;
+        for (const msg of selection.Filtered) {
+            msg.SnoozedUntil = params.SnoozedUntil;
+            if (params.SnoozedUntil !== null) {
+                msg.IsArchived = false;
             }
+            updatedCount++;
         }
-        if (updatedCount > 0 || chat) {
+        if (updatedCount > 0 || updateChatFlag) {
             this.SaveMailbox(state, credentials);
         }
         return { Success: true, UpdatedCount: updatedCount };

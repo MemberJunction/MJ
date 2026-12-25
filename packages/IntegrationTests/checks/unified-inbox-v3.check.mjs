@@ -1231,6 +1231,41 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
             ?.Attendees.find((a) => a.Email.toLowerCase() === UNIFIED_INBOX_WORLD.principals.exec.Email);
         assert.equal(rsvpAttendee?.Response, 'Accepted', 'Calendar RSVP must persist Accepted in source JSON');
 
+        // Cycle 4 F-2: Append unsynced Slack & Teams messages BEFORE Inbox.MarkRead so we prove
+        // MarkRead write-back is scoped strictly to synced messages and never swallows unseen appends!
+        AppendLocalJsonItems(
+            tempMockDir,
+            UNIFIED_INBOX_WORLD.principals.exec.Email,
+            {
+                SlackMessages: [
+                    {
+                        ID: 'uibx-sl-unsynced-f2',
+                        ChannelID: 'uibx-sl-busy',
+                        ThreadTs: null,
+                        Ts: '1766675000.000100',
+                        SenderEmail: 'ops.lead@meridian.example',
+                        SenderName: 'Ops Lead',
+                        Body: 'Unsynced Slack message arriving before MarkRead.',
+                        CreatedAt: '2026-12-25T12:10:00.000Z',
+                        IsRead: false,
+                    },
+                ],
+                TeamsMessages: [
+                    {
+                        ID: 'uibx-tm-unsynced-f2',
+                        ChatID: 'uibx-tm-1on1',
+                        ReplyToMessageID: null,
+                        SenderEmail: 'marcus.hale@meridian.example',
+                        SenderName: 'Marcus Hale',
+                        Body: 'Unsynced Teams message arriving before MarkRead.',
+                        CreatedAt: '2026-12-25T12:15:00.000Z',
+                        IsRead: false,
+                    },
+                ],
+            },
+            { Format: 'chunk' },
+        );
+
         // RO-3 Inbox.MarkRead (bidirectional write-back across Email, Slack thread + channel, Teams!)
         assert.equal((await routeOp(provider, execUser, 'Inbox.MarkRead', { ThreadID: promoThread.ID, IsRead: true })).Success, true);
         assert.equal((await routeOp(provider, execUser, 'Inbox.MarkRead', { ThreadID: slackExecThread.ID, IsRead: true })).Success, true);
@@ -1264,10 +1299,33 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
             diskStateAfterMarkRead.SlackChannels?.find((c) => c.ID === 'uibx-sl-busy')?.LastReadTs,
             'Inbox.MarkRead on channel-level Slack thread must advance Slack LastReadTs cursor in JSON',
         );
+        assert.equal(
+            diskStateAfterMarkRead.SlackMessages?.find((m) => m.ID === 'uibx-sl-unsynced-f2')?.IsRead,
+            false,
+            'Inbox.MarkRead must NEVER mark unsynced Slack messages read in source JSON',
+        );
         assert.ok(
             diskStateAfterMarkRead.TeamsChats?.find((c) => c.ID === 'uibx-tm-1on1')?.LastReadAt,
             'Inbox.MarkRead must advance Teams LastReadAt watermark in JSON',
         );
+        assert.equal(
+            diskStateAfterMarkRead.TeamsMessages?.find((m) => m.ID === 'uibx-tm-unsynced-f2')?.IsRead,
+            false,
+            'Inbox.MarkRead must NEVER mark unsynced Teams messages read in source JSON',
+        );
+
+        // Re-sync and prove both unsynced Slack & Teams messages ingest unread with UnreadCount >= 1
+        const f2Resync = await inboxService.SyncAccount(provider, execUser, localAccount.ID, false);
+        assert.equal(f2Resync.Success, true, f2Resync.ErrorMessage);
+        assert.equal(f2Resync.SyncedMessages, 2, 'Resync after MarkRead must ingest the 2 unsynced Slack & Teams messages');
+        const slackBusyAfterResync = await routeOp(provider, execUser, 'Inbox.GetThread', { ThreadID: slackBusyThread.ID });
+        const teamsAfterResync = await routeOp(provider, execUser, 'Inbox.GetThread', { ThreadID: teamsThread.ID });
+        const slackBusyThreadObj = JSON.parse(slackBusyAfterResync.ThreadJSON);
+        const teamsThreadObj = JSON.parse(teamsAfterResync.ThreadJSON);
+        assert.equal(slackBusyThreadObj.IsRead, false, 'Slack thread must become unread when unsynced message arrives');
+        assert.equal(slackBusyThreadObj.UnreadCount, 1, 'Slack thread UnreadCount must count the unsynced message');
+        assert.equal(teamsThreadObj.IsRead, false, 'Teams thread must become unread when unsynced message arrives');
+        assert.equal(teamsThreadObj.UnreadCount, 1, 'Teams thread UnreadCount must count the unsynced message');
 
         // RO-3 Inbox.ArchiveOrSnooze (Archive -> Reopen -> Snooze -> Reopen)
         assert.equal(
@@ -1533,6 +1591,30 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         const govDecision = JSON.parse(persistedAgentMsg.GovernanceDecisionJSON);
         assert.equal(govDecision.AllowedToSend, false);
         assert.equal(govDecision.RequiresApproval, true);
+        // Verify approval Request JSON exposes ComposeTarget & CalendarResponse, and direct CRUD MetadataJSON edit is refused in Pending Approval (Cycle 4 F-1)
+        const approvalReqRes = await rv.RunView(
+            {
+                EntityName: 'MJ: AI Agent Requests',
+                ExtraFilter: `ID = '${EscapeSQLString(approvalReqId)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            execUser,
+        );
+        assert.equal(approvalReqRes.Success, true);
+        assert.equal(approvalReqRes.Results.length, 1);
+        const approvalReqPayload = JSON.parse(
+            String(approvalReqRes.Results[0].Request).replace(/\s*\[approval-binding:[0-9a-fA-F]{64}\]\s*$/, ''),
+        );
+        assert.equal(approvalReqPayload.ComposeTarget, null, 'Approval Request JSON must include ComposeTarget');
+        assert.equal(approvalReqPayload.CalendarResponse, null, 'Approval Request JSON must include CalendarResponse');
+
+        const agentMsgEntity = await provider.GetEntityObject('MJ: Inbox Messages', execUser);
+        assert.equal(await agentMsgEntity.Load(agentMsgId), true);
+        agentMsgEntity.MetadataJSON = JSON.stringify({ composeTarget: { Source: 'Slack', ChannelID: 'uibx-sl-exec' } });
+        const tamperedSaveOk = await agentMsgEntity.Save();
+        assert.equal(tamperedSaveOk, false, 'Direct CRUD MetadataJSON save in Pending Approval MUST be refused by MJInboxMessageEntityServer');
         assert.equal(
             diskCheckDriver.LoadOrSeedMailbox(UNIFIED_INBOX_WORLD.principals.exec.Email).Messages.length,
             beforeAgentMsgCount,

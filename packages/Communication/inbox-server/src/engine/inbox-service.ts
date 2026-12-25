@@ -13,6 +13,7 @@ import {
   type IMetadataProvider,
   type UserInfo,
 } from '@memberjunction/core';
+import { CompareSlackTs } from '@memberjunction/communication-engine';
 import {
   BOUND_APPROVAL_REQUEST_CONSUME_OPERATION,
   BOUND_APPROVAL_REQUEST_CREATE_OPERATION,
@@ -270,10 +271,53 @@ export interface SharedSnapshotSummary {
 
 const APPROVAL_BINDING_TAG_REGEX = /\[approval-binding:([0-9a-fA-F]{64})\]\s*$/;
 
+/** Optional dispatch-control fields bound into an `InboxSendApproval` HMAC digest. */
+export interface ApprovalBindingDispatchOptions {
+  ComposeTarget?: InboxComposeTarget | null;
+  CalendarResponse?: InboxCalendarRsvpResponse | null;
+}
+
+function normalizeApprovalComposeTarget(
+  target: InboxComposeTarget | null | undefined,
+): InboxComposeTarget | null {
+  if (!target) {
+    return null;
+  }
+  if (target.Source === 'Email') {
+    return { Source: 'Email' };
+  }
+  if (target.Source === 'Slack') {
+    const channelId = target.ChannelID.trim();
+    if (!channelId) {
+      return null;
+    }
+    const threadTs = typeof target.ThreadTs === 'string' && target.ThreadTs.trim() ? target.ThreadTs.trim() : null;
+    return { Source: 'Slack', ChannelID: channelId, ThreadTs: threadTs };
+  }
+  if (target.Source === 'Teams') {
+    const chatId = target.ChatID.trim();
+    if (!chatId) {
+      return null;
+    }
+    return { Source: 'Teams', ChatID: chatId };
+  }
+  return null;
+}
+
+function normalizeApprovalCalendarResponse(
+  response: InboxCalendarRsvpResponse | null | undefined,
+): InboxCalendarRsvpResponse | null {
+  if (response === 'Accept' || response === 'TentativelyAccept' || response === 'Decline') {
+    return response;
+  }
+  return null;
+}
+
 /**
- * Compute a keyed HMAC-SHA-256 binding digest over the exact message content being approved:
- * `(messageId, canonicalRecipients, subject, body)`. Used to bind `MJ: AI Agent Requests`
- * approvals to immutable message content (N-6).
+ * Compute a keyed HMAC-SHA-256 binding digest over the exact message content and dispatch
+ * controls being approved: `(messageId, canonicalRecipients, subject, body, composeTarget,
+ * calendarResponse)`. Used to bind `MJ: AI Agent Requests` approvals to immutable message
+ * content and dispatch behavior (N-6 / Cycle 3 F-1).
  */
 export function ComputeApprovalBindingDigest(
   messageId: string,
@@ -281,17 +325,22 @@ export function ComputeApprovalBindingDigest(
   subject: string,
   bodyPlainText: string,
   secret: string,
+  options?: ApprovalBindingDispatchOptions,
 ): string {
   const canonicalRecipients = recipients
     .map((r) => `${(r.Role ?? 'To').toLowerCase()}:${r.Address.trim().toLowerCase()}:${r.IsExternal ? '1' : '0'}`)
     .sort()
     .join('|');
+  const normalizedTarget = normalizeApprovalComposeTarget(options?.ComposeTarget);
+  const normalizedRsvp = normalizeApprovalCalendarResponse(options?.CalendarResponse);
   const payload = JSON.stringify({
-    v: 1,
+    v: 2,
     messageId: messageId.trim().toLowerCase(),
     recipients: canonicalRecipients,
     subject: NormalizeCanonicalText(subject),
     body: NormalizeCanonicalText(bodyPlainText),
+    composeTarget: normalizedTarget,
+    calendarResponse: normalizedRsvp,
   });
   return createHmac('sha256', secret).update(payload, 'utf8').digest('hex');
 }
@@ -2440,8 +2489,13 @@ export class InboxService {
           }
           // Claim the message atomically ('Pending Approval' -> 'Sending') BEFORE consuming
           // the approval so another replica never observes consumedAt in a pre-claim gap (F-4).
-          const outcome = await this.claimAndDispatchMessage(provider, user, msg.ID, new Date(), true, async () => {
-            const consumed = await this.consumeApprovalRequest(req, msg.ID, user);
+          // Re-verify the content/dispatch binding against the freshly claimed row before consuming.
+          const outcome = await this.claimAndDispatchMessage(provider, user, msg.ID, new Date(), true, async (claimedMsg) => {
+            const recheck = this.verifyBoundApprovalRequest(req, claimedMsg, user);
+            if (!recheck.Valid) {
+              return { Ok: false, ErrorMessage: recheck.Reason ?? 'Approval binding validation failed.' };
+            }
+            const consumed = await this.consumeApprovalRequest(req, claimedMsg.ID, user);
             if (!consumed.Success) {
               return { Ok: false, ErrorMessage: consumed.ErrorMessage ?? 'Failed to consume single-use approval.' };
             }
@@ -3416,7 +3470,8 @@ export class InboxService {
       if (!channelType || !channelType.IsActive) return;
       const driver = this.ChannelRegistry.ResolveDriver(channelType);
       const messages = await this.loadThreadMessages(provider, user, thread.ID, isSharedGrant);
-      const providerMsgIds = messages
+      const syncedMessages = messages.filter((m) => isRealSyncedThreadMessage(m));
+      const providerMsgIds = syncedMessages
         .map((m) => m.ProviderMessageID?.trim())
         .filter((id): id is string => Boolean(id));
       const sourceKind = ResolveSourceChannelKind({
@@ -3424,6 +3479,7 @@ export class InboxService {
         ThreadProviderID: thread.ProviderThreadID,
         ChannelType: channelType,
       });
+      const readCursorTimestamp = computeSyncedThreadCursorTimestamp(syncedMessages, sourceKind);
       const channelCtx = this.buildChannelContext(provider, user, channelType, account);
 
       for (const act of actions) {
@@ -3433,6 +3489,7 @@ export class InboxService {
           ProviderMessageIDs: providerMsgIds,
           SourceChannelKind: sourceKind,
           SnoozedUntil: act.SnoozedUntil,
+          CursorTimestamp: act.Action === 'MarkRead' ? readCursorTimestamp : undefined,
         });
       }
     } catch (err) {
@@ -3869,7 +3926,7 @@ export class InboxService {
     messageId: string,
     now: Date,
     approvedByHuman: boolean,
-    beforeDispatch?: () => Promise<{ Ok: boolean; ErrorMessage?: string }>,
+    beforeDispatch?: (claimedMsg: MJInboxMessageEntity) => Promise<{ Ok: boolean; ErrorMessage?: string }>,
   ): Promise<{ Dispatched: boolean; OutboxState: MJInboxMessageEntity['OutboxState']; ProviderMessageID?: string; ErrorMessage?: string }> {
     return withMessageLock(messageId, () =>
       this.claimAndDispatchMessageInner(provider, user, messageId, now, approvedByHuman, beforeDispatch),
@@ -3882,7 +3939,7 @@ export class InboxService {
     messageId: string,
     now: Date,
     approvedByHuman: boolean,
-    beforeDispatch?: () => Promise<{ Ok: boolean; ErrorMessage?: string }>,
+    beforeDispatch?: (claimedMsg: MJInboxMessageEntity) => Promise<{ Ok: boolean; ErrorMessage?: string }>,
   ): Promise<{ Dispatched: boolean; OutboxState: MJInboxMessageEntity['OutboxState']; ProviderMessageID?: string; ErrorMessage?: string }> {
     const expectedState: MJInboxMessageEntity['OutboxState'] = approvedByHuman ? 'Pending Approval' : 'Queued Undo';
     const msg = await this.loadAccessibleOwnedMessage(provider, user, messageId, true);
@@ -4098,7 +4155,7 @@ export class InboxService {
     const decision = claimResult.Decision;
 
     if (beforeDispatch) {
-      const gate = await beforeDispatch();
+      const gate = await beforeDispatch(msg);
       if (!gate.Ok) {
         const reason = gate.ErrorMessage ?? 'Pre-dispatch approval gate rejected send.';
         await this.cancelLoadedMessage(msg, reason);
@@ -4231,6 +4288,10 @@ export class InboxService {
       reasons,
       trustedAgentId,
       trustedAgentRunId,
+      {
+        ComposeTarget: parseComposeTargetFromMetadata(msg.MetadataJSON),
+        CalendarResponse: parseCalendarResponseFromMetadata(msg.MetadataJSON),
+      },
     );
 
     msg.AuthoredBy = 'Agent Draft Unedited';
@@ -5141,6 +5202,10 @@ export class InboxService {
       msg.Subject ?? '',
       msg.BodyPlainText ?? '',
       this.hmacSecret,
+      {
+        ComposeTarget: parseComposeTargetFromMetadata(msg.MetadataJSON),
+        CalendarResponse: parseCalendarResponseFromMetadata(msg.MetadataJSON),
+      },
     );
     if (!constantTimeDigestEquals(tagMatch[1], expectedDigest)) {
       return { Valid: false, Reason: 'Message content changed after approval (content-binding HMAC mismatch).' };
@@ -5486,6 +5551,7 @@ export class InboxService {
     reasons: ReadonlyArray<string>,
     trustedAgentId: string | null,
     trustedAgentRunId: string | null,
+    dispatchOptions?: ApprovalBindingDispatchOptions,
   ): Promise<{ ApprovalRequestID: string | null; ErrorMessage?: string }> {
     const agentId = trustedAgentId || (await this.resolveApprovalAgentId(provider, user, trustedAgentRunId));
     if (!agentId) {
@@ -5495,7 +5561,19 @@ export class InboxService {
       };
     }
 
-    const bindingDigest = ComputeApprovalBindingDigest(messageId, recipients, subject, bodyText, this.hmacSecret);
+    const normalizedComposeTarget = normalizeApprovalComposeTarget(dispatchOptions?.ComposeTarget);
+    const normalizedCalendarResponse = normalizeApprovalCalendarResponse(dispatchOptions?.CalendarResponse);
+    const bindingDigest = ComputeApprovalBindingDigest(
+      messageId,
+      recipients,
+      subject,
+      bodyText,
+      this.hmacSecret,
+      {
+        ComposeTarget: normalizedComposeTarget,
+        CalendarResponse: normalizedCalendarResponse,
+      },
+    );
     const req = await provider.GetEntityObject<MJAIAgentRequestEntity>('MJ: AI Agent Requests', user);
     req.AgentID = agentId;
     req.RequestedAt = new Date();
@@ -5508,6 +5586,8 @@ export class InboxService {
         Subject: subject,
         Recipients: recipients,
         BodyPreview: bodyText.slice(0, 500),
+        ComposeTarget: normalizedComposeTarget,
+        CalendarResponse: normalizedCalendarResponse,
         Reasons: reasons,
       }) + ` [approval-binding:${bindingDigest}]`;
     req.ExpiresAt = new Date(Date.now() + APPROVAL_REQUEST_TTL_MS);
@@ -5743,6 +5823,59 @@ function getStoredDispatchFailureKind(msg: Pick<MJInboxMessageEntity, 'Governanc
     return 'Definite';
   }
   return 'Unknown';
+}
+
+function isRealSyncedThreadMessage(
+  msg: Pick<MJInboxMessageEntity, 'IsDraft' | 'OutboxState' | 'ProviderMessageID'>,
+): boolean {
+  if (msg.IsDraft) return false;
+  if (msg.OutboxState === 'Cancelled' || msg.OutboxState === 'Failed') return false;
+  const pid = msg.ProviderMessageID?.trim();
+  if (!pid) return false;
+  return (
+    !pid.startsWith('pending-') &&
+    !pid.startsWith('draft-') &&
+    !pid.startsWith('ext-draft-') &&
+    !pid.startsWith('graph-sent-')
+  );
+}
+
+function computeSyncedThreadCursorTimestamp(
+  syncedMessages: ReadonlyArray<Pick<MJInboxMessageEntity, 'MetadataJSON' | 'ReceivedAt' | 'SentAt'>>,
+  sourceKind: MJInboxMessageEntity['SourceChannelKind'],
+): string | null {
+  if (syncedMessages.length === 0) {
+    return null;
+  }
+  if (sourceKind === 'Slack') {
+    let highestTs: string | null = null;
+    for (const msg of syncedMessages) {
+      const rawTs = parseJsonObject(msg.MetadataJSON).ts;
+      if (typeof rawTs !== 'string' || !rawTs.trim()) {
+        // An immediately-sent outbound Slack message may omit MetadataJSON.ts; defer cursor
+        // computation to the driver's MessageIDs-scoped lookup so its real Ts is included.
+        return null;
+      }
+      const cleaned = rawTs.trim();
+      if (!highestTs || CompareSlackTs(cleaned, highestTs) > 0) {
+        highestTs = cleaned;
+      }
+    }
+    return highestTs;
+  }
+  if (sourceKind === 'Teams') {
+    let latestMs: number | null = null;
+    for (const msg of syncedMessages) {
+      const rawTime = msg.ReceivedAt ?? msg.SentAt;
+      if (!rawTime) continue;
+      const ms = new Date(rawTime).getTime();
+      if (Number.isFinite(ms) && (latestMs === null || ms > latestMs)) {
+        latestMs = ms;
+      }
+    }
+    return latestMs !== null ? new Date(latestMs).toISOString() : null;
+  }
+  return null;
 }
 
 function parseJsonObject(raw: string | null | undefined): Record<string, unknown> {

@@ -2,10 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   BaseEntity,
   CompositeKey,
+  EntityFieldInfo,
+  EntityInfo,
   Metadata,
   SetProvider,
   type IMetadataProvider,
@@ -27,6 +29,7 @@ import type {
 } from '@memberjunction/core-entities';
 import {
   BaseInboxAgentExtension,
+  ComputeApprovalBindingDigest,
   ComputeAudienceHash,
   INBOX_HMAC_SECRET_ENV,
   InboxAIService,
@@ -36,7 +39,9 @@ import {
   InboxSendMessageServerOperation,
   InboxService,
   LocalJsonMultiSourceInboxProvider,
+  MJInboxMessageEntityServer,
   ParseSafeLocalJsonSyncPolicy,
+  RunInInboxServerWriteScope,
   type InboxAgentEventPayload,
   type InboxPrincipalContext,
   type PrincipalScopedInboxTools,
@@ -163,6 +168,9 @@ function makeInMemoryProvider(
       if (ptMatch && String(row.ProviderThreadID ?? '') !== ptMatch[1]) return false;
       const pmMatch = /\bProviderMessageID\s*=\s*'([^']+)'/i.exec(filter);
       if (pmMatch && String(row.ProviderMessageID ?? '') !== pmMatch[1]) return false;
+      const outboxMatch = /\bOutboxState\s*=\s*'([^']+)'/i.exec(filter);
+      if (outboxMatch && String(row.OutboxState ?? '') !== outboxMatch[1]) return false;
+      if (/\bApprovalRequestID\s+IS\s+NOT\s+NULL\b/i.test(filter) && !row.ApprovalRequestID) return false;
       if (/\bIsActive\s*=\s*1\b/i.test(filter) && row.IsActive === false) return false;
       if (/\bIsEnabled\s*=\s*1\b/i.test(filter) && row.IsEnabled !== true) return false;
       return true;
@@ -2356,5 +2364,615 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
     for (const id of ['sl-init-1', 'sl-ooo-chunk', 'sl-ooo-ndjson']) {
       expect(disk.SlackMessages?.find((m) => m.ID === id)?.IsRead).toBe(true);
     }
+  });
+
+  // =========================================================================
+  // CYCLE 4 F-1: MetadataJSON TAMPER PROTECTION + APPROVAL BINDING FOR ComposeTarget & CalendarResponse
+  // =========================================================================
+  it('Cycle 4 F-1: MJInboxMessageEntityServer blocks direct MetadataJSON edits in Pending Approval & Queued Undo (and dispatch keys in drafts), and approval binding rejects post-approval ComposeTarget & CalendarResponse tampering with 0 source writes', async () => {
+    const AGENT_ID = 'a4000000-0000-4000-8000-000000000001';
+    const AGENT_RUN_ID = 'b4000000-0000-4000-8000-000000000001';
+
+    const fixture = buildMultiSourceFixture(mailbox);
+    fixture.Events[0].Attendees = [{ Email: mailbox, Required: true, Response: 'Tentative' }];
+    const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+    fs.writeFileSync(filePath, JSON.stringify(fixture, null, 2), 'utf8');
+
+    const tables: Record<string, FakeRow[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_LOCAL_ID,
+          OwnerUserID: USER_EXEC_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Exec Multi-Source',
+          AddressOrHandle: mailbox,
+          SyncPolicyJSON: JSON.stringify({ PersistWrites: true }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        {
+          ID: ORG_POLICY_ID,
+          Name: 'Strict Agent Approval Policy',
+          ScopeLevel: 'Organization',
+          Priority: 1,
+          AllowExternalAutoSend: false,
+          AllowInternalAutoSend: false,
+          AllowAgentDrafting: true,
+          RequireApprovalForExternal: true,
+          MaxAutoSendsPerHour: 10,
+          UndoWindowSeconds: 10,
+          ReadDwellMs: 1500,
+          BusyChatCollapseThreshold: 5,
+          BodyRetentionDays: 90,
+          EnableAITriage: false,
+          ConfigJSON: JSON.stringify({ InternalDomains: ['meridian.example'] }),
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Entity Links': [],
+      'MJ: AI Agent Requests': [],
+    };
+
+    const provider = makeInMemoryProvider(tables);
+    SetProvider(provider as unknown as typeof Metadata.Provider);
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const execUser = makeUser();
+
+    // --- Part A: Real MJInboxMessageEntityServer refuses MetadataJSON saves in Pending Approval, Queued Undo, and dispatch keys in Drafts ---
+    const msgInfo = new EntityInfo({
+      ID: 'e-c4-f1-msg',
+      Name: 'MJ: Inbox Messages',
+      BaseTable: 'InboxMessage',
+      BaseView: 'vwInboxMessages',
+      AllowCreateAPI: true,
+      AllowUpdateAPI: true,
+      AllowDeleteAPI: true,
+    });
+    const fieldNames = [
+      'ID', 'ThreadID', 'AccountID', 'OwnerUserID', 'ProviderMessageID',
+      'Direction', 'MessageKind', 'SourceChannelKind', 'AuthoredBy', 'OutboxState', 'IsDraft',
+      'Subject', 'BodyPlainText', 'BodyHTML', 'RecipientsJSON', 'MetadataJSON',
+    ];
+    msgInfo.Fields.push(
+      ...fieldNames.map(
+        (fn) =>
+          new EntityFieldInfo({
+            ID: `f-c4-f1-${fn}`,
+            EntityID: msgInfo.ID,
+            Name: fn,
+            IsPrimaryKey: fn === 'ID',
+            AllowsNull: fn !== 'ID',
+            AllowUpdateAPI: true,
+            Type: fn === 'IsDraft' ? 'bit' : 'nvarchar',
+            ValueListType: 'None',
+          }),
+      ),
+    );
+
+    const buildSavedServerEntity = (outboxState: string, initialMeta: string | null): MJInboxMessageEntityServer => {
+      const entity = MJGlobal.Instance.ClassFactory.CreateInstance<BaseEntity>(
+        BaseEntity,
+        'MJ: Inbox Messages',
+        msgInfo,
+      ) as MJInboxMessageEntityServer;
+      expect(entity).toBeInstanceOf(MJInboxMessageEntityServer);
+      entity.ContextCurrentUser = execUser;
+      Object.defineProperty(entity, 'ProviderToUse', { get: () => provider, configurable: true });
+      entity.SetMany(
+        {
+          ID: randomUUID(),
+          ThreadID: randomUUID(),
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_EXEC_ID,
+          ProviderMessageID: 'c4-f1-m',
+          Direction: 'Outbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          AuthoredBy: 'Human',
+          OutboxState: outboxState,
+          IsDraft: outboxState === 'None' || outboxState === 'Pending Approval',
+          Subject: 'Approval Subject',
+          BodyPlainText: 'Approval Body',
+          BodyHTML: null,
+          RecipientsJSON: JSON.stringify([{ Address: 'ops@meridian.example', Role: 'To', IsExternal: false }]),
+          MetadataJSON: initialMeta,
+        },
+        false,
+        true,
+      );
+      Object.defineProperty(entity, 'IsSaved', { get: () => true, configurable: true });
+      return entity;
+    };
+
+    const superSaveSpy = vi.spyOn(BaseEntity.prototype, 'Save').mockResolvedValue(true);
+    try {
+      // 1. Direct save of MetadataJSON in 'Pending Approval' MUST be refused!
+      const pendingEntity = buildSavedServerEntity('Pending Approval', JSON.stringify({ calendarResponse: 'Accept' }));
+      pendingEntity.MetadataJSON = JSON.stringify({ calendarResponse: 'Decline' });
+      expect(pendingEntity.Validate().Success).toBe(false);
+      expect(await pendingEntity.Save()).toBe(false);
+      expect(pendingEntity.LatestResult?.Message).toMatch(/MetadataJSON.*Pending Approval/i);
+
+      // 2. Direct save of MetadataJSON in 'Queued Undo' MUST be refused!
+      const queuedEntity = buildSavedServerEntity('Queued Undo', null);
+      queuedEntity.MetadataJSON = JSON.stringify({ composeTarget: { Source: 'Slack', ChannelID: 'ch-exec' } });
+      expect(queuedEntity.Validate().Success).toBe(false);
+      expect(await queuedEntity.Save()).toBe(false);
+      expect(queuedEntity.LatestResult?.Message).toMatch(/MetadataJSON.*Queued Undo/i);
+
+      // 3. Direct save injecting composeTarget into an editable draft ('None') MUST also be refused!
+      const draftEntity = buildSavedServerEntity('None', null);
+      draftEntity.MetadataJSON = JSON.stringify({ composeTarget: { Source: 'Slack', ChannelID: 'ch-exec' } });
+      expect(await draftEntity.Save()).toBe(false);
+      expect(draftEntity.LatestResult?.Message).toMatch(/composeTarget.*server-controlled/i);
+
+      // 4. Harmless non-dispatch draft metadata edit in 'None' remains permitted, and server scope writes succeed!
+      const benignDraft = buildSavedServerEntity('None', null);
+      benignDraft.MetadataJSON = JSON.stringify({ uiCursorOffset: 12 });
+      expect(await benignDraft.Save()).toBe(true);
+
+      const scopedPending = buildSavedServerEntity('Pending Approval', null);
+      scopedPending.MetadataJSON = JSON.stringify({ internetMessageId: '<srv-1@meridian.example>' });
+      expect(
+        await RunInInboxServerWriteScope(execUser.ID, ['MJ: Inbox Messages'], () => scopedPending.Save()),
+      ).toBe(true);
+    } finally {
+      superSaveSpy.mockRestore();
+    }
+
+    // --- Part B: Post-approval MetadataJSON tampering (Email -> Slack composeTarget) rejected with 0 source writes ---
+    await svc.SyncAccount(provider, execUser, ACCOUNT_ID, true);
+    const calThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'cal-cal-init-1')!;
+
+    const emailBeforeCount = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox).Messages.length;
+    const slackBeforeCount = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox).SlackMessages!.length;
+
+    const agentEmail = await svc.SendOrReply(provider, execUser, {
+      AccountID: ACCOUNT_ID,
+      MessageKind: 'Original',
+      Recipients: [{ Address: 'ops@meridian.example', Role: 'To', IsExternal: false }],
+      Subject: 'Ops Update Email',
+      BodyPlainText: 'Should only go via Email if untampered.',
+      TrustedAgentID: AGENT_ID,
+      TrustedAgentRunID: AGENT_RUN_ID,
+      ForceAgentGovernance: true,
+    });
+    expect(agentEmail.Success).toBe(true);
+    expect(agentEmail.OutboxState).toBe('Pending Approval');
+    expect(agentEmail.ApprovalRequestID).toBeTruthy();
+
+    const emailReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === agentEmail.ApprovalRequestID)!;
+    const emailReqJson = JSON.parse(String(emailReq.Request).replace(/\s*\[approval-binding:[0-9a-fA-F]{64}\]\s*$/, ''));
+    expect(emailReqJson.ComposeTarget).toBeNull();
+    expect(emailReqJson.CalendarResponse).toBeNull();
+
+    // Human approves, then an attacker mutates MetadataJSON to redirect the email into Slack #exec-ops!
+    emailReq.Status = 'Approved';
+    emailReq.ResponseByUserID = USER_EXEC_ID;
+    const emailMsgRow = tables['MJ: Inbox Messages'].find((m) => m.ID === agentEmail.MessageID)!;
+    emailMsgRow.MetadataJSON = JSON.stringify({ composeTarget: { Source: 'Slack', ChannelID: 'ch-exec' } });
+
+    const tamperedEmailOutcome = await svc.ProcessApprovedSendRequests(provider, execUser);
+    expect(tamperedEmailOutcome.SentCount).toBe(0);
+    expect(tamperedEmailOutcome.CancelledCount).toBe(1);
+    expect(tamperedEmailOutcome.Errors.join(' ')).toMatch(/content-binding HMAC mismatch/i);
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ID === agentEmail.MessageID)?.OutboxState).toBe('Cancelled');
+
+    let disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+    expect(disk.Messages).toHaveLength(emailBeforeCount);
+    expect(disk.SlackMessages).toHaveLength(slackBeforeCount);
+
+    // --- Part C: Post-approval MetadataJSON tampering (CalendarResponse Accept -> Decline) rejected with 0 source writes ---
+    const agentRsvp = await svc.SendOrReply(provider, execUser, {
+      ThreadID: String(calThread.ID),
+      MessageKind: 'Reply',
+      BodyPlainText: 'Happy to attend Board Prep Sync.',
+      CalendarResponse: 'Accept',
+      TrustedAgentID: AGENT_ID,
+      TrustedAgentRunID: AGENT_RUN_ID,
+      ForceAgentGovernance: true,
+    });
+    expect(agentRsvp.Success).toBe(true);
+    expect(agentRsvp.OutboxState).toBe('Pending Approval');
+
+    const rsvpReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === agentRsvp.ApprovalRequestID)!;
+    const rsvpReqJson = JSON.parse(String(rsvpReq.Request).replace(/\s*\[approval-binding:[0-9a-fA-F]{64}\]\s*$/, ''));
+    expect(rsvpReqJson.ComposeTarget).toBeNull();
+    expect(rsvpReqJson.CalendarResponse).toBe('Accept');
+
+    // Human approves 'Accept', then attacker mutates MetadataJSON to 'Decline'!
+    rsvpReq.Status = 'Approved';
+    rsvpReq.ResponseByUserID = USER_EXEC_ID;
+    const rsvpMsgRow = tables['MJ: Inbox Messages'].find((m) => m.ID === agentRsvp.MessageID)!;
+    rsvpMsgRow.MetadataJSON = JSON.stringify({ calendarResponse: 'Decline' });
+
+    const tamperedRsvpOutcome = await svc.ProcessApprovedSendRequests(provider, execUser);
+    expect(tamperedRsvpOutcome.SentCount).toBe(0);
+    expect(tamperedRsvpOutcome.CancelledCount).toBe(1);
+    expect(tamperedRsvpOutcome.Errors.join(' ')).toMatch(/content-binding HMAC mismatch/i);
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ID === agentRsvp.MessageID)?.OutboxState).toBe('Cancelled');
+
+    disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+    expect(disk.Events.find((e) => e.ID === 'cal-init-1')?.Attendees[0].Response).toBe('Tentative');
+
+    // --- Part D: Positive control — untampered approved Slack compose & Calendar RSVP 'Accept' dispatch cleanly ---
+    const validSlack = await svc.SendOrReply(provider, execUser, {
+      AccountID: ACCOUNT_ID,
+      MessageKind: 'Original',
+      ComposeTarget: { Source: 'Slack', ChannelID: 'ch-exec' },
+      Subject: '#exec-ops',
+      BodyPlainText: 'Approved Slack status update.',
+      TrustedAgentID: AGENT_ID,
+      TrustedAgentRunID: AGENT_RUN_ID,
+      ForceAgentGovernance: true,
+    });
+    expect(validSlack.OutboxState).toBe('Pending Approval');
+    const validSlackReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === validSlack.ApprovalRequestID)!;
+    const validSlackReqJson = JSON.parse(
+      String(validSlackReq.Request).replace(/\s*\[approval-binding:[0-9a-fA-F]{64}\]\s*$/, ''),
+    );
+    expect(validSlackReqJson.ComposeTarget).toEqual({ Source: 'Slack', ChannelID: 'ch-exec', ThreadTs: null });
+    expect(validSlackReqJson.CalendarResponse).toBeNull();
+
+    const validRsvp = await svc.SendOrReply(provider, execUser, {
+      ThreadID: String(calThread.ID),
+      MessageKind: 'Reply',
+      BodyPlainText: 'Confirmed attendance.',
+      CalendarResponse: 'Accept',
+      TrustedAgentID: AGENT_ID,
+      TrustedAgentRunID: AGENT_RUN_ID,
+      ForceAgentGovernance: true,
+    });
+    expect(validRsvp.OutboxState).toBe('Pending Approval');
+    const validRsvpReq = tables['MJ: AI Agent Requests'].find((r) => r.ID === validRsvp.ApprovalRequestID)!;
+
+    // Verify ComputeApprovalBindingDigest changes when ComposeTarget or CalendarResponse changes
+    const digestBase = ComputeApprovalBindingDigest(
+      validSlack.MessageID!,
+      [{ Address: 'ops@meridian.example', Role: 'To', IsExternal: false }],
+      '#exec-ops',
+      'Approved Slack status update.',
+      TEST_SECRET,
+      { ComposeTarget: { Source: 'Slack', ChannelID: 'ch-exec', ThreadTs: null }, CalendarResponse: null },
+    );
+    const digestDifferentTarget = ComputeApprovalBindingDigest(
+      validSlack.MessageID!,
+      [{ Address: 'ops@meridian.example', Role: 'To', IsExternal: false }],
+      '#exec-ops',
+      'Approved Slack status update.',
+      TEST_SECRET,
+      { ComposeTarget: null, CalendarResponse: null },
+    );
+    expect(digestBase).not.toBe(digestDifferentTarget);
+
+    validSlackReq.Status = 'Approved';
+    validSlackReq.ResponseByUserID = USER_EXEC_ID;
+    validRsvpReq.Status = 'Approved';
+    validRsvpReq.ResponseByUserID = USER_EXEC_ID;
+
+    const validOutcome = await svc.ProcessApprovedSendRequests(provider, execUser);
+    expect(validOutcome.SentCount).toBe(2);
+    expect(validOutcome.CancelledCount).toBe(0);
+    expect(validOutcome.Errors).toEqual([]);
+
+    disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+    expect(disk.SlackMessages?.some((m) => m.Body === 'Approved Slack status update.')).toBe(true);
+    expect(disk.Events.find((e) => e.ID === 'cal-init-1')?.Attendees[0].Response).toBe('Accepted');
+  });
+
+  // =========================================================================
+  // CYCLE 4 F-2: SLACK & TEAMS MARKREAD / ARCHIVE / SNOOZE SCOPED STRICTLY TO SYNCED MESSAGES
+  // =========================================================================
+  it('Cycle 4 F-2: Slack & Teams MarkRead and Archive after an unsynced append (newer + out-of-order older) leave new messages unread, unarchived, and counted in UnreadCount on next sync', async () => {
+    const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+    fs.writeFileSync(filePath, JSON.stringify(buildMultiSourceFixture(mailbox), null, 2), 'utf8');
+
+    const tables: Record<string, FakeRow[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL_ID, Name: 'LocalJsonMultiSource', DriverClass: 'LocalJsonMultiSource', IsActive: true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_LOCAL_ID,
+          OwnerUserID: USER_EXEC_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Exec Multi-Source',
+          AddressOrHandle: mailbox,
+          SyncPolicyJSON: JSON.stringify({ PersistWrites: true }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        {
+          ID: ORG_POLICY_ID,
+          Name: 'Test Org Policy',
+          ScopeLevel: 'Organization',
+          Priority: 1,
+          AllowExternalAutoSend: false,
+          AllowInternalAutoSend: true,
+          AllowAgentDrafting: true,
+          RequireApprovalForExternal: true,
+          MaxAutoSendsPerHour: 10,
+          UndoWindowSeconds: 0,
+          ReadDwellMs: 1500,
+          BusyChatCollapseThreshold: 5,
+          BodyRetentionDays: 90,
+          EnableAITriage: false,
+          ConfigJSON: JSON.stringify({ InternalDomains: ['meridian.example'] }),
+          IsActive: true,
+        },
+      ],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Entity Links': [],
+    };
+
+    const provider = makeInMemoryProvider(tables);
+    SetProvider(provider as unknown as typeof Metadata.Provider);
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const execUser = makeUser();
+
+    // 1. Initial sync ingests sl-init-1 (Ts=1766649900.000100) and tm-init-1 (CreatedAt=2026-12-25T08:15:00.000Z)
+    await svc.SyncAccount(provider, execUser, ACCOUNT_ID, true);
+    const slackThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'slack-ch-exec')!;
+    const teamsThread = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'teams-chat-exec-cfo')!;
+
+    // 2. Append unsynced Slack & Teams messages BEFORE user marks both threads read:
+    //    - newer inbound (IsRead: false)
+    //    - out-of-order older inbound (IsRead: false)
+    //    - out-of-order older inbound omitting IsRead (IsRead: undefined)
+    AppendLocalJsonItems(
+      tempDir,
+      mailbox,
+      {
+        SlackMessages: [
+          {
+            ID: 'sl-after-sync-newer',
+            ChannelID: 'ch-exec',
+            ThreadTs: null,
+            Ts: '1766651000.000100',
+            SenderEmail: 'ops@meridian.example',
+            SenderName: 'Ops Lead',
+            Body: 'Unsynced newer Slack alert.',
+            CreatedAt: '2026-12-25T08:25:00.000Z',
+            IsRead: false,
+          },
+          {
+            ID: 'sl-after-sync-older-explicit',
+            ChannelID: 'ch-exec',
+            ThreadTs: null,
+            Ts: '1766649800.000100',
+            SenderEmail: 'ops@meridian.example',
+            SenderName: 'Ops Lead',
+            Body: 'Unsynced out-of-order older Slack alert (explicit false).',
+            CreatedAt: '2026-12-25T08:08:00.000Z',
+            IsRead: false,
+          },
+          {
+            ID: 'sl-after-sync-older-implicit',
+            ChannelID: 'ch-exec',
+            ThreadTs: null,
+            Ts: '1766649850.000100',
+            SenderEmail: 'ops@meridian.example',
+            SenderName: 'Ops Lead',
+            Body: 'Unsynced out-of-order older Slack alert (implicit IsRead).',
+            CreatedAt: '2026-12-25T08:09:00.000Z',
+          },
+        ],
+        TeamsMessages: [
+          {
+            ID: 'tm-after-sync-newer',
+            ChatID: 'chat-exec-cfo',
+            ReplyToMessageID: null,
+            SenderEmail: 'cfo@meridian.example',
+            SenderName: 'CFO',
+            Body: 'Unsynced newer Teams note.',
+            CreatedAt: '2026-12-25T08:30:00.000Z',
+            IsRead: false,
+          },
+          {
+            ID: 'tm-after-sync-older-explicit',
+            ChatID: 'chat-exec-cfo',
+            ReplyToMessageID: null,
+            SenderEmail: 'cfo@meridian.example',
+            SenderName: 'CFO',
+            Body: 'Unsynced out-of-order older Teams note (explicit false).',
+            CreatedAt: '2026-12-25T08:12:00.000Z',
+            IsRead: false,
+          },
+          {
+            ID: 'tm-after-sync-older-implicit',
+            ChatID: 'chat-exec-cfo',
+            ReplyToMessageID: null,
+            SenderEmail: 'cfo@meridian.example',
+            SenderName: 'CFO',
+            Body: 'Unsynced out-of-order older Teams note (implicit IsRead).',
+            CreatedAt: '2026-12-25T08:13:00.000Z',
+          },
+        ],
+      },
+      { Format: 'chunk' },
+    );
+
+    // 3. Mark both threads read via InboxService (only sl-init-1 & tm-init-1 were synced!)
+    expect((await svc.UpdateAccessibleThread(provider, execUser, String(slackThread.ID), { IsRead: true })).Success).toBe(true);
+    expect((await svc.UpdateAccessibleThread(provider, execUser, String(teamsThread.ID), { IsRead: true })).Success).toBe(true);
+
+    let disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+    expect(disk.SlackChannels?.find((c) => c.ID === 'ch-exec')?.LastReadTs).toBe('1766649900.000100');
+    expect(disk.TeamsChats?.find((c) => c.ID === 'chat-exec-cfo')?.LastReadAt).toBe('2026-12-25T08:15:00.000Z');
+    expect(disk.SlackMessages?.find((m) => m.ID === 'sl-init-1')?.IsRead).toBe(true);
+    expect(disk.TeamsMessages?.find((m) => m.ID === 'tm-init-1')?.IsRead).toBe(true);
+    for (const id of ['sl-after-sync-newer', 'sl-after-sync-older-explicit', 'sl-after-sync-older-implicit']) {
+      expect(disk.SlackMessages?.find((m) => m.ID === id)?.IsRead).toBe(false);
+    }
+    for (const id of ['tm-after-sync-newer', 'tm-after-sync-older-explicit', 'tm-after-sync-older-implicit']) {
+      expect(disk.TeamsMessages?.find((m) => m.ID === id)?.IsRead).toBe(false);
+    }
+
+    // 4. Sync again — ALL 6 unsynced messages MUST ingest unread and update UnreadCount!
+    const secondSync = await svc.SyncAccount(provider, execUser, ACCOUNT_ID, false);
+    expect(secondSync.Success).toBe(true);
+    expect(secondSync.SyncedMessages).toBe(6);
+
+    for (const pid of [
+      'slack-sl-after-sync-newer',
+      'slack-sl-after-sync-older-explicit',
+      'slack-sl-after-sync-older-implicit',
+      'teams-tm-after-sync-newer',
+      'teams-tm-after-sync-older-explicit',
+      'teams-tm-after-sync-older-implicit',
+    ]) {
+      const row = tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === pid);
+      expect(row, `Expected synced message ${pid}`).toBeTruthy();
+      expect(row?.IsRead, `Message ${pid} MUST remain unread`).toBe(false);
+    }
+    const freshSlackAfterMarkRead = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'slack-ch-exec')!;
+    const freshTeamsAfterMarkRead = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'teams-chat-exec-cfo')!;
+    expect(freshSlackAfterMarkRead.IsRead).toBe(false);
+    expect(freshSlackAfterMarkRead.UnreadCount).toBe(3);
+    expect(freshTeamsAfterMarkRead.IsRead).toBe(false);
+    expect(freshTeamsAfterMarkRead.UnreadCount).toBe(3);
+
+    // 5. Mark both threads read now that all 4 messages per thread are synced, then test ARCHIVE with new unsynced messages!
+    await svc.UpdateAccessibleThread(provider, execUser, String(freshSlackAfterMarkRead.ID), { IsRead: true });
+    await svc.UpdateAccessibleThread(provider, execUser, String(freshTeamsAfterMarkRead.ID), { IsRead: true });
+
+    AppendLocalJsonItems(
+      tempDir,
+      mailbox,
+      {
+        SlackMessages: [
+          {
+            ID: 'sl-before-archive',
+            ChannelID: 'ch-exec',
+            ThreadTs: null,
+            Ts: '1766652000.000100',
+            SenderEmail: 'ops@meridian.example',
+            SenderName: 'Ops Lead',
+            Body: 'Unsynced Slack message arriving right before Archive.',
+            CreatedAt: '2026-12-25T08:40:00.000Z',
+            IsRead: false,
+          },
+        ],
+        TeamsMessages: [
+          {
+            ID: 'tm-before-archive',
+            ChatID: 'chat-exec-cfo',
+            ReplyToMessageID: null,
+            SenderEmail: 'cfo@meridian.example',
+            SenderName: 'CFO',
+            Body: 'Unsynced Teams message arriving right before Archive.',
+            CreatedAt: '2026-12-25T08:45:00.000Z',
+            IsRead: false,
+          },
+        ],
+      },
+      { Format: 'ndjson' },
+    );
+
+    // Archive both threads in Inbox
+    expect(
+      (await svc.UpdateAccessibleThread(provider, execUser, String(freshSlackAfterMarkRead.ID), { Status: 'Archived', IsArchived: true })).Success,
+    ).toBe(true);
+    expect(
+      (await svc.UpdateAccessibleThread(provider, execUser, String(freshTeamsAfterMarkRead.ID), { Status: 'Archived', IsArchived: true })).Success,
+    ).toBe(true);
+
+    // On disk BEFORE sync: synced messages archived, unsynced messages NOT archived, channel/chat NOT archived!
+    disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+    expect(disk.SlackMessages?.find((m) => m.ID === 'sl-init-1')?.IsArchived).toBe(true);
+    expect(disk.SlackMessages?.find((m) => m.ID === 'sl-before-archive')?.IsArchived).not.toBe(true);
+    expect(disk.SlackChannels?.find((c) => c.ID === 'ch-exec')?.IsArchived).not.toBe(true);
+    expect(disk.TeamsMessages?.find((m) => m.ID === 'tm-init-1')?.IsArchived).toBe(true);
+    expect(disk.TeamsMessages?.find((m) => m.ID === 'tm-before-archive')?.IsArchived).not.toBe(true);
+    expect(disk.TeamsChats?.find((c) => c.ID === 'chat-exec-cfo')?.IsArchived).not.toBe(true);
+
+    // Sync again — unsynced messages ingest as unread, unarchived, and reopen both threads with UnreadCount=1!
+    const thirdSync = await svc.SyncAccount(provider, execUser, ACCOUNT_ID, false);
+    expect(thirdSync.Success).toBe(true);
+    expect(thirdSync.SyncedMessages).toBe(2);
+
+    const freshSlackAfterArchive = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'slack-ch-exec')!;
+    const freshTeamsAfterArchive = tables['MJ: Inbox Threads'].find((t) => t.ProviderThreadID === 'teams-chat-exec-cfo')!;
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === 'slack-sl-before-archive')?.IsRead).toBe(false);
+    expect(tables['MJ: Inbox Messages'].find((m) => m.ProviderMessageID === 'teams-tm-before-archive')?.IsRead).toBe(false);
+    expect(freshSlackAfterArchive.Status).toBe('Open');
+    expect(freshSlackAfterArchive.IsArchived).toBe(false);
+    expect(freshSlackAfterArchive.IsRead).toBe(false);
+    expect(freshSlackAfterArchive.UnreadCount).toBe(1);
+    expect(freshTeamsAfterArchive.Status).toBe('Open');
+    expect(freshTeamsAfterArchive.IsArchived).toBe(false);
+    expect(freshTeamsAfterArchive.IsRead).toBe(false);
+    expect(freshTeamsAfterArchive.UnreadCount).toBe(1);
+
+    // 6. Snooze with an unsynced appended message MUST NOT stamp SnoozedUntil onto unsynced Slack/Teams messages!
+    AppendLocalJsonItems(
+      tempDir,
+      mailbox,
+      {
+        SlackMessages: [
+          {
+            ID: 'sl-before-snooze',
+            ChannelID: 'ch-exec',
+            ThreadTs: null,
+            Ts: '1766653000.000100',
+            SenderEmail: 'ops@meridian.example',
+            SenderName: 'Ops Lead',
+            Body: 'Unsynced Slack message arriving right before Snooze.',
+            CreatedAt: '2026-12-25T08:50:00.000Z',
+            IsRead: false,
+          },
+        ],
+        TeamsMessages: [
+          {
+            ID: 'tm-before-snooze',
+            ChatID: 'chat-exec-cfo',
+            ReplyToMessageID: null,
+            SenderEmail: 'cfo@meridian.example',
+            SenderName: 'CFO',
+            Body: 'Unsynced Teams message arriving right before Snooze.',
+            CreatedAt: '2026-12-25T08:55:00.000Z',
+            IsRead: false,
+          },
+        ],
+      },
+      { Format: 'chunk' },
+    );
+    const futureSnooze = new Date(Date.now() + 2 * 3_600_000);
+    expect(
+      (await svc.UpdateAccessibleThread(provider, execUser, String(freshSlackAfterArchive.ID), {
+        Status: 'Snoozed',
+        SnoozedUntil: futureSnooze,
+      })).Success,
+    ).toBe(true);
+    expect(
+      (await svc.UpdateAccessibleThread(provider, execUser, String(freshTeamsAfterArchive.ID), {
+        Status: 'Snoozed',
+        SnoozedUntil: futureSnooze,
+      })).Success,
+    ).toBe(true);
+
+    disk = new LocalJsonCommunicationProvider(tempDir).LoadOrSeedMailbox(mailbox);
+    expect(disk.SlackMessages?.find((m) => m.ID === 'sl-init-1')?.SnoozedUntil).toBe(futureSnooze.toISOString());
+    expect(disk.SlackMessages?.find((m) => m.ID === 'sl-before-snooze')?.SnoozedUntil).toBeUndefined();
+    expect(disk.TeamsMessages?.find((m) => m.ID === 'tm-init-1')?.SnoozedUntil).toBe(futureSnooze.toISOString());
+    expect(disk.TeamsMessages?.find((m) => m.ID === 'tm-before-snooze')?.SnoozedUntil).toBeUndefined();
   });
 });

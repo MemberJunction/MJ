@@ -664,4 +664,191 @@ describe('LocalJsonCommunicationProvider — Multi-Source, Overlay vs Disk, and 
         state = provider.LoadOrSeedMailbox(mailbox);
         expect(state.SlackChannels?.find((c) => c.ID === 'sl-ch-exec')?.LastReadTs).toBe('1766649800.000500');
     });
+
+    it('Cycle 4 F-2: MarkTeamsChatRead respects LastReadAt per message without defaulting to wall-clock time, and Slack/Teams MessageIDs scoping preserves unsynced newer & out-of-order older messages', () => {
+        const fixture = createFixtureBundle(mailbox);
+        fixture.SlackMessages = [
+            {
+                ID: 'sl-synced-1',
+                ChannelID: 'sl-ch-exec',
+                ThreadTs: null,
+                Ts: '1766649900.000100',
+                SenderEmail: 'ops@meridian.example',
+                SenderName: 'Ops Lead',
+                Body: 'Synced Slack message.',
+                CreatedAt: '2026-12-25T09:15:00.000Z',
+                IsRead: false,
+            },
+            {
+                ID: 'sl-unsynced-newer',
+                ChannelID: 'sl-ch-exec',
+                ThreadTs: null,
+                Ts: '1766650500.000100',
+                SenderEmail: 'ops@meridian.example',
+                SenderName: 'Ops Lead',
+                Body: 'Unsynced newer Slack message.',
+                CreatedAt: '2026-12-25T09:25:00.000Z',
+                IsRead: false,
+            },
+            {
+                ID: 'sl-unsynced-older-explicit',
+                ChannelID: 'sl-ch-exec',
+                ThreadTs: null,
+                Ts: '1766649800.000100',
+                SenderEmail: 'ops@meridian.example',
+                SenderName: 'Ops Lead',
+                Body: 'Out-of-order older Slack message with IsRead=false.',
+                CreatedAt: '2026-12-25T09:13:00.000Z',
+                IsRead: false,
+            },
+            {
+                ID: 'sl-unsynced-older-implicit',
+                ChannelID: 'sl-ch-exec',
+                ThreadTs: null,
+                Ts: '1766649850.000100',
+                SenderEmail: 'ops@meridian.example',
+                SenderName: 'Ops Lead',
+                Body: 'Out-of-order older Slack message omitting IsRead.',
+                CreatedAt: '2026-12-25T09:14:00.000Z',
+            },
+        ];
+        fixture.TeamsMessages = [
+            {
+                ID: 'tm-synced-1',
+                ChatID: 'tm-chat-1on1',
+                ReplyToMessageID: null,
+                SenderEmail: 'cfo@meridian.example',
+                SenderName: 'CFO',
+                Body: 'Synced Teams message.',
+                CreatedAt: '2026-12-25T09:15:00.000Z',
+                IsRead: false,
+            },
+            {
+                ID: 'tm-unsynced-newer',
+                ChatID: 'tm-chat-1on1',
+                ReplyToMessageID: null,
+                SenderEmail: 'cfo@meridian.example',
+                SenderName: 'CFO',
+                Body: 'Unsynced newer Teams message.',
+                CreatedAt: '2026-12-25T09:25:00.000Z',
+                IsRead: false,
+            },
+            {
+                ID: 'tm-unsynced-older-explicit',
+                ChatID: 'tm-chat-1on1',
+                ReplyToMessageID: null,
+                SenderEmail: 'cfo@meridian.example',
+                SenderName: 'CFO',
+                Body: 'Out-of-order older Teams message with IsRead=false.',
+                CreatedAt: '2026-12-25T09:13:00.000Z',
+                IsRead: false,
+            },
+            {
+                ID: 'tm-unsynced-older-implicit',
+                ChatID: 'tm-chat-1on1',
+                ReplyToMessageID: null,
+                SenderEmail: 'cfo@meridian.example',
+                SenderName: 'CFO',
+                Body: 'Out-of-order older Teams message omitting IsRead.',
+                CreatedAt: '2026-12-25T09:14:00.000Z',
+            },
+        ];
+        const filePath = path.join(tempDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(mailbox));
+        fs.writeFileSync(filePath, JSON.stringify(fixture, null, 2), 'utf8');
+
+        const provider = new LocalJsonCommunicationProvider(tempDir, { PersistWrites: true });
+
+        // 1. Slack MessageIDs-scoped MarkRead marks ONLY synced msg, sets cursor to synced Ts, and preserves newer + older unsynced msgs unread!
+        const slackRead = provider.MarkSlackChannelRead({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+            LastReadTs: '1766649900.000100',
+            IsRead: true,
+            MessageIDs: ['sl-synced-1'],
+        });
+        expect(slackRead.UpdatedCount).toBe(1);
+        expect(slackRead.LastReadTs).toBe('1766649900.000100');
+
+        let state = provider.LoadOrSeedMailbox(mailbox);
+        expect(state.SlackChannels?.find((c) => c.ID === 'sl-ch-exec')?.LastReadTs).toBe('1766649900.000100');
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-synced-1')?.IsRead).toBe(true);
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-unsynced-newer')?.IsRead).toBe(false);
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-unsynced-older-explicit')?.IsRead).toBe(false);
+        // Out-of-order implicit-IsRead message is explicitly pinned false so advancing LastReadTs cannot swallow it!
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-unsynced-older-implicit')?.IsRead).toBe(false);
+
+        // 2. Teams MessageIDs-scoped MarkRead derives watermark from synced CreatedAt (NOT wall-clock time!) and leaves unsynced msgs unread!
+        const teamsRead = provider.MarkTeamsChatRead({
+            Identifier: mailbox,
+            ChatID: 'tm-chat-1on1',
+            IsRead: true,
+            MessageIDs: ['tm-synced-1'],
+        });
+        expect(teamsRead.UpdatedCount).toBe(1);
+        expect(teamsRead.LastReadAt).toBe('2026-12-25T09:15:00.000Z');
+
+        state = provider.LoadOrSeedMailbox(mailbox);
+        expect(state.TeamsChats?.find((c) => c.ID === 'tm-chat-1on1')?.LastReadAt).toBe('2026-12-25T09:15:00.000Z');
+        expect(state.TeamsMessages?.find((m) => m.ID === 'tm-synced-1')?.IsRead).toBe(true);
+        expect(state.TeamsMessages?.find((m) => m.ID === 'tm-unsynced-newer')?.IsRead).toBe(false);
+        expect(state.TeamsMessages?.find((m) => m.ID === 'tm-unsynced-older-explicit')?.IsRead).toBe(false);
+        expect(state.TeamsMessages?.find((m) => m.ID === 'tm-unsynced-older-implicit')?.IsRead).toBe(false);
+
+        // 3. Direct MarkTeamsChatRead with explicit watermark (no MessageIDs) respects LastReadAt per message!
+        const watermarkRead = provider.MarkTeamsChatRead({
+            Identifier: mailbox,
+            ChatID: 'tm-chat-1on1',
+            LastReadAt: '2026-12-25T09:14:00.000Z',
+            IsRead: true,
+        });
+        expect(watermarkRead.LastReadAt).toBe('2026-12-25T09:14:00.000Z');
+        expect(watermarkRead.UpdatedCount).toBe(2); // only 09:13 and 09:14 <= 09:14!
+        state = provider.LoadOrSeedMailbox(mailbox);
+        expect(state.TeamsMessages?.find((m) => m.ID === 'tm-unsynced-newer')?.IsRead).toBe(false);
+
+        // 4. Archive & Snooze with MessageIDs only flag synced messages and leave unsynced messages & whole channel/chat unarchived/unsnoozed!
+        const slackArch = provider.ArchiveSlackChannel({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+            IsArchived: true,
+            MessageIDs: ['sl-synced-1'],
+        });
+        expect(slackArch.UpdatedCount).toBe(1);
+        const teamsArch = provider.ArchiveTeamsChat({
+            Identifier: mailbox,
+            ChatID: 'tm-chat-1on1',
+            IsArchived: true,
+            MessageIDs: ['tm-synced-1'],
+        });
+        expect(teamsArch.UpdatedCount).toBe(1);
+
+        state = provider.LoadOrSeedMailbox(mailbox);
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-synced-1')?.IsArchived).toBe(true);
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-unsynced-newer')?.IsArchived).toBeUndefined();
+        expect(state.SlackChannels?.find((c) => c.ID === 'sl-ch-exec')?.IsArchived).toBeUndefined();
+        expect(state.TeamsMessages?.find((m) => m.ID === 'tm-synced-1')?.IsArchived).toBe(true);
+        expect(state.TeamsMessages?.find((m) => m.ID === 'tm-unsynced-newer')?.IsArchived).toBeUndefined();
+        expect(state.TeamsChats?.find((c) => c.ID === 'tm-chat-1on1')?.IsArchived).toBeUndefined();
+
+        const snoozeIso = '2026-12-29T12:00:00.000Z';
+        provider.SnoozeSlackChannel({
+            Identifier: mailbox,
+            ChannelID: 'sl-ch-exec',
+            SnoozedUntil: snoozeIso,
+            MessageIDs: ['sl-synced-1'],
+        });
+        provider.SnoozeTeamsChat({
+            Identifier: mailbox,
+            ChatID: 'tm-chat-1on1',
+            SnoozedUntil: snoozeIso,
+            MessageIDs: ['tm-synced-1'],
+        });
+        state = provider.LoadOrSeedMailbox(mailbox);
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-synced-1')?.SnoozedUntil).toBe(snoozeIso);
+        expect(state.SlackMessages?.find((m) => m.ID === 'sl-unsynced-newer')?.SnoozedUntil).toBeUndefined();
+        expect(state.SlackChannels?.find((c) => c.ID === 'sl-ch-exec')?.SnoozedUntil).toBeUndefined();
+        expect(state.TeamsMessages?.find((m) => m.ID === 'tm-synced-1')?.SnoozedUntil).toBe(snoozeIso);
+        expect(state.TeamsMessages?.find((m) => m.ID === 'tm-unsynced-newer')?.SnoozedUntil).toBeUndefined();
+        expect(state.TeamsChats?.find((c) => c.ID === 'tm-chat-1on1')?.SnoozedUntil).toBeUndefined();
+    });
 });

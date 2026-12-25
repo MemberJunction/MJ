@@ -47,14 +47,19 @@ const PROTECTED_UPDATE_FIELDS: ReadonlyArray<string> = [
   'SentAt',
 ];
 
-/** Content fields frozen whenever the stored `OutboxState` is not `'None'` or `'Cancelled'`. */
+/** Content and dispatch-control fields frozen whenever the stored `OutboxState` is not `'None'` or `'Cancelled'`. */
 const CONTENT_FIELDS_FROZEN_OUTSIDE_DRAFT: ReadonlyArray<string> = [
   'Subject',
   'BodyPlainText',
   'BodyHTML',
   'RecipientsJSON',
   'MessageKind',
+  'SourceChannelKind',
+  'MetadataJSON',
 ];
+
+/** Keys inside `MetadataJSON` that control outbound dispatch routing/behavior and are server-managed only. */
+const SERVER_CONTROLLED_METADATA_KEYS: ReadonlyArray<string> = ['composeTarget', 'calendarResponse'];
 
 const ALLOWED_CREATE_AUTHORED_BY = new Set<string>(['Human', 'External Sender']);
 
@@ -190,6 +195,10 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
         'Cannot create an Inbox message owned by another user.',
       );
     }
+    const metadataViolation = this.checkDraftMetadataCreate(this.MetadataJSON);
+    if (metadataViolation) {
+      return metadataViolation;
+    }
     return null;
   }
 
@@ -299,6 +308,46 @@ export class MJInboxMessageEntityServer extends MJInboxMessageEntity {
           );
         }
       }
+      return null;
+    }
+
+    const metadataField = this.GetFieldByName('MetadataJSON');
+    if (metadataField?.Dirty && !valuesEqual(metadataField.OldValue, metadataField.Value)) {
+      return this.checkDraftMetadataUpdate(metadataField.OldValue, metadataField.Value);
+    }
+    return null;
+  }
+
+  private checkDraftMetadataCreate(rawMetadata: unknown): ValidationErrorInfo | null {
+    const parsed = parseMetadataJsonStrict(rawMetadata);
+    if (!parsed.Valid) {
+      return this.failField('MetadataJSON', 'MetadataJSON must be a valid JSON object.');
+    }
+    for (const key of SERVER_CONTROLLED_METADATA_KEYS) {
+      if (parsed.Object[key] !== undefined) {
+        return this.failField(
+          'MetadataJSON',
+          `MetadataJSON key '${key}' on MJ: Inbox Messages is server-controlled and cannot be set directly.`,
+        );
+      }
+    }
+    return null;
+  }
+
+  private checkDraftMetadataUpdate(oldRaw: unknown, newRaw: unknown): ValidationErrorInfo | null {
+    const oldParsed = parseMetadataJsonStrict(oldRaw);
+    const newParsed = parseMetadataJsonStrict(newRaw);
+    if (!newParsed.Valid) {
+      return this.failField('MetadataJSON', 'MetadataJSON must be a valid JSON object.');
+    }
+    const oldObj = oldParsed.Valid ? oldParsed.Object : {};
+    for (const key of SERVER_CONTROLLED_METADATA_KEYS) {
+      if (!canonicalJsonValuesEqual(oldObj[key], newParsed.Object[key])) {
+        return this.failField(
+          'MetadataJSON',
+          `MetadataJSON key '${key}' on MJ: Inbox Messages is server-controlled and cannot be modified directly.`,
+        );
+      }
     }
     return null;
   }
@@ -348,4 +397,51 @@ function valuesEqual(a: unknown, b: unknown): boolean {
   if ((a === null || a === undefined) && (b === null || b === undefined)) return true;
   if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
   return false;
+}
+
+function parseMetadataJsonStrict(
+  raw: unknown,
+): { Valid: true; Object: Record<string, unknown> } | { Valid: false } {
+  if (raw === null || raw === undefined) {
+    return { Valid: true, Object: {} };
+  }
+  if (typeof raw !== 'string') {
+    return { Valid: false };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { Valid: true, Object: {} };
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { Valid: false };
+    }
+    return { Valid: true, Object: parsed as Record<string, unknown> };
+  } catch {
+    return { Valid: false };
+  }
+}
+
+function canonicalizeJsonValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map(canonicalizeJsonValue);
+  }
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const sorted: Record<string, unknown> = {};
+    for (const key of Object.keys(record).sort()) {
+      if (record[key] !== undefined) {
+        sorted[key] = canonicalizeJsonValue(record[key]);
+      }
+    }
+    return sorted;
+  }
+  return value;
+}
+
+function canonicalJsonValuesEqual(left: unknown, right: unknown): boolean {
+  if (left === undefined && right === undefined) return true;
+  if (left === undefined || right === undefined) return false;
+  return JSON.stringify(canonicalizeJsonValue(left)) === JSON.stringify(canonicalizeJsonValue(right));
 }

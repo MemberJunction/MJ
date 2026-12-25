@@ -3209,6 +3209,12 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     if (!parsed) {
       return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
     }
+    const messageIds = input.ProviderMessageIDs.map((id) =>
+      (id.startsWith('slack-') ? id.slice('slack-'.length) : id).trim(),
+    ).filter(Boolean);
+    if (messageIds.length === 0) {
+      return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
     if (input.Action === 'MarkRead' || input.Action === 'MarkUnread') {
       const res = driver.MarkSlackChannelRead(
         {
@@ -3217,6 +3223,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
           ThreadTs: parsed.ThreadTs,
           LastReadTs: input.CursorTimestamp ?? undefined,
           IsRead: input.Action === 'MarkRead',
+          MessageIDs: messageIds,
         },
         credentials,
       );
@@ -3233,6 +3240,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
           ChannelID: parsed.ChannelID,
           ThreadTs: parsed.ThreadTs,
           IsArchived: input.Action === 'Archive',
+          MessageIDs: messageIds,
         },
         credentials,
       );
@@ -3249,6 +3257,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
           ChannelID: parsed.ChannelID,
           ThreadTs: parsed.ThreadTs,
           SnoozedUntil: input.SnoozedUntil?.toISOString() ?? null,
+          MessageIDs: messageIds,
         },
         credentials,
       );
@@ -3272,13 +3281,20 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
     if (!chatId) {
       return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
     }
+    const messageIds = input.ProviderMessageIDs.map((id) =>
+      (id.startsWith('teams-') ? id.slice('teams-'.length) : id).trim(),
+    ).filter(Boolean);
+    if (messageIds.length === 0) {
+      return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+    }
     if (input.Action === 'MarkRead' || input.Action === 'MarkUnread') {
       const res = driver.MarkTeamsChatRead(
         {
           Identifier: mailbox,
           ChatID: chatId,
-          LastReadAt: input.CursorTimestamp ?? new Date().toISOString(),
+          LastReadAt: input.CursorTimestamp ?? undefined,
           IsRead: input.Action === 'MarkRead',
+          MessageIDs: messageIds,
         },
         credentials,
       );
@@ -3290,6 +3306,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
           Identifier: mailbox,
           ChatID: chatId,
           IsArchived: input.Action === 'Archive',
+          MessageIDs: messageIds,
         },
         credentials,
       );
@@ -3301,6 +3318,7 @@ export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProvi
           Identifier: mailbox,
           ChatID: chatId,
           SnoozedUntil: input.SnoozedUntil?.toISOString() ?? null,
+          MessageIDs: messageIds,
         },
         credentials,
       );
