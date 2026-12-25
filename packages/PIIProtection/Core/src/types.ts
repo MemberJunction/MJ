@@ -225,10 +225,14 @@ export interface StructuredScrubOptions extends PIIRedactOptions {
     /** Maximum object nesting depth before emitting `'[MaxDepthExceeded]'` (default: `24`). */
     MaxDepth?: number;
     /**
-     * Maximum object/array node expansions per traversal pass before truncating additional subtrees
-     * safely with `'[MaxNodesExceeded]'` (default: `10_000`). Bounds dense cross-referenced or
-     * cyclic object graphs against exponential/factorial blowup while guaranteeing raw unscrubbed
-     * subtrees are never emitted.
+     * Optional maximum total object/array node expansions per traversal pass before truncating additional
+     * subtrees safely with `'[MaxNodesExceeded]'`.
+     * - When omitted (default): ordinary acyclic trees have **no** total node cap; only **repeat expansions**
+     *   of already-visited shared objects are bounded (`DEFAULT_MAX_STRUCTURED_REPEAT_EXPANSIONS`) to prevent
+     *   exponential blowup on dense DAGs or wildcard-globbed cliques.
+     * - When set to a finite non-negative integer: caps total object/array expansions per pass at that limit.
+     * - When set to `Infinity`: disables both total-node and repeat-expansion budgets (cycles and `MaxDepth`
+     *   remain bounded).
      */
     MaxNodes?: number;
 }
@@ -242,6 +246,13 @@ export interface StructuredScrubResult<T> {
     Vault?: PIIVault;
     Stage2Used: boolean;
     Stage2Degraded: boolean;
+    /**
+     * `true` when any subtree was truncated due to `MaxDepth`, `MaxNodes` / repeat-expansion budget,
+     * or lossy forced-redaction serialization (including cycles under a reversible operator).
+     */
+    Truncated: boolean;
+    /** Dot/bracket paths where truncation occurred (empty when `Truncated` is `false`). */
+    TruncatedPaths: string[];
 }
 
 /** Top-level constructor configuration for `PIIProtectionEngine`. */

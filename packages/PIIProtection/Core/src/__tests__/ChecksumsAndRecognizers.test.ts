@@ -981,4 +981,57 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
             '[REDACTED_CREDIT_CARD]-5500000000000005'
         );
     });
+
+    it('detects context-gated bare 10-digit and 11-digit NANP phone numbers while yielding to US_NPI and rejecting negatives (Cycle 3 F-5)', async () => {
+        const positiveCases: Array<{ Input: string; Expected: string }> = [
+            { Input: 'Phone: 7035550199', Expected: 'Phone: [REDACTED_PHONE_NUMBER]' },
+            { Input: 'phone 17035550199', Expected: 'phone [REDACTED_PHONE_NUMBER]' },
+            { Input: 'Phone# 7035550199', Expected: 'Phone# [REDACTED_PHONE_NUMBER]' },
+            { Input: 'Mobile: 7035550199', Expected: 'Mobile: [REDACTED_PHONE_NUMBER]' },
+            { Input: 'Call 17035550199 today', Expected: 'Call [REDACTED_PHONE_NUMBER] today' },
+            { Input: 'Tel 2125550144 ext 4', Expected: 'Tel [REDACTED_PHONE_NUMBER] ext 4' },
+        ];
+        for (const tc of positiveCases) {
+            const det = engine.DetectSync(tc.Input);
+            expect(det.HasPII, `Missed bare phone in: ${tc.Input}`).toBe(true);
+            expect(det.Spans[0].EntityType).toBe('PHONE_NUMBER');
+            expect(engine.RedactSync(tc.Input).RedactedText).toBe(tc.Expected);
+        }
+
+        // Priority stays strictly below US_NPI (65): valid 10-digit NPI wins when clinical context is present
+        const npiNum = '2234567891'; // Valid CMS NPI (starts with 2, passes 80840 Luhn) AND valid NANP shape
+        expect(ValidateUSNPI(npiNum)).toBe(true);
+        const npiOnly = engine.DetectSync(`Provider NPI: ${npiNum}`);
+        expect(npiOnly.Spans).toHaveLength(1);
+        expect(npiOnly.Spans[0].EntityType).toBe('US_NPI');
+
+        const npiAndPhone = engine.DetectSync(`Provider phone NPI: ${npiNum}`);
+        expect(npiAndPhone.Spans).toHaveLength(1);
+        expect(npiAndPhone.Spans[0].EntityType).toBe('US_NPI');
+
+        const phoneOnly = engine.DetectSync(`Phone: ${npiNum}`);
+        expect(phoneOnly.Spans).toHaveLength(1);
+        expect(phoneOnly.Spans[0].EntityType).toBe('PHONE_NUMBER');
+
+        // Negative cases: no context, order/invoice negative context, invalid NPA/NXX, invalid 11-digit prefix, dotted continuation
+        const negativeCases = [
+            'Reference 7035550199 logged',
+            'Order 7035550199 confirmed',
+            'Invoice 17035550199 paid',
+            'Ticket 7035550199 closed',
+            'Phone: 1035550199', // Invalid NPA starting with 1
+            'Phone: 7031550199', // Invalid NXX starting with 1
+            'Phone: 27035550199', // 11 digits not starting with 1
+            'Phone: 7035550199.1', // Dotted continuation
+            'Phone: 1.7035550199', // Preceding dot
+        ];
+        for (const neg of negativeCases) {
+            expect(engine.DetectSync(neg).HasPII, `False positive on: ${neg}`).toBe(false);
+        }
+
+        // E.164 `+17035550199` emits a single E.164 span without creating a duplicate ambiguous bare candidate
+        const e164Res = await engine.Redact('Number +17035550199', { Stage2FailureMode: 'FailClosed' });
+        expect(e164Res.RedactedText).toBe('Number [REDACTED_PHONE_NUMBER]');
+        expect(e164Res.Stage2Degraded).toBe(false);
+    });
 });

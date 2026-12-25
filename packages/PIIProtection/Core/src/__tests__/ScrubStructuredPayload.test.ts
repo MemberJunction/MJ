@@ -86,6 +86,8 @@ describe('ScrubStructuredPayload', () => {
         const deep = { a: { b: { c: { d: { email: 'deep@example.org' } } } } };
         const depthRes = await engine.ScrubStructured(deep, { MaxDepth: 2 });
         expect(depthRes.ScrubbedData.a.b).toBe('[MaxDepthExceeded]');
+        expect(depthRes.Truncated).toBe(true);
+        expect(depthRes.TruncatedPaths).toEqual(['a.b']);
     });
 
     it('amortizes Stage-2 ExtractSpans into a SINGLE batched call for multi-field payloads', async () => {
@@ -574,10 +576,13 @@ describe('ScrubStructuredPayload', () => {
         expect(performance.now() - t3).toBeLessThan(250);
         expect(forcedRes.ScrubbedData.graph).toBe('[[PII:CUSTOM_FORCED_REDACTION_1]]');
         expect(forcedRes.ScrubbedData.dag).toBe('[[PII:CUSTOM_FORCED_REDACTION_2]]');
+        expect(forcedRes.Truncated).toBe(true);
+        expect(forcedRes.TruncatedPaths).toContain('graph');
+        expect(forcedRes.TruncatedPaths).toContain('dag');
         const restoredDag = engine.Rehydrate(String(forcedRes.ScrubbedData.dag), forcedRes.Vault!).Text;
         expect(restoredDag).toContain('[SharedReference]');
 
-        // 5. Dense K_15 clique WITH path-sensitive '**' ForceRedactPaths and explicit MaxNodes fails safely (zero PII leak)
+        // 5. Dense K_15 clique WITH path-sensitive '**' ForceRedactPaths fails safely under BOTH explicit MaxNodes and defaults
         const clique15 = buildDenseClique(15);
         const t4 = performance.now();
         const wildcardRes = await engine.ScrubStructured(clique15[0], {
@@ -585,12 +590,26 @@ describe('ScrubStructuredPayload', () => {
             MaxNodes: 150,
         });
         expect(performance.now() - t4).toBeLessThan(250);
+        expect(wildcardRes.Truncated).toBe(true);
+        expect(wildcardRes.TruncatedPaths.length).toBeGreaterThan(0);
         const serializedWildcard = JSON.stringify(wildcardRes.ScrubbedData);
         expect(serializedWildcard).toContain('[MaxNodesExceeded]');
         expect(serializedWildcard).not.toContain('@example.org');
         expect(serializedWildcard).not.toContain('top-secret-');
 
-        // 6. Tight MaxNodes on a plain tree never leaks unscrubbed PII from truncated subtrees
+        const t4Default = performance.now();
+        const wildcardDefaultRes = await engine.ScrubStructured(clique15[0], {
+            ForceRedactPaths: ['**.secret'],
+        });
+        expect(performance.now() - t4Default).toBeLessThan(250);
+        expect(wildcardDefaultRes.Truncated).toBe(true);
+        expect(wildcardDefaultRes.TruncatedPaths.length).toBeGreaterThan(0);
+        const serializedWildcardDefault = JSON.stringify(wildcardDefaultRes.ScrubbedData);
+        expect(serializedWildcardDefault).toContain('[MaxNodesExceeded]');
+        expect(serializedWildcardDefault).not.toContain('@example.org');
+        expect(serializedWildcardDefault).not.toContain('top-secret-');
+
+        // 6. Tight MaxNodes on a plain tree never leaks unscrubbed PII from truncated subtrees and signals Truncated
         const tree = {
             a: { email: 'a@example.org' },
             b: { email: 'b@example.org' },
@@ -602,6 +621,8 @@ describe('ScrubStructuredPayload', () => {
         expect(tightRes.ScrubbedData.b).toEqual({ email: '[REDACTED_EMAIL_ADDRESS]' });
         expect(tightRes.ScrubbedData.c).toBe('[MaxNodesExceeded]');
         expect(tightRes.ScrubbedData.d).toBe('[MaxNodesExceeded]');
+        expect(tightRes.Truncated).toBe(true);
+        expect(tightRes.TruncatedPaths).toEqual(['c', 'd']);
         expect(JSON.stringify(tightRes.ScrubbedData)).not.toContain('@example.org');
 
         // 7. Shared arrays preserve per-field context hints; shared objects respect AllowPaths & shallow vs deep MaxDepth
@@ -637,5 +658,207 @@ describe('ScrubStructuredPayload', () => {
             email: '[REDACTED_EMAIL_ADDRESS]',
             child: { ssn: '[REDACTED_US_SSN]' },
         });
+        expect(depthMemoRes.Truncated).toBe(true);
+        expect(depthMemoRes.TruncatedPaths).toContain('deep.a.b.child');
+    });
+
+    it('never truncates ordinary 12,000-row acyclic trees by default, honors MaxNodes: Infinity, and reports Truncated/TruncatedPaths accurately (Cycle 3 F-1)', async () => {
+        const engine = new PIIProtectionEngine();
+        const largePayload = {
+            rows: Array.from({ length: 12_000 }, (_, i) => ({ id: i, name: `row${i}` })),
+        };
+
+        // 1. Default options round-trip all 12,000 rows deep-equal with Truncated=false
+        const defaultRes = await engine.ScrubStructured(largePayload);
+        expect(defaultRes.Truncated).toBe(false);
+        expect(defaultRes.TruncatedPaths).toEqual([]);
+        expect(defaultRes.RedactionCount).toBe(0);
+        expect(defaultRes.ScrubbedData).toEqual(largePayload);
+
+        // 2. MaxNodes: Infinity explicitly honors unlimited traversal (both total nodes and repeat expansions)
+        const infRes = await engine.ScrubStructured(largePayload, { MaxNodes: Number.POSITIVE_INFINITY });
+        expect(infRes.Truncated).toBe(false);
+        expect(infRes.TruncatedPaths).toEqual([]);
+        expect(infRes.ScrubbedData).toEqual(largePayload);
+
+        const sharedMeta = { region: 'US' };
+        const manySharedPayload = {
+            items: Array.from({ length: 2_500 }, () => sharedMeta),
+        };
+        const infSharedForced = await engine.ScrubStructured(manySharedPayload, {
+            Mode: 'pseudonymize',
+            ForceRedactPaths: ['items'],
+            MaxNodes: Number.POSITIVE_INFINITY,
+        });
+        expect(infSharedForced.Truncated).toBe(false);
+        expect(infSharedForced.TruncatedPaths).toEqual([]);
+        const parsedInfShared = JSON.parse(
+            engine.Rehydrate(String(infSharedForced.ScrubbedData.items), infSharedForced.Vault!).Text
+        ) as Array<{ region: string }>;
+        expect(parsedInfShared).toHaveLength(2_500);
+        expect(parsedInfShared[2_499]).toEqual({ region: 'US' });
+
+        // 3. Explicit finite MaxNodes sets Truncated=true and records TruncatedPaths
+        const cappedRes = await engine.ScrubStructured(
+            { rows: Array.from({ length: 10 }, (_, i) => ({ id: i, name: `row${i}` })) },
+            { MaxNodes: 5 }
+        );
+        expect(cappedRes.Truncated).toBe(true);
+        expect(cappedRes.TruncatedPaths).toEqual([
+            'rows[3]',
+            'rows[4]',
+            'rows[5]',
+            'rows[6]',
+            'rows[7]',
+            'rows[8]',
+            'rows[9]',
+        ]);
+
+        // 4. Memoized reuse of a MaxDepth-truncated subtree still reports both truncated branches
+        const sharedLeaf = { deeper: { value: 'x' } };
+        const dualDepthRes = await engine.ScrubStructured(
+            { first: { a: sharedLeaf }, second: { a: sharedLeaf } },
+            { MaxDepth: 3 }
+        );
+        expect(dualDepthRes.Truncated).toBe(true);
+        expect(dualDepthRes.TruncatedPaths).toContain('first.a.deeper');
+        expect(dualDepthRes.TruncatedPaths).toContain('second.a');
+    });
+
+    it('preserves full reversible ForceRedactPaths fidelity for repeated shared references and large arrays while signaling lossy truncation (Cycle 3 F-4)', async () => {
+        const engine = new PIIProtectionEngine();
+
+        // 1. Exact F-4 repro: shared object referenced 3+ times serializes completely without [SharedReference]
+        const addr = { street: '1 Main', city: 'Reston' };
+        const multiRefPayload = {
+            secret: { ship: addr, bill: addr, home: addr, work: addr },
+        };
+        const multiRefRes = await engine.ScrubStructured(multiRefPayload, {
+            Mode: 'pseudonymize',
+            ForceRedactPaths: ['secret'],
+        });
+        expect(multiRefRes.Truncated).toBe(false);
+        expect(multiRefRes.TruncatedPaths).toEqual([]);
+        const restoredMultiRef = JSON.parse(
+            engine.Rehydrate(String(multiRefRes.ScrubbedData.secret), multiRefRes.Vault!).Text
+        );
+        expect(restoredMultiRef).toEqual({
+            ship: { street: '1 Main', city: 'Reston' },
+            bill: { street: '1 Main', city: 'Reston' },
+            home: { street: '1 Main', city: 'Reston' },
+            work: { street: '1 Main', city: 'Reston' },
+        });
+
+        // 2. Forced 12,000-row array under defaults rehydrates deep-equal with zero marker strings
+        const forcedRowsPayload = {
+            rows: Array.from({ length: 12_000 }, (_, i) => ({ id: i, label: `row${i}` })),
+        };
+        const forcedRowsRes = await engine.ScrubStructured(forcedRowsPayload, {
+            Mode: 'pseudonymize',
+            ForceRedactPaths: ['rows'],
+        });
+        expect(forcedRowsRes.Truncated).toBe(false);
+        expect(forcedRowsRes.TruncatedPaths).toEqual([]);
+        const restoredRows = JSON.parse(
+            engine.Rehydrate(String(forcedRowsRes.ScrubbedData.rows), forcedRowsRes.Vault!).Text
+        );
+        expect(restoredRows).toEqual(forcedRowsPayload.rows);
+
+        // 3. Reversible forced serialization that hits explicit MaxNodes or a cycle signals Truncated=true + path
+        const cappedForcedRes = await engine.ScrubStructured(
+            { secret: Array.from({ length: 20 }, (_, i) => ({ id: i })) },
+            { Mode: 'pseudonymize', ForceRedactPaths: ['secret'], MaxNodes: 5 }
+        );
+        expect(cappedForcedRes.Truncated).toBe(true);
+        expect(cappedForcedRes.TruncatedPaths).toEqual(['secret']);
+        expect(engine.Rehydrate(String(cappedForcedRes.ScrubbedData.secret), cappedForcedRes.Vault!).Text).toContain(
+            '[MaxNodesExceeded]'
+        );
+
+        const cyclicSecret: Record<string, unknown> = { key: 'val' };
+        cyclicSecret.self = cyclicSecret;
+        const cyclicForcedRes = await engine.ScrubStructured(
+            { secret: cyclicSecret },
+            { Mode: 'pseudonymize', ForceRedactPaths: ['secret'] }
+        );
+        expect(cyclicForcedRes.Truncated).toBe(true);
+        expect(cyclicForcedRes.TruncatedPaths).toEqual(['secret']);
+    });
+
+    it('detects numeric SSN and ABA routing leaves that lost leading zeros while keeping unrelated numeric IDs untouched (Cycle 3 F-3)', async () => {
+        const engine = new PIIProtectionEngine();
+
+        const payload = {
+            ssn: 12345678, // 012-34-5678 (lost 1 leading zero)
+            twoZeroSsn: 1234567, // 001-23-4567 (lost 2 leading zeros)
+            patientSocialSecurityNo: 12345678n, // BigInt lost leading zero
+            routingNumber: 21000021, // ABA 021000021 (lost 1 leading zero)
+            abaRouting: 21000021n, // BigInt ABA lost leading zero
+            ssnList: [12345678], // Array inherits field-name context
+            invalidGroupSsn: 12006789, // 012-00-6789 -> invalid SSA group 00 -> stays numeric
+            invalidRoutingNumber: 21000022, // 021000022 -> invalid ABA checksum -> stays numeric
+            orderId: 12345678, // Negative/non-ID field -> stays numeric
+            invoiceNumber: 21000021, // Negative field -> stays numeric
+            recordCode: 12345678, // Unrelated field -> stays numeric
+        };
+
+        const res = await engine.ScrubStructured(payload);
+        expect(res.ScrubbedData.ssn).toBe('[REDACTED_US_SSN]');
+        expect(res.ScrubbedData.twoZeroSsn).toBe('[REDACTED_US_SSN]');
+        expect(res.ScrubbedData.patientSocialSecurityNo).toBe('[REDACTED_US_SSN]');
+        expect(res.ScrubbedData.routingNumber).toBe('[REDACTED_US_ABA_ROUTING]');
+        expect(res.ScrubbedData.abaRouting).toBe('[REDACTED_US_ABA_ROUTING]');
+        expect(res.ScrubbedData.ssnList).toEqual(['[REDACTED_US_SSN]']);
+
+        expect(res.ScrubbedData.invalidGroupSsn).toBe(12006789);
+        expect(typeof res.ScrubbedData.invalidGroupSsn).toBe('number');
+        expect(res.ScrubbedData.invalidRoutingNumber).toBe(21000022);
+        expect(typeof res.ScrubbedData.invalidRoutingNumber).toBe('number');
+        expect(res.ScrubbedData.orderId).toBe(12345678);
+        expect(typeof res.ScrubbedData.orderId).toBe('number');
+        expect(res.ScrubbedData.invoiceNumber).toBe(21000021);
+        expect(typeof res.ScrubbedData.invoiceNumber).toBe('number');
+        expect(res.ScrubbedData.recordCode).toBe(12345678);
+        expect(typeof res.ScrubbedData.recordCode).toBe('number');
+        expect(res.RedactionCount).toBe(6);
+
+        // Pseudonymization coreferences padded numeric SSN with formatted string SSN
+        const corefRes = await engine.ScrubStructured(
+            { ssn: 12345678, formattedSsn: '012-34-5678' },
+            { Mode: 'pseudonymize' }
+        );
+        expect(corefRes.ScrubbedData.ssn).toBe('[[PII:US_SSN_1]]');
+        expect(corefRes.ScrubbedData.formattedSsn).toBe('[[PII:US_SSN_1]]');
+    });
+
+    it('detects bare 10/11-digit phone numbers in string and numeric structured fields including numbered columns like Phone1 (Cycle 3 F-5)', async () => {
+        const engine = new PIIProtectionEngine();
+        expect(SplitIdentifierToContextWords('Phone1')).toEqual(['phone', 'phone1']);
+
+        const payload = {
+            phone: '7035550199',
+            Phone1: 7035550199,
+            mobilePhone: 17035550199,
+            cellPhone2: 7035550199n,
+            orderId: 7035550199,
+            Order1: 7035550199,
+            invoiceNumber: '17035550199',
+            referenceCode: 7035550199,
+        };
+
+        const res = await engine.ScrubStructured(payload);
+        expect(res.ScrubbedData.phone).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.ScrubbedData.Phone1).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.ScrubbedData.mobilePhone).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(res.ScrubbedData.cellPhone2).toBe('[REDACTED_PHONE_NUMBER]');
+
+        expect(res.ScrubbedData.orderId).toBe(7035550199);
+        expect(typeof res.ScrubbedData.orderId).toBe('number');
+        expect(res.ScrubbedData.Order1).toBe(7035550199);
+        expect(typeof res.ScrubbedData.Order1).toBe('number');
+        expect(res.ScrubbedData.invoiceNumber).toBe('17035550199');
+        expect(res.ScrubbedData.referenceCode).toBe(7035550199);
+        expect(typeof res.ScrubbedData.referenceCode).toBe('number');
+        expect(res.RedactionCount).toBe(4);
     });
 });

@@ -2,12 +2,13 @@
  * Two-pass cycle-safe structured JSON/object payload scrubber (`ScrubStructuredPayload`).
  *
  * Pass 1 traverses the object graph safely (`WeakSet<object>` active ancestor stack, path-safe
- * shared-node memoization, and a configurable `MaxNodes` budget), derives context words from
- * camelCase/snake_case property names, honors glob `AllowPaths`, unconditional `ForceRedactPaths`,
- * `SkipUUIDValues`, and `MaxDepth`.
+ * shared-node memoization, and a repeat-expansion / optional `MaxNodes` budget), derives context
+ * words from camelCase/snake_case property names, honors glob `AllowPaths`, unconditional
+ * `ForceRedactPaths`, `SkipUUIDValues`, and `MaxDepth`.
  *
  * Pass 2 executes a SINGLE batched `DetectBatch()` call across all collected leaf strings
- * (amortizing Stage-2 calls) and returns an immutable scrubbed clone with telemetry.
+ * (amortizing Stage-2 calls) and returns an immutable scrubbed clone with telemetry and explicit
+ * truncation signals (`Truncated`, `TruncatedPaths`).
  */
 
 import { IsExactUUID } from '../normalizer/ImmunityMask.js';
@@ -26,13 +27,29 @@ import { PIIVault } from '../vault/PIIVault.js';
 /** Default maximum object recursion depth during structured payload scrubbing. */
 export const DEFAULT_MAX_STRUCTURED_DEPTH = 24; // Bounds recursive object traversal against deeply nested payloads
 
-/** Default maximum object/array node expansions per traversal pass during structured payload scrubbing. */
-export const DEFAULT_MAX_STRUCTURED_NODES = 10_000; // Bounds dense cross-referenced object graphs against factorial/exponential blowup
+/**
+ * Default maximum repeat expansions of already-visited shared objects per traversal pass
+ * when `MaxNodes` is omitted. Ordinary acyclic trees never consume this budget.
+ */
+export const DEFAULT_MAX_STRUCTURED_REPEAT_EXPANSIONS = 2_000; // Bounds dense shared-object DAGs and wildcard-globbed cliques without truncating ordinary trees
 
-const MAX_FORCED_SHARED_EXPANSIONS = 2; // Caps repeated expansions of shared non-cyclic objects inside JSON serialization to guarantee O(V + E)
 const MIN_SCANNABLE_NUMERIC_LEAF = 1_000_000; // Minimum 7-digit integer threshold for numeric PII IDs (SSN/CC/NPI/ABA/DL/MRN)
 const MIN_SCANNABLE_BIGINT_LEAF = 1_000_000n; // BigInt equivalent of 7-digit minimum numeric PII ID threshold
+const MIN_PADDED_NINE_DIGIT_LEN = 7; // Minimum digit width for 7-8 digit numeric SSN/ABA leaves that lost leading zeros
+const NINE_DIGIT_ID_LENGTH = 9; // Canonical digit width for US SSN, ITIN, and ABA routing numbers
 const FORCED_REDACTION_ENTITY_TYPE: PIIEntityType = 'CUSTOM:FORCED_REDACTION';
+
+const PADDED_NINE_DIGIT_CONTEXT_WORDS: ReadonlySet<string> = new Set([
+    'ssn',
+    'social',
+    'tin',
+    'taxpayer',
+    'itin',
+    'routing',
+    'aba',
+    'ach',
+    'transit',
+]);
 
 /** Batched detection callback invoked once per `ScrubStructuredPayload` execution. */
 export type StructuredDetectBatchFn = (
@@ -52,9 +69,17 @@ interface CollectedLeaf {
     DerivedContextWords: string[];
 }
 
+interface ResolvedNodeBudgets {
+    MaxTotalNodes: number;
+    MaxRepeatExpansions: number;
+}
+
 interface NodeVisitBudget {
     Visited: number;
-    MaxNodes: number;
+    MaxTotalNodes: number;
+    RepeatExpansions: number;
+    MaxRepeatExpansions: number;
+    SeenObjects: WeakSet<object>;
 }
 
 interface NodeMemoStore<T> {
@@ -86,6 +111,8 @@ interface CloneOutcome extends TraversalOutcome {
 
 /**
  * Splits a camelCase, PascalCase, snake_case, or kebab-case property name into lowercase context words.
+ * Trailing numeric indices on word tokens (e.g. `Phone1`, `Order2`) also emit their alphabetic stem
+ * (`['phone', 'phone1']`) so numbered CRM/table columns receive proper context hints.
  * Example: `patientSocialSecurityNo` -> `['patient', 'social', 'security', 'no']`.
  */
 export function SplitIdentifierToContextWords(fieldName: string): string[] {
@@ -98,7 +125,19 @@ export function SplitIdentifierToContextWords(fieldName: string): string[] {
         .replace(/[^A-Za-z0-9]+/g, ' ')
         .trim()
         .toLowerCase();
-    return spaced.length > 0 ? spaced.split(/\s+/) : [];
+    if (spaced.length === 0) {
+        return [];
+    }
+    const rawWords = spaced.split(/\s+/);
+    const expanded: string[] = [];
+    for (const word of rawWords) {
+        const trailingDigitsMatch = /^([a-z]{2,})\d+$/.exec(word);
+        if (trailingDigitsMatch) {
+            expanded.push(trailingDigitsMatch[1]);
+        }
+        expanded.push(word);
+    }
+    return expanded;
 }
 
 /** Normalizes concrete array indices (`items[0]`) to generic `items[]` for glob matching. */
@@ -247,12 +286,65 @@ function canSubtreeMatchAnyGlob(currentPath: string, patterns?: readonly string[
     return false;
 }
 
-/** Resolves a validated non-negative integer node budget from caller options. */
-function resolveMaxNodes(value?: number): number {
-    if (value === undefined || !Number.isFinite(value)) {
-        return DEFAULT_MAX_STRUCTURED_NODES;
+/**
+ * Resolves total-node and repeat-expansion budgets from the caller's `MaxNodes` option:
+ * - Omitted / `NaN`: unlimited total nodes for ordinary trees; repeat expansions capped at `DEFAULT_MAX_STRUCTURED_REPEAT_EXPANSIONS`.
+ * - `Infinity`: unlimited total nodes and repeat expansions.
+ * - Finite number: caps both total nodes and repeat expansions at `Math.max(0, Math.floor(value))`.
+ */
+function resolveNodeBudgets(value?: number): ResolvedNodeBudgets {
+    if (value === undefined || Number.isNaN(value)) {
+        return {
+            MaxTotalNodes: Number.POSITIVE_INFINITY,
+            MaxRepeatExpansions: DEFAULT_MAX_STRUCTURED_REPEAT_EXPANSIONS,
+        };
     }
-    return Math.max(0, Math.floor(value));
+    if (value === Number.POSITIVE_INFINITY) {
+        return {
+            MaxTotalNodes: Number.POSITIVE_INFINITY,
+            MaxRepeatExpansions: Number.POSITIVE_INFINITY,
+        };
+    }
+    const cap = value <= 0 ? 0 : Math.floor(value);
+    return {
+        MaxTotalNodes: cap,
+        MaxRepeatExpansions: cap,
+    };
+}
+
+function createNodeBudget(resolved: ResolvedNodeBudgets): NodeVisitBudget {
+    return {
+        Visited: 0,
+        MaxTotalNodes: resolved.MaxTotalNodes,
+        RepeatExpansions: 0,
+        MaxRepeatExpansions: resolved.MaxRepeatExpansions,
+        SeenObjects: new WeakSet<object>(),
+    };
+}
+
+/**
+ * Attempts to charge one object/array expansion against `budget`.
+ * First visits to unique objects only check `MaxTotalNodes`; repeat visits to already-seen
+ * objects also check `MaxRepeatExpansions`.
+ */
+function tryConsumeNodeBudget(
+    budget: NodeVisitBudget,
+    node: object
+): { Allowed: boolean; Reason: 'ok' | 'max_nodes' | 'shared_reference' } {
+    const isRepeat = budget.SeenObjects.has(node);
+    if (budget.Visited >= budget.MaxTotalNodes) {
+        return { Allowed: false, Reason: 'max_nodes' };
+    }
+    if (isRepeat && budget.RepeatExpansions >= budget.MaxRepeatExpansions) {
+        return { Allowed: false, Reason: 'shared_reference' };
+    }
+    budget.Visited++;
+    if (isRepeat) {
+        budget.RepeatExpansions++;
+    } else {
+        budget.SeenObjects.add(node);
+    }
+    return { Allowed: true, Reason: 'ok' };
 }
 
 function createNodeMemoStore<T>(): NodeMemoStore<T> {
@@ -327,14 +419,27 @@ function formatDateForForcedSerialization(date: Date): string {
     return Number.isNaN(date.getTime()) ? String(date) : date.toISOString();
 }
 
+interface ForcedSerializationOutcome {
+    Serialized: string;
+    HitMaxDepth: boolean;
+    HitNodeBudget: boolean;
+    HitCircular: boolean;
+}
+
+interface ForcedSanitizeState {
+    HitMaxDepth: boolean;
+    HitNodeBudget: boolean;
+    HitCircular: boolean;
+}
+
 /** Sanitizes an arbitrary JS subtree into a bounded, cycle-safe, DAG-bounded JSON-ready structure. */
 function sanitizeForcedNodeForJson(
     node: unknown,
     depth: number,
     maxDepth: number,
     ancestors: WeakSet<object>,
-    expandCounts: WeakMap<object, number>,
-    budget: NodeVisitBudget
+    budget: NodeVisitBudget,
+    state: ForcedSanitizeState
 ): unknown {
     if (node === null || node === undefined) {
         return node;
@@ -352,25 +457,23 @@ function sanitizeForcedNodeForJson(
         return node;
     }
     if (ancestors.has(node)) {
+        state.HitCircular = true;
         return '[Circular]';
     }
     if (depth >= maxDepth) {
+        state.HitMaxDepth = true;
         return '[MaxDepthExceeded]';
     }
-    const priorCount = expandCounts.get(node) ?? 0;
-    if (priorCount >= MAX_FORCED_SHARED_EXPANSIONS) {
-        return '[SharedReference]';
+    const consumption = tryConsumeNodeBudget(budget, node);
+    if (!consumption.Allowed) {
+        state.HitNodeBudget = true;
+        return consumption.Reason === 'shared_reference' ? '[SharedReference]' : '[MaxNodesExceeded]';
     }
-    if (budget.Visited >= budget.MaxNodes) {
-        return '[MaxNodesExceeded]';
-    }
-    budget.Visited++;
-    expandCounts.set(node, priorCount + 1);
     ancestors.add(node);
     let out: unknown;
     if (Array.isArray(node)) {
         out = node.map((item) =>
-            sanitizeForcedNodeForJson(item, depth + 1, maxDepth, ancestors, expandCounts, budget)
+            sanitizeForcedNodeForJson(item, depth + 1, maxDepth, ancestors, budget, state)
         );
     } else {
         const rec: Record<string, unknown> = {};
@@ -378,7 +481,7 @@ function sanitizeForcedNodeForJson(
             defineSafeDataProperty(
                 rec,
                 k,
-                sanitizeForcedNodeForJson(v, depth + 1, maxDepth, ancestors, expandCounts, budget)
+                sanitizeForcedNodeForJson(v, depth + 1, maxDepth, ancestors, budget, state)
             );
         }
         out = rec;
@@ -388,31 +491,46 @@ function sanitizeForcedNodeForJson(
 }
 
 /** Converts any non-null JS value (including numbers, bigints, dates, and cyclic/dense subtrees) into a safe string for forced redaction. */
-function serializeForcedValue(value: unknown, maxDepth: number, budget: NodeVisitBudget): string {
+function serializeForcedValue(
+    value: unknown,
+    maxDepth: number,
+    budget: NodeVisitBudget
+): ForcedSerializationOutcome {
     if (typeof value === 'string') {
-        return value;
+        return { Serialized: value, HitMaxDepth: false, HitNodeBudget: false, HitCircular: false };
     }
     if (typeof value === 'number' || typeof value === 'boolean' || typeof value === 'bigint') {
-        return String(value);
+        return { Serialized: String(value), HitMaxDepth: false, HitNodeBudget: false, HitCircular: false };
     }
     if (value instanceof Date) {
-        return formatDateForForcedSerialization(value);
+        return {
+            Serialized: formatDateForForcedSerialization(value),
+            HitMaxDepth: false,
+            HitNodeBudget: false,
+            HitCircular: false,
+        };
     }
     if (value instanceof RegExp) {
-        return value.toString();
+        return { Serialized: value.toString(), HitMaxDepth: false, HitNodeBudget: false, HitCircular: false };
     }
     if (typeof value === 'object' && value !== null) {
+        const state: ForcedSanitizeState = { HitMaxDepth: false, HitNodeBudget: false, HitCircular: false };
         const sanitized = sanitizeForcedNodeForJson(
             value,
             0,
             maxDepth,
             new WeakSet<object>(),
-            new WeakMap<object, number>(),
-            budget
+            budget,
+            state
         );
-        return JSON.stringify(sanitized);
+        return {
+            Serialized: JSON.stringify(sanitized),
+            HitMaxDepth: state.HitMaxDepth,
+            HitNodeBudget: state.HitNodeBudget,
+            HitCircular: state.HitCircular,
+        };
     }
-    return String(value);
+    return { Serialized: String(value), HitMaxDepth: false, HitNodeBudget: false, HitCircular: false };
 }
 
 /**
@@ -473,7 +591,13 @@ interface StructuredVaultState {
     TokensReserved: boolean;
     RootData: unknown;
     MaxDepth: number;
-    MaxNodes: number;
+    MaxTotalNodes: number;
+}
+
+/** Records a truncation event and its path in `ctx`. */
+function recordTruncation(ctx: RebuildContext, currentPath: string): void {
+    ctx.Truncated = true;
+    ctx.TruncatedPaths.add(currentPath);
 }
 
 /**
@@ -510,6 +634,7 @@ function cloneUntouchedValue(
         return { Value: '[Circular]', HitMaxDepth: false, HitMaxNodes: false };
     }
     if (depth >= ctx.MaxDepth) {
+        recordTruncation(ctx, currentPath);
         return { Value: '[MaxDepthExceeded]', HitMaxDepth: true, HitMaxNodes: false };
     }
 
@@ -519,16 +644,19 @@ function cloneUntouchedValue(
         const cached = ctx.UntouchedMemo.get(value);
         if (cached !== undefined) {
             if (!cached.HitMaxDepth || depth >= cached.Depth || cached.RewalkedOnce) {
+                if (cached.HitMaxDepth) {
+                    recordTruncation(ctx, currentPath);
+                }
                 return { Value: cached.Value, HitMaxDepth: cached.HitMaxDepth, HitMaxNodes: false };
             }
             rewalkedOnce = true;
         }
     }
-    if (ctx.UntouchedBudget.Visited >= ctx.UntouchedBudget.MaxNodes) {
+    if (!tryConsumeNodeBudget(ctx.UntouchedBudget, value).Allowed) {
+        recordTruncation(ctx, currentPath);
         return { Value: '[MaxNodesExceeded]', HitMaxDepth: false, HitMaxNodes: true };
     }
 
-    ctx.UntouchedBudget.Visited++;
     ancestors.add(value);
     let hitMaxDepth = false;
     let hitMaxNodes = false;
@@ -593,7 +721,7 @@ function resolveOperatorAndVault(
             reserveTokensInStructuredValue(
                 vaultState.RootData,
                 vaultState.MaxDepth,
-                vaultState.MaxNodes,
+                vaultState.MaxTotalNodes,
                 vaultState.Vault
             );
         }
@@ -636,8 +764,25 @@ function applySpansToLeaf(
     return { Scrubbed: out, Count: spans.length };
 }
 
+/** Returns true when derived field-name context words indicate a 9-digit SSN, ITIN, or ABA routing identifier. */
+function hasNineDigitIdContext(derivedWords: readonly string[]): boolean {
+    for (let i = 0; i < derivedWords.length; i++) {
+        const word = derivedWords[i];
+        if (PADDED_NINE_DIGIT_CONTEXT_WORDS.has(word)) {
+            return true;
+        }
+        if (i + 1 < derivedWords.length) {
+            const next = derivedWords[i + 1];
+            if ((word === 'tax' && next === 'id') || (word === 'direct' && next === 'deposit')) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 /** Converts an eligible integer `number` or `bigint` leaf to its decimal string representation for scanning. */
-function extractScannableNumericString(value: unknown, scanNumericLeaves: boolean): string | null {
+function extractRawNumericDigits(value: unknown, scanNumericLeaves: boolean): string | null {
     if (!scanNumericLeaves) {
         return null;
     }
@@ -648,6 +793,18 @@ function extractScannableNumericString(value: unknown, scanNumericLeaves: boolea
         return value.toString();
     }
     return null;
+}
+
+/** Left-pads 7-8 digit numeric leaves to 9 digits when field-name words match SSN, ITIN, or ABA routing context. */
+function maybePadNineDigitNumericLeaf(digits: string, derivedWords: readonly string[]): string {
+    if (
+        digits.length >= MIN_PADDED_NINE_DIGIT_LEN &&
+        digits.length < NINE_DIGIT_ID_LENGTH &&
+        hasNineDigitIdContext(derivedWords)
+    ) {
+        return digits.padStart(NINE_DIGIT_ID_LENGTH, '0');
+    }
+    return digits;
 }
 
 interface CollectContext {
@@ -667,7 +824,8 @@ function recordLeafIfNew(
     currentPath: string,
     fieldName: string,
     leafValue: string,
-    ctx: CollectContext
+    ctx: CollectContext,
+    precomputedDerivedWords?: string[]
 ): void {
     if (owner !== null) {
         let seen = ctx.CollectedKeysByOwner.get(owner);
@@ -681,7 +839,8 @@ function recordLeafIfNew(
         seen.add(leafKey);
     }
     const derivedWords =
-        (ctx.Options.UseFieldNameContextHints ?? true) ? SplitIdentifierToContextWords(fieldName) : [];
+        precomputedDerivedWords ??
+        ((ctx.Options.UseFieldNameContextHints ?? true) ? SplitIdentifierToContextWords(fieldName) : []);
     ctx.Leaves.push({
         Owner: owner,
         LeafKey: leafKey,
@@ -722,9 +881,12 @@ function collectLeaves(
         }
         return { HitMaxDepth: false, HitMaxNodes: false };
     }
-    const numericString = extractScannableNumericString(value, ctx.Options.ScanNumericLeaves ?? true);
-    if (numericString !== null) {
-        recordLeafIfNew(owner, leafKey, currentPath, fieldName, numericString, ctx);
+    const rawDigits = extractRawNumericDigits(value, ctx.Options.ScanNumericLeaves ?? true);
+    if (rawDigits !== null) {
+        const derivedWords =
+            (ctx.Options.UseFieldNameContextHints ?? true) ? SplitIdentifierToContextWords(fieldName) : [];
+        const scannableDigits = maybePadNineDigitNumericLeaf(rawDigits, derivedWords);
+        recordLeafIfNew(owner, leafKey, currentPath, fieldName, scannableDigits, ctx, derivedWords);
         return { HitMaxDepth: false, HitMaxNodes: false };
     }
     if (typeof value !== 'object' || value instanceof Date || value instanceof RegExp) {
@@ -752,12 +914,11 @@ function collectLeaves(
             rewalkedOnce = true;
         }
     }
-    if (ctx.Budget.Visited >= ctx.Budget.MaxNodes) {
+    if (!tryConsumeNodeBudget(ctx.Budget, value).Allowed) {
         ctx.TruncatedKeys.add(canonicalKey);
         return { HitMaxDepth: false, HitMaxNodes: true };
     }
 
-    ctx.Budget.Visited++;
     ancestors.add(value);
     let hitMaxDepth = false;
     let hitMaxNodes = false;
@@ -808,7 +969,6 @@ function collectLeaves(
 
 interface RebuildContext {
     MaxDepth: number;
-    MaxNodes: number;
     Options: StructuredScrubOptions;
     Registry: PIIRedactionOperatorRegistry;
     VaultState: StructuredVaultState;
@@ -821,6 +981,8 @@ interface RebuildContext {
     RebuildMemo: NodeMemoStore<CloneMemoEntry>;
     UntouchedMemo: WeakMap<object, CloneMemoEntry>;
     TouchedPaths: Set<string>;
+    Truncated: boolean;
+    TruncatedPaths: Set<string>;
     EntityCounts: Partial<Record<PIIEntityType, number>>;
     RedactionCount: number;
 }
@@ -842,10 +1004,17 @@ function applyForcedRedaction(value: unknown, currentPath: string, ctx: RebuildC
     ) {
         return value;
     }
-    const serialized = serializeForcedValue(value, ctx.MaxDepth, ctx.ForcedSerializeBudget);
+    const serializedOutcome = serializeForcedValue(value, ctx.MaxDepth, ctx.ForcedSerializeBudget);
+    if (
+        serializedOutcome.HitMaxDepth ||
+        serializedOutcome.HitNodeBudget ||
+        (Operator.IsReversible && serializedOutcome.HitCircular)
+    ) {
+        recordTruncation(ctx, currentPath);
+    }
     const forcedSpan: PIISpan = {
         Start: 0,
-        End: serialized.length,
+        End: serializedOutcome.Serialized.length,
         EntityType: FORCED_REDACTION_ENTITY_TYPE,
         Score: 1,
         Priority: 100,
@@ -855,7 +1024,7 @@ function applyForcedRedaction(value: unknown, currentPath: string, ctx: RebuildC
     ctx.EntityCounts[FORCED_REDACTION_ENTITY_TYPE] =
         (ctx.EntityCounts[FORCED_REDACTION_ENTITY_TYPE] ?? 0) + 1;
     return Operator.Apply({
-        OriginalValue: serialized,
+        OriginalValue: serializedOutcome.Serialized,
         EntityType: FORCED_REDACTION_ENTITY_TYPE,
         Span: forcedSpan,
         Config: Config,
@@ -923,9 +1092,11 @@ function rebuildClonedValue(
         return { Value: '[Circular]', HitMaxDepth: false, HitMaxNodes: false };
     }
     if (depth >= ctx.MaxDepth) {
+        recordTruncation(ctx, currentPath);
         return { Value: '[MaxDepthExceeded]', HitMaxDepth: true, HitMaxNodes: false };
     }
     if (ctx.TruncatedKeys.has(canonicalKey)) {
+        recordTruncation(ctx, currentPath);
         return { Value: '[MaxNodesExceeded]', HitMaxDepth: false, HitMaxNodes: true };
     }
 
@@ -939,16 +1110,19 @@ function rebuildClonedValue(
         const cached = getNodeMemo(ctx.RebuildMemo, value, effectiveFieldName);
         if (cached !== undefined) {
             if (!cached.HitMaxDepth || depth >= cached.Depth || cached.RewalkedOnce) {
+                if (cached.HitMaxDepth) {
+                    recordTruncation(ctx, currentPath);
+                }
                 return { Value: cached.Value, HitMaxDepth: cached.HitMaxDepth, HitMaxNodes: false };
             }
             rewalkedOnce = true;
         }
     }
-    if (ctx.RebuildBudget.Visited >= ctx.RebuildBudget.MaxNodes) {
+    if (!tryConsumeNodeBudget(ctx.RebuildBudget, value).Allowed) {
+        recordTruncation(ctx, currentPath);
         return { Value: '[MaxNodesExceeded]', HitMaxDepth: false, HitMaxNodes: true };
     }
 
-    ctx.RebuildBudget.Visited++;
     ancestors.add(value);
     let hitMaxDepth = false;
     let hitMaxNodes = false;
@@ -1034,11 +1208,11 @@ export async function ScrubStructuredPayload<T>(
     options: StructuredScrubOptions = {}
 ): Promise<StructuredScrubResult<T>> {
     const maxDepth = options.MaxDepth ?? DEFAULT_MAX_STRUCTURED_DEPTH;
-    const maxNodes = resolveMaxNodes(options.MaxNodes);
+    const resolvedBudgets = resolveNodeBudgets(options.MaxNodes);
     const collectCtx: CollectContext = {
         MaxDepth: maxDepth,
         Options: options,
-        Budget: { Visited: 0, MaxNodes: maxNodes },
+        Budget: createNodeBudget(resolvedBudgets),
         Leaves: [],
         CollectedKeysByOwner: new WeakMap<object, Set<string>>(),
         ScannedMemo: createNodeMemoStore<ScannedMemoEntry>(),
@@ -1051,7 +1225,7 @@ export async function ScrubStructuredPayload<T>(
         TokensReserved: false,
         RootData: data,
         MaxDepth: maxDepth,
-        MaxNodes: maxNodes,
+        MaxTotalNodes: resolvedBudgets.MaxTotalNodes,
     };
     const entityCounts: Partial<Record<PIIEntityType, number>> = {};
     const touchedPaths = new Set<string>();
@@ -1099,19 +1273,20 @@ export async function ScrubStructuredPayload<T>(
 
     const rebuildCtx: RebuildContext = {
         MaxDepth: maxDepth,
-        MaxNodes: maxNodes,
         Options: options,
         Registry: registry,
         VaultState: vaultState,
         ScrubbedRootValue: scrubbedRootValue,
         ScrubbedByOwner: scrubbedByOwner,
         TruncatedKeys: collectCtx.TruncatedKeys,
-        RebuildBudget: { Visited: 0, MaxNodes: maxNodes },
-        UntouchedBudget: { Visited: 0, MaxNodes: maxNodes },
-        ForcedSerializeBudget: { Visited: 0, MaxNodes: maxNodes },
+        RebuildBudget: createNodeBudget(resolvedBudgets),
+        UntouchedBudget: createNodeBudget(resolvedBudgets),
+        ForcedSerializeBudget: createNodeBudget(resolvedBudgets),
         RebuildMemo: createNodeMemoStore<CloneMemoEntry>(),
         UntouchedMemo: new WeakMap<object, CloneMemoEntry>(),
         TouchedPaths: touchedPaths,
+        Truncated: false,
+        TruncatedPaths: new Set<string>(),
         EntityCounts: entityCounts,
         RedactionCount: redactionCount,
     };
@@ -1125,5 +1300,7 @@ export async function ScrubStructuredPayload<T>(
         Vault: vaultState.Vault,
         Stage2Used: stage2Used,
         Stage2Degraded: stage2Degraded,
+        Truncated: rebuildCtx.Truncated,
+        TruncatedPaths: Array.from(rebuildCtx.TruncatedPaths),
     };
 }

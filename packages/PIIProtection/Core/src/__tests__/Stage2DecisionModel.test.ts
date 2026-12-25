@@ -158,6 +158,85 @@ describe('PIIProtectionEngine Stage-2 Orchestration & Safety Invariants', () => 
         expect(ambigRes.HasPII).toBe(false);
     });
 
+    it('submits below-threshold exempt spans for Stage-2 confirmation while still blocking vetoes at raised ScoreThresholds (Cycle 3 F-2)', async () => {
+        const confirmingVerify = vi.fn(async (candidates: readonly { CandidateIndex: number }[]) =>
+            candidates.map((c) => ({
+                CandidateIndex: c.CandidateIndex,
+                IsPII: true,
+                Confidence: 0.99,
+                LogOdds: 4.5,
+            }))
+        );
+        const confirmingModel: IPIIDecisionModel = {
+            Name: 'ConfirmingCardMock',
+            SupportsCandidateVerification: true,
+            SupportsSpanExtraction: false,
+            TrustTier: 'Local',
+            VerifyCandidates: confirmingVerify,
+        };
+        const confirmEngine = new PIIProtectionEngine({ Stage2Model: confirmingModel });
+
+        const vetoingVerify = vi.fn(async (candidates: readonly { CandidateIndex: number }[]) =>
+            candidates.map((c) => ({
+                CandidateIndex: c.CandidateIndex,
+                IsPII: false,
+                Confidence: 0.01,
+                LogOdds: -4.5,
+            }))
+        );
+        const vetoingModel: IPIIDecisionModel = {
+            Name: 'VetoingCardMock',
+            SupportsCandidateVerification: true,
+            SupportsSpanExtraction: false,
+            TrustTier: 'Local',
+            VerifyCandidates: vetoingVerify,
+        };
+        const vetoEngine = new PIIProtectionEngine({ Stage2Model: vetoingModel });
+
+        const orderCardText = 'Order 5512 paid with 4111 1111 1111 1111';
+
+        for (const threshold of [0.75, 0.80, 0.90]) {
+            for (const mode of ['AmbiguousOnly', 'Always'] as const) {
+                confirmingVerify.mockClear();
+                const confirmed = await confirmEngine.Redact(orderCardText, {
+                    ScoreThreshold: threshold,
+                    EnableStage2: mode,
+                });
+                expect(confirmingVerify, `Confirming model should be called at threshold ${threshold} (${mode})`).toHaveBeenCalledTimes(1);
+                expect(confirmed.Stage2Used).toBe(true);
+                expect(confirmed.RedactedText, `Card should be redacted at threshold ${threshold} (${mode})`).toBe(
+                    'Order 5512 paid with [REDACTED_CREDIT_CARD]'
+                );
+                expect(confirmed.Spans[0].Score).toBe(0.99);
+                expect(confirmed.Spans[0].Trace?.Stage2Verdict).toBe('Confirmed');
+
+                vetoingVerify.mockClear();
+                const vetoed = await vetoEngine.Redact(orderCardText, {
+                    ScoreThreshold: threshold,
+                    EnableStage2: mode,
+                });
+                expect(vetoingVerify, `Vetoing model should be called when below threshold ${threshold} (${mode})`).toHaveBeenCalledTimes(1);
+                expect(vetoed.Stage2Used).toBe(true);
+                expect(vetoed.RedactionCount).toBe(0);
+            }
+        }
+
+        // At default threshold (0.70), penalized score 0.72 is already accepted -> never submitted or vetoed
+        vetoingVerify.mockClear();
+        const defaultRes = await vetoEngine.Redact(orderCardText, { EnableStage2: 'Always' });
+        expect(vetoingVerify).not.toHaveBeenCalled();
+        expect(defaultRes.RedactedText).toBe('Order 5512 paid with [REDACTED_CREDIT_CARD]');
+
+        // High-confidence SSN (BaseScore 0.85) at raised threshold 0.98 also escalates for confirmation
+        confirmingVerify.mockClear();
+        const raisedSsn = await confirmEngine.Redact('SSN 123-45-6789', {
+            ScoreThreshold: 0.98,
+            EnableStage2: 'AmbiguousOnly',
+        });
+        expect(confirmingVerify).toHaveBeenCalledTimes(1);
+        expect(raisedSsn.RedactedText).toBe('SSN [REDACTED_US_SSN]');
+    });
+
     it('escalates selectively only for ambiguous candidates or semantic entity types', async () => {
         const verifySpy = vi.fn(async (candidates) =>
             candidates.map((c: { CandidateIndex: number }) => ({

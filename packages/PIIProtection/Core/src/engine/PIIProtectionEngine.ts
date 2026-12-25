@@ -602,14 +602,17 @@ export class PIIProtectionEngine {
             }
             for (let spanIdx = 0; spanIdx < doc.Candidates.length; spanIdx++) {
                 const span = doc.Candidates[spanIdx];
-                // Asymmetric safety invariant: NEVER submit high-confidence or high-base-score checksummed hits for veto.
-                if (this.isExemptFromStage2Veto(span)) {
-                    continue;
-                }
                 const threshold = GetEffectiveThreshold(span.EntityType, {
                     ScoreThreshold: doc.Policy.ScoreThreshold,
                     EntityScoreThresholds: doc.Policy.EntityScoreThresholds,
                 });
+                // Asymmetric safety invariant: exempt Stage-1 hits already at/above threshold can never
+                // be vetoed and need no confirmation. Below-threshold exempt spans (e.g., a checksummed
+                // payment card penalized below a raised ScoreThreshold) ARE submitted for confirmation,
+                // while `applyVerificationVerdicts` ignores any `IsPII: false` downgrade on them.
+                if (this.isExemptFromStage2Veto(span) && span.Score >= threshold) {
+                    continue;
+                }
                 const isAmbiguous = span.Score >= this.ambiguousMinScore && span.Score < threshold;
                 const shouldVerify =
                     doc.Policy.Stage2Mode === 'Always' ? span.Score >= this.ambiguousMinScore : isAmbiguous;
@@ -970,10 +973,6 @@ export class PIIProtectionEngine {
                 continue;
             }
             const span = docs[ticket.DocIndex].Candidates[ticket.SpanIndex];
-            // Defense-in-depth asymmetric safety invariant: never allow Stage 2 to veto exempt Stage-1 hits.
-            if (this.isExemptFromStage2Veto(span)) {
-                continue;
-            }
             const clampedConfidence = Math.max(0, Math.min(1, verdict.Confidence));
             if (verdict.IsPII) {
                 span.Score = Math.max(span.Score, clampedConfidence);
@@ -981,7 +980,8 @@ export class PIIProtectionEngine {
                     span.Trace.Stage2Verdict = 'Confirmed';
                     span.Trace.Stage2LogOdds = verdict.LogOdds;
                 }
-            } else {
+            } else if (!this.isExemptFromStage2Veto(span)) {
+                // Defense-in-depth asymmetric safety invariant: never allow Stage 2 to veto exempt Stage-1 hits.
                 span.Score = Math.min(span.Score, clampedConfidence * 0.5);
                 if (span.Trace) {
                     span.Trace.Stage2Verdict = 'Vetoed';

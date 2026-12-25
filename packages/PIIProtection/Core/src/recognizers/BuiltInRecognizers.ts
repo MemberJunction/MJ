@@ -1155,7 +1155,7 @@ export class EmailAddressRecognizer implements IPIIRecognizer {
     }
 }
 
-/** 9. E.164 and NANP Phone Number recognizer with semver/IP/date/UUID guards. */
+/** 9. E.164, formatted NANP, and context-gated bare 10/11-digit NANP Phone Number recognizer with semver/IP/date/UUID guards. */
 export class PhoneNumberRecognizer implements IPIIRecognizer {
     public readonly Name = 'PhoneNumberRecognizer';
     public readonly EntityType: PIIEntityType = 'PHONE_NUMBER';
@@ -1171,12 +1171,88 @@ export class PhoneNumberRecognizer implements IPIIRecognizer {
     private static readonly NANP_REGEX = /(\+?1[-. \t])?(?:\([2-9]\d{2}\)[-. \t]?\n?|[2-9]\d{2}[-. \t]\n?)[2-9]\d{2}[-. \t]\n?\d{4}/g;
     private static readonly ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
     private static readonly BASE_SCORE = 0.78; // Formatted E.164 / NANP phone number
+    private static readonly BARE_BASE_SCORE = 0.40; // Context/Stage-2 gated for unformatted 10-digit / 1+10-digit NANP phone numbers
+    private static readonly BARE_CONTEXT_BOOST_DELTA = 0.42; // Boosts labeled bare phone numbers to 0.82 while staying below high-confidence floor
+    private static readonly BARE_NEGATIVE_CONTEXT_PENALTY = 0.35; // Suppresses bare 10/11-digit order/invoice/ticket IDs below ambiguity floor
+    private static readonly BARE_PRIORITY = 46; // Lower priority than US_NPI (65) and formatted IDs so valid NPIs win on overlap
 
     public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
         this.scanPattern(normalizedText, PhoneNumberRecognizer.E164_REGEX, candidates, context);
         this.scanPattern(normalizedText, PhoneNumberRecognizer.NANP_REGEX, candidates, context);
+        this.scanBareNANPDigits(normalizedText, candidates, context);
         return candidates;
+    }
+
+    private scanBareNANPDigits(
+        text: string,
+        out: PIIRawCandidate[],
+        context?: PIIRecognizerContext
+    ): void {
+        let i = 0;
+        while (i < text.length) {
+            if (!isAsciiDigit(text.charCodeAt(i))) {
+                i++;
+                continue;
+            }
+            const start = i;
+            while (i < text.length && isAsciiDigit(text.charCodeAt(i))) {
+                i++;
+            }
+            const len = i - start;
+            if ((len === 10 || len === 11) && this.isValidBareNANPRun(text, start, i, context)) {
+                out.push({
+                    ...makeCandidate(
+                        this,
+                        start,
+                        i,
+                        PhoneNumberRecognizer.BARE_BASE_SCORE,
+                        false,
+                        PhoneNumberRecognizer.BARE_PRIORITY
+                    ),
+                    ContextBoostDelta: PhoneNumberRecognizer.BARE_CONTEXT_BOOST_DELTA,
+                    NegativeContextPenalty: PhoneNumberRecognizer.BARE_NEGATIVE_CONTEXT_PENALTY,
+                });
+            }
+        }
+    }
+
+    private isValidBareNANPRun(
+        text: string,
+        start: number,
+        end: number,
+        context?: PIIRecognizerContext
+    ): boolean {
+        const len = end - start;
+        let npaStart = start;
+        if (len === 11) {
+            if (text.charCodeAt(start) !== 0x31) {
+                return false;
+            }
+            npaStart = start + 1;
+        }
+        const npaFirst = text.charCodeAt(npaStart);
+        const nxxFirst = text.charCodeAt(npaStart + 3);
+        if (npaFirst < 0x32 || npaFirst > 0x39 || nxxFirst < 0x32 || nxxFirst > 0x39) {
+            return false;
+        }
+        if (!hasCleanTokenBoundaries(text, start, end, true, context)) {
+            return false;
+        }
+        if (start > 0 && !hasStrippedZeroWidthBefore(start, context)) {
+            const prev = text.charCodeAt(start - 1);
+            // Skip `+`-prefixed E.164 runs (already handled by E164_REGEX) and dotted numeric tokens
+            if (prev === 0x2b || prev === 0x2e) {
+                return false;
+            }
+        }
+        if (end < text.length && !hasStrippedZeroWidthBefore(end, context)) {
+            const next = text.charCodeAt(end);
+            if (next === 0x2e && end + 1 < text.length && isAsciiAlnum(text.charCodeAt(end + 1))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private scanPattern(
