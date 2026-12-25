@@ -1,0 +1,302 @@
+/**
+ * Pure L0 Compose, Reply / Reply All / Forward, External-Audience Guardrail,
+ * People/Org recipient autocomplete, and AI Draft gating engine.
+ */
+
+import type {
+  InboxAttachmentModel,
+  InboxComposeMode,
+  InboxComposeSubmission,
+  InboxEffectiveGovernanceState,
+  InboxParticipantModel,
+  InboxRecipientCandidate,
+  InboxReplySubmission,
+  InboxThreadModel,
+} from '../types/inbox-models.js';
+
+/** Maximum autocomplete suggestions returned per recipient input query. */
+export const MAX_RECIPIENT_SUGGESTIONS = 8; // keeps recipient popover compact and keyboard-scannable
+
+/** State of an active Compose or Reply draft. */
+export interface InboxComposerDraftState {
+  Mode: InboxComposeMode;
+  AccountID: string;
+  ThreadID: string | null;
+  To: InboxParticipantModel[];
+  CC: InboxParticipantModel[];
+  BCC: InboxParticipantModel[];
+  Subject: string;
+  BodyPlainText: string;
+  Attachments: InboxAttachmentModel[];
+  ExternalAcknowledged: boolean;
+  IsDraftingAI: boolean;
+  ServerAudienceHash: string | null;
+}
+
+/** Computed readiness and external-audience guardrail check for a composer draft. */
+export interface InboxComposerValidation {
+  CanSend: boolean;
+  HasExternalRecipients: boolean;
+  ExternalRecipients: InboxParticipantModel[];
+  RequiresExternalAck: boolean;
+  EffectiveAudienceHash: string;
+  CanRequestAIDraft: boolean;
+  AIDraftDisabledReason: string | null;
+  BlockingReason: string | null;
+}
+
+/** Compute a deterministic, stable L0 preview fingerprint for an audience set. */
+export function ComputePreviewAudienceHash(
+  recipients: ReadonlyArray<InboxParticipantModel>,
+): string {
+  const normalized = recipients
+    .map((r) => `${(r.Role ?? 'To').toUpperCase()}:${r.Address.trim().toLowerCase()}`)
+    .sort()
+    .join('|');
+  // Pure FNV-1a 32-bit digest for deterministic UI TOCTOU preview (server verifies HMAC AudienceHash).
+  let hash = 2166136261; // FNV-1a 32-bit offset basis
+  for (let i = 0; i < normalized.length; i++) {
+    hash ^= normalized.charCodeAt(i);
+    hash = Math.imul(hash, 16777619); // FNV-1a 32-bit prime
+  }
+  return `aud_${(hash >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+/** Determine whether an email address is external relative to configured internal domains. */
+export function IsAddressExternal(
+  address: string,
+  internalDomains: ReadonlyArray<string>,
+): boolean {
+  const trimmed = address.trim().toLowerCase();
+  const atIndex = trimmed.lastIndexOf('@');
+  if (atIndex === -1) {
+    return false;
+  }
+  const domain = trimmed.slice(atIndex + 1);
+  if (internalDomains.length === 0) {
+    return true;
+  }
+  return !internalDomains.some((d) => d.trim().toLowerCase() === domain);
+}
+
+/** Parse a comma/semicolon-separated address string into normalized recipients. */
+export function ParseRecipientInput(
+  raw: string,
+  role: 'To' | 'CC' | 'BCC',
+  internalDomains: ReadonlyArray<string>,
+): InboxParticipantModel[] {
+  const parts = raw
+    .split(/[;,]+/)
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0);
+
+  const seen = new Set<string>();
+  const result: InboxParticipantModel[] = [];
+  for (const part of parts) {
+    const angleMatch = /^(.*?)\s*<([^>]+)>$/.exec(part);
+    const name = angleMatch?.[1]?.trim() || part;
+    const address = (angleMatch?.[2] ?? part).trim().toLowerCase();
+    if (!address || seen.has(address)) {
+      continue;
+    }
+    seen.add(address);
+    result.push({
+      Name: name,
+      Address: address,
+      Role: role,
+      IsExternal: IsAddressExternal(address, internalDomains),
+    });
+  }
+  return result;
+}
+
+/** Filter People / Organization autocomplete candidates by query text. */
+export function FilterRecipientCandidates(
+  candidates: ReadonlyArray<InboxRecipientCandidate>,
+  query: string,
+  excludeAddresses: ReadonlyArray<string> = [],
+): InboxRecipientCandidate[] {
+  const needle = query.trim().toLowerCase();
+  const excluded = new Set(excludeAddresses.map((a) => a.trim().toLowerCase()));
+  const filtered = candidates.filter((c) => {
+    if (excluded.has(c.Address.trim().toLowerCase())) {
+      return false;
+    }
+    if (!needle) {
+      return true;
+    }
+    return (
+      c.Name.toLowerCase().includes(needle) ||
+      c.Address.toLowerCase().includes(needle) ||
+      (c.Organization ?? '').toLowerCase().includes(needle)
+    );
+  });
+  return filtered.slice(0, MAX_RECIPIENT_SUGGESTIONS);
+}
+
+/** Build initial Reply / Reply All / Forward draft state from a thread. */
+export function CreateThreadReplyDraft(
+  thread: InboxThreadModel,
+  mode: 'reply' | 'replyAll' | 'forward',
+  currentUserAddress?: string | null,
+): InboxComposerDraftState {
+  const selfLower = (currentUserAddress ?? '').trim().toLowerCase();
+  let toList: InboxParticipantModel[] = [];
+  let ccList: InboxParticipantModel[] = [];
+
+  if (mode === 'reply') {
+    toList = [
+      {
+        Name: thread.SenderName,
+        Address: thread.SenderAddress,
+        Role: 'To',
+        IsExternal: thread.IsExternalAudience,
+      },
+    ];
+  } else if (mode === 'replyAll') {
+    const unique = new Map<string, InboxParticipantModel>();
+    const add = (p: InboxParticipantModel, role: 'To' | 'CC') => {
+      const key = p.Address.trim().toLowerCase();
+      if (!key || key === selfLower || unique.has(key)) return;
+      unique.set(key, { ...p, Role: role });
+    };
+    add(
+      {
+        Name: thread.SenderName,
+        Address: thread.SenderAddress,
+        Role: 'To',
+        IsExternal: thread.IsExternalAudience,
+      },
+      'To',
+    );
+    for (const participant of thread.Participants) {
+      add(participant, participant.Role === 'CC' ? 'CC' : 'To');
+    }
+    for (const participant of unique.values()) {
+      if (participant.Role === 'CC') {
+        ccList.push(participant);
+      } else {
+        toList.push(participant);
+      }
+    }
+  }
+
+  const baseSubject = thread.Subject.replace(/^(re|fwd):\s*/i, '').trim();
+  const subjectPrefix = mode === 'forward' ? 'Fwd: ' : 'Re: ';
+  const latestMessage = thread.Messages[thread.Messages.length - 1];
+  const initialBody =
+    mode === 'forward' && latestMessage
+      ? `\n\n---------- Forwarded message ----------\nFrom: ${latestMessage.SenderName} <${latestMessage.SenderAddress}>\nSubject: ${thread.Subject}\n\n${latestMessage.BodyPlainText}`
+      : '';
+
+  return {
+    Mode: mode,
+    AccountID: thread.AccountID,
+    ThreadID: thread.ID,
+    To: toList,
+    CC: ccList,
+    BCC: [],
+    Subject: `${subjectPrefix}${baseSubject}`,
+    BodyPlainText: initialBody,
+    Attachments: [],
+    ExternalAcknowledged: false,
+    IsDraftingAI: false,
+    ServerAudienceHash: thread.AudienceHash ?? null,
+  };
+}
+
+/** Build a blank brand-new Compose draft. */
+export function CreateNewComposeDraft(defaultAccountID: string): InboxComposerDraftState {
+  return {
+    Mode: 'compose',
+    AccountID: defaultAccountID,
+    ThreadID: null,
+    To: [],
+    CC: [],
+    BCC: [],
+    Subject: '',
+    BodyPlainText: '',
+    Attachments: [],
+    ExternalAcknowledged: false,
+    IsDraftingAI: false,
+    ServerAudienceHash: null,
+  };
+}
+
+/** Evaluate send readiness, external-audience guardrail, and AI drafting eligibility. */
+export function ValidateComposerDraft(
+  draft: InboxComposerDraftState,
+  governance: InboxEffectiveGovernanceState,
+): InboxComposerValidation {
+  const allRecipients = [...draft.To, ...draft.CC, ...draft.BCC];
+  const externalRecipients = allRecipients.filter((r) => r.IsExternal);
+  const hasExternal = externalRecipients.length > 0;
+  const requiresExternalAck = hasExternal;
+  const effectiveAudienceHash =
+    draft.ServerAudienceHash ?? ComputePreviewAudienceHash(allRecipients);
+
+  const canRequestAIDraft = governance.EffectivePolicy.AllowAgentDrafting;
+  const aiDraftDisabledReason = canRequestAIDraft
+    ? null
+    : `AI drafting disabled by ${governance.LockedByTier.AllowAgentDrafting ?? 'Governance'} policy.`;
+
+  let blockingReason: string | null = null;
+  if (!draft.AccountID.trim()) {
+    blockingReason = 'Select a connected account before sending.';
+  } else if (allRecipients.length === 0) {
+    blockingReason = 'Add at least one recipient before sending.';
+  } else if (draft.Mode === 'compose' && !draft.Subject.trim()) {
+    blockingReason = 'Enter a subject before sending.';
+  } else if (!draft.BodyPlainText.trim()) {
+    blockingReason = 'Write a message before sending.';
+  } else if (requiresExternalAck && !draft.ExternalAcknowledged) {
+    blockingReason = 'Acknowledge external recipients before sending.';
+  }
+
+  return {
+    CanSend: blockingReason === null,
+    HasExternalRecipients: hasExternal,
+    ExternalRecipients: externalRecipients,
+    RequiresExternalAck: requiresExternalAck,
+    EffectiveAudienceHash: effectiveAudienceHash,
+    CanRequestAIDraft: canRequestAIDraft,
+    AIDraftDisabledReason: aiDraftDisabledReason,
+    BlockingReason: blockingReason,
+  };
+}
+
+/** Convert a validated new-message draft into a submission payload. */
+export function BuildComposeSubmission(
+  draft: InboxComposerDraftState,
+  validation: InboxComposerValidation,
+): InboxComposeSubmission {
+  return {
+    AccountID: draft.AccountID,
+    To: [...draft.To],
+    CC: [...draft.CC],
+    BCC: [...draft.BCC],
+    Subject: draft.Subject.trim(),
+    BodyPlainText: draft.BodyPlainText.trim(),
+    Attachments: [...draft.Attachments],
+    ExpectedAudienceHash: validation.EffectiveAudienceHash,
+    ExternalAcknowledged: draft.ExternalAcknowledged,
+  };
+}
+
+/** Convert a validated thread reply/forward draft into a submission payload. */
+export function BuildReplySubmission(
+  draft: InboxComposerDraftState,
+  validation: InboxComposerValidation,
+): InboxReplySubmission {
+  const messageKind =
+    draft.Mode === 'replyAll' ? 'Reply All' : draft.Mode === 'forward' ? 'Forward' : 'Reply';
+  return {
+    ThreadID: draft.ThreadID ?? '',
+    MessageKind: messageKind,
+    Recipients: [...draft.To, ...draft.CC, ...draft.BCC],
+    Subject: draft.Subject.trim(),
+    BodyPlainText: draft.BodyPlainText.trim(),
+    ExpectedAudienceHash: validation.EffectiveAudienceHash,
+    ExternalAcknowledged: draft.ExternalAcknowledged,
+  };
+}

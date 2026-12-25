@@ -1,0 +1,207 @@
+import { render, fireEvent } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  CreateFailClosedGovernancePolicy,
+  type InboxWorkspaceData,
+} from '@memberjunction/inbox-core';
+import {
+  MJInboxAttachModal,
+  MJInboxChannelRegistryModal,
+  MJInboxComposeModal,
+  MJInboxComposer,
+  MJInboxRulesModal,
+  MJInboxThreadDetail,
+  MJInboxThreadList,
+  MJInboxWorkspace,
+} from '../index.js';
+
+function makeData(): InboxWorkspaceData {
+  return {
+    ChannelTypes: [
+      {
+        ID: 'ch-1',
+        Name: 'Outlook',
+        DisplayName: 'Outlook Mail',
+        DriverClass: 'OutlookGraph',
+        Category: 'FirstParty',
+        AuthMode: 'OAuthDelegated',
+        Icon: 'fa-solid fa-envelope',
+        IsActive: true,
+        Capabilities: {
+          Shape: 'Mail',
+          SupportsRichHtml: true,
+          SupportsThreads: true,
+          SupportsAttachments: true,
+          ReadStateMode: 'Bidirectional',
+          CachePolicy: 'EncryptedBodyCache',
+          ExternalAudienceAware: true,
+        },
+      },
+    ],
+    Accounts: [
+      {
+        ID: 'acct-1',
+        ChannelTypeID: 'ch-1',
+        ChannelTypeName: 'Outlook',
+        DriverClass: 'OutlookGraph',
+        Category: 'FirstParty',
+        DisplayLabel: 'Work Mail',
+        AddressOrHandle: 'user@acme.internal',
+        AccountScope: 'Personal',
+        HealthStatus: 'Healthy',
+        IsActive: true,
+      },
+    ],
+    Threads: [
+      {
+        ID: 't-1',
+        AccountID: 'acct-1',
+        ChannelTypeID: 'ch-1',
+        ChannelDisplayName: 'Outlook Mail',
+        ChannelDriverClass: 'OutlookGraph',
+        ChannelCategory: 'FirstParty',
+        ChannelShape: 'Mail',
+        Subject: 'Board Packet Review',
+        Snippet: 'Please approve the final draft.',
+        SenderName: 'Maya Chen',
+        SenderAddress: 'maya@acme.internal',
+        Participants: [{ Name: 'Maya Chen', Address: 'maya@acme.internal', Role: 'To', IsExternal: false }],
+        LastActivityAt: '2026-12-25T09:00:00.000Z',
+        Status: 'Open',
+        IsRead: false,
+        IsStarred: false,
+        NeedsReply: true,
+        IsExternalAudience: false,
+        HasSentMessage: false,
+        MessageCount: 1,
+        MessagesPerHour: 1,
+        MentionsCurrentUser: false,
+        Tags: [],
+        PromotionState: 'None',
+        EntityLinks: [],
+        Messages: [
+          {
+            ID: 'm-1',
+            ThreadID: 't-1',
+            MessageKind: 'Original',
+            Direction: 'Inbound',
+            SenderName: 'Maya Chen',
+            SenderAddress: 'maya@acme.internal',
+            Recipients: [{ Name: 'User', Address: 'user@acme.internal', Role: 'To', IsExternal: false }],
+            Subject: 'Board Packet Review',
+            BodyPlainText: 'Please approve the final draft.',
+            SentOrReceivedAt: '2026-12-25T09:00:00.000Z',
+            IsExternalAudience: false,
+          },
+        ],
+      },
+    ],
+    Rules: [],
+    Governance: {
+      EffectivePolicy: { ...CreateFailClosedGovernancePolicy(), InternalDomains: ['acme.internal'] },
+      LockedByTier: { AllowExternalAutoSend: 'Organization' },
+      AppliedPolicyIDs: ['org-1'],
+    },
+    PromotionSinks: [
+      {
+        ID: 's-1',
+        Name: 'Core Snapshot',
+        DisplayName: 'Core Inbox Snapshot',
+        DriverClass: 'CoreInboxSnapshot',
+        SupportsRedaction: true,
+        SupportsWORM: false,
+      },
+    ],
+    PromotionTargets: [
+      { EntityID: 'e-1', EntityName: 'Members', RecordID: 'r-1', DisplayName: 'Maya Chen' },
+    ],
+    RecipientCandidates: [
+      { ID: 'c-1', Name: 'Maya Chen', Address: 'maya@acme.internal', IsExternal: false },
+    ],
+    TriagePromptOptions: [],
+    DraftPromptOptions: [],
+    SlotContributions: [],
+  };
+}
+
+describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-core/dom)', () => {
+  it('mounts MJInboxWorkspace with 0px empty agent slots and delegates Compose click', () => {
+    const data = makeData();
+    const { getByTestId } = render(<MJInboxWorkspace Data={data} />);
+
+    expect(getByTestId('inbox-workspace-root')).toBeTruthy();
+    expect(getByTestId('inbox-slot-top-banner').childElementCount).toBe(0);
+    expect(getByTestId('inbox-slot-inline-thread').childElementCount).toBe(0);
+    expect(getByTestId('inbox-slot-right-rail').childElementCount).toBe(0);
+
+    fireEvent.click(getByTestId('inbox-compose-btn'));
+    expect(getByTestId('inbox-compose-modal').dataset['open']).toBe('true');
+  });
+
+  it('mounts all 7 individual L1R wrappers cleanly over L1 DOM controllers', () => {
+    const data = makeData();
+    const selectSpy = vi.fn();
+
+    const r1 = render(
+      <MJInboxThreadList
+        Threads={data.Threads}
+        ActiveView="inbox"
+        SelectedThreadID="t-1"
+        UnreadOnly={false}
+        Density="comfortable"
+        OnAfterThreadSelect={selectSpy}
+      />,
+    );
+    fireEvent.click(r1.getByTestId('inbox-thread-row-t-1'));
+    expect(selectSpy).toHaveBeenCalledTimes(1);
+
+    const r2 = render(<MJInboxThreadDetail Thread={data.Threads[0]!} />);
+    expect(r2.getByTestId('inbox-thread-detail')).toBeTruthy();
+
+    const r3 = render(<MJInboxComposer Thread={data.Threads[0]!} Governance={data.Governance} />);
+    expect(r3.getByTestId('inbox-composer')).toBeTruthy();
+
+    const r4 = render(
+      <MJInboxComposeModal
+        IsOpen={true}
+        Accounts={data.Accounts}
+        RecipientCandidates={data.RecipientCandidates}
+        Governance={data.Governance}
+      />,
+    );
+    expect(r4.getByTestId('inbox-compose-modal').dataset['open']).toBe('true');
+
+    const r5 = render(
+      <MJInboxAttachModal
+        IsOpen={true}
+        Thread={data.Threads[0]!}
+        Sinks={data.PromotionSinks}
+        Targets={data.PromotionTargets}
+      />,
+    );
+    expect(r5.getByTestId('inbox-attach-modal').dataset['open']).toBe('true');
+
+    const r6 = render(
+      <MJInboxChannelRegistryModal
+        IsOpen={true}
+        ChannelTypes={data.ChannelTypes}
+        Accounts={data.Accounts}
+      />,
+    );
+    expect(r6.getByTestId('inbox-channel-registry-modal').dataset['open']).toBe('true');
+
+    const r7 = render(
+      <MJInboxRulesModal
+        IsOpen={true}
+        Mode="governance"
+        Rules={data.Rules}
+        Governance={data.Governance}
+        TriagePromptOptions={data.TriagePromptOptions}
+        DraftPromptOptions={data.DraftPromptOptions}
+        Threads={data.Threads}
+        ChannelTypes={data.ChannelTypes}
+      />,
+    );
+    expect(r7.getByTestId('inbox-utility-modal-governance').dataset['open']).toBe('true');
+  });
+});

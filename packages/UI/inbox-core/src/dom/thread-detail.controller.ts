@@ -1,0 +1,471 @@
+/**
+ * L1 Vanilla DOM Controller #2: `MJInboxThreadDetailController`.
+ * Renders thread header, provenance, entity link strip, message cards (with strict sandboxed HTML
+ * + inline T0 entity buttons), busy-chat collapse toggle, and live RLS-verified Hovercard.
+ */
+
+import {
+  ClampHovercardPosition,
+  CreateClosedHovercardState,
+  OpenHovercardLoading,
+  ResolveHovercardState,
+  type InboxHovercardState,
+} from '../engines/hovercard-state.engine.js';
+import {
+  DecideSurface,
+  DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
+} from '../engines/stream-state.engine.js';
+import {
+  AfterLinkFeedbackEventArgs,
+  AfterThreadActionEventArgs,
+  BeforeLinkFeedbackEventArgs,
+  BeforeThreadActionEventArgs,
+  RecordOpenRequestedEventArgs,
+} from '../events/inbox-events.js';
+import type {
+  InboxEntityLinkModel,
+  InboxHovercardModel,
+  InboxLinkFeedbackKind,
+  InboxMessageModel,
+  InboxThreadActionKind,
+  InboxThreadModel,
+} from '../types/inbox-models.js';
+import {
+  ClearEl,
+  CreateBtn,
+  CreateEl,
+  CreateSandboxedHtmlFrame,
+  ExtractInitials,
+  FormatShortTime,
+  InboxDomListenerBag,
+} from './dom-helpers.js';
+
+/** Configuration passed into {@link MJInboxThreadDetailController}. */
+export interface InboxThreadDetailControllerOptions {
+  Thread: InboxThreadModel | null;
+  BusyChatCollapseThreshold?: number;
+  OnBeforeThreadAction?: (args: BeforeThreadActionEventArgs) => void;
+  OnAfterThreadAction?: (args: AfterThreadActionEventArgs) => void;
+  OnThreadAction?: (threadID: string, action: InboxThreadActionKind) => Promise<boolean> | boolean;
+  OnOpenAttachModal?: (thread: InboxThreadModel) => void;
+  OnResolveHovercard?: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
+  OnBeforeLinkFeedback?: (args: BeforeLinkFeedbackEventArgs) => void;
+  OnAfterLinkFeedback?: (args: AfterLinkFeedbackEventArgs) => void;
+  OnSubmitLinkFeedback?: (linkID: string, feedback: InboxLinkFeedbackKind) => Promise<boolean> | boolean;
+  OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
+}
+
+/** Standalone L1 Vanilla DOM Thread Detail + RLS Hovercard controller. */
+export class MJInboxThreadDetailController {
+  private container: HTMLElement | null = null;
+  private options: InboxThreadDetailControllerOptions;
+  private readonly listeners = new InboxDomListenerBag();
+  private hovercardState: InboxHovercardState = CreateClosedHovercardState();
+  private expandedCollapsedThreads = new Set<string>();
+  private openQuotedMessageIds = new Set<string>();
+  private hovercardEl: HTMLElement | null = null;
+
+  constructor(options: InboxThreadDetailControllerOptions) {
+    this.options = { ...options };
+  }
+
+  public Mount(container: HTMLElement): void {
+    this.container = container;
+    this.Render();
+  }
+
+  public Update(next: Partial<InboxThreadDetailControllerOptions>): void {
+    const prevId = this.options.Thread?.ID ?? null;
+    const nextId = next.Thread !== undefined ? (next.Thread?.ID ?? null) : prevId;
+    if (prevId !== nextId) {
+      this.hovercardState = CreateClosedHovercardState();
+    }
+    this.options = { ...this.options, ...next };
+    this.Render();
+  }
+
+  public CloseHovercard(): void {
+    this.hovercardState = CreateClosedHovercardState();
+    this.renderHovercard();
+  }
+
+  public Render(): void {
+    if (!this.container) return;
+    this.listeners.Clear();
+    ClearEl(this.container);
+
+    const doc = this.container.ownerDocument;
+    const thread = this.options.Thread;
+    if (!thread) {
+      const empty = CreateEl(doc, 'div', 'mj-inbox-onboarding');
+      empty.dataset['testid'] = 'inbox-detail-empty';
+      empty.append(
+        CreateEl(doc, 'strong', undefined, 'Select a conversation'),
+        CreateEl(doc, 'span', 'mj-inbox-modal-sub', 'Choose a thread on the left or press c to compose a new message.'),
+      );
+      this.container.appendChild(empty);
+      return;
+    }
+
+    const wrapper = CreateEl(doc, 'div');
+    wrapper.dataset['testid'] = 'inbox-thread-detail';
+    wrapper.appendChild(this.buildHeader(doc, thread));
+    wrapper.appendChild(this.buildMessagesSection(doc, thread));
+
+    this.hovercardEl = CreateEl(doc, 'div', 'mj-inbox-hovercard');
+    this.hovercardEl.setAttribute('role', 'dialog');
+    this.hovercardEl.setAttribute('aria-label', 'Entity preview');
+    this.hovercardEl.dataset['testid'] = 'inbox-entity-hovercard';
+    wrapper.appendChild(this.hovercardEl);
+    this.renderHovercard();
+
+    this.container.appendChild(wrapper);
+  }
+
+  public Destroy(): void {
+    this.listeners.Clear();
+    this.hovercardEl = null;
+    if (this.container) {
+      ClearEl(this.container);
+      this.container = null;
+    }
+  }
+
+  private buildHeader(doc: Document, thread: InboxThreadModel): HTMLElement {
+    const header = CreateEl(doc, 'div', 'mj-inbox-reader-header');
+
+    const titleRow = CreateEl(doc, 'div', 'mj-inbox-reader-title-row');
+    titleRow.appendChild(CreateEl(doc, 'h2', 'mj-inbox-reader-subject', thread.Subject));
+
+    const actions = CreateEl(doc, 'div', 'mj-inbox-reader-actions');
+    actions.append(
+      this.makeActionBtn(doc, thread, thread.IsRead ? 'MarkUnread' : 'MarkRead', thread.IsRead ? 'Mark Unread' : 'Mark Read', 'inbox-action-read'),
+      this.makeActionBtn(doc, thread, thread.Status === 'Archived' ? 'Reopen' : 'Archive', thread.Status === 'Archived' ? 'Reopen' : 'Archive', 'inbox-action-archive'),
+      this.makeActionBtn(doc, thread, 'Snooze', 'Snooze', 'inbox-action-snooze'),
+      this.makeActionBtn(doc, thread, thread.IsStarred ? 'Unstar' : 'Star', thread.IsStarred ? 'Unstar' : 'Star', 'inbox-action-star'),
+    );
+
+    const attachBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Attach to Record', 'inbox-action-attach');
+    attachBtn.dataset['active'] = String(thread.PromotionState === 'Shared Snapshot');
+    this.listeners.Add(attachBtn, 'click', () => {
+      this.options.OnOpenAttachModal?.(thread);
+    });
+    actions.appendChild(attachBtn);
+    titleRow.appendChild(actions);
+
+    const meta = CreateEl(doc, 'div', 'mj-inbox-reader-meta');
+    const provenance = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
+    provenance.append(
+      CreateEl(doc, 'span', 'mj-inbox-mono-tag', thread.ChannelDisplayName),
+      CreateEl(doc, 'span', 'mj-inbox-mono-tag', thread.ChannelDriverClass),
+    );
+    if (thread.PromotionState && thread.PromotionState !== 'None') {
+      provenance.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-link', thread.PromotionState));
+    }
+
+    const entityStrip = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
+    for (const link of thread.EntityLinks.filter((l) => l.State !== 'Dismissed')) {
+      const pill = CreateBtn(
+        doc,
+        'mj-inbox-entity-pill',
+        `${link.EntityName}: ${link.DisplayName}`,
+        `inbox-entity-pill-${link.ID}`,
+      );
+      this.listeners.Add(pill, 'click', (evt) => {
+        const rect = (evt.currentTarget as HTMLElement).getBoundingClientRect();
+        void this.openHovercard(link, rect.left, rect.bottom);
+      });
+      entityStrip.appendChild(pill);
+    }
+
+    meta.append(provenance, entityStrip);
+    header.append(titleRow, meta);
+    return header;
+  }
+
+  private makeActionBtn(
+    doc: Document,
+    thread: InboxThreadModel,
+    action: InboxThreadActionKind,
+    label: string,
+    testId: string,
+  ): HTMLButtonElement {
+    const btn = CreateBtn(doc, 'mj-inbox-btn-subtle', label, testId);
+    this.listeners.Add(btn, 'click', () => {
+      void this.triggerThreadAction(thread.ID, action);
+    });
+    return btn;
+  }
+
+  private async triggerThreadAction(threadID: string, action: InboxThreadActionKind): Promise<void> {
+    const before = new BeforeThreadActionEventArgs(threadID, action);
+    this.options.OnBeforeThreadAction?.(before);
+    if (before.Cancel) {
+      return;
+    }
+    const ok = this.options.OnThreadAction ? await this.options.OnThreadAction(threadID, action) : true;
+    this.options.OnAfterThreadAction?.(new AfterThreadActionEventArgs(threadID, action, ok));
+  }
+
+  private buildMessagesSection(doc: Document, thread: InboxThreadModel): HTMLElement {
+    const list = CreateEl(doc, 'div', 'mj-inbox-card-list');
+    const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
+    const surface = DecideSurface(thread, threshold);
+    const isExpanded = this.expandedCollapsedThreads.has(thread.ID);
+
+    let messagesToRender = thread.Messages;
+    if (surface.ShouldCollapse && !isExpanded && thread.Messages.length > surface.VisibleTailCount) {
+      const banner = CreateEl(doc, 'div', 'mj-inbox-collapsed-banner');
+      banner.dataset['testid'] = 'inbox-collapsed-banner';
+      banner.appendChild(CreateEl(doc, 'span', undefined, surface.Reason ?? 'Busy conversation collapsed.'));
+      const expandBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', `Show all ${thread.Messages.length}`, 'inbox-expand-collapsed');
+      this.listeners.Add(expandBtn, 'click', () => {
+        this.expandedCollapsedThreads.add(thread.ID);
+        this.Render();
+      });
+      banner.appendChild(expandBtn);
+      list.appendChild(banner);
+      messagesToRender = thread.Messages.slice(-surface.VisibleTailCount);
+    }
+
+    for (const message of messagesToRender) {
+      list.appendChild(this.buildMessageCard(doc, thread, message));
+    }
+    return list;
+  }
+
+  private buildMessageCard(
+    doc: Document,
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+  ): HTMLElement {
+    const card = CreateEl(doc, 'article', 'mj-inbox-msg-card');
+    card.dataset['messageId'] = message.ID;
+    card.dataset['testid'] = `inbox-msg-${message.ID}`;
+
+    const head = CreateEl(doc, 'div', 'mj-inbox-msg-head');
+    const author = CreateEl(doc, 'div', 'mj-inbox-msg-author');
+    author.appendChild(CreateEl(doc, 'div', 'mj-inbox-avatar', ExtractInitials(message.SenderName)));
+
+    const authorInfo = CreateEl(doc, 'div');
+    authorInfo.append(
+      CreateEl(doc, 'div', 'mj-inbox-thread-sender', message.SenderName),
+      CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', message.SenderAddress),
+    );
+    author.appendChild(authorInfo);
+
+    const time = CreateEl(doc, 'span', 'mj-inbox-thread-time', FormatShortTime(message.SentOrReceivedAt));
+    head.append(author, time);
+    card.appendChild(head);
+
+    const activeLinks = thread.EntityLinks.filter(
+      (l) => l.State !== 'Dismissed' && (!l.MessageID || l.MessageID === message.ID),
+    );
+
+    if (message.BodyHTML && message.BodyHTML.trim()) {
+      card.appendChild(CreateSandboxedHtmlFrame(doc, message.BodyHTML, `Message from ${message.SenderName}`));
+    }
+
+    const body = CreateEl(doc, 'div', 'mj-inbox-msg-body');
+    this.appendBodyWithEntityLinks(doc, body, message.BodyPlainText, activeLinks);
+    card.appendChild(body);
+
+    if (message.QuotedText && message.QuotedText.trim()) {
+      const isOpen = this.openQuotedMessageIds.has(message.ID);
+      const toggle = CreateBtn(doc, 'mj-inbox-btn-subtle', isOpen ? 'Hide quoted text' : 'Show quoted text');
+      this.listeners.Add(toggle, 'click', () => {
+        if (this.openQuotedMessageIds.has(message.ID)) {
+          this.openQuotedMessageIds.delete(message.ID);
+        } else {
+          this.openQuotedMessageIds.add(message.ID);
+        }
+        this.Render();
+      });
+      card.appendChild(toggle);
+      if (isOpen) {
+        card.appendChild(CreateEl(doc, 'blockquote', 'mj-inbox-modal-sub', message.QuotedText));
+      }
+    }
+
+    if (message.Attachments && message.Attachments.length > 0) {
+      const attRow = CreateEl(doc, 'div', 'mj-inbox-attachments-row');
+      for (const att of message.Attachments) {
+        const kb = Math.max(1, Math.round(att.SizeBytes / 1024));
+        const scanTag = att.ScanStatus ? ` · ${att.ScanStatus}` : '';
+        attRow.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip', `${att.FileName} (${kb} KB${scanTag})`));
+      }
+      card.appendChild(attRow);
+    }
+
+    return card;
+  }
+
+  private appendBodyWithEntityLinks(
+    doc: Document,
+    container: HTMLElement,
+    text: string,
+    links: ReadonlyArray<InboxEntityLinkModel>,
+  ): void {
+    const ranges = links
+      .map((link) => {
+        const idx =
+          typeof link.StartOffset === 'number' && typeof link.EndOffset === 'number'
+            ? link.StartOffset
+            : text.indexOf(link.MatchedText);
+        if (idx < 0) return null;
+        const end =
+          typeof link.EndOffset === 'number' && typeof link.StartOffset === 'number'
+            ? link.EndOffset
+            : idx + link.MatchedText.length;
+        return { Start: idx, End: end, Link: link };
+      })
+      .filter((r): r is { Start: number; End: number; Link: InboxEntityLinkModel } => r !== null)
+      .sort((a, b) => a.Start - b.Start);
+
+    let cursor = 0;
+    for (const range of ranges) {
+      if (range.Start < cursor || range.End > text.length) continue;
+      if (range.Start > cursor) {
+        container.appendChild(doc.createTextNode(text.slice(cursor, range.Start)));
+      }
+      const btn = CreateBtn(
+        doc,
+        'mj-inbox-inline-entity-btn',
+        text.slice(range.Start, range.End),
+        `inbox-inline-link-${range.Link.ID}`,
+      );
+      this.listeners.Add(btn, 'click', (evt) => {
+        const rect = (evt.currentTarget as HTMLElement).getBoundingClientRect();
+        void this.openHovercard(range.Link, rect.left, rect.bottom);
+      });
+      container.appendChild(btn);
+      cursor = range.End;
+    }
+
+    if (cursor < text.length) {
+      container.appendChild(doc.createTextNode(text.slice(cursor)));
+    }
+  }
+
+  private async openHovercard(link: InboxEntityLinkModel, x: number, y: number): Promise<void> {
+    this.hovercardState = OpenHovercardLoading(link, x, y);
+    this.renderHovercard();
+
+    try {
+      const data: InboxHovercardModel = this.options.OnResolveHovercard
+        ? await this.options.OnResolveHovercard(link)
+        : {
+            Allowed: true,
+            EntityID: link.EntityID,
+            EntityName: link.EntityName,
+            RecordID: link.RecordID,
+            DisplayName: link.DisplayName,
+            Fields: { Matched: link.MatchedText, State: link.State },
+          };
+      this.hovercardState = ResolveHovercardState(this.hovercardState, data);
+    } catch (error) {
+      this.hovercardState = {
+        ...this.hovercardState,
+        IsLoading: false,
+        ErrorMessage: error instanceof Error ? error.message : String(error),
+      };
+    }
+    this.renderHovercard();
+  }
+
+  private renderHovercard(): void {
+    const el = this.hovercardEl;
+    if (!el) return;
+    ClearEl(el);
+    el.dataset['open'] = String(this.hovercardState.IsOpen);
+    if (!this.hovercardState.IsOpen || !this.hovercardState.Link) {
+      return;
+    }
+
+    const doc = el.ownerDocument;
+    const win = doc.defaultView;
+    const pos = ClampHovercardPosition(
+      this.hovercardState.AnchorX,
+      this.hovercardState.AnchorY,
+      win?.innerWidth ?? 1280,
+      win?.innerHeight ?? 800,
+    );
+    el.style.left = `${pos.Left}px`;
+    el.style.top = `${pos.Top}px`;
+
+    const link = this.hovercardState.Link;
+    const top = CreateEl(doc, 'div', 'mj-inbox-hc-top');
+    const titleWrap = CreateEl(doc, 'div');
+    titleWrap.append(
+      CreateEl(doc, 'div', 'mj-inbox-rail-label', link.EntityName),
+      CreateEl(doc, 'strong', undefined, this.hovercardState.Data?.DisplayName ?? link.DisplayName),
+    );
+    const badge = CreateEl(
+      doc,
+      'span',
+      'mj-inbox-hc-rls',
+      this.hovercardState.IsLoading
+        ? 'Checking RLS...'
+        : this.hovercardState.Data?.Allowed
+          ? 'RLS Verified'
+          : 'Restricted',
+    );
+    top.append(titleWrap, badge);
+    el.appendChild(top);
+
+    if (this.hovercardState.ErrorMessage) {
+      el.appendChild(CreateEl(doc, 'div', 'mj-inbox-preflight', this.hovercardState.ErrorMessage));
+    } else if (this.hovercardState.Data?.Allowed) {
+      const grid = CreateEl(doc, 'div', 'mj-inbox-hc-grid');
+      for (const [key, value] of Object.entries(this.hovercardState.Data.Fields)) {
+        const cell = CreateEl(doc, 'div');
+        cell.append(
+          CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', key),
+          CreateEl(doc, 'div', undefined, value),
+        );
+        grid.appendChild(cell);
+      }
+      el.appendChild(grid);
+    }
+
+    const actions = CreateEl(doc, 'div', 'mj-inbox-hc-actions');
+    if (this.hovercardState.Data?.Allowed) {
+      const openBtn = CreateBtn(doc, 'mj-inbox-btn-primary', 'Open Record', 'inbox-hc-open');
+      this.listeners.Add(openBtn, 'click', () => {
+        this.options.OnRecordOpenRequested?.(
+          new RecordOpenRequestedEventArgs(link.EntityName, link.RecordID, link.EntityID),
+        );
+        this.CloseHovercard();
+      });
+      actions.appendChild(openBtn);
+    }
+
+    const confirmBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Confirm', 'inbox-hc-confirm');
+    this.listeners.Add(confirmBtn, 'click', () => {
+      void this.submitFeedback(link.ID, 'Confirm');
+    });
+
+    const dismissBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Dismiss', 'inbox-hc-dismiss');
+    this.listeners.Add(dismissBtn, 'click', () => {
+      void this.submitFeedback(link.ID, 'Dismiss');
+    });
+
+    const closeBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Close', 'inbox-hc-close');
+    this.listeners.Add(closeBtn, 'click', () => this.CloseHovercard());
+
+    actions.append(confirmBtn, dismissBtn, closeBtn);
+    el.appendChild(actions);
+  }
+
+  private async submitFeedback(linkID: string, feedback: InboxLinkFeedbackKind): Promise<void> {
+    const before = new BeforeLinkFeedbackEventArgs(linkID, feedback);
+    this.options.OnBeforeLinkFeedback?.(before);
+    if (before.Cancel) return;
+
+    const ok = this.options.OnSubmitLinkFeedback
+      ? await this.options.OnSubmitLinkFeedback(linkID, feedback)
+      : true;
+    this.options.OnAfterLinkFeedback?.(new AfterLinkFeedbackEventArgs(linkID, feedback, ok));
+    this.CloseHovercard();
+  }
+}

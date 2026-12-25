@@ -1,5 +1,6 @@
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'auth' | 'error';
 export type ShowcaseTheme = 'light' | 'dark';
+export type ShowcaseSurfaceTab = 'displays' | 'inbox';
 
 export interface HeaderBarProps {
   Status: ConnectionStatus;
@@ -8,8 +9,10 @@ export interface HeaderBarProps {
   EntityCount: number;
   QueryCount: number;
   Theme: ShowcaseTheme;
+  ActiveSurfaceTab?: ShowcaseSurfaceTab;
   ShowConnectionBar: boolean;
   ShowPropertySheet: boolean;
+  OnSelectSurfaceTab?: (tab: ShowcaseSurfaceTab) => void;
   OnToggleConnectionBar: () => void;
   OnToggleTheme: () => void;
   OnTogglePropertySheet: () => void;
@@ -46,8 +49,10 @@ export function HeaderBar(props: HeaderBarProps) {
     EntityCount,
     QueryCount,
     Theme,
+    ActiveSurfaceTab = 'displays',
     ShowConnectionBar,
     ShowPropertySheet,
+    OnSelectSurfaceTab,
     OnToggleConnectionBar,
     OnToggleTheme,
     OnTogglePropertySheet,
@@ -71,6 +76,29 @@ export function HeaderBar(props: HeaderBarProps) {
       </div>
 
       <div className="showcase-header-actions">
+        {OnSelectSurfaceTab ? (
+          <div className="showcase-segmented" role="group" aria-label="Showcase surface">
+            <button
+              type="button"
+              className="showcase-segmented-btn"
+              aria-pressed={ActiveSurfaceTab === 'displays'}
+              onClick={() => OnSelectSurfaceTab('displays')}
+              data-testid="showcase-tab-displays-btn"
+            >
+              Displays
+            </button>
+            <button
+              type="button"
+              className="showcase-segmented-btn"
+              aria-pressed={ActiveSurfaceTab === 'inbox'}
+              onClick={() => OnSelectSurfaceTab('inbox')}
+              data-testid="showcase-tab-inbox-btn"
+            >
+              Inbox
+            </button>
+          </div>
+        ) : null}
+
         <span
           className="showcase-status-pill"
           data-state={pillState}

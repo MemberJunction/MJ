@@ -1,0 +1,235 @@
+/**
+ * L1 Vanilla DOM Controller #1: `MJInboxThreadListController`.
+ * Renders the middle stream pane: header, Unread/Density toggles, active filter bar, and thread rows.
+ */
+
+import {
+  DecideSurface,
+  DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
+  INBOX_VIEW_LABELS,
+} from '../engines/stream-state.engine.js';
+import {
+  AfterThreadSelectEventArgs,
+  BeforeThreadSelectEventArgs,
+} from '../events/inbox-events.js';
+import type {
+  InboxDensity,
+  InboxThreadModel,
+  InboxViewKey,
+} from '../types/inbox-models.js';
+import {
+  ClearEl,
+  CreateBtn,
+  CreateEl,
+  FormatShortTime,
+  InboxDomListenerBag,
+  InboxIdsEqual,
+} from './dom-helpers.js';
+
+/** Configuration passed into {@link MJInboxThreadListController}. */
+export interface InboxThreadListControllerOptions {
+  Threads: InboxThreadModel[];
+  ActiveView: InboxViewKey;
+  SelectedThreadID: string | null;
+  UnreadOnly: boolean;
+  Density: InboxDensity;
+  ActiveChannelLabel?: string | null;
+  BusyChatCollapseThreshold?: number;
+  OnBeforeThreadSelect?: (args: BeforeThreadSelectEventArgs) => void;
+  OnAfterThreadSelect?: (args: AfterThreadSelectEventArgs) => void;
+  OnToggleUnreadOnly?: (nextUnreadOnly: boolean) => void;
+  OnToggleDensity?: (nextDensity: InboxDensity) => void;
+  OnClearChannelFilter?: () => void;
+}
+
+/** Standalone L1 Vanilla DOM Thread List controller. */
+export class MJInboxThreadListController {
+  private container: HTMLElement | null = null;
+  private options: InboxThreadListControllerOptions;
+  private readonly listeners = new InboxDomListenerBag();
+
+  constructor(options: InboxThreadListControllerOptions) {
+    this.options = { ...options, Threads: [...options.Threads] };
+  }
+
+  public Mount(container: HTMLElement): void {
+    this.container = container;
+    this.Render();
+  }
+
+  public Update(next: Partial<InboxThreadListControllerOptions>): void {
+    this.options = {
+      ...this.options,
+      ...next,
+      Threads: next.Threads ? [...next.Threads] : this.options.Threads,
+    };
+    this.Render();
+  }
+
+  public Render(): void {
+    if (!this.container) return;
+    this.listeners.Clear();
+    ClearEl(this.container);
+
+    const doc = this.container.ownerDocument;
+    const pane = CreateEl(doc, 'section', 'mj-inbox-stream-pane');
+    pane.setAttribute('aria-label', 'Message stream');
+    pane.dataset['testid'] = 'inbox-thread-list';
+
+    pane.appendChild(this.buildHeader(doc));
+    if (this.options.ActiveChannelLabel) {
+      pane.appendChild(this.buildActiveFilterBar(doc, this.options.ActiveChannelLabel));
+    }
+    pane.appendChild(this.buildList(doc));
+
+    this.container.appendChild(pane);
+  }
+
+  public Destroy(): void {
+    this.listeners.Clear();
+    if (this.container) {
+      ClearEl(this.container);
+      this.container = null;
+    }
+  }
+
+  private buildHeader(doc: Document): HTMLElement {
+    const header = CreateEl(doc, 'div', 'mj-inbox-stream-header');
+
+    const titleGroup = CreateEl(doc, 'div', 'mj-inbox-stream-title-group');
+    const title = CreateEl(doc, 'h2', 'mj-inbox-stream-title', INBOX_VIEW_LABELS[this.options.ActiveView]);
+    const count = CreateEl(doc, 'span', 'mj-inbox-stream-count', String(this.options.Threads.length));
+    titleGroup.append(title, count);
+
+    const controls = CreateEl(doc, 'div', 'mj-inbox-stream-controls');
+
+    const unreadBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Unread', 'inbox-unread-toggle');
+    unreadBtn.setAttribute('aria-pressed', String(this.options.UnreadOnly));
+    this.listeners.Add(unreadBtn, 'click', () => {
+      this.options.OnToggleUnreadOnly?.(!this.options.UnreadOnly);
+    });
+
+    const isCompact = this.options.Density === 'compact';
+    const densityBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-subtle',
+      isCompact ? 'Comfortable' : 'Compact',
+      'inbox-density-toggle',
+    );
+    densityBtn.setAttribute('aria-pressed', String(isCompact));
+    this.listeners.Add(densityBtn, 'click', () => {
+      this.options.OnToggleDensity?.(isCompact ? 'comfortable' : 'compact');
+    });
+
+    controls.append(unreadBtn, densityBtn);
+    header.append(titleGroup, controls);
+    return header;
+  }
+
+  private buildActiveFilterBar(doc: Document, channelLabel: string): HTMLElement {
+    const bar = CreateEl(doc, 'div', 'mj-inbox-filter-bar');
+    bar.dataset['testid'] = 'inbox-channel-filter-bar';
+    const text = CreateEl(doc, 'span', undefined, `Channel: ${channelLabel}`);
+    const clearBtn = CreateBtn(doc, 'mj-inbox-link-btn', 'Show all', 'inbox-clear-channel-filter');
+    this.listeners.Add(clearBtn, 'click', () => {
+      this.options.OnClearChannelFilter?.();
+    });
+    bar.append(text, clearBtn);
+    return bar;
+  }
+
+  private buildList(doc: Document): HTMLElement {
+    const list = CreateEl(doc, 'div', 'mj-inbox-stream-list');
+    list.setAttribute('role', 'listbox');
+    list.setAttribute('aria-label', 'Conversations');
+    list.dataset['density'] = this.options.Density;
+
+    if (this.options.Threads.length === 0) {
+      const empty = CreateEl(doc, 'div', 'mj-inbox-onboarding');
+      const title = CreateEl(doc, 'strong', undefined, 'All caught up');
+      const sub = CreateEl(doc, 'span', 'mj-inbox-modal-sub', 'No threads match the active view and filters.');
+      empty.append(title, sub);
+      list.appendChild(empty);
+      return list;
+    }
+
+    const threshold = this.options.BusyChatCollapseThreshold ?? DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD;
+    for (const thread of this.options.Threads) {
+      list.appendChild(this.buildThreadRow(doc, thread, threshold));
+    }
+    return list;
+  }
+
+  private buildThreadRow(doc: Document, thread: InboxThreadModel, threshold: number): HTMLButtonElement {
+    const row = doc.createElement('button');
+    row.type = 'button';
+    row.className = 'mj-inbox-thread-row';
+    row.setAttribute('role', 'option');
+    const isSelected = InboxIdsEqual(this.options.SelectedThreadID, thread.ID);
+    row.setAttribute('aria-selected', String(isSelected));
+    row.dataset['unread'] = String(!thread.IsRead);
+    row.dataset['threadId'] = thread.ID;
+    row.dataset['testid'] = `inbox-thread-row-${thread.ID}`;
+
+    const top = CreateEl(doc, 'div', 'mj-inbox-thread-top');
+    const senderWrap = CreateEl(doc, 'span', 'mj-inbox-thread-sender-wrap');
+    if (!thread.IsRead) {
+      senderWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-unread-dot'));
+    }
+    senderWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-thread-sender', thread.SenderName));
+    const time = CreateEl(doc, 'span', 'mj-inbox-thread-time', FormatShortTime(thread.LastActivityAt));
+    top.append(senderWrap, time);
+
+    const subject = CreateEl(doc, 'div', 'mj-inbox-thread-subject', thread.Subject);
+    const snippet = CreateEl(doc, 'div', 'mj-inbox-thread-snippet', thread.Snippet);
+    const meta = this.buildThreadMetaChips(doc, thread, threshold);
+
+    row.append(top, subject, snippet, meta);
+
+    this.listeners.Add(row, 'click', () => {
+      const before = new BeforeThreadSelectEventArgs(thread.ID, this.options.SelectedThreadID);
+      this.options.OnBeforeThreadSelect?.(before);
+      if (before.Cancel) {
+        return;
+      }
+      const prev = this.options.SelectedThreadID;
+      this.options.SelectedThreadID = thread.ID;
+      this.Render();
+      this.options.OnAfterThreadSelect?.(new AfterThreadSelectEventArgs(thread.ID, prev));
+    });
+
+    return row;
+  }
+
+  private buildThreadMetaChips(
+    doc: Document,
+    thread: InboxThreadModel,
+    threshold: number,
+  ): HTMLElement {
+    const meta = CreateEl(doc, 'div', 'mj-inbox-thread-meta');
+
+    const chChip = CreateEl(doc, 'span', 'mj-inbox-chip');
+    chChip.append(CreateEl(doc, 'span', 'mj-inbox-chip-dot'), doc.createTextNode(thread.ChannelDisplayName));
+    meta.appendChild(chChip);
+
+    if (thread.IsExternalAudience) {
+      meta.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-ext', 'External'));
+    }
+
+    const activeLinks = thread.EntityLinks.filter((l) => l.State !== 'Dismissed');
+    if (activeLinks.length > 0) {
+      meta.appendChild(
+        CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-link', `${activeLinks.length} linked`),
+      );
+    }
+
+    const surface = DecideSurface(thread, threshold);
+    if (surface.ShouldCollapse) {
+      meta.appendChild(
+        CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-collapsed', `+${surface.HiddenCount} collapsed`),
+      );
+    }
+
+    return meta;
+  }
+}

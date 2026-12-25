@@ -1,0 +1,222 @@
+import {
+  AfterViewInit,
+  ChangeDetectionStrategy,
+  ChangeDetectorRef,
+  Component,
+  OnDestroy,
+  OnInit,
+  ViewChild,
+  inject,
+} from '@angular/core';
+import { CompositeKey } from '@memberjunction/core';
+import type { ResourceData } from '@memberjunction/core-entities';
+import { RegisterClass } from '@memberjunction/global';
+import {
+  InboxViewStateChangedEventArgs,
+  OpenConnectedAccountsRequestedEventArgs,
+  ParseInboxViewKey,
+  RecordOpenRequestedEventArgs,
+  type InboxViewKey,
+  type InboxWorkspaceData,
+} from '@memberjunction/inbox-core';
+import { MJInboxConnectedWorkspaceComponent } from '@memberjunction/ng-inbox-workspace';
+import { BaseResourceComponent } from '@memberjunction/ng-shared';
+import { BuildInboxAgentContext } from './inbox-agent-context';
+
+/** Well-known Application ID for `My Connected Accounts` (`metadata/applications/.my-connected-accounts-application.json`). */
+const MY_CONNECTED_ACCOUNTS_APP_ID = '8FE5E5AC-46AD-4101-BE62-CF48F0C639B1';
+
+/**
+ * Thin L4A Explorer surface for the **Inbox** application (`InboxResource`).
+ *
+ * Owns ONLY Explorer shell responsibilities:
+ * - `NotifyLoadComplete()` lifecycle signal
+ * - `?view=&channel=&thread=` query-param round-trip (`GetQueryParams` / `UpdateQueryParams` / `OnQueryParamsChanged`)
+ * - Routing `RecordOpenRequested` via `NavigationService.OpenEntityRecord(...)`
+ * - Routing `OpenConnectedAccountsRequested` straight to `My Connected Accounts` via `NavigationService.SwitchToApp(...)`
+ * - Publishing read-only agent context and safe navigational client tools
+ *
+ * 🚨 SAFETY BOUNDARY 🚨
+ * Client tools exposed to co-agents are strictly navigational/refresh (`SwitchInboxView`,
+ * `RefreshInbox`, `OpenConnectedAccounts`). Silent sending, deleting, discarding drafts,
+ * promoting shared snapshots, and editing governance policies remain strictly human-driven.
+ */
+@RegisterClass(BaseResourceComponent, 'InboxResource')
+@Component({
+  standalone: false,
+  selector: 'mj-inbox-dashboard-resource',
+  host: {
+    'data-mj-ui-layer': 'L4A',
+    'data-mj-ui-name': 'mj-inbox-dashboard-resource',
+    style: 'display:block;width:100%;height:100%;min-height:0;',
+  },
+  template: `
+    <mj-inbox-connected-workspace
+      #workspace
+      [Provider]="ProviderToUse"
+      [InitialView]="ActiveView"
+      [InitialChannelID]="ActiveChannelID"
+      [InitialThreadID]="SelectedThreadID"
+      (RecordOpenRequested)="OnRecordOpenRequested($event)"
+      (OpenConnectedAccountsRequested)="OnOpenConnectedAccountsRequested($event)"
+      (ViewStateChanged)="OnViewStateChanged($event)"
+      (WorkspaceLoaded)="OnWorkspaceLoaded($event)"
+    />
+  `,
+  changeDetection: ChangeDetectionStrategy.OnPush,
+})
+export class InboxDashboardResourceComponent
+  extends BaseResourceComponent
+  implements OnInit, AfterViewInit, OnDestroy
+{
+  private readonly cdr = inject(ChangeDetectorRef);
+
+  @ViewChild('workspace') private workspace?: MJInboxConnectedWorkspaceComponent;
+
+  public ActiveView: InboxViewKey = 'inbox';
+  public ActiveChannelID: string | null = null;
+  public SelectedThreadID: string | null = null;
+  private lastWorkspaceData: InboxWorkspaceData | null = null;
+
+  public override async GetResourceDisplayName(_data: ResourceData): Promise<string> {
+    return 'Inbox';
+  }
+
+  public override async GetResourceIconClass(_data: ResourceData): Promise<string> {
+    return 'fa-solid fa-inbox';
+  }
+
+  public override ngOnInit(): void {
+    super.ngOnInit();
+    this.applyQueryParams(this.GetQueryParams());
+    this.NotifyLoadComplete();
+  }
+
+  public ngAfterViewInit(): void {
+    this.registerAgentTools();
+    this.publishAgentContext();
+  }
+
+  protected override OnQueryParamsChanged(
+    params: Record<string, string>,
+    _source: 'popstate' | 'deeplink',
+  ): void {
+    this.applyQueryParams(params);
+    this.workspace?.ApplyNavigationState({
+      View: this.ActiveView,
+      ChannelTypeID: this.ActiveChannelID,
+      SelectedThreadID: this.SelectedThreadID,
+    });
+    this.publishAgentContext();
+    this.cdr.markForCheck();
+  }
+
+  public override ngOnDestroy(): void {
+    super.ngOnDestroy();
+  }
+
+  public OnWorkspaceLoaded(data: InboxWorkspaceData): void {
+    this.lastWorkspaceData = data;
+    this.publishAgentContext();
+  }
+
+  public OnViewStateChanged(args: InboxViewStateChangedEventArgs): void {
+    this.ActiveView = args.View;
+    this.ActiveChannelID = args.ChannelID;
+    this.SelectedThreadID = args.SelectedThreadID;
+    this.UpdateQueryParams({
+      view: args.View === 'inbox' ? null : args.View,
+      channel: args.ChannelID ?? null,
+      thread: args.SelectedThreadID ?? null,
+    });
+    this.publishAgentContext();
+  }
+
+  public async OnRecordOpenRequested(args: RecordOpenRequestedEventArgs): Promise<void> {
+    if (!this.navigationService) return;
+    const entityInfo = this.ProviderToUse.EntityByName(args.EntityName);
+    if (!entityInfo) return;
+    const key = CompositeKey.FromURLSegment(entityInfo, args.RecordID);
+    await this.navigationService.OpenEntityRecord(args.EntityName, key);
+  }
+
+  public async OnOpenConnectedAccountsRequested(
+    _args: OpenConnectedAccountsRequestedEventArgs,
+  ): Promise<void> {
+    if (!this.navigationService) return;
+    await this.navigationService.SwitchToApp(
+      MY_CONNECTED_ACCOUNTS_APP_ID,
+      'Connected Accounts',
+    );
+  }
+
+  private applyQueryParams(params: Record<string, string>): void {
+    this.ActiveView = ParseInboxViewKey(params['view']);
+    this.ActiveChannelID = params['channel']?.trim() || null;
+    this.SelectedThreadID = params['thread']?.trim() || null;
+  }
+
+  private publishAgentContext(): void {
+    if (!this.navigationService || !this.lastWorkspaceData) return;
+    const snapshot = BuildInboxAgentContext(
+      this.ActiveView,
+      this.ActiveChannelID,
+      this.SelectedThreadID,
+      this.lastWorkspaceData,
+    );
+    this.navigationService.SetAgentContext(this, { ...snapshot });
+  }
+
+  private registerAgentTools(): void {
+    if (!this.navigationService) return;
+    this.navigationService.SetAgentClientTools(this, [
+      {
+        Name: 'SwitchInboxView',
+        Description: 'Switch the active Inbox view (inbox, needsReply, starred, snoozed, archive, sent).',
+        ParameterSchema: {
+          type: 'object',
+          properties: {
+            view: {
+              type: 'string',
+              enum: ['inbox', 'needsReply', 'starred', 'snoozed', 'archive', 'sent'],
+            },
+          },
+          required: ['view'],
+        },
+        Handler: async (params: Record<string, unknown>) => {
+          const nextView = ParseInboxViewKey(typeof params['view'] === 'string' ? params['view'] : null);
+          this.ActiveView = nextView;
+          this.workspace?.ApplyNavigationState({ View: nextView });
+          this.UpdateQueryParams({ view: nextView === 'inbox' ? null : nextView });
+          this.publishAgentContext();
+          return { Success: true, Data: { ActiveView: nextView } };
+        },
+      },
+      {
+        Name: 'RefreshInbox',
+        Description: 'Reload Inbox channels, threads, rules, and governance state.',
+        ParameterSchema: { type: 'object', properties: {} },
+        Handler: async () => {
+          await this.workspace?.Refresh();
+          return { Success: true };
+        },
+      },
+      {
+        Name: 'OpenConnectedAccounts',
+        Description: 'Navigate to My Connected Accounts to manage Inbox channel connections.',
+        ParameterSchema: { type: 'object', properties: {} },
+        Handler: async () => {
+          await this.OnOpenConnectedAccountsRequested(
+            new OpenConnectedAccountsRequestedEventArgs('ChannelRegistry'),
+          );
+          return { Success: true };
+        },
+      },
+    ]);
+  }
+}
+
+/** Tree-shaking anchor retained by InboxDashboardsModule & manifests. */
+export function LoadInboxDashboardResource(): void {
+  // Importing this module executes @RegisterClass(BaseResourceComponent, 'InboxResource').
+}
