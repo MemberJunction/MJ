@@ -1,0 +1,813 @@
+import { AssertFiniteNumber, EnsureFiniteResult, FinancialMathError } from './errors.js';
+
+/** Milliseconds in one UTC calendar day (24 × 60 × 60 × 1000). */
+const MS_PER_UTC_DAY = 86_400_000;
+/** Excel `XNPV`/`XIRR` year day-count basis. */
+const XIRR_DAY_BASIS = 365;
+/** Default starting guess used by Excel `IRR`, `XIRR`, and `RATE`. */
+const DEFAULT_RATE_GUESS = 0.1;
+/** Default convergence step count for 1D numerical root-finding solvers (Newton/Brent). */
+const SOLVER_CONVERGENCE_STEPS = 200;
+/** Root convergence tolerance guaranteeing better than `1e-10` accuracy across financial equations. */
+const SOLVER_TOLERANCE = 1e-12;
+/** Lower bound just above `-1` so `(1 + r)^t` remains strictly positive and real. */
+const RATE_LOWER_BOUND = -0.999_999;
+/** Upper search bound for Brent bracketing of extreme positive IRRs (10,000% per period). */
+const RATE_UPPER_BOUND = 100;
+/** Number of bracket intervals scanned across candidate rate ranges when Newton diverges. */
+const BRACKET_SCAN_STEPS = 80;
+/** Excel `DB` fixed-declining-balance rate rounding multiplier (3 decimal places). */
+const DB_RATE_PRECISION_FACTOR = 1000;
+/** Default months in first year for Excel `DB`. */
+const DEFAULT_DB_FIRST_YEAR_MONTHS = 12;
+/** Default declining-balance acceleration factor for Excel `DDB`. */
+const DEFAULT_DDB_FACTOR = 2;
+
+/**
+ * Input specification for multi-stage discounted cash flow (DCF) valuation.
+ */
+export interface DcfValuationInput {
+  /** Explicit forecast-period unlevered free cash flows starting at period 1. */
+  FreeCashFlows: ReadonlyArray<number>;
+  /** Weighted average cost of capital (discount rate) as a decimal. */
+  Wacc: number;
+  /** Terminal value method: Gordon Growth perpetuity or EV/EBITDA-style exit multiple. */
+  TerminalMethod: 'gordon-growth' | 'exit-multiple';
+  /** Perpetual terminal growth rate (required for `'gordon-growth'`). */
+  TerminalGrowthRate?: number;
+  /** Terminal exit multiple (required for `'exit-multiple'`). */
+  ExitMultiple?: number;
+  /** Base metric multiplied by `ExitMultiple` (defaults to final-period FCF). */
+  TerminalMetric?: number;
+  /** Apply mid-year discounting convention (`t - 0.5`) to explicit FCFs. */
+  MidYearConvention?: boolean;
+  /** Net debt (total debt minus cash) subtracted from Enterprise Value to derive Equity Value. */
+  NetDebt?: number;
+  /** Diluted share count used to compute implied share price when positive. */
+  ShareCount?: number;
+  /** Optional WACC values for 2D sensitivity grid (Gordon Growth mode). */
+  SensitivityWaccValues?: ReadonlyArray<number>;
+  /** Optional terminal growth values for 2D sensitivity grid (Gordon Growth mode). */
+  SensitivityGrowthValues?: ReadonlyArray<number>;
+}
+
+/**
+ * Output of {@link CalculateDcfValuation}.
+ */
+export interface DcfValuationResult {
+  /** Present value of each explicit forecast period's free cash flow. */
+  DiscountedCashFlows: number[];
+  /** Sum of discounted explicit-period free cash flows. */
+  PresentValueOfExplicitFcfs: number;
+  /** Undiscounted terminal value at the end of the explicit forecast horizon. */
+  TerminalValue: number;
+  /** Present value of the terminal value. */
+  PresentValueOfTerminalValue: number;
+  /** Implied Enterprise Value (`PV(FCFs) + PV(TerminalValue)`). */
+  EnterpriseValue: number;
+  /** Net debt deducted from Enterprise Value. */
+  NetDebt: number;
+  /** Implied Equity Value (`EnterpriseValue - NetDebt`). */
+  EquityValue: number;
+  /** Implied share price when `ShareCount` is provided. */
+  ImpliedSharePrice?: number;
+  /** Optional 2D sensitivity matrix (`rows = WACC`, `cols = terminal growth`, values = Enterprise Value). */
+  SensitivityGrid?: {
+    WaccValues: number[];
+    GrowthValues: number[];
+    EnterpriseValues: Array<Array<number | null>>;
+  };
+}
+
+function toUtcDays(date: Date | string | number, label: string): number {
+  if (typeof date === 'number') {
+    AssertFiniteNumber(date, label);
+    return date;
+  }
+  if (date instanceof Date) {
+    if (Number.isNaN(date.getTime())) {
+      throw new FinancialMathError('#VALUE!', `${label} is an invalid Date.`);
+    }
+    return Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()) / MS_PER_UTC_DAY;
+  }
+  if (typeof date === 'string') {
+    const trimmed = date.trim();
+    const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
+    if (isoMatch) {
+      return Date.UTC(Number(isoMatch[1]), Number(isoMatch[2]) - 1, Number(isoMatch[3])) / MS_PER_UTC_DAY;
+    }
+    const parsed = Date.parse(trimmed);
+    if (Number.isNaN(parsed)) {
+      throw new FinancialMathError('#VALUE!', `${label} is not a valid date string.`);
+    }
+    const dt = new Date(parsed);
+    return Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), dt.getUTCDate()) / MS_PER_UTC_DAY;
+  }
+  throw new FinancialMathError('#VALUE!', `${label} must be a Date, ISO date string, or day count.`);
+}
+
+function hasSignChange(values: ReadonlyArray<number>): boolean {
+  let hasPos = false;
+  let hasNeg = false;
+  for (const v of values) {
+    if (v > 0) hasPos = true;
+    else if (v < 0) hasNeg = true;
+    if (hasPos && hasNeg) return true;
+  }
+  return false;
+}
+
+/**
+ * Brent's method root finder over a sign-changing bracket `[a, b]`.
+ */
+function solveBrent(
+  fn: (x: number) => number,
+  lower: number,
+  upper: number,
+  tolerance: number = SOLVER_TOLERANCE,
+  maxIterations: number = SOLVER_CONVERGENCE_STEPS
+): number | null {
+  let a = lower;
+  let b = upper;
+  let fa = fn(a);
+  let fb = fn(b);
+  if (!Number.isFinite(fa) || !Number.isFinite(fb)) return null;
+  if (Math.abs(fa) <= tolerance) return a;
+  if (Math.abs(fb) <= tolerance) return b;
+  if (fa * fb > 0) return null;
+
+  if (Math.abs(fa) < Math.abs(fb)) {
+    [a, b] = [b, a];
+    [fa, fb] = [fb, fa];
+  }
+
+  let c = a;
+  let fc = fa;
+  let d = b - a;
+  let e = d;
+  let mflag = true;
+
+  for (let iter = 0; iter < maxIterations; iter++) {
+    if (Math.abs(fb) <= tolerance || Math.abs(b - a) <= tolerance * (1 + Math.abs(b))) {
+      return b;
+    }
+
+    let s: number;
+    if (fa !== fc && fb !== fc) {
+      s =
+        (a * fb * fc) / ((fa - fb) * (fa - fc)) +
+        (b * fa * fc) / ((fb - fa) * (fb - fc)) +
+        (c * fa * fb) / ((fc - fa) * (fc - fb));
+    } else {
+      s = b - (fb * (b - a)) / (fb - fa);
+    }
+
+    const cond1 = !(s > Math.min((3 * a + b) / 4, b) && s < Math.max((3 * a + b) / 4, b));
+    const cond2 = mflag && Math.abs(s - b) >= Math.abs(b - c) / 2;
+    const cond3 = !mflag && Math.abs(s - b) >= Math.abs(c - d) / 2;
+    const cond4 = mflag && Math.abs(b - c) < tolerance;
+    const cond5 = !mflag && Math.abs(c - d) < tolerance;
+
+    if (cond1 || cond2 || cond3 || cond4 || cond5) {
+      s = (a + b) / 2;
+      mflag = true;
+    } else {
+      mflag = false;
+    }
+
+    const fs = fn(s);
+    if (!Number.isFinite(fs)) return null;
+    d = c;
+    e = b - a;
+    c = b;
+    fc = fb;
+
+    if (fa * fs < 0) {
+      b = s;
+      fb = fs;
+    } else {
+      a = s;
+      fa = fs;
+    }
+
+    if (Math.abs(fa) < Math.abs(fb)) {
+      [a, b] = [b, a];
+      [fa, fb] = [fb, fa];
+    }
+    void e;
+  }
+
+  return Math.abs(fb) <= 1e-7 ? b : null;
+}
+
+/**
+ * Hybrid Newton-Raphson + bracketed Brent solver for smooth 1D financial equations.
+ */
+function solveHybrid(
+  fn: (x: number) => number,
+  dfn: (x: number) => number,
+  guess: number,
+  lowerBound: number = RATE_LOWER_BOUND,
+  upperBound: number = RATE_UPPER_BOUND
+): number | null {
+  let x = guess;
+  if (Number.isFinite(x) && x > lowerBound && x < upperBound) {
+    for (let iter = 0; iter < SOLVER_CONVERGENCE_STEPS; iter++) {
+      const fx = fn(x);
+      if (!Number.isFinite(fx)) break;
+      if (Math.abs(fx) <= SOLVER_TOLERANCE) {
+        return x;
+      }
+      const dfx = dfn(x);
+      if (!Number.isFinite(dfx) || Math.abs(dfx) < 1e-18) break;
+      const next = x - fx / dfx;
+      if (!Number.isFinite(next) || next <= lowerBound || next > upperBound) break;
+      if (Math.abs(next - x) <= SOLVER_TOLERANCE * (1 + Math.abs(next))) {
+        const fNext = fn(next);
+        if (Number.isFinite(fNext) && Math.abs(fNext) <= 1e-8) {
+          return next;
+        }
+      }
+      x = next;
+    }
+  }
+
+  // Fallback: scan logarithmically spaced grid + near-zero linear grid for a sign change
+  const grid: number[] = [];
+  for (let i = 0; i <= BRACKET_SCAN_STEPS; i++) {
+    const t = i / BRACKET_SCAN_STEPS;
+    if (t < 0.5) {
+      const s = t * 2;
+      grid.push(lowerBound + (0.5 - lowerBound) * s);
+    } else {
+      const s = (t - 0.5) * 2;
+      grid.push(0.5 * Math.pow(upperBound / 0.5, s));
+    }
+  }
+
+  let prevX = grid[0];
+  let prevF = fn(prevX);
+  if (Number.isFinite(prevF) && Math.abs(prevF) <= SOLVER_TOLERANCE) return prevX;
+
+  for (let i = 1; i < grid.length; i++) {
+    const curX = grid[i];
+    const curF = fn(curX);
+    if (!Number.isFinite(curF)) {
+      prevX = curX;
+      prevF = curF;
+      continue;
+    }
+    if (Math.abs(curF) <= SOLVER_TOLERANCE) return curX;
+    if (Number.isFinite(prevF) && prevF * curF < 0) {
+      const root = solveBrent(fn, prevX, curX);
+      if (root !== null) return root;
+    }
+    prevX = curX;
+    prevF = curF;
+  }
+
+  return null;
+}
+
+/**
+ * Excel-compatible `NPV(rate, cashFlows)`: cash flows begin at period 1.
+ */
+export function Npv(rate: number, cashFlows: ReadonlyArray<number>): number {
+  AssertFiniteNumber(rate, 'rate');
+  if (rate === -1 && cashFlows.length > 0) {
+    throw new FinancialMathError('#DIV/0!', 'rate cannot be -1 for NPV.');
+  }
+  let total = 0;
+  const base = 1 + rate;
+  for (let i = 0; i < cashFlows.length; i++) {
+    const cf = AssertFiniteNumber(cashFlows[i], `cashFlows[${i}]`);
+    total += cf / Math.pow(base, i + 1);
+  }
+  return EnsureFiniteResult(total, 'NPV');
+}
+
+/**
+ * Excel-compatible `XNPV(rate, values, dates)` using the exact `365`-day year basis.
+ */
+export function Xnpv(
+  rate: number,
+  values: ReadonlyArray<number>,
+  dates: ReadonlyArray<Date | string | number>
+): number {
+  AssertFiniteNumber(rate, 'rate');
+  if (rate <= -1) {
+    throw new FinancialMathError('#NUM!', 'rate must be greater than -1 for XNPV.');
+  }
+  if (values.length === 0 || values.length !== dates.length) {
+    throw new FinancialMathError('#VALUE!', 'values and dates must be non-empty arrays of equal length.');
+  }
+  const d0 = toUtcDays(dates[0], 'dates[0]');
+  const base = 1 + rate;
+  let total = 0;
+  for (let i = 0; i < values.length; i++) {
+    const v = AssertFiniteNumber(values[i], `values[${i}]`);
+    const di = toUtcDays(dates[i], `dates[${i}]`);
+    const years = (di - d0) / XIRR_DAY_BASIS;
+    total += v / Math.pow(base, years);
+  }
+  return EnsureFiniteResult(total, 'XNPV');
+}
+
+/**
+ * Excel-compatible `IRR(values, guess?)` solved with hybrid Newton-Raphson + bracketed Brent.
+ */
+export function Irr(values: ReadonlyArray<number>, guess: number = DEFAULT_RATE_GUESS): number {
+  AssertFiniteNumber(guess, 'guess');
+  if (values.length < 2) {
+    throw new FinancialMathError('#NUM!', 'IRR requires at least two cash flows.');
+  }
+  const clean = values.map((v, i) => AssertFiniteNumber(v, `values[${i}]`));
+  if (!hasSignChange(clean)) {
+    throw new FinancialMathError('#NUM!', 'IRR requires at least one positive and one negative cash flow.');
+  }
+
+  const fn = (r: number): number => {
+    const base = 1 + r;
+    let sum = 0;
+    for (let i = 0; i < clean.length; i++) {
+      sum += clean[i] / Math.pow(base, i);
+    }
+    return sum;
+  };
+  const dfn = (r: number): number => {
+    const base = 1 + r;
+    let sum = 0;
+    for (let i = 1; i < clean.length; i++) {
+      sum -= (i * clean[i]) / Math.pow(base, i + 1);
+    }
+    return sum;
+  };
+
+  const root = solveHybrid(fn, dfn, guess);
+  if (root === null) {
+    throw new FinancialMathError('#NUM!', 'IRR did not converge to a valid rate.');
+  }
+  return EnsureFiniteResult(root, 'IRR');
+}
+
+/**
+ * Excel-compatible `XIRR(values, dates, guess?)` using the exact `365`-day year basis.
+ */
+export function Xirr(
+  values: ReadonlyArray<number>,
+  dates: ReadonlyArray<Date | string | number>,
+  guess: number = DEFAULT_RATE_GUESS
+): number {
+  AssertFiniteNumber(guess, 'guess');
+  if (values.length < 2 || values.length !== dates.length) {
+    throw new FinancialMathError('#VALUE!', 'values and dates must have equal length of at least 2.');
+  }
+  const clean = values.map((v, i) => AssertFiniteNumber(v, `values[${i}]`));
+  if (!hasSignChange(clean)) {
+    throw new FinancialMathError('#NUM!', 'XIRR requires at least one positive and one negative cash flow.');
+  }
+  const d0 = toUtcDays(dates[0], 'dates[0]');
+  const yearOffsets = dates.map((d, i) => (toUtcDays(d, `dates[${i}]`) - d0) / XIRR_DAY_BASIS);
+
+  const fn = (r: number): number => {
+    const base = 1 + r;
+    let sum = 0;
+    for (let i = 0; i < clean.length; i++) {
+      sum += clean[i] / Math.pow(base, yearOffsets[i]);
+    }
+    return sum;
+  };
+  const dfn = (r: number): number => {
+    const base = 1 + r;
+    let sum = 0;
+    for (let i = 0; i < clean.length; i++) {
+      sum -= (yearOffsets[i] * clean[i]) / Math.pow(base, yearOffsets[i] + 1);
+    }
+    return sum;
+  };
+
+  const root = solveHybrid(fn, dfn, guess);
+  if (root === null) {
+    throw new FinancialMathError('#NUM!', 'XIRR did not converge to a valid rate.');
+  }
+  return EnsureFiniteResult(root, 'XIRR');
+}
+
+/**
+ * Excel-compatible `MIRR(values, financeRate, reinvestRate)`.
+ */
+export function Mirr(values: ReadonlyArray<number>, financeRate: number, reinvestRate: number): number {
+  AssertFiniteNumber(financeRate, 'financeRate');
+  AssertFiniteNumber(reinvestRate, 'reinvestRate');
+  const n = values.length;
+  if (n < 2) {
+    throw new FinancialMathError('#DIV/0!', 'MIRR requires at least two cash flows.');
+  }
+  if (financeRate === -1 || reinvestRate === -1) {
+    throw new FinancialMathError('#DIV/0!', 'Rates cannot be -1 for MIRR.');
+  }
+
+  let pvNeg = 0;
+  let fvPos = 0;
+  for (let i = 0; i < n; i++) {
+    const cf = AssertFiniteNumber(values[i], `values[${i}]`);
+    if (cf < 0) {
+      pvNeg += cf / Math.pow(1 + financeRate, i);
+    } else if (cf > 0) {
+      fvPos += cf * Math.pow(1 + reinvestRate, n - 1 - i);
+    }
+  }
+
+  if (pvNeg === 0 || fvPos === 0) {
+    throw new FinancialMathError('#DIV/0!', 'MIRR requires at least one positive and one negative cash flow.');
+  }
+  return EnsureFiniteResult(Math.pow(-fvPos / pvNeg, 1 / (n - 1)) - 1, 'MIRR');
+}
+
+/**
+ * Excel-compatible `PMT(rate, nper, pv, fv?, type?)`.
+ */
+export function Pmt(rate: number, nper: number, pv: number, fv: number = 0, type: number = 0): number {
+  AssertFiniteNumber(rate, 'rate');
+  AssertFiniteNumber(nper, 'nper');
+  AssertFiniteNumber(pv, 'pv');
+  AssertFiniteNumber(fv, 'fv');
+  if (nper === 0) {
+    throw new FinancialMathError('#NUM!', 'nper cannot be zero for PMT.');
+  }
+  const t = type ? 1 : 0;
+  if (rate === 0) {
+    return EnsureFiniteResult(-(pv + fv) / nper, 'PMT');
+  }
+  const pvif = Math.pow(1 + rate, nper);
+  const pmtValue = (-rate * (pv * pvif + fv)) / ((1 + rate * t) * (pvif - 1));
+  return EnsureFiniteResult(pmtValue, 'PMT');
+}
+
+/**
+ * Excel-compatible `FV(rate, nper, pmt, pv?, type?)`.
+ */
+export function Fv(rate: number, nper: number, pmtValue: number, pv: number = 0, type: number = 0): number {
+  AssertFiniteNumber(rate, 'rate');
+  AssertFiniteNumber(nper, 'nper');
+  AssertFiniteNumber(pmtValue, 'pmt');
+  AssertFiniteNumber(pv, 'pv');
+  const t = type ? 1 : 0;
+  if (rate === 0) {
+    return EnsureFiniteResult(-(pv + pmtValue * nper), 'FV');
+  }
+  const term = Math.pow(1 + rate, nper);
+  const result = -pv * term - pmtValue * (1 + rate * t) * ((term - 1) / rate);
+  return EnsureFiniteResult(result, 'FV');
+}
+
+/**
+ * Excel-compatible `PV(rate, nper, pmt, fv?, type?)`.
+ */
+export function Pv(rate: number, nper: number, pmtValue: number, fv: number = 0, type: number = 0): number {
+  AssertFiniteNumber(rate, 'rate');
+  AssertFiniteNumber(nper, 'nper');
+  AssertFiniteNumber(pmtValue, 'pmt');
+  AssertFiniteNumber(fv, 'fv');
+  const t = type ? 1 : 0;
+  if (rate === 0) {
+    return EnsureFiniteResult(-(fv + pmtValue * nper), 'PV');
+  }
+  const term = Math.pow(1 + rate, nper);
+  const result = (-pmtValue * (1 + rate * t) * ((term - 1) / rate) - fv) / term;
+  return EnsureFiniteResult(result, 'PV');
+}
+
+/**
+ * Excel-compatible `IPMT(rate, per, nper, pv, fv?, type?)`.
+ */
+export function Ipmt(
+  rate: number,
+  per: number,
+  nper: number,
+  pv: number,
+  fv: number = 0,
+  type: number = 0
+): number {
+  AssertFiniteNumber(rate, 'rate');
+  AssertFiniteNumber(per, 'per');
+  AssertFiniteNumber(nper, 'nper');
+  AssertFiniteNumber(pv, 'pv');
+  AssertFiniteNumber(fv, 'fv');
+  if (per < 1 || per > nper) {
+    throw new FinancialMathError('#NUM!', 'per must be between 1 and nper for IPMT.');
+  }
+  const t = type ? 1 : 0;
+  if (t === 1 && per === 1) {
+    return 0;
+  }
+  const pmtValue = Pmt(rate, nper, pv, fv, t);
+  let interest: number;
+  if (t === 1) {
+    interest = (Fv(rate, per - 2, pmtValue, pv, 1) - pmtValue) * rate;
+  } else {
+    interest = Fv(rate, per - 1, pmtValue, pv, 0) * rate;
+  }
+  return EnsureFiniteResult(interest, 'IPMT');
+}
+
+/**
+ * Excel-compatible `PPMT(rate, per, nper, pv, fv?, type?)`.
+ */
+export function Ppmt(
+  rate: number,
+  per: number,
+  nper: number,
+  pv: number,
+  fv: number = 0,
+  type: number = 0
+): number {
+  const t = type ? 1 : 0;
+  const pmtValue = Pmt(rate, nper, pv, fv, t);
+  const ipmtValue = Ipmt(rate, per, nper, pv, fv, t);
+  return EnsureFiniteResult(pmtValue - ipmtValue, 'PPMT');
+}
+
+/**
+ * Excel-compatible `NPER(rate, pmt, pv, fv?, type?)`.
+ */
+export function Nper(rate: number, pmtValue: number, pv: number, fv: number = 0, type: number = 0): number {
+  AssertFiniteNumber(rate, 'rate');
+  AssertFiniteNumber(pmtValue, 'pmt');
+  AssertFiniteNumber(pv, 'pv');
+  AssertFiniteNumber(fv, 'fv');
+  const t = type ? 1 : 0;
+  if (rate === 0) {
+    if (pmtValue === 0) {
+      throw new FinancialMathError('#DIV/0!', 'pmt cannot be zero when rate is zero in NPER.');
+    }
+    return EnsureFiniteResult(-(pv + fv) / pmtValue, 'NPER');
+  }
+  const pmtAdj = pmtValue * (1 + rate * t);
+  const num = pmtAdj - fv * rate;
+  const den = pv * rate + pmtAdj;
+  if (den === 0 || num / den <= 0) {
+    throw new FinancialMathError('#NUM!', 'Invalid cash flows for NPER logarithm.');
+  }
+  return EnsureFiniteResult(Math.log(num / den) / Math.log(1 + rate), 'NPER');
+}
+
+/**
+ * Excel-compatible `RATE(nper, pmt, pv, fv?, type?, guess?)`.
+ */
+export function Rate(
+  nper: number,
+  pmtValue: number,
+  pv: number,
+  fv: number = 0,
+  type: number = 0,
+  guess: number = DEFAULT_RATE_GUESS
+): number {
+  AssertFiniteNumber(nper, 'nper');
+  AssertFiniteNumber(pmtValue, 'pmt');
+  AssertFiniteNumber(pv, 'pv');
+  AssertFiniteNumber(fv, 'fv');
+  AssertFiniteNumber(guess, 'guess');
+  if (nper <= 0) {
+    throw new FinancialMathError('#NUM!', 'nper must be positive for RATE.');
+  }
+  const t = type ? 1 : 0;
+
+  const fn = (r: number): number => {
+    if (Math.abs(r) < 1e-12) {
+      return pv + pmtValue * nper + fv;
+    }
+    const term = Math.pow(1 + r, nper);
+    return pv * term + pmtValue * (1 + r * t) * ((term - 1) / r) + fv;
+  };
+  const dfn = (r: number): number => {
+    if (Math.abs(r) < 1e-12) {
+      return nper * pv + pmtValue * (nper * (nper - 1) / 2 + t * nper);
+    }
+    const term = Math.pow(1 + r, nper);
+    const dTerm = nper * Math.pow(1 + r, nper - 1);
+    const dAnnuity =
+      ((t * (term - 1) + (1 + r * t) * dTerm) * r - (1 + r * t) * (term - 1)) / (r * r);
+    return pv * dTerm + pmtValue * dAnnuity;
+  };
+
+  const root = solveHybrid(fn, dfn, guess);
+  if (root === null) {
+    throw new FinancialMathError('#NUM!', 'RATE did not converge to a valid rate.');
+  }
+  return EnsureFiniteResult(root, 'RATE');
+}
+
+/**
+ * Excel-compatible `SLN(cost, salvage, life)`.
+ */
+export function Sln(cost: number, salvage: number, life: number): number {
+  AssertFiniteNumber(cost, 'cost');
+  AssertFiniteNumber(salvage, 'salvage');
+  AssertFiniteNumber(life, 'life');
+  if (life === 0) {
+    throw new FinancialMathError('#DIV/0!', 'life cannot be zero for SLN.');
+  }
+  return EnsureFiniteResult((cost - salvage) / life, 'SLN');
+}
+
+/**
+ * Excel-compatible `DB(cost, salvage, life, period, month?)` with exact 3-decimal rate rounding.
+ */
+export function Db(
+  cost: number,
+  salvage: number,
+  life: number,
+  period: number,
+  month: number = DEFAULT_DB_FIRST_YEAR_MONTHS
+): number {
+  AssertFiniteNumber(cost, 'cost');
+  AssertFiniteNumber(salvage, 'salvage');
+  AssertFiniteNumber(life, 'life');
+  AssertFiniteNumber(period, 'period');
+  AssertFiniteNumber(month, 'month');
+  if (cost < 0 || salvage < 0 || life <= 0 || period <= 0 || month < 1 || month > 12) {
+    throw new FinancialMathError('#NUM!', 'Invalid parameter bounds for DB.');
+  }
+  const intPeriod = Math.trunc(period);
+  const maxPeriod = month < 12 ? life + 1 : life;
+  if (intPeriod > maxPeriod) {
+    throw new FinancialMathError('#NUM!', 'period exceeds depreciable life in DB.');
+  }
+  if (cost === 0) return 0;
+
+  const rawRate = 1 - Math.pow(salvage / cost, 1 / life);
+  const depRate = Math.round(rawRate * DB_RATE_PRECISION_FACTOR) / DB_RATE_PRECISION_FACTOR;
+
+  let totalDep = 0;
+  let dep = 0;
+  for (let p = 1; p <= intPeriod; p++) {
+    if (p === 1) {
+      dep = (cost * depRate * month) / 12;
+    } else if (p > life) {
+      dep = ((cost - totalDep) * depRate * (12 - month)) / 12;
+    } else {
+      dep = (cost - totalDep) * depRate;
+    }
+    totalDep += dep;
+  }
+  return EnsureFiniteResult(dep, 'DB');
+}
+
+/**
+ * Excel-compatible `DDB(cost, salvage, life, period, factor?)`.
+ */
+export function Ddb(
+  cost: number,
+  salvage: number,
+  life: number,
+  period: number,
+  factor: number = DEFAULT_DDB_FACTOR
+): number {
+  AssertFiniteNumber(cost, 'cost');
+  AssertFiniteNumber(salvage, 'salvage');
+  AssertFiniteNumber(life, 'life');
+  AssertFiniteNumber(period, 'period');
+  AssertFiniteNumber(factor, 'factor');
+  if (cost < 0 || salvage < 0 || life <= 0 || period <= 0 || period > life || factor <= 0) {
+    throw new FinancialMathError('#NUM!', 'Invalid parameter bounds for DDB.');
+  }
+
+  let bookValue = cost;
+  let dep = 0;
+  const fullPeriods = Math.floor(period);
+  for (let p = 1; p <= fullPeriods; p++) {
+    dep = Math.min(bookValue * (factor / life), Math.max(0, bookValue - salvage));
+    bookValue -= dep;
+  }
+  const frac = period - fullPeriods;
+  if (frac > 0) {
+    const partialDep = Math.min(bookValue * (factor / life) * frac, Math.max(0, bookValue - salvage));
+    dep = partialDep;
+  }
+  return EnsureFiniteResult(Math.max(0, dep), 'DDB');
+}
+
+/**
+ * Excel-compatible `EFFECT(nominalRate, npery)`.
+ */
+export function Effect(nominalRate: number, npery: number): number {
+  AssertFiniteNumber(nominalRate, 'nominalRate');
+  AssertFiniteNumber(npery, 'npery');
+  const periods = Math.trunc(npery);
+  if (nominalRate <= 0 || periods < 1) {
+    throw new FinancialMathError('#NUM!', 'nominalRate must be > 0 and npery >= 1 for EFFECT.');
+  }
+  return EnsureFiniteResult(Math.pow(1 + nominalRate / periods, periods) - 1, 'EFFECT');
+}
+
+/**
+ * Excel-compatible `NOMINAL(effectRate, npery)`.
+ */
+export function Nominal(effectRate: number, npery: number): number {
+  AssertFiniteNumber(effectRate, 'effectRate');
+  AssertFiniteNumber(npery, 'npery');
+  const periods = Math.trunc(npery);
+  if (effectRate <= 0 || periods < 1) {
+    throw new FinancialMathError('#NUM!', 'effectRate must be > 0 and npery >= 1 for NOMINAL.');
+  }
+  return EnsureFiniteResult(periods * (Math.pow(1 + effectRate, 1 / periods) - 1), 'NOMINAL');
+}
+
+function computeTerminalValue(input: DcfValuationInput, finalFcf: number): number {
+  if (input.TerminalMethod === 'gordon-growth') {
+    const g = AssertFiniteNumber(input.TerminalGrowthRate ?? 0, 'TerminalGrowthRate');
+    if (input.Wacc <= g) {
+      throw new FinancialMathError('#NUM!', 'Wacc must exceed TerminalGrowthRate for Gordon Growth DCF.');
+    }
+    return (finalFcf * (1 + g)) / (input.Wacc - g);
+  }
+  if (input.ExitMultiple === undefined) {
+    throw new FinancialMathError('#VALUE!', 'ExitMultiple is required for exit-multiple terminal value.');
+  }
+  const multiple = AssertFiniteNumber(input.ExitMultiple, 'ExitMultiple');
+  const metric = AssertFiniteNumber(input.TerminalMetric ?? finalFcf, 'TerminalMetric');
+  return metric * multiple;
+}
+
+/**
+ * Compute a multi-stage Discounted Cash Flow (DCF) valuation with Gordon Growth or Exit Multiple
+ * terminal value, optional mid-year discounting, net-debt bridge, and 2D WACC × growth sensitivity.
+ */
+export function CalculateDcfValuation(input: DcfValuationInput): DcfValuationResult {
+  if (input.FreeCashFlows.length === 0) {
+    throw new FinancialMathError('#VALUE!', 'FreeCashFlows must contain at least one explicit period.');
+  }
+  const wacc = AssertFiniteNumber(input.Wacc, 'Wacc');
+  if (wacc <= -1) {
+    throw new FinancialMathError('#NUM!', 'Wacc must be greater than -1.');
+  }
+
+  const midYear = Boolean(input.MidYearConvention);
+  const netDebt = AssertFiniteNumber(input.NetDebt ?? 0, 'NetDebt');
+  const n = input.FreeCashFlows.length;
+
+  const discountedCashFlows: number[] = [];
+  let pvFcfs = 0;
+  for (let i = 0; i < n; i++) {
+    const fcf = AssertFiniteNumber(input.FreeCashFlows[i], `FreeCashFlows[${i}]`);
+    const exp = midYear ? i + 0.5 : i + 1;
+    const pv = fcf / Math.pow(1 + wacc, exp);
+    discountedCashFlows.push(EnsureFiniteResult(pv, 'DiscountedCashFlow'));
+    pvFcfs += pv;
+  }
+
+  const finalFcf = AssertFiniteNumber(input.FreeCashFlows[n - 1], `FreeCashFlows[${n - 1}]`);
+  const terminalValue = EnsureFiniteResult(computeTerminalValue(input, finalFcf), 'TerminalValue');
+  const pvTerminal = EnsureFiniteResult(terminalValue / Math.pow(1 + wacc, n), 'PresentValueOfTerminalValue');
+  const enterpriseValue = EnsureFiniteResult(pvFcfs + pvTerminal, 'EnterpriseValue');
+  const equityValue = EnsureFiniteResult(enterpriseValue - netDebt, 'EquityValue');
+
+  const result: DcfValuationResult = {
+    DiscountedCashFlows: discountedCashFlows,
+    PresentValueOfExplicitFcfs: EnsureFiniteResult(pvFcfs, 'PresentValueOfExplicitFcfs'),
+    TerminalValue: terminalValue,
+    PresentValueOfTerminalValue: pvTerminal,
+    EnterpriseValue: enterpriseValue,
+    NetDebt: netDebt,
+    EquityValue: equityValue,
+  };
+
+  if (input.ShareCount !== undefined) {
+    const shareCount = AssertFiniteNumber(input.ShareCount, 'ShareCount');
+    if (shareCount <= 0) {
+      throw new FinancialMathError('#DIV/0!', 'ShareCount must be positive.');
+    }
+    result.ImpliedSharePrice = EnsureFiniteResult(equityValue / shareCount, 'ImpliedSharePrice');
+  }
+
+  if (input.SensitivityWaccValues && input.SensitivityGrowthValues && input.TerminalMethod === 'gordon-growth') {
+    const waccValues = [...input.SensitivityWaccValues];
+    const growthValues = [...input.SensitivityGrowthValues];
+    const matrix: Array<Array<number | null>> = [];
+    for (const w of waccValues) {
+      const row: Array<number | null> = [];
+      for (const g of growthValues) {
+        if (!Number.isFinite(w) || !Number.isFinite(g) || w <= g || w <= -1) {
+          row.push(null);
+          continue;
+        }
+        let rowPv = 0;
+        for (let i = 0; i < n; i++) {
+          const exp = midYear ? i + 0.5 : i + 1;
+          rowPv += input.FreeCashFlows[i] / Math.pow(1 + w, exp);
+        }
+        const tv = (finalFcf * (1 + g)) / (w - g);
+        row.push(EnsureFiniteResult(rowPv + tv / Math.pow(1 + w, n), 'SensitivityEV'));
+      }
+      matrix.push(row);
+    }
+    result.SensitivityGrid = {
+      WaccValues: waccValues,
+      GrowthValues: growthValues,
+      EnterpriseValues: matrix,
+    };
+  }
+
+  return result;
+}

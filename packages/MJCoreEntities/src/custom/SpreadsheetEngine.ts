@@ -15,6 +15,7 @@ import {
 import { BaseSingleton, EscapeSQLString, GetGlobalObjectStore, MJGlobal, UUIDsEqual } from '@memberjunction/global';
 import { QueryEngine } from '../engines/QueryEngine';
 import { ArtifactPermissionEngine } from './ArtifactPermissionDelegate';
+import { EvaluateFinancialOrStatsFunction, IsFinancialOrStatsFunction } from './SpreadsheetFinancialStats.js';
 import {
     ArtifactAiFormulaCellRequest,
     ArtifactEvaluateAiFormulaOperation
@@ -11020,10 +11021,70 @@ export class SpreadsheetEngine extends BaseSingleton<SpreadsheetEngine> {
                 );
                 return matrix[0]?.[0] ?? null;
             }
-            default:
+            default: {
+                if (IsFinancialOrStatsFunction(fnName)) {
+                    const finStatResult = EvaluateFinancialOrStatsFunction(fnName, {
+                        ArgCount: args.length,
+                        IsArgProvided: isArgProvided,
+                        EvalScalar: (idx: number) => evalScalar(args[idx]),
+                        ToNumberOrError: (v) => this.toNumberOrError(v),
+                        ToBooleanOrError: (v) => this.toBooleanOrError(v),
+                        ToDateOrError: (v) => {
+                            const serial = this.toExcelDateSerialOrError(v);
+                            return typeof serial === 'string' ? serial : excelSerialToUtcDate(serial);
+                        },
+                        CollectRangeNumbers: (startIdx: number, endIdx: number = args.length, coerceDirectScalars = true) => {
+                            const nums: number[] = [];
+                            for (let i = startIdx; i < Math.min(endIdx, args.length); i++) {
+                                const arg = args[i];
+                                if (arg.kind === 'EmptyArg') {
+                                    if (coerceDirectScalars) nums.push(0);
+                                    continue;
+                                }
+                                if (isDirectRangeOrRef(arg)) {
+                                    for (const v of resolveNonBlankRangeValues(arg, true)) {
+                                        if (v === UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL || this.isErrorValue(v)) return v as string;
+                                        if (typeof v === 'number' && !Number.isNaN(v)) nums.push(v);
+                                    }
+                                } else if (nodeContainsArray(arg)) {
+                                    const matrix = this.evalAstMatrix(arg, workbook, sheet, getCellVal, cellLookup, currentCellAddress);
+                                    for (const row of matrix) {
+                                        for (const v of row) {
+                                            if (v === UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL || this.isErrorValue(v)) return v as string;
+                                            if (typeof v === 'number' && !Number.isNaN(v)) {
+                                                nums.push(v);
+                                            } else if (coerceDirectScalars) {
+                                                const n = this.toNumberOrError(v);
+                                                if (typeof n === 'string') return n;
+                                                nums.push(n);
+                                            }
+                                        }
+                                    }
+                                } else {
+                                    const v = evalScalar(arg);
+                                    if (v === UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL || this.isErrorValue(v)) return v as string;
+                                    if (coerceDirectScalars) {
+                                        const n = this.toNumberOrError(v);
+                                        if (typeof n === 'string') return n;
+                                        nums.push(n);
+                                    } else if (typeof v === 'number' && !Number.isNaN(v)) {
+                                        nums.push(v);
+                                    }
+                                }
+                            }
+                            return nums;
+                        },
+                        ResolveFlatValues: (idx: number) => resolveFlattenedRange(args[idx]),
+                        IsErrorOrSentinel: (v) => v === UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL || this.isErrorValue(v)
+                    });
+                    if (finStatResult !== undefined) {
+                        return finStatResult;
+                    }
+                }
                 // R7-7: Return the unimplemented sentinel for ALL unimplemented Excel functions (not just dynamic-array functions)
                 // so wrappers like IFERROR(LARGE(B1:B5, 2), 0) surface #NAME? honestly and omit <v> on .xlsx export/patch!
                 return UNIMPLEMENTED_DYNAMIC_ARRAY_SENTINEL;
+            }
         }
     }
 

@@ -1,0 +1,196 @@
+import { describe, expect, it } from 'vitest';
+import { SpreadsheetEngine } from '../custom/SpreadsheetEngine';
+
+const GOLDEN_TOL = 1e-8;
+
+function evalFormula(
+  formula: string,
+  cells: Record<string, string | number | boolean | null> = {}
+): string | number | boolean | null {
+  const engine = SpreadsheetEngine.Instance;
+  const wb = engine.CreateEmptyWorkbook('FinStats Test', ['Sheet1'], 30, 10);
+  const sheet = wb.Worksheets[0];
+  for (const [addr, val] of Object.entries(cells)) {
+    engine.SetCell(wb, sheet.SheetID, addr, { Value: val }, false);
+  }
+  engine.SetCell(wb, sheet.SheetID, 'Z1', { Formula: formula }, false);
+  engine.EvaluateWorkbook(wb);
+  return sheet.Cells['Z1']?.ComputedValue ?? null;
+}
+
+describe('SpreadsheetEngine — Financial & Statistical Functions', () => {
+  it('evaluates all 17 Excel financial functions to <= 1e-8 precision', () => {
+    const cfRange = { A1: -70000, A2: 12000, A3: 15000, A4: 18000, A5: 21000, A6: 26000 };
+
+    expect(Math.abs((evalFormula('=NPV(0.1, -10000, 3000, 4200, 6800)') as number) - 1188.4434123352225)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=IRR(A1:A6)', cfRange) as number) - 0.08663094803653162)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+
+    const xCells = {
+      A1: -10000,
+      A2: 2750,
+      A3: 4250,
+      A4: 3250,
+      A5: 2750,
+      B1: '2008-01-01',
+      B2: '2008-03-01',
+      B3: '2008-10-30',
+      B4: '2009-02-15',
+      B5: '2009-04-01',
+    };
+    expect(Math.abs((evalFormula('=XNPV(0.09, A1:A5, B1:B5)', xCells) as number) - 2086.647602031535)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=XIRR(A1:A5, B1:B5)', xCells) as number) - 0.37336253351883136)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+
+    // Date serials via DATE() formula also work seamlessly
+    const engine = SpreadsheetEngine.Instance;
+    const wb = engine.CreateEmptyWorkbook('XirrDates', ['Sheet1'], 10, 5);
+    const sheet = wb.Worksheets[0];
+    [-10000, 2750, 4250, 3250, 2750].forEach((v, i) => engine.SetCell(wb, sheet.SheetID, `A${i + 1}`, { Value: v }, false));
+    ['=DATE(2008,1,1)', '=DATE(2008,3,1)', '=DATE(2008,10,30)', '=DATE(2009,2,15)', '=DATE(2009,4,1)'].forEach((f, i) =>
+      engine.SetCell(wb, sheet.SheetID, `B${i + 1}`, { Formula: f }, false)
+    );
+    engine.SetCell(wb, sheet.SheetID, 'C1', { Formula: '=XIRR(A1:A5, B1:B5)' }, false);
+    engine.EvaluateWorkbook(wb);
+    expect(Math.abs((sheet.Cells['C1']?.ComputedValue as number) - 0.37336253351883136)).toBeLessThanOrEqual(GOLDEN_TOL);
+
+    const mirrCells = { A1: -120000, A2: 39000, A3: 30000, A4: 21000, A5: 37000, A6: 46000 };
+    expect(Math.abs((evalFormula('=MIRR(A1:A6, 0.1, 0.12)', mirrCells) as number) - 0.1260941303659051)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+
+    expect(Math.abs((evalFormula('=PMT(0.08/12, 10, 10000)') as number) - -1037.032089359155)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    const ipmt = evalFormula('=IPMT(0.08/12, 1, 10, 10000)') as number;
+    const ppmt = evalFormula('=PPMT(0.08/12, 1, 10, 10000)') as number;
+    const pmt = evalFormula('=PMT(0.08/12, 10, 10000)') as number;
+    expect(Math.abs(ipmt + ppmt - pmt)).toBeLessThanOrEqual(GOLDEN_TOL);
+
+    expect(Math.abs((evalFormula('=PV(0.08/12, 10, -1037.032089359155)') as number) - 10000)).toBeLessThanOrEqual(1e-6);
+    expect(Math.abs((evalFormula('=FV(0.06/12, 10, -200, -500, 1)') as number) - 2581.403374060134)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=NPER(0.12/12, -100, -1000, 10000, 1)') as number) - 59.67386567429467)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=RATE(48, -200, 8000)*12') as number) - 0.09241767016049825)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+
+    expect(evalFormula('=SLN(30000, 7500, 10)')).toBe(2250);
+    expect(Math.abs((evalFormula('=DB(1000000, 100000, 6, 1, 7)') as number) - 186083.33333333334)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(evalFormula('=DDB(2400, 300, 10, 1)')).toBe(480);
+    expect(Math.abs((evalFormula('=EFFECT(0.0525, 4)') as number) - 0.05354266737075866)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=NOMINAL(0.05354266737075866, 4)') as number) - 0.0525)).toBeLessThanOrEqual(GOLDEN_TOL);
+  });
+
+  it('evaluates all 19 Excel statistical & distribution functions plus legacy aliases', () => {
+    // Include text, boolean, and blank cells to prove range filtering matches AVERAGE/MEDIAN
+    const sampleCells: Record<string, string | number | boolean | null> = {
+      A1: 1345,
+      A2: 1301,
+      A3: 1368,
+      A4: 1322,
+      A5: 1310,
+      A6: 1370,
+      A7: 1318,
+      A8: 1350,
+      A9: 1303,
+      A10: 1299,
+      A11: 'ignored text',
+      A12: true,
+      A13: null,
+    };
+
+    expect(Math.abs((evalFormula('=STDEV.S(A1:A13)', sampleCells) as number) - 27.463915719843496)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=STDEV(A1:A13)', sampleCells) as number) - 27.463915719843496)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=STDEV.P(A1:A13)', sampleCells) as number) - 26.054558142482477)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=STDEVP(A1:A13)', sampleCells) as number) - 26.054558142482477)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=VAR.S(A1:A13)', sampleCells) as number) - 754.2666666666667)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=VAR(A1:A13)', sampleCells) as number) - 754.2666666666667)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=VAR.P(A1:A13)', sampleCells) as number) - 678.84)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=VARP(A1:A13)', sampleCells) as number) - 678.84)).toBeLessThanOrEqual(GOLDEN_TOL);
+
+    const pCells = { A1: 1, A2: 2, A3: 3, A4: 4, A5: 5, A6: 6, A7: 7, A8: 8, A9: 9 };
+    expect(evalFormula('=PERCENTILE.INC(A1:A4, 0.3)', pCells)).toBeCloseTo(1.9, 10);
+    expect(evalFormula('=PERCENTILE(A1:A4, 0.3)', pCells)).toBeCloseTo(1.9, 10);
+    expect(evalFormula('=PERCENTILE.EXC(A1:A9, 0.25)', pCells)).toBeCloseTo(2.5, 10);
+    expect(evalFormula('=QUARTILE.INC(A1:A9, 1)', pCells)).toBeCloseTo(3, 10);
+    expect(evalFormula('=QUARTILE(A1:A9, 1)', pCells)).toBeCloseTo(3, 10);
+
+    const regCells = { A1: 3, A2: 2, A3: 4, A4: 5, A5: 6, B1: 9, B2: 7, B3: 12, B4: 15, B5: 17 };
+    expect(Math.abs((evalFormula('=CORREL(A1:A5, B1:B5)', regCells) as number) - 0.9970544855015815)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=COVARIANCE.P(A1:A5, B1:B5)', regCells) as number) - 5.2)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=SLOPE(B1:B5, A1:A5)', regCells) as number) - 2.6)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=INTERCEPT(B1:B5, A1:A5)', regCells) as number) - 1.6)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=FORECAST.LINEAR(10, B1:B5, A1:A5)', regCells) as number) - 27.6)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=FORECAST(10, B1:B5, A1:A5)', regCells) as number) - 27.6)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+
+    expect(Math.abs((evalFormula('=NORM.DIST(42, 40, 1.5, TRUE)') as number) - 0.9087887802741321)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=NORMDIST(42, 40, 1.5, FALSE)') as number) - 0.10934004978399577)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=NORM.INV(0.9087887802741321, 40, 1.5)') as number) - 42)).toBeLessThanOrEqual(1e-8);
+    expect(Math.abs((evalFormula('=NORMINV(0.9087887802741321, 40, 1.5)') as number) - 42)).toBeLessThanOrEqual(1e-8);
+    expect(Math.abs((evalFormula('=NORM.S.DIST(1.959963984540054, TRUE)') as number) - 0.975)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=NORMSDIST(1.959963984540054)') as number) - 0.975)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=NORM.S.INV(0.975)') as number) - 1.959963984540054)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=NORMSINV(0.975)') as number) - 1.959963984540054)).toBeLessThanOrEqual(GOLDEN_TOL);
+    expect(Math.abs((evalFormula('=LOGNORM.DIST(4, 3.5, 1.2, TRUE)') as number) - 0.039083555706800495)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=LOGNORMDIST(4, 3.5, 1.2)') as number) - 0.039083555706800495)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+    expect(Math.abs((evalFormula('=LOGNORM.INV(0.039083555706800495, 3.5, 1.2)') as number) - 4)).toBeLessThanOrEqual(
+      1e-7
+    );
+    expect(Math.abs((evalFormula('=CONFIDENCE.NORM(0.05, 2.5, 50)') as number) - 0.6929519121748387)).toBeLessThanOrEqual(
+      GOLDEN_TOL
+    );
+  });
+
+  it('propagates Excel error codes cleanly and never leaks NaN or exceptions', () => {
+    expect(evalFormula('=IRR(A1:A3)', { A1: 100, A2: 200, A3: 300 })).toBe('#NUM!');
+    expect(evalFormula('=NPV(-1, 100, 200)')).toBe('#DIV/0!');
+    expect(evalFormula('=NORM.S.INV(0)')).toBe('#NUM!');
+    expect(evalFormula('=NORM.S.INV(1)')).toBe('#NUM!');
+    expect(evalFormula('=STDEV.S(10)')).toBe('#DIV/0!');
+    expect(evalFormula('=CORREL(A1:A3, B1:B2)', { A1: 1, A2: 2, A3: 3, B1: 1, B2: 2 })).toBe('#N/A');
+    expect(evalFormula('=IFERROR(IRR(A1:A3), -999)', { A1: 100, A2: 200, A3: 300 })).toBe(-999);
+    expect(evalFormula('=STDEV.S(A1:A2)', { A1: 1, A2: '#DIV/0!' })).toBe('#DIV/0!');
+  });
+});

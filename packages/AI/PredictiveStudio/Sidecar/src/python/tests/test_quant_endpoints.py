@@ -1,0 +1,217 @@
+"""Tests for ``POST /quant/optimize`` and ``POST /quant/sobol``."""
+
+from __future__ import annotations
+
+import numpy as np
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+client = TestClient(app)
+
+
+class TestQuantOptimize:
+    def test_continuous_lp_maximize_and_slacks(self) -> None:
+        res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [3.0, 5.0],
+                "variable_names": ["alpha", "beta"],
+                "bounds": [[0, None], [0, None]],
+                "A_ub": [[1.0, 0.0], [0.0, 2.0], [3.0, 2.0]],
+                "b_ub": [4.0, 12.0, 18.0],
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["status"] == "optimal"
+        assert body["feasible"] is True
+        assert abs(body["objective_value"] - 36.0) < 1e-8
+        assert abs(body["solution_by_name"]["alpha"] - 2.0) < 1e-8
+        assert abs(body["solution_by_name"]["beta"] - 6.0) < 1e-8
+        assert abs(body["constraint_slacks"]["ub_slacks"][0] - 2.0) < 1e-8
+        assert abs(body["constraint_slacks"]["ub_slacks"][1] - 0.0) < 1e-8
+        assert abs(body["constraint_slacks"]["ub_slacks"][2] - 0.0) < 1e-8
+
+    def test_milp_binary_knapsack_budget_allocation(self) -> None:
+        # Select highest-NPV projects within budget 10
+        res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [40.0, 30.0, 50.0, 10.0],
+                "variable_names": ["p1", "p2", "p3", "p4"],
+                "integrality": ["binary", "binary", "binary", "binary"],
+                "A_ub": [[4.0, 3.0, 6.0, 2.0]],
+                "b_ub": [10.0],
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["status"] == "optimal"
+        assert body["feasible"] is True
+        assert body["objective_value"] == 90.0
+        assert body["solution"] == [1.0, 0.0, 1.0, 0.0]
+
+    def test_infeasible_problem_reports_infeasible(self) -> None:
+        res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "minimize",
+                "objective": [1.0, 1.0],
+                "bounds": [[0, 1], [0, 1]],
+                "A_eq": [[1.0, 1.0]],
+                "b_eq": [5.0],
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["status"] == "infeasible"
+        assert body["feasible"] is False
+        assert body["solution"] is None
+
+    def test_equality_constraint_and_integer_integrality(self) -> None:
+        res = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "minimize",
+                "objective": [2.0, 3.0],
+                "integrality": ["integer", "integer"],
+                "bounds": [[0, 10], [0, 10]],
+                "A_eq": [[1.0, 1.0]],
+                "b_eq": [5.0],
+            },
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["status"] == "optimal"
+        assert body["objective_value"] == 10.0
+        assert body["solution"] == [5.0, 0.0]
+        assert abs(body["constraint_slacks"]["eq_residuals"][0]) < 1e-8
+
+    def test_rejects_malformed_dimensions_and_non_finite_with_400(self) -> None:
+        bad_cols = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [1.0, 2.0],
+                "A_ub": [[1.0, 2.0, 3.0]],
+                "b_ub": [5.0],
+            },
+        )
+        assert bad_cols.status_code == 400
+
+        bad_bounds = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [1.0, 2.0],
+                "bounds": [[5.0, 1.0], [0.0, 2.0]],
+            },
+        )
+        assert bad_bounds.status_code == 400
+
+        bad_pair = client.post(
+            "/quant/optimize",
+            json={
+                "sense": "maximize",
+                "objective": [1.0, 2.0],
+                "A_ub": [[1.0, 1.0]],
+            },
+        )
+        assert bad_pair.status_code == 400
+
+
+class TestQuantSobol:
+    def test_sobol_is_deterministic_for_seed_and_reports_discrepancy(self) -> None:
+        payload = {"dimension": 4, "num_samples": 128, "scramble": True, "seed": 2026}
+        r1 = client.post("/quant/sobol", json=payload)
+        r2 = client.post("/quant/sobol", json=payload)
+        assert r1.status_code == 200, r1.text
+        b1 = r1.json()
+        b2 = r2.json()
+        assert b1["samples"] == b2["samples"]
+        assert b1["dimension"] == 4
+        assert b1["num_samples"] == 128
+        assert b1["is_power_of_two"] is True
+        assert b1["warning"] is None
+        assert b1["discrepancy"] is not None and b1["discrepancy"] > 0.0
+
+    def test_non_power_of_two_sets_flag_and_warning(self) -> None:
+        res = client.post(
+            "/quant/sobol",
+            json={"dimension": 2, "num_samples": 100, "scramble": True, "seed": 7},
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["is_power_of_two"] is False
+        assert body["warning"] is not None
+        assert len(body["samples"]) == 100
+
+    def test_correlated_normal_and_mixed_marginals_match_targets(self) -> None:
+        target_corr = 0.75
+        res = client.post(
+            "/quant/sobol",
+            json={
+                "dimension": 4,
+                "num_samples": 1024,
+                "scramble": True,
+                "seed": 1234,
+                "correlation_matrix": [
+                    [1.0, target_corr, 0.0, 0.0],
+                    [target_corr, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [0.0, 0.0, 0.0, 1.0],
+                ],
+                "marginals": [
+                    {"kind": "normal", "mean": 100.0, "std": 15.0},
+                    {"kind": "normal", "mean": 50.0, "std": 10.0},
+                    {"kind": "uniform", "low": 10.0, "high": 20.0},
+                    {"kind": "triangular", "low": 0.0, "mode": 5.0, "high": 10.0},
+                ],
+            },
+        )
+        assert res.status_code == 200, res.text
+        arr = np.asarray(res.json()["samples"], dtype=np.float64)
+        assert arr.shape == (1024, 4)
+
+        emp_corr = float(np.corrcoef(arr[:, 0], arr[:, 1])[0, 1])
+        assert abs(emp_corr - target_corr) < 0.05
+        assert abs(float(np.mean(arr[:, 0])) - 100.0) < 1.0
+        assert abs(float(np.std(arr[:, 0])) - 15.0) < 1.0
+        assert abs(float(np.mean(arr[:, 2])) - 15.0) < 0.2
+        assert np.all((arr[:, 2] >= 10.0) & (arr[:, 2] <= 20.0))
+        assert abs(float(np.mean(arr[:, 3])) - 5.0) < 0.2
+        assert np.all((arr[:, 3] >= 0.0) & (arr[:, 3] <= 10.0))
+
+    def test_large_sample_skips_discrepancy(self) -> None:
+        res = client.post(
+            "/quant/sobol",
+            json={"dimension": 2, "num_samples": 8192, "scramble": True, "seed": 99},
+        )
+        assert res.status_code == 200, res.text
+        body = res.json()
+        assert body["discrepancy"] is None
+        assert len(body["samples"]) == 8192
+
+    def test_rejects_non_psd_matrix_and_mismatched_marginals_with_400(self) -> None:
+        non_psd = client.post(
+            "/quant/sobol",
+            json={
+                "dimension": 2,
+                "num_samples": 16,
+                "correlation_matrix": [[1.0, 1.5], [1.5, 1.0]],
+            },
+        )
+        assert non_psd.status_code == 400
+
+        bad_marginals = client.post(
+            "/quant/sobol",
+            json={
+                "dimension": 2,
+                "num_samples": 16,
+                "marginals": [{"kind": "normal", "mean": 0.0, "std": 1.0}],
+            },
+        )
+        assert bad_marginals.status_code == 400

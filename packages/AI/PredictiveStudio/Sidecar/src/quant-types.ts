@@ -1,0 +1,96 @@
+/**
+ * Request/response contracts for the Predictive Studio Python sidecar's
+ * `/quant/optimize` and `/quant/sobol` endpoints (backed by SciPy HiGHS & QMC).
+ *
+ * Wire field names match the FastAPI Pydantic models (`snake_case`).
+ */
+
+/** Optimization direction for linear / mixed-integer linear programs. */
+export type QuantOptimizeSense = 'maximize' | 'minimize';
+
+/** Variable integrality flag for `/quant/optimize`. */
+export type QuantIntegralityKind = 'continuous' | 'integer' | 'binary';
+
+/** Terminal status reported by SciPy HiGHS via `/quant/optimize`. */
+export type QuantOptimizeStatus =
+  | 'optimal'
+  | 'infeasible'
+  | 'unbounded'
+  | 'iteration_limit'
+  | 'error';
+
+/** Request payload for `POST /quant/optimize`. */
+export interface QuantOptimizeRequest {
+  sense?: QuantOptimizeSense; // case-violation-ok-legacy-back-compat: sidecar wire name
+  objective: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  variable_names?: string[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  bounds?: Array<[number | null, number | null]>; // case-violation-ok-legacy-back-compat: sidecar wire name
+  integrality?: QuantIntegralityKind[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  A_ub?: number[][]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  b_ub?: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  A_eq?: number[][]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  b_eq?: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** Constraint slacks and residuals evaluated at the returned optimum. */
+export interface QuantConstraintSlacks {
+  ub_slacks: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  eq_residuals: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** Response payload from `POST /quant/optimize`. */
+export interface QuantOptimizeResponse {
+  status: QuantOptimizeStatus; // case-violation-ok-legacy-back-compat: sidecar wire name
+  feasible: boolean; // case-violation-ok-legacy-back-compat: sidecar wire name
+  objective_value: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  solution: number[] | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  solution_by_name: Record<string, number> | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  constraint_slacks: QuantConstraintSlacks | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  message: string; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** Per-dimension marginal transform specification for `/quant/sobol`. */
+export type QuantSobolMarginal =
+  | {
+      kind: 'uniform'; // case-violation-ok-legacy-back-compat: sidecar wire name
+      low?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+      high?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+    }
+  | {
+      kind: 'normal'; // case-violation-ok-legacy-back-compat: sidecar wire name
+      mean?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+      std?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+    }
+  | {
+      kind: 'lognormal'; // case-violation-ok-legacy-back-compat: sidecar wire name
+      mu?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+      sigma?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+    }
+  | {
+      kind: 'triangular'; // case-violation-ok-legacy-back-compat: sidecar wire name
+      low: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+      mode: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+      high: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+    };
+
+/** Request payload for `POST /quant/sobol`. */
+export interface QuantSobolRequest {
+  dimension: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  num_samples: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  scramble?: boolean; // case-violation-ok-legacy-back-compat: sidecar wire name
+  seed?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  correlation_matrix?: number[][]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  marginals?: QuantSobolMarginal[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** Response payload from `POST /quant/sobol`. */
+export interface QuantSobolResponse {
+  samples: number[][]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  dimension: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  num_samples: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  discrepancy: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  scrambled: boolean; // case-violation-ok-legacy-back-compat: sidecar wire name
+  seed: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  is_power_of_two: boolean; // case-violation-ok-legacy-back-compat: sidecar wire name
+  warning: string | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+}

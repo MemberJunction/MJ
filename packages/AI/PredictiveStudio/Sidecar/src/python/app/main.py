@@ -30,6 +30,8 @@ from .array_types import FArr, IntArr
 from .artifacts_v2 import PredictorEnvelope
 from .failures import RequestRefused
 from .profile import ProfileRefused, ProfileRequest, run_profile
+from .quant_optimize import OptimizeRequest, OptimizeResponse, optimize_portfolio
+from .quant_qmc import SobolRequest, SobolResponse, sample_sobol_qmc
 from .run import run_trainer
 from .trainer import DriverBaseline, TrainedPredictor, single_coef_row, top_signed_drivers
 from .trainer_schemas import TrainerRequest
@@ -107,6 +109,28 @@ def monitor_calibrate(req: monitor.CalibrateRequest) -> monitor.CalibrateRespons
     """q(L) for a design: the largest level whose any-alarm rate over L looks on seeded no-drift replays is at most
     the target, found by bisection. A request outside the contract is a 422."""
     return monitor.calibrate_q(req)
+
+
+# ---------------------------------------------------------------------------
+# /quant (SciPy LP/MILP optimization & Sobol QMC — 0 MB added deps)
+# ---------------------------------------------------------------------------
+
+@app.post("/quant/optimize", response_model=OptimizeResponse)
+def quant_optimize(req: OptimizeRequest) -> OptimizeResponse:
+    """Constrained linear or mixed-integer linear optimization via SciPy HiGHS."""
+    try:
+        return optimize_portfolio(req)
+    except RequestRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/quant/sobol", response_model=SobolResponse)
+def quant_sobol(req: SobolRequest) -> SobolResponse:
+    """High-dimensional Sobol quasi-Monte Carlo sampling via SciPy QMC."""
+    try:
+        return sample_sobol_qmc(req)
+    except RequestRefused as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _positive_scores(estimator: Any, X: FArr) -> FArr:

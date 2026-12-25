@@ -20,6 +20,13 @@ import {
   type TrainerResult,
 } from '@memberjunction/predictive-studio-core';
 
+import type {
+  QuantOptimizeRequest,
+  QuantOptimizeResponse,
+  QuantSobolRequest,
+  QuantSobolResponse,
+} from './quant-types.js';
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
@@ -551,6 +558,26 @@ export class MLSidecar {
     const parsed = ProfileContract.ParseProfileResponse(answer);
     if (parsed.Ok === false) throw new ProfileResponseMalformedError(parsed.Errors);
     return parsed.Value;
+  }
+
+  /**
+   * Solve a constrained linear or mixed-integer linear optimization problem by POSTing to `/quant/optimize`
+   * (backed by SciPy HiGHS).
+   * @throws {SidecarError} when the sidecar refuses malformed input (400) or fails (5xx)
+   */
+  async OptimizePortfolio(req: QuantOptimizeRequest, signal?: AbortSignal): Promise<QuantOptimizeResponse> {
+    this.assertRunning();
+    return this.httpPost<QuantOptimizeRequest, QuantOptimizeResponse>('/quant/optimize', req, undefined, signal);
+  }
+
+  /**
+   * Sample a high-dimensional Sobol quasi-Monte Carlo sequence by POSTing to `/quant/sobol`
+   * (backed by `scipy.stats.qmc.Sobol`), with optional Cholesky correlation and marginals.
+   * @throws {SidecarError} when the sidecar refuses malformed input (400) or fails (5xx)
+   */
+  async SampleSobolQmc(req: QuantSobolRequest, signal?: AbortSignal): Promise<QuantSobolResponse> {
+    this.assertRunning();
+    return this.httpPost<QuantSobolRequest, QuantSobolResponse>('/quant/sobol', req, undefined, signal);
   }
 
   /**
