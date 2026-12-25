@@ -1959,4 +1959,159 @@ describe('CS2: Desktop Option C Hardening, D1 Default-OFF Gate, Zero-Leak Brandi
         );
         expect(presetsSrc).not.toContain('Every entry targets a real MemberJunction Explorer route');
     });
+
+    it('resolves branded package.json homepage via docsUrl -> associatedDomains -> explorerUrl and fails fast instead of falling back to memberjunction.org (Cycle 3 F-1)', async () => {
+        const prepareUrl = pathToFileURL(join(pkgRoot, 'scripts', 'prepare-package.mjs')).href;
+        const prepareMod = (await import(prepareUrl)) as {
+            PrepareDesktopPackageStage: (opts: {
+                pkgRoot?: string;
+                stageDir?: string;
+                brandConfigPath?: string;
+                env?: Record<string, string | undefined>;
+            }) => { stageDir: string; runtimePackageJson: Record<string, unknown> };
+            ResolveDesktopPackageHomepage: (opts: {
+                loadedBrand: { payload: Record<string, unknown> } | null;
+                safeBrandRuntime: Record<string, unknown>;
+                env?: Record<string, string | undefined>;
+                sourcePkg?: Record<string, unknown>;
+            }) => string;
+        };
+
+        const tempRoot = mkdtempSync(join(tmpdir(), 'mj-desktop-cs2-homepage-f1-'));
+        tempDirs.push(tempRoot);
+
+        // 1. Brand with no homepageUrl/supportUrl falls back to links.docsUrl
+        const docsOnlyPath = join(tempRoot, 'brand-docs-only.json');
+        writeFileSync(
+            docsOnlyPath,
+            JSON.stringify({
+                schemaVersion: '1.0',
+                slug: 'more-cheese-docs',
+                displayName: 'More Cheese',
+                api: {
+                    defaultServerUrl: 'https://api.morecheese.example/graphql',
+                    allowServerSwitching: false,
+                    authDiscoveryMode: 'catalog',
+                },
+                identity: {
+                    urlScheme: 'morecheese',
+                    associatedDomains: ['app.morecheese.example'],
+                },
+                links: {
+                    docsUrl: 'https://docs.morecheese.example',
+                },
+            }),
+            'utf8'
+        );
+        const docsOnlyStage = prepareMod.PrepareDesktopPackageStage({
+            pkgRoot,
+            stageDir: join(tempRoot, '.stage-docs-only'),
+            brandConfigPath: docsOnlyPath,
+            env: {},
+        });
+        expect(docsOnlyStage.runtimePackageJson['homepage']).toBe('https://docs.morecheese.example');
+        expect(String(docsOnlyStage.runtimePackageJson['homepage'])).not.toMatch(/memberjunction/i);
+
+        // 2. Brand with NO links falls back to https://<first associatedDomain> (including applinks: normalization)
+        const noLinksWithDomainPath = join(tempRoot, 'brand-no-links-domain.json');
+        writeFileSync(
+            noLinksWithDomainPath,
+            JSON.stringify({
+                schemaVersion: '1.0',
+                slug: 'more-cheese-domain',
+                displayName: 'More Cheese',
+                api: {
+                    defaultServerUrl: 'https://api.morecheese.example/graphql',
+                    allowServerSwitching: false,
+                    authDiscoveryMode: 'catalog',
+                },
+                identity: {
+                    urlScheme: 'morecheese',
+                    associatedDomains: ['applinks:portal.morecheese.example'],
+                },
+            }),
+            'utf8'
+        );
+        const noLinksDomainStage = prepareMod.PrepareDesktopPackageStage({
+            pkgRoot,
+            stageDir: join(tempRoot, '.stage-no-links-domain'),
+            brandConfigPath: noLinksWithDomainPath,
+            env: {},
+        });
+        expect(noLinksDomainStage.runtimePackageJson['homepage']).toBe('https://portal.morecheese.example');
+        const stagedPkgDisk = JSON.parse(
+            readFileSync(join(noLinksDomainStage.stageDir, 'package.json'), 'utf8')
+        ) as { homepage?: string };
+        expect(stagedPkgDisk.homepage).toBe('https://portal.morecheese.example');
+
+        // 3. Brand with NO links and NO associatedDomains falls back to non-loopback https api.explorerUrl origin
+        const explorerOnlyPath = join(tempRoot, 'brand-explorer-only.json');
+        writeFileSync(
+            explorerOnlyPath,
+            JSON.stringify({
+                schemaVersion: '1.0',
+                slug: 'more-cheese-explorer',
+                displayName: 'More Cheese',
+                api: {
+                    defaultServerUrl: 'https://api.morecheese.example/graphql',
+                    allowServerSwitching: false,
+                    authDiscoveryMode: 'catalog',
+                    explorerUrl: 'https://explorer.morecheese.example/workspace',
+                },
+                identity: {
+                    urlScheme: 'morecheese',
+                    associatedDomains: [],
+                },
+            }),
+            'utf8'
+        );
+        const explorerOnlyStage = prepareMod.PrepareDesktopPackageStage({
+            pkgRoot,
+            stageDir: join(tempRoot, '.stage-explorer-only'),
+            brandConfigPath: explorerOnlyPath,
+            env: {},
+        });
+        expect(explorerOnlyStage.runtimePackageJson['homepage']).toBe('https://explorer.morecheese.example');
+
+        // 4. Brand with NO links, NO associatedDomains, and NO https explorerUrl fails fast at staging time
+        //    instead of dropping `homepage` and letting electron-builder inherit devMetadata.homepage (memberjunction.org)
+        const bareBrandFixture = createMoreCheeseBrandFixture({ IncludeLinks: false });
+        expect(() =>
+            prepareMod.PrepareDesktopPackageStage({
+                pkgRoot,
+                stageDir: join(tempRoot, '.stage-bare-fail'),
+                brandConfigPath: bareBrandFixture.StampedPath,
+                env: {},
+            })
+        ).toThrow(/without a resolvable homepage URL/i);
+
+        // 5. Explicit MJ_DESKTOP_HOMEPAGE env override satisfies a brand with no links/domains cleanly
+        const envOverrideStage = prepareMod.PrepareDesktopPackageStage({
+            pkgRoot,
+            stageDir: join(tempRoot, '.stage-env-override'),
+            brandConfigPath: bareBrandFixture.StampedPath,
+            env: { MJ_DESKTOP_HOMEPAGE: 'https://custom.morecheese.example' },
+        });
+        expect(envOverrideStage.runtimePackageJson['homepage']).toBe('https://custom.morecheese.example');
+
+        // 6. Invalid MJ_DESKTOP_HOMEPAGE is rejected loudly
+        expect(() =>
+            prepareMod.ResolveDesktopPackageHomepage({
+                loadedBrand: { payload: { slug: 'more-cheese-icf' } },
+                safeBrandRuntime: { slug: 'more-cheese-icf' },
+                env: { MJ_DESKTOP_HOMEPAGE: 'javascript:alert(1)' },
+                sourcePkg: { homepage: 'https://memberjunction.org' },
+            })
+        ).toThrow(/Invalid MJ_DESKTOP_HOMEPAGE/i);
+
+        // 7. Unbranded default build retains MemberJunction homepage
+        expect(
+            prepareMod.ResolveDesktopPackageHomepage({
+                loadedBrand: null,
+                safeBrandRuntime: { slug: 'memberjunction' },
+                env: {},
+                sourcePkg: { homepage: 'https://memberjunction.org' },
+            })
+        ).toBe('https://memberjunction.org');
+    });
 });
