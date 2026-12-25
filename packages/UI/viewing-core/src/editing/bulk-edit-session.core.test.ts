@@ -66,7 +66,9 @@ function makeEntity(opts: { deniedRead?: string[]; deniedUpdate?: string[] } = {
     CanUpdate: true,
     CanDelete: false,
   });
-  entity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set((opts.deniedRead ?? []).map((f) => f.toLowerCase())));
+  const deniedRead = new Set((opts.deniedRead ?? []).map((f) => f.toLowerCase()));
+  entity.GetDeniedReadFields = vi.fn().mockReturnValue(deniedRead);
+  entity.GetEffectiveDeniedReadFields = vi.fn().mockReturnValue(deniedRead);
   entity.GetDeniedUpdateFields = vi.fn().mockReturnValue(new Set((opts.deniedUpdate ?? []).map((f) => f.toLowerCase())));
   return entity;
 }
@@ -589,7 +591,9 @@ describe('BulkEditAuthPolicy & BulkEditSessionCore (L2 pure TS)', () => {
     const peopleEntity = new EntityInfo({ ID: 'ent-people', Name: 'People', AllowUpdateAPI: true });
     Object.defineProperty(peopleEntity, 'Fields', { value: fields, configurable: true });
     peopleEntity.GetUserPermisions = vi.fn().mockReturnValue({ CanCreate: true, CanRead: true, CanUpdate: true, CanDelete: false });
-    peopleEntity.GetDeniedReadFields = vi.fn().mockReturnValue(new Set<string>());
+    const emptyDenied = new Set<string>();
+    peopleEntity.GetDeniedReadFields = vi.fn().mockReturnValue(emptyDenied);
+    peopleEntity.GetEffectiveDeniedReadFields = vi.fn().mockReturnValue(emptyDenied);
     peopleEntity.GetDeniedUpdateFields = vi.fn().mockReturnValue(new Set<string>());
 
     const routeOp = vi.fn().mockResolvedValue({

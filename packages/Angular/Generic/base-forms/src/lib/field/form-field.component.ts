@@ -1657,7 +1657,20 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     // If the FK value itself is null/empty, there's nothing to display
     // (the joined name field may still hold a stale cached value from the view)
     const fkValue = this.Value;
-    if (fkValue == null || fkValue === '') return null;
+    if (fkValue == null || fkValue === '') {
+      this.resetFKNameState();
+      return null;
+    }
+
+    const currentEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
+    const valueChanged = !this.sameFKValue(this._resolvedFKValue, fkValue) ||
+      (this.IsPolymorphicFK && !this.sameFKValue(this._resolvedFKEntityRef, currentEntityRef));
+
+    if (valueChanged) {
+      this.resetFKNameState();
+      this._resolvedFKValue = fkValue;
+      this._resolvedFKEntityRef = currentEntityRef;
+    }
 
     // Fast path: name field is joined into our record's view.
     //
@@ -1668,28 +1681,21 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     // right: that path reads the related record, which has its own permissions.
     const nameFieldMap = this.FieldInfo?.RelatedEntityNameFieldMap;
     if (nameFieldMap && this.Record.EntityInfo?.IsFieldReadableByUser(nameFieldMap, this.ProviderToUse?.CurrentUser)) {
+      let joinedName: unknown = null;
       if (this.ActiveVersionPreview) {
         const snap = this.ActiveVersionPreview.SnapshotValues ?? this.ActiveVersionPreview.Snapshot;
         if (snap && Object.prototype.hasOwnProperty.call(snap, nameFieldMap)) {
-          const snapVal = snap[nameFieldMap];
-          if (snapVal != null && snapVal !== '') return String(snapVal);
+          joinedName = snap[nameFieldMap];
         } else if (!this.HasTimeTravelDiff) {
-          const val = this.Record.Get(nameFieldMap);
-          if (val != null && val !== '') return String(val);
+          joinedName = this.Record.Get(nameFieldMap);
         }
       } else {
-        const val = this.Record.Get(nameFieldMap);
-        if (val != null && val !== '') return String(val);
+        joinedName = this.Record.Get(nameFieldMap);
       }
-    }
-
-    const currentEntityRef = this.IsPolymorphicFK ? this.polymorphicEntityRefValue : null;
-    const valueChanged = !this.sameFKValue(this._resolvedFKValue, fkValue) ||
-      (this.IsPolymorphicFK && !this.sameFKValue(this._resolvedFKEntityRef, currentEntityRef));
-
-    if (valueChanged) {
-      this._resolvedFKName = undefined;
-      this._fkNameLoading = false;
+      if (joinedName != null && joinedName !== '') {
+        this._fkNameFailed = false;
+        return String(joinedName);
+      }
     }
 
     // Async fallback: resolved via GetEntityRecordName
@@ -1749,6 +1755,15 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
 
   /** Monotonic request sequence so out-of-order FK name completions never overwrite newer values */
   private _fkResolveSeq = 0;
+
+  private resetFKNameState(): void {
+    this._fkResolveSeq++;
+    this._resolvedFKName = undefined;
+    this._fkNameFailed = false;
+    this._fkNameLoading = false;
+    this._resolvedFKValue = undefined;
+    this._resolvedFKEntityRef = undefined;
+  }
 
   private sameFKValue(a: unknown, b: unknown): boolean {
     if (a === b) return true;
@@ -1832,10 +1847,7 @@ export class MjFormFieldComponent extends BaseAngularComponent implements OnChan
     this._fkStrategyIsRegistered = false;
     this._fkPrefKey = null;
     this._fkColWidths = {};
-    this._resolvedFKName = undefined;
-    this._resolvedFKValue = undefined;
-    this._resolvedFKEntityRef = undefined;
-    this._fkNameLoading = false;
+    this.resetFKNameState();
     this.FKSuggestions = [];
     this._fkSuggestionsNatural = [];
     this.FKGroups = [];

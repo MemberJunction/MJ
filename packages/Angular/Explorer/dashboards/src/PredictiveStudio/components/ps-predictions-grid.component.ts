@@ -1542,10 +1542,10 @@ export class PSPredictionsGridComponent extends BaseAngularComponent implements 
 
       this.SubjectEntityName = targetRelatedEntityName;
       this.SubjectRecordId = subjectId;
-      this.SubjectRecordName = await this.loadSubjectRecordName(provider, relatedEntity, targetRelatedEntityName, subjectId);
-      if (this.DetailOpen && this.SelectedRow?.recordId === recordId) {
-        this.cdr.markForCheck();
-      }
+      const subjectName = await this.loadSubjectRecordName(provider, relatedEntity, targetRelatedEntityName, subjectId);
+      if (!this.DetailOpen || this.SelectedRow?.recordId !== recordId) return;
+      this.SubjectRecordName = subjectName;
+      this.cdr.markForCheck();
     } catch (err) {
       LogError(`PSPredictionsGridComponent.resolveSubjectRecord failed: ${err instanceof Error ? err.message : String(err)}`);
     }

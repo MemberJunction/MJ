@@ -279,4 +279,82 @@ describe('mj-form-field linked record name lookup failure', () => {
 
     expect(query(f, '.mj-fk-name-error')).toBeNull();
   });
+
+  function dealWithJoinedName(contactID: string, contactName: string | null): BaseEntity {
+    const entity = new EntityInfo({
+      ID: 'E1000001-0000-0000-0000-000000000001',
+      Name: 'Test Deals',
+      Status: 'Active',
+      BaseTable: 'TestDeal',
+      BaseView: 'vwTestDeals',
+      Fields: [
+        { ID: 'D1', Name: 'ID', Type: 'uniqueidentifier', AllowsNull: false, IsPrimaryKey: true, AllowUpdateAPI: false },
+        {
+          ID: 'D2',
+          Name: 'ContactID',
+          DisplayName: 'Primary Contact',
+          Type: 'uniqueidentifier',
+          AllowsNull: true,
+          AllowUpdateAPI: true,
+          RelatedEntity: 'Test Contacts',
+          RelatedEntityFieldName: 'ID',
+          RelatedEntityNameFieldMap: 'Contact',
+        },
+        { ID: 'D3', Name: 'Contact', Type: 'nvarchar', Length: 200, AllowsNull: true, IsVirtual: true },
+      ],
+    });
+    const record = new TestDealEntity(entity);
+    record.SetMany({ ID: DEAL_ID, ContactID: contactID, Contact: contactName }, true, true);
+    return record;
+  }
+
+  it('clears the failed state and Retry button when switching to a record that already has a joined name', async () => {
+    const lookup = vi.fn<() => Promise<string>>().mockRejectedValueOnce(new Error('offline'));
+    const f = renderField(nameProvider(lookup), { Record: dealWithJoinedName('c-fail', null), EditMode: false });
+    await afterLookup(f);
+
+    expect(query(f, '.mj-fk-name-error')).not.toBeNull();
+
+    f.componentRef.setInput('Record', dealWithJoinedName('c-ok', 'Joined Contact'));
+    f.detectChanges();
+
+    expect(f.componentInstance.FKDisplayName).toBe('Joined Contact');
+    expect(f.componentInstance.FKNameLookupFailed).toBe(false);
+    expect(query(f, '.mj-fk-name-error')).toBeNull();
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  it('clears the failed state and Retry button when the FK value is cleared', async () => {
+    const lookup = vi.fn<() => Promise<string>>().mockRejectedValueOnce(new Error('offline'));
+    const f = renderField(nameProvider(lookup), { Record: dealLinkedTo('c-fail'), EditMode: false });
+    await afterLookup(f);
+
+    expect(query(f, '.mj-fk-name-error')).not.toBeNull();
+
+    f.componentRef.setInput('Record', dealLinkedTo(''));
+    f.detectChanges();
+
+    expect(f.componentInstance.FKNameLookupFailed).toBe(false);
+    expect(query(f, '.mj-fk-name-error')).toBeNull();
+  });
+
+  it('ignores a late failure from a prior FK value after switching to a record with a joined name', async () => {
+    let rejectFirst!: (err: Error) => void;
+    const firstPromise = new Promise<string>((_resolve, reject) => {
+      rejectFirst = reject;
+    });
+    const lookup = vi.fn<() => Promise<string>>().mockReturnValueOnce(firstPromise);
+    const f = renderField(nameProvider(lookup), { Record: dealWithJoinedName('c-slow', null), EditMode: false });
+    f.detectChanges();
+
+    f.componentRef.setInput('Record', dealWithJoinedName('c-fast', 'Fast Contact'));
+    f.detectChanges();
+
+    rejectFirst(new Error('late timeout'));
+    await afterLookup(f);
+
+    expect(f.componentInstance.FKDisplayName).toBe('Fast Contact');
+    expect(f.componentInstance.FKNameLookupFailed).toBe(false);
+    expect(query(f, '.mj-fk-name-error')).toBeNull();
+  });
 });

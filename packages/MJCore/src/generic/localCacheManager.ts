@@ -1969,9 +1969,21 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
         if (!this._entityEventBatches.Find(owner)) {
             return false;
         }
-        const taken = this._entityEventBatches.Record(owner, this.captureEntityChange(entityEvent));
+        const change = this.captureEntityChange(entityEvent);
+        const taken = this._entityEventBatches.Record(owner, change);
         if (taken) {
             this._eventsTakenByBatch.add(entityEvent);
+            if (!change) {
+                const entityInfo = entityEvent.baseEntity?.EntityInfo;
+                if (
+                    (entityEvent.type === 'save' || entityEvent.type === 'delete') &&
+                    entityInfo?.Name &&
+                    Array.isArray(entityInfo.DeclaredColumnDependents) &&
+                    entityInfo.DeclaredColumnDependents.length > 0
+                ) {
+                    this._entityEventBatches.Touch(owner, entityInfo);
+                }
+            }
         }
         return taken;
     }
@@ -2036,6 +2048,13 @@ export class LocalCacheManager extends BaseSingleton<LocalCacheManager> {
             await this.invalidateDeclaredColumnDependents(parentInfo);
             if (parentInfo?.IsParentType) {
                 await this.invalidateISADescendantEntities(parentInfo, touchedLower);
+            }
+        }
+        // Uncached source entities have no buffered row in byEntity, but still need their
+        // declared-column dependents invalidated when the batch closes (matching the non-batch path).
+        for (const [entityName, entityInfo] of batch.TouchedEntities.entries()) {
+            if (!byEntity.has(entityName)) {
+                await this.invalidateDeclaredColumnDependents(entityInfo);
             }
         }
     }

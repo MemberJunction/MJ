@@ -213,10 +213,12 @@ An IS-A child entity (for example `Members` as a child of `People`) carries a mi
 field, read from the same database row. A rule on the parent's field therefore has to hold on the
 child too, or a role denied `People.Phone` could read it by querying `Members`.
 
-- **Field security applies to a child when it applies to the child or to any ancestor.** Every
-  runtime check asks `EntityInfo.FieldLevelSecurityApplies`, which is true when the entity's own
-  flag is on or any IS-A ancestor's is. The child's own flag usually stays off; you do not need to
-  turn it on for inherited rules to work.
+- **Field security applies to a child when it applies to the child or to any ancestor.** Write
+  checks ask `EntityInfo.FieldLevelSecurityApplies`, which is true when the entity's own flag is on
+  or any IS-A ancestor's is. Output/read filtering must ask
+  `EntityInfo.EffectiveReadFieldSecurityApplies` (and `GetEffectiveDeniedReadFields(user)`) so
+  hidden declared columns are covered too (§1.7). The child's own flag usually stays off; you do
+  not need to turn it on for inherited rules to work.
 - **Only mirrored fields inherit.** A child field inherits a parent denial only when it mirrors a
   parent field of the same name. A field the child defines itself answers to the child's own rules,
   even if its name happens to resemble a denied parent field.
@@ -1152,8 +1154,12 @@ rules come from §2; this is the checklist form.
    returns `null`.
 7. **Keep "denied" and "unknown" indistinguishable.** Never write an error, log line or response
    that confirms a restricted column exists.
-8. **Check `FieldLevelSecurityApplies`, not `EnableFieldLevelSecurity`,** at runtime, so IS-A
-   inheritance is honoured. The raw flag is for configuration code only.
+8. **Check `EffectiveReadFieldSecurityApplies` for output/read filtering, and
+   `FieldLevelSecurityApplies` for write checks** — never raw `EnableFieldLevelSecurity` — at
+   runtime. Output/read filtering uses `EffectiveReadFieldSecurityApplies` and
+   `GetEffectiveDeniedReadFields(user)` so hidden declared columns (§1.7) and IS-A inheritance are
+   both enforced; write checks keep the narrow `FieldLevelSecurityApplies` (with
+   `GetDeniedUpdateFields` / `GetDeniedCreateFields`). The raw flag is for configuration code only.
 
 ### 6.2 Checklist by kind of feature
 
