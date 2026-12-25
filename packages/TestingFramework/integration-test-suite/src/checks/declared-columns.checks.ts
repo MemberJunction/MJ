@@ -21,7 +21,7 @@
  * could not reach them for anyone). The three users exist in memory only. Teardown removes all of
  * it and restores the flags and the Configuration values DC5 touches.
  */
-import { CompositeKey, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
+import { CompositeKey, DatabaseProviderBase, RunView, UserInfo, UserRoleInfo } from '@memberjunction/core';
 import type { BaseEntity, EntityInfo, RunViewParams } from '@memberjunction/core';
 import type {
     MJApplicationEntity,
@@ -128,11 +128,17 @@ async function newRecord<T extends BaseEntity>(ctx: IntegrationCheckContext, ent
     return record;
 }
 
-async function firstRow(ctx: IntegrationCheckContext, table: string): Promise<{ ID: string; Name: string }> {
-    const rows = await Q<{ ID: string; Name: string }>(ctx,
-        `SELECT TOP 1 ID, Name FROM ${QuoteTable(ctx, table)} ORDER BY Name`);
-    Assert(rows.length === 1, `the database has no ${table} row to build the fixture on`);
-    return rows[0];
+async function firstRow(ctx: IntegrationCheckContext, entityName: string): Promise<{ ID: string; Name: string }> {
+    const result = await RunView.FromMetadataProvider(ctx.Provider).RunView<{ ID: string; Name: string }>(
+        { EntityName: entityName, Fields: ['ID', 'Name'], OrderBy: 'Name', MaxRows: 1, ResultType: 'simple' }, ctx.User);
+    Assert(result.Success, `reading ${entityName} failed: ${result.ErrorMessage}`);
+    Assert(result.Results.length === 1, `the database has no ${entityName} row to build the fixture on`);
+    return result.Results[0];
+}
+
+/** The `ID` column as fixture SQL must write it: PostgreSQL column names are case-sensitive. */
+function idColumn(ctx: IntegrationCheckContext): string {
+    return QuoteIdent(ctx, 'ID');
 }
 
 // ─────────────────────────────────────────────────────────────────── setup
@@ -202,8 +208,8 @@ async function createApplicationRows(ctx: IntegrationCheckContext, fx: Fixture):
 }
 
 async function createActionRows(ctx: IntegrationCheckContext, fx: Fixture): Promise<void> {
-    const action = await firstRow(ctx, 'Action');
-    const invocationType = await firstRow(ctx, 'EntityActionInvocationType');
+    const action = await firstRow(ctx, 'MJ: Actions');
+    const invocationType = await firstRow(ctx, 'MJ: Entity Action Invocation Types');
 
     const entityAction = await newRecord<MJEntityActionEntity>(ctx, ENTITY_ACTIONS);
     entityAction.EntityID = entityOf(ctx, APP_ROLES).ID;
@@ -332,19 +338,24 @@ async function attempt(failures: string[], what: string, step: () => Promise<unk
 }
 
 async function restoreConfiguration(ctx: IntegrationCheckContext, stored: StoredConfiguration): Promise<void> {
-    Assert(ctx.Pool != null, 'declared-columns requires the server transport');
-    await ctx.Pool!.request()
-        .input('value', stored.Value)
-        .input('id', stored.ID)
-        .query(`UPDATE ${QuoteTable(ctx, stored.Table)} SET Configuration = @value WHERE ID = @id`);
+    const update = (value: string, id: string) =>
+        `UPDATE ${QuoteTable(ctx, stored.Table)} SET ${QuoteIdent(ctx, 'Configuration')} = ${value} WHERE ${idColumn(ctx)} = ${id}`;
+    if (ctx.Pool) {
+        await ctx.Pool.request().input('value', stored.Value).input('id', stored.ID).query(update('@value', '@id'));
+        return;
+    }
+    if (!(ctx.Provider instanceof DatabaseProviderBase)) {
+        throw new Error('declared-columns requires the server transport');
+    }
+    await ctx.Provider.ExecuteSQL(update('$1', '$2'), [stored.Value, stored.ID], undefined, ctx.User);
 }
 
 /** Removes the permission rows and switches the flag off again, through the entity path. */
 async function removeFieldSecurity(ctx: IntegrationCheckContext, entityName: string): Promise<void> {
     await Q(ctx,
-        `DELETE p FROM ${QuoteTable(ctx, 'EntityFieldPermission')} p ` +
-        `JOIN ${QuoteTable(ctx, 'EntityField')} f ON f.ID = p.EntityFieldID ` +
-        `WHERE f.EntityID = '${entityOf(ctx, entityName).ID}'`);
+        `DELETE FROM ${QuoteTable(ctx, 'EntityFieldPermission')} WHERE ${QuoteIdent(ctx, 'EntityFieldID')} IN ` +
+        `(SELECT ${idColumn(ctx)} FROM ${QuoteTable(ctx, 'EntityField')} ` +
+        `WHERE ${QuoteIdent(ctx, 'EntityID')} = '${entityOf(ctx, entityName).ID}')`);
     if (entityOf(ctx, entityName).EnableFieldLevelSecurity) {
         await setFieldSecurity(ctx, entityName, false);
     }
@@ -361,8 +372,9 @@ async function teardown(ctx: IntegrationCheckContext): Promise<void> {
     }
     const failures: string[] = [];
     const id = (value: string | undefined) => `'${value ?? '00000000-0000-0000-0000-000000000000'}'`;
-    const byTag = `LIKE '${EscapeSQLString(fx.Tag)}%'`;
-    const tagged = (table: string) => `SELECT ID FROM ${QuoteTable(ctx, table)} WHERE Name ${byTag}`;
+    const column = (name: string) => QuoteIdent(ctx, name);
+    const byTag = `${column('Name')} LIKE '${EscapeSQLString(fx.Tag)}%'`;
+    const tagged = (table: string) => `SELECT ${idColumn(ctx)} FROM ${QuoteTable(ctx, table)} WHERE ${byTag}`;
 
     await attempt(failures, 'refresh', () => ctx.Provider.Refresh());
     for (const stored of fx.Configurations) {
@@ -375,15 +387,15 @@ async function teardown(ctx: IntegrationCheckContext): Promise<void> {
         await attempt(failures, `field security on ${entityName}`, () => removeFieldSecurity(ctx, entityName));
     }
     const steps: Array<[string, string]> = [
-        ['EntityActionInvocation', `ID = ${id(fx.InvocationID)}`],
-        ['EntityAction', `ID = ${id(fx.EntityActionID)}`],
-        ['ApplicationRole', `ApplicationID IN (${tagged('Application')})`],
-        ['ApplicationEntity', `ApplicationID IN (${tagged('Application')})`],
-        ['ApplicationSetting', `ApplicationID IN (${tagged('Application')})`],
-        ['Application', `Name ${byTag}`],
-        ['EntityPermission', `RoleID IN (${tagged('Role')})`],
-        ['RowLevelSecurityFilter', `Name ${byTag}`],
-        ['Role', `Name ${byTag}`],
+        ['EntityActionInvocation', `${idColumn(ctx)} = ${id(fx.InvocationID)}`],
+        ['EntityAction', `${idColumn(ctx)} = ${id(fx.EntityActionID)}`],
+        ['ApplicationRole', `${column('ApplicationID')} IN (${tagged('Application')})`],
+        ['ApplicationEntity', `${column('ApplicationID')} IN (${tagged('Application')})`],
+        ['ApplicationSetting', `${column('ApplicationID')} IN (${tagged('Application')})`],
+        ['Application', byTag],
+        ['EntityPermission', `${column('RoleID')} IN (${tagged('Role')})`],
+        ['RowLevelSecurityFilter', byTag],
+        ['Role', byTag],
     ];
     for (const [table, where] of steps) {
         await attempt(failures, `deleting from ${table}`, () => deleteRows(ctx, table, where));
@@ -480,7 +492,7 @@ async function assertHiddenFrom(ctx: IntegrationCheckContext, c: ColumnCase, key
 
 async function storedConfiguration(ctx: IntegrationCheckContext, table: StoredConfiguration['Table'], id: string): Promise<string | null> {
     const c = QuoteIdent(ctx, 'Configuration');
-    const rows = await Q<{ Configuration: string | null }>(ctx, `SELECT ${c} FROM ${QuoteTable(ctx, table)} WHERE ID = '${id}'`);
+    const rows = await Q<{ Configuration: string | null }>(ctx, `SELECT ${c} FROM ${QuoteTable(ctx, table)} WHERE ${idColumn(ctx)} = '${id}'`);
     Assert(rows.length === 1, `expected one ${table} row ${id}`);
     return rows[0].Configuration;
 }
@@ -558,7 +570,8 @@ export const DeclaredColumnsChecks: NamedCheck[] = [
         Fn: async (ctx) => {
             const c = required(fixtureOf(ctx).AppRoleName, 'the application role');
             const rows = await Q<{ RecordName: string }>(ctx,
-                `SELECT RecordName FROM ${QuoteTable(ctx, entityOf(ctx, APP_ROLES).BaseView)} WHERE ID = '${c.RowID}'`);
+                `SELECT ${QuoteIdent(ctx, 'RecordName')} FROM ${QuoteTable(ctx, entityOf(ctx, APP_ROLES).BaseView)} ` +
+                `WHERE ${idColumn(ctx)} = '${c.RowID}'`);
             AssertEqual(rows[0]?.RecordName, c.Value, 'the base view must compute the declared name');
             AssertEqual(await recordName(ctx, c, ctx.User), c.Value, 'GetEntityRecordName must return the declared name');
         },
