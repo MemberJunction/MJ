@@ -224,6 +224,13 @@ export interface StructuredScrubOptions extends PIIRedactOptions {
     ScanNumericLeaves?: boolean;
     /** Maximum object nesting depth before emitting `'[MaxDepthExceeded]'` (default: `24`). */
     MaxDepth?: number;
+    /**
+     * Maximum object/array node expansions per traversal pass before truncating additional subtrees
+     * safely with `'[MaxNodesExceeded]'` (default: `10_000`). Bounds dense cross-referenced or
+     * cyclic object graphs against exponential/factorial blowup while guaranteeing raw unscrubbed
+     * subtrees are never emitted.
+     */
+    MaxNodes?: number;
 }
 
 /** Result returned by `ScrubStructuredPayload` and `PIIProtectionEngine.ScrubStructured`. */

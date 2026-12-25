@@ -1,10 +1,11 @@
 /**
  * Offset-preserving text normalization for PII detection.
  *
- * Normalizes MIME CRLF (`\r\n`) and CR (`\r`) to `\n`, full-width ASCII digits (`\uFF10-\uFF19`)
- * to ASCII `0-9`, Unicode dash variants (`\u2010-\u2015`, `\u2212`) to ASCII `-`, and strips
- * zero-width / BOM / soft-hyphen obfuscation characters (`\u200B-\u200D`, `\uFEFF`, `\u00AD`)
- * while retaining an exact UTF-16 offset mapping back to the original string.
+ * Normalizes MIME CRLF (`\r\n`) and CR (`\r`) to `\n`, non-breaking/figure/narrow no-break spaces
+ * (`\u00A0`, `\u2007`, `\u202F`) to ASCII space, full-width ASCII digits (`\uFF10-\uFF19`) to ASCII `0-9`,
+ * Unicode dash variants (`\u2010-\u2015`, `\u2212`, `\uFF0D`) to ASCII `-`, and strips zero-width / BOM /
+ * soft-hyphen obfuscation characters (`\u200B-\u200D`, `\uFEFF`, `\u00AD`) while retaining an exact UTF-16
+ * offset mapping back to the original string.
  */
 
 /** Inclusive-start, exclusive-end UTF-16 offset range. */
@@ -31,11 +32,14 @@ export interface NormalizedTextMapping {
 
 const CHAR_CR = 0x0d; // Carriage return (\r)
 const CHAR_LF = 0x0a; // Line feed (\n)
+const CHAR_NBSP = 0x00a0; // Non-breaking space (U+00A0)
 const CHAR_SOFT_HYPHEN = 0x00ad; // Unicode soft hyphen (U+00AD)
+const CHAR_FIGURE_SPACE = 0x2007; // Figure space (U+2007)
 const CHAR_ZWSP_START = 0x200b; // Zero-width space (U+200B)
 const CHAR_ZWJ_END = 0x200d; // Zero-width joiner (U+200D)
 const CHAR_UNICODE_DASH_START = 0x2010; // Hyphen (U+2010)
 const CHAR_UNICODE_DASH_END = 0x2015; // Horizontal bar (U+2015)
+const CHAR_NNBSP = 0x202f; // Narrow no-break space (U+202F)
 const CHAR_MINUS_SIGN = 0x2212; // Unicode minus sign (U+2212)
 const CHAR_BOM = 0xfeff; // Byte-order mark / ZWNBSP (U+FEFF)
 const CHAR_FULLWIDTH_HYPHEN = 0xff0d; // Full-width hyphen-minus (U+FF0D)
@@ -47,7 +51,10 @@ const CHAR_ASCII_ZERO = 0x30; // ASCII digit 0
 function isNormalizableCodeUnit(code: number): boolean {
     if (
         code === CHAR_CR ||
+        code === CHAR_NBSP ||
         code === CHAR_SOFT_HYPHEN ||
+        code === CHAR_FIGURE_SPACE ||
+        code === CHAR_NNBSP ||
         code === CHAR_MINUS_SIGN ||
         code === CHAR_BOM ||
         code === CHAR_FULLWIDTH_HYPHEN
@@ -87,6 +94,9 @@ function normalizeSingleChar(input: string, index: number, code: number): { Char
     if (code === CHAR_CR) {
         const nextIsLf = index + 1 < input.length && input.charCodeAt(index + 1) === CHAR_LF;
         return { Char: '\n', Consumed: nextIsLf ? 2 : 1 };
+    }
+    if (code === CHAR_NBSP || code === CHAR_FIGURE_SPACE || code === CHAR_NNBSP) {
+        return { Char: ' ', Consumed: 1 };
     }
     if (code >= CHAR_FULLWIDTH_ZERO && code <= CHAR_FULLWIDTH_NINE) {
         return { Char: String.fromCharCode(CHAR_ASCII_ZERO + (code - CHAR_FULLWIDTH_ZERO)), Consumed: 1 };

@@ -437,6 +437,7 @@ export class CreditCardRecognizer implements IPIIRecognizer {
     public Detect(normalizedText: string, context?: PIIRecognizerContext): PIIRawCandidate[] {
         const candidates: PIIRawCandidate[] = [];
         let i = 0;
+        let lastAcceptedEnd = -1;
         while (i < normalizedText.length) {
             const c = normalizedText.charCodeAt(i);
             if (!isAsciiDigit(c)) {
@@ -445,9 +446,14 @@ export class CreditCardRecognizer implements IPIIRecognizer {
             }
             // Major card BIN prefixes only begin with digits 2, 3, 4, 5, or 6; skip other digit runs immediately.
             const validStartDigit = c >= 0x32 && c <= 0x36;
+            const joinedToLastCard =
+                lastAcceptedEnd >= 0 &&
+                i === lastAcceptedEnd + 1 &&
+                normalizedText.charCodeAt(lastAcceptedEnd) === 0x2d;
             const leftBlocked =
                 i > 0 &&
                 !hasStrippedZeroWidthBefore(i, context) &&
+                !joinedToLastCard &&
                 (isAsciiAlnum(normalizedText.charCodeAt(i - 1)) || isLeftNumericHyphen(normalizedText, i, context));
             if (!validStartDigit || leftBlocked) {
                 i++;
@@ -463,6 +469,7 @@ export class CreditCardRecognizer implements IPIIRecognizer {
             const parsed = this.readCardCandidate(normalizedText, i, context);
             if (parsed.Valid) {
                 candidates.push(makeCandidate(this, i, parsed.End, CreditCardRecognizer.BASE_SCORE, true));
+                lastAcceptedEnd = parsed.End;
                 i = parsed.End;
             } else {
                 i = parsed.NextScanIndex;
@@ -1161,7 +1168,7 @@ export class PhoneNumberRecognizer implements IPIIRecognizer {
     public readonly NegativeContextPenalty = 0;
 
     private static readonly E164_REGEX = /\+[1-9]\d{6,14}/g;
-    private static readonly NANP_REGEX = /(?:\+?1[-. \t])?(?:\([2-9]\d{2}\)[-. \t]?\n?|[2-9]\d{2}[-. \t]\n?)[2-9]\d{2}[-. \t]\n?\d{4}/g;
+    private static readonly NANP_REGEX = /(\+?1[-. \t])?(?:\([2-9]\d{2}\)[-. \t]?\n?|[2-9]\d{2}[-. \t]\n?)[2-9]\d{2}[-. \t]\n?\d{4}/g;
     private static readonly ISO_DATE_REGEX = /^\d{4}-\d{2}-\d{2}$/;
     private static readonly BASE_SCORE = 0.78; // Formatted E.164 / NANP phone number
 
@@ -1188,6 +1195,10 @@ export class PhoneNumberRecognizer implements IPIIRecognizer {
                     ...makeCandidate(this, start, end, PhoneNumberRecognizer.BASE_SCORE, false),
                     NegativeContextPenalty: 0,
                 });
+            } else if (match[1] !== undefined) {
+                // Retry immediately after the optional country-code prefix so a preceding token ending in '1'
+                // (e.g. '12/21/2021 703-555-0199' or '1001\t703-555-0199') cannot swallow the phone number.
+                regex.lastIndex = start + match[1].length;
             }
             match = regex.exec(text);
         }

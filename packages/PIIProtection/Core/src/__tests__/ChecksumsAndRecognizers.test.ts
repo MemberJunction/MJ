@@ -842,4 +842,143 @@ describe('Built-in Stage-1 Recognizers, Context Boosting, Immunity & Arbitration
         expect(hyphenEmails.RedactedText).toBe('[REDACTED_EMAIL_ADDRESS]-[REDACTED_EMAIL_ADDRESS]');
         expect(hyphenEmails.RedactionCount).toBe(2);
     });
+
+    it('detects NANP phone numbers preceded by tokens ending in 1 while preserving semver/dotted negatives (Cycle 2 F-1)', async () => {
+        const leakRepros: Array<{ Input: string; Expected: string; Raw: string }> = [
+            {
+                Input: 'Seen 12/21/2021 703-555-0199',
+                Expected: 'Seen 12/21/2021 [REDACTED_PHONE_NUMBER]',
+                Raw: '703-555-0199',
+            },
+            {
+                Input: '12:01 703-555-0199',
+                Expected: '12:01 [REDACTED_PHONE_NUMBER]',
+                Raw: '703-555-0199',
+            },
+            {
+                Input: 'Suite 301 703-555-0199',
+                Expected: 'Suite 301 [REDACTED_PHONE_NUMBER]',
+                Raw: '703-555-0199',
+            },
+            {
+                Input: 'Apt 21 (703) 555-0199',
+                Expected: 'Apt 21 [REDACTED_PHONE_NUMBER]',
+                Raw: '(703) 555-0199',
+            },
+            {
+                Input: '1001\t703-555-0199\tJane',
+                Expected: '1001\t[REDACTED_PHONE_NUMBER]\tJane',
+                Raw: '703-555-0199',
+            },
+            {
+                Input: 'Suite 302 703-555-0199',
+                Expected: 'Suite 302 [REDACTED_PHONE_NUMBER]',
+                Raw: '703-555-0199',
+            },
+            {
+                Input: '1002\t703-555-0199\tJane',
+                Expected: '1002\t[REDACTED_PHONE_NUMBER]\tJane',
+                Raw: '703-555-0199',
+            },
+            {
+                Input: '12:01\u00a0703-555-0199',
+                Expected: '12:01\u00a0[REDACTED_PHONE_NUMBER]',
+                Raw: '703-555-0199',
+            },
+        ];
+
+        for (const tc of leakRepros) {
+            const det = engine.DetectSync(tc.Input, { IncludeRawValue: true });
+            expect(det.HasPII, `Missed phone in: ${JSON.stringify(tc.Input)}`).toBe(true);
+            expect(det.Spans[0].EntityType).toBe('PHONE_NUMBER');
+            expect(det.Spans[0].RawValue).toBe(tc.Raw);
+            expect(engine.RedactSync(tc.Input).RedactedText).toBe(tc.Expected);
+        }
+
+        // Sweep all 1,000 values N = 100..1099 (covering all 100 values ending in '1')
+        for (let n = 100; n <= 1099; n++) {
+            const input = `Ref ${n} 703-555-0199`;
+            expect(engine.RedactSync(input).RedactedText, `Leaked for N=${n}`).toBe(
+                `Ref ${n} [REDACTED_PHONE_NUMBER]`
+            );
+        }
+
+        // Valid country-code prefixes remain intact
+        expect(engine.RedactSync('Ref 2021 1-703-555-0199').RedactedText).toBe('Ref 2021 [REDACTED_PHONE_NUMBER]');
+        expect(engine.RedactSync('1001\t+1 (703) 555-0199').RedactedText).toBe('1001\t[REDACTED_PHONE_NUMBER]');
+        expect(engine.RedactSync('123-45-6781 703-555-0199').RedactedText).toBe(
+            '[REDACTED_US_SSN] [REDACTED_PHONE_NUMBER]'
+        );
+
+        // Semver, dotted continuations, and hyphen-joined numeric IDs remain rejected
+        for (const neg of ['v1.703.555.0199', '1.703.555.0199.1', '101.703.555.0199', '2021-703-555-0199', 'foo1-703-555-0199']) {
+            expect(engine.DetectSync(neg).HasPII, `False positive on: ${neg}`).toBe(false);
+        }
+
+        // ScrubStructured with phone field hint also redacts cleanly
+        const structured = await engine.ScrubStructured({
+            phone: 'Suite 301 703-555-0199',
+            tsvRow: '1001\t703-555-0199\tJane',
+            aptPhone: 'Apt 21 (703) 555-0199',
+        });
+        expect(structured.ScrubbedData).toEqual({
+            phone: 'Suite 301 [REDACTED_PHONE_NUMBER]',
+            tsvRow: '1001\t[REDACTED_PHONE_NUMBER]\tJane',
+            aptPhone: 'Apt 21 [REDACTED_PHONE_NUMBER]',
+        });
+    });
+
+    it('detects adjacent payment cards joined directly by ASCII hyphen or U+2212 minus sign (Cycle 2 F-2)', () => {
+        const joinedCases: Array<{ Input: string; Expected: string; Count: number }> = [
+            {
+                Input: '4111111111111111-5500000000000004',
+                Expected: '[REDACTED_CREDIT_CARD]-[REDACTED_CREDIT_CARD]',
+                Count: 2,
+            },
+            {
+                Input: '4111-1111-1111-1111\u22125500-0000-0000-0004',
+                Expected: '[REDACTED_CREDIT_CARD]\u2212[REDACTED_CREDIT_CARD]',
+                Count: 2,
+            },
+            {
+                Input: '4111-1111-1111-1111-5500-0000-0000-0004',
+                Expected: '[REDACTED_CREDIT_CARD]-[REDACTED_CREDIT_CARD]',
+                Count: 2,
+            },
+            {
+                Input: '4111 1111 1111 1111-5500 0000 0000 0004',
+                Expected: '[REDACTED_CREDIT_CARD]-[REDACTED_CREDIT_CARD]',
+                Count: 2,
+            },
+            {
+                Input: '4111111111111111\u22125500000000000004',
+                Expected: '[REDACTED_CREDIT_CARD]\u2212[REDACTED_CREDIT_CARD]',
+                Count: 2,
+            },
+            {
+                Input: '4111-1111-1111-1111-5500-0000-0000-0004-6011-1111-1111-1117',
+                Expected: '[REDACTED_CREDIT_CARD]-[REDACTED_CREDIT_CARD]-[REDACTED_CREDIT_CARD]',
+                Count: 3,
+            },
+        ];
+
+        for (const tc of joinedCases) {
+            const res = engine.RedactSync(tc.Input);
+            expect(res.RedactedText, `Failed joined card case: ${JSON.stringify(tc.Input)}`).toBe(tc.Expected);
+            expect(res.RedactionCount).toBe(tc.Count);
+        }
+
+        // Pseudonymize + rehydrate round-trip on ASCII hyphen joined cards
+        const pseudo = engine.RedactSync('4111111111111111-5500000000000004', { Mode: 'pseudonymize' });
+        expect(pseudo.RedactedText).toBe('[[PII:CREDIT_CARD_1]]-[[PII:CREDIT_CARD_2]]');
+        expect(engine.Rehydrate(pseudo.RedactedText, pseudo.Vault!).Text).toBe(
+            '4111111111111111-5500000000000004'
+        );
+
+        // Non-card numeric prefix with hyphen stays rejected, and invalid-Luhn second card stays unredacted
+        expect(engine.DetectSync('999-4111-1111-1111-1111').HasPII).toBe(false);
+        expect(engine.RedactSync('4111111111111111-5500000000000005').RedactedText).toBe(
+            '[REDACTED_CREDIT_CARD]-5500000000000005'
+        );
+    });
 });

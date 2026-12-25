@@ -498,4 +498,144 @@ describe('ScrubStructuredPayload', () => {
         expect(irreversiblePass.ScrubbedData.n).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
         expect(irreversiblePass.RedactionCount).toBe(1);
     });
+
+    it('bounds densely cross-referenced object graphs in linear time across all traversal passes and enforces fail-safe MaxNodes (Cycle 2 F-4)', async () => {
+        const engine = new PIIProtectionEngine();
+
+        const buildDenseClique = (n: number): Record<string, unknown>[] => {
+            const nodes: Record<string, unknown>[] = [];
+            for (let i = 0; i < n; i++) {
+                nodes.push({
+                    id: i,
+                    email: `user${i}@example.org`,
+                    secret: `top-secret-${i}`,
+                    existingToken: i === 0 ? '[[PII:EMAIL_ADDRESS_1]]' : 'ok',
+                });
+            }
+            for (let i = 0; i < n; i++) {
+                for (let j = 0; j < n; j++) {
+                    nodes[i][`ref${j}`] = nodes[j];
+                }
+            }
+            return nodes;
+        };
+
+        const buildBinaryDiamondDag = (levels: number): Record<string, unknown> => {
+            let current: Record<string, unknown> = { email: 'leaf@example.org', secret: 'deep-secret' };
+            for (let i = 0; i < levels; i++) {
+                current = { left: current, right: current };
+            }
+            return current;
+        };
+
+        // 1. Dense K_20 clique in normal redact mode (would take 20! steps without memoization)
+        const clique20 = buildDenseClique(20);
+        const t0 = performance.now();
+        const redactRes = await engine.ScrubStructured(clique20[0]);
+        const redactElapsedMs = performance.now() - t0;
+        expect(redactElapsedMs).toBeLessThan(250);
+        expect(redactRes.RedactionCount).toBe(20);
+        expect(redactRes.ScrubbedData.email).toBe('[REDACTED_EMAIL_ADDRESS]');
+        expect(redactRes.ScrubbedData.ref0).toBe('[Circular]');
+        for (let i = 1; i < 20; i++) {
+            const peer = redactRes.ScrubbedData[`ref${i}`] as Record<string, unknown>;
+            expect(peer.email).toBe('[REDACTED_EMAIL_ADDRESS]');
+        }
+        // Original objects remain completely untouched
+        expect(clique20[0].email).toBe('user0@example.org');
+        expect(clique20[19].email).toBe('user19@example.org');
+
+        // 2. Dense K_20 clique in pseudonymize mode (exercises reserveTokensInStructuredValue BFS)
+        const t1 = performance.now();
+        const pseudoRes = await engine.ScrubStructured(clique20[0], { Mode: 'pseudonymize' });
+        expect(performance.now() - t1).toBeLessThan(250);
+        expect(pseudoRes.RedactionCount).toBe(20);
+        // Existing [[PII:EMAIL_ADDRESS_1]] was reserved so newly minted tokens start at _2
+        expect(pseudoRes.ScrubbedData.email).toBe('[[PII:EMAIL_ADDRESS_2]]');
+        expect(pseudoRes.ScrubbedData.existingToken).toBe('[[PII:EMAIL_ADDRESS_1]]');
+
+        // 3. Dense K_20 clique under AllowPaths (exercises cloneUntouchedValue memoization)
+        const t2 = performance.now();
+        const allowRes = await engine.ScrubStructured(
+            { allowedGraph: clique20[0], liveEmail: 'live@example.org' },
+            { AllowPaths: ['allowedGraph'] }
+        );
+        expect(performance.now() - t2).toBeLessThan(250);
+        expect((allowRes.ScrubbedData.allowedGraph as Record<string, unknown>).email).toBe('user0@example.org');
+        expect(allowRes.ScrubbedData.liveEmail).toBe('[REDACTED_EMAIL_ADDRESS]');
+
+        // 4. Dense K_20 clique AND 23-level binary diamond DAG under ForceRedactPaths (exercises serializeForcedValue)
+        const diamond23 = buildBinaryDiamondDag(23);
+        const t3 = performance.now();
+        const forcedRes = await engine.ScrubStructured(
+            { graph: clique20[0], dag: diamond23 },
+            { Mode: 'pseudonymize', ForceRedactPaths: ['graph', 'dag'] }
+        );
+        expect(performance.now() - t3).toBeLessThan(250);
+        expect(forcedRes.ScrubbedData.graph).toBe('[[PII:CUSTOM_FORCED_REDACTION_1]]');
+        expect(forcedRes.ScrubbedData.dag).toBe('[[PII:CUSTOM_FORCED_REDACTION_2]]');
+        const restoredDag = engine.Rehydrate(String(forcedRes.ScrubbedData.dag), forcedRes.Vault!).Text;
+        expect(restoredDag).toContain('[SharedReference]');
+
+        // 5. Dense K_15 clique WITH path-sensitive '**' ForceRedactPaths and explicit MaxNodes fails safely (zero PII leak)
+        const clique15 = buildDenseClique(15);
+        const t4 = performance.now();
+        const wildcardRes = await engine.ScrubStructured(clique15[0], {
+            ForceRedactPaths: ['**.secret'],
+            MaxNodes: 150,
+        });
+        expect(performance.now() - t4).toBeLessThan(250);
+        const serializedWildcard = JSON.stringify(wildcardRes.ScrubbedData);
+        expect(serializedWildcard).toContain('[MaxNodesExceeded]');
+        expect(serializedWildcard).not.toContain('@example.org');
+        expect(serializedWildcard).not.toContain('top-secret-');
+
+        // 6. Tight MaxNodes on a plain tree never leaks unscrubbed PII from truncated subtrees
+        const tree = {
+            a: { email: 'a@example.org' },
+            b: { email: 'b@example.org' },
+            c: { email: 'c@example.org' },
+            d: { email: 'd@example.org' },
+        };
+        const tightRes = await engine.ScrubStructured(tree, { MaxNodes: 3 });
+        expect(tightRes.ScrubbedData.a).toEqual({ email: '[REDACTED_EMAIL_ADDRESS]' });
+        expect(tightRes.ScrubbedData.b).toEqual({ email: '[REDACTED_EMAIL_ADDRESS]' });
+        expect(tightRes.ScrubbedData.c).toBe('[MaxNodesExceeded]');
+        expect(tightRes.ScrubbedData.d).toBe('[MaxNodesExceeded]');
+        expect(JSON.stringify(tightRes.ScrubbedData)).not.toContain('@example.org');
+
+        // 7. Shared arrays preserve per-field context hints; shared objects respect AllowPaths & shallow vs deep MaxDepth
+        const sharedArr = ['123456789'];
+        const arrayHintRes = await engine.ScrubStructured({ ssn: sharedArr, orderNumber: sharedArr });
+        expect(arrayHintRes.ScrubbedData.ssn).toEqual(['[REDACTED_US_SSN]']);
+        expect(arrayHintRes.ScrubbedData.orderNumber).toEqual(['123456789']);
+
+        const sharedObj = { email: 'shared@example.org', phone: '703-555-0199' };
+        const pathSplitRes = await engine.ScrubStructured(
+            { normal: sharedObj, allowed: sharedObj },
+            { AllowPaths: ['allowed.email'] }
+        );
+        expect(pathSplitRes.ScrubbedData.normal).toEqual({
+            email: '[REDACTED_EMAIL_ADDRESS]',
+            phone: '[REDACTED_PHONE_NUMBER]',
+        });
+        expect(pathSplitRes.ScrubbedData.allowed).toEqual({
+            email: 'shared@example.org',
+            phone: '[REDACTED_PHONE_NUMBER]',
+        });
+
+        const sharedDeep = { email: 'alice@example.org', child: { ssn: '123-45-6789' } };
+        const depthMemoRes = await engine.ScrubStructured(
+            { deep: { a: { b: sharedDeep } }, shallow: sharedDeep },
+            { MaxDepth: 4 }
+        );
+        expect(depthMemoRes.ScrubbedData.deep.a.b).toEqual({
+            email: '[REDACTED_EMAIL_ADDRESS]',
+            child: '[MaxDepthExceeded]',
+        });
+        expect(depthMemoRes.ScrubbedData.shallow).toEqual({
+            email: '[REDACTED_EMAIL_ADDRESS]',
+            child: { ssn: '[REDACTED_US_SSN]' },
+        });
+    });
 });

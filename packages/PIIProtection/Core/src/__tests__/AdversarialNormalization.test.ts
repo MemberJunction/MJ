@@ -268,4 +268,50 @@ describe('OffsetMappedNormalizer & Adversarial Evasion Matrix', () => {
             expect(pass2.RedactionCount).toBe(0);
         }
     });
+
+    it('normalizes NBSP (U+00A0), figure space (U+2007), and narrow no-break space (U+202F) with exact offset round-trips (Cycle 2 F-3)', () => {
+        const raw = '😀\r\nCard:\u00a04111\u00a01111\u20071111\u202f1111\r\nSSN:\u202f123\u00a045\u20076789\u00a0🎉';
+        const mapping = NormalizeWithOffsetMap(raw);
+
+        expect(mapping.IsIdentity).toBe(false);
+        expect(mapping.OriginalIndexMap).toBeInstanceOf(Uint32Array);
+        expect(mapping.OriginalIndexMap?.length).toBe(mapping.NormalizedText.length + 1);
+        expect(mapping.NormalizedText).toBe('😀\nCard: 4111 1111 1111 1111\nSSN: 123 45 6789 🎉');
+
+        const cardNormStart = mapping.NormalizedText.indexOf('4111 1111 1111 1111');
+        const cardOrigRange = mapping.MapRangeToOriginal(cardNormStart, cardNormStart + 19);
+        expect(raw.slice(cardOrigRange.Start, cardOrigRange.End)).toBe('4111\u00a01111\u20071111\u202f1111');
+
+        const ssnNormStart = mapping.NormalizedText.indexOf('123 45 6789');
+        const ssnOrigRange = mapping.MapRangeToOriginal(ssnNormStart, ssnNormStart + 11);
+        expect(raw.slice(ssnOrigRange.Start, ssnOrigRange.End)).toBe('123\u00a045\u20076789');
+
+        // Exact redaction preserves surrounding non-breaking spaces, CRLF, and astral emojis
+        const redacted = engine.RedactSync(raw);
+        expect(redacted.RedactionCount).toBe(2);
+        expect(redacted.RedactedText).toBe(
+            '😀\r\nCard:\u00a0[REDACTED_CREDIT_CARD]\r\nSSN:\u202f[REDACTED_US_SSN]\u00a0🎉'
+        );
+
+        // Pseudonymize + rehydrate restores original NBSP/figure/narrow spaces byte-for-byte
+        const pseudo = engine.RedactSync(raw, { Mode: 'pseudonymize' });
+        expect(engine.Rehydrate(pseudo.RedactedText, pseudo.Vault!).Text).toBe(raw);
+
+        // Direct identifier repros across U+00A0, U+2007, and U+202F
+        const cases: Array<{ Input: string; Expected: string }> = [
+            { Input: '4111\u00a01111\u00a01111\u00a01111', Expected: '[REDACTED_CREDIT_CARD]' },
+            { Input: '4111\u20071111\u20071111\u20071111', Expected: '[REDACTED_CREDIT_CARD]' },
+            { Input: '4111\u202f1111\u202f1111\u202f1111', Expected: '[REDACTED_CREDIT_CARD]' },
+            { Input: 'SSN 123\u00a045\u00a06789', Expected: 'SSN [REDACTED_US_SSN]' },
+            { Input: 'SSN\u00a0123\u200745\u202f6789', Expected: 'SSN\u00a0[REDACTED_US_SSN]' },
+            { Input: 'SSN\u00a0123456789', Expected: 'SSN\u00a0[REDACTED_US_SSN]' },
+            { Input: 'DE89\u00a03704\u00a00044\u00a00532\u00a00130\u00a000', Expected: '[REDACTED_IBAN_CODE]' },
+            { Input: 'Phone (703)\u00a0555\u202f0199', Expected: 'Phone [REDACTED_PHONE_NUMBER]' },
+        ];
+        for (const tc of cases) {
+            expect(engine.RedactSync(tc.Input).RedactedText, `Failed NBSP case: ${JSON.stringify(tc.Input)}`).toBe(
+                tc.Expected
+            );
+        }
+    });
 });
