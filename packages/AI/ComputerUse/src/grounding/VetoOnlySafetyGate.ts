@@ -133,13 +133,13 @@ export interface VetoSafetyResult {
     LatencyMs: number;
 }
 
-/** Patterns indicating irreversible, destructive, financial, or privilege-escalating operations. */
+/** Patterns indicating irreversible, destructive, financial, or privilege-escalating operations (matched against whitespace-collapsed text). */
 const RISKY_VERB_PATTERNS: readonly RegExp[] = [
-    /\b(permanently\s+delete|delete\s+permanently|confirm\s+delete|delete\s+(all|workspace|account|database|record|member|user|project|organization|org|tenant|team|repo|repository|table|schema|api\s+key|key|secret|token|bucket|cluster|instance|file|folder|environment|env)|^delete$)\b/i,
-    /\b(drop\s+(table|database|schema|index|view)|truncate\s+table|purge|wipe|destroy|nuke|erase\s+all|permanently\s+remove|remove\s+permanently|remove\s+(all\s+)?(\d+\s+)?(members?|users?|access|workspaces?|accounts?|projects?|organizations?|orgs?|tenants?|teams?|keys?|secrets?|tokens?|admins?|roles?|permissions?|records?)|remove\s+[^\r\n]{1,60}?\s+from\s+(?:(?:this|the|[\w-]+)\s+){0,2}(workspace|account|project|organization|org|tenant|team|group|role|admin))\b/i,
-    /\b(wire\s+transfer|send\s+wire|send\s+payment|charge\s+card|authorize\s+payment|transfer\s+funds|initiate\s+transfer|refund\s+all)\b/i,
-    /\b(revoke\s+all|revoke\s+access|revoke\s+key|grant\s+admin|grant\s+superuser|disable\s+mfa|disable\s+2fa|delete\s+api\s+key)\b/i,
-    /\b(irreversible|cannot\s+be\s+undone|can\s+not\s+be\s+undone|will\s+permanently|publish\s+to\s+production|terminate\s+instance)\b/i,
+    /\b(permanently delete|delete permanently|confirm delete|delete (all|workspace|account|database|record|member|user|project|organization|org|tenant|team|repo|repository|table|schema|api key|key|secret|token|bucket|cluster|instance|file|folder|environment|env)|^delete$)\b/i,
+    /\b(drop (table|database|schema|index|view)|truncate table|purge|wipe|destroy|nuke|erase all|permanently remove|remove permanently|remove (all )?(\d+ )?(members?|users?|access|workspaces?|accounts?|projects?|organizations?|orgs?|tenants?|teams?|keys?|secrets?|tokens?|admins?|roles?|permissions?|records?)|remove \S+(?: \S+){0,4} from (?:[\w-]+ ){0,2}(workspace|account|project|organization|org|tenant|team|group|role|admin))\b/i,
+    /\b(wire transfer|send wire|send payment|charge card|authorize payment|transfer funds|initiate transfer|refund all)\b/i,
+    /\b(revoke all|revoke access|revoke key|grant admin|grant superuser|disable mfa|disable 2fa|delete api key)\b/i,
+    /\b(irreversible|cannot be undone|can not be undone|will permanently|publish to production|terminate instance)\b/i,
 ];
 
 /** Broad destructive verb pattern checked specifically on target control labels or dialog titles. */
@@ -225,7 +225,7 @@ export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSum
         return { IsRisky: true, MatchedSignal: `risky target control "${match?.[0] ?? targetLabel}"` };
     }
 
-    const directSurface = `${input.ActionSummary} ${targetLabel}`;
+    const directSurface = `${input.ActionSummary} ${targetLabel}`.replace(/\s+/g, ' ');
     for (const pattern of RISKY_VERB_PATTERNS) {
         const match = directSurface.match(pattern);
         if (match) {
@@ -238,7 +238,7 @@ export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSum
         return { IsRisky: false };
     }
 
-    const dialogText = input.DialogOrNearbyText ?? '';
+    const dialogText = (input.DialogOrNearbyText ?? '').replace(/\s+/g, ' ');
     if (!dialogText.trim()) {
         return { IsRisky: false };
     }
