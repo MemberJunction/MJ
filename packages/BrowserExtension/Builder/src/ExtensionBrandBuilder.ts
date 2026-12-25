@@ -34,8 +34,26 @@ import {
     RuntimeBrandKitHydrator,
     ValidateExtensionRelativeAssetPath,
 } from '@memberjunction/browser-extension-core';
+import { RasterizeBrandSourceToPng } from '@memberjunction/native-brand-builder';
 import { ValidateExtensionBrandProfile } from './BrandProfileSchema.js';
 import { RasterizeBrandIconPng } from './PngIconRasterizer.js';
+
+const EXTENSION_LOOPBACK_MATCH_REGEX = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::(?:\d+|\*))?(?:\/|$)/i;
+const EXTENSION_BROAD_HOST_REGEX = /^(?:<all_urls>|(?:\*|https?):\/\/\*\/\*)$/i;
+const DEFAULT_PUBLIC_CWS_OPTIONAL_HOSTS: readonly string[] = [
+    'https://*.linkedin.com/*',
+    'https://*/*',
+];
+
+/** Options controlling manifest stamping behavior in {@link ExtensionBrandBuilder.BuildManifestForBrowser}. */
+export interface BuildManifestForBrowserOptions {
+    /**
+     * When `true`, enforces Decision D3 public store hygiene (strips localhost/127.0.0.1,
+     * omits `offscreen` & `debugger`, moves broad host patterns to `optional_host_permissions`,
+     * and requires `PrivacyPolicyURL` and `SupportURL`).
+     */
+    ProductionStoreMode?: boolean;
+}
 
 /**
  * Stamped Manifest V3 JSON structure written to `manifest.json` across `chrome`, `edge`, `firefox`, and `safari`.
@@ -49,6 +67,7 @@ export interface StampedExtensionManifest {
     permissions: string[];
     optional_permissions?: string[];
     host_permissions: string[];
+    optional_host_permissions?: string[];
     background: {
         service_worker?: string;
         scripts?: string[];
@@ -147,6 +166,8 @@ export interface BuildBrandedExtensionOptions {
     IncludeBrowserSubdir?: boolean;
     /** Whether to also produce a `.zip` archive (defaults to `true`). */
     CreateZipArchive?: boolean;
+    /** Enforces Decision D3 public store submission rules (no localhost, no offscreen, no debugger, requires legal URLs). */
+    ProductionStoreMode?: boolean;
 }
 
 /**
@@ -189,6 +210,8 @@ export interface BuildMultiBrowserExtensionOptions {
     TargetBrowsers?: BrowserTarget[];
     /** Whether to also produce `.zip` archives (defaults to `true`). */
     CreateZipArchive?: boolean;
+    /** Enforces Decision D3 public store submission rules. */
+    ProductionStoreMode?: boolean;
 }
 
 /**
@@ -221,6 +244,8 @@ export interface BuildFromMetadataOptions extends LoadBrandProfileFromMetadataOp
     TargetBrowsers?: BrowserTarget[];
     /** Whether to also produce `.zip` archives (defaults to `true`). */
     CreateZipArchive?: boolean;
+    /** Enforces Decision D3 public store submission rules. */
+    ProductionStoreMode?: boolean;
 }
 
 /**
@@ -533,17 +558,62 @@ export class ExtensionBrandBuilder {
 
     /**
      * Stamp a browser-specific Manifest V3 `manifest.json` object from a validated {@link ExtensionBrandProfile}.
-     *
-     * Supports:
-     * - `'chrome'` & `'edge'`: Chromium MV3 (`side_panel`, `background.service_worker`, `offscreen`, optional `debugger`)
-     * - `'firefox'`: Firefox WebExtensions MV3 (`sidebar_action`, `background.scripts`, `browser_specific_settings.gecko`, no `debugger`)
-     * - `'safari'`: Safari 17+ WebExtensions MV3 (`action.default_popup`, `background.service_worker`, no `debugger`)
+     * Delegates to {@link BuildManifestForBrowser} while preserving full backward compatibility.
      */
     public StampManifest(
         profile: ExtensionBrandProfile,
-        targetBrowser: BrowserTarget = 'chrome'
+        targetBrowser: BrowserTarget = 'chrome',
+        options?: BuildManifestForBrowserOptions
+    ): StampedExtensionManifest {
+        return this.BuildManifestForBrowser(profile, targetBrowser, options);
+    }
+
+    /**
+     * Builds a browser-specific Manifest V3 `manifest.json` object enforcing Decision D3 when
+     * `options.ProductionStoreMode === true` or `profile.DistributionFlavor === 'public-cws'` / `'enterprise-mdm'`.
+     *
+     * Supports:
+     * - `'chrome'` & `'edge'`: Chromium MV3 (`side_panel`, `background.service_worker`, optional `offscreen` & `debugger`)
+     * - `'firefox'`: Firefox WebExtensions MV3 (`sidebar_action`, `background.scripts`, `browser_specific_settings.gecko`, no `debugger`)
+     * - `'safari'`: Safari 17+ WebExtensions MV3 (`action.default_popup`, `background.service_worker`, no `debugger`)
+     */
+    public BuildManifestForBrowser(
+        profile: ExtensionBrandProfile,
+        targetBrowser: BrowserTarget = 'chrome',
+        options?: BuildManifestForBrowserOptions
     ): StampedExtensionManifest {
         const validated = ValidateExtensionBrandProfile(profile);
+        const productionStoreMode = options?.ProductionStoreMode === true;
+        const isPublicCws = productionStoreMode || validated.DistributionFlavor === 'public-cws';
+        const isEnterpriseMdm = !isPublicCws && validated.DistributionFlavor === 'enterprise-mdm';
+
+        if (productionStoreMode) {
+            if (!validated.PrivacyPolicyURL || !validated.SupportURL) {
+                throw new Error(
+                    'ProductionStoreMode requires both PrivacyPolicyURL and SupportURL to be set on the extension brand profile.'
+                );
+            }
+        }
+
+        const resolvedHosts = this.resolveManifestHostPermissions(validated, isPublicCws);
+        const connectableMatches = isPublicCws
+            ? validated.ExternallyConnectableMatches.filter((m) => !EXTENSION_LOOPBACK_MATCH_REGEX.test(m.trim()))
+            : [...validated.ExternallyConnectableMatches];
+        const contentScriptMatches = isPublicCws
+            ? resolvedHosts.HostPermissions
+            : [...resolvedHosts.HostPermissions];
+        const contentScripts =
+            contentScriptMatches.length > 0
+                ? [
+                      {
+                          matches: contentScriptMatches,
+                          js: ['content-script.js'],
+                          run_at: 'document_idle' as const,
+                          all_frames: false,
+                      },
+                  ]
+                : [];
+
         const iconsMap: Record<string, string> = {
             '16': validated.Icons.Icon16,
             '32': validated.Icons.Icon32,
@@ -553,102 +623,38 @@ export class ExtensionBrandBuilder {
         const headerTitle = validated.SidePanelHeaderTitle ?? validated.BrandName;
 
         if (targetBrowser === 'firefox') {
-            const firefoxPermissions = ['activeTab', 'scripting', 'tabs', 'storage'];
-            if (validated.UseChromeIdentityRedirect !== false) {
-                firefoxPermissions.push('identity');
-            }
-            const ffManifest: StampedExtensionManifest = {
-                manifest_version: 3,
-                name: validated.BrandName,
-                short_name: validated.ShortName,
-                version: validated.Version,
-                description: validated.Description,
-                permissions: firefoxPermissions,
-                host_permissions: [...validated.HostPermissions],
-                background: {
-                    scripts: ['service-worker.js'],
-                    type: 'module',
-                },
-                sidebar_action: {
-                    default_panel: 'sidepanel.html',
-                    default_title: headerTitle,
-                    default_icon: iconsMap,
-                },
-                action: {
-                    default_title: `Open ${validated.ShortName}`,
-                },
-                browser_specific_settings: {
-                    gecko: {
-                        id:
-                            validated.FirefoxExtensionID ||
-                            this.deriveDefaultFirefoxExtensionId(
-                                validated.BrandSlug,
-                                validated.DefaultPortalUrl
-                            ),
-                        strict_min_version: '128.0',
-                    },
-                },
-                content_scripts: [
-                    {
-                        matches: [...validated.HostPermissions],
-                        js: ['content-script.js'],
-                        run_at: 'document_idle',
-                        all_frames: false,
-                    },
-                ],
-                storage: {
-                    managed_schema: 'managed-schema.json',
-                },
-                icons: iconsMap,
-            };
-            if (validated.HomepageURL) {
-                ffManifest.homepage_url = validated.HomepageURL;
-            }
-            return ffManifest;
+            return this.buildFirefoxManifest(
+                validated,
+                headerTitle,
+                iconsMap,
+                resolvedHosts,
+                contentScripts
+            );
         }
-
         if (targetBrowser === 'safari') {
-            const safariManifest: StampedExtensionManifest = {
-                manifest_version: 3,
-                name: validated.BrandName,
-                short_name: validated.ShortName,
-                version: validated.Version,
-                description: validated.Description,
-                permissions: ['activeTab', 'scripting', 'tabs', 'storage'],
-                host_permissions: [...validated.HostPermissions],
-                background: {
-                    service_worker: 'service-worker.js',
-                    type: 'module',
-                },
-                action: {
-                    default_title: headerTitle,
-                    default_popup: 'sidepanel.html',
-                    default_icon: iconsMap,
-                },
-                content_scripts: [
-                    {
-                        matches: [...validated.HostPermissions],
-                        js: ['content-script.js'],
-                        run_at: 'document_idle',
-                        all_frames: false,
-                    },
-                ],
-                externally_connectable: {
-                    matches: [...validated.ExternallyConnectableMatches],
-                },
-                icons: iconsMap,
-            };
-            if (validated.HomepageURL) {
-                safariManifest.homepage_url = validated.HomepageURL;
-            }
-            return safariManifest;
+            return this.buildSafariManifest(
+                validated,
+                headerTitle,
+                iconsMap,
+                resolvedHosts,
+                contentScripts,
+                connectableMatches
+            );
         }
 
-        // Default: Chromium MV3 ('chrome' and 'edge')
-        const chromiumPermissions = ['sidePanel', 'activeTab', 'scripting', 'storage', 'offscreen', 'tabs'];
+        const includeOffscreen =
+            isPublicCws || isEnterpriseMdm
+                ? validated.IncludeOffscreenPermission === true
+                : validated.IncludeOffscreenPermission !== false;
+        const chromiumPermissions = ['sidePanel', 'activeTab', 'scripting', 'storage'];
+        if (includeOffscreen) {
+            chromiumPermissions.push('offscreen');
+        }
+        chromiumPermissions.push('tabs');
         if (validated.UseChromeIdentityRedirect !== false) {
             chromiumPermissions.push('identity');
         }
+
         const manifest: StampedExtensionManifest = {
             manifest_version: 3,
             name: validated.BrandName,
@@ -656,7 +662,10 @@ export class ExtensionBrandBuilder {
             version: validated.Version,
             description: validated.Description,
             permissions: chromiumPermissions,
-            host_permissions: [...validated.HostPermissions],
+            host_permissions: resolvedHosts.HostPermissions,
+            ...(resolvedHosts.OptionalHostPermissions && resolvedHosts.OptionalHostPermissions.length > 0
+                ? { optional_host_permissions: resolvedHosts.OptionalHostPermissions }
+                : {}),
             background: {
                 service_worker: 'service-worker.js',
                 type: 'module',
@@ -667,20 +676,11 @@ export class ExtensionBrandBuilder {
             action: {
                 default_title: `Open ${validated.ShortName}`,
             },
-            content_scripts: [
-                {
-                    matches: [...validated.HostPermissions],
-                    js: ['content-script.js'],
-                    run_at: 'document_idle',
-                    all_frames: false,
-                },
-            ],
-            externally_connectable: {
-                matches: [...validated.ExternallyConnectableMatches],
-            },
-            storage: {
-                managed_schema: 'managed-schema.json',
-            },
+            content_scripts: contentScripts,
+            ...(connectableMatches.length > 0
+                ? { externally_connectable: { matches: connectableMatches } }
+                : {}),
+            ...(!isPublicCws ? { storage: { managed_schema: 'managed-schema.json' } } : {}),
             icons: iconsMap,
         };
 
@@ -690,11 +690,160 @@ export class ExtensionBrandBuilder {
         if (validated.MinimumChromeVersion) {
             manifest.minimum_chrome_version = validated.MinimumChromeVersion;
         }
-        if (validated.IncludeDebuggerPermission) {
+        if (!isPublicCws && validated.IncludeDebuggerPermission) {
             manifest.optional_permissions = ['debugger'];
         }
 
         return manifest;
+    }
+
+    private resolveManifestHostPermissions(
+        validated: ExtensionBrandProfile,
+        isPublicCws: boolean
+    ): { readonly HostPermissions: string[]; readonly OptionalHostPermissions?: string[] } {
+        if (!isPublicCws) {
+            return {
+                HostPermissions: [...validated.HostPermissions],
+                ...(validated.OptionalHostPermissions && validated.OptionalHostPermissions.length > 0
+                    ? { OptionalHostPermissions: [...validated.OptionalHostPermissions] }
+                    : {}),
+            };
+        }
+
+        const narrowHosts: string[] = [];
+        const movedBroadHosts: string[] = [];
+        let sawBroadPattern = false;
+        for (const rawPattern of validated.HostPermissions) {
+            const pattern = rawPattern.trim();
+            if (!pattern || EXTENSION_LOOPBACK_MATCH_REGEX.test(pattern)) {
+                continue;
+            }
+            if (EXTENSION_BROAD_HOST_REGEX.test(pattern)) {
+                sawBroadPattern = true;
+                if (pattern.toLowerCase() === '<all_urls>' || pattern === '*://*/*') {
+                    movedBroadHosts.push('https://*/*');
+                } else {
+                    movedBroadHosts.push(pattern);
+                }
+            } else {
+                narrowHosts.push(pattern);
+            }
+        }
+
+        const declaredOptional = (validated.OptionalHostPermissions ?? [])
+            .map((p) => p.trim())
+            .filter((p) => p.length > 0 && !EXTENSION_LOOPBACK_MATCH_REGEX.test(p));
+        const mergedOptional = Array.from(new Set([...declaredOptional, ...movedBroadHosts]));
+        const finalOptional =
+            mergedOptional.length > 0
+                ? mergedOptional
+                : sawBroadPattern
+                  ? [...DEFAULT_PUBLIC_CWS_OPTIONAL_HOSTS]
+                  : undefined;
+
+        return {
+            HostPermissions: Array.from(new Set(narrowHosts)),
+            ...(finalOptional && finalOptional.length > 0
+                ? { OptionalHostPermissions: finalOptional }
+                : {}),
+        };
+    }
+
+    private buildFirefoxManifest(
+        validated: ExtensionBrandProfile,
+        headerTitle: string,
+        iconsMap: Record<string, string>,
+        resolvedHosts: { readonly HostPermissions: string[]; readonly OptionalHostPermissions?: string[] },
+        contentScripts: StampedExtensionManifest['content_scripts']
+    ): StampedExtensionManifest {
+        const firefoxPermissions = ['activeTab', 'scripting', 'tabs', 'storage'];
+        if (validated.UseChromeIdentityRedirect !== false) {
+            firefoxPermissions.push('identity');
+        }
+        const ffManifest: StampedExtensionManifest = {
+            manifest_version: 3,
+            name: validated.BrandName,
+            short_name: validated.ShortName,
+            version: validated.Version,
+            description: validated.Description,
+            permissions: firefoxPermissions,
+            host_permissions: resolvedHosts.HostPermissions,
+            ...(resolvedHosts.OptionalHostPermissions && resolvedHosts.OptionalHostPermissions.length > 0
+                ? { optional_host_permissions: resolvedHosts.OptionalHostPermissions }
+                : {}),
+            background: {
+                scripts: ['service-worker.js'],
+                type: 'module',
+            },
+            sidebar_action: {
+                default_panel: 'sidepanel.html',
+                default_title: headerTitle,
+                default_icon: iconsMap,
+            },
+            action: {
+                default_title: `Open ${validated.ShortName}`,
+            },
+            browser_specific_settings: {
+                gecko: {
+                    id:
+                        validated.FirefoxExtensionID ||
+                        this.deriveDefaultFirefoxExtensionId(
+                            validated.BrandSlug,
+                            validated.DefaultPortalUrl
+                        ),
+                    strict_min_version: '128.0',
+                },
+            },
+            content_scripts: contentScripts,
+            storage: {
+                managed_schema: 'managed-schema.json',
+            },
+            icons: iconsMap,
+        };
+        if (validated.HomepageURL) {
+            ffManifest.homepage_url = validated.HomepageURL;
+        }
+        return ffManifest;
+    }
+
+    private buildSafariManifest(
+        validated: ExtensionBrandProfile,
+        headerTitle: string,
+        iconsMap: Record<string, string>,
+        resolvedHosts: { readonly HostPermissions: string[]; readonly OptionalHostPermissions?: string[] },
+        contentScripts: StampedExtensionManifest['content_scripts'],
+        connectableMatches: string[]
+    ): StampedExtensionManifest {
+        const safariManifest: StampedExtensionManifest = {
+            manifest_version: 3,
+            name: validated.BrandName,
+            short_name: validated.ShortName,
+            version: validated.Version,
+            description: validated.Description,
+            permissions: ['activeTab', 'scripting', 'tabs', 'storage'],
+            host_permissions: resolvedHosts.HostPermissions,
+            ...(resolvedHosts.OptionalHostPermissions && resolvedHosts.OptionalHostPermissions.length > 0
+                ? { optional_host_permissions: resolvedHosts.OptionalHostPermissions }
+                : {}),
+            background: {
+                service_worker: 'service-worker.js',
+                type: 'module',
+            },
+            action: {
+                default_title: headerTitle,
+                default_popup: 'sidepanel.html',
+                default_icon: iconsMap,
+            },
+            content_scripts: contentScripts,
+            ...(connectableMatches.length > 0
+                ? { externally_connectable: { matches: connectableMatches } }
+                : {}),
+            icons: iconsMap,
+        };
+        if (validated.HomepageURL) {
+            safariManifest.homepage_url = validated.HomepageURL;
+        }
+        return safariManifest;
     }
 
     /**
@@ -769,7 +918,9 @@ export class ExtensionBrandBuilder {
         fs.writeFileSync(stylesheetPath, theme.StylesheetCss, 'utf8');
 
         // 2. Stamp browser-specific manifest.json
-        const manifest = this.StampManifest(profile, targetBrowser);
+        const manifest = this.BuildManifestForBrowser(profile, targetBrowser, {
+            ProductionStoreMode: options.ProductionStoreMode,
+        });
         const manifestPath = path.join(unpackedDir, 'manifest.json');
         fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
 
@@ -915,6 +1066,7 @@ export class ExtensionBrandBuilder {
                 TargetBrowser: browser,
                 IncludeBrowserSubdir: true,
                 CreateZipArchive: options.CreateZipArchive,
+                ProductionStoreMode: options.ProductionStoreMode,
             });
         }
         return results;
@@ -948,6 +1100,7 @@ export class ExtensionBrandBuilder {
                 TargetBrowser: browser,
                 IncludeBrowserSubdir: multiBrowser,
                 CreateZipArchive: options.CreateZipArchive,
+                ProductionStoreMode: options.ProductionStoreMode,
             });
             browserResults[browser] = built;
             if (!primaryResult) {
@@ -981,6 +1134,37 @@ export class ExtensionBrandBuilder {
         return records;
     }
 
+    private resolveContainedSourceIconPath(
+        resolvedBrandSourceDir: string | null,
+        sourceIconSvgPath: string | undefined
+    ): string | null {
+        if (!sourceIconSvgPath) {
+            return null;
+        }
+        const normalizedRel = ValidateExtensionRelativeAssetPath(
+            sourceIconSvgPath,
+            'BrandProfile.SourceIconSvgPath'
+        );
+        if (!resolvedBrandSourceDir) {
+            throw new Error(
+                `BrandProfile.SourceIconSvgPath "${sourceIconSvgPath}" cannot be resolved without BrandSourceDir or a file-backed BrandSource.`
+            );
+        }
+        const realSourceDir = fs.realpathSync(resolvedBrandSourceDir);
+        const candidatePath = path.resolve(realSourceDir, ...normalizedRel.split('/'));
+        if (!fs.existsSync(candidatePath) || !fs.statSync(candidatePath).isFile()) {
+            throw new Error(`BrandProfile.SourceIconSvgPath file not found: ${candidatePath}`);
+        }
+        const realCandidate = fs.realpathSync(candidatePath);
+        const dirPrefix = realSourceDir.endsWith(path.sep) ? realSourceDir : `${realSourceDir}${path.sep}`;
+        if (!realCandidate.startsWith(dirPrefix)) {
+            throw new Error(
+                `BrandProfile.SourceIconSvgPath "${sourceIconSvgPath}" resolves outside the brand source directory.`
+            );
+        }
+        return realCandidate;
+    }
+
     private ensureBrandIcons(
         unpackedDir: string,
         brandSourceDir: string | null,
@@ -989,6 +1173,10 @@ export class ExtensionBrandBuilder {
         const generatedInCurrentBuild = new Set<string>();
         const resolvedUnpackedDir = path.resolve(unpackedDir);
         const resolvedBrandSourceDir = brandSourceDir ? path.resolve(brandSourceDir) : null;
+        const resolvedSourceSvgPath = this.resolveContainedSourceIconPath(
+            resolvedBrandSourceDir,
+            profile.SourceIconSvgPath
+        );
         const iconSpecs: Array<{ key: string; relPath: string; size: 16 | 32 | 48 | 128 }> = [
             { key: 'Icon16', relPath: profile.Icons.Icon16, size: 16 },
             { key: 'Icon32', relPath: profile.Icons.Icon32, size: 32 },
@@ -1026,11 +1214,18 @@ export class ExtensionBrandBuilder {
                 }
             }
             if (!copiedFromSource) {
-                const rasterized = RasterizeBrandIconPng(
-                    spec.size,
-                    profile.ThemeSeeds.primary,
-                    profile.ThemeSeeds.accent
-                );
+                const rasterized = resolvedSourceSvgPath
+                    ? RasterizeBrandSourceToPng(
+                          resolvedSourceSvgPath,
+                          spec.size,
+                          profile.ThemeSeeds.primary,
+                          profile.ThemeSeeds.accent
+                      )
+                    : RasterizeBrandIconPng(
+                          spec.size,
+                          profile.ThemeSeeds.primary,
+                          profile.ThemeSeeds.accent
+                      );
                 fs.writeFileSync(targetPath, rasterized);
                 generatedInCurrentBuild.add(normalizedRel);
             }

@@ -66,6 +66,25 @@ function createIconAssetPathSchema(fieldName: string): z.ZodEffects<z.ZodString,
     });
 }
 
+function createSourceIconAssetPathSchema(fieldName: string): z.ZodEffects<z.ZodString, string, string> {
+    return z.string().transform((val, ctx) => {
+        try {
+            const normalized = ValidateExtensionRelativeAssetPath(val, fieldName);
+            const lower = normalized.toLowerCase();
+            if (!lower.endsWith('.svg') && !lower.endsWith('.png')) {
+                throw new Error(`${fieldName} must point to an .svg or .png file.`);
+            }
+            return normalized;
+        } catch (err: unknown) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.custom,
+                message: err instanceof Error ? err.message : String(err),
+            });
+            return z.NEVER;
+        }
+    });
+}
+
 /**
  * Zod schema validating an OAuth 2.0 / OIDC PKCE provider entry on {@link ExtensionBrandProfileSchema}.
  */
@@ -156,11 +175,16 @@ export const ExtensionBrandProfileSchema = z.object({
     SafariBundleIdentifier: z.string().trim().optional(),
     SupportedBrowsers: z.array(z.enum(['chrome', 'edge', 'firefox', 'safari'])).optional(),
     BrandKitID: z.string().trim().optional(),
+    DistributionFlavor: z.enum(['public-cws', 'enterprise-mdm']).optional(),
     DefaultControlBackend: z.enum(['content-script', 'debugger-cdp', 'auto']),
     IncludeDebuggerPermission: z.boolean(),
-    HostPermissions: z.array(z.string().trim().min(1)).min(1),
-    ExternallyConnectableMatches: z.array(z.string().trim().min(1)).min(1),
+    IncludeOffscreenPermission: z.boolean().optional(),
+    HostPermissions: z.array(z.string().trim().min(1)),
+    OptionalHostPermissions: z.array(z.string().trim().min(1)).optional(),
+    ExternallyConnectableMatches: z.array(z.string().trim().min(1)),
     BlockedDomains: z.array(z.string()),
+    SourceIconSvgPath: createSourceIconAssetPathSchema('BrandProfile.SourceIconSvgPath').optional(),
+    EnabledContextProviders: z.array(z.string().trim().min(1)).optional(),
     ThemeSeeds: z.object({
         primary: z.string().regex(HexColorRegex, 'primary seed must be a valid hex color (#RRGGBB)'),
         accent: z
@@ -185,6 +209,29 @@ export const ExtensionBrandProfileSchema = z.object({
         Icon128: createIconAssetPathSchema('BrandProfile.Icons.Icon128'),
     }),
     SuggestedPrompts: z.array(z.string().trim().min(1)).optional(),
+}).superRefine((profile, ctx) => {
+    if (profile.DistributionFlavor !== 'public-cws') {
+        if (profile.HostPermissions.length === 0) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.too_small,
+                minimum: 1,
+                type: 'array',
+                inclusive: true,
+                path: ['HostPermissions'],
+                message: 'HostPermissions must contain at least one pattern',
+            });
+        }
+        if (profile.ExternallyConnectableMatches.length === 0) {
+            ctx.addIssue({
+                code: z.ZodIssueCode.too_small,
+                minimum: 1,
+                type: 'array',
+                inclusive: true,
+                path: ['ExternallyConnectableMatches'],
+                message: 'ExternallyConnectableMatches must contain at least one pattern',
+            });
+        }
+    }
 });
 
 /**

@@ -64,6 +64,21 @@
           "type": "string",
           "enum": ["catalog", "static", "manual"],
           "description": "Pre-auth provider discovery strategy (catalog = GET /auth/providers + /auth/login-screen)."
+        },
+        "explorerUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+",
+          "description": "Optional Option C Desktop MJ Explorer URL (https:// or loopback http://, no credentials/wildcards/query/fragment)."
+        },
+        "allowedExplorerOrigins": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https?://.+"
+          },
+          "description": "Optional allowlist of Desktop MJ Explorer origins (https:// or loopback http://)."
         }
       }
     },
@@ -146,6 +161,111 @@
               "minLength": 2,
               "maxLength": 80,
               "description": "Optional Linux freedesktop menu entry Name (defaults to productName)."
+            },
+            "maintainer": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 160,
+              "description": "Optional desktop package maintainer contact (e.g. 'More Cheese <ops@morecheese.example>')."
+            },
+            "protocolScheme": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9+.-]{1,63}$",
+              "description": "Optional desktop deep-link URL protocol scheme override (defaults to identity.urlScheme)."
+            }
+          }
+        },
+        "browserExtension": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional Browser Extension white-label identity and Decision D3 distribution configuration.",
+          "properties": {
+            "slug": {
+              "type": "string",
+              "pattern": "^[a-z0-9-]{2,40}$"
+            },
+            "shortName": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 12
+            },
+            "brandName": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 45
+            },
+            "version": {
+              "type": "string",
+              "pattern": "^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$"
+            },
+            "description": {
+              "type": "string",
+              "minLength": 10,
+              "maxLength": 132
+            },
+            "tagline": {
+              "type": "string",
+              "minLength": 2,
+              "maxLength": 96
+            },
+            "portalDisplayName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "platformDisplayName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 60
+            },
+            "assistantDisplayName": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 32
+            },
+            "distributionFlavor": {
+              "type": "string",
+              "enum": ["public-cws", "enterprise-mdm"],
+              "default": "public-cws",
+              "description": "Decision D3 distribution flavor: public-cws (least-privilege store submission) or enterprise-mdm (managed org rollout)."
+            },
+            "allowDebuggerCDP": {
+              "type": "boolean",
+              "default": false,
+              "description": "Whether chrome.debugger CDP permission may be requested (forbidden when distributionFlavor is public-cws)."
+            },
+            "hostPermissions": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "optionalHostPermissions": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "externallyConnectableMatches": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "blockedDomains": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "enabledContextProviders": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1, "maxLength": 80 }
+            },
+            "minimumChromeVersion": {
+              "type": "string",
+              "pattern": "^\\d+(?:\\.\\d+)*$"
+            },
+            "firefoxExtensionId": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "safariBundleIdentifier": {
+              "type": "string",
+              "pattern": "^[a-zA-Z][a-zA-Z0-9-]*(\\.[a-zA-Z][a-zA-Z0-9-]*)+$"
             }
           }
         }
@@ -243,24 +363,39 @@
     "capabilities": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["tabs", "desktopControlEnabled", "realtimeVoiceEnabled"],
+      "required": ["tabs", "realtimeVoiceEnabled"],
       "properties": {
         "tabs": {
           "type": "array",
           "minItems": 1,
           "items": {
             "type": "string",
-            "enum": ["home", "chats", "apps", "you", "dashboards", "explorer", "artifacts"]
+            "enum": ["home", "inbox", "chats", "apps", "you", "dashboards", "explorer", "artifacts"]
           },
           "description": "Enabled top-level navigation tabs."
         },
         "desktopControlEnabled": {
           "type": "boolean",
-          "description": "Whether opt-in OS desktop control is enabled for this brand build."
+          "default": false,
+          "description": "Whether opt-in OS desktop control is enabled for this brand build (Decision D1: defaults to false)."
         },
         "realtimeVoiceEnabled": {
           "type": "boolean",
           "description": "Whether LiveKit realtime voice/video calls are enabled."
+        },
+        "appleSignInEnabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Whether Apple Sign In (Guideline 4.8) is enabled for consumer App Store builds (Decision D2: defaults to false)."
+        },
+        "enabledModules": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "description": "Optional list of enabled feature/OpenApp modules for Tier 3 store builds (e.g. MJHome, MJInbox, BizAppsEvents)."
         },
         "wearables": {
           "type": "object",
@@ -306,6 +441,38 @@
           "type": "string",
           "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
           "description": "Optional electron-updater release channel (defaults to 'latest')."
+        }
+      }
+    },
+    "links": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional legal, support, documentation, and homepage URLs propagated to Mobile, Desktop, and Browser Extension.",
+      "properties": {
+        "privacyPolicyUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+"
+        },
+        "termsOfServiceUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+"
+        },
+        "supportUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+"
+        },
+        "docsUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+"
+        },
+        "homepageUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+"
         }
       }
     },

@@ -2853,4 +2853,167 @@ describe('@memberjunction/browser-extension-builder', () => {
             });
         });
     });
+
+    describe('Decision D3 (Public CWS vs Enterprise MDM) and shared @resvg/resvg-js SVG rasterizer', () => {
+        it('enforces ProductionStoreMode & public-cws hygiene (0 localhost, 0 offscreen, 0 debugger, optional_host_permissions, legal URL validation)', () => {
+            const builder = new ExtensionBrandBuilder();
+            const baseProfile = {
+                BrandSlug: 'more-cheese-sidekick',
+                BrandName: 'More Cheese ICF Sidekick',
+                ShortName: 'MoreCheese',
+                Version: '6.3.0',
+                Description: 'AI Workspace Sidekick for More Cheese ICF chapters and member coaching.',
+                AssistantDisplayName: 'Cheese Assist',
+                Tagline: 'More Cheese Contextual Sidekick',
+                DefaultServerUrl: 'https://api.morecheese.example/graphql',
+                DefaultPortalUrl: 'https://portal.morecheese.example',
+                PrivacyPolicyURL: 'https://morecheese.example/privacy',
+                SupportURL: 'https://support.morecheese.example',
+                HomepageURL: 'https://morecheese.example',
+                DistributionFlavor: 'public-cws' as const,
+                DefaultControlBackend: 'content-script' as const,
+                IncludeDebuggerPermission: true,
+                HostPermissions: [
+                    '<all_urls>',
+                    'https://portal.morecheese.example/*',
+                    'http://localhost:4201/*',
+                    'http://127.0.0.1:4201/*',
+                ],
+                OptionalHostPermissions: ['https://*.linkedin.com/*', 'https://*/*'],
+                ExternallyConnectableMatches: [
+                    'https://portal.morecheese.example/*',
+                    'http://localhost:4201/*',
+                    'http://127.0.0.1:4201/*',
+                ],
+                BlockedDomains: ['*.1password.com'],
+                EnabledContextProviders: ['linkedin', 'hubspot'],
+                ThemeSeeds: {
+                    primary: '#B45309',
+                    accent: '#F59E0B',
+                },
+                Icons: {
+                    Icon16: 'icons/icon-16.png',
+                    Icon32: 'icons/icon-32.png',
+                    Icon48: 'icons/icon-48.png',
+                    Icon128: 'icons/icon-128.png',
+                },
+            };
+
+            const cwsManifest = builder.BuildManifestForBrowser(baseProfile, 'chrome', {
+                ProductionStoreMode: true,
+            });
+            const rawJson = JSON.stringify(cwsManifest);
+            expect(cwsManifest.permissions).toContain('activeTab');
+            expect(cwsManifest.permissions).not.toContain('offscreen');
+            expect(cwsManifest.permissions).not.toContain('debugger');
+            expect(cwsManifest.optional_permissions).toBeUndefined();
+            expect(cwsManifest.host_permissions).toEqual(['https://portal.morecheese.example/*']);
+            expect(cwsManifest.host_permissions).not.toContain('<all_urls>');
+            expect(cwsManifest.optional_host_permissions).toEqual([
+                'https://*.linkedin.com/*',
+                'https://*/*',
+            ]);
+            expect(cwsManifest.content_scripts).toHaveLength(1);
+            expect(cwsManifest.content_scripts[0]?.matches).toEqual(['https://portal.morecheese.example/*']);
+            expect(cwsManifest.externally_connectable?.matches).toEqual(['https://portal.morecheese.example/*']);
+            expect(rawJson).not.toContain('localhost');
+            expect(rawJson).not.toContain('127.0.0.1');
+
+            // ProductionStoreMode rejects missing PrivacyPolicyURL or SupportURL
+            expect(() =>
+                builder.BuildManifestForBrowser(
+                    { ...baseProfile, PrivacyPolicyURL: undefined },
+                    'chrome',
+                    { ProductionStoreMode: true }
+                )
+            ).toThrow(/PrivacyPolicyURL and SupportURL/);
+            expect(() =>
+                builder.BuildManifestForBrowser(
+                    { ...baseProfile, SupportURL: undefined },
+                    'chrome',
+                    { ProductionStoreMode: true }
+                )
+            ).toThrow(/PrivacyPolicyURL and SupportURL/);
+
+            // Enterprise MDM flavor preserves org allowlist host_permissions, managed_schema, and optional debugger while omitting unused offscreen
+            const mdmManifest = builder.BuildManifestForBrowser(
+                {
+                    ...baseProfile,
+                    DistributionFlavor: 'enterprise-mdm',
+                    HostPermissions: ['https://*.corp.example/*', 'https://portal.morecheese.example/*'],
+                    IncludeDebuggerPermission: true,
+                },
+                'chrome'
+            );
+            expect(mdmManifest.storage).toEqual({ managed_schema: 'managed-schema.json' });
+            expect(mdmManifest.host_permissions).toEqual([
+                'https://*.corp.example/*',
+                'https://portal.morecheese.example/*',
+            ]);
+            expect(mdmManifest.optional_permissions).toEqual(['debugger']);
+            expect(mdmManifest.permissions).not.toContain('offscreen');
+        });
+
+        it('rasterizes SourceIconSvgPath to 16/32/48/128px PNGs via shared @resvg/resvg-js instead of fallback ring-dot badge', () => {
+            const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mj-ext-resvg-svg-'));
+            try {
+                const brandDir = path.join(tmpDir, 'brand');
+                const outDir = path.join(tmpDir, 'out');
+                fs.mkdirSync(brandDir, { recursive: true });
+
+                // Solid emerald square SVG — distinct from the default ring-dot badge fallback
+                const solidGreenSvg =
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">' +
+                    '<rect width="128" height="128" fill="#10B981"/></svg>';
+                fs.writeFileSync(path.join(brandDir, 'brand-logo.svg'), solidGreenSvg, 'utf8');
+
+                const builder = new ExtensionBrandBuilder();
+                const built = builder.BuildBrandedExtension({
+                    BrandSource: {
+                        BrandSlug: 'svg-raster-brand',
+                        BrandName: 'SVG Raster Brand',
+                        ShortName: 'SVGRaster',
+                        Version: '6.3.0',
+                        Description: 'Verifies shared @resvg/resvg-js SVG icon rasterization in ExtensionBrandBuilder.',
+                        AssistantDisplayName: 'SVG Assist',
+                        Tagline: 'Shared SVG Rasterizer',
+                        PrivacyPolicyURL: 'https://svgbrand.example/privacy',
+                        SupportURL: 'https://svgbrand.example/support',
+                        DistributionFlavor: 'public-cws',
+                        DefaultControlBackend: 'content-script',
+                        IncludeDebuggerPermission: false,
+                        HostPermissions: ['https://portal.svgbrand.example/*'],
+                        OptionalHostPermissions: ['https://*/*'],
+                        ExternallyConnectableMatches: ['https://portal.svgbrand.example/*'],
+                        BlockedDomains: [],
+                        SourceIconSvgPath: 'brand-logo.svg',
+                        ThemeSeeds: { primary: '#B45309', accent: '#F59E0B' },
+                        Icons: {
+                            Icon16: 'icons/icon-16.png',
+                            Icon32: 'icons/icon-32.png',
+                            Icon48: 'icons/icon-48.png',
+                            Icon128: 'icons/icon-128.png',
+                        },
+                    },
+                    BrandSourceDir: brandDir,
+                    OutputRootDir: outDir,
+                    TargetBrowser: 'chrome',
+                    ProductionStoreMode: true,
+                    CreateZipArchive: false,
+                });
+
+                for (const size of [16, 32, 48, 128] as const) {
+                    const iconPath = path.join(built.UnpackedDir, 'icons', `icon-${size}.png`);
+                    expect(fs.existsSync(iconPath)).toBe(true);
+                    const iconBuf = fs.readFileSync(iconPath);
+                    expect(ParsePngDimensions(iconBuf)).toEqual({ Width: size, Height: size });
+                    // Must differ from the fallback ring-dot badge rasterized from ThemeSeeds
+                    const fallbackBuf = RasterizeBrandIconPng(size, '#B45309', '#F59E0B');
+                    expect(iconBuf.equals(fallbackBuf)).toBe(false);
+                }
+            } finally {
+                fs.rmSync(tmpDir, { recursive: true, force: true });
+            }
+        });
+    });
 });

@@ -564,4 +564,126 @@ describe('Slice 3A: DesktopApp MJ_BRAND_CONFIG & app://mj-shell/brand-config.jso
         expect(outsideAllowlist.api.explorerUrl).toBeUndefined();
         expect(outsideAllowlist.api.allowedExplorerOrigins).toEqual(['https://app.acme.org']);
     });
+
+    it('propagates links, identity.desktop.maintainer, protocolScheme, and Decision D1 default desktopControlEnabled=false', async () => {
+        // Decision D1: omitting desktopControlEnabled defaults to false in SanitizeDesktopRuntimeBrandConfig
+        const defaultSanitized = SanitizeDesktopRuntimeBrandConfig(null);
+        expect(defaultSanitized.capabilities.desktopControlEnabled).toBe(false);
+
+        const withLinksAndScheme = SanitizeDesktopRuntimeBrandConfig({
+            slug: 'more-cheese-icf',
+            displayName: 'More Cheese Desktop',
+            identity: {
+                urlScheme: 'morecheese',
+                associatedDomains: ['portal.morecheese.example'],
+                desktop: {
+                    protocolScheme: 'morecheesedesktop',
+                    maintainer: 'More Cheese <ops@morecheese.example>',
+                },
+            },
+            links: {
+                privacyPolicyUrl: 'https://morecheese.example/privacy',
+                termsOfServiceUrl: 'https://morecheese.example/terms',
+                supportUrl: 'https://support.morecheese.example',
+                docsUrl: 'https://docs.morecheese.example',
+                homepageUrl: 'https://morecheese.example',
+            },
+        });
+        expect(withLinksAndScheme.capabilities.desktopControlEnabled).toBe(false);
+        expect(withLinksAndScheme.identity.urlScheme).toBe('morecheesedesktop');
+        expect(withLinksAndScheme.links).toEqual({
+            privacyPolicyUrl: 'https://morecheese.example/privacy',
+            termsOfServiceUrl: 'https://morecheese.example/terms',
+            supportUrl: 'https://support.morecheese.example',
+            docsUrl: 'https://docs.morecheese.example',
+            homepageUrl: 'https://morecheese.example',
+        });
+
+        // Unsafe links are stripped fail-closed
+        const unsafeLinks = SanitizeDesktopRuntimeBrandConfig({
+            slug: 'more-cheese-icf',
+            links: {
+                privacyPolicyUrl: 'javascript:alert(1)',
+                supportUrl: 'https://support.morecheese.example',
+            },
+        });
+        expect(unsafeLinks.links).toEqual({
+            supportUrl: 'https://support.morecheese.example',
+        });
+
+        // Parity in electron-builder.config.mjs (BuildSafeDesktopBrandRuntimeConfig & BuildElectronBuilderConfig)
+        const dir = mkdtempSync(join(tmpdir(), 'mj-desktop-d1-links-'));
+        tempDirs.push(dir);
+        const brandPath = join(dir, 'brand-stamped.json');
+        writeFileSync(
+            brandPath,
+            JSON.stringify({
+                slug: 'more-cheese-icf',
+                displayName: 'More Cheese Desktop',
+                identity: {
+                    urlScheme: 'morecheese',
+                    associatedDomains: ['portal.morecheese.example'],
+                    desktop: {
+                        appId: 'org.morecheese.desktop',
+                        productName: 'More Cheese Desktop',
+                        maintainer: 'More Cheese <ops@morecheese.example>',
+                        protocolScheme: 'morecheesedesktop',
+                    },
+                },
+                links: {
+                    privacyPolicyUrl: 'https://morecheese.example/privacy',
+                    termsOfServiceUrl: 'https://morecheese.example/terms',
+                    supportUrl: 'https://support.morecheese.example',
+                    docsUrl: 'https://docs.morecheese.example',
+                    homepageUrl: 'https://morecheese.example',
+                },
+            }),
+            'utf8'
+        );
+
+        const configUrl = pathToFileURL(join(pkgRoot, 'electron-builder.config.mjs')).href;
+        const mod = (await import(configUrl)) as {
+            BuildSafeDesktopBrandRuntimeConfig: (loadedBrand?: { payload: Record<string, unknown> } | null) => {
+                capabilities: { desktopControlEnabled: boolean };
+                identity: { urlScheme: string };
+                links?: Record<string, string>;
+            };
+            BuildElectronBuilderConfig: (
+                options?: Record<string, string>,
+                env?: Record<string, string | undefined>
+            ) => {
+                protocols: Array<{ schemes: string[] }>;
+                linux: { maintainer: string };
+            };
+        };
+
+        const safeRuntime = mod.BuildSafeDesktopBrandRuntimeConfig({
+            payload: JSON.parse(
+                JSON.stringify({
+                    slug: 'more-cheese-icf',
+                    displayName: 'More Cheese Desktop',
+                    identity: {
+                        urlScheme: 'morecheese',
+                        desktop: { protocolScheme: 'morecheesedesktop' },
+                    },
+                    links: {
+                        docsUrl: 'https://docs.morecheese.example',
+                        supportUrl: 'https://support.morecheese.example',
+                        privacyPolicyUrl: 'https://morecheese.example/privacy',
+                    },
+                })
+            ),
+        });
+        expect(safeRuntime.capabilities.desktopControlEnabled).toBe(false);
+        expect(safeRuntime.identity.urlScheme).toBe('morecheesedesktop');
+        expect(safeRuntime.links).toEqual({
+            docsUrl: 'https://docs.morecheese.example',
+            supportUrl: 'https://support.morecheese.example',
+            privacyPolicyUrl: 'https://morecheese.example/privacy',
+        });
+
+        const builderCfg = mod.BuildElectronBuilderConfig({}, { MJ_BRAND_CONFIG: brandPath });
+        expect(builderCfg.protocols[0]?.schemes).toEqual(['morecheesedesktop']);
+        expect(builderCfg.linux.maintainer).toBe('More Cheese <ops@morecheese.example>');
+    });
 });

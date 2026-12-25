@@ -6,7 +6,7 @@
  * Commands:
  *   mj-native-brand validate <config.json> [--json]
  *   mj-native-brand sync-brand-kit <config.json> --api <url> [--app-slug <slug>] [--brand-kit-id <id>] [--token <jwt>] [--out <file>] [--dry-run] [--json]
- *   mj-native-brand stamp <config.json> --target mobile|desktop|all --out <dir> [--json]
+ *   mj-native-brand stamp <config.json> --target mobile|desktop|extension|all --out <dir> [--json]
  */
 
 import * as fs from 'node:fs';
@@ -43,13 +43,13 @@ export interface MjNativeBrandCliOutcome {
     readonly ErrorMessage?: string;
 }
 
-const VALID_TARGETS: ReadonlySet<string> = new Set(['mobile', 'desktop', 'all']);
+const VALID_TARGETS: ReadonlySet<string> = new Set(['mobile', 'desktop', 'extension', 'all']);
 
 const USAGE_TEXT = [
     'Usage:',
     '  mj-native-brand validate <config.json> [--json]',
     '  mj-native-brand sync-brand-kit <config.json> --api <url> [--app-slug <slug>] [--brand-kit-id <id>] [--token <jwt>] [--out <file>] [--dry-run] [--json]',
-    '  mj-native-brand stamp <config.json> --target mobile|desktop|all --out <dir> [--json]',
+    '  mj-native-brand stamp <config.json> --target mobile|desktop|extension|all --out <dir> [--json]',
 ].join('\n');
 
 /**
@@ -97,13 +97,13 @@ export function ParseMjNativeBrandArgs(argv: readonly string[]): MjNativeBrandCl
         } else if ((arg === '--target' || arg === '-t') && argv[i + 1]) {
             const rawTarget = argv[++i].toLowerCase();
             if (!VALID_TARGETS.has(rawTarget)) {
-                throw new Error(`Invalid --target "${rawTarget}". Expected mobile, desktop, or all.`);
+                throw new Error(`Invalid --target "${rawTarget}". Expected mobile, desktop, extension, or all.`);
             }
             target = rawTarget as BrandStampTarget;
         } else if (arg.startsWith('--target=')) {
             const rawTarget = arg.slice('--target='.length).toLowerCase();
             if (!VALID_TARGETS.has(rawTarget)) {
-                throw new Error(`Invalid --target "${rawTarget}". Expected mobile, desktop, or all.`);
+                throw new Error(`Invalid --target "${rawTarget}". Expected mobile, desktop, extension, or all.`);
             }
             target = rawTarget as BrandStampTarget;
         } else if ((arg === '--out' || arg === '-o') && argv[i + 1]) {
@@ -237,6 +237,8 @@ function runStampCommand(args: MjNativeBrandCliArgs): MjNativeBrandCliOutcome {
         themeCssPath: stampResult.ThemeCssPath,
         desktopRuntimeConfigPath: stampResult.DesktopRuntimeConfigPath ?? null,
         openAppsManifestPath: stampResult.OpenAppsManifestPath ?? null,
+        extensionBrandProfilePath: stampResult.ExtensionBrandProfilePath ?? null,
+        extensionManifestPath: stampResult.ExtensionManifestPath ?? null,
         generatedFileCount: stampResult.GeneratedFiles.length,
     };
     const text = args.JsonOutput

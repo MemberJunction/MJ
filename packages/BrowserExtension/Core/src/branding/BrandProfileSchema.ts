@@ -13,6 +13,7 @@
 import type {
     BrowserTarget,
     ExtensionBrandProfile,
+    ExtensionDistributionFlavor,
     ExtensionOAuthProviderConfig,
     ExtensionOAuthProviderKind,
     ExtensionRunPrivacyMode,
@@ -209,6 +210,13 @@ export const BrandProfileSchema = {
         Required: false,
         Description: 'Default run privacy mode (Standard or EphemeralPayload).',
     },
+    /** Optional Decision D3 distribution flavor (`'public-cws' | 'enterprise-mdm'`). */
+    DistributionFlavor: {
+        Name: 'DistributionFlavor',
+        Type: 'string',
+        Required: false,
+        Description: 'Decision D3 distribution flavor: public-cws or enterprise-mdm.',
+    },
     /** Default control backend mode (`'content-script' | 'debugger-cdp' | 'auto'`). */
     DefaultControlBackend: {
         Name: 'DefaultControlBackend',
@@ -223,12 +231,26 @@ export const BrandProfileSchema = {
         Required: true,
         Description: 'Controls whether optional debugger permission is declared in Chromium manifest.',
     },
+    /** Whether `"offscreen"` permission is included in Chromium manifest. */
+    IncludeOffscreenPermission: {
+        Name: 'IncludeOffscreenPermission',
+        Type: 'boolean',
+        Required: false,
+        Description: 'Controls whether Chromium offscreen permission is declared (default false in D3 builds).',
+    },
     /** Manifest host permission patterns. */
     HostPermissions: {
         Name: 'HostPermissions',
         Type: 'array',
         Required: true,
         Description: 'Web origin patterns granted in host_permissions.',
+    },
+    /** Optional user-approved host permission patterns placed in `optional_host_permissions`. */
+    OptionalHostPermissions: {
+        Name: 'OptionalHostPermissions',
+        Type: 'array',
+        Required: false,
+        Description: 'User-approved host permission patterns placed in optional_host_permissions.',
     },
     /** Origins permitted to connect via `externally_connectable`. */
     ExternallyConnectableMatches: {
@@ -243,6 +265,20 @@ export const BrandProfileSchema = {
         Type: 'array',
         Required: true,
         Description: 'Blocked domain wildcard patterns enforced by SensitivePageGuard.',
+    },
+    /** Optional relative path to a single master SVG/PNG icon rasterized via `@resvg/resvg-js`. */
+    SourceIconSvgPath: {
+        Name: 'SourceIconSvgPath',
+        Type: 'string',
+        Required: false,
+        Description: 'Relative path to a single SVG or PNG icon source rasterized to 16/32/48/128px PNGs.',
+    },
+    /** Optional list of enabled browser context providers for this brand build. */
+    EnabledContextProviders: {
+        Name: 'EnabledContextProviders',
+        Type: 'array',
+        Required: false,
+        Description: 'Optional allowlist of enabled browser context provider identifiers.',
     },
     /** Theme engine color and typography seeds. */
     ThemeSeeds: {
@@ -531,6 +567,24 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
     const assistantDisplayName = assertNonEmptyString(input, 'AssistantDisplayName', 1, 32);
     const tagline = assertNonEmptyString(input, 'Tagline', 2, 96);
 
+    const distributionFlavorRaw = input['DistributionFlavor'];
+    let distributionFlavor: ExtensionDistributionFlavor | undefined;
+    if (distributionFlavorRaw !== undefined) {
+        if (distributionFlavorRaw !== 'public-cws' && distributionFlavorRaw !== 'enterprise-mdm') {
+            throw new Error('BrandProfile.DistributionFlavor must be public-cws or enterprise-mdm.');
+        }
+        distributionFlavor = distributionFlavorRaw;
+    }
+
+    const includeOffscreenRaw = input['IncludeOffscreenPermission'];
+    let includeOffscreenPermission: boolean | undefined;
+    if (includeOffscreenRaw !== undefined) {
+        if (typeof includeOffscreenRaw !== 'boolean') {
+            throw new Error('BrandProfile.IncludeOffscreenPermission must be a boolean.');
+        }
+        includeOffscreenPermission = includeOffscreenRaw;
+    }
+
     const defaultBackend = input['DefaultControlBackend'];
     if (defaultBackend !== 'content-script' && defaultBackend !== 'debugger-cdp' && defaultBackend !== 'auto') {
         throw new Error('BrandProfile.DefaultControlBackend must be content-script, debugger-cdp, or auto.');
@@ -540,16 +594,30 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
     }
 
     const hostPermissions = assertOptionalStringArray(input, 'HostPermissions', true)!;
-    if (hostPermissions.length === 0) {
+    if (hostPermissions.length === 0 && distributionFlavor !== 'public-cws') {
         throw new Error('BrandProfile.HostPermissions must contain at least one pattern.');
     }
+    const optionalHostPermissions = assertOptionalStringArray(input, 'OptionalHostPermissions', false);
     const connectable = assertOptionalStringArray(input, 'ExternallyConnectableMatches', true)!;
-    if (connectable.length === 0) {
+    if (connectable.length === 0 && distributionFlavor !== 'public-cws') {
         throw new Error('BrandProfile.ExternallyConnectableMatches must contain at least one pattern.');
     }
     const blockedRaw = input['BlockedDomains'];
     if (!Array.isArray(blockedRaw) || blockedRaw.some((b) => typeof b !== 'string')) {
         throw new Error('BrandProfile.BlockedDomains must be a string array.');
+    }
+    const enabledContextProviders = assertOptionalStringArray(input, 'EnabledContextProviders', false);
+
+    let sourceIconSvgPath: string | undefined;
+    if (input['SourceIconSvgPath'] !== undefined) {
+        sourceIconSvgPath = ValidateExtensionRelativeAssetPath(
+            input['SourceIconSvgPath'],
+            'BrandProfile.SourceIconSvgPath'
+        );
+        const lowerExt = sourceIconSvgPath.toLowerCase();
+        if (!lowerExt.endsWith('.svg') && !lowerExt.endsWith('.png')) {
+            throw new Error('BrandProfile.SourceIconSvgPath must point to an .svg or .png file.');
+        }
     }
 
     const themeSeeds = validateThemeSeeds(input['ThemeSeeds']);
@@ -637,11 +705,18 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
         SafariBundleIdentifier: assertOptionalStringField(input, 'SafariBundleIdentifier', 'BrandProfile', undefined, true, true),
         SupportedBrowsers: validateSupportedBrowsers(input['SupportedBrowsers']),
         BrandKitID: assertOptionalStringField(input, 'BrandKitID', 'BrandProfile', undefined, true, true),
+        ...(distributionFlavor !== undefined ? { DistributionFlavor: distributionFlavor } : {}),
         DefaultControlBackend: defaultBackend,
         IncludeDebuggerPermission: input['IncludeDebuggerPermission'],
+        ...(includeOffscreenPermission !== undefined
+            ? { IncludeOffscreenPermission: includeOffscreenPermission }
+            : {}),
         HostPermissions: hostPermissions,
+        ...(optionalHostPermissions !== undefined ? { OptionalHostPermissions: optionalHostPermissions } : {}),
         ExternallyConnectableMatches: connectable,
         BlockedDomains: [...(blockedRaw as string[])],
+        ...(sourceIconSvgPath !== undefined ? { SourceIconSvgPath: sourceIconSvgPath } : {}),
+        ...(enabledContextProviders !== undefined ? { EnabledContextProviders: enabledContextProviders } : {}),
         ThemeSeeds: themeSeeds,
         Icons: {
             Icon16: icon16,

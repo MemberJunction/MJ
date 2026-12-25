@@ -165,6 +165,38 @@ function readAllowedExplorerOrigins(raw) {
     return valid;
 }
 
+function readValidHttpUrl(value) {
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    const trimmed = value.trim();
+    if (!trimmed) {
+        return undefined;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && parsed.hostname
+            ? trimmed
+            : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+function readSafeBrandLinks(raw) {
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        return undefined;
+    }
+    const links = {};
+    for (const key of ['privacyPolicyUrl', 'termsOfServiceUrl', 'supportUrl', 'docsUrl', 'homepageUrl']) {
+        const valid = readValidHttpUrl(raw[key]);
+        if (valid) {
+            links[key] = valid;
+        }
+    }
+    return Object.keys(links).length > 0 ? links : undefined;
+}
+
 /**
  * Projects a loaded stamped brand payload into a strictly public, zero-secret runtime
  * fallback object suitable for `app://mj-shell/brand-config.json`.
@@ -193,9 +225,13 @@ export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null) {
               ? payload.identity.desktop.productName.trim()
               : displayName;
     const urlScheme =
-        typeof runtimeSource?.identity?.urlScheme === 'string' && runtimeSource.identity.urlScheme.trim().length > 0
-            ? runtimeSource.identity.urlScheme.trim().toLowerCase()
-            : DEFAULT_DESKTOP_PROTOCOL_SCHEME;
+        typeof payload?.identity?.desktop?.protocolScheme === 'string' &&
+        payload.identity.desktop.protocolScheme.trim().length > 0
+            ? payload.identity.desktop.protocolScheme.trim().toLowerCase()
+            : typeof runtimeSource?.identity?.urlScheme === 'string' &&
+                runtimeSource.identity.urlScheme.trim().length > 0
+              ? runtimeSource.identity.urlScheme.trim().toLowerCase()
+              : DEFAULT_DESKTOP_PROTOCOL_SCHEME;
     const associatedDomains = Array.isArray(runtimeSource?.identity?.associatedDomains)
         ? runtimeSource.identity.associatedDomains
               .filter((d) => typeof d === 'string' && d.trim().length > 0)
@@ -270,6 +306,8 @@ export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null) {
             enabled: item.enabled !== false,
         }));
 
+    const links = readSafeBrandLinks(runtimeSource?.links ?? payload?.links);
+
     return {
         schemaVersion: '1.0',
         slug,
@@ -300,12 +338,13 @@ export function BuildSafeDesktopBrandRuntimeConfig(loadedBrand = null) {
             desktopControlEnabled:
                 typeof runtimeSource?.capabilities?.desktopControlEnabled === 'boolean'
                     ? runtimeSource.capabilities.desktopControlEnabled
-                    : true,
+                    : false,
             realtimeVoiceEnabled:
                 typeof runtimeSource?.capabilities?.realtimeVoiceEnabled === 'boolean'
                     ? runtimeSource.capabilities.realtimeVoiceEnabled
                     : true,
         },
+        ...(links ? { links } : {}),
         openApps,
     };
 }
@@ -443,6 +482,7 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
     const protocolScheme = (
         options.protocolScheme ??
         env.MJ_DESKTOP_PROTOCOL_SCHEME ??
+        brandDesktop.protocolScheme ??
         brand?.identity?.urlScheme ??
         DEFAULT_DESKTOP_PROTOCOL_SCHEME
     )
@@ -453,6 +493,12 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
         env.MJ_DESKTOP_LINUX_MENU_NAME ??
         brandDesktop.linuxDesktopName ??
         (brand ? productName : DEFAULT_DESKTOP_LINUX_MENU_NAME)
+    ).trim();
+    const linuxMaintainer = (
+        options.linuxMaintainer ??
+        env.MJ_DESKTOP_LINUX_MAINTAINER ??
+        brandDesktop.maintainer ??
+        'MemberJunction <maintainers@memberjunction.org>'
     ).trim();
     const macArches = ParseMacTargetArches(options.macArch ?? env.MJ_DESKTOP_MAC_ARCH);
     const azureSignOptions = BuildWindowsAzureSignOptions(env);
@@ -549,7 +595,7 @@ export function BuildElectronBuilderConfig(options = {}, env = process.env) {
             executableName,
             category: 'Office',
             icon: linuxIconsPath,
-            maintainer: 'MemberJunction <maintainers@memberjunction.org>',
+            maintainer: linuxMaintainer,
             desktop: {
                 entry: {
                     Name: linuxDesktopName,
