@@ -230,7 +230,34 @@ describe('DeclaredColumnRun: copies, records and order', () => {
         r.AddJoinedColumn({ EntityName: 'Sums', Alias: 'X', RelatedEntityName: 'Missing', SourceField: 'Name', JoinsView: true });
         r.Compose(world.Entity('Sums'), r.For('Sums')!.Columns[0], viewColumns('Sums', 'ID'));
         expect(messages(r)).toEqual([]);
-        expect(r.Dependencies()).toEqual([{ From: idOf('Sums'), To: idOf('Accounts'), Declared: true }]);
+        expect(new Set(r.Dependencies().map(d => JSON.stringify(d)))).toEqual(new Set([JSON.stringify({ From: idOf('Sums'), To: idOf('Accounts'), Declared: true })]));
+    });
+
+    it('a subquery on a view orders the views even when it reads only ordinary columns, and one on a table does not', () => {
+        const compose = (sql: string) => {
+            const { run: r, world } = run([{ Name: 'Sums', Fields: [], Info: { NewColumns: [col('Total', sql)] } }, { Name: 'Toys', Fields: [{ Name: 'Name' }] }]);
+            r.Compose(world.Entity('Sums'), r.For('Sums')!.Columns[0], viewColumns('Sums', 'ID'));
+            expect(messages(r)).toEqual([]);
+            return r.Dependencies();
+        };
+        expect(compose('(SELECT MAX(Name) FROM app.vwToys)')).toEqual([{ From: idOf('Sums'), To: idOf('Toys'), Declared: true }]);
+        expect(compose('(SELECT MAX(Name) FROM app.Toys)')).toEqual([]);
+    });
+
+    it('a subquery on a table cannot use a name only the view has: the database would read the outer row\'s', () => {
+        const compose = (sql: string) => {
+            const { run: r, world } = run([
+                { Name: 'Sums', Fields: [], Info: { NewColumns: [col('Total', sql)] } },
+                { Name: 'Toys', Fields: [{ Name: 'Name' }, { Name: 'Owner', IsVirtual: true }], Info: { NewColumns: [col('Stored', 'Name', { Computed: true }), col('Shown')] } },
+            ]);
+            r.Compose(world.Entity('Sums'), r.For('Sums')!.Columns[0], viewColumns('Sums', 'ID'));
+            return messages(r);
+        };
+        expect(compose('(SELECT MAX(Owner) FROM app.Toys)')[0]).toContain('"Owner" is not a column');
+        expect(compose('(SELECT MAX(Shown) FROM app.Toys)')[0]).toContain('"Shown" is not a column');
+        expect(compose('(SELECT MAX(Stored) FROM app.Toys)')).toEqual([]);
+        expect(compose('(SELECT MAX(Owner) FROM app.vwToys)')).toEqual([]);
+        expect(compose('(SELECT MAX(Shown) FROM app.vwToys)')).toEqual([]);
     });
 
     it('a failed composition is kept once and records nothing', () => {
@@ -390,7 +417,8 @@ describe('ApplyComputedColumns', () => {
         expect(await ApplyComputedColumns(c)).toEqual({ Records: [] });
         expect(db.Journal).toEqual([]);
         // The same when an earlier run stopped right after the table changed.
-        const stopped = moving();
+        const marked = { Name: 'Label', IsVirtual: true, Configuration: record([['Cats', 'Name']], { Declaration: col('Label', 'Name') as never, DeclaredIn: 'Metadata', EnteringTable: true }) };
+        const stopped = moving({}, [{ Name: 'Name' }, marked]);
         stopped.db.Columns.push(tableColumn('Label', 1));
         expect(await ApplyComputedColumns(stopped.context)).toEqual({ Records: [] });
         expect(messages(stopped.context.Run)).toEqual([]);
@@ -436,14 +464,14 @@ describe('ApplyComputedColumns', () => {
         expect(db.Changes[0]).toMatchObject({ Drop: true, Add: { SQL: '[Name]' } });
     });
 
-    it('before a column enters the table, records its declaration without Computed, so a stopped run is recognized', async () => {
+    it('before a column enters the table, marks its record, so a stopped run is recognized', async () => {
         const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] }, { Fields: [{ Name: 'Name' }, applied('Label')], Extra: { IncludeInAPI: false } })]);
         const row = fieldRow('Label', { EntityID: idOf('Cats'), Configuration: applied('Label').Configuration });
         db.Rows = [row];
         await ApplyComputedColumns(c);
         const [before, after] = db.Executed.map(recordWrite);
-        expect([before.Kind, before.Record?.Declaration]).toEqual(['combine next', col('Label', 'UPPER(Name)')]);
-        expect([after.Kind, after.Record?.Declaration?.Computed]).toEqual(['combine next', true]);
+        expect([before.Kind, before.Record?.Declaration, before.Record?.EnteringTable]).toEqual(['combine next', col('Label', 'UPPER(Name)'), true]);
+        expect([after.Kind, after.Record?.Declaration?.Computed, after.Record?.EnteringTable]).toEqual(['combine next', true, undefined]);
         // The next run, with another expression declared since.
         const stopped = { ...applied('Label'), Configuration: JSON.stringify({ DeclaredColumn: before.Record }) };
         const next = context([cats({ NewColumns: [computed('LOWER(Name)')] }, { Fields: [{ Name: 'Name' }, stopped], Extra: { IncludeInAPI: false } })]);
@@ -451,6 +479,23 @@ describe('ApplyComputedColumns', () => {
         await ApplyComputedColumns(next.context);
         expect(messages(next.context.Run)).toEqual([]);
         expect(next.db.Changes).toEqual([expect.objectContaining({ Drop: true, Add: { SQL: 'LOWER([Name])', Type: undefined } })]);
+    });
+
+    it.each([['refused', false], ['refused, and the record cannot be saved either', true]])('takes the mark off the record when the table change is %s', async (_what, saveFails) => {
+        const { context: c, db } = context([cats({ NewColumns: [computed('UPPER(Name)')] }, { Fields: [{ Name: 'Name' }, applied('Label')], Extra: { IncludeInAPI: false } })]);
+        db.Rows = [fieldRow('Label', { EntityID: idOf('Cats'), Configuration: applied('Label').Configuration })];
+        const execute = c.Database.Execute.bind(c.Database);
+        c.Database.ApplyColumnChange = async () => {
+            if (saveFails) c.Database.Execute = async () => { throw new Error('gone'); };
+            throw new Error('no.');
+        };
+        c.Database.Execute = execute;
+        warnings.length = 0;
+        await ApplyComputedColumns(c);
+        expect(messages(c.Run)).toEqual([expect.stringContaining('no.')]);
+        const records = db.Executed.map(recordWrite).map(w => [w.Record?.EnteringTable, w.Record?.Declaration?.Computed]);
+        expect(records).toEqual(saveFails ? [[true, undefined]] : [[true, undefined], [undefined, undefined]]);
+        expect(warnings).toEqual(saveFails ? [expect.stringContaining('still says CodeGen is adding it')] : []);
     });
 
     it('asks how an expression is stored only for a computed column that is declared or recorded', async () => {

@@ -4677,12 +4677,11 @@ export class SQLCodeGenBase {
             for (const mapping of ef._RelatedEntityJoinFieldMappings ?? []) {
                 const related = new Metadata().Entities.find(e => UUIDsEqual(e.ID, ef.RelatedEntityID)); // global-provider-ok: codegen runs offline against a single provider
                 const source = related?.Fields.find(f => f.Name.toLowerCase() === mapping.sourceField.toLowerCase());
-                const declared = !!related && !!this.declaredColumns?.ViewColumnNames(related.Name).has(mapping.sourceField.toLowerCase());
                 const sql = this.JoinedColumnSQL(ef, mapping);
                 columns.set(mapping.alias.toLowerCase(), {
                     Name: mapping.alias,
                     SQL: this.selfLinkSelects.has(ef) ? `(${sql})` : sql,
-                    Kind: declared ? 'text' : ColumnKindOf(source?.Type),
+                    Kind: ColumnKindOf(source?.Type),
                     Sources: [
                         { Entity: entity.Name, Field: mapping.alias },
                         { Entity: entity.Name, Field: ef.Name },

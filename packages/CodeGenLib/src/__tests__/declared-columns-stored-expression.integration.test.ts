@@ -169,12 +169,21 @@ describe.each(engines)('computed columns in the catalog of %s', (_name, engine) 
         it('ends right after a run that stopped between the table change and the record', async () => {
             // The record was saved first, not yet Computed, and the table changed after it.
             await run(computed('Label', quoted('UPPER(Name)')));
-            const stopped = { Name: 'Label', IsVirtual: true, Configuration: record([['Cats', 'Name']], { Declaration: declaration('UPPER(Name)', false), DeclaredIn: 'Metadata' }) };
+            const stopped = { Name: 'Label', IsVirtual: true, Configuration: record([['Cats', 'Name']], { Declaration: declaration('UPPER(Name)', false), DeclaredIn: 'Metadata', EnteringTable: true }) };
             const changed = context([declaration('LOWER(Name)')], [stopped]);
             expect((await state(changed)).Origin).toBe('recorded');
             await ApplyComputedColumns(changed);
             expect(changed.Run.Errors).toEqual([]);
             expect((await state(changed)).Origin).toBe('declared');
+        });
+
+        it('leaves an author\'s column alone though the record of a view column has its expression', async () => {
+            await run(computed('Label', quoted('UPPER(Name)')));
+            const calculated = { Name: 'Label', IsVirtual: true, Configuration: record([['Cats', 'Name']], { Declaration: declaration('UPPER(Name)', false), DeclaredIn: 'Metadata' }) };
+            const changed = context([declaration('LOWER(Name)')], [calculated]);
+            expect(await ApplyComputedColumns(changed)).toBeNull();
+            expect(changed.Run.Errors[0].message).toContain('its name matches a column the table already has');
+            expect(await state(changed)).toEqual({ InTable: true, Origin: 'recorded' });
         });
 
         it('gives null for a refused expression, and leaves nothing behind', async () => {

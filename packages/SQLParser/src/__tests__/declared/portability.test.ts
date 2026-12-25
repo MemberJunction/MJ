@@ -10,10 +10,11 @@ describe('expressions that mean the same on both platforms', () => {
         'COALESCE(FirstName, LastName)',
         'UPPER(TRIM(FirstName))',
         'LOWER(LTRIM(RTRIM(FirstName)))',
-        "REPLACE(FirstName, 'a', 'b')",
         'ABS(Price) + CEILING(Price) * FLOOR(Price) - SIGN(Qty)',
         'Qty + 1',
-        'Qty % 2 / 1.5',
+        'Qty % 2 / 3',
+        'Qty * (-1)',
+        '2147483647 / 2',
         '- Qty',
         'CASE WHEN Qty <> 1 AND Qty != 2 OR Qty >= 3 THEN FirstName ELSE LastName END',
         'CASE Qty WHEN 1 THEN 2 END + 1',
@@ -25,7 +26,10 @@ describe('expressions that mean the same on both platforms', () => {
         'NOT EXISTS (SELECT * FROM roles WHERE roles.ID = RoleID)',
         '(SELECT COUNT(*) FROM roles) + (SELECT SUM(Rank) FROM roles) + (SELECT MAX(Rank) FROM roles)',
         '(SELECT x.n FROM (SELECT Rank AS n FROM roles) x) + 1',
-        '(SELECT r.Name FROM roles r JOIN apps a ON a.ID = r.AppID WHERE r.ID = RoleID GROUP BY r.Name)',
+        '(SELECT r.Name FROM roles r JOIN apps a ON a.ID = r.AppID WHERE r.ID = RoleID)',
+        '(SELECT COUNT(DISTINCT Rank) FROM roles GROUP BY Rank)',
+        '(SELECT Rank FROM roles UNION SELECT Rank FROM roles)',
+        '(SELECT Name FROM roles UNION ALL SELECT Name FROM roles)',
     ])('translates %s', sql => {
         expect(render(sql, 'sqlserver', 'postgresql').IsValid).toBe(true);
     });
@@ -34,7 +38,8 @@ describe('expressions that mean the same on both platforms', () => {
         ['CAST(Qty AS INT)', 'CAST(e."Qty" AS INTEGER)'],
         ['CAST(Qty AS BIGINT)', 'CAST(e."Qty" AS BIGINT)'],
         ['CAST(Price AS DECIMAL(10, 2))', 'CAST(e."Price" AS DECIMAL(10, 2))'],
-        ['CAST(Qty AS NVARCHAR(10))', 'CAST(e."Qty" AS VARCHAR(10))'],
+        ['CAST(Qty AS NVARCHAR(20))', 'CAST(e."Qty" AS VARCHAR(20))'],
+        ['CAST(FirstName AS NVARCHAR(10))', 'CAST(e."FirstName" AS VARCHAR(10))'],
         ['CAST(FirstName AS VARCHAR(MAX))', 'CAST(e."FirstName" AS TEXT)'],
     ])('maps %s', (sql, expected) => {
         expect(toPostgres(sql)).toBe(expected);
@@ -49,13 +54,49 @@ describe('expressions that mean the same on both platforms', () => {
     });
 });
 
+describe('text that may be compared with empty', () => {
+    it.each([
+        "TRIM(FirstName) = ''",
+        "'' <> UPPER(LTRIM(FirstName))",
+        "NULLIF(TRIM(FirstName), '')",
+        "NULLIF(CONCAT_WS(' - ', NULLIF(TRIM(FirstName), ''), NULLIF(TRIM(LastName), '')), '')",
+        "NULLIF(CONCAT(TRIM(FirstName), TRIM(LastName)), '')",
+        "COALESCE(NULLIF(TRIM(FirstName), ''), 'none') <> ''",
+        "CASE WHEN Qty = 1 THEN 'a' ELSE TRIM(FirstName) END = ''",
+        "CASE TRIM(FirstName) WHEN '' THEN 1 END",
+        "TRIM(FirstName) IN ('')",
+        "EXISTS (SELECT 1 FROM (SELECT TRIM(Name) AS n FROM roles) x WHERE x.n = '')",
+    ])('translates %s', sql => {
+        expect(render(sql, 'sqlserver', 'postgresql')).toMatchObject({ IsValid: true });
+    });
+
+    it.each([
+        "FirstName = ''",
+        "NULLIF(FirstName, '')",
+        "' ' = TRIM(FirstName)",
+        "TRIM(FirstName) > ''",
+        "FirstName = 'x'",
+        'FirstName = LastName',
+        "FirstName IN ('x', 'y')",
+        "FirstName BETWEEN 'a' AND 'b'",
+        "CASE FirstName WHEN 'x' THEN 1 END",
+        "COALESCE(TRIM(FirstName), LastName) = ''",
+        "CASE WHEN Qty = 1 THEN ' ' ELSE '' END = ''",
+        "CONCAT(TRIM(FirstName), ' ') = ''",
+        "NULLIF(CONCAT_WS(' ', TRIM(FirstName), TRIM(LastName)), '')",
+        "EXISTS (SELECT 1 FROM roles WHERE Name = '')",
+    ])('refuses %s', sql => {
+        expect(render(sql, 'sqlserver', 'postgresql')).toHaveProperty('Reason', expect.stringMatching(/comparing text/));
+    });
+});
+
 describe('expressions that cannot be translated', () => {
     it.each([
         ["FirstName + ' ' + LastName", /\+ on a value that is text/],
         ['Qty + FirstName', /text/],
         ["Qty + 'a'", /text/],
         ['UPPER(Price) + 1', /text/],
-        ['Qty + COALESCE(FirstName, 1)', /text/],
+        ['Qty + COALESCE(FirstName, 1)', /unknown type/],
         ['Qty + CASE WHEN Qty = 1 THEN FirstName END', /text/],
         ['Qty + (SELECT Name FROM roles)', /text/],
         ['Qty + (SELECT x.n FROM (SELECT Name AS n FROM roles) x)', /text/],
@@ -87,6 +128,23 @@ describe('expressions that cannot be translated', () => {
         ['CAST(Created AS DATE)', /CAST to DATE/],
         ['(SELECT Name FROM roles ORDER BY Name)', /ORDER BY/],
         ['(SELECT TOP 5 PERCENT Name FROM roles)', /PERCENT/],
+        ["REPLACE(FirstName, 'a', 'b')", /REPLACE/],
+        ['Qty / 1.5', /\/ on numbers that are not whole/],
+        ['FLOOR(Price) / 2', /\/ on numbers that are not whole/],
+        ['CEILING(Qty) / 2', /\/ on numbers that are not whole/],
+        ['SIGN(Qty) / 2', /\/ on numbers that are not whole/],
+        ['(SELECT SUM(Rank) FROM roles) / 2', /\/ on numbers that are not whole/],
+        ['2147483648 / 2', /\/ on numbers that are not whole/],
+        ['Qty * -Qty', /\* before a sign/],
+        ['Qty % -1', /% before a sign/],
+        ['CAST(Qty AS NVARCHAR(10))', /shorter than 20/],
+        ["CONCAT(FirstName, COALESCE(FirstName, 1))", /unknown type/],
+        ['(SELECT MAX(Name) FROM roles)', /MAX of a value that is text/],
+        ['(SELECT MIN(Name) FROM roles)', /MIN of a value that is text/],
+        ['(SELECT COUNT(DISTINCT Name) FROM roles)', /DISTINCT of a value that is text/],
+        ['(SELECT DISTINCT Name FROM roles)', /DISTINCT of a value that is text/],
+        ['(SELECT MAX(Rank) FROM roles GROUP BY Name)', /GROUP BY of a value that is text/],
+        ['(SELECT Name FROM roles UNION SELECT Name FROM roles)', /UNION of a value that is text/],
     ])('refuses %s', (sql, reason) => {
         const result = render(sql, 'sqlserver', 'postgresql');
         expect(result).toEqual({ IsValid: false, SQL: null, Reason: expect.stringMatching(reason) });

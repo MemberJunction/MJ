@@ -256,7 +256,7 @@ export type {
 
 // ─── Declared-column scalar expressions ───
 export { AnalyzeDeclaredExpression } from './declared/declaredExpression.js';
-export { ListColumnMarkers, ReplaceColumnMarkers, FindUnmarkedColumnNames } from './declared/columnMarkers.js';
+export { HasQualifiedMarker, ListColumnMarkers, ReplaceColumnMarkers, FindUnmarkedColumnNames } from './declared/columnMarkers.js';
 export type { ColumnMarkerReplacement } from './declared/columnMarkers.js';
 export type {
     DeclaredTableName,

@@ -900,7 +900,7 @@ Run `mj sync push`, then `mj codegen`.
 | Key | What it does |
 |---|---|
 | `NewColumns[].Expressions` | One SQL expression per language. CodeGen uses the entry for its database. Without one it translates the first entry when every function and operator means the same on both, and otherwise stops |
-| `NewColumns[].Sources` | What the expression reads, when CodeGen cannot work it out: a custom function, a subquery over a table that is no entity, or syntax the parser cannot read (mark those columns as `{{Name}}`). List it even as `[]` |
+| `NewColumns[].Sources` | What the expression reads, when CodeGen cannot work it out: a custom function, a subquery over a table that is no entity, or syntax the parser cannot read (mark those columns as `{{Name}}`). List it even as `[]`. A listed field of the entity itself counts as read from other records too, so it hides the column from users with a row filter on the entity |
 | `NewColumns[].Computed` | Adds a computed column (SQL Server) or stored generated column (PostgreSQL) to the table. The expression may read only that table. Changing it drops and re-adds the column |
 | `NewColumns[].Field` | Any `EntityField` property. Properties that describe the column (`Type`, `Length`, `AllowsNull`, …) must agree with the view |
 | `Fields[]` | `{ Name, Field }`: the same for a field the entity already has, such as `IncludeRelatedEntityNameFieldInBaseView` |
@@ -917,6 +917,9 @@ Rules:
 - After an upgrade that rewrites core views, a site whose `additionalSchemaInfo.json` adds columns to those views
   must run CodeGen before starting the server. Until then each field row names a column the view does not have, so
   reads that list columns by name fail with "invalid column name".
+- An expression may query its entity's own table, not its own view.
+- On SQL Server a text in an expression is written with the `N` prefix, so it is `nvarchar`. Where the bytes matter
+  (`HASHBYTES`, `DATALENGTH`), cast it: `HASHBYTES('SHA2_256', CAST('x' AS varchar(10)))`.
 - To add columns to an entity you do not own, extend it with IS-A. See
   [Building Apps on MJ](../../guides/BUILDING_APPS_ON_MJ.md#adding-columns-to-an-entity-you-do-not-own).
 - A declared column is hidden from users who may not read its sources. See the
@@ -938,6 +941,7 @@ Computed columns (`Computed: true`):
   your own stored procedures, triggers and functions for it: one that still reads it fails the next time it is called.
 - A computed column that is already in the table under a declared name is accepted when it has the declared expression.
   With any other expression it belongs to the author of the table, and CodeGen reports a name clash and changes nothing.
+  An accepted column becomes CodeGen's: removing the declaration later drops it from the table.
   A run that stopped right after adding a new column can cause that clash too, if you then changed the declaration:
   drop the column and run again.
 - A migration that adds a computed column fails, changing nothing, on a database that already has a column of that name,

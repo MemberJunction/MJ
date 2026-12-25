@@ -931,8 +931,12 @@ BEGIN
       IF json_typeof(v_field."Configuration"::json #> '{DeclaredColumn,Declaration}') = 'object' THEN
         v_declared := v_declared || v_field."ID";
       END IF;
-    EXCEPTION WHEN invalid_text_representation THEN
-      NULL;
+    EXCEPTION
+      WHEN invalid_text_representation THEN
+        NULL;
+      WHEN untranslatable_character THEN
+        -- JSON with an escaped NUL in it, which PostgreSQL cannot look into. It may hold a record, so the field stays.
+        v_declared := v_declared || v_field."ID";
     END;
   END LOOP;
 

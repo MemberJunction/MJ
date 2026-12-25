@@ -42,6 +42,8 @@ export interface ColumnExpr extends ExprBase {
     Qualifier: string[];
     Name: string;
     Origin: ColumnOrigin;
+    /** What the subquery's source goes by, or `null` for an outer column or a select item's name. */
+    ImpliedQualifier: string | null;
 }
 
 export interface BinaryExpr extends ExprBase {

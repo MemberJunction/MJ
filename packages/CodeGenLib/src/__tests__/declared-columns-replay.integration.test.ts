@@ -98,6 +98,12 @@ describe.each(engines)('logged Configuration updates on %s', (name, engine) => {
             expect(await json(JSON.stringify({ ...other, DeclaredColumn: theirs }), combine('next'))).toEqual({ ...other, DeclaredColumn: { ...next, Sources: both } });
         });
 
+        it('keeps a field read on the row itself apart from the same field read on other rows', async () => {
+            const otherRows = { ...source('Both'), OtherRows: true };
+            const patch: ConfigurationPatch = { Record: { Kind: 'combine', Record: { Sources: [otherRows, source('Theirs')] }, Declaration: 'stored' } };
+            expect(await json(JSON.stringify({ DeclaredColumn: theirs }), patch)).toEqual({ DeclaredColumn: { ...theirs, Sources: [...theirs.Sources, otherRows] } });
+        });
+
         it('after the view was written: the record is the new one alone', async () => {
             expect(await json(JSON.stringify({ ...other, DeclaredColumn: theirs }), replace)).toEqual({ ...other, DeclaredColumn: next });
         });

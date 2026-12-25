@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { FindUnmarkedColumnNames, ListColumnMarkers, ReplaceColumnMarkers } from '../../index.js';
+import { FindUnmarkedColumnNames, HasQualifiedMarker, ListColumnMarkers, ReplaceColumnMarkers } from '../../index.js';
 
 describe('column markers', () => {
     const sql = "STUFF({{ Application }}, 1, 0, {{Role}}) + {{Application}} + '{{}}'";
@@ -21,6 +21,12 @@ describe('column markers', () => {
     it('fails and names every marker it cannot replace', () => {
         const result = ReplaceColumnMarkers('{{A}} + {{B}} + {{C}}', column => (column === 'B' ? 'b' : null));
         expect(result).toEqual({ IsValid: false, SQL: null, Reason: 'it marks columns that do not exist: A, C' });
+    });
+});
+
+describe('HasQualifiedMarker', () => {
+    it.each([['"Cat".{{Name}}', true], ['c . {{Name}}', true], ["'Mr. ' + {{Name}}", false], ['c.Name + {{Name}}', false]])('%s: %s', (sql, qualified) => {
+        expect(HasQualifiedMarker(sql)).toBe(qualified);
     });
 });
 

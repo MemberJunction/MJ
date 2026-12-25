@@ -143,6 +143,16 @@ describe('PostgreSQL view regeneration: dependents removed by DROP ... CASCADE',
         expect(depsSection).not.toContain('::regrole');
     });
 
+    it('captures the grants and comment of the view itself before anything is tried, and replays them after it is created again', () => {
+        const sql = block();
+        const captured = sql.indexOf('INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants');
+        const replayed = sql.indexOf('FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP');
+        expect(captured).toBeGreaterThan(-1);
+        expect(captured).toBeLessThan(sql.indexOf('EXECUTE vsql;'));
+        expect(replayed).toBeGreaterThan(sql.indexOf('DROP VIEW IF EXISTS'));
+        expect(sql).toContain("EXECUTE format('COMMENT ON VIEW %I.%I IS %L', 's1', 'vwWidgets', v_target_comment);");
+    });
+
     it('guards against non-inheriting or unrelated owners with USAGE before DROP CASCADE, restores target/dependent owners, and safely formats % in names', () => {
         const sql = block();
         const targetOwnerCheck = sql.indexOf("NOT pg_catalog.pg_has_role(current_user, v_target_owner_oid, 'USAGE')");

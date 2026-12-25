@@ -129,6 +129,13 @@ describe('MergeSchemaDeclarations (§7)', () => {
         expect(logs).toHaveLength(2);
     });
 
+    it('ParentEntity leaves the entry of a table of that name in another schema', () => {
+        const file = { ISARelationships: [{ ChildEntity: 'Cat', SchemaName: 'elsewhere', ParentEntity: 'Old' }, { ChildEntity: 'Cat', SchemaName: 'APP', ParentEntity: 'Older' }] };
+        const { result, logs } = merge(file, [declaring({ ParentEntity: 'Pets' })]);
+        expect(result.ISARelationships).toEqual([file.ISARelationships[0], { ChildEntity: 'Cats', ParentEntity: 'Pets', SchemaName: 'app' }]);
+        expect(logs).toHaveLength(1);
+    });
+
     it('MaterializedBaseView replaces the file\'s entry by entity name, or table in the same or no schema', () => {
         const file = {
             MaterializedBaseViews: [
@@ -177,7 +184,12 @@ describe('ParseEntityDeclarations', () => {
         expect(loaded.Entities).toEqual([declaring({ ParentEntity: 'Pets' })]);
     });
 
-    it.each(['{not json', '[1]', '"text"', '{"AdditionalSchemaInfo":[1]}', '{"AdditionalSchemaInfo":"x"}'])(
+    it('a null section declares nothing', () => {
+        expect(ParseEntityDeclarations([row('{"AdditionalSchemaInfo":{"NewColumns":null}}')]).Unreadable).toEqual([]);
+    });
+
+    it.each(['{not json', '[1]', '"text"', '{"AdditionalSchemaInfo":[1]}', '{"AdditionalSchemaInfo":"x"}',
+        '{"AdditionalSchemaInfo":{"NewColumns":{}}}', '{"AdditionalSchemaInfo":{"Fields":"x"}}', '{"AdditionalSchemaInfo":{"ValueLists":{"a":1}}}'])(
         'reports %s as unreadable rather than as declaring nothing', configuration => {
             expect(ParseEntityDeclarations([row(configuration, 'Bad')])).toEqual({ Entities: [], Unreadable: [{ Name: 'Bad', SchemaName: 'app' }] });
         });

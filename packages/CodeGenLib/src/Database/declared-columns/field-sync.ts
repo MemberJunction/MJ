@@ -5,7 +5,7 @@
 import type { IDeclaredColumnField, IDeclaredColumnRecord } from '@memberjunction/core';
 import type { SQLDialect } from '@memberjunction/sql-dialect';
 import { MergeFieldConfiguration, PlanFieldChanges, type ConfigurationChanges, type FieldRow, type FieldValue } from './field-settings';
-import { UpdateFieldSQL, type ConfigurationPatch, type FieldKey } from './field-update-sql';
+import { ReleaseGuessedNameSQL, UpdateFieldSQL, type ConfigurationPatch, type FieldKey } from './field-update-sql';
 
 /** What one entity's fields should look like. */
 export interface EntityFieldPlan {
@@ -71,8 +71,8 @@ function configurationPatch(row: FieldRow, plan: EntityFieldPlan): Configuration
     return { Keys: changes.Keys, Record: record === null ? { Kind: 'clear' } : { Kind: 'replace', Record: record } };
 }
 
-/** The statement for one field row, or null when it needs none. */
-function syncRow(row: FieldRow, plan: EntityFieldPlan, pinnedName: string | undefined, result: FieldSyncResult, schema: string, dialect: SQLDialect): string | null {
+/** The statements for one field row. */
+function syncRow(row: FieldRow, plan: EntityFieldPlan, pinnedName: string | undefined, result: FieldSyncResult, schema: string, dialect: SQLDialect): string[] {
     const name = String(row.Name);
     const settings = plan.Settings.get(lower(name));
     const changes = settings ? PlanFieldChanges(row, settings) : { Sets: {}, Mismatches: [] };
@@ -81,9 +81,11 @@ function syncRow(row: FieldRow, plan: EntityFieldPlan, pinnedName: string | unde
     // Another field gives way to the declared name when CodeGen only guessed it, or it is a declared
     // column that no longer says it is the name.
     const guessed = row.AutoUpdateIsNameField === true || row.AutoUpdateIsNameField === 1;
-    const ours = guessed || plan.Columns.some(c => lower(c) === lower(name));
+    const declared = plan.Columns.some(c => lower(c) === lower(name));
     const isName = row.IsNameField === true || row.IsNameField === 1;
-    if (pinnedName && lower(name) !== pinnedName && isName && ours) sets.IsNameField = false;
+    const givesWay = !!pinnedName && lower(name) !== pinnedName && isName;
+    if (givesWay && declared) sets.IsNameField = false;
+    const release = givesWay && !declared && guessed ? [ReleaseGuessedNameSQL(keyOf(row), schema, dialect)] : [];
     let patch: ConfigurationPatch | undefined;
     try {
         patch = configurationPatch(row, plan);
@@ -91,7 +93,7 @@ function syncRow(row: FieldRow, plan: EntityFieldPlan, pinnedName: string | unde
     catch (e) {
         result.Failures.push(`${plan.EntityName}.${name}: ${e instanceof Error ? e.message : String(e)}`);
     }
-    return patch || Object.keys(sets).length > 0 ? UpdateFieldSQL(keyOf(row), sets, schema, dialect, patch) : null;
+    return patch || Object.keys(sets).length > 0 ? [...release, UpdateFieldSQL(keyOf(row), sets, schema, dialect, patch)] : release;
 }
 
 /** The statements that make an entity's field rows follow its plan. None when they already do. */
@@ -103,8 +105,7 @@ export function PlanEntityFieldSync(rows: FieldRow[], plan: EntityFieldPlan, sch
     }
     const pinnedName = [...plan.Settings].find(([, field]) => field.IsNameField === true)?.[0];
     for (const row of rows) {
-        const statement = syncRow(row, plan, pinnedName, result, schema, dialect);
-        if (statement !== null) result.Statements.push(statement);
+        result.Statements.push(...syncRow(row, plan, pinnedName, result, schema, dialect));
     }
     return result;
 }

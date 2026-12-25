@@ -27,6 +27,9 @@ const SYNTAX_WORDS = new Set([
 /** Niladic functions both grammars read as a column name; all are reserved words. */
 const NILADIC_WORDS = new Set(['USER', 'CURRENT_USER', 'SESSION_USER', 'SYSTEM_USER']);
 
+/** Functions that take a date part first and are not in the shared list of known functions. */
+const OTHER_DATE_PART_FUNCTIONS = new Set(['DATENAME', 'DATETRUNC', 'DATEDIFF_BIG', 'DATE_BUCKET']);
+
 const JOINS = new Set(['INNER JOIN', 'JOIN', 'LEFT JOIN', 'LEFT OUTER JOIN', 'RIGHT JOIN', 'RIGHT OUTER JOIN', 'FULL JOIN', 'FULL OUTER JOIN', 'CROSS JOIN']);
 
 const BINARY_OPERATORS = new Set([
@@ -213,14 +216,15 @@ export class TreeReader {
         const args = asNode(node.args);
         assertRead(args, 'value');
         return {
-            Kind: 'call', Name: name, Known: known, Args: this.readArguments(known, asList(args.value), scope),
+            Kind: 'call', Name: name, Known: known, Args: this.readArguments(upper, known, asList(args.value), scope),
             Distinct: false, OrderBy: [], Separator: null, Parens: parens,
         };
     }
 
-    private readArguments(known: string | null, values: unknown[], scope: Scope): Expr[] {
+    private readArguments(upper: string, known: string | null, values: unknown[], scope: Scope): Expr[] {
         if (known === 'EXISTS') return values.map(value => this.readQuery(asNode(value), scope, false));
-        const takesDatePart = PLATFORM_FACTS[this.platform].TakesDatePartKeyword && known !== null && DATE_PART_FUNCTIONS.has(known);
+        const takesDatePart = PLATFORM_FACTS[this.platform].TakesDatePartKeyword &&
+            (known === null ? OTHER_DATE_PART_FUNCTIONS.has(upper) : DATE_PART_FUNCTIONS.has(known));
         const datePart = takesDatePart ? datePartOf(values[0]) : null;
         const read = values.slice(datePart ? 1 : 0).map(value => this.Read(value, scope));
         return datePart ? [datePart, ...read] : read;
@@ -280,7 +284,7 @@ export class TreeReader {
         if (!IsNode(value) || value.type !== 'column_ref' || value.table) return null;
         const name = IsNode(value.column) && IsNode(value.column.expr) ? value.column.expr.value : value.column;
         const alias = aliases.find(candidate => typeof name === 'string' && candidate.toUpperCase() === name.toUpperCase());
-        return alias === undefined ? null : { Kind: 'column', Qualifier: [], Name: alias, Origin: { Type: 'derived', Item: null }, Parens: false };
+        return alias === undefined ? null : { Kind: 'column', Qualifier: [], Name: alias, Origin: { Type: 'derived', Item: null }, ImpliedQualifier: null, Parens: false };
     }
 
     private readQuery(node: ASTNode, scope: Scope, scalar: boolean): QueryExpr {

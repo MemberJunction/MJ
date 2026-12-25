@@ -40,6 +40,12 @@ describe('PlanFieldChanges', () => {
         expect(changes({ ID: 'x', Configuration: { a: 1 }, Description: undefined }).Sets).toEqual({});
     });
 
+    it.each(['EntityID', 'Name'])('reports %s, which would move the row to another column, and never writes it', property => {
+        const result = changes({ [property]: 'x' } as IDeclaredColumnField);
+        expect(result.Sets).toEqual({});
+        expect(result.Mismatches).toEqual([`"${property}" cannot be set in "Field": it comes from the entity and the entry's own "Name".`]);
+    });
+
     it('reports a property EntityField does not have', () => {
         const unknown = { Nope: 1 } as unknown as IDeclaredColumnField;
         expect(changes(unknown).Mismatches).toEqual(['"Nope" is not an EntityField property.']);
@@ -168,7 +174,8 @@ describe('PlanEntityFieldSync', () => {
         const rows = [fieldRow('Label'), fieldRow('Title', { IsNameField: true }), fieldRow('Pinned', { IsNameField: 1, AutoUpdateIsNameField: 0 })];
         const result = sync(rows, plan({ Settings: new Map([['label', { IsNameField: true }]]) }));
         expect(result.Statements).toHaveLength(2);
-        expect(result.Statements[1]).toContain("[IsNameField] = 0 WHERE [EntityID] = 'e' AND [Name] = 'Title'");
+        // The statement is a migration too, and in another database a person may have chosen that name.
+        expect(result.Statements[1]).toMatch(/\[IsNameField\] = 0 WHERE \[EntityID\] = 'e' AND \[Name\] = 'Title' AND \[AutoUpdateIsNameField\] = 1$/);
     });
 
     it('moves the name from one declared column to another, leaving one name field', () => {

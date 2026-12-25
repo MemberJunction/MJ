@@ -16,6 +16,7 @@ export interface ResolvedColumn {
     Qualifier: string[];
     Name: string;
     Origin: ColumnOrigin;
+    ImpliedQualifier: string | null;
 }
 
 const same = (a: string, b: string): boolean => IdentifierMatches(a, b);
@@ -86,7 +87,7 @@ export class Scope {
 
     private resolveOuter(name: string): ResolvedColumn {
         const column = findColumn(name, this.context.OuterColumns);
-        if (column !== null) return { Qualifier: [], Name: column, Origin: { Type: 'outer', ShadowingNames: this.sourceNames() } };
+        if (column !== null) return { Qualifier: [], Name: column, Origin: { Type: 'outer', ShadowingNames: this.sourceNames() }, ImpliedQualifier: null };
         if (this.NamesSource(name)) return Unreadable(`it uses the whole row of "${name}"`);
         return Refuse(`"${name}" is not a column of this entity or of a subquery's table`);
     }
@@ -107,7 +108,7 @@ export class Scope {
         const origin: ColumnOrigin = source.Table
             ? { Type: 'table', Table: source.Table }
             : { Type: 'derived', Item: itemNamed(source.Items, column) };
-        return { Qualifier: written, Name: column, Origin: origin };
+        return { Qualifier: written, Name: column, Origin: origin, ImpliedQualifier: source.Alias ?? source.Table?.Table ?? null };
     }
 
     private sourceNames(): Set<string> {

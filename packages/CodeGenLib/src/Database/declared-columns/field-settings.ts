@@ -33,6 +33,9 @@ const AUTO_UPDATE_FLAGS: Readonly<Record<string, string>> = {
     RelatedEntityJoinFields: 'AutoUpdateRelatedEntityInfo',
 };
 
+/** What the entry is about. Writing them would move the row to another column. */
+const IDENTIFYING: ReadonlySet<string> = new Set(['EntityID', 'Name']);
+
 /** `ID` is only used when the row is created, and `Configuration` is merged key by key. */
 const NOT_A_PLAIN_COLUMN: ReadonlySet<string> = new Set(['ID', 'Configuration']);
 
@@ -97,6 +100,10 @@ export function PlanFieldChanges(row: FieldRow, declared: IDeclaredColumnField):
     for (const [property, value] of Object.entries(declared)) {
         if (value === undefined || NOT_A_PLAIN_COLUMN.has(property)) continue;
         const wanted = storedForm(value);
+        if (IDENTIFYING.has(property)) {
+            changes.Mismatches.push(`"${property}" cannot be set in "Field": it comes from the entity and the entry's own "Name".`);
+            continue;
+        }
         if (!(property in row)) {
             changes.Mismatches.push(`"${property}" is not an EntityField property.`);
             continue;

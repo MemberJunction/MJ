@@ -204,12 +204,23 @@ WHERE
 /* SQL text to apply declared column settings */
 UPDATE __mj."EntityField" SET "IsNameField" = FALSE
 WHERE
-  "ID" = '4F4E17F0-6F36-EF11-86D4-6045BDEE16E6';
+  "ID" = '4F4E17F0-6F36-EF11-86D4-6045BDEE16E6' AND "AutoUpdateIsNameField" = TRUE;
 
 /* SQL text to apply declared column settings */
 UPDATE __mj."EntityField" SET "IsNameField" = TRUE, "AutoUpdateIsNameField" = FALSE, "Description" = 'The user''s name, then the role''s name.', "AutoUpdateDescription" = FALSE
 WHERE
   "ID" = '822AC3D9-46DC-4DF0-AD78-EDAE2DB6B9F1';
+
+-- PostgreSQL only: the SQL Server baseline already holds these values. They say which view column
+-- names the entity action, so that hiding the action's computed name also hides these copies of it
+-- before CodeGen first runs.
+UPDATE __mj."EntityField" SET "RelatedEntityNameFieldMap" = 'EntityAction'
+WHERE "ID" IN (
+  'A06BAC2D-D59E-4D0E-BA24-DB99A3D7F4C5', -- MJ: Action Execution Logs
+  '5B5717F0-6F36-EF11-86D4-6045BDEE16E6', -- MJ: Entity Action Filters
+  '7C4C17F0-6F36-EF11-86D4-6045BDEE16E6', -- MJ: Entity Action Invocations
+  '9F5817F0-6F36-EF11-86D4-6045BDEE16E6'  -- MJ: Entity Action Params
+) AND COALESCE("RelatedEntityNameFieldMap", '') = '';
 
 -- ===================== CodeGen (native PG, baked) =====================
 
@@ -291,6 +302,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -298,8 +311,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -371,6 +392,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -450,7 +472,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -470,6 +492,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -617,6 +640,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwAIAgentPersonas');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwAIAgentPersonas'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwAIAgentPersonas');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwAIAgentPersonas', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwAIAgentPersonas', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -624,7 +671,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -702,6 +749,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -1209,6 +1260,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -1216,8 +1269,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -1289,6 +1350,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -1368,7 +1430,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -1388,6 +1450,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -1535,6 +1598,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwAIAgentSkills');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwAIAgentSkills'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwAIAgentSkills');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwAIAgentSkills', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwAIAgentSkills', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -1542,7 +1629,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -1620,6 +1707,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -2127,6 +2218,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -2134,8 +2227,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -2207,6 +2308,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -2286,7 +2388,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -2306,6 +2408,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -2453,6 +2556,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwAIModelPersonas');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwAIModelPersonas'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwAIModelPersonas');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwAIModelPersonas', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwAIModelPersonas', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -2460,7 +2587,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -2538,6 +2665,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -3045,6 +3176,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -3052,8 +3185,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -3125,6 +3266,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -3204,7 +3346,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -3224,6 +3366,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -3371,6 +3514,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwAISkillActions');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwAISkillActions'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwAISkillActions');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwAISkillActions', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwAISkillActions', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -3378,7 +3545,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -3456,6 +3623,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -3963,6 +4134,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -3970,8 +4143,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -4043,6 +4224,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -4122,7 +4304,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -4142,6 +4324,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -4289,6 +4472,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwApplicationRoles');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwApplicationRoles'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwApplicationRoles');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwApplicationRoles', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwApplicationRoles', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -4296,7 +4503,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -4374,6 +4581,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -4926,6 +5137,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -4933,8 +5146,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -5006,6 +5227,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -5085,7 +5307,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -5105,6 +5327,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -5252,6 +5475,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwEntityActions');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwEntityActions'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwEntityActions');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwEntityActions', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwEntityActions', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -5259,7 +5506,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -5337,6 +5584,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -5869,6 +6120,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -5876,8 +6129,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -5949,6 +6210,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -6028,7 +6290,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -6048,6 +6310,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -6195,6 +6458,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwEntityFieldPermissions');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwEntityFieldPermissions'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwEntityFieldPermissions');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwEntityFieldPermissions', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwEntityFieldPermissions', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -6202,7 +6489,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -6280,6 +6567,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -6792,6 +7083,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -6799,8 +7092,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -6872,6 +7173,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -6951,7 +7253,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -6971,6 +7273,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -7118,6 +7421,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwTaskDependencies');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwTaskDependencies'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwTaskDependencies');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwTaskDependencies', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwTaskDependencies', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -7125,7 +7452,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -7203,6 +7530,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -7729,6 +8060,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -7736,8 +8069,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -7809,6 +8150,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -7888,7 +8230,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -7908,6 +8250,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -8055,6 +8398,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwTestSuiteTests');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwTestSuiteTests'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwTestSuiteTests');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwTestSuiteTests', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwTestSuiteTests', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -8062,7 +8429,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -8140,6 +8507,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -8654,6 +9025,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -8661,8 +9034,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -8734,6 +9115,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -8813,7 +9195,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -8833,6 +9215,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -8980,6 +9363,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwUserRoles');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwUserRoles'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwUserRoles');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwUserRoles', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwUserRoles', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -8987,7 +9394,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -9065,6 +9472,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -9883,6 +10294,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -9890,8 +10303,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -9963,6 +10384,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -10042,7 +10464,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -10062,6 +10484,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -10209,6 +10632,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwActions');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwActions'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwActions');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwActions', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwActions', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -10216,7 +10663,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -10294,6 +10741,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -11257,6 +11708,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -11264,8 +11717,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -11337,6 +11798,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -11416,7 +11878,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -11436,6 +11898,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -11583,6 +12046,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwActionExecutionLogs');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwActionExecutionLogs'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwActionExecutionLogs');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwActionExecutionLogs', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwActionExecutionLogs', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -11590,7 +12077,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -11668,6 +12155,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -12242,6 +12733,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -12249,8 +12742,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -12322,6 +12823,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -12401,7 +12903,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -12421,6 +12923,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -12568,6 +13071,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwEntityActionFilters');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwEntityActionFilters'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwEntityActionFilters');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwEntityActionFilters', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwEntityActionFilters', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -12575,7 +13102,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -12653,6 +13180,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -13160,6 +13691,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -13167,8 +13700,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -13240,6 +13781,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -13319,7 +13861,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -13339,6 +13881,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -13486,6 +14029,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwEntityActionInvocations');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwEntityActionInvocations'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwEntityActionInvocations');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwEntityActionInvocations', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwEntityActionInvocations', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -13493,7 +14060,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -13571,6 +14138,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -14079,6 +14650,8 @@ $vsql$;
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -14086,8 +14659,16 @@ $vsql$;
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '__mj'
@@ -14159,6 +14740,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -14238,7 +14820,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -14258,6 +14840,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -14405,6 +14988,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I SET (security_invoker = true, security_barrier = true)', '__mj', 'vwEntityActionParams');
   END IF;
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '__mj'
+      AND c.relname = 'vwEntityActionParams'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '__mj', 'vwEntityActionParams');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '__mj', 'vwEntityActionParams', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '__mj', 'vwEntityActionParams', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -14412,7 +15019,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -14490,6 +15097,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 

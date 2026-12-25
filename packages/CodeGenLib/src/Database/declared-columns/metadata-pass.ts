@@ -135,24 +135,40 @@ export interface ComputedColumnResult {
 const rowOf = (rows: ReadonlyMap<string, FieldRow[]>, entity: EntityInfo, field: string): FieldRow | undefined =>
     rows.get(NormalizeUUID(entity.ID))?.find(r => lower(String(r.Name)) === lower(field));
 
-/** The record with a declaration that has the view calculate the column. */
-function asViewColumn(record: IDeclaredColumnRecord): IDeclaredColumnRecord {
+/** The record with a declaration that has the view calculate the column, for now or because the table refused it. */
+function asViewColumn(record: IDeclaredColumnRecord, entering: boolean): IDeclaredColumnRecord {
     if (!record.Declaration) return record;
     const { Computed, ...Declaration } = record.Declaration;
-    return { ...record, Declaration };
+    return { ...record, Declaration, ...(entering ? { EnteringTable: true } : {}) };
 }
 
 /**
  * The statement that must run before the table changes, because the new expression is live as soon as
  * the table has it. The old sources stay in the record until the view is written (design §4). The
  * declaration stays too when it is of a computed column. Otherwise the new one is saved, not yet
- * `Computed`: if the run stops before the record says so, that is what tells the next run that the
- * column in the table is CodeGen's.
+ * `Computed`, with the mark `EnteringTable`: if the run stops before the record says `Computed`, the
+ * mark is what tells the next run that the column in the table is CodeGen's.
  */
 function recordBeforeChange(context: DeclaredMetadataContext, row: FieldRow, record: IDeclaredColumnRecord): string | null {
     return WasComputed(StoredRecord(row))
         ? CombinedRecordSQL(row, record, 'stored', context.Schema, context.Dialect)
-        : CombinedRecordSQL(row, asViewColumn(record), 'next', context.Schema, context.Dialect);
+        : CombinedRecordSQL(row, asViewColumn(record, true), 'next', context.Schema, context.Dialect);
+}
+
+/**
+ * Takes the mark off again when the table refused the column, so that a column of this name added
+ * later by the table's author is not taken for CodeGen's. The caller reports the refusal itself.
+ */
+async function unmarkRefused(context: DeclaredMetadataContext, prepared: PreparedChange, row: FieldRow): Promise<void> {
+    const { Entity: entity, Change: change, Record: record } = prepared;
+    const statement = UpdateFieldSQL({ EntityID: entity.ID, Name: String(row.Name) }, {}, context.Schema, context.Dialect,
+        { Record: { Kind: 'combine', Record: asViewColumn(record, false), Declaration: 'next' } });
+    try {
+        await context.Database.Execute(statement, `SQL text to record that the table does not have ${entity.Name}.${change.Column} yet`);
+    }
+    catch (e) {
+        LogWarning(`The record of ${entity.Name}.${change.Column} still says CodeGen is adding it to the table: ${textOf(e)}`);
+    }
 }
 
 /** Makes one change, with its record before and after. A field with no row yet is created with its record. */
@@ -165,7 +181,13 @@ export async function ApplyPreparedChange(context: DeclaredMetadataContext, prep
     const recordAfter = row ? CombinedRecordSQL(row, record, 'next', context.Schema, context.Dialect) : null;
     if (change.Drop || change.Add) {
         await save(row ? recordBeforeChange(context, row, record) : created, `SQL text to save the sources of ${entity.Name}.${change.Column} before its table changes`);
-        await context.Database.ApplyColumnChange(change);
+        try {
+            await context.Database.ApplyColumnChange(change);
+        }
+        catch (e) {
+            if (row && !WasComputed(StoredRecord(row))) await unmarkRefused(context, prepared, row);
+            throw e;
+        }
         await save(recordAfter, `SQL text to record the new declaration of ${entity.Name}.${change.Column}`);
         return;
     }

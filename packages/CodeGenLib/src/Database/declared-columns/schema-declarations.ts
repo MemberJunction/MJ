@@ -155,7 +155,8 @@ function mergeParents(file: ListEntry[], entities: DeclaringEntity[], log: (mess
         const parent = entity.AdditionalSchemaInfo.ParentEntity;
         if (!parent) continue;
         result = result.filter(entry => {
-            const isThis = same(entry.ChildEntity, entity.Name) || same(entry.ChildEntity, entity.BaseTable);
+            const isThis = (same(entry.ChildEntity, entity.Name) || same(entry.ChildEntity, entity.BaseTable)) &&
+                (entry.SchemaName === undefined || same(entry.SchemaName, entity.SchemaName));
             if (isThis) log(`ParentEntity on ${entity.Name} is declared in both Configuration and additionalSchemaInfo.json; Configuration is used.`);
             return !isThis;
         });

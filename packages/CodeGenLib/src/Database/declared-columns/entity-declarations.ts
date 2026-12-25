@@ -22,6 +22,9 @@ export interface LoadedDeclarations {
 const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** The sections that hold a list. */
+const LISTS = ['NewColumns', 'Fields', 'PrimaryKey', 'ForeignKeys', 'OrganicKeys', 'ProposedIndexes', 'ValueLists'] as const satisfies ReadonlyArray<keyof IEntityAdditionalSchemaInfo>;
+
 export function ParseEntityDeclarations(rows: EntityConfigurationRow[]): LoadedDeclarations {
     const loaded: LoadedDeclarations = { Entities: [], Unreadable: [] };
     for (const row of rows) {
@@ -32,6 +35,8 @@ export function ParseEntityDeclarations(rows: EntityConfigurationRow[]): LoadedD
             const info = configuration.AdditionalSchemaInfo;
             if (info === undefined || info === null) continue;
             if (!isObject(info)) throw new Error('AdditionalSchemaInfo is not an object');
+            const notAList = LISTS.find(section => info[section] !== undefined && info[section] !== null && !Array.isArray(info[section]));
+            if (notAList) throw new Error(`${notAList} is not a list`);
             loaded.Entities.push({
                 Name: row.Name,
                 SchemaName: row.SchemaName,

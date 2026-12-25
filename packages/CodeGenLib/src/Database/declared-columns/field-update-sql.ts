@@ -59,9 +59,10 @@ function setKeyTSQL(document: string, key: string, value: unknown, dialect: SQLD
 /** The stored sources `r.Sources` and those of `next` that are missing there, as one JSON array. */
 const combinedSourcesTSQL = (next: string): string => `LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
         SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
-        FROM OPENJSON(${next}, '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', Source nvarchar(max) '$' AS JSON) n
-        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field') s
-            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field))), N'') + N']'`;
+        FROM OPENJSON(${next}, '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'`;
 
 /** `k.Doc`, the document with its keys set, with the record changed as well. */
 function recordTSQL(change: RecordChange | undefined, dialect: SQLDialect): string {
@@ -108,7 +109,8 @@ function recordPLpgSQL(change: RecordChange | undefined, dialect: SQLDialect): s
             v_doc := v_doc || jsonb_build_object('DeclaredColumn', ${change.Declaration === 'stored' ? 'v_record' : next} || jsonb_build_object('Sources', v_record -> 'Sources' || (
                 SELECT COALESCE(jsonb_agg(n), '[]') FROM jsonb_array_elements(${next} -> 'Sources') n
                 WHERE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(v_record -> 'Sources') s
-                    WHERE lower(s ->> 'Entity') = lower(n ->> 'Entity') AND lower(s ->> 'Field') = lower(n ->> 'Field')))));
+                    WHERE lower(s ->> 'Entity') = lower(n ->> 'Entity') AND lower(s ->> 'Field') = lower(n ->> 'Field')
+                        AND COALESCE(s ->> 'OtherRows', 'false') = COALESCE(n ->> 'OtherRows', 'false')))));
         END IF;`;
 }
 
@@ -132,6 +134,14 @@ function patchPLpgSQL(table: string, where: string, assignments: string[], patch
         v_text := NULLIF(v_doc, '{}')::text;
     END IF;
     UPDATE ${table} SET ${[...assignments, `${stored} = v_text`].join(', ')} WHERE ${where};`);
+}
+
+/**
+ * Takes the name mark from a field CodeGen only guessed. The statement is logged as a migration, and
+ * on another database the same field can be the name a person chose, so it tests that there too.
+ */
+export function ReleaseGuessedNameSQL(field: FieldKey, schema: string, dialect: SQLDialect): string {
+    return `${UpdateFieldSQL(field, { IsNameField: false }, schema, dialect)} AND ${dialect.QuoteIdentifier('AutoUpdateIsNameField')} = ${dialect.BooleanLiteral(true)}`;
 }
 
 /**

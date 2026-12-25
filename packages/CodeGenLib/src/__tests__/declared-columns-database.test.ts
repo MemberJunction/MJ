@@ -181,7 +181,13 @@ describe('the PostgreSQL orphan-field prune', () => {
     });
 
     it('reads text that is not JSON as no record', () => {
-        expect(sql).toMatch(/BEGIN\s+IF json_typeof[\s\S]*?END IF;\s+EXCEPTION WHEN invalid_text_representation THEN\s+NULL;\s+END;/);
+        expect(sql).toMatch(/BEGIN\s+IF json_typeof[\s\S]*?END IF;\s+EXCEPTION\s+WHEN invalid_text_representation THEN\s+NULL;/);
+    });
+
+    it('keeps the field when PostgreSQL cannot look into its JSON, and matches the shipped repeatable migration', () => {
+        const loop = (text: string) => /FOR v_field IN[\s\S]*?END LOOP;/.exec(text)?.[0];
+        expect(loop(sql)).toMatch(/WHEN untranslatable_character THEN[\s\S]*v_declared := v_declared \|\| v_field."ID";\s+END;/);
+        expect(loop(sql)).toBe(loop(fs.readFileSync(new URL('../../../../migrations-pg/v5/R__RefreshMetadata.pg-only.sql', import.meta.url), 'utf8')));
     });
 });
 

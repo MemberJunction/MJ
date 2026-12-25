@@ -3,12 +3,12 @@
  * for `Computed` columns. The real SQL parser is used throughout.
  */
 import { describe, it, expect } from 'vitest';
-import type { IColumnSource, IDeclaredColumn, IDeclaredColumnRecord } from '@memberjunction/core';
+import type { IColumnSource, IDeclaredColumn, IDeclaredColumnRecord, IDeclaredColumnSource } from '@memberjunction/core';
 import { PostgreSQLDialect, SQLServerDialect } from '@memberjunction/sql-dialect';
 import type { DeclaredColumnKind } from '@memberjunction/sql-parser';
 import { DeclarationError, type ColumnPlatform } from '../Database/declared-columns/column-declaration';
 import { ComposeColumnSQL, UniqueSources, type ColumnSQLContext, type SourceEntity, type ViewColumn } from '../Database/declared-columns/column-sql';
-import { ColumnKindOf, EntityForTable, SourceEntityOf } from '../Database/declared-columns/view-columns';
+import { ColumnKindOf, EntityForTable, NamesView, SourceEntityOf } from '../Database/declared-columns/view-columns';
 import {
     AlterStatements, ExpressionTypeSQL, PlanComputedColumns, TableColumnsSQL,
     type ColumnChange, type ComputedColumnInputs, type ExpressionOrigin,
@@ -16,18 +16,19 @@ import {
 import { restoreMetadata, useMetadata } from './fixtures/declared-columns';
 
 const src = (Entity: string, Field: string): IColumnSource => ({ Entity, Field });
+const otherRows = (Entity: string, Field: string): IDeclaredColumnSource => ({ Entity, Field, OtherRows: true });
 
 function view(Name: string, SQL: string, Kind: DeclaredColumnKind, Sources: IColumnSource[] = [src('Cats', Name)]): [string, ViewColumn] {
     return [Name.toLowerCase(), { Name, SQL, Kind, Sources }];
 }
 
-function source(Name: string, columns: string[]): SourceEntity {
-    return { Name, PrimaryKey: 'ID', Columns: new Map(columns.map(c => [c.toLowerCase(), { Name: c, Kind: 'text' as const }])) };
+function source(Name: string, columns: string[], IsView = false): SourceEntity {
+    return { Name, IsView, PrimaryKey: 'ID', Columns: new Map(columns.map(c => [c.toLowerCase(), { Name: c, Kind: 'text' as const }])) };
 }
 
 const ENTITIES: Record<string, SourceEntity> = {
     Toy: source('Toys', ['ID', 'Name', 'CatID']),
-    Cat: source('Cats', ['ID', 'Name', 'Label']),
+    Cat: source('Cats', ['ID', 'Name']),
 };
 
 function context(platform: ColumnPlatform = 'sqlserver', extra: Partial<ColumnSQLContext> = {}): ColumnSQLContext {
@@ -117,7 +118,27 @@ describe('ComposeColumnSQL: parsed expressions', () => {
         expect(() => compose(sql)).toThrow('dbo.fnLabel, which CodeGen does not know');
         expect(compose(sql, { Sources: [] }).Sources).toEqual([src('Cats', 'Name')]);
         expect(compose(sql, { Sources: [src('toys', 'name'), src('cats', 'age')] }).Sources)
-            .toEqual([src('Cats', 'Age'), src('Cats', 'Name'), src('Toys', 'Name')]);
+            .toEqual([otherRows('Cats', 'Age'), src('Cats', 'Name'), src('Toys', 'Name')]);
+    });
+
+    it('marks what a subquery on the entity itself reads: it comes from other rows', () => {
+        const result = compose('CONCAT(Name, (SELECT MAX(o.Name) FROM app.Cat o WHERE o.ID <> ID))');
+        expect(result.Sources).toEqual([otherRows('Cats', 'ID'), src('Cats', 'Name'), otherRows('Cats', 'Name')]);
+        expect(compose('(SELECT COUNT(*) FROM app.Cat)').Sources).toEqual([otherRows('Cats', 'ID')]);
+    });
+
+    it('names each view a subquery reads, and refuses the entity\'s own, which cannot read itself', () => {
+        const ctx = context('sqlserver', { EntityForTable: t => source(t.Table === 'vwToy' ? 'Toys' : 'Cats', ['ID', 'Name'], t.Table.startsWith('vw')) });
+        const run = (sql: string) => ComposeColumnSQL(declared(sql), ctx);
+        expect(run('(SELECT MAX(Name) FROM app.vwToy)').ViewsRead).toEqual(['Toys']);
+        expect(run('(SELECT MAX(Name) FROM app.Cat)').ViewsRead).toEqual([]);
+        expect(() => run('(SELECT MAX(Name) FROM app.vwCat)')).toThrow('own view, which cannot read itself. Read the table instead');
+    });
+
+    it('a column of unknown type is not written out for another database where the type matters', () => {
+        const columns = new Map([view('Name', 'c.[Name]', 'text'), ['code', { Name: 'Code', SQL: 'c.[Code]', Kind: null, Sources: [src('Cats', 'Code')] }] as [string, ViewColumn]]);
+        expect(() => ComposeColumnSQL(declared("CONCAT(Name, Code)"), context('postgresql', { ViewColumns: columns }))).toThrow('of unknown type');
+        expect(ComposeColumnSQL(declared("CONCAT(Name, Code)"), context('sqlserver', { ViewColumns: columns })).SQL).toBe('CONCAT(c.[Name], c.[Code])');
     });
 
     it('a custom function is not written out for another database', () => {
@@ -169,12 +190,13 @@ describe('ComposeColumnSQL: text the parser cannot read ({{…}} markers)', () =
         const sql = "{{Name}} + 'age' FOR JSON PATH";
         expect(() => compose(sql, { Sources: [] })).toThrow('it contains Age without a {{…}} marker');
         const listed = compose(sql, { Sources: [src('Cats', 'Age')] });
-        expect(listed.Sources).toEqual([src('Cats', 'Age'), src('Cats', 'Name')]);
+        expect(listed.Sources).toEqual([otherRows('Cats', 'Age'), src('Cats', 'Name')]);
         expect(listed.OwnTableOnly).toBe(true);
     });
 
     it('refuses a marker that names no column', () => {
         expect(() => compose('{{Nope}} FOR JSON PATH', { Sources: [] })).toThrow(DeclarationError);
+        expect(() => compose('[Cat].{{Name}} FOR JSON PATH', { Sources: [] })).toThrow('it puts a table name before a {{…}} marker');
     });
 
     it('is used for its own database only', () => {
@@ -186,12 +208,17 @@ describe('UniqueSources', () => {
     it('removes repeats ignoring case and orders them', () => {
         expect(UniqueSources([src('B', 'x'), src('a', 'Y'), src('A', 'y')])).toEqual([src('A', 'y'), src('B', 'x')]);
     });
+
+    it('keeps a field read on the row itself apart from the same field read on other rows', () => {
+        expect(UniqueSources([otherRows('A', 'x'), src('A', 'x'), otherRows('a', 'X')])).toEqual([src('A', 'x'), otherRows('a', 'X')]);
+    });
 });
 
 describe('view column descriptions', () => {
-    it.each<[string | null | undefined, DeclaredColumnKind]>([
+    it.each<[string | null | undefined, DeclaredColumnKind | null]>([
         ['nvarchar', 'text'], [' Character Varying ', 'text'], ['int', 'integer'], ['INT8', 'integer'],
-        ['decimal', 'number'], ['double precision', 'number'], ['uniqueidentifier', 'other'], [null, 'other'], [undefined, 'other'],
+        ['decimal', 'number'], ['double precision', 'number'], ['uniqueidentifier', 'other'], ['bit', 'other'],
+        [null, null], [undefined, null], ['char', null], ['nchar', null], ['money', null], ['sql_variant', null], ['MyPhoneType', null],
     ])('ColumnKindOf(%s) is %s', (type, kind) => {
         expect(ColumnKindOf(type)).toBe(kind);
     });
@@ -201,7 +228,25 @@ describe('view column descriptions', () => {
         const described = SourceEntityOf(world.Entity('Cats'), ['Name', 'Label']);
         restoreMetadata();
         expect(described.PrimaryKey).toBe('ID');
-        expect([...described.Columns.values()].map(c => `${c.Name}:${c.Kind}`)).toEqual(['ID:other', 'Name:text', 'Label:other']);
+        expect([...described.Columns.values()].map(c => `${c.Name}:${c.Kind}`)).toEqual(['ID:other', 'Name:text', 'Label:null']);
+        expect(described.IsView).toBe(true);
+    });
+
+    it('SourceEntityOf the table leaves out what only the view has', () => {
+        const world = useMetadata([{ Name: 'Cats', Fields: [{ Name: 'Name' }, { Name: 'Owner', IsVirtual: true }, { Name: 'Stored', IsVirtual: true, IsComputed: true }] }]);
+        const table = SourceEntityOf(world.Entity('Cats'), ['New'], 'table');
+        restoreMetadata();
+        expect([...table.Columns.keys()]).toEqual(['id', 'name', 'stored', 'new']);
+        expect(table.IsView).toBe(false);
+    });
+
+    it('NamesView tells the view from the table, and an entity built on a view has only a table', () => {
+        const world = useMetadata([{ Name: 'Cats', Table: 'Cat', Fields: [] }]);
+        const cats = world.Entity('Cats');
+        restoreMetadata();
+        expect(NamesView(cats, { Schema: null, Table: 'VWCAT' })).toBe(true);
+        expect(NamesView(cats, { Schema: null, Table: 'Cat' })).toBe(false);
+        expect(NamesView({ BaseTable: 'vwCat', BaseView: 'vwCat' } as typeof cats, { Schema: null, Table: 'vwCat' })).toBe(false);
     });
 
     it('EntityForTable matches a table or view, and needs a schema when the name is shared', () => {
@@ -251,15 +296,18 @@ describe('PlanComputedColumns', () => {
             .toEqual([{ Kind: 'replace', Column: label }]);
     });
 
-    it('accepts a computed column it has no record of only when it holds the declared expression', () => {
+    it.each<[string, ComputedColumnInputs['Records']]>([
+        ['it has no record of', new Map()],
+        ['whose record is of a view column', new Map([applied(column('Label', 'Name', false))])],
+    ])('accepts a computed column %s when it holds the declared expression', (_what, Records) => {
         const label = column('Label');
-        expect(plan({ Declared: [label], TableColumns: [table('Label')], Origins: origin('declared') })).toEqual({ Actions: [{ Kind: 'adopt', Column: label }], Errors: [] });
+        expect(plan({ Declared: [label], TableColumns: [table('Label')], Origins: origin('declared'), Records })).toEqual({ Actions: [{ Kind: 'adopt', Column: label }], Errors: [] });
     });
 
     it.each(['declared', 'recorded'] as const)('makes the change again when an earlier run stopped before its record said Computed (%s)', value => {
         const label = column('Label');
-        const before = applied(column('Label', 'Name', false));
-        expect(plan({ Declared: [label], TableColumns: [table('Label')], Origins: origin(value), Records: new Map([before]) }))
+        const [name, record] = applied(column('Label', 'Name', false));
+        expect(plan({ Declared: [label], TableColumns: [table('Label')], Origins: origin(value), Records: new Map([[name, { ...record, EnteringTable: true }]]) }))
             .toEqual({ Actions: [{ Kind: 'replace', Column: label }], Errors: [] });
     });
 
@@ -268,6 +316,8 @@ describe('PlanComputedColumns', () => {
         ['a plain column, though the record says Computed', { TableColumns: [table('Label', false)], Records: new Map([applied(column('Label'))]) }],
         ['someone else\'s computed column', { TableColumns: [table('Label')], Origins: origin('other') }],
         ['someone else\'s computed column, beside a record of a view column', { TableColumns: [table('Label')], Origins: origin('other'), Records: new Map([applied(column('Label', 'Name', false))]) }],
+        ['someone else\'s computed column with the expression of a view column\'s record', { TableColumns: [table('Label')], Origins: origin('recorded'), Records: new Map([applied(column('Label', 'Name', false))]) }],
+        ['someone else\'s computed column, beside the record of a stopped add', { TableColumns: [table('Label')], Origins: origin('other'), Records: new Map([['Label', { ...applied(column('Label', 'Name', false))[1], EnteringTable: true }]]) }],
         ['someone else\'s computed column, beside a record of a name copy', { TableColumns: [table('Label')], Origins: origin('other'), Records: new Map([['Label', { Sources: [] }]]) }],
     ])('refuses a name that matches %s', (_what, inputs) => {
         const result = plan({ Declared: [column('Label')], ...inputs });

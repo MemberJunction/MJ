@@ -3,7 +3,7 @@ import type { DatabasePlatform } from '@memberjunction/sql-dialect';
 /** Names in the shared function lists that PostgreSQL lacks, so there they can only be user functions. */
 const NOT_IN_POSTGRESQL: ReadonlySet<string> = new Set([
     'ISNULL', 'LEN', 'IIF', 'CHARINDEX', 'DATEPART', 'DATEDIFF', 'DATEADD', 'EOMONTH', 'GETDATE', 'GETUTCDATE', 'SYSDATETIME',
-    'YEAR', 'MONTH', 'DAY', 'STDEVP', 'VARP', 'COUNT_BIG', 'CHECKSUM_AGG',
+    'YEAR', 'MONTH', 'DAY', 'STDEV', 'STDEVP', 'VAR', 'VARP', 'COUNT_BIG', 'CHECKSUM_AGG',
 ]);
 
 /** What a declared expression has to know about a platform. A new platform must answer every question. */

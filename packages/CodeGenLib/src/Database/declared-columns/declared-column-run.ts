@@ -10,7 +10,7 @@ import { ComposeColumnSQL, type ComposedColumn, type ViewColumn } from './column
 import { ResolveDeclaredColumns, type ResolvedColumn } from './resolve-columns';
 import { EntitiesNotInExcludedSchemas } from '../schema-filters';
 import { FileColumnDeclarations, IsFieldSettingsEntry, type SchemaInfoConfig } from './schema-declarations';
-import { EntityForTable, SourceEntityOf } from './view-columns';
+import { EntityForTable, NamesView, SourceEntityOf } from './view-columns';
 import type { ViewDependency } from './view-order';
 
 export interface DeclaredColumnRunInputs {
@@ -295,7 +295,10 @@ export class DeclaredColumnRun {
 
     private sourceEntityForTable(table: DeclaredTableName) {
         const entity = EntityForTable(this.inputs.Entities, table);
-        return entity ? SourceEntityOf(entity, this.declaredNames(entity.Name)) : null;
+        if (!entity) return null;
+        if (NamesView(entity, table)) return SourceEntityOf(entity, this.declaredNames(entity.Name));
+        const computed = (this.For(entity.Name)?.Columns ?? []).filter(c => c.Column.Computed).map(c => c.Column.Name);
+        return SourceEntityOf(entity, computed, 'table');
     }
 
     private sourceEntityByName(name: string) {
@@ -339,11 +342,11 @@ export class DeclaredColumnRun {
         const joins = [...this.copies.values()]
             .filter(copy => copy.JoinsView || declaredCopies.has(copy))
             .flatMap(copy => dependency(copy.EntityName, copy.RelatedEntityName, declaredCopies.has(copy)));
+        const isViewColumn = (s: IColumnSource): boolean => this.ViewColumnNames(s.Entity).has(lower(s.Field));
         const reads = [...this.byEntity.values()].flatMap(({ Entity }) =>
             [...(this.composed.get(lower(Entity.Name))?.values() ?? [])]
-                .flatMap(c => c.Sources)
-                .filter((s: IColumnSource) => this.ViewColumnNames(s.Entity).has(lower(s.Field)))
-                .flatMap(s => dependency(Entity.Name, s.Entity, true)));
+                .flatMap(c => [...c.ViewsRead, ...c.Sources.filter(isViewColumn).map(s => s.Entity)])
+                .flatMap(name => dependency(Entity.Name, name, true)));
         return [...joins, ...reads];
     }
 }

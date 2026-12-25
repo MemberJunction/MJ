@@ -59,3 +59,5 @@ Declared (virtual) columns: an entity's `Configuration.AdditionalSchemaInfo` (or
 - Only a metadata push may set `Entity.Configuration.AdditionalSchemaInfo`, and only CodeGen may set `EntityField.Configuration.DeclaredColumn`.
 - `GetEntityRecordNames` makes one query per entity batch and reports a failed lookup separately from "no name".
 - `baseViewExcludedFields` no longer leaves out other computed columns.
+- On PostgreSQL, rewriting a base view keeps the grants and the comment a database administrator gave it.
+- Sort, date and total pickers in views no longer offer fields hidden from the user.

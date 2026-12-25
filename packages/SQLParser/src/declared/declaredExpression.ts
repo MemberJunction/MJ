@@ -104,6 +104,7 @@ function checkFidelity(expression: string, tree: Expr, dialect: SQLDialect): voi
         CastType: type => type,
         AllowsShorthandCast: true,
         RowCap: null,
+        QualifiesColumns: false,
     }).Render(tree);
     const written = ComparableTokens(expression, dialect);
     const read = ComparableTokens(rebuilt, dialect);
@@ -138,6 +139,7 @@ class ParsedExpression implements DeclaredExpression {
         const target = {
             Dialect: DIALECTS[options.Platform],
             OuterColumnSQL: (column: string) => options.OuterColumnSQL(column),
+            QualifiesColumns: true,
         };
         if (options.Platform === this.source) return { ...target, CastType: type => type, AllowsShorthandCast: true, RowCap: null };
         if (this.customFunctions.length > 0) {

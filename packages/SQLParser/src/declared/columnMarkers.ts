@@ -14,6 +14,11 @@ export function ListColumnMarkers(sql: string): string[] {
     return [...new Set(Array.from(sql.matchAll(MARKER_PATTERN), match => match[1].trim()))];
 }
 
+/** True when a marker has a qualifier before it, such as `Cat.{{Name}}`. */
+export function HasQualifiedMarker(sql: string): boolean {
+    return /\.\s*\{\{/.test(sql);
+}
+
 /** `sql` with every marker replaced; fails, naming them, when `replace` returns `null` for any. */
 export function ReplaceColumnMarkers(sql: string, replace: (column: string) => string | null): ColumnMarkerReplacement {
     const unknown = new Set<string>();

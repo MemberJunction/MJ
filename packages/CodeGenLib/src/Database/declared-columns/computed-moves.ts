@@ -44,7 +44,7 @@ export function EntitiesWithComputedColumns(run: DeclaredColumnRun, entities: re
     return entities.filter(e => !e.VirtualEntity && !e.ExternalDataSourceID).flatMap(e => {
         const declared = run.For(e.Name);
         if (!declared) return [];
-        const computed = new Set(e.Fields.filter(f => f.IsComputed || f.ConfigurationObject?.DeclaredColumn?.Declaration?.Computed).map(f => lower(f.Name)));
+        const computed = new Set(e.Fields.filter(f => f.IsComputed || f.ConfigurationObject?.DeclaredColumn?.Declaration?.Computed || f.ConfigurationObject?.DeclaredColumn?.EnteringTable).map(f => lower(f.Name)));
         const concerned = declared.Columns.some(c => c.Column.Computed || computed.has(lower(c.Column.Name))) || declared.Removed.some(n => computed.has(lower(n)));
         return concerned ? [declared] : [];
     });

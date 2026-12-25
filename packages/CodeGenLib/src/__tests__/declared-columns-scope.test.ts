@@ -330,7 +330,7 @@ describe('the whole SQL pass', () => {
     const user = new UserInfo(undefined, { ID: idOf('User'), Name: 'Test', Email: 'test@example.com' });
 
     /** Runs the whole pass, with the steps that need a real database or files replaced. */
-    async function run(gen: TestCodeGen, world: World, connection: FakeConnection, viewsWork: boolean) {
+    async function run(gen: TestCodeGen, world: World, connection: FakeConnection, viewsWork: boolean, refreshWorks = true) {
         const nothing = (): Promise<void> => Promise.resolve();
         const steps = gen as unknown as Record<'loadExistingRoutines' | 'loadExistingBaseViews' | 'loadExistingIndexes' | 'markEntitiesForCascadeDeleteRegeneration' |
             'prepareFieldSecurityRunContext' | 'validateAlternateBaseViewsForEntities', () => Promise<void>>;
@@ -340,7 +340,7 @@ describe('the whole SQL pass', () => {
         vi.spyOn(gen, 'DeleteGeneratedEntityFiles').mockReturnValue(undefined);
         vi.spyOn(gen, 'GenerateAndExecuteEntitySQLToSeparateFiles').mockResolvedValue({ Success: true, Files: [] });
         vi.spyOn(gen, 'CreateCombinedEntitySQLFiles').mockReturnValue([]);
-        vi.spyOn(gen, 'RefreshCustomBaseViewsLive').mockResolvedValue(true);
+        vi.spyOn(gen, 'RefreshCustomBaseViewsLive').mockResolvedValue(refreshWorks);
         vi.spyOn(gen, 'ApplyPermissions').mockResolvedValue(true);
         vi.spyOn(gen, 'WarnOnOutOfScopeISAChildDrift').mockResolvedValue([]);
         // What runs from here on is what follows the views.
@@ -382,6 +382,17 @@ describe('the whole SQL pass', () => {
         expect(await run(s.gen, s.world, s.connection, false)).toEqual({ ok: false, excluded: [['Cats']] });
         expect(s.connection.Changes.join()).toContain(idOf('Dogs'));
         expect(s.connection.Changes.join()).not.toContain(idOf('Cats'));
+    });
+
+    it('keeps an entity with a custom view out of the field prune when those views could not be refreshed', async () => {
+        const custom: EntitySpec = { Name: 'Owls', Fields: [{ Name: 'Name' }], Extra: { BaseViewGenerated: false } };
+        const outside: EntitySpec = { Name: 'Rats', Fields: [{ Name: 'Name' }], Extra: { BaseViewGenerated: false, IncludeInAPI: false } };
+        for (const refreshWorks of [true, false]) {
+            const s = sqlPass([cats, custom, outside]);
+            s.connection.FieldRows.push(fieldRow('Shout', { EntityID: idOf('Cats') }));
+            const { ok, excluded } = await run(s.gen, s.world, s.connection, true, refreshWorks);
+            expect([ok, excluded]).toEqual([refreshWorks, [refreshWorks ? [] : ['Owls', 'Rats']]]);
+        }
     });
 });
 

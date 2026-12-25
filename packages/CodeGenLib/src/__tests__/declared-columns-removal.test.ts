@@ -14,7 +14,7 @@ vi.mock('../Misc/status_logging', async (importOriginal) => ({
     logStatus: () => undefined,
 }));
 
-import type { EntityInfo } from '@memberjunction/core';
+import type { EntityInfo, IDeclaredColumnRecord } from '@memberjunction/core';
 import { SQLCodeGenBase } from '../Database/sql_codegen';
 import { ManageMetadataBase } from '../Database/manage-metadata';
 import { SQLLogging } from '../Misc/sql_logging';
@@ -480,9 +480,19 @@ describe('turning Computed on for a column the view calculates', () => {
         expect(logged.warnings.join()).toContain('Computed column "Label" on Pets is not in its table yet, because these views were not written');
     });
 
+    /** The specs as a run leaves them that stopped right after it changed the table. */
+    const stopped = (specs: EntitySpec[]): EntitySpec[] => {
+        specs[0].Fields = specs[0].Fields.map(f => {
+            if (f.Name !== 'Label') return f;
+            const { DeclaredColumn } = JSON.parse(String(f.Configuration)) as { DeclaredColumn: IDeclaredColumnRecord };
+            return { ...f, Configuration: JSON.stringify({ DeclaredColumn: { ...DeclaredColumn, EnteringTable: true } }) };
+        });
+        return specs;
+    };
+
     it('finishes a move that stopped after the table changed, replacing what is there', async () => {
         for (const SQL of ['UPPER([Name])', '[Secret]']) {
-            const s = await prepare(on(), { Table: [...plainTable, column('Label', true, SQL)] });
+            const s = await prepare(stopped(on()), { Table: [...plainTable, column('Label', true, SQL)] });
             expect(s.ok).toBe(true);
             expect(await viewOf(s, 'Pets')).not.toContain('p.[Label]');
             const { ok, changes } = await finish(s);
@@ -498,6 +508,12 @@ describe('turning Computed on for a column the view calculates', () => {
         const specs = on();
         specs[0].Info = { NewColumns: declared };
         specs[0].Fields = specs[0].Fields.map(f => f.Name === 'Label' ? { ...f, IsComputed: true } : f);
+        const unmarked = await prepare(specs, { Table: petsTable });
+        await unmarked.gen.Finish(unmarked.connection.Pool, unmarked.world.Entities);
+        expect(unmarked.Dropped).toEqual([]);
+        expect([unmarked.ok, logged.errors]).toEqual(stays ? [false, ['Declared column "Label" on Pets: its name matches a column the view already has.']] : [true, []]);
+        expect(cleared(unmarked)).toEqual(stays ? [] : ['Label']);
+        stopped(specs);
         const s = await prepare(specs, { Table: petsTable });
         expect(await s.gen.Finish(s.connection.Pool, s.world.Entities)).toBe(true);
         expect([s.Dropped, cleared(s)]).toEqual([['Pets.Label'], stays ? [] : ['Label']]);

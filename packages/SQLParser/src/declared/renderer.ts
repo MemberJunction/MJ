@@ -24,6 +24,16 @@ export interface RenderTarget {
     AllowsShorthandCast: boolean;
     /** How a row cap is written; `null` keeps the form the author used. */
     RowCap: 'top' | 'limit' | null;
+    /**
+     * Writes a subquery's bare column with the name of its table. A column the table turns out not to
+     * have is then an error; written bare, the database would quietly read the outer row's column.
+     */
+    QualifiesColumns: boolean;
+}
+
+/** After UNION and its kind, ORDER BY takes only the names of the result's columns. */
+function asOutputName(item: OrderItem): OrderItem {
+    return item.Expr.Kind === 'column' ? { ...item, Expr: { ...item.Expr, ImpliedQualifier: null } } : item;
 }
 
 /**
@@ -67,7 +77,8 @@ export class ExpressionRenderer {
 
     private renderColumn(column: ColumnExpr): string {
         if (column.Origin.Type !== 'outer') {
-            return [...column.Qualifier, column.Name].map(part => this.target.Dialect.QuoteIdentifier(part)).join('.');
+            const implied = this.target.QualifiesColumns && column.Qualifier.length === 0 && column.ImpliedQualifier !== null ? [column.ImpliedQualifier] : [];
+            return [...implied, ...column.Qualifier, column.Name].map(part => this.target.Dialect.QuoteIdentifier(part)).join('.');
         }
         const sql = this.target.OuterColumnSQL(column.Name);
         this.checkNotCaptured(sql, column.Origin.ShadowingNames);
@@ -127,11 +138,11 @@ export class ExpressionRenderer {
     }
 
     private renderQuery(query: QueryExpr): string {
-        const branches = query.Branches.map(b => `${b.SetOperator ? `${b.SetOperator} ` : ''}${this.renderSelect(b.Select)}`);
+        const branches = query.Branches.map(b => `${b.SetOperator ? `${b.SetOperator} ` : ''}${this.renderSelect(b.Select, query.Branches.length > 1)}`);
         return `(${branches.join(' ')})`;
     }
 
-    private renderSelect(select: SelectTree): string {
+    private renderSelect(select: SelectTree, inSet: boolean): string {
         const quote = (name: string): string => this.target.Dialect.QuoteIdentifier(name);
         const items = select.Items.map(item => `${item.Expr ? this.Render(item.Expr) : '*'}${item.Alias === null ? '' : ` AS ${quote(item.Alias)}`}`);
         const cap = this.rowCap(select);
@@ -140,7 +151,7 @@ export class ExpressionRenderer {
         if (select.Where) parts.push(`WHERE ${this.Render(select.Where)}`);
         if (select.GroupBy.length > 0) parts.push(`GROUP BY ${this.renderAll(select.GroupBy)}`);
         if (select.Having) parts.push(`HAVING ${this.Render(select.Having)}`);
-        if (select.OrderBy.length > 0) parts.push(`ORDER BY ${this.renderOrder(select.OrderBy)}`);
+        if (select.OrderBy.length > 0) parts.push(`ORDER BY ${this.renderOrder(inSet ? select.OrderBy.map(asOutputName) : select.OrderBy)}`);
         parts.push(cap.Limit);
         return parts.filter(part => part.length > 0).join(' ');
     }

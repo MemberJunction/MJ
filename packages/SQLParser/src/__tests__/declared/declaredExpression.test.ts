@@ -89,20 +89,30 @@ describe('subqueries', () => {
     it('re-quotes tables, aliases and columns', () => {
         expect(sqlOf(sql, 'sqlserver')).toBe(
             '(SELECT TOP 1 [r].[Name] FROM [__mj].[roles] AS [r] INNER JOIN [__mj].[apps] AS [a] ON [a].[ID] = [r].[AppID] ' +
-            'WHERE [r].[ID] = e.[RoleID] AND [Code] = e.[Application])',
+            'WHERE [r].[ID] = e.[RoleID] AND [a].[Code] = e.[Application])',
         );
     });
 
     it('writes TOP as LIMIT, and LIMIT as TOP, across platforms', () => {
-        expect(sqlOf('(SELECT TOP 1 Name FROM roles)', 'sqlserver', 'postgresql')).toBe('(SELECT "Name" FROM "roles" LIMIT 1)');
-        expect(sqlOf('(SELECT Name FROM __mj.roles LIMIT 1)', 'postgresql', 'sqlserver')).toBe('(SELECT TOP 1 [Name] FROM [__mj].[roles])');
+        expect(sqlOf('(SELECT TOP 1 Name FROM roles)', 'sqlserver', 'postgresql')).toBe('(SELECT "roles"."Name" FROM "roles" LIMIT 1)');
+        expect(sqlOf('(SELECT Name FROM __mj.roles LIMIT 1)', 'postgresql', 'sqlserver')).toBe('(SELECT TOP 1 [roles].[Name] FROM [__mj].[roles])');
+    });
+
+    it.each([
+        ['a table with an alias', '(SELECT MAX(Rank) FROM roles r)', '(SELECT MAX([r].[Rank]) FROM [roles] AS [r])'],
+        ['a subquery in FROM', '(SELECT MAX(n) FROM (SELECT Rank AS n FROM roles) x)', '(SELECT MAX([x].[n]) FROM (SELECT [roles].[Rank] AS [n] FROM [roles]) AS [x])'],
+        ['a qualified column', '(SELECT MAX(roles.Rank) FROM roles)', '(SELECT MAX([roles].[Rank]) FROM [roles])'],
+        ['a sort', '(SELECT TOP 1 Name FROM roles ORDER BY Rank)', '(SELECT TOP 1 [roles].[Name] FROM [roles] ORDER BY [roles].[Rank])'],
+        ['a sort after a set operator, which takes only the name', '(SELECT Rank FROM roles UNION SELECT Rank FROM roles ORDER BY Rank)', '(SELECT [roles].[Rank] FROM [roles] UNION SELECT [roles].[Rank] FROM [roles] ORDER BY [Rank])'],
+    ])('names the source of a bare column, so it can never be read from the outer row: %s', (_label, sql, expected) => {
+        expect(sqlOf(sql, 'sqlserver')).toBe(expected);
     });
 
     it('keeps TOP (n), PERCENT, LIMIT with OFFSET and NULLS LAST for the same platform', () => {
-        expect(sqlOf('(SELECT TOP (1) Name FROM roles)', 'sqlserver')).toBe('(SELECT TOP (1) [Name] FROM [roles])');
-        expect(sqlOf('(SELECT TOP 5 PERCENT Name FROM roles)', 'sqlserver')).toBe('(SELECT TOP 5 PERCENT [Name] FROM [roles])');
+        expect(sqlOf('(SELECT TOP (1) Name FROM roles)', 'sqlserver')).toBe('(SELECT TOP (1) [roles].[Name] FROM [roles])');
+        expect(sqlOf('(SELECT TOP 5 PERCENT Name FROM roles)', 'sqlserver')).toBe('(SELECT TOP 5 PERCENT [roles].[Name] FROM [roles])');
         expect(sqlOf('(SELECT "Name" FROM "roles" ORDER BY "Name" ASC NULLS LAST LIMIT 1 OFFSET 2)', 'postgresql'))
-            .toBe('(SELECT "Name" FROM "roles" ORDER BY "Name" ASC NULLS LAST LIMIT 1 OFFSET 2)');
+            .toBe('(SELECT "roles"."Name" FROM "roles" ORDER BY "roles"."Name" ASC NULLS LAST LIMIT 1 OFFSET 2)');
     });
 
     it.each([
@@ -171,8 +181,8 @@ describe('PostgreSQL :: casts, which the grammar returns in two shapes', () => {
     it.each([
         ['"FirstName"::varchar(10)', 'e."FirstName"::VARCHAR(10)'],
         ['FirstName::text', 'e."FirstName"::TEXT'],
-        ['(SELECT "Name"::text FROM roles)', '(SELECT "Name"::TEXT FROM "roles")'],
-        ['(SELECT "Name"::text AS n FROM roles)', '(SELECT "Name"::TEXT AS "n" FROM "roles")'],
+        ['(SELECT "Name"::text FROM roles)', '(SELECT "roles"."Name"::TEXT FROM "roles")'],
+        ['(SELECT "Name"::text AS n FROM roles)', '(SELECT "roles"."Name"::TEXT AS "n" FROM "roles")'],
     ])('reads %s', (sql, expected) => {
         expect(sqlOf(sql, 'postgresql')).toBe(expected);
     });
@@ -193,8 +203,8 @@ describe('outer column names that differ only in case', () => {
 describe('doubled parentheses', () => {
     it.each([
         ['((Qty)) + 1', '(e.[Qty]) + 1'],
-        ['ABS((SELECT MAX(Rank) FROM roles))', 'ABS((SELECT MAX([Rank]) FROM [roles]))'],
-        ['(((SELECT MAX(Rank) FROM roles)))', '(SELECT MAX([Rank]) FROM [roles])'],
+        ['ABS((SELECT MAX(Rank) FROM roles))', 'ABS((SELECT MAX([roles].[Rank]) FROM [roles]))'],
+        ['(((SELECT MAX(Rank) FROM roles)))', '(SELECT MAX([roles].[Rank]) FROM [roles])'],
     ])('reads %s', (sql, expected) => {
         expect(sqlOf(sql, 'sqlserver')).toBe(expected);
     });
@@ -229,6 +239,17 @@ describe('custom functions', () => {
 
     it('reads SQL Server date parts as keywords, not columns', () => {
         expect(sqlOf('DATEDIFF(day, Created, GETDATE())', 'sqlserver')).toBe('DATEDIFF(day, e.[Created], GETDATE())');
+    });
+
+    it.each(['DATENAME(month, Created)', 'DATETRUNC(month, Created)', 'DATEDIFF_BIG(month, Created, Created)', 'DATE_BUCKET(month, 1, Created)'])(
+        'reads the date part of %s, a function CodeGen does not know, as a keyword too', sql => {
+            expect(parsed(sql)).toMatchObject({ Status: 'custom', OuterColumns: ['Created'] });
+            expect(sqlOf(sql, 'sqlserver')).toContain('(month, ');
+        });
+
+    it.each(['VAR', 'STDEV'])('PostgreSQL has no %s, so there it is a function of the author\'s', name => {
+        expect(parsed(`(SELECT ${name}(Rank) FROM roles)`, 'postgresql').Status).toBe('custom');
+        expect(parsed(`(SELECT ${name}(Rank) FROM roles)`, 'sqlserver').Status).toBe('known');
     });
 });
 

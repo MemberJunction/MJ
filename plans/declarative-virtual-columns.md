@@ -117,6 +117,8 @@ export interface IColumnExpression {
 export interface IColumnSource {
     Entity: string;
     Field: string;
+    /** True when the field may be read from other records of the column's own entity, as a subquery on its table does (§5). */
+    OtherRows?: boolean;
 }
 
 // IEntityFieldConfiguration.DeclaredColumn: written by CodeGen on the generated field, never by hand
@@ -125,6 +127,8 @@ export interface IDeclaredColumnRecord {
     Declaration?: IDeclaredColumn;
     /** Where the entry came from. Only that place can remove the column (§7). */
     DeclaredIn?: 'Metadata' | 'File';
+    /** True only while CodeGen adds this column to the table. A stopped run leaves it (§4). */
+    EnteringTable?: boolean;
     /** Every field the column reads directly, on this entity and on related ones. */
     Sources: IColumnSource[];
 }
@@ -157,7 +161,7 @@ Both interfaces are edited in `metadata/entities/JSONType-interfaces/`; the copi
 **Which expression runs [Proposed in review].** Every expression states its SQL language, using the platform keys that `PlatformVariants` already uses for queries and row filters.
 
 - CodeGen uses the entry for the database it is running on.
-- If there is none, it reads the first entry in that entry's own language and writes it out for this database. This works when every function and operator in it means the same on both, as in all 11 names, so those need one entry each. `+` between text values does not qualify: it joins text in SQL Server only. Use `CONCAT` or `CONCAT_WS`, or add an entry.
+- If there is none, it reads the first entry in that entry's own language and writes it out for this database. This works when every function and operator in it means the same on both, as in all 11 names, so those need one entry each. `+` between text values does not qualify: it joins text in SQL Server only. Use `CONCAT` or `CONCAT_WS`, or add an entry. A function that depends on how many bytes a text takes needs one too, and on SQL Server a `CAST` of a `varchar` text to `varchar`: the `N` prefix below makes the text `nvarchar`, which changes `HASHBYTES('SHA2_256', 'x')` and `DATALENGTH('x')`.
 - Otherwise it stops and says which `Platform` entry to add. It never runs SQL written for another database unchanged.
 - An empty list, or two entries for one platform, is an error.
 
@@ -182,6 +186,7 @@ CodeGen stops before changing any view when a declaration cannot work:
 - the parser cannot read it, and it contains a column name that is neither marked nor listed;
 - no entry in `Expressions` can be used on this database;
 - its name matches an existing column (#8224 renamed it silently; this does not);
+- it reads the entity's own view, which cannot read itself. A subquery on the entity's own table works;
 - it would remove a column the view has today (see "An entity that links to itself");
 - the view is one CodeGen does not own, such as a custom view or a virtual entity. The message says to add the column to that view. Layered views work, because CodeGen writes the inner one.
 
@@ -227,8 +232,8 @@ None of the 11 names needs this.
   3. If those views were written, drop the column from the table, refreshing the other views on SQL Server as above.
   4. Write the views once more in their normal form. After a successful drop, a second run then changes nothing. If the drop failed, a removed column is back in the view, still with its record, and the entity reads as before. When the drop failed while turning `Computed` off, this step is skipped: the views from step 2 already have the column, from its expression, and the normal form would have it twice.
 - **Turning `Computed` on for a column the view already calculates goes the same way backwards.** On SQL Server, `p.*` would give the new table column a second time beside the expression, and the view would fail. So the views are first written with the table's columns listed by name, then the column is added to the table, then the views are written in their normal form. If the add fails, the view still calculates the column, the record still says so, and the next run tries again.
-- **The table decides whose column it is.** A computed column under a declared name with no record is accepted when the database stores the same expression for it as for the declared one. Otherwise it is the author's: the run reports the name clash and changes nothing. To compare, CodeGen adds the declared expression to an empty copy of the table, reads how the database stores it, and rolls back.
-- **A stopped run can be recognized.** Before a column enters the table, its record gets the new declaration, not yet `Computed`, with the old and new sources. `Computed` is recorded after the table change. So the next run knows whose column it is, also when the declaration has changed since. One case remains: a run that stops after adding a brand-new column, before its field row exists. If the declaration is then removed, the column stays as an ordinary computed column of the table, and nothing hides it. If the expression is changed, the next run reports a name clash, and the error says to drop the column. If nothing changed, the next run accepts the column and warns that its own log does not add it.
+- **The table decides whose column it is.** A computed column under a declared name is CodeGen's only when its record says `Computed`, or carries the mark of a stopped run (next point). The record of a view column proves nothing, even with the same expression: the author may have added that column to the table to replace the declaration. A column that is not CodeGen's is accepted when it is declared `Computed` and the database stores the same expression for it as for the declared one, with a warning that this run's log does not add it; from then on it is CodeGen's, and removing the declaration drops it. Otherwise the run reports the name clash and changes nothing. If the declaration is gone, the column stays. To compare, CodeGen adds the declared expression to an empty copy of the table, reads how the database stores it, and rolls back.
+- **A stopped run can be recognized.** Before a column enters the table, its record gets the new declaration, not yet `Computed`, with the old and new sources and the mark `EnteringTable`. After the table change `Computed` is recorded and the mark goes. If the table refuses the column, the mark goes too. So the next run knows whose column it is, also when the declaration has changed since. One case remains: a run that stops after adding a brand-new column, before its field row exists. If the declaration is then removed, the column stays as an ordinary computed column of the table, and nothing hides it. If the expression is changed, the next run reports a name clash, and the error says to drop the column. If nothing changed, the next run accepts the column and warns that its own log does not add it.
 
   If a step fails, the error names the cause and the next run tries again. No view is ever missing.
 - **The logged SQL is the SQL that ran,** not a shorter copy of it. An Open App ships the log as its migration, and the views on a customer's database differ from the developer's, so the statement looks up the dependent views itself when it runs. On PostgreSQL that is one `DO` block, which CodeGen runs and logs unchanged. There is no second implementation in TypeScript.
@@ -244,7 +249,8 @@ As RK noted, all 11 names read linked records, so they are calculated in the vie
 - a field on the entity itself that they are denied;
 - a related entity they have no permission to read;
 - a related entity where they can read only some records, because of a row filter or a server-side record check;
-- a field on a related entity that they are denied.
+- a field on a related entity that they are denied;
+- the entity itself, when they can read only some of its records and the column may read others. A subquery on the entity's own table does, such as a count of its children, and so may a custom function or marked text whose author lists a field of the entity in `Sources`. CodeGen marks those sources `OtherRows`. A column that reads only its own record stays visible: whoever reads the record may read it.
 
 The third case hides the whole column from that user, not just the rows they cannot see. Blanking single rows would still leak: a filter, a sort or a search on the column could reveal the hidden text. #8224 made the same choice for its view column, and `UserReadsEveryRecord` (`recordReadability.ts:66`) already answers the question on `next`. The cost is that a user with a row filter on `MJ: AI Agents` sees no declared names built from agents. The record-name API follows the same rule. It answers a refusal with "no name", so the record is shown the way a nameless one is today, with no error and no Retry (§8). #8224's API could still show the permitted parts; that needed its template grammar, because an arbitrary expression cannot be split into parts.
 

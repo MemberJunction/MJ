@@ -6093,7 +6093,7 @@ UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdat
 UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The suite''s name, then the test''s name.', [AutoUpdateDescription] = 0 WHERE [ID] = '8965985D-D211-4AB8-BC5A-9828D14CA930';
 
 /* SQL text to apply declared column settings */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 0 WHERE [ID] = '4F4E17F0-6F36-EF11-86D4-6045BDEE16E6';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 0 WHERE [ID] = '4F4E17F0-6F36-EF11-86D4-6045BDEE16E6' AND [AutoUpdateIsNameField] = 1;
 
 /* SQL text to apply declared column settings */
 UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The user''s name, then the role''s name.', [AutoUpdateDescription] = 0 WHERE [ID] = '822AC3D9-46DC-4DF0-AD78-EDAE2DB6B9F1';

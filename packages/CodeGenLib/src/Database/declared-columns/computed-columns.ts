@@ -37,7 +37,7 @@ export interface ComputedColumnInputs {
     Records: ReadonlyMap<string, IDeclaredColumnRecord>;
 }
 
-/** `adopt` leaves the table alone: it already has the column as declared, and only the record is missing. */
+/** `adopt` leaves the table alone: its author already has the column as declared there, and only the record has to say so. */
 export interface ComputedColumnAction {
     Kind: 'add' | 'replace' | 'adopt';
     Column: IDeclaredColumn;
@@ -60,12 +60,13 @@ function recordFor(records: ReadonlyMap<string, IDeclaredColumnRecord>, name: st
 export const WasComputed = (record: IDeclaredColumnRecord | undefined): boolean => record?.Declaration?.Computed === true;
 
 /**
- * True when CodeGen put this computed column in the table. Either its record says so, or the record
- * was written just before the column was added, by a run that stopped there, and names the expression
- * the column has. Any other computed column belongs to the author of the table.
+ * True when CodeGen put this computed column in the table. Either its record says so, or a run that
+ * stopped while adding it left the record marked, and the column has a declared or recorded
+ * expression. Any other computed column belongs to the author of the table, also one with the very
+ * expression that the record of a view column names.
  */
 export function IsOwnComputedColumn(record: IDeclaredColumnRecord | undefined, origin: ExpressionOrigin | undefined): boolean {
-    return WasComputed(record) || (!!record?.Declaration && origin !== undefined && origin !== 'other');
+    return WasComputed(record) || (record?.EnteringTable === true && origin !== undefined && origin !== 'other');
 }
 
 /** True when the record says this computed column is in the table with the expression declared now. */
@@ -95,11 +96,11 @@ function planColumn(column: IDeclaredColumn, inputs: ComputedColumnInputs, plan:
     }
     const record = recordFor(inputs.Records, column.Name);
     const origin = inputs.Origins.get(lower(column.Name));
-    if (existing.IsComputed && !record?.Declaration && origin === 'declared') {
-        plan.Actions.push({ Kind: 'adopt', Column: column });
-        return;
-    }
     if (!existing.IsComputed || !IsOwnComputedColumn(record, origin)) {
+        if (existing.IsComputed && origin === 'declared') {
+            plan.Actions.push({ Kind: 'adopt', Column: column });
+            return;
+        }
         // A run that stopped before the field row existed left no record, so the column can be CodeGen's own.
         const advice = existing.IsComputed && !record?.Declaration ? ' If a CodeGen run that stopped added it, drop it from the table and run again.' : '';
         plan.Errors.push(new DeclarationError(inputs.EntityName, column.Name, `its name matches a column the table already has.${advice}`));
