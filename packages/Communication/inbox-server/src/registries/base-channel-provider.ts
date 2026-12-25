@@ -366,7 +366,7 @@ async function upsertSyncedMessage(
     ? await WellKnownUserSource.Instance.GetSystemUserOr(ctx.Provider, ctx.Principal.ContextUser)
     : ctx.Principal.ContextUser;
   const recordOwnerUserId = isOrgShared
-    ? (ctx.Account.OwnerUserID ?? ctx.Principal.UserID)
+    ? (ctx.Account.OwnerUserID ?? lookupUser.ID)
     : ctx.Principal.UserID;
 
   if (!data.SkipDedupeCheck) {
@@ -475,6 +475,7 @@ async function upsertSyncedMessage(
     thread.UnreadCount = data.IsRead ? 0 : 1;
     thread.MessageCount = 1;
     thread.IsRead = Boolean(data.IsRead);
+    thread.IsArchived = false;
     thread.IsExternalAudience = hasExternal;
     thread.Status = 'Open';
     if (!(await thread.Save())) {

@@ -1,8 +1,11 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EscapeSQLString, GroupByUUID, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
+  BaseEntity,
   DatabaseProviderBase,
+  EntityPermissionType,
   LogError,
+  ProjectEntityValuesForUser,
   RunView,
   ServerOperationScopeManager,
   StampRecordAsSystem,
@@ -45,6 +48,7 @@ import {
 import {
   EvaluateSendGovernance,
   LoadAndResolveEffectiveInboxPolicy,
+  LoadAndResolveOrgInboxPolicy,
   type ResolvedInboxPolicyResult,
 } from '../governance/governance-policy-engine.js';
 import {
@@ -564,7 +568,7 @@ export class InboxService {
     // Always run ingestion for messages already persisted by the driver, even if
     // account bookkeeping failed, so rules/T0/triage/extension events never get skipped.
     if (syncResult.NewMessageIDs.length > 0) {
-      await this.runIngestionPipeline(provider, user, channelType, syncResult.NewMessageIDs);
+      await this.runIngestionPipeline(provider, user, account, channelType, syncResult.NewMessageIDs);
     }
 
     if (!stamp.Success) {
@@ -624,8 +628,12 @@ export class InboxService {
 
   /**
    * List principal-scoped threads with optional filters.
-   * Applies `TagName` filter in the SQL `ExtraFilter` BEFORE `MaxRows`, escapes LIKE
-   * wildcards with `ESCAPE '\'`, and returns the true `TotalRowCount`.
+   * - Enforces entity Read permission on `MJ: Inbox Threads`.
+   * - Keeps the caller's own non-shared rows loaded as `user` (never `System`).
+   * - Uses `System` only to authorize/select granted `Org Shared` rows, then projects
+   *   every shared row through `ProjectEntityValuesForUser` into a caller-scoped object.
+   * - Excludes ALL unauthorized/revoked `Org Shared` accounts, even for rows the caller owns.
+   * - Omits FLS-denied fields from the `Query` `LIKE` predicate.
    */
   public async ListThreads(
     provider: IMetadataProvider,
@@ -641,20 +649,22 @@ export class InboxService {
       Limit?: number;
     },
   ): Promise<{ Threads: MJInboxThreadEntity[]; TotalCount: number }> {
-    const sharedAccountIds = await this.loadAuthorizedSharedAccountIds(provider, user);
-    const sharedSet = new UUIDSet(sharedAccountIds);
-    const queryAsSystem = filters.AccountID
-      ? sharedSet.Has(filters.AccountID)
-      : sharedAccountIds.length > 0;
-    const readUser = queryAsSystem ? await this.resolveSystemUser(provider, user) : user;
+    if (!this.canReadEntity(provider, user, 'MJ: Inbox Threads')) {
+      return { Threads: [], TotalCount: 0 };
+    }
 
-    const visibilityClause = this.buildThreadVisibilityClause(user.ID, sharedAccountIds, filters.AccountID);
-    const clauses: string[] = [visibilityClause, `DeletionState = 'Active'`];
-    if (filters.AccountID) clauses.push(`AccountID = '${EscapeSQLString(filters.AccountID)}'`);
-    if (filters.Status) clauses.push(`Status = '${EscapeSQLString(filters.Status)}'`);
-    if (filters.CategoryID) clauses.push(`TriageCategoryID = '${EscapeSQLString(filters.CategoryID)}'`);
-    if (filters.Priority) clauses.push(`TriagePriority = '${EscapeSQLString(filters.Priority)}'`);
-    if (filters.UnreadOnly) clauses.push('IsRead = 0');
+    const partition = await this.loadSharedAccountPartition(provider, user);
+    const sharedSet = new UUIDSet(partition.AuthorizedIDs);
+    const unauthorizedSet = new UUIDSet(partition.UnauthorizedIDs);
+    if (filters.AccountID && unauthorizedSet.Has(filters.AccountID)) {
+      return { Threads: [], TotalCount: 0 };
+    }
+
+    const commonClauses: string[] = [`DeletionState = 'Active'`];
+    if (filters.Status) commonClauses.push(`Status = '${EscapeSQLString(filters.Status)}'`);
+    if (filters.CategoryID) commonClauses.push(`TriageCategoryID = '${EscapeSQLString(filters.CategoryID)}'`);
+    if (filters.Priority) commonClauses.push(`TriagePriority = '${EscapeSQLString(filters.Priority)}'`);
+    if (filters.UnreadOnly) commonClauses.push('IsRead = 0');
 
     if (filters.TagName && filters.TagName.trim()) {
       const taggedIds = await this.loadThreadIdsForTag(provider, user, filters.TagName.trim());
@@ -662,38 +672,30 @@ export class InboxService {
         return { Threads: [], TotalCount: 0 };
       }
       const inList = taggedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-      clauses.push(`ID IN (${inList})`);
+      commonClauses.push(`ID IN (${inList})`);
     }
 
     if (filters.Query && filters.Query.trim()) {
-      const q = EscapeSQLString(EscapeInboxLikePattern(filters.Query.trim()));
-      clauses.push(`(Subject LIKE '%${q}%' ESCAPE '\\' OR Snippet LIKE '%${q}%' ESCAPE '\\')`);
+      const deniedThreadFields = this.getDeniedReadFields(provider, user, 'MJ: Inbox Threads');
+      const escaped = EscapeSQLString(EscapeInboxLikePattern(filters.Query.trim()));
+      const likeParts = ['Subject', 'Snippet']
+        .filter((f) => !deniedThreadFields.has(f.toLowerCase()))
+        .map((f) => `${f} LIKE '%${escaped}%' ESCAPE '\\'`);
+      if (likeParts.length === 0) {
+        return { Threads: [], TotalCount: 0 };
+      }
+      commonClauses.push(`(${likeParts.join(' OR ')})`);
     }
 
-    const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<MJInboxThreadEntity>(
-      {
-        EntityName: 'MJ: Inbox Threads',
-        ExtraFilter: clauses.join(' AND '),
-        OrderBy: 'LastMessageAt DESC',
-        MaxRows: filters.Limit ?? DEFAULT_THREAD_LIMIT,
-        ResultType: 'entity_object',
-      },
-      readUser,
-    );
-    if (!res.Success) {
-      return { Threads: [], TotalCount: 0 };
-    }
-    const totalCount =
-      typeof res.TotalRowCount === 'number' && res.TotalRowCount >= res.Results.length
-        ? res.TotalRowCount
-        : res.Results.length;
-    return { Threads: res.Results, TotalCount: totalCount };
+    return this.queryPartitionedThreads(provider, user, partition, sharedSet, commonClauses, filters.AccountID, filters.Limit ?? DEFAULT_THREAD_LIMIT);
   }
 
   /**
-   * Search principal-scoped threads across BOTH thread headers (`Subject`, `Snippet`)
-   * AND message content (`BodyPlainText`, `Subject`, `SenderAddress`, `SenderName`).
+   * Search principal-scoped threads across readable thread headers (`Subject`, `Snippet`)
+   * AND readable message content (`BodyPlainText`, `Subject`, `SenderAddress`, `SenderName`).
+   * Leaves every FLS-denied field out of the `LIKE` predicates, keeps the caller's own
+   * non-shared rows loaded as `user`, projects shared-grant rows for the caller, and
+   * excludes revoked `Org Shared` accounts.
    */
   public async Search(
     provider: IMetadataProvider,
@@ -713,85 +715,80 @@ export class InboxService {
     if (!query) {
       return this.ListThreads(provider, user, filters);
     }
+    if (!this.canReadEntity(provider, user, 'MJ: Inbox Threads')) {
+      return { Threads: [], TotalCount: 0 };
+    }
 
-    const sharedAccountIds = await this.loadAuthorizedSharedAccountIds(provider, user);
-    const sharedSet = new UUIDSet(sharedAccountIds);
-    const queryAsSystem = filters.AccountID
-      ? sharedSet.Has(filters.AccountID)
-      : sharedAccountIds.length > 0;
-    const readUser = queryAsSystem ? await this.resolveSystemUser(provider, user) : user;
-    const visibilityClause = this.buildThreadVisibilityClause(user.ID, sharedAccountIds, filters.AccountID);
+    const partition = await this.loadSharedAccountPartition(provider, user);
+    const sharedSet = new UUIDSet(partition.AuthorizedIDs);
+    const unauthorizedSet = new UUIDSet(partition.UnauthorizedIDs);
+    if (filters.AccountID && unauthorizedSet.Has(filters.AccountID)) {
+      return { Threads: [], TotalCount: 0 };
+    }
 
     const escaped = EscapeSQLString(EscapeInboxLikePattern(query));
-    const rv = RunView.FromMetadataProvider(provider);
-    const msgMatchRes = await rv.RunView<{ ThreadID: string }>(
-      {
-        EntityName: 'MJ: Inbox Messages',
-        Fields: ['ThreadID'],
-        ExtraFilter:
-          `${visibilityClause} AND ` +
-          `(BodyPlainText LIKE '%${escaped}%' ESCAPE '\\' OR ` +
-          `Subject LIKE '%${escaped}%' ESCAPE '\\' OR ` +
-          `SenderAddress LIKE '%${escaped}%' ESCAPE '\\' OR ` +
-          `SenderName LIKE '%${escaped}%' ESCAPE '\\')`,
-        ResultType: 'simple',
-      },
-      readUser,
+    const deniedThreadFields = this.getDeniedReadFields(provider, user, 'MJ: Inbox Threads');
+    const threadLikeParts = ['Subject', 'Snippet']
+      .filter((f) => !deniedThreadFields.has(f.toLowerCase()))
+      .map((f) => `${f} LIKE '%${escaped}%' ESCAPE '\\'`);
+
+    const canReadMessages = this.canReadEntity(provider, user, 'MJ: Inbox Messages');
+    const deniedMessageFields = canReadMessages
+      ? this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages')
+      : new Set<string>();
+    const msgLikeParts = canReadMessages
+      ? ['BodyPlainText', 'Subject', 'SenderAddress', 'SenderName']
+          .filter((f) => !deniedMessageFields.has(f.toLowerCase()))
+          .map((f) => `${f} LIKE '%${escaped}%' ESCAPE '\\'`)
+      : [];
+
+    if (threadLikeParts.length === 0 && msgLikeParts.length === 0) {
+      return { Threads: [], TotalCount: 0 };
+    }
+
+    const matchedThreadIds = await this.findSearchMatchedThreadIds(
+      provider,
+      user,
+      partition,
+      sharedSet,
+      msgLikeParts,
+      filters.AccountID,
     );
 
-    const matchedThreadIds = new Set<string>(
-      (msgMatchRes.Success ? msgMatchRes.Results : []).map((m) => m.ThreadID).filter(Boolean),
-    );
-
-    const clauses: string[] = [visibilityClause, `DeletionState = 'Active'`];
-    if (filters.AccountID) clauses.push(`AccountID = '${EscapeSQLString(filters.AccountID)}'`);
-    if (filters.Status) clauses.push(`Status = '${EscapeSQLString(filters.Status)}'`);
-    if (filters.CategoryID) clauses.push(`TriageCategoryID = '${EscapeSQLString(filters.CategoryID)}'`);
-    if (filters.Priority) clauses.push(`TriagePriority = '${EscapeSQLString(filters.Priority)}'`);
-    if (filters.UnreadOnly) clauses.push('IsRead = 0');
+    const commonClauses: string[] = [`DeletionState = 'Active'`];
+    if (filters.Status) commonClauses.push(`Status = '${EscapeSQLString(filters.Status)}'`);
+    if (filters.CategoryID) commonClauses.push(`TriageCategoryID = '${EscapeSQLString(filters.CategoryID)}'`);
+    if (filters.Priority) commonClauses.push(`TriagePriority = '${EscapeSQLString(filters.Priority)}'`);
+    if (filters.UnreadOnly) commonClauses.push('IsRead = 0');
 
     if (filters.TagName && filters.TagName.trim()) {
       const taggedIds = await this.loadThreadIdsForTag(provider, user, filters.TagName.trim());
       if (taggedIds.length === 0) {
         return { Threads: [], TotalCount: 0 };
       }
-      clauses.push(`ID IN (${taggedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
+      commonClauses.push(`ID IN (${taggedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`);
     }
 
-    const textClauses = [
-      `Subject LIKE '%${escaped}%' ESCAPE '\\'`,
-      `Snippet LIKE '%${escaped}%' ESCAPE '\\'`,
-    ];
+    const textClauses = [...threadLikeParts];
     if (matchedThreadIds.size > 0) {
       const inList = [...matchedThreadIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ');
       textClauses.push(`ID IN (${inList})`);
     }
-    clauses.push(`(${textClauses.join(' OR ')})`);
-
-    const res = await rv.RunView<MJInboxThreadEntity>(
-      {
-        EntityName: 'MJ: Inbox Threads',
-        ExtraFilter: clauses.join(' AND '),
-        OrderBy: 'LastMessageAt DESC',
-        MaxRows: filters.Limit ?? DEFAULT_THREAD_LIMIT,
-        ResultType: 'entity_object',
-      },
-      readUser,
-    );
-    if (!res.Success) {
+    if (textClauses.length === 0) {
       return { Threads: [], TotalCount: 0 };
     }
-    const totalCount =
-      typeof res.TotalRowCount === 'number' && res.TotalRowCount >= res.Results.length
-        ? res.TotalRowCount
-        : res.Results.length;
-    return { Threads: res.Results, TotalCount: totalCount };
+    commonClauses.push(`(${textClauses.join(' OR ')})`);
+
+    return this.queryPartitionedThreads(provider, user, partition, sharedSet, commonClauses, filters.AccountID, filters.Limit ?? DEFAULT_THREAD_LIMIT);
   }
 
   /**
    * Load full thread details with ordered messages, principal-bound entity links
    * (with live RLS/FLS check applied to every `Shared Snapshot` link), native tags,
    * and the driver-computed reply `AudienceHash` matching `SendOrReply`.
+   *
+   * Enforces entity Read permission and projects shared-grant `Thread` and `Messages`
+   * through `ProjectEntityValuesForUser` into caller-scoped entity objects before returning.
    */
   public async GetThread(
     provider: IMetadataProvider,
@@ -809,33 +806,40 @@ export class InboxService {
     if (!access) {
       return { Thread: null, Messages: [], Links: [], ReanchoredLinks: [], Tags: [], AudienceHash: null };
     }
-    const { Thread: thread, IsSharedGrant } = access;
+    const { Thread: rawThread, IsSharedGrant } = access;
+    const canReadMessages = this.canReadEntity(provider, user, 'MJ: Inbox Messages');
+    const deniedMsgFields = canReadMessages
+      ? this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages')
+      : new Set<string>();
+    const canReadBody = canReadMessages && !deniedMsgFields.has('bodyplaintext');
 
     const rv = RunView.FromMetadataProvider(provider);
-    const [messages, linkRes, tags, resolvedPolicy, account] = await Promise.all([
-      this.loadThreadMessages(provider, user, thread.ID, IsSharedGrant),
+    const [rawMessages, linkRes, tags, resolvedPolicy, account] = await Promise.all([
+      canReadMessages
+        ? this.loadThreadMessages(provider, user, rawThread.ID, IsSharedGrant)
+        : Promise.resolve([] as MJInboxMessageEntity[]),
       rv.RunView<MJInboxEntityLinkEntity>(
         {
           EntityName: 'MJ: Inbox Entity Links',
-          ExtraFilter: `ThreadID = '${EscapeSQLString(thread.ID)}'`,
+          ExtraFilter: `ThreadID = '${EscapeSQLString(rawThread.ID)}'`,
           ResultType: 'entity_object',
         },
         user,
       ),
-      this.loadTagsForThread(provider, user, thread.ID),
+      this.loadTagsForThread(provider, user, rawThread.ID),
       LoadAndResolveEffectiveInboxPolicy(provider, user),
-      this.loadAccount(provider, user, thread.AccountID),
+      this.loadAccount(provider, user, rawThread.AccountID),
     ]);
 
-    const messagesById = new Map<string, MJInboxMessageEntity>();
-    for (const m of messages) {
+    const rawMessagesById = new Map<string, MJInboxMessageEntity>();
+    for (const m of rawMessages) {
       if (typeof m.BodyPlainText === 'string') {
         m.BodyPlainText = NormalizeCanonicalText(m.BodyPlainText);
       }
       if (typeof m.Subject === 'string') {
         m.Subject = NormalizeCanonicalText(m.Subject);
       }
-      messagesById.set(m.ID.toLowerCase(), m);
+      rawMessagesById.set(m.ID.toLowerCase(), m);
     }
 
     const accessibleLinks = await this.filterAccessibleLinks(
@@ -846,8 +850,8 @@ export class InboxService {
 
     const reanchoredLinks = accessibleLinks.map((link): ReanchoredInboxLink => {
       let anchorResult: ReanchorResult | null = null;
-      if (link.TextQuoteAnchorJSON && link.MessageID) {
-        const msg = messagesById.get(link.MessageID.toLowerCase());
+      if (canReadBody && link.TextQuoteAnchorJSON && link.MessageID) {
+        const msg = rawMessagesById.get(link.MessageID.toLowerCase());
         const parsedAnchor = parseTextQuoteAnchor(link.TextQuoteAnchorJSON);
         if (msg?.BodyPlainText && parsedAnchor) {
           anchorResult = ReanchorTextQuote(parsedAnchor, msg.BodyPlainText, this.hmacSecret);
@@ -866,7 +870,7 @@ export class InboxService {
     });
 
     const canonicalReply = BuildCanonicalReplyAudience(
-      messages,
+      rawMessages,
       'Reply',
       account?.AddressOrHandle ?? user.Email,
       [],
@@ -890,6 +894,15 @@ export class InboxService {
         audienceHash = ComputeAudienceHash(canonicalReply, this.hmacSecret);
       }
     }
+
+    const thread = IsSharedGrant
+      ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Threads', rawThread)
+      : rawThread;
+    const messages = IsSharedGrant
+      ? await Promise.all(
+          rawMessages.map((m) => this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', m)),
+        )
+      : rawMessages;
 
     return {
       Thread: thread,
@@ -1245,7 +1258,7 @@ export class InboxService {
 
     const activeThread =
       existingThread ??
-      (await this.createOutboundThread(provider, user, account.ID, normalizedSubject, normalizedBody, hasExternal));
+      (await this.createOutboundThread(provider, user, account, normalizedSubject, normalizedBody, hasExternal));
     if (!activeThread) {
       return { Success: false, OutboxState: 'None', ErrorMessage: 'Failed to create outbound thread.' };
     }
@@ -2321,18 +2334,22 @@ export class InboxService {
   }
 
   /**
-   * Look up a category by name (org or user-owned).
+   * Look up a category by name (org-only when `orgOnly` is true, else org or user-owned).
    */
   public async FindCategoryByName(
     provider: IMetadataProvider,
     user: UserInfo,
     name: string,
+    orgOnly: boolean = false,
   ): Promise<MJInboxCategoryEntity | null> {
+    const ownerClause = orgOnly
+      ? 'OwnerUserID IS NULL'
+      : `(OwnerUserID IS NULL OR OwnerUserID = '${EscapeSQLString(user.ID)}')`;
     const rv = RunView.FromMetadataProvider(provider);
     const res = await rv.RunView<MJInboxCategoryEntity>(
       {
         EntityName: 'MJ: Inbox Categories',
-        ExtraFilter: `Name = '${EscapeSQLString(name)}' AND (OwnerUserID IS NULL OR OwnerUserID = '${EscapeSQLString(user.ID)}')`,
+        ExtraFilter: `Name = '${EscapeSQLString(name)}' AND ${ownerClause}`,
         MaxRows: 1,
         ResultType: 'entity_object',
       },
@@ -2342,15 +2359,83 @@ export class InboxService {
   }
 
   /**
+   * Apply state or triage updates to an accessible thread (owned OR granted `Org Shared`).
+   * Validates entity Update permission and grant membership via {@link LoadAccessibleThread},
+   * persisting shared non-owner edits through {@link StampRecordAsSystem}.
+   */
+  public async UpdateAccessibleThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+    patch: {
+      IsRead?: boolean;
+      UnreadCount?: number;
+      Status?: MJInboxThreadEntity['Status'];
+      IsArchived?: boolean;
+      SnoozedUntil?: Date | null;
+      TriageCategoryID?: string | null;
+      TriagePriority?: MJInboxThreadEntity['TriagePriority'];
+      TriageSummary?: string | null;
+    },
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    if (!this.canUpdateEntity(provider, user, 'MJ: Inbox Threads')) {
+      return { Success: false, ErrorMessage: 'Caller lacks update permission on Inbox Threads.' };
+    }
+    const access = await this.LoadAccessibleThread(provider, user, threadId);
+    if (!access) {
+      return { Success: false, ErrorMessage: 'Thread not found.' };
+    }
+    const { Thread: thread, IsSharedGrant } = access;
+    const applyPatch = (record: MJInboxThreadEntity): void => {
+      if (patch.IsRead !== undefined) record.IsRead = patch.IsRead;
+      if (patch.UnreadCount !== undefined) {
+        record.UnreadCount = patch.UnreadCount;
+      } else if (patch.IsRead === true) {
+        record.UnreadCount = 0;
+      } else if (patch.IsRead === false) {
+        record.UnreadCount = Math.max(1, record.UnreadCount);
+      }
+      if (patch.Status !== undefined) record.Status = patch.Status;
+      if (patch.IsArchived !== undefined) record.IsArchived = patch.IsArchived;
+      if (patch.SnoozedUntil !== undefined) record.SnoozedUntil = patch.SnoozedUntil;
+      if (patch.TriageCategoryID !== undefined) record.TriageCategoryID = patch.TriageCategoryID;
+      if (patch.TriagePriority !== undefined) record.TriagePriority = patch.TriagePriority;
+      if (patch.TriageSummary !== undefined) record.TriageSummary = patch.TriageSummary;
+    };
+
+    const isNonOwner = isSharedNonOwnerThread(thread, user.ID, IsSharedGrant);
+    if (isNonOwner) {
+      const outcome = await StampRecordAsSystem<MJInboxThreadEntity>({
+        EntityName: 'MJ: Inbox Threads',
+        Key: thread.PrimaryKey,
+        Provider: provider,
+        Caller: user,
+        Apply: applyPatch,
+      });
+      return outcome === 'Stamped'
+        ? { Success: true }
+        : { Success: false, ErrorMessage: `Failed to update shared thread ('${outcome}').` };
+    }
+    applyPatch(thread);
+    return (await thread.Save())
+      ? { Success: true }
+      : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage ?? 'Failed to update thread.' };
+  }
+
+  /**
    * Ingestion pipeline executed for newly synced messages:
    * Rules -> T0 Entity Linking (persisting `TextQuoteAnchorJSON`) -> Optional AI Triage -> Extension Events.
+   * For `Org Shared` accounts, applies ONLY `Org Lock` / `Org Default` rules and `Organization`-tier
+   * governance policy — never a syncing grantee's personal `User`-scope rules or policy overrides.
    */
   private async runIngestionPipeline(
     provider: IMetadataProvider,
     user: UserInfo,
+    account: MJInboxAccountEntity,
     channelType: MJInboxChannelTypeEntity,
     newMessageIds: ReadonlyArray<string>,
   ): Promise<void> {
+    const isOrgShared = account.AccountScope === 'Org Shared';
     const rv = RunView.FromMetadataProvider(provider);
     const [rulesRes, resolversRes, extRes, resolvedPolicy] = await Promise.all([
       rv.RunView<InboxRuleRecord>(
@@ -2365,10 +2450,14 @@ export class InboxService {
         { EntityName: 'MJ: Inbox Agent Extensions', ExtraFilter: 'IsEnabled = 1', OrderBy: 'Priority ASC', ResultType: 'entity_object' },
         user,
       ),
-      LoadAndResolveEffectiveInboxPolicy(provider, user),
+      isOrgShared
+        ? LoadAndResolveOrgInboxPolicy(provider, user)
+        : LoadAndResolveEffectiveInboxPolicy(provider, user),
     ]);
 
-    const rules = rulesRes.Success ? rulesRes.Results : [];
+    const rules = (rulesRes.Success ? rulesRes.Results : []).filter(
+      (r) => !isOrgShared || r.Scope === 'Org Lock' || r.Scope === 'Org Default',
+    );
     const resolvers = resolversRes.Success ? resolversRes.Results : [];
     const extensions = extRes.Success ? extRes.Results : [];
     const principal = CreatePrincipalContext(user);
@@ -2379,7 +2468,7 @@ export class InboxService {
       const threadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID);
       if (!threadAccess) continue;
       const thread = threadAccess.Thread;
-      const threadIsSharedNonOwner = Boolean(thread.OwnerUserID && !UUIDsEqual(thread.OwnerUserID, user.ID));
+      const threadIsSharedNonOwner = isSharedNonOwnerThread(thread, user.ID, threadAccess.IsSharedGrant);
 
       const recipients = ClassifyRecipientsServerSide(
         parseRecipientsStrict(msg.RecipientsJSON),
@@ -2387,7 +2476,7 @@ export class InboxService {
       );
       const channelKind = DeriveSourceChannelKind(channelType);
 
-      // 1. Deterministic zero-AI rules
+      // 1. Deterministic zero-AI rules (Org Lock / Org Default only for Org Shared accounts)
       let categoryLockedByOrgRule = false;
       let priorityLockedByOrgRule = false;
       if (rules.length > 0) {
@@ -2402,7 +2491,7 @@ export class InboxService {
         priorityLockedByOrgRule = ruleOutcome.PriorityLocked;
         let threadDirty = false;
         if (ruleOutcome.CategoryName) {
-          const cat = await this.FindCategoryByName(provider, user, ruleOutcome.CategoryName);
+          const cat = await this.FindCategoryByName(provider, user, ruleOutcome.CategoryName, isOrgShared);
           if (cat) {
             thread.TriageCategoryID = cat.ID;
             threadDirty = true;
@@ -3078,28 +3167,206 @@ export class InboxService {
     return res.Results.filter((acct) => this.canSendFromAccount(user, acct));
   }
 
-  private async loadAuthorizedSharedAccountIds(
+  private async loadSharedAccountPartition(
     provider: IMetadataProvider,
     user: UserInfo,
-  ): Promise<string[]> {
-    const shared = await this.loadAuthorizedSharedAccounts(provider, user, true);
-    return shared.map((a) => a.ID);
+  ): Promise<{ AuthorizedIDs: string[]; UnauthorizedIDs: string[]; AllIDs: string[] }> {
+    const systemUser = await this.resolveSystemUser(provider, user);
+    const rv = RunView.FromMetadataProvider(provider);
+    const res = await rv.RunView<MJInboxAccountEntity>(
+      { EntityName: 'MJ: Inbox Accounts', ExtraFilter: `AccountScope = 'Org Shared'`, ResultType: 'entity_object' },
+      systemUser,
+    );
+    if (!res.Success) {
+      return { AuthorizedIDs: [], UnauthorizedIDs: [], AllIDs: [] };
+    }
+    const authorized: string[] = [];
+    const unauthorized: string[] = [];
+    const all: string[] = [];
+    for (const acct of res.Results) {
+      all.push(acct.ID);
+      if (this.canSendFromAccount(user, acct)) {
+        authorized.push(acct.ID);
+      } else {
+        unauthorized.push(acct.ID);
+      }
+    }
+    return { AuthorizedIDs: authorized, UnauthorizedIDs: unauthorized, AllIDs: all };
   }
 
-  private buildThreadVisibilityClause(
+  private buildOwnNonSharedVisibilityClause(
     userId: string,
-    sharedAccountIds: ReadonlyArray<string>,
-    filterAccountId?: string,
+    excludeSharedAccountIds: ReadonlyArray<string>,
   ): string {
-    const sharedSet = new UUIDSet(sharedAccountIds);
-    if (filterAccountId && sharedSet.Has(filterAccountId)) {
-      return `AccountID = '${EscapeSQLString(filterAccountId)}'`;
+    const base = `OwnerUserID = '${EscapeSQLString(userId)}'`;
+    if (excludeSharedAccountIds.length === 0) {
+      return base;
     }
-    if (sharedAccountIds.length === 0) {
-      return `OwnerUserID = '${EscapeSQLString(userId)}'`;
+    const inList = excludeSharedAccountIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    return `(${base} AND AccountID NOT IN (${inList}))`;
+  }
+
+  private async findSearchMatchedThreadIds(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    partition: { AuthorizedIDs: string[]; UnauthorizedIDs: string[]; AllIDs: string[] },
+    sharedSet: UUIDSet,
+    msgLikeParts: ReadonlyArray<string>,
+    filterAccountId?: string,
+  ): Promise<Set<string>> {
+    const matched = new Set<string>();
+    if (msgLikeParts.length === 0) {
+      return matched;
     }
-    const inList = sharedAccountIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
-    return `(OwnerUserID = '${EscapeSQLString(userId)}' OR AccountID IN (${inList}))`;
+    const msgPredicate = `(${msgLikeParts.join(' OR ')})`;
+    const rv = RunView.FromMetadataProvider(provider);
+    const runOwn = !filterAccountId || !sharedSet.Has(filterAccountId);
+    const runShared = filterAccountId ? sharedSet.Has(filterAccountId) : partition.AuthorizedIDs.length > 0;
+
+    if (runOwn) {
+      const ownParts = [this.buildOwnNonSharedVisibilityClause(user.ID, partition.AllIDs), msgPredicate];
+      if (filterAccountId) ownParts.push(`AccountID = '${EscapeSQLString(filterAccountId)}'`);
+      const res = await rv.RunView<{ ThreadID: string }>(
+        { EntityName: 'MJ: Inbox Messages', Fields: ['ThreadID'], ExtraFilter: ownParts.join(' AND '), ResultType: 'simple' },
+        user,
+      );
+      if (res.Success) {
+        for (const m of res.Results) {
+          if (m.ThreadID) matched.add(m.ThreadID);
+        }
+      }
+    }
+
+    if (runShared) {
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const sharedScope = filterAccountId
+        ? `AccountID = '${EscapeSQLString(filterAccountId)}'`
+        : `AccountID IN (${partition.AuthorizedIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`;
+      const res = await rv.RunView<{ ThreadID: string }>(
+        { EntityName: 'MJ: Inbox Messages', Fields: ['ThreadID'], ExtraFilter: `${sharedScope} AND ${msgPredicate}`, ResultType: 'simple' },
+        systemUser,
+      );
+      if (res.Success) {
+        for (const m of res.Results) {
+          if (m.ThreadID) matched.add(m.ThreadID);
+        }
+      }
+    }
+
+    return matched;
+  }
+
+  private async queryPartitionedThreads(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    partition: { AuthorizedIDs: string[]; UnauthorizedIDs: string[]; AllIDs: string[] },
+    sharedSet: UUIDSet,
+    commonClauses: ReadonlyArray<string>,
+    filterAccountId: string | undefined,
+    limit: number,
+  ): Promise<{ Threads: MJInboxThreadEntity[]; TotalCount: number }> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const runOwn = !filterAccountId || !sharedSet.Has(filterAccountId);
+    const runShared = filterAccountId ? sharedSet.Has(filterAccountId) : partition.AuthorizedIDs.length > 0;
+
+    let ownRows: MJInboxThreadEntity[] = [];
+    let ownTotal = 0;
+    if (runOwn) {
+      const clauses = [this.buildOwnNonSharedVisibilityClause(user.ID, partition.AllIDs), ...commonClauses];
+      if (filterAccountId) clauses.push(`AccountID = '${EscapeSQLString(filterAccountId)}'`);
+      const res = await rv.RunView<MJInboxThreadEntity>(
+        {
+          EntityName: 'MJ: Inbox Threads',
+          ExtraFilter: clauses.join(' AND '),
+          OrderBy: 'LastMessageAt DESC',
+          MaxRows: limit,
+          ResultType: 'entity_object',
+        },
+        user,
+      );
+      if (res.Success) {
+        ownRows = res.Results;
+        ownTotal = typeof res.TotalRowCount === 'number' && res.TotalRowCount >= res.Results.length
+          ? res.TotalRowCount
+          : res.Results.length;
+      }
+    }
+
+    let sharedRows: MJInboxThreadEntity[] = [];
+    let sharedTotal = 0;
+    if (runShared) {
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const sharedScope = filterAccountId
+        ? `AccountID = '${EscapeSQLString(filterAccountId)}'`
+        : `AccountID IN (${partition.AuthorizedIDs.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`;
+      const res = await rv.RunView<MJInboxThreadEntity>(
+        {
+          EntityName: 'MJ: Inbox Threads',
+          ExtraFilter: [sharedScope, ...commonClauses].join(' AND '),
+          OrderBy: 'LastMessageAt DESC',
+          MaxRows: limit,
+          ResultType: 'entity_object',
+        },
+        systemUser,
+      );
+      if (res.Success) {
+        sharedRows = await Promise.all(
+          res.Results.map((row) => this.projectEntityForCaller(provider, user, 'MJ: Inbox Threads', row)),
+        );
+        sharedTotal = typeof res.TotalRowCount === 'number' && res.TotalRowCount >= res.Results.length
+          ? res.TotalRowCount
+          : res.Results.length;
+      }
+    }
+
+    const merged = [...ownRows, ...sharedRows];
+    merged.sort((a, b) => {
+      const ta = a.LastMessageAt ? new Date(a.LastMessageAt).getTime() : 0;
+      const tb = b.LastMessageAt ? new Date(b.LastMessageAt).getTime() : 0;
+      return tb - ta;
+    });
+    return { Threads: merged.slice(0, limit), TotalCount: ownTotal + sharedTotal };
+  }
+
+  private canReadEntity(provider: IMetadataProvider, user: UserInfo, entityName: string): boolean {
+    const entityInfo = provider.EntityByName(entityName);
+    if (!entityInfo) {
+      return true;
+    }
+    return entityInfo.CheckPermissions(user, EntityPermissionType.Read, false);
+  }
+
+  private canUpdateEntity(provider: IMetadataProvider, user: UserInfo, entityName: string): boolean {
+    const entityInfo = provider.EntityByName(entityName);
+    if (!entityInfo) {
+      return true;
+    }
+    return entityInfo.CheckPermissions(user, EntityPermissionType.Update, false);
+  }
+
+  private getDeniedReadFields(provider: IMetadataProvider, user: UserInfo, entityName: string): Set<string> {
+    const entityInfo = provider.EntityByName(entityName);
+    if (!entityInfo || !entityInfo.FieldLevelSecurityApplies) {
+      return new Set<string>();
+    }
+    return entityInfo.GetDeniedReadFields(user);
+  }
+
+  private async projectEntityForCaller<T extends BaseEntity>(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    entityName: string,
+    entity: T,
+  ): Promise<T> {
+    const entityInfo = provider.EntityByName(entityName);
+    // fls-guard: immediately projected for the caller via ProjectEntityValuesForUser below
+    const raw = entity.GetAll();
+    const projected = entityInfo
+      ? ProjectEntityValuesForUser(provider, entityInfo, raw, user)
+      : raw;
+    const scoped = await provider.GetEntityObject<T>(entityName, user);
+    await scoped.LoadFromData(projected ?? {});
+    return scoped;
   }
 
   /**
@@ -3412,33 +3679,40 @@ export class InboxService {
   }
 
   /**
-   * Load a thread accessible to `user`: either owned by `user` OR belonging to an
-   * `Org Shared` account where `user` holds an explicit send/sync grant (F-1).
+   * Load a thread accessible to `user`, deciding shared access from the thread's ACCOUNT
+   * rather than from thread ownership:
+   * - If the account is `Org Shared`, returns `IsSharedGrant: true` whenever `user` passes
+   *   `canSendFromAccount` (even if `user` owns the thread), and returns `null` when revoked.
+   * - For non-shared accounts, requires `user` to own the thread and returns `IsSharedGrant: false`.
    */
   public async LoadAccessibleThread(
     provider: IMetadataProvider,
     user: UserInfo,
     threadId: string,
   ): Promise<{ Thread: MJInboxThreadEntity; IsSharedGrant: boolean } | null> {
-    const owned = await this.loadOwnedThread(provider, user, threadId);
-    if (owned) {
-      return { Thread: owned, IsSharedGrant: false };
+    if (!this.canReadEntity(provider, user, 'MJ: Inbox Threads')) {
+      return null;
     }
     const systemUser = await this.resolveSystemUser(provider, user);
     const rv = RunView.FromMetadataProvider(provider);
-    const sysRes = await rv.RunView<MJInboxThreadEntity>(
-      {
-        EntityName: 'MJ: Inbox Threads',
-        ExtraFilter: `ID = '${EscapeSQLString(threadId)}'`,
-        MaxRows: 1,
-        ResultType: 'entity_object',
-      },
-      systemUser,
-    );
-    if (!sysRes.Success || sysRes.Results.length === 0) {
-      return null;
+    const owned = await this.loadOwnedThread(provider, user, threadId);
+    let thread = owned;
+    if (!thread) {
+      const sysRes = await rv.RunView<MJInboxThreadEntity>(
+        {
+          EntityName: 'MJ: Inbox Threads',
+          ExtraFilter: `ID = '${EscapeSQLString(threadId)}'`,
+          MaxRows: 1,
+          ResultType: 'entity_object',
+        },
+        systemUser,
+      );
+      if (!sysRes.Success || sysRes.Results.length === 0) {
+        return null;
+      }
+      thread = sysRes.Results[0];
     }
-    const thread = sysRes.Results[0];
+
     const acctRes = await rv.RunView<MJInboxAccountEntity>(
       {
         EntityName: 'MJ: Inbox Accounts',
@@ -3452,10 +3726,16 @@ export class InboxService {
       return null;
     }
     const account = acctRes.Results[0];
-    if (account.AccountScope !== 'Org Shared' || !this.canSendFromAccount(user, account)) {
+    if (account.AccountScope === 'Org Shared') {
+      if (!this.canSendFromAccount(user, account)) {
+        return null;
+      }
+      return { Thread: thread, IsSharedGrant: true };
+    }
+    if (!owned) {
       return null;
     }
-    return { Thread: thread, IsSharedGrant: true };
+    return { Thread: owned, IsSharedGrant: false };
   }
 
   private async loadAccessibleMessage(
@@ -3464,31 +3744,43 @@ export class InboxService {
     messageId: string,
     bypassCache: boolean = false,
   ): Promise<MJInboxMessageEntity | null> {
-    const owned = await this.loadOwnedMessage(provider, user, messageId, bypassCache);
-    if (owned) {
-      return owned;
-    }
     const systemUser = await this.resolveSystemUser(provider, user);
     const rv = RunView.FromMetadataProvider(provider);
-    const sysRes = await rv.RunView<MJInboxMessageEntity>(
+    const owned = await this.loadOwnedMessage(provider, user, messageId, bypassCache);
+    let msg = owned;
+    if (!msg) {
+      const sysRes = await rv.RunView<MJInboxMessageEntity>(
+        {
+          EntityName: 'MJ: Inbox Messages',
+          ExtraFilter: `ID = '${EscapeSQLString(messageId)}'`,
+          MaxRows: 1,
+          BypassCache: bypassCache,
+          ResultType: 'entity_object',
+        },
+        systemUser,
+      );
+      if (!sysRes.Success || sysRes.Results.length === 0) {
+        return null;
+      }
+      msg = sysRes.Results[0];
+    }
+    const acctRes = await rv.RunView<MJInboxAccountEntity>(
       {
-        EntityName: 'MJ: Inbox Messages',
-        ExtraFilter: `ID = '${EscapeSQLString(messageId)}'`,
+        EntityName: 'MJ: Inbox Accounts',
+        ExtraFilter: `ID = '${EscapeSQLString(msg.AccountID)}'`,
         MaxRows: 1,
-        BypassCache: bypassCache,
         ResultType: 'entity_object',
       },
       systemUser,
     );
-    if (!sysRes.Success || sysRes.Results.length === 0) {
+    if (!acctRes.Success || acctRes.Results.length === 0) {
       return null;
     }
-    const msg = sysRes.Results[0];
-    const acct = await this.loadAccount(provider, user, msg.AccountID);
-    if (!acct || acct.AccountScope !== 'Org Shared') {
-      return null;
+    const account = acctRes.Results[0];
+    if (account.AccountScope === 'Org Shared') {
+      return this.canSendFromAccount(user, account) ? msg : null;
     }
-    return msg;
+    return owned ?? null;
   }
 
   private async loadOwnedThread(provider: IMetadataProvider, user: UserInfo, threadId: string): Promise<MJInboxThreadEntity | null> {
@@ -3548,14 +3840,17 @@ export class InboxService {
   private async createOutboundThread(
     provider: IMetadataProvider,
     user: UserInfo,
-    accountId: string,
+    account: MJInboxAccountEntity,
     subject: string,
     bodyText: string,
     isExternal: boolean,
   ): Promise<MJInboxThreadEntity | null> {
-    const thread = await provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', user);
-    thread.AccountID = accountId;
-    thread.OwnerUserID = user.ID;
+    const isOrgShared = account.AccountScope === 'Org Shared';
+    const saveUser = isOrgShared ? await this.resolveSystemUser(provider, user) : user;
+    const ownerUserId = isOrgShared ? (account.OwnerUserID ?? saveUser.ID) : user.ID;
+    const thread = await provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', saveUser);
+    thread.AccountID = account.ID;
+    thread.OwnerUserID = ownerUserId;
     thread.ProviderThreadID = `local-thr-${randomUUID()}`;
     thread.Subject = subject;
     thread.Snippet = bodyText.slice(0, 240);
@@ -3781,6 +4076,17 @@ function parseRecipientsStrict(raw: string | null | undefined): InboxRecipient[]
   } catch {
     return [];
   }
+}
+
+function isSharedNonOwnerThread(
+  thread: Pick<MJInboxThreadEntity, 'OwnerUserID'>,
+  userId: string,
+  isSharedGrant: boolean,
+): boolean {
+  if (!isSharedGrant) {
+    return Boolean(thread.OwnerUserID && !UUIDsEqual(thread.OwnerUserID, userId));
+  }
+  return !thread.OwnerUserID || !UUIDsEqual(thread.OwnerUserID, userId);
 }
 
 function resolveThreadMessage(

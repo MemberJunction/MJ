@@ -600,3 +600,36 @@ export async function LoadAndResolveEffectiveInboxPolicy(
     result.Results,
   );
 }
+
+/**
+ * Load and resolve only `Organization`-tier `MJ: Inbox Governance Policies` rows.
+ * Used during `Org Shared` ingestion so a syncing grantee's personal `User`/`Role`/`Department`
+ * overrides never mutate shared-thread AI triage state.
+ */
+export async function LoadAndResolveOrgInboxPolicy(
+  provider: IMetadataProvider,
+  user: UserInfo,
+): Promise<ResolvedInboxPolicyResult> {
+  const rv = RunView.FromMetadataProvider(provider);
+  const result = await rv.RunView<InboxGovernancePolicyRecord>(
+    {
+      EntityName: 'MJ: Inbox Governance Policies',
+      ExtraFilter: `IsActive = 1 AND ScopeLevel = 'Organization'`,
+      ResultType: 'simple',
+    },
+    user,
+  );
+  if (!result.Success) {
+    throw new Error(`Failed to load Organization Inbox governance policies: ${result.ErrorMessage}`);
+  }
+  const orgOnly = result.Results.filter((p) => p.ScopeLevel === 'Organization');
+  return ResolveEffectiveInboxPolicy(
+    {
+      UserID: user.ID,
+      RoleIDs: [],
+      DepartmentKey: null,
+      DepartmentLookupFailed: false,
+    },
+    orgOnly,
+  );
+}

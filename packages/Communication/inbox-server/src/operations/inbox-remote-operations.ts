@@ -1,5 +1,12 @@
-import { RegisterClass, EscapeSQLString } from '@memberjunction/global';
-import { BaseRemotableOperation, RunView, type IMetadataProvider, type UserInfo } from '@memberjunction/core';
+import { EscapeSQLString, RegisterClass } from '@memberjunction/global';
+import {
+  BaseRemotableOperation,
+  ProjectEntityValueRowsForUser,
+  ProjectEntityValuesForUser,
+  RunView,
+  type IMetadataProvider,
+  type UserInfo,
+} from '@memberjunction/core';
 import {
   InboxArchiveOrSnoozeOperation,
   InboxAttachToRecordOperation,
@@ -65,7 +72,6 @@ import {
   type MJInboxGovernancePolicyEntity,
   type MJInboxMessageEntity,
   type MJInboxRuleEntity,
-  type MJInboxThreadEntity,
 } from '@memberjunction/core-entities';
 import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-policy-engine.js';
 import type { RedactionSpan } from '../promotion/promotion-service.js';
@@ -160,8 +166,11 @@ export class InboxListThreadsServerOperation extends InboxListThreadsOperation {
     user: UserInfo,
   ): Promise<InboxListThreadsOutput> {
     const res = await getSharedInboxService().ListThreads(provider, user, input);
-    // fls-guard: loaded as the caller; width follows its user
-    return { ThreadsJSON: JSON.stringify(res.Threads.map((t) => t.GetAll())), TotalCount: res.TotalCount };
+    const threadEntity = provider.EntityByName('MJ: Inbox Threads');
+    // fls-guard: projected for the caller via ProjectEntityValueRowsForUser immediately below
+    const rawRows = res.Threads.map((t) => t.GetAll());
+    const safeRows = ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, user) ?? rawRows;
+    return { ThreadsJSON: JSON.stringify(safeRows), TotalCount: res.TotalCount };
   }
 }
 
@@ -174,14 +183,20 @@ export class InboxGetThreadServerOperation extends InboxGetThreadOperation {
   ): Promise<InboxGetThreadOutput> {
     const res = await getSharedInboxService().GetThread(provider, user, input.ThreadID);
     if (!res.Thread) return { Found: false };
+    const threadEntity = provider.EntityByName('MJ: Inbox Threads');
+    const messageEntity = provider.EntityByName('MJ: Inbox Messages');
+    const linkEntity = provider.EntityByName('MJ: Inbox Entity Links');
+    // fls-guard: projected for the caller via ProjectEntityValuesForUser immediately below
+    const rawThread = res.Thread.GetAll();
+    // fls-guard: projected for the caller via ProjectEntityValueRowsForUser immediately below
+    const rawMessages = res.Messages.map((m) => m.GetAll());
+    // fls-guard: projected for the caller via ProjectEntityValueRowsForUser immediately below
+    const rawLinks = res.Links.map((l) => l.GetAll());
     return {
       Found: true,
-      // fls-guard: loaded as the caller; width follows its user
-      ThreadJSON: JSON.stringify(res.Thread.GetAll()),
-      // fls-guard: loaded as the caller; width follows its user
-      MessagesJSON: JSON.stringify(res.Messages.map((m) => m.GetAll())),
-      // fls-guard: loaded as the caller; width follows its user
-      LinksJSON: JSON.stringify(res.Links.map((l) => l.GetAll())),
+      ThreadJSON: JSON.stringify(ProjectEntityValuesForUser(provider, threadEntity, rawThread, user) ?? rawThread),
+      MessagesJSON: JSON.stringify(ProjectEntityValueRowsForUser(provider, messageEntity, rawMessages, user) ?? rawMessages),
+      LinksJSON: JSON.stringify(ProjectEntityValueRowsForUser(provider, linkEntity, rawLinks, user) ?? rawLinks),
       ReanchoredLinksJSON: JSON.stringify(res.ReanchoredLinks),
       TagsJSON: JSON.stringify(res.Tags),
       AudienceHash: res.AudienceHash ?? undefined,
@@ -197,8 +212,11 @@ export class InboxSearchServerOperation extends InboxSearchOperation {
     user: UserInfo,
   ): Promise<InboxListThreadsOutput> {
     const res = await getSharedInboxService().Search(provider, user, input);
-    // fls-guard: loaded as the caller; width follows its user
-    return { ThreadsJSON: JSON.stringify(res.Threads.map((t) => t.GetAll())), TotalCount: res.TotalCount };
+    const threadEntity = provider.EntityByName('MJ: Inbox Threads');
+    // fls-guard: projected for the caller via ProjectEntityValueRowsForUser immediately below
+    const rawRows = res.Threads.map((t) => t.GetAll());
+    const safeRows = ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, user) ?? rawRows;
+    return { ThreadsJSON: JSON.stringify(safeRows), TotalCount: res.TotalCount };
   }
 }
 
@@ -321,12 +339,9 @@ export class InboxMarkReadServerOperation extends InboxMarkReadOperation {
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSimpleActionOutput> {
-    const thread = await loadThread(provider, user, input.ThreadID);
-    if (!thread) return { Success: false, ErrorMessage: 'Thread not found.' };
-    thread.IsRead = input.IsRead;
-    thread.UnreadCount = input.IsRead ? 0 : Math.max(1, thread.UnreadCount);
-    const saved = await thread.Save();
-    return saved ? { Success: true } : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage };
+    return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {
+      IsRead: input.IsRead,
+    });
   }
 }
 
@@ -337,23 +352,25 @@ export class InboxArchiveOrSnoozeServerOperation extends InboxArchiveOrSnoozeOpe
     provider: IMetadataProvider,
     user: UserInfo,
   ): Promise<InboxSimpleActionOutput> {
-    const thread = await loadThread(provider, user, input.ThreadID);
-    if (!thread) return { Success: false, ErrorMessage: 'Thread not found.' };
     if (input.Operation === 'Archive') {
-      thread.Status = 'Archived';
-      thread.IsArchived = true;
-      thread.SnoozedUntil = null;
-    } else if (input.Operation === 'Snooze') {
-      thread.Status = 'Snoozed';
-      thread.IsArchived = false;
-      thread.SnoozedUntil = input.SnoozedUntil ? new Date(input.SnoozedUntil) : null;
-    } else {
-      thread.Status = 'Open';
-      thread.IsArchived = false;
-      thread.SnoozedUntil = null;
+      return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {
+        Status: 'Archived',
+        IsArchived: true,
+        SnoozedUntil: null,
+      });
     }
-    const saved = await thread.Save();
-    return saved ? { Success: true } : { Success: false, ErrorMessage: thread.LatestResult?.CompleteMessage };
+    if (input.Operation === 'Snooze') {
+      return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {
+        Status: 'Snoozed',
+        IsArchived: false,
+        SnoozedUntil: input.SnoozedUntil ? new Date(input.SnoozedUntil) : null,
+      });
+    }
+    return await getSharedInboxService().UpdateAccessibleThread(provider, user, input.ThreadID, {
+      Status: 'Open',
+      IsArchived: false,
+      SnoozedUntil: null,
+    });
   }
 }
 
@@ -623,18 +640,4 @@ function normalizeMessageKind(raw: string): MJInboxMessageEntity['MessageKind'] 
     default:
       return 'Original';
   }
-}
-
-async function loadThread(provider: IMetadataProvider, user: UserInfo, threadId: string): Promise<MJInboxThreadEntity | null> {
-  const rv = RunView.FromMetadataProvider(provider);
-  const res = await rv.RunView<MJInboxThreadEntity>(
-    {
-      EntityName: 'MJ: Inbox Threads',
-      ExtraFilter: `ID = '${EscapeSQLString(threadId)}' AND OwnerUserID = '${EscapeSQLString(user.ID)}'`,
-      MaxRows: 1,
-      ResultType: 'entity_object',
-    },
-    user,
-  );
-  return res.Success && res.Results.length > 0 ? res.Results[0] : null;
 }

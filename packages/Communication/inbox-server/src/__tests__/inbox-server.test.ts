@@ -10,6 +10,7 @@ import {
   EntityFieldInfo,
   EntityInfo,
   EntityPermissionType,
+  FieldPermissionAccess,
   WellKnownUserSource,
   type IMetadataProvider,
   type UserInfo,
@@ -42,6 +43,9 @@ import {
   InboxEntityResolverRegistry,
   InboxGetThreadServerOperation,
   InboxListSnapshotsForRecordServerOperation,
+  InboxListThreadsServerOperation,
+  InboxMarkReadServerOperation,
+  InboxArchiveOrSnoozeServerOperation,
   InboxOutboxDispatcher,
   InboxPreviewPromotionServerOperation,
   InboxPromotionSinkRegistry,
@@ -52,6 +56,10 @@ import {
   InboxSendDraftServerOperation,
   InboxService,
   InboxSubmitLinkFeedbackServerOperation,
+  CategorizeAndTagInboxThreadAction,
+  GetInboxThreadAction,
+  SearchInboxMessagesAction,
+  SnoozeOrArchiveInboxThreadAction,
   LoadAndResolveEffectiveInboxPolicy,
   LoadInboxServer,
   MJInboxEntityLinkEntityServer,
@@ -215,6 +223,7 @@ function createStrictInMemoryProvider(opts: {
   enforceOwnerThreadReadRls?: boolean;
   enforceUniqueKeys?: boolean;
   onSave?: (entityName: string, rec: FakeRecord, actor?: UserInfo) => boolean | string | void;
+  onRunView?: (params: { EntityName: string; ExtraFilter?: string }, actor?: UserInfo) => void;
 }): IMetadataProvider {
   const entities: FakeEntityDef[] = opts.entities ?? [
     {
@@ -224,14 +233,16 @@ function createStrictInMemoryProvider(opts: {
       PrimaryKeys: [{ Name: 'ID' }],
       NameField: { Name: 'Name' },
       Fields: [{ Name: 'ID' }, { Name: 'Name', IsNameField: true }],
-    },
+      CheckPermissions: () => true,
+    } as FakeEntityDef,
     {
       ID: ENTITY_THREADS_ID,
       Name: 'MJ: Inbox Threads',
       FirstPrimaryKey: { Name: 'ID' },
       PrimaryKeys: [{ Name: 'ID' }],
       Fields: [{ Name: 'ID' }],
-    },
+      CheckPermissions: () => true,
+    } as FakeEntityDef,
     {
       ID: ENTITY_EMPLOYEES_ID,
       Name: 'Employees',
@@ -239,7 +250,8 @@ function createStrictInMemoryProvider(opts: {
       PrimaryKeys: [{ Name: 'ID' }],
       NameField: { Name: 'Name' },
       Fields: [{ Name: 'ID' }, { Name: 'Name', IsNameField: true }, { Name: 'DepartmentKey' }],
-    },
+      CheckPermissions: () => true,
+    } as FakeEntityDef,
   ];
 
   // Mirror real DB NOT NULL no-default columns so tests fail when a required field is omitted (F-5).
@@ -413,6 +425,9 @@ function createStrictInMemoryProvider(opts: {
       params: { EntityName: string; ExtraFilter?: string; MaxRows?: number; AfterKey?: { KeyValuePairs: Array<{ FieldName: string; Value: string }> } },
       contextUser?: UserInfo,
     ) => {
+      if (opts.onRunView) {
+        opts.onRunView(params, contextUser);
+      }
       if (opts.denyEntity && params.EntityName === opts.denyEntity) {
         return { Success: false, Results: [], TotalRowCount: 0, ErrorMessage: 'Permission denied by RLS' };
       }
@@ -464,10 +479,17 @@ function createStrictInMemoryProvider(opts: {
           filtered = filtered.filter((r) => String(r.ID).toLowerCase() === idEq[1].toLowerCase());
         }
         const idIn = f.match(/\bID\s+IN\s*\(([^)]+)\)/i);
-        if (idIn) {
+        const hasOrIdIn = /\bOR\s+ID\s+IN\s*\(/i.test(f);
+        if (idIn && !hasOrIdIn) {
           recognized = true;
           const allowed = new Set(idIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase()));
           filtered = filtered.filter((r) => allowed.has(String(r.ID).toLowerCase()));
+        }
+        const accNotIn = f.match(/AccountID\s+NOT\s+IN\s*\(([^)]+)\)/i);
+        if (accNotIn) {
+          recognized = true;
+          const excluded = new Set(accNotIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase()));
+          filtered = filtered.filter((r) => !excluded.has(String(r.AccountID ?? '').toLowerCase()));
         }
         const ownerOrAccIn = f.match(/\(OwnerUserID\s*=\s*'([^']+)'\s+OR\s+AccountID\s+IN\s*\(([^)]+)\)\)/i);
         if (ownerOrAccIn) {
@@ -488,6 +510,12 @@ function createStrictInMemoryProvider(opts: {
               const val = r.OwnerUserID;
               return (allowNull && (val === null || val === undefined)) || String(val ?? '').toLowerCase() === ownerEq[1].toLowerCase();
             });
+          }
+          const accIn = f.match(/(?:^|\s|\()AccountID\s+IN\s*\(([^)]+)\)/i);
+          if (accIn) {
+            recognized = true;
+            const allowed = new Set(accIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase()));
+            filtered = filtered.filter((r) => allowed.has(String(r.AccountID ?? '').toLowerCase()));
           }
         }
         const chTypeEq = f.match(/ChannelTypeID\s*=\s*'([^']+)'/i);
@@ -603,6 +631,11 @@ function createStrictInMemoryProvider(opts: {
           recognized = true;
           filtered = filtered.filter((r) => String(r.Type ?? '') === 'User');
         }
+        const scopeLevelEq = f.match(/ScopeLevel\s*=\s*'([^']+)'/i);
+        if (scopeLevelEq) {
+          recognized = true;
+          filtered = filtered.filter((r) => String(r.ScopeLevel ?? '') === scopeLevelEq[1]);
+        }
         const statusApproved = f.match(/\bStatus\s*=\s*'Approved'/i);
         if (statusApproved) {
           recognized = true;
@@ -710,20 +743,27 @@ function createStrictInMemoryProvider(opts: {
           const cutoff = new Date(f.match(/SentAt\s*>=\s*'([^']+)'/i)![1]).getTime();
           filtered = filtered.filter((r) => r.SentAt != null && new Date(String(r.SentAt)).getTime() >= cutoff);
         }
-        if (/BodyPlainText\s+LIKE\s+'%([^']*)%'/i.test(f)) {
+        const likeClauses = [...f.matchAll(/(\w+)\s+LIKE\s+'%([^']*)%'/gi)].filter(
+          (m) => m[1].toLowerCase() !== 'providermessageid',
+        );
+        if (likeClauses.length > 0) {
           recognized = true;
-          const m = f.match(/BodyPlainText\s+LIKE\s+'%([^']*)%'/i)!;
-          const needle = m[1].replace(/\\([%_\\\[])/g, '$1').toLowerCase();
-          filtered = filtered.filter(
-            (r) =>
-              String(r.BodyPlainText ?? '').toLowerCase().includes(needle) ||
-              String(r.Subject ?? '').toLowerCase().includes(needle) ||
-              String(r.SenderAddress ?? '').toLowerCase().includes(needle) ||
-              String(r.SenderName ?? '').toLowerCase().includes(needle),
-          );
-        }
-        if (/Subject\s+LIKE\s+'%([^']*)%'/i.test(f)) {
+          const orIdMatch = hasOrIdIn && idIn
+            ? new Set(idIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase()))
+            : null;
+          filtered = filtered.filter((r) => {
+            if (orIdMatch && orIdMatch.has(String(r.ID).toLowerCase())) {
+              return true;
+            }
+            return likeClauses.some(([, fieldName, rawNeedle]) => {
+              const needle = rawNeedle.replace(/\\([%_\\\[])/g, '$1').toLowerCase();
+              return String(r[fieldName] ?? '').toLowerCase().includes(needle);
+            });
+          });
+        } else if (hasOrIdIn && idIn) {
           recognized = true;
+          const allowed = new Set(idIn[1].split(',').map((s) => s.trim().replace(/^'|'$/g, '').toLowerCase()));
+          filtered = filtered.filter((r) => allowed.has(String(r.ID).toLowerCase()));
         }
         if (!recognized) {
           throw new Error(`Strict test mock encountered unrecognized ExtraFilter on '${params.EntityName}': ${f}`);
@@ -2254,6 +2294,9 @@ describe('Unified Inbox v3 — Cycle 3 Hardened Verification Suite', () => {
       'MJ: Inbox Promotion Sinks': [
         { ID: SINK_CORE_ID, Name: 'CoreInboxSnapshot', DriverClass: 'CoreInboxSnapshot', IsActive: true, Save: async () => true },
       ],
+      'MJ: Inbox Accounts': [
+        { ID: ACCOUNT_ID, ChannelTypeID: CH_OUTLOOK, OwnerUserID: USER_ALICE_ID, AccountScope: 'Personal', DisplayLabel: 'Alice', IsActive: true, Save: async () => true },
+      ],
       'MJ: Inbox Threads': [
         { ID: 'thr-sub', AccountID: ACCOUNT_ID, OwnerUserID: USER_ALICE_ID, Subject: 'Case SSN 123-45-6789', Snippet: 'Note', IsExternalAudience: true, PromotionState: 'None', Save: async () => true },
       ],
@@ -3658,6 +3701,11 @@ describe('Cycle 8 review fixes (F-1 through F-5)', () => {
     expect(bobReply.Success, bobReply.ErrorMessage).toBe(true);
     expect(bobReply.OutboxState).toBe('Sent');
     expect(dispatchedReplies).toBe(1);
+
+    // 6. Alice's GetThread MUST return all 3 messages (g-msg-1, g-msg-2, and Bob's reply)!
+    const aliceThread = await svc.GetThread(provider, alice, sharedThreadId);
+    expect(aliceThread.Thread).not.toBeNull();
+    expect(aliceThread.Messages).toHaveLength(3);
   });
 
   it('F-2: ListChannels returns granted Org Shared accounts under read RLS and strips secret-bearing fields', async () => {
@@ -3918,5 +3966,743 @@ describe('Cycle 8 review fixes (F-1 through F-5)', () => {
     expect(inactiveChRes.ErrorMessage).toMatch(/inactive/i);
     expect(resolveSpy).not.toHaveBeenCalled();
     expect(tables['MJ: Inbox Accounts'][1].HealthStatus).toBe('Healthy');
+  });
+});
+
+describe('Cycle 9 review fixes (F-1 through F-5)', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    delete process.env[MJ_MOCK_COMM_DIR_ENV];
+  });
+
+  function buildFlsInboxEntities(opts: {
+    hrRoleId: string;
+    internRoleId: string;
+    denyThreadReadForIntern?: boolean;
+  }): EntityInfo[] {
+    const both = [opts.hrRoleId, opts.internRoleId];
+    const mkField = (
+      entityId: string,
+      entityName: string,
+      id: string,
+      seq: number,
+      name: string,
+      type: string,
+      roles: string[],
+      extra?: Record<string, unknown>,
+    ) => ({
+      ID: id,
+      EntityID: entityId,
+      Sequence: seq,
+      Name: name,
+      Entity: entityName,
+      Type: type,
+      AllowUpdateAPI: true,
+      AllowsNull: true,
+      EntityFieldPermissions: roles.map((roleId, i) => ({
+        ID: `${id}-perm-${i}`,
+        EntityFieldID: id,
+        RoleID: roleId,
+        ReadAccess: FieldPermissionAccess.Allow,
+        UpdateAccess: FieldPermissionAccess.Allow,
+        CreateAccess: FieldPermissionAccess.Allow,
+      })),
+      ...extra,
+    });
+
+    const thrEntityId = '60000000-0000-4000-8000-000000000901';
+    const msgEntityId = '60000000-0000-4000-8000-000000000902';
+
+    const threadEntity = new EntityInfo({
+      ID: thrEntityId,
+      Name: 'MJ: Inbox Threads',
+      SchemaName: '__mj',
+      BaseTable: 'InboxThread',
+      BaseView: 'vwInboxThreads',
+      IncludeInAPI: true,
+      AllowCreateAPI: true,
+      AllowUpdateAPI: true,
+      AllowDeleteAPI: true,
+      EnableFieldLevelSecurity: true,
+      Permissions: both.map((RoleID) => ({
+        EntityID: thrEntityId,
+        RoleID,
+        CanCreate: true,
+        CanRead: opts.denyThreadReadForIntern && RoleID === opts.internRoleId ? false : true,
+        CanUpdate: true,
+        CanDelete: true,
+      })),
+      Fields: [
+        mkField(thrEntityId, 'MJ: Inbox Threads', 'tf-id', 1, 'ID', 'uniqueidentifier', both, { IsPrimaryKey: true, AllowsNull: false }),
+        mkField(thrEntityId, 'MJ: Inbox Threads', 'tf-acct', 2, 'AccountID', 'uniqueidentifier', both),
+        mkField(thrEntityId, 'MJ: Inbox Threads', 'tf-owner', 3, 'OwnerUserID', 'uniqueidentifier', both),
+        mkField(thrEntityId, 'MJ: Inbox Threads', 'tf-subj', 4, 'Subject', 'nvarchar', both),
+        mkField(thrEntityId, 'MJ: Inbox Threads', 'tf-snip', 5, 'Snippet', 'nvarchar', [opts.hrRoleId]),
+        mkField(thrEntityId, 'MJ: Inbox Threads', 'tf-status', 6, 'Status', 'nvarchar', both),
+        mkField(thrEntityId, 'MJ: Inbox Threads', 'tf-read', 7, 'IsRead', 'bit', both),
+        mkField(thrEntityId, 'MJ: Inbox Threads', 'tf-arch', 8, 'IsArchived', 'bit', both),
+        mkField(thrEntityId, 'MJ: Inbox Threads', 'tf-unread', 9, 'UnreadCount', 'int', both),
+        mkField(thrEntityId, 'MJ: Inbox Threads', 'tf-last', 10, 'LastMessageAt', 'datetimeoffset', both),
+        mkField(thrEntityId, 'MJ: Inbox Threads', 'tf-del', 11, 'DeletionState', 'nvarchar', both),
+      ],
+    });
+
+    const messageEntity = new EntityInfo({
+      ID: msgEntityId,
+      Name: 'MJ: Inbox Messages',
+      SchemaName: '__mj',
+      BaseTable: 'InboxMessage',
+      BaseView: 'vwInboxMessages',
+      IncludeInAPI: true,
+      AllowCreateAPI: true,
+      AllowUpdateAPI: true,
+      AllowDeleteAPI: true,
+      EnableFieldLevelSecurity: true,
+      Permissions: both.map((RoleID) => ({
+        EntityID: msgEntityId,
+        RoleID,
+        CanCreate: true,
+        CanRead: true,
+        CanUpdate: true,
+        CanDelete: true,
+      })),
+      Fields: [
+        mkField(msgEntityId, 'MJ: Inbox Messages', 'mf-id', 1, 'ID', 'uniqueidentifier', both, { IsPrimaryKey: true, AllowsNull: false }),
+        mkField(msgEntityId, 'MJ: Inbox Messages', 'mf-thr', 2, 'ThreadID', 'uniqueidentifier', both),
+        mkField(msgEntityId, 'MJ: Inbox Messages', 'mf-acct', 3, 'AccountID', 'uniqueidentifier', both),
+        mkField(msgEntityId, 'MJ: Inbox Messages', 'mf-owner', 4, 'OwnerUserID', 'uniqueidentifier', both),
+        mkField(msgEntityId, 'MJ: Inbox Messages', 'mf-dir', 5, 'Direction', 'nvarchar', both),
+        mkField(msgEntityId, 'MJ: Inbox Messages', 'mf-subj', 6, 'Subject', 'nvarchar', both),
+        mkField(msgEntityId, 'MJ: Inbox Messages', 'mf-body', 7, 'BodyPlainText', 'nvarchar', [opts.hrRoleId]),
+        mkField(msgEntityId, 'MJ: Inbox Messages', 'mf-sender', 8, 'SenderAddress', 'nvarchar', [opts.hrRoleId]),
+        mkField(msgEntityId, 'MJ: Inbox Messages', 'mf-sname', 9, 'SenderName', 'nvarchar', both),
+        mkField(msgEntityId, 'MJ: Inbox Messages', 'mf-rcpt', 10, 'RecipientsJSON', 'nvarchar', both),
+      ],
+    });
+
+    return [threadEntity, messageEntity];
+  }
+
+  it('F-1: owned Org Shared account lets the account owner see a grantee reply in GetThread', async () => {
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Name: 'Alice', Email: 'alice@example.org' });
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob', Email: 'bob@example.org' });
+    const sharedAccountId = '50000000-0000-4000-8000-000000000901';
+    const credId = '99000000-0000-4000-8000-000000000901';
+
+    vi.spyOn(CredentialEngine.Instance, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(CredentialEngine.Instance, 'GetCredential').mockResolvedValue({
+      values: { clientId: 'c', clientSecret: 's', tenantId: 't', accountEmail: 'team@example.org' },
+    } as unknown as Awaited<ReturnType<typeof CredentialEngine.Instance.GetCredential>>);
+
+    let replySeq = 0;
+    const origCreateInstance = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...args) => {
+      if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+        return {
+          GetMessages: async () => ({
+            Success: true,
+            Messages: [
+              {
+                ExternalSystemRecordID: 'own-msg-1',
+                ThreadID: 'own-thr-1',
+                Direction: 'Inbound',
+                From: 'client@outside.io',
+                ToRecipients: ['team@example.org'],
+                Subject: 'Renewal terms',
+                Body: 'Initial question',
+                ReceivedAt: new Date('2026-12-24T10:00:00.000Z'),
+              },
+            ],
+            SourceData: [],
+          }),
+          ReplyToMessage: async () => ({ Success: true, Result: { MessageID: `own-reply-${++replySeq}`, ThreadID: 'own-thr-1' } }),
+        } as unknown as InstanceType<typeof base>;
+      }
+      return origCreateInstance(base, key, ...args);
+    });
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: sharedAccountId,
+          ChannelTypeID: CH_SHARED,
+          OwnerUserID: USER_ALICE_ID,
+          CredentialID: credId,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Team Mailbox',
+          AddressOrHandle: 'team@example.org',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_BOB_ID] }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 0 }) as unknown as FakeRecord],
+      'MJ: Inbox Rules': [],
+    };
+
+    const provider = createStrictInMemoryProvider({
+      tables,
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+      enforceUniqueKeys: true,
+    });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    const syncRes = await svc.SyncAccount(provider, alice, sharedAccountId, false);
+    expect(syncRes.Success, syncRes.ErrorMessage).toBe(true);
+    const threadId = String(tables['MJ: Inbox Threads'][0].ID);
+    const bobView = await svc.GetThread(provider, bob, threadId);
+    expect(bobView.Messages).toHaveLength(1);
+
+    const bobReply = await svc.SendOrReply(provider, bob, {
+      ThreadID: threadId,
+      MessageKind: 'Reply',
+      BodyPlainText: 'Grantee reply here',
+      ExpectedAudienceHash: bobView.AudienceHash!,
+      ExternalAcknowledged: true,
+    });
+    expect(bobReply.Success, bobReply.ErrorMessage).toBe(true);
+
+    const aliceView = await svc.GetThread(provider, alice, threadId);
+    expect(aliceView.Thread).not.toBeNull();
+    expect(aliceView.Messages).toHaveLength(2);
+  });
+
+  it('F-2: restricted user with shared grant never receives FLS-denied fields or probes them via Search, Ops, or Actions', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const hrRole = '20000000-0000-4000-8000-000000000901';
+    const internRole = '20000000-0000-4000-8000-000000000902';
+    const hrUser = makeUser(USER_ALICE_ID, [hrRole], { Name: 'Alice HR', Email: 'alice@example.org' });
+    const internUser = makeUser(USER_BOB_ID, [internRole], { Name: 'Bob Intern', Email: 'bob@example.org' });
+    const sharedAccountId = '50000000-0000-4000-8000-000000000902';
+    const personalAccountId = '50000000-0000-4000-8000-000000000903';
+    const sharedThreadId = '70000000-0000-4000-8000-000000000901';
+    const personalThreadId = '70000000-0000-4000-8000-000000000902';
+    const SECRET_BODY = 'TOP_SECRET_COMPENSATION_987654';
+    const SECRET_SNIPPET = 'CONFIDENTIAL_SNIPPET_456789';
+    const SECRET_SENDER = 'vip-secret-exec@outside.io';
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: sharedAccountId,
+          ChannelTypeID: CH_SHARED,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'HR Shared',
+          AddressOrHandle: 'hr@example.org',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_BOB_ID] }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+        {
+          ID: personalAccountId,
+          ChannelTypeID: CH_SHARED,
+          OwnerUserID: USER_BOB_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Bob Personal',
+          AddressOrHandle: 'bob@example.org',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        {
+          ID: sharedThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'sh-thr-1',
+          Subject: 'Quarterly planning',
+          Snippet: SECRET_SNIPPET,
+          Status: 'Open',
+          IsRead: false,
+          IsArchived: false,
+          UnreadCount: 1,
+          LastMessageAt: new Date('2026-12-24T12:00:00Z'),
+          DeletionState: 'Active',
+          Save: async () => true,
+        },
+        {
+          ID: personalThreadId,
+          AccountID: personalAccountId,
+          OwnerUserID: USER_BOB_ID,
+          ProviderThreadID: 'bob-thr-1',
+          Subject: 'My personal note',
+          Snippet: 'open note',
+          Status: 'Open',
+          IsRead: false,
+          IsArchived: false,
+          UnreadCount: 1,
+          LastMessageAt: new Date('2026-12-24T11:00:00Z'),
+          DeletionState: 'Active',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: '80000000-0000-4000-8000-000000000901',
+          ThreadID: sharedThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'sh-msg-1',
+          Direction: 'Inbound',
+          Subject: 'Quarterly planning',
+          BodyPlainText: SECRET_BODY,
+          SenderAddress: SECRET_SENDER,
+          SenderName: 'Executive',
+          RecipientsJSON: JSON.stringify([{ Address: 'hr@example.org', Role: 'To', IsExternal: false }]),
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Entity Links': [],
+      'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
+    };
+
+    const runViewCalls: Array<{ EntityName: string; ExtraFilter?: string; ActorID?: string }> = [];
+    const flsEntities = buildFlsInboxEntities({ hrRoleId: hrRole, internRoleId: internRole });
+    const provider = createStrictInMemoryProvider({
+      tables,
+      entities: flsEntities as unknown as FakeEntityDef[],
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+      onRunView: (p, actor) => {
+        runViewCalls.push({ EntityName: p.EntityName, ExtraFilter: p.ExtraFilter, ActorID: actor?.ID });
+      },
+    });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    // 1. ListThreads as intern: own thread is loaded as intern (NOT System), and SECRET_SNIPPET is absent.
+    const internList = await svc.ListThreads(provider, internUser, {});
+    expect(internList.Threads).toHaveLength(2);
+    const serializedList = JSON.stringify(internList.Threads.map((t) => t.GetAll()));
+    expect(serializedList).not.toContain(SECRET_SNIPPET);
+    const ownQuery = runViewCalls.find(
+      (c) => c.EntityName === 'MJ: Inbox Threads' && (c.ExtraFilter ?? '').includes(USER_BOB_ID),
+    );
+    expect(ownQuery?.ActorID).toBe(USER_BOB_ID);
+
+    // 2. Search as intern MUST NOT probe denied BodyPlainText, Snippet, or SenderAddress.
+    const probeBody = await svc.Search(provider, internUser, { Query: SECRET_BODY });
+    expect(probeBody.Threads).toHaveLength(0);
+    const probeSnippet = await svc.Search(provider, internUser, { Query: SECRET_SNIPPET });
+    expect(probeSnippet.Threads).toHaveLength(0);
+    const probeSender = await svc.Search(provider, internUser, { Query: SECRET_SENDER });
+    expect(probeSender.Threads).toHaveLength(0);
+
+    // 3. GetThread as intern omits all denied fields from BOTH Thread and Messages.
+    const internGet = await svc.GetThread(provider, internUser, sharedThreadId);
+    expect(internGet.Thread).not.toBeNull();
+    expect(internGet.Messages).toHaveLength(1);
+    const internGetJson = JSON.stringify({
+      Thread: internGet.Thread!.GetAll(),
+      Messages: internGet.Messages.map((m) => m.GetAll()),
+    });
+    expect(internGetJson).not.toContain(SECRET_BODY);
+    expect(internGetJson).not.toContain(SECRET_SNIPPET);
+    expect(internGetJson).not.toContain(SECRET_SENDER);
+
+    // 4. Remote Operations and both Actions also withhold denied fields!
+    const listOp = new InboxListThreadsServerOperation();
+    const listOpOut = (await listOp.ExecuteServer({}, { provider, user: internUser })).Output!;
+    expect(listOpOut.ThreadsJSON).not.toContain(SECRET_SNIPPET);
+
+    const searchOp = new InboxSearchServerOperation();
+    const searchOpOut = (await searchOp.ExecuteServer({ Query: SECRET_BODY }, { provider, user: internUser })).Output!;
+    expect(searchOpOut.ThreadsJSON).not.toContain(SECRET_SNIPPET);
+    expect(JSON.parse(searchOpOut.ThreadsJSON)).toHaveLength(0);
+
+    const getOp = new InboxGetThreadServerOperation();
+    const getOpOut = (await getOp.ExecuteServer({ ThreadID: sharedThreadId }, { provider, user: internUser })).Output!;
+    expect(getOpOut.Found).toBe(true);
+    expect(getOpOut.ThreadJSON).not.toContain(SECRET_SNIPPET);
+    expect(getOpOut.MessagesJSON).not.toContain(SECRET_BODY);
+    expect(getOpOut.MessagesJSON).not.toContain(SECRET_SENDER);
+
+    const searchAction = new SearchInboxMessagesAction();
+    const searchParams = [{ Name: 'Query', Value: 'Quarterly', Type: 'Input' as const }];
+    const searchActionRes = await searchAction.Run({
+      Params: searchParams,
+      ContextUser: internUser,
+      Provider: provider,
+    } as unknown as Parameters<typeof searchAction.Run>[0]);
+    expect(searchActionRes.Success).toBe(true);
+    expect(JSON.stringify(searchParams)).not.toContain(SECRET_SNIPPET);
+
+    const getAction = new GetInboxThreadAction();
+    const getParams = [{ Name: 'ThreadID', Value: sharedThreadId, Type: 'Input' as const }];
+    const getActionRes = await getAction.Run({
+      Params: getParams,
+      ContextUser: internUser,
+      Provider: provider,
+    } as unknown as Parameters<typeof getAction.Run>[0]);
+    expect(getActionRes.Success).toBe(true);
+    expect(JSON.stringify(getParams)).not.toContain(SECRET_BODY);
+    expect(JSON.stringify(getParams)).not.toContain(SECRET_SNIPPET);
+    expect(JSON.stringify(getParams)).not.toContain(SECRET_SENDER);
+
+    // 5. HR user still receives all allowed fields!
+    const hrGet = await svc.GetThread(provider, hrUser, sharedThreadId);
+    const hrJson = JSON.stringify({
+      Thread: hrGet.Thread!.GetAll(),
+      Messages: hrGet.Messages.map((m) => m.GetAll()),
+    });
+    expect(hrJson).toContain(SECRET_BODY);
+    expect(hrJson).toContain(SECRET_SNIPPET);
+    expect(hrJson).toContain(SECRET_SENDER);
+
+    // 6. User denied entity Read permission on MJ: Inbox Threads gets empty / not found.
+    const noReadEntities = buildFlsInboxEntities({ hrRoleId: hrRole, internRoleId: internRole, denyThreadReadForIntern: true });
+    const noReadProvider = createStrictInMemoryProvider({
+      tables,
+      entities: noReadEntities as unknown as FakeEntityDef[],
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+    });
+    expect((await svc.ListThreads(noReadProvider, internUser, {})).Threads).toHaveLength(0);
+    expect((await svc.Search(noReadProvider, internUser, { Query: 'Quarterly' })).Threads).toHaveLength(0);
+    expect((await svc.GetThread(noReadProvider, internUser, sharedThreadId)).Thread).toBeNull();
+  });
+
+  it('F-3: revoking a grant on an ownerless Org Shared account revokes access to rows the user synced or sent', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob', Email: 'bob@example.org' });
+    const sharedAccountId = '50000000-0000-4000-8000-000000000904';
+    const credId = '99000000-0000-4000-8000-000000000904';
+
+    vi.spyOn(CredentialEngine.Instance, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(CredentialEngine.Instance, 'GetCredential').mockResolvedValue({
+      values: { clientId: 'c', clientSecret: 's', tenantId: 't', accountEmail: 'shared@example.org' },
+    } as unknown as Awaited<ReturnType<typeof CredentialEngine.Instance.GetCredential>>);
+
+    const origCreateInstance = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...args) => {
+      if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+        return {
+          GetMessages: async () => ({
+            Success: true,
+            Messages: [
+              {
+                ExternalSystemRecordID: 'rev-msg-1',
+                ThreadID: 'rev-thr-1',
+                Direction: 'Inbound',
+                From: 'vip@outside.io',
+                ToRecipients: ['shared@example.org'],
+                Subject: 'Sensitive deal',
+                Body: 'Confidential terms',
+                ReceivedAt: new Date('2026-12-24T10:00:00.000Z'),
+              },
+            ],
+            SourceData: [],
+          }),
+          ReplyToMessage: async () => ({ Success: true, Result: { MessageID: 'rev-reply-1', ThreadID: 'rev-thr-1' } }),
+        } as unknown as InstanceType<typeof base>;
+      }
+      return origCreateInstance(base, key, ...args);
+    });
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: sharedAccountId,
+          ChannelTypeID: CH_SHARED,
+          OwnerUserID: null,
+          CredentialID: credId,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Shared Desk',
+          AddressOrHandle: 'shared@example.org',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_BOB_ID] }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 0 }) as unknown as FakeRecord],
+      'MJ: Inbox Rules': [],
+    };
+    const provider = createStrictInMemoryProvider({
+      tables,
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+      enforceUniqueKeys: true,
+    });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    // Bob syncs and replies while granted.
+    expect((await svc.SyncAccount(provider, bob, sharedAccountId, false)).Success).toBe(true);
+    const syncedThread = tables['MJ: Inbox Threads'][0];
+    const syncedMsg = tables['MJ: Inbox Messages'][0];
+    // Ownerless shared rows MUST be owned by System, NOT the syncing user!
+    expect(syncedThread.OwnerUserID).toBe(SYSTEM_USER_ID);
+    expect(syncedMsg.OwnerUserID).toBe(SYSTEM_USER_ID);
+
+    const bobBefore = await svc.GetThread(provider, bob, syncedThread.ID);
+    expect(bobBefore.Thread).not.toBeNull();
+    const bobReply = await svc.SendOrReply(provider, bob, {
+      ThreadID: syncedThread.ID,
+      MessageKind: 'Reply',
+      BodyPlainText: 'Bob outbound reply',
+      ExpectedAudienceHash: bobBefore.AudienceHash!,
+      ExternalAcknowledged: true,
+    });
+    expect(bobReply.Success).toBe(true);
+
+    // Now revoke Bob's grant!
+    tables['MJ: Inbox Accounts'][0].SyncPolicyJSON = JSON.stringify({ AuthorizedUserIDs: [] });
+    // Even if a legacy thread row happened to carry Bob's OwnerUserID, revocation MUST block access!
+    const legacyOwnedThreadId = '70000000-0000-4000-8000-000000000999';
+    tables['MJ: Inbox Threads'].push({
+      ID: legacyOwnedThreadId,
+      AccountID: sharedAccountId,
+      OwnerUserID: USER_BOB_ID,
+      ProviderThreadID: 'rev-legacy-1',
+      Subject: 'Legacy row',
+      Snippet: 'Should be hidden',
+      DeletionState: 'Active',
+      Save: async () => true,
+    });
+
+    expect((await svc.ListThreads(provider, bob, {})).Threads).toHaveLength(0);
+    expect((await svc.Search(provider, bob, { Query: 'Confidential' })).Threads).toHaveLength(0);
+    expect((await svc.GetThread(provider, bob, syncedThread.ID)).Thread).toBeNull();
+    expect((await svc.GetThread(provider, bob, legacyOwnedThreadId)).Thread).toBeNull();
+    expect((await new InboxMarkReadServerOperation().ExecuteServer({ ThreadID: syncedThread.ID, IsRead: true }, { provider, user: bob })).Output?.Success).toBe(false);
+    expect((await new InboxMarkReadServerOperation().ExecuteServer({ ThreadID: legacyOwnedThreadId, IsRead: true }, { provider, user: bob })).Output?.Success).toBe(false);
+  });
+
+  it('F-4: grantees can MarkRead, ArchiveOrSnooze, Categorize & Tag, and Snooze or Archive shared threads; non-grantees cannot', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob', Email: 'bob@example.org' });
+    const charlie = makeUser('30000000-0000-4000-8000-000000000099', ['20000000-0000-4000-8000-000000000088'], { Name: 'Charlie' });
+    const sharedAccountId = '50000000-0000-4000-8000-000000000905';
+    const threadId = '70000000-0000-4000-8000-000000000905';
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: sharedAccountId,
+          ChannelTypeID: CH_SHARED,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Support Queue',
+          AddressOrHandle: 'support@example.org',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_BOB_ID] }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        {
+          ID: threadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'ops-thr-1',
+          Subject: 'Shared support ticket',
+          Status: 'Open',
+          IsRead: false,
+          IsArchived: false,
+          UnreadCount: 2,
+          DeletionState: 'Active',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Categories': [
+        { ID: 'c0000000-0000-4000-8000-000000000001', Name: 'Action Required', OwnerUserID: null, Save: async () => true },
+      ],
+      'MJ: Tags': [],
+      'MJ: Tagged Items': [],
+    };
+    const provider = createStrictInMemoryProvider({
+      tables,
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+    });
+
+    const markReadOp = new InboxMarkReadServerOperation();
+    const archOp = new InboxArchiveOrSnoozeServerOperation();
+    const catAction = new CategorizeAndTagInboxThreadAction();
+    const snoozeAction = new SnoozeOrArchiveInboxThreadAction();
+
+    // Non-grantee Charlie is denied on all 4!
+    expect((await markReadOp.ExecuteServer({ ThreadID: threadId, IsRead: true }, { provider, user: charlie })).Output?.Success).toBe(false);
+    expect((await archOp.ExecuteServer({ ThreadID: threadId, Operation: 'Archive' }, { provider, user: charlie })).Output?.Success).toBe(false);
+    expect((await catAction.Run({ Params: [{ Name: 'ThreadID', Value: threadId, Type: 'Input' }], ContextUser: charlie, Provider: provider } as unknown as Parameters<typeof catAction.Run>[0])).Success).toBe(false);
+    expect((await snoozeAction.Run({ Params: [{ Name: 'ThreadID', Value: threadId, Type: 'Input' }, { Name: 'Operation', Value: 'Archive', Type: 'Input' }], ContextUser: charlie, Provider: provider } as unknown as Parameters<typeof snoozeAction.Run>[0])).Success).toBe(false);
+
+    // Grantee Bob succeeds on all 4!
+    expect((await markReadOp.ExecuteServer({ ThreadID: threadId, IsRead: true }, { provider, user: bob })).Output?.Success).toBe(true);
+    expect(tables['MJ: Inbox Threads'][0].IsRead).toBe(true);
+    expect(tables['MJ: Inbox Threads'][0].UnreadCount).toBe(0);
+
+    expect((await archOp.ExecuteServer({ ThreadID: threadId, Operation: 'Archive' }, { provider, user: bob })).Output?.Success).toBe(true);
+    expect(tables['MJ: Inbox Threads'][0].Status).toBe('Archived');
+    expect(tables['MJ: Inbox Threads'][0].IsArchived).toBe(true);
+
+    const catRes = await catAction.Run({
+      Params: [
+        { Name: 'ThreadID', Value: threadId, Type: 'Input' },
+        { Name: 'CategoryName', Value: 'Action Required', Type: 'Input' },
+        { Name: 'Priority', Value: 'Urgent', Type: 'Input' },
+        { Name: 'Summary', Value: 'Escalated by Bob', Type: 'Input' },
+        { Name: 'Tags', Value: ['escalated'], Type: 'Input' },
+      ],
+      ContextUser: bob,
+      Provider: provider,
+    } as unknown as Parameters<typeof catAction.Run>[0]);
+    expect(catRes.Success, catRes.Message).toBe(true);
+    expect(tables['MJ: Inbox Threads'][0].TriagePriority).toBe('Urgent');
+    expect(tables['MJ: Inbox Threads'][0].TriageCategoryID).toBe('c0000000-0000-4000-8000-000000000001');
+    expect(tables['MJ: Tagged Items']).toHaveLength(1);
+
+    const snzRes = await snoozeAction.Run({
+      Params: [
+        { Name: 'ThreadID', Value: threadId, Type: 'Input' },
+        { Name: 'Operation', Value: 'Snooze', Type: 'Input' },
+        { Name: 'SnoozedUntil', Value: '2026-12-26T09:00:00.000Z', Type: 'Input' },
+      ],
+      ContextUser: bob,
+      Provider: provider,
+    } as unknown as Parameters<typeof snoozeAction.Run>[0]);
+    expect(snzRes.Success, snzRes.Message).toBe(true);
+    expect(tables['MJ: Inbox Threads'][0].Status).toBe('Snoozed');
+  });
+
+  it('F-5: grantee personal User-scope archive rule does NOT archive or mark-read an Org Shared thread', async () => {
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob', Email: 'bob@example.org' });
+    const sharedAccountId = '50000000-0000-4000-8000-000000000906';
+    const credId = '99000000-0000-4000-8000-000000000906';
+
+    vi.spyOn(CredentialEngine.Instance, 'Config').mockResolvedValue(undefined);
+    vi.spyOn(CredentialEngine.Instance, 'GetCredential').mockResolvedValue({
+      values: { clientId: 'c', clientSecret: 's', tenantId: 't', accountEmail: 'billing@example.org' },
+    } as unknown as Awaited<ReturnType<typeof CredentialEngine.Instance.GetCredential>>);
+
+    const origCreateInstance = MJGlobal.Instance.ClassFactory.CreateInstance.bind(MJGlobal.Instance.ClassFactory);
+    vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockImplementation((base, key, ...args) => {
+      if (base === BaseCommunicationProvider && key === 'Microsoft Graph') {
+        return {
+          GetMessages: async () => ({
+            Success: true,
+            Messages: [
+              {
+                ExternalSystemRecordID: 'inv-msg-1',
+                ThreadID: 'inv-thr-1',
+                Direction: 'Inbound',
+                From: 'ap@vendor.io',
+                ToRecipients: ['billing@example.org'],
+                Subject: 'Invoice #999 due soon',
+                Body: 'Please review Invoice #999',
+                ReceivedAt: new Date('2026-12-24T10:00:00.000Z'),
+              },
+            ],
+            SourceData: [],
+          }),
+        } as unknown as InstanceType<typeof base>;
+      }
+      return origCreateInstance(base, key, ...args);
+    });
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_SHARED, Name: 'SharedMailbox', DriverClass: 'SharedMailbox', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: sharedAccountId,
+          ChannelTypeID: CH_SHARED,
+          OwnerUserID: USER_ALICE_ID,
+          CredentialID: credId,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Billing Shared',
+          AddressOrHandle: 'billing@example.org',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_BOB_ID] }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [],
+      'MJ: Inbox Messages': [],
+      'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
+      'MJ: Inbox Rules': [
+        {
+          ID: 'e9000000-0000-4000-8000-000000000001',
+          Name: 'Org Priority Rule',
+          Scope: 'Org Default',
+          OwnerUserID: null,
+          Priority: 10,
+          ConditionsJSON: JSON.stringify({ SubjectContains: 'Invoice' }),
+          ActionsJSON: JSON.stringify({ Priority: 'High' }),
+          IsActive: true,
+          Save: async () => true,
+        },
+        {
+          ID: 'e9000000-0000-4000-8000-000000000002',
+          Name: 'Bob Personal Archive Rule',
+          Scope: 'User',
+          OwnerUserID: USER_BOB_ID,
+          Priority: 1,
+          ConditionsJSON: JSON.stringify({ SubjectContains: 'Invoice' }),
+          ActionsJSON: JSON.stringify({ Archive: true, MarkRead: true }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+    };
+
+    const provider = createStrictInMemoryProvider({
+      tables,
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+      enforceUniqueKeys: true,
+    });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const syncRes = await svc.SyncAccount(provider, bob, sharedAccountId, false);
+    expect(syncRes.Success, syncRes.ErrorMessage).toBe(true);
+
+    const thr = tables['MJ: Inbox Threads'][0];
+    expect(thr.TriagePriority).toBe('High');
+    expect(thr.Status).toBe('Open');
+    expect(Boolean(thr.IsArchived)).toBe(false);
+    expect(thr.IsRead).toBe(false);
   });
 });

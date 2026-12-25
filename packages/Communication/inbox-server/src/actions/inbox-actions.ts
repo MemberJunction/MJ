@@ -1,7 +1,12 @@
-import { RegisterClass, EscapeSQLString } from '@memberjunction/global';
+import { RegisterClass } from '@memberjunction/global';
 import { BaseAction } from '@memberjunction/actions';
 import type { ActionResultSimple, RunActionParams } from '@memberjunction/actions-base';
-import { Metadata, RunView, type IMetadataProvider } from '@memberjunction/core';
+import {
+  Metadata,
+  ProjectEntityValueRowsForUser,
+  ProjectEntityValuesForUser,
+  type IMetadataProvider,
+} from '@memberjunction/core';
 import type { MJInboxMessageEntity, MJInboxThreadEntity } from '@memberjunction/core-entities';
 import type { RedactionSpan } from '../promotion/promotion-service.js';
 import { InboxService } from '../engine/inbox-service.js';
@@ -62,8 +67,14 @@ export class SearchInboxMessagesAction extends BaseAction {
       CategoryID: getParamValue<string>(params, 'CategoryID'),
       Limit: Number(getParamValue<number | string>(params, 'Limit') ?? 25),
     });
-    // fls-guard: loaded as the caller; width follows its user
-    setOutputParam(params, 'ThreadsJSON', res.Threads.map((t) => t.GetAll()));
+    const threadEntity = provider.EntityByName('MJ: Inbox Threads');
+    // fls-guard: projected for params.ContextUser via ProjectEntityValueRowsForUser immediately below
+    const rawRows = res.Threads.map((t) => t.GetAll());
+    setOutputParam(
+      params,
+      'ThreadsJSON',
+      ProjectEntityValueRowsForUser(provider, threadEntity, rawRows, params.ContextUser) ?? rawRows,
+    );
     return { Success: true, ResultCode: 'SUCCESS', Message: `Found ${res.TotalCount} thread(s).` };
   }
 }
@@ -74,15 +85,22 @@ export class GetInboxThreadAction extends BaseAction {
     if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
     const threadId = getParamValue<string>(params, 'ThreadID');
     if (!threadId) return fail('MISSING_PARAM', 'ThreadID is required.');
-    const res = await getActionInboxService().GetThread(getProvider(params), params.ContextUser, threadId);
+    const provider = getProvider(params);
+    const res = await getActionInboxService().GetThread(provider, params.ContextUser, threadId);
     if (!res.Thread) return fail('NOT_FOUND', 'Thread not found or access denied.');
+    const threadEntity = provider.EntityByName('MJ: Inbox Threads');
+    const messageEntity = provider.EntityByName('MJ: Inbox Messages');
+    const linkEntity = provider.EntityByName('MJ: Inbox Entity Links');
+    // fls-guard: projected for params.ContextUser via ProjectEntityValuesForUser immediately below
+    const rawThread = res.Thread.GetAll();
+    // fls-guard: projected for params.ContextUser via ProjectEntityValueRowsForUser immediately below
+    const rawMessages = res.Messages.map((m) => m.GetAll());
+    // fls-guard: projected for params.ContextUser via ProjectEntityValueRowsForUser immediately below
+    const rawLinks = res.Links.map((l) => l.GetAll());
     setOutputParam(params, 'ThreadJSON', {
-      // fls-guard: loaded as the caller; width follows its user
-      Thread: res.Thread.GetAll(),
-      // fls-guard: loaded as the caller; width follows its user
-      Messages: res.Messages.map((m) => m.GetAll()),
-      // fls-guard: loaded as the caller; width follows its user
-      Links: res.Links.map((l) => l.GetAll()),
+      Thread: ProjectEntityValuesForUser(provider, threadEntity, rawThread, params.ContextUser) ?? rawThread,
+      Messages: ProjectEntityValueRowsForUser(provider, messageEntity, rawMessages, params.ContextUser) ?? rawMessages,
+      Links: ProjectEntityValueRowsForUser(provider, linkEntity, rawLinks, params.ContextUser) ?? rawLinks,
       Tags: res.Tags,
       AudienceHash: res.AudienceHash,
     });
@@ -185,38 +203,35 @@ export class CategorizeAndTagInboxThreadAction extends BaseAction {
     const threadId = getParamValue<string>(params, 'ThreadID');
     if (!threadId) return fail('MISSING_PARAM', 'ThreadID is required.');
     const provider = getProvider(params);
-    const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<MJInboxThreadEntity>(
-      {
-        EntityName: 'MJ: Inbox Threads',
-        ExtraFilter: `ID = '${EscapeSQLString(threadId)}' AND OwnerUserID = '${EscapeSQLString(params.ContextUser.ID)}'`,
-        MaxRows: 1,
-        ResultType: 'entity_object',
-      },
-      params.ContextUser,
-    );
-    if (!res.Success || res.Results.length === 0) return fail('NOT_FOUND', 'Thread not found.');
-    const thread = res.Results[0];
-
-    const categoryName = getParamValue<string>(params, 'CategoryName');
     const svc = getActionInboxService();
+    const access = await svc.LoadAccessibleThread(provider, params.ContextUser, threadId);
+    if (!access) return fail('NOT_FOUND', 'Thread not found.');
+
+    const patch: {
+      TriageCategoryID?: string;
+      TriagePriority?: MJInboxThreadEntity['TriagePriority'];
+      TriageSummary?: string;
+    } = {};
+    const categoryName = getParamValue<string>(params, 'CategoryName');
     if (categoryName) {
-      const cat = await svc.FindCategoryByName(provider, params.ContextUser, categoryName);
-      if (cat) thread.TriageCategoryID = cat.ID;
+      const cat = await svc.FindCategoryByName(provider, params.ContextUser, categoryName, access.IsSharedGrant);
+      if (cat) patch.TriageCategoryID = cat.ID;
     }
     const priority = getParamValue<string>(params, 'Priority');
     if (priority === 'Urgent' || priority === 'High' || priority === 'Normal' || priority === 'Low') {
-      thread.TriagePriority = priority;
+      patch.TriagePriority = priority;
     }
     const summary = getParamValue<string>(params, 'Summary');
-    if (summary !== undefined) thread.TriageSummary = summary;
-    if (!(await thread.Save())) {
-      return fail('SAVE_FAILED', thread.LatestResult?.CompleteMessage ?? 'Failed to update thread.');
+    if (summary !== undefined) patch.TriageSummary = summary;
+
+    const updated = await svc.UpdateAccessibleThread(provider, params.ContextUser, threadId, patch);
+    if (!updated.Success) {
+      return fail(updated.ErrorMessage === 'Thread not found.' ? 'NOT_FOUND' : 'SAVE_FAILED', updated.ErrorMessage ?? 'Failed to update thread.');
     }
 
     const tags = getParamValue<string[]>(params, 'Tags');
     if (Array.isArray(tags) && tags.length > 0) {
-      await svc.ApplyNativeTags(provider, params.ContextUser, thread.ID, tags);
+      await svc.ApplyNativeTags(provider, params.ContextUser, threadId, tags);
     }
     return { Success: true, ResultCode: 'SUCCESS', Message: 'Thread categorized and tagged.' };
   }
@@ -287,52 +302,39 @@ export class SnoozeOrArchiveInboxThreadAction extends BaseAction {
     const threadId = getParamValue<string>(params, 'ThreadID');
     const op = getParamValue<string>(params, 'Operation');
     if (!threadId || !op) return fail('MISSING_PARAM', 'ThreadID and Operation are required.');
-    const provider = getProvider(params);
-    const rv = RunView.FromMetadataProvider(provider);
-    const res = await rv.RunView<MJInboxThreadEntity>(
-      {
-        EntityName: 'MJ: Inbox Threads',
-        ExtraFilter: `ID = '${EscapeSQLString(threadId)}' AND OwnerUserID = '${EscapeSQLString(params.ContextUser.ID)}'`,
-        MaxRows: 1,
-        ResultType: 'entity_object',
-      },
-      params.ContextUser,
-    );
-    if (!res.Success || res.Results.length === 0) return fail('NOT_FOUND', 'Thread not found.');
-    const thread = res.Results[0];
 
+    let patch: Parameters<InboxService['UpdateAccessibleThread']>[3];
     switch (op) {
       case 'Archive':
-        thread.Status = 'Archived';
-        thread.IsArchived = true;
-        thread.SnoozedUntil = null;
+        patch = { Status: 'Archived', IsArchived: true, SnoozedUntil: null };
         break;
       case 'Reopen':
-        thread.Status = 'Open';
-        thread.IsArchived = false;
-        thread.SnoozedUntil = null;
+        patch = { Status: 'Open', IsArchived: false, SnoozedUntil: null };
         break;
       case 'Snooze': {
         const until = getParamValue<string>(params, 'SnoozedUntil');
-        thread.Status = 'Snoozed';
-        thread.IsArchived = false;
-        thread.SnoozedUntil = until ? new Date(until) : null;
+        patch = { Status: 'Snoozed', IsArchived: false, SnoozedUntil: until ? new Date(until) : null };
         break;
       }
       case 'MarkRead':
-        thread.IsRead = true;
-        thread.UnreadCount = 0;
+        patch = { IsRead: true, UnreadCount: 0 };
         break;
       case 'MarkUnread':
-        thread.IsRead = false;
-        thread.UnreadCount = Math.max(1, thread.UnreadCount);
+        patch = { IsRead: false };
         break;
       default:
         return fail('INVALID_OP', `Unsupported Operation '${op}'.`);
     }
 
-    return (await thread.Save())
-      ? { Success: true, ResultCode: 'SUCCESS', Message: `Applied '${op}'.` }
-      : fail('SAVE_FAILED', thread.LatestResult?.CompleteMessage ?? 'Failed to update thread.');
+    const updated = await getActionInboxService().UpdateAccessibleThread(
+      getProvider(params),
+      params.ContextUser,
+      threadId,
+      patch,
+    );
+    if (!updated.Success) {
+      return fail(updated.ErrorMessage === 'Thread not found.' ? 'NOT_FOUND' : 'SAVE_FAILED', updated.ErrorMessage ?? 'Failed to update thread.');
+    }
+    return { Success: true, ResultCode: 'SUCCESS', Message: `Applied '${op}'.` };
   }
 }
