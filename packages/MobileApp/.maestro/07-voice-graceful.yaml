@@ -1,14 +1,13 @@
-# Voice mode must reach a live call (LiveKit server-bridged or WebRTC), and must degrade
-# honestly when it cannot.
+# Voice mode must reach a live LiveKit call, and must degrade honestly when the server or
+# microphone cannot start one.
 #
-# Which of those two outcomes a deployment exercises depends on its configured realtime model,
-# LiveKit bridge, and audio permissions — both outcomes are valid, so the flow asserts that a
-# terminal decision was reached and surfaced rather than hanging on "Connecting":
-#
-#   • a configured LiveKit / WebRTC realtime session with audio → the call connects and renders
-#     a live status pill ("Listening" / "Speaking") plus the active agent;
-#   • missing permission, unconfigured voice backend, or unsupported transport → the screen
-#     surfaces a clear fallback card ("Voice isn't available" / "Voice call ended").
+# With LiveKit-only server-bridged realtime transport (ADR-2), every RealtimeBridge provider
+# (OpenAI Realtime, Gemini Live, Grok Voice, ElevenLabs, AssemblyAI, etc.) connects through
+# the same LiveKit stack:
+#   • configured Realtime co-agent + reachable LiveKit server → joins room and shows live status
+#     pill ("Listening" / "Speaking") plus active agent chip;
+#   • missing Realtime co-agent, unreachable LiveKit server, or denied mic → surfaces honest
+#     "Voice isn't available" fallback with "Back to chat".
 appId: org.memberjunction.mobile
 ---
 - launchApp:

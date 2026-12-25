@@ -1,142 +1,189 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Animated, Easing, Pressable, type ScrollView, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { StatusBar } from 'expo-status-bar';
+import { useMMKVBoolean } from 'react-native-mmkv';
+import { Metadata } from '@memberjunction/core';
+import type { LiveKitParticipantView, LiveKitRoomState } from '@memberjunction/livekit-room-core';
 import { Icons } from '@/components/Icon';
 import { Type } from '@/theme/tokens';
 import { ResolveTargetAgent } from '@/data/services/agents';
-import { GetDefaultAgentId, SetDefaultAgent } from '@/data/preferences';
+import {
+    GetDefaultAgentId,
+    PrefKeys,
+    PrefsStorage,
+    SetDefaultAgent,
+    SetVoiceResponses,
+} from '@/data/preferences';
 import { AgentPicker } from '@/components/AgentPicker';
-import { DescribeCallEnd, type RealtimeAvatarNotice, type RealtimeCaption, type RealtimeConnectionState } from '@memberjunction/realtime-runtime';
-import { MobileVoiceSession } from '@/voice/MobileVoiceSession';
+import {
+    MobileVoiceSession,
+    type MobileVoiceCaption,
+    type MobileVoiceConnectionState,
+    type MobileVoiceModelInfo,
+} from '@/voice/MobileVoiceSession';
+import type { MobileAudioRoute } from '@/voice/rn-audio-adapter';
 import { AnnounceAvatarNotice, AvatarNotice } from '@/voice/AvatarNotice';
-import { AvatarNoticePresenter } from '@/voice/avatar-notice-presenter';
+import { AvatarNoticePresenter, type RealtimeAvatarNotice } from '@/voice/avatar-notice-presenter';
 import { AvatarNoticeText } from '@/voice/avatar-notice-text';
-import { VoiceCallBody } from '@/voice/VoiceCallBody';
+import { ExtractVideoTiles, MeetVideoGrid } from '@/voice/MeetVideoGrid';
+import { VoiceCallBody, type VoiceParticipantChip } from '@/voice/VoiceCallBody';
 
-/** Why voice could not start, when it could not. */
-type VoiceUnavailableReason = 'provider' | 'permission' | 'backend' | 'unknown';
+/** Why a LiveKit voice or Meet session could not start. */
+type VoiceUnavailableReason = 'permission' | 'backend' | 'unknown';
 
 /** Dark background for the immersive voice takeover (intentionally static, not a theme token). */
 const DARK_BG = '#0d0d12';
 
+/** Interval (ms) for sampling LiveKit participant audio levels to animate the waveform bars. */
+const AUDIO_LEVEL_POLL_MS = 90; // ~11 Hz visual cadence for smooth mobile waveform updates
+
+/** Reads the live-call spoken-response preference (defaults to `true` when unset). */
+function readLiveVoiceResponsesEnabled(): boolean {
+    return PrefsStorage.getBoolean(PrefKeys.voiceResponses) ?? true;
+}
+
 /**
- * Voice mode — fullscreen immersive takeover, wired to {@link MobileVoiceSession}.
+ * Voice mode & MJ Meet screen — fullscreen immersive LiveKit call backed by {@link MobileVoiceSession}.
  *
- * Route: `/voice-mode` (Expo Router, `app/voice-mode.tsx`); pushed from the chat composer
- *   (with the active `conversationId`) and the new-conversation / artifact mic buttons.
- * Behavior: on mount it resolves the default agent and asks the shared realtime runtime to start
- *   a client-direct session. The runtime mints it server-side, resolves the provider's client
- *   driver, and connects over WebRTC; this screen only renders connection state, an
- *   audio-reactive orb, and live captions. Final captions persist to the conversation server-side.
- *   When the runtime reports why a call has no avatar, the screen says so once per call, under the
- *   top row ({@link AvatarNotice}); it hides on ✕ or after 10 s.
- * Layout: a column with the call controls in flow at the bottom ({@link VoiceCallBody}). The
- *   transcript card keeps room for its label and two lines above them at the phone's text size; on
- *   a short phone, or while the notice shows, the orb scales down to make that room, and a long
- *   caption scrolls in the card.
- * Graceful fallback: when the feature can't run — the resolved provider needs a PCM audio plane
- *   this build does not ship, mic permission was denied, or the deployment has no realtime model
- *   configured — the screen shows a clear "Voice isn't available" card rather than opening a
- *   session that would be silent in both directions. See {@link unavailableCopy}.
- * Mockup: `plans/mobile-app-react-native/html/voice-mode.html`.
+ * Route: `/voice-mode` (Expo Router, `app/voice-mode.tsx`).
+ * Modes:
+ *   - Default (`mode !== 'join'`): 1:1 server-bridged agent voice call via `MJLiveKitSessionBinding`
+ *     (`StartAgentRoomSession`). Works with EVERY server-bridged RealtimeBridge provider (OpenAI
+ *     Realtime, Gemini Live, Grok Voice, ElevenLabs, AssemblyAI, etc.) over one LiveKit stack.
+ *   - Meet room (`mode === 'join'` + `roomName`): Multi-person + agent MJ Meet room using the same
+ *     LiveKit room controller, audio-first with optional camera video track grid (`MeetVideoGrid`).
+ *
+ * Controls:
+ *   - Mute / Unmute microphone
+ *   - Speaker / Earpiece audio route toggle
+ *   - Voice responses toggle (synced reactively with `pref.voiceResponses` / `MJ: User Settings`)
+ *   - Agent picker (1:1 mode) & active realtime model/voice badge
+ *   - Camera toggle & participant presence strip (Meet room mode)
+ *   - Hang up (`EndSession` tears down LiveKit room, server bridge, and native `AudioSession`)
  */
 export default function VoiceModeScreen() {
-    const { conversationId, agentId } = useLocalSearchParams<{ conversationId?: string; agentId?: string }>();
+    const params = useLocalSearchParams<{
+        conversationId?: string;
+        agentId?: string;
+        roomName?: string;
+        mode?: string;
+        meetingTitle?: string;
+    }>();
 
-    // Which agent this call is with. Seeded from the route (a caller that already knows), then the
-    // user's Profile default, and re-pinned to whatever the runtime actually resolved so the chip
-    // never claims an agent the session is not really talking to.
-    const [preferredAgentId, setPreferredAgentId] = useState<string | undefined>(agentId ?? GetDefaultAgentId());
+    const isMeetMode = params.mode === 'join' && Boolean(params.roomName?.trim());
+    const [preferredAgentId, setPreferredAgentId] = useState<string | undefined>(params.agentId ?? GetDefaultAgentId());
     const [agentName, setAgentName] = useState<string | null>(null);
     const [pickerOpen, setPickerOpen] = useState(false);
-    // Bumped to restart the session — switching agent mid-call means a new session, since the
-    // agent's identity and tool set are fixed when the session is minted.
     const [sessionEpoch, setSessionEpoch] = useState(0);
 
-    const serviceRef = useRef<MobileVoiceSession | null>(null);
-    const [state, setState] = useState<RealtimeConnectionState | 'idle' | 'unavailable'>('idle');
+    const [voiceResponsesRaw] = useMMKVBoolean(PrefKeys.voiceResponses, PrefsStorage);
+    const voiceResponsesEnabled = voiceResponsesRaw ?? true;
+
+    const sessionRef = useRef<MobileVoiceSession | null>(null);
+    const [state, setState] = useState<MobileVoiceConnectionState | 'unavailable'>('idle');
     const [reason, setReason] = useState<VoiceUnavailableReason | null>(null);
-    const [transcripts, setTranscripts] = useState<RealtimeCaption[]>([]);
+    const [transcripts, setTranscripts] = useState<readonly MobileVoiceCaption[]>([]);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [liveLevel, setLiveLevel] = useState<number | null>(null);
+    const [isMuted, setIsMuted] = useState(false);
+    const [isCameraEnabled, setIsCameraEnabled] = useState(false);
+    const [audioRoute, setAudioRoute] = useState<MobileAudioRoute>('speaker');
+    const [roomState, setRoomState] = useState<LiveKitRoomState | null>(null);
+    const [modelInfo, setModelInfo] = useState<MobileVoiceModelInfo | null>(null);
+
     const noticeRef = useRef<AvatarNoticePresenter | null>(null);
     const [avatarNotice, setAvatarNotice] = useState<RealtimeAvatarNotice | null>(null);
-    // The height the orb's stage and the transcript card share, as VoiceCallBody measures it, and the
-    // text size: together they size the stage.
     const [middleHeight, setMiddleHeight] = useState<number | null>(null);
     const { fontScale } = useWindowDimensions();
     const transcriptScrollRef = useRef<ScrollView | null>(null);
 
     // ── Session lifecycle ───────────────────────────────────────────────────────
     useEffect(() => {
-        const service = new MobileVoiceSession();
-        serviceRef.current = service;
-        // One presenter per call, so the avatar notice shows at most once per call.
-        const notice = new AvatarNoticePresenter(service.AvatarNotice$, setAvatarNotice);
+        let cancelled = false;
+        const session = new MobileVoiceSession({
+            InitialVoiceResponsesEnabled: readLiveVoiceResponsesEnabled(),
+            InitialAudioRoute: 'speaker',
+            OnCallEndedByAgent: () => {
+                if (!cancelled) {
+                    router.back();
+                }
+            },
+        });
+        sessionRef.current = session;
+        const notice = new AvatarNoticePresenter(session.AvatarNotice$, setAvatarNotice);
         noticeRef.current = notice;
 
-        // The runtime publishes state as observables rather than a single event stream, so each
-        // concern subscribes to the one it renders.
         const subs = [
-            service.ConnectionState$.subscribe((s) => {
-                if (s === 'error') {
-                    // The runtime reports every start failure the same way — as 'error' — so the
-                    // screen has to ask WHY before it can say anything useful. A declined provider
-                    // and a denied microphone are both entirely explainable; only what is left over
-                    // deserves "something went wrong".
-                    const declined = service.DeclinedProvider;
-                    const failure = service.LastStartError;
-                    if (declined) {
-                        setReason('provider');
+            session.ConnectionState$.subscribe((nextState) => {
+                if (cancelled) return;
+                if (nextState === 'error') {
+                    const startErr = session.LastStartError;
+                    if (startErr) {
+                        setErrorMessage(startErr.message);
+                        setReason(classifyStartFailure(startErr.message));
                         setState('unavailable');
                         return;
                     }
-                    if (failure) {
-                        setErrorMessage(failure.message);
-                        setReason(/permission|denied|not granted/i.test(failure.message) ? 'permission' : 'unknown');
-                        setState('unavailable');
-                        return;
-                    }
-                    // A call that reached its time limit says so on the error screen.
-                    setErrorMessage(DescribeCallEnd(service.LastSessionError)?.Message ?? null);
-                    // No recorded start failure means the PROVIDER failed mid-call. The runtime ends
-                    // that call itself (row closed as Error, microphone released) and has already
-                    // claimed the teardown when it reports 'error', so this End only joins it. Kept so
-                    // this screen never shows the fallback over a call it did not see end.
-                    void service.EndRealtimeSession();
+                    setErrorMessage(session.LastSessionError ?? 'The voice session ended unexpectedly.');
                 }
-                setState(s);
+                setState(nextState);
             }),
-            service.Captions$.subscribe((c) => setTranscripts([...c])),
+            session.Captions$.subscribe((captions) => {
+                if (!cancelled) setTranscripts(captions);
+            }),
+            session.IsMuted$.subscribe((muted) => {
+                if (!cancelled) setIsMuted(muted);
+            }),
+            session.IsCameraEnabled$.subscribe((enabled) => {
+                if (!cancelled) setIsCameraEnabled(enabled);
+            }),
+            session.AudioRoute$.subscribe((route) => {
+                if (!cancelled) setAudioRoute(route);
+            }),
+            session.RoomState$.subscribe((nextRoomState) => {
+                if (!cancelled) setRoomState(nextRoomState);
+            }),
+            session.ModelInfo$.subscribe((info) => {
+                if (!cancelled) setModelInfo(info);
+            }),
         ];
 
         void (async () => {
             try {
+                const currentUser = new Metadata().CurrentUser;  // global-provider-ok: single-provider mobile client
+                const displayName = currentUser?.Name ?? currentUser?.FirstName ?? undefined;
+
+                if (isMeetMode && params.roomName) {
+                    if (cancelled) return;
+                    // Security: Meet deep links always mint a server-authorized LiveKit token via
+                    // MJLiveKitSessionBinding (MintClientToken); never trust URL query credentials.
+                    await session.JoinMeetRoom({
+                        RoomName: params.roomName.trim(),
+                        DisplayName: displayName,
+                        VoiceResponsesEnabled: readLiveVoiceResponsesEnabled(),
+                    });
+                    return;
+                }
+
                 const agent = await ResolveTargetAgent('', preferredAgentId);
+                if (cancelled) return;
                 if (!agent) {
                     setReason('backend');
                     setState('unavailable');
                     return;
                 }
                 setAgentName(agent.name ?? null);
-                // The runtime mints, checks this host's provider capability, and connects — or
-                // closes the minted session and reports 'error' when we cannot carry that provider.
-                // A failed start does not throw: it is reported through ConnectionState$ with the
-                // cause on LastStartError, which the ConnectionState$ subscription reads. The start
-                // throws only RealtimeSessionAlreadyActiveError, when a call is live on this runtime,
-                // which a session built fresh for this effect run never has.
-                await service.StartRealtimeSession(
-                    agent.id,
-                    conversationId ?? null,
-                    null,
-                    agent.name ?? null,
-                );
+                await session.StartAgentSession({
+                    TargetAgentID: agent.id,
+                    AgentName: agent.name,
+                    ConversationID: params.conversationId?.trim() || undefined,
+                    RoomName: params.roomName?.trim() || undefined,
+                    DisplayName: displayName,
+                    VoiceResponsesEnabled: readLiveVoiceResponsesEnabled(),
+                });
             } catch (e) {
-                // The agent lookup lands here, and so would the start's already-active refusal
-                // (see above). Kept so either still produces a screen rather than an unhandled
-                // rejection.
+                if (cancelled) return;
                 const message = e instanceof Error ? e.message : String(e);
                 setErrorMessage(message);
                 setReason('backend');
@@ -145,13 +192,22 @@ export default function VoiceModeScreen() {
         })();
 
         return () => {
+            cancelled = true;
             notice.Dispose();
             subs.forEach((s) => s.unsubscribe());
-            void service.EndRealtimeSession();
+            if (sessionRef.current === session) {
+                sessionRef.current = null;
+            }
+            void session.EndSession();
         };
-    }, [conversationId, preferredAgentId, sessionEpoch]);
+    }, [isMeetMode, params.conversationId, params.roomName, preferredAgentId, sessionEpoch]);
 
-    // ── Avatar notice: read aloud on iOS when it appears (Android uses the notice's live region) ──
+    // ── Keep live session synchronized with `pref.voiceResponses` ───────────────
+    useEffect(() => {
+        void sessionRef.current?.SetVoiceResponsesEnabled(voiceResponsesEnabled);
+    }, [voiceResponsesEnabled]);
+
+    // ── Avatar notice announcement on iOS ───────────────────────────────────────
     const noticeText = avatarNotice ? AvatarNoticeText(avatarNotice.Reason ?? null, agentName) : null;
     useEffect(() => {
         if (noticeText) {
@@ -159,17 +215,17 @@ export default function VoiceModeScreen() {
         }
     }, [noticeText]);
 
-    // ── Live audio-level poll (drives the waveform when the driver meters audio) ──
+    // ── Live audio-level poll (drives the waveform from LiveKit participant levels) ─
     useEffect(() => {
         const interval = setInterval(() => {
-            const activity = serviceRef.current?.GetAudioActivity() ?? null;
+            const activity = sessionRef.current?.GetAudioActivity() ?? null;
             const level = activity ? (activity.OutputLevel ?? activity.InputLevel) : null;
             setLiveLevel(level);
-        }, 90);
+        }, AUDIO_LEVEL_POLL_MS);
         return () => clearInterval(interval);
     }, []);
 
-    // ── Decorative breathing orb + ripples (fallback when no live amplitude) ─────
+    // ── Decorative breathing orb + ripples ──────────────────────────────────────
     const pulse = useRef(new Animated.Value(0)).current;
     const ripple1 = useRef(new Animated.Value(0)).current;
     const ripple2 = useRef(new Animated.Value(0)).current;
@@ -179,7 +235,7 @@ export default function VoiceModeScreen() {
             Animated.sequence([
                 Animated.timing(pulse, { toValue: 1, duration: 700, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
                 Animated.timing(pulse, { toValue: 0, duration: 700, easing: Easing.inOut(Easing.ease), useNativeDriver: true }),
-            ])
+            ]),
         ).start();
 
         const rippleLoop = (anim: Animated.Value, delay: number) =>
@@ -188,35 +244,57 @@ export default function VoiceModeScreen() {
                     Animated.delay(delay),
                     Animated.timing(anim, { toValue: 1, duration: 2200, easing: Easing.out(Easing.ease), useNativeDriver: true }),
                     Animated.timing(anim, { toValue: 0, duration: 0, useNativeDriver: true }),
-                ])
+                ]),
             );
 
         rippleLoop(ripple1, 0).start();
-        rippleLoop(ripple2, 700).start();
+        rippleLoop(ripple2, 1100).start();
     }, [pulse, ripple1, ripple2]);
 
-    const orbScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.05] });
+    const orbScale = pulse.interpolate({ inputRange: [0, 1], outputRange: [1, 1.04] });
     const ripple1Scale = ripple1.interpolate({ inputRange: [0, 1], outputRange: [0.95, 1.32] });
-    const ripple1Opacity = ripple1.interpolate({ inputRange: [0, 1], outputRange: [0.7, 0] });
+    const ripple1Opacity = ripple1.interpolate({ inputRange: [0, 1], outputRange: [0.5, 0] });
     const ripple2Scale = ripple2.interpolate({ inputRange: [0, 1], outputRange: [0.95, 1.32] });
     const ripple2Opacity = ripple2.interpolate({ inputRange: [0, 1], outputRange: [0.5, 0] });
 
+    const allParticipants = useMemo<LiveKitParticipantView[]>(() => {
+        if (!roomState) return [];
+        return [...roomState.Remote, ...(roomState.Local ? [roomState.Local] : [])];
+    }, [roomState]);
+
+    const hasRenderableVideo = useMemo(
+        () => ExtractVideoTiles(allParticipants).length > 0,
+        [allParticipants],
+    );
+
+    const participantChips = useMemo<VoiceParticipantChip[]>(() => {
+        if (!isMeetMode && allParticipants.length <= 2) {
+            return [];
+        }
+        return allParticipants.map((p) => ({
+            Identity: p.Identity,
+            DisplayName: p.DisplayName,
+            Role: p.Role,
+            IsSpeaking: p.IsSpeaking,
+            IsLocal: p.IsLocal,
+        }));
+    }, [allParticipants, isMeetMode]);
+
+    const modelVoiceLabel = formatModelVoiceLabel(modelInfo);
+
     const close = () => {
-        // Deliberately NOT ending the session here. `router.back()` unmounts this screen, and the
-        // effect's cleanup ends it — ending it here too would run two teardowns concurrently,
-        // because the runtime flips its active flag only at the end of one.
         router.back();
     };
 
     // ── Graceful fallback (unavailable / error) ──────────────────────────────────
     if (state === 'unavailable') {
-        return <FallbackScreen title="Voice isn't available" body={unavailableCopy(reason, serviceRef.current?.DeclinedProvider)} onClose={close} />;
+        return <FallbackScreen title="Voice isn't available" body={unavailableCopy(reason, errorMessage)} onClose={close} />;
     }
     if (state === 'error') {
         return (
             <FallbackScreen
                 title="Voice call ended"
-                body={errorMessage ?? 'The voice session ran into a problem. Please try again.'}
+                body={errorMessage ?? 'Something went wrong with the audio connection. You can continue by text.'}
                 onClose={close}
             />
         );
@@ -224,53 +302,72 @@ export default function VoiceModeScreen() {
 
     const status = statusFor(state);
     const latest = transcripts.length > 0 ? transcripts[transcripts.length - 1] : null;
+    const transcriptLabel = latest
+        ? `${latest.Role === 'User' ? 'YOU' : latest.SpeakerName.toUpperCase()} · ${latest.IsFinal ? 'FINAL' : 'LIVE'}`
+        : status.label.toUpperCase();
 
     return (
         <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-            <StatusBar style="light" />
             <View style={styles.atmospheric} />
             <View style={styles.topRow}>
                 <View style={[styles.listeningPill, { backgroundColor: status.pillBg, borderColor: status.pillBorder }]}>
-                    {state === 'connecting' ? (
+                    {state === 'connecting' || state === 'reconnecting' ? (
                         <ActivityIndicator size="small" color={status.accent} />
                     ) : (
                         <View style={[styles.listeningDot, { backgroundColor: status.accent }]} />
                     )}
                     <Text style={[styles.listeningText, { color: status.accent }]}>{status.label}</Text>
                 </View>
+
+                {isMeetMode ? (
+                    <View style={styles.agentChip}>
+                        <Icons.Users size={13} color="#b9b9c4" strokeWidth={2.2} />
+                        <Text style={styles.agentChipText} numberOfLines={1}>
+                            {params.meetingTitle || params.roomName}
+                        </Text>
+                    </View>
+                ) : (
+                    <Pressable
+                        style={styles.agentChip}
+                        onPress={() => setPickerOpen(true)}
+                        accessibilityRole="button"
+                        accessibilityLabel={`Talking to ${agentName ?? 'an agent'}. Tap to change.`}
+                    >
+                        <Text style={styles.agentChipText} numberOfLines={1}>{agentName ?? 'Agent'}</Text>
+                        <Icons.ChevronDown size={14} color="#b9b9c4" strokeWidth={2.4} />
+                    </Pressable>
+                )}
+
                 <Pressable
-                    style={styles.agentChip}
-                    onPress={() => setPickerOpen(true)}
+                    hitSlop={8}
+                    style={styles.closeBtn}
+                    onPress={close}
                     accessibilityRole="button"
-                    accessibilityLabel={`Talking to ${agentName ?? 'an agent'}. Tap to change.`}
+                    accessibilityLabel="Back"
                 >
-                    <Text style={styles.agentChipText} numberOfLines={1}>{agentName ?? 'Agent'}</Text>
-                    <Icons.ChevronDown size={14} color="#b9b9c4" strokeWidth={2.4} />
-                </Pressable>
-                <Pressable hitSlop={8} style={styles.closeBtn} onPress={close}>
                     <Icons.ChevronLeft size={18} color="#f6f6f8" strokeWidth={2.2} />
                 </Pressable>
             </View>
 
             <AvatarNotice Message={noticeText} OnDismiss={() => noticeRef.current?.Dismiss()} />
 
-            <AgentPicker
-                Visible={pickerOpen}
-                Title="Talk to"
-                Subtitle="Switching starts a new call — an agent's identity is fixed when the session is created."
-                SelectedName={agentName ?? undefined}
-                OnClose={() => setPickerOpen(false)}
-                OnSelect={({ ID, Name }) => {
-                    setPickerOpen(false);
-                    if (ID === preferredAgentId) return;
-                    // Remember it as the account default too, so the next call and the next typed
-                    // message both go to whoever the user just chose.
-                    SetDefaultAgent(ID, Name);
-                    setAgentName(Name);
-                    setPreferredAgentId(ID);
-                    setSessionEpoch((n) => n + 1);
-                }}
-            />
+            {!isMeetMode ? (
+                <AgentPicker
+                    Visible={pickerOpen}
+                    Title="Talk to"
+                    Subtitle="Switching starts a new LiveKit voice session with the selected agent."
+                    SelectedName={agentName ?? undefined}
+                    OnClose={() => setPickerOpen(false)}
+                    OnSelect={({ ID, Name }) => {
+                        setPickerOpen(false);
+                        if (ID === preferredAgentId) return;
+                        SetDefaultAgent(ID, Name);
+                        setAgentName(Name);
+                        setPreferredAgentId(ID);
+                        setSessionEpoch((n) => n + 1);
+                    }}
+                />
+            ) : null}
 
             <VoiceCallBody
                 MiddleHeight={middleHeight}
@@ -284,34 +381,45 @@ export default function VoiceModeScreen() {
                     ],
                 }}
                 LiveLevel={liveLevel}
-                TranscriptLabel={latest ? `${latest.Role === 'User' ? 'YOU' : 'AGENT'} · LIVE` : status.label.toUpperCase()}
+                TranscriptLabel={transcriptLabel}
                 TranscriptText={latest ? latest.Text : status.hint}
                 TranscriptScrollRef={transcriptScrollRef}
+                IsMuted={isMuted}
+                OnToggleMute={() => void sessionRef.current?.ToggleMicrophone()}
+                AudioRoute={audioRoute}
+                OnToggleAudioRoute={() => void sessionRef.current?.ToggleAudioRoute()}
+                VoiceResponsesEnabled={voiceResponsesEnabled}
+                OnToggleVoiceResponses={() => SetVoiceResponses(!voiceResponsesEnabled)}
+                ModelVoiceLabel={modelVoiceLabel}
+                ShowCameraControl={isMeetMode}
+                IsCameraEnabled={isCameraEnabled}
+                OnToggleCamera={() => void sessionRef.current?.ToggleCamera()}
+                Participants={participantChips}
+                VideoSlot={hasRenderableVideo ? <MeetVideoGrid Participants={allParticipants} /> : undefined}
                 OnStop={close}
             />
         </SafeAreaView>
     );
 }
 
-/** Full-screen graceful fallback for unavailable / error states. */
+/** Graceful fallback card for unavailable / ended voice sessions. */
 function FallbackScreen({ title, body, onClose }: { title: string; body: string; onClose: () => void }) {
     return (
         <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
-            <StatusBar style="light" />
             <View style={styles.atmospheric} />
             <View style={styles.topRow}>
                 <View style={{ flex: 1 }} />
-                <Pressable hitSlop={8} style={styles.closeBtn} onPress={onClose}>
+                <Pressable hitSlop={8} style={styles.closeBtn} onPress={onClose} accessibilityRole="button" accessibilityLabel="Back">
                     <Icons.ChevronLeft size={18} color="#f6f6f8" strokeWidth={2.2} />
                 </Pressable>
             </View>
             <View style={styles.fallbackStage}>
                 <View style={styles.fallbackIcon}>
-                    <Icons.Mic size={26} color="#9a9aa8" strokeWidth={2} />
+                    <Icons.Mic size={26} color="#aab6ff" strokeWidth={2} />
                 </View>
                 <Text style={styles.fallbackTitle}>{title}</Text>
                 <Text style={styles.fallbackBody}>{body}</Text>
-                <Pressable style={styles.fallbackBtn} onPress={onClose}>
+                <Pressable style={styles.fallbackBtn} onPress={onClose} accessibilityRole="button" accessibilityLabel="Back to chat">
                     <Text style={styles.fallbackBtnText}>Back to chat</Text>
                 </Pressable>
             </View>
@@ -319,24 +427,41 @@ function FallbackScreen({ title, body, onClose }: { title: string; body: string;
     );
 }
 
+function classifyStartFailure(message: string): VoiceUnavailableReason {
+    if (/permission|denied|not granted/i.test(message)) {
+        return 'permission';
+    }
+    if (/no active realtime|livekit|room token|realtime/i.test(message)) {
+        return 'backend';
+    }
+    return 'unknown';
+}
 
-/** Human copy for each reason a voice session couldn't start. */
-function unavailableCopy(reason: VoiceUnavailableReason | null, providerLabel?: string | null): string {
+function formatModelVoiceLabel(info: MobileVoiceModelInfo | null): string | null {
+    if (!info) return null;
+    const parts = [info.ModelName, info.VoiceName].filter((s): s is string => Boolean(s && s.trim()));
+    return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+/** Human copy for each reason a LiveKit voice session couldn't start. */
+function unavailableCopy(reason: VoiceUnavailableReason | null, detail?: string | null): string {
     switch (reason) {
         case 'permission':
             return 'Microphone access is off. Enable it in your device Settings to talk with your agents.';
         case 'backend':
-            return "This workspace's server doesn't have voice enabled yet. You can still chat by text.";
-        case 'provider':
-            return `This workspace's voice provider (${providerLabel ?? 'unknown'}) needs audio support this app build doesn't have. Ask an administrator to enable a WebRTC provider, or chat by text.`;
+            return detail && detail.trim().length > 0
+                ? detail
+                : "This workspace's server doesn't have LiveKit voice enabled yet. You can still chat by text.";
         case 'unknown':
         default:
-            return 'Voice could not start. You can still chat by text.';
+            return detail && detail.trim().length > 0
+                ? detail
+                : 'Voice could not start. You can still chat by text.';
     }
 }
 
 /** Status pill styling + copy per session state. */
-function statusFor(state: RealtimeConnectionState | 'idle' | 'unavailable'): {
+function statusFor(state: MobileVoiceConnectionState | 'unavailable'): {
     label: string;
     hint: string;
     accent: string;
@@ -345,44 +470,34 @@ function statusFor(state: RealtimeConnectionState | 'idle' | 'unavailable'): {
 } {
     switch (state) {
         case 'connecting':
-            return { label: 'Connecting', hint: 'Setting up your voice session…', accent: '#aab6ff', pillBg: 'rgba(120,140,255,0.14)', pillBorder: 'rgba(120,140,255,0.30)' };
+            return { label: 'Connecting', hint: 'Joining your LiveKit voice session…', accent: '#aab6ff', pillBg: 'rgba(120,140,255,0.14)', pillBorder: 'rgba(120,140,255,0.30)' };
+        case 'reconnecting':
+            return { label: 'Reconnecting', hint: 'Reconnecting audio…', accent: '#f0c36b', pillBg: 'rgba(240,195,107,0.14)', pillBorder: 'rgba(240,195,107,0.30)' };
         case 'speaking':
             return { label: 'Speaking', hint: 'The agent is responding…', accent: '#6688f0', pillBg: 'rgba(102,136,240,0.14)', pillBorder: 'rgba(102,136,240,0.30)' };
         case 'thinking':
-            return { label: 'Working', hint: 'The agent is working on your request…', accent: '#f0c36b', pillBg: 'rgba(240,195,107,0.14)', pillBorder: 'rgba(240,195,107,0.30)' };
-        case 'closed':
-            return { label: 'Ended', hint: 'The call has ended.', accent: '#9a9aa8', pillBg: 'rgba(154,154,168,0.14)', pillBorder: 'rgba(154,154,168,0.28)' };
+            return { label: 'Thinking', hint: 'One moment…', accent: '#b9b9c4', pillBg: 'rgba(255,255,255,0.08)', pillBorder: 'rgba(255,255,255,0.14)' };
         case 'listening':
         default:
-            return { label: 'Listening', hint: 'Go ahead — I’m listening.', accent: '#6ce0c0', pillBg: 'rgba(46,196,163,0.14)', pillBorder: 'rgba(46,196,163,0.30)' };
+            return { label: 'Listening', hint: 'Go ahead — ask anything.', accent: '#6ce0c0', pillBg: 'rgba(46,196,163,0.14)', pillBorder: 'rgba(46,196,163,0.28)' };
     }
 }
 
 const styles = StyleSheet.create({
     safe: { flex: 1, backgroundColor: DARK_BG },
-    atmospheric: {
-        ...StyleSheet.absoluteFillObject,
-        backgroundColor: DARK_BG,
-    },
-    topRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: 18,
-        paddingVertical: 14,
-    },
+    atmospheric: { ...StyleSheet.absoluteFillObject, backgroundColor: DARK_BG },
+    topRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 18, paddingTop: 12, paddingBottom: 4 },
     listeningPill: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingLeft: 8, paddingRight: 14, paddingVertical: 6, borderRadius: 999, borderWidth: 1 },
     listeningDot: { width: 8, height: 8, borderRadius: 4 },
     listeningText: { fontSize: 12.5, fontWeight: Type.semibold },
-    agentChip: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: 150, marginLeft: 10, paddingLeft: 12, paddingRight: 9, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)' },
+    agentChip: { flexDirection: 'row', alignItems: 'center', gap: 5, maxWidth: 165, marginLeft: 10, paddingLeft: 12, paddingRight: 9, paddingVertical: 6, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.08)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.10)' },
     agentChipText: { flexShrink: 1, fontSize: 12.5, fontWeight: Type.semibold, color: '#f6f6f8' },
     closeBtn: { width: 36, height: 36, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.08)', alignItems: 'center', justifyContent: 'center' },
 
-    // Fallback (unavailable / error)
     fallbackStage: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 36, paddingBottom: 80 },
     fallbackIcon: { width: 64, height: 64, borderRadius: 32, backgroundColor: 'rgba(255,255,255,0.08)', alignItems: 'center', justifyContent: 'center', marginBottom: 22 },
     fallbackTitle: { fontSize: 22, fontWeight: Type.bold, color: '#f6f6f8', textAlign: 'center', marginBottom: 12 },
-    fallbackBody: { fontSize: 15, lineHeight: 22, color: '#b9b9c4', textAlign: 'center', marginBottom: 28 },
-    fallbackBtn: { paddingHorizontal: 24, paddingVertical: 13, borderRadius: 999, backgroundColor: '#3a5cd0' },
-    fallbackBtnText: { fontSize: 15, fontWeight: Type.semibold, color: '#ffffff' },
+    fallbackBody: { fontSize: 15, lineHeight: 22, color: '#b9b9c4', textAlign: 'center', marginBottom: 30 },
+    fallbackBtn: { paddingHorizontal: 22, paddingVertical: 12, borderRadius: 999, backgroundColor: 'rgba(255,255,255,0.12)', borderWidth: 1, borderColor: 'rgba(255,255,255,0.16)' },
+    fallbackBtnText: { fontSize: 14.5, fontWeight: Type.semibold, color: '#f6f6f8' },
 });

@@ -278,7 +278,7 @@ function buildBrandedPlugins(
                 'expo-image-picker',
                 {
                     photosPermission: `${displayName} accesses your photos to attach images to conversations and records.`,
-                    cameraPermission: `${displayName} uses the camera to capture photos to attach to conversations and records.`,
+                    cameraPermission: `${displayName} uses the camera for video meetings and capturing photos to attach to conversations and records.`,
                 },
             ];
         }
@@ -466,8 +466,8 @@ export function ResolveMobileExpoConfig(
             ...(iosAssociatedDomains.length > 0 ? { associatedDomains: iosAssociatedDomains } : {}),
             infoPlist: {
                 ...(baseConfig.ios?.infoPlist ?? {}),
-                NSMicrophoneUsageDescription: `${displayName} uses your microphone for voice conversations with agents.`,
-                NSCameraUsageDescription: `${displayName} uses the camera to capture photos to attach to conversations and records.`,
+                NSMicrophoneUsageDescription: `${displayName} uses your microphone for live voice conversations with agents and meetings.`,
+                NSCameraUsageDescription: `${displayName} uses the camera for video meetings and capturing photos to attach to conversations and records.`,
                 NSFaceIDUsageDescription: `${displayName} uses Face ID to unlock the app.`,
                 NSPhotoLibraryUsageDescription: `${displayName} accesses your photo library to attach images to conversations and records.`,
                 NSPhotoLibraryAddUsageDescription: `${displayName} saves images you export to your photo library.`,

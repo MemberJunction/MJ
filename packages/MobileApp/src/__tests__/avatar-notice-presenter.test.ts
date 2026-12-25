@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { RealtimeAvatarNotice } from '@memberjunction/realtime-runtime';
-import { AVATAR_NOTICE_HIDE_AFTER_MS, AvatarNoticePresenter, type AvatarNoticeSource } from '@/voice/avatar-notice-presenter';
+import {
+    AVATAR_NOTICE_HIDE_AFTER_MS,
+    AvatarNoticePresenter,
+    type AvatarNoticeSource,
+    type RealtimeAvatarNotice,
+} from '@/voice/avatar-notice-presenter';
 
 /**
  * Tests for when the voice screen shows the "Audio only" notice.

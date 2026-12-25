@@ -1,13 +1,15 @@
 import { Resolver, Mutation, Query, Arg, Ctx, ObjectType, InputType, Field } from 'type-graphql';
 import { randomUUID } from 'crypto';
 import { LogError, LogStatusEx, UserInfo, IMetadataProvider, RunView } from '@memberjunction/core';
-import { EscapeSQLString, UUIDMap } from '@memberjunction/global';
-import { AgentParticipantIdentity } from '@memberjunction/ai';
+import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { AgentParticipantIdentity, type ChatMessage, type RealtimeToolDefinition } from '@memberjunction/ai';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import type { TurnAddressingMode } from '@memberjunction/ai-bridge-base';
 import {
   E2EERecordingUnsupportedError,
   E2EE_RECORDING_UNSUPPORTED,
+  IsValidCallControlAction,
+  LIVEKIT_CALL_CONTROL_TOPIC,
   LiveKitTokenService,
   LiveKitAgentRoomCoordinator,
   LiveKitEgressService,
@@ -18,6 +20,7 @@ import {
   RoomHandoffEngine,
   type AgentRoomHostOptions,
   type AgentRoomSession,
+  type LiveKitCallControlAction,
   type MeetingRecordingMode,
   type ParticipantUpdateResult,
   type StartAgentRoomSessionParams,
@@ -26,7 +29,7 @@ import { AppContext } from '../types.js';
 import { ResolverBase } from '../generic/ResolverBase.js';
 import { RefuseScopeLimitedPrincipals } from '../auth/scopeLimitedAccess.js';
 import { GetReadWriteProvider } from '../util.js';
-import { CreateBridgeRealtimeSession, FinalizeBridgeCoAgentRuns, GetRealtimeModelVoices, CreateBridgeRoomTranscriptSink, RealtimeTurnModeratorDecision, GetBridgeRealtimeRuntime } from '@memberjunction/ai-agents';
+import { CreateBridgeRealtimeSession, CreateBridgeSessionTranscriptSink, FinalizeBridgeCoAgentRuns, GetRealtimeModelVoices, CreateBridgeRoomTranscriptSink, RealtimeTurnModeratorDecision, GetBridgeRealtimeRuntime, type ConversationArtifactSummary } from '@memberjunction/ai-agents';
 import { AIBridgeEngine } from '@memberjunction/ai-bridge-server';
 import { SessionManager } from '../agentSessions/SessionManager.js';
 import { NotificationEngine } from '@memberjunction/notifications';
@@ -40,8 +43,9 @@ import {
 import { WriteAgentVisionConsentAudit } from './agentVisionConsentAudit.js';
 import { RoomAuthorizationService, type RoomAuthorizationResult } from '@memberjunction/livekit-room-server';
 import { IsUserHostOrCoHost, LoadMeetingEntity } from './meetings/meetingHelpers.js';
+import { LoadRealtimeConversationHistoryAndArtifacts } from './realtimeConversationContext.js';
 
-import { MJAIAgentSessionBridgeEntity } from '@memberjunction/core-entities';
+import { MJAIAgentSessionBridgeEntity, MJConversationEntity } from '@memberjunction/core-entities';
 
 /**
  * Binds the agent realtime-session factory onto the LiveKit room coordinator's model-session creation seam.
@@ -53,10 +57,83 @@ import { MJAIAgentSessionBridgeEntity } from '@memberjunction/core-entities';
  */
 LiveKitAgentRoomCoordinator.Instance.SetSessionFactory(CreateBridgeRealtimeSession);
 
+/** L0 session-lifecycle tool definitions exposed to opt-in bridged voice sessions. */
+const BRIDGED_CALL_CONTROL_TOOLS: RealtimeToolDefinition[] = [
+  {
+    Name: 'EndVoiceCall',
+    Description:
+      'End and hang up the active voice call cleanly. Call EndVoiceCall first, then say a brief goodbye — ' +
+      'the call will disconnect automatically once you finish speaking. ' +
+      'Only invoke when the user explicitly asks to end or hang up the audio call.',
+    ParametersSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    Name: 'StopScreenShare',
+    Description: 'Stop sharing the user’s screen when the user asks or the screen-sharing task is finished.',
+    ParametersSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    Name: 'StopCamera',
+    Description: 'Turn off the user’s camera when the user asks or the camera task is finished.',
+    ParametersSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+];
+
+/**
+ * Fallback delay (ms) before server-side bridge teardown after sending an EndVoiceCall control signal.
+ * Exceeds the client's bounded goodbye playout wait (4,500 ms + 350 ms audio tail) so a connected client
+ * finishes playing the goodbye and disconnects first, while guaranteeing cleanup if the client drops.
+ */
+const BRIDGED_END_CALL_DRAIN_MS = 5_000;
+
+/**
+ * WeakMap tracking per-model-session local tool handlers so installing turn-taking tools
+ * (`SetTurnToolBinder`) composes with host call-control tools instead of clobbering them.
+ */
+const composedLocalToolHandlers = new WeakMap<
+  object,
+  {
+    CallControl?: { Handles(name: string): boolean; Execute(call: { ToolName: string; Arguments: string }): Promise<string> };
+    TurnTaking?: { Handles(name: string): boolean; Execute(call: { ToolName: string; Arguments: string }): Promise<string> };
+  }
+>();
+
+function installComposedLocalToolHandler(session: object, runtime: ReturnType<typeof GetBridgeRealtimeRuntime>): void {
+  if (!runtime) {
+    return;
+  }
+  const entry = composedLocalToolHandlers.get(session);
+  if (!entry) {
+    return;
+  }
+  const { CallControl, TurnTaking } = entry;
+  if (CallControl && !TurnTaking) {
+    runtime.SetLocalToolHandler(CallControl);
+    return;
+  }
+  if (TurnTaking && !CallControl) {
+    runtime.SetLocalToolHandler(TurnTaking);
+    return;
+  }
+  runtime.SetLocalToolHandler({
+    Handles: (toolName: string) => Boolean(CallControl?.Handles(toolName) || TurnTaking?.Handles(toolName)),
+    Execute: async (call) => {
+      if (CallControl?.Handles(call.ToolName)) {
+        return CallControl.Execute(call);
+      }
+      if (TurnTaking?.Handles(call.ToolName)) {
+        return TurnTaking.Execute(call);
+      }
+      return JSON.stringify({ success: false, error: `Unknown local tool '${call.ToolName}'.` });
+    },
+  });
+}
+
 /**
  * Binds the turn-taking tool handler seam (same module-load rationale as the factory above). A full-duplex model
  * in a shared room calls `i_am_addressed` / `yield_turn`; the bridge engine owns what those mean, and this installs
- * the engine's handler as the model session runtime's local tool handler (`@memberjunction/ai-agents`).
+ * the engine's handler as the model session runtime's local tool handler (`@memberjunction/ai-agents`),
+ * composing with any host call-control handler already bound on the same session.
  */
 LiveKitAgentRoomCoordinator.Instance.SetTurnToolBinder((session, handler) => {
   const runtime = GetBridgeRealtimeRuntime(session);
@@ -64,7 +141,10 @@ LiveKitAgentRoomCoordinator.Instance.SetTurnToolBinder((session, handler) => {
     LogError('[RealtimeBridge] the model session has no bridge runtime; i_am_addressed / yield_turn will not execute for it.');
     return;
   }
-  runtime.SetLocalToolHandler(handler);
+  const existing = composedLocalToolHandlers.get(session) ?? {};
+  existing.TurnTaking = handler;
+  composedLocalToolHandlers.set(session, existing);
+  installComposedLocalToolHandler(session, runtime);
 });
 
 /**
@@ -213,6 +293,22 @@ export class StartLiveKitAgentRoomSessionInput {
   /** The avatar the caller picked for this agent (overrides the agent's configured avatar). Absent: the agent's own. */
   @Field(() => String, { nullable: true })
   PreferredAvatarId?: string;
+
+  /**
+   * Optional existing `MJ: Conversations` ID owned by the caller. When supplied, the server verifies
+   * ownership, forwards it as conversation context, and persists finalized bridge transcripts into
+   * that conversation instead of creating a separate Meet room conversation.
+   */
+  @Field(() => String, { nullable: true })
+  ConversationID?: string;
+
+  /**
+   * Opt-in client capability flag indicating the caller handles server-originated `mj.callControl`
+   * data packets (`EndVoiceCall`, `StopScreenShare`, `StopCamera`). Defaults to `false` so clients
+   * without a `mj.callControl` handler (such as web Explorer rooms) never expose unhonored call tools.
+   */
+  @Field(() => Boolean, { nullable: true })
+  EnableCallControl?: boolean;
 }
 
 /**
@@ -545,6 +641,15 @@ export class RealtimeBridgeResolver extends ResolverBase {
         }
       }
 
+      const requestedConversationID = input.ConversationID?.trim() || undefined;
+      if (requestedConversationID) {
+        const conversation = await provider.GetEntityObject<MJConversationEntity>('MJ: Conversations', user);
+        const loaded = await conversation.Load(requestedConversationID);
+        if (!loaded || !UUIDsEqual(conversation.UserID, user.ID)) {
+          return failure('Unauthorized or invalid ConversationID.', roomName);
+        }
+      }
+
       // The user's token first: a start that can't let the user into the room fails before anything starts there. Minted
       // after the agent joined, a failure left the agent in a room the user couldn't enter and gave the UI no bridge id to
       // stop it by.
@@ -578,13 +683,46 @@ export class RealtimeBridgeResolver extends ResolverBase {
           return failure('An AgentID is required to start an agent room session.', roomName);
         }
         const createdSession = await this.sessionManager.CreateSession(
-          { agentID: input.AgentID.trim(), userID: user.ID },
+          {
+            agentID: input.AgentID.trim(),
+            userID: user.ID,
+            ...(requestedConversationID
+              ? { conversationID: requestedConversationID, conversationOwnershipVerified: true }
+              : {}),
+          },
           user,
           provider,
         );
         agentSessionID = createdSession.ID;
         createdSessionID = createdSession.ID;
       }
+
+      const conversationContext = requestedConversationID
+        ? await LoadRealtimeConversationHistoryAndArtifacts(
+            requestedConversationID,
+            [],
+            user,
+            provider,
+            null,
+            'StartLiveKitAgentRoomSession',
+          )
+        : undefined;
+
+      const sessionRef: { BridgeID?: string } = {};
+      const hostOptions = this.buildClientAgentHostOptions({
+        CreatedSessionID: createdSessionID,
+        AgentSessionID: agentSessionID,
+        AgentID: input.TargetAgentID?.trim() || input.AgentID?.trim(),
+        ConversationID: requestedConversationID,
+        ConversationMessages: conversationContext?.Messages,
+        ConversationArtifacts: conversationContext?.Artifacts,
+        RoomName: roomName,
+        ClientIdentity: clientToken.Identity,
+        User: user,
+        Provider: provider,
+        SessionRef: sessionRef,
+        EnableCallControl: input.EnableCallControl === true,
+      });
 
       const session = await this.startAgentInRoom(createdSessionID, user, provider, {
         AgentSessionID: agentSessionID,
@@ -599,7 +737,8 @@ export class RealtimeBridgeResolver extends ResolverBase {
         TurnAddressing: this.normalizeTurnAddressing(input.TurnAddressing),
         ContextUser: user,
         MetadataProvider: provider,
-      });
+      }, hostOptions);
+      sessionRef.BridgeID = session.SessionBridgeID;
 
       return {
         Success: true,
@@ -1499,17 +1638,119 @@ export class RealtimeBridgeResolver extends ResolverBase {
     user: UserInfo,
     provider: IMetadataProvider,
     params: Omit<StartAgentRoomSessionParams, 'Host'>,
+    hostOptions?: AgentRoomHostOptions,
   ): Promise<AgentRoomSession> {
     const coordinator = LiveKitAgentRoomCoordinator.Instance;
-    if (!createdSessionID) {
+    if (!createdSessionID && !hostOptions) {
       return coordinator.StartAgentRoomSession(params);
     }
     try {
-      return await coordinator.StartAgentRoomSession({ ...params, Host: this.closeSessionWhenAgentLeaves(createdSessionID, user, provider) });
+      const host: AgentRoomHostOptions = createdSessionID
+        ? { ...hostOptions, OnSessionEnded: this.closeSessionWhenAgentLeaves(createdSessionID, user, provider).OnSessionEnded }
+        : { ...hostOptions };
+      return await coordinator.StartAgentRoomSession({ ...params, Host: host });
     } catch (error) {
-      await this.sessionManager.CloseSessionForFailedStart(createdSessionID, user, provider);
+      if (createdSessionID) {
+        await this.sessionManager.CloseSessionForFailedStart(createdSessionID, user, provider);
+      }
       throw error;
     }
+  }
+
+  /**
+   * Builds per-session {@link AgentRoomHostOptions} for client-started LiveKit agent sessions:
+   * - When `ConversationID` is supplied (ownership already verified), binds conversation context
+   *   and persists finalized bridge turns into that conversation via `CreateBridgeSessionTranscriptSink`.
+   * - When `EnableCallControl` is true (solo 1:1 voice sessions), exposes L0 `EndVoiceCall`,
+   *   `StopScreenShare`, and `StopCamera` tools that dispatch server-originated `mj.callControl`
+   *   data packets to the caller (and stop the agent bridge on `EndVoiceCall`).
+   */
+  private buildClientAgentHostOptions(args: {
+    CreatedSessionID?: string;
+    AgentSessionID: string;
+    AgentID?: string;
+    ConversationID?: string;
+    ConversationMessages?: ChatMessage[];
+    ConversationArtifacts?: ConversationArtifactSummary[];
+    RoomName: string;
+    ClientIdentity: string;
+    User: UserInfo;
+    Provider: IMetadataProvider;
+    SessionRef: { BridgeID?: string };
+    EnableCallControl: boolean;
+  }): AgentRoomHostOptions | undefined {
+    if (!args.ConversationID && !args.EnableCallControl) {
+      return undefined;
+    }
+    const host: AgentRoomHostOptions = {};
+    if (args.ConversationID) {
+      host.ConversationID = args.ConversationID;
+      if (args.ConversationMessages && args.ConversationMessages.length > 0) {
+        host.ConversationMessages = args.ConversationMessages;
+      }
+      if (args.ConversationArtifacts && args.ConversationArtifacts.length > 0) {
+        host.ConversationArtifacts = args.ConversationArtifacts;
+      }
+      host.TranscriptSink = CreateBridgeSessionTranscriptSink({
+        ConversationID: args.ConversationID,
+        AgentSessionID: args.AgentSessionID,
+        AgentID: args.AgentID,
+      });
+    }
+    if (args.EnableCallControl) {
+      host.HostTools = BRIDGED_CALL_CONTROL_TOOLS;
+      host.HostFraming =
+        'When the user explicitly asks to end or hang up the voice call, call EndVoiceCall first and then say a brief goodbye — ' +
+        'the call will disconnect automatically once you finish speaking. ' +
+        'When the user asks to stop screen sharing or turn off their camera, call StopScreenShare or StopCamera.';
+      host.OnModelSession = (modelSession) => {
+        const runtime = GetBridgeRealtimeRuntime(modelSession);
+        if (!runtime) {
+          LogError(`[RealtimeBridge] model session has no bridge runtime; ${LIVEKIT_CALL_CONTROL_TOPIC} tools will not execute.`);
+          return;
+        }
+        const entry = composedLocalToolHandlers.get(modelSession) ?? {};
+        entry.CallControl = {
+          Handles: (toolName: string) => IsValidCallControlAction(toolName),
+          Execute: async (call) => {
+            if (!IsValidCallControlAction(call.ToolName)) {
+              return JSON.stringify({ success: false, error: `Unsupported call-control action '${call.ToolName}'.` });
+            }
+            const action: LiveKitCallControlAction = call.ToolName;
+            const participantService = new LiveKitParticipantService();
+            const sendResult = await participantService.BroadcastCallControlEvent(
+              args.RoomName,
+              { Action: action, Reason: action === 'EndVoiceCall' ? 'Agent ended the call' : undefined },
+              [args.ClientIdentity],
+            );
+            if (!sendResult.Success) {
+              LogError(`[RealtimeBridge] failed to dispatch ${action} on ${LIVEKIT_CALL_CONTROL_TOPIC}: ${sendResult.ErrorMessage ?? 'unknown error'}`);
+            }
+            if (action === 'EndVoiceCall') {
+              const bridgeID = args.SessionRef.BridgeID;
+              if (bridgeID) {
+                const timer = setTimeout(() => {
+                  void LiveKitAgentRoomCoordinator.Instance.StopAgentRoomSession(bridgeID, 'Explicit', args.User, args.Provider);
+                }, BRIDGED_END_CALL_DRAIN_MS);
+                if (typeof timer.unref === 'function') {
+                  timer.unref();
+                }
+              }
+              return JSON.stringify({
+                success: sendResult.Success,
+                action: 'EndVoiceCall',
+                dispatched: sendResult.Success,
+                message: 'Say a brief goodbye; the call will end as soon as you finish speaking.',
+              });
+            }
+            return JSON.stringify({ success: sendResult.Success, action, dispatched: sendResult.Success });
+          },
+        };
+        composedLocalToolHandlers.set(modelSession, entry);
+        installComposedLocalToolHandler(modelSession, runtime);
+      };
+    }
+    return host;
   }
 
   /**
