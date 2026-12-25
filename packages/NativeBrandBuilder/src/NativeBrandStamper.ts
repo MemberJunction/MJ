@@ -20,6 +20,8 @@ import {
 import { GenerateNativeBrandAssets } from './AssetGenerator.js';
 import {
     AssertNoBroadExternallyConnectableMatches,
+    AssertValidExtensionMatchPattern,
+    AssertValidExternallyConnectableMatches,
     FilterLoopbackMatchPatterns,
     IsLoopbackMatchPattern,
     ResolvePublicCwsHostPermissions,
@@ -365,14 +367,21 @@ export function BuildStampedExtensionBrandProfile(
         hostPermissions = resolvedPublicHosts.HostPermissions;
         optionalHostPermissions = resolvedPublicHosts.OptionalHostPermissions;
     } else {
+        const validatedRawHosts = rawHostPerms.map((pattern) =>
+            AssertValidExtensionMatchPattern(pattern, 'hostPermissions')
+        );
         hostPermissions =
-            rawHostPerms.length > 0
-                ? dedupeStrings(rawHostPerms)
+            validatedRawHosts.length > 0
+                ? dedupeStrings(validatedRawHosts)
                 : portalOrigins.length > 0
                   ? portalOrigins
                   : ['<all_urls>'];
         if (ext?.optionalHostPermissions && ext.optionalHostPermissions.length > 0) {
-            optionalHostPermissions = dedupeStrings(ext.optionalHostPermissions);
+            optionalHostPermissions = dedupeStrings(
+                ext.optionalHostPermissions.map((pattern) =>
+                    AssertValidExtensionMatchPattern(pattern, 'optionalHostPermissions')
+                )
+            );
         }
     }
 
@@ -386,13 +395,20 @@ export function BuildStampedExtensionBrandProfile(
     let externallyConnectableMatches = dedupeStrings(rawConnectable);
     if (isPublicCws) {
         AssertNoBroadExternallyConnectableMatches(externallyConnectableMatches);
-        externallyConnectableMatches = FilterLoopbackMatchPatterns(externallyConnectableMatches);
+        externallyConnectableMatches = FilterLoopbackMatchPatterns(
+            externallyConnectableMatches,
+            'externally_connectable.matches'
+        );
         if (externallyConnectableMatches.length === 0) {
             const fallbackServerMatch = toOriginMatchPattern(config.api.defaultServerUrl);
             if (fallbackServerMatch && !IsLoopbackMatchPattern(fallbackServerMatch)) {
                 externallyConnectableMatches = [fallbackServerMatch];
             }
         }
+    } else {
+        AssertValidExternallyConnectableMatches(externallyConnectableMatches, {
+            AllowBroadPatterns: true,
+        });
     }
 
     const brandSlug = (ext?.slug ?? config.slug).slice(0, 40);
@@ -476,17 +492,28 @@ export function BuildStampedExtensionManifest(
         : null;
     const hostPermissions = resolvedPublicHosts
         ? resolvedPublicHosts.HostPermissions
-        : [...profile.HostPermissions];
+        : profile.HostPermissions.map((pattern) =>
+              AssertValidExtensionMatchPattern(pattern, 'host_permissions')
+          );
     const optionalHostPermissions = resolvedPublicHosts
         ? resolvedPublicHosts.OptionalHostPermissions
         : profile.OptionalHostPermissions
-          ? [...profile.OptionalHostPermissions]
+          ? profile.OptionalHostPermissions.map((pattern) =>
+                AssertValidExtensionMatchPattern(pattern, 'optional_host_permissions')
+            )
           : undefined;
     if (isPublicCws) {
         AssertNoBroadExternallyConnectableMatches(profile.ExternallyConnectableMatches);
+    } else {
+        AssertValidExternallyConnectableMatches(profile.ExternallyConnectableMatches, {
+            AllowBroadPatterns: true,
+        });
     }
     const connectableMatches = isPublicCws
-        ? FilterLoopbackMatchPatterns(profile.ExternallyConnectableMatches)
+        ? FilterLoopbackMatchPatterns(
+              profile.ExternallyConnectableMatches,
+              'externally_connectable.matches'
+          )
         : [...profile.ExternallyConnectableMatches];
 
     const contentScripts =

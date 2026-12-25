@@ -16,9 +16,13 @@ import {
 } from '../BrandAppSchema.js';
 import {
     AssertNoBroadExternallyConnectableMatches,
+    AssertValidExternallyConnectableMatches,
     FilterLoopbackMatchPatterns,
     IsBroadHostMatchPattern,
     IsLoopbackMatchPattern,
+    IsSingleLabelWildcardMatchPattern,
+    IsValidExtensionMatchPattern,
+    IsValidExternallyConnectableMatchPattern,
     ParseExtensionMatchPattern,
     ResolvePublicCwsHostPermissions,
 } from '../ExtensionMatchPatterns.js';
@@ -797,5 +801,171 @@ describe('BrandManifest v2 — Matt Jan 1 Brand Builder & Decisions D1-D3', () =
         ]);
         expect(desktopRuntime.capabilities.desktopControlEnabled).toBe(false);
         expect(desktopRuntime.links?.privacyPolicyUrl).toBe('https://morecheese.example/privacy');
+    });
+
+    it('Cycle 3 F-1: strictly validates extension match patterns, rejects unparseable/scheme-less loopback patterns, and rejects single-label wildcards like https://*.com/* in externally_connectable', () => {
+        // 1. Strict parser & validator accept valid MV3 match patterns and reject malformed ones
+        expect(IsValidExtensionMatchPattern('<all_urls>')).toBe(true);
+        expect(IsValidExtensionMatchPattern('https://portal.example.com/*')).toBe(true);
+        expect(IsValidExtensionMatchPattern('https://*.linkedin.com/*')).toBe(true);
+        expect(IsValidExtensionMatchPattern('http://localhost:4200/*')).toBe(true);
+        expect(IsValidExtensionMatchPattern('http://localhost:*/*')).toBe(true);
+        expect(IsValidExtensionMatchPattern('*://[::1]/*')).toBe(true);
+        expect(IsValidExtensionMatchPattern('https://*.com/*')).toBe(true);
+
+        const malformedPatterns = [
+            'portal.example.com',
+            'https://portal.example.com',
+            'localhost:4200/*',
+            'notapattern',
+            'ftp://portal.example.com/*',
+            'https://user:pass@portal.example.com/*',
+            'https://foo.*.example.com/*',
+            'https://portal.example.com:99999/*',
+            'https://portal.example.com/#frag',
+            '',
+        ];
+        for (const bad of malformedPatterns) {
+            expect(IsValidExtensionMatchPattern(bad)).toBe(false);
+            expect(ParseExtensionMatchPattern(bad)).toBeNull();
+        }
+
+        // Single-label wildcards are flagged as broad & invalid for externally_connectable
+        expect(IsSingleLabelWildcardMatchPattern('https://*.com/*')).toBe(true);
+        expect(IsSingleLabelWildcardMatchPattern('*://*.org/*')).toBe(true);
+        expect(IsSingleLabelWildcardMatchPattern('https://*.example.com/*')).toBe(false);
+        expect(IsBroadHostMatchPattern('https://*.com/*')).toBe(true);
+        expect(IsValidExternallyConnectableMatchPattern('https://*.com/*')).toBe(false);
+        expect(IsValidExternallyConnectableMatchPattern('https://*.example.com/*')).toBe(true);
+        expect(IsValidExternallyConnectableMatchPattern('https://portal.example.com/*')).toBe(true);
+
+        // 2. Public-CWS host resolver and connectable filters fail closed on unparseable inputs
+        for (const bad of ['portal.example.com', 'https://portal.example.com', 'localhost:4200/*', 'notapattern']) {
+            expect(() =>
+                ResolvePublicCwsHostPermissions({ HostPermissions: [bad] })
+            ).toThrow(/Invalid host_permissions/i);
+            expect(() =>
+                ResolvePublicCwsHostPermissions({
+                    HostPermissions: ['https://portal.example.com/*'],
+                    OptionalHostPermissions: [bad],
+                })
+            ).toThrow(/Invalid optional_host_permissions/i);
+            expect(() => FilterLoopbackMatchPatterns([bad])).toThrow(/Invalid match pattern/i);
+            expect(() => AssertNoBroadExternallyConnectableMatches([bad])).toThrow(
+                /Invalid externally_connectable\.matches/i
+            );
+        }
+
+        // Single-label wildcard https://*.com/* is rejected in externally_connectable (both flavors)
+        expect(() => AssertNoBroadExternallyConnectableMatches(['https://*.com/*'])).toThrow(
+            /single-label wildcard/i
+        );
+        expect(() =>
+            AssertValidExternallyConnectableMatches(['https://*.com/*'], { AllowBroadPatterns: true })
+        ).toThrow(/single-label wildcard/i);
+
+        // And in public-cws hostPermissions, https://*.com/* is treated as broad (never stays in host_permissions)
+        expect(
+            ResolvePublicCwsHostPermissions({
+                HostPermissions: ['https://*.com/*'],
+                FallbackHostPermissions: ['https://portal.morecheese.example/*'],
+            })
+        ).toEqual({
+            HostPermissions: ['https://portal.morecheese.example/*'],
+            OptionalHostPermissions: ['https://*/*'],
+        });
+
+        // 3. Zod schema rejects malformed patterns across all three arrays & single-label wildcards in externallyConnectableMatches
+        const base = createMoreCheeseTier3Fixture();
+        const identity = base.identity as Record<string, unknown>;
+        const ext = identity.browserExtension as Record<string, unknown>;
+
+        const badHost = ValidateNativeBrandConfigSafe({
+            ...base,
+            identity: {
+                ...identity,
+                browserExtension: { ...ext, hostPermissions: ['localhost:4200/*', 'https://*.com/*'] },
+            },
+        });
+        expect(badHost.Valid).toBe(false);
+        expect(badHost.Errors.join(' ')).toMatch(/hostPermissions/i);
+
+        const badPathlessHost = ValidateNativeBrandConfigSafe({
+            ...base,
+            identity: {
+                ...identity,
+                browserExtension: { ...ext, hostPermissions: ['https://portal.example.com'] },
+            },
+        });
+        expect(badPathlessHost.Valid).toBe(false);
+        expect(badPathlessHost.Errors.join(' ')).toMatch(/hostPermissions/i);
+
+        const badSchemelessHost = ValidateNativeBrandConfigSafe({
+            ...base,
+            identity: {
+                ...identity,
+                browserExtension: { ...ext, hostPermissions: ['portal.example.com'] },
+            },
+        });
+        expect(badSchemelessHost.Valid).toBe(false);
+        expect(badSchemelessHost.Errors.join(' ')).toMatch(/hostPermissions/i);
+
+        const badOptional = ValidateNativeBrandConfigSafe({
+            ...base,
+            identity: {
+                ...identity,
+                browserExtension: { ...ext, optionalHostPermissions: ['notapattern'] },
+            },
+        });
+        expect(badOptional.Valid).toBe(false);
+        expect(badOptional.Errors.join(' ')).toMatch(/optionalHostPermissions/i);
+
+        for (const flavor of ['public-cws', 'enterprise-mdm'] as const) {
+            const badConnectableTld = ValidateNativeBrandConfigSafe({
+                ...base,
+                identity: {
+                    ...identity,
+                    browserExtension: {
+                        ...ext,
+                        distributionFlavor: flavor,
+                        externallyConnectableMatches: ['https://*.com/*'],
+                    },
+                },
+            });
+            expect(badConnectableTld.Valid).toBe(false);
+            expect(badConnectableTld.Errors.join(' ')).toMatch(/externallyConnectableMatches/i);
+
+            const badConnectableLoopback = ValidateNativeBrandConfigSafe({
+                ...base,
+                identity: {
+                    ...identity,
+                    browserExtension: {
+                        ...ext,
+                        distributionFlavor: flavor,
+                        externallyConnectableMatches: ['localhost:4200/*'],
+                    },
+                },
+            });
+            expect(badConnectableLoopback.Valid).toBe(false);
+            expect(badConnectableLoopback.Errors.join(' ')).toMatch(/externallyConnectableMatches/i);
+        }
+
+        // 4. Bypassing Zod directly into BuildStampedExtensionManifest still fails closed
+        const validConfig = ValidateNativeBrandConfig(base);
+        const validProfile = BuildStampedExtensionBrandProfile(validConfig);
+        expect(() =>
+            BuildStampedExtensionManifest({
+                ...validProfile,
+                DistributionFlavor: 'public-cws',
+                HostPermissions: ['localhost:4200/*'],
+            })
+        ).toThrow(/Invalid host_permissions/i);
+        expect(() =>
+            BuildStampedExtensionManifest({
+                ...validProfile,
+                DistributionFlavor: 'public-cws',
+                ExternallyConnectableMatches: ['https://*.com/*'],
+            })
+        ).toThrow(/single-label wildcard/i);
     });
 });

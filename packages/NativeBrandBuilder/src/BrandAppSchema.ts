@@ -11,7 +11,11 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { z } from 'zod';
-import { IsBroadHostMatchPattern } from './ExtensionMatchPatterns.js';
+import {
+    IsBroadHostMatchPattern,
+    IsSingleLabelWildcardMatchPattern,
+    IsValidExtensionMatchPattern,
+} from './ExtensionMatchPatterns.js';
 
 /** Official JSON Schema ID for `brand-app.config.json` v1 documents. */
 export const NATIVE_BRAND_SCHEMA_ID = 'https://memberjunction.org/schemas/native-brand-app.v1.json';
@@ -738,6 +742,19 @@ const NativeBrandLinksSchema = z
     })
     .strict();
 
+const ExtensionMatchPatternSchema = z
+    .string()
+    .trim()
+    .refine(
+        IsValidExtensionMatchPattern,
+        'Must be "<all_urls>" or a valid Chrome MV3 match pattern "(*|http|https)://<host>[:<port>]/<path>" with a required leading "/" path (e.g. "https://portal.example.com/*")'
+    );
+
+const ExternallyConnectableMatchPatternSchema = ExtensionMatchPatternSchema.refine(
+    (pattern) => !IsSingleLabelWildcardMatchPattern(pattern),
+    'Single-label wildcard patterns such as "https://*.com/*" are forbidden in externallyConnectableMatches; specify at least a second-level domain (e.g. "https://*.example.com/*" or "https://portal.example.com/*")'
+);
+
 const NativeBrandBrowserExtensionSchema = z
     .object({
         slug: z
@@ -762,9 +779,9 @@ const NativeBrandBrowserExtensionSchema = z
         assistantDisplayName: z.string().trim().min(1).max(32).optional(),
         distributionFlavor: z.enum(['public-cws', 'enterprise-mdm']).default('public-cws'),
         allowDebuggerCDP: z.boolean().default(false),
-        hostPermissions: z.array(z.string().trim().min(1)).optional(),
-        optionalHostPermissions: z.array(z.string().trim().min(1)).optional(),
-        externallyConnectableMatches: z.array(z.string().trim().min(1)).optional(),
+        hostPermissions: z.array(ExtensionMatchPatternSchema).optional(),
+        optionalHostPermissions: z.array(ExtensionMatchPatternSchema).optional(),
+        externallyConnectableMatches: z.array(ExternallyConnectableMatchPatternSchema).optional(),
         blockedDomains: z.array(z.string()).optional(),
         enabledContextProviders: z.array(z.string().trim().min(1).max(80)).optional(),
         minimumChromeVersion: z

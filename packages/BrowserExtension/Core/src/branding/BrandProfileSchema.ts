@@ -47,7 +47,93 @@ const CHROME_MANIFEST_VERSION_MAX_PARTS = 4; // Chrome MV3 manifest.version perm
 const CHROME_MANIFEST_VERSION_MAX_PART = 65535; // Chrome MV3 manifest.version requires each integer in 0..65535
 const SLUG_PATTERN = /^[a-z0-9-]+$/;
 const CHROME_VERSION_PATTERN = /^\d+(?:\.\d+)*$/;
+const STRICT_MATCH_PATTERN =
+    /^(\*|https?):\/\/(\[[^\]]+\]|[^/:?#\s@]+)(?::(\d+|\*))?(\/[^\s#]*)$/;
+const CONTROL_OR_WHITESPACE_PATTERN = /[\u0000-\u001f\u007f\s]/;
+const DNS_LABEL_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const IPV4_DOTTED_NUMERIC_PATTERN = /^\d+(?:\.\d+)*$/;
+const IPV4_STRICT_PATTERN = /^(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/;
+const IPV6_BRACKETED_PATTERN = /^\[[0-9a-fA-F:]+]$/;
+const PORT_NUMBER_PATTERN = /^[1-9]\d{0,4}$/;
+const MAX_DNS_HOSTNAME_LENGTH = 253; // RFC 1035 maximum FQDN hostname length
+const MAX_TCP_PORT = 65535; // RFC 793 maximum 16-bit TCP port number
 const VALID_BROWSER_TARGETS: ReadonlySet<BrowserTarget> = new Set(['chrome', 'edge', 'firefox', 'safari']);
+
+function isValidMatchPatternDnsHost(host: string): boolean {
+    if (!host || host.length > MAX_DNS_HOSTNAME_LENGTH) {
+        return false;
+    }
+    if (IPV4_DOTTED_NUMERIC_PATTERN.test(host)) {
+        return IPV4_STRICT_PATTERN.test(host);
+    }
+    return host.split('.').every((label) => DNS_LABEL_PATTERN.test(label));
+}
+
+function isValidMatchPatternHost(host: string): boolean {
+    if (!host) {
+        return false;
+    }
+    if (host === '*') {
+        return true;
+    }
+    if (host.startsWith('[')) {
+        return IPV6_BRACKETED_PATTERN.test(host) && host.includes(':');
+    }
+    if (host.startsWith('*.')) {
+        const suffix = host.slice(2);
+        return !suffix.includes('*') && isValidMatchPatternDnsHost(suffix);
+    }
+    return !host.includes('*') && isValidMatchPatternDnsHost(host);
+}
+
+function isValidMatchPatternPort(port: string | undefined): boolean {
+    if (port === undefined || port === '' || port === '*') {
+        return true;
+    }
+    return PORT_NUMBER_PATTERN.test(port) && Number(port) <= MAX_TCP_PORT;
+}
+
+/**
+ * Validates Chrome MV3 web match pattern syntax (`<all_urls>` or
+ * `(*|http|https)://<host>[:<port>]/<path>` with an explicit leading `/` path).
+ */
+export function IsValidChromeMatchPattern(rawPattern: string): boolean {
+    const trimmed = rawPattern.trim();
+    if (!trimmed || CONTROL_OR_WHITESPACE_PATTERN.test(trimmed)) {
+        return false;
+    }
+    if (trimmed === '<all_urls>') {
+        return true;
+    }
+    const match = STRICT_MATCH_PATTERN.exec(trimmed);
+    if (!match) {
+        return false;
+    }
+    const host = match[2].toLowerCase();
+    const pathPart = match[4] ?? '';
+    return isValidMatchPatternHost(host) && isValidMatchPatternPort(match[3]) && pathPart.startsWith('/');
+}
+
+/**
+ * Returns `true` when `rawPattern` uses a single-label wildcard host such as `*.com` or `*.org`,
+ * which Chrome forbids in `externally_connectable.matches`.
+ */
+export function IsSingleLabelWildcardChromeMatchPattern(rawPattern: string): boolean {
+    if (!IsValidChromeMatchPattern(rawPattern)) {
+        return false;
+    }
+    const trimmed = rawPattern.trim();
+    if (trimmed === '<all_urls>') {
+        return false;
+    }
+    const match = STRICT_MATCH_PATTERN.exec(trimmed);
+    const host = match?.[2]?.toLowerCase() ?? '';
+    if (!host.startsWith('*.')) {
+        return false;
+    }
+    const suffix = host.slice(2).replace(/\.+$/, '');
+    return suffix.length > 0 && !suffix.includes('.');
+}
 
 /**
  * Validates Chrome / Chromium Manifest V3 `version` format:
@@ -631,10 +717,38 @@ export function ValidateBrandProfileSchema(input: unknown): ExtensionBrandProfil
     if (hostPermissions.length === 0 && distributionFlavor !== 'public-cws') {
         throw new Error('BrandProfile.HostPermissions must contain at least one pattern.');
     }
+    for (const pattern of hostPermissions) {
+        if (!IsValidChromeMatchPattern(pattern)) {
+            throw new Error(
+                `BrandProfile.HostPermissions contains invalid Chrome MV3 match pattern "${pattern}": must be "<all_urls>" or "(*|http|https)://<host>[:<port>]/<path>" with an explicit path.`
+            );
+        }
+    }
     const optionalHostPermissions = assertOptionalStringArray(input, 'OptionalHostPermissions', false);
+    if (optionalHostPermissions) {
+        for (const pattern of optionalHostPermissions) {
+            if (!IsValidChromeMatchPattern(pattern)) {
+                throw new Error(
+                    `BrandProfile.OptionalHostPermissions contains invalid Chrome MV3 match pattern "${pattern}": must be "<all_urls>" or "(*|http|https)://<host>[:<port>]/<path>" with an explicit path.`
+                );
+            }
+        }
+    }
     const connectable = assertOptionalStringArray(input, 'ExternallyConnectableMatches', true)!;
     if (connectable.length === 0 && distributionFlavor !== 'public-cws') {
         throw new Error('BrandProfile.ExternallyConnectableMatches must contain at least one pattern.');
+    }
+    for (const pattern of connectable) {
+        if (!IsValidChromeMatchPattern(pattern)) {
+            throw new Error(
+                `BrandProfile.ExternallyConnectableMatches contains invalid Chrome MV3 match pattern "${pattern}": must be "<all_urls>" or "(*|http|https)://<host>[:<port>]/<path>" with an explicit path.`
+            );
+        }
+        if (IsSingleLabelWildcardChromeMatchPattern(pattern)) {
+            throw new Error(
+                `BrandProfile.ExternallyConnectableMatches cannot contain single-label wildcard pattern "${pattern}". Specify at least a second-level domain (e.g. "https://*.example.com/*" or "https://portal.example.com/*").`
+            );
+        }
     }
     const blockedRaw = input['BlockedDomains'];
     if (!Array.isArray(blockedRaw) || blockedRaw.some((b) => typeof b !== 'string')) {

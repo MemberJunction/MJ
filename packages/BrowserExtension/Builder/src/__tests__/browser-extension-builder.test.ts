@@ -3448,5 +3448,100 @@ describe('@memberjunction/browser-extension-builder', () => {
                 builder.BuildManifestForBrowser(prodModeBroad, 'chrome', { ProductionStoreMode: true })
             ).toThrow(/externally_connectable\.matches/i);
         });
+
+        it('Cycle 3 F-1: rejects malformed match patterns (portal.example.com, https://portal.example.com, localhost:4200/*, notapattern) and single-label wildcards (https://*.com/*) in externally_connectable', () => {
+            const builder = new ExtensionBrandBuilder();
+            const baseProfile: ExtensionBrandProfile = {
+                BrandSlug: 'cws-match-pattern-check',
+                BrandName: 'CWS Match Pattern Brand',
+                ShortName: 'CWSMatch',
+                Version: '6.3.0',
+                Description: 'Verifies strict MV3 match pattern validation across all three manifest arrays.',
+                AssistantDisplayName: 'Assist',
+                Tagline: 'Strict Match Pattern Check',
+                PrivacyPolicyURL: 'https://example.com/privacy',
+                SupportURL: 'https://example.com/support',
+                DistributionFlavor: 'public-cws',
+                DefaultControlBackend: 'content-script',
+                IncludeDebuggerPermission: false,
+                HostPermissions: ['https://portal.example.com/*'],
+                OptionalHostPermissions: ['https://*.linkedin.com/*'],
+                ExternallyConnectableMatches: ['https://portal.example.com/*'],
+                BlockedDomains: [],
+                ThemeSeeds: { primary: '#0076B6' },
+                Icons: {
+                    Icon16: 'icons/icon-16.png',
+                    Icon32: 'icons/icon-32.png',
+                    Icon48: 'icons/icon-48.png',
+                    Icon128: 'icons/icon-128.png',
+                },
+            };
+
+            const malformedCases = [
+                'portal.example.com',
+                'https://portal.example.com',
+                'localhost:4200/*',
+                'notapattern',
+            ];
+            for (const badPattern of malformedCases) {
+                expect(() =>
+                    ValidateExtensionBrandProfile({ ...baseProfile, HostPermissions: [badPattern] })
+                ).toThrow();
+                expect(() =>
+                    ValidateExtensionBrandProfile({ ...baseProfile, OptionalHostPermissions: [badPattern] })
+                ).toThrow();
+                expect(() =>
+                    ValidateExtensionBrandProfile({
+                        ...baseProfile,
+                        ExternallyConnectableMatches: [badPattern],
+                    })
+                ).toThrow();
+                expect(() =>
+                    builder.BuildManifestForBrowser(
+                        { ...baseProfile, HostPermissions: [badPattern] },
+                        'chrome'
+                    )
+                ).toThrow();
+                expect(() =>
+                    builder.BuildManifestForBrowser(
+                        { ...baseProfile, ExternallyConnectableMatches: [badPattern] },
+                        'chrome'
+                    )
+                ).toThrow();
+            }
+
+            // Single-label wildcard https://*.com/* is rejected in ExternallyConnectableMatches
+            expect(() =>
+                ValidateExtensionBrandProfile({
+                    ...baseProfile,
+                    ExternallyConnectableMatches: ['https://*.com/*'],
+                })
+            ).toThrow(/single-label wildcard/i);
+            expect(() =>
+                builder.BuildManifestForBrowser(
+                    {
+                        ...baseProfile,
+                        DistributionFlavor: 'enterprise-mdm',
+                        ExternallyConnectableMatches: ['https://*.com/*'],
+                    },
+                    'chrome'
+                )
+            ).toThrow(/single-label wildcard/i);
+
+            // In public-cws HostPermissions, https://*.com/* is treated as broad and moved out of host_permissions + content_scripts
+            const tldHostManifest = builder.BuildManifestForBrowser(
+                {
+                    ...baseProfile,
+                    HostPermissions: ['https://portal.example.com/*', 'https://*.com/*'],
+                },
+                'chrome'
+            );
+            expect(tldHostManifest.host_permissions).toEqual(['https://portal.example.com/*']);
+            expect(tldHostManifest.content_scripts[0]?.matches).toEqual(['https://portal.example.com/*']);
+            expect(tldHostManifest.optional_host_permissions).toEqual([
+                'https://*.linkedin.com/*',
+                'https://*/*',
+            ]);
+        });
     });
 });

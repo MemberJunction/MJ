@@ -237,15 +237,30 @@
             },
             "hostPermissions": {
               "type": "array",
-              "items": { "type": "string", "minLength": 1 }
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?:<all_urls>|(?:\\*|https?)://(?:\\*|\\*\\.[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*|\\[[0-9a-fA-F:]+\\]|[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)(?::(?:\\*|[1-9][0-9]{0,4}))?/[^\\s#]*)$"
+              },
+              "description": "Chrome MV3 web match patterns (<all_urls> or (*|http|https)://host[:port]/path with explicit path)."
             },
             "optionalHostPermissions": {
               "type": "array",
-              "items": { "type": "string", "minLength": 1 }
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?:<all_urls>|(?:\\*|https?)://(?:\\*|\\*\\.[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*|\\[[0-9a-fA-F:]+\\]|[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)(?::(?:\\*|[1-9][0-9]{0,4}))?/[^\\s#]*)$"
+              },
+              "description": "Optional Chrome MV3 web match patterns (<all_urls> or (*|http|https)://host[:port]/path with explicit path)."
             },
             "externallyConnectableMatches": {
               "type": "array",
-              "items": { "type": "string", "minLength": 1 }
+              "items": {
+                "type": "string",
+                "minLength": 1,
+                "pattern": "^(?:<all_urls>|(?:\\*|https?)://(?:\\*|\\*\\.[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+|\\[[0-9a-fA-F:]+\\]|[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*)(?::(?:\\*|[1-9][0-9]{0,4}))?/[^\\s#]*)$"
+              },
+              "description": "Chrome MV3 externally_connectable match patterns (explicit path required; single-label wildcards such as https://*.com/* are rejected)."
             },
             "blockedDomains": {
               "type": "array",

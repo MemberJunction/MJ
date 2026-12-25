@@ -9,6 +9,10 @@ import {
     ValidateExtensionRelativeAssetPath,
     type ExtensionBrandProfile,
 } from '@memberjunction/browser-extension-core';
+import {
+    IsSingleLabelWildcardMatchPattern,
+    IsValidExtensionMatchPattern,
+} from '@memberjunction/native-brand-builder';
 
 const HexColorRegex = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
 const HttpUrlSchema = z
@@ -84,6 +88,19 @@ function createSourceIconAssetPathSchema(fieldName: string): z.ZodEffects<z.ZodS
         }
     });
 }
+
+const ExtensionMatchPatternSchema = z
+    .string()
+    .trim()
+    .refine(
+        IsValidExtensionMatchPattern,
+        'Must be "<all_urls>" or a valid Chrome MV3 match pattern "(*|http|https)://<host>[:<port>]/<path>" with an explicit leading "/" path'
+    );
+
+const ExternallyConnectableMatchPatternSchema = ExtensionMatchPatternSchema.refine(
+    (pattern) => !IsSingleLabelWildcardMatchPattern(pattern),
+    'Single-label wildcard patterns such as "https://*.com/*" are forbidden in ExternallyConnectableMatches; specify at least a second-level domain (e.g. "https://*.example.com/*" or "https://portal.example.com/*")'
+);
 
 /**
  * Zod schema validating an OAuth 2.0 / OIDC PKCE provider entry on {@link ExtensionBrandProfileSchema}.
@@ -182,9 +199,9 @@ export const ExtensionBrandProfileSchema = z.object({
     DefaultControlBackend: z.enum(['content-script', 'debugger-cdp', 'auto']),
     IncludeDebuggerPermission: z.boolean(),
     IncludeOffscreenPermission: z.boolean().optional(),
-    HostPermissions: z.array(z.string().trim().min(1)),
-    OptionalHostPermissions: z.array(z.string().trim().min(1)).optional(),
-    ExternallyConnectableMatches: z.array(z.string().trim().min(1)),
+    HostPermissions: z.array(ExtensionMatchPatternSchema),
+    OptionalHostPermissions: z.array(ExtensionMatchPatternSchema).optional(),
+    ExternallyConnectableMatches: z.array(ExternallyConnectableMatchPatternSchema),
     BlockedDomains: z.array(z.string()),
     SourceIconSvgPath: createSourceIconAssetPathSchema('BrandProfile.SourceIconSvgPath').optional(),
     /** Declarative metadata reserved for future context-provider selection; not yet enforced at runtime. */
