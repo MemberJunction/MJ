@@ -7,11 +7,11 @@
  */
 
 import type { Page } from 'playwright';
-import { RegisterClass } from '@memberjunction/global';
 import { ExtractInteractiveElements } from '../browser/element-extraction.js';
 import type { InteractiveElement } from '../types/browser.js';
 import {
     BaseUITreeProvider,
+    RegisterUITreeProvider,
     type UISafetyContext,
     type UITreeCaptureOptions,
     type UITreeProviderCapabilities,
@@ -31,11 +31,34 @@ const DEFAULT_VIEWPORT_HEIGHT_PX = 720; // Standard desktop browser viewport hei
 const MAX_DIALOG_EXTRACT_CHARS = 600; // Bounds extracted dialog copy while keeping heading + body intact
 
 /**
+ * Browser-side function passed to `page.evaluate` / `adapter.EvaluateInPage` to
+ * extract visible heading and body text from open dialogs/modals.
+ */
+export function ExtractVisibleDialogTextInPage(maxChars: number): string {
+    const nodes = Array.from(
+        document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open], .modal.show, .mj-dialog')
+    );
+    const visibleTexts: string[] = [];
+    for (const node of nodes) {
+        const style = window.getComputedStyle(node);
+        const rect = node.getBoundingClientRect();
+        if (style.display === 'none' || style.visibility === 'hidden' || rect.width <= 0 || rect.height <= 0) {
+            continue;
+        }
+        const inner = (node as HTMLElement).innerText?.replace(/\s+/g, ' ').trim();
+        if (inner) {
+            visibleTexts.push(inner);
+        }
+    }
+    const joined = visibleTexts.join(' | ');
+    return joined.length > maxChars ? joined.slice(0, maxChars) : joined;
+}
+
+/**
  * Cross-platform browser DOM tree provider registered under `'PlaywrightDOM'`.
  * Ready to sit alongside future `'WindowsUIA'`, `'LinuxATSPI'`, and `'MacOSAX'`
- * providers registered on {@link BaseUITreeProvider}.
+ * providers registered via {@link RegisterUITreeProvider}.
  */
-@RegisterClass(BaseUITreeProvider, 'PlaywrightDOM')
 export class PlaywrightDomTreeProvider extends BaseUITreeProvider {
     private page: Page | null;
 
@@ -117,28 +140,12 @@ export class PlaywrightDomTreeProvider extends BaseUITreeProvider {
             return undefined;
         }
         try {
-            const text = await this.page.evaluate((maxChars: number): string => {
-                const nodes = Array.from(
-                    document.querySelectorAll('[role="dialog"], [role="alertdialog"], dialog[open]')
-                );
-                const visibleTexts: string[] = [];
-                for (const node of nodes) {
-                    const style = window.getComputedStyle(node);
-                    const rect = node.getBoundingClientRect();
-                    if (style.display === 'none' || style.visibility === 'hidden' || rect.width <= 0 || rect.height <= 0) {
-                        continue;
-                    }
-                    const inner = (node as HTMLElement).innerText?.replace(/\s+/g, ' ').trim();
-                    if (inner) {
-                        visibleTexts.push(inner);
-                    }
-                }
-                const joined = visibleTexts.join(' | ');
-                return joined.length > maxChars ? joined.slice(0, maxChars) : joined;
-            }, MAX_DIALOG_EXTRACT_CHARS);
+            const text = await this.page.evaluate(ExtractVisibleDialogTextInPage, MAX_DIALOG_EXTRACT_CHARS);
             return text ? text : undefined;
         } catch {
             return undefined;
         }
     }
 }
+
+RegisterUITreeProvider('PlaywrightDOM', (page?: unknown) => new PlaywrightDomTreeProvider((page as Page | null | undefined) ?? null));

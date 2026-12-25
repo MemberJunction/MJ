@@ -11,7 +11,7 @@
  * @module @memberjunction/browser-extension-core
  */
 
-import { EvaluateVetoOnlySafety, type VetoOnlySafetyOptions } from '@memberjunction/computer-use';
+import { EvaluateVetoOnlySafety, type VetoOnlySafetyOptions } from '@memberjunction/computer-use/safety';
 import type {
     PreActSupervisorContext,
     PreActSupervisorDecision,

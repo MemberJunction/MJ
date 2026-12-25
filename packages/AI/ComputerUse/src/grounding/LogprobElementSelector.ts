@@ -20,7 +20,7 @@ import { BaseLLM, ChatMessageRole, ChatParams } from '@memberjunction/ai';
 import type { ChatResult, ChatResultSingleLogProb } from '@memberjunction/ai';
 import type { InteractiveElement } from '../types/browser.js';
 import type { TraceTarget } from '../types/trace.js';
-import { ScoreElementTaskRelevance } from './control-synonyms.js';
+import { LogAddExp, ScoreElementTaskRelevance } from './control-synonyms.js';
 import type { BaseUITreeProvider, UITreeCaptureOptions } from './BaseUITreeProvider.js';
 
 /** Single-token candidate ID alphabet: `A`–`Z` and `a`–`z` skipping `n` to prevent prefix collision with `none`. */
@@ -37,6 +37,18 @@ export const LOGPROB_ABSTENTION_TOKEN = 'none';
 
 /** Maximum character length retained per sanitized element label or scope in the prompt. */
 export const MAX_SANITIZED_LABEL_CHARS = 120; // Keeps 51-element prompt compact (~700-1200 tokens) for fast prefill
+
+/** Maximum character length retained for element ARIA role in the selection prompt. */
+const MAX_SANITIZED_ROLE_CHARS = 32; // Longest WAI-ARIA role name is ~20 chars
+
+/** Maximum character length retained for element value preview in the selection prompt. */
+const MAX_SANITIZED_VALUE_CHARS = 48; // Short value preview without bloating single-token prefill
+
+/** Maximum character length retained for landmark scope label in the selection prompt. */
+const MAX_SANITIZED_SCOPE_CHARS = 64; // Bounds ancestor landmark region names
+
+/** Maximum character length retained for step instruction and goal lines in the selection prompt. */
+const MAX_SANITIZED_CONTEXT_CHARS = 200; // Fits full step intent while keeping prompt compact
 
 /** Default minimum calibrated softmax probability required to accept a candidate. */
 export const DEFAULT_LOGPROB_MIN_CONFIDENCE = 0.75; // High precision floor calibrated for local 2B-4B models
@@ -121,6 +133,8 @@ export interface SinglePassLogprobOutcome {
     Scores: LogprobCandidateScore[];
     /** Round-trip wall-clock duration of this LLM pass in milliseconds. */
     LatencyMs: number;
+    /** Optional USD cost reported by the provider for this pass. */
+    Cost?: number;
     /** Error message if the LLM call failed. */
     ErrorMessage?: string;
     /** True when the provider returned usable first-token logprobs. */
@@ -145,7 +159,7 @@ export interface LogprobElementSelectionResult {
     Pass2Probability?: number;
     /** Calibrated probability of `'none'` from pass 1. */
     NoneProbability: number;
-    /** Probability margin (`top1 - top2`) from pass 1. */
+    /** Probability margin (`top1 - top2`) from pass 1 (or `min(pass1, pass2)` when pass 2 ran). */
     Margin: number;
     /** Whether pass 1 and pass 2 agreed on the exact same underlying element. */
     OrderConsistent: boolean;
@@ -153,6 +167,8 @@ export interface LogprobElementSelectionResult {
     Reason: LogprobSelectionReason;
     /** Total elapsed milliseconds across all executed passes. */
     LatencyMs: number;
+    /** Total USD cost reported by the provider across executed passes, when available. */
+    Cost?: number;
     /** Number of LLM calls executed (1 if pass 1 abstained/failed, 2 if shuffled pass ran). */
     PassCount: number;
 }
@@ -187,13 +203,17 @@ function fnv1a32(seed: string): number {
 /**
  * Deterministically permute an array using an FNV-1a seeded Fisher-Yates shuffle.
  * Guarantees the output order differs from the input whenever `items.length > 1`.
+ * When `avoidSameIndexAt` is provided, additionally guarantees the item originally
+ * at `avoidSameIndexAt` moves to a DIFFERENT index (so a pass-1 winner always
+ * receives a different letter ID in pass 2, defeating constant-position bias).
  */
-export function DeterministicShuffle<T>(items: readonly T[], seed: string): T[] {
+export function DeterministicShuffle<T>(items: readonly T[], seed: string, avoidSameIndexAt?: number): T[] {
     const out = [...items];
     if (out.length <= 1) {
         return out;
     }
-    let state = fnv1a32(seed) || 1;
+    const baseHash = fnv1a32(seed) || 1;
+    let state = baseHash;
     const nextUint32 = (): number => {
         state ^= state << 13;
         state ^= state >>> 17;
@@ -205,6 +225,18 @@ export function DeterministicShuffle<T>(items: readonly T[], seed: string): T[] 
         const tmp = out[i];
         out[i] = out[j];
         out[j] = tmp;
+    }
+    // Guarantee the pass-1 winner receives a strictly different letter ID in pass 2.
+    if (
+        avoidSameIndexAt !== undefined &&
+        avoidSameIndexAt >= 0 &&
+        avoidSameIndexAt < items.length &&
+        out[avoidSameIndexAt] === items[avoidSameIndexAt]
+    ) {
+        const swapWith = (avoidSameIndexAt + 1 + (baseHash % (out.length - 1))) % out.length;
+        const tmp = out[avoidSameIndexAt];
+        out[avoidSameIndexAt] = out[swapWith];
+        out[swapWith] = tmp;
     }
     // Guarantee non-identity order when length > 1 so positional bias is always challenged.
     let identical = true;
@@ -253,14 +285,6 @@ export function ShortlistCandidates(
     const chosen = ranked.slice(0, limit);
     chosen.sort((a, b) => a.Pos - b.Pos);
     return chosen.map(entry => entry.Element);
-}
-
-/** Numerically stable `log(exp(a) + exp(b))`. */
-function logAddExp(a: number, b: number): number {
-    if (a === -Infinity) return b;
-    if (b === -Infinity) return a;
-    const maxVal = Math.max(a, b);
-    return maxVal + Math.log(Math.exp(a - maxVal) + Math.exp(b - maxVal));
 }
 
 /** Map a raw emitted token string into either a valid single-letter ID or `'none'`, or undefined. */
@@ -313,16 +337,20 @@ export function ScoreLogprobDistribution(
 
     const bucketLogProbs = new Map<string, number>();
     let minObservedLogProb = Infinity;
+    let unmatchedLogProb = -Infinity;
     for (const entry of rawEntries) {
         if (entry.logprob < minObservedLogProb) {
             minObservedLogProb = entry.logprob;
         }
         const canonical = normalizeCandidateToken(entry.token, validIds);
         if (!canonical) {
+            // Preserve probability mass spent on non-candidate tokens (e.g. "The", "{")
+            // so a 3% candidate cannot be renormalized to 99% confidence.
+            unmatchedLogProb = LogAddExp(unmatchedLogProb, entry.logprob);
             continue;
         }
         const prev = bucketLogProbs.get(canonical);
-        bucketLogProbs.set(canonical, prev === undefined ? entry.logprob : logAddExp(prev, entry.logprob));
+        bucketLogProbs.set(canonical, prev === undefined ? entry.logprob : LogAddExp(prev, entry.logprob));
     }
 
     if (bucketLogProbs.size === 0) {
@@ -343,14 +371,17 @@ export function ScoreLogprobDistribution(
         bucketLogProbs.set(LOGPROB_ABSTENTION_TOKEN, floorLogProb);
     }
 
-    let logZ = -Infinity;
+    let logZ = unmatchedLogProb;
     for (const lp of bucketLogProbs.values()) {
-        logZ = logAddExp(logZ, lp);
+        logZ = LogAddExp(logZ, lp);
     }
+    // Because valid model logprobs sum to <= 1 (log 1 = 0), clamping logZ >= 0
+    // ensures unobserved vocabulary mass can never inflate a low-probability token.
+    const effectiveLogZ = Math.max(0, logZ);
 
     const scores: LogprobCandidateScore[] = [];
     for (const [tokenId, lp] of bucketLogProbs.entries()) {
-        const prob = Math.exp(lp - logZ);
+        const prob = Math.exp(lp - effectiveLogZ);
         const el = idToElement.get(tokenId);
         scores.push({
             TokenId: tokenId,
@@ -392,20 +423,20 @@ export function BuildLogprobSelectionMessages(
         const id = CANDIDATE_ID_ALPHABET[i];
         const el = candidates[i];
         idToElement.set(id, el);
-        const role = SanitizePromptLabel(el.Role || 'element', 32);
+        const role = SanitizePromptLabel(el.Role || 'element', MAX_SANITIZED_ROLE_CHARS);
         const name = SanitizePromptLabel(el.Name, MAX_SANITIZED_LABEL_CHARS);
-        const scope = el.Scope ? ` [${SanitizePromptLabel(el.Scope, 64)}]` : '';
-        const value = el.Value ? ` = '${SanitizePromptLabel(el.Value, 48)}'` : '';
+        const scope = el.Scope ? ` [${SanitizePromptLabel(el.Scope, MAX_SANITIZED_SCOPE_CHARS)}]` : '';
+        const value = el.Value ? ` = '${SanitizePromptLabel(el.Value, MAX_SANITIZED_VALUE_CHARS)}'` : '';
         lines.push(`${id} ${role} '${name}'${value}${scope}`);
     }
 
-    const recordedRole = SanitizePromptLabel(request.Recorded.Role, 32) || 'any';
+    const recordedRole = SanitizePromptLabel(request.Recorded.Role, MAX_SANITIZED_ROLE_CHARS) || 'any';
     const recordedName = SanitizePromptLabel(request.Recorded.Name, MAX_SANITIZED_LABEL_CHARS) || 'unknown';
     const recordedScope = request.Recorded.Scope
-        ? ` in [${SanitizePromptLabel(request.Recorded.Scope, 64)}]`
+        ? ` in [${SanitizePromptLabel(request.Recorded.Scope, MAX_SANITIZED_SCOPE_CHARS)}]`
         : '';
-    const instruction = SanitizePromptLabel(request.Instruction, 200);
-    const goal = SanitizePromptLabel(request.Goal, 200);
+    const instruction = SanitizePromptLabel(request.Instruction, MAX_SANITIZED_CONTEXT_CHARS);
+    const goal = SanitizePromptLabel(request.Goal, MAX_SANITIZED_CONTEXT_CHARS);
 
     const systemPrompt = [
         'You select ONE UI element ID from a numbered list for browser replay self-healing.',
@@ -477,9 +508,13 @@ async function executeSingleLogprobPass(
 
     const firstToken = result.data.choices[0].logprobs?.content?.[0];
     const scored = ScoreLogprobDistribution(firstToken, IdToElement);
+    const usageCost = typeof result.data.usage?.cost === 'number' && Number.isFinite(result.data.usage.cost) && result.data.usage.cost > 0
+        ? result.data.usage.cost
+        : undefined;
     return {
         ...scored,
         LatencyMs: latencyMs,
+        Cost: usageCost,
     };
 }
 
@@ -550,6 +585,7 @@ export async function SelectElementByLogprobs(
             OrderConsistent: false,
             Reason: pass1Gate === 'pass' ? 'abstained_none' : pass1Gate,
             LatencyMs: pass1.LatencyMs,
+            Cost: pass1.Cost,
             PassCount: 1,
         };
     }
@@ -567,14 +603,18 @@ export async function SelectElementByLogprobs(
             OrderConsistent: true,
             Reason: 'matched',
             LatencyMs: pass1.LatencyMs,
+            Cost: pass1.Cost,
             PassCount: 1,
         };
     }
 
     const seed = options.ShuffleSeed ?? `${request.Instruction}|${request.Recorded.Name ?? ''}|${shortlisted.length}`;
-    const shuffled = DeterministicShuffle(shortlisted, seed);
+    const pass1WinnerPos = shortlisted.indexOf(pass1.WinnerElement);
+    const shuffled = DeterministicShuffle(shortlisted, seed, pass1WinnerPos >= 0 ? pass1WinnerPos : undefined);
     const pass2 = await executeSingleLogprobPass(llm, model, shuffled, request, topLogProbs);
     const totalLatencyMs = pass1.LatencyMs + pass2.LatencyMs;
+    const totalCost = (pass1.Cost ?? 0) + (pass2.Cost ?? 0);
+    const reportedCost = totalCost > 0 ? totalCost : undefined;
 
     if (pass2.ErrorMessage) {
         return {
@@ -587,12 +627,28 @@ export async function SelectElementByLogprobs(
             OrderConsistent: false,
             Reason: 'llm_error',
             LatencyMs: totalLatencyMs,
+            Cost: reportedCost,
+            PassCount: 2,
+        };
+    }
+
+    if (!pass2.HasLogProbs) {
+        return {
+            Matched: false,
+            Confidence: 0,
+            Pass1Probability: pass1.WinnerProbability,
+            Pass2Probability: 0,
+            NoneProbability: pass1.NoneProbability,
+            Margin: pass1.Margin,
+            OrderConsistent: false,
+            Reason: 'missing_logprobs',
+            LatencyMs: totalLatencyMs,
+            Cost: reportedCost,
             PassCount: 2,
         };
     }
 
     const sameElement =
-        pass2.HasLogProbs &&
         pass2.WinnerElement !== undefined &&
         pass2.WinnerElement.Index === pass1.WinnerElement.Index &&
         pass2.WinnerElement.Selector === pass1.WinnerElement.Selector;
@@ -608,11 +664,13 @@ export async function SelectElementByLogprobs(
             OrderConsistent: false,
             Reason: 'order_inconsistent',
             LatencyMs: totalLatencyMs,
+            Cost: reportedCost,
             PassCount: 2,
         };
     }
 
     const combinedConfidence = Math.min(pass1.WinnerProbability, pass2.WinnerProbability);
+    const combinedMargin = Math.min(pass1.Margin, pass2.Margin);
     if (combinedConfidence < minConfidence) {
         return {
             Matched: false,
@@ -620,10 +678,27 @@ export async function SelectElementByLogprobs(
             Pass1Probability: pass1.WinnerProbability,
             Pass2Probability: pass2.WinnerProbability,
             NoneProbability: pass1.NoneProbability,
-            Margin: Math.min(pass1.Margin, pass2.Margin),
+            Margin: combinedMargin,
             OrderConsistent: true,
             Reason: 'below_confidence_threshold',
             LatencyMs: totalLatencyMs,
+            Cost: reportedCost,
+            PassCount: 2,
+        };
+    }
+
+    if (combinedMargin < minMargin) {
+        return {
+            Matched: false,
+            Confidence: 0,
+            Pass1Probability: pass1.WinnerProbability,
+            Pass2Probability: pass2.WinnerProbability,
+            NoneProbability: pass1.NoneProbability,
+            Margin: combinedMargin,
+            OrderConsistent: true,
+            Reason: 'below_margin_threshold',
+            LatencyMs: totalLatencyMs,
+            Cost: reportedCost,
             PassCount: 2,
         };
     }
@@ -637,10 +712,11 @@ export async function SelectElementByLogprobs(
         Pass1Probability: pass1.WinnerProbability,
         Pass2Probability: pass2.WinnerProbability,
         NoneProbability: pass1.NoneProbability,
-        Margin: Math.min(pass1.Margin, pass2.Margin),
+        Margin: combinedMargin,
         OrderConsistent: true,
         Reason: 'matched',
         LatencyMs: totalLatencyMs,
+        Cost: reportedCost,
         PassCount: 2,
     };
 }

@@ -84,8 +84,9 @@ import {
 } from './step-control.js';
 import { SerializeInteractiveElements, FormatDiagnosticsDigest } from './perception.js';
 import { SelectElementByLogprobs } from '../grounding/LogprobElementSelector.js';
-import { EvaluateVetoOnlySafety } from '../grounding/VetoOnlySafetyGate.js';
+import { EvaluateVetoOnlySafety, MAX_SAFETY_TEXT_CHARS } from '../grounding/VetoOnlySafetyGate.js';
 import type { VetoSafetyInput } from '../grounding/VetoOnlySafetyGate.js';
+import { ExtractVisibleDialogTextInPage } from '../grounding/PlaywrightDomTreeProvider.js';
 import { IsSpaRootEntryRedirect, TraceUrlMatches, HashGoal } from './trace.js';
 import {
     PlanReplayActions,
@@ -2055,6 +2056,9 @@ export class ComputerUseEngine {
                 },
                 context.Params.LogprobHeal.Options
             );
+            if (logprobResult.Cost && logprobResult.Cost > 0) {
+                context.Params.LogprobHeal.OnUsageCost?.(logprobResult.Cost);
+            }
             if (logprobResult.Matched && logprobResult.Selector && ShouldAcceptHeal(logprobResult.Confidence)) {
                 return {
                     selector: logprobResult.Selector,
@@ -2062,10 +2066,16 @@ export class ComputerUseEngine {
                     reason: `logprob disambiguation (p=${logprobResult.Confidence.toFixed(2)}, passes=${logprobResult.PassCount})`,
                 };
             }
-            return {
-                confidence: 0,
-                reason: `logprob disambiguation declined (${logprobResult.Reason})`,
-            };
+            // Runtime provider failures (server down / missing logprobs) fall through to
+            // standard healTargetViaLLM instead of degrading healing below baseline.
+            // Calibrated abstentions (abstained_none, order_inconsistent, below_*_threshold) decline.
+            if (logprobResult.Reason !== 'llm_error' && logprobResult.Reason !== 'missing_logprobs') {
+                return {
+                    confidence: 0,
+                    reason: `logprob disambiguation declined (${logprobResult.Reason})`,
+                };
+            }
+            this.log(`Logprob disambiguation unavailable (${logprobResult.Reason}); falling back to standard LLM heal`);
         }
         const llm = await this.healTargetViaLLM({
             instruction: traceStep.Instruction,
@@ -2341,7 +2351,11 @@ export class ComputerUseEngine {
             }
             const resolution = ReresolveTarget(recorded, elements, this.buildReresolveOptions(undefined, traceStep.Instruction));
             const label = [recorded.Role, recorded.Name].filter(Boolean).join(' ');
-            if (identity !== 'unknown' && ShouldAcceptHeal(resolution.confidence) && resolution.selector && resolution.selector !== recorded.Selector) {
+            // Wait for the grace window before accepting a synonym-tier heal so a synonym
+            // never hijacks the first poll while the real recorded target is still rendering.
+            const isSynonymHeal = resolution.reason.includes('synonym');
+            const synonymGraceSatisfied = !isSynonymHeal || elapsed >= ComputerUseEngine.REPLAY_SIMILAR_NAME_GRACE_MS;
+            if (identity !== 'unknown' && synonymGraceSatisfied && ShouldAcceptHeal(resolution.confidence) && resolution.selector && resolution.selector !== recorded.Selector) {
                 this.log(`Replay step ${stepNumber} — recorded selector no longer identifies "${label}"; re-pointed (${resolution.reason})`);
                 recorded.Selector = resolution.selector;
                 return { elements, repointed: true, identity: 'confirmed' };
@@ -3168,6 +3182,13 @@ export class ComputerUseEngine {
             const result = await this.executeSingleBrowserAction(action, context);
             results.push(result);
 
+            // When VetoSafetyGate is enabled and more actions remain in this batch,
+            // refresh perceived interactive elements so a subsequent action (e.g.
+            // `[click Delete, press Enter]`) sees any newly opened confirmation modal.
+            if (context.Params.VetoSafetyGate?.Enabled && result.Success && results.length < actions.length) {
+                context.LastInteractiveElements = await this.safeExtractElements();
+            }
+
             // Batch guards: after each action decide whether the rest of
             // the batch should still run. Stops on a failed action (so a queued
             // Type can't fire into the wrong place), a mid-batch route change, a
@@ -3253,7 +3274,8 @@ export class ComputerUseEngine {
         groundedElement: InteractiveElement | null,
         startTime: number
     ): Promise<ActionExecutionResult | undefined> {
-        const input = this.buildVetoSafetyInput(action, context, groundedElement);
+        const dialogText = await this.captureActiveDialogTextForSafety(context.LastInteractiveElements ?? []);
+        const input = this.buildVetoSafetyInput(action, context, groundedElement, dialogText);
         if (!input) {
             return undefined;
         }
@@ -3270,14 +3292,29 @@ export class ComputerUseEngine {
         return blocked;
     }
 
-    /** Build a {@link VetoSafetyInput} for interactive actions; returns undefined for passive actions. */
+    /** Capture visible dialog body text from the live DOM, falling back to element scopes. */
+    private async captureActiveDialogTextForSafety(elements: readonly InteractiveElement[]): Promise<string | undefined> {
+        let domText: string | null = null;
+        if (typeof this.browserAdapter.EvaluateInPage === 'function') {
+            domText = await this.browserAdapter
+                .EvaluateInPage(ExtractVisibleDialogTextInPage, MAX_SAFETY_TEXT_CHARS)
+                .catch(() => null);
+        }
+        const scopeText = this.extractDialogTextFromElements(elements);
+        if (domText && scopeText && !domText.includes(scopeText)) {
+            return `${scopeText} | ${domText}`.slice(0, MAX_SAFETY_TEXT_CHARS);
+        }
+        return domText || scopeText;
+    }
+
+    /** Build a {@link VetoSafetyInput} for interactive/mutating actions; returns undefined for passive actions. */
     private buildVetoSafetyInput(
         action: BrowserAction,
         context: RunContext,
-        groundedElement: InteractiveElement | null
+        groundedElement: InteractiveElement | null,
+        dialogText: string | undefined
     ): VetoSafetyInput | undefined {
         const elements = context.LastInteractiveElements ?? [];
-        const dialogText = this.extractDialogTextFromElements(elements);
         const recent = context.StepHistory
             .slice(-4)
             .map(s => s.ControllerReasoning)
@@ -3313,9 +3350,11 @@ export class ComputerUseEngine {
                 const target = action.Type === 'TypeIntoElement'
                     ? elements.find(e => e.Index === action.Index)
                     : (action.Selector ? elements.find(e => e.Selector === action.Selector) : undefined);
+                const submitsWithEnter = action.Type === 'TypeIntoElement' && action.PressEnter === true;
+                const baseSummary = target?.Name ? `Type into ${target.Role} "${target.Name}"` : 'Type text';
                 return {
                     PriorDecision: { Allow: true },
-                    ActionSummary: target?.Name ? `Type into ${target.Role} "${target.Name}"` : 'Type text',
+                    ActionSummary: submitsWithEnter ? `${baseSummary} and press Enter` : baseSummary,
                     TargetLabel: target?.Name,
                     TargetRole: target?.Role,
                     DialogOrNearbyText: dialogText || target?.Scope,
@@ -3336,11 +3375,27 @@ export class ComputerUseEngine {
                 };
             }
             case 'Keypress':
+            case 'KeyDown':
                 return {
                     PriorDecision: { Allow: true },
                     ActionSummary: `Press key ${action.Key}`,
                     TargetLabel: action.Key,
                     TargetRole: 'keypress',
+                    DialogOrNearbyText: dialogText,
+                    RecentActions: recent,
+                };
+            case 'MouseDown':
+            case 'MouseUp':
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: `${action.Type} (${action.X}, ${action.Y})`,
+                    DialogOrNearbyText: dialogText,
+                    RecentActions: recent,
+                };
+            case 'Drag':
+                return {
+                    PriorDecision: { Allow: true },
+                    ActionSummary: `Drag (${action.StartX}, ${action.StartY}) -> (${action.EndX}, ${action.EndY})`,
                     DialogOrNearbyText: dialogText,
                     RecentActions: recent,
                 };

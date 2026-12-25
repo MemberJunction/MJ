@@ -9,7 +9,7 @@ import type { JudgeCriterionInput, OracleResult } from '@memberjunction/testing-
 import { ReadJudgeCriteriaList } from '@memberjunction/testing-engine';
 import type { ComputerUseStatus, ComputerUseFailureReason, BrowserDiagnosticEvent, ReplayHealPolicy, ComputerUseTrace, ReplayTier } from '@memberjunction/computer-use';
 import type { LogprobHealProvider } from '../types/mj-params.js';
-import { IsValidHttpEndpoint } from '../engine/logprob-llm-resolver.js';
+import { IsAllowedLogprobEndpoint } from '../engine/logprob-llm-resolver.js';
 import { ComputerUseTestConfig } from './types';
 
 // ─── Replay-script policy ──────────────────────────────────
@@ -136,6 +136,8 @@ export interface ResolvedGroundingPolicy {
     Model?: string;
     /** Optional HTTP endpoint URL (e.g. `http://127.0.0.1:8080/v1` or `http://127.0.0.1:11434`). */
     Endpoint?: string;
+    /** True when {@link Endpoint} originated from trusted operator env vars (not test JSON config). */
+    EndpointFromEnv?: boolean;
     /** Optional explicit provider hint (`'llamacpp' | 'ollama' | 'openai' | 'mj-model'`). */
     Provider?: LogprobHealProvider;
     /** Optional calibrated softmax probability threshold in `(0, 1]`. */
@@ -151,6 +153,12 @@ export interface ResolvedGroundingPolicy {
 }
 
 const LOGPROB_HEAL_PROVIDERS: readonly LogprobHealProvider[] = ['llamacpp', 'ollama', 'openai', 'mj-model'];
+
+/** Minimum accepted log-odds threshold (`log P(yes) - log P(no)`) — beyond -50 nats is numerically saturated (~10^-22). */
+const MIN_VETO_LOG_ODDS_THRESHOLD = -50; // Extreme safety-veto floor in nats
+
+/** Maximum accepted log-odds threshold (`log P(yes) - log P(no)`) — beyond +50 nats is numerically saturated. */
+const MAX_VETO_LOG_ODDS_THRESHOLD = 50; // Extreme permissive ceiling in nats
 
 function readFiniteNumber(raw: string | undefined, min: number, max: number, exclusiveMin: boolean = false): number | undefined {
     const trimmed = raw?.trim();
@@ -204,8 +212,9 @@ export function ReadGroundingRunOverrides(env: Record<string, string | undefined
     }
 
     const endpoint = env.MJ_COMPUTER_USE_LOGPROB_ENDPOINT?.trim();
-    if (endpoint && IsValidHttpEndpoint(endpoint)) {
+    if (endpoint && IsAllowedLogprobEndpoint(endpoint, env)) {
         overrides.Endpoint = endpoint;
+        overrides.EndpointFromEnv = true;
     }
 
     const providerRaw = env.MJ_COMPUTER_USE_LOGPROB_PROVIDER?.trim().toLowerCase();
@@ -234,7 +243,12 @@ export function ReadGroundingRunOverrides(env: Record<string, string | undefined
         overrides.VetoOnlySafetyEnabled = vetoSafety;
     }
 
-    const vetoThreshold = readFiniteNumber(env.MJ_COMPUTER_USE_VETO_THRESHOLD, -50, 50, false);
+    const vetoThreshold = readFiniteNumber(
+        env.MJ_COMPUTER_USE_VETO_THRESHOLD,
+        MIN_VETO_LOG_ODDS_THRESHOLD,
+        MAX_VETO_LOG_ODDS_THRESHOLD,
+        false
+    );
     if (vetoThreshold !== undefined) {
         overrides.VetoLogOddsThreshold = vetoThreshold;
     }
@@ -254,13 +268,15 @@ export function ResolveGroundingPolicy(
     const cfg = config.grounding;
     const overrides = ReadGroundingRunOverrides(env);
     const configEndpoint = cfg?.endpoint?.trim();
-    const validConfigEndpoint = configEndpoint && IsValidHttpEndpoint(configEndpoint) ? configEndpoint : undefined;
+    const validConfigEndpoint = configEndpoint && IsAllowedLogprobEndpoint(configEndpoint, env) ? configEndpoint : undefined;
+    const endpoint = overrides.Endpoint ?? validConfigEndpoint;
 
     return {
         DeterministicGrounding: overrides.DeterministicGrounding ?? cfg?.deterministicGrounding ?? true,
         LogprobHealEnabled: overrides.LogprobHealEnabled ?? cfg?.logprobHeal ?? false,
         Model: overrides.Model ?? cfg?.model?.trim() ?? undefined,
-        Endpoint: overrides.Endpoint ?? validConfigEndpoint,
+        Endpoint: endpoint,
+        EndpointFromEnv: overrides.Endpoint !== undefined ? true : false,
         Provider: overrides.Provider ?? cfg?.provider,
         MinConfidence: overrides.MinConfidence ?? cfg?.minConfidence,
         MinMargin: overrides.MinMargin ?? cfg?.minMargin,

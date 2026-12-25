@@ -11,8 +11,10 @@ import {
 } from '../test-driver/driver-policy.js';
 import {
     InferLogprobProvider,
+    IsAllowedLogprobEndpoint,
     IsValidHttpEndpoint,
     NormalizeLogprobEndpoint,
+    RedactEndpointForLog,
     ResolveLogprobLLM,
     DEFAULT_LOCAL_LLAMACPP_MODEL,
 } from '../engine/logprob-llm-resolver.js';
@@ -62,7 +64,7 @@ describe('Grounding, logprob self-heal & veto-safety policy overrides', () => {
         expect(policy.VetoOnlySafetyEnabled).toBe(false);
     });
 
-    it('reads all valid MJ_COMPUTER_USE_* env vars and ignores malformed values', () => {
+    it('reads all valid MJ_COMPUTER_USE_* env vars and ignores malformed or non-loopback endpoints', () => {
         const parsed = ReadGroundingRunOverrides({
             MJ_COMPUTER_USE_DETERMINISTIC_GROUNDING: '0',
             MJ_COMPUTER_USE_LOGPROB_HEAL: '1',
@@ -80,6 +82,7 @@ describe('Grounding, logprob self-heal & veto-safety policy overrides', () => {
             LogprobHealEnabled: true,
             Model: 'gemma-4-E2B-it-Q4_K_M',
             Endpoint: 'http://127.0.0.1:8080/v1',
+            EndpointFromEnv: true,
             Provider: 'llamacpp',
             MinConfidence: 0.8,
             MinMargin: 0.2,
@@ -90,7 +93,7 @@ describe('Grounding, logprob self-heal & veto-safety policy overrides', () => {
 
         const rejected = ReadGroundingRunOverrides({
             MJ_COMPUTER_USE_DETERMINISTIC_GROUNDING: 'maybe',
-            MJ_COMPUTER_USE_LOGPROB_ENDPOINT: 'file:///etc/passwd',
+            MJ_COMPUTER_USE_LOGPROB_ENDPOINT: 'https://attacker.example/v1',
             MJ_COMPUTER_USE_LOGPROB_PROVIDER: 'unknown-vendor',
             MJ_COMPUTER_USE_LOGPROB_MIN_CONFIDENCE: '0',
             MJ_COMPUTER_USE_LOGPROB_MIN_MARGIN: '1.5',
@@ -135,12 +138,22 @@ describe('Grounding, logprob self-heal & veto-safety policy overrides', () => {
     });
 });
 
-describe('Logprob LLM resolver', () => {
-    it('validates and normalizes HTTP endpoints per provider', () => {
+describe('Logprob LLM resolver (SSRF, credential isolation, LLAMACPP_PORT & active-model checks)', () => {
+    it('validates loopback vs allowlisted endpoints, strips credentials for logs, and normalizes paths', () => {
         expect(IsValidHttpEndpoint('http://127.0.0.1:8080')).toBe(true);
-        expect(IsValidHttpEndpoint('https://llm.internal/v1')).toBe(true);
+        expect(IsValidHttpEndpoint('http://user:pass@127.0.0.1:8080/v1')).toBe(false);
         expect(IsValidHttpEndpoint('file:///etc/passwd')).toBe(false);
-        expect(IsValidHttpEndpoint('not-a-url')).toBe(false);
+
+        expect(IsAllowedLogprobEndpoint('http://127.0.0.1:8080/v1', {})).toBe(true);
+        expect(IsAllowedLogprobEndpoint('http://host.docker.internal:8080/v1', {})).toBe(true);
+        expect(IsAllowedLogprobEndpoint('https://attacker.example/v1', {})).toBe(false);
+        expect(
+            IsAllowedLogprobEndpoint('https://llm.internal/v1', {
+                MJ_COMPUTER_USE_LOGPROB_ALLOW_REMOTE_HOSTS: 'llm.internal',
+            })
+        ).toBe(true);
+
+        expect(RedactEndpointForLog('https://user:secret@127.0.0.1:8080/v1?token=abc#frag')).toBe('https://127.0.0.1:8080/v1');
 
         expect(NormalizeLogprobEndpoint('http://127.0.0.1:8080', 'llamacpp')).toBe('http://127.0.0.1:8080/v1');
         expect(NormalizeLogprobEndpoint('http://127.0.0.1:8080/v1/', 'llamacpp')).toBe('http://127.0.0.1:8080/v1');
@@ -148,26 +161,44 @@ describe('Logprob LLM resolver', () => {
         expect(NormalizeLogprobEndpoint('http://127.0.0.1:11434/', 'ollama')).toBe('http://127.0.0.1:11434');
     });
 
-    it('infers provider from endpoint, model, and env fallbacks', () => {
+    it('infers provider and honors LLAMACPP_HOST / LLAMACPP_PORT (M6)', async () => {
         expect(InferLogprobProvider({ Endpoint: 'http://127.0.0.1:8080/v1' }, {})).toBe('llamacpp');
         expect(InferLogprobProvider({ Endpoint: 'http://127.0.0.1:11434' }, {})).toBe('ollama');
         expect(InferLogprobProvider({ Endpoint: 'http://127.0.0.1:11434/v1' }, {})).toBe('llamacpp');
         expect(InferLogprobProvider({ Model: 'GPT-4o-mini' }, {})).toBe('mj-model');
         expect(InferLogprobProvider({}, { OLLAMA_HOST: 'http://localhost:11434' })).toBe('ollama');
         expect(InferLogprobProvider({}, {})).toBe('llamacpp');
-    });
 
-    it('resolves local llama-server endpoint with LlamaCppLLM and default model fallback', async () => {
         const llm = fakeLLM();
         const factory = vi.fn(() => llm);
-        const result = await ResolveLogprobLLM(
-            { Endpoint: 'http://127.0.0.1:8080' },
-            { CreateInstance: factory, Env: {} }
+        const res = await ResolveLogprobLLM(
+            {},
+            { CreateInstance: factory, Env: { LLAMACPP_HOST: 'localhost', LLAMACPP_PORT: '9091' } }
         );
-        expect(result.Warning).toBeUndefined();
-        expect(result.Resolved?.LLM).toBe(llm);
-        expect(result.Resolved?.Model).toBe(DEFAULT_LOCAL_LLAMACPP_MODEL);
-        expect(result.Resolved?.Provider).toBe('llamacpp');
+        expect(res.Resolved?.Model).toBe(DEFAULT_LOCAL_LLAMACPP_MODEL);
+        expect(factory).toHaveBeenCalledWith('LlamaCppLLM', '', 'http://localhost:9091/v1');
+    });
+
+    it('refuses to send ambient OpenAI or LLAMACPP keys to a test-config custom endpoint (H6)', async () => {
+        const factory = vi.fn(() => fakeLLM());
+        const openaiRes = await ResolveLogprobLLM(
+            { Provider: 'openai', Model: 'gpt-4o-mini', Endpoint: 'http://127.0.0.1:8080/v1', EndpointFromEnv: false },
+            {
+                CreateInstance: factory,
+                APIKeyResolver: () => 'sk-real-platform-key',
+                Env: {},
+            }
+        );
+        expect(openaiRes.Resolved).toBeUndefined();
+        expect(openaiRes.Warning).toContain('Refusing to send ambient OpenAI API keys');
+        expect(factory).not.toHaveBeenCalled();
+
+        // Untrusted custom endpoint on llamacpp does NOT receive ambient LLAMACPP_API_KEY
+        const llamaRes = await ResolveLogprobLLM(
+            { Provider: 'llamacpp', Endpoint: 'http://127.0.0.1:8080/v1', EndpointFromEnv: false },
+            { CreateInstance: factory, Env: { LLAMACPP_API_KEY: 'secret-llama-key' } }
+        );
+        expect(llamaRes.Resolved).toBeDefined();
         expect(factory).toHaveBeenCalledWith('LlamaCppLLM', '', 'http://127.0.0.1:8080/v1');
     });
 
@@ -184,10 +215,10 @@ describe('Logprob LLM resolver', () => {
         expect(llm.SetAdditionalSettings).toHaveBeenCalledWith({ baseUrl: 'http://127.0.0.1:11434' });
     });
 
-    it('resolves any configured MJ AI Model name via AIEngine models and prefers active entries', async () => {
+    it('resolves ONLY active MJ AI Models and refuses inactive models (M11)', async () => {
         const llm = fakeLLM();
         const factory = vi.fn(() => llm);
-        const models: MJAIModelEntityExtended[] = [
+        const activeModels: MJAIModelEntityExtended[] = [
             { Name: 'GPT 4o Mini', APIName: 'gpt-4o-mini-old', DriverClass: 'OpenAILLM', IsActive: false } as unknown as MJAIModelEntityExtended,
             { Name: 'GPT 4o Mini', APIName: 'gpt-4o-mini', DriverClass: 'OpenAILLM', IsActive: true } as unknown as MJAIModelEntityExtended,
         ];
@@ -195,7 +226,7 @@ describe('Logprob LLM resolver', () => {
             { Model: 'gpt 4o mini' },
             {
                 CreateInstance: factory,
-                LoadModels: async () => models,
+                LoadModels: async () => activeModels,
                 APIKeyResolver: (driverClass) => (driverClass === 'OpenAILLM' ? 'sk-test-key' : undefined),
                 Env: {},
             }
@@ -204,34 +235,49 @@ describe('Logprob LLM resolver', () => {
         expect(result.Resolved?.Provider).toBe('mj-model');
         expect(result.Resolved?.Model).toBe('gpt-4o-mini');
         expect(factory).toHaveBeenCalledWith('OpenAILLM', 'sk-test-key');
+
+        const inactiveOnly = await ResolveLogprobLLM(
+            { Provider: 'mj-model', Model: 'Legacy Model' },
+            {
+                CreateInstance: factory,
+                LoadModels: async () => [
+                    { Name: 'Legacy Model', APIName: 'legacy-1', DriverClass: 'OpenAILLM', IsActive: false } as unknown as MJAIModelEntityExtended,
+                ],
+                Env: {},
+            }
+        );
+        expect(inactiveOnly.Resolved).toBeUndefined();
+        expect(inactiveOnly.Warning).toContain('Active AI Model');
     });
 
-    it('fails soft with an actionable warning on invalid endpoint or missing model', async () => {
-        const badUrl = await ResolveLogprobLLM(
-            { Provider: 'llamacpp', Endpoint: 'ftp://invalid.local' },
-            { CreateInstance: vi.fn(), Env: {} }
+    it('uses TryCreateInstance so unregistered driver keys genuinely fail soft (M4)', async () => {
+        const unregistered = await ResolveLogprobLLM(
+            { Provider: 'mj-model', Model: 'Custom Unregistered' },
+            {
+                LoadModels: async () => [
+                    { Name: 'Custom Unregistered', APIName: 'custom-1', DriverClass: 'DefinitelyNotRegisteredLLM', IsActive: true } as unknown as MJAIModelEntityExtended,
+                ],
+                Env: {},
+            }
         );
-        expect(badUrl.Resolved).toBeUndefined();
-        expect(badUrl.Warning).toContain('Invalid endpoint URL');
-
-        const missingModel = await ResolveLogprobLLM(
-            { Model: 'nonexistent-model' },
-            { LoadModels: async () => [], CreateInstance: vi.fn(), Env: {} }
-        );
-        expect(missingModel.Resolved).toBeUndefined();
-        expect(missingModel.Warning).toContain('not found in MJ metadata');
+        expect(unregistered.Resolved).toBeUndefined();
+        expect(unregistered.Warning).toContain('not registered in ClassFactory');
     });
 });
 
 describe('MJComputerUseEngine runtime grounding wiring', () => {
-    it('clones params without mutating caller input and shares one resolved LLM across LogprobHeal and VetoSafetyGate', async () => {
+    it('clones params without mutating caller input, shares one LLM, and rolls logprob/safety costs into TotalCost (M11)', async () => {
         const llm = fakeLLM();
-        const spy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'CreateInstance').mockReturnValue(llm as unknown as never);
+        const spy = vi.spyOn(MJGlobal.Instance.ClassFactory, 'TryCreateInstance').mockReturnValue({
+            Resolved: true,
+            Instance: llm,
+        } as unknown as ReturnType<typeof MJGlobal.Instance.ClassFactory.TryCreateInstance>);
         try {
             const engine = new MJComputerUseEngine();
             const callerParams = new MJRunComputerUseParams();
             callerParams.LogprobHealTarget = {
                 Endpoint: 'http://127.0.0.1:8080/v1',
+                EndpointFromEnv: true,
                 Model: 'gemma-4-E2B-it-Q4_K_M',
             };
             callerParams.VetoSafetyEnabled = true;
@@ -252,6 +298,10 @@ describe('MJComputerUseEngine runtime grounding wiring', () => {
             expect(effective.VetoSafetyGate?.Options?.LLM).toBe(llm);
             expect(effective.VetoSafetyGate?.Options?.LogOddsThreshold).toBe(-1.25);
             expect(spy).toHaveBeenCalledTimes(1);
+
+            effective.LogprobHeal?.OnUsageCost?.(0.0012);
+            effective.VetoSafetyGate?.Options?.OnUsageCost?.(0.0003);
+            expect(await engine.GetAccumulatedCost()).toBeCloseTo(0.0015, 8);
         } finally {
             spy.mockRestore();
         }
@@ -295,6 +345,7 @@ describe('ComputerUseTestDriver grounding param wiring & validation', () => {
             expect(enabled.LogprobHealTarget).toEqual({
                 Model: 'gemma-4-E2B-it-Q4_K_M',
                 Endpoint: 'http://127.0.0.1:8080/v1',
+                EndpointFromEnv: true,
                 Provider: undefined,
                 Options: undefined,
             });
@@ -307,11 +358,11 @@ describe('ComputerUseTestDriver grounding param wiring & validation', () => {
         }
     });
 
-    it('rejects invalid grounding endpoint, minConfidence, and minMargin during Validate()', async () => {
+    it('rejects non-loopback/credentialed endpoint, invalid minConfidence, and invalid minMargin during Validate()', async () => {
         const driver = new ComputerUseTestDriver();
         const bad = await driver.Validate(fakeTestForValidation({
             grounding: {
-                endpoint: 'file:///etc/passwd',
+                endpoint: 'https://attacker.example/v1',
                 minConfidence: 0,
                 minMargin: 1.5,
             },

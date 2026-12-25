@@ -272,9 +272,9 @@ A rising **heal count** across runs is the signal to watch: it means the UI is d
 
 `ComputerUseTestDriver` enables the deterministic grounding and self-heal enhancements **by default** (`grounding.deterministicGrounding: true`):
 
-- **UI control synonym matching** (`0.65` confidence) — heals common label renames (`Delete` ↔ `Remove`, `Settings` ↔ `Preferences`, `Sign In` ↔ `Log In`, `Save` ↔ `Apply`, etc.).
-- **Geometric row-proximity twin disambiguation** (`0.78` confidence, `SettleTwinByRowProximity`) — resolves identical table row controls (`Edit`/`Delete`) via sibling row-anchor proximity even after row reordering invalidates recorded bounding boxes.
-- **Task-ranked `SerializeInteractiveElements`** — when dense pages exceed the character budget, prioritizes goal-relevant controls while pinning `*` new elements and preserving DOM order.
+- **UI control synonym matching** (`0.60` confidence, below exact and substring tiers, after the grace window) — heals common label renames (`Delete` ↔ `Remove`, `Settings` ↔ `Preferences`, `Sign In` ↔ `Log In`, etc.).
+- **Geometric row-proximity twin disambiguation** (`0.78` confidence, `SettleTwinByRowProximity`) — resolves identical table row controls (`Edit`/`Delete`) via an exact full-token sibling row-anchor proximity match even after row reordering invalidates recorded bounding boxes.
+- **Task-ranked `SerializeInteractiveElements`** — when dense pages exceed the character budget, prioritizes goal-relevant controls (giving newly-appeared `*` elements a strong relevance boost) while preserving DOM order.
 
 ### Environment Variable Switches
 
@@ -309,6 +309,8 @@ mj test regression up
 llama-server -m /path/to/gemma-4-E2B-it-Q4_K_M.gguf --port 8080 -ngl 99 -c 4096 --parallel 4 &
 MJ_COMPUTER_USE_LOGPROB_HEAL=1 MJ_COMPUTER_USE_LOGPROB_ENDPOINT=http://127.0.0.1:8080/v1 MJ_COMPUTER_USE_LOGPROB_MODEL=gemma-4-E2B-it-Q4_K_M mj test suite --name "MJ Explorer Regression Suite" --parallel
 ```
+
+> **Docker note:** When targeting a host-side `llama-server` from inside `mj test regression up`, use `http://host.docker.internal:8080/v1` for `MJ_COMPUTER_USE_LOGPROB_ENDPOINT` (and set `CU_REPLAY_HEAL=llm` / `SCRIPT_LANE_HEAL=llm` if running a lane script that otherwise defaults `CU_REPLAY_HEAL=deterministic`). Non-loopback endpoints require an operator allowlist via `MJ_COMPUTER_USE_LOGPROB_ALLOW_REMOTE_HOSTS`.
 
 > **Attribution:** The single-token logprob selection (`LogprobElementSelector`), geometric row-proximity twin disambiguation (`SettleTwinByRowProximity`), and veto-only `SecondOpinion` safety gate (`VetoOnlySafetyGate`) techniques were inspired by Kamil Pyć's [`PycKamil/skyfall`](https://github.com/PycKamil/skyfall) (`KamilPyc/gemma-4-E2B-skyfall-coreai`).
 

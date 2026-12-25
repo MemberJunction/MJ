@@ -160,7 +160,9 @@ class DeterministicTestLogprobLLM extends BaseLLM {
     }
 }
 
-describe('ComputerUse Grounding & Safety — Real Headless Playwright E2E', () => {
+const RUN_BROWSER_E2E = !!process.env.RUN_BROWSER_INTEGRATION;
+
+describe.skipIf(!RUN_BROWSER_E2E)('ComputerUse Grounding & Safety — Real Headless Playwright E2E', () => {
     let browser: Browser;
     let page: Page;
 
@@ -182,12 +184,12 @@ describe('ComputerUse Grounding & Safety — Real Headless Playwright E2E', () =
 
         // 1. Synonym resolution on real DOM buttons
         const deleteTarget = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete Member' });
-        const deleteHeal = ReresolveTarget(deleteTarget, elements);
+        const deleteHeal = ReresolveTarget(deleteTarget, elements, { EnableSynonyms: true });
         expect(ShouldAcceptHeal(deleteHeal.confidence)).toBe(true);
         expect(deleteHeal.element?.Name).toBe('Remove Member');
 
         const settingsTarget = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Settings' });
-        const settingsHeal = ReresolveTarget(settingsTarget, elements);
+        const settingsHeal = ReresolveTarget(settingsTarget, elements, { EnableSynonyms: true });
         expect(ShouldAcceptHeal(settingsHeal.confidence)).toBe(true);
         expect(settingsHeal.element?.Name).toBe('Preferences');
 
@@ -195,6 +197,7 @@ describe('ComputerUse Grounding & Safety — Real Headless Playwright E2E', () =
         const twinDeleteTarget = Object.assign(new TraceTarget(), { Role: 'button', Name: 'Delete' });
         const aliceHeal = ReresolveTarget(twinDeleteTarget, elements, {
             Instruction: 'Click Delete for Alice Chen',
+            EnableRowProximity: true,
         });
         expect(ShouldAcceptHeal(aliceHeal.confidence)).toBe(true);
         expect(aliceHeal.selector).toBeDefined();
@@ -206,6 +209,7 @@ describe('ComputerUse Grounding & Safety — Real Headless Playwright E2E', () =
         // Also check row #12 (Hannah Brooks) near bottom of the grid
         const hannahHeal = ReresolveTarget(twinDeleteTarget, elements, {
             Instruction: 'Click Delete for Hannah Brooks',
+            EnableRowProximity: true,
         });
         expect(ShouldAcceptHeal(hannahHeal.confidence)).toBe(true);
         const hannahAttr = await page.locator(hannahHeal.selector!).first().getAttribute('data-member');

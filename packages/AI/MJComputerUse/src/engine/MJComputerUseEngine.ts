@@ -700,6 +700,12 @@ export class MJComputerUseEngine extends ComputerUseEngine {
         const effective = Object.assign(new MJRunComputerUseParams(), params);
         let sharedResolved: ResolvedLogprobLLM | undefined;
 
+        const recordCost = (cost: number): void => {
+            if (Number.isFinite(cost) && cost > 0) {
+                this.executedPromptRuns.push({ FallbackCost: cost });
+            }
+        };
+
         if (needsLogprob && params.LogprobHealTarget) {
             const outcome = await ResolveLogprobLLM(params.LogprobHealTarget, {
                 ContextUser: this.contextUser,
@@ -711,6 +717,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                     LLM: outcome.Resolved.LLM,
                     Model: outcome.Resolved.Model,
                     Options: params.LogprobHealTarget.Options,
+                    OnUsageCost: recordCost,
                 };
                 this.log(`[LogprobHeal] Single-token logprob self-heal enabled via ${outcome.Resolved.Description}`);
             } else if (outcome.Warning) {
@@ -737,6 +744,7 @@ export class MJComputerUseEngine extends ComputerUseEngine {
                     LLM: safetyResolved?.LLM,
                     Model: safetyResolved?.Model,
                     LogOddsThreshold: params.VetoLogOddsThreshold,
+                    OnUsageCost: recordCost,
                 },
             };
             this.log(

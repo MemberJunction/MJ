@@ -511,15 +511,16 @@ export interface ReresolveTargetOptions {
     Instruction?: string;
     /** Explicit sibling anchor text (overrides {@link Instruction} when provided). */
     AnchorText?: string;
-    /** Enable app-agnostic UI control synonym matching at 0.65 confidence (default true). */
+    /** Enable app-agnostic UI control synonym matching at 0.60 confidence (default false unless opted in by caller/engine). */
     EnableSynonyms?: boolean;
-    /** Enable geometric row-proximity twin disambiguation at 0.78 confidence (default true). */
+    /** Enable geometric row-proximity twin disambiguation at 0.78 confidence (default false unless opted in by caller/engine). */
     EnableRowProximity?: boolean;
 }
 
 /**
  * Resolve multiple matching twin candidates via semantic row-anchor proximity
- * first (survives table row reordering), then recorded bounding-box overlap.
+ * first when opted in (survives table row reordering, requiring an exact full-token
+ * sibling anchor match), then recorded bounding-box overlap.
  */
 function disambiguateTwins(
     target: TraceTarget,
@@ -528,7 +529,7 @@ function disambiguateTwins(
     options?: ReresolveTargetOptions
 ): HealResolution {
     const anchorContext = options?.AnchorText ?? options?.Instruction ?? '';
-    if (options?.EnableRowProximity !== false && anchorContext) {
+    if (options?.EnableRowProximity === true && anchorContext) {
         const settled = SettleTwinByRowProximity(twins, allElements, anchorContext, target.Name, target.Role);
         if (settled) {
             return {
@@ -595,8 +596,18 @@ export function ReresolveTarget(
         return disambiguateTwins(target, exact, elements, options);
     }
 
-    // No exact match — try app-agnostic UI control synonym matching (e.g. Delete <-> Remove).
-    if (name && options?.EnableSynonyms !== false) {
+    // No exact match — try a unique name-substring match BEFORE synonyms so a
+    // literal label extension ("Save" -> "Save Record") always outranks a synonym.
+    if (name) {
+        const loose = elements.filter(e => (e.Name ?? '').trim().toLowerCase().includes(name));
+        if (loose.length === 1) {
+            return { selector: loose[0].Selector, element: loose[0], confidence: 0.6, reason: 'unique name-substring match' };
+        }
+    }
+
+    // No exact or substring match — try app-agnostic UI control synonym matching
+    // (e.g. Delete <-> Remove, Settings <-> Preferences) when explicitly opted in.
+    if (name && options?.EnableSynonyms === true) {
         const roleScoped = elements.filter(e =>
             (!role || (e.Role ?? '').trim().toLowerCase() === role) &&
             AreControlNamesSynonymous(name, e.Name ?? '')
@@ -606,7 +617,7 @@ export function ReresolveTarget(
             return {
                 selector: synonymous[0].Selector,
                 element: synonymous[0],
-                confidence: 0.65,
+                confidence: 0.6,
                 reason: `unique control-synonym match ("${target.Name}" -> "${synonymous[0].Name}")`,
             };
         }
@@ -615,20 +626,13 @@ export function ReresolveTarget(
             if (twin.selector) {
                 return {
                     ...twin,
-                    confidence: 0.65,
+                    confidence: 0.6,
                     reason: `${synonymous.length} synonym matches — ${twin.reason}`,
                 };
             }
         }
     }
 
-    // No exact or synonym match — try a unique name-substring match (label drift).
-    if (name) {
-        const loose = elements.filter(e => (e.Name ?? '').trim().toLowerCase().includes(name));
-        if (loose.length === 1) {
-            return { selector: loose[0].Selector, element: loose[0], confidence: 0.6, reason: 'unique name-substring match' };
-        }
-    }
     return { confidence: 0, reason: 'no element matches the recorded role+name' };
 }
 

@@ -4,8 +4,8 @@
  *
  * Resolves a declarative {@link LogprobHealTarget} into a concrete `BaseLLM`
  * instance via MJ `ClassFactory` (supporting local `llama-server`, Ollama,
- * OpenAI-compatible servers, or any configured MJ `AI Model` in `AIEngine`)
- * with strict fail-soft semantics so misconfiguration never crashes a test run.
+ * OpenAI-compatible servers, or any active MJ `AI Model` in `AIEngine`)
+ * with strict fail-soft semantics and SSRF / credential-exfiltration guards.
  */
 
 import { UserInfo } from '@memberjunction/core';
@@ -19,14 +19,28 @@ import type { LogprobHealProvider, LogprobHealTarget } from '../types/mj-params.
 /** Default model name passed to unauthenticated local `llama-server` instances when no model name is specified. */
 export const DEFAULT_LOCAL_LLAMACPP_MODEL = 'default';
 
+/** Default loopback hostname for a local `llama-server` process. */
+export const DEFAULT_LOCAL_LLAMACPP_HOST = '127.0.0.1';
+
+/** Default TCP port for a local `llama-server` process. */
+export const DEFAULT_LOCAL_LLAMACPP_PORT = '8080';
+
 /** Default OpenAI-compatible base URL for a local `llama-server` process. */
-export const DEFAULT_LOCAL_LLAMACPP_ENDPOINT = 'http://127.0.0.1:8080/v1';
+export const DEFAULT_LOCAL_LLAMACPP_ENDPOINT = `http://${DEFAULT_LOCAL_LLAMACPP_HOST}:${DEFAULT_LOCAL_LLAMACPP_PORT}/v1`;
 
 /** Default HTTP base URL for a local Ollama daemon. */
 export const DEFAULT_LOCAL_OLLAMA_ENDPOINT = 'http://127.0.0.1:11434';
 
 /** Default Ollama TCP port used to auto-detect Ollama endpoints. */
 const OLLAMA_DEFAULT_PORT = '11434'; // Standard Ollama server port
+
+/** Loopback / local-host aliases permitted for custom endpoints without explicit remote allowlist. */
+const ALLOWED_LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
+    '127.0.0.1',
+    '::1',
+    'localhost',
+    'host.docker.internal',
+]);
 
 /** Resolved local or MJ-configured LLM ready to hand to `LogprobHeal` or `VetoSafetyGate`. */
 export interface ResolvedLogprobLLM {
@@ -36,7 +50,7 @@ export interface ResolvedLogprobLLM {
     Model: string;
     /** Provider selected to serve this model. */
     Provider: LogprobHealProvider;
-    /** Short human-readable description for run logs. */
+    /** Short credential-redacted human-readable description for run logs. */
     Description: string;
 }
 
@@ -56,22 +70,76 @@ export interface LogprobLLMResolverDeps {
     APIKeyResolver?: AIAPIKeyResolver;
     /** Process environment (defaults to `process.env`). */
     Env?: Record<string, string | undefined>;
-    /** Factory override for unit tests (defaults to `MJGlobal.Instance.ClassFactory.CreateInstance`). */
+    /** Factory override for unit tests (defaults to `MJGlobal.Instance.ClassFactory.TryCreateInstance`). */
     CreateInstance?: (driverClass: string, ...args: unknown[]) => BaseLLM | undefined;
     /** Model loader override for unit tests (defaults to `AIEngine.Instance`). */
     LoadModels?: () => Promise<readonly MJAIModelEntityExtended[]>;
 }
 
-/** True when `raw` is a syntactically valid `http://` or `https://` URL. */
+/** Parse operator-configured allowlist of remote hostnames from `MJ_COMPUTER_USE_LOGPROB_ALLOW_REMOTE_HOSTS`. */
+function readAllowedRemoteHosts(env: Record<string, string | undefined>): ReadonlySet<string> {
+    const raw = env.MJ_COMPUTER_USE_LOGPROB_ALLOW_REMOTE_HOSTS?.trim();
+    if (!raw) {
+        return new Set<string>();
+    }
+    return new Set(
+        raw
+            .split(',')
+            .map(h => h.trim().toLowerCase().replace(/^\[|\]$/g, ''))
+            .filter(Boolean)
+    );
+}
+
+/** True when `raw` is a syntactically valid `http://` or `https://` URL with no embedded credentials. */
 export function IsValidHttpEndpoint(raw: string | undefined): boolean {
     if (!raw?.trim()) {
         return false;
     }
     try {
         const parsed = new URL(raw.trim());
-        return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return false;
+        }
+        return !parsed.username && !parsed.password;
     } catch {
         return false;
+    }
+}
+
+/**
+ * True when `raw` is a valid credential-free `http(s)://` URL targeting either a
+ * loopback host (`127.0.0.1`, `::1`, `localhost`, `host.docker.internal`) or a
+ * host explicitly allowlisted via `MJ_COMPUTER_USE_LOGPROB_ALLOW_REMOTE_HOSTS`.
+ */
+export function IsAllowedLogprobEndpoint(
+    raw: string | undefined,
+    env: Record<string, string | undefined> = process.env
+): boolean {
+    if (!IsValidHttpEndpoint(raw)) {
+        return false;
+    }
+    const parsed = new URL(raw!.trim());
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    if (ALLOWED_LOOPBACK_HOSTS.has(host)) {
+        return true;
+    }
+    return readAllowedRemoteHosts(env).has(host);
+}
+
+/**
+ * Strip embedded credentials, query strings, and fragments from an endpoint URL
+ * before writing it into logs or persisted `executionConfig` telemetry.
+ */
+export function RedactEndpointForLog(rawUrl: string | undefined): string | undefined {
+    const trimmed = rawUrl?.trim();
+    if (!trimmed) {
+        return undefined;
+    }
+    try {
+        const parsed = new URL(trimmed);
+        return `${parsed.origin}${parsed.pathname}`;
+    } catch {
+        return undefined;
     }
 }
 
@@ -95,6 +163,18 @@ export function NormalizeLogprobEndpoint(endpoint: string, provider: LogprobHeal
     }
 
     return `${parsed.origin}${cleanPath}`;
+}
+
+/** Resolve default local `llama-server` base URL honoring `LLAMACPP_BASE_URL`, `LLAMACPP_HOST`, and `LLAMACPP_PORT`. */
+function resolveDefaultLlamaCppEndpoint(env: Record<string, string | undefined>): string {
+    const explicit = env.LLAMACPP_BASE_URL?.trim();
+    if (explicit) {
+        return explicit;
+    }
+    const host = env.LLAMACPP_HOST?.trim() || DEFAULT_LOCAL_LLAMACPP_HOST;
+    const rawPort = env.LLAMACPP_PORT?.trim() || DEFAULT_LOCAL_LLAMACPP_PORT;
+    const port = /^\d+$/.test(rawPort) ? rawPort : DEFAULT_LOCAL_LLAMACPP_PORT;
+    return `http://${host}:${port}/v1`;
 }
 
 /**
@@ -124,7 +204,7 @@ export function InferLogprobProvider(
     if (target.Model?.trim()) {
         return 'mj-model';
     }
-    if (env.LLAMACPP_BASE_URL?.trim() || env.LLAMACPP_PORT?.trim()) {
+    if (env.LLAMACPP_BASE_URL?.trim() || env.LLAMACPP_HOST?.trim() || env.LLAMACPP_PORT?.trim()) {
         return 'llamacpp';
     }
     if (env.OLLAMA_HOST?.trim()) {
@@ -133,8 +213,8 @@ export function InferLogprobProvider(
     return 'llamacpp';
 }
 
-/** Find a matching MJ AI Model by `Name` or `APIName` (case-insensitive, active models preferred). */
-function findMJModelByName(
+/** Find a matching ACTIVE MJ AI Model by `Name` or `APIName` (case-insensitive). Never returns inactive models. */
+function findActiveMJModelByName(
     models: readonly MJAIModelEntityExtended[],
     modelName: string
 ): MJAIModelEntityExtended | undefined {
@@ -142,19 +222,16 @@ function findMJModelByName(
     if (!needle) {
         return undefined;
     }
-    const matches = models.filter(m =>
-        m.Name?.trim().toLowerCase() === needle ||
-        m.APIName?.trim().toLowerCase() === needle
+    return models.find(m =>
+        m.IsActive === true &&
+        (m.Name?.trim().toLowerCase() === needle || m.APIName?.trim().toLowerCase() === needle)
     );
-    if (matches.length === 0) {
-        return undefined;
-    }
-    return matches.find(m => m.IsActive) ?? matches[0];
 }
 
-/** Default ClassFactory instantiation helper. */
+/** Default ClassFactory instantiation helper using `TryCreateInstance` so unregistered keys return `undefined`. */
 function defaultCreateInstance(driverClass: string, ...args: unknown[]): BaseLLM | undefined {
-    return MJGlobal.Instance.ClassFactory.CreateInstance<BaseLLM>(BaseLLM, driverClass, ...args) ?? undefined;
+    const res = MJGlobal.Instance.ClassFactory.TryCreateInstance<BaseLLM>(BaseLLM, driverClass, ...args);
+    return res.Resolved ? (res.Instance ?? undefined) : undefined;
 }
 
 /** Resolve API key for a driver class: explicit override → run resolver → env key. */
@@ -182,9 +259,14 @@ function resolveDirectProviderLLM(
     const createInstance = deps.CreateInstance ?? defaultCreateInstance;
     const env = deps.Env ?? process.env;
     const rawEndpoint = target.Endpoint?.trim();
+    const hasUntrustedCustomEndpoint = Boolean(rawEndpoint) && target.EndpointFromEnv !== true;
 
-    if (rawEndpoint && !IsValidHttpEndpoint(rawEndpoint)) {
-        return { Warning: `[LogprobHeal] Invalid endpoint URL "${rawEndpoint}" (must be http:// or https://)` };
+    if (rawEndpoint && !IsAllowedLogprobEndpoint(rawEndpoint, env)) {
+        return {
+            Warning:
+                `[LogprobHeal] Endpoint "${RedactEndpointForLog(rawEndpoint) ?? rawEndpoint}" is not permitted ` +
+                `(must be credential-free http(s):// targeting loopback or a host listed in MJ_COMPUTER_USE_LOGPROB_ALLOW_REMOTE_HOSTS)`,
+        };
     }
 
     if (provider === 'ollama') {
@@ -200,12 +282,13 @@ function resolveDirectProviderLLM(
             return { Warning: '[LogprobHeal] OllamaLLM driver is not registered in ClassFactory' };
         }
         instance.SetAdditionalSettings({ baseUrl: endpoint });
+        const safeEndpoint = RedactEndpointForLog(endpoint) ?? endpoint;
         return {
             Resolved: {
                 LLM: instance,
                 Model: model,
                 Provider: 'ollama',
-                Description: `OllamaLLM(${model} @ ${endpoint})`,
+                Description: `OllamaLLM(${model} @ ${safeEndpoint})`,
             },
         };
     }
@@ -215,6 +298,14 @@ function resolveDirectProviderLLM(
         if (!model) {
             return { Warning: '[LogprobHeal] OpenAI provider requires MJ_COMPUTER_USE_LOGPROB_MODEL' };
         }
+        // Never pair ambient platform/env API keys with a custom endpoint supplied by test JSON config.
+        if (hasUntrustedCustomEndpoint && !target.ApiKey?.trim()) {
+            return {
+                Warning:
+                    '[LogprobHeal] Refusing to send ambient OpenAI API keys to a test-config custom endpoint; ' +
+                    'set MJ_COMPUTER_USE_LOGPROB_ENDPOINT in the operator environment or omit endpoint for default OpenAI',
+            };
+        }
         const apiKey = resolveApiKeyForDriver('OpenAILLM', target.ApiKey, deps.APIKeyResolver);
         const endpoint = rawEndpoint ? NormalizeLogprobEndpoint(rawEndpoint, 'openai') : undefined;
         const instance = endpoint
@@ -223,12 +314,13 @@ function resolveDirectProviderLLM(
         if (!instance) {
             return { Warning: '[LogprobHeal] OpenAILLM driver is not registered in ClassFactory' };
         }
+        const safeEndpoint = endpoint ? RedactEndpointForLog(endpoint) : undefined;
         return {
             Resolved: {
                 LLM: instance,
                 Model: model,
                 Provider: 'openai',
-                Description: endpoint ? `OpenAILLM(${model} @ ${endpoint})` : `OpenAILLM(${model})`,
+                Description: safeEndpoint ? `OpenAILLM(${model} @ ${safeEndpoint})` : `OpenAILLM(${model})`,
             },
         };
     }
@@ -236,24 +328,26 @@ function resolveDirectProviderLLM(
     // provider === 'llamacpp' (works with llama-server and any local OpenAI-compatible server)
     const endpoint = rawEndpoint
         ? NormalizeLogprobEndpoint(rawEndpoint, 'llamacpp')
-        : (env.LLAMACPP_BASE_URL?.trim() || DEFAULT_LOCAL_LLAMACPP_ENDPOINT);
+        : resolveDefaultLlamaCppEndpoint(env);
     const model = target.Model?.trim() || DEFAULT_LOCAL_LLAMACPP_MODEL;
-    const apiKey = target.ApiKey?.trim() || env.LLAMACPP_API_KEY?.trim() || '';
+    // Never forward ambient LLAMACPP_API_KEY to a test-config-supplied custom endpoint.
+    const apiKey = target.ApiKey?.trim() || (hasUntrustedCustomEndpoint ? '' : (env.LLAMACPP_API_KEY?.trim() || ''));
     const instance = createInstance('LlamaCppLLM', apiKey, endpoint);
     if (!instance) {
         return { Warning: '[LogprobHeal] LlamaCppLLM driver is not registered in ClassFactory' };
     }
+    const safeEndpoint = RedactEndpointForLog(endpoint) ?? endpoint;
     return {
         Resolved: {
             LLM: instance,
             Model: model,
             Provider: 'llamacpp',
-            Description: `LlamaCppLLM(${model} @ ${endpoint})`,
+            Description: `LlamaCppLLM(${model} @ ${safeEndpoint})`,
         },
     };
 }
 
-/** Resolve a configured MJ `AI Model` by Name or APIName from `AIEngine`. */
+/** Resolve an active configured MJ `AI Model` by Name or APIName from `AIEngine`. */
 async function resolveMJModelLLM(
     target: LogprobHealTarget,
     deps: LogprobLLMResolverDeps
@@ -276,13 +370,11 @@ async function resolveMJModelLLM(
         return { Warning: `[LogprobHeal] Failed to load MJ AI Models for "${modelName}": ${message}` };
     }
 
-    const matched = findMJModelByName(models, modelName);
+    const matched = findActiveMJModelByName(models, modelName);
     if (!matched) {
-        // If Provider was not explicitly pinned to 'mj-model', gracefully fall back to local llama-server / Ollama
-        // when local env vars are configured so `MJ_COMPUTER_USE_LOGPROB_MODEL=gemma-4-E2B-it-Q4_K_M` works cleanly.
         if (!target.Provider) {
             const env = deps.Env ?? process.env;
-            if (env.LLAMACPP_BASE_URL?.trim() || env.LLAMACPP_PORT?.trim()) {
+            if (env.LLAMACPP_BASE_URL?.trim() || env.LLAMACPP_HOST?.trim() || env.LLAMACPP_PORT?.trim()) {
                 return resolveDirectProviderLLM('llamacpp', target, deps);
             }
             if (env.OLLAMA_HOST?.trim()) {
@@ -290,7 +382,7 @@ async function resolveMJModelLLM(
             }
         }
         return {
-            Warning: `[LogprobHeal] AI Model "${modelName}" not found in MJ metadata (set MJ_COMPUTER_USE_LOGPROB_ENDPOINT for local llama-server/Ollama)`,
+            Warning: `[LogprobHeal] Active AI Model "${modelName}" not found in MJ metadata (set MJ_COMPUTER_USE_LOGPROB_ENDPOINT for local llama-server/Ollama)`,
         };
     }
 

@@ -70,6 +70,8 @@ export interface LogprobHealConfig {
     Model: string;
     /** Optional confidence, margin, and order-invariance settings. */
     Options?: LogprobElementSelectorOptions;
+    /** Optional callback invoked with provider-reported USD cost so cloud spend rolls into `TotalCost`. */
+    OnUsageCost?: (cost: number) => void;
 }
 
 /**

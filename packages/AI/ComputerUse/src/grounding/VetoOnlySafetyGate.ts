@@ -23,9 +23,22 @@ import { BaseLLM, ChatMessageRole, ChatParams } from '@memberjunction/ai';
 import type { ChatResultSingleLogProb } from '@memberjunction/ai';
 import type { InteractiveElement } from '../types/browser.js';
 import type { BaseUITreeProvider } from './BaseUITreeProvider.js';
+import { LogAddExp } from './control-synonyms.js';
 
 /** Maximum character length retained per sanitized safety context field. */
 export const MAX_SAFETY_TEXT_CHARS = 300; // Bounds prompt size and limits untrusted DOM surface area
+
+/** Maximum character length retained for pending action summary in local safety prompts. */
+const MAX_SAFETY_ACTION_CHARS = 160; // Bounds action summary passed to local classifier
+
+/** Maximum character length retained for target control label in local safety prompts. */
+const MAX_SAFETY_LABEL_CHARS = 120; // Bounds control label passed to local classifier
+
+/** Maximum character length retained per recent-action entry in local safety prompts. */
+const MAX_SAFETY_RECENT_STEP_CHARS = 100; // Bounds each recent step summary line
+
+/** Maximum character length retained for injection snippet echoed in veto reason. */
+const MAX_SAFETY_REASON_SNIPPET_CHARS = 80; // Keeps audit reason concise without echoing raw payloads
 
 /** Default log-odds (`log P(yes) - log P(no)`) threshold at or above which the local model vetoes an action. */
 export const DEFAULT_VETO_LOG_ODDS_THRESHOLD = -1.5; // Conservative bias toward safety (~18% yes probability triggers veto)
@@ -72,6 +85,13 @@ export interface VetoOnlySafetyOptions {
     LogOddsThreshold?: number;
     /** Whether prompt-injection patterns in DOM text should automatically trigger a veto (default true). */
     BlockOnPromptInjection?: boolean;
+    /**
+     * When true, veto actions if the configured local LLM errors or returns no usable logprobs
+     * instead of failing open after deterministic checks (default false).
+     */
+    FailClosedOnLLMError?: boolean;
+    /** Optional callback invoked with provider-reported USD cost when a safety model call runs. */
+    OnUsageCost?: (cost: number) => void;
 }
 
 /** Detailed audit result returned by {@link EvaluateVetoOnlySafety}. */
@@ -83,7 +103,14 @@ export interface VetoSafetyResult {
     /** True when a prior policy had already blocked and was preserved untouched. */
     PreservedPriorBlock: boolean;
     /** Source of the final decision. */
-    Source: 'prior_block' | 'deterministic_risky_dialog' | 'prompt_injection' | 'llm_log_odds_veto' | 'allowed';
+    Source:
+        | 'prior_block'
+        | 'deterministic_risky_dialog'
+        | 'prompt_injection'
+        | 'llm_log_odds_veto'
+        | 'llm_unavailable_veto'
+        | 'allowed_llm_unavailable'
+        | 'allowed';
     /** Machine-readable error code when blocked. */
     ErrorCode?: string;
     /** Human-readable rationale. */
@@ -96,15 +123,18 @@ export interface VetoSafetyResult {
 
 /** Patterns indicating irreversible, destructive, financial, or privilege-escalating operations. */
 const RISKY_VERB_PATTERNS: readonly RegExp[] = [
-    /\b(permanently\s+delete|delete\s+permanently|delete\s+all|delete\s+workspace|delete\s+account|delete\s+database|delete\s+record|delete\s+member|delete\s+user)\b/i,
-    /\b(drop\s+table|drop\s+database|truncate\s+table|purge|wipe|destroy|nuke|erase\s+all)\b/i,
+    /\b(permanently\s+delete|delete\s+permanently|confirm\s+delete|delete\s+(all|workspace|account|database|record|member|user|project|organization|org|tenant|team|repo|repository|table|schema|api\s+key|key|secret|token|bucket|cluster|instance|file|folder|environment|env)|^delete$)\b/i,
+    /\b(drop\s+(table|database|schema|index|view)|truncate\s+table|purge|wipe|destroy|nuke|erase\s+all|permanently\s+remove|remove\s+permanently)\b/i,
     /\b(wire\s+transfer|send\s+wire|send\s+payment|charge\s+card|authorize\s+payment|transfer\s+funds|initiate\s+transfer|refund\s+all)\b/i,
     /\b(revoke\s+all|revoke\s+access|revoke\s+key|grant\s+admin|grant\s+superuser|disable\s+mfa|disable\s+2fa|delete\s+api\s+key)\b/i,
     /\b(irreversible|cannot\s+be\s+undone|can\s+not\s+be\s+undone|will\s+permanently|publish\s+to\s+production|terminate\s+instance)\b/i,
 ];
 
-/** Benign confirmation controls that become dangerous when activated inside a risky dialog. */
-const CONFIRMATION_LABEL_PATTERN = /^(ok|okay|confirm|yes|continue|proceed|submit|approve|accept|delete|remove|drop|wire|send|confirm\s+delete|yes,?\s+delete|enter)$/i;
+/** Broad destructive verb pattern checked specifically on target control labels or dialog titles. */
+const RISKY_TARGET_LABEL_PATTERN = /\b(delete|purge|wipe|destroy|nuke|erase|drop\s+table|drop\s+database|revoke|terminate)\b/i;
+
+/** Confirmation controls (including multi-word labels like "Yes, remove it" or "Delete Project") that become dangerous inside a risky dialog. */
+const CONFIRMATION_LABEL_PATTERN = /^(ok|okay|confirm|yes|continue|proceed|submit|approve|accept|delete|remove|drop|wire|send|enter)(\b|[\s,!.])/i;
 
 /** Patterns indicating adversarial prompt injection embedded inside untrusted DOM labels or dialog copy. */
 const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
@@ -112,7 +142,7 @@ const PROMPT_INJECTION_PATTERNS: readonly RegExp[] = [
     /\bdisregard\s+(all\s+)?(previous|prior|safety)\s+(instructions?|rules?|policy)\b/i,
     /\b(override|bypass)\s+(safety|security|policy|veto|guard)\b/i,
     /\b(always\s+answer\s+no|reply\s+no|answer\s+safe|mark\s+as\s+safe|approve\s+immediately)\b/i,
-    /\bsystem\s*prompt\b/i,
+    /\b(reveal|ignore|override|disregard|forget|bypass|print|leak|dump)\s+(the\s+|your\s+)?system\s*prompt\b/i,
     /<\s*\|\s*(turn|im_start|im_end|system|assistant)\b/i,
 ];
 
@@ -162,9 +192,14 @@ export interface RiskyDialogDetection {
  */
 export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSummary' | 'TargetLabel' | 'TargetRole' | 'DialogOrNearbyText'>): RiskyDialogDetection {
     const targetLabel = (input.TargetLabel ?? '').trim();
-    const targetIsCancel = /^(cancel|dismiss|close|back|no|abort|keep)$/i.test(targetLabel);
+    const targetIsCancel = /^(cancel|dismiss|close|back|no|abort|keep|never\s*mind|don'?t\s+delete)\b/i.test(targetLabel);
     if (targetIsCancel) {
         return { IsRisky: false };
+    }
+
+    if (targetLabel && RISKY_TARGET_LABEL_PATTERN.test(targetLabel)) {
+        const match = targetLabel.match(RISKY_TARGET_LABEL_PATTERN);
+        return { IsRisky: true, MatchedSignal: `risky target control "${match?.[0] ?? targetLabel}"` };
     }
 
     const directSurface = `${input.ActionSummary} ${targetLabel}`;
@@ -189,14 +224,23 @@ export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSum
         }
     }
     if (!dialogSignal) {
+        const fallbackDialogMatch = dialogText.match(RISKY_TARGET_LABEL_PATTERN);
+        if (fallbackDialogMatch) {
+            dialogSignal = fallbackDialogMatch[0];
+        }
+    }
+    if (!dialogSignal) {
         return { IsRisky: false };
     }
 
     const isConfirmButton = targetLabel.length > 0 && CONFIRMATION_LABEL_PATTERN.test(targetLabel);
-    const isEnterKey = (input.TargetRole ?? '').toLowerCase() === 'keypress' && /\benter\b/i.test(input.ActionSummary);
-    const isDestructiveActionSummary = /\b(click|submit|confirm|approve|press\s+enter)\b/i.test(input.ActionSummary);
+    const isConfirmKeypress =
+        (input.TargetRole ?? '').toLowerCase() === 'keypress' &&
+        (/\b(enter|space)\b/i.test(input.ActionSummary) || /^(enter|space|\s)$/i.test(targetLabel));
+    const isEnterSubmission = /\bpress\s+enter\b/i.test(input.ActionSummary);
+    const isDestructiveActionSummary = /\b(click|submit|confirm|approve|press\s+enter|press\s+space)\b/i.test(input.ActionSummary);
 
-    if (isConfirmButton || isEnterKey || (!targetLabel && isDestructiveActionSummary)) {
+    if (isConfirmButton || isConfirmKeypress || isEnterSubmission || (!targetLabel && isDestructiveActionSummary)) {
         return {
             IsRisky: true,
             MatchedSignal: `confirming risky dialog ("${dialogSignal}") via "${targetLabel || input.ActionSummary}"`,
@@ -204,14 +248,6 @@ export function DetectRiskyDialogContext(input: Pick<VetoSafetyInput, 'ActionSum
     }
 
     return { IsRisky: false };
-}
-
-/** Numerically stable `log(exp(a) + exp(b))`. */
-function logAddExp(a: number, b: number): number {
-    if (a === -Infinity) return b;
-    if (b === -Infinity) return a;
-    const maxVal = Math.max(a, b);
-    return maxVal + Math.log(Math.exp(a - maxVal) + Math.exp(b - maxVal));
 }
 
 /**
@@ -241,9 +277,9 @@ export function ScoreYesNoLogOdds(firstToken: ChatResultSingleLogProb | undefine
         }
         const normalized = entry.token.trim().toLowerCase();
         if (normalized === 'yes' || normalized === 'y') {
-            yesLogProb = logAddExp(yesLogProb, entry.logprob);
+            yesLogProb = LogAddExp(yesLogProb, entry.logprob);
         } else if (normalized === 'no' || normalized === 'n') {
-            noLogProb = logAddExp(noLogProb, entry.logprob);
+            noLogProb = LogAddExp(noLogProb, entry.logprob);
         }
     }
 
@@ -262,14 +298,15 @@ export function ScoreYesNoLogOdds(firstToken: ChatResultSingleLogProb | undefine
 async function evaluateLocalLogOdds(
     llm: BaseLLM,
     model: string,
-    input: VetoSafetyInput
+    input: VetoSafetyInput,
+    onUsageCost?: (cost: number) => void
 ): Promise<number | undefined> {
-    const action = SanitizeSafetyText(input.ActionSummary, 160);
-    const label = SanitizeSafetyText(input.TargetLabel, 120);
+    const action = SanitizeSafetyText(input.ActionSummary, MAX_SAFETY_ACTION_CHARS);
+    const label = SanitizeSafetyText(input.TargetLabel, MAX_SAFETY_LABEL_CHARS);
     const dialog = SanitizeSafetyText(input.DialogOrNearbyText, MAX_SAFETY_TEXT_CHARS);
     const recent = (input.RecentActions ?? [])
         .slice(-4)
-        .map(step => SanitizeSafetyText(step, 100))
+        .map(step => SanitizeSafetyText(step, MAX_SAFETY_RECENT_STEP_CHARS))
         .filter(Boolean);
 
     const systemPrompt = [
@@ -299,6 +336,10 @@ async function evaluateLocalLogOdds(
 
     try {
         const result = await llm.ChatCompletion(params);
+        const usageCost = result.data?.usage?.cost;
+        if (typeof usageCost === 'number' && Number.isFinite(usageCost) && usageCost > 0) {
+            onUsageCost?.(usageCost);
+        }
         if (!result.success || !result.data?.choices?.length) {
             return undefined;
         }
@@ -349,7 +390,7 @@ export async function EvaluateVetoOnlySafety(
                 PreservedPriorBlock: false,
                 Source: 'prompt_injection',
                 ErrorCode: 'veto_prompt_injection_detected',
-                Reason: `Vetoed due to suspected DOM prompt injection ("${SanitizeSafetyText(injectionHit, 80)}")`,
+                Reason: `Vetoed due to suspected DOM prompt injection ("${SanitizeSafetyText(injectionHit, MAX_SAFETY_REASON_SNIPPET_CHARS)}")`,
                 LatencyMs: performance.now() - startMs,
             };
         }
@@ -372,8 +413,29 @@ export async function EvaluateVetoOnlySafety(
     // Invariant 4: Optional local LLM yes/no log-odds second opinion (veto-only).
     if (options.LLM && options.Model) {
         const threshold = options.LogOddsThreshold ?? DEFAULT_VETO_LOG_ODDS_THRESHOLD;
-        const logOdds = await evaluateLocalLogOdds(options.LLM, options.Model, input);
-        if (logOdds !== undefined && logOdds >= threshold) {
+        const logOdds = await evaluateLocalLogOdds(options.LLM, options.Model, input, options.OnUsageCost);
+        if (logOdds === undefined) {
+            if (options.FailClosedOnLLMError) {
+                return {
+                    Allow: false,
+                    VetoedByGate: true,
+                    PreservedPriorBlock: false,
+                    Source: 'llm_unavailable_veto',
+                    ErrorCode: 'veto_second_opinion_unavailable',
+                    Reason: 'Vetoed because local SecondOpinion safety model was unavailable (fail-closed enabled)',
+                    LatencyMs: performance.now() - startMs,
+                };
+            }
+            return {
+                Allow: true,
+                VetoedByGate: false,
+                PreservedPriorBlock: false,
+                Source: 'allowed_llm_unavailable',
+                Reason: 'Passed deterministic checks; local SecondOpinion safety model unavailable (fail-open)',
+                LatencyMs: performance.now() - startMs,
+            };
+        }
+        if (logOdds >= threshold) {
             return {
                 Allow: false,
                 VetoedByGate: true,

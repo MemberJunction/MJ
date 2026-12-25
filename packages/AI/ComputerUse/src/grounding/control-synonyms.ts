@@ -21,28 +21,35 @@ export const TWIN_DISAMBIGUATION_MARGIN_RATIO = 1.25; // Runner-up must be at le
 /** Minimum lexical token length considered meaningful for anchor / relevance matching. */
 const MIN_MEANINGFUL_TOKEN_LENGTH = 2; // Filters single-character noise tokens like "a" or "x"
 
+/** Numerically stable `log(exp(a) + exp(b))` shared by logprob scoring modules. */
+export function LogAddExp(a: number, b: number): number {
+    if (a === -Infinity) return b;
+    if (b === -Infinity) return a;
+    const maxVal = Math.max(a, b);
+    return maxVal + Math.log(Math.exp(a - maxVal) + Math.exp(b - maxVal));
+}
+
 /**
- * Canonical app-agnostic UI control synonym groups.
+ * High-precision app-agnostic UI control synonym groups.
  * Index 0 of each group is the canonical stem; every member in the group maps
  * to that canonical stem for deterministic synonym matching and task ranking.
+ * Groups with divergent side effects (e.g. Close vs Finish, OK vs Send,
+ * Search vs Filter, Save vs Apply) are intentionally excluded.
  */
 const CONTROL_SYNONYM_GROUPS: readonly (readonly string[])[] = [
     ['delete', 'remove', 'trash', 'discard', 'erase'],
     ['settings', 'preferences', 'options', 'configuration', 'config'],
     ['signin', 'sign in', 'log in', 'login'],
     ['signout', 'sign out', 'log out', 'logout', 'log off', 'sign off'],
-    ['save', 'apply', 'commit', 'persist'],
     ['cancel', 'dismiss', 'abort'],
-    ['edit', 'modify', 'change', 'rename'],
+    ['edit', 'modify', 'rename'],
     ['create', 'add', 'new', 'insert'],
-    ['close', 'exit', 'done', 'finish'],
     ['refresh', 'reload', 'sync'],
-    ['search', 'find', 'filter', 'lookup'],
+    ['search', 'find', 'lookup'],
     ['export', 'download'],
     ['import', 'upload'],
     ['next', 'continue', 'proceed', 'forward'],
-    ['back', 'previous', 'prev', 'return'],
-    ['submit', 'send', 'confirm', 'ok'],
+    ['back', 'previous', 'prev'],
     ['copy', 'duplicate', 'clone'],
     ['view', 'open', 'inspect', 'details'],
 ];
@@ -105,7 +112,7 @@ export function CanonicalizeControlName(name: string): string[] {
     }
     for (const entry of MULTI_WORD_SYNONYMS) {
         const pattern = new RegExp(`\\b${entry.Phrase.replace(/\s+/g, '\\s+')}\\b`, 'g');
-        normalized = normalized.replace(pattern, entry.Canonical);
+        normalized = normalized.replace(pattern, () => entry.Canonical);
     }
     return TokenizeControlText(normalized).map(token => SYNONYM_LOOKUP.get(token) ?? token);
 }
@@ -218,8 +225,11 @@ export interface TwinDisambiguationResult {
 }
 
 /**
- * Find the single strongest anchor element among `allElements` (excluding the
- * identical twin candidates themselves) matching `anchorTokens`.
+ * Find the single anchor element among `allElements` (excluding the identical
+ * twin candidates themselves) that matches ALL discriminating `anchorTokens`.
+ * Requiring a full token match prevents partial matches (e.g. matching
+ * "Alice Wong" when "Alice Chen" is absent, or matching a stray word from a
+ * multi-clause sentence) from overriding recorded position evidence.
  */
 function findUniqueRowAnchor(
     twins: readonly InteractiveElement[],
@@ -227,26 +237,19 @@ function findUniqueRowAnchor(
     anchorTokens: readonly string[]
 ): InteractiveElement | undefined {
     const twinSelectors = new Set(twins.map(t => t.Selector));
-    let bestHits = 0;
-    let bestAnchors: InteractiveElement[] = [];
+    const exactAnchors: InteractiveElement[] = [];
 
     for (const candidate of allElements) {
         if (twinSelectors.has(candidate.Selector) || !candidate.BoundingBox) {
             continue;
         }
         const hits = countAnchorMatches(candidate, anchorTokens);
-        if (hits === 0) {
-            continue;
-        }
-        if (hits > bestHits) {
-            bestHits = hits;
-            bestAnchors = [candidate];
-        } else if (hits === bestHits) {
-            bestAnchors.push(candidate);
+        if (hits === anchorTokens.length) {
+            exactAnchors.push(candidate);
         }
     }
 
-    return bestAnchors.length === 1 ? bestAnchors[0] : undefined;
+    return exactAnchors.length === 1 ? exactAnchors[0] : undefined;
 }
 
 /**

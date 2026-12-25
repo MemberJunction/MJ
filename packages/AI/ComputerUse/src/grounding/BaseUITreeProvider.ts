@@ -2,8 +2,9 @@
  * Cross-platform semantic UI tree provider abstraction for MemberJunction
  * Computer Use grounding, self-healing, twin disambiguation, and safety vetting.
  *
- * Designed with zero OS lock-in via MemberJunction's standard `@RegisterClass` /
- * `ClassFactory` plugin architecture:
+ * Designed with zero OS lock-in via an in-package pluggable provider registry
+ * backed by `GetGlobalObjectStore()` (keeping Layer 1 MJ-independent without
+ * coupling into `@memberjunction/server-bootstrap` class manifests):
  * - `'PlaywrightDOM'` (`PlaywrightDomTreeProvider`) — browser DOM across macOS, Windows, Linux
  * - Future plugins: `'WindowsUIA'`, `'LinuxATSPI'`, `'MacOSAX'`, `'BrowserExtensionDOM'`
  *
@@ -11,7 +12,7 @@
  * `VetoOnlySafetyGate`) depend only on {@link BaseUITreeProvider} and {@link UITreeSnapshot}.
  */
 
-import { MJGlobal, RequiresSubclass } from '@memberjunction/global';
+import { GetGlobalObjectStore } from '@memberjunction/global';
 import { BoundingBox, InteractiveElement } from '../types/browser.js';
 
 /** Normalized coordinate space scale matching MJ Computer Use's 0-1000 grid. */
@@ -97,15 +98,13 @@ export function NormalizeUITreeBoundingBox(
 /**
  * Abstract cross-platform base class for semantic UI tree providers.
  *
- * Register concrete implementations with:
+ * Register concrete implementations with {@link RegisterUITreeProvider}:
  * ```ts
- * @RegisterClass(BaseUITreeProvider, 'MyPlatformProvider')
- * export class MyPlatformTreeProvider extends BaseUITreeProvider { ... }
+ * RegisterUITreeProvider('MyPlatformProvider', (...args) => new MyPlatformTreeProvider(...args));
  * ```
  */
-@RequiresSubclass()
 export abstract class BaseUITreeProvider {
-    /** Unique registration key matching the `@RegisterClass(BaseUITreeProvider, key)` token. */
+    /** Unique registration key matching the {@link RegisterUITreeProvider} token. */
     public abstract get ProviderKey(): string;
 
     /** Capabilities supported by this provider implementation. */
@@ -136,17 +135,37 @@ export abstract class BaseUITreeProvider {
     }
 }
 
+/** Factory function that instantiates a {@link BaseUITreeProvider} plugin. */
+export type UITreeProviderFactory = (...constructorArgs: unknown[]) => BaseUITreeProvider;
+
+const UI_TREE_PROVIDER_STORE_KEY = '___MJ_COMPUTER_USE_UI_TREE_PROVIDERS___';
+
+function getProviderRegistry(): Map<string, UITreeProviderFactory> {
+    const store = GetGlobalObjectStore() as Record<string, unknown>;
+    let registry = store[UI_TREE_PROVIDER_STORE_KEY] as Map<string, UITreeProviderFactory> | undefined;
+    if (!registry) {
+        registry = new Map<string, UITreeProviderFactory>();
+        store[UI_TREE_PROVIDER_STORE_KEY] = registry;
+    }
+    return registry;
+}
+
+/** Register a cross-platform {@link BaseUITreeProvider} factory under a case-insensitive key. */
+export function RegisterUITreeProvider(providerKey: string, factory: UITreeProviderFactory): void {
+    const normalized = providerKey.trim().toLowerCase();
+    if (normalized) {
+        getProviderRegistry().set(normalized, factory);
+    }
+}
+
 /**
- * Instantiate a registered {@link BaseUITreeProvider} plugin via MJ's standard
- * `ClassFactory` without hard-coding platform concrete imports in consumers.
+ * Instantiate a registered {@link BaseUITreeProvider} plugin without hard-coding
+ * platform concrete imports in consumers. Returns `null` when the key is unknown.
  */
 export function CreateUITreeProvider(
     providerKey: string,
     ...constructorArgs: unknown[]
 ): BaseUITreeProvider | null {
-    return MJGlobal.Instance.ClassFactory.CreateInstance<BaseUITreeProvider>(
-        BaseUITreeProvider,
-        providerKey,
-        ...constructorArgs
-    );
+    const factory = getProviderRegistry().get(providerKey.trim().toLowerCase());
+    return factory ? factory(...constructorArgs) : null;
 }

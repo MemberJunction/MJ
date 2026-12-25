@@ -35,6 +35,8 @@ export interface LogprobHealTarget {
     Model?: string;
     /** Optional HTTP endpoint URL (e.g. `'http://127.0.0.1:8080/v1'` for `llama-server`, `'http://127.0.0.1:11434'` for Ollama). */
     Endpoint?: string;
+    /** True when {@link Endpoint} came from trusted operator process env vars (rather than test JSON config). */
+    EndpointFromEnv?: boolean;
     /** Optional provider override; auto-inferred from {@link Endpoint}, {@link Model}, and `AIEngine` when omitted. */
     Provider?: LogprobHealProvider;
     /** Optional explicit API key override for authenticated endpoints. */

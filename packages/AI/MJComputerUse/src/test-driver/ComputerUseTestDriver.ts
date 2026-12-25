@@ -136,7 +136,7 @@ import {
     type ArtifactRetentionPolicy,
     type ResolvedGroundingPolicy,
 } from './driver-policy.js';
-import { IsValidHttpEndpoint } from '../engine/logprob-llm-resolver.js';
+import { IsAllowedLogprobEndpoint, RedactEndpointForLog } from '../engine/logprob-llm-resolver.js';
 import { AllowsLLMFallback, LoadScript, SaveScript } from './script-store.js';
 
 import { GoalCompletionOracle } from './oracles/GoalCompletionOracle.js';
@@ -436,7 +436,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
                     logprobHealEnabled: groundingPolicy.LogprobHealEnabled,
                     vetoOnlySafetyEnabled: groundingPolicy.VetoOnlySafetyEnabled,
                     model: groundingPolicy.Model,
-                    endpoint: groundingPolicy.Endpoint,
+                    endpoint: RedactEndpointForLog(groundingPolicy.Endpoint),
                     provider: groundingPolicy.Provider,
                 },
             };
@@ -717,7 +717,15 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         // records no durable target, so grounding is the precondition for replay.
         params.ElementGrounding = UsesElementGrounding(config);
         params.ReplayHeal = ReadReplayRunOverrides(process.env).ReplayHeal ?? ResolveReplayHeal(config);
-        this.applyGroundingPolicyToRunParams(params, ResolveGroundingPolicy(config, process.env));
+        const groundingPolicy = ResolveGroundingPolicy(config, process.env);
+        this.applyGroundingPolicyToRunParams(params, groundingPolicy);
+        if (groundingPolicy.LogprobHealEnabled && params.ReplayHeal !== 'llm') {
+            this.logToTestRun(
+                context,
+                'warn',
+                `[LogprobHeal] MJ_COMPUTER_USE_LOGPROB_HEAL is enabled but ReplayHeal="${params.ReplayHeal}" disables LLM disambiguation; set CU_REPLAY_HEAL=llm (or SCRIPT_LANE_HEAL=llm in Docker lanes) to activate logprob self-heal`
+            );
+        }
         // Per-test controller generation overrides: determinism knobs.
         if (config.generation) {
             params.ControllerGeneration = config.generation;
@@ -2002,12 +2010,12 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         grounding: NonNullable<ComputerUseTestConfig['grounding']>,
         errors: ValidationError[]
     ): void {
-        if (grounding.endpoint && !IsValidHttpEndpoint(grounding.endpoint)) {
+        if (grounding.endpoint && !IsAllowedLogprobEndpoint(grounding.endpoint)) {
             errors.push({
                 category: 'configuration',
-                message: `Invalid grounding.endpoint URL "${grounding.endpoint}" — must use http:// or https://`,
+                message: `Invalid grounding.endpoint URL "${RedactEndpointForLog(grounding.endpoint) ?? grounding.endpoint}" — must be credential-free http(s):// targeting loopback or an allowlisted host`,
                 field: 'Configuration.grounding.endpoint',
-                suggestion: 'Set grounding.endpoint to an http:// or https:// URL (e.g. "http://127.0.0.1:8080/v1")',
+                suggestion: 'Set grounding.endpoint to a loopback http:// or https:// URL (e.g. "http://127.0.0.1:8080/v1") without embedded credentials',
             });
         }
         if (grounding.minConfidence != null && (!Number.isFinite(grounding.minConfidence) || grounding.minConfidence <= 0 || grounding.minConfidence > 1)) {
@@ -2043,6 +2051,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             params.LogprobHealTarget = {
                 Model: grounding.Model,
                 Endpoint: grounding.Endpoint,
+                EndpointFromEnv: grounding.EndpointFromEnv,
                 Provider: grounding.Provider,
                 Options: hasSelectorOptions
                     ? {
@@ -2061,6 +2070,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
                 params.SafetyModelTarget = {
                     Model: grounding.Model,
                     Endpoint: grounding.Endpoint,
+                    EndpointFromEnv: grounding.EndpointFromEnv,
                     Provider: grounding.Provider,
                 };
             }
