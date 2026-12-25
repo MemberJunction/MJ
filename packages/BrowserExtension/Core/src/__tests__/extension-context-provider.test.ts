@@ -3569,4 +3569,227 @@ describe('BaseExtensionContextProvider, ExtensionContextProviderRegistry & 4 Ref
             'launch-playbook-entra-id-oauth-setup:Start Guide',
         ]);
     });
+
+    it('Cycle 3 F-1: bounds LinkedIn handle in SQL to avoid >25 prefix collisions and suppresses UnmatchedCandidate when TotalRowCount exceeds fetched rows', async () => {
+        const engine = BrowserContextEngine.Instance;
+
+        const matchesSqlLike = (value: string, pattern: string): boolean => {
+            let regexSrc = '^';
+            for (let i = 0; i < pattern.length; i++) {
+                const ch = pattern[i];
+                if (ch === '\\' && i + 1 < pattern.length) {
+                    const next = pattern[++i];
+                    regexSrc += next.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                } else if (ch === '%') {
+                    regexSrc += '.*';
+                } else if (ch === '_') {
+                    regexSrc += '.';
+                } else {
+                    regexSrc += ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                }
+            }
+            regexSrc += '$';
+            return new RegExp(regexSrc, 'i').test(value);
+        };
+
+        const evaluateContactMethodsFilter = (
+            rows: Array<{
+                ID: string;
+                PersonID: string;
+                Person: string;
+                ContactType: string;
+                Value: string;
+            }>,
+            extraFilter: string
+        ) => {
+            const typeMatch = extraFilter.match(/ContactType\s*=\s*'([^']+)'/i);
+            const requiredType = typeMatch?.[1] ?? '';
+            const likePatterns: string[] = [];
+            const likeRegex = /Value\s+LIKE\s+'((?:[^']|'')*)'(?:\s+ESCAPE\s+'\\')?/gi;
+            let m: RegExpExecArray | null = likeRegex.exec(extraFilter);
+            while (m !== null) {
+                likePatterns.push(m[1].replace(/''/g, "'"));
+                m = likeRegex.exec(extraFilter);
+            }
+            return rows.filter((row) => {
+                if (requiredType && row.ContactType.toLowerCase() !== requiredType.toLowerCase()) {
+                    return false;
+                }
+                return likePatterns.some((pat) => matchesSqlLike(row.Value, pat));
+            });
+        };
+
+        // 1. 40 prefix-collision handles (/in/john-0 .. /in/john-39), plus a non-LinkedIn row with /in/john,
+        //    plus the real LinkedIn /in/john row LAST (well past MaxRows: 25).
+        const prefixCollisionRows = Array.from({ length: 40 }, (_, i) => ({
+            ID: `cm-prefix-${i}`,
+            PersonID: `person-john-${i}`,
+            Person: `John Prefix ${i}`,
+            ContactType: 'LinkedIn',
+            Value: `https://www.linkedin.com/in/john-${i}`,
+        }));
+
+        const storedVariants: Array<{ label: string; value: string }> = [
+            { label: 'exact', value: 'https://www.linkedin.com/in/john' },
+            { label: 'trailing slash', value: 'https://www.linkedin.com/in/john/' },
+            { label: 'query string', value: 'https://www.linkedin.com/in/john?trk=public_profile' },
+            { label: 'hash fragment', value: 'https://www.linkedin.com/in/john#experience' },
+        ];
+
+        for (const variant of storedVariants) {
+            const allRows = [
+                ...prefixCollisionRows,
+                {
+                    ID: 'cm-wrong-contact-type',
+                    PersonID: 'person-wrong-type',
+                    Person: 'Wrong Type John',
+                    ContactType: 'Website',
+                    Value: variant.value,
+                },
+                {
+                    ID: 'cm-real-john',
+                    PersonID: 'person-real-john',
+                    Person: 'Jonathan Real',
+                    ContactType: 'LinkedIn',
+                    Value: variant.value,
+                },
+            ];
+
+            let capturedContactMethodsFilter = '';
+            engine.ConfigureFromProviders({
+                EnabledProviderKeys: ['linkedin-person'],
+                ViewRunner: {
+                    RunViews: async (params: RunViewParams[]) =>
+                        params.map((p) => {
+                            if (p.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                                capturedContactMethodsFilter = p.ExtraFilter ?? '';
+                                const matched = evaluateContactMethodsFilter(
+                                    allRows,
+                                    capturedContactMethodsFilter
+                                );
+                                const maxRows = p.MaxRows ?? matched.length;
+                                return {
+                                    Success: true,
+                                    TotalRowCount: matched.length,
+                                    Results: matched.slice(0, maxRows),
+                                };
+                            }
+                            if (
+                                p.EntityName === 'MJ_BizApps_Common: People' &&
+                                p.ExtraFilter?.includes('person-real-john')
+                            ) {
+                                return {
+                                    Success: true,
+                                    TotalRowCount: 1,
+                                    Results: [
+                                        {
+                                            ID: 'person-real-john',
+                                            DisplayName: 'Jonathan Real',
+                                            Title: 'Principal Architect',
+                                        },
+                                    ],
+                                };
+                            }
+                            return { Success: true, TotalRowCount: 0, Results: [] };
+                        }),
+                },
+            });
+
+            const res = await engine.ResolveBraidedContext(
+                createPageSnapshot({
+                    Url: 'https://www.linkedin.com/in/john',
+                    Hostname: 'www.linkedin.com',
+                    Title: 'John Doe - Principal Architect | LinkedIn',
+                    OpenGraph: { 'og:title': 'John Doe - Principal Architect | LinkedIn' },
+                })
+            );
+
+            // Filter wraps the bounded OR group inside ContactType = 'LinkedIn' AND (...)
+            expect(capturedContactMethodsFilter).toContain("ContactType = 'LinkedIn' AND (");
+            expect(capturedContactMethodsFilter).not.toContain("LIKE '%/in/john%'");
+            expect(res.LookupErrors, `variant=${variant.label}`).toEqual([]);
+            expect(res.AmbiguousCandidates, `variant=${variant.label}`).toEqual([]);
+            expect(res.UnmatchedCandidates, `variant=${variant.label}`).toEqual([]);
+            expect(res.Matches.map((m) => m.Anchor.RecordID), `variant=${variant.label}`).toEqual([
+                'person-real-john',
+            ]);
+            expect(res.Matches[0].Anchor.MatchConfidence).toBe('identity');
+        }
+
+        // 2. Truncation safety net: when TotalRowCount exceeds Results.length on RelatedLookup and no
+        //    exact match is found in the fetched page (e.g. 40 non-LinkedIn-host rows with /in/john),
+        //    BrowserContextEngine MUST NOT emit an UnmatchedCandidate (never offer to create a duplicate).
+        const truncatedRows = Array.from({ length: 25 }, (_, i) => ({
+            ID: `cm-non-li-${i}`,
+            PersonID: `person-other-host-${i}`,
+            Person: `Other Host ${i}`,
+            ContactType: 'LinkedIn',
+            Value: `https://mirror-${i}.example.com/in/john`,
+        }));
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['linkedin-person'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (p.EntityName === 'MJ_BizApps_Common: Contact Methods') {
+                            return {
+                                Success: true,
+                                TotalRowCount: 41,
+                                Results: truncatedRows,
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            },
+        });
+        const truncatedRes = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://www.linkedin.com/in/john',
+                Hostname: 'www.linkedin.com',
+                Title: 'John Doe | LinkedIn',
+                OpenGraph: { 'og:title': 'John Doe | LinkedIn' },
+            })
+        );
+        expect(truncatedRes.Matches).toEqual([]);
+        expect(truncatedRes.AmbiguousCandidates).toEqual([]);
+        expect(truncatedRes.LookupErrors).toEqual([]);
+        expect(truncatedRes.UnmatchedCandidates).toEqual([]);
+
+        // 3. Fallback truncation safety net: CompanyWebsiteOrgProvider fallback query returning
+        //    TotalRowCount > Results.length with 0 exact domain matches also suppresses UnmatchedCandidate.
+        engine.ConfigureFromProviders({
+            EnabledProviderKeys: ['company-website-org'],
+            ViewRunner: {
+                RunViews: async (params: RunViewParams[]) =>
+                    params.map((p) => {
+                        if (
+                            p.EntityName === 'MJ_BizApps_Common: Organizations' &&
+                            p.ExtraFilter?.includes('LIKE')
+                        ) {
+                            return {
+                                Success: true,
+                                TotalRowCount: 12,
+                                Results: Array.from({ length: 5 }, (_, i) => ({
+                                    ID: `org-false-${i}`,
+                                    Name: `Other Org ${i}`,
+                                    Website: `https://other-${i}.example.org/acme.com`,
+                                })),
+                            };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+            },
+        });
+        const truncatedOrgRes = await engine.ResolveBraidedContext(
+            createPageSnapshot({
+                Url: 'https://acme.com/about',
+                Hostname: 'acme.com',
+                Title: 'Acme Corp — About',
+                OpenGraph: { 'og:site_name': 'Acme Corp' },
+            })
+        );
+        expect(truncatedOrgRes.Matches).toEqual([]);
+        expect(truncatedOrgRes.LookupErrors).toEqual([]);
+        expect(truncatedOrgRes.UnmatchedCandidates).toEqual([]);
+    });
 });

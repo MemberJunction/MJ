@@ -658,6 +658,7 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             Rule: BrowserContextRuleSpec;
             Extracted: ExtractedPageSignals;
             FallbackFilter: string;
+            HadTruncatedStage1: boolean;
         }> = [];
 
         for (const entry of stage1Entries) {
@@ -726,6 +727,9 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 continue;
             }
 
+            const stage1Truncated =
+                this.isResultTruncated(primaryRes) || this.isResultTruncated(effectiveRelatedRes);
+
             const fallbackFilter = entry.Rule.FallbackLookupFilterTemplate
                 ? this.interpolateFilterTemplate(
                       entry.Rule.FallbackLookupFilterTemplate,
@@ -737,8 +741,9 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                     Rule: entry.Rule,
                     Extracted: entry.Extracted,
                     FallbackFilter: fallbackFilter,
+                    HadTruncatedStage1: stage1Truncated,
                 });
-            } else {
+            } else if (!stage1Truncated) {
                 this.recordUnmatchedCandidateIfAllowed(entry.Rule, entry.Extracted, unmatchedCandidates);
             }
         }
@@ -788,7 +793,9 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
                 if (fbOutcome === 'ambiguous') {
                     return;
                 }
-                this.recordUnmatchedCandidateIfAllowed(fb.Rule, fb.Extracted, unmatchedCandidates);
+                if (!fb.HadTruncatedStage1 && !this.isResultTruncated(fbRes)) {
+                    this.recordUnmatchedCandidateIfAllowed(fb.Rule, fb.Extracted, unmatchedCandidates);
+                }
             });
         }
 
@@ -1472,6 +1479,10 @@ export class BrowserContextEngine extends BaseSingleton<BrowserContextEngine> {
             row['Email'];
         const str = candidate != null ? String(candidate).trim() : '';
         return str || fallback;
+    }
+
+    private isResultTruncated(res: BrowserEntityViewResult | undefined): boolean {
+        return Boolean(res && res.Success && res.TotalRowCount > res.Results.length);
     }
 
     private recordUnmatchedCandidateIfAllowed(

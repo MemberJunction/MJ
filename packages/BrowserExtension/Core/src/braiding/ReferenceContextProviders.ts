@@ -246,7 +246,7 @@ export class LinkedInPersonContextProvider extends BaseExtensionContextProvider 
                     AnchorIdField: 'PersonID',
                     DisplayNameField: 'Person',
                     FilterTemplate:
-                        "ContactType = 'LinkedIn' AND Value LIKE '%/in/{{LinkedInHandle}}%'",
+                        "ContactType = 'LinkedIn' AND (Value LIKE '%/in/{{LinkedInHandle}}' OR Value LIKE '%/in/{{LinkedInHandle}}/%' OR Value LIKE '%/in/{{LinkedInHandle}}?%' OR Value LIKE '%/in/{{LinkedInHandle}}#%')",
                     MaxRows: 25,
                     PreferOverPrimary: true,
                     ExactSignalMatch: {

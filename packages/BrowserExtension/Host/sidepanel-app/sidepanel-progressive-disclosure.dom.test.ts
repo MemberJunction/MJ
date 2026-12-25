@@ -6152,7 +6152,8 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
         panelReplay.ngOnDestroy();
 
-        // (c) FindExistingSharedCapture fails (Checked: false) -> marks failed, releases claim, 0 PersistSharedCapture calls.
+        // (c) FindExistingSharedCapture fails (Checked: false) -> releases claim, keeps draft queued,
+        // shows 'Will retry' (pending), writes NO 'failed' tombstone, 0 PersistSharedCapture calls.
         findShared.mockClear();
         findShared.mockResolvedValue({
             Checked: false,
@@ -6183,7 +6184,16 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
         const errItem = panelErr.CapturedInboxItems.find(
             (i) => i.CaptureID === 'cap-shared-lookup-fail'
         );
-        expect(errItem?.Status).toBe('failed');
+        expect(errItem?.Status).toBe('pending');
+        expect(errItem?.TimeLabel).toBe('Will retry');
+        const stillQueuedAfterErr = sessionStore['mj_ext_pending_inbox_captures'] as Array<{
+            Draft: { CaptureID: string };
+            ClaimedByInstanceId?: string;
+        }>;
+        expect(stillQueuedAfterErr.length).toBe(1);
+        expect(stillQueuedAfterErr[0].Draft.CaptureID).toBe('cap-shared-lookup-fail');
+        expect(stillQueuedAfterErr[0].ClaimedByInstanceId).toBeUndefined();
+        expect((sessionStore['mj_ext_resolved_inbox_captures'] as unknown[]).length).toBe(0);
         panelErr.ngOnDestroy();
 
         // (d) When FindExistingSharedCapture is omitted -> skips querying MJ: User Notifications and
@@ -6601,6 +6611,306 @@ describe('CS4 3-Level Progressive Disclosure Side Panel UX, Dark/Light Theme & B
             await vi.advanceTimersByTimeAsync(15_000);
             expect(persistedNotifications.length).toBe(countBeforeGiveUp);
             panel4.ngOnDestroy();
+        } finally {
+            vi.useRealTimers();
+        }
+    });
+
+    it('Cycle 3 F-2: failed server dedupe lookup during Inbox recovery releases claim, keeps draft queued with Will retry, retries with ForceServerDedupeCheck using same CaptureID, and keeps failed tombstone for rejected saves', async () => {
+        vi.useFakeTimers();
+        const sessionStore: Record<string, unknown> = {};
+        vi.stubGlobal('chrome', {
+            storage: {
+                session: {
+                    get: vi.fn((keyOrKeys: string | string[], cb: (items: Record<string, unknown>) => void) => {
+                        const keys = Array.isArray(keyOrKeys) ? keyOrKeys : [keyOrKeys];
+                        const out: Record<string, unknown> = {};
+                        for (const k of keys) {
+                            if (k in sessionStore) {
+                                out[k] = structuredClone(sessionStore[k]);
+                            }
+                        }
+                        cb(out);
+                    }),
+                    set: vi.fn((items: Record<string, unknown>, cb?: () => void) => {
+                        for (const [k, v] of Object.entries(items)) {
+                            sessionStore[k] = structuredClone(v);
+                        }
+                        cb?.();
+                    }),
+                    remove: vi.fn((keys: string | string[], cb?: () => void) => {
+                        const arr = Array.isArray(keys) ? keys : [keys];
+                        for (const k of arr) {
+                            delete sessionStore[k];
+                        }
+                        cb?.();
+                    }),
+                },
+            },
+            runtime: { onMessage: { addListener: vi.fn() } },
+        });
+
+        const makeStaleReclaimEntry = (
+            captureId: string,
+            subject: string,
+            visibilityMode: 'private' | 'shared'
+        ) => ({
+            UserID: TEST_USER.ID,
+            ClaimedByInstanceId: 'closed-panel-instance',
+            ClaimedAtIso: new Date(Date.now() - 120_000).toISOString(),
+            Draft: {
+                CaptureID: captureId,
+                Channel: 'Email' as const,
+                SourceUrl: `https://mail.google.com/mail/u/0/#inbox/${captureId}`,
+                Subject: subject,
+                SenderOrSite: 'mail.google.com',
+                LinkedEntityName: null,
+                LinkedRecordID: null,
+                LinkedRecordDisplayName: null,
+                VisibilityMode: visibilityMode,
+                VisibilityLabel: (visibilityMode === 'shared' ? 'Share With Team' : 'Only Me') as
+                    | 'Only Me'
+                    | 'Share With Team',
+                PayloadStrategy: (visibilityMode === 'shared'
+                    ? 'SharedSnapshot'
+                    : 'PrivateLink') as 'PrivateLink' | 'SharedSnapshot',
+                CapturedAtIso: new Date(Date.now() - 180_000).toISOString(),
+                UndoExpiresAtIso: new Date(Date.now() - 170_000).toISOString(),
+                UndoWindowMs: 10_000,
+            },
+        });
+
+        try {
+            // Scenario A: Private capture dedupe lookup fails once (transient network error),
+            // then succeeds on scheduled retry with no existing notification -> commits once with exact CaptureID.
+            const dedupeFilterHistory: string[] = [];
+            let dedupeCalls = 0;
+            const savedNotifications: Array<{ ID: string; ResourceConfiguration: string }> = [];
+
+            const makePrivateProvider = (existingOnSecondLookup: { ID: string; CaptureID: string } | null) =>
+                ({
+                    GetEntityObject: vi.fn(async () => {
+                        const rec: Record<string, unknown> = {
+                            ID: '',
+                            UserID: '',
+                            Title: '',
+                            Message: '',
+                            ResourceRecordID: null,
+                            ResourceConfiguration: '',
+                            Unread: true,
+                            LatestResult: { CompleteMessage: '' },
+                            NewRecord: () => undefined,
+                            Save: vi.fn(async () => {
+                                const id = `notif-f2-retry-${savedNotifications.length + 1}`;
+                                rec['ID'] = id;
+                                savedNotifications.push({
+                                    ID: id,
+                                    ResourceConfiguration: String(rec['ResourceConfiguration'] ?? ''),
+                                });
+                                return true;
+                            }),
+                        };
+                        return rec;
+                    }),
+                    RunView: vi.fn(async (params: { EntityName: string; ExtraFilter?: string }) => {
+                        if (params.EntityName === 'MJ: User Notifications') {
+                            dedupeCalls += 1;
+                            dedupeFilterHistory.push(params.ExtraFilter ?? '');
+                            if (dedupeCalls === 1) {
+                                return {
+                                    Success: false,
+                                    TotalRowCount: 0,
+                                    Results: [],
+                                    ErrorMessage: 'Transient network timeout during dedupe check',
+                                };
+                            }
+                            if (existingOnSecondLookup) {
+                                return {
+                                    Success: true,
+                                    TotalRowCount: 1,
+                                    Results: [
+                                        {
+                                            ID: existingOnSecondLookup.ID,
+                                            ResourceConfiguration: JSON.stringify({
+                                                CaptureID: existingOnSecondLookup.CaptureID,
+                                            }),
+                                        },
+                                    ],
+                                };
+                            }
+                            return { Success: true, TotalRowCount: 0, Results: [] };
+                        }
+                        return { Success: true, TotalRowCount: 0, Results: [] };
+                    }),
+                    RunViews: vi.fn(async (inputs: Array<{ EntityName: string }>) =>
+                        inputs.map(() => ({ Success: true, TotalRowCount: 0, Results: [] }))
+                    ),
+                }) as unknown as GraphQLDataProvider;
+
+            sessionStore['mj_ext_pending_inbox_captures'] = [
+                makeStaleReclaimEntry('cap-f2-retry-commit', 'Retry Then Commit Thread', 'private'),
+            ];
+            sessionStore['mj_ext_resolved_inbox_captures'] = [];
+
+            const panelA = createComponent();
+            const providerA = makePrivateProvider(null);
+            attachSignedInProvider(panelA, providerA);
+            await (
+                panelA as unknown as {
+                    hydrateUserExtensionWorkspaceData: (
+                        p: GraphQLDataProvider,
+                        u: UserInfo,
+                        seq: number
+                    ) => Promise<void>;
+                }
+            ).hydrateUserExtensionWorkspaceData(providerA, TEST_USER, 0);
+
+            // Immediately after first lookup failure: claim released, draft still queued, 'Will retry', no failed tombstone, 0 saves
+            expect(dedupeCalls).toBe(1);
+            expect(savedNotifications.length).toBe(0);
+            const pendingAfterLookupFail = sessionStore['mj_ext_pending_inbox_captures'] as Array<{
+                Draft: { CaptureID: string };
+                ClaimedByInstanceId?: string;
+            }>;
+            expect(pendingAfterLookupFail.length).toBe(1);
+            expect(pendingAfterLookupFail[0].Draft.CaptureID).toBe('cap-f2-retry-commit');
+            expect(pendingAfterLookupFail[0].ClaimedByInstanceId).toBeUndefined();
+            expect((sessionStore['mj_ext_resolved_inbox_captures'] as unknown[]).length).toBe(0);
+            const itemA = panelA.CapturedInboxItems.find((i) => i.CaptureID === 'cap-f2-retry-commit');
+            expect(itemA?.Status).toBe('pending');
+            expect(itemA?.TimeLabel).toBe('Will retry');
+
+            // Advance timers past initial 2s dedupe retry backoff -> retries with ForceServerDedupeCheck using same CaptureID
+            await vi.advanceTimersByTimeAsync(2_500);
+
+            expect(dedupeCalls).toBe(2);
+            expect(dedupeFilterHistory[0]).toContain('cap-f2-retry-commit');
+            expect(dedupeFilterHistory[1]).toContain('cap-f2-retry-commit');
+            expect(savedNotifications.length).toBe(1);
+            expect(savedNotifications[0].ResourceConfiguration).toContain('"CaptureID":"cap-f2-retry-commit"');
+            const itemAAfter = panelA.CapturedInboxItems.find((i) => i.CaptureID === 'cap-f2-retry-commit');
+            expect(itemAAfter?.Status).toBe('saved');
+            expect(itemAAfter?.TimeLabel).toBe('Saved');
+            expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+            const resolvedA = sessionStore['mj_ext_resolved_inbox_captures'] as Array<{
+                CaptureID: string;
+                Resolution: string;
+            }>;
+            expect(resolvedA.some((r) => r.CaptureID === 'cap-f2-retry-commit' && r.Resolution === 'committed')).toBe(true);
+            panelA.ngOnDestroy();
+
+            // Scenario B: Private capture dedupe lookup fails once, then on retry discovers the other panel
+            // ALREADY saved it -> marks saved with ExistingRecordID and creates 0 duplicates.
+            dedupeCalls = 0;
+            dedupeFilterHistory.length = 0;
+            savedNotifications.length = 0;
+            sessionStore['mj_ext_pending_inbox_captures'] = [
+                makeStaleReclaimEntry('cap-f2-already-saved', 'Already Saved By Other Panel', 'private'),
+            ];
+            sessionStore['mj_ext_resolved_inbox_captures'] = [];
+
+            const panelB = createComponent();
+            const providerB = makePrivateProvider({
+                ID: 'notif-existing-from-panel-1',
+                CaptureID: 'cap-f2-already-saved',
+            });
+            attachSignedInProvider(panelB, providerB);
+            await (
+                panelB as unknown as {
+                    hydrateUserExtensionWorkspaceData: (
+                        p: GraphQLDataProvider,
+                        u: UserInfo,
+                        seq: number
+                    ) => Promise<void>;
+                }
+            ).hydrateUserExtensionWorkspaceData(providerB, TEST_USER, 0);
+
+            expect(dedupeCalls).toBe(1);
+            expect(
+                panelB.CapturedInboxItems.find((i) => i.CaptureID === 'cap-f2-already-saved')?.TimeLabel
+            ).toBe('Will retry');
+
+            await vi.advanceTimersByTimeAsync(2_500);
+
+            expect(dedupeCalls).toBe(2);
+            expect(savedNotifications.length).toBe(0);
+            const itemBAfter = panelB.CapturedInboxItems.find((i) => i.CaptureID === 'cap-f2-already-saved');
+            expect(itemBAfter?.Status).toBe('saved');
+            expect(itemBAfter?.TimeLabel).toBe('Saved');
+            expect(itemBAfter?.PersistedRecordID).toBe('notif-existing-from-panel-1');
+            expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+            panelB.ngOnDestroy();
+
+            // Scenario C: Shared capture where FindExistingSharedCapture fails once -> releases claim & retries ->
+            // second lookup succeeds (not found) -> PersistSharedCapture rejects -> writes 'failed' tombstone!
+            let sharedLookupAttempts = 0;
+            const findShared = vi.fn(async (captureId: string) => {
+                sharedLookupAttempts += 1;
+                if (sharedLookupAttempts === 1) {
+                    return {
+                        Checked: false,
+                        ExistingRecordID: null,
+                        ErrorMessage: 'Transient gateway timeout',
+                    };
+                }
+                expect(captureId).toBe('cap-f2-shared-reject');
+                return { Checked: true, ExistingRecordID: null };
+            });
+            const persistShared = vi.fn(async () => ({
+                Success: false,
+                ErrorMessage: 'Server rejected shared capture payload',
+            }));
+            const customInbox = new InboxCaptureProvider();
+            customInbox.TeamSharingEnabled = true;
+            customInbox.FindExistingSharedCapture = findShared;
+            customInbox.PersistSharedCapture = persistShared;
+            ExtensionContextProviderRegistry.Instance.RegisterProvider(customInbox);
+
+            sessionStore['mj_ext_pending_inbox_captures'] = [
+                makeStaleReclaimEntry('cap-f2-shared-reject', 'Shared Reject After Dedupe Retry', 'shared'),
+            ];
+            sessionStore['mj_ext_resolved_inbox_captures'] = [];
+
+            const panelC = createComponent();
+            const mockC = createMockAuthenticatedProvider();
+            attachSignedInProvider(panelC, mockC.provider);
+            await (
+                panelC as unknown as {
+                    hydrateUserExtensionWorkspaceData: (
+                        p: GraphQLDataProvider,
+                        u: UserInfo,
+                        seq: number
+                    ) => Promise<void>;
+                }
+            ).hydrateUserExtensionWorkspaceData(mockC.provider, TEST_USER, 0);
+
+            expect(findShared).toHaveBeenCalledTimes(1);
+            expect(persistShared).toHaveBeenCalledTimes(0);
+            expect(
+                panelC.CapturedInboxItems.find((i) => i.CaptureID === 'cap-f2-shared-reject')?.TimeLabel
+            ).toBe('Will retry');
+            expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(1);
+
+            await vi.advanceTimersByTimeAsync(2_500);
+
+            expect(findShared).toHaveBeenCalledTimes(2);
+            expect(persistShared).toHaveBeenCalledTimes(1);
+            expect(persistShared).toHaveBeenCalledWith(
+                expect.objectContaining({ CaptureID: 'cap-f2-shared-reject' }),
+                expect.anything()
+            );
+            const itemCAfter = panelC.CapturedInboxItems.find((i) => i.CaptureID === 'cap-f2-shared-reject');
+            expect(itemCAfter?.Status).toBe('failed');
+            expect(itemCAfter?.TimeLabel).toBe('Save failed');
+            expect((sessionStore['mj_ext_pending_inbox_captures'] as unknown[]).length).toBe(0);
+            const resolvedC = sessionStore['mj_ext_resolved_inbox_captures'] as Array<{
+                CaptureID: string;
+                Resolution: string;
+            }>;
+            expect(
+                resolvedC.some((r) => r.CaptureID === 'cap-f2-shared-reject' && r.Resolution === 'failed')
+            ).toBe(true);
+            panelC.ngOnDestroy();
         } finally {
             vi.useRealTimers();
         }

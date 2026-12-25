@@ -3270,6 +3270,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private static readonly PENDING_INBOX_CLAIM_STALE_MS = 60_000; // 60s timeout before an abandoned cross-panel commit claim can be reclaimed
   private static readonly PENDING_INBOX_CLAIM_RETRY_MIN_DELAY_MS = 50; // Minimum retry backoff after a stale claim deadline
   private static readonly PENDING_INBOX_CLAIM_RETRY_SKEW_MS = 25; // Clock-skew buffer past the 60s stale claim deadline
+  private static readonly PENDING_INBOX_DEDUPE_RETRY_BASE_MS = 2_000; // 2s initial retry backoff after a transient server dedupe lookup failure
+  private static readonly PENDING_INBOX_DEDUPE_RETRY_MAX_MS = 60_000; // 60s backoff ceiling between transient server dedupe lookup retries
   private static readonly RESOLVED_INBOX_TOMBSTONE_TTL_MS = 10 * 60_000; // 10m tombstone retention for explicit cross-panel undo/commit/failure signals
   private static readonly LAUNCH_PLAYBOOK_ACTION_PREFIX = 'launch-playbook-';
   private static readonly HERO_NATIVE_ACTION_COMPOSITE_KEYS: ReadonlySet<string> = new Set([
@@ -3316,6 +3318,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   private readonly coachMarkPlaybookProvider = new CoachMarkPlaybookProvider();
   private readonly panelInstanceId = `panel-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
   private readonly pendingRecoveryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly dedupeRetryAttemptsByCaptureId = new Map<string, number>();
   private readonly pendingInboxEnqueuePromises = new Map<string, Promise<void>>();
   private readonly locallyQueuedCaptureIds = new Set<string>();
   private readonly locallyUndoneCaptureIds = new Set<string>();
@@ -5111,6 +5114,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           this.activeUndoCaptureHandle = null;
         }
         this.locallyUndoneCaptureIds.add(undoneDraft.CaptureID);
+        this.dedupeRetryAttemptsByCaptureId.delete(undoneDraft.CaptureID);
         void this.removeDurablePendingInboxCapture(undoneDraft.CaptureID, captureUser.ID, 'undone');
         this.CapturedInboxItems = this.CapturedInboxItems.filter(
           (existing) => existing.CaptureID !== undoneDraft.CaptureID
@@ -5446,6 +5450,14 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       clearTimeout(timer);
     }
     this.pendingRecoveryTimers.clear();
+    this.dedupeRetryAttemptsByCaptureId.clear();
+  }
+
+  private computeNextDedupeRetryDelayMs(captureId: string): number {
+    const attempt = this.dedupeRetryAttemptsByCaptureId.get(captureId) ?? 0;
+    this.dedupeRetryAttemptsByCaptureId.set(captureId, attempt + 1);
+    const delayMs = ExtensionSidePanelRootComponent.PENDING_INBOX_DEDUPE_RETRY_BASE_MS * Math.pow(2, attempt);
+    return Math.min(ExtensionSidePanelRootComponent.PENDING_INBOX_DEDUPE_RETRY_MAX_MS, delayMs);
   }
 
   private schedulePendingInboxRecoveryTimer(
@@ -5639,6 +5651,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return false;
     }
     if (claimResult.Status === 'resolved') {
+      this.dedupeRetryAttemptsByCaptureId.delete(draft.CaptureID);
       this.locallyQueuedCaptureIds.delete(draft.CaptureID);
       if (claimResult.Resolution === 'undone') {
         this.CapturedInboxItems = this.CapturedInboxItems.filter(
@@ -5698,7 +5711,8 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       const dedupe = await this.findExistingInboxCaptureId(draft, provider, user);
       if (
         expectedSignOutEpoch !== this.signOutEpoch ||
-        expectedWorkspaceEpoch !== this.userWorkspaceEpoch
+        expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
+        this.locallyUndoneCaptureIds.has(draft.CaptureID)
       ) {
         if (claimResult.Status === 'claimed') {
           await this.releaseDurablePendingInboxClaim(draft.CaptureID);
@@ -5706,14 +5720,34 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         return false;
       }
       if (!dedupe.Checked) {
-        this.locallyQueuedCaptureIds.delete(draft.CaptureID);
-        await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'failed');
-        const errMsg = dedupe.ErrorMessage || 'Could not verify existing inbox capture state.';
-        this.updateInboxCaptureItemStatus(draft.CaptureID, 'failed', 'Save failed', null);
-        this.showToast(`Inbox save failed: ${errMsg}`);
+        // Dedupe lookup failed transiently before any save was attempted: release the claim,
+        // keep the draft queued so neither panel loses it or duplicates an earlier save,
+        // display 'Will retry', and schedule another attempt with ForceServerDedupeCheck.
+        if (claimResult.Status === 'claimed') {
+          await this.releaseDurablePendingInboxClaim(draft.CaptureID);
+        }
+        if (
+          expectedSignOutEpoch !== this.signOutEpoch ||
+          expectedWorkspaceEpoch !== this.userWorkspaceEpoch ||
+          this.locallyUndoneCaptureIds.has(draft.CaptureID)
+        ) {
+          return false;
+        }
+        const retryDelayMs = this.computeNextDedupeRetryDelayMs(draft.CaptureID);
+        this.updateInboxCaptureItemStatus(draft.CaptureID, 'pending', 'Will retry', null);
+        this.schedulePendingInboxRecoveryTimer(
+          draft,
+          provider,
+          user,
+          expectedSignOutEpoch,
+          expectedWorkspaceEpoch,
+          retryDelayMs,
+          { ForceServerDedupeCheck: true }
+        );
         this.cdr.markForCheck();
         return false;
       }
+      this.dedupeRetryAttemptsByCaptureId.delete(draft.CaptureID);
       if (dedupe.ExistingRecordID !== null) {
         this.locallyQueuedCaptureIds.delete(draft.CaptureID);
         await this.removeDurablePendingInboxCapture(draft.CaptureID, user.ID, 'committed');
