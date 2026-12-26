@@ -4,12 +4,15 @@ import { Metadata, RLS_SESSION_KEYS, UserInfo } from '@memberjunction/core';
 const poolTestState = vi.hoisted(() => {
     const state = {
         nextConnId: 1,
-        poolFree: [] as Array<{ id: number; closed: boolean; hasError: boolean; sessionContext: Record<string, string | null> }>,
-        evictedConns: [] as Array<{ id: number; closed: boolean; hasError: boolean; sessionContext: Record<string, string | null> }>,
-        allConns: [] as Array<{ id: number; closed: boolean; hasError: boolean; sessionContext: Record<string, string | null> }>,
+        poolFree: [] as Array<{ id: number; closed: boolean; hasError: boolean; inFlight: boolean; sessionContext: Record<string, string | null> }>,
+        evictedConns: [] as Array<{ id: number; closed: boolean; hasError: boolean; inFlight: boolean; sessionContext: Record<string, string | null> }>,
+        allConns: [] as Array<{ id: number; closed: boolean; hasError: boolean; inFlight: boolean; sessionContext: Record<string, string | null> }>,
+        releasedWhileInFlight: [] as number[],
         failNextBatchAfterStamp: false,
         failClearBatch: false,
         timeoutNextQuery: false,
+        deferNextQuery: false,
+        resolveDeferredQuery: null as (() => void) | null,
     };
     return state;
 });
@@ -19,9 +22,12 @@ function resetPoolSim(): void {
     poolTestState.poolFree = [];
     poolTestState.evictedConns = [];
     poolTestState.allConns = [];
+    poolTestState.releasedWhileInFlight = [];
     poolTestState.failNextBatchAfterStamp = false;
     poolTestState.failClearBatch = false;
     poolTestState.timeoutNextQuery = false;
+    poolTestState.deferNextQuery = false;
+    poolTestState.resolveDeferredQuery = null;
 }
 
 vi.mock('mssql', async () => {
@@ -33,6 +39,7 @@ vi.mock('mssql', async () => {
             id: poolTestState.nextConnId++,
             closed: false,
             hasError: false,
+            inFlight: false,
             sessionContext: {} as Record<string, string | null>,
         };
         poolTestState.allConns.push(conn);
@@ -53,6 +60,9 @@ vi.mock('mssql', async () => {
             if (conn.hasError || conn.closed) {
                 poolTestState.evictedConns.push(conn);
                 return;
+            }
+            if (conn.inFlight) {
+                poolTestState.releasedWhileInFlight.push(conn.id);
             }
             poolTestState.poolFree.push(conn);
         }
@@ -102,6 +112,28 @@ vi.mock('mssql', async () => {
                             poolTestState.timeoutNextQuery = false;
                             conn.sessionContext['mj.user_id'] = (this.inputs.get('__mj_rls_user_id') as string | null) ?? null;
                             release();
+                            return;
+                        }
+
+                        if (poolTestState.deferNextQuery) {
+                            poolTestState.deferNextQuery = false;
+                            conn.inFlight = true;
+                            const stampRegex = /@key\s*=\s*N'([^']+)',\s*@value\s*=\s*@([A-Za-z0-9_]+)/g;
+                            let m: RegExpExecArray | null;
+                            while ((m = stampRegex.exec(sqlText)) !== null) {
+                                conn.sessionContext[m[1]] = (this.inputs.get(m[2]) as string | null) ?? null;
+                            }
+                            poolTestState.resolveDeferredQuery = () => {
+                                conn.inFlight = false;
+                                const snap = { ...conn.sessionContext };
+                                release();
+                                resolve({
+                                    recordset: [{ ...snap }],
+                                    recordsets: [[{ ...snap }]],
+                                    rowsAffected: [1],
+                                    output: {},
+                                });
+                            };
                             return;
                         }
 
@@ -267,5 +299,53 @@ describe('SQL Server pooled connection cleanliness after failed stamped batch (#
         expect(poolTestState.evictedConns).toHaveLength(1);
         expect(poolTestState.evictedConns[0].hasError).toBe(true);
         expect(poolTestState.poolFree).toHaveLength(0);
+    });
+
+    it('never releases a pinned connection to the pool while the TDS query is still in-flight when SQL logging rejects', async () => {
+        const provider = new SQLServerDataProvider();
+        const pool = new sql.ConnectionPool({ server: 'localhost', database: 'mj' });
+        (provider as unknown as { _pool: unknown })._pool = pool;
+        // User-audit write mode pins non-transactional reads with wasStamped = false.
+        provider.ConfigureRLSEnforcementRollout({ Mode: 'off' });
+        Object.defineProperty(provider, 'HasAnyUserAuditEntities', { get: () => true, configurable: true });
+        (provider as unknown as { _logSqlStatement: () => Promise<void> })._logSqlStatement = async () => {
+            throw new Error('SqlLogger disk write failed');
+        };
+
+        poolTestState.deferNextQuery = true;
+        const execPromise = provider.ExecuteSQL('SELECT 1;', undefined, { description: 'log-reject-while-inflight' });
+
+        // Let the SQL logger reject while the TDS query is still in-flight.
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(poolTestState.releasedWhileInFlight).toEqual([]);
+        expect(poolTestState.poolFree.some((c) => c.inFlight)).toBe(false);
+
+        // Complete the deferred TDS query and confirm the logging error still surfaces cleanly.
+        poolTestState.resolveDeferredQuery?.();
+        await expect(execPromise).rejects.toThrow(/SqlLogger disk write failed/);
+        expect(poolTestState.releasedWhileInFlight).toEqual([]);
+    });
+
+    it('wipes SESSION_CONTEXT cleanly after settling an in-flight stamped query when SQL logging rejects', async () => {
+        const provider = new SQLServerDataProvider();
+        const pool = new sql.ConnectionPool({ server: 'localhost', database: 'mj' });
+        (provider as unknown as { _pool: unknown })._pool = pool;
+        provider.ConfigureRLSEnforcementRollout({ Mode: 'sensitive' });
+        (provider as unknown as { _logSqlStatement: () => Promise<void> })._logSqlStatement = async () => {
+            throw new Error('SqlLogger disk write failed');
+        };
+
+        const alice = makeUser('aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', 'alice@example.com');
+        poolTestState.deferNextQuery = true;
+        const execPromise = provider.ExecuteSQL('SELECT 1;', undefined, { description: 'stamped-log-reject' }, alice);
+
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        expect(poolTestState.releasedWhileInFlight).toEqual([]);
+
+        poolTestState.resolveDeferredQuery?.();
+        await expect(execPromise).rejects.toThrow(/SqlLogger disk write failed/);
+        expect(poolTestState.releasedWhileInFlight).toEqual([]);
+        expect(poolTestState.poolFree).toHaveLength(1);
+        expect(poolTestState.poolFree[0].sessionContext[RLS_SESSION_KEYS.UserID]).toBeNull();
     });
 });

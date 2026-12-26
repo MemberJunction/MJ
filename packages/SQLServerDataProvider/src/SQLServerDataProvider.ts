@@ -432,6 +432,9 @@ async function executeSingleSqlAttempt(
   let attemptConnectionSource = connectionSource;
   let heldPoolConn: PoolAcquiredConnection | null = null;
   let wasStamped = false;
+  let activeRequest: sql.Request | null = null;
+  let queryInFlight = false;
+  let queryPromise: Promise<sql.IResult<any>> | null = null;
 
   try {
     if (needsConnectionHygienePin && poolSupportsAcquire) {
@@ -443,6 +446,7 @@ async function executeSingleSqlAttempt(
     }
 
     const { request, processedQuery } = buildRequest(attemptConnectionSource, query, parameters);
+    activeRequest = request;
     let finalQuery = processedQuery;
     if (context.PrepareSameBatchRLSStamp) {
       const prepared = context.PrepareSameBatchRLSStamp(processedQuery, options?.contextUser, options, isTransaction);
@@ -464,15 +468,18 @@ async function executeSingleSqlAttempt(
           );
       wasStamped = finalQuery !== processedQuery;
     }
-    const queryPromise = options?.timeoutMs
+    const rawQueryPromise = options?.timeoutMs
       ? QueryWithTimeout<SQLCoreResult>(request, finalQuery, options.timeoutMs)
       : request.query(finalQuery);
+    queryInFlight = true;
+    queryPromise = rawQueryPromise.finally(() => {
+      queryInFlight = false;
+    });
 
     if (shouldLogStatement && options && !options.ignoreLogging && context.logSqlStatement) {
       const literalSQL = options.literalSQL;
-      const [result] = await Promise.all([
-        queryPromise,
-        context.logSqlStatement(
+      const logPromise = Promise.resolve().then(() =>
+        context.logSqlStatement!(
           literalSQL ?? query,
           literalSQL ? undefined : parameters,
           options.description,
@@ -481,20 +488,32 @@ async function executeSingleSqlAttempt(
           options.simpleSQLFallback,
           options.contextUser
         )
-      ]);
-      return result;
+      );
+      const [queryOutcome, logOutcome] = await Promise.allSettled([queryPromise, logPromise]);
+      if (queryOutcome.status === 'rejected') {
+        throw queryOutcome.reason;
+      }
+      if (logOutcome.status === 'rejected') {
+        throw logOutcome.reason;
+      }
+      return queryOutcome.value;
     }
 
     return await queryPromise;
   } catch (error: unknown) {
-    // Evict any pinned non-transactional connection that timed out, was cancelled, hit a stale socket,
-    // or broke so an in-flight cancel (SentClientRequest) or dead socket can never leak to a future
-    // borrower; and when the batch stamped SESSION_CONTEXT before failing, wipe all 11 mj.* keys before release.
+    if (queryInFlight) {
+      queryPromise?.catch(() => undefined);
+      try {
+        activeRequest?.cancel();
+      } catch {
+        // Ignore cancel errors while unwinding.
+      }
+    }
     if (!isTransaction && heldPoolConn) {
       const errObj = error as { message?: string; code?: string };
       const timedOutOrCancelled =
         errObj?.message === 'Query timeout exceeded' || errObj?.code === 'ECANCEL';
-      if (timedOutOrCancelled || isStaleConnectionError(errObj) || heldPoolConn.closed || heldPoolConn.hasError) {
+      if (queryInFlight || timedOutOrCancelled || isStaleConnectionError(errObj) || heldPoolConn.closed || heldPoolConn.hasError) {
         heldPoolConn.hasError = true;
       } else if (wasStamped) {
         try {
@@ -503,7 +522,6 @@ async function executeSingleSqlAttempt(
             (conn) => new sql.Request(conn)
           );
         } catch {
-          // Wipe failed (e.g., severed socket or unrecoverable connection state): evict connection from pool.
           heldPoolConn.hasError = true;
         }
       }
@@ -732,6 +750,8 @@ type SQLQueueItem = SQLQueueQuery | SQLQueueAction;
 
 interface InternalMSSQLTransaction extends sql.Transaction {
   _activeRequest?: sql.Request | null;
+  /** True once the server ended the transaction; the driver then leaves `_activeRequest` set. */
+  _aborted?: boolean;
 }
 
 export class SQLServerDataProvider
@@ -926,10 +946,17 @@ export class SQLServerDataProvider
   // Instance SQL execution queue for serializing transaction queries
   // Non-transactional queries bypass this queue for maximum parallelism
   /**
-   * How long commit/rollback wait for a request that bypassed the instance SQL queue before failing
-   * loudly. Instance-level so a test can shorten it; production leaves the default.
+   * How long commit/rollback wait for a request that bypassed the instance SQL queue. After that,
+   * commit fails loudly and rollback cancels the request. Instance-level so a test can shorten it;
+   * production leaves the default.
    */
   protected _activeRequestWaitMs = 2000;
+
+  /**
+   * How long a rollback waits for a request it cancelled. The driver closes the connection itself when
+   * the server does not confirm a cancel within 5 seconds, so this is a little longer than that.
+   */
+  protected _cancelledRequestWaitMs = 6000;
 
   /**
    * The instance SQL queue: a strictly serial `concatMap` over everything that touches the ambient
@@ -1574,8 +1601,10 @@ export class SQLServerDataProvider
       const resolved = await scanPromise;
       this._viewColumnOrderCache = resolved;
       if (dbKey !== null) {
-        SQLServerDataProvider._resolvedViewColumnOrderByDbKey.set(dbKey, resolved);
-      } else {
+        if (SQLServerDataProvider._viewColumnOrderCacheByDbKey.get(dbKey) === scanPromise) {
+          SQLServerDataProvider._resolvedViewColumnOrderByDbKey.set(dbKey, resolved);
+        }
+      } else if (SQLServerDataProvider._viewColumnOrderCacheByPool.get(pool) === scanPromise) {
         SQLServerDataProvider._resolvedViewColumnOrderByPool.set(pool, resolved);
       }
     } catch (e) {
@@ -1688,8 +1717,10 @@ export class SQLServerDataProvider
       const resolved = await probePromise;
       this._mstvfCapability = resolved;
       if (mstvfDbKey !== null) {
-        SQLServerDataProvider._resolvedMstvfCapabilityByDbKey.set(mstvfDbKey, resolved);
-      } else {
+        if (SQLServerDataProvider._mstvfCapabilityCacheByDbKey.get(mstvfDbKey) === probePromise) {
+          SQLServerDataProvider._resolvedMstvfCapabilityByDbKey.set(mstvfDbKey, resolved);
+        }
+      } else if (SQLServerDataProvider._mstvfCapabilityCacheByPool.get(pool) === probePromise) {
         SQLServerDataProvider._resolvedMstvfCapabilityByPool.set(pool, resolved);
       }
     } catch {
@@ -4603,19 +4634,67 @@ IF ${varName} IS NOT NULL
     if (!tx._activeRequest) {
       return;
     }
+    if (await this.activeRequestEnded(this._transaction, timeoutMs)) {
+      return;
+    }
+    // Do NOT fall through to commit: with a request still in flight mssql rejects it
+    // ("Can't commit transaction. There is a request in progress."), which names a symptom rather than
+    // the cause. Commit runs INSIDE the serial queue, so a request can only still be here if it
+    // bypassed the queue; say that (#4447).
+    throw new Error(
+      `A request is still in flight on the transaction after ${timeoutMs}ms; it did not go through ` +
+      `the instance SQL queue. Await every query issued on the transaction before committing or rolling back.`
+    );
+  }
+
+  /**
+   * Waits up to `timeoutMs` for the request in flight on `transaction`. Returns false when it is still
+   * running. A transaction the server ended has nothing in flight.
+   */
+  private async activeRequestEnded(transaction: sql.Transaction, timeoutMs: number): Promise<boolean> {
+    const tx = transaction as InternalMSSQLTransaction;
     const start = Date.now();
-    while (tx._activeRequest) {
+    while (tx._activeRequest && !tx._aborted) {
       if (Date.now() - start > timeoutMs) {
-        // Do NOT fall through to commit/rollback: with a request still in flight mssql rejects both
-        // ("Can't commit transaction. There is a request in progress."), and the original error then
-        // named a symptom rather than the cause. Commit and rollback run INSIDE the serial queue, so a
-        // request can only still be here if it bypassed the queue; say that (#4447).
-        throw new Error(
-          `A request is still in flight on the transaction after ${timeoutMs}ms; it did not go through ` +
-          `the instance SQL queue. Await every query issued on the transaction before committing or rolling back.`
-        );
+        return false;
       }
       await new Promise<void>((resolve) => setTimeout(resolve, 10));
+    }
+    return true;
+  }
+
+  /**
+   * Cancels the request still in flight on `transaction` and waits until the driver releases it, so the
+   * transaction can be rolled back and its connection returned to the pool. Works on the handle it is
+   * given, because abandon clears the ambient handle first.
+   * @returns True when a request was cancelled.
+   */
+  private async cancelActiveRequest(transaction: sql.Transaction): Promise<boolean> {
+    const tx = transaction as InternalMSSQLTransaction;
+    const active = tx._activeRequest;
+    if (!active || tx._aborted) {
+      return false;
+    }
+    LogError('A request was still in flight when its transaction had to be rolled back; cancelling it. Await every query issued on the transaction before ending it.');
+    active.cancel();
+    if (!(await this.activeRequestEnded(transaction, this._cancelledRequestWaitMs))) {
+      throw new Error(`The request in flight on the transaction did not stop within ${this._cancelledRequestWaitMs}ms of being cancelled, so the transaction could not be rolled back.`);
+    }
+    return true;
+  }
+
+  /**
+   * Rolls `transaction` back. A cancel can make the server end the transaction by itself; the driver has
+   * then already returned the connection, and its EABORT answer means there is nothing left to undo.
+   */
+  private async rollbackHandle(transaction: sql.Transaction, afterCancel: boolean): Promise<void> {
+    try {
+      await transaction.rollback();
+    } catch (e) {
+      const code = e && typeof e === 'object' && 'code' in e ? String(e.code) : '';
+      if (!afterCancel || code !== 'EABORT') {
+        throw e;
+      }
     }
   }
 
@@ -4641,21 +4720,13 @@ IF ${varName} IS NOT NULL
     }
     const transaction = this._transaction;
     await this.enqueueTransactionAction('commit', transaction, async () => {
-      await this.waitForActiveRequest();
-      await this.clearRLSSessionContextOnTransaction(transaction);
       try {
+        await this.waitForActiveRequest();
+        await this.clearRLSSessionContextOnTransaction(transaction);
         await transaction.commit();
       } finally {
-        // Ended either way: committed, or doomed by a failed commit. Marked before the handle is
-        // nulled (success) or left for abandon (failure), so the next dequeued ambient query is
-        // rejected rather than run on it.
         this._endedHandles.add(transaction);
       }
-      // Clear the handle only on SUCCESS, and inside the queued action: a query enqueued behind this
-      // commit then finds the handle gone and is rejected with the real cause, instead of reaching
-      // mssql as ENOTBEGUN. On failure the handle must survive so the base class's
-      // AbandonPhysicalTransaction can roll the doomed handle back — nulling it first, as the old
-      // `finally` did, made that abandon a no-op and leaked the server-side transaction (#4447).
       this._transaction = null;
       this.setTransactionActiveState(false);
     });
@@ -4663,17 +4734,17 @@ IF ${varName} IS NOT NULL
 
   protected override async AbandonPhysicalTransaction(): Promise<void> {
     const stale = this._transaction;
+    if (stale) {
+      this._endedHandles.add(stale);
+    }
     this._transaction = null;
     this.setTransactionActiveState(false);
     if (stale) {
       try {
-        // Through the queue, like commit and rollback: the handle is already nulled above, so any
-        // ambient query enqueued behind the failed commit is rejected with the real cause instead of
-        // running on the doomed handle beside this rollback (#4454). Clear SESSION_CONTEXT before
-        // rollback releases the connection back to the pool.
         await this.enqueueTransactionAction('abandon', stale, async () => {
+          const cancelled = await this.cancelActiveRequest(stale);
           await this.clearRLSSessionContextOnTransaction(stale);
-          await stale.rollback();
+          await this.rollbackHandle(stale, cancelled);
         });
       } catch (e) {
         const code = e && typeof e === 'object' && 'code' in e ? String((e as { code: unknown }).code) : '';
@@ -4691,17 +4762,24 @@ IF ${varName} IS NOT NULL
     const transaction = this._transaction;
     try {
       await this.enqueueTransactionAction('rollback', transaction, async () => {
-        await this.waitForActiveRequest();
-        await this.clearRLSSessionContextOnTransaction(transaction);
         try {
-          await transaction.rollback();
+          await this.activeRequestEnded(transaction, this._activeRequestWaitMs);
+          const cancelled = await this.cancelActiveRequest(transaction);
+          await this.clearRLSSessionContextOnTransaction(transaction);
+          await this.rollbackHandle(transaction, cancelled);
         } finally {
           this._endedHandles.add(transaction);
+          if (this._transaction === transaction) {
+            this._transaction = null;
+            this.setTransactionActiveState(false);
+          }
         }
       });
     } finally {
-      this._transaction = null;
-      this.setTransactionActiveState(false);
+      if (this._transaction === transaction) {
+        this._transaction = null;
+        this.setTransactionActiveState(false);
+      }
     }
   }
 

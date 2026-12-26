@@ -1088,32 +1088,27 @@ export class UserInfoEngine extends BaseEngine<UserInfoEngine> {
    * @returns Promise that resolves when all pending settings have been saved
    */
   public async FlushPendingSettings(): Promise<void> {
-    // Clear the timer since we're flushing now
     if (this._settingsDebounceTimer) {
       clearTimeout(this._settingsDebounceTimer);
       this._settingsDebounceTimer = null;
     }
 
-    // If nothing pending, return immediately
+    while (this._flushPromise) {
+      await this._flushPromise;
+    }
+
+    if (this._settingsDebounceTimer) {
+      clearTimeout(this._settingsDebounceTimer);
+      this._settingsDebounceTimer = null;
+    }
+
     if (this._pendingSettings.size === 0) {
       return;
     }
 
-    // If a flush is already in progress, wait for it and then check again
-    if (this._flushPromise) {
-      await this._flushPromise;
-      // After waiting, there might be new pending settings, so recurse
-      if (this._pendingSettings.size > 0) {
-        return this.FlushPendingSettings();
-      }
-      return;
-    }
-
-    // Take a snapshot of pending settings and clear the queue
     const settingsToSave = new Map(this._pendingSettings);
     this._pendingSettings.clear();
 
-    // Create the flush promise
     this._flushPromise = this.doFlushSettings(settingsToSave);
 
     try {

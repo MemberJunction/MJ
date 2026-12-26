@@ -1,4 +1,5 @@
 import { ComputeRLSSessionStampKey, Metadata, TransactionGroupBase, TransactionItem, TransactionResult, LogError, type RLSSessionStamp } from '@memberjunction/core';
+import { DoomedTransactionError } from '@memberjunction/generic-database-provider';
 import pg from 'pg';
 import { PostgreSQLDataProvider } from './PostgreSQLDataProvider.js';
 import { PGQueryParameterProcessor } from './queryParameterProcessor.js';
@@ -99,10 +100,23 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
         if (this._managedByProvider && provider) {
             await provider.CommitTransaction();
         } else if (client) {
+            let result: pg.QueryResult | undefined;
             try {
-                await client.query('COMMIT');
-            } finally {
-                client.release();
+                result = await client.query('COMMIT');
+            } catch (commitError) {
+                const rollbackError = await this.safeRollback(client);
+                try {
+                    this.releaseStandaloneClient(client, rollbackError);
+                } catch {
+                    // preserve the primary commit error
+                }
+                throw commitError;
+            }
+            client.release();
+            if (result?.command === 'ROLLBACK') {
+                throw new DoomedTransactionError(
+                    'PostgreSQL rolled the transaction back instead of committing it: an earlier statement in it failed, so none of its writes persisted',
+                );
             }
         }
     }
@@ -123,11 +137,8 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
                 LogError(`Failed to rollback: ${rollbackError}`);
             }
         } else if (client) {
-            try {
-                await this.safeRollback(client);
-            } finally {
-                client.release();
-            }
+            const rollbackError = await this.safeRollback(client);
+            this.releaseStandaloneClient(client, rollbackError);
         }
     }
 
@@ -471,15 +482,26 @@ export class PostgreSQLTransactionGroup extends TransactionGroupBase {
     }
 
     /**
-     * Safely attempts a rollback, suppressing errors from already-rolled-back transactions.
+     * Releases a standalone PoolClient back to the pool, destroying it when a rollback error occurred.
      */
-    private async safeRollback(client: pg.PoolClient): Promise<void> {
+    private releaseStandaloneClient(client: pg.PoolClient, rollbackError: unknown): void {
+        if (rollbackError !== undefined) {
+            client.release(rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError)));
+        } else {
+            client.release();
+        }
+    }
+
+    /**
+     * Attempts a rollback and returns any error encountered instead of throwing.
+     */
+    private async safeRollback(client: pg.PoolClient): Promise<unknown> {
         try {
-            // PostgreSQL automatically aborts the transaction on error,
-            // but we still issue ROLLBACK to return the client to a clean state.
             await client.query('ROLLBACK');
+            return undefined;
         } catch (rollbackError) {
             LogError(`Failed to rollback: ${rollbackError}`);
+            return rollbackError;
         }
     }
 }

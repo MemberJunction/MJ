@@ -20,13 +20,16 @@ import {
     ScheduleDependentGraphCacheInvalidation,
 } from './graphRlsCacheInvalidation';
 import {
+    CachedSystemUser,
     GuardedTransactionGroupRefusal,
     IsSystemUserID,
     PendingGuardedGroupWrite,
     ReleaseGuardedTransactionGroupWrite,
     ReserveGuardedTransactionGroupWrite,
+    RunSerializedSystemUserGuardWrite,
     StoredRestrictingFieldIDsForRole,
     StoredRoleRemovalViolations,
+    SystemUserGuardLockError,
 } from './systemUserGuardState';
 
 const UNDETERMINED_PRIOR_ASSIGNMENT_MESSAGE =
@@ -223,28 +226,58 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
                 'validation, which is where this entity\'s role-elevation invariants are enforced.'
             );
         }
-        // Guard B on the save path. Not only in Validate(): a ReplayOnly save skips Validate(), and
-        // an Owner may replay — this check has no Owner exemption, so it must run either way.
         const postCommitToken = CaptureGraphCacheInvalidationToken(this.ProviderToUse);
+        const priorUserID = this.priorValue('UserID', this.UserID);
+        const concernsSystemUser = IsSystemUserID(this.UserID) || priorUserID === undefined || IsSystemUserID(priorUserID);
+
+        const executeWrite = async (): Promise<boolean> => {
+            let saved = false;
+            try {
+                const rejection = await this.systemUserSaveRejection();
+                if (rejection) {
+                    return this.refuse(this.IsSaved ? 'update' : 'create', rejection);
+                }
+                saved = await super.Save(options);
+                return saved;
+            } finally {
+                this.settleGroupWrite(saved);
+            }
+        };
+
         let saved = false;
-        try {
-            const rejection = await this.systemUserSaveRejection();
-            if (rejection) {
-                return this.refuse(this.IsSaved ? 'update' : 'create', rejection);
-            }
-            saved = await super.Save(options);
-            if (saved) {
-                await ScheduleDependentGraphCacheInvalidation(
-                    this.ProviderToUse,
-                    'MJUserRoleEntityServer',
-                    postCommitToken,
-                    this.TransactionGroup,
+        if (this.requiresStandaloneSystemUserLock(concernsSystemUser)) {
+            try {
+                saved = await RunSerializedSystemUserGuardWrite(
+                    {
+                        ProviderToUse: this.ProviderToUse,
+                        RunViewProviderToUse: this.RunViewProviderToUse,
+                        ContextCurrentUser: this.ContextCurrentUser,
+                    },
+                    executeWrite,
                 );
+            } catch (e) {
+                if (e instanceof SystemUserGuardLockError) {
+                    return this.refuse(this.IsSaved ? 'update' : 'create', MJUserRoleEntityServer.unverifiableMessage(e));
+                }
+                throw e;
             }
-            return saved;
-        } finally {
-            this.settleGroupWrite(saved);
+        } else {
+            saved = await executeWrite();
         }
+
+        if (saved) {
+            await ScheduleDependentGraphCacheInvalidation(
+                this.ProviderToUse,
+                'MJUserRoleEntityServer',
+                postCommitToken,
+                this.TransactionGroup,
+            );
+        }
+        return saved;
+    }
+
+    private requiresStandaloneSystemUserLock(concernsSystemUser: boolean): boolean {
+        return !this.TransactionGroup && concernsSystemUser && CachedSystemUser() !== null;
     }
 
     /**
@@ -400,25 +433,53 @@ export class MJUserRoleEntityServer extends MJUserRoleEntity {
         // Judged against the STORED pair: a delete removes the row by ID, whatever unsaved edits
         // this object carries.
         const postCommitToken = CaptureGraphCacheInvalidationToken(this.ProviderToUse);
+        const priorUserID = this.priorValue('UserID', this.UserID);
+        const concernsSystemUser = priorUserID === undefined || IsSystemUserID(priorUserID);
+
+        const executeDelete = async (): Promise<boolean> => {
+            let deleted = false;
+            try {
+                const rejection = await this.systemUserDeleteRejection();
+                if (rejection) {
+                    return this.refuse('delete', rejection);
+                }
+                deleted = await super.Delete(options);
+                return deleted;
+            } finally {
+                this.settleGroupWrite(deleted);
+            }
+        };
+
         let deleted = false;
-        try {
-            const rejection = await this.systemUserDeleteRejection();
-            if (rejection) {
-                return this.refuse('delete', rejection);
-            }
-            deleted = await super.Delete(options);
-            if (deleted) {
-                await ScheduleDependentGraphCacheInvalidation(
-                    this.ProviderToUse,
-                    'MJUserRoleEntityServer',
-                    postCommitToken,
-                    this.TransactionGroup,
+        if (this.requiresStandaloneSystemUserLock(concernsSystemUser)) {
+            try {
+                deleted = await RunSerializedSystemUserGuardWrite(
+                    {
+                        ProviderToUse: this.ProviderToUse,
+                        RunViewProviderToUse: this.RunViewProviderToUse,
+                        ContextCurrentUser: this.ContextCurrentUser,
+                    },
+                    executeDelete,
                 );
+            } catch (e) {
+                if (e instanceof SystemUserGuardLockError) {
+                    return this.refuse('delete', MJUserRoleEntityServer.unverifiableMessage(e));
+                }
+                throw e;
             }
-            return deleted;
-        } finally {
-            this.settleGroupWrite(deleted);
+        } else {
+            deleted = await executeDelete();
         }
+
+        if (deleted) {
+            await ScheduleDependentGraphCacheInvalidation(
+                this.ProviderToUse,
+                'MJUserRoleEntityServer',
+                postCommitToken,
+                this.TransactionGroup,
+            );
+        }
+        return deleted;
     }
 
     /**

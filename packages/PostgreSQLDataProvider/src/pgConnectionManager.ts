@@ -115,20 +115,58 @@ export class PGConnectionManager {
      * Shared pools are NOT closed when Close() is called.
      */
     private _ownsPool: boolean = true;
+    private _lifecycleGeneration: number = 0;
+    /** The newest Initialize() call, or null when Close() or InitializeWithExistingPool() came after it. */
+    private _latestInitialize: Promise<void> | null = null;
 
     /**
-     * Initializes the connection pool with the given configuration.
+     * Initializes the connection pool with the given configuration. A call that a newer Initialize()
+     * replaces settles with the result of the newer call.
      */
     async Initialize(config: PGConnectionConfig): Promise<void> {
-        if (this._pool && this._ownsPool) {
-            await this.Close();
-        }
-
-        this._config = config;
-        this._ownsPool = true;
         const ssl = config.SSL ?? (process.env.NODE_ENV === 'production');
         assertPasswordSourceTransport(config, ssl);
-        this._pool = new pg.Pool({
+
+        const run = this.openPool(config, ssl, ++this._lifecycleGeneration);
+        this._latestInitialize = run;
+        await run;
+    }
+
+    /** Opens, verifies and publishes a pool for `generation`, or follows the newer call that replaced it. */
+    private async openPool(config: PGConnectionConfig, ssl: boolean | pg.ConnectionConfig['ssl'], generation: number): Promise<void> {
+        if (this._pool && this._ownsPool) {
+            await this.closeCurrentPool();
+            if (this._lifecycleGeneration !== generation) {
+                await this._latestInitialize;
+                return;
+            }
+        }
+
+        const pool = this.createPool(config, ssl);
+        try {
+            await this.verifyPool(pool);
+        } catch (err) {
+            await pool.end().catch(() => undefined);
+            if (this._lifecycleGeneration !== generation) {
+                await this._latestInitialize;
+                return;
+            }
+            throw err;
+        }
+
+        if (this._lifecycleGeneration !== generation) {
+            await pool.end().catch(() => undefined);
+            await this._latestInitialize;
+            return;
+        }
+
+        this._pool = pool;
+        this._config = config;
+        this._ownsPool = true;
+    }
+
+    private createPool(config: PGConnectionConfig, ssl: boolean | pg.ConnectionConfig['ssl']): pg.Pool {
+        const pool = new pg.Pool({
             host: config.Host,
             port: config.Port ?? 5432,
             database: config.Database,
@@ -163,12 +201,15 @@ export class PGConnectionManager {
         });
 
         // An idle connection the server drops is emitted on the pool; without a listener Node exits.
-        this._pool.on('error', (err) => {
+        pool.on('error', (err) => {
             console.error('[PGConnectionManager] Idle connection error (connection evicted):', err.message);
         });
 
-        // Verify connectivity
-        const client = await this._pool.connect();
+        return pool;
+    }
+
+    private async verifyPool(pool: pg.Pool): Promise<void> {
+        const client = await pool.connect();
         try {
             await client.query('SELECT 1');
         } finally {
@@ -194,6 +235,8 @@ export class PGConnectionManager {
      * This is used for per-request providers that share the primary pool.
      */
     InitializeWithExistingPool(pool: pg.Pool, config: PGConnectionConfig): void {
+        this._lifecycleGeneration++;
+        this._latestInitialize = null;
         this._pool = pool;
         this._config = config;
         this._ownsPool = false;
@@ -229,9 +272,16 @@ export class PGConnectionManager {
      * `pool` reference keeps the awaited end() bound to the correct instance.
      */
     async Close(): Promise<void> {
+        this._lifecycleGeneration++;
+        this._latestInitialize = null;
+        await this.closeCurrentPool();
+    }
+
+    private async closeCurrentPool(): Promise<void> {
         const pool = this._pool;
         const ownsPool = this._ownsPool;
         this._pool = null;
+        this._config = null;
         if (pool && ownsPool) {
             await pool.end();
         }
