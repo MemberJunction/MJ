@@ -42,6 +42,7 @@ import { HeaderBar, type ConnectionStatus, type ShowcaseTheme } from './HeaderBa
 import { HtmlEditorSection } from './HtmlEditorSection.js';
 import { ModalityTabs, type HierarchyRenderMode } from './ModalityTabs.js';
 import { PropertySheet } from './PropertySheet.js';
+import { RecordPreviewShowcasePanel } from './RecordPreviewShowcasePanel.js';
 import { StateBanner } from './StateBanner.js';
 
 const DEFAULT_MAX_ROWS = 100; // Sensible initial live preview limit before user increases it
@@ -110,7 +111,8 @@ export function App(props: AppProps) {
       return false;
     }
     const params = new URLSearchParams(window.location.search);
-    return params.get('section') === 'html-editor' || params.get('autoconnect') === 'false';
+    const autoConnectParam = params.get('autoconnect')?.toLowerCase();
+    return params.get('section') === 'html-editor' || autoConnectParam === '0' || autoConnectParam === 'false';
   }, [props.AutoConnect]);
   const [events, setEvents] = useState<ShowcaseEventRecord[]>([]);
   const [cancelBeforeEvents, setCancelBeforeEvents] = useState<boolean>(false);
@@ -349,7 +351,7 @@ export function App(props: AppProps) {
         <StateBanner
           Tone="neutral"
           Title="Connect to live MJAPI to inspect all 13 React display modalities"
-          Description="This showcase uses zero hardcoded mock fallbacks. Connect to a running MJAPI server to browse live Entities and Queries."
+          Description="Connect to a running MJAPI server to browse live Entities and Queries."
           CodeHint={`Default endpoint: ${settings.BaseUrl}/graphql`}
           Actions={
             <button
@@ -512,6 +514,8 @@ export function App(props: AppProps) {
           OnDisconnect={handleDisconnect}
         />
       ) : null}
+
+      <RecordPreviewShowcasePanel OnRecordEvent={handleRecordEvent} />
 
       <div className="showcase-workspace">
         {!showHtmlEditor ? (

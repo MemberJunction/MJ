@@ -68,6 +68,8 @@ export interface ConnectedAccountTypeAvailability {
     readonly AuthFlow: ConnectedAccountAuthFlow;
     readonly AllowMultiplePerUser: boolean;
     readonly EnabledForOrg: boolean;
+    readonly PolicyAllowed: boolean;
+    readonly PolicyBlockedReason: string | null;
     readonly Configured: boolean;
     readonly Available: boolean;
     readonly FieldSchema: ConnectedAccountFieldSchema | null;

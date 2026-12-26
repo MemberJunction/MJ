@@ -1000,8 +1000,21 @@ function fileUsesControllerAtRuntime(
     return false;
 }
 
+function normalizeRootPrefix(root: string): string {
+    return root.split('\\').join('/').replace(/\/+$/, '');
+}
+
+function isRootCoveredBy(candidate: string, existingRoots: readonly string[]): boolean {
+    const normCandidate = normalizeRootPrefix(candidate);
+    return existingRoots.some((existing) => {
+        const normExisting = normalizeRootPrefix(existing);
+        return normCandidate === normExisting || normCandidate.startsWith(`${normExisting}/`);
+    });
+}
+
 function checkConsumerAdoption(
-    discoveredPackages: ReadonlyArray<{ Dir: string; Info: ParsedPackageLayerInfo }>,
+    targetPackages: ReadonlyArray<{ Dir: string; Info: ParsedPackageLayerInfo }>,
+    workspacePackages: ReadonlyArray<{ Dir: string; Info: ParsedPackageLayerInfo }>,
     consumerRequiredPrefixes: readonly string[],
     controllerConsumerPrefixes: readonly string[],
     repoRoot: string,
@@ -1009,9 +1022,10 @@ function checkConsumerAdoption(
     if (consumerRequiredPrefixes.length === 0 && controllerConsumerPrefixes.length === 0) return [];
     const violations: Violation[] = [];
 
-    // Build reverse dependency index: packageName -> consuming package directories
+    // Build reverse dependency index across ALL workspace packages so narrowed Roots (e.g. packages/UI)
+    // still observe real host consumers in packages/Angular, packages/React, etc.
     const consumersByPackage = new Map<string, Array<{ Dir: string; Name: string }>>();
-    for (const { Dir, Info } of discoveredPackages) {
+    for (const { Dir, Info } of workspacePackages) {
         for (const dep of listDeclaredDeps(Info.Manifest)) {
             if (dep === Info.Name) continue;
             let list = consumersByPackage.get(dep);
@@ -1038,7 +1052,7 @@ function checkConsumerAdoption(
         return cached;
     };
 
-    for (const { Dir: packageDir, Info: info } of discoveredPackages) {
+    for (const { Dir: packageDir, Info: info } of targetPackages) {
         const inConsumerTree =
             consumerRequiredPrefixes.length > 0 && matchesAnyPrefix(repoRoot, packageDir, consumerRequiredPrefixes);
         const checkControllersHere =
@@ -1147,20 +1161,42 @@ export const UILayersCheck: StandardCheck = {
 
         const discoveredPackages: Array<{ Dir: string; Info: ParsedPackageLayerInfo }> = [];
         const workspaceLayerIndex = new Map<string, WorkspaceLayerRange>();
+        const seenPackageDirs = new Set<string>();
+        const indexPackage = (
+            packageDir: string,
+            targetList: Array<{ Dir: string; Info: ParsedPackageLayerInfo }>,
+        ): void => {
+            if (seenPackageDirs.has(packageDir)) return;
+            const info = readPackageLayerInfo(packageDir);
+            if (!info) return;
+            seenPackageDirs.add(packageDir);
+            targetList.push({ Dir: packageDir, Info: info });
+            const layers: UILayer[] = [];
+            if (info.Layer) layers.push(info.Layer);
+            for (const b of info.ExportBindings) {
+                if (!layers.includes(b.Layer)) layers.push(b.Layer);
+            }
+            const range = computeLayerRange(layers);
+            if (range && info.Manifest.name && !workspaceLayerIndex.has(info.Manifest.name)) {
+                workspaceLayerIndex.set(info.Manifest.name, range);
+            }
+        };
+
         for (const root of context.Roots) {
             const absolute = join(context.RepoRoot, root);
             for (const packageDir of findPackageDirs(absolute)) {
-                const info = readPackageLayerInfo(packageDir);
-                if (!info) continue;
-                discoveredPackages.push({ Dir: packageDir, Info: info });
-                const layers: UILayer[] = [];
-                if (info.Layer) layers.push(info.Layer);
-                for (const b of info.ExportBindings) {
-                    if (!layers.includes(b.Layer)) layers.push(b.Layer);
-                }
-                const range = computeLayerRange(layers);
-                if (range && info.Manifest.name) {
-                    workspaceLayerIndex.set(info.Manifest.name, range);
+                indexPackage(packageDir, discoveredPackages);
+            }
+        }
+
+        const workspacePackages: Array<{ Dir: string; Info: ParsedPackageLayerInfo }> = [...discoveredPackages];
+        if (consumerRequiredPrefixes.length > 0 || controllerConsumerPrefixes.length > 0) {
+            const extraRoots = [...UILayersCheck.DefaultRoots, ...controllerConsumerPrefixes];
+            for (const extraRoot of extraRoots) {
+                if (isRootCoveredBy(extraRoot, context.Roots)) continue;
+                const absolute = join(context.RepoRoot, extraRoot);
+                for (const packageDir of findPackageDirs(absolute)) {
+                    indexPackage(packageDir, workspacePackages);
                 }
             }
         }
@@ -1208,6 +1244,7 @@ export const UILayersCheck: StandardCheck = {
         violations.push(
             ...checkConsumerAdoption(
                 discoveredPackages,
+                workspacePackages,
                 consumerRequiredPrefixes,
                 controllerConsumerPrefixes,
                 context.RepoRoot,

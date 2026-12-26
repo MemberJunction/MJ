@@ -58,6 +58,12 @@ export const Icons = {
     /** Broadcast tower — the realtime-session card, matching the web's `fa-tower-broadcast`. */
     Broadcast: (p: IconProps) => (<D {...p}><Circle cx={12} cy={9} r={2} /><Path d="M12 11v10" /><Path d="M8.5 5.5a5 5 0 0 0 0 7M15.5 5.5a5 5 0 0 1 0 7" /><Path d="M5.5 2.5a9 9 0 0 0 0 13M18.5 2.5a9 9 0 0 1 0 13" /></D>),
     Mic: (p: IconProps) => (<D {...p}><Path d="M12 1a3 3 0 00-3 3v8a3 3 0 006 0V4a3 3 0 00-3-3z" /><Path d="M19 10v2a7 7 0 01-14 0v-2M12 19v4M8 23h8" /></D>),
+    MicOff: (p: IconProps) => (<D {...p}><Path d="M1 1l22 22M9 9v3a3 3 0 005.12 2.12M15 9.34V4a3 3 0 00-5.94-.6" /><Path d="M17 16.95A7 7 0 015 12v-2m14 0v2a7 7 0 01-.11 1.23M12 19v4M8 23h8" /></D>),
+    Volume2: (p: IconProps) => (<D {...p}><Path d="M11 5L6 9H2v6h4l5 4V5z" /><Path d="M15.54 8.46a5 5 0 010 7.07M19.07 4.93a10 10 0 010 14.14" /></D>),
+    VolumeX: (p: IconProps) => (<D {...p}><Path d="M11 5L6 9H2v6h4l5 4V5z" /><Path d="M23 9l-6 6M17 9l6 6" /></D>),
+    Phone: (p: IconProps) => (<D {...p}><Path d="M22 16.92v3a2 2 0 01-2.18 2 19.79 19.79 0 01-8.63-3.07 19.5 19.5 0 01-6-6 19.79 19.79 0 01-3.07-8.67A2 2 0 014.11 2h3a2 2 0 012 1.72 12.84 12.84 0 00.7 2.81 2 2 0 01-.45 2.11L8.09 9.91a16 16 0 006 6l1.27-1.27a2 2 0 012.11-.45 12.84 12.84 0 002.81.7A2 2 0 0122 16.92z" /></D>),
+    Video: (p: IconProps) => (<D {...p}><Path d="M23 7l-7 5 7 5V7z" /><Rect x={1} y={5} width={15} height={14} rx={2} /></D>),
+    Users: (p: IconProps) => (<D {...p}><Path d="M17 21v-2a4 4 0 00-4-4H5a4 4 0 00-4 4v2" /><Circle cx={9} cy={7} r={4} /><Path d="M23 21v-2a4 4 0 00-3-3.87M16 3.13a4 4 0 010 7.75" /></D>),
     Send: (p: IconProps) => (<D {...p}><Path d="M22 2L11 13" /><Path d="M22 2l-7 20-4-9-9-4 20-7z" /></D>),
     Pin: (p: IconProps) => {
         const { size = 22, color = '#0d0d10' } = p;
@@ -85,5 +91,17 @@ export const Icons = {
     X: (p: IconProps) => (<D {...p}><Path d="M18 6L6 18M6 6l12 12" /></D>),
     Sparkle: (p: IconProps) => (<D {...p}><Path d="M12 2l1.8 5.5L19 9l-5.2 1.5L12 16l-1.8-5.5L5 9l5.2-1.5z" /><Path d="M19 16l.9 2.7L22 19l-2.1.3L19 22l-.9-2.7L16 19l2.1-.3z" /></D>),
     ArrowUpCircle: (p: IconProps) => (<D {...p}><Circle cx={12} cy={12} r={10} /><Polyline points="16 12 12 8 8 12" /><Path d="M12 16V8" /></D>),
+    /** Pause — two vertical bars for pausing live capture. */
+    Pause: (p: IconProps) => (<D {...p}><Rect x={6} y={4} width={4} height={16} rx={1} /><Rect x={14} y={4} width={4} height={16} rx={1} /></D>),
+    /** Play — right-pointing triangle for resuming capture. */
+    Play: (p: IconProps) => (<D {...p}><Path d="M6 4l14 8-14 8V4z" /></D>),
+    /** Square — stop indicator for ending live capture. */
+    Square: (p: IconProps) => (<D {...p}><Rect x={5} y={5} width={14} height={14} rx={2} /></D>),
+    /** Bookmark — quick-anchor ribbon for Notetaker moments. */
+    Bookmark: (p: IconProps) => (<D {...p}><Path d="M19 21l-7-5-7 5V5a2 2 0 012-2h10a2 2 0 012 2z" /></D>),
+    /** Check — completion check for action items and copy confirmation. */
+    Check: (p: IconProps) => (<D {...p}><Polyline points="20 6 9 17 4 12" /></D>),
+    /** Copy — duplicate/clipboard icon. */
+    Copy: (p: IconProps) => (<D {...p}><Rect x={9} y={9} width={13} height={13} rx={2} /><Path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1" /></D>),
     Settings: (p: IconProps) => (<D {...p}><Circle cx={12} cy={12} r={3} /><Path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 11-2.83 2.83l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 11-4 0v-.09a1.65 1.65 0 00-1-1.51 1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 11-2.83-2.83l.06-.06a1.65 1.65 0 00.33-1.82 1.65 1.65 0 00-1.51-1H3a2 2 0 110-4h.09a1.65 1.65 0 001.51-1 1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 112.83-2.83l.06.06a1.65 1.65 0 001.82.33H9a1.65 1.65 0 001-1.51V3a2 2 0 114 0v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 112.83 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 110 4h-.09a1.65 1.65 0 00-1.51 1z" /></D>),
 };
