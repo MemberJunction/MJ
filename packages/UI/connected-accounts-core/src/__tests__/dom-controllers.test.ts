@@ -475,4 +475,55 @@ describe('L1 DOM Controllers (Single Source of Truth)', () => {
     expect(host.querySelector('button[data-mj-ca-action="unbind"]')).toBeNull();
     ctrl.Destroy();
   });
+
+  it('commits second account edits even when an earlier first account save fails across A -> B -> C switches (N1)', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    let releaseA!: () => void;
+    const commits: string[] = [];
+    const orphanErrors: Array<{ Count: number }> = [];
+
+    const accA: ConnectedAccountDescriptor = { ...M365_ACCOUNT, AccountId: 'acc-A', ProviderName: 'A' };
+    const accB: ConnectedAccountDescriptor = { ...M365_ACCOUNT, AccountId: 'acc-B', ProviderName: 'B' };
+    const accC: ConnectedAccountDescriptor = { ...M365_ACCOUNT, AccountId: 'acc-C', ProviderName: 'C' };
+
+    const ctrl = new MJAccessBindingsDrawerController(host, {
+      Visible: true,
+      Account: accA,
+      Agents: AGENTS,
+      Applications: [],
+      Bindings: [],
+      CurrentUserId: 'user-1',
+      OnCommitBatch: async (ops) => {
+        const accId = ops[0]?.AccountId ?? '';
+        commits.push(accId);
+        if (accId === 'acc-A') {
+          await new Promise<void>((r) => {
+            releaseA = r;
+          });
+          return { Success: false, ErrorMessage: 'A failed' };
+        }
+        return { Success: true };
+      },
+      OnOrphanedCommitError: (info) => {
+        orphanErrors.push({ Count: info.Operations.length });
+      },
+    });
+
+    // Bind on A and start flush (stays in flight)
+    host.querySelector<HTMLButtonElement>('button[data-mj-ca-action="bind"]')!.click();
+    host.querySelector<HTMLButtonElement>('button[data-mj-ca-action="save-now"]')!.click();
+
+    // Switch to B while A is in flight, make an edit on B, then switch to C!
+    ctrl.Update({ Account: accB, Bindings: [] });
+    host.querySelector<HTMLButtonElement>('button[data-mj-ca-action="bind"]')!.click();
+    ctrl.Update({ Account: accC, Bindings: [] });
+
+    releaseA();
+    await vi.waitFor(() => expect(orphanErrors).toHaveLength(1));
+    // Both A and B committed independently, and ONLY A reported an orphaned error!
+    expect(commits).toEqual(['acc-A', 'acc-B']);
+    expect(orphanErrors).toHaveLength(1);
+    ctrl.Destroy();
+  });
 });

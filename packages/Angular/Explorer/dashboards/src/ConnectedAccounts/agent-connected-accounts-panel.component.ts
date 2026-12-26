@@ -104,6 +104,7 @@ export class AgentConnectedAccountsPanelComponent implements AfterViewInit, OnDe
     private agentName = '';
     private pendingAgentName: string | null = null;
     private isSwitchingAgent = false;
+    private deferredSwitchTarget: { AgentId: string | null; AgentName: string | null } | null = null;
     private provider: IMetadataProvider | null = null;
     private debounceMs = DEFAULT_BINDINGS_DEBOUNCE_MS;
 
@@ -124,20 +125,32 @@ export class AgentConnectedAccountsPanelComponent implements AfterViewInit, OnDe
         return this.agentId;
     }
     public set AgentID(value: string | null) {
-        if (UUIDsEqual(this.pendingAgentId ?? this.agentId, value)) {
+        if (UUIDsEqual(this.pendingAgentId ?? this.agentId, value) && !this.deferredSwitchTarget) {
             return;
         }
+        if (UUIDsEqual(this.agentId, value)) {
+            // Host reverted selection back to the currently displayed agent.
+            this.deferredSwitchTarget = null;
+            this.pendingAgentId = null;
+            this.pendingAgentName = null;
+            return;
+        }
+        this.deferredSwitchTarget = null;
         this.pendingAgentId = value;
         void this.switchAgentAsync(value);
     }
 
     @Input()
     public get AgentName(): string {
-        return this.pendingAgentName ?? this.agentName;
+        return this.pendingAgentName ?? this.deferredSwitchTarget?.AgentName ?? this.agentName;
     }
     public set AgentName(value: string) {
         if (this.isSwitchingAgent) {
             this.pendingAgentName = value;
+            return;
+        }
+        if (this.deferredSwitchTarget) {
+            this.deferredSwitchTarget = { ...this.deferredSwitchTarget, AgentName: value };
             return;
         }
         if (this.agentName === value) {
@@ -237,7 +250,7 @@ export class AgentConnectedAccountsPanelComponent implements AfterViewInit, OnDe
                 this.errorMessage = error instanceof Error ? error.message : String(error);
             }
         } finally {
-            if (seq === this.loadSequence) {
+            if (seq === this.loadSequence && !this.isSwitchingAgent) {
                 this.isLoading = false;
                 this.syncController();
             }
@@ -260,7 +273,12 @@ export class AgentConnectedAccountsPanelComponent implements AfterViewInit, OnDe
                     return;
                 }
                 if (!flushedOk) {
-                    // Keep the previous agent active so the user sees the error and can Retry or Undo.
+                    // Hold the requested target so once the user resolves via Retry or Undo,
+                    // the panel automatically finishes switching without getting stuck on the old agent.
+                    this.deferredSwitchTarget = {
+                        AgentId: nextAgentId,
+                        AgentName: this.pendingAgentName,
+                    };
                     this.isSwitchingAgent = false;
                     this.pendingAgentId = null;
                     this.pendingAgentName = null;
@@ -273,13 +291,21 @@ export class AgentConnectedAccountsPanelComponent implements AfterViewInit, OnDe
         if (switchSeq !== this.switchSequence) {
             return;
         }
+        await this.completeAgentSwitch(nextAgentId, this.pendingAgentName);
+    }
+
+    private async completeAgentSwitch(
+        nextAgentId: string | null,
+        nextAgentName: string | null
+    ): Promise<void> {
         this.isSwitchingAgent = false;
+        this.deferredSwitchTarget = null;
         this.agentId = nextAgentId;
         this.pendingAgentId = null;
-        if (this.pendingAgentName !== null) {
-            this.agentName = this.pendingAgentName;
-            this.pendingAgentName = null;
+        if (nextAgentName !== null) {
+            this.agentName = nextAgentName;
         }
+        this.pendingAgentName = null;
         this.allBindings = [];
         this.panelRows = [];
         this.errorMessage = null;
@@ -387,6 +413,18 @@ export class AgentConnectedAccountsPanelComponent implements AfterViewInit, OnDe
             DebounceMs: this.debounceMs,
             OnCommitBatch: (ops) => this.handleCommitBatch(ops),
             OnOpenConnectedAccounts: () => this.OpenConnectedAccountsRequested.emit(),
+            OnStatusChange: (snapshot) => {
+                if (
+                    snapshot.Status === 'saved' &&
+                    snapshot.PendingOperationCount === 0 &&
+                    this.deferredSwitchTarget &&
+                    !this.isSwitchingAgent
+                ) {
+                    const target = this.deferredSwitchTarget;
+                    this.deferredSwitchTarget = null;
+                    void this.completeAgentSwitch(target.AgentId, target.AgentName);
+                }
+            },
             OnOrphanedCommitError: (info) => {
                 MJNotificationService.Instance.CreateSimpleNotification(
                     info.ErrorMessage || 'Failed to save previous connected account changes.',

@@ -853,9 +853,9 @@ async function resolveExistingBindingForOp(params: {
         }
     }
 
-    // Verify directly in DB on unbind or null-BindingId bind so stale caches (e.g. another tab)
+    // Verify directly in DB on unbind or bind cache miss (including stale BindingId) so stale caches
     // never skip a revocation or insert a duplicate binding row.
-    if ((op.Action === 'unbind' || (op.Action === 'bind' && !op.BindingId)) && currentUser?.ID) {
+    if ((op.Action === 'unbind' || op.Action === 'bind') && currentUser?.ID) {
         const rv = RunView.FromMetadataProvider(md);
         const entityFilter = TargetEntityId
             ? ` AND TargetEntityID='${EscapeSQLString(TargetEntityId)}'`

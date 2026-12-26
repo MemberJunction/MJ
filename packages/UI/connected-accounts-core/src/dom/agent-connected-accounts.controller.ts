@@ -372,6 +372,9 @@ export class MJAgentConnectedAccountsController {
   }
 
   private renderList(): void {
+    const hadFocusInList =
+      document.activeElement instanceof HTMLElement && this.listEl.contains(document.activeElement);
+
     if (this.options.IsLoading) {
       this.listEl.innerHTML = `
         <div class="mj-ca-state-box">
@@ -379,6 +382,9 @@ export class MJAgentConnectedAccountsController {
           <p class="mj-ca-state-box__desc">Loading connected accounts…</p>
         </div>
       `;
+      if (hadFocusInList) {
+        this.rootEl.focus({ preventScroll: true });
+      }
       return;
     }
 
@@ -394,6 +400,10 @@ export class MJAgentConnectedAccountsController {
           ${manageBtnHtml}
         </div>
       `;
+      if (hadFocusInList) {
+        const manageBtn = this.listEl.querySelector<HTMLElement>('button:not([disabled])');
+        (manageBtn ?? this.rootEl).focus({ preventScroll: true });
+      }
       return;
     }
 

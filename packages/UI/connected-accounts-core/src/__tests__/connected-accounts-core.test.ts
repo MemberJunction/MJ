@@ -727,4 +727,35 @@ describe('L0 ConnectedAccountBindingsBatcher (Debounced Batch Engine & Concurren
 
     batcher.Destroy();
   });
+
+  it('does not reset an active debounce countdown when host calls SyncBaseline repeatedly (N2)', async () => {
+    vi.useFakeTimers();
+    const k1 = BuildScopedBindingKey('acc-1', 'agent', 'a1');
+    const commits: number[] = [];
+    const entries = makeInitialEntries();
+
+    const batcher = new ConnectedAccountBindingsBatcher({
+      InitialEntries: entries,
+      DebounceMs: 200,
+      TickIntervalMs: 50,
+      OnCommit: async (ops) => {
+        commits.push(ops.length);
+        return { Success: true };
+      },
+      OnStatusChange: () => {
+        // Simulate a React host re-rendering and syncing baseline on every tick!
+        batcher.SyncBaseline(entries, false);
+      },
+    });
+
+    batcher.Mutate((d) => {
+      d.get(k1)!.IsEnabled = false;
+    });
+    await vi.advanceTimersByTimeAsync(250);
+    expect(commits).toEqual([1]);
+    expect(batcher.GetSnapshot().Status).toBe('saved');
+
+    batcher.Destroy();
+    vi.useRealTimers();
+  });
 });

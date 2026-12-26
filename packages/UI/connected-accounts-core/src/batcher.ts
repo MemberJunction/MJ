@@ -337,7 +337,10 @@ export class ConnectedAccountBindingsBatcher {
 
   /** Returns `true` while a commit for the CURRENT baseline epoch is actively in flight. */
   public IsSaving(): boolean {
-    return this.activeFlushPromise !== null && this.activeFlushEpoch === this.baselineEpoch;
+    return (
+      (this.activeFlushPromise !== null || this.status === 'saving') &&
+      this.activeFlushEpoch === this.baselineEpoch
+    );
   }
 
   /** Returns `true` when `UndoPending()` can safely revert unsaved edits for the current epoch. */
@@ -345,9 +348,12 @@ export class ConnectedAccountBindingsBatcher {
     return !this.IsSaving();
   }
 
-  /** Returns the currently active commit promise when a save is in flight, else `null`. */
+  /**
+   * Returns the active commit promise ONLY when it belongs to the CURRENT baseline epoch,
+   * so switching accounts/agents never couples a new entity to an older entity's failing save.
+   */
   public GetActiveFlushPromise(): Promise<boolean> | null {
-    return this.activeFlushPromise;
+    return this.IsSaving() ? this.activeFlushPromise : null;
   }
 
   /**
@@ -420,9 +426,9 @@ export class ConnectedAccountBindingsBatcher {
     }
 
     const commitEpoch = this.baselineEpoch;
+    this.activeFlushEpoch = commitEpoch;
     const commitPromise = this.executeCommit(opsToCommit, commitEpoch);
     this.activeFlushPromise = commitPromise;
-    this.activeFlushEpoch = commitEpoch;
     try {
       return await commitPromise;
     } finally {
@@ -502,13 +508,16 @@ export class ConnectedAccountBindingsBatcher {
       !this.IsSaving() &&
       this.GetPendingOperations().length === 0
     ) {
+      const hadError = this.errorMessage !== null;
       this.clearTimers();
       this.committed = nextCommitted;
       this.draft = cloneEntryMap(nextCommitted);
       this.status = 'saved';
       this.remainingMs = 0;
       this.errorMessage = null;
-      this.emitStatus();
+      if (hadError) {
+        this.emitStatus();
+      }
       return;
     }
 
@@ -553,7 +562,9 @@ export class ConnectedAccountBindingsBatcher {
       }
     }
 
-    // Recalculate status when refreshed baseline resolves all remaining pending edits.
+    // Recalculate status when refreshed baseline resolves all remaining pending edits,
+    // without restarting an already-running debounce countdown or emitting redundant events on host re-renders.
+    const prevPendingChanges = pendingOpsBeforeSync.reduce((s, o) => s + o.DeltaCount, 0);
     if (!this.IsSaving()) {
       const remaining = this.GetPendingOperations();
       if (remaining.length === 0) {
@@ -564,13 +575,28 @@ export class ConnectedAccountBindingsBatcher {
         this.emitStatus();
         return;
       }
-      if (this.status !== 'error') {
+      if (this.status !== 'error' && (this.status === 'saved' || this.debounceHandle === null)) {
         this.reconcilePendingTimer();
         return;
       }
+      const nextPendingChanges = remaining.reduce((s, o) => s + o.DeltaCount, 0);
+      if (
+        remaining.length !== pendingOpsBeforeSync.length ||
+        nextPendingChanges !== prevPendingChanges
+      ) {
+        this.emitStatus();
+      }
+      return;
     }
 
-    this.emitStatus();
+    const remainingWhileSaving = this.GetPendingOperations();
+    const nextWhileSavingChanges = remainingWhileSaving.reduce((s, o) => s + o.DeltaCount, 0);
+    if (
+      remainingWhileSaving.length !== pendingOpsBeforeSync.length ||
+      nextWhileSavingChanges !== prevPendingChanges
+    ) {
+      this.emitStatus();
+    }
   }
 
   /** Cancels active timers and stops emitting further status events. */
@@ -704,7 +730,6 @@ export class ConnectedAccountBindingsBatcher {
     this.status = 'pending';
     this.remainingMs = this.debounceMs;
     const deadline = this.timers.Now() + this.debounceMs;
-    this.emitStatus();
 
     this.tickHandle = this.timers.SetInterval(() => {
       if (this.destroyed || this.status !== 'pending') {
@@ -719,6 +744,9 @@ export class ConnectedAccountBindingsBatcher {
         void this.FlushNow();
       }
     }, this.debounceMs);
+
+    // Emit after timers are armed so re-entrant SyncBaseline calls inside OnStatusChange see active handles.
+    this.emitStatus();
   }
 
   private clearTimers(): void {

@@ -197,5 +197,12 @@ describe('AgentConnectedAccountsPanelComponent (DOM — L4A over L1)', () => {
         );
         expect(fixture.componentInstance.GetControllerState()?.AgentId).toBe(SECOND_AGENT_ID);
         expect(Text(fixture, '.mj-ca-agent-heading')).toContain('Connected Accounts for Second Agent');
+
+        // N3: Once the user resolves the error (via Retry or Undo), the deferred switch to Pepper completes automatically!
+        fixture.componentInstance.UndoPending();
+        await vi.waitFor(() =>
+            expect(fixture.componentInstance.GetControllerState()?.AgentId).toBe(PEPPER_AGENT_ID)
+        );
+        expect(Text(fixture, '.mj-ca-agent-heading')).toContain('Connected Accounts for Pepper');
     });
 });
