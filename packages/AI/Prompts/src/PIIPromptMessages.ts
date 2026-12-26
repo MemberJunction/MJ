@@ -2,7 +2,7 @@ import type { ChatMessage, ChatMessageContentBlock, ChatResult, ChatToolCall } f
 import {
     ApplyContextBoost, CreateBuiltInRecognizers, type PIIUnknownTokenBehavior, type PIIVault, type StructuredScalarContext
 } from '@memberjunction/pii-protection';
-import type { PIIEgressInterceptor, PIIOutboundResult } from './PIIEgressInterceptor.js';
+import type { PIIEgressInterceptor, PIIOutboundResult, PIIProseContextDoc } from './PIIEgressInterceptor.js';
 
 interface PIIAuditPayload {
     Messages: string;
@@ -200,10 +200,55 @@ function contextSource(source: string, tokens: TextToken[]): string {
     return parts.join('') + source.slice(cursor);
 }
 
+/**
+ * Build an unsplit view of a mixed prose+JSON message at exact source offsets so prose tokens
+ * keep their surrounding labels across brackets/inline JSON while digits and symbols inside JSON
+ * tokens cannot create false or duplicate matches.
+ */
+function buildProseContextSource(source: string, tokens: readonly TextToken[]): string {
+    const parts: string[] = [];
+    let cursor = 0;
+    for (const token of tokens) {
+        parts.push(source.slice(cursor, token.start));
+        if (token.kind === 'prose') {
+            parts.push(source.slice(token.start, token.end));
+        } else if (token.kind === 'number') {
+            parts.push(' '.repeat(token.end - token.start));
+        } else {
+            const rawLen = token.end - token.start;
+            const cleaned = token.value.replace(/[^A-Za-z]/g, ' ');
+            const innerLen = Math.max(0, rawLen - 2);
+            const masked = rawLen >= 2
+                ? ' ' + cleaned.slice(0, innerLen).padEnd(innerLen, ' ') + ' '
+                : ' '.repeat(rawLen);
+            parts.push(masked);
+        }
+        cursor = token.end;
+    }
+    parts.push(source.slice(cursor));
+    return parts.join('');
+}
+
 /** Keep each occurrence independent, including repeated values with different surrounding labels. */
-function prepareText(source: string, contexts: TextContexts) {
+function prepareText(source: string, contexts: TextContexts, proseDocs: PIIProseContextDoc[]) {
     const tokens = scanText(source);
-    const data = tokens.map(detectionValue);
+    const proseTokenIndices: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+        if (tokens[i].kind === 'prose') proseTokenIndices.push(i);
+    }
+    const isMixed = tokens.length > 1 && proseTokenIndices.length > 0;
+    let proseDoc: PIIProseContextDoc | undefined;
+    let proseSlotByTokenIndex: Map<number, number> | undefined;
+    if (isMixed) {
+        proseDoc = {
+            ContextText: buildProseContextSource(source, tokens),
+            ProseTokens: proseTokenIndices.map(i => ({ Start: tokens[i].start, End: tokens[i].end, Value: tokens[i].value })),
+            ScrubbedProseValues: proseTokenIndices.map(i => tokens[i].value)
+        };
+        proseDocs.push(proseDoc);
+        proseSlotByTokenIndex = new Map<number, number>(proseTokenIndices.map((tokenIdx, slot) => [tokenIdx, slot]));
+    }
+    const data: (string | number | null)[] = tokens.map(token => (isMixed && token.kind === 'prose') ? null : detectionValue(token));
     const context = contextSource(source, tokens);
     contexts.set(data, tokens.map(token => ({
         FieldName: token.field ?? '',
@@ -212,14 +257,17 @@ function prepareText(source: string, contexts: TextContexts) {
         ContextWords: token.kind === 'prose' ? [] :
             ApplyContextBoost(context, token.start, token.end, 0, contextLabels, [], 1, 0).MatchedPositiveWords
     })));
-    const render = (clean: typeof data) => spliceText(source, tokens, (token, index) =>
-        typeof clean[index] === 'string' ? clean[index] : token.value);
+    const render = (clean: typeof data) => spliceText(source, tokens, (token, index) => {
+        const proseSlot = proseSlotByTokenIndex?.get(index);
+        if (proseSlot !== undefined && proseDoc) return proseDoc.ScrubbedProseValues[proseSlot];
+        return typeof clean[index] === 'string' ? clean[index] : token.value;
+    });
     return { data, render };
 }
 
-function extract(message: ChatMessage, contexts: TextContexts) {
-    const texts = typeof message.content === 'string' ? [prepareText(message.content, contexts)]
-        : message.content.filter(isText).map(block => prepareText(block.content, contexts));
+function extract(message: ChatMessage, contexts: TextContexts, proseDocs: PIIProseContextDoc[]) {
+    const texts = typeof message.content === 'string' ? [prepareText(message.content, contexts, proseDocs)]
+        : message.content.filter(isText).map(block => prepareText(block.content, contexts, proseDocs));
     const data = {
         Texts: texts.map(text => text.data),
         Arguments: message.toolCalls?.map(call => call.arguments) ?? [],
@@ -246,8 +294,9 @@ export async function ScrubOutboundChatMessages(messages: ChatMessage[], interce
     // A bypass must not run the detector, even when called directly through the package export.
     if (interceptor.SkipOutboundScrubbing) return { Messages: messages, Blocked: false, FindingsCount: 0, EntityCounts: {} };
     const contexts: TextContexts = new WeakMap();
-    const prepared = messages.map(message => extract(message, contexts));
-    const batch = await interceptor.ScrubStructured(prepared.map(message => message.data), false, contexts);
+    const proseDocs: PIIProseContextDoc[] = [];
+    const prepared = messages.map(message => extract(message, contexts, proseDocs));
+    const batch = await interceptor.ScrubStructured(prepared.map(message => message.data), false, contexts, proseDocs);
     const blocked = interceptor.BlockOnDetect && batch.RedactionCount > 0;
     const cleaned = blocked ? [] : prepared.map((message, index) => message.render(batch.ScrubbedData[index]));
     return { Messages: cleaned, Blocked: blocked, FindingsCount: batch.RedactionCount, EntityCounts: batch.EntityCounts };
@@ -266,8 +315,9 @@ export async function CapturePIIAudit(result: ChatResult, messages: string, inte
     const text = result.data?.choices?.[0]?.message?.content ?? '';
     // The model may generate fresh identifiers. Scan those too, without adding them to the caller vault.
     const contexts: TextContexts = new WeakMap();
-    const prepared = prepareText(text, contexts);
-    const safe = text ? prepared.render((await interceptor.ScrubStructured(prepared.data, true, contexts)).ScrubbedData) : '';
+    const proseDocs: PIIProseContextDoc[] = [];
+    const prepared = prepareText(text, contexts, proseDocs);
+    const safe = text ? prepared.render((await interceptor.ScrubStructured(prepared.data, true, contexts, proseDocs)).ScrubbedData) : '';
     audits.set(result, { Messages: messages, Result: safe });
 }
 

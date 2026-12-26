@@ -777,12 +777,6 @@ export class PIIProtectionEngine {
                     }
                 }
             }
-            // A confirmed EIN and a possible SSN can cover exactly the same digits. Resolving
-            // the second label cannot change a block or hide additional text in this value.
-            if (coverageOnly && doc.Policy.Stage2Mode === 'AmbiguousOnly' &&
-                acceptedExempt.some(span => span.Start === 0 && span.End === doc.OriginalText.length)) {
-                continue;
-            }
             if (acceptedExempt.length > 1) {
                 acceptedExempt.sort((a, b) => a.Start - b.Start);
             }
@@ -798,6 +792,13 @@ export class PIIProtectionEngine {
                     continue;
                 }
                 if (this.isShadowedByAcceptedExemptSpan(span, acceptedExempt, maxAcceptedLen)) {
+                    continue;
+                }
+                // A confirmed EIN and a possible SSN can cover the exact same digits. For blocking
+                // coverage decisions, resolving a second label on an already-covered span cannot
+                // change a block or leave uncovered text exposed.
+                if (coverageOnly && doc.Policy.Stage2Mode === 'AmbiguousOnly' &&
+                    acceptedExempt.some(accepted => accepted.Start <= span.Start && accepted.End >= span.End)) {
                     continue;
                 }
                 const isAmbiguous = span.Score >= this.ambiguousMinScore && span.Score < threshold;

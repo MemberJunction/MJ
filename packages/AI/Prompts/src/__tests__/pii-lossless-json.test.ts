@@ -60,6 +60,43 @@ describe('lossless JSON egress and audit', () => {
             }
         });
 
+        it.each([
+            ['Patient SSN [1]: 123456789', '123456789', 'US_SSN'],
+            ['Patient SSN []: 123456789', '123456789', 'US_SSN'],
+            ['Patient SSN {}: 123456789', '123456789', 'US_SSN'],
+            ['The passport number on file [2] is A12345678.', 'A12345678', 'US_PASSPORT'],
+            ['Driver license [3]: D1234567', 'D1234567', 'US_DRIVER_LICENSE'],
+            ['NPI [1]: 1234567893', '1234567893', 'US_NPI'],
+            ['EIN [1]: 123456789', '123456789', 'US_EIN'],
+            ['ABA routing number [1]: 021000021', '021000021', 'US_ABA_ROUTING'],
+            ['Phone [1] 5552345678', '5552345678', 'PHONE_NUMBER'],
+            ['Extracted {"field":"SSN"} with value 123456789', '123456789', 'US_SSN'],
+            ['Extracted {"field":"\\u0053SN"} with value 123456789', '123456789', 'US_SSN'],
+            ['123456789 [1] (SSN)', '123456789', 'US_SSN']
+        ])('preserves prose context across brackets and inline JSON for %s', async (content, rawValue, entity) => {
+            const policy = await interceptor(mode);
+            const marker = mode === 'Pseudonymize' ? `[[PII:${entity}_1]]` : `[REDACTED_${entity}]`;
+            const expected = content.replace(rawValue, marker);
+            const wire = await policy.ScrubOutboundChatMessages([{ role: 'user', content }]);
+            expect(wire).toMatchObject({ FindingsCount: 1, EntityCounts: { [entity]: 1 }, Blocked: mode === 'BlockOnDetect' });
+            expect(wire.Messages).toEqual(mode === 'BlockOnDetect' ? [] : [{ role: 'user', content: expected }]);
+            const fresh = await policy.Complete(reply(content));
+            expect(GetPIIAudit(fresh)?.Result).toBe(expected);
+            if (mode === 'Pseudonymize') {
+                const echo = await policy.Complete(reply(expected));
+                expect(echo.data.choices[0].message.content).toBe(content);
+                expect(GetPIIAudit(echo)?.Result).toBe(expected);
+            }
+        });
+
+        it('does not leak preceding label beyond the 80-char context window after a citation bracket', async () => {
+            const policy = await interceptor(mode);
+            const content = 'Passport [1]: ' + ' '.repeat(90) + 'A12345678';
+            const wire = await policy.ScrubOutboundChatMessages([{ role: 'user', content }]);
+            expect(wire).toMatchObject({ FindingsCount: 0, Blocked: false, Messages: [{ content }] });
+            expect(GetPIIAudit(await policy.Complete(reply(content)))?.Result).toBe(content);
+        });
+
         it('leaves a large OrderID and identifiers outside the context window untouched', async () => {
             const policy = await interceptor(mode);
             const content = 'Passport: ' + ' '.repeat(80) + '{"OrderID": ' + ID + ',"value":"A12345678"}' + ' '.repeat(40) + 'Passport';

@@ -5,8 +5,9 @@ import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJAIConfigurationEntity, MJAIPromptEntity } from '@memberjunction/core-entities';
 import { MJGlobal, NormalizeUUID, RequiresSubclass, UserScopedCacheKey, UUIDsEqual } from '@memberjunction/global';
 import {
-    type IPIIRedactionOperator, type PIIDetectResult, type PIIOperatorConfig,
-    PIIProtectionEngine, PIIStreamingRehydrator, PIIVault, type PIIVendorTrustTier,
+    type IPIIRedactionOperator, type PIIDetectOptions, type PIIDetectResult, type PIIEntityType,
+    type PIIOperatorConfig, type PIIOperatorType, PIIProtectionEngine, type PIIRedactionOperatorRegistry,
+    type PIISpan, PIIStreamingRehydrator, PIIVault, type PIIVendorTrustTier,
     ApplyPreparedStructuredScrub, PrepareStructuredScrub, type StructuredScalarContext, type StructuredScrubResult
 } from '@memberjunction/pii-protection';
 import { CapturePIIAudit, RehydrateCompletion, ScrubOutboundChatMessages, SerializePIIAuditMessages } from './PIIPromptMessages.js';
@@ -179,6 +180,53 @@ function localVault(context: PIIEgressVaultContext): PIIVault {
     return vault;
 }
 
+export interface PIIProseTokenSlice {
+    Start: number;
+    End: number;
+    Value: string;
+}
+
+export interface PIIProseContextDoc {
+    ContextText: string;
+    ProseTokens: readonly PIIProseTokenSlice[];
+    ScrubbedProseValues: string[];
+}
+
+function applyProseSpans(
+    text: string,
+    spans: readonly PIISpan[],
+    operatorName: PIIOperatorType,
+    operatorConfig: Partial<Omit<PIIOperatorConfig, 'Type'>> | undefined,
+    registry: PIIRedactionOperatorRegistry,
+    vault: PIIVault | undefined,
+    entityCounts: Partial<Record<PIIEntityType, number>>
+): { Scrubbed: string; Count: number } {
+    if (spans.length === 0) return { Scrubbed: text, Count: 0 };
+    const sorted = [...spans].sort((a, b) => a.Start - b.Start);
+    const operator = registry.Resolve(operatorName);
+    const config: PIIOperatorConfig = operatorConfig ? { ...operatorConfig, Type: operatorName } : { Type: operatorName };
+    const parts: string[] = [];
+    let cursor = 0;
+    let count = 0;
+    for (const span of sorted) {
+        if (span.Start < cursor || span.End > text.length || span.End <= span.Start) continue;
+        parts.push(text.slice(cursor, span.Start));
+        const originalValue = text.slice(span.Start, span.End);
+        parts.push(operator.Apply({
+            OriginalValue: originalValue,
+            EntityType: span.EntityType,
+            Span: span,
+            Config: config,
+            Vault: vault
+        }));
+        entityCounts[span.EntityType] = (entityCounts[span.EntityType] ?? 0) + 1;
+        count++;
+        cursor = span.End;
+    }
+    parts.push(text.slice(cursor));
+    return { Scrubbed: parts.join(''), Count: count };
+}
+
 export interface PIIOutboundResult {
     Messages: ChatMessage[];
     Blocked: boolean;
@@ -226,31 +274,76 @@ export class PIIEgressInterceptor {
     public get BlockOnDetect(): boolean { return this.policy.Mode === 'BlockOnDetect'; }
 
     public async ScrubStructured<T>(payload: T, audit = false,
-        contexts?: WeakMap<object, readonly StructuredScalarContext[]>): Promise<StructuredScrubResult<T>> {
+        contexts?: WeakMap<object, readonly StructuredScalarContext[]>,
+        proseDocs?: readonly PIIProseContextDoc[]): Promise<StructuredScrubResult<T>> {
         try {
             const { Config, Plugin, Mode } = this.policy;
             const engine = this.engine;
             if (!engine) throw new PIIEgressError();
             const registry = engine.GetOperatorRegistry().Clone();
             if (Plugin) registry.Register(Plugin.Operator);
-            const prepared = PrepareStructuredScrub(payload, {
+            const operatorName: PIIOperatorType = Plugin?.OperatorName ?? (Mode === 'Pseudonymize' ? 'pseudonymize' : 'redact');
+            const baseDetectOptions: PIIDetectOptions = {
                 Profile: Config.Profile, ScoreThreshold: Config.ScoreThreshold, EntityTypes: Config.EntityTypes,
                 EnableStage2: Config.EnableStage2, AllowList: Config.AllowList, Signal: this.signal,
-                Stage2FailureMode: this.BlockOnDetect ? 'FailClosed' : Config.Stage2FailureMode,
-                Mode: Plugin?.OperatorName ?? (Mode === 'Pseudonymize' ? 'pseudonymize' : 'redact'),
+                Stage2FailureMode: this.BlockOnDetect ? 'FailClosed' : Config.Stage2FailureMode
+            };
+            const prepared = PrepareStructuredScrub(payload, {
+                ...baseDetectOptions,
+                Mode: operatorName,
                 OperatorConfig: Plugin?.Config, SkipUUIDValues: true
             }, '', contexts);
             if (prepared.HasTruncation) throw new PIIEgressError();
-            const detect = () => engine.DetectBatch(prepared.BatchTexts, prepared.BatchOptions, this.BlockOnDetect);
-            const detections = prepared.BatchTexts.length
+            const docs = proseDocs ?? [];
+            const allTexts = docs.length ? [...prepared.BatchTexts, ...docs.map(doc => doc.ContextText)] : prepared.BatchTexts;
+            const allOptions = docs.length
+                ? [...prepared.BatchOptions, ...docs.map(() => baseDetectOptions)]
+                : prepared.BatchOptions;
+            const detect = () => engine.DetectBatch(allTexts, allOptions, this.BlockOnDetect);
+            const detections = allTexts.length
                 ? await (this.service?.RunInContext?.(this.context, detect) ?? detect()) : [];
-            if (detections.length !== prepared.BatchTexts.length) throw new PIIEgressError();
-            const apply = (vault?: PIIVault) => {
-                const result = ApplyPreparedStructuredScrub(prepared, detections, registry, { Vault: vault });
-                if (result.Truncated || (result.Stage2Degraded && (this.BlockOnDetect || Config.Stage2FailureMode === 'FailClosed'))) {
+            if (detections.length !== allTexts.length) throw new PIIEgressError();
+            const structuredDetections = docs.length ? detections.slice(0, prepared.BatchTexts.length) : detections;
+            const proseDetections = docs.length ? detections.slice(prepared.BatchTexts.length) : [];
+            const apply = (vault?: PIIVault): StructuredScrubResult<T> => {
+                if (vault && docs.length) {
+                    for (const doc of docs) vault.ReserveTokens(doc.ContextText);
+                }
+                const result = ApplyPreparedStructuredScrub(prepared, structuredDetections, registry, { Vault: vault });
+                let extraRedactions = 0;
+                let stage2Used = result.Stage2Used;
+                let stage2Degraded = result.Stage2Degraded;
+                const entityCounts: Partial<Record<PIIEntityType, number>> = { ...result.EntityCounts };
+                for (let d = 0; d < docs.length; d++) {
+                    const doc = docs[d];
+                    const proseResult = proseDetections[d];
+                    if (proseResult.Stage2Used) stage2Used = true;
+                    if (proseResult.Stage2Degraded) stage2Degraded = true;
+                    doc.ScrubbedProseValues = doc.ProseTokens.map(token => {
+                        const tokenSpans: PIISpan[] = [];
+                        for (const span of proseResult.Spans) {
+                            if (span.Start >= token.Start && span.End <= token.End) {
+                                tokenSpans.push({ ...span, Start: span.Start - token.Start, End: span.End - token.Start });
+                            }
+                        }
+                        const applied = applyProseSpans(
+                            token.Value, tokenSpans, operatorName, Plugin?.Config, registry, vault, entityCounts
+                        );
+                        extraRedactions += applied.Count;
+                        return applied.Scrubbed;
+                    });
+                }
+                if (result.Truncated || (stage2Degraded && (this.BlockOnDetect || Config.Stage2FailureMode === 'FailClosed'))) {
                     throw new PIIEgressError();
                 }
-                return result;
+                if (docs.length === 0) return result;
+                return {
+                    ...result,
+                    RedactionCount: result.RedactionCount + extraRedactions,
+                    EntityCounts: entityCounts,
+                    Stage2Used: stage2Used,
+                    Stage2Degraded: stage2Degraded
+                };
             };
             if (!this.vault) return apply();
             if (audit) return apply(PIIVault.FromSnapshot(this.vault.ExportSnapshot()));
