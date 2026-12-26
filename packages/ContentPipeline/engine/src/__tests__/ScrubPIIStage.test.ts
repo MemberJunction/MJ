@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { EntityInfo, type IMetadataProvider, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { KnowledgeHubMetadataEngine, type MJContentSourceEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import {
@@ -30,6 +30,7 @@ import {
     PIIVaultStorageNotConfiguredError,
     RedactionModeResolver,
     type RedactionModeRow,
+    UserSettingsEncryptedVaultStore,
 } from '@memberjunction/pii-protection-mj';
 import { PipelineProcessor, type StorageFactories } from '../PipelineProcessor.js';
 import { WorkingRecordCommitter } from '../WorkingRecordCommitter.js';
@@ -1324,6 +1325,192 @@ describe('ScrubPIIStage', () => {
             expect(detectSpy).toHaveBeenCalledTimes(1);
         } finally {
             detectSpy.mockRestore();
+        }
+    });
+
+    it('resolves System principal with UserRoles via WellKnownUserSource so reversible ScrubPII succeeds through permission-enforcing UserSettingsEncryptedVaultStore (F-1)', async () => {
+        const adminRoleID = '11111111-1111-4111-8111-111111111111';
+        const systemUserID = 'ECAFCCEC-6A37-EF11-86D4-000D3A4E707E';
+
+        // Real EntityInfo with permission enforcement on MJ: User Settings: only Administrator role can Read/Create/Update
+        const userSettingsEntityInfo = new EntityInfo({
+            ID: '22222222-2222-4222-8222-222222222222',
+            Name: 'MJ: User Settings',
+            BaseTable: 'UserSetting',
+            BaseView: 'vwUserSettings',
+            SchemaName: '__mj',
+            IncludeInAPI: true,
+            AllowCreateAPI: true,
+            AllowUpdateAPI: true,
+            AllowDeleteAPI: true,
+            EntityPermissions: [
+                {
+                    EntityID: '22222222-2222-4222-8222-222222222222',
+                    RoleID: adminRoleID,
+                    Role: 'Administrator',
+                    CanRead: true,
+                    CanCreate: true,
+                    CanUpdate: true,
+                    CanDelete: true,
+                },
+            ],
+        });
+
+        // Sanity check: confirm the exact F-1 failure mode where a roleless System UserInfo is denied read/create
+        const rolelessSystemUser = new UserInfo(undefined, {
+            ID: systemUserID,
+            Name: 'System',
+            Email: 'system@memberjunction.org',
+            Type: 'Owner',
+        });
+        expect(userSettingsEntityInfo.GetUserPermisions(rolelessSystemUser).CanRead).toBe(false);
+        expect(userSettingsEntityInfo.GetUserPermisions(rolelessSystemUser).CanCreate).toBe(false);
+
+        // Real System UserInfo with UserRoles populated (as DatabaseWellKnownUserSource returns)
+        const systemUserWithRoles = new UserInfo(undefined, {
+            ID: systemUserID,
+            Name: 'System',
+            Email: 'system@memberjunction.org',
+            Type: 'Owner',
+            UserRoles: [{ UserID: systemUserID, RoleID: adminRoleID, Role: 'Administrator' }],
+        });
+        expect(userSettingsEntityInfo.GetUserPermisions(systemUserWithRoles).CanRead).toBe(true);
+        expect(userSettingsEntityInfo.GetUserPermisions(systemUserWithRoles).CanCreate).toBe(true);
+
+        const storedUserSettings = new Map<string, { UserID: string; Setting: string; Value: string }>();
+        const persistedAttributes = new Map<string, Partial<{ Action: 'Pseudonymize'; FindingsCount: number; EntityTypes: string[]; RedactionModeID: string | null; Quarantined: boolean; VaultID: string | null }>>();
+
+        const makeSettingEntity = (backing: { UserID: string; Setting: string; Value: string }, ctxUser: UserInfo) => ({
+            NewRecord: () => undefined,
+            get UserID() { return backing.UserID; },
+            set UserID(v: string) { backing.UserID = v; },
+            get Setting() { return backing.Setting; },
+            set Setting(v: string) { backing.Setting = v; },
+            get Value() { return backing.Value; },
+            set Value(v: string) { backing.Value = v; },
+            LatestResult: { CompleteMessage: '' },
+            Save: async () => {
+                const perms = userSettingsEntityInfo.GetUserPermisions(ctxUser);
+                const isUpdate = storedUserSettings.has(`${backing.UserID}::${backing.Setting}`);
+                if (isUpdate ? !perms.CanUpdate : !perms.CanCreate) {
+                    return false;
+                }
+                storedUserSettings.set(`${backing.UserID}::${backing.Setting}`, { ...backing });
+                return true;
+            },
+            Delete: async () => {
+                const perms = userSettingsEntityInfo.GetUserPermisions(ctxUser);
+                if (!perms.CanDelete) return false;
+                return storedUserSettings.delete(`${backing.UserID}::${backing.Setting}`);
+            },
+        });
+
+        const permissionEnforcingProvider = {
+            EntityByName: (name: string) => (name === 'MJ: User Settings' ? userSettingsEntityInfo : undefined),
+            RunView: async (params: { EntityName: string; ExtraFilter?: string; ResultType?: string }, ctxUser?: UserInfo) => {
+                if (params.EntityName === 'MJ: User Settings') {
+                    const perms = ctxUser ? userSettingsEntityInfo.GetUserPermisions(ctxUser) : { CanRead: false };
+                    if (!perms.CanRead) {
+                        return {
+                            Success: false,
+                            ErrorMessage: `User '${ctxUser?.Name ?? 'unknown'}' does not have read permissions on MJ: User Settings`,
+                            Results: [],
+                        };
+                    }
+                    const settingMatch = params.ExtraFilter?.match(/Setting\s*=\s*'([^']+)'/);
+                    const userMatch = params.ExtraFilter?.match(/UserID\s*=\s*'([^']+)'/);
+                    const matching = Array.from(storedUserSettings.values()).filter(
+                        (r) =>
+                            (!settingMatch || r.Setting === settingMatch[1]) &&
+                            (!userMatch || r.UserID.toLowerCase() === userMatch[1].toLowerCase())
+                    );
+                    if (params.ResultType === 'entity_object') {
+                        return {
+                            Success: true,
+                            Results: matching.map((row) => makeSettingEntity({ ...row }, ctxUser!)),
+                        };
+                    }
+                    return { Success: true, Results: matching.map((r) => ({ Value: r.Value })) };
+                }
+                return { Success: true, Results: [] };
+            },
+            GetEntityObject: async (entityName: string, ctxUser?: UserInfo) => {
+                if (entityName === 'MJ: User Settings') {
+                    return makeSettingEntity({ UserID: '', Setting: '', Value: '' }, ctxUser!);
+                }
+                throw new Error(`Unexpected entity '${entityName}'`);
+            },
+        } as unknown as IMetadataProvider;
+
+        const userSettingsStore = new UserSettingsEncryptedVaultStore();
+        MJPIIProtectionEngine.Instance.Configure({
+            VaultStorage: new EncryptedPIIVaultStorage({
+                EncryptionKeyID: '85B814C8-A01B-4AE3-A252-DC9D54C914C7',
+                Cipher: CreateEphemeralAes256GcmCipher(),
+                BackingStore: userSettingsStore,
+            }),
+        });
+
+        const sysSpy = vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(systemUserWithRoles);
+        try {
+            const stage = new ScrubPIIStage();
+            stage.AttributeLoader = async (id) => (persistedAttributes.get(id) as never) ?? null;
+            stage.AttributePersister = async (id, meta) => {
+                persistedAttributes.set(id, {
+                    Action: 'Pseudonymize',
+                    FindingsCount: meta.FindingsCount,
+                    EntityTypes: [...meta.EntityTypes],
+                    RedactionModeID: meta.RedactionModeID,
+                    Quarantined: meta.Quarantined,
+                    VaultID: meta.VaultID,
+                });
+            };
+
+            const userA = new UserInfo(undefined, { ID: 'user-a-1111', Name: 'TriggerUserA', Email: 'a@test.local', UserRoles: [] });
+            const userB = new UserInfo(undefined, { ID: 'user-b-2222', Name: 'TriggerUserB', Email: 'b@test.local', UserRoles: [] });
+            const ctxA: StageContext = {
+                ...makeContext({ PIIAction: 'Pseudonymize' }, false),
+                ContextUser: userA,
+                Provider: permissionEnforcingProvider,
+            };
+            const ctxB: StageContext = {
+                ...makeContext({ PIIAction: 'Pseudonymize' }, false),
+                ContextUser: userB,
+                Provider: permissionEnforcingProvider,
+            };
+
+            // 1. First run as TriggerUserA resolves System principal with roles and persists encrypted vault to MJ: User Settings
+            const rec1 = makeRecord('item-f1', 'Header', 'Employee SSN 123-45-6789');
+            const out1 = await stage.Run(rec1, ctxA);
+            expect(out1.Status).toBe('Complete');
+            expect(sysSpy).toHaveBeenCalledWith(permissionEnforcingProvider);
+            expect(rec1.Get('Text')).toBe('Employee SSN [[PII:US_SSN_1]]');
+            const vaultID = persistedAttributes.get('item-f1')?.VaultID!;
+            expect(vaultID).toBeTruthy();
+
+            // Verify stored MJ: User Settings row is owned by System and contains ZERO plaintext SSN
+            expect(storedUserSettings.size).toBe(1);
+            const storedRow = Array.from(storedUserSettings.values())[0];
+            expect(storedRow.UserID).toBe(systemUserID);
+            expect(storedRow.Value).not.toContain('123-45-6789');
+
+            // 2. Rerun triggered by a different user reuses the SAME durable vault via System principal
+            const rec2 = makeRecord('item-f1', 'Header', 'Employee SSN [[PII:US_SSN_1]] and email alice@example.org');
+            const out2 = await stage.Run(rec2, ctxB);
+            expect(out2.Status).toBe('Complete');
+            expect(rec2.Get('Text')).toBe('Employee SSN [[PII:US_SSN_1]] and email [[PII:EMAIL_ADDRESS_1]]');
+            expect(persistedAttributes.get('item-f1')?.VaultID).toBe(vaultID);
+
+            // 3. Rehydration as System principal restores BOTH original tokens from the durable User Settings row
+            const restored = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+                String(rec2.Get('Text')),
+                vaultID,
+                systemUserWithRoles,
+                { Provider: permissionEnforcingProvider }
+            );
+            expect(restored?.Text).toBe('Employee SSN 123-45-6789 and email alice@example.org');
+        } finally {
+            sysSpy.mockRestore();
         }
     });
 });

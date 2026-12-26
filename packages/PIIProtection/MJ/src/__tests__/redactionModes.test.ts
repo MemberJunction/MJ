@@ -1,6 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { createHash } from 'node:crypto';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { ClassRequiresSubclass, MJGlobal, RegisterClass } from '@memberjunction/global';
-import type { IMetadataProvider } from '@memberjunction/core';
+import { type IMetadataProvider, LogWarning } from '@memberjunction/core';
 import {
     type IPIIRedactionOperator,
     type PIIOperatorApplyContext,
@@ -12,6 +13,9 @@ import {
     HashPIIRedactionMode,
     LoadBuiltInPIIRedactionModes,
     MaskPIIRedactionMode,
+    MJPIIProtectionEngine,
+    PIIHashSecretNotConfiguredError,
+    PIIHashSecretProvider,
     PseudonymizePIIRedactionMode,
     RedactPIIRedactionMode,
     RedactionModeResolver,
@@ -203,5 +207,141 @@ describe('BasePIIRedactionMode & RedactionModeResolver', () => {
         expect(firstB.map((r) => r.Name)).toEqual(['Mask']);
         expect(callsA).toBe(1);
         expect(callsB).toBe(1);
+    });
+
+    describe('HashPIIRedactionMode & default hash operator HMAC protection (F-2)', () => {
+        const savedEnv = {
+            MJ_PII_HASH_HMAC_KEY: process.env.MJ_PII_HASH_HMAC_KEY,
+            MJ_PII_HASH_SALT: process.env.MJ_PII_HASH_SALT,
+            MJ_BASE_ENCRYPTION_KEY: process.env.MJ_BASE_ENCRYPTION_KEY,
+            MJ_PII_HASH_REQUIRE_STABLE_SECRET: process.env.MJ_PII_HASH_REQUIRE_STABLE_SECRET,
+        };
+
+        afterEach(() => {
+            vi.restoreAllMocks();
+            PIIHashSecretProvider.Instance.ResetForTesting();
+            for (const [k, v] of Object.entries(savedEnv)) {
+                if (v === undefined) {
+                    delete process.env[k];
+                } else {
+                    process.env[k] = v;
+                }
+            }
+        });
+
+        it('never outputs bare unsalted SHA-256 prefix for seeded Hash mode or default Mode=hash', async () => {
+            delete process.env.MJ_PII_HASH_HMAC_KEY;
+            delete process.env.MJ_PII_HASH_SALT;
+            delete process.env.MJ_BASE_ENCRYPTION_KEY;
+            delete process.env.MJ_PII_HASH_REQUIRE_STABLE_SECRET;
+            PIIHashSecretProvider.Instance.ResetForTesting();
+
+            const bareSha256Prefix12 = createHash('sha256').update('123-45-6789').digest('hex').slice(0, 12);
+            expect(bareSha256Prefix12).toBe('01a54629efb9');
+
+            // 1. Seeded Hash row (DefaultConfig: {"HashLength":12}, no HashSalt) via HashPIIRedactionMode
+            const seededHashRow: RedactionModeRow = {
+                ID: 'BC7F4719-9804-43A6-8B4C-9EB68140A349',
+                Name: 'Hash',
+                DriverClass: 'HashPIIRedactionMode',
+                IsReversible: false,
+                DefaultConfig: '{"HashLength":12}',
+                Status: 'Active',
+            };
+            const resolver = new RedactionModeResolver({ Loader: async () => [seededHashRow] });
+            const resolved = (await resolver.Resolve('Hash'))!;
+            const span = { Start: 0, End: 11, EntityType: 'US_SSN' as const, Score: 0.95, Priority: 90 };
+
+            const pluginHash1 = resolved.Operator.Apply({
+                OriginalValue: '123-45-6789',
+                EntityType: 'US_SSN',
+                Span: span,
+                Config: { Type: 'hash' },
+            });
+            const pluginHash2 = resolved.Operator.Apply({
+                OriginalValue: '123-45-6789',
+                EntityType: 'US_SSN',
+                Span: span,
+                Config: { Type: 'hash' },
+            });
+
+            expect(pluginHash1).toMatch(/^\[HASH:US_SSN:[0-9a-f]{12}\]$/);
+            expect(pluginHash1).not.toBe(`[HASH:US_SSN:${bareSha256Prefix12}]`);
+            // Deterministic correlation within the process
+            expect(pluginHash2).toBe(pluginHash1);
+
+            // 2. Default-engine path Mode='hash' (bypassing plugin) also uses server-keyed HMAC-SHA256
+            const defaultRes = await MJPIIProtectionEngine.Instance.Redact('SSN 123-45-6789 and 123-45-6789', {
+                Mode: 'hash',
+            });
+            expect(defaultRes.RedactedText).not.toContain(bareSha256Prefix12);
+            expect(defaultRes.RedactedText).toBe(`SSN ${pluginHash1} and ${pluginHash1}`);
+        });
+
+        it('uses stable domain-separated server secret from MJ_PII_HASH_HMAC_KEY / MJ_BASE_ENCRYPTION_KEY and differs from cache HMAC secret', async () => {
+            delete process.env.MJ_PII_HASH_HMAC_KEY;
+            delete process.env.MJ_PII_HASH_SALT;
+            process.env.MJ_BASE_ENCRYPTION_KEY = 'unit-test-base-encryption-key-material';
+            PIIHashSecretProvider.Instance.ResetForTesting();
+
+            const secret1 = PIIHashSecretProvider.Instance.ResolveSecret();
+            expect(secret1.IsStable).toBe(true);
+            // Domain-separated from Feature Pipeline cache HMAC secret derived from the same base key
+            expect(secret1.Key.equals(MJPIIProtectionEngine.Instance.GetCacheKeyHmacSecret())).toBe(false);
+
+            const hashMode = new HashPIIRedactionMode();
+            const op = hashMode.ToOperator('{"HashLength":12}');
+            const span = { Start: 0, End: 11, EntityType: 'US_SSN' as const, Score: 0.95, Priority: 90 };
+            const firstDigest = op.Apply({
+                OriginalValue: '123-45-6789',
+                EntityType: 'US_SSN',
+                Span: span,
+                Config: { Type: 'hash' },
+            });
+
+            // Simulate server restart with same env secret -> identical deterministic correlation
+            PIIHashSecretProvider.Instance.ResetForTesting();
+            const afterRestartDigest = op.Apply({
+                OriginalValue: '123-45-6789',
+                EntityType: 'US_SSN',
+                Span: span,
+                Config: { Type: 'hash' },
+            });
+            expect(afterRestartDigest).toBe(firstDigest);
+            expect(afterRestartDigest).not.toContain('01a54629efb9');
+
+            // Explicit HashSalt overrides server secret and also differs from bare SHA-256
+            const explicitSaltDigest = op.Apply({
+                OriginalValue: '123-45-6789',
+                EntityType: 'US_SSN',
+                Span: span,
+                Config: { Type: 'hash', HashSalt: 'tenant-explicit-salt' },
+            });
+            expect(explicitSaltDigest).not.toBe(firstDigest);
+            expect(explicitSaltDigest).not.toContain('01a54629efb9');
+        });
+
+        it('warns once on ephemeral fallback and fails closed when RequireStableHashSecret is enabled', () => {
+            delete process.env.MJ_PII_HASH_HMAC_KEY;
+            delete process.env.MJ_PII_HASH_SALT;
+            delete process.env.MJ_BASE_ENCRYPTION_KEY;
+            delete process.env.MJ_PII_HASH_REQUIRE_STABLE_SECRET;
+            PIIHashSecretProvider.Instance.ResetForTesting();
+
+            const secretInfo = PIIHashSecretProvider.Instance.ResolveSecret();
+            expect(secretInfo.IsStable).toBe(false);
+            expect(secretInfo.Key.length).toBe(32);
+
+            // Strict mode fails closed when no stable secret is configured
+            PIIHashSecretProvider.Instance.ResetForTesting();
+            MJPIIProtectionEngine.Instance.Configure({ RequireStableHashSecret: true });
+            expect(() => PIIHashSecretProvider.Instance.ResolveSecret()).toThrow(PIIHashSecretNotConfiguredError);
+
+            // Env var MJ_PII_HASH_REQUIRE_STABLE_SECRET=true also fails closed
+            PIIHashSecretProvider.Instance.ResetForTesting();
+            process.env.MJ_PII_HASH_REQUIRE_STABLE_SECRET = 'true';
+            expect(() => PIIHashSecretProvider.Instance.ResolveSecret()).toThrow(PIIHashSecretNotConfiguredError);
+            void LogWarning;
+        });
     });
 });

@@ -19,7 +19,7 @@
 
 import { createHmac } from 'node:crypto';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { Canonicalize } from '@memberjunction/global';
+import { Canonicalize, NormalizeUUID } from '@memberjunction/global';
 import { type DataFeaturePIIProtection, FeatureValueKey } from '@memberjunction/feature-pipelines';
 import {
     GetProfileDefinition,
@@ -128,10 +128,14 @@ export class FeaturePipelinePIIScrubber {
     }
 
     /**
-     * Computes a 64-char hex server-keyed HMAC-SHA256 cache hash combining the scrubbed key hash
-     * with the normalized raw key basis so:
+     * Computes a 64-char hex server-keyed HMAC-SHA256 cache hash combining the normalized
+     * `RedactionModeID` + canonicalized `PIIProtection` policy, the scrubbed key hash, and the
+     * normalized raw key basis so:
      * - `KeyJSON` and `KeyDisplay` remain 100% scrubbed (zero raw PII stored in cache metadata).
      * - Distinct raw PII key values produce distinct `keyHash`es (no cross-record cache collapse).
+     * - Changing `RedactionModeID` or any `PIIProtection` setting (profile, entity types, threshold,
+     *   Stage-2 flag, allow-list, or output rehydration) invalidates old cache entries even when
+     *   `Caching.KeyFields` contain no detected PII (F-7).
      * - Low-entropy PII (SSNs, phone numbers) cannot be offline brute-forced from `KeyHash` (F-2).
      */
     public ComputeKeyedCacheHash(
@@ -140,9 +144,29 @@ export class FeaturePipelinePIIScrubber {
         hmacSecretOverride?: Buffer
     ): string {
         const secret = hmacSecretOverride ?? MJPIIProtectionEngine.Instance.GetCacheKeyHmacSecret();
+        const policyBasis = this.buildPolicyCacheHashBasis();
         return createHmac('sha256', secret)
-            .update(`mj-pii-cache-key-v1\0${scrubbedKeyHash}\0${Canonicalize(rawKeyBasis)}`)
+            .update(
+                `mj-pii-cache-key-v2\0${Canonicalize(policyBasis)}\0${scrubbedKeyHash}\0${Canonicalize(rawKeyBasis)}`
+            )
             .digest('hex');
+    }
+
+    private buildPolicyCacheHashBasis(): Record<string, unknown> {
+        const cfg = this.piiConfig;
+        return {
+            RedactionModeID: NormalizeUUID(this.redactionModeID),
+            Profile: cfg?.Profile ?? 'StructuredPII',
+            ...(cfg?.EntityTypes && cfg.EntityTypes.length > 0
+                ? { EntityTypes: [...cfg.EntityTypes].map((e) => e.trim().toUpperCase()).sort() }
+                : {}),
+            ...(cfg?.ScoreThreshold !== undefined ? { ScoreThreshold: cfg.ScoreThreshold } : {}),
+            ...(cfg?.EnableStage2 !== undefined ? { EnableStage2: cfg.EnableStage2 } : {}),
+            ...(cfg?.AllowList && cfg.AllowList.length > 0
+                ? { AllowList: [...cfg.AllowList].map((a) => a.trim()).sort() }
+                : {}),
+            ...(cfg?.RehydrateOutputs !== undefined ? { RehydrateOutputs: cfg.RehydrateOutputs } : {}),
+        };
     }
 
     /**

@@ -8,6 +8,7 @@
  * NOTE: For L0 core types, engine, and operators, import directly from `@memberjunction/pii-protection`.
  */
 
+export * from './PIIHashSecret.js';
 export * from './redaction-modes/BasePIIRedactionMode.js';
 export * from './redaction-modes/BuiltInRedactionModes.js';
 export * from './redaction-modes/RedactionModeResolver.js';

@@ -876,4 +876,125 @@ describe('InferProcessor PII Redaction Integration', () => {
             fromSpy.mockRestore();
         }
     });
+
+    it('invalidates FeatureValueCache when RedactionModeID or PIIProtection profile changes even with non-PII KeyFields (F-7)', async () => {
+        const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
+        const cacheStore = new Map<string, MJFeatureValueCacheEntity>();
+        const lookupSpy = vi
+            .spyOn(FeatureValueCacheService.Instance, 'Lookup')
+            .mockImplementation(async (params) => cacheStore.get(params.keyHash) ?? null);
+        const storeSpy = vi
+            .spyOn(FeatureValueCacheService.Instance, 'Store')
+            .mockImplementation(async (params) => {
+                const row = {
+                    ID: `cache-${cacheStore.size + 1}`,
+                    KeyHash: params.keyHash,
+                    KeyJSON: params.keyJSON,
+                    KeyDisplay: params.keyDisplay,
+                    OutputsJSON: params.outputsJSON,
+                } as unknown as MJFeatureValueCacheEntity;
+                cacheStore.set(params.keyHash, row);
+                return row;
+            });
+
+        // Stage-2 mock so EnterpriseNER / HIPAA_SafeHarbor runs cleanly without failing closed
+        const fakeStage2: IPIIDecisionModel = {
+            Name: 'FakeStage2F7',
+            SupportsCandidateVerification: true,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            VerifyCandidates: async (cands) =>
+                cands.map((c) => ({ CandidateIndex: c.CandidateIndex, IsPII: true, Confidence: 0.9 })),
+            ExtractSpans: async (req) =>
+                req.Texts.map((text) => {
+                    const idx = text.indexOf('Jane Doe');
+                    return idx >= 0
+                        ? [{ Start: idx, End: idx + 'Jane Doe'.length, EntityType: 'PERSON', Score: 0.95, Priority: 60 }]
+                        : [];
+                }),
+        };
+        MJPIIProtectionEngine.Instance.Configure({ Stage2Model: fakeStage2 });
+
+        try {
+            // Non-PII key field (CompanyName) while context field Notes contains PII + PERSON name
+            const rec = makeRecord({
+                RecordID: 'rec-f7-1',
+                Record: {
+                    ID: '550e8400-e29b-41d4-a716-446655440099',
+                    CompanyName: 'Acme Industrial Corp',
+                    Notes: 'Contact Jane Doe at alice@example.org',
+                },
+            });
+
+            const baseSpec: DataFeatureSpec = {
+                Name: 'Company Enrichment',
+                Description: 'Keyed by non-PII CompanyName',
+                PromptID: promptID,
+                Context: { Fields: ['CompanyName', 'Notes'] },
+                Outputs: [{ Name: 'Summary', Ref: '$.Summary' }],
+                Caching: { Cacheable: true, KeyFields: ['CompanyName'] },
+                PIIProtection: { Profile: 'StructuredPII' },
+            };
+
+            // 1. Run under Pseudonymize + StructuredPII -> computes and stores in cache
+            const driverPseudo = new CapturingDriver();
+            driverPseudo.OutputToReturn = { Summary: 'Echo Jane Doe and [[PII:EMAIL_ADDRESS_1]]' };
+            const procPseudo = new TestInferProcessor(promptID, baseSpec, MODE_ROWS[1].ID, driverPseudo, resolver);
+            const res1 = await procPseudo.ProcessRecord(rec, makeContext());
+            expect(res1.Status).toBe('Succeeded');
+            expect(driverPseudo.CallCount).toBe(1);
+            expect(cacheStore.size).toBe(1);
+
+            // 2. Re-run with SAME RedactionModeID (lowercase UUID) + SAME PIIProtection -> MUST HIT cache
+            const driverSame = new CapturingDriver();
+            driverSame.OutputToReturn = { Summary: 'Should not run' };
+            const procSame = new TestInferProcessor(promptID, baseSpec, MODE_ROWS[1].ID.toLowerCase(), driverSame, resolver);
+            const resSame = await procSame.ProcessRecord(rec, makeContext());
+            expect(resSame.Status).toBe('Succeeded');
+            expect(driverSame.CallCount).toBe(0);
+            expect(resSame.ResultPayload).toEqual({ Summary: 'Echo Jane Doe and [[PII:EMAIL_ADDRESS_1]]' });
+
+            // 3. Switch mode from Pseudonymize -> Redact (same non-PII CompanyName!) -> MUST MISS cache!
+            const driverRedact = new CapturingDriver();
+            driverRedact.OutputToReturn = { Summary: 'Clean redacted summary' };
+            const procRedact = new TestInferProcessor(promptID, baseSpec, MODE_ROWS[0].ID, driverRedact, resolver);
+            const resRedact = await procRedact.ProcessRecord(rec, makeContext());
+            expect(resRedact.Status).toBe('Succeeded');
+            expect(driverRedact.CallCount).toBe(1);
+            expect(resRedact.ResultPayload).toEqual({ Summary: 'Clean redacted summary' });
+            expect(cacheStore.size).toBe(2);
+
+            // 4. Switch profile from StructuredPII -> HIPAA_SafeHarbor (same Redact mode, same non-PII CompanyName!) -> MUST MISS cache!
+            const hipaaSpec: DataFeatureSpec = {
+                ...baseSpec,
+                PIIProtection: { Profile: 'HIPAA_SafeHarbor' },
+            };
+            const driverHipaa = new CapturingDriver();
+            driverHipaa.OutputToReturn = { Summary: 'HIPAA scrubbed summary' };
+            const procHipaa = new TestInferProcessor(promptID, hipaaSpec, MODE_ROWS[0].ID, driverHipaa, resolver);
+            const resHipaa = await procHipaa.ProcessRecord(rec, makeContext());
+            expect(resHipaa.Status).toBe('Succeeded');
+            expect(driverHipaa.CallCount).toBe(1);
+            expect(JSON.stringify(driverHipaa.CapturedPromptData)).not.toContain('Jane Doe');
+            expect(resHipaa.ResultPayload).toEqual({ Summary: 'HIPAA scrubbed summary' });
+            expect(cacheStore.size).toBe(3);
+
+            // 5. Unredacted pipeline (RedactionModeID = null) preserves exact plain FeatureValueCacheService keyHash
+            const expectedPlainKey = await FeatureValueCacheService.Instance.ComputeCacheKey({
+                keyFields: ['CompanyName'],
+                recordData: rec.Record as Record<string, unknown>,
+            });
+            const driverOff = new CapturingDriver();
+            driverOff.OutputToReturn = { Summary: 'Unredacted' };
+            const procOff = new TestInferProcessor(promptID, baseSpec, null, driverOff, resolver);
+            await procOff.ProcessRecord(rec, makeContext());
+            const lastLookupKeyHash = lookupSpy.mock.calls[lookupSpy.mock.calls.length - 1][0].keyHash;
+            expect(lastLookupKeyHash).toBe(expectedPlainKey.keyHash);
+            expect(storeSpy).toHaveBeenCalled();
+        } finally {
+            lookupSpy.mockRestore();
+            storeSpy.mockRestore();
+            MJPIIProtectionEngine.Instance.ClearStage2Model();
+        }
+    });
 });

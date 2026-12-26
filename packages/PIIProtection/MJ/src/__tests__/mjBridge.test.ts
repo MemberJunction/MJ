@@ -267,17 +267,33 @@ describe('EncryptedPIIVaultStorage', () => {
 });
 
 describe('MJPromptPIIDecisionModel', () => {
-    it('enforces Data-Residency Trust Gate and classifies Local/VPC/BAA/Public tiers', async () => {
+    it('enforces Data-Residency Trust Gate and classifies un-attested public endpoints as Public_Cloud unless explicitly attested (F-3)', async () => {
         expect(ClassifyVendorTrustTier({ DriverClass: 'LlamaCppLLM' })).toBe('Local');
         expect(ClassifyVendorTrustTier({ DriverClass: 'OllamaLLM' })).toBe('Local');
         expect(ClassifyVendorTrustTier({ VendorName: 'LM Studio' })).toBe('Local');
         expect(ClassifyVendorTrustTier({ VendorName: 'Vertex AI' })).toBe('VPC_Private');
-        expect(ClassifyVendorTrustTier({ VendorName: 'Google' })).toBe('BAA_Cloud');
-        expect(ClassifyVendorTrustTier({ DriverClass: 'GeminiLLM' })).toBe('BAA_Cloud');
-        expect(ClassifyVendorTrustTier({ DriverClass: 'AnthropicLLM' })).toBe('BAA_Cloud');
+        // Direct vendor APIs MUST classify as Public_Cloud without explicit BAA attestation!
+        expect(ClassifyVendorTrustTier({ VendorName: 'Google' })).toBe('Public_Cloud');
+        expect(ClassifyVendorTrustTier({ DriverClass: 'GeminiLLM', VendorName: 'Google' })).toBe('Public_Cloud');
+        expect(ClassifyVendorTrustTier({ DriverClass: 'AnthropicLLM', VendorName: 'Anthropic' })).toBe('Public_Cloud');
+        expect(ClassifyVendorTrustTier({ DriverClass: 'OpenAILLM', VendorName: 'OpenAI' })).toBe('Public_Cloud');
         expect(ClassifyVendorTrustTier({ VendorName: 'RandomPublicVendor' })).toBe('Public_Cloud');
         // ModelName mentioning "local" cannot spoof an OpenAI driver to Local
-        expect(ClassifyVendorTrustTier({ DriverClass: 'OpenAILLM', ModelName: 'local-gemma' })).toBe('BAA_Cloud');
+        expect(ClassifyVendorTrustTier({ DriverClass: 'OpenAILLM', ModelName: 'local-gemma' })).toBe('Public_Cloud');
+        // Explicit HasBAA or server-configured AttestedBAAVendors classifies as BAA_Cloud
+        expect(ClassifyVendorTrustTier({ DriverClass: 'GeminiLLM', VendorName: 'Google', HasBAA: true })).toBe('BAA_Cloud');
+        expect(
+            ClassifyVendorTrustTier(
+                { DriverClass: 'GeminiLLM', VendorName: 'Google' },
+                { AttestedBAAVendors: ['Google'] }
+            )
+        ).toBe('BAA_Cloud');
+        expect(
+            ClassifyVendorTrustTier(
+                { DriverClass: 'AnthropicLLM', VendorName: 'Anthropic' },
+                { AttestedBAAVendors: ['Google'] }
+            )
+        ).toBe('Public_Cloud');
 
         const blockedModel = new MJPromptPIIDecisionModel({
             ResidencyTarget: { VendorName: 'RandomPublicVendor', ModelName: 'public-mini' },
@@ -298,6 +314,76 @@ describe('MJPromptPIIDecisionModel', () => {
                 { CandidateIndex: 0, EntityType: 'US_SSN', Stage1Score: 0.5, SanitizedSnippet: 'ID [[TARGET]]123456789[[/TARGET]]' },
             ])
         ).rejects.toBeInstanceOf(PIIDataResidencyError);
+    });
+
+    it('throws PIIDataResidencyError for un-attested Google and Anthropic routes under default tiers (F-3)', async () => {
+        let executeCalled = false;
+        const shippedPromptRoutes: ResolvedPromptModelRoute[] = [
+            { ModelID: 'm-gem', ModelName: 'Gemini 3.1 Flash-Lite', VendorID: 'v-google', VendorName: 'Google', DriverClass: 'GeminiLLM', Priority: 1 },
+            { ModelID: 'm-haiku', ModelName: 'Claude Haiku 4.5', VendorID: 'v-anth', VendorName: 'Anthropic', DriverClass: 'AnthropicLLM', Priority: 2 },
+        ];
+        const adapter: IPromptExecutionAdapter = {
+            FindPromptByName: async (name) => ({ ID: 'p-shipped', Name: name } as unknown as MJAIPromptEntityExtended),
+            ResolvePromptRoutes: async () => shippedPromptRoutes,
+            ExecutePrompt: async <T = unknown>(): Promise<AIPromptRunResult<T>> => {
+                executeCalled = true;
+                return { success: true, result: [] as unknown as T } as unknown as AIPromptRunResult<T>;
+            },
+        };
+
+        // Default tiers = ['Local', 'VPC_Private', 'BAA_Cloud'] with NO BAA attestation -> MUST block both Google and Anthropic!
+        const defaultModel = new MJPromptPIIDecisionModel({ PromptAdapter: adapter });
+        await expect(
+            defaultModel.VerifyCandidates([
+                { CandidateIndex: 0, EntityType: 'US_SSN', Stage1Score: 0.5, SanitizedSnippet: 'SSN [[TARGET]]123456789[[/TARGET]]' },
+            ])
+        ).rejects.toBeInstanceOf(PIIDataResidencyError);
+        await expect(
+            defaultModel.ExtractSpans({ Texts: ['Patient Jane Doe'], EntityTypes: ['PERSON'] })
+        ).rejects.toBeInstanceOf(PIIDataResidencyError);
+        expect(executeCalled).toBe(false);
+
+        // Also verify default adapter / ResidencyFilteredAIPromptRunner blocks un-attested Google + Anthropic
+        // and allows ONLY explicitly attested vendors via AttestedBAAVendors!
+        const envBaaSpy = vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined as never);
+        vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([
+            { ID: 'p-shipped', Name: 'PII Protection - Verify Candidates' } as unknown as MJAIPromptEntityExtended,
+        ]);
+        vi.spyOn(AIEngine.Instance, 'PromptModels', 'get').mockReturnValue([
+            { PromptID: 'p-shipped', ModelID: 'm-gem', VendorID: 'v-google', Status: 'Active', Priority: 1 } as never,
+            { PromptID: 'p-shipped', ModelID: 'm-haiku', VendorID: 'v-anth', Status: 'Active', Priority: 2 } as never,
+        ]);
+        vi.spyOn(AIEngine.Instance, 'Models', 'get').mockReturnValue([
+            { ID: 'm-gem', Name: 'Gemini 3.1 Flash-Lite', DriverClass: 'GeminiLLM' } as never,
+            { ID: 'm-haiku', Name: 'Claude Haiku 4.5', DriverClass: 'AnthropicLLM' } as never,
+        ]);
+        vi.spyOn(AIEngine.Instance, 'Vendors', 'get').mockReturnValue([
+            { ID: 'v-google', Name: 'Google' } as never,
+            { ID: 'v-anth', Name: 'Anthropic' } as never,
+        ]);
+        vi.spyOn(AIEngine.Instance, 'ModelVendors', 'get').mockReturnValue([
+            { ModelID: 'm-gem', VendorID: 'v-google', Status: 'Active', DriverClass: 'GeminiLLM' } as never,
+            { ModelID: 'm-haiku', VendorID: 'v-anth', Status: 'Active', DriverClass: 'AnthropicLLM' } as never,
+        ]);
+        try {
+            const unattestedDefaultAdapterModel = new MJPromptPIIDecisionModel();
+            await expect(
+                unattestedDefaultAdapterModel.VerifyCandidates([
+                    { CandidateIndex: 0, EntityType: 'US_SSN', Stage1Score: 0.5, SanitizedSnippet: 'SSN [[TARGET]]123456789[[/TARGET]]' },
+                ])
+            ).rejects.toBeInstanceOf(PIIDataResidencyError);
+
+            // Attesting ONLY Google allows Google and strips Anthropic
+            const googleAttestedModel = new MJPromptPIIDecisionModel({
+                AttestedBAAVendors: ['Google'],
+                PromptAdapter: adapter,
+            });
+            const filtered = googleAttestedModel.FilterAllowedPromptRoutes('PII Protection - Verify Candidates', shippedPromptRoutes);
+            expect(filtered.map((r) => r.VendorName)).toEqual(['Google']);
+        } finally {
+            envBaaSpy.mockRestore();
+            vi.restoreAllMocks();
+        }
     });
 
     it('blocks managed prompts bound to Google or Anthropic under MaxTrustTier=Local even when ResidencyTarget claims Local (F-7)', async () => {
@@ -333,7 +419,7 @@ describe('MJPromptPIIDecisionModel', () => {
         expect(executeCalled).toBe(false);
     });
 
-    it('allows default managed prompt bound to BAA_Cloud routes with NO ResidencyTarget and filters mixed routes to allowed ones only (F-7)', async () => {
+    it('allows attested BAA_Cloud routes and filters mixed routes to allowed ones only (F-3, F-7)', async () => {
         let capturedParams: AIPromptParams | undefined;
         const mixedRoutes: ResolvedPromptModelRoute[] = [
             { ModelID: 'm-gem', ModelName: 'Gemini 3.1 Flash-Lite', VendorID: 'v-google', VendorName: 'Google', DriverClass: 'GeminiLLM', Priority: 10 },
@@ -348,16 +434,28 @@ describe('MJPromptPIIDecisionModel', () => {
             },
         };
 
-        // 1. Default options (no ResidencyTarget!) allows Google + Local routes without throwing Public_Cloud error
+        // 1. Default options WITHOUT BAA attestation strip un-attested Google and select Local only!
         const defaultModel = new MJPromptPIIDecisionModel({ PromptAdapter: adapter });
         const defaultVerdicts = await defaultModel.VerifyCandidates([
             { CandidateIndex: 0, EntityType: 'US_SSN', Stage1Score: 0.5, SanitizedSnippet: 'SSN [[TARGET]]123-45-6789[[/TARGET]]' },
         ]);
         expect(defaultVerdicts).toHaveLength(1);
         expect(defaultVerdicts[0].IsPII).toBe(true);
+        expect(capturedParams?.override?.modelId).toBe('m-local');
 
-        // 2. MaxTrustTier='Local' strips Google and pins execution strictly to the Local route
-        const localOnlyModel = new MJPromptPIIDecisionModel({ MaxTrustTier: 'Local', PromptAdapter: adapter });
+        // 2. Attesting Google allows Google (higher priority) alongside Local
+        const attestedModel = new MJPromptPIIDecisionModel({ AttestedBAAVendors: ['Google'], PromptAdapter: adapter });
+        await attestedModel.VerifyCandidates([
+            { CandidateIndex: 0, EntityType: 'US_SSN', Stage1Score: 0.5, SanitizedSnippet: 'SSN [[TARGET]]123-45-6789[[/TARGET]]' },
+        ]);
+        expect(capturedParams?.override?.modelId).toBe('m-gem');
+
+        // 3. MaxTrustTier='Local' strips Google even when attested and pins execution strictly to Local
+        const localOnlyModel = new MJPromptPIIDecisionModel({
+            MaxTrustTier: 'Local',
+            AttestedBAAVendors: ['Google'],
+            PromptAdapter: adapter,
+        });
         await localOnlyModel.VerifyCandidates([
             { CandidateIndex: 0, EntityType: 'US_SSN', Stage1Score: 0.5, SanitizedSnippet: 'SSN [[TARGET]]123-45-6789[[/TARGET]]' },
         ]);
@@ -447,6 +545,7 @@ describe('MJPromptPIIDecisionModel', () => {
 
         modelRef = new MJPromptPIIDecisionModel({
             AllowedTrustTiers: ['Local', 'VPC_Private', 'BAA_Cloud'],
+            AttestedBAAVendors: ['Google'],
             PromptAdapter: adapter,
         });
 
@@ -473,6 +572,7 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
         delete process.env.MJ_PII_STAGE2_ALLOWED_TRUST_TIERS;
         delete process.env.MJ_PII_STAGE2_MAX_TRUST_TIER;
         delete process.env.MJ_PII_STAGE2_ENABLED;
+        delete process.env.MJ_PII_STAGE2_BAA_VENDORS;
         MJPIIProtectionEngine.Instance.StopVaultExpirySweeper();
         MJPIIProtectionEngine.Instance.ResetVaultStorageToDefault();
         MJPIIProtectionEngine.Instance.ClearStage2Model();
@@ -510,6 +610,83 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
         expect(swept).toBeGreaterThanOrEqual(1);
         const afterSweep = await engine.RehydrateWithVaultID(shortRes.RedactedText, shortRes.Vault!.VaultID, owner);
         expect(afterSweep).toBeNull();
+    });
+
+    it('keeps PersistVault=false vaults strictly in ephemeral encrypted storage without writing to durable storage, while looking in both stores on load (F-6)', async () => {
+        const engine = MJPIIProtectionEngine.Instance;
+        engine.ResetVaultStorageToDefault();
+
+        const durableMap = new Map<string, { VaultID: string; OwnerUserID?: string; CreatedAt: number; ExpiresAt?: number; Ciphertext: string }>();
+        const durablePutSpy = vi.fn(async (env: { VaultID: string; OwnerUserID?: string; CreatedAt: number; ExpiresAt?: number; Ciphertext: string }) => {
+            durableMap.set(env.VaultID, { ...env });
+        });
+        const durableStore = {
+            IsDurable: true,
+            Put: durablePutSpy,
+            Get: async (id: string) => durableMap.get(id),
+            Delete: async (id: string) => durableMap.delete(id),
+            SweepExpired: async () => 0,
+            Clear: async () => durableMap.clear(),
+        };
+        engine.Configure({
+            VaultStorage: new EncryptedPIIVaultStorage({
+                EncryptionKeyID: '85B814C8-A01B-4AE3-A252-DC9D54C914C7',
+                Cipher: createAes256GcmTestCipher(),
+                BackingStore: durableStore,
+            }),
+        });
+        expect(engine.HasDurableEncryptedVaultStorage).toBe(true);
+
+        // 1. Redact with PersistVault=false (and omitted) -> ZERO durable Put calls, still rehydrates in-process!
+        const ephemRedact = await engine.Redact('SSN 123-45-6789', {
+            Mode: 'pseudonymize',
+            PersistVault: false,
+            ContextUser: owner,
+        });
+        expect(durablePutSpy).toHaveBeenCalledTimes(0);
+        expect(durableMap.size).toBe(0);
+        expect(ephemRedact.Vault).toBeDefined();
+
+        const restoredEphem = await engine.RehydrateWithVaultID(
+            ephemRedact.RedactedText,
+            ephemRedact.Vault!.VaultID,
+            owner
+        );
+        expect(restoredEphem?.Text).toBe('SSN 123-45-6789');
+
+        // Cross-user access to the ephemeral vault MUST still be denied!
+        const other = makeUser('99999999-9999-4999-8999-999999999999');
+        await expect(
+            engine.RehydrateWithVaultID(ephemRedact.RedactedText, ephemRedact.Vault!.VaultID, other)
+        ).rejects.toBeInstanceOf(PIIVaultAccessDeniedError);
+
+        // 2. ScrubStructured with omitted PersistVault -> ZERO durable Put calls, still rehydrates in-process!
+        const ephemScrub = await engine.ScrubStructured(
+            { email: 'alice@example.org' },
+            { Mode: 'pseudonymize', ContextUser: owner }
+        );
+        expect(durablePutSpy).toHaveBeenCalledTimes(0);
+        const restoredScrub = await engine.RehydrateWithVaultID(
+            String((ephemScrub.ScrubbedData as { email: string }).email),
+            ephemScrub.Vault!.VaultID,
+            owner
+        );
+        expect(restoredScrub?.Text).toBe('alice@example.org');
+
+        // 3. PersistVault=true DOES write to durable backing store and loads cleanly from durable storage
+        const durableRedact = await engine.Redact('Email bob@example.org', {
+            Mode: 'pseudonymize',
+            PersistVault: true,
+            ContextUser: owner,
+        });
+        expect(durablePutSpy).toHaveBeenCalledTimes(1);
+        expect(durableMap.has(durableRedact.Vault!.VaultID)).toBe(true);
+        const restoredDurable = await engine.RehydrateWithVaultID(
+            durableRedact.RedactedText,
+            durableRedact.Vault!.VaultID,
+            owner
+        );
+        expect(restoredDurable?.Text).toBe('Email bob@example.org');
     });
 
     it('PIIProtectionStartup wires durable EncryptedPIIVaultStorage when key is accessible and fails closed when unavailable (F-8)', async () => {
@@ -654,10 +831,12 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
 
         const stage2Startup = PIIProtectionStartup.Instance.ConfigureStage2Model(startupUser, startupProvider, {
             PIIEngineOverride: engine,
+            AttestedBAAVendors: ['Google'],
             PromptAdapter: adapter,
         });
         expect(stage2Startup.ConfiguredStage2Model).toBe(true);
         expect(stage2Startup.AllowedTrustTiers).toEqual(['Local', 'VPC_Private', 'BAA_Cloud']);
+        expect(stage2Startup.AttestedBAAVendors).toEqual(['Google']);
         expect(engine.Stage2Model).toBeInstanceOf(MJPromptPIIDecisionModel);
 
         // 1. Concurrent HIPAA_SafeHarbor + PCIDSS + EnterpriseNER calls through engine as startup left it
@@ -704,10 +883,11 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
             ])
         );
 
-        // 2. Real HandleStartup() path (without injected PromptAdapter) wires default MJPromptPIIDecisionModel
-        // even when no encryption key is configured, and respects MJ_PII_STAGE2_MAX_TRUST_TIER=Local residency gate!
+        // 2. Real HandleStartup() path (without injected PromptAdapter and WITHOUT BAA attestation)
+        // blocks un-attested Google route by default under the Data-Residency Trust Gate (F-3)!
         engine.ClearStage2Model();
-        process.env.MJ_PII_STAGE2_MAX_TRUST_TIER = 'Local';
+        delete process.env.MJ_PII_STAGE2_MAX_TRUST_TIER;
+        delete process.env.MJ_PII_STAGE2_BAA_VENDORS;
         vi.spyOn(EncryptionEngine.Instance, 'Config').mockResolvedValue(undefined as never);
         vi.spyOn(EncryptionEngine.Instance, 'GetKeyByName').mockReturnValue(undefined);
         const encSpy = vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined as never);
@@ -731,8 +911,8 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
         expect(engine.Stage2Model).toBeInstanceOf(MJPromptPIIDecisionModel);
         expect(engine.Stage2Model?.Name).toBe('MJPromptPIIDecisionModel');
 
-        // With MaxTrustTier=Local, Google BAA_Cloud prompt route is blocked by the residency gate
-        // (HIPAA_SafeHarbor fails closed; EnterpriseNER falls back and sets Stage2Degraded=true).
+        // Without MJ_PII_STAGE2_BAA_VENDORS, un-attested Google classifies as Public_Cloud and is blocked
+        // under default tiers (EnterpriseNER degrades with Stage2Degraded=true; HIPAA fails closed!).
         const degradedRes = await engine.Detect('Patient Jane Doe lives in Boston', {
             Profile: 'EnterpriseNER',
             EnableStage2: 'Always',

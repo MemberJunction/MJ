@@ -44,6 +44,7 @@ import {
 } from './EncryptedPIIVaultStorage.js';
 import { MJPIIPolicyResolver, type MJPIIPolicyCascadeInput, type ResolvedMJPIIPolicy } from './MJPIIPolicyResolver.js';
 import { RunWithPIIDecisionContext } from './MJPromptPIIDecisionModel.js';
+import { KeyedHmacHashOperator, PIIHashSecretProvider, type ResolvedPIIHashSecret } from './PIIHashSecret.js';
 import { LoadBuiltInPIIRedactionModes } from './redaction-modes/BuiltInRedactionModes.js';
 import { RedactionModeResolver, type ResolvedRedactionMode } from './redaction-modes/RedactionModeResolver.js';
 
@@ -99,6 +100,10 @@ export interface MJPIIEngineConfigureOptions {
     PolicyResolver?: MJPIIPolicyResolver;
     /** Optional explicit server-keyed secret for HMAC hashing of scrubbed Feature Pipeline cache keys. */
     CacheKeyHmacSecret?: string | Buffer | null;
+    /** Optional explicit server-keyed secret for HMAC-SHA256 `Hash` redaction mode (`null` clears override). */
+    HashHmacSecret?: string | Buffer | null;
+    /** When `true`, refuses ephemeral hash secret fallback and fails closed if no stable hash secret is configured. */
+    RequireStableHashSecret?: boolean;
 }
 
 /**
@@ -158,7 +163,8 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
 
     private coreConfig: PIIProtectionConfig = {};
     private stage2Model?: IPIIDecisionModel;
-    private vaultStorage: IPIIVaultStorage = createDefaultEphemeralEncryptedStorage();
+    private ephemeralVaultStorage: EncryptedPIIVaultStorage;
+    private vaultStorage: IPIIVaultStorage;
     private modeResolver: RedactionModeResolver;
     private policyResolver: MJPIIPolicyResolver;
     private defaultEngine: PIIProtectionEngine;
@@ -170,9 +176,11 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
     public constructor() {
         super();
         LoadBuiltInPIIRedactionModes();
+        this.ephemeralVaultStorage = createDefaultEphemeralEncryptedStorage();
+        this.vaultStorage = this.ephemeralVaultStorage;
         this.modeResolver = new RedactionModeResolver();
         this.policyResolver = new MJPIIPolicyResolver({ ModeResolver: this.modeResolver });
-        this.defaultEngine = new PIIProtectionEngine(this.coreConfig);
+        this.defaultEngine = this.createDefaultCoreEngine();
         ShutdownRegistry.Instance.Register(this);
     }
 
@@ -203,10 +211,15 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
                     ? undefined
                     : deriveDomainSeparatedSecret(options.CacheKeyHmacSecret);
         }
-        this.defaultEngine = new PIIProtectionEngine({
-            ...this.coreConfig,
-            ...(this.stage2Model ? { Stage2Model: this.stage2Model } : {}),
-        });
+        if (options.HashHmacSecret !== undefined || options.RequireStableHashSecret !== undefined) {
+            PIIHashSecretProvider.Instance.Configure({
+                ...(options.HashHmacSecret !== undefined ? { Secret: options.HashHmacSecret } : {}),
+                ...(options.RequireStableHashSecret !== undefined
+                    ? { RequireStableSecret: options.RequireStableHashSecret }
+                    : {}),
+            });
+        }
+        this.defaultEngine = this.createDefaultCoreEngine();
     }
 
     /** Clears the configured Stage-2 decision model (primarily for unit tests). */
@@ -251,9 +264,15 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         return this.ephemeralCacheKeyHmacSecret;
     }
 
+    /** Resolves the server-keyed 256-bit HMAC secret used by built-in `Hash` redaction mode. */
+    public GetHashHmacSecret(): ResolvedPIIHashSecret {
+        return PIIHashSecretProvider.Instance.ResolveSecret();
+    }
+
     /** Resets vault storage back to the default unconfigured ephemeral AES-256-GCM store (for tests). */
     public ResetVaultStorageToDefault(): void {
-        this.vaultStorage = createDefaultEphemeralEncryptedStorage();
+        this.ephemeralVaultStorage = createDefaultEphemeralEncryptedStorage();
+        this.vaultStorage = this.ephemeralVaultStorage;
         this.lastOpportunisticSweepAtMs = 0;
     }
 
@@ -300,16 +319,20 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         }
     }
 
-    /** Sweeps expired vaults from the active vault storage and returns the number removed. */
+    /** Sweeps expired vaults from BOTH ephemeral and configured durable vault storage and returns total removed. */
     public async SweepExpiredVaults(
         nowMs: number = Date.now(),
         contextUser?: UserInfo,
         provider?: IMetadataProvider
     ): Promise<number> {
-        if (this.vaultStorage instanceof EncryptedPIIVaultStorage) {
-            return this.vaultStorage.SweepExpired(nowMs, contextUser, provider);
+        let removed =
+            this.vaultStorage instanceof EncryptedPIIVaultStorage
+                ? await this.vaultStorage.SweepExpired(nowMs, contextUser, provider)
+                : await this.vaultStorage.SweepExpired(nowMs);
+        if (this.vaultStorage !== this.ephemeralVaultStorage) {
+            removed += await this.ephemeralVaultStorage.SweepExpired(nowMs, contextUser, provider);
         }
-        return this.vaultStorage.SweepExpired(nowMs);
+        return removed;
     }
 
     /** Starts a periodic unref'd background timer that sweeps expired vaults. */
@@ -418,8 +441,9 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
             options.Provider
         );
 
+        const persistVault = options.PersistVault === true;
         const requiresVault = this.isReversibleMode(Engine, EffectiveMode, options.EntityOperators) || Boolean(options.Vault);
-        if (options.PersistVault === true && requiresVault) {
+        if (persistVault && requiresVault) {
             this.AssertDurableEncryptedVaultStorage('PersistVault=true');
         }
 
@@ -460,8 +484,8 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
                 })
         );
 
-        if (result.Vault && (options.PersistVault || options.VaultID || result.Vault.Size > 0)) {
-            await this.saveVaultSnapshot(result.Vault, options.ContextUser, options.Provider);
+        if (result.Vault && (persistVault || options.VaultID || result.Vault.Size > 0)) {
+            await this.saveVaultSnapshot(result.Vault, persistVault, options.ContextUser, options.Provider);
         }
 
         return result;
@@ -482,8 +506,9 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
             options.Provider
         );
 
+        const persistVault = options.PersistVault === true;
         const requiresVault = this.isReversibleMode(Engine, EffectiveMode, options.EntityOperators) || Boolean(options.Vault);
-        if (options.PersistVault === true && requiresVault) {
+        if (persistVault && requiresVault) {
             this.AssertDurableEncryptedVaultStorage('PersistVault=true');
         }
 
@@ -524,8 +549,8 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
                 })
         );
 
-        if (result.Vault && (options.PersistVault || options.VaultID || result.Vault.Size > 0)) {
-            await this.saveVaultSnapshot(result.Vault, options.ContextUser, options.Provider);
+        if (result.Vault && (persistVault || options.VaultID || result.Vault.Size > 0)) {
+            await this.saveVaultSnapshot(result.Vault, persistVault, options.ContextUser, options.Provider);
         }
 
         return result;
@@ -572,12 +597,28 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
     }
 
     /**
-     * Builds an L0 `PIIProtectionEngine` pre-populated with a resolved `MJ: Redaction Modes` plugin
-     * so callers (such as `InferProcessor` or `ScrubPIIStage`) can execute custom plugin modes seamlessly.
+     * Builds an L0 `PIIProtectionEngine` pre-populated with server-keyed HMAC `hash` plus a resolved
+     * `MJ: Redaction Modes` plugin so callers (`InferProcessor`, `ScrubPIIStage`, actions) execute
+     * both built-in and custom plugin modes cleanly without ever falling back to unsalted SHA-256.
      */
     public CreateEngineForResolvedMode(resolvedMode: ResolvedRedactionMode): PIIProtectionEngine {
         const registry = PIIRedactionOperatorRegistry.CreateDefault();
+        registry.Register(new KeyedHmacHashOperator());
         this.modeResolver.RegisterResolvedInto(resolvedMode, registry);
+        return new PIIProtectionEngine({
+            ...this.coreConfig,
+            ...(this.stage2Model ? { Stage2Model: this.stage2Model } : {}),
+            OperatorRegistry: registry,
+        });
+    }
+
+    private createDefaultCoreEngine(): PIIProtectionEngine {
+        const registry = this.coreConfig.OperatorRegistry
+            ? this.coreConfig.OperatorRegistry.Clone()
+            : PIIRedactionOperatorRegistry.CreateDefault();
+        if (!this.coreConfig.OperatorRegistry) {
+            registry.Register(new KeyedHmacHashOperator());
+        }
         return new PIIProtectionEngine({
             ...this.coreConfig,
             ...(this.stage2Model ? { Stage2Model: this.stage2Model } : {}),
@@ -676,15 +717,30 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
 
     private async saveVaultSnapshot(
         vault: PIIVault,
+        persistToDurable: boolean,
         contextUser: UserInfo | undefined,
         provider: IMetadataProvider | undefined
     ): Promise<void> {
         const snapshot = vault.ExportSnapshot();
-        if (this.vaultStorage instanceof EncryptedPIIVaultStorage) {
-            await this.vaultStorage.SaveForUser(snapshot, contextUser, provider);
+        // When PersistVault is false/omitted and durable storage (e.g. UserSettingsEncryptedVaultStore)
+        // is installed, keep the vault strictly in the ephemeral AES-256-GCM in-memory store so nothing
+        // is written to MJ: User Settings unless the caller explicitly requested PersistVault=true.
+        const targetStorage: IPIIVaultStorage =
+            !persistToDurable && this.HasDurableEncryptedVaultStorage
+                ? this.ephemeralVaultStorage
+                : this.vaultStorage;
+
+        if (targetStorage instanceof EncryptedPIIVaultStorage) {
+            await targetStorage.SaveForUser(snapshot, contextUser, provider);
         } else {
-            await this.vaultStorage.Save(snapshot);
+            await targetStorage.Save(snapshot);
         }
+
+        if (persistToDurable && this.vaultStorage !== this.ephemeralVaultStorage) {
+            // Remove any prior ephemeral copy when promoting a vault to durable storage
+            await this.ephemeralVaultStorage.DeleteForUser(snapshot.VaultID, contextUser, provider);
+        }
+
         await this.maybeSweepExpired(contextUser, provider);
     }
 
@@ -711,6 +767,19 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         provider: IMetadataProvider | undefined,
         vaultAdminRoles?: readonly string[]
     ) {
+        // When a separate durable store is configured, check the ephemeral encrypted store first so
+        // in-process PersistVault=false vaults resolve cleanly alongside durable PersistVault=true vaults.
+        if (this.vaultStorage !== this.ephemeralVaultStorage) {
+            const ephemeralSnapshot = await this.ephemeralVaultStorage.LoadForUser(
+                vaultID,
+                contextUser,
+                provider,
+                { ThrowOnExpired: true }
+            );
+            if (ephemeralSnapshot) {
+                return ephemeralSnapshot;
+            }
+        }
         if (this.vaultStorage instanceof EncryptedPIIVaultStorage) {
             return this.vaultStorage.LoadForUser(vaultID, contextUser, provider, { ThrowOnExpired: true });
         }

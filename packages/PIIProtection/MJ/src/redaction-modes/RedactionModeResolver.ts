@@ -14,6 +14,7 @@ import {
     type IPIIRedactionOperator,
     PIIRedactionOperatorRegistry,
 } from '@memberjunction/pii-protection';
+import { KeyedHmacHashOperator } from '../PIIHashSecret.js';
 import { BasePIIRedactionMode, type PIIRedactionModeDefaultConfig } from './BasePIIRedactionMode.js';
 import { LoadBuiltInPIIRedactionModes } from './BuiltInRedactionModes.js';
 
@@ -207,6 +208,10 @@ export class RedactionModeResolver {
         baseRegistry?: PIIRedactionOperatorRegistry
     ): Promise<PIIRedactionOperatorRegistry> {
         const registry = baseRegistry ? baseRegistry.Clone() : PIIRedactionOperatorRegistry.CreateDefault();
+        if (!baseRegistry) {
+            // Ensure MJ-built registries never expose unsalted L0 HashOperator even if Hash row is disabled/filtered
+            registry.Register(new KeyedHmacHashOperator());
+        }
         const rows = await this.LoadActiveModes(contextUser, provider);
         for (const row of rows) {
             const resolved = this.InstantiateRow(row);

@@ -80,18 +80,6 @@ const VPC_DRIVER_TOKENS: readonly string[] = [
     'private',
 ];
 
-const BAA_VENDOR_TOKENS: readonly string[] = [
-    'google',
-    'gemini',
-    'anthropic',
-    'claude',
-    'openai',
-    'azure',
-    'aws',
-    'amazon',
-    'vertex',
-];
-
 const TRUST_TIER_RANK: Readonly<Record<PIIVendorTrustTier, number>> = {
     Local: 0,
     VPC_Private: 1,
@@ -155,10 +143,45 @@ export interface ResolvedPromptModelRoute extends PIIModelResidencyDescriptor {
     Priority?: number;
 }
 
+/** Optional server-side attestation context evaluated alongside a model route descriptor. */
+export interface ClassifyVendorTrustTierOptions {
+    /**
+     * Explicit allow-list of vendor names or driver classes covered by an executed BAA
+     * (e.g., `['Google', 'Anthropic']`). Direct cloud APIs (Google, Anthropic, OpenAI) default
+     * to `'Public_Cloud'` unless `descriptor.HasBAA === true` or matched here.
+     */
+    AttestedBAAVendors?: readonly string[];
+}
+
+function isAttestedBAAVendor(
+    descriptor: PIIModelResidencyDescriptor,
+    attestedBAAVendors?: readonly string[]
+): boolean {
+    if (!attestedBAAVendors || attestedBAAVendors.length === 0) {
+        return false;
+    }
+    const attestedSet = new Set(
+        attestedBAAVendors.map((v) => v.trim().toLowerCase()).filter((v) => v.length > 0)
+    );
+    if (attestedSet.size === 0) {
+        return false;
+    }
+    const vendor = descriptor.VendorName?.trim().toLowerCase();
+    const driver = descriptor.DriverClass?.trim().toLowerCase();
+    return Boolean((vendor && attestedSet.has(vendor)) || (driver && attestedSet.has(driver)));
+}
+
 /**
  * Classifies a `(model, vendor, driverClass)` descriptor into its `PIIVendorTrustTier`.
+ *
+ * Security invariant: direct vendor APIs (Google/Gemini, Anthropic/Claude, OpenAI) are NEVER
+ * classified as `'BAA_Cloud'` by name alone — they classify as `'Public_Cloud'` unless explicitly
+ * attested via `descriptor.HasBAA === true` or `options.AttestedBAAVendors`.
  */
-export function ClassifyVendorTrustTier(descriptor: PIIModelResidencyDescriptor): PIIVendorTrustTier {
+export function ClassifyVendorTrustTier(
+    descriptor: PIIModelResidencyDescriptor,
+    options?: ClassifyVendorTrustTierOptions
+): PIIVendorTrustTier {
     if (descriptor.ExplicitTrustTier) {
         return descriptor.ExplicitTrustTier;
     }
@@ -173,7 +196,7 @@ export function ClassifyVendorTrustTier(descriptor: PIIModelResidencyDescriptor)
         if (descriptor.IsVPCPrivate || VPC_DRIVER_TOKENS.some((tok) => driverAndVendor.includes(tok))) {
             return 'VPC_Private';
         }
-        if (descriptor.HasBAA || BAA_VENDOR_TOKENS.some((tok) => driverAndVendor.includes(tok))) {
+        if (descriptor.HasBAA || isAttestedBAAVendor(descriptor, options?.AttestedBAAVendors)) {
             return 'BAA_Cloud';
         }
         return 'Public_Cloud';
@@ -186,7 +209,7 @@ export function ClassifyVendorTrustTier(descriptor: PIIModelResidencyDescriptor)
     if (descriptor.IsVPCPrivate || VPC_DRIVER_TOKENS.some((tok) => modelOnly.includes(tok))) {
         return 'VPC_Private';
     }
-    if (descriptor.HasBAA || BAA_VENDOR_TOKENS.some((tok) => modelOnly.includes(tok))) {
+    if (descriptor.HasBAA) {
         return 'BAA_Cloud';
     }
     return 'Public_Cloud';
@@ -253,6 +276,11 @@ export interface MJPromptPIIDecisionModelOptions {
     AllowedTrustTiers?: readonly PIIVendorTrustTier[];
     /** Alternative ceiling tier (e.g. `'Local'` allows only `Local`; `'VPC_Private'` allows `Local` + `VPC_Private`). */
     MaxTrustTier?: PIIVendorTrustTier;
+    /**
+     * Explicit server-configured list of vendor names or driver classes attested to have an executed BAA
+     * (e.g. `['Google', 'Anthropic']`). Un-attested direct cloud APIs classify as `'Public_Cloud'`.
+     */
+    AttestedBAAVendors?: readonly string[];
     /** Caller context user forwarded to `AIPromptRunner`. */
     ContextUser?: UserInfo;
     /** Optional metadata provider. */
@@ -296,16 +324,19 @@ interface CompactExtractItem {
 
 /**
  * `AIPromptRunner` subclass that filters BOTH primary selection AND failover candidates by
- * `allowedTiers`, refusing execution with `PIIDataResidencyError` if no allowed route remains.
+ * `allowedTiers` and `attestedBAAVendors`, refusing execution with `PIIDataResidencyError`
+ * if no allowed route remains.
  */
 class ResidencyFilteredAIPromptRunner extends AIPromptRunner {
     private readonly allowedTiers: readonly PIIVendorTrustTier[];
     private readonly allowedTierSet: ReadonlySet<PIIVendorTrustTier>;
+    private readonly attestedBAAVendors: readonly string[];
 
-    constructor(allowedTiers: readonly PIIVendorTrustTier[]) {
+    constructor(allowedTiers: readonly PIIVendorTrustTier[], attestedBAAVendors: readonly string[] = []) {
         super();
         this.allowedTiers = allowedTiers;
         this.allowedTierSet = new Set(allowedTiers);
+        this.attestedBAAVendors = attestedBAAVendors;
     }
 
     /** Public helper exposing the runner's full unfiltered candidate routes for inspection & gating. */
@@ -358,11 +389,14 @@ class ResidencyFilteredAIPromptRunner extends AIPromptRunner {
         let firstRejected: { Label: string; Tier: PIIVendorTrustTier } | undefined;
 
         for (const candidate of all) {
-            const tier = ClassifyVendorTrustTier({
-                ModelName: candidate.model.Name,
-                VendorName: candidate.vendorName,
-                DriverClass: candidate.driverClass,
-            });
+            const tier = ClassifyVendorTrustTier(
+                {
+                    ModelName: candidate.model.Name,
+                    VendorName: candidate.vendorName,
+                    DriverClass: candidate.driverClass,
+                },
+                { AttestedBAAVendors: this.attestedBAAVendors }
+            );
             if (this.allowedTierSet.has(tier)) {
                 allowed.push(candidate);
             } else if (!firstRejected) {
@@ -399,6 +433,7 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
     private readonly logprobModelName: string;
     private readonly residencyTarget?: PIIModelResidencyDescriptor;
     private readonly allowedTrustTiers: readonly PIIVendorTrustTier[];
+    private readonly attestedBAAVendors: readonly string[];
     private readonly contextUser?: UserInfo;
     private readonly provider?: IMetadataProvider;
     private readonly promptAdapter: IPromptExecutionAdapter;
@@ -414,11 +449,18 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         this.logprobModelName = options.LogprobModelName ?? options.ResidencyTarget?.ModelName ?? 'gemma-4-e2b';
         this.residencyTarget = options.ResidencyTarget;
         this.allowedTrustTiers = this.resolveAllowedTiers(options.AllowedTrustTiers, options.MaxTrustTier);
+        this.attestedBAAVendors = this.buildEffectiveAttestedBAAVendors(options);
         this.TrustTier = this.logprobLLM
-            ? ClassifyVendorTrustTier(this.buildLogprobResidencyDescriptor())
+            ? ClassifyVendorTrustTier(this.buildLogprobResidencyDescriptor(), {
+                  AttestedBAAVendors: this.attestedBAAVendors,
+              })
             : options.ResidencyTarget
-              ? ClassifyVendorTrustTier(options.ResidencyTarget)
-              : 'BAA_Cloud';
+              ? ClassifyVendorTrustTier(options.ResidencyTarget, {
+                    AttestedBAAVendors: this.attestedBAAVendors,
+                })
+              : this.attestedBAAVendors.length > 0
+                ? 'BAA_Cloud'
+                : 'Public_Cloud';
         this.contextUser = options.ContextUser;
         this.provider = options.Provider;
         this.usesCustomPromptAdapter = Boolean(options.PromptAdapter);
@@ -446,7 +488,7 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         if (!target) {
             return;
         }
-        const tier = ClassifyVendorTrustTier(target);
+        const tier = ClassifyVendorTrustTier(target, { AttestedBAAVendors: this.attestedBAAVendors });
         if (!this.allowedTrustTiers.includes(tier)) {
             const label = target.ModelName || target.DriverClass || target.VendorName || 'Stage2Model';
             throw new PIIDataResidencyError(tier, this.allowedTrustTiers, label);
@@ -466,7 +508,7 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         let firstRejected: { Label: string; Tier: PIIVendorTrustTier } | undefined;
 
         for (const route of routes) {
-            const tier = ClassifyVendorTrustTier(route);
+            const tier = ClassifyVendorTrustTier(route, { AttestedBAAVendors: this.attestedBAAVendors });
             if (this.allowedTrustTiers.includes(tier)) {
                 allowed.push(route);
             } else if (!firstRejected) {
@@ -1024,11 +1066,36 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         return ['Local', 'VPC_Private', 'BAA_Cloud'];
     }
 
+    private buildEffectiveAttestedBAAVendors(options: MJPromptPIIDecisionModelOptions): readonly string[] {
+        const items: string[] = [];
+        const seen = new Set<string>();
+        const add = (val: string | undefined): void => {
+            const trimmed = val?.trim();
+            if (!trimmed) {
+                return;
+            }
+            const lower = trimmed.toLowerCase();
+            if (!seen.has(lower)) {
+                seen.add(lower);
+                items.push(trimmed);
+            }
+        };
+        for (const v of options.AttestedBAAVendors ?? []) {
+            add(v);
+        }
+        if (options.ResidencyTarget?.HasBAA === true) {
+            add(options.ResidencyTarget.VendorName);
+            add(options.ResidencyTarget.DriverClass);
+        }
+        return items;
+    }
+
     private createDefaultPromptAdapter(): IPromptExecutionAdapter {
         const allowedTiers = this.allowedTrustTiers;
+        const attestedBAAVendors = this.attestedBAAVendors;
         return {
             ExecutePrompt: async <T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>> => {
-                const runner = new ResidencyFilteredAIPromptRunner(allowedTiers);
+                const runner = new ResidencyFilteredAIPromptRunner(allowedTiers, attestedBAAVendors);
                 return runner.ExecutePrompt<T>(params);
             },
             FindPromptByName: async (
@@ -1046,7 +1113,7 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
                 provider?: IMetadataProvider
             ): Promise<ResolvedPromptModelRoute[]> => {
                 await AIEngine.Instance.Config(false, contextUser, provider);
-                const runner = new ResidencyFilteredAIPromptRunner(allowedTiers);
+                const runner = new ResidencyFilteredAIPromptRunner(allowedTiers, attestedBAAVendors);
                 try {
                     const runnerRoutes = runner.ResolveCandidateRoutes(prompt);
                     if (runnerRoutes.length > 0) {

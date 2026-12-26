@@ -9,13 +9,13 @@
 
 import { RegisterClass } from '@memberjunction/global';
 import {
-    HashOperator,
     type IPIIRedactionOperator,
     MaskOperator,
     PseudonymizeOperator,
     RedactOperator,
     ReplaceOperator,
 } from '@memberjunction/pii-protection';
+import { KeyedHmacHashOperator } from '../PIIHashSecret.js';
 import { BasePIIRedactionMode } from './BasePIIRedactionMode.js';
 
 /** 1. Irreversible bracketed redaction mode (`[REDACTED_{TYPE}]`). */
@@ -44,16 +44,16 @@ export class MaskPIIRedactionMode extends BasePIIRedactionMode {
     }
 }
 
-/** 3. Deterministic salted SHA-256 hash mode (`[HASH:{TYPE}:{hex}]`). */
+/** 3. Deterministic server-keyed HMAC-SHA256 hash mode (`[HASH:{TYPE}:{hex}]`). */
 @RegisterClass(BasePIIRedactionMode, 'HashPIIRedactionMode')
 export class HashPIIRedactionMode extends BasePIIRedactionMode {
     public readonly OperatorName = 'hash';
     public readonly IsReversible = false;
     public override readonly Description =
-        'Irreversibly replaces PII values with a deterministic salted SHA-256 digest preserving cross-record correlation.';
+        'Irreversibly replaces PII values with a deterministic server-keyed HMAC-SHA256 digest preserving cross-record correlation.';
 
     public ToOperator(defaultConfigJson?: string | null): IPIIRedactionOperator {
-        return this.WrapOperatorWithDefaults(new HashOperator(), defaultConfigJson);
+        return this.WrapOperatorWithDefaults(new KeyedHmacHashOperator(), defaultConfigJson);
     }
 }
 

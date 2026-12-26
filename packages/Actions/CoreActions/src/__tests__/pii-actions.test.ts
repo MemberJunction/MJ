@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, beforeEach } from 'vitest';
@@ -577,11 +578,12 @@ describe('PII Protection Core Actions', () => {
         expect(detectRes.Success).toBe(true);
         expect(allowListProviders).toContain(sentinelProvider);
 
-        // 2. Redact Text (pseudonymize via RedactionModeID)
+        // 2. Redact Text (pseudonymize via RedactionModeID with PersistVault=true forwards provider to durable store)
         const redactParams = makeParams(
             {
                 Text: 'SSN 123-45-6789',
                 RedactionModeID: 'F82594DD-C7BE-42DC-B62A-F6434DC5DC23',
+                PersistVault: true,
             },
             owner,
             sentinelProvider
@@ -592,11 +594,12 @@ describe('PII Protection Core Actions', () => {
         expect(modeResolverProviders[0]).toBe(sentinelProvider);
         expect(vaultPutProviders[0]).toBe(sentinelProvider);
 
-        // 3. Scrub Structured Data (pseudonymize via RedactionModeID)
+        // 3. Scrub Structured Data (pseudonymize via RedactionModeID with PersistVault=true forwards provider to durable store)
         const scrubParams = makeParams(
             {
                 Data: { email: 'alice@example.org' },
                 RedactionModeID: 'F82594DD-C7BE-42DC-B62A-F6434DC5DC23',
+                PersistVault: true,
             },
             owner,
             sentinelProvider
@@ -605,6 +608,29 @@ describe('PII Protection Core Actions', () => {
         expect(scrubRes.Success).toBe(true);
         expect(modeResolverProviders[1]).toBe(sentinelProvider);
         expect(vaultPutProviders[1]).toBe(sentinelProvider);
+
+        // 3b. PersistVault=false MUST NOT write to the durable backing store (F-6), while still rehydrating in-process
+        const ephemRedactParams = makeParams(
+            {
+                Text: 'SSN 234-56-7890',
+                RedactionModeID: 'F82594DD-C7BE-42DC-B62A-F6434DC5DC23',
+                PersistVault: false,
+            },
+            owner,
+            sentinelProvider
+        );
+        const ephemRedactRes = await new RedactTextAction().Run(ephemRedactParams);
+        expect(ephemRedactRes.Success).toBe(true);
+        expect(vaultPutProviders).toHaveLength(2); // Unchanged — zero durable Put for PersistVault=false!
+        const ephemVaultID = String(getOutput(ephemRedactParams, 'VaultID'));
+        const ephemRehydrateParams = makeParams(
+            { Text: String(getOutput(ephemRedactParams, 'RedactedText')), VaultID: ephemVaultID },
+            owner,
+            sentinelProvider
+        );
+        const ephemRehydrateRes = await new RehydrateRedactedTextAction().Run(ephemRehydrateParams);
+        expect(ephemRehydrateRes.Success).toBe(true);
+        expect(getOutput(ephemRehydrateParams, 'RehydratedText')).toBe('SSN 234-56-7890');
 
         // 4. Rehydrate Redacted Text
         const rehydrateParams = makeParams(
@@ -641,5 +667,15 @@ describe('PII Protection Core Actions', () => {
             makeParams({ Text: 'SSN 123-45-6789', EnableStage2: 'off' }, owner)
         );
         expect(okDetect.Success).toBe(true);
+    });
+
+    it('uses server-keyed HMAC-SHA256 for Redact Text Mode=hash rather than bare unsalted SHA-256 (F-2)', async () => {
+        const barePrefix = createHash('sha256').update('123-45-6789').digest('hex').slice(0, 12);
+        const hashParams = makeParams({ Text: 'SSN 123-45-6789', Mode: 'hash' }, owner);
+        const hashRes = await new RedactTextAction().Run(hashParams);
+        expect(hashRes.Success).toBe(true);
+        const redacted = String(getOutput(hashParams, 'RedactedText'));
+        expect(redacted).toMatch(/^SSN \[HASH:US_SSN:[0-9a-f]{12}\]$/);
+        expect(redacted).not.toContain(barePrefix);
     });
 });

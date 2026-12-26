@@ -12,7 +12,9 @@ import {
     type ScrubOptions,
 } from '@memberjunction/diagnostics';
 import {
+    GetProfileDefinition,
     type IPIIDecisionModel,
+    IsSemanticEntityType,
     type PIIEntityType,
     type PIIOperatorType,
     type PIIPolicyProfile,
@@ -33,9 +35,9 @@ export interface DiagnosticStage2ScrubOptions {
     EntityTypes?: readonly PIIEntityType[];
     /** Redaction operator mode (default `'redact'`). */
     Mode?: PIIOperatorType;
-    /** Stage-2 escalation mode (default `'AmbiguousOnly'` when `DecisionModel` is provided, else `'Off'`). */
+    /** Stage-2 escalation mode (defaults to `undefined` so the selected `Profile`'s default Stage-2 mode applies). */
     EnableStage2?: PIIStage2Mode;
-    /** Stage-2 failure behavior (default `'FallbackToStage1'`). */
+    /** Stage-2 failure behavior (defaults to `undefined` so the selected `Profile`'s default failure mode — e.g., `'FailClosed'` for `HIPAA_SafeHarbor` — applies). */
     Stage2FailureMode?: PIIStage2FailureMode;
     /** Optional allow-list terms exempted from redaction. */
     AllowList?: readonly string[];
@@ -85,8 +87,24 @@ export async function ScrubDiagnosticBundleStage2(
     });
 
     const hasDecisionModel = options.DecisionModel !== undefined;
+    const effectiveProfile: PIIPolicyProfile =
+        options.Profile ?? (hasDecisionModel ? 'EnterpriseNER' : 'StructuredPII');
+
+    if (options.EnableStage2 === 'Off') {
+        const profileDef = GetProfileDefinition(effectiveProfile);
+        const requiresStage2 =
+            profileDef.DefaultStage2FailureMode === 'FailClosed' ||
+            profileDef.EntityTypes.some((e) => IsSemanticEntityType(e)) ||
+            (options.EntityTypes?.some((e) => IsSemanticEntityType(e)) ?? false);
+        if (requiresStage2) {
+            throw new Error(
+                `ScrubDiagnosticBundleStage2: EnableStage2 cannot be 'Off' for profile '${effectiveProfile}', which requires Stage-2 semantic/fail-closed detection.`
+            );
+        }
+    }
+
     const engine = new PIIProtectionEngine({
-        DefaultProfile: options.Profile ?? (hasDecisionModel ? 'EnterpriseNER' : 'StructuredPII'),
+        DefaultProfile: effectiveProfile,
         ...(options.DecisionModel ? { Stage2Model: options.DecisionModel } : {}),
     });
 
@@ -96,11 +114,11 @@ export async function ScrubDiagnosticBundleStage2(
     ];
 
     const scrubbed = await engine.ScrubStructured(stage1.Data, {
-        Profile: options.Profile ?? (hasDecisionModel ? 'EnterpriseNER' : 'StructuredPII'),
+        Profile: effectiveProfile,
         EntityTypes: options.EntityTypes,
         Mode: options.Mode ?? 'redact',
-        EnableStage2: options.EnableStage2 ?? (hasDecisionModel ? 'AmbiguousOnly' : 'Off'),
-        Stage2FailureMode: options.Stage2FailureMode ?? 'FallbackToStage1',
+        EnableStage2: options.EnableStage2,
+        Stage2FailureMode: options.Stage2FailureMode,
         AllowList: options.AllowList,
         AllowPaths: allowPaths,
         SkipUUIDValues: true,

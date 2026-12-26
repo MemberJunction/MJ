@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { DiagnosticBundleData } from '@memberjunction/diagnostics';
-import type { IPIIDecisionModel, PIISpan } from '@memberjunction/pii-protection';
+import { type IPIIDecisionModel, type PIISpan, PIIStage2FailedClosedError } from '@memberjunction/pii-protection';
 import { ScrubDiagnosticBundleStage2 } from '../piiStage2Scrubber.js';
 
 function makeBundle(): DiagnosticBundleData {
@@ -83,5 +83,63 @@ describe('ScrubDiagnosticBundleStage2', () => {
         expect(result.Data.environment.mjVersion).toBe('6.3.0');
         // Single batched Stage-2 call across the entire bundle
         expect(extractSpans).toHaveBeenCalledTimes(1);
+    });
+
+    it('preserves HIPAA_SafeHarbor fail-closed defaults when no DecisionModel is provided (F-4)', async () => {
+        const phiBundle = makeBundle();
+        phiBundle.repro.userComment = 'Patient Jane Doe diagnosed with diabetes, MRN 4471882';
+        phiBundle.clientLogs = [];
+
+        await expect(
+            ScrubDiagnosticBundleStage2(phiBundle, { Profile: 'HIPAA_SafeHarbor' })
+        ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+    });
+
+    it('preserves HIPAA_SafeHarbor fail-closed defaults when DecisionModel fails with 503 (F-4)', async () => {
+        const phiBundle = makeBundle();
+        phiBundle.repro.userComment = 'Patient Jane Doe diagnosed with diabetes, MRN 4471882';
+        phiBundle.clientLogs = [];
+
+        const failingModel: IPIIDecisionModel = {
+            Name: 'FailingStage2Model',
+            SupportsCandidateVerification: true,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            VerifyCandidates: async () => {
+                throw new Error('HTTP 503 Service Unavailable');
+            },
+            ExtractSpans: async () => {
+                throw new Error('HTTP 503 Service Unavailable');
+            },
+        };
+
+        await expect(
+            ScrubDiagnosticBundleStage2(phiBundle, {
+                Profile: 'HIPAA_SafeHarbor',
+                DecisionModel: failingModel,
+            })
+        ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+    });
+
+    it('rejects EnableStage2=Off for profiles requiring Stage-2 semantic or fail-closed detection (F-4)', async () => {
+        const bundle = makeBundle();
+
+        await expect(
+            ScrubDiagnosticBundleStage2(bundle, { Profile: 'HIPAA_SafeHarbor', EnableStage2: 'Off' })
+        ).rejects.toThrow(/EnableStage2 cannot be 'Off'/);
+
+        await expect(
+            ScrubDiagnosticBundleStage2(bundle, { Profile: 'PCIDSS', EnableStage2: 'Off' })
+        ).rejects.toThrow(/EnableStage2 cannot be 'Off'/);
+
+        await expect(
+            ScrubDiagnosticBundleStage2(bundle, { Profile: 'EnterpriseNER', EnableStage2: 'Off' })
+        ).rejects.toThrow(/EnableStage2 cannot be 'Off'/);
+
+        // StructuredPII allows explicit EnableStage2='Off' cleanly
+        const res = await ScrubDiagnosticBundleStage2(bundle, { Profile: 'StructuredPII', EnableStage2: 'Off' });
+        expect(res.Stage2Used).toBe(false);
+        expect(res.Stage2Degraded).toBe(false);
+        expect(res.Data.clientLogs[0].message).toContain('[REDACTED_US_SSN]');
     });
 });

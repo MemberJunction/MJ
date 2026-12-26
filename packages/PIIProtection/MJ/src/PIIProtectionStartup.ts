@@ -68,6 +68,12 @@ export interface PIIStage2StartupOptions {
     AllowedTrustTiers?: readonly PIIVendorTrustTier[];
     /** Alternative ceiling trust tier (overrides `MJ_PII_STAGE2_MAX_TRUST_TIER`). */
     MaxTrustTier?: PIIVendorTrustTier;
+    /**
+     * Explicit vendor names or driver classes with an executed BAA (overrides `MJ_PII_STAGE2_BAA_VENDORS`).
+     * Defaults to empty `[]` so un-attested direct public cloud APIs (Google, Anthropic, OpenAI) are blocked
+     * under the default trust tiers unless explicitly attested.
+     */
+    AttestedBAAVendors?: readonly string[];
     /** Optional Stage-2 timeout ceiling in ms (overrides `MJ_PII_STAGE2_TIMEOUT_MS`, default 15,000 ms). */
     Stage2TimeoutMs?: number;
     /** Optional managed prompt name override for candidate verification. */
@@ -84,6 +90,7 @@ export interface PIIStage2StartupOptions {
 export interface PIIStage2StartupResult {
     ConfiguredStage2Model: boolean;
     AllowedTrustTiers: readonly PIIVendorTrustTier[];
+    AttestedBAAVendors: readonly string[];
     Stage2TimeoutMs: number;
     Reason?: string;
 }
@@ -158,15 +165,18 @@ export class PIIProtectionStartup extends BaseSingleton<PIIProtectionStartup> im
             return {
                 ConfiguredStage2Model: false,
                 AllowedTrustTiers: [],
+                AttestedBAAVendors: [],
                 Stage2TimeoutMs: stage2TimeoutMs,
                 Reason: reason,
             };
         }
 
         const { AllowedTrustTiers, MaxTrustTier } = this.resolveStage2TrustTiers(options);
+        const attestedBAAVendors = this.resolveAttestedBAAVendors(options);
         const stage2Model = new MJPromptPIIDecisionModel({
             AllowedTrustTiers: AllowedTrustTiers,
             MaxTrustTier: MaxTrustTier,
+            AttestedBAAVendors: attestedBAAVendors,
             ContextUser: contextUser,
             Provider: provider,
             PromptAdapter: options?.PromptAdapter,
@@ -183,13 +193,14 @@ export class PIIProtectionStartup extends BaseSingleton<PIIProtectionStartup> im
 
         const effectiveTiers = AllowedTrustTiers ?? (MaxTrustTier ? tiersUpTo(MaxTrustTier) : DEFAULT_ALLOWED_TRUST_TIERS);
         LogStatusEx({
-            message: `[PIIProtectionStartup] Configured Stage-2 MJPromptPIIDecisionModel (allowedTiers=[${effectiveTiers.join(', ')}], timeoutMs=${stage2TimeoutMs}).`,
+            message: `[PIIProtectionStartup] Configured Stage-2 MJPromptPIIDecisionModel (allowedTiers=[${effectiveTiers.join(', ')}], attestedBAAVendors=[${attestedBAAVendors.join(', ')}], timeoutMs=${stage2TimeoutMs}).`,
             verboseOnly: true,
         });
 
         return {
             ConfiguredStage2Model: true,
             AllowedTrustTiers: effectiveTiers,
+            AttestedBAAVendors: attestedBAAVendors,
             Stage2TimeoutMs: stage2TimeoutMs,
         };
     }
@@ -319,6 +330,20 @@ export class PIIProtectionStartup extends BaseSingleton<PIIProtectionStartup> im
         }
 
         return { AllowedTrustTiers: DEFAULT_ALLOWED_TRUST_TIERS };
+    }
+
+    private resolveAttestedBAAVendors(options?: PIIStage2StartupOptions): readonly string[] {
+        if (options?.AttestedBAAVendors !== undefined) {
+            return options.AttestedBAAVendors.map((v) => v.trim()).filter((v) => v.length > 0);
+        }
+        const envList = process.env.MJ_PII_STAGE2_BAA_VENDORS?.trim();
+        if (!envList) {
+            return [];
+        }
+        return envList
+            .split(',')
+            .map((v) => v.trim())
+            .filter((v) => v.length > 0);
     }
 
     private resolveStage2TimeoutMs(overrideMs?: number): number {

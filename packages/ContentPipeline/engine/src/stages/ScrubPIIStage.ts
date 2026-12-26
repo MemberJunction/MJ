@@ -33,7 +33,7 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { type IMetadataProvider, LogError, RunView, UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, LogError, RunView, type UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import type {
     MJContentItemAttributeEntity,
     MJContentSourceEntity,
@@ -228,9 +228,6 @@ export class ScrubPIIStage extends BasePipelineStage {
 
     /** Per-provider cache of `ContentSourceID -> ContentSourceRedactionCascade` scoped to provider lifetime. */
     private readonly sourceCascadeByProvider = new WeakMap<IMetadataProvider, Map<string, ContentSourceRedactionCascade>>();
-
-    /** Per-provider cache of resolved system/pipeline service principal for vault ownership (F-4). */
-    private readonly systemUserByProvider = new WeakMap<IMetadataProvider, UserInfo | null>();
 
     /**
      * Page-level batch preparation: resolves policies across `records`, skips `'Off'` records,
@@ -664,56 +661,17 @@ export class ScrubPIIStage extends BasePipelineStage {
     }
 
     /**
-     * Resolves a stable service principal (`PipelineVaultOwner` override -> seeded `System` user ->
-     * `context.ContextUser`) so ContentPipeline vault ownership does not depend on which user triggered
-     * an extraction or re-extraction (F-4).
+     * Resolves a stable service principal (`PipelineVaultOwner` override -> `WellKnownUserSource`
+     * System user with `UserRoles` populated -> `context.ContextUser`) so ContentPipeline vault
+     * ownership does not depend on which user triggered extraction or re-extraction AND entity
+     * permission checks on `MJ: User Settings` succeed.
      */
     private async resolvePipelineVaultUser(context: StageContext): Promise<UserInfo> {
         if (this.PipelineVaultOwner) {
             return this.PipelineVaultOwner;
         }
-        if (
-            context.Provider &&
-            'RunView' in context.Provider &&
-            typeof context.Provider.RunView === 'function'
-        ) {
-            if (this.systemUserByProvider.has(context.Provider)) {
-                return this.systemUserByProvider.get(context.Provider) ?? context.ContextUser;
-            }
-            try {
-                const rv = RunView.FromMetadataProvider(context.Provider);
-                const res = await rv.RunView<{ ID: string; Name: string; Email: string; Type: string }>(
-                    {
-                        EntityName: 'MJ: Users',
-                        Fields: ['ID', 'Name', 'Email', 'Type'],
-                        ExtraFilter: "Name = 'System'",
-                        MaxRows: 1,
-                        ResultType: 'simple',
-                    },
-                    context.ContextUser
-                );
-                if (
-                    res.Success &&
-                    res.Results.length > 0 &&
-                    typeof res.Results[0].ID === 'string' &&
-                    res.Results[0].ID.length > 0 &&
-                    typeof res.Results[0].Name === 'string' &&
-                    res.Results[0].Name.trim().toLowerCase() === 'system'
-                ) {
-                    const row = res.Results[0];
-                    const sysUser = new UserInfo(undefined, {
-                        ID: row.ID,
-                        Name: row.Name,
-                        Email: row.Email,
-                        Type: row.Type,
-                    });
-                    this.systemUserByProvider.set(context.Provider, sysUser);
-                    return sysUser;
-                }
-            } catch {
-                // Fall back to triggering context user cleanly when provider does not serve MJ: Users
-            }
-            this.systemUserByProvider.set(context.Provider, null);
+        if (context.Provider) {
+            return WellKnownUserSource.Instance.GetSystemUserOr(context.Provider, context.ContextUser);
         }
         return context.ContextUser;
     }
