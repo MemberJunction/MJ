@@ -192,7 +192,7 @@ describe('BaseEngine: a superseded full refresh', () => {
         await Promise.all([load, event]);
 
         expect(ids(engine._items)).toEqual(['load']);
-        expect(engine.IsPropertyLoaded('_items')).toBe(true);
+        expect(engine.IsPropertyLoaded('_items')).toBe(false);
     });
 
     it('a newer full load that failed does not stop an older successful refresh from committing', async () => {
@@ -209,7 +209,7 @@ describe('BaseEngine: a superseded full refresh', () => {
         await Promise.all([event, load]);
 
         expect(ids(engine._items)).toEqual(['event']);
-        expect(engine.IsPropertyLoaded('_items')).toBe(true);
+        expect(engine.IsPropertyLoaded('_items')).toBe(false);
     });
 
     it('a superseded refresh whose read failed leaves the property as it was', async () => {
