@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  EvaluationProtocol, MIN_ROLLING_ORIGINS,
+  EvaluationProtocol, MetricDirections, MIN_ROLLING_ORIGINS, MonitoringJobSpecs,
   type Actor, type EvaluationProtocolSpec, type HoldoutSplit, type PredictionUnitSpec, type TaskType, type TemporalSpec, type UnitRows,
 } from '../index';
 import {
@@ -49,6 +49,107 @@ function protocol(d: EvaluationProtocolDraft, version = 1, authoredBy: Actor = h
 }
 
 const series = unit(forecastTask, monthly);
+
+describe('Quantile and conformal protocol round trips', () => {
+  const u = {
+    ...unit({ kind: 'quantile', quantiles: [0.1, 0.25, 0.5, 0.75, 0.9] }),
+    incumbent: { kind: 'rule', name: 'terms', scoreExpression: 'Days' } as const,
+  };
+  const meta = { ID: 'P1', LineageRootID: 'P1', Version: 1, AuthoredBy: human };
+  const roundTrip = (d: EvaluationProtocolDraft) =>
+    EvaluationProtocol.ParseEvaluationProtocolRow(EvaluationProtocolRules.EvaluationProtocolColumnsFromDraft(d, meta));
+
+  it('declares each new metric direction and allows probability diagnostics in a binary protocol', () => {
+    expect(MetricDirections.MetricDirectionOf('p10-p90-coverage')).toBe('higher-is-better');
+    for (const key of ['pinball-loss', 'crps', 'quantile-crossing-rate', 'ece', 'citl']) {
+      expect(MetricDirections.MetricDirectionOf(key)).toBe('lower-is-better');
+    }
+    expect(roundTrip({ ...draftFor(unit(binary)), secondaryMetrics: ['ece', 'citl'] }).Ok).toBe(true);
+  });
+
+  it.each(['pinball-loss', 'crps'] as const)('parses, binds and monitors %s with the CQR defaults', (metric) => {
+    const draft = draftFor(u);
+    expect(draft.primaryScore).toEqual({ family: 'quantile', metric: 'pinball-loss' });
+    expect(draft.baselines).toEqual([
+      { kind: 'dummy', name: 'empirical-quantiles' }, { kind: 'glm', family: 'quantile', penalty: 'l2' },
+      { kind: 'incumbent-heuristic', name: 'terms' },
+    ]);
+    expect(draft.secondaryMetrics).toEqual(['p10-p90-coverage', 'quantile-crossing-rate']);
+    expect(draft.calibration).toEqual({ kind: 'cqr', fitOn: 'disjoint-calibration-fold', nominalCoverage: 0.8 });
+    expect(draft.predictionIntervals).toEqual({ method: 'cqr', nominalCoverage: [0.8] });
+    const parsed = roundTrip({ ...draft, primaryScore: { family: 'quantile', metric } });
+    if (!parsed.Ok) throw new Error(parsed.Errors.join(' '));
+    expect(EvaluationProtocolRules.ValidateProtocolForUnit(parsed.Value, u)).toEqual([]);
+    expect(EvaluationProtocolRules.ValidateEvaluationProtocol({ Protocol: parsed.Value, Previous: null, AuthoredBy: human })).toEqual([]);
+    const job = MonitoringJobSpecs.FromProtocol(parsed.Value, { ModelID: u.id, PredictionUnitID: u.id, FeatureCount: 2 });
+    expect(MonitoringJobSpecs.Validate(job).Ok).toBe(true);
+  });
+
+  it('refuses out-of-range CQR levels, overlapping calibration and a mismatched family', () => {
+    const draft = draftFor(u);
+    const cols = EvaluationProtocolRules.EvaluationProtocolColumnsFromDraft(draft, meta);
+    for (const nominalCoverage of [0, 1, null, '0.8', -0.1, 1.2]) {
+      const calibration = JSON.stringify({ ...draft.calibration, nominalCoverage });
+      expect(EvaluationProtocol.ParseEvaluationProtocolRow({ ...cols, Calibration: calibration }).Ok).toBe(false);
+    }
+    const calibration = JSON.stringify({ ...draft.calibration, fitOn: 'training' });
+    expect(EvaluationProtocol.ParseEvaluationProtocolRow({ ...cols, Calibration: calibration }).Ok).toBe(false);
+    const mismatch = protocol({ ...draftFor(unit(binary)), calibration: draft.calibration });
+    expect(EvaluationProtocolRules.ValidateProtocolForUnit(mismatch, unit(binary))).toContainEqual({
+      Kind: 'calibration-task-mismatch', Method: 'cqr', UnitTask: 'binary',
+    });
+  });
+
+  it('requires both declared central quantiles for CQR, including when choosing defaults', () => {
+    for (const quantiles of [[0.05, 0.5, 0.95], [0.25, 0.5, 0.75], [0.1, 0.5, 0.95], [0.05, 0.5, 0.9]]) {
+      const custom = unit({ kind: 'quantile', quantiles });
+      const draft = draftFor(custom);
+      expect(draft.calibration).toEqual({ kind: 'not-applicable', reason: 'regression-task' });
+      expect(draft.predictionIntervals).toBeNull();
+      const forced = protocol({ ...draft, calibration: draftFor(u).calibration });
+      expect(EvaluationProtocolRules.ValidateProtocolForUnit(forced, custom)).toContainEqual({
+        Kind: 'calibration-task-mismatch', Method: 'cqr', UnitTask: 'quantile',
+      });
+    }
+    const near = unit({ kind: 'quantile', quantiles: [0.1000000005, 0.5, 0.8999999995] });
+    expect(draftFor(near).calibration.kind).toBe('cqr');
+    expect(EvaluationProtocolRules.ValidateProtocolForUnit(protocol(draftFor(near)), near)).toEqual([]);
+  });
+
+  it('only reports the single CQR level calibrated on the grid', () => {
+    const draft = draftFor(u);
+    for (const nominalCoverage of [[0.5], [0.8, 0.5]]) {
+      const mismatch = protocol({ ...draft, predictionIntervals: { method: 'cqr', nominalCoverage } });
+      expect(EvaluationProtocolRules.ValidateProtocolForUnit(mismatch, u)).toContainEqual({
+        Kind: 'prediction-intervals-mismatch', Method: 'cqr', UnitTask: 'quantile',
+      });
+    }
+    const half = protocol({
+      ...draft, calibration: { kind: 'cqr', fitOn: 'disjoint-calibration-fold', nominalCoverage: 0.5 },
+      predictionIntervals: { method: 'cqr', nominalCoverage: [0.5] },
+    });
+    expect(EvaluationProtocolRules.ValidateProtocolForUnit(half, u)).toEqual([]);
+  });
+
+  it('allows raw and split-conformal quantile intervals and horizon-specific forecast intervals', () => {
+    const narrow = unit({ kind: 'quantile', quantiles: [0.25, 0.75] });
+    expect(draftFor(narrow).secondaryMetrics).toEqual(['quantile-crossing-rate']);
+    for (const method of ['quantile', 'split-conformal'] as const) {
+      expect(EvaluationProtocolRules.ValidateProtocolForUnit(protocol({
+        ...draftFor(narrow), predictionIntervals: { method, nominalCoverage: [0.5] },
+      }), narrow)).toEqual([]);
+    }
+    const parsed = roundTrip({ ...draftFor(series, rolling(5)), predictionIntervals: { method: 'conformal-horizon', nominalCoverage: [0.8] } });
+    if (!parsed.Ok) throw new Error(parsed.Errors.join(' '));
+    expect(EvaluationProtocolRules.ValidateProtocolForUnit(parsed.Value, series)).toEqual([]);
+    const unsupported = protocol({
+      ...draftFor(series, rolling(5)), predictionIntervals: { method: 'conformal-horizon', nominalCoverage: [0.8, 0.99] },
+    });
+    expect(EvaluationProtocolRules.ValidateProtocolForUnit(unsupported, series)).toContainEqual({
+      Kind: 'forecast-prediction-intervals', Method: 'conformal-horizon',
+    });
+  });
+});
 
 describe('DefaultEvaluationProtocolDraft', () => {
   it('leaves the incumbent heuristic out of a multiclass unit\'s draft', () => {
@@ -268,11 +369,11 @@ describe('ValidateProtocolForUnit', () => {
     const forecastProtocol = (changes: Partial<EvaluationProtocolDraft>): EvaluationProtocolSpec => protocol({ ...draftFor(series, rolling(5)), ...changes });
     const only = (p: EvaluationProtocolSpec, u: PredictionUnitSpec = series): readonly ProtocolRefusal[] => EvaluationProtocolRules.ValidateProtocolForUnit(p, u);
 
-    it('refuses declared prediction intervals', () => {
+    it('refuses unsupported prediction intervals', () => {
       const refusals = only(forecastProtocol({ predictionIntervals: { method: 'split-conformal', nominalCoverage: [0.8, 0.9] } }));
       expect(refusals).toEqual([{ Kind: 'forecast-prediction-intervals', Method: 'split-conformal' }]);
       expect(EvaluationProtocolRules.DescribeProtocolRefusal(refusals[0])).toBe(
-        'Forecast prediction-interval coverage is not available; this protocol declares split-conformal prediction intervals.',
+        'Forecast prediction intervals require conformal-horizon. This protocol declares split-conformal.',
       );
     });
 

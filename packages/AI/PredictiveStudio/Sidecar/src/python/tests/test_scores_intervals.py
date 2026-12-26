@@ -74,6 +74,9 @@ def test_calibration_slope_matches_refpipe_glm() -> None:
     assert fit.slope == pytest.approx(0.854206641562335, abs=1e-8)
     assert fit.intercept == pytest.approx(-0.06250763662631259, abs=1e-8)
     assert fit.citl == pytest.approx(0.04322880784862868, abs=1e-8)
+    # Reversing the event reverses the signed diagnostic, while the ranked error keeps its magnitude.
+    assert CAL.calibration_fit(1 - y, 1 - q).citl == pytest.approx(-fit.citl)
+    assert scores.secondary_fn("citl")(1 - y, 1 - q) == pytest.approx(fit.citl)
 
 
 def test_calibration_fit_is_nan_when_undefined() -> None:
@@ -133,13 +136,15 @@ def test_accuracy_precision_recall_f1_match_sklearn() -> None:
 
 def test_secondary_fn_maps_every_secondary_metric() -> None:
     y, p, q = _probs()
-    assert set(get_args(TS.SecondaryMetric)) == {"auc", "accuracy", "f1", "precision", "recall", "r2", "calibration-slope"}
+    assert set(get_args(TS.SecondaryMetric)) == {"auc", "accuracy", "f1", "precision", "recall", "r2", "calibration-slope",
+                                                "p10-p90-coverage", "quantile-crossing-rate", "ece", "citl"}
     assert scores.secondary_fn("auc")(y, p) == scores.auc(y, p)
     assert scores.secondary_fn("accuracy")(y, p) == scores.accuracy(y, p)
     assert scores.secondary_fn("r2")(y, p) == scores.r2(y, p)
     assert scores.secondary_fn("calibration-slope")(y, q) == pytest.approx(0.854206641562335, abs=1e-8)
     for m in get_args(TS.SecondaryMetric):
-        assert math.isfinite(scores.secondary_fn(m)(y, p))
+        pred = np.column_stack([p, p + 1]) if m in ("p10-p90-coverage", "quantile-crossing-rate") else p
+        assert math.isfinite(scores.secondary_fn(m)(y, pred))
 
 
 def test_undefined_secondary_metrics_are_nan() -> None:
@@ -179,7 +184,7 @@ def test_metric_direction_equals_core_table() -> None:
     block = text[text.index("export const METRIC_DIRECTION"):]
     block = block[block.index("= {") + 3:block.index("};")]
     core = {k.strip("'"): v for k, v in re.findall(r"('[a-z0-9-]+'|[a-z0-9]+): '([a-z-]+)'", block)}
-    assert len(core) == 15
+    assert len(core) == 21
     assert dict(scores.METRIC_DIRECTION) == core
     assert set(scores.METRIC_DIRECTION) == set(get_args(TS.MetricKey))
 

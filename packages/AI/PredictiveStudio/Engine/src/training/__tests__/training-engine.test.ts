@@ -1076,6 +1076,7 @@ describe('TrainingEngine — the gate decision decides what ships', () => {
       binary: { kind: 'binary', classOrder: ['0', '1'], adverseIndex: 0 },
       multiclass: { kind: 'multiclass', classOrder: ['a', 'b', 'c'], adverseIndices: [0] },
       continuous: { kind: 'continuous' }, count: { kind: 'count' }, 'non-negative': { kind: 'non-negative', tweediePower: 1.5 },
+      quantile: { kind: 'quantile', quantiles: [0.1, 0.5, 0.9] },
     };
     const glm = { kind: 'glm', family: 'logistic', penalty: 'l2' } as const;
     const oneFeature = { kind: 'one-feature', selection: 'best-single-feature-inner-cv' } as const;

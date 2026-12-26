@@ -111,7 +111,7 @@ def test_a_whole_number_layer_size_is_accepted() -> None:
 def test_health_lists_the_catalog_drivers_only() -> None:
     """``/health`` reports the drivers a candidate may name; the baseline-only GLM drivers are not among them."""
     assert algorithms.supported_algorithms() == [
-        "lightgbm", "logistic_regression", "mlp", "random_forest", "ridge", "xgboost",
+        "lightgbm", "logistic_regression", "mlp", "quantile_lgbm", "quantile_linear", "random_forest", "ridge", "xgboost",
     ]
 
 

@@ -39,6 +39,7 @@ const properScore = z.discriminatedUnion('family', [
   z.object({ family: z.literal('continuous'), metric: z.enum(['rmse', 'mae']) }).strict(),
   z.object({ family: z.literal('count'), metric: z.literal('poisson-deviance') }).strict(),
   z.object({ family: z.literal('non-negative'), metric: z.literal('tweedie-deviance') }).strict(),
+  z.object({ family: z.literal('quantile'), metric: z.enum(['pinball-loss', 'crps']) }).strict(),
   z.object({ family: z.literal('forecast'), metric: z.enum(['mase', 'rmse']) }).strict(),
 ]);
 const intervalSpec = z.object({

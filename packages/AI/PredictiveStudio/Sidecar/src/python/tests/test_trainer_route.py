@@ -114,6 +114,9 @@ def test_trainer_route_returns_a_complete_result(server: FileServer) -> None:
     assert {s.slice.kind for s in r.slices} == {"subgroup", "out-of-time"}
     assert r.operatingPoint is not None and 0 <= r.operatingPoint.baseRate <= 1
     assert r.calibration is not None and len(r.calibration.reliability) == 10
+    assert r.calibration.ece is not None and 0 <= r.calibration.ece <= 1
+    assert r.calibration.citl is not None and math.isfinite(r.calibration.citl)
+    assert r.calibration.cqrOffset is None and r.calibration.p10P90Coverage is None
     assert r.computeSeconds > 0 and r.cost.computeSeconds == r.computeSeconds
     assert {"python", "numpy", "scikit-learn", "xgboost", "lightgbm"} <= set(r.codeVersion.libraryVersions)
 

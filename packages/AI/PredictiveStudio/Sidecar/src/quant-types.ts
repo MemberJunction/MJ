@@ -1,6 +1,6 @@
 /**
  * Request/response contracts for the Predictive Studio Python sidecar's
- * `/quant/optimize` and `/quant/sobol` endpoints (backed by SciPy HiGHS & QMC).
+ * optimization, reverse stress and Sobol sampling endpoints.
  *
  * Wire field names match the FastAPI Pydantic models (`snake_case`).
  */
@@ -118,4 +118,64 @@ export interface QuantSobolResponse {
   seed: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
   is_power_of_two: boolean; // case-violation-ok-legacy-back-compat: sidecar wire name
   warning: string | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** Cash changes by a linear and optional quadratic term in delta minus mean. */
+export interface QuantReverseStressDriver {
+  name: string; // case-violation-ok-legacy-back-compat: sidecar wire name
+  mean?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  std: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  min_delta: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  max_delta: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  weekly_cash_impact: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  quadratic_cash_impact?: number[] | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** Find the smallest joint shock that takes at least one week to or below its target. */
+export interface QuantReverseStressRequest {
+  base_weekly_cash: number[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  cash_floor: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  floor_by_week?: number[] | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  drivers: QuantReverseStressDriver[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  correlation_matrix?: number[][] | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  target_breach_amount?: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** Each driver's signed contribution at the selected week. */
+export interface QuantReverseStressDriverContribution {
+  name: string; // case-violation-ok-legacy-back-compat: sidecar wire name
+  delta: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  z_score: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  cash_impact_at_breach_week: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+  share_of_total_impact: number; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/** Nearest break with all other drivers held at their means. Week indices are zero-based. */
+export interface QuantSingleDriverBreakPoint {
+  name: string; // case-violation-ok-legacy-back-compat: sidecar wire name
+  feasible: boolean; // case-violation-ok-legacy-back-compat: sidecar wire name
+  break_delta: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  z_score: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  breach_week_index: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+}
+
+/**
+ * Result of `POST /quant/reverse-stress`. For an infeasible breach, the shock and cash path
+ * describe the deepest reachable cash trough and the breach and probability fields are null.
+ */
+export interface QuantReverseStressResponse {
+  status: 'optimal' | 'already_breached' | 'infeasible_within_bounds'; // case-violation-ok-legacy-back-compat: sidecar wire name
+  feasible: boolean; // case-violation-ok-legacy-back-compat: sidecar wire name
+  mahalanobis_sigma: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  chi2_tail_probability: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  normal_1d_tail_probability: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  breach_week_index: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  breach_cash: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  breach_shortfall: number | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  shock_vector: number[] | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  shock_by_name: Record<string, number> | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  driver_contributions: QuantReverseStressDriverContribution[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  weekly_cash_at_shock: number[] | null; // case-violation-ok-legacy-back-compat: sidecar wire name
+  single_driver_break_points: QuantSingleDriverBreakPoint[]; // case-violation-ok-legacy-back-compat: sidecar wire name
+  message: string; // case-violation-ok-legacy-back-compat: sidecar wire name
 }

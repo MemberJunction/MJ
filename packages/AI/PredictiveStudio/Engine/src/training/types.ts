@@ -341,6 +341,8 @@ export interface TrainingLeakageAudit {
 export interface CalibrationHold {
   /** The finalist's holdout calibration slope; null when the slope could not be measured. */
   slope: number | null;  // case-violation-ok-legacy-back-compat: a stored Lineage JSON key, beside the TrainerModelLineage keys
+  /** Present only for quantile holds. */
+  p10P90Coverage?: number | null;  // case-violation-ok-legacy-back-compat: stored Lineage JSON key
 }
 
 /** Re-export for downstream training consumers without reaching into core. */

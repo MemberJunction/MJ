@@ -103,7 +103,7 @@ export class RollbackStep {
       if (p === undefined) throw new RollbackComparisonError(`the predecessor's shadow run ${run.ScoringRunID} has no prediction for record '${r.RecordID}'`);
       if (p.InTraining) continue;
       currentRows.push(r);
-      predecessorRows.push({ ...r, Score: p.Score, Probabilities: p.Probabilities });
+      predecessorRows.push({ ...r, Score: p.Score, Probabilities: p.Probabilities, Quantiles: p.Quantiles });
     }
     if (currentRows.length === 0) throw new RollbackComparisonError(`period ${day}: every realised row is in the predecessor's training snapshot`);
     const diff = PeriodEvaluation.PairedDifference(currentRows, predecessorRows, plan.Scoring);

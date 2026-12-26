@@ -183,6 +183,52 @@ describe('G-6: a kept simple baseline carries the run\'s leakage audit to promot
 });
 
 describe('G-9: a shipped finalist whose calibration hides its family is held', () => {
+  it.each([[100, false], [1000, true]] as const)('uses the %i scored holdout rows when deciding a quantile hold', async (n, held) => {
+    const unit = {
+      ...UnitYearsWorld.UnitColumns(), TaskType: JSON.stringify({ kind: 'quantile', quantiles: [0.1, 0.5, 0.9] }),
+      LabelRule: JSON.stringify({ kind: 'column', column: 'EventsAttended' }),
+    };
+    const harness = TrainingHarness.ForUnit(UnitYearsWorld.Years(), unit, { Steps: [{ Id: 's1', Kind: 'select', Columns: ['Region'] }] });
+    harness.deps.protocols = new FakeEvaluationProtocolStore([ProtocolRowFixture.Row({
+      PrimaryScore: JSON.stringify({ family: 'quantile', metric: 'pinball-loss' }),
+      SecondaryMetrics: JSON.stringify([]),
+      Calibration: JSON.stringify({ kind: 'cqr', nominalCoverage: 0.8, fitOn: 'disjoint-calibration-fold' }),
+    })]);
+    harness.deps.trainer = new FakeTrainer((request) => {
+      const result = finalistShips()(request);
+      return {
+        ...result, artifacts: result.artifacts.map(artifact => ({ ...artifact, classOrder: null })),
+        calibration: { ...calibration(1), method: 'cqr', p10P90Coverage: 0.73 },
+        holdout: { primary: TrainerResultFixtures.Mwi('pinball-loss', 0.45, 0.43, 0.47, n), secondary: [] },
+      };
+    });
+    const trained = await harness.engine.trainModel({ pipelineId: harness.pipeline.ID }, harness.deps);
+    const model = TrainingHarness.ModelOf(trained);
+    expect(TrainerModelLineageReader.CalibrationHoldOf(model.Lineage)).toEqual(held ? { slope: null, p10P90Coverage: 0.73 } : null);
+    if (held) expect(trained.run.Notes).toContain('73.0%');
+    else expect(trained.run.Notes).not.toContain('CALIBRATION HOLD');
+  });
+
+  it.each([0.79, 0.96])('rechecks a legacy point-estimate hold of %f against the stored sample size at Evaluate and Publish', async (p10P90Coverage) => {
+    const rig = gateWorld();
+    const Lineage = JSON.stringify({ calibrationHold: { slope: null, p10P90Coverage } });
+    const model = asWorldModel(rig, 'Draft', { Lineage }, []);
+    expect(await rig.Gate.Evaluate({ modelId: model.ID }, human, rig.Ctx)).toMatchObject({ Kind: 'evaluated', To: 'Validated' });
+    const request = { modelId: model.ID, purpose: 'publish' as const, initiator: human, signOffId: null, reason: null };
+    expect(await rig.Gate.Publish(request, rig.Ctx)).toMatchObject({ Kind: 'published' });
+  });
+
+  it('preserves and enforces the quantile coverage reason at the lifecycle gate', async () => {
+    const rig = gateWorld();
+    for (const p10P90Coverage of [0.6, 0.99, null]) {
+      const hold = { slope: null, p10P90Coverage };
+      const model = asWorldModel(rig, 'Draft', { Lineage: JSON.stringify({ calibrationHold: hold }) }, []);
+      const result = await rig.Gate.Evaluate({ modelId: model.ID }, human, rig.Ctx);
+      expect(result).toEqual({ Kind: 'refused', Refusal: { kind: 'calibration-held', ...hold } });
+      expect(rig.Store.Status(model.ID)).toBe('Draft');
+    }
+  });
+
   it('holds a finalist whose holdout slope is 0.5: Draft, the hold on its Lineage and a CALIBRATION HOLD note', async () => {
     const { model, run } = await train(finalistShips({ calibration: calibration(0.5) }));
     expect(model.Status).toBe('Draft');

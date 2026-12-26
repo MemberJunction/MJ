@@ -31,13 +31,13 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
-import { GateRecords, type PreAuthDownload } from '@memberjunction/predictive-studio-core';
+import { GateRecords, TrainingRunResultsParser, type PreAuthDownload } from '@memberjunction/predictive-studio-core';
 import { MLSidecar } from '@memberjunction/predictive-studio-sidecar';
 import { MJSidecarTrainer } from '../../training';
 import type { SourceRow } from '../../feature-assembly';
 import { TableDataAccess } from '../fakes/table-data-access';
 import { InMemorySnapshotFileStore, PreAuthDownloads } from '../../snapshot/snapshot-file-store';
-import { FakeEvaluationProtocolStore, TrainingHarness } from '../fakes/training-fakes';
+import { FakeEvaluationProtocolStore, FakeRecordLoader, TrainingHarness } from '../fakes/training-fakes';
 import { ProtocolRowFixture } from '../../training/__tests__/fixtures/protocol-row';
 import { UnitYearsWorld } from '../fakes/unit-years-world';
 
@@ -125,6 +125,41 @@ describe.runIf(SHOULD_RUN)('Predictive Studio — live end-to-end training throu
     if (sidecar) await sidecar.Stop();
     if (snapshotDir) rmSync(snapshotDir, { recursive: true, force: true });
   });
+
+  it('round-trips a quantile protocol and its CQR report through the managed trainer and stored run parser', async () => {
+    const task = { kind: 'quantile', quantiles: [0.1, 0.25, 0.5, 0.75, 0.9] };
+    const unit = {
+      ...UnitYearsWorld.UnitColumns(), TaskType: JSON.stringify(task),
+      LabelRule: JSON.stringify({ kind: 'column', column: 'EventsAttended' }),
+    };
+    const harness = TrainingHarness.ForUnit(generatedYears(300), unit, { Steps: [{ Id: 's1', Kind: 'select', Columns: ['Region'] }] });
+    harness.pipeline.AlgorithmID = LIVE_ALGORITHM_ID;
+    harness.pipeline.EvaluationProtocolID = LIVE_PROTOCOL_ID;
+    harness.deps.recordLoader = new FakeRecordLoader(harness.pipeline, { quantile_linear: LIVE_ALGORITHM_ID });
+    harness.deps.trainer = new MJSidecarTrainer(sidecar);
+    harness.deps.snapshotFiles = new FileUrlSnapshotFileStore(snapshotDir);
+    harness.deps.protocols = new FakeEvaluationProtocolStore([ProtocolRowFixture.Row({
+      ID: LIVE_PROTOCOL_ID, LineageRootID: LIVE_PROTOCOL_ID,
+      PrimaryScore: JSON.stringify({ family: 'quantile', metric: 'pinball-loss' }),
+      SecondaryMetrics: JSON.stringify(['p10-p90-coverage', 'quantile-crossing-rate']),
+      Baselines: JSON.stringify([{ kind: 'dummy', name: 'empirical-quantiles' }, { kind: 'glm', family: 'quantile', penalty: 'l2' }]),
+      Calibration: JSON.stringify({ kind: 'cqr', fitOn: 'disjoint-calibration-fold', nominalCoverage: 0.8 }),
+      PredictionIntervals: JSON.stringify({ method: 'cqr', nominalCoverage: [0.8] }),
+      Intervals: JSON.stringify({ level: 0.95, method: 'bootstrap', resamples: 100, pairedTest: 'paired-bootstrap' }),
+    })]);
+    const { run } = await harness.engine.trainModel({
+      pipelineId: harness.pipeline.ID,
+      candidates: [{ name: 'linear', driverKey: 'quantile_linear', algorithmId: LIVE_ALGORITHM_ID, hyperparameters: {} }],
+    }, harness.deps);
+    const parsed = TrainingRunResultsParser.ParseTrainingRunResults(run.ValidationResults);
+    if (!parsed.Ok || parsed.Value.status !== 'completed') throw new Error(run.ValidationResults ?? 'No training result');
+    const result = parsed.Value.trainer;
+    expect(result?.holdoutAccess.count).toBe(1);
+    expect(result?.calibration?.method).toBe('cqr');
+    expect(result?.calibration?.cqrOffset).toBeTypeOf('number');
+    expect(result?.predictionIntervalCoverage).toEqual([{ nominal: 0.8, observed: result?.calibration?.p10P90Coverage, n: 300 }]);
+    expect(parsed.Value.gate?.primaryMetric).toBe('pinball-loss');
+  }, 300_000);
 
   it('trains a unit pipeline under its protocol, stores the gate decision and creates the model row of what ships', async () => {
     const years = generatedYears(400);

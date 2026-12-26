@@ -49,7 +49,7 @@ COLS = [E.ColumnSpec("a", "a", E.NumericEncoding("numeric")),
         E.ColumnSpec("d", "d", E.CategoricalEncoding(8, "hashed")),
         E.ColumnSpec("e", "e", E.CategoricalEncoding(10, "target-in-fold")),
         E.ColumnSpec("f", "f", E.IdentifierEncoding("exclude"))]
-TREES = ("random_forest", "xgboost", "lightgbm")
+TREES = ("random_forest", "xgboost", "lightgbm", "quantile_lgbm")
 ZERO_HASH = "0" * 64
 
 
@@ -71,6 +71,7 @@ CASES: Dict[TabularFamily, FamilyCase] = {
     "count": FamilyCase(None, RNG.poisson(2, N).astype(np.float64), ("poisson_glm", "random_forest", "xgboost", "lightgbm")),
     "non-negative": FamilyCase(None, np.where(RNG.random(N) < 0.5, 0.0, RNG.gamma(2, 10, N)),
                                ("tweedie_glm", "random_forest", "xgboost", "lightgbm")),
+    "quantile": FamilyCase(None, RNG.normal(size=N), ("quantile_lgbm", "quantile_linear")),
 }
 PAIRS: List[Tuple[TabularFamily, str]] = [(f, d) for f, case in CASES.items() for d in case.drivers]
 
@@ -88,10 +89,13 @@ def _fitted(family: TabularFamily, driver: str) -> TR.TrainedPredictor:
     """A predictor fitted on every row; classifiers carry a calibration map (isotonic for xgboost, Platt otherwise)."""
     case = CASES[family]
     p = EvaluationProtocol.model_validate(protocol(family))
-    enc = TR.EncodedLabel(case.y, family, case.order, 1.5 if family == "non-negative" else None)
+    grid = [0.1, 0.5, 0.9] if family == "quantile" else None
+    enc = TR.EncodedLabel(case.y, family, case.order, 1.5 if family == "non-negative" else None, grid)
     m = TR.fit_predictor(_spec(family, driver), COLS, X, enc, np.arange(N, dtype=np.int64), p, 1)
     if case.order is not None:
         m.calibrator = CAL.Calibrator("isotonic" if driver == "xgboost" else "platt").fit(case.y, m.predict_raw(X))
+    if grid is not None:
+        m.calibrator = CAL.ConformalQuantileCalibrator(grid).fit(m.predict_raw(X), case.y)
     return m
 
 

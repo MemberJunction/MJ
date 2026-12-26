@@ -5,7 +5,7 @@
  * CodeGen emits into `remote_operations.ts` (its `refusal`, Task M3.4), and the `PredictiveStudio.GetModelEvidence` output
  * and `PredictiveStudio.SignOffModel` input (`predictive-studio-get-model-evidence.output.ts`,
  * `predictive-studio-sign-off-model.input.ts`, Task M4.1), and the `MJ: ML Scoring Runs` columns (`IMLScoringRunJsonTypes.ts`,
- * Task M5.9); each mirrored type must equal its Core type exactly. `jsontype-mirrors.compile.test.ts` compiles this file and expects no diagnostics, so
+ * Task M5.9). Each mirror plus its listed v2 extensions must equal its Core type exactly. `jsontype-mirrors.compile.test.ts` compiles this file and expects no diagnostics, so
  * a Core change that is not mirrored (or a mirror edit that drifts) fails the Core test run.
  */
 import type * as Models from '../../../../../../../metadata/entities/JSONType-interfaces/IMLModelJsonTypes';
@@ -32,15 +32,31 @@ type Expect<T extends true> = T;
 /** `true` exactly when `A` and `B` are the same type (mutually assignable, including readonly and optionality). */
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 
+// V2 is additive in Core while the deployed JSONType definitions remain at v1. List each addition
+// independently so changes to *either* a legacy member or a v2 extension still fail the exact checks.
+type AddedMetrics = 'pinball-loss' | 'crps' | 'p10-p90-coverage' | 'quantile-crossing-rate' | 'ece' | 'citl';
+type WithMetrics<T> = { [K in keyof T]: K extends 'metric' ? T[K] | AddedMetrics : T[K] };
+type WithEvidenceMetrics<T> = { [K in keyof T]: K extends 'holdoutPrimary' ? WithMetrics<T[K]> : T[K] };
+type WithQuantiles<T> = { [K in keyof T]: K extends 'task' ? T[K] | { readonly kind: 'quantile'; readonly quantiles: readonly number[] } : T[K] };
+type Expand<T> = { [K in keyof T]: T[K] };
+type WithCoverage<T> = T extends { readonly kind: 'calibration-held' }
+  ? Expand<T & { readonly p10P90Coverage?: number | null }> : T;
+type WithCqr<T> = Expand<{ [K in keyof T]: K extends 'method' ? T[K] | 'cqr' : T[K] } & {
+  readonly ece?: number | null;
+  readonly citl?: number | null;
+  readonly cqrOffset?: number | null;
+  readonly p10P90Coverage?: number | null;
+}>;
+
 export type MirrorCodeVersion = Expect<Equal<Models.CodeVersion, CodeVersion>>;
-export type MirrorOutputSemantics = Expect<Equal<Models.OutputSemantics, OutputSemantics>>;
+export type MirrorOutputSemantics = Expect<Equal<WithQuantiles<Models.OutputSemantics>, OutputSemantics>>;
 export type MirrorRegisteredDeliveryView = Expect<Equal<Models.RegisteredDeliveryView, RegisteredDeliveryView>>;
 export type MirrorActor = Expect<Equal<PublishRecords.Actor, Actor>>;
 export type MirrorGateDecision = Expect<Equal<PublishRecords.GateDecision, GateDecision>>;
-export type MirrorEvidenceSnapshot = Expect<Equal<PublishRecords.EvidenceSnapshot, EvidenceSnapshot>>;
-export type MirrorTransitionRefusal = Expect<Equal<PublishRecords.TransitionRefusal, TransitionRefusal>>;
-export type MirrorPromoteModelRefusal = Expect<Equal<NonNullable<PromoteModelOutput.PredictiveStudioPromoteModelOutput['refusal']>, TransitionRefusal>>;
-export type MirrorGetModelEvidence = Expect<Equal<GetModelEvidenceOutput.PredictiveStudioGetModelEvidenceOutput['evidence'], EvidenceSnapshot>>;
+export type MirrorEvidenceSnapshot = Expect<Equal<WithEvidenceMetrics<PublishRecords.EvidenceSnapshot>, EvidenceSnapshot>>;
+export type MirrorTransitionRefusal = Expect<Equal<WithCoverage<PublishRecords.TransitionRefusal>, TransitionRefusal>>;
+export type MirrorPromoteModelRefusal = Expect<Equal<WithCoverage<NonNullable<PromoteModelOutput.PredictiveStudioPromoteModelOutput['refusal']>>, TransitionRefusal>>;
+export type MirrorGetModelEvidence = Expect<Equal<WithEvidenceMetrics<GetModelEvidenceOutput.PredictiveStudioGetModelEvidenceOutput['evidence']>, EvidenceSnapshot>>;
 export type MirrorLeakageFlagKind = Expect<Equal<SignOffModelInput.PredictiveStudioLeakageFlagKind, LeakageFlag['kind']>>;
 /** The Engine's `PublishRequest['purpose']` is this same Core-side union (`'publish' | 'rollback'`); Core cannot import the Engine. */
 export type MirrorSignOffPurpose = Expect<Equal<SignOffModelInput.PredictiveStudioSignOffModelInput['purpose'], Exclude<PublishRecord['purpose'], 'evaluate' | 'adopt'>>>;
@@ -51,9 +67,9 @@ export type MirrorScoringRunActor = Expect<Equal<ScoringRuns.Actor, Actor>>;
 export type MirrorEntityRef = Expect<Equal<ScoringRuns.EntityRef, EntityRef>>;
 export type MirrorScoringRefusal = Expect<Equal<ScoringRuns.ScoringRefusal, ScoringRefusal>>;
 export type MirrorScoringRowError = Expect<Equal<ScoringRuns.ScoringRowError, ScoringRowError>>;
-export type MirrorPrimaryScore = Expect<Equal<MonitoringResults.MetricWithInterval, MetricWithInterval>>;
-export type MirrorTrackedMetric = Expect<Equal<MonitoringResults.TrackedMetric, TrackedMetric>>;
-export type MirrorCalibrationReport = Expect<Equal<MonitoringResults.CalibrationReport, CalibrationReport>>;
+export type MirrorPrimaryScore = Expect<Equal<WithMetrics<MonitoringResults.MetricWithInterval>, MetricWithInterval>>;
+export type MirrorTrackedMetric = Expect<Equal<WithMetrics<MonitoringResults.TrackedMetric>, TrackedMetric>>;
+export type MirrorCalibrationReport = Expect<Equal<WithCqr<MonitoringResults.CalibrationReport>, CalibrationReport>>;
 export type MirrorDriftLookEntry = Expect<Equal<MonitoringResults.DriftLookEntry, DriftLookEntry>>;
 export type MirrorMonitoringParity = Expect<Equal<MonitoringResults.MonitoringParity, MonitoringParity>>;
 export type MirrorMonitoringTriggerFired = Expect<Equal<MonitoringResults.MonitoringTriggerFired, MonitoringTriggerFired>>;

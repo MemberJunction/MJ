@@ -256,12 +256,14 @@ def feature_schema_hash(matrix: bytes) -> str:
 # ---------------------------------------------------------------------------------------------- request -----------
 
 GLM_FAMILY = {"binary": "logistic", "multiclass": "multinomial", "continuous": "gaussian", "count": "poisson",
-              "non-negative": "tweedie"}
+              "non-negative": "tweedie", "quantile": "quantile"}
 METRIC = {"binary": "log-loss", "multiclass": "multiclass-log-loss", "continuous": "rmse", "count": "poisson-deviance",
-          "non-negative": "tweedie-deviance", "forecast": "mase"}
+          "non-negative": "tweedie-deviance", "forecast": "mase", "quantile": "pinball-loss"}
 
 
 def _baselines(family: str) -> list[JsonValue]:
+    if family == "quantile":
+        return [{"kind": "dummy", "name": "empirical-quantiles"}, {"kind": "glm", "family": "quantile", "penalty": "l2"}]
     if family == "forecast":
         return [{"kind": "dummy", "name": "training-window-mean"}, {"kind": "naive"},
                 {"kind": "seasonal-naive", "season": 12}]
@@ -325,6 +327,8 @@ _GLM_DRIVER_BY_NAME: dict[str, str] = dict(GLM_DRIVER.items())
 def _default_drivers(family: str) -> list[DriverSpec]:
     """glm < lgbm < xgb (the 1-SE rule's complexity order). A family whose GLM driver only the GLM baseline may fit
     (count, non-negative) has no GLM candidate: the gate's `glm` member is that model."""
+    if family == "quantile":
+        return [("linear", "quantile_linear", {}), ("boost", "quantile_lgbm", {"n_estimators": 30})]
     glm = _GLM_DRIVER_BY_NAME[family]
     lead: list[DriverSpec] = [] if glm in BASELINE_ONLY_DRIVERS else [("glm_candidate", glm, {})]
     return lead + REFPIPE_CANDIDATES["tabular-boost"]

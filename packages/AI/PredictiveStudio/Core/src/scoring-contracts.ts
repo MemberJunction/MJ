@@ -131,7 +131,7 @@ export type ScoreOutput =
       readonly adverseProbability: number;  // case-violation-ok-legacy-back-compat: stored scored-row JSON key
     }
   // case-violation-ok-legacy-back-compat: stored scored-row JSON keys
-  | { readonly kind: 'value'; readonly point: number; readonly interval: Interval | null };
+  | { readonly kind: 'value'; readonly point: number; readonly interval: Interval | null; readonly quantiles?: Readonly<Record<string, number>> };
 
 /** A row's drivers relative to a stated baseline, signed relative to the adverse class (S9.3, S9.4). */
 export interface RowDrivers {
