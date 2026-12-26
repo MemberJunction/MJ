@@ -1,20 +1,43 @@
-import { ChangeDetectionStrategy, Component, EventEmitter, Input, Output } from '@angular/core';
+import {
+    AfterViewInit,
+    ChangeDetectionStrategy,
+    Component,
+    ElementRef,
+    EventEmitter,
+    Input,
+    OnDestroy,
+    Output,
+    ViewChild,
+    ViewEncapsulation,
+} from '@angular/core';
+import { type IMetadataProvider, Metadata } from '@memberjunction/core';
 import {
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
 } from '@memberjunction/core-entities';
-import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import {
+    DEFAULT_BINDINGS_DEBOUNCE_MS,
+    type BatchCommitResult,
+    type BindingChangeOperation,
+} from '@memberjunction/connected-accounts-core';
+import {
+    MJAccessBindingsDrawerController,
+    type MJAccessBindingsDrawerState,
+} from '@memberjunction/connected-accounts-core/dom';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
+import { CommitConnectedAccountBindingBatch } from './connected-accounts-api';
 import {
     type ConnectedAccountBindingTargetOption,
     type ConnectedAccountTypeCatalogItem,
-    FormatAccountIdentityBadge,
-    ParseBindingAllowedScopes,
+    MapAccountBindingsToTargetStates,
+    MapAccountToDescriptor,
+    MapTargetOptionToDescriptor,
 } from './connected-accounts-helpers';
 
 /** Slide-out panel width in pixels for Access & Bindings configuration. */
-export const BINDINGS_DRAWER_WIDTH_PX = 540;
+export const BINDINGS_DRAWER_WIDTH_PX = 540; // Matches 540px L1 Access & Bindings drawer width
 
-/** Grouped target section displayed inside the Access & Bindings slide-out drawer. */
+/** Grouped target section descriptor retained for backward compatibility with public exports. */
 export interface BindingsDrawerTargetSection {
     Title: string;
     IconClass: string;
@@ -22,24 +45,42 @@ export interface BindingsDrawerTargetSection {
 }
 
 /**
- * Slide-out Access & Bindings configuration panel for a single personal connected account.
- * Displays all bound and unbound AI Agents & Applications, allows binding/removing/pausing/resuming,
- * and supports per-binding `AllowedScopesJSON` allowlist narrowing.
+ * Thin L4A Angular containment wrapper over `@memberjunction/connected-accounts-core/dom`
+ * {@link MJAccessBindingsDrawerController}.
+ *
+ * Shares 100% of 3-tier Agent grouping, scope projection, and 2.0s debounced batch saving
+ * with React (`@memberjunction/connected-accounts-react` `<MJAccessBindingsDrawer />`)
+ * with zero duplicated markup, CSS, or state logic.
  */
 @Component({
     standalone: false,
     selector: 'mj-connected-account-bindings-drawer',
     templateUrl: './connected-account-bindings-drawer.component.html',
-    styleUrls: ['./connected-accounts.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
+    encapsulation: ViewEncapsulation.None,
 })
-export class ConnectedAccountBindingsDrawerComponent {
+export class ConnectedAccountBindingsDrawerComponent implements AfterViewInit, OnDestroy {
+    private static readonly SUCCESS_TOAST_DURATION_MS = 3500; // Auto-hide duration for Explorer shell success toasts
+    private static readonly ERROR_TOAST_DURATION_MS = 6000; // Auto-hide duration for Explorer shell error toasts
+
     private visible = false;
     private account: MJUserConnectedAccountEntity | null = null;
+    private accountType: ConnectedAccountTypeCatalogItem | null = null;
     private accountBindings: readonly MJUserConnectedAccountBindingEntity[] = [];
-    private bindingsByRecordId = new UUIDMap<MJUserConnectedAccountBindingEntity[]>();
+    private agentTargets: readonly ConnectedAccountBindingTargetOption[] = [];
+    private applicationTargets: readonly ConnectedAccountBindingTargetOption[] = [];
+    private provider: IMetadataProvider | null = null;
+    private currentUserId: string | null = null;
+    private debounceMs = DEFAULT_BINDINGS_DEBOUNCE_MS;
+    private customCommitBatch:
+        | ((operations: readonly BindingChangeOperation[]) => Promise<BatchCommitResult | void>)
+        | null = null;
 
-    public readonly DrawerWidthPx = BINDINGS_DRAWER_WIDTH_PX;
+    @ViewChild('drawerHost', { static: true })
+    private drawerHostRef?: ElementRef<HTMLDivElement>;
+
+    private controller: MJAccessBindingsDrawerController | null = null;
+    private viewReady = false;
 
     @Input()
     public get Visible(): boolean {
@@ -50,9 +91,7 @@ export class ConnectedAccountBindingsDrawerComponent {
             return;
         }
         this.visible = value;
-        if (!value) {
-            this.BindingSearchText = '';
-        }
+        this.syncController();
     }
 
     @Input()
@@ -61,10 +100,17 @@ export class ConnectedAccountBindingsDrawerComponent {
     }
     public set Account(value: MJUserConnectedAccountEntity | null) {
         this.account = value;
-        this.rebuildBindingIndex();
+        this.syncController();
     }
 
-    @Input() public AccountType: ConnectedAccountTypeCatalogItem | null = null;
+    @Input()
+    public get AccountType(): ConnectedAccountTypeCatalogItem | null {
+        return this.accountType;
+    }
+    public set AccountType(value: ConnectedAccountTypeCatalogItem | null) {
+        this.accountType = value;
+        this.syncController();
+    }
 
     @Input()
     public get AccountBindings(): readonly MJUserConnectedAccountBindingEntity[] {
@@ -72,124 +118,184 @@ export class ConnectedAccountBindingsDrawerComponent {
     }
     public set AccountBindings(value: readonly MJUserConnectedAccountBindingEntity[]) {
         this.accountBindings = value;
-        this.rebuildBindingIndex();
+        this.syncController();
     }
 
-    @Input() public AgentTargets: readonly ConnectedAccountBindingTargetOption[] = [];
-    @Input() public ApplicationTargets: readonly ConnectedAccountBindingTargetOption[] = [];
-    @Input() public BusyKeys: ReadonlySet<string> = new Set<string>();
+    @Input()
+    public get AgentTargets(): readonly ConnectedAccountBindingTargetOption[] {
+        return this.agentTargets;
+    }
+    public set AgentTargets(value: readonly ConnectedAccountBindingTargetOption[]) {
+        this.agentTargets = value;
+        this.syncController();
+    }
+
+    @Input()
+    public get ApplicationTargets(): readonly ConnectedAccountBindingTargetOption[] {
+        return this.applicationTargets;
+    }
+    public set ApplicationTargets(value: readonly ConnectedAccountBindingTargetOption[]) {
+        this.applicationTargets = value;
+        this.syncController();
+    }
+
+    @Input()
+    public get Provider(): IMetadataProvider | null {
+        return this.provider;
+    }
+    public set Provider(value: IMetadataProvider | null) {
+        this.provider = value;
+        this.syncController();
+    }
+
+    @Input()
+    public get CurrentUserId(): string | null {
+        return this.currentUserId;
+    }
+    public set CurrentUserId(value: string | null) {
+        this.currentUserId = value;
+        this.syncController();
+    }
+
+    @Input()
+    public get DebounceMs(): number {
+        return this.debounceMs;
+    }
+    public set DebounceMs(value: number) {
+        this.debounceMs = value;
+    }
+
+    /** Optional commit override for standalone hosts or deterministic unit tests. */
+    @Input()
+    public get OnCommitBatch():
+        | ((operations: readonly BindingChangeOperation[]) => Promise<BatchCommitResult | void>)
+        | null {
+        return this.customCommitBatch;
+    }
+    public set OnCommitBatch(
+        value:
+            | ((operations: readonly BindingChangeOperation[]) => Promise<BatchCommitResult | void>)
+            | null
+    ) {
+        this.customCommitBatch = value;
+    }
 
     @Output() public Closed = new EventEmitter<void>();
-    @Output() public ToggleTargetBinding = new EventEmitter<{
-        Account: MJUserConnectedAccountEntity;
-        Target: ConnectedAccountBindingTargetOption;
-    }>();
-    @Output() public ToggleBindingEnabled = new EventEmitter<MJUserConnectedAccountBindingEntity>();
-    @Output() public ToggleBindingScope = new EventEmitter<{
-        Binding: MJUserConnectedAccountBindingEntity;
-        Scope: string;
-    }>();
-    @Output() public ResetBindingScopes = new EventEmitter<MJUserConnectedAccountBindingEntity>();
+    @Output() public BindingsCommitted = new EventEmitter<readonly BindingChangeOperation[]>();
 
-    public BindingSearchText = '';
-
-    public get DrawerTitle(): string {
-        return `Access & Bindings — ${this.AccountType?.Name || this.Account?.Type || 'Account'}`;
+    public ngAfterViewInit(): void {
+        this.viewReady = true;
+        this.mountController();
     }
 
-    public get SelectedAccountBindingCount(): number {
-        let count = 0;
-        for (const [, list] of this.bindingsByRecordId) {
-            count += list.length;
-        }
-        return count;
-    }
-
-    public get IdentitySummary(): string {
-        return this.account ? FormatAccountIdentityBadge(this.account) : '';
-    }
-
-    public get TargetSections(): BindingsDrawerTargetSection[] {
-        return [
-            { Title: 'AI Agents', IconClass: 'fa-solid fa-robot', Targets: this.filterTargets(this.AgentTargets) },
-            {
-                Title: 'Applications',
-                IconClass: 'fa-solid fa-grid-2',
-                Targets: this.filterTargets(this.ApplicationTargets),
-            },
-        ];
-    }
-
-    public HandleClose(): void {
-        this.BindingSearchText = '';
-        this.Closed.emit();
-    }
-
-    public GetBindingForTarget(
-        target: ConnectedAccountBindingTargetOption
-    ): MJUserConnectedAccountBindingEntity | null {
-        const candidates = this.bindingsByRecordId.Get(target.RecordID);
-        if (!candidates || candidates.length === 0) {
-            return null;
-        }
-        const targetEntityNameLower = target.EntityName.toLowerCase();
-        return (
-            candidates.find(
-                (b) =>
-                    (target.EntityID && UUIDsEqual(b.TargetEntityID, target.EntityID)) ||
-                    (b.TargetEntity ?? '').trim().toLowerCase() === targetEntityNameLower
-            ) ?? null
-        );
-    }
-
-    public IsScopeChecked(binding: MJUserConnectedAccountBindingEntity, scope: string): boolean {
-        return ParseBindingAllowedScopes(binding.AllowedScopesJSON).includes(scope);
-    }
-
-    public OnToggleTarget(target: ConnectedAccountBindingTargetOption): void {
-        if (!this.account) {
+    public ngOnDestroy(): void {
+        const ctrl = this.controller;
+        this.controller = null;
+        if (!ctrl) {
             return;
         }
-        this.ToggleTargetBinding.emit({ Account: this.account, Target: target });
-    }
-
-    public OnToggleBindingEnabled(binding: MJUserConnectedAccountBindingEntity): void {
-        this.ToggleBindingEnabled.emit(binding);
-    }
-
-    public OnToggleScope(binding: MJUserConnectedAccountBindingEntity, scope: string): void {
-        this.ToggleBindingScope.emit({ Binding: binding, Scope: scope });
-    }
-
-    public OnResetScopes(binding: MJUserConnectedAccountBindingEntity): void {
-        this.ResetBindingScopes.emit(binding);
-    }
-
-    private filterTargets(
-        targets: readonly ConnectedAccountBindingTargetOption[]
-    ): ConnectedAccountBindingTargetOption[] {
-        const q = this.BindingSearchText.trim().toLowerCase();
-        if (!q) {
-            return [...targets];
+        if (ctrl.GetState().Batcher.PendingOperationCount > 0) {
+            void ctrl.FlushNow().finally(() => ctrl.Destroy());
+        } else {
+            ctrl.Destroy();
         }
-        return targets.filter(
-            (t) => t.Name.toLowerCase().includes(q) || (t.Subtitle ?? '').toLowerCase().includes(q)
-        );
     }
 
-    private rebuildBindingIndex(): void {
-        const next = new UUIDMap<MJUserConnectedAccountBindingEntity[]>();
-        const acctId = this.account?.ID;
-        if (acctId) {
-            for (const binding of this.accountBindings) {
-                if (!UUIDsEqual(binding.UserConnectedAccountID, acctId)) {
-                    continue;
-                }
-                const list = next.Get(binding.TargetRecordID) ?? [];
-                list.push(binding);
-                next.Set(binding.TargetRecordID, list);
+    /** Immediately commits any pending edits in one batch. */
+    public async FlushNow(): Promise<boolean> {
+        return this.controller ? this.controller.FlushNow() : true;
+    }
+
+    /** Reverts unsaved draft edits back to the last committed snapshot. */
+    public UndoPending(): void {
+        this.controller?.UndoPending();
+    }
+
+    /** Exposes the L1 controller state snapshot for host/test inspection. */
+    public GetControllerState(): MJAccessBindingsDrawerState | null {
+        return this.controller?.GetState() ?? null;
+    }
+
+    private mountController(): void {
+        const host = this.drawerHostRef?.nativeElement;
+        if (!host) {
+            return;
+        }
+        this.controller = new MJAccessBindingsDrawerController(host, {
+            ...this.buildControllerInputs(),
+            DebounceMs: this.debounceMs,
+            OnCommitBatch: (ops) => this.handleCommitBatch(ops),
+            OnClosed: () => this.Closed.emit(),
+        });
+    }
+
+    private syncController(): void {
+        if (!this.viewReady || !this.controller) {
+            return;
+        }
+        this.controller.Update(this.buildControllerInputs());
+    }
+
+    private buildControllerInputs() {
+        const md = this.resolveProvider();
+        const accountDescriptor = this.account
+            ? MapAccountToDescriptor(this.account, this.accountType)
+            : null;
+        const bindings = this.account
+            ? MapAccountBindingsToTargetStates(
+                  this.account.ID,
+                  this.accountBindings,
+                  this.agentTargets,
+                  this.applicationTargets
+              )
+            : [];
+        return {
+            Visible: this.visible,
+            Account: accountDescriptor,
+            Agents: this.agentTargets.map(MapTargetOptionToDescriptor),
+            Applications: this.applicationTargets.map(MapTargetOptionToDescriptor),
+            Bindings: bindings,
+            CurrentUserId: this.currentUserId ?? md.CurrentUser?.ID ?? null,
+        };
+    }
+
+    private async handleCommitBatch(
+        operations: readonly BindingChangeOperation[]
+    ): Promise<BatchCommitResult> {
+        const providerName = this.accountType?.Name || this.account?.Type || 'Account';
+        const changeCount = operations.reduce((sum, op) => sum + op.DeltaCount, 0);
+
+        const rawResult = this.customCommitBatch
+            ? await this.customCommitBatch(operations)
+            : await CommitConnectedAccountBindingBatch(
+                  this.resolveProvider(),
+                  this.accountBindings,
+                  operations
+              );
+        const result: BatchCommitResult = rawResult ?? { Success: true };
+
+        if (result.Success) {
+            const noun = changeCount === 1 ? 'binding change' : 'binding changes';
+            MJNotificationService.Instance.CreateSimpleNotification(
+                `Saved ${changeCount} ${noun} for ${providerName}.`,
+                'success',
+                ConnectedAccountBindingsDrawerComponent.SUCCESS_TOAST_DURATION_MS
+            );
+            this.BindingsCommitted.emit(operations);
+        } else {
+            MJNotificationService.Instance.CreateSimpleNotification(
+                result.ErrorMessage || `Failed to save binding changes for ${providerName}.`,
+                'error',
+                ConnectedAccountBindingsDrawerComponent.ERROR_TOAST_DURATION_MS
+            );
+            if (result.CommittedOperationKeys && result.CommittedOperationKeys.length > 0) {
+                this.BindingsCommitted.emit(operations);
             }
         }
-        this.bindingsByRecordId = next;
+        return result;
+    }
+
+    private resolveProvider(): IMetadataProvider {
+        return this.provider ?? Metadata.Provider; // global-provider-ok: fallback when embedded without explicit Provider input
     }
 }

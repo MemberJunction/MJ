@@ -588,7 +588,7 @@
     (GoToAdminConnectors)="OnWizardGoToAdminConnectors()">
 </mj-connect-account-wizard>
 
-<!-- Access & Bindings Slide-Out Drawer -->
+<!-- Access & Bindings Slide-Out Drawer (L4A thin wrapper over L1 MJAccessBindingsDrawerController) -->
 <mj-connected-account-bindings-drawer
     [Visible]="BindingsDrawerOpen"
     [Account]="SelectedAccountForBindings"
@@ -596,12 +596,9 @@
     [AccountBindings]="AccountBindings"
     [AgentTargets]="AgentTargets"
     [ApplicationTargets]="ApplicationTargets"
-    [BusyKeys]="BusyKeys"
+    [Provider]="ProviderToUse"
     (Closed)="CloseBindingsDrawer()"
-    (ToggleTargetBinding)="OnDrawerToggleTargetBinding($event)"
-    (ToggleBindingEnabled)="OnDrawerToggleBindingEnabled($event)"
-    (ToggleBindingScope)="OnDrawerToggleBindingScope($event)"
-    (ResetBindingScopes)="OnDrawerResetBindingScopes($event)">
+    (BindingsCommitted)="OnDrawerBindingsCommitted()">
 </mj-connected-account-bindings-drawer>
 
 <!-- Work Surface Turn-Off Confirmation Dialog -->

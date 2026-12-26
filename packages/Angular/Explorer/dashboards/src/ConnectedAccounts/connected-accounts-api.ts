@@ -1,6 +1,12 @@
-import { type IMetadataProvider, LogWarning, ResolveMJAPIURL, RunView } from '@memberjunction/core';
+import { BaseEngineRegistry, type IMetadataProvider, LogWarning, ResolveMJAPIURL, RunView } from '@memberjunction/core';
+import type {
+    BatchCommitResult,
+    BindingChangeOperation,
+} from '@memberjunction/connected-accounts-core';
 import {
     DEFAULT_SURFACE_DAILY_COST_CAP_USD,
+    MJAIAgentActionEntity,
+    MJAIAgentSkillEntity,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTypeEntity,
@@ -12,7 +18,7 @@ import {
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, TrimTrailingSlashes, UUIDMap } from '@memberjunction/global';
+import { EscapeSQLString, TrimTrailingSlashes, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
     BuildBindingTargetOptions,
@@ -25,6 +31,7 @@ import {
     MergeConnectedAccountTypeCatalog,
     type RawConnectedAccountProviderAvailability,
     RedactConnectedAccountSecret,
+    SerializeBindingAllowedScopes,
     type SimpleAgentBindingRow,
     type SimpleApplicationBindingRow,
 } from './connected-accounts-helpers';
@@ -457,7 +464,7 @@ export async function LoadConnectedAccountsDashboardData(
                 EntityName: 'MJ: AI Agents',
                 ExtraFilter: `Status='Active'`,
                 OrderBy: 'Name ASC',
-                Fields: ['ID', 'Name', 'ParentID', 'BaseAgentID', 'OwnerUserID', 'IconClass'],
+                Fields: ['ID', 'Name', 'Description', 'ParentID', 'BaseAgentID', 'OwnerUserID', 'IconClass'],
                 ResultType: 'simple',
             },
             {
@@ -500,12 +507,15 @@ export async function LoadConnectedAccountsDashboardData(
     }
     const workSurfaceTypes = (surfaceTypesRes.Results ?? []) as MJWorkSurfaceTypeEntity[];
     const workSurfacePreferences = (surfacePrefsRes.Results ?? []) as MJUserWorkSurfacePreferenceEntity[];
+    const { AgentActionsByAgentId, AgentSkillsByAgentId } = collectCachedAgentCapabilities();
     const targets = BuildBindingTargetOptions({
         Agents: agents,
         Applications: apps,
         AiAgentsEntityId: aiAgentsEntityId,
         ApplicationsEntityId: applicationsEntityId,
         CurrentUserId: currentUserId,
+        AgentActionsByAgentId,
+        AgentSkillsByAgentId,
     });
 
     let providerCatalogError: string | null = null;
@@ -679,4 +689,207 @@ export async function SaveWorkSurfacePreferenceToggle(
         isNew,
         `Failed to update ${params.Surface.Name} preference.`
     );
+}
+
+
+/** Collects cached agent action & skill names from `BaseEngineRegistry` (zero extra DB queries). */
+function collectCachedAgentCapabilities(): {
+    AgentActionsByAgentId: UUIDMap<string[]>;
+    AgentSkillsByAgentId: UUIDMap<string[]>;
+} {
+    const actionsMap = new UUIDMap<string[]>();
+    const skillsMap = new UUIDMap<string[]>();
+
+    const cachedActions = BaseEngineRegistry.Instance.TryGetCachedRecords<MJAIAgentActionEntity>(
+        'MJ: AI Agent Actions',
+        { unfilteredOnly: true }
+    );
+    if (cachedActions) {
+        for (const row of cachedActions) {
+            if (!row.AgentID || row.Status !== 'Active' || !row.Action?.trim()) {
+                continue;
+            }
+            const list = actionsMap.Get(row.AgentID) ?? [];
+            list.push(row.Action.trim());
+            actionsMap.Set(row.AgentID, list);
+        }
+    }
+
+    const cachedSkills = BaseEngineRegistry.Instance.TryGetCachedRecords<MJAIAgentSkillEntity>(
+        'MJ: AI Agent Skills',
+        { unfilteredOnly: true }
+    );
+    if (cachedSkills) {
+        for (const row of cachedSkills) {
+            if (!row.AgentID || row.Status !== 'Active' || !row.Skill?.trim()) {
+                continue;
+            }
+            const list = skillsMap.Get(row.AgentID) ?? [];
+            list.push(row.Skill.trim());
+            skillsMap.Set(row.AgentID, list);
+        }
+    }
+
+    return { AgentActionsByAgentId: actionsMap, AgentSkillsByAgentId: skillsMap };
+}
+
+function serializeAllowedScopesForOp(scopes: readonly string[] | null): string | null {
+    return scopes === null
+        ? SerializeBindingAllowedScopes([], true)
+        : SerializeBindingAllowedScopes(scopes, false);
+}
+
+function resolveExistingBindingForOp(
+    existingBindings: readonly MJUserConnectedAccountBindingEntity[],
+    op: BindingChangeOperation,
+    targetEntityId: string | null,
+    targetEntityName: string
+): MJUserConnectedAccountBindingEntity | null {
+    if (op.BindingId) {
+        const byId = existingBindings.find((b) => UUIDsEqual(b.ID, op.BindingId));
+        if (byId) {
+            return byId;
+        }
+    }
+    return FindBindingForTarget(
+        existingBindings,
+        op.AccountId,
+        targetEntityId,
+        targetEntityName,
+        op.TargetId
+    );
+}
+
+function revertBindingSafely(binding: MJUserConnectedAccountBindingEntity): void {
+    if (typeof binding.Revert === 'function') {
+        binding.Revert();
+    }
+}
+
+async function commitSingleBindingOperation(params: {
+    Metadata: IMetadataProvider;
+    ExistingBindings: readonly MJUserConnectedAccountBindingEntity[];
+    Operation: BindingChangeOperation;
+    AiAgentsEntityId: string | null;
+    ApplicationsEntityId: string | null;
+}): Promise<{ Key: string; BindingId: string | null }> {
+    const { Metadata: md, ExistingBindings, Operation: op, AiAgentsEntityId, ApplicationsEntityId } = params;
+    const currentUser = md.CurrentUser;
+    if (!currentUser?.ID) {
+        throw new Error('No authenticated user session.');
+    }
+    const targetEntityName = op.Kind === 'agent' ? 'MJ: AI Agents' : 'MJ: Applications';
+    const targetEntityId = op.Kind === 'agent' ? AiAgentsEntityId : ApplicationsEntityId;
+    const existing = resolveExistingBindingForOp(ExistingBindings, op, targetEntityId, targetEntityName);
+
+    if (op.Action === 'unbind') {
+        if (!existing) {
+            return { Key: op.Key, BindingId: null };
+        }
+        const deleted = await existing.Delete();
+        if (!deleted) {
+            throw new Error(existing.LatestResult?.CompleteMessage || 'Failed to remove binding.');
+        }
+        return { Key: op.Key, BindingId: null };
+    }
+
+    if (existing) {
+        existing.IsEnabled = op.IsEnabled;
+        existing.AllowedScopesJSON = serializeAllowedScopesForOp(op.AllowedScopes);
+        let saved = false;
+        try {
+            saved = await existing.Save();
+        } catch (error) {
+            revertBindingSafely(existing);
+            throw error;
+        }
+        if (!saved) {
+            const msg = existing.LatestResult?.CompleteMessage || 'Failed to update binding.';
+            revertBindingSafely(existing);
+            throw new Error(msg);
+        }
+        return { Key: op.Key, BindingId: existing.ID };
+    }
+
+    if (!targetEntityId) {
+        throw new Error(`Entity metadata unavailable for ${targetEntityName}.`);
+    }
+    const binding = await md.GetEntityObject<MJUserConnectedAccountBindingEntity>(
+        USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
+        currentUser
+    );
+    binding.UserConnectedAccountID = op.AccountId;
+    binding.UserID = currentUser.ID;
+    binding.TargetEntityID = targetEntityId;
+    binding.TargetRecordID = op.TargetId;
+    binding.IsEnabled = op.IsEnabled;
+    binding.AllowedScopesJSON = serializeAllowedScopesForOp(op.AllowedScopes);
+    const saved = await binding.Save();
+    if (!saved) {
+        throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to save binding.');
+    }
+    return { Key: op.Key, BindingId: binding.ID };
+}
+
+/**
+ * Commits a debounced batch of connected account binding operations via `BaseEntity.Save()` /
+ * `BaseEntity.Delete()` with per-record partial-failure reconciliation so retrying never
+ * duplicates already-committed rows.
+ */
+export async function CommitConnectedAccountBindingBatch(
+    md: IMetadataProvider,
+    existingBindings: readonly MJUserConnectedAccountBindingEntity[],
+    operations: readonly BindingChangeOperation[]
+): Promise<BatchCommitResult> {
+    if (operations.length === 0) {
+        return { Success: true };
+    }
+    const aiAgentsEntityId = md.EntityByName('MJ: AI Agents')?.ID ?? null;
+    const applicationsEntityId = md.EntityByName('MJ: Applications')?.ID ?? null;
+
+    const settled = await Promise.allSettled(
+        operations.map((op) =>
+            commitSingleBindingOperation({
+                Metadata: md,
+                ExistingBindings: existingBindings,
+                Operation: op,
+                AiAgentsEntityId: aiAgentsEntityId,
+                ApplicationsEntityId: applicationsEntityId,
+            })
+        )
+    );
+
+    const committedKeys: string[] = [];
+    const updatedBindingIds = new Map<string, string | null>();
+    const errors: string[] = [];
+
+    for (const outcome of settled) {
+        if (outcome.status === 'fulfilled') {
+            committedKeys.push(outcome.value.Key);
+            updatedBindingIds.set(outcome.value.Key, outcome.value.BindingId);
+        } else {
+            const msg =
+                outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+            errors.push(msg);
+        }
+    }
+
+    if (errors.length === 0) {
+        return {
+            Success: true,
+            CommittedOperationKeys: committedKeys,
+            UpdatedBindingIds: updatedBindingIds,
+        };
+    }
+
+    const summary =
+        errors.length === 1
+            ? errors[0]!
+            : `${errors.length} of ${operations.length} binding updates failed: ${errors[0]!}`;
+    return {
+        Success: false,
+        ErrorMessage: summary,
+        CommittedOperationKeys: committedKeys,
+        UpdatedBindingIds: updatedBindingIds,
+    };
 }
