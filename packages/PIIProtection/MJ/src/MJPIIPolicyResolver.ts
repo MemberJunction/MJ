@@ -9,12 +9,14 @@
 
 import { type IMetadataProvider, Metadata, type UserInfo } from '@memberjunction/core';
 import { UserScopedCacheKey } from '@memberjunction/global';
-import type {
-    PIIEntityType,
-    PIIPolicyProfile,
-    PIIStage2FailureMode,
-    PIIStage2Mode,
-    PIIVendorTrustTier,
+import {
+    GetProfileDefinition,
+    type PIIEntityType,
+    type PIIPolicyProfile,
+    type PIIStage2FailureMode,
+    type PIIStage2Mode,
+    type PIIVendorTrustTier,
+    ValidateStage2ModeForPolicy,
 } from '@memberjunction/pii-protection';
 import { RedactionModeResolver, type ResolvedRedactionMode } from './redaction-modes/RedactionModeResolver.js';
 
@@ -61,7 +63,7 @@ export interface ResolvedMJPIIPolicy {
     EntityTypes?: readonly PIIEntityType[];
     ScoreThreshold?: number;
     EnableStage2: PIIStage2Mode;
-    Stage2FailureMode?: PIIStage2FailureMode;
+    Stage2FailureMode: PIIStage2FailureMode;
     AllowedTrustTiers: readonly PIIVendorTrustTier[];
     AllowList: readonly string[];
 }
@@ -132,7 +134,11 @@ export class MJPIIPolicyResolver {
 
     /**
      * Resolves the full effective policy (cascaded `RedactionModeID`, instantiated plugin,
-     * trust tiers, and merged allow-list).
+     * profile Stage-2 defaults, trust tiers, and merged allow-list).
+     *
+     * Fails closed by throwing when a non-null `EffectiveRedactionModeID` does not resolve
+     * to an `Active` `MJ: Redaction Modes` row so a disabled or missing mode can never silently
+     * turn PII protection off.
      */
     public async ResolvePolicy(
         input: MJPIIPolicyCascadeInput,
@@ -140,9 +146,25 @@ export class MJPIIPolicyResolver {
         provider?: IMetadataProvider
     ): Promise<ResolvedMJPIIPolicy> {
         const effectiveModeID = this.ResolveEffectiveRedactionModeID(input);
-        const resolvedMode = effectiveModeID
-            ? await this.modeResolver.ResolveByID(effectiveModeID, contextUser, provider)
-            : null;
+        let resolvedMode: ResolvedRedactionMode | null = null;
+        if (effectiveModeID) {
+            resolvedMode = await this.modeResolver.ResolveByID(effectiveModeID, contextUser, provider);
+            if (!resolvedMode) {
+                throw new Error(
+                    `Active MJ: Redaction Modes record '${effectiveModeID}' was not found.`
+                );
+            }
+        }
+
+        const profile: PIIPolicyProfile = input.Profile ?? 'StructuredPII';
+        const profileDef = GetProfileDefinition(profile);
+        const enableStage2: PIIStage2Mode = input.EnableStage2 ?? profileDef.DefaultStage2Mode;
+        const stage2PolicyError = ValidateStage2ModeForPolicy(enableStage2, profile, input.EntityTypes);
+        if (stage2PolicyError) {
+            throw new Error(stage2PolicyError);
+        }
+        const stage2FailureMode: PIIStage2FailureMode =
+            input.Stage2FailureMode ?? profileDef.DefaultStage2FailureMode;
 
         const scopedAllowList = await this.GetScopedAllowList(contextUser, input.TenantKey, provider);
         const mergedAllowList = this.deduplicateTerms([...scopedAllowList, ...(input.AllowList ?? [])]);
@@ -151,11 +173,11 @@ export class MJPIIPolicyResolver {
             Enabled: resolvedMode !== null,
             EffectiveRedactionModeID: effectiveModeID,
             ResolvedMode: resolvedMode,
-            Profile: input.Profile ?? 'StructuredPII',
+            Profile: profile,
             EntityTypes: input.EntityTypes,
             ScoreThreshold: input.ScoreThreshold,
-            EnableStage2: input.EnableStage2 ?? 'AmbiguousOnly',
-            Stage2FailureMode: input.Stage2FailureMode,
+            EnableStage2: enableStage2,
+            Stage2FailureMode: stage2FailureMode,
             AllowedTrustTiers: input.AllowedTrustTiers ?? DEFAULT_ALLOWED_TRUST_TIERS,
             AllowList: mergedAllowList,
         };

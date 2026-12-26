@@ -894,4 +894,184 @@ describe('PII Protection Core Actions', () => {
         );
         expect(okCreds.Success).toBe(true);
     });
+
+    it('declares every ResultCode returned by all 4 PII actions in metadata including VAULT_ACCESS_DENIED and VAULT_EXPIRED (Cycle 3 F-4)', async () => {
+        const redactAction = new RedactTextAction();
+        const scrubAction = new ScrubStructuredDataAction();
+
+        // 1. Runtime proof: both Redact Text and Scrub Structured Data return VAULT_ACCESS_DENIED and VAULT_EXPIRED
+        const seedParams = makeParams({ Text: 'Email alice@example.org', Mode: 'pseudonymize' }, owner);
+        expect((await redactAction.Run(seedParams)).Success).toBe(true);
+        const ownedVaultID = String(getOutput(seedParams, 'VaultID'));
+
+        const redactDenied = await redactAction.Run(
+            makeParams({ Text: 'Email bob@example.org', Mode: 'pseudonymize', VaultID: ownedVaultID }, restrictedOtherUser)
+        );
+        expect(redactDenied.Success).toBe(false);
+        expect(redactDenied.ResultCode).toBe('VAULT_ACCESS_DENIED');
+
+        const scrubDenied = await scrubAction.Run(
+            makeParams(
+                { Data: { email: 'bob@example.org' }, Mode: 'pseudonymize', VaultID: ownedVaultID },
+                restrictedOtherUser
+            )
+        );
+        expect(scrubDenied.Success).toBe(false);
+        expect(scrubDenied.ResultCode).toBe('VAULT_ACCESS_DENIED');
+
+        const expiredVault = new PIIVault({
+            OwnerUserID: owner.ID,
+            CreatedAt: Date.now() - 10_000,
+            ExpiresAt: Date.now() - 1_000,
+        });
+        expiredVault.GetOrCreateToken('US_SSN', '123-45-6789');
+        await vaultStorage.Save(expiredVault.ExportSnapshot());
+
+        const redactExpired = await redactAction.Run(
+            makeParams({ Text: 'Email bob@example.org', Mode: 'pseudonymize', VaultID: expiredVault.VaultID }, owner)
+        );
+        expect(redactExpired.Success).toBe(false);
+        expect(redactExpired.ResultCode).toBe('VAULT_EXPIRED');
+
+        // Re-seed expired vault because load deletes expired entry on first hit
+        await vaultStorage.Save(expiredVault.ExportSnapshot());
+        const scrubExpired = await scrubAction.Run(
+            makeParams(
+                { Data: { email: 'bob@example.org' }, Mode: 'pseudonymize', VaultID: expiredVault.VaultID },
+                owner
+            )
+        );
+        expect(scrubExpired.Success).toBe(false);
+        expect(scrubExpired.ResultCode).toBe('VAULT_EXPIRED');
+
+        // 2. Metadata completeness check: every code each action can return (direct, helper, or HandlePIIActionError)
+        //    MUST be declared in metadata/actions/.pii-protection-actions.json with valid uppercase UUID PK & IsSuccess flag.
+        const metadataPath = resolve(process.cwd(), '../../../metadata/actions/.pii-protection-actions.json');
+        const rawActions = JSON.parse(readFileSync(metadataPath, 'utf8')) as Array<{
+            fields: { Name: string };
+            primaryKey: { ID: string };
+            relatedEntities: {
+                'MJ: Action Result Codes': Array<{
+                    fields: { ResultCode: string; IsSuccess: boolean };
+                    primaryKey: { ID: string };
+                }>;
+            };
+        }>;
+
+        const expectedCodesByAction: Record<string, { File: string; Codes: string[] }> = {
+            'Detect PII': {
+                File: 'detect-pii.action.ts',
+                Codes: [
+                    'SUCCESS',
+                    'MISSING_TEXT',
+                    'INVALID_PROFILE',
+                    'INVALID_ENTITY_TYPE',
+                    'INVALID_STAGE2_MODE',
+                    'STAGE2_FAILED_CLOSED',
+                    'OPERATION_FAILED',
+                ],
+            },
+            'Redact Text': {
+                File: 'redact-text.action.ts',
+                Codes: [
+                    'SUCCESS',
+                    'MISSING_TEXT',
+                    'INVALID_MODE',
+                    'INVALID_PROFILE',
+                    'INVALID_ENTITY_TYPE',
+                    'INVALID_STAGE2_MODE',
+                    'INVALID_ENTITY_OPERATORS',
+                    'VAULT_ACCESS_DENIED',
+                    'VAULT_EXPIRED',
+                    'VAULT_STORAGE_NOT_CONFIGURED',
+                    'STAGE2_FAILED_CLOSED',
+                    'OPERATION_FAILED',
+                ],
+            },
+            'Rehydrate Redacted Text': {
+                File: 'rehydrate-redacted-text.action.ts',
+                Codes: [
+                    'SUCCESS',
+                    'MISSING_PARAMS',
+                    'INVALID_ENTITY_TYPE',
+                    'UNAUTHORIZED_USER',
+                    'AUDIENCE_UNSUPPORTED',
+                    'VAULT_NOT_FOUND',
+                    'VAULT_EXPIRED',
+                    'OPERATION_FAILED',
+                ],
+            },
+            'Scrub Structured Data': {
+                File: 'scrub-structured-data.action.ts',
+                Codes: [
+                    'SUCCESS',
+                    'MISSING_DATA',
+                    'INVALID_MODE',
+                    'INVALID_PROFILE',
+                    'INVALID_ENTITY_TYPE',
+                    'INVALID_STAGE2_MODE',
+                    'VAULT_ACCESS_DENIED',
+                    'VAULT_EXPIRED',
+                    'VAULT_STORAGE_NOT_CONFIGURED',
+                    'STAGE2_FAILED_CLOSED',
+                    'OPERATION_FAILED',
+                ],
+            },
+        };
+
+        const UPPERCASE_UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
+        const seenUUIDs = new Set<string>();
+        const piiDir = resolve(process.cwd(), 'src/custom/security/pii');
+        const baseSrc = readFileSync(resolve(piiDir, 'base-pii.action.ts'), 'utf8');
+        const extractResultCodes = (src: string): string[] => {
+            const codes: string[] = [];
+            for (const match of src.matchAll(/ResultCode:\s*'([A-Z0-9_]+)'/g)) {
+                codes.push(match[1]);
+            }
+            return codes;
+        };
+        const baseErrorCodes = extractResultCodes(baseSrc);
+
+        for (const [actionName, spec] of Object.entries(expectedCodesByAction)) {
+            const actionMeta = rawActions.find((a) => a.fields.Name === actionName);
+            expect(actionMeta, `Metadata entry for '${actionName}' must exist`).toBeDefined();
+            const declaredRows = actionMeta!.relatedEntities['MJ: Action Result Codes'];
+            const declaredCodes = new Set<string>();
+
+            for (const row of declaredRows) {
+                expect(row.primaryKey.ID, `${actionName}.${row.fields.ResultCode} PK must be uppercase UUID`).toMatch(
+                    UPPERCASE_UUID
+                );
+                expect(seenUUIDs.has(row.primaryKey.ID), `Duplicate UUID ${row.primaryKey.ID}`).toBe(false);
+                seenUUIDs.add(row.primaryKey.ID);
+                expect(
+                    declaredCodes.has(row.fields.ResultCode),
+                    `Duplicate ResultCode ${row.fields.ResultCode} on ${actionName}`
+                ).toBe(false);
+                declaredCodes.add(row.fields.ResultCode);
+                expect(row.fields.IsSuccess).toBe(row.fields.ResultCode === 'SUCCESS');
+            }
+
+            // Every expected code in the action's contract MUST be declared
+            for (const code of spec.Codes) {
+                expect(declaredCodes.has(code), `${actionName} metadata missing ResultCode '${code}'`).toBe(true);
+            }
+
+            // Every literal ResultCode in the action's source file MUST be declared
+            const actionSrc = readFileSync(resolve(piiDir, spec.File), 'utf8');
+            for (const code of extractResultCodes(actionSrc)) {
+                expect(declaredCodes.has(code), `${actionName} source code '${code}' missing from metadata`).toBe(true);
+            }
+
+            // For vault+mode actions (Redact Text & Scrub Structured Data), every HandlePIIActionError code must also be declared
+            if (actionName === 'Redact Text' || actionName === 'Scrub Structured Data') {
+                for (const code of baseErrorCodes) {
+                    if (code === 'INVALID_ENTITY_OPERATORS' && actionName === 'Scrub Structured Data') {
+                        continue;
+                    }
+                    expect(declaredCodes.has(code), `${actionName} missing base helper code '${code}'`).toBe(true);
+                }
+            }
+        }
+    });
 });

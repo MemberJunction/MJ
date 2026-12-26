@@ -608,6 +608,17 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "ResultCode": "VAULT_EXPIRED",
+            "IsSuccess": false,
+            "Description": "Specified PIIVault has expired past its TTL and cannot be reused."
+          },
+          "primaryKey": {
+            "ID": "0BCFA980-1C6B-4AA7-885C-BEBCBEE90DF7"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "ResultCode": "VAULT_STORAGE_NOT_CONFIGURED",
             "IsSuccess": false,
             "Description": "PersistVault=true requires a durable encrypted PII vault store configured at server startup via EncryptionEngine."
@@ -1197,6 +1208,28 @@
           },
           "primaryKey": {
             "ID": "DFB1B4AD-9057-4BD0-ADFE-BBA63451C1CE"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VAULT_ACCESS_DENIED",
+            "IsSuccess": false,
+            "Description": "Caller is not authorized to reuse the specified VaultID."
+          },
+          "primaryKey": {
+            "ID": "EA847F2B-1A9E-4011-B18B-B418107638A3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VAULT_EXPIRED",
+            "IsSuccess": false,
+            "Description": "Specified PIIVault has expired past its TTL and cannot be reused."
+          },
+          "primaryKey": {
+            "ID": "8EDCB8EF-A2DB-4C3A-A1A3-84B46D5330D3"
           }
         },
         {

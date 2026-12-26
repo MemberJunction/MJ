@@ -1311,6 +1311,74 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
         expect(p3.AllowList).toEqual(['OtherTenant']);
     });
 
+    it('fails closed in MJPIIPolicyResolver.ResolvePolicy when configured RedactionModeID is Disabled or missing, and defaults EnableStage2/Stage2FailureMode from profile (Cycle 3 F-3)', async () => {
+        const disabledId = 'BBBB0000-0000-4000-8000-000000000001';
+        const activeId = 'BBBB0000-0000-4000-8000-000000000002';
+        const missingId = 'BBBB0000-0000-4000-8000-000000000099';
+        const rows: RedactionModeRow[] = [
+            { ID: disabledId, Name: 'DisabledRedact', DriverClass: 'RedactPIIRedactionMode', IsReversible: false, Status: 'Disabled' },
+            { ID: activeId, Name: 'Redact', DriverClass: 'RedactPIIRedactionMode', IsReversible: false, Status: 'Active' },
+        ];
+        const modeResolver = new RedactionModeResolver({ Loader: async () => rows });
+        const policyResolver = new MJPIIPolicyResolver({ ModeResolver: modeResolver });
+
+        // 1. Disabled mode MUST throw rather than returning { Enabled: false }
+        await expect(
+            policyResolver.ResolvePolicy({
+                PromptRedactionModeID: disabledId,
+                Profile: 'HIPAA_SafeHarbor',
+            })
+        ).rejects.toThrow(/Active MJ: Redaction Modes record .* was not found/);
+
+        // 2. Missing/unknown mode ID MUST throw rather than returning { Enabled: false }
+        await expect(
+            policyResolver.ResolvePolicy({
+                AgentRedactionModeID: missingId,
+                Profile: 'StructuredPII',
+            })
+        ).rejects.toThrow(/Active MJ: Redaction Modes record .* was not found/);
+
+        // 3. Unconfigured (no mode ID in cascade) still returns Enabled: false cleanly
+        const offPolicy = await policyResolver.ResolvePolicy({ Profile: 'StructuredPII' });
+        expect(offPolicy.Enabled).toBe(false);
+        expect(offPolicy.EffectiveRedactionModeID).toBeNull();
+        expect(offPolicy.ResolvedMode).toBeNull();
+        expect(offPolicy.EnableStage2).toBe('AmbiguousOnly');
+        expect(offPolicy.Stage2FailureMode).toBe('FallbackToStage1');
+
+        // 4. Profile defaults for EnableStage2 and Stage2FailureMode come from GetProfileDefinition(profile)
+        const hipaa = await policyResolver.ResolvePolicy({
+            PromptRedactionModeID: activeId,
+            Profile: 'HIPAA_SafeHarbor',
+        });
+        expect(hipaa.Enabled).toBe(true);
+        expect(hipaa.EnableStage2).toBe('Always');
+        expect(hipaa.Stage2FailureMode).toBe('FailClosed');
+
+        const pci = await policyResolver.ResolvePolicy({
+            PromptRedactionModeID: activeId,
+            Profile: 'PCIDSS',
+        });
+        expect(pci.EnableStage2).toBe('AmbiguousOnly');
+        expect(pci.Stage2FailureMode).toBe('FailClosed');
+
+        const creds = await policyResolver.ResolvePolicy({
+            PromptRedactionModeID: activeId,
+            Profile: 'CredentialsOnly',
+        });
+        expect(creds.EnableStage2).toBe('Off');
+        expect(creds.Stage2FailureMode).toBe('FallbackToStage1');
+
+        // 5. Explicit EnableStage2='Off' conflicts with HIPAA_SafeHarbor fail-closed profile and throws
+        await expect(
+            policyResolver.ResolvePolicy({
+                PromptRedactionModeID: activeId,
+                Profile: 'HIPAA_SafeHarbor',
+                EnableStage2: 'Off',
+            })
+        ).rejects.toThrow(/EnableStage2 cannot be 'Off'/);
+    });
+
     it('resolves BasePIIDetectorProvider via ClassFactory and enforces @RequiresSubclass()', async () => {
         expect(ClassRequiresSubclass(BasePIIDetectorProvider)).toBe(true);
         const model = await MJPIIProtectionEngine.Instance.CreateDetectorModel('TestEnterpriseDetector');

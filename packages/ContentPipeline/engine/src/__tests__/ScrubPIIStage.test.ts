@@ -404,8 +404,8 @@ describe('ScrubPIIStage', () => {
         const resolved = BasePipelineStage.Resolve(SCRUB_PII_STAGE);
         expect(resolved).toBeInstanceOf(ScrubPIIStage);
         expect(resolved!.IsolatesRetryState).toBe(false);
-        expect(resolved!.Declaration.Reads).toEqual(['Text', 'Title']);
-        expect(resolved!.Declaration.Writes).toEqual(['Text', 'Title']);
+        expect(resolved!.Declaration.Reads).toEqual(['Text', 'Title', 'Decorator']);
+        expect(resolved!.Declaration.Writes).toEqual(['Text', 'Title', 'Decorator']);
         expect(resolved!.Declaration.WritesExtensions).toContain('ScrubPII.vaultId');
     });
 
@@ -2322,7 +2322,595 @@ describe('ScrubPIIStage', () => {
         expect(outQuar.Status).toBe('Skipped');
         expect(recQuar.GetExtension('Pipeline', 'description')).toBeNull();
         expect(recQuar.GetExtension<string[]>('Pipeline', 'clearColumns')).toEqual(
-            expect.arrayContaining(['Text', 'Name', 'Description', 'Checksum'])
+            expect.arrayContaining(['Text', 'Name', 'Decorator', 'Description', 'Checksum'])
         );
+    });
+
+    it('scans, scrubs, pseudonymizes, tags, quarantines, and refreshes chunks/vectors when PII appears only in Decorator (Cycle 3 F-1)', async () => {
+        const rawDecorator = 'Directory entry | jane.doe@acme-corp.com | SSN 536-22-8145';
+        const expectedRedactedDecorator = 'Directory entry | [REDACTED_EMAIL_ADDRESS] | SSN [REDACTED_US_SSN]';
+        const stage = new ScrubPIIStage();
+        stage.AttributeLoader = async () => null;
+        stage.AttributePersister = async () => undefined;
+
+        expect(stage.Declaration.Reads).toContain('Decorator');
+        expect(stage.Declaration.Writes).toContain('Decorator');
+        expect(stage.Declaration.ReadsExtensions).toContain('Pipeline.customColumns');
+
+        // 1. Redact via Prepare() + Run() preserves confidence & SetBy and refreshes chunks/vectors through WorkingRecordCommitter
+        const cleanBody = 'Clean employee directory biography with zero sensitive fields.';
+        const cleanHash = createHash('sha256').update(cleanBody, 'utf8').digest('hex');
+        const storedRedact: Record<string, unknown> = {
+            ID: 'item-dec-redact',
+            ContentSourceID: 'src-dec',
+            URL: 'https://x.test/dir/1',
+            Name: 'Directory',
+            Text: cleanBody,
+            Decorator: rawDecorator,
+            Checksum: cleanHash,
+            ExtractionStatus: 'Pending',
+            TaggingStatus: 'Complete',
+            SegmentationStatus: 'Complete',
+            EmbeddingStatus: 'Complete',
+            FieldConfidence: JSON.stringify({ Decorator: { Score: 4, SetBy: 'Extract.Manifest' } }),
+        };
+        const recRedact = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/dir/1', 'item-dec-redact'));
+        recRedact.SetExtension('Pipeline', 'contentSourceID', 'src-dec');
+        recRedact.Restore('Text', cleanBody, 6, 'Extract.Manifest');
+        recRedact.Restore('Title', 'Directory', 5, 'Extract.Manifest');
+        recRedact.Propose('Decorator', rawDecorator, 4, 'Extract.Manifest');
+        recRedact.SetExtension('Pipeline', 'checksum', cleanHash);
+
+        const redactCtx = makeContext({ PIIAction: 'Redact' });
+        await stage.Prepare([recRedact], redactCtx);
+        const outRedact = await stage.Run(recRedact, redactCtx);
+        expect(outRedact.Status).toBe('Complete');
+        expect(recRedact.Get('Decorator')).toBe(expectedRedactedDecorator);
+        expect(recRedact.GetField('Decorator')?.Confidence).toBe(4);
+        expect(recRedact.GetField('Decorator')?.SetBy).toBe('Extract.Manifest');
+        expect(recRedact.GetExtension(SCRUB_PII_STAGE, 'findingsCount')).toBe(2);
+        expect(recRedact.GetExtension<string[]>(SCRUB_PII_STAGE, 'entityTypes')).toEqual(
+            expect.arrayContaining(['EMAIL_ADDRESS', 'US_SSN'])
+        );
+
+        const committerFields = [...ITEM_FIELDS, 'Decorator', 'ContentSourceID'];
+        const makeRowProxy = (backing: Record<string, unknown>) =>
+            new Proxy(
+                {
+                    Fields: committerFields.map((Name) => ({ Name })),
+                    InnerLoad: async () => true,
+                    Save: async () => true,
+                    NewRecord: () => undefined,
+                },
+                {
+                    get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : backing[prop]),
+                    set: (_t, prop: string, val: unknown) => {
+                        backing[prop] = val;
+                        return true;
+                    },
+                }
+            );
+        const redactProvider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async () => makeRowProxy(storedRedact),
+            RunView: async () => ({ Success: true, Results: [] }),
+        } as unknown as IMetadataProvider;
+        await new WorkingRecordCommitter(redactProvider, TEST_USER).Commit(
+            recRedact,
+            'ExtractionStatus',
+            'Complete',
+            true
+        );
+        expect(storedRedact['Decorator']).toBe(expectedRedactedDecorator);
+        expect(storedRedact['SegmentationStatus']).toBe('Pending');
+        expect(storedRedact['EmbeddingStatus']).toBe('Pending');
+        expect(storedRedact['TaggingStatus']).toBe('Complete');
+
+        // 2. Pseudonymize preserves confidence/SetBy and reserves existing [[PII:...]] tokens without collision
+        const recPseudo = makeRecord('r-dec-pseudo', 'Clean Title', 'Clean body');
+        recPseudo.Propose(
+            'Decorator',
+            'Prior [[PII:EMAIL_ADDRESS_1]] | jane.doe@acme-corp.com | SSN 536-22-8145',
+            4,
+            'Extract.Xml'
+        );
+        const outPseudo = await stage.Run(recPseudo, makeContext({ PIIAction: 'Pseudonymize' }, true));
+        expect(outPseudo.Status).toBe('Complete');
+        expect(recPseudo.Get('Decorator')).toBe(
+            'Prior [[PII:EMAIL_ADDRESS_1]] | [[PII:EMAIL_ADDRESS_2]] | SSN [[PII:US_SSN_1]]'
+        );
+        expect(recPseudo.GetField('Decorator')?.Confidence).toBe(4);
+        expect(recPseudo.GetField('Decorator')?.SetBy).toBe('Extract.Xml');
+        expect(recPseudo.GetExtension(SCRUB_PII_STAGE, 'vaultId')).toBeTruthy();
+
+        // 3. TagOnly counts findings in Decorator without mutating it
+        const recTag = makeRecord('r-dec-tag', 'Clean Title', 'Clean body');
+        recTag.Propose('Decorator', rawDecorator, 4, 'Extract.Manifest');
+        const outTag = await stage.Run(recTag, makeContext({ PIIAction: 'TagOnly' }));
+        expect(outTag.Status).toBe('Complete');
+        expect(recTag.Get('Decorator')).toBe(rawDecorator);
+        expect(recTag.GetExtension(SCRUB_PII_STAGE, 'findingsCount')).toBe(2);
+
+        // 4. Quarantine with PII ONLY in Decorator skips item, clears stored Decorator to null, and marks live chunks Pending delete
+        const storedQuar: Record<string, unknown> = {
+            ID: 'item-dec-quar',
+            ContentSourceID: 'src-dec',
+            URL: 'https://x.test/dir/2',
+            Name: 'Directory',
+            Text: cleanBody,
+            Decorator: rawDecorator,
+            Description: 'Prior description',
+            Checksum: cleanHash,
+            ExtractionStatus: 'Pending',
+            TaggingStatus: 'Complete',
+            SegmentationStatus: 'Complete',
+            EmbeddingStatus: 'Complete',
+        };
+        const liveChunk: Record<string, unknown> = {
+            ID: 'chk-dec-1',
+            ContentItemID: 'item-dec-quar',
+            DeleteStatus: null,
+        };
+        const quarProvider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Content Item Chunks') {
+                    return new Proxy(
+                        {
+                            Fields: ['ID', 'ContentItemID', 'DeleteStatus'].map((Name) => ({ Name })),
+                            InnerLoad: async () => true,
+                            Save: async () => true,
+                            NewRecord: () => undefined,
+                        },
+                        {
+                            get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : liveChunk[prop]),
+                            set: (_t, prop: string, val: unknown) => {
+                                liveChunk[prop] = val;
+                                return true;
+                            },
+                        }
+                    );
+                }
+                return makeRowProxy(storedQuar);
+            },
+            RunView: async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Content Item Chunks') {
+                    return { Success: true, Results: [{ ID: 'chk-dec-1' }] };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as IMetadataProvider;
+        const recQuar = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/dir/2', 'item-dec-quar'));
+        recQuar.SetExtension('Pipeline', 'contentSourceID', 'src-dec');
+        recQuar.Restore('Text', cleanBody, 6, 'Extract.Manifest');
+        recQuar.Restore('Title', 'Directory', 5, 'Extract.Manifest');
+        recQuar.Propose('Decorator', rawDecorator, 4, 'Extract.Manifest');
+        const outQuar = await stage.Run(recQuar, {
+            ...makeContext({ PIIAction: 'Quarantine' }),
+            Provider: quarProvider,
+        });
+        expect(outQuar.Status).toBe('Skipped');
+        expect(recQuar.GetExtension<string[]>('Pipeline', 'clearColumns')).toContain('Decorator');
+        expect(liveChunk['DeleteStatus']).toBe('Pending');
+        await new WorkingRecordCommitter(quarProvider, TEST_USER).Commit(
+            recQuar,
+            'ExtractionStatus',
+            'Skipped',
+            false
+        );
+        expect(storedQuar['Decorator']).toBeNull();
+        expect(storedQuar['Text']).toBeNull();
+        expect(storedQuar['Name']).toBeNull();
+        expect(storedQuar['SegmentationStatus']).toBe('Skipped');
+        expect(storedQuar['EmbeddingStatus']).toBe('Skipped');
+
+        // 5. Inline-text child path via PipelineProcessor + WorkingRecordCommitter.CommitChild (new, existing refresh, and quarantine)
+        @RegisterClass(BasePipelineStage, 'ScrubTestDiscoverDecoratorChildF1')
+        class ScrubTestDiscoverDecoratorChildF1 extends BasePipelineStage {
+            public readonly Name = 'ScrubTestDiscoverDecoratorChildF1';
+            public readonly Entity = 'Content Source' as const;
+            public readonly StatusField = null;
+
+            public async Run(sourceRecord: WorkingRecord): Promise<StageOutcome> {
+                const newChild = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/inline-new'));
+                newChild.SetExtension('Pipeline', 'contentSourceID', sourceRecord.Identity.RecordID);
+                newChild.Propose('Text', cleanBody, 4, 'Discover.Inline');
+                newChild.Propose('Title', 'New Inline', 4, 'Discover.Inline');
+                newChild.Propose('Decorator', rawDecorator, 4, 'Discover.Inline');
+                newChild.SetExtension('Pipeline', 'checksum', cleanHash);
+                sourceRecord.AddChild(newChild);
+
+                const existingChild = new WorkingRecord(
+                    new WorkingRecordIdentity('Content Item', 'https://x.test/inline-existing')
+                );
+                existingChild.SetExtension('Pipeline', 'contentSourceID', sourceRecord.Identity.RecordID);
+                existingChild.Propose('Text', cleanBody, 4, 'Discover.Inline');
+                existingChild.Propose('Title', 'Existing Inline', 4, 'Discover.Inline');
+                existingChild.Propose('Decorator', rawDecorator, 4, 'Discover.Inline');
+                existingChild.SetExtension('Pipeline', 'checksum', cleanHash);
+                sourceRecord.AddChild(existingChild);
+
+                return Outcome.Complete();
+            }
+        }
+        void ScrubTestDiscoverDecoratorChildF1;
+
+        const savedChildren = new Map<string, Record<string, unknown>>([
+            [
+                'existing-inline-id',
+                {
+                    ID: 'existing-inline-id',
+                    ContentSourceID: 'src-dec-inline',
+                    URL: 'https://x.test/inline-existing',
+                    Name: 'Existing Inline',
+                    Text: cleanBody,
+                    Decorator: rawDecorator,
+                    Checksum: cleanHash,
+                    ExtractionStatus: 'Complete',
+                    TaggingStatus: 'Complete',
+                    SegmentationStatus: 'Complete',
+                    EmbeddingStatus: 'Complete',
+                    DeleteStatus: null,
+                    FieldConfidence: JSON.stringify({
+                        Text: { Score: 4, SetBy: 'Discover.Inline' },
+                        Title: { Score: 4, SetBy: 'Discover.Inline' },
+                        Decorator: { Score: 4, SetBy: 'Discover.Inline' },
+                    }),
+                },
+            ],
+        ]);
+        const inlineSourceRow: Record<string, unknown> = {
+            ID: 'src-dec-inline',
+            Name: 'Inline Source',
+            URL: 'https://x.test/source',
+            ContentTypeID: 'ct-dec',
+            RedactionModeID: 'FA7F2EAE-0713-40DD-9EA8-AEC33A80A6B5',
+        };
+        let nextCreatedId = 1;
+        const inlineProvider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Content Sources') {
+                    return new Proxy(
+                        {
+                            Fields: ['ID', 'Name', 'URL', 'ContentTypeID', 'RedactionModeID'].map((Name) => ({ Name })),
+                            InnerLoad: async () => true,
+                            Save: async () => true,
+                            NewRecord: () => undefined,
+                        },
+                        {
+                            get: (t, prop: string) =>
+                                prop in t ? (t as Record<string, unknown>)[prop] : inlineSourceRow[prop],
+                            set: (_t, prop: string, val: unknown) => {
+                                inlineSourceRow[prop] = val;
+                                return true;
+                            },
+                        }
+                    );
+                }
+                if (entityName === 'MJ: Content Items') {
+                    let current: Record<string, unknown> = {};
+                    return new Proxy(
+                        {
+                            Fields: [...ITEM_FIELDS, 'Decorator', 'ContentSourceID', 'ContentTypeID', 'ContentSourceTypeID', 'ContentFileTypeID'].map((Name) => ({ Name })),
+                            InnerLoad: async (ck: CompositeKey) => {
+                                const id = String(ck.KeyValuePairs[0]?.Value ?? '');
+                                const found = savedChildren.get(id);
+                                if (!found) return false;
+                                current = found;
+                                return true;
+                            },
+                            NewRecord: () => {
+                                current = { ID: `created-inline-${nextCreatedId++}` };
+                            },
+                            Save: async () => {
+                                savedChildren.set(String(current['ID']), current);
+                                return true;
+                            },
+                        },
+                        {
+                            get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : current[prop]),
+                            set: (_t, prop: string, val: unknown) => {
+                                current[prop] = val;
+                                return true;
+                            },
+                        }
+                    );
+                }
+                if (entityName === 'MJ: Content Item Attributes') {
+                    const attr: Record<string, unknown> = {};
+                    return new Proxy(
+                        {
+                            Fields: ['ID', 'ContentItemID', 'Name', 'Value'].map((Name) => ({ Name })),
+                            NewRecord: () => undefined,
+                            Save: async () => true,
+                            Delete: async () => true,
+                        },
+                        {
+                            get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : attr[prop]),
+                            set: (_t, prop: string, val: unknown) => {
+                                attr[prop] = val;
+                                return true;
+                            },
+                        }
+                    );
+                }
+                return {};
+            },
+            RunView: async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Content Items') {
+                    const urlMatch = params.ExtraFilter?.match(/URL\s*=\s*'([^']+)'/);
+                    const rows = Array.from(savedChildren.values()).filter((r) => {
+                        if (urlMatch && r['URL'] !== urlMatch[1]) return false;
+                        if (params.ExtraFilter?.includes('DeleteStatus IS NULL') && r['DeleteStatus'] != null) return false;
+                        return true;
+                    });
+                    return { Success: true, Results: rows };
+                }
+                if (params.EntityName === 'MJ: Content Sources') {
+                    return { Success: true, Results: [inlineSourceRow] };
+                }
+                if (params.EntityName === 'MJ: Content Types') {
+                    return { Success: true, Results: [{ ID: 'ct-dec', RedactionModeID: null }] };
+                }
+                if (params.EntityName === 'MJ: Record Processes') {
+                    return { Success: true, Results: [] };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as IMetadataProvider;
+
+        const khConfigSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+        const khSourceSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceByID').mockReturnValue({
+            ID: 'src-dec-inline',
+            ContentTypeID: 'ct-dec',
+            ContentSourceTypeID: 'cst-1',
+            ContentFileTypeID: 'cft-1',
+        } as unknown as MJContentSourceEntity);
+
+        try {
+            const inlineProcessor = new PipelineProcessor(
+                { Stages: ['ScrubTestDiscoverDecoratorChildF1'], IsTest: false, Configuration: {} },
+                {
+                    Hydrator: (p, u) => new WorkingRecordHydrator(p, u),
+                    Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                }
+            );
+            const procRes = await inlineProcessor.ProcessRecord(
+                { RecordID: 'src-dec-inline', EntityID: 'content-source-entity' },
+                { Provider: inlineProvider, ContextUser: TEST_USER }
+            );
+            expect(procRes.Status).toBe('Succeeded');
+
+            const createdRow = savedChildren.get('created-inline-1')!;
+            expect(createdRow['Decorator']).toBe(expectedRedactedDecorator);
+            expect(createdRow['EmbeddingStatus']).not.toBe('MetadataOnly');
+
+            const existingRow = savedChildren.get('existing-inline-id')!;
+            expect(existingRow['Decorator']).toBe(expectedRedactedDecorator);
+            expect(existingRow['SegmentationStatus']).toBe('Pending');
+            expect(existingRow['EmbeddingStatus']).toBe('Pending');
+        } finally {
+            khConfigSpy.mockRestore();
+            khSourceSpy.mockRestore();
+        }
+    });
+
+    it('scans Pipeline.customColumns with Description precedence and strips unscrubbed text on Quarantine and Stage-2 FailClosed commits (Cycle 3 F-2)', async () => {
+        const stage = new ScrubPIIStage();
+        stage.AttributeLoader = async () => null;
+        stage.AttributePersister = async () => undefined;
+
+        const extFields = [...ITEM_FIELDS, 'Description', 'Decorator', 'AuthorNotes', 'PageCount', 'CategoryID', 'ExtractorKey'];
+        const makeRowProxy = (backing: Record<string, unknown>) =>
+            new Proxy(
+                {
+                    Fields: extFields.map((Name) => ({ Name })),
+                    InnerLoad: async () => true,
+                    Save: async () => true,
+                    NewRecord: () => undefined,
+                },
+                {
+                    get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : backing[prop]),
+                    set: (_t, prop: string, val: unknown) => {
+                        backing[prop] = val;
+                        return true;
+                    },
+                }
+            );
+
+        // 1. Redact path via Prepare() + Run() + WorkingRecordCommitter.Commit()
+        const categoryId = '550e8400-e29b-41d4-a716-446655440000';
+        const storedRedact: Record<string, unknown> = {
+            ID: 'item-cc-redact',
+            URL: 'https://x.test/cc/1',
+            Name: 'Clean Title',
+            Text: 'Clean body text',
+            Description: 'Prior description',
+            AuthorNotes: 'Prior notes',
+            ExtractionStatus: 'Pending',
+            TaggingStatus: 'Complete',
+            SegmentationStatus: 'Complete',
+            EmbeddingStatus: 'Complete',
+            Checksum: createHash('sha256').update('Clean body text', 'utf8').digest('hex'),
+        };
+        const recRedact = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/cc/1', 'item-cc-redact'));
+        recRedact.SetExtension('Pipeline', 'contentSourceID', 'src-cc');
+        recRedact.Restore('Text', 'Clean body text', 6, 'Extract');
+        recRedact.Restore('Title', 'Clean Title', 5, 'Extract');
+        recRedact.SetExtension('Pipeline', 'checksum', storedRedact['Checksum']);
+        recRedact.SetExtension('Pipeline', 'customColumns', {
+            Description: 'Reach Jane at jane.doe@acme-corp.com, SSN 536-22-8145',
+            AuthorNotes: 'Direct phone 555-867-5309',
+            PageCount: 12,
+            CategoryID: categoryId,
+        });
+
+        const redactCtx = makeContext({ PIIAction: 'Redact' });
+        await stage.Prepare([recRedact], redactCtx);
+        const outRedact = await stage.Run(recRedact, redactCtx);
+        expect(outRedact.Status).toBe('Complete');
+        expect(recRedact.GetExtension(SCRUB_PII_STAGE, 'findingsCount')).toBe(3);
+
+        const redactProv = {
+            EntityByName: () => undefined,
+            GetEntityObject: async () => makeRowProxy(storedRedact),
+            RunView: async () => ({ Success: true, Results: [] }),
+        } as unknown as IMetadataProvider;
+        await new WorkingRecordCommitter(redactProv, TEST_USER).Commit(recRedact, 'ExtractionStatus', 'Complete', true);
+        expect(storedRedact['Description']).toBe('Reach Jane at [REDACTED_EMAIL_ADDRESS], SSN [REDACTED_US_SSN]');
+        expect(storedRedact['AuthorNotes']).toBe('Direct phone [REDACTED_PHONE_NUMBER]');
+        expect(storedRedact['PageCount']).toBe(12);
+        expect(storedRedact['CategoryID']).toBe(categoryId);
+        expect(storedRedact['EmbeddingStatus']).toBe('MetadataOnly');
+
+        // 2. Re-extraction precedence: customColumns.Description MUST override old hydrated Pipeline.description
+        const storedPrec: Record<string, unknown> = {
+            ID: 'item-cc-prec',
+            URL: 'https://x.test/cc/2',
+            Name: 'Clean Title',
+            Text: 'Clean body text',
+            Description: 'Old raw SSN 123-45-6789',
+            ExtractionStatus: 'Pending',
+            TaggingStatus: 'Complete',
+            SegmentationStatus: 'Complete',
+            EmbeddingStatus: 'Complete',
+            Checksum: storedRedact['Checksum'],
+        };
+        const recPrec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/cc/2', 'item-cc-prec'));
+        recPrec.SetExtension('Pipeline', 'contentSourceID', 'src-cc');
+        recPrec.Restore('Text', 'Clean body text', 6, 'Extract');
+        recPrec.Restore('Title', 'Clean Title', 5, 'Extract');
+        recPrec.SetExtension('Pipeline', 'description', 'Old raw SSN 123-45-6789');
+        recPrec.SetExtension('Pipeline', 'customColumns', { Description: 'Fresh clean summary' });
+        recPrec.SetExtension('Pipeline', 'checksum', storedRedact['Checksum']);
+
+        const outPrec = await stage.Run(recPrec, makeContext({ PIIAction: 'Redact' }));
+        expect(outPrec.Status).toBe('Complete');
+        expect(recPrec.GetExtension(SCRUB_PII_STAGE, 'findingsCount')).toBe(0);
+        expect(recPrec.GetExtension<Record<string, unknown>>('Pipeline', 'columns')?.['Description']).toBeUndefined();
+
+        const precProv = {
+            EntityByName: () => undefined,
+            GetEntityObject: async () => makeRowProxy(storedPrec),
+            RunView: async () => ({ Success: true, Results: [] }),
+        } as unknown as IMetadataProvider;
+        await new WorkingRecordCommitter(precProv, TEST_USER).Commit(recPrec, 'ExtractionStatus', 'Complete', true);
+        expect(storedPrec['Description']).toBe('Fresh clean summary');
+
+        // 3. Quarantine with PII ONLY in customColumns removes unscrubbed values and clears prior DB columns to null
+        const storedQuar: Record<string, unknown> = {
+            ID: 'item-cc-quar',
+            URL: 'https://x.test/cc/3',
+            Name: 'Existing Title',
+            Text: 'Existing Body',
+            Decorator: 'Existing Decorator',
+            Description: 'Old stored Description',
+            AuthorNotes: 'Old stored AuthorNotes',
+            Checksum: storedRedact['Checksum'],
+            ExtractionStatus: 'Pending',
+            TaggingStatus: 'Complete',
+            SegmentationStatus: 'Complete',
+            EmbeddingStatus: 'Complete',
+        };
+        const recQuar = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/cc/3', 'item-cc-quar'));
+        recQuar.SetExtension('Pipeline', 'contentSourceID', 'src-cc');
+        recQuar.Restore('Text', 'Clean body', 6, 'Extract');
+        recQuar.Restore('Title', 'Clean title', 5, 'Extract');
+        recQuar.SetExtension('Pipeline', 'customColumns', {
+            Description: 'Reach Jane at jane.doe@acme-corp.com, SSN 536-22-8145',
+            AuthorNotes: 'Extra notes',
+            PageCount: 5,
+        });
+        const outQuar = await stage.Run(recQuar, makeContext({ PIIAction: 'Quarantine' }));
+        expect(outQuar.Status).toBe('Skipped');
+
+        const quarProv = {
+            EntityByName: () => undefined,
+            GetEntityObject: async () => makeRowProxy(storedQuar),
+            RunView: async () => ({ Success: true, Results: [] }),
+        } as unknown as IMetadataProvider;
+        await new WorkingRecordCommitter(quarProv, TEST_USER).Commit(recQuar, 'ExtractionStatus', 'Skipped', false);
+        expect(storedQuar['Description']).toBeNull();
+        expect(storedQuar['AuthorNotes']).toBeNull();
+        expect(storedQuar['Text']).toBeNull();
+        expect(storedQuar['Name']).toBeNull();
+        expect(storedQuar['Decorator']).toBeNull();
+        expect(storedQuar['PageCount']).toBe(5);
+        expect(storedQuar['TaggingStatus']).toBe('Skipped');
+        expect(storedQuar['SegmentationStatus']).toBe('Skipped');
+        expect(storedQuar['EmbeddingStatus']).toBe('Skipped');
+
+        // 4. Stage-2 Fail-Closed (HIPAA_SafeHarbor) through PipelineProcessor + WorkingRecordCommitter MUST NOT commit raw customColumns or columns
+        @RegisterClass(BasePipelineStage, 'ScrubTestExtractCustomColsF2')
+        class ScrubTestExtractCustomColsF2 extends BasePipelineStage {
+            public readonly Name = 'ScrubTestExtractCustomColsF2';
+            public readonly Entity = 'Content Item' as const;
+            public readonly StatusField = 'ExtractionStatus';
+
+            public async Run(record: WorkingRecord): Promise<StageOutcome> {
+                record.Propose('Text', 'Patient Jane Doe SSN 536-22-8145', 6, 'Extract.Manifest');
+                record.Propose('Title', 'Patient Jane Doe Chart', 5, 'Extract.Manifest');
+                record.Propose('Decorator', 'Chart | jane.doe@acme-corp.com', 4, 'Extract.Manifest');
+                record.SetExtension('Pipeline', 'customColumns', {
+                    Description: 'Patient Jane Doe SSN 536-22-8145',
+                    AuthorNotes: 'Call 555-867-5309',
+                    PageCount: 9,
+                });
+                record.SetExtension('Pipeline', 'columns', {
+                    ExtractorKey: 'Manifest',
+                    Description: 'Fallback raw Jane Doe',
+                });
+                return Outcome.Complete();
+            }
+        }
+        void ScrubTestExtractCustomColsF2;
+
+        const storedFailClosed: Record<string, unknown> = {
+            ID: 'item-cc-hipaa-fail',
+            ContentSourceID: 'src-cc',
+            URL: 'https://x.test/cc/4',
+            Name: 'Prior Safe Title',
+            Text: null,
+            Decorator: null,
+            Description: null,
+            AuthorNotes: null,
+            ExtractionStatus: 'Pending',
+            TaggingStatus: 'Pending',
+            SegmentationStatus: 'Pending',
+            EmbeddingStatus: 'Pending',
+        };
+        const failClosedProv = {
+            EntityByName: () => undefined,
+            GetEntityObject: async () => makeRowProxy(storedFailClosed),
+            RunView: async () => ({ Success: true, Results: [] }),
+        } as unknown as IMetadataProvider;
+
+        MJPIIProtectionEngine.Instance.ClearStage2Model();
+        const failClosedProcessor = new PipelineProcessor(
+            {
+                Stages: ['ScrubTestExtractCustomColsF2', SCRUB_PII_STAGE],
+                IsTest: false,
+                Configuration: { PIIAction: 'Redact', PIIProfile: 'HIPAA_SafeHarbor' },
+            },
+            {
+                Hydrator: (p, u) => new WorkingRecordHydrator(p, u),
+                Committer: (p, u) => new WorkingRecordCommitter(p, u),
+            }
+        );
+
+        const failRes = await failClosedProcessor.ProcessRecord(
+            { RecordID: 'item-cc-hipaa-fail', EntityID: 'content-item-entity' },
+            { Provider: failClosedProv, ContextUser: TEST_USER }
+        );
+        expect(failRes.Status).toBe('Failed');
+        expect(storedFailClosed['ExtractionStatus']).toBe('Failed');
+        expect(storedFailClosed['Text']).toBeNull();
+        expect(storedFailClosed['Name']).toBe('Prior Safe Title');
+        expect(storedFailClosed['Decorator']).toBeNull();
+        expect(storedFailClosed['Description']).toBeNull();
+        expect(storedFailClosed['AuthorNotes']).toBeNull();
+        expect(storedFailClosed['ExtractorKey']).toBe('Manifest');
+        expect(storedFailClosed['PageCount']).toBe(9);
     });
 });
