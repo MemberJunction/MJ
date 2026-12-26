@@ -1330,7 +1330,7 @@ export class PipelineProcessor implements IRecordProcessor {
         ScrubPIIStage.ClearPrepared(child);
     }
 
-    /** True when a metadata-only discovered `Content Item` child proposes any text metadata column (`Title`, `Decorator`, `Description`, or string `customColumns`). */
+    /** True when a metadata-only discovered `Content Item` child proposes any scannable metadata column (`Title`, `Decorator`, `Description`, or sensitive `customColumns`). */
     private hasDiscoveredMetadataToScrub(child: WorkingRecord): boolean {
         const title = child.Get('Title');
         if (typeof title === 'string' && title.length > 0) {
@@ -1351,7 +1351,10 @@ export class PipelineProcessor implements IRecordProcessor {
         const customCols = child.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns');
         if (customCols && typeof customCols === 'object' && !Array.isArray(customCols)) {
             for (const val of Object.values(customCols)) {
-                if (typeof val === 'string' && val.length > 0) {
+                if (
+                    (typeof val !== 'string' || val.length > 0) &&
+                    ScrubPIIStage.IsPotentiallySensitiveExtensionValue(val)
+                ) {
                     return true;
                 }
             }

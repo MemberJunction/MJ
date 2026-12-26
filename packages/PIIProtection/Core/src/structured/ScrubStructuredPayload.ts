@@ -33,8 +33,11 @@ export const DEFAULT_MAX_STRUCTURED_DEPTH = 24; // Bounds recursive object trave
  */
 export const DEFAULT_MAX_STRUCTURED_REPEAT_EXPANSIONS = 2_000; // Bounds dense shared-object DAGs and wildcard-globbed cliques without truncating ordinary trees
 
-const MIN_SCANNABLE_NUMERIC_LEAF = 1_000_000; // Minimum 7-digit integer threshold for numeric PII IDs (SSN/CC/NPI/ABA/DL/MRN)
-const MIN_SCANNABLE_BIGINT_LEAF = 1_000_000n; // BigInt equivalent of 7-digit minimum numeric PII ID threshold
+/** Minimum 7-digit integer threshold for numeric PII IDs (SSN/CC/NPI/ABA/DL/MRN). */
+export const MIN_SCANNABLE_NUMERIC_LEAF = 1_000_000; // Minimum 7-digit integer threshold for numeric PII IDs (SSN/CC/NPI/ABA/DL/MRN)
+
+/** BigInt equivalent of the 7-digit minimum numeric PII ID threshold. */
+export const MIN_SCANNABLE_BIGINT_LEAF = 1_000_000n; // BigInt equivalent of 7-digit minimum numeric PII ID threshold
 const MIN_PADDED_NINE_DIGIT_LEN = 7; // Minimum digit width for 7-8 digit numeric SSN/ABA leaves that lost leading zeros
 const NINE_DIGIT_ID_LENGTH = 9; // Canonical digit width for US SSN, ITIN, and ABA routing numbers
 const FORCED_REDACTION_ENTITY_TYPE: PIIEntityType = 'CUSTOM:FORCED_REDACTION';
@@ -1512,16 +1515,86 @@ function storeScrubbedObjectKey(
 }
 
 /**
- * Recursively scrubs PII from an arbitrary JSON/object graph (both leaf values and object
- * property names) in two passes using a single batched `detectBatchFn` invocation and returns
- * an immutable scrubbed clone.
+ * Pass-1 plan produced by {@link PrepareStructuredScrub} so callers (such as `ScrubPIIStage`)
+ * can merge leaf and nested-key texts from multiple records into a single `DetectBatch()` call
+ * before applying transformations via {@link ApplyPreparedStructuredScrub}.
  */
-export async function ScrubStructuredPayload<T>(
+export interface PreparedStructuredScrub<T> {
+    /** Batched leaf strings and nested object keys to pass to `DetectBatch()`. */
+    readonly BatchTexts: readonly string[];
+    /** Per-entry detection options with derived `FieldHint` and `ContextWords`. */
+    readonly BatchOptions: readonly PIIDetectOptions[];
+    /** `true` when Pass 1 encountered `MaxDepth` or node-budget truncation. */
+    readonly HasTruncation: boolean;
+    /** Phantom type marker tying the plan to the original input type `T`. */
+    readonly OriginalData: T;
+}
+
+interface PreparedStructuredScrubInternal {
+    readonly MaxDepth: number;
+    readonly ResolvedBudgets: ResolvedNodeBudgets;
+    readonly RootFieldName: string;
+    readonly BaseOptions: StructuredScrubOptions;
+    readonly CollectCtx: CollectContext;
+}
+
+const PREPARED_SCRUB_INTERNALS = new WeakMap<PreparedStructuredScrub<unknown>, PreparedStructuredScrubInternal>();
+
+/** Builds the Pass-1 batch text/options arrays from collected leaves and object keys. */
+function buildPreparedBatchInputs(
+    collectCtx: CollectContext,
+    options: StructuredScrubOptions
+): { BatchTexts: string[]; BatchOptions: PIIDetectOptions[] } {
+    const leafCount = collectCtx.Leaves.length;
+    const keyScanCount = collectCtx.KeyScans.length;
+    if (leafCount === 0 && keyScanCount === 0) {
+        return { BatchTexts: [], BatchOptions: [] };
+    }
+
+    const baseContextWords = options.ContextWords ?? [];
+    const batchTexts: string[] = new Array(leafCount + keyScanCount);
+    const batchOptions: PIIDetectOptions[] = new Array(leafCount + keyScanCount);
+
+    for (let i = 0; i < leafCount; i++) {
+        const leaf = collectCtx.Leaves[i];
+        batchTexts[i] = leaf.Value;
+        batchOptions[i] = {
+            ...options,
+            FieldHint: leaf.FieldName || undefined,
+            ContextWords:
+                leaf.DerivedContextWords.length > 0
+                    ? [...baseContextWords, ...leaf.DerivedContextWords]
+                    : baseContextWords,
+        };
+    }
+    for (let k = 0; k < keyScanCount; k++) {
+        const keyScan = collectCtx.KeyScans[k];
+        batchTexts[leafCount + k] = keyScan.Key;
+        batchOptions[leafCount + k] = {
+            ...options,
+            FieldHint: keyScan.ParentFieldName || undefined,
+            ContextWords:
+                keyScan.DerivedContextWords.length > 0
+                    ? [...baseContextWords, ...keyScan.DerivedContextWords]
+                    : baseContextWords,
+            ...(keyScan.SuppressStage2 ? { EnableStage2: 'Off' as const } : {}),
+        };
+    }
+
+    return { BatchTexts: batchTexts, BatchOptions: batchOptions };
+}
+
+/**
+ * Pass 1 of structured PII scrubbing: traverses `data` safely (with optional `rootFieldName`
+ * supplying column/field context for root primitives and root arrays), collects scannable
+ * string/numeric/bigint leaves and nested object keys, and returns the exact batch inputs
+ * to feed into `DetectBatch()`.
+ */
+export function PrepareStructuredScrub<T>(
     data: T,
-    detectBatchFn: StructuredDetectBatchFn,
-    registry: PIIRedactionOperatorRegistry,
-    options: StructuredScrubOptions = {}
-): Promise<StructuredScrubResult<T>> {
+    options: StructuredScrubOptions = {},
+    rootFieldName: string = ''
+): PreparedStructuredScrub<T> {
     const maxDepth = options.MaxDepth ?? DEFAULT_MAX_STRUCTURED_DEPTH;
     const resolvedBudgets = resolveNodeBudgets(options.MaxNodes);
     const collectCtx: CollectContext = {
@@ -1537,7 +1610,54 @@ export async function ScrubStructuredPayload<T>(
         ScannedMemo: createNodeMemoStore<ScannedMemoEntry>(),
         TruncatedKeys: new Set<string>(),
     };
-    collectLeaves(data, null, '', '', '', [], '', 0, new WeakSet<object>(), collectCtx);
+    const outcome = collectLeaves(
+        data,
+        null,
+        '',
+        '',
+        '',
+        [],
+        rootFieldName,
+        0,
+        new WeakSet<object>(),
+        collectCtx
+    );
+    const { BatchTexts, BatchOptions } = buildPreparedBatchInputs(collectCtx, options);
+    const prepared: PreparedStructuredScrub<T> = {
+        BatchTexts,
+        BatchOptions,
+        HasTruncation: outcome.HitMaxDepth || outcome.HitMaxNodes,
+        OriginalData: data,
+    };
+    PREPARED_SCRUB_INTERNALS.set(prepared as PreparedStructuredScrub<unknown>, {
+        MaxDepth: maxDepth,
+        ResolvedBudgets: resolvedBudgets,
+        RootFieldName: rootFieldName,
+        BaseOptions: options,
+        CollectCtx: collectCtx,
+    });
+    return prepared;
+}
+
+/**
+ * Pass 2 of structured PII scrubbing: applies operator transformations from `detectResults`
+ * (aligned 1:1 with `prepared.BatchTexts`) and rebuilds an immutable scrubbed clone of `data`.
+ */
+export function ApplyPreparedStructuredScrub<T>(
+    prepared: PreparedStructuredScrub<T>,
+    detectResults: readonly PIIDetectResult[],
+    registry: PIIRedactionOperatorRegistry,
+    overrideOptions?: StructuredScrubOptions
+): StructuredScrubResult<T> {
+    const internal = PREPARED_SCRUB_INTERNALS.get(prepared as PreparedStructuredScrub<unknown>);
+    if (!internal) {
+        throw new Error('ApplyPreparedStructuredScrub received an invalid PreparedStructuredScrub handle.');
+    }
+    const { MaxDepth: maxDepth, ResolvedBudgets: resolvedBudgets, RootFieldName: rootFieldName, CollectCtx: collectCtx } = internal;
+    const options: StructuredScrubOptions = overrideOptions
+        ? { ...internal.BaseOptions, ...overrideOptions }
+        : internal.BaseOptions;
+    const data = prepared.OriginalData;
 
     const vaultState: StructuredVaultState = {
         Vault: options.Vault,
@@ -1558,41 +1678,12 @@ export async function ScrubStructuredPayload<T>(
     const leafCount = collectCtx.Leaves.length;
     const keyScanCount = collectCtx.KeyScans.length;
     if (leafCount > 0 || keyScanCount > 0) {
-        const baseContextWords = options.ContextWords ?? [];
-        const batchTexts: string[] = new Array(leafCount + keyScanCount);
-        const batchOptions: PIIDetectOptions[] = new Array(leafCount + keyScanCount);
-
         for (let i = 0; i < leafCount; i++) {
             const leaf = collectCtx.Leaves[i];
-            batchTexts[i] = leaf.Value;
-            batchOptions[i] = {
-                ...options,
-                FieldHint: leaf.FieldName || undefined,
-                ContextWords:
-                    leaf.DerivedContextWords.length > 0
-                        ? [...baseContextWords, ...leaf.DerivedContextWords]
-                        : baseContextWords,
-            };
-        }
-        for (let k = 0; k < keyScanCount; k++) {
-            const keyScan = collectCtx.KeyScans[k];
-            batchTexts[leafCount + k] = keyScan.Key;
-            batchOptions[leafCount + k] = {
-                ...options,
-                FieldHint: keyScan.ParentFieldName || undefined,
-                ContextWords:
-                    keyScan.DerivedContextWords.length > 0
-                        ? [...baseContextWords, ...keyScan.DerivedContextWords]
-                        : baseContextWords,
-                ...(keyScan.SuppressStage2 ? { EnableStage2: 'Off' as const } : {}),
-            };
-        }
-
-        const results = await detectBatchFn(batchTexts, batchOptions);
-
-        for (let i = 0; i < leafCount; i++) {
-            const leaf = collectCtx.Leaves[i];
-            const res = results[i];
+            const res = detectResults[i];
+            if (!res) {
+                continue;
+            }
             if (res.Stage2Used) {
                 stage2Used = true;
             }
@@ -1610,7 +1701,10 @@ export async function ScrubStructuredPayload<T>(
         }
 
         for (let k = 0; k < keyScanCount; k++) {
-            const res = results[leafCount + k];
+            const res = detectResults[leafCount + k];
+            if (!res) {
+                continue;
+            }
             if (res.Stage2Used) {
                 stage2Used = true;
             }
@@ -1620,8 +1714,8 @@ export async function ScrubStructuredPayload<T>(
         }
 
         for (const objKey of collectCtx.ObjectKeys) {
-            const res = results[leafCount + objKey.ScanIndex];
-            if (res.Spans.length > 0) {
+            const res = detectResults[leafCount + objKey.ScanIndex];
+            if (res && res.Spans.length > 0) {
                 const applied = applySpansToLeaf(objKey.Key, res.Spans, options, registry, vaultState, entityCounts);
                 storeScrubbedObjectKey(objKey.Owner, objKey.Key, applied.Scrubbed, scrubbedKeysByOwner);
                 redactionCount += applied.Count;
@@ -1649,7 +1743,19 @@ export async function ScrubStructuredPayload<T>(
         EntityCounts: entityCounts,
         RedactionCount: redactionCount,
     };
-    const rebuilt = rebuildClonedValue(data, null, '', '', '', [], '', '', 0, new WeakSet<object>(), rebuildCtx);
+    const rebuilt = rebuildClonedValue(
+        data,
+        null,
+        '',
+        '',
+        '',
+        [],
+        '',
+        rootFieldName,
+        0,
+        new WeakSet<object>(),
+        rebuildCtx
+    );
 
     return {
         ScrubbedData: rebuilt.Value as T,
@@ -1662,4 +1768,23 @@ export async function ScrubStructuredPayload<T>(
         Truncated: rebuildCtx.Truncated,
         TruncatedPaths: Array.from(rebuildCtx.TruncatedPaths),
     };
+}
+
+/**
+ * Recursively scrubs PII from an arbitrary JSON/object graph (both leaf values and object
+ * property names) in two passes using a single batched `detectBatchFn` invocation and returns
+ * an immutable scrubbed clone.
+ */
+export async function ScrubStructuredPayload<T>(
+    data: T,
+    detectBatchFn: StructuredDetectBatchFn,
+    registry: PIIRedactionOperatorRegistry,
+    options: StructuredScrubOptions = {}
+): Promise<StructuredScrubResult<T>> {
+    const prepared = PrepareStructuredScrub(data, options);
+    const results =
+        prepared.BatchTexts.length > 0
+            ? await detectBatchFn(prepared.BatchTexts, prepared.BatchOptions)
+            : [];
+    return ApplyPreparedStructuredScrub(prepared, results, registry, options);
 }

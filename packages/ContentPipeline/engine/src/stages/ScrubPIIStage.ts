@@ -34,7 +34,15 @@
  */
 
 import { createHash } from 'node:crypto';
-import { type IMetadataProvider, LogError, RunView, type UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import {
+    type EntityFieldInfo,
+    EntityFieldTSType,
+    type IMetadataProvider,
+    LogError,
+    RunView,
+    type UserInfo,
+    WellKnownUserSource,
+} from '@memberjunction/core';
 import type {
     MJContentItemAttributeEntity,
     MJContentSourceEntity,
@@ -55,19 +63,26 @@ import {
     type WorkingRecordField,
 } from '@memberjunction/content-pipeline-base';
 import {
+    ApplyPreparedStructuredScrub,
     GetProfileDefinition,
     type IPIIRedactionOperator,
     IsExactUUID,
+    IsValidPIIPolicyProfile,
     MAX_PLACEHOLDER_BODY_LENGTH,
+    MIN_SCANNABLE_NUMERIC_LEAF,
+    PII_PROFILE_DEFINITIONS,
     type PIIDetectOptions,
     type PIIDetectResult,
     type PIIEntityType,
     type PIIPolicyProfile,
     type PIIProtectionEngine,
+    PIIRedactionOperatorRegistry,
     PIIStage2FailedClosedError,
     type PIIStage2Mode,
     PIIVault,
     PolicyRequiresStage2Detection,
+    type PreparedStructuredScrub,
+    PrepareStructuredScrub,
     ValidateStage2ModeForPolicy,
 } from '@memberjunction/pii-protection';
 import {
@@ -86,6 +101,7 @@ import {
 import { IsNonTextModality, MediaBlockTypeForMime } from '../ContentMediaLoader.js';
 import { ContentPipelineDeleteMarker } from '../ContentPipelineDeleteMarker.js';
 import { WhereEqual } from '../Filters.js';
+import { BASE_ITEM_ENTITY } from '../ItemEntityResolver.js';
 
 /** Stage registration key for the PII scrubbing stage. */
 export const SCRUB_PII_STAGE = 'ScrubPII';
@@ -248,27 +264,40 @@ interface EffectiveScrubPolicy {
     AllowUnscannedMedia: boolean;
 }
 
-/** Snapshot of all scannable text sources extracted from a `WorkingRecord`. */
+/** One scannable `Pipeline.customColumns` entry prepared via L0 structured leaf/nested-key traversal. */
+interface CustomColumnSnapshotEntry {
+    Key: string;
+    OriginalValue: unknown;
+    IsNumericScalar: boolean;
+    Plan: PreparedStructuredScrub<unknown>;
+}
+
+/** Snapshot of all scannable text and structured custom-column sources extracted from a `WorkingRecord`. */
 interface RecordTextSnapshot {
     Text: string | null;
     Title: string | null;
     Decorator: string | null;
-    /** Non-UUID string values from `Pipeline.customColumns`. */
-    CustomColumnEntries: Array<{ Key: string; Value: string }>;
+    /** Scannable string, numeric/bigint, and nested object/array entries from `Pipeline.customColumns`. */
+    CustomColumnEntries: CustomColumnSnapshotEntry[];
     /** True when `Pipeline.customColumns` explicitly supplies `Description` (taking precedence over hydrated `Pipeline.description`). */
     HasCustomDescription: boolean;
     /** Standalone `Description` from `Pipeline.columns.Description` / `Pipeline.description` (null when `HasCustomDescription` is true). */
     Description: string | null;
 }
 
-/** Pre-batched detection results stashed by `Prepare()` for `Run()`. */
-interface PreparedRecordFindings {
-    HasResults: boolean;
+/** Detection results across all scannable fields of one `WorkingRecord`. */
+interface RecordDetectionResults {
     TextResult?: PIIDetectResult;
     TitleResult?: PIIDetectResult;
     DecoratorResult?: PIIDetectResult;
     DescriptionResult?: PIIDetectResult;
-    CustomColumnResults?: ReadonlyMap<string, PIIDetectResult>;
+    CustomColumnResults?: ReadonlyMap<string, readonly PIIDetectResult[]>;
+    CustomColumnPlans?: ReadonlyMap<string, PreparedStructuredScrub<unknown>>;
+}
+
+/** Pre-batched detection results stashed by `Prepare()` for `Run()`. */
+interface PreparedRecordFindings extends RecordDetectionResults {
+    HasResults: boolean;
     Policy: EffectiveScrubPolicy;
 }
 
@@ -353,9 +382,11 @@ export class ScrubPIIStage extends BasePipelineStage {
             return true;
         }
         if (prepared.CustomColumnResults) {
-            for (const res of prepared.CustomColumnResults.values()) {
-                if (res.Stage2Degraded) {
-                    return true;
+            for (const resList of prepared.CustomColumnResults.values()) {
+                for (const res of resList) {
+                    if (res.Stage2Degraded) {
+                        return true;
+                    }
                 }
             }
         }
@@ -384,7 +415,12 @@ export class ScrubPIIStage extends BasePipelineStage {
             TitleIndex?: number;
             DecoratorIndex?: number;
             DescriptionIndex?: number;
-            CustomColumnIndices: Array<{ Key: string; Index: number }>;
+            CustomColumnSlices: Array<{
+                Key: string;
+                Plan: PreparedStructuredScrub<unknown>;
+                StartIndex: number;
+                Count: number;
+            }>;
         }
 
         const pendingByEngine = new Map<PIIProtectionEngine, PendingBatchEntry[]>();
@@ -412,7 +448,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 continue;
             }
 
-            const fields = this.collectRecordTextFields(record);
+            const fields = this.collectRecordTextFields(record, policy.DetectOptions);
             if (this.mustBlockUnscannedMedia(policy, this.isUnscannedTextlessMedia(record, fields))) {
                 // Defer blocked textless media items to Run() so fail-closed metadata checks never abort sibling batches.
                 continue;
@@ -433,7 +469,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             const entry: PendingBatchEntry = {
                 Record: record,
                 Policy: policy,
-                CustomColumnIndices: [],
+                CustomColumnSlices: [],
             };
             if (fields.Text && fields.Text.length > 0) {
                 entry.TextIndex = texts.length;
@@ -456,9 +492,17 @@ export class ScrubPIIStage extends BasePipelineStage {
                 opts.push(policy.DetectOptions);
             }
             for (const customEntry of fields.CustomColumnEntries) {
-                entry.CustomColumnIndices.push({ Key: customEntry.Key, Index: texts.length });
-                texts.push(customEntry.Value);
-                opts.push(policy.DetectOptions);
+                const startIndex = texts.length;
+                for (let idx = 0; idx < customEntry.Plan.BatchTexts.length; idx++) {
+                    texts.push(customEntry.Plan.BatchTexts[idx]);
+                    opts.push(customEntry.Plan.BatchOptions[idx]);
+                }
+                entry.CustomColumnSlices.push({
+                    Key: customEntry.Key,
+                    Plan: customEntry.Plan,
+                    StartIndex: startIndex,
+                    Count: customEntry.Plan.BatchTexts.length,
+                });
             }
             entries.push(entry);
         }
@@ -493,12 +537,11 @@ export class ScrubPIIStage extends BasePipelineStage {
             }
 
             for (const entry of entries) {
-                const customResults = new Map<string, PIIDetectResult>();
-                for (const item of entry.CustomColumnIndices) {
-                    const res = batchResults[item.Index];
-                    if (res) {
-                        customResults.set(item.Key, res);
-                    }
+                const customResults = new Map<string, readonly PIIDetectResult[]>();
+                const customPlans = new Map<string, PreparedStructuredScrub<unknown>>();
+                for (const slice of entry.CustomColumnSlices) {
+                    customResults.set(slice.Key, batchResults.slice(slice.StartIndex, slice.StartIndex + slice.Count));
+                    customPlans.set(slice.Key, slice.Plan);
                 }
                 const prepared: PreparedRecordFindings = {
                     HasResults: true,
@@ -509,6 +552,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                     DescriptionResult:
                         entry.DescriptionIndex !== undefined ? batchResults[entry.DescriptionIndex] : undefined,
                     CustomColumnResults: customResults.size > 0 ? customResults : undefined,
+                    CustomColumnPlans: customPlans.size > 0 ? customPlans : undefined,
                 };
                 entry.Record.SetExtension(SCRUB_PII_STAGE, PREPARED_EXTENSION_KEY, prepared);
             }
@@ -607,7 +651,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             ? await this.loadExistingMetadataAttributes(existingItemID, context)
             : null;
 
-        const fields = this.collectRecordTextFields(record);
+        const fields = this.collectRecordTextFields(record, policy.DetectOptions);
         const metadataFields: RecordTextSnapshot = { ...fields, Text: null };
 
         // Discovered child already quarantined in DB: never write raw PII metadata back during Sync/Discover.
@@ -617,23 +661,21 @@ export class ScrubPIIStage extends BasePipelineStage {
         if (mode === 'discoveredChild' && existingMetadata?.Quarantined === true) {
             if (policy.Action === 'Quarantine') {
                 const detection = await this.getDetectionResults(metadataFields, policy, prepared, context);
-                const allDetectResults: Array<PIIDetectResult | undefined> = [
-                    detection.TitleResult,
-                    detection.DecoratorResult,
-                    detection.DescriptionResult,
-                    ...(detection.CustomColumnResults ? Array.from(detection.CustomColumnResults.values()) : []),
-                ];
+                const allDetectResults = this.flattenDetectionResults(detection, false);
                 const entityTypesSet = new Set<PIIEntityType>();
                 const totalFindings = this.collectFindingsSummary(allDetectResults, entityTypesSet);
+                const hasTruncatedCustom = this.hasTruncatedCustomColumn(metadataFields, detection);
                 this.checkMetadataStage2Degraded(allDetectResults, policy, record, context);
                 this.preserveExistingQuarantinedChildClears(record);
-                if (totalFindings > 0) {
+                if (totalFindings > 0 || hasTruncatedCustom) {
                     record.MarkComplete();
                     record.SetExtension('Pipeline', 'childSkipped', true);
                     record.SetExtension(
                         'Pipeline',
                         'childSkipReason',
-                        `Content item remains quarantined after detecting ${totalFindings} PII finding(s) in discovered metadata`
+                        totalFindings > 0
+                            ? `Content item remains quarantined after detecting ${totalFindings} PII finding(s) in discovered metadata`
+                            : 'Content item remains quarantined because deeply nested custom columns could not be fully scanned for PII'
                     );
                 }
                 return;
@@ -643,22 +685,18 @@ export class ScrubPIIStage extends BasePipelineStage {
         }
 
         const detection = await this.getDetectionResults(metadataFields, policy, prepared, context);
-        const allDetectResults: Array<PIIDetectResult | undefined> = [
-            detection.TitleResult,
-            detection.DecoratorResult,
-            detection.DescriptionResult,
-            ...(detection.CustomColumnResults ? Array.from(detection.CustomColumnResults.values()) : []),
-        ];
+        const allDetectResults = this.flattenDetectionResults(detection, false);
         const entityTypesSet = new Set<PIIEntityType>();
         const totalFindings = this.collectFindingsSummary(allDetectResults, entityTypesSet);
         const entityTypes = Array.from(entityTypesSet);
         const stage2Degraded = this.checkMetadataStage2Degraded(allDetectResults, policy, record, context);
+        const hasTruncatedCustom = this.hasTruncatedCustomColumn(metadataFields, detection);
 
         const hasPlaceholders = this.hasPlaceholderTokens(
             fields.Title,
             fields.Decorator,
             fields.Description,
-            ...fields.CustomColumnEntries.map((e) => e.Value)
+            ...this.collectCustomColumnStrings(fields)
         );
         const preservedVaultID = hasPlaceholders && existingMetadata?.VaultID ? existingMetadata.VaultID : null;
 
@@ -702,13 +740,14 @@ export class ScrubPIIStage extends BasePipelineStage {
                 existingMetadata,
                 preservedVaultID,
                 hasPlaceholders,
+                hasTruncatedCustom,
                 mode,
                 context
             );
             return;
         }
 
-        if (totalFindings === 0) {
+        if (totalFindings === 0 && !hasTruncatedCustom) {
             if (mode === 'rootRecord') {
                 await this.handleCleanRootMetadata(
                     record,
@@ -780,10 +819,11 @@ export class ScrubPIIStage extends BasePipelineStage {
         existingMetadata: Partial<PersistedScrubPIIMetadata> | null,
         preservedVaultID: string | null,
         hasPlaceholders: boolean,
+        hasTruncatedCustom: boolean,
         mode: 'discoveredChild' | 'rootRecord',
         context: StageContext
     ): Promise<void> {
-        if (totalFindings === 0) {
+        if (totalFindings === 0 && !hasTruncatedCustom) {
             if (mode !== 'rootRecord') {
                 return;
             }
@@ -958,12 +998,7 @@ export class ScrubPIIStage extends BasePipelineStage {
     private async applyMetadataTransformation(
         record: WorkingRecord,
         fields: RecordTextSnapshot,
-        detection: {
-            TitleResult?: PIIDetectResult;
-            DecoratorResult?: PIIDetectResult;
-            DescriptionResult?: PIIDetectResult;
-            CustomColumnResults?: ReadonlyMap<string, PIIDetectResult>;
-        },
+        detection: RecordDetectionResults,
         policy: EffectiveScrubPolicy,
         totalFindings: number,
         entityTypes: PIIEntityType[],
@@ -1033,14 +1068,15 @@ export class ScrubPIIStage extends BasePipelineStage {
             operatorName,
             vault
         );
-        const scrubbedCustomColumns = new Map<string, string>();
-        for (const entry of fields.CustomColumnEntries) {
-            const colResult = detection.CustomColumnResults?.get(entry.Key);
-            const scrubbedVal = this.transformIfDetected(entry.Value, colResult, operator, operatorName, vault);
-            if (scrubbedVal !== null) {
-                scrubbedCustomColumns.set(entry.Key, scrubbedVal);
-            }
-        }
+        const scrubbedCustomColumns = this.scrubCustomColumns(
+            record,
+            fields,
+            detection,
+            operator,
+            isReversible,
+            vault,
+            context
+        );
 
         let vaultId: string | null = null;
         if (vault && vault.Size > 0) {
@@ -1441,17 +1477,11 @@ export class ScrubPIIStage extends BasePipelineStage {
             return this.handleOffAction(record, context);
         }
 
-        const fields = this.collectRecordTextFields(record);
+        const fields = this.collectRecordTextFields(record, policy.DetectOptions);
         const unscannedMedia = this.isUnscannedTextlessMedia(record, fields);
         const blockUnscannedMedia = this.mustBlockUnscannedMedia(policy, unscannedMedia);
 
-        let detection: {
-            TextResult?: PIIDetectResult;
-            TitleResult?: PIIDetectResult;
-            DecoratorResult?: PIIDetectResult;
-            DescriptionResult?: PIIDetectResult;
-            CustomColumnResults?: ReadonlyMap<string, PIIDetectResult>;
-        };
+        let detection: RecordDetectionResults;
         let stage2FailedClosedOnBlockedMedia = false;
         try {
             detection = await this.getDetectionResults(fields, policy, prepared, context);
@@ -1464,17 +1494,12 @@ export class ScrubPIIStage extends BasePipelineStage {
             }
         }
 
-        const allDetectResults: Array<PIIDetectResult | undefined> = [
-            detection.TextResult,
-            detection.TitleResult,
-            detection.DecoratorResult,
-            detection.DescriptionResult,
-            ...(detection.CustomColumnResults ? Array.from(detection.CustomColumnResults.values()) : []),
-        ];
+        const allDetectResults = this.flattenDetectionResults(detection, true);
 
         const entityTypesSet = new Set<PIIEntityType>();
         const totalFindings = this.collectFindingsSummary(allDetectResults, entityTypesSet);
         const entityTypes = Array.from(entityTypesSet);
+        const hasTruncatedCustom = this.hasTruncatedCustomColumn(fields, detection);
         const stage2Degraded =
             stage2FailedClosedOnBlockedMedia || allDetectResults.some((res) => Boolean(res?.Stage2Degraded));
         if (stage2Degraded && !blockUnscannedMedia) {
@@ -1497,7 +1522,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             fields.Title,
             fields.Decorator,
             fields.Description,
-            ...fields.CustomColumnEntries.map((e) => e.Value)
+            ...this.collectCustomColumnStrings(fields)
         );
         // Match an existing Content Item row for unpersisted inline-text children so unchanged Sync/Discover
         // reuses its persisted PIIVault instead of minting a brand-new vault row on every run.
@@ -1583,6 +1608,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         if (policy.Action === 'Quarantine') {
             if (
                 totalFindings === 0 &&
+                !hasTruncatedCustom &&
                 existingMetadata?.Quarantined === true &&
                 !hasAnyScannableText &&
                 !(unscannedMedia && policy.AllowUnscannedMedia)
@@ -1609,7 +1635,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 record.MarkComplete();
                 return Outcome.Skipped('Preserved existing PII quarantine disposition on previously cleared content item');
             }
-            if (totalFindings > 0) {
+            if (totalFindings > 0 || hasTruncatedCustom) {
                 return this.quarantineRecord(
                     record,
                     policy,
@@ -1619,7 +1645,9 @@ export class ScrubPIIStage extends BasePipelineStage {
                     stage2Degraded,
                     unscannedMedia,
                     hasPlaceholders,
-                    `Content item quarantined after detecting ${totalFindings} PII finding(s)`,
+                    totalFindings > 0
+                        ? `Content item quarantined after detecting ${totalFindings} PII finding(s)`
+                        : 'Content item quarantined because deeply nested custom columns could not be fully scanned for PII',
                     context
                 );
             }
@@ -1658,7 +1686,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             );
         }
 
-        if (totalFindings === 0) {
+        if (totalFindings === 0 && !hasTruncatedCustom) {
             if (preservedVaultID && existingMetadata) {
                 // Re-run over already-pseudonymized content: preserve the existing vault handle and earlier
                 // scrubbing metadata instead of wiping ScrubPII:VaultID while [[PII:...]] tokens remain (F-3).
@@ -1822,13 +1850,7 @@ export class ScrubPIIStage extends BasePipelineStage {
     private async applyTransformation(
         record: WorkingRecord,
         fields: RecordTextSnapshot,
-        detection: {
-            TextResult?: PIIDetectResult;
-            TitleResult?: PIIDetectResult;
-            DecoratorResult?: PIIDetectResult;
-            DescriptionResult?: PIIDetectResult;
-            CustomColumnResults?: ReadonlyMap<string, PIIDetectResult>;
-        },
+        detection: RecordDetectionResults,
         policy: EffectiveScrubPolicy,
         totalFindings: number,
         entityTypes: PIIEntityType[],
@@ -1899,16 +1921,15 @@ export class ScrubPIIStage extends BasePipelineStage {
             operatorName,
             vault
         );
-        const scrubbedCustomColumns = new Map<string, string>();
-        if (detection.CustomColumnResults) {
-            for (const entry of fields.CustomColumnEntries) {
-                const res = detection.CustomColumnResults.get(entry.Key);
-                const transformed = this.transformIfDetected(entry.Value, res, operator, operatorName, vault);
-                if (transformed !== null) {
-                    scrubbedCustomColumns.set(entry.Key, transformed);
-                }
-            }
-        }
+        const scrubbedCustomColumns = this.scrubCustomColumns(
+            record,
+            fields,
+            detection,
+            operator,
+            isReversible,
+            vault,
+            context
+        );
 
         let vaultId: string | null = null;
         if (vault && vault.Size > 0) {
@@ -2326,13 +2347,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         policy: EffectiveScrubPolicy,
         prepared: PreparedRecordFindings | undefined,
         context: StageContext
-    ): Promise<{
-        TextResult?: PIIDetectResult;
-        TitleResult?: PIIDetectResult;
-        DecoratorResult?: PIIDetectResult;
-        DescriptionResult?: PIIDetectResult;
-        CustomColumnResults?: ReadonlyMap<string, PIIDetectResult>;
-    }> {
+    ): Promise<RecordDetectionResults> {
         if (prepared?.HasResults) {
             return {
                 TextResult: prepared.TextResult,
@@ -2340,6 +2355,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 DecoratorResult: prepared.DecoratorResult,
                 DescriptionResult: prepared.DescriptionResult,
                 CustomColumnResults: prepared.CustomColumnResults,
+                CustomColumnPlans: prepared.CustomColumnPlans,
             };
         }
         const texts: string[] = [];
@@ -2348,7 +2364,12 @@ export class ScrubPIIStage extends BasePipelineStage {
         let titleIdx = -1;
         let decoratorIdx = -1;
         let descriptionIdx = -1;
-        const customIndices: Array<{ Key: string; Index: number }> = [];
+        const customSlices: Array<{
+            Key: string;
+            Plan: PreparedStructuredScrub<unknown>;
+            StartIndex: number;
+            Count: number;
+        }> = [];
 
         if (fields.Text && fields.Text.length > 0) {
             textIdx = texts.length;
@@ -2371,23 +2392,37 @@ export class ScrubPIIStage extends BasePipelineStage {
             opts.push(policy.DetectOptions);
         }
         for (const customEntry of fields.CustomColumnEntries) {
-            customIndices.push({ Key: customEntry.Key, Index: texts.length });
-            texts.push(customEntry.Value);
-            opts.push(policy.DetectOptions);
+            const startIndex = texts.length;
+            for (let idx = 0; idx < customEntry.Plan.BatchTexts.length; idx++) {
+                texts.push(customEntry.Plan.BatchTexts[idx]);
+                opts.push(customEntry.Plan.BatchOptions[idx]);
+            }
+            customSlices.push({
+                Key: customEntry.Key,
+                Plan: customEntry.Plan,
+                StartIndex: startIndex,
+                Count: customEntry.Plan.BatchTexts.length,
+            });
         }
         if (texts.length === 0) {
-            return {};
+            if (customSlices.length === 0) {
+                return {};
+            }
+            const plansOnly = new Map<string, PreparedStructuredScrub<unknown>>();
+            for (const slice of customSlices) {
+                plansOnly.set(slice.Key, slice.Plan);
+            }
+            return { CustomColumnPlans: plansOnly };
         }
         const batch = await RunWithPIIDecisionContext(
             { ContextUser: context.ContextUser, Provider: context.Provider },
             () => policy.Engine.DetectBatch(texts, opts)
         );
-        const customResults = new Map<string, PIIDetectResult>();
-        for (const item of customIndices) {
-            const res = batch[item.Index];
-            if (res) {
-                customResults.set(item.Key, res);
-            }
+        const customResults = new Map<string, readonly PIIDetectResult[]>();
+        const customPlans = new Map<string, PreparedStructuredScrub<unknown>>();
+        for (const slice of customSlices) {
+            customResults.set(slice.Key, batch.slice(slice.StartIndex, slice.StartIndex + slice.Count));
+            customPlans.set(slice.Key, slice.Plan);
         }
         return {
             TextResult: textIdx >= 0 ? batch[textIdx] : undefined,
@@ -2395,6 +2430,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             DecoratorResult: decoratorIdx >= 0 ? batch[decoratorIdx] : undefined,
             DescriptionResult: descriptionIdx >= 0 ? batch[descriptionIdx] : undefined,
             CustomColumnResults: customResults.size > 0 ? customResults : undefined,
+            CustomColumnPlans: customPlans.size > 0 ? customPlans : undefined,
         };
     }
 
@@ -2415,13 +2451,14 @@ export class ScrubPIIStage extends BasePipelineStage {
             effectiveModeID = cascade.ContentSourceRedactionModeID ?? cascade.ContentTypeRedactionModeID;
         }
 
-        const profile: PIIPolicyProfile =
-            (this.readNonEmptyString(cfg['PIIProfile']) as PIIPolicyProfile | undefined) ?? 'StructuredPII';
+        const profile = this.parseConfiguredPIIProfile(cfg['PIIProfile']);
         // Share ONE detection engine across the stage so cascaded RedactionModeIDs batch into a single
         // DetectBatch call and share Stage-2 circuit-breaker state (F-7).
         const detectEngine = this.EngineOverride ?? MJPIIProtectionEngine.Instance.CoreEngine;
         const entityTypes = this.parseConfiguredEntityTypes(cfg['PIIEntityTypes'], detectEngine);
         const enableStage2 = this.resolveStage2Mode(cfg['PIIEnableStage2'], profile, entityTypes);
+        const scoreThreshold = this.parseConfiguredScoreThreshold(cfg['PIIScoreThreshold']);
+        const allowList = this.parseConfiguredAllowList(cfg['PIIAllowList']);
         const requiresStage2 = this.policyRequiresStage2(profile, entityTypes, enableStage2);
         const isFailClosedProfile = GetProfileDefinition(profile).DefaultStage2FailureMode === 'FailClosed';
         const allowDegradedFallback = cfg['PIIAllowDegradedFallback'] === true;
@@ -2435,9 +2472,9 @@ export class ScrubPIIStage extends BasePipelineStage {
         const detectOptions: PIIDetectOptions = {
             Profile: profile,
             EntityTypes: entityTypes,
-            ScoreThreshold: typeof cfg['PIIScoreThreshold'] === 'number' ? cfg['PIIScoreThreshold'] : undefined,
+            ScoreThreshold: scoreThreshold,
             EnableStage2: enableStage2,
-            AllowList: Array.isArray(cfg['PIIAllowList']) ? (cfg['PIIAllowList'] as string[]) : undefined,
+            AllowList: allowList,
             Signal: context.Signal,
         };
 
@@ -2907,9 +2944,136 @@ export class ScrubPIIStage extends BasePipelineStage {
         if (fields.Title) vault.ReserveTokens(fields.Title);
         if (fields.Decorator) vault.ReserveTokens(fields.Decorator);
         if (fields.Description) vault.ReserveTokens(fields.Description);
-        for (const entry of fields.CustomColumnEntries) {
-            vault.ReserveTokens(entry.Value);
+        for (const text of this.collectCustomColumnStrings(fields)) {
+            vault.ReserveTokens(text);
         }
+    }
+
+    private flattenDetectionResults(
+        detection: RecordDetectionResults,
+        includeText: boolean
+    ): Array<PIIDetectResult | undefined> {
+        const all: Array<PIIDetectResult | undefined> = [
+            ...(includeText ? [detection.TextResult] : []),
+            detection.TitleResult,
+            detection.DecoratorResult,
+            detection.DescriptionResult,
+        ];
+        if (detection.CustomColumnResults) {
+            for (const colResults of detection.CustomColumnResults.values()) {
+                for (const res of colResults) {
+                    all.push(res);
+                }
+            }
+        }
+        return all;
+    }
+
+    private collectCustomColumnStrings(fields: RecordTextSnapshot): string[] {
+        const values: string[] = [];
+        for (const entry of fields.CustomColumnEntries) {
+            for (const text of entry.Plan.BatchTexts) {
+                values.push(text);
+            }
+        }
+        return values;
+    }
+
+    private hasTruncatedCustomColumn(
+        fields: RecordTextSnapshot,
+        detection: RecordDetectionResults
+    ): boolean {
+        return fields.CustomColumnEntries.some(
+            (entry) => (detection.CustomColumnPlans?.get(entry.Key) ?? entry.Plan).HasTruncation
+        );
+    }
+
+    private buildSingleOperatorRegistry(
+        operator: IPIIRedactionOperator,
+        isReversible: boolean
+    ): PIIRedactionOperatorRegistry {
+        const registry = new PIIRedactionOperatorRegistry();
+        if (operator.IsReversible === isReversible) {
+            registry.Register(operator);
+        } else {
+            registry.Register({
+                Name: operator.Name,
+                IsReversible: isReversible,
+                Description: operator.Description,
+                Apply: (ctx) => operator.Apply(ctx),
+            });
+        }
+        return registry;
+    }
+
+    private resolveCustomColumnFieldInfo(
+        record: WorkingRecord,
+        columnName: string,
+        context: StageContext
+    ): EntityFieldInfo | undefined {
+        if (!context.Provider || typeof context.Provider.EntityByName !== 'function') {
+            return undefined;
+        }
+        const itemEntityName = record.GetExtension<string>('Pipeline', 'itemEntity') || BASE_ITEM_ENTITY;
+        const entityInfo = context.Provider.EntityByName(itemEntityName);
+        const lowerName = columnName.toLowerCase();
+        return entityInfo?.Fields?.find((f) => f.Name.toLowerCase() === lowerName);
+    }
+
+    /**
+     * Applies resolved PII redaction/pseudonymization operators across `Pipeline.customColumns`
+     * (strings, numeric/bigint scalars, and nested objects/arrays). When PII is detected inside
+     * a top-level numeric/bigint column whose schema is not a string column, nulls nullable numeric
+     * columns or fails closed with `FatalStageError` on non-nullable numeric columns so raw PII is
+     * never committed.
+     */
+    private scrubCustomColumns(
+        record: WorkingRecord,
+        fields: RecordTextSnapshot,
+        detection: RecordDetectionResults,
+        operator: IPIIRedactionOperator,
+        isReversible: boolean,
+        vault: PIIVault | undefined,
+        context: StageContext
+    ): Map<string, unknown> {
+        const scrubbedCustomColumns = new Map<string, unknown>();
+        if (fields.CustomColumnEntries.length === 0) {
+            return scrubbedCustomColumns;
+        }
+        const opRegistry = this.buildSingleOperatorRegistry(operator, isReversible);
+        for (const entry of fields.CustomColumnEntries) {
+            const colResults = detection.CustomColumnResults?.get(entry.Key) ?? [];
+            const colPlan = detection.CustomColumnPlans?.get(entry.Key) ?? entry.Plan;
+            const colHasFindings = colResults.some((res) => res.Spans.length > 0);
+            if (!colHasFindings && !colPlan.HasTruncation) {
+                continue;
+            }
+            if (entry.IsNumericScalar && colHasFindings) {
+                const fieldInfo = this.resolveCustomColumnFieldInfo(record, entry.Key, context);
+                if (fieldInfo?.TSType === EntityFieldTSType.String) {
+                    const applied = ApplyPreparedStructuredScrub(colPlan, colResults, opRegistry, {
+                        Mode: operator.Name,
+                        Vault: vault,
+                    });
+                    scrubbedCustomColumns.set(entry.Key, applied.ScrubbedData);
+                } else if (fieldInfo?.TSType === EntityFieldTSType.Number && fieldInfo.AllowsNull === false) {
+                    throw new FatalStageError(
+                        `ScrubPIIStage: custom column '${entry.Key}' is a non-nullable numeric column containing detected PII and cannot hold a redacted string or null; refusing to commit raw PII.`
+                    );
+                } else {
+                    // Numeric column (nullable or unknown schema metadata): cannot safely hold a redacted
+                    // string, so clear to null rather than risking a DB error or committing raw PII.
+                    scrubbedCustomColumns.set(entry.Key, null);
+                }
+                continue;
+            }
+            const applied = ApplyPreparedStructuredScrub(colPlan, colResults, opRegistry, {
+                Mode: operator.Name,
+                Vault: vault,
+            });
+            scrubbedCustomColumns.set(entry.Key, applied.ScrubbedData);
+        }
+        return scrubbedCustomColumns;
     }
 
     private transformIfDetected(
@@ -2932,7 +3096,7 @@ export class ScrubPIIStage extends BasePipelineStage {
      */
     private applyScrubbedCustomColumns(
         record: WorkingRecord,
-        scrubbedCustomColumns: ReadonlyMap<string, string>,
+        scrubbedCustomColumns: ReadonlyMap<string, unknown>,
         hasCustomDescription: boolean
     ): void {
         if (scrubbedCustomColumns.size > 0) {
@@ -2942,9 +3106,13 @@ export class ScrubPIIStage extends BasePipelineStage {
                 updatedCustom[key] = scrubbedVal;
             }
             record.SetExtension('Pipeline', 'customColumns', updatedCustom);
-            const scrubbedCustomDesc = scrubbedCustomColumns.get('Description');
-            if (scrubbedCustomDesc !== undefined) {
-                record.SetExtension('Pipeline', 'description', scrubbedCustomDesc);
+            if (scrubbedCustomColumns.has('Description')) {
+                const scrubbedCustomDesc = scrubbedCustomColumns.get('Description');
+                record.SetExtension(
+                    'Pipeline',
+                    'description',
+                    typeof scrubbedCustomDesc === 'string' ? scrubbedCustomDesc : null
+                );
             }
         }
         if (hasCustomDescription) {
@@ -2969,14 +3137,14 @@ export class ScrubPIIStage extends BasePipelineStage {
             ? await this.loadExistingMetadataAttributes(record.Identity.RecordID, context)
             : null;
         const releasedFromQuarantine = existingMetadata?.Quarantined === true;
-        const fields = releasedFromQuarantine ? this.collectRecordTextFields(record) : null;
+        const fields = releasedFromQuarantine ? this.collectRecordTextFields(record, {}) : null;
         const hasPlaceholders = fields
             ? this.hasPlaceholderTokens(
                   fields.Text,
                   fields.Title,
                   fields.Decorator,
                   fields.Description,
-                  ...fields.CustomColumnEntries.map((e) => e.Value)
+                  ...this.collectCustomColumnStrings(fields)
               )
             : false;
         const preservedVaultID = hasPlaceholders && existingMetadata?.VaultID ? existingMetadata.VaultID : null;
@@ -3093,8 +3261,30 @@ export class ScrubPIIStage extends BasePipelineStage {
     }
 
     /**
-     * Removes unscrubbed non-UUID string values from `Pipeline.customColumns`, `Pipeline.columns`
-     * (excluding framework metadata/status columns), and `Pipeline.completionColumns`, and nulls
+     * True when an extension value (`Pipeline.customColumns`, `Pipeline.columns`,
+     * `Pipeline.completionColumns`) could hold unscrubbed PII and must be dropped/cleared on
+     * quarantine, early stop, or failure (and checked when routing discovered metadata children).
+     *
+     * Keeps only provably non-PII scalars (`null`, `undefined`, `boolean`, exact RFC-4122 UUIDs,
+     * and small safe integer metrics below `MIN_SCANNABLE_NUMERIC_LEAF` such as `PageCount`).
+     */
+    public static IsPotentiallySensitiveExtensionValue(value: unknown): boolean {
+        if (value === null || value === undefined || typeof value === 'boolean') {
+            return false;
+        }
+        if (typeof value === 'string') {
+            return !IsExactUUID(value);
+        }
+        if (typeof value === 'number') {
+            return !(Number.isSafeInteger(value) && Math.abs(value) < MIN_SCANNABLE_NUMERIC_LEAF);
+        }
+        return true;
+    }
+
+    /**
+     * Removes unscrubbed potentially sensitive values (non-UUID strings, scannable numeric/bigint IDs,
+     * objects, arrays, and Dates) from `Pipeline.customColumns`, `Pipeline.columns` (excluding
+     * framework metadata/status columns), and `Pipeline.completionColumns`, and nulls
      * `Pipeline.description`. Returns the column names removed so Quarantine can also clear any
      * previously persisted raw values in `Pipeline.clearColumns`, and so `PipelineProcessor` can
      * reuse the exact same sanitization when an earlier stage in a `ScrubPII` chain stops early.
@@ -3106,7 +3296,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         if (customCols && typeof customCols === 'object' && !Array.isArray(customCols)) {
             const keptCustom: Record<string, unknown> = {};
             for (const [key, value] of Object.entries(customCols)) {
-                if (typeof value === 'string' && !IsExactUUID(value)) {
+                if (ScrubPIIStage.IsPotentiallySensitiveExtensionValue(value)) {
                     removedColumns.push(key);
                 } else {
                     keptCustom[key] = value;
@@ -3120,7 +3310,10 @@ export class ScrubPIIStage extends BasePipelineStage {
             if (cols && typeof cols === 'object' && !Array.isArray(cols)) {
                 const keptCols: Record<string, unknown> = {};
                 for (const [key, value] of Object.entries(cols)) {
-                    if (typeof value === 'string' && !SAFE_FRAMEWORK_PIPELINE_COLUMNS.has(key) && !IsExactUUID(value)) {
+                    if (
+                        !SAFE_FRAMEWORK_PIPELINE_COLUMNS.has(key) &&
+                        ScrubPIIStage.IsPotentiallySensitiveExtensionValue(value)
+                    ) {
                         removedColumns.push(key);
                     } else {
                         keptCols[key] = value;
@@ -3362,9 +3555,9 @@ export class ScrubPIIStage extends BasePipelineStage {
         }
     }
 
-    private collectRecordTextFields(record: WorkingRecord): RecordTextSnapshot {
+    private collectRecordTextFields(record: WorkingRecord, detectOptions: PIIDetectOptions): RecordTextSnapshot {
         const customCols = record.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns');
-        const customColumnEntries: Array<{ Key: string; Value: string }> = [];
+        const customColumnEntries: CustomColumnSnapshotEntry[] = [];
         let hasCustomDescription = false;
 
         if (customCols && typeof customCols === 'object' && !Array.isArray(customCols)) {
@@ -3372,8 +3565,26 @@ export class ScrubPIIStage extends BasePipelineStage {
                 Object.prototype.hasOwnProperty.call(customCols, 'Description') &&
                 customCols['Description'] !== undefined;
             for (const [key, value] of Object.entries(customCols)) {
-                if (typeof value === 'string' && value.length > 0 && !IsExactUUID(value)) {
-                    customColumnEntries.push({ Key: key, Value: value });
+                if (value === null || value === undefined || typeof value === 'boolean') {
+                    continue;
+                }
+                const plan = PrepareStructuredScrub(
+                    value,
+                    {
+                        ...detectOptions,
+                        SkipUUIDValues: true,
+                        ScanNumericLeaves: true,
+                        UseFieldNameContextHints: true,
+                    },
+                    key
+                );
+                if (plan.BatchTexts.length > 0 || plan.HasTruncation) {
+                    customColumnEntries.push({
+                        Key: key,
+                        OriginalValue: value,
+                        IsNumericScalar: typeof value === 'number' || typeof value === 'bigint',
+                        Plan: plan,
+                    });
                 }
             }
         }
@@ -3441,6 +3652,49 @@ export class ScrubPIIStage extends BasePipelineStage {
             return null;
         }
         return CANONICAL_PII_ACTIONS[str.toLowerCase()] ?? null;
+    }
+
+    /** Validates configured `PIIProfile`, failing closed with `FatalStageError` listing valid profiles. */
+    private parseConfiguredPIIProfile(rawValue: unknown): PIIPolicyProfile {
+        if (rawValue === undefined || rawValue === null) {
+            return 'StructuredPII';
+        }
+        if (typeof rawValue === 'string') {
+            const trimmed = rawValue.trim();
+            if (IsValidPIIPolicyProfile(trimmed)) {
+                return trimmed;
+            }
+        }
+        const validProfiles = Object.keys(PII_PROFILE_DEFINITIONS).join(', ');
+        throw new FatalStageError(
+            `ScrubPIIStage: invalid PIIProfile '${String(rawValue)}'. Valid profiles: ${validProfiles}.`
+        );
+    }
+
+    /** Validates configured `PIIScoreThreshold`, failing closed on non-numeric, non-finite, or out-of-[0,1] values. */
+    private parseConfiguredScoreThreshold(rawValue: unknown): number | undefined {
+        if (rawValue === undefined || rawValue === null) {
+            return undefined;
+        }
+        if (typeof rawValue !== 'number' || !Number.isFinite(rawValue) || rawValue < 0 || rawValue > 1) {
+            throw new FatalStageError(
+                `ScrubPIIStage: invalid PIIScoreThreshold '${String(rawValue)}'. Expected a finite number in [0, 1] (for example 0.70).`
+            );
+        }
+        return rawValue;
+    }
+
+    /** Validates configured `PIIAllowList`, failing closed when present and not an array of strings. */
+    private parseConfiguredAllowList(rawValue: unknown): string[] | undefined {
+        if (rawValue === undefined || rawValue === null) {
+            return undefined;
+        }
+        if (!Array.isArray(rawValue) || rawValue.some((entry) => typeof entry !== 'string')) {
+            throw new FatalStageError(
+                "ScrubPIIStage: configuration 'PIIAllowList' must be an array of strings."
+            );
+        }
+        return [...rawValue];
     }
 
     /** Validates and case-normalizes configured `PIIEntityTypes`, failing closed on unknown names (F-5). */

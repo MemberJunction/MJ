@@ -1,8 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import {
     AnchorVerbatimSpans,
+    ApplyPreparedStructuredScrub,
     MatchesPathGlob,
+    PIIRedactionOperatorRegistry,
     PIIProtectionEngine,
+    PrepareStructuredScrub,
     SplitIdentifierToContextWords,
     type IPIIDecisionModel,
 } from '../index.js';
@@ -1250,5 +1253,59 @@ describe('ScrubStructuredPayload', () => {
         expect(nerRes.ScrubbedData).toEqual({ contacts: { '[REDACTED_PERSON]': 'VIP' } });
         expect(nerRes.TouchedPaths).toEqual(['contacts.[REDACTED_PERSON]']);
         expect(nerRes.RedactionCount).toBe(1);
+    });
+
+    it('supports two-pass PrepareStructuredScrub + ApplyPreparedStructuredScrub with rootFieldName context for primitives, numeric IDs, arrays, and nested objects', async () => {
+        const engine = new PIIProtectionEngine();
+        const registry = PIIRedactionOperatorRegistry.CreateDefault();
+
+        const planSsnStr = PrepareStructuredScrub('123456789', { ContextWords: ['custom'] }, 'SSN');
+        const planPhone = PrepareStructuredScrub('4155552671', {}, 'MemberPhone');
+        const planTaxId = PrepareStructuredScrub('12-3456789', {}, 'TaxID');
+        const planNumSsn = PrepareStructuredScrub(1234567, {}, 'SSN');
+        const planBigIntSsn = PrepareStructuredScrub(123456789n, {}, 'SSN');
+        const planArrSsn = PrepareStructuredScrub(['123456789', 1234567], {}, 'SSN');
+        const planMeta = PrepareStructuredScrub(
+            { e: 'bob@acme.com', SSN: 123456789, 'jane@acme.com': 'val' },
+            {},
+            'Meta'
+        );
+
+        expect(planSsnStr.BatchOptions[0].FieldHint).toBe('SSN');
+        expect(planSsnStr.BatchOptions[0].ContextWords).toEqual(['custom', 'ssn']);
+        expect(planPhone.BatchOptions[0].FieldHint).toBe('MemberPhone');
+        expect(planPhone.BatchOptions[0].ContextWords).toEqual(['member', 'phone']);
+        expect(planTaxId.BatchOptions[0].FieldHint).toBe('TaxID');
+        expect(planTaxId.BatchOptions[0].ContextWords).toEqual(['tax', 'id']);
+        expect(planNumSsn.BatchTexts).toEqual(['001234567']);
+        expect(planBigIntSsn.BatchTexts).toEqual(['123456789']);
+        expect(planArrSsn.BatchTexts).toEqual(['123456789', '001234567']);
+
+        const plans = [planSsnStr, planPhone, planTaxId, planNumSsn, planBigIntSsn, planArrSsn, planMeta];
+        const allTexts = plans.flatMap((p) => p.BatchTexts);
+        const allOpts = plans.flatMap((p) => p.BatchOptions);
+        const batchResults = await engine.DetectBatch(allTexts, allOpts);
+
+        let offset = 0;
+        const sliceFor = <T>(p: { BatchTexts: readonly string[] } & T) => {
+            const slice = batchResults.slice(offset, offset + p.BatchTexts.length);
+            offset += p.BatchTexts.length;
+            return slice;
+        };
+
+        expect(ApplyPreparedStructuredScrub(planSsnStr, sliceFor(planSsnStr), registry, { Mode: 'redact' }).ScrubbedData).toBe('[REDACTED_US_SSN]');
+        expect(ApplyPreparedStructuredScrub(planPhone, sliceFor(planPhone), registry, { Mode: 'redact' }).ScrubbedData).toBe('[REDACTED_PHONE_NUMBER]');
+        expect(ApplyPreparedStructuredScrub(planTaxId, sliceFor(planTaxId), registry, { Mode: 'redact' }).ScrubbedData).toBe('[REDACTED_US_EIN]');
+        expect(ApplyPreparedStructuredScrub(planNumSsn, sliceFor(planNumSsn), registry, { Mode: 'redact' }).ScrubbedData).toBe('[REDACTED_US_SSN]');
+        expect(ApplyPreparedStructuredScrub(planBigIntSsn, sliceFor(planBigIntSsn), registry, { Mode: 'redact' }).ScrubbedData).toBe('[REDACTED_US_SSN]');
+        expect(ApplyPreparedStructuredScrub(planArrSsn, sliceFor(planArrSsn), registry, { Mode: 'redact' }).ScrubbedData).toEqual([
+            '[REDACTED_US_SSN]',
+            '[REDACTED_US_SSN]',
+        ]);
+        expect(ApplyPreparedStructuredScrub(planMeta, sliceFor(planMeta), registry, { Mode: 'redact' }).ScrubbedData).toEqual({
+            e: '[REDACTED_EMAIL_ADDRESS]',
+            SSN: '[REDACTED_US_SSN]',
+            '[REDACTED_EMAIL_ADDRESS]': 'val',
+        });
     });
 });

@@ -5887,4 +5887,485 @@ describe('ScrubPIIStage', () => {
             expect(env.attributes.get(SCRUB_PII_ACTION_ATTRIBUTE)?.['Value']).toBe('Quarantine');
         }
     });
+
+    it('detects, scrubs, pseudonymizes, and quarantines column-context strings, numeric/bigint IDs, and nested objects/arrays in Pipeline.customColumns across Run(), Prepare(), ScrubDiscoveredMetadataChild(), and ScrubRootMetadata() (Cycle 3 F-1)', async () => {
+        const makeCleanBodyRec = (id: string, customColumns: Record<string, unknown>, persisted = false): WorkingRecord => {
+            const rec = new WorkingRecord(
+                new WorkingRecordIdentity('Content Item', `https://x.test/cc-f1/${id}`, persisted ? id : undefined)
+            );
+            rec.SetExtension('Pipeline', 'contentSourceID', 'src-cc-f1');
+            rec.Restore('Text', 'Completely clean quarterly report body.', 6, 'Extract');
+            rec.Restore('Title', 'Quarterly Report', 5, 'Extract');
+            rec.SetExtension('Pipeline', 'customColumns', customColumns);
+            return rec;
+        };
+
+        const makeDiscoveredMetaChild = (id: string, customColumns: Record<string, unknown>): WorkingRecord => {
+            const child = new WorkingRecord(new WorkingRecordIdentity('Content Item', `https://x.test/cc-f1-child/${id}`));
+            child.SetExtension('Pipeline', 'contentSourceID', 'src-cc-f1');
+            child.SetExtension('Pipeline', 'customColumns', customColumns);
+            return child;
+        };
+
+        // 1. Redact via Prepare() + Run() (single DetectBatch across all 5 F-1 inputs + 7-digit padded numeric SSN + BigInt SSN + nested array/key)
+        {
+            const stage = new ScrubPIIStage();
+            const customEngine = new PIIProtectionEngine();
+            const detectBatchSpy = vi.spyOn(customEngine, 'DetectBatch');
+            stage.EngineOverride = customEngine;
+
+            const origMeta = { e: 'bob@acme.com', SSN: 123456789, 'jane@acme.com': 'note' };
+            const rUndashedSsn = makeCleanBodyRec('red-ssn', { SSN: '123456789' });
+            const rBarePhone = makeCleanBodyRec('red-phone', { MemberPhone: '4155552671' });
+            const rTaxId = makeCleanBodyRec('red-tax', { TaxID: '12-3456789' });
+            const rNumSsn = makeCleanBodyRec('red-num', { SSN: 123456789, PaddedSSN: 1234567, BigSSN: 123456789n, PageCount: 5 });
+            const rNested = makeCleanBodyRec('red-nested', { Meta: origMeta, SSNs: ['123456789', 1234567] });
+
+            const ctx = makeContext({ PIIAction: 'Redact' });
+            const allRecs = [rUndashedSsn, rBarePhone, rTaxId, rNumSsn, rNested];
+            await stage.Prepare(allRecs, ctx);
+            expect(detectBatchSpy).toHaveBeenCalledTimes(1);
+
+            for (const rec of allRecs) {
+                const out = await stage.Run(rec, ctx);
+                expect(out.Status).toBe('Complete');
+                expect(rec.GetExtension<number>(SCRUB_PII_STAGE, 'findingsCount')).toBeGreaterThan(0);
+            }
+            // Prepare() stashed per-column results so Run() made ZERO additional DetectBatch calls
+            expect(detectBatchSpy).toHaveBeenCalledTimes(1);
+
+            expect(rUndashedSsn.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns')).toEqual({
+                SSN: '[REDACTED_US_SSN]',
+            });
+            expect(rBarePhone.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns')).toEqual({
+                MemberPhone: '[REDACTED_PHONE_NUMBER]',
+            });
+            expect(rTaxId.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns')).toEqual({
+                TaxID: '[REDACTED_US_EIN]',
+            });
+            // Numeric/bigint columns without string schema metadata are safely cleared to null; small safe PageCount stays 5
+            expect(rNumSsn.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns')).toEqual({
+                SSN: null,
+                PaddedSSN: null,
+                BigSSN: null,
+                PageCount: 5,
+            });
+            expect(rNumSsn.GetExtension<number>(SCRUB_PII_STAGE, 'findingsCount')).toBe(3);
+            expect(rNested.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns')).toEqual({
+                Meta: {
+                    e: '[REDACTED_EMAIL_ADDRESS]',
+                    SSN: '[REDACTED_US_SSN]',
+                    '[REDACTED_EMAIL_ADDRESS]': 'note',
+                },
+                SSNs: ['[REDACTED_US_SSN]', '[REDACTED_US_SSN]'],
+            });
+            // Original nested object must remain unmutated
+            expect(origMeta.e).toBe('bob@acme.com');
+        }
+
+        // 2. Numeric column schema handling via EntityInfo: string column accepts redacted/pseudonymized string;
+        //    nullable numeric column nulls; non-nullable numeric column fails closed with FatalStageError & strips raw value
+        {
+            const makeEntityProvider = (ssnType: string, allowsNull: boolean): IMetadataProvider =>
+                ({
+                    EntityByName: (name: string) =>
+                        name === 'MJ: Content Items'
+                            ? new EntityInfo({
+                                  Name: 'MJ: Content Items',
+                                  Fields: [
+                                      { Name: 'SSN', Type: ssnType, AllowsNull: allowsNull },
+                                  ],
+                              })
+                            : undefined,
+                }) as unknown as IMetadataProvider;
+
+            const stage = new ScrubPIIStage();
+
+            // 2a. String SQL column receiving JS number -> accepts redacted string
+            const recStrCol = makeCleanBodyRec('schema-str', { SSN: 123456789 });
+            const strCtx: StageContext = {
+                ...makeContext({ PIIAction: 'Redact' }),
+                Provider: makeEntityProvider('nvarchar', true),
+            };
+            const outStr = await stage.Run(recStrCol, strCtx);
+            expect(outStr.Status).toBe('Complete');
+            expect(recStrCol.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns')?.['SSN']).toBe('[REDACTED_US_SSN]');
+
+            // 2b. Nullable numeric SQL column -> cleared to null
+            const recNullNum = makeCleanBodyRec('schema-num-null', { SSN: 123456789 });
+            const nullNumCtx: StageContext = {
+                ...makeContext({ PIIAction: 'Redact' }),
+                Provider: makeEntityProvider('bigint', true),
+            };
+            const outNullNum = await stage.Run(recNullNum, nullNumCtx);
+            expect(outNullNum.Status).toBe('Complete');
+            expect(recNullNum.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns')?.['SSN']).toBeNull();
+
+            // 2c. Non-nullable numeric SQL column -> fails closed with FatalStageError and strips raw value
+            const recNotNullNum = makeCleanBodyRec('schema-num-notnull', { SSN: 123456789, PageCount: 4 });
+            const notNullNumCtx: StageContext = {
+                ...makeContext({ PIIAction: 'Redact' }),
+                Provider: makeEntityProvider('int', false),
+            };
+            await expect(stage.Run(recNotNullNum, notNullNumCtx)).rejects.toBeInstanceOf(FatalStageError);
+            const afterFailCustom = recNotNullNum.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns');
+            expect(afterFailCustom?.['SSN']).toBeUndefined();
+            expect(afterFailCustom?.['PageCount']).toBe(4);
+        }
+
+        // 3. Pseudonymize via Run() with durable encrypted vault -> rehydration round-trip for undashed SSN, bare phone, TaxID, and nested Meta
+        {
+            const stage = new ScrubPIIStage();
+            stage.PipelineVaultOwner = TEST_USER;
+            stage.AttributeLoader = async () => null;
+            stage.AttributePersister = async () => undefined;
+
+            const recPseudo = makeCleanBodyRec(
+                'pseudo-cc',
+                {
+                    SSN: '123456789',
+                    MemberPhone: '4155552671',
+                    TaxID: '12-3456789',
+                    NumericSSN: 123456789,
+                    Meta: { e: 'bob@acme.com', SSN: 123456789 },
+                },
+                true
+            );
+            const out = await stage.Run(recPseudo, makeContext({ PIIAction: 'Pseudonymize' }, false));
+            expect(out.Status).toBe('Complete');
+            expect(recPseudo.GetExtension<number>(SCRUB_PII_STAGE, 'findingsCount')).toBe(6);
+
+            const vaultID = recPseudo.GetExtension<string>(SCRUB_PII_STAGE, 'vaultId');
+            expect(vaultID).toBeTruthy();
+
+            const scrubbed = recPseudo.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns')!;
+            expect(scrubbed['SSN']).toMatch(/^\[\[PII:US_SSN_\d+\]\]$/);
+            expect(scrubbed['MemberPhone']).toMatch(/^\[\[PII:PHONE_NUMBER_\d+\]\]$/);
+            expect(scrubbed['TaxID']).toMatch(/^\[\[PII:US_EIN_\d+\]\]$/);
+            expect(scrubbed['NumericSSN']).toBeNull();
+            const scrubbedMeta = scrubbed['Meta'] as Record<string, string>;
+            expect(scrubbedMeta['e']).toMatch(/^\[\[PII:EMAIL_ADDRESS_\d+\]\]$/);
+            // Nested Meta.SSN shares the same canonical SSN token as top-level SSN
+            expect(scrubbedMeta['SSN']).toBe(scrubbed['SSN']);
+
+            const restored = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+                `${String(scrubbed['SSN'])}|${String(scrubbed['MemberPhone'])}|${String(scrubbed['TaxID'])}|${scrubbedMeta['e']}`,
+                vaultID!,
+                TEST_USER
+            );
+            expect(restored?.Text).toBe('123456789|4155552671|12-3456789|bob@acme.com');
+        }
+
+        // 4. Quarantine via Run() catches ALL 5 inputs + strips non-string values (numbers >= 1M, bigints, nested objects/arrays) while preserving PageCount & UUIDs
+        {
+            const stage = new ScrubPIIStage();
+            const uuid = '550e8400-e29b-41d4-a716-446655440000';
+            const cases: Array<{ Name: string; Columns: Record<string, unknown>; ExpectedClearedKey: string }> = [
+                { Name: 'undashed SSN', Columns: { SSN: '123456789', PageCount: 5, CategoryID: uuid }, ExpectedClearedKey: 'SSN' },
+                { Name: 'bare phone', Columns: { MemberPhone: '4155552671', PageCount: 5 }, ExpectedClearedKey: 'MemberPhone' },
+                { Name: 'TaxID', Columns: { TaxID: '12-3456789', PageCount: 5 }, ExpectedClearedKey: 'TaxID' },
+                { Name: 'numeric SSN', Columns: { SSN: 123456789, PageCount: 5 }, ExpectedClearedKey: 'SSN' },
+                { Name: '7-digit padded numeric SSN', Columns: { SSN: 1234567, PageCount: 5 }, ExpectedClearedKey: 'SSN' },
+                { Name: 'bigint SSN', Columns: { SSN: 123456789n, PageCount: 5 }, ExpectedClearedKey: 'SSN' },
+                { Name: 'nested object email', Columns: { Meta: { e: 'bob@acme.com' }, PageCount: 5 }, ExpectedClearedKey: 'Meta' },
+            ];
+            for (const c of cases) {
+                const rec = makeCleanBodyRec(`quar-${c.Name}`, c.Columns);
+                const out = await stage.Run(rec, makeContext({ PIIAction: 'Quarantine' }));
+                expect(out.Status, c.Name).toBe('Skipped');
+                expect(rec.GetExtension(SCRUB_PII_STAGE, 'quarantined'), c.Name).toBe(true);
+                expect(rec.GetExtension<number>(SCRUB_PII_STAGE, 'findingsCount'), c.Name).toBeGreaterThan(0);
+                const kept = rec.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns') ?? {};
+                expect(kept[c.ExpectedClearedKey], c.Name).toBeUndefined();
+                expect(kept['PageCount'], c.Name).toBe(5);
+                if (c.Columns['CategoryID']) {
+                    expect(kept['CategoryID'], c.Name).toBe(uuid);
+                }
+                const clearCols = rec.GetExtension<string[]>('Pipeline', 'clearColumns') ?? [];
+                expect(clearCols, c.Name).toContain(c.ExpectedClearedKey);
+            }
+        }
+
+        // 5. ScrubDiscoveredMetadataChild() covers Redact, Pseudonymize, and Quarantine for all 5 shapes
+        {
+            const stage = new ScrubPIIStage();
+
+            // 5a. Redact
+            const childRedact = makeDiscoveredMetaChild('child-red', {
+                SSN: '123456789',
+                MemberPhone: '4155552671',
+                TaxID: '12-3456789',
+                NumericSSN: 123456789,
+                Meta: { e: 'bob@acme.com' },
+                PageCount: 3,
+            });
+            await stage.ScrubDiscoveredMetadataChild(childRedact, makeContext({ PIIAction: 'Redact' }));
+            expect(childRedact.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns')).toEqual({
+                SSN: '[REDACTED_US_SSN]',
+                MemberPhone: '[REDACTED_PHONE_NUMBER]',
+                TaxID: '[REDACTED_US_EIN]',
+                NumericSSN: null,
+                Meta: { e: '[REDACTED_EMAIL_ADDRESS]' },
+                PageCount: 3,
+            });
+
+            // 5b. Pseudonymize
+            const childPseudo = makeDiscoveredMetaChild('child-pseudo', {
+                SSN: '123456789',
+                MemberPhone: '4155552671',
+                NumericSSN: 123456789,
+                Meta: { e: 'bob@acme.com' },
+            });
+            await stage.ScrubDiscoveredMetadataChild(childPseudo, makeContext({ PIIAction: 'Pseudonymize' }));
+            const childPseudoCols = childPseudo.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns')!;
+            expect(childPseudoCols['SSN']).toMatch(/^\[\[PII:US_SSN_\d+\]\]$/);
+            expect(childPseudoCols['MemberPhone']).toMatch(/^\[\[PII:PHONE_NUMBER_\d+\]\]$/);
+            expect(childPseudoCols['NumericSSN']).toBeNull();
+            expect((childPseudoCols['Meta'] as Record<string, string>)['e']).toMatch(/^\[\[PII:EMAIL_ADDRESS_\d+\]\]$/);
+
+            // 5c. Quarantine (numeric SSN and nested Meta alone with NO Title)
+            for (const [label, cols, key] of [
+                ['numeric SSN', { SSN: 123456789, PageCount: 2 }, 'SSN'],
+                ['nested Meta', { Meta: { e: 'bob@acme.com' }, PageCount: 2 }, 'Meta'],
+                ['undashed SSN', { SSN: '123456789', PageCount: 2 }, 'SSN'],
+                ['bare phone', { MemberPhone: '4155552671', PageCount: 2 }, 'MemberPhone'],
+            ] as const) {
+                const childQuar = makeDiscoveredMetaChild(`child-q-${label}`, { ...cols });
+                await stage.ScrubDiscoveredMetadataChild(childQuar, makeContext({ PIIAction: 'Quarantine' }));
+                expect(childQuar.GetExtension('Pipeline', 'childSkipped'), label).toBe(true);
+                expect(childQuar.IsComplete, label).toBe(true);
+                const kept = childQuar.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns') ?? {};
+                expect(kept[key], label).toBeUndefined();
+                expect(kept['PageCount'], label).toBe(2);
+                expect(childQuar.GetExtension<string[]>('Pipeline', 'clearColumns'), label).toContain(key);
+            }
+        }
+
+        // 6. PipelineProcessor Discover routing catches metadata-only children with ONLY numeric/nested customColumns (no Title/Description)
+        {
+            @RegisterClass(BasePipelineStage, 'ScrubTestNumericChildDiscoverF1')
+            class ScrubTestNumericChildDiscoverF1Stage extends BasePipelineStage {
+                public readonly Name = 'ScrubTestNumericChildDiscoverF1';
+                public readonly Entity = 'Content Source' as const;
+                public readonly StatusField = null;
+                public async Run(source: WorkingRecord): Promise<StageOutcome> {
+                    const child = new WorkingRecord(
+                        new WorkingRecordIdentity('Content Item', 'https://x.test/cc-f1-discover/1')
+                    );
+                    child.SetExtension('Pipeline', 'customColumns', {
+                        SSN: 123456789,
+                        Meta: { e: 'bob@acme.com' },
+                        PageCount: 7,
+                    });
+                    source.AddChild(child);
+                    return Outcome.Complete();
+                }
+            }
+            void ScrubTestNumericChildDiscoverF1Stage;
+
+            const savedChild: Record<string, unknown> = { ID: 'child-f1-num-1' };
+            const fields = [...ITEM_FIELDS, 'SSN', 'Meta', 'PageCount'];
+            const childProvider = {
+                EntityByName: () => undefined,
+                GetEntityObject: async () =>
+                    new Proxy(
+                        {
+                            Fields: fields.map((Name) => ({ Name })),
+                            InnerLoad: async () => true,
+                            NewRecord: () => undefined,
+                            Save: async () => true,
+                        },
+                        {
+                            get: (t, prop: string) =>
+                                prop in t ? (t as Record<string, unknown>)[prop] : savedChild[prop],
+                            set: (_t, prop: string, val: unknown) => {
+                                savedChild[prop] = val;
+                                return true;
+                            },
+                        }
+                    ),
+                RunView: async () => ({ Success: true, Results: [] }),
+            } as unknown as IMetadataProvider;
+
+            const khConfigSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+            const khSourceSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceByID').mockReturnValue({
+                ID: 'src-cc-f1-disc',
+                ContentTypeID: 'ct-1',
+                ContentFileTypeID: 'cft-1',
+                ContentSourceTypeID: 'cst-1',
+            } as unknown as MJContentSourceEntity);
+            try {
+                const proc = new PipelineProcessor(
+                    {
+                        Stages: ['ScrubTestNumericChildDiscoverF1'],
+                        IsTest: false,
+                        Configuration: { PIIAction: 'Redact' },
+                    },
+                    {
+                        Hydrator: () =>
+                            ({
+                                Hydrate: async () =>
+                                    new WorkingRecord(
+                                        new WorkingRecordIdentity('Content Source', 'https://x.test/src-f1', 'src-cc-f1-disc')
+                                    ),
+                            }) as never,
+                        Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                    }
+                );
+                const res = await proc.ProcessRecord(
+                    { RecordID: 'src-cc-f1-disc', EntityID: 'content-source-entity' },
+                    { Provider: childProvider, ContextUser: TEST_USER }
+                );
+                expect(res.Status).toBe('Succeeded');
+                expect(savedChild['SSN']).toBeNull();
+                expect(savedChild['Meta']).toEqual({ e: '[REDACTED_EMAIL_ADDRESS]' });
+                expect(savedChild['PageCount']).toBe(7);
+            } finally {
+                khConfigSpy.mockRestore();
+                khSourceSpy.mockRestore();
+            }
+        }
+
+        // 7. ScrubRootMetadata() covers Redact and Quarantine for column-context strings, numeric SSN, and nested Meta
+        {
+            const stage = new ScrubPIIStage();
+            const rootRedact = makeDiscoveredMetaChild('root-red', {
+                SSN: '123456789',
+                MemberPhone: '4155552671',
+                NumericSSN: 123456789,
+                Meta: { e: 'bob@acme.com' },
+            });
+            await stage.ScrubRootMetadata(rootRedact, makeContext({ PIIAction: 'Redact' }));
+            expect(rootRedact.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns')).toEqual({
+                SSN: '[REDACTED_US_SSN]',
+                MemberPhone: '[REDACTED_PHONE_NUMBER]',
+                NumericSSN: null,
+                Meta: { e: '[REDACTED_EMAIL_ADDRESS]' },
+            });
+            expect(rootRedact.GetExtension<number>(SCRUB_PII_STAGE, 'findingsCount')).toBe(4);
+
+            const rootQuar = makeDiscoveredMetaChild('root-quar', {
+                SSN: 123456789,
+                Meta: { e: 'bob@acme.com' },
+                PageCount: 4,
+            });
+            await stage.ScrubRootMetadata(rootQuar, makeContext({ PIIAction: 'Quarantine' }));
+            expect(rootQuar.GetExtension(SCRUB_PII_STAGE, 'quarantined')).toBe(true);
+            expect(rootQuar.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns')).toEqual({
+                PageCount: 4,
+            });
+            expect(rootQuar.GetExtension<string[]>('Pipeline', 'clearColumns')).toEqual(
+                expect.arrayContaining(['SSN', 'Meta'])
+            );
+        }
+
+        // 8. StripUnscrubbedTextExtensions drops numeric >= 1M, bigint, nested object, array, and Date while keeping UUIDs & small PageCount
+        {
+            const uuid = '550e8400-e29b-41d4-a716-446655440000';
+            const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/strip-f1'));
+            rec.SetExtension('Pipeline', 'customColumns', {
+                SSN: 123456789,
+                BigSSN: 123456789n,
+                Meta: { e: 'bob@acme.com' },
+                Phones: ['4155552671'],
+                BirthDate: new Date('1985-04-12T00:00:00Z'),
+                RawNote: 'hello',
+                PageCount: 5,
+                IsPublic: true,
+                CategoryID: uuid,
+            });
+            const removed = ScrubPIIStage.StripUnscrubbedTextExtensions(rec);
+            expect(removed).toEqual(expect.arrayContaining(['SSN', 'BigSSN', 'Meta', 'Phones', 'BirthDate', 'RawNote']));
+            expect(rec.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns')).toEqual({
+                PageCount: 5,
+                IsPublic: true,
+                CategoryID: uuid,
+            });
+        }
+    });
+
+    it('fails closed with FatalStageError on out-of-range PIIScoreThreshold, invalid PIIProfile, and non-array PIIAllowList (Cycle 3 F-2)', async () => {
+        const stage = new ScrubPIIStage();
+
+        // 1. Out-of-range or non-numeric PIIScoreThreshold throws FatalStageError under both Redact and Quarantine
+        for (const badThreshold of [70, -0.1, 1.01, Number.NaN, Number.POSITIVE_INFINITY, '0.70']) {
+            for (const action of ['Redact', 'Quarantine'] as const) {
+                const rec = makeRecord('f2-thresh', 'Clean Title', 'SSN 123-45-6789 email bob@acme.com');
+                await expect(
+                    stage.Run(rec, makeContext({ PIIAction: action, PIIScoreThreshold: badThreshold }))
+                ).rejects.toSatisfy(
+                    (err: unknown) =>
+                        err instanceof FatalStageError &&
+                        err.message.includes('PIIScoreThreshold') &&
+                        err.message.includes('[0, 1]')
+                );
+            }
+        }
+
+        // 2. Previously quarantined item is NOT released when PIIScoreThreshold is out-of-range
+        {
+            const persisted: Array<Record<string, unknown>> = [];
+            const guardedStage = new ScrubPIIStage();
+            guardedStage.AttributeLoader = async () => ({
+                Action: 'Quarantine',
+                FindingsCount: 2,
+                EntityTypes: ['US_SSN', 'EMAIL_ADDRESS'],
+                Quarantined: true,
+            });
+            guardedStage.AttributePersister = async (_id, meta) => {
+                persisted.push(meta as unknown as Record<string, unknown>);
+            };
+            const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/f2-q', 'item-f2-q'));
+            rec.SetExtension('Pipeline', 'contentSourceID', 'src-f2');
+            rec.Restore('Text', 'SSN 123-45-6789 email bob@acme.com', 6, 'Extract');
+            await expect(
+                guardedStage.Run(rec, makeContext({ PIIAction: 'Quarantine', PIIScoreThreshold: 70 }, false))
+            ).rejects.toBeInstanceOf(FatalStageError);
+            expect(persisted).toHaveLength(0);
+            expect(rec.GetExtension(SCRUB_PII_STAGE, 'releasedFromQuarantine')).toBeUndefined();
+        }
+
+        // 3. Valid boundary PIIScoreThreshold values (0, 0.70, 1) are accepted
+        for (const okThreshold of [0, 0.7, 1]) {
+            const rec = makeRecord(`f2-ok-${okThreshold}`, 'Clean Title', 'Clean body text.');
+            const out = await stage.Run(rec, makeContext({ PIIAction: 'Redact', PIIScoreThreshold: okThreshold }));
+            expect(out.Status).toBe('Complete');
+        }
+
+        // 4. Invalid PIIProfile throws FatalStageError naming PIIProfile and listing valid profiles (NOT raw TypeError)
+        for (const badProfile of ['HIPAA', '', 123]) {
+            const rec = makeRecord('f2-prof', 'Clean Title', 'SSN 123-45-6789');
+            await expect(
+                stage.Run(rec, makeContext({ PIIAction: 'Redact', PIIProfile: badProfile }))
+            ).rejects.toSatisfy(
+                (err: unknown) =>
+                    err instanceof FatalStageError &&
+                    err.message.includes('PIIProfile') &&
+                    err.message.includes('StructuredPII') &&
+                    err.message.includes('HIPAA_SafeHarbor') &&
+                    err.message.includes('PCIDSS')
+            );
+        }
+
+        // 5. Invalid PIIAllowList (plain string or array containing non-strings) throws FatalStageError
+        for (const badAllowList of ['bob@acme.com', 42, ['bob@acme.com', 123]]) {
+            const rec = makeRecord('f2-allow', 'Clean Title', 'Contact bob@acme.com');
+            await expect(
+                stage.Run(rec, makeContext({ PIIAction: 'Redact', PIIAllowList: badAllowList }))
+            ).rejects.toSatisfy(
+                (err: unknown) => err instanceof FatalStageError && err.message.includes('PIIAllowList')
+            );
+        }
+
+        // 6. Valid PIIAllowList string array works as expected
+        {
+            const rec = makeRecord('f2-allow-ok', 'Clean Title', 'Contact bob@acme.com and alice@acme.com');
+            const out = await stage.Run(
+                rec,
+                makeContext({ PIIAction: 'Redact', PIIAllowList: ['bob@acme.com'] })
+            );
+            expect(out.Status).toBe('Complete');
+            expect(rec.Get('Text')).toBe('Contact bob@acme.com and [REDACTED_EMAIL_ADDRESS]');
+        }
+    });
 });
