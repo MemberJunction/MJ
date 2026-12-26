@@ -45,6 +45,7 @@ export interface ConnectedAccountProviderOption {
     IconClass: string;
     AuthFlow?: string;
     EnabledForOrg: boolean;
+    PolicyAllowed?: boolean;
     Configured: boolean;
     Available: boolean;
 }
@@ -58,6 +59,7 @@ interface RawOAuthProviderAvailability {
     iconClass?: string | null;
     authFlow?: string;
     enabledForOrg?: boolean;
+    policyAllowed?: boolean;
     configured?: boolean;
     available?: boolean;
 }
@@ -152,6 +154,7 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
         return this.AvailableProviders.filter(
             (opt) =>
                 opt.EnabledForOrg &&
+                opt.PolicyAllowed !== false &&
                 (opt.AuthFlow === 'OAuth2 PKCE' || opt.AuthFlow === 'OAuth2') &&
                 !this.IsProviderConnected(opt.Provider)
         );
@@ -673,6 +676,7 @@ export class ChiefOfStaffFollowedSurfacesComponent extends BaseResourceComponent
                         IconClass: SanitizeConnectedAccountIconClass(item.iconClass, this.providerIconClass(name)),
                         AuthFlow: item.authFlow ?? 'OAuth2 PKCE',
                         EnabledForOrg: Boolean(item.enabledForOrg),
+                        PolicyAllowed: item.policyAllowed !== false,
                         Configured: Boolean(item.configured),
                         Available: Boolean(item.available),
                     };
