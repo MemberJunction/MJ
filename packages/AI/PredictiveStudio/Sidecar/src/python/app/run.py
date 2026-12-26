@@ -25,6 +25,7 @@ from threadpoolctl import threadpool_limits
 from . import algorithms, audit as AU, baselines as BL, code_version, encoding, evaluation as EV, scores, snapshot as SN
 from . import trainer as TR
 from .array_types import FArr, IntArr
+from .calibration import cqr_indices
 from .failures import RequestRefused, RunClock, TrainerFailure
 from .forecast import run_forecast, refuse_invalid_forecast
 from .trainer_schemas import CandidateSpec, DropColumnFlag, LeakageFlag, TrainerCompleted, TrainerFailed, TrainerRequest
@@ -62,6 +63,22 @@ def refuse_invalid(req: TrainerRequest) -> None:
         raise RequestRefused("an incumbent-heuristic baseline scores one number per row and cannot be judged on a multiclass task")
     if req.task.kind == "forecast":
         refuse_invalid_forecast(p)
+    elif p.predictionIntervals is not None and p.predictionIntervals.method == "conformal-horizon":
+        raise RequestRefused("conformal-horizon intervals require a rolling-origin forecast task")
+    if p.calibration.kind == "cqr":
+        if req.task.kind != "quantile":
+            raise RequestRefused("CQR calibration requires a quantile task")
+        try:
+            cqr_indices(req.task.quantiles, p.calibration.nominalCoverage)
+        except ValueError as exc:
+            raise RequestRefused(str(exc)) from exc
+    if p.predictionIntervals is not None and p.predictionIntervals.method == "cqr":
+        if p.calibration.kind != "cqr":
+            raise RequestRefused("CQR intervals require CQR calibration")
+        if p.predictionIntervals.nominalCoverage != [p.calibration.nominalCoverage]:
+            raise RequestRefused("CQR intervals must specify only the calibration nominalCoverage")
+    if req.task.kind == "quantile" and p.calibration.kind not in ("cqr", "not-applicable"):
+        raise RequestRefused("quantile tasks support only CQR or no calibration")
 
 
 def run_trainer(req: TrainerRequest) -> TrainerOutcome:

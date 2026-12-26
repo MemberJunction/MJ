@@ -28,12 +28,10 @@ score every member's errors are scaled by the origin's own in-sample seasonal-na
 scaled. The gate and every interval resample whole origins (block bootstrap by origin), which is why a forecast
 protocol must declare `block-bootstrap`; the Diebold-Mariano test of the model against seasonal naive is reported beside the gate's
 comparisons whatever `pairedTest` declares. Residual ACF and Ljung-Box of the finalist at the final origin are
-reported when the protocol declares residual diagnostics.
+reported when the protocol declares residual diagnostics. A conformal-horizon interval uses each horizon's absolute
+model errors across the other origins for evaluation, and across all origins for the full-series artifact.
 
 What a forecast run does not report, and why:
-  - prediction-interval coverage: the contract's interval methods (split-conformal, quantile) are not what the series
-    models' Gaussian h-step intervals are, so a protocol declaring prediction intervals is refused rather than
-    reported under a method it did not use; `predictionIntervalCoverage` is empty.
   - importance: series drivers read no feature column, and permutation importance of a tabular finalist's lag
     columns per origin window is not built, so `importance` is empty.
   - the incumbent diff: scoring a published forecast model on these origins needs a forecast loader and per-origin
@@ -53,6 +51,7 @@ from scipy import stats
 
 from . import artifacts_v2, baselines as BL, intervals as IV, scores, snapshot as SN, temporal as T
 from .array_types import FArr, IntArr
+from .calibration import conformal_index
 from .evaluation import (gate_model, is_defined, metric_with_interval, refuse_non_finite, returned_artifact,
                          with_incumbent)
 from .failures import RequestRefused, RunClock, TrainerFailure
@@ -62,8 +61,8 @@ from .snapshot_format import INCUMBENT_SCORE_COLUMN
 from .trainer_schemas import (
     BaselineResult, CandidateInnerScore, CandidateSpec, CodeVersion, DieboldMariano, EvaluationProtocol,
     ForecastEvaluation, HoldoutAccess, HoldoutScores, Interval, LjungBox, MetricWithInterval, PairedComparison,
-    ResidualDiagnostics, ReturnedArtifact, RollingOriginHoldout, RollingOriginResult, RunCost, SeasonalNaiveBaseline,
-    TrainerCompleted, TrainerRequest,
+    PredictionIntervalCoverage, ResidualDiagnostics, ReturnedArtifact, RollingOriginHoldout, RollingOriginResult,
+    RunCost, SeasonalNaiveBaseline, TrainerCompleted, TrainerRequest,
 )
 
 # The Ljung-Box veto's significance level when the protocol declares no residual diagnostics.
@@ -89,15 +88,22 @@ def refuse_invalid_forecast(p: EvaluationProtocol) -> None:
 
     Raises:
         RequestRefused: For an interval method other than `block-bootstrap` (the backtest resamples whole origins),
-            declared prediction intervals (forecast prediction-interval coverage is not available), no seasonal-naive
+            prediction intervals other than `conformal-horizon`, no seasonal-naive
             baseline (it sets the MASE scale's season and is a member of the gate), or declared slices.
     """
     if p.intervals.method != "block-bootstrap":
         raise RequestRefused(f"a forecast's intervals resample whole rolling origins ('block-bootstrap'); the protocol "
                              f"declares '{p.intervals.method}'")
-    if p.predictionIntervals is not None:
-        raise RequestRefused(f"forecast prediction-interval coverage is not available; the protocol declares "
-                             f"predictionIntervals '{p.predictionIntervals.method}'")
+    if p.predictionIntervals is not None and p.predictionIntervals.method != "conformal-horizon":
+        raise RequestRefused(f"forecast prediction-interval coverage requires 'conformal-horizon'; the protocol "
+                             f"declares '{p.predictionIntervals.method}'")
+    if p.predictionIntervals is not None and isinstance(p.holdout, RollingOriginHoldout):
+        # Each held-out origin has only origins - 1 calibration errors per step.
+        origins = p.holdout.origins
+        max_achievable = (origins - 1) / origins
+        if any(c > max_achievable for c in p.predictionIntervals.nominalCoverage):
+            raise RequestRefused(f"conformal-horizon nominalCoverage exceeds the leave-one-out maximum "
+                                 f"of {max_achievable:g} for {origins} origins")
     if _season(p) is None:
         raise RequestRefused("a forecast needs a declared seasonal-naive baseline: its season sets the MASE scale and "
                              "it is a member of the publishing gate")
@@ -474,7 +480,31 @@ def _final_origin_diagnostics(req: TrainerRequest, fit: _Fitter, design: _Design
                                autocorrelationFlagged=pv < rd.ljungBoxAlpha)
 
 
-def _artifacts(req: TrainerRequest, snap: SN.Snapshot, fit: _Fitter, spec: CandidateSpec) -> List[ReturnedArtifact]:
+def _conformal_horizon_coverage(
+    scored: Sequence[T.OriginScores], levels: Sequence[float],
+) -> Tuple[List[PredictionIntervalCoverage], Dict[float, FArr]]:
+    """Leave out each scored origin when calibrating its bands. Columns are horizon steps, in raw target units.
+    Sort each column once: deleting an error at or below the desired rank shifts that order statistic one place
+    to the right. Equal errors can be deleted in either order. The artifact uses *all* origins at each step."""
+    if not levels:
+        return [], {}
+    errors = np.abs(np.stack([o.raw_errors[MODEL] for o in scored]))
+    if not np.isfinite(errors).all():
+        raise TrainerFailure("holdout", "conformal-horizon requires finite forecast errors")
+    ordered = np.sort(errors, axis=0)
+    coverage: List[PredictionIntervalCoverage] = []
+    widths: Dict[float, FArr] = {}
+    for c in levels:
+        rank = conformal_index(len(scored) - 1, c)
+        held_out_widths = np.where(errors <= ordered[rank], ordered[rank + 1], ordered[rank])
+        observed = float(np.mean(errors <= held_out_widths))
+        coverage.append(PredictionIntervalCoverage(nominal=c, observed=observed, n=errors.size))
+        widths[c] = ordered[conformal_index(len(scored), c)].copy()
+    return coverage, widths
+
+
+def _artifacts(req: TrainerRequest, snap: SN.Snapshot, fit: _Fitter, spec: CandidateSpec,
+               widths: Dict[float, FArr], gap: int) -> List[ReturnedArtifact]:
     """The finalist and the naive and seasonal-naive members, fitted on the whole series. A series forecaster reads no
     feature column; a tabular finalist lists its columns and its driver baseline like the holdout stage's artifacts.
 
@@ -484,8 +514,12 @@ def _artifacts(req: TrainerRequest, snap: SN.Snapshot, fit: _Fitter, spec: Candi
     last = len(fit.y) - 1
     t_all = np.arange(last + 1, dtype=np.int64)
     try:
+        finalist = fit.fit(spec, 0, last)
+        if isinstance(finalist, T.SeriesModel) and widths:
+            finalist.conformal_half_widths = widths
+            finalist.conformal_gap = gap
         members: List[Tuple[str, artifacts_v2.ShippablePredictor]] = [
-            (spec.name, fit.fit(spec, 0, last)),
+            (spec.name, finalist),
             ("naive", T.SeriesBaseline("naive", fit.s.season).fit(fit.y, t_all)),
             ("seasonalNaive", T.SeriesBaseline("seasonal-naive", fit.s.season).fit(fit.y, t_all)),
         ]
@@ -526,7 +560,9 @@ def run_forecast(req: TrainerRequest, snap: SN.Snapshot, enc: EncodedLabel, code
     forecast = ForecastEvaluation(origins=_origin_results(out.scored, s),
                                   dieboldMarianoVsSeasonalNaive=_diebold_mariano(primary, out, ho.horizonPeriods))
     diagnostics = _final_origin_diagnostics(req, fit, design, sel.finalist)
-    arts = _artifacts(req, snap, fit, sel.finalist)
+    levels = p.predictionIntervals.nominalCoverage if p.predictionIntervals is not None else []
+    coverage, widths = _conformal_horizon_coverage(out.scored, levels)
+    arts = _artifacts(req, snap, fit, sel.finalist, widths, ho.gapPeriods)
     clock.check("forecast statistics")
     cost = clock.compute_seconds()
     return refuse_non_finite(TrainerCompleted(
@@ -540,6 +576,6 @@ def run_forecast(req: TrainerRequest, snap: SN.Snapshot, enc: EncodedLabel, code
         gate=gate_model(gr.decision), artifacts=arts, incumbentDiff=None, calibration=None, slices=[],
         operatingPoint=None,
         cost=RunCost(computeSeconds=cost, tokens=0, usd=0.0, budget=p.budgets, stoppedByBudget=False),
-        importance=[], leakageFlags=[], predictionIntervalCoverage=[], residualDiagnostics=diagnostics,
+        importance=[], leakageFlags=[], predictionIntervalCoverage=coverage, residualDiagnostics=diagnostics,
         forecast=forecast, innerSplitContrast=None,
     ))

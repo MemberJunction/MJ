@@ -261,6 +261,8 @@ export interface Prediction {
    * binary, P(predicted class) for multiclass).
    */
   probabilities: number[] | null;  // case-violation-ok-legacy-back-compat: sidecar wire name
+  /** Quantile level (e.g. "0.1") to predicted value. The scalar score is the median. */
+  quantiles?: Record<string, number> | null;  // case-violation-ok-legacy-back-compat: sidecar wire name
 }
 
 /** One signed per-record feature contribution: `value > 0` pushes the score up, `< 0` down. */

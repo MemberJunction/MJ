@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Annotated, Dict, List, Literal, Optional, Tuple, Union
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from .failures import FailedStage  # the stage union has one definition, in failures.py
 
@@ -61,8 +61,24 @@ class ForecastTask(_Frozen):
     valueKind: Literal["continuous", "count", "non-negative"]
 
 
+def validate_quantiles(taus: List[float]) -> List[float]:
+    """One grid invariant for task input, model fitting and persisted envelopes."""
+    if (len(taus) < 2 or not all(0 < tau < 1 for tau in taus)
+            or any(a >= b for a, b in zip(taus, taus[1:]))):
+        raise ValueError("quantiles must be at least two strictly increasing numbers in (0, 1)")
+    return taus
+
+
+QuantileGrid = Annotated[List[Annotated[float, Field(strict=True)]], AfterValidator(validate_quantiles)]
+
+
+class QuantileTask(_Frozen):
+    kind: Literal["quantile"]
+    quantiles: QuantileGrid
+
+
 TaskType = Annotated[
-    Union[BinaryTask, MulticlassTask, ContinuousTask, CountTask, NonNegativeTask, ForecastTask],
+    Union[BinaryTask, MulticlassTask, ContinuousTask, CountTask, NonNegativeTask, ForecastTask, QuantileTask],
     Field(discriminator="kind"),
 ]
 
@@ -99,18 +115,24 @@ class ForecastScore(_Frozen):
     metric: Literal["mase", "rmse"]
 
 
+class QuantileScore(_Frozen):
+    family: Literal["quantile"]
+    metric: Literal["pinball-loss", "crps"]
+
+
 ProperScore = Annotated[
-    Union[BinaryScore, MulticlassScore, ContinuousScore, CountScore, NonNegativeScore, ForecastScore],
+    Union[BinaryScore, MulticlassScore, ContinuousScore, CountScore, NonNegativeScore, ForecastScore, QuantileScore],
     Field(discriminator="family"),
 ]
-SecondaryMetric = Literal["auc", "accuracy", "f1", "precision", "recall", "r2", "calibration-slope"]
+SecondaryMetric = Literal["auc", "accuracy", "f1", "precision", "recall", "r2", "calibration-slope",
+                          "p10-p90-coverage", "quantile-crossing-rate", "ece", "citl"]
 MetricKey = Literal["log-loss", "brier", "multiclass-log-loss", "rmse", "mae", "poisson-deviance", "tweedie-deviance",
-                    "mase", "auc", "accuracy", "f1", "precision", "recall", "r2", "calibration-slope"]
+                    "mase", "pinball-loss", "crps", SecondaryMetric]
 
 
 class DummyBaseline(_Frozen):
     kind: Literal["dummy"]
-    name: Literal["base-rate", "mean", "training-window-mean"]
+    name: Literal["base-rate", "mean", "training-window-mean", "empirical-quantiles"]
 
 
 class OneFeatureBaseline(_Frozen):
@@ -120,7 +142,7 @@ class OneFeatureBaseline(_Frozen):
 
 class GlmBaseline(_Frozen):
     kind: Literal["glm"]
-    family: Literal["logistic", "multinomial", "gaussian", "poisson", "tweedie"]
+    family: Literal["logistic", "multinomial", "gaussian", "poisson", "tweedie", "quantile"]
     penalty: Literal["l2"]
 
 
@@ -227,8 +249,15 @@ class NoCalibration(_Frozen):
     reason: Literal["regression-task"]
 
 
+class CqrCalibration(_Frozen):
+    kind: Literal["cqr"]
+    fitOn: Literal["disjoint-calibration-fold"]
+    nominalCoverage: float = Field(strict=True, gt=0, lt=1)
+
+
 CalibrationMethod = Annotated[
-    Union[PlattCalibration, IsotonicCalibration, AutoCalibration, NoCalibration], Field(discriminator="kind")
+    Union[PlattCalibration, IsotonicCalibration, AutoCalibration, NoCalibration, CqrCalibration],
+    Field(discriminator="kind")
 ]
 
 
@@ -287,7 +316,7 @@ class Slices(_Frozen):
 
 
 class PredictionIntervals(_Frozen):
-    method: Literal["split-conformal", "quantile"]
+    method: Literal["split-conformal", "quantile", "cqr", "conformal-horizon"]
     nominalCoverage: List[Annotated[float, Field(gt=0, lt=1)]] = Field(min_length=1)
 
 
@@ -548,10 +577,14 @@ class ReliabilityRow(_Frozen):
 
 
 class CalibrationReport(_Frozen):
-    method: Literal["platt", "isotonic", "auto", "not-applicable"]
+    method: Literal["platt", "isotonic", "auto", "not-applicable", "cqr"]
     intercept: float
     slope: float
     reliability: List[ReliabilityRow]
+    ece: Optional[float] = None
+    citl: Optional[float] = None
+    cqrOffset: Optional[float] = None
+    p10P90Coverage: Optional[float] = None
 
 
 class OutOfTimeSlice(_Frozen):

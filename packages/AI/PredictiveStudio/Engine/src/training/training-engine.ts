@@ -72,6 +72,7 @@ import {
   type FeatureColumnSpec,
   type CandidateSpec,
   TrainerContract,
+  TransitionRefusalText,
   CALIBRATION_SLOPE_RANGE,
   PREDICTOR_ARTIFACT_FORMAT,
   type EvaluationProtocolSpec,
@@ -710,12 +711,12 @@ export class TrainingEngine {
   /**
    * The calibration hold of what ships: only a shipped finalist is judged by the result's holdout calibration report,
    * which is the finalist's (a kept baseline member, or nothing shipping, holds nothing). It holds when the report
-   * hides the task's family ({@link TrainerContract.CalibrationHidesFamily}), recording the slope, or null when the slope
-   * could not be measured.
+   * hides the task's family ({@link TrainerContract.CalibrationHidesFamily}), recording its relevant measure.
    */
   private static calibrationHoldOf(shipped: ShippedArtifact | null, result: TrainerCompleted, task: TaskType): CalibrationHold | null {
     if (shipped === null || shipped.Member !== null) return null;
-    if (!TrainerContract.CalibrationHidesFamily(result.calibration, task)) return null;
+    if (!TrainerContract.CalibrationHidesFamily(result.calibration, task, result.holdout.primary.n)) return null;
+    if (task.kind === 'quantile') return { slope: null, p10P90Coverage: result.calibration?.p10P90Coverage ?? null };
     const slope = result.calibration === null || !Number.isFinite(result.calibration.slope) ? null : result.calibration.slope;
     return { slope };
   }
@@ -732,6 +733,9 @@ export class TrainingEngine {
   /** The plain-language CALIBRATION HOLD sentence of a held model's run; empty when nothing is held. */
   private static calibrationHoldNote(hold: CalibrationHold | null): string {
     if (hold === null) return '';
+    if (hold.p10P90Coverage !== undefined) {
+      return `CALIBRATION HOLD: ${TransitionRefusalText.CoverageHold(hold.p10P90Coverage)} The model stays in Draft.`;
+    }
     const range = `${CALIBRATION_SLOPE_RANGE[0]}–${CALIBRATION_SLOPE_RANGE[1]}`;
     const why = hold.slope === null
       ? `the calibration slope of the model's probabilities could not be measured on the held-back rows, so they cannot be shown to fall in the ${range} range`
@@ -1014,6 +1018,7 @@ export class TrainingEngine {
   /** The GLM each task family's GLM baseline fits (the trainer's own table, `baselines.GLM_DRIVER`). */
   private static readonly glmDriver: { readonly [K in Exclude<TaskKind, 'forecast'>]: string } = {
     binary: 'logistic_regression', multiclass: 'logistic_regression', continuous: 'ridge', count: 'poisson_glm', 'non-negative': 'tweedie_glm',
+    quantile: 'quantile_linear',
   };
 
   /**

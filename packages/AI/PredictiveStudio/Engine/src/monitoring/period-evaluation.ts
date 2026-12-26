@@ -162,6 +162,10 @@ export class PeriodEvaluation {
         return { Values: rows.map((r) => (r.Score - PeriodEvaluation.numeric(r)) ** 2), Reduce: (v) => Math.sqrt(PeriodEvaluation.avg(v)) };
       case 'mae':
         return PeriodEvaluation.mean(rows.map((r) => Math.abs(r.Score - PeriodEvaluation.numeric(r))));
+      case 'pinball-loss':
+      case 'crps':
+        if (task.kind !== 'quantile') throw new Error(`PeriodEvaluation: ${metric} requires a quantile task`);
+        return PeriodEvaluation.mean(rows.map((r) => PeriodEvaluation.quantileLoss(r, task.quantiles, metric)));
       case 'poisson-deviance':
         return PeriodEvaluation.mean(rows.map((r) => {
           const y = PeriodEvaluation.numeric(r);
@@ -180,6 +184,24 @@ export class PeriodEvaluation {
         return PeriodEvaluation.mean(rows.map((r) => Math.abs(r.Score - PeriodEvaluation.numeric(r)) / scale));
       }
     }
+  }
+
+  /** Mirror sidecar scores.py, including constant endpoint extrapolation for the two CRPS tails. */
+  private static quantileLoss(row: JoinedRow, levels: readonly number[], metric: 'pinball-loss' | 'crps'): number {
+    const y = PeriodEvaluation.numeric(row);
+    const residuals = levels.map((tau) => {
+      const q = row.Quantiles?.[tau];
+      if (q === undefined || !Number.isFinite(q)) throw new Error(`PeriodEvaluation: record '${row.RecordID}' has no quantile at ${tau}`);
+      return y - q;
+    });
+    const losses = residuals.map((r, i) => Math.max(levels[i] * r, (levels[i] - 1) * r));
+    if (metric === 'pinball-loss') return PeriodEvaluation.avg(losses);
+
+    // Twice the trapezoidal integral of pinball loss, with the first/last predictions extended to 0/1.
+    const last = levels.length - 1;
+    let total = levels[0] * (Math.max(0, -residuals[0]) + losses[0]);
+    for (let i = 1; i <= last; i++) total += (levels[i] - levels[i - 1]) * (losses[i] + losses[i - 1]);
+    return total + (1 - levels[last]) * (losses[last] + Math.max(0, residuals[last]));
   }
 
   /** The Tweedie unit deviance at `power` (1 < p < 2). */

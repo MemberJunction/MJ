@@ -80,6 +80,8 @@ class Prediction(BaseModel):
     contributions: Optional[List[PredictionContribution]] = None
     # Every class's probability, in PredictResponse.classOrder; None for a regression.
     probabilities: Optional[List[float]] = None
+    # Quantile task only. The scalar score remains the median.
+    quantiles: Optional[Dict[str, float]] = None
 
     model_config = {"populate_by_name": True}
 

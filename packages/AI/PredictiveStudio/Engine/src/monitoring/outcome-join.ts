@@ -66,7 +66,7 @@ export class OutcomeJoin {
       const o = outcomes.Get(p.RecordID);
       return {
         RecordID: p.RecordID, EffectiveAsOf: p.EffectiveAsOf, DecisionDate: o === undefined ? p.EffectiveAsOf : o.DecisionDate, InTraining: false,
-        Score: p.Score, Probabilities: p.Probabilities, Outcome: o === undefined ? null : o.Label,
+        Score: p.Score, Probabilities: p.Probabilities, Quantiles: p.Quantiles, Outcome: o === undefined ? null : o.Label,
         GroupKey: o === undefined ? NormalizeUUID(p.RecordID) : o.GroupKey,
       };
     });

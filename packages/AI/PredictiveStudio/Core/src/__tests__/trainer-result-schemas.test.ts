@@ -55,6 +55,25 @@ function wire(value: object): JsonValue {
 }
 
 describe('TrainerContract.ParseTrainerResult', () => {
+  it('accepts CQR with quantile scores and baselines, while legacy and nullable calibration fields remain valid', () => {
+    const primary = { ...score, metric: 'crps' };
+    const calibration = { method: 'cqr', intercept: 0, slope: 1, reliability: [], cqrOffset: -0.1, p10P90Coverage: 0.85, ece: null, citl: null };
+    const result = {
+      ...completed, calibration,
+      holdout: { primary, secondary: ['p10-p90-coverage', 'quantile-crossing-rate'].map((metric) => ({ ...score, metric })) },
+      baselines: [
+        { baseline: { kind: 'dummy', name: 'empirical-quantiles' }, role: 'dummy', holdout: primary },
+        { baseline: { kind: 'glm', family: 'quantile', penalty: 'l2' }, role: 'simple', holdout: primary },
+      ],
+    };
+    expect(TrainerContract.ParseTrainerResult(wire(result))).toEqual({ Ok: true, Value: result });
+    const legacy = { method: 'platt', intercept: 0, slope: 1, reliability: [] };
+    expect(TrainerResultSchemas.CalibrationReport.parse(legacy)).toEqual(legacy);
+    const extended = { ...legacy, ece: 0.01, citl: -0.04, cqrOffset: null, p10P90Coverage: null };
+    expect(TrainerResultSchemas.CalibrationReport.parse(extended)).toEqual(extended);
+    expect(TrainerResultSchemas.CalibrationReport.safeParse({ ...calibration, p10P90Coverage: 1.01 }).success).toBe(false);
+  });
+
   it('accepts a completed and a failed answer unchanged', () => {
     expect(TrainerContract.ParseTrainerResult(wire(completed))).toEqual({ Ok: true, Value: completed });
     expect(TrainerContract.ParseTrainerResult(wire(failed))).toEqual({ Ok: true, Value: failed });

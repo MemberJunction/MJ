@@ -7,27 +7,29 @@ baseline on the same rows) and the one-standard-error selection rule use the sam
 aggregates of a row loss (sqrt of mean squared error; mean of scaled absolute errors).
 
 Predictions: binary -> P(classOrder[1]) as a 1-D array; multiclass -> (n, K) probabilities in classOrder;
-continuous/count/non-negative -> the conditional mean.
+continuous/count/non-negative -> the conditional mean; quantile -> (n, Q) in increasing probability order.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Callable, Literal
+from functools import partial
+from typing import Callable, Literal, Sequence
 
 import numpy as np
 from scipy import stats
 
 from .array_types import FArr
-from .calibration import calibration_fit
+from .calibration import calibration_fit, reliability
 from .failures import RequestRefused
-from .trainer_schemas import MetricKey, SecondaryMetric
+from .trainer_schemas import MetricKey, SecondaryMetric, validate_quantiles
 
 EPS = 1e-15
 
 PrimaryMetric = Literal[
-    "log-loss", "brier", "multiclass-log-loss", "rmse", "mae", "poisson-deviance", "tweedie-deviance", "mase"
+    "log-loss", "brier", "multiclass-log-loss", "rmse", "mae", "poisson-deviance", "tweedie-deviance", "mase",
+    "pinball-loss", "crps"
 ]
 RowLoss = Callable[[FArr, FArr], FArr]
 ScoreFn = Callable[[FArr, FArr], float]
@@ -67,6 +69,51 @@ def row_squared_error(y: FArr, p: FArr) -> FArr:
 
 def row_absolute_error(y: FArr, p: FArr) -> FArr:
     return np.asarray(np.abs(_f(y) - _f(p)), dtype=np.float64)
+
+
+def _pinball_grid(y: FArr, q_matrix: FArr, taus: Sequence[float]) -> FArr:
+    yy, q, grid = _f(y), _f(q_matrix), _f(taus)
+    if yy.ndim != 1 or grid.ndim != 1 or q.shape != (len(yy), len(grid)):
+        raise ValueError("expected one prediction per target and quantile")
+    diff = yy[:, None] - q
+    return np.maximum(grid * diff, (grid - 1) * diff)
+
+
+def row_pinball_loss(y: FArr, q_matrix: FArr, taus: Sequence[float]) -> FArr:
+    """Mean check loss over the declared grid for each observation."""
+    return _pinball_grid(y, q_matrix, taus).mean(axis=1)
+
+
+def row_crps(y: FArr, q_matrix: FArr, taus: Sequence[float]) -> FArr:
+    """Trapezoids of twice the pinball loss. Extend the extreme quantiles flat to 0 and 1,
+    making each tail integral exact (and a point mass score exactly absolute error)."""
+    grid = np.r_[0.0, taus, 1.0]
+    padded = np.pad(_f(q_matrix), ((0, 0), (1, 1)), mode="edge")
+    return np.trapz(2 * _pinball_grid(y, padded, grid), grid, axis=1)
+
+
+def quantile_at(q_matrix: FArr, taus: Sequence[float], tau: float) -> FArr:
+    """Read or linearly interpolate one probability, with the same constant tails as CRPS."""
+    i = int(np.searchsorted(taus, tau))
+    if i == len(taus):
+        return q_matrix[:, -1]
+    if i == 0 or taus[i] == tau:
+        return q_matrix[:, i]
+    weight = (tau - taus[i - 1]) / (taus[i] - taus[i - 1])
+    return (1 - weight) * q_matrix[:, i - 1] + weight * q_matrix[:, i]
+
+
+def quantile_coverage(y: FArr, q_lo: FArr, q_hi: FArr) -> float:
+    return float(np.mean((_f(y) >= _f(q_lo)) & (_f(y) <= _f(q_hi))))
+
+
+def quantile_crossing_rate(q_matrix: FArr) -> float:
+    return float(np.mean(np.any(np.diff(_f(q_matrix), axis=1) < -1e-12, axis=1)))
+
+
+def ece_score(y: FArr, p: FArr, bins: int = 10) -> float:
+    """Expected calibration error, weighting each reliability bin by its actual population."""
+    return sum(b.n * abs(b.mean_predicted - b.observed_rate) for b in reliability(y, p, bins)) / len(y)
 
 
 def row_poisson_deviance(y: FArr, mu: FArr) -> FArr:
@@ -111,7 +158,8 @@ def _rmse(y: FArr, p: FArr) -> float:
     return float(math.sqrt(float(np.mean(row_squared_error(y, p)))))
 
 
-def primary_score(metric: PrimaryMetric, tweedie_power: float | None) -> PrimaryScore:
+def primary_score(metric: PrimaryMetric, tweedie_power: float | None,
+                  quantiles: Sequence[float] | None = None) -> PrimaryScore:
     """The primary score for a protocol's proper-score metric. Count targets rank on Poisson deviance and
     non-negative targets on Tweedie deviance at the task's declared power. MASE rows are scaled absolute errors (the
     caller divides by each origin's scale), so its aggregate is their mean.
@@ -119,6 +167,12 @@ def primary_score(metric: PrimaryMetric, tweedie_power: float | None) -> Primary
     Raises:
         ValueError: For `tweedie-deviance` without a declared power, a power outside (1, 2), or an unknown metric.
     """
+    if metric in ("pinball-loss", "crps"):
+        if quantiles is None:
+            raise ValueError(f"{metric} requires the task's quantiles")
+        grid = validate_quantiles(list(quantiles))
+        loss = partial(row_pinball_loss if metric == "pinball-loss" else row_crps, taus=grid)
+        return PrimaryScore(metric, loss, _mean_of(loss))
     if metric in ("log-loss", "multiclass-log-loss"):
         return PrimaryScore(metric, row_log_loss, _mean_of(row_log_loss))
     if metric == "brier":
@@ -146,6 +200,9 @@ METRIC_DIRECTION: dict[MetricKey, MetricDirection] = {
     "tweedie-deviance": "lower-is-better", "mase": "lower-is-better", "auc": "higher-is-better",
     "accuracy": "higher-is-better", "f1": "higher-is-better", "precision": "higher-is-better",
     "recall": "higher-is-better", "r2": "higher-is-better", "calibration-slope": "closer-to-one",
+    "pinball-loss": "lower-is-better", "crps": "lower-is-better",
+    "p10-p90-coverage": "higher-is-better", "quantile-crossing-rate": "lower-is-better",
+    "ece": "lower-is-better", "citl": "lower-is-better",
 }
 """The direction of every metric key, mirroring Core's `METRIC_DIRECTION` key for key."""
 
@@ -216,6 +273,11 @@ _SECONDARY: dict[SecondaryMetric, ScoreFn] = {
     "precision": lambda y, p: _prf(y, p)[0], "recall": lambda y, p: _prf(y, p)[1],
     "f1": lambda y, p: _prf(y, p)[2],
     "calibration-slope": lambda y, p: calibration_fit(y, p).slope,
+    "p10-p90-coverage": lambda y, p: quantile_coverage(y, p[:, 0], p[:, -1]),
+    "quantile-crossing-rate": lambda y, p: quantile_crossing_rate(p),
+    "ece": ece_score,
+    # CalibrationReport.citl retains the sign. As a lower-is-better metric, use distance from zero.
+    "citl": lambda y, p: abs(calibration_fit(y, p).citl),
 }
 
 
@@ -226,12 +288,13 @@ def secondary_fn(metric: SecondaryMetric) -> ScoreFn:
 
 
 # Task kinds and the proper-score families the protocol declares (Core `PROPER_SCORES_BY_FAMILY`).
-ScoreFamily = Literal["binary", "multiclass", "continuous", "count", "non-negative", "forecast"]
+ScoreFamily = Literal["binary", "multiclass", "continuous", "count", "non-negative", "forecast", "quantile"]
 
 FAMILY_OF_METRIC: dict[PrimaryMetric, tuple[ScoreFamily, ...]] = {
     "log-loss": ("binary",), "brier": ("binary",), "multiclass-log-loss": ("multiclass",),
     "rmse": ("continuous", "forecast"), "mae": ("continuous",), "poisson-deviance": ("count",),
     "tweedie-deviance": ("non-negative",), "mase": ("forecast",),
+    "pinball-loss": ("quantile",), "crps": ("quantile",),
 }
 
 

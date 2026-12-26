@@ -16,10 +16,19 @@ import {
   type PredictiveStudioGetModelEvidenceInput,
   type PredictiveStudioGetModelEvidenceOutput,
 } from '@memberjunction/core-entities';
+import type { EvidenceSnapshot } from '@memberjunction/predictive-studio-core';
 
 import { SignOffService } from '../governance/sign-off-service';
 import { GateContexts } from '../registry/gate-seams';
 import { PublishRecords } from '../registry/publish-records';
+
+// The generated operation still declares the original metric keys. Its output is a subtype of the
+// expanded Core evidence, so retain the generated class (including scope and fingerprint) at runtime.
+type EvidenceOutput = Omit<PredictiveStudioGetModelEvidenceOutput, 'evidence'> & { evidence: EvidenceSnapshot };
+type EvidenceOperationFields = Pick<PredictiveStudioGetModelEvidenceOperation,
+  'OperationKey' | 'ExecutionMode' | 'RequiredScope' | 'RequiresSystemUser' | 'ContractFingerprint'>;
+const EvidenceOperation: new () => BaseRemotableOperation<PredictiveStudioGetModelEvidenceInput, EvidenceOutput>
+  & EvidenceOperationFields = PredictiveStudioGetModelEvidenceOperation;
 
 /**
  * Server implementation of `PredictiveStudio.GetModelEvidence`. Extends the CodeGen-emitted
@@ -27,7 +36,7 @@ import { PublishRecords } from '../registry/publish-records';
  * and supplies only the body.
  */
 @RegisterClass(BaseRemotableOperation, 'PredictiveStudio.GetModelEvidence')
-export class PredictiveStudioGetModelEvidenceServerOperation extends PredictiveStudioGetModelEvidenceOperation {
+export class PredictiveStudioGetModelEvidenceServerOperation extends EvidenceOperation {
   /**
    * @inheritdoc
    * @throws Error when `modelId` is missing, or the evidence cannot be built (the framework returns `EXECUTION_ERROR`)
@@ -37,7 +46,7 @@ export class PredictiveStudioGetModelEvidenceServerOperation extends PredictiveS
     provider: IMetadataProvider,
     user: UserInfo,
     _context: RemoteOpServerContext,
-  ): Promise<PredictiveStudioGetModelEvidenceOutput> {
+  ): Promise<EvidenceOutput> {
     if (!input?.modelId) throw new Error('modelId is required');
     const evidence = await new SignOffService().BuildEvidence(input.modelId, GateContexts.ForRequest({ ContextUser: user, Provider: provider }));
     return { evidence, evidenceSha256: PublishRecords.EvidenceSha256(evidence) };

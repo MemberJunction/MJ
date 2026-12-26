@@ -16,7 +16,7 @@ validation or holdout row is never duplicated, dropped or reweighted.
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, Optional, Protocol
 
 import numpy as np
@@ -41,6 +41,7 @@ from .trainer_schemas import (
     InFoldResampling,
     MulticlassTask,
     NonNegativeTask,
+    QuantileTask,
     RepeatedStratifiedKFold,
     TaskType,
 )
@@ -64,6 +65,7 @@ class EncodedLabel:
     family: Family
     class_order: Optional[list[str]]
     tweedie_power: Optional[float]
+    quantiles: Optional[list[float]] = None
 
 
 def encode_label(task: TaskType, label: npt.NDArray[np.generic]) -> EncodedLabel:
@@ -88,7 +90,7 @@ def encode_label(task: TaskType, label: npt.NDArray[np.generic]) -> EncodedLabel
     if fam in ("count", "non-negative") and bool(np.any(y < 0)):
         raise TrainerFailure("load-snapshot", f"a {fam} target has {int(np.sum(y < 0))} negative values")
     power = task.tweediePower if isinstance(task, NonNegativeTask) else None
-    return EncodedLabel(y, fam, None, power)
+    return EncodedLabel(y, fam, None, power, task.quantiles if isinstance(task, QuantileTask) else None)
 
 
 @dataclass(frozen=True)
@@ -101,7 +103,7 @@ class DriverBaseline:
 
 
 class CalibrationMap(Protocol):
-    """A fitted calibration map: raw probabilities in, calibrated probabilities out."""
+    """A fitted map over probabilities or a quantile matrix."""
 
     def apply(self, p: FArr) -> FArr: ...
 
@@ -109,11 +111,12 @@ class CalibrationMap(Protocol):
 # sklearn ships no type stubs, so BaseEstimator is `Any` to mypy and subclassing it is reported.
 class TrainedPredictor(BaseEstimator):  # type: ignore[misc]
     """A fitted in-fold pipeline plus (optionally) a calibration map. `predict` returns P(classOrder[1]) for
-    binary, (n, K) probabilities in classOrder for multiclass, the conditional mean otherwise."""
+    binary, (n, K) probabilities in classOrder for multiclass, (n, Q) for quantile, the conditional mean otherwise."""
 
     def __init__(self, pipeline: Pipeline, family: Family, n_classes: int,
-                 columns: Sequence[encoding.ColumnSpec] = (), threads: int = 1) -> None:
+                 columns: Sequence[encoding.ColumnSpec] = (), threads: int = 1, nonneg: bool = False) -> None:
         self.pipeline = pipeline
+        self.nonneg = nonneg
         self.threads = threads
         self.columns = list(columns)
         self.family = family
@@ -129,6 +132,7 @@ class TrainedPredictor(BaseEstimator):  # type: ignore[misc]
         return state
 
     def __setstate__(self, state: dict[str, object]) -> None:
+        state.setdefault("nonneg", False)  # Predictors persisted before the training support flag.
         super().__setstate__(state)
         self.driver_baseline = None
 
@@ -143,6 +147,8 @@ class TrainedPredictor(BaseEstimator):  # type: ignore[misc]
                 full[:, classes] = proba
                 return full[:, 1] if self.family == "binary" else full
             out = np.asarray(self.pipeline.predict(frame), dtype=np.float64)
+        if self.family == "quantile" and self.nonneg:
+            return np.maximum(out, 0.0)
         return np.maximum(out, 1e-9) if self.family in ("count", "non-negative") else out
 
     def contributions(self, X: pd.DataFrame, baseline: Optional[DriverBaseline],
@@ -198,17 +204,20 @@ def fit_predictor(spec: CandidateSpec, columns: Sequence[encoding.ColumnSpec], X
     method: Optional[ResampleMethod] = resampling.method if isinstance(resampling, InFoldResampling) else None
     if method == "class-weight" and enc.family in ("binary", "multiclass") and spec.driverKey in _CLASS_WEIGHT_DRIVERS:
         hp.setdefault("class_weight", "balanced")
-    est = algorithms.tabular_estimator(spec.driverKey, enc.family, hp, protocol.seed, threads, enc.tweedie_power)
+    est = algorithms.tabular_estimator(spec.driverKey, enc.family, hp, protocol.seed, threads, enc.tweedie_power,
+                                       enc.quantiles)
     target_type: encoding.TargetType = (
         "binary" if enc.family == "binary" else "multiclass" if enc.family == "multiclass" else "continuous")
     pipe = Pipeline([("encode", encoding.build_preprocessor(columns, target_type, protocol.seed)), ("model", est)])
     fit_idx = _resample(idx, enc.y, method, protocol.seed)
     train_frame = encoding.normalize(columns, X.iloc[fit_idx][encoding.used_columns(columns)])
     # The BLAS behind the MLP's matrix products has no n_jobs; hold every native pool to `threads` during the fit.
+    y_train = np.asarray(enc.y)[fit_idx]
     with threadpool_limits(limits=threads):
-        pipe.fit(train_frame, np.asarray(enc.y)[fit_idx])
+        pipe.fit(train_frame, y_train)
     n_classes = len(enc.class_order) if enc.class_order is not None else 0
-    predictor = TrainedPredictor(pipe, enc.family, n_classes, columns, threads)
+    predictor = TrainedPredictor(pipe, enc.family, n_classes, columns, threads,
+                                 nonneg=enc.family == "quantile" and bool(np.min(y_train) >= 0))
     predictor.driver_baseline = _driver_baseline(pipe, train_frame, threads)
     return predictor
 
@@ -325,7 +334,7 @@ def select_finalist(protocol: EvaluationProtocol, snap: Snapshot, columns: Seque
     """
     _require_development(dev, snap.roles, "the development index")
     try:
-        primary = scores.primary_score(protocol.primaryScore.metric, enc.tweedie_power)
+        primary = scores.primary_score(protocol.primaryScore.metric, enc.tweedie_power, enc.quantiles)
         folds = build_folds(protocol, snap, dev, enc, period_ordinals)
     except ValueError as exc:
         raise TrainerFailure("inner-cv", str(exc)) from exc
@@ -353,7 +362,7 @@ def select_finalist(protocol: EvaluationProtocol, snap: Snapshot, columns: Seque
 def _development_view(snap: Snapshot, enc: EncodedLabel, dev: IntArr) -> tuple[pd.DataFrame, EncodedLabel]:
     """The development rows' feature frame and label, positions 0..len(dev)-1 (the positions folds index)."""
     X = snap.frame.iloc[dev].reset_index(drop=True)
-    return X, EncodedLabel(np.asarray(enc.y)[dev], enc.family, enc.class_order, enc.tweedie_power)
+    return X, replace(enc, y=np.asarray(enc.y)[dev])
 
 
 def cross_validate(protocol: EvaluationProtocol, snap: Snapshot, columns: Sequence[encoding.ColumnSpec],
@@ -367,7 +376,7 @@ def cross_validate(protocol: EvaluationProtocol, snap: Snapshot, columns: Sequen
         TrainerFailure: Stage `inner-cv` when the candidate cannot be fitted; `timeout`/`budget-exceeded` from the
             run clock.
     """
-    primary = scores.primary_score(protocol.primaryScore.metric, enc.tweedie_power)
+    primary = scores.primary_score(protocol.primaryScore.metric, enc.tweedie_power, enc.quantiles)
     X, dev_enc = _development_view(snap, enc, dev)
     return _cross_validate(spec, columns, X, dev_enc, folds, validated, primary, protocol, threads, clock)
 

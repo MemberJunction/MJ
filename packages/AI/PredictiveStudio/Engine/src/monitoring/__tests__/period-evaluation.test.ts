@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { IntervalSpec, TaskType } from '@memberjunction/predictive-studio-core';
 
+import { ModelValueRows } from '../../scoring/model-value-rows';
 import type { JoinedRow } from '../monitoring-seams';
 import { PeriodEvaluation, type PeriodScoringSpec } from '../period-evaluation';
 
@@ -16,6 +17,37 @@ const row = (id: string, score: number, outcome: string | number | null, day = 1
 const rows = (n: number, score: number, positives: number): JoinedRow[] => Array.from({ length: n }, (_, i) => row(`r${i}`, score, i < positives ? '1' : '0', (i % 28) + 1));
 
 describe('PeriodEvaluation.Score', () => {
+  it('normalizes Python exponent keys before storing and scoring a quantile prediction', () => {
+    const task: TaskType = { kind: 'quantile', quantiles: [0.00001, 0.5, 0.9] };
+    const context = {
+      Task: task, ClassOrder: null, ModelID: 'model', ModelVersion: 1, FeatureSchemaHash: 'schema',
+      ArtifactSha256: 'artifact', ScoringRunID: 'run', AsOf: new Date('2026-01-01'),
+    };
+    const prediction = { score: 2, probabilities: null, quantiles: { '1e-05': 1, '0.5': 2, '0.9': 4 } };
+    const scored = ModelValueRows.FromPrediction('a', prediction, false, context);
+    const stored = ModelValueRows.FromScoredRow(scored, { ID: 'binding' }, { ID: 'run', ModelID: 'model' });
+    expect(stored.Value.ValueNumeric).toBe(2);
+    expect(stored.Value.ValueJSON).toContain('"0.00001":1');
+    if (scored.output.kind !== 'value') throw new Error('Missing quantile output');
+    const example = { ...row('a', 2, 3), Probabilities: null, Quantiles: scored.output.quantiles };
+    const pinball = spec({ Task: task, PrimaryScore: { family: 'quantile', metric: 'pinball-loss' } });
+    expect(PeriodEvaluation.Score([example], pinball).Primary.value).toBeCloseTo((0.00002 + 0.5 + 0.1) / 3, 10);
+    expect(() => ModelValueRows.FromPrediction('a', { score: 2, probabilities: null }, false, context)).toThrow(/missing a finite value/);
+  });
+
+  it('scores the full quantile grid and integrates constant tails for CRPS', () => {
+    const task: TaskType = { kind: 'quantile', quantiles: [0.1, 0.5, 0.9] };
+    const example = { ...row('a', 2, 3), Probabilities: null, Quantiles: { '0.1': 1, '0.5': 2, '0.9': 4 } };
+    const pinball = spec({ Task: task, PrimaryScore: { family: 'quantile', metric: 'pinball-loss' } });
+    const crps = spec({ Task: task, PrimaryScore: { family: 'quantile', metric: 'crps' } });
+    // Loss at (0, .1, .5, .9, 1) is (0, .2, .5, .1, 0).
+    expect(PeriodEvaluation.Score([example], pinball).Primary.value).toBeCloseTo(0.8 / 3);
+    expect(PeriodEvaluation.Score([example], crps).Primary.value).toBeCloseTo(0.55);
+    const point = { ...example, Quantiles: { '0.1': 2, '0.5': 2, '0.9': 2 } };
+    expect(PeriodEvaluation.PairedDifference([example], [point], crps).value).toBeCloseTo(-0.45);
+    expect(() => PeriodEvaluation.Score([row('a', 2, 3)], pinball)).toThrow(/no quantile at 0.1/);
+  });
+
   it('computes the log loss exactly and brackets it with its 95% interval', () => {
     const r = PeriodEvaluation.Score(rows(100, 0.2, 20), spec());
     const expected = -(0.2 * Math.log(0.2) + 0.8 * Math.log(0.8));

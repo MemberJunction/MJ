@@ -62,6 +62,8 @@ export interface ModelPrediction {
   readonly Score: number;
   /** A classifier's probability per class; null for a regression. */
   readonly Probabilities: Readonly<Record<string, number>> | null;
+  /** Distributional regression needs every level to reproduce the protocol loss. */
+  readonly Quantiles?: Readonly<Record<string, number>>;
 }
 
 /** A record's realised outcome, read by PR 3's unit row reader at the unit's label rule. */
@@ -88,6 +90,7 @@ export interface JoinedRow {
   /** The score the model gave this record as of this period (never a later one). */
   readonly Score: number;
   readonly Probabilities: Readonly<Record<string, number>> | null;
+  readonly Quantiles?: Readonly<Record<string, number>>;
   readonly Outcome: CanonicalLabelValue | null;
   readonly GroupKey: string;
 }

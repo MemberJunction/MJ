@@ -328,6 +328,8 @@ export class RegisteredDelivery {
 export interface StoredPublishInputs {
   readonly ModelID: string;
   readonly Task: TaskType;
+  /** The stored gate's sample size for rechecking coverage holds. Missing evidence keeps a hold in place. */
+  readonly HoldoutRows?: StoredGateRecord['holdoutRows'];
   readonly GateIntervals: StoredGateIntervals;
   /** The stored guard inputs `GateRules.DecideGuardedGate` takes (D4-45). */
   readonly GateGuards: GateGuardInputs;
@@ -672,9 +674,9 @@ export type TransitionRefusal =
   /** A run whose decision kept the incumbent heuristic: no model row (PR 3 Q3-5; D4-56). */
   // case-violation-ok-legacy-back-compat: stored publish-record Refusal JSON keys
   | { readonly kind: 'kept-existing-rule'; readonly rule: string }
-  /** The shipped finalist's calibration hides its family (the trainer's CALIBRATION HOLD); the slope, or null when unmeasured (D4-57). */
+  /** A held finalist records its probability slope or quantile band coverage. A null measure means it was unavailable. */
   // case-violation-ok-legacy-back-compat: stored publish-record Refusal JSON keys
-  | { readonly kind: 'calibration-held'; readonly slope: number | null }
+  | { readonly kind: 'calibration-held'; readonly slope: number | null; readonly p10P90Coverage?: number | null }
   /** The model cannot be served (no artifact file, or a delivery that ships nothing); the reason in words (D4-57). */
   // case-violation-ok-legacy-back-compat: stored publish-record Refusal JSON keys
   | { readonly kind: 'not-servable'; readonly reason: string }

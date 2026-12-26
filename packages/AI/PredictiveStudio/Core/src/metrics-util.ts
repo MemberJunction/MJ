@@ -2,8 +2,8 @@
  * @module metrics-util
  *
  * Metric direction for Predictive Studio, derived from the one declaration `METRIC_DIRECTION`. A metric is
- * **lower-is-better** (log loss, Brier, deviances, RMSE, MAE, MASE), **higher-is-better** (AUC, accuracy, F1,
- * precision, recall, R²) or **closer-to-one** (calibration slope, ranked by its distance from 1).
+ * **lower-is-better** (losses including pinball and CRPS, crossing rate, ECE, CITL), **higher-is-better** (AUC,
+ * accuracy, F1, precision, recall, R², coverage) or **closer-to-one** (calibration slope, ranked by its distance from 1).
  *
  * Direction matters wherever stored metrics are ranked: the experiment leaderboard normalisation and the dashboards
  * that read stored HoldoutMetrics. Deriving the lower-is-better set from `METRIC_DIRECTION` (plus the legacy

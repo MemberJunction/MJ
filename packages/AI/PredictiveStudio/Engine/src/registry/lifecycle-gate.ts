@@ -30,6 +30,7 @@ import {
   RegistrySchemas,
   SemanticsRules,
   StatusWriteRules,
+  TrainerContract,
   type Actor,
   type ArtifactLoad,
   type OutputSemantics,
@@ -452,7 +453,7 @@ export class LifecycleGate {
     const rollback = request.purpose === 'rollback';
     const reverified = PublishRules.ReverifyPublish(rollback ? { ...inputs, CurrentPublishedModelID: null } : inputs);
     if (reverified.Ok === false) return LifecycleGate.refused(LifecycleGate.reverificationRefusal(reverified, inputs));
-    const held = this.servingRefusal(model);
+    const held = this.servingRefusal(model, inputs.HoldoutRows);
     if (held !== null) return LifecycleGate.refused(held);
     await this.CreateOutputBindings(model, { task: inputs.Task }, ctx);
     const semantics = await ctx.SemanticsCheck.Check(model, ctx);
@@ -876,8 +877,8 @@ export class LifecycleGate {
     if (run === null || run.Gate === null) return LifecycleGate.refusedEvaluate({ kind: 'not-servable', reason: `ML Model ${model.ID} has no stored gate decision to evaluate` }, false);
     const target = LifecycleGate.evaluationTarget(run.Gate);
     if (target === null) return LifecycleGate.refusedEvaluate({ kind: 'gate-no-signal', reason: run.Gate.reason.text }, false);
-    const hold = target === 'Validated' ? TrainerModelLineageReader.CalibrationHoldOf(model.Lineage) : null;
-    if (hold !== null) return LifecycleGate.refusedEvaluate({ kind: 'calibration-held', slope: hold.slope }, false);
+    const hold = target === 'Validated' ? LifecycleGate.calibrationRefusal(model, run.Gate.holdoutRows) : null;
+    if (hold !== null) return LifecycleGate.refusedEvaluate(hold, false);
     return ProviderTransactions.Run(ctx, `the evaluation of ML Model ${model.ID}`, () => this.evaluateLocked(model, target, run.Gate.reason.text, actor, ctx), (o) => o.Kind === 'evaluated');
   }
 
@@ -998,10 +999,19 @@ export class LifecycleGate {
     return published === null ? illegal : null;
   }
 
-  /** The two holds PR 3's promote path applied (D4-57): a calibration-held finalist, and an artifact `/predict` does not serve. */
-  private servingRefusal(model: MJMLModelEntity): TransitionRefusal | null {
+  /** Recheck coverage holds recorded under the old point-estimate rule against the run's original sample size. */
+  private static calibrationRefusal(model: MJMLModelEntity, holdoutRows?: number): TransitionRefusal | null {
     const hold = TrainerModelLineageReader.CalibrationHoldOf(model.Lineage);
-    if (hold !== null) return { kind: 'calibration-held', slope: hold.slope };
+    if (hold === null) return null;
+    if (hold.p10P90Coverage != null && holdoutRows !== undefined &&
+        !TrainerContract.CoverageHidesFamily(hold.p10P90Coverage, holdoutRows)) return null;
+    return { kind: 'calibration-held', ...hold };
+  }
+
+  /** The two holds PR 3's promote path applied (D4-57): a calibration-held finalist, and an artifact `/predict` does not serve. */
+  private servingRefusal(model: MJMLModelEntity, holdoutRows?: number): TransitionRefusal | null {
+    const hold = LifecycleGate.calibrationRefusal(model, holdoutRows);
+    if (hold !== null) return hold;
     if (!model.ArtifactFileID) return { kind: 'not-servable', reason: `ML Model ${model.ID} has no artifact file` };
     if (!ModelReadiness.IsServedByPredict(model)) return { kind: 'not-servable', reason: ModelReadiness.NotServedByPredictMessage(model.ID) };
     return null;

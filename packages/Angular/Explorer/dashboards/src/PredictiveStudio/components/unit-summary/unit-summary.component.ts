@@ -83,6 +83,8 @@ export class PSUnitSummaryComponent {
         return `non-negative (Tweedie power ${task.tweediePower})`;
       case 'forecast':
         return `forecast of a ${task.valueKind} value`;
+      case 'quantile':
+        return `Quantile (${task.quantiles.map(q => `P${Math.round(q * 100)}`).join(', ')})`;
       case 'continuous':
       case 'count':
         return task.kind;
