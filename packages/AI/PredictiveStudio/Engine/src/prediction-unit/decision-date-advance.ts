@@ -7,7 +7,6 @@
  */
 import type { UserInfo } from '@memberjunction/core';
 import type { MJMLTrainingPipelineEntity, MJMLPredictionUnitEntity } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
 import { PredictionUnit, UtcDay, type Actor, type PredictionUnitSpec, type UnitDraft } from '@memberjunction/predictive-studio-core';
 import type { IAssemblyMetadata } from '../feature-assembly/assembly-metadata';
 import type { IEntityFactory } from '../training/types';
@@ -52,11 +51,27 @@ export class DecisionDateAdvance {
   }
 
   /**
+   * Pure: true when `later` is non-empty and every element parses to an author of `{ kind: 'system', component: 'decision-date-advance' }`.
+   * An unparsable version counts as deliberate and returns false.
+   */
+  public static OnlyAdvancedSince(later: readonly MJMLPredictionUnitEntity[]): boolean {
+    if (later.length === 0) return false;
+    return later.every((row) => {
+      const parsed = PredictionUnit.ParsePredictionUnitRow(row);
+      return parsed.Ok && DecisionDateAdvance.isAdvanceActor(parsed.Value.authoredBy);
+    });
+  }
+
+  /**
    * Advances the pipeline's bound unit when due and returns the unit ID to train under (null when the pipeline has
-   * none). Only the newest version of a lineage advances: a pipeline bound to an older version keeps it (that binding
-   * is deliberate). A missing or unparsable unit is left to the engine's own refusal. Everything after the new version
-   * is saved (parsing it, applying it to the pipeline, saving the pipeline) is one step: when any part fails, by a
-   * refusal or a throw, the new version is deleted and the pipeline's columns are put back, so nothing is orphaned.
+   * none). A pin on an older version of a lineage is deliberate only when some later version was authored by someone
+   * other than the automatic advance: when every later version came from `decision-date-advance`, the pipeline follows
+   * them — rebinding directly to the latest version if it is already on the run day, or creating the next version from
+   * it (and rebinding to a concurrent advance's winner if creation races on the unique version key). A missing or
+   * unparsable unit is left to the engine's own refusal. Everything after a new version is saved (parsing it, applying
+   * it to the pipeline, saving the pipeline) is one step: when any part fails, by a refusal or a throw, the new version
+   * is deleted and the pipeline's columns are put back, so nothing is orphaned. An existing version is never deleted
+   * if binding fails.
    */
   public static async AdvanceFixedDecisionDate(pipeline: MJMLTrainingPipelineEntity, deps: DecisionDateAdvanceDeps): Promise<string | null> {
     const unitId = pipeline.PredictionUnitID;
@@ -66,11 +81,87 @@ export class DecisionDateAdvance {
     if (row === null || parsed === null || parsed.Ok === false) return unitId;
     const changes = DecisionDateAdvance.DecisionDateAdvanceChanges(parsed.Value, deps.RunDay);
     if (changes === null) return unitId;
-    const latest = await deps.Store.LatestVersion(row.LineageRootID);
-    if (latest === null || !UUIDsEqual(latest.ID, row.ID)) return unitId;
-    const next = await PredictionUnitVersioning.CreateNextPredictionUnitVersion(row, changes, DECISION_DATE_ADVANCE_ACTOR, deps.EntityFactory, deps.ContextUser);
-    const prior = { PredictionUnitID: pipeline.PredictionUnitID, TargetEntityID: pipeline.TargetEntityID, TargetVariable: pipeline.TargetVariable, ProblemType: pipeline.ProblemType };
-    const why = await DecisionDateAdvance.bindPipeline(pipeline, next, deps.Metadata);
+
+    const later = await deps.Store.VersionsAfter(row.LineageRootID, row.Version);
+    const target = DecisionDateAdvance.resolveAdvanceSource(row, changes, later, deps.RunDay);
+    if (target === null) return unitId;
+    if (target.Changes === null) return DecisionDateAdvance.bindExisting(pipeline, target.Source, deps.Metadata);
+    return DecisionDateAdvance.createOrJoinConcurrent(pipeline, target.Source, target.Changes, deps);
+  }
+
+  private static isAdvanceActor(actor: Actor): boolean {
+    return actor.kind === 'system' && actor.component === 'decision-date-advance';
+  }
+
+  private static isAdvanceOnDay(row: MJMLPredictionUnitEntity, runDay: string): boolean {
+    const parsed = PredictionUnit.ParsePredictionUnitRow(row);
+    if (parsed.Ok === false) return false;
+    const { authoredBy, rows } = parsed.Value;
+    return DecisionDateAdvance.isAdvanceActor(authoredBy)
+      && rows.kind === 'grain'
+      && rows.decisionDate.kind === 'fixed'
+      && rows.decisionDate.date === runDay;
+  }
+
+  private static resolveAdvanceSource(
+    row: MJMLPredictionUnitEntity,
+    rowChanges: Partial<UnitDraft>,
+    later: readonly MJMLPredictionUnitEntity[],
+    runDay: string,
+  ): { readonly Source: MJMLPredictionUnitEntity; readonly Changes: Partial<UnitDraft> | null } | null {
+    if (later.length === 0) return { Source: row, Changes: rowChanges };
+    if (!DecisionDateAdvance.OnlyAdvancedSince(later)) return null;
+    const latest = later[later.length - 1];
+    const parsed = PredictionUnit.ParsePredictionUnitRow(latest);
+    if (parsed.Ok === false) return null;
+    return { Source: latest, Changes: DecisionDateAdvance.DecisionDateAdvanceChanges(parsed.Value, runDay) };
+  }
+
+  private static async createOrJoinConcurrent(
+    pipeline: MJMLTrainingPipelineEntity,
+    source: MJMLPredictionUnitEntity,
+    changes: Partial<UnitDraft>,
+    deps: DecisionDateAdvanceDeps,
+  ): Promise<string> {
+    let next: MJMLPredictionUnitEntity;
+    try {
+      next = await PredictionUnitVersioning.CreateNextPredictionUnitVersion(source, changes, DECISION_DATE_ADVANCE_ACTOR, deps.EntityFactory, deps.ContextUser);
+    } catch (err) {
+      const raced = await deps.Store.VersionsAfter(source.LineageRootID, source.Version);
+      const winner = raced.length > 0 ? raced[raced.length - 1] : null;
+      if (winner !== null && DecisionDateAdvance.isAdvanceOnDay(winner, deps.RunDay)) {
+        return DecisionDateAdvance.bindExisting(pipeline, winner, deps.Metadata);
+      }
+      throw err;
+    }
+    return DecisionDateAdvance.bindCreated(pipeline, next, deps.Metadata);
+  }
+
+  private static capturePrior(pipeline: MJMLTrainingPipelineEntity): {
+    PredictionUnitID: string | null;
+    TargetEntityID: string;
+    TargetVariable: string;
+    ProblemType: MJMLTrainingPipelineEntity['ProblemType'];
+  } {
+    return {
+      PredictionUnitID: pipeline.PredictionUnitID,
+      TargetEntityID: pipeline.TargetEntityID,
+      TargetVariable: pipeline.TargetVariable,
+      ProblemType: pipeline.ProblemType,
+    };
+  }
+
+  private static async bindExisting(pipeline: MJMLTrainingPipelineEntity, target: MJMLPredictionUnitEntity, metadata: IAssemblyMetadata): Promise<string> {
+    const prior = DecisionDateAdvance.capturePrior(pipeline);
+    const why = await DecisionDateAdvance.bindPipeline(pipeline, target, metadata);
+    if (why === null) return target.ID;
+    Object.assign(pipeline, prior);
+    throw new Error(why);
+  }
+
+  private static async bindCreated(pipeline: MJMLTrainingPipelineEntity, next: MJMLPredictionUnitEntity, metadata: IAssemblyMetadata): Promise<string> {
+    const prior = DecisionDateAdvance.capturePrior(pipeline);
+    const why = await DecisionDateAdvance.bindPipeline(pipeline, next, metadata);
     if (why === null) return next.ID;
     Object.assign(pipeline, prior);
     if (await next.Delete()) throw new Error(why);

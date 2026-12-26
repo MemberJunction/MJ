@@ -263,6 +263,10 @@ export class MLModelInferenceProcessor implements IRecordProcessor {
     this.independentBatches = MLModelInferenceProcessor.MakesIndependentInstances(context.Provider);
     if (this.binding !== null) return this.admitBinding(this.binding, context);
     const model = await this.loadForPreflight(context);
+    if (this.autoTrain?.binding && !context.DryRun) {
+      this.binding = await this.readBinding(context);
+      if (this.binding !== null) return this.admitBinding(this.binding, context);
+    }
     this.assertScopeEntity(model, context);
   }
 

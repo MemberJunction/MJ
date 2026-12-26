@@ -68,9 +68,10 @@ function chooseExperiment(spec: ModelingPlanSpec): ModelingPlanSpec['ProposedExp
 /** One candidate feature of a modeling plan. */
 type CandidateFeature = ModelingPlanSpec['CandidateFeatures'][number];
 
-/** The selected features sorted by how they become steps: raw columns, persisted values per Feature Pipeline, and the dropped ones. */
+/** The selected features sorted by how they become steps: raw target columns, off-target entity columns, persisted values per Feature Pipeline, and the dropped ones. */
 interface ClassifiedFeatures {
   readonly RawColumns: string[];
+  readonly RelatedColumns: Map<string, { readonly Entity: string; readonly KeyField: string | null; readonly Columns: string[] }>;
   readonly PersistedFeaturesByPipeline: Map<string, string[]>;
   readonly Warnings: FeatureStepWarning[];
 }
@@ -84,14 +85,20 @@ function buildFeatureSteps(spec: ModelingPlanSpec, featureSet: string[]): { step
   return { steps: emitFeatureSteps(selected, classified), warnings: classified.Warnings };
 }
 
-/** Sorts each selected feature into a raw column, a persisted value of its Feature Pipeline, or a dropped feature with a warning. */
+/** Sorts each selected feature into a target column, an off-target entity column, a persisted value of its Feature Pipeline, or a dropped feature with a warning. */
 function classifyFeatures(spec: ModelingPlanSpec, selected: readonly CandidateFeature[]): ClassifiedFeatures {
-  const out: ClassifiedFeatures = { RawColumns: [], PersistedFeaturesByPipeline: new Map<string, string[]>(), Warnings: [] };
+  const targetName = spec.TargetDefinition.EntityName.trim().toLowerCase();
+  const out: ClassifiedFeatures = {
+    RawColumns: [],
+    RelatedColumns: new Map<string, { readonly Entity: string; readonly KeyField: string | null; readonly Columns: string[] }>(),
+    PersistedFeaturesByPipeline: new Map<string, string[]>(),
+    Warnings: [],
+  };
   for (const f of selected) {
     switch (f.Kind) {
       case 'numeric':
       case 'categorical':
-        out.RawColumns.push(f.Name);
+        addRawOrRelatedFeature(f, targetName, out);
         break;
       case 'llm-derived':
       case 'decision-derived': {
@@ -119,16 +126,37 @@ function classifyFeatures(spec: ModelingPlanSpec, selected: readonly CandidateFe
   return out;
 }
 
+/**
+ * Places a numeric or categorical feature into target raw columns or the off-target select group of its SourceRef and
+ * KeyField (one group per key: an order's bill-to and ship-to person are two reads of People). A group with no
+ * KeyField has it filled from the single target key to the entity when the pipeline is built.
+ */
+function addRawOrRelatedFeature(f: CandidateFeature, targetName: string, out: ClassifiedFeatures): void {
+  const sourceRef = (f.SourceRef ?? '').trim();
+  if (!sourceRef || sourceRef.toLowerCase() === targetName) {
+    out.RawColumns.push(f.Name);
+    return;
+  }
+  const keyField = f.KeyField?.trim() || null;
+  const key = `${sourceRef.toLowerCase()}|${(keyField ?? '').toLowerCase()}`;
+  const group = out.RelatedColumns.get(key) || { Entity: sourceRef, KeyField: keyField, Columns: [] };
+  group.Columns.push(f.Name);
+  out.RelatedColumns.set(key, group);
+}
+
 /** The warning for a feature that has no pipeline step. */
 function droppedFeature(f: CandidateFeature, reason: string): FeatureStepWarning {
   return { FeatureName: f.Name, Kind: f.Kind, Reason: reason };
 }
 
-/** The steps: one select of the raw columns, one llm-derived step per Feature Pipeline, one one-hot per categorical feature. */
+/** The steps: one select of the raw target columns, one per off-target entity, one llm-derived step per Feature Pipeline, one one-hot per categorical feature. */
 function emitFeatureSteps(selected: readonly CandidateFeature[], classified: ClassifiedFeatures): FeatureStepGraph {
   const steps: FeatureStep[] = [];
   if (classified.RawColumns.length > 0) {
     steps.push({ Id: 'select-raw', Kind: 'select', Columns: classified.RawColumns });
+  }
+  for (const { Entity, KeyField, Columns } of classified.RelatedColumns.values()) {
+    steps.push(KeyField ? { Id: `select-${Entity}-${KeyField}`, Kind: 'select', Entity, KeyField, Columns } : { Id: `select-${Entity}`, Kind: 'select', Entity, Columns });
   }
   for (const [pipelineRef, cols] of classified.PersistedFeaturesByPipeline.entries()) {
     steps.push({ Id: `llm-derived-${pipelineRef}`, Kind: 'llm-derived', FeaturePipelineRef: pipelineRef, Columns: cols });

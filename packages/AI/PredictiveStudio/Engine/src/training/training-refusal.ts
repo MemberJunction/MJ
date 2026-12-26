@@ -4,7 +4,8 @@
  * A training run refused before (or instead of) fitting; the run row records `refusal` and the operation surfaces the
  * sentence.
  */
-import { HoldoutCarve, type TrainingRefusal } from '@memberjunction/predictive-studio-core';
+import { HoldoutCarve, type AssemblyRefusal, type TrainingRefusal } from '@memberjunction/predictive-studio-core';
+import { ProtocolDefaults } from '../protocol/protocol-defaults';
 
 /** A training run refused before (or instead of) fitting. Callers identify it by `Refusal`, never by the message. */
 export class TrainingRefusedError extends Error {
@@ -34,7 +35,7 @@ export class TrainingRefusedError extends Error {
       case 'protocol-invalid': return `Refused (protocol-invalid): Evaluation Protocol ${reason.protocolId}: ${reason.errors.join('; ')}`;
       case 'time-index-needs-time-holdout': return `Refused (time-index-needs-time-holdout): pipeline ${reason.pipelineId} declares the time index ${reason.timeIndexColumn}, and its Evaluation Protocol ${reason.protocolId} holds out ${reason.holdout} rows; a time-indexed pipeline is judged only on a date-carved or rolling-origin holdout, so bind a forecast unit with a rolling-origin protocol.`;
       case 'select-changes-after-decision-date': return `Refused (select-changes-after-decision-date): ${reason.entity}.${reason.field} was updated ${reason.changesAfter} time(s) after a decision date, so its stored value is not the value on that date.`;
-      case 'decision-date-before-change-history': return `Refused (decision-date-before-change-history): ${reason.entity}.${reason.field} cannot be read as of ${reason.rowsAffected} row(s)' decision dates; ${reason.historyStart ? `its change history starts ${reason.historyStart}` : 'it has no change history'}.`;
+      case 'decision-date-before-change-history': return TrainingRefusedError.ChangeHistoryMessage(reason);
       case 'truncated-read': return `Refused (truncated-read): ${reason.entity} returned ${reason.rowsRead} of ${reason.rowsExpected} expected rows; a partial read is not a complete one.`;
       case 'non-numeric-in-numeric-column': return `Refused (non-numeric-in-numeric-column): column ${reason.column} is declared numeric but holds "${reason.sampleValue}"; no value is coerced to 0.`;
       case 'future-period-lag': return `Refused (future-period-lag): column ${reason.column} is read ${reason.lag} period(s) back, inside the ${reason.horizonPeriods}-period horizon.`;
@@ -47,6 +48,7 @@ export class TrainingRefusedError extends Error {
       case 'unsupported-step-kind': return `Refused (unsupported-step-kind): step ${reason.stepId} is a ${reason.stepKind} step, which has no as-of reading.`;
       case 'series-without-key': return `Refused (series-without-key): ${reason.feature} is a lag or rolling window of the unit's own series, but ${reason.entity}'s rows carry no series key (each grain row is its own entity), so every value would be empty; select an earlier period's column with a period offset instead.`;
       case 'invalid-date-in-history': return `Refused (invalid-date-in-history): ${reason.entity}.${reason.field} holds "${reason.value}", written as a timestamp that names no valid instant, so its history cannot be checked; correct the value.`;
+      case 'empty-feature-column': return TrainingRefusedError.EmptyFeatureColumnMessage(reason);
       case 'trainer-failed': return `Refused (trainer-failed): the trainer stopped at stage ${reason.stage} after ${reason.computeSeconds}s: ${reason.message}`;
       case 'lineage-incomplete': return `Refused (lineage-incomplete): the trainer's CodeVersion lacks ${reason.gaps.join(', ')}.`;
       case 'selection-invalid': return `Refused (selection-invalid): ${reason.reason} — ${reason.detail}`;
@@ -60,5 +62,38 @@ export class TrainingRefusedError extends Error {
       case 'sidecar-gate-mismatch': return `Refused (sidecar-gate-mismatch): the trainer decided ${reason.sidecar.branch} (${reason.sidecar.shipped || 'nothing'}) but the engine's transcription decided ${reason.engine.branch} (${reason.engine.shipped || 'nothing'}); the two implementations of the gate disagree and nothing is stored as a decision.`;
       case 'missing-comparison': return `Refused (missing-comparison): the trainer returned no "${reason.comparison}" comparison, so the gate cannot be decided.`;
     }
+  }
+
+  /**
+   * The decision-date-before-change-history sentence, worded as the repair: with no change history the field's value on
+   * a past day is unknowable, so the unit is decided today instead (a snapshot); with a history that starts late, the
+   * rows can also be decided on or after its start.
+   */
+  public static ChangeHistoryMessage(reason: Extract<AssemblyRefusal, { kind: 'decision-date-before-change-history' }>): string {
+    const head = `Refused (decision-date-before-change-history): ${reason.entity}.${reason.field} cannot be read as of ${reason.rowsAffected} row(s)' decision dates`;
+    if (reason.historyStart === null) {
+      return `${head}; it has no change history, so what it held on a past day cannot be known. Keep the entity; ${ProtocolDefaults.SNAPSHOT_REPAIR}.`;
+    }
+    return `${head}; its change history starts ${reason.historyStart}. Keep the entity; name a decision date on or after ${reason.historyStart}, or ${ProtocolDefaults.SNAPSHOT_REPAIR}.`;
+  }
+
+  /**
+   * The empty-feature-column sentence. A column empty because every row's record was created after its decision day
+   * is not a bad feature: the records were entered (or back-loaded) after the dates the unit decides on, so as of those
+   * dates nothing was recorded. Dropping it would empty the next one the same way, so the sentence names the repair
+   * that does work: decide each row on a day its records existed (a snapshot unit, or a later decision date).
+   */
+  public static EmptyFeatureColumnMessage(reason: Extract<AssemblyRefusal, { kind: 'empty-feature-column' }>): string {
+    const late = reason.createdAfterDecision ?? [];
+    const other = reason.columns.filter((c) => !late.includes(c));
+    const parts: string[] = [];
+    if (other.length > 0) parts.push(`${other.join(', ')} has no value on any training row; drop it from the plan.`);
+    if (late.length > 0) {
+      parts.push(`${late.join(', ')} has no value on any training row because every row's record was created after the row's decision date, ` +
+        `so nothing was recorded as of that date (the records were entered after the dates the unit decides on). Dropping a feature does not help: ` +
+        `every feature read as of those dates is empty. Decide each row on a day its records existed: ${ProtocolDefaults.SNAPSHOT_REPAIR}, ` +
+        `or date decisions on or after the records' creation.`);
+    }
+    return `Refused (empty-feature-column): ${parts.join(' ')}`;
   }
 }

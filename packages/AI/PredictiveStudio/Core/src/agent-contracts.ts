@@ -206,6 +206,8 @@ export interface ProfileResult {
   readonly classCounts: Readonly<Record<string, number>>;  // case-violation-ok-legacy-back-compat: persisted profile JSON (D-039)
   readonly fields: readonly ProfileFieldResult[];  // case-violation-ok-legacy-back-compat: persisted profile JSON (D-039)
   readonly leakSuspects: readonly string[];  // case-violation-ok-legacy-back-compat: persisted profile JSON (D-039)
+  /** Candidate features whose values are null on every profiled development row; optional for stored profiles written before this field existed. */
+  readonly emptyFields?: readonly string[];  // case-violation-ok-legacy-back-compat: persisted profile JSON (D-039)
   /** The GLM against the dummy; null when the small-data refusal ended the profile before any compute. */
   readonly glmVsDummy: MetricWithInterval | null;  // case-violation-ok-legacy-back-compat: persisted profile JSON (D-039)
   /** Sidecar compute in seconds (the profile's compute cost, DD-4). */

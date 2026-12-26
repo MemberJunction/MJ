@@ -242,3 +242,48 @@ describe('F-030: a regression (continuous) unit is not profiled as classes', () 
     expect(d.Calls).toHaveLength(0);
   });
 });
+
+describe('Defect 2: empty feature detection across all profile paths', () => {
+  function rowsWithEmpty(n: number, minority: number): AgentRowSet {
+    const read = rows(n, minority);
+    if (read.Status !== 'read') throw new Error('the fixture reads');
+    return { ...read, Rows: read.Rows.map((r) => ({ ...r, Source: { ...r.Source, IPCountry: null } })) };
+  }
+
+  it('lists features empty on every development row', async () => {
+    const d = deps(rowsWithEmpty(300, 90), SIGNAL);
+    const out = await ProfilePredictionTargetAction.Profile(await yearsUnit(), ['EventsAttended', 'IPCountry'], d);
+    expect(out.Kind).toBe('profiled');
+    if (out.Kind !== 'profiled') return;
+    expect(out.Result.emptyFields).toEqual(['IPCountry']);
+  });
+
+  it('does not list a name that is no column of the development rows, so the unresolved-name pass can drop it (F-023)', async () => {
+    const d = deps(rowsWithEmpty(300, 90), SIGNAL);
+    const out = await ProfilePredictionTargetAction.Profile(await yearsUnit(), ['EventsAttended', 'IPCountry', 'EventsAtended'], d);
+    expect(out.Kind).toBe('profiled');
+    if (out.Kind !== 'profiled') return;
+    expect(out.Result.emptyFields).toEqual(['IPCountry']);
+  });
+
+  it('lists empty features for a regression unit too', async () => {
+    const read = rowsWithEmpty(300, 0);
+    if (read.Status !== 'read') throw new Error('the fixture reads');
+    const continuous: AgentRowSet = { ...read, Rows: read.Rows.map((r, i) => ({ ...r, Label: String(100 + i) })) };
+    const unit: UnitDraft = { ...(await yearsUnit()), TaskType: { kind: 'continuous' } };
+    const d = deps(continuous, SIGNAL);
+    const out = await ProfilePredictionTargetAction.Profile(unit, ['EventsAttended', 'IPCountry'], d);
+    expect(out.Kind).toBe('profiled');
+    if (out.Kind !== 'profiled') return;
+    expect(out.Result.emptyFields).toEqual(['IPCountry']);
+  });
+
+  it('lists empty features when the small-data verdict ends the profile', async () => {
+    const d = deps(rowsWithEmpty(301, 24), SIGNAL);
+    const out = await ProfilePredictionTargetAction.Profile(await yearsUnit(), ['EventsAttended', 'IPCountry'], d);
+    expect(out.Kind).toBe('profiled');
+    if (out.Kind !== 'profiled') return;
+    expect(out.Result.verdict?.kind).toBe('small-data');
+    expect(out.Result.emptyFields).toEqual(['IPCountry']);
+  });
+});
