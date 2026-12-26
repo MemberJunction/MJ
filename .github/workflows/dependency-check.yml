@@ -40,9 +40,9 @@ jobs:
         run: |
           git fetch --no-tags origin "$PR_BASE_REF"
           CHANGED="$(git diff --name-only --no-renames "origin/$PR_BASE_REF...HEAD")"
-          # The old paths filter: packages/**/*.ts, packages/**/*.tsx, packages/**/package.json,
-          # package.json, pnpm-lock.yaml.
-          if echo "$CHANGED" | grep -qE '^packages/(.*/)?[^/]*\.tsx?$|^packages/(.*/)?package\.json$|^(package\.json|pnpm-lock\.yaml)$'; then
+          # Source files that can import a package, the files that declare packages, and the files
+          # that define this check. Knip reads source files outside packages/ too.
+          if echo "$CHANGED" | grep -qE '\.[cm]?[jt]sx?$|(^|/)package\.json$|^(pnpm-lock\.yaml|pnpm-workspace\.yaml|knip\.json|\.github/workflows/dependency-check\.yml)$'; then
             echo "relevant=true" >> "$GITHUB_OUTPUT"
           else
             echo "relevant=false" >> "$GITHUB_OUTPUT"
@@ -71,6 +71,9 @@ jobs:
 
       - name: Run Knip dependency check
         id: knip
+        env:
+          # Knip keeps the syntax trees of all packages in memory: about 8 GB of the runner's 16 GB.
+          NODE_OPTIONS: --max-old-space-size=12288
         run: |
           echo "Running Knip to check for missing dependencies..."
           # Capture stdout and stderr separately so a knip crash doesn't masquerade
@@ -79,14 +82,15 @@ jobs:
           NO_COLOR=1 npx knip --include unlisted --reporter compact > knip-report.txt 2> knip-stderr.txt
           KNIP_EXIT=$?
           set -e
+          echo "exit_code=$KNIP_EXIT" >> $GITHUB_OUTPUT
 
           # Display the raw report
           cat knip-report.txt
 
-          # Detect knip infrastructure failures (exit code 2 = crash, not "issues found")
-          if [ $KNIP_EXIT -eq 2 ]; then
+          # 0 = no issues, 1 = issues found. Any other code means that knip did not finish.
+          if [ $KNIP_EXIT -ne 0 ] && [ $KNIP_EXIT -ne 1 ]; then
             echo ""
-            echo "::error::Knip crashed during analysis (exit code 2). Stderr:"
+            echo "::error::Knip crashed during analysis (exit code $KNIP_EXIT; 134 and 137 usually mean out of memory). Stderr:"
             cat knip-stderr.txt
             echo "knip_crashed=true" >> $GITHUB_OUTPUT
           else
@@ -115,7 +119,15 @@ jobs:
       - name: Check for actual issues
         id: check_issues
         if: steps.knip.outputs.knip_crashed != 'true'
+        env:
+          KNIP_EXIT: ${{ steps.knip.outputs.exit_code }}
         run: |
+          # Knip also exits with 1 when it stops on an unexpected error, and then it reports no issue.
+          if [ "$KNIP_EXIT" = "1" ] && grep -q "No missing dependencies detected" formatted-report.md; then
+            echo "::error::Knip exited with 1 (issues found), but the formatted report has none. Knip stopped on an error, or it reported an issue that format-knip-report.mjs cannot read. See the output of the Knip step."
+            exit 1
+          fi
+
           # Check the formatted report to see if there are actual missing dependencies
           # after filtering out false positives
           if grep -q "Found \*\*[1-9][0-9]* missing dependencies\*\*" formatted-report.md; then
