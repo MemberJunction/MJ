@@ -12,15 +12,14 @@ import {
     type ScrubOptions,
 } from '@memberjunction/diagnostics';
 import {
-    GetProfileDefinition,
     type IPIIDecisionModel,
-    IsSemanticEntityType,
     type PIIEntityType,
     type PIIOperatorType,
     type PIIPolicyProfile,
     PIIProtectionEngine,
     type PIIStage2FailureMode,
     type PIIStage2Mode,
+    ValidateStage2ModeForPolicy,
 } from '@memberjunction/pii-protection';
 
 /** Options controlling asynchronous Stage-2 server-side diagnostic bundle PII scrubbing. */
@@ -90,17 +89,13 @@ export async function ScrubDiagnosticBundleStage2(
     const effectiveProfile: PIIPolicyProfile =
         options.Profile ?? (hasDecisionModel ? 'EnterpriseNER' : 'StructuredPII');
 
-    if (options.EnableStage2 === 'Off') {
-        const profileDef = GetProfileDefinition(effectiveProfile);
-        const requiresStage2 =
-            profileDef.DefaultStage2FailureMode === 'FailClosed' ||
-            profileDef.EntityTypes.some((e) => IsSemanticEntityType(e)) ||
-            (options.EntityTypes?.some((e) => IsSemanticEntityType(e)) ?? false);
-        if (requiresStage2) {
-            throw new Error(
-                `ScrubDiagnosticBundleStage2: EnableStage2 cannot be 'Off' for profile '${effectiveProfile}', which requires Stage-2 semantic/fail-closed detection.`
-            );
-        }
+    const stage2PolicyError = ValidateStage2ModeForPolicy(
+        options.EnableStage2,
+        effectiveProfile,
+        options.EntityTypes
+    );
+    if (stage2PolicyError) {
+        throw new Error(`ScrubDiagnosticBundleStage2: ${stage2PolicyError}`);
     }
 
     const engine = new PIIProtectionEngine({

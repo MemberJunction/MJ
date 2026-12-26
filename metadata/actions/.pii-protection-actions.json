@@ -66,8 +66,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "IsRequired": false,
-            "DefaultValue": "0.70",
-            "Description": "Minimum calibrated confidence score [0, 1] required to report a finding."
+            "Description": "Minimum calibrated confidence score [0, 1] required to report a finding. Omit to use the selected Profile's default threshold (e.g., 0.65 for HIPAA_SafeHarbor, 0.70 for StructuredPII, 0.80 for CredentialsOnly)."
           },
           "primaryKey": {
             "ID": "0F53F428-9CE5-47B7-A81F-C7CFC6ACFCBF"
@@ -81,8 +80,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "IsRequired": false,
-            "DefaultValue": "AmbiguousOnly",
-            "Description": "Stage-2 decision model escalation mode: Off, AmbiguousOnly, or Always."
+            "Description": "Stage-2 decision model escalation mode: Off, AmbiguousOnly, or Always. Omit to use the selected Profile's default Stage-2 mode (e.g., Always for HIPAA_SafeHarbor, AmbiguousOnly for StructuredPII, Off for CredentialsOnly). Off is rejected for semantic or fail-closed profiles and semantic EntityTypes."
           },
           "primaryKey": {
             "ID": "98F6F0D7-C47C-4256-ACD0-CF4CB5BEE447"
@@ -252,7 +250,7 @@
             "ActionID": "@parent:ID",
             "ResultCode": "INVALID_STAGE2_MODE",
             "IsSuccess": false,
-            "Description": "Provided EnableStage2 parameter is not one of Off, AmbiguousOnly, or Always."
+            "Description": "Provided EnableStage2 parameter is not one of Off, AmbiguousOnly, or Always, or Off was specified with a fail-closed/semantic Profile or semantic EntityTypes."
           },
           "primaryKey": {
             "ID": "39BFEA99-2889-4485-993E-239F97FBFA85"
@@ -440,8 +438,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "IsRequired": false,
-            "DefaultValue": "AmbiguousOnly",
-            "Description": "Stage-2 decision model escalation mode: Off, AmbiguousOnly, or Always."
+            "Description": "Stage-2 decision model escalation mode: Off, AmbiguousOnly, or Always. Omit to use the selected Profile's default Stage-2 mode (e.g., Always for HIPAA_SafeHarbor, AmbiguousOnly for StructuredPII, Off for CredentialsOnly). Off is rejected for semantic or fail-closed profiles and semantic EntityTypes."
           },
           "primaryKey": {
             "ID": "3DB2AFCA-550E-418E-898E-499102B31E52"
@@ -580,7 +577,7 @@
             "ActionID": "@parent:ID",
             "ResultCode": "INVALID_STAGE2_MODE",
             "IsSuccess": false,
-            "Description": "Provided EnableStage2 parameter is not one of Off, AmbiguousOnly, or Always."
+            "Description": "Provided EnableStage2 parameter is not one of Off, AmbiguousOnly, or Always, or Off was specified with a fail-closed/semantic Profile or semantic EntityTypes."
           },
           "primaryKey": {
             "ID": "13F85482-FD3C-47E4-AF29-90551CE4AA2E"
@@ -700,7 +697,7 @@
             "ValueType": "Scalar",
             "IsArray": true,
             "IsRequired": false,
-            "Description": "Optional allow-list restricting which PIIEntityType tokens may be restored (case-insensitive). Valid values: US_SSN, US_ITIN, US_EIN, CREDIT_CARD, IBAN_CODE, US_NPI, US_ABA_ROUTING, EMAIL_ADDRESS, PHONE_NUMBER, IP_ADDRESS, US_PASSPORT, US_DRIVER_LICENSE, API_KEY, JWT, BEARER_TOKEN, PEM_PRIVATE_KEY, PERSON, LOCATION, ORGANIZATION, DATE_TIME, FINANCIAL_ACCOUNT, MEDICAL_CONDITION, MEDICAL_MEDICATION, US_MBI, HEALTH_PLAN_ID, MRN, CUSTOM:<NAME>, or registered custom recognizer types."
+            "Description": "Optional allow-list restricting which PIIEntityType tokens may be restored (case-insensitive). Omit to allow all vaulted entity types; pass an empty list ([]) to restore zero tokens. Valid values: US_SSN, US_ITIN, US_EIN, CREDIT_CARD, IBAN_CODE, US_NPI, US_ABA_ROUTING, EMAIL_ADDRESS, PHONE_NUMBER, IP_ADDRESS, US_PASSPORT, US_DRIVER_LICENSE, API_KEY, JWT, BEARER_TOKEN, PEM_PRIVATE_KEY, PERSON, LOCATION, ORGANIZATION, DATE_TIME, FINANCIAL_ACCOUNT, MEDICAL_CONDITION, MEDICAL_MEDICATION, US_MBI, HEALTH_PLAN_ID, MRN, CUSTOM:<NAME>, or registered custom recognizer types."
           },
           "primaryKey": {
             "ID": "F99306F3-8B80-4872-A172-983A8F29F963"
@@ -1043,8 +1040,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "IsRequired": false,
-            "DefaultValue": "AmbiguousOnly",
-            "Description": "Stage-2 decision model escalation mode: Off, AmbiguousOnly, or Always."
+            "Description": "Stage-2 decision model escalation mode: Off, AmbiguousOnly, or Always. Omit to use the selected Profile's default Stage-2 mode (e.g., Always for HIPAA_SafeHarbor, AmbiguousOnly for StructuredPII, Off for CredentialsOnly). Off is rejected for semantic or fail-closed profiles and semantic EntityTypes."
           },
           "primaryKey": {
             "ID": "B5A26311-155E-4EBE-A944-C74BFFEC662F"
@@ -1197,7 +1193,7 @@
             "ActionID": "@parent:ID",
             "ResultCode": "INVALID_STAGE2_MODE",
             "IsSuccess": false,
-            "Description": "Provided EnableStage2 parameter is not one of Off, AmbiguousOnly, or Always."
+            "Description": "Provided EnableStage2 parameter is not one of Off, AmbiguousOnly, or Always, or Off was specified with a fail-closed/semantic Profile or semantic EntityTypes."
           },
           "primaryKey": {
             "ID": "DFB1B4AD-9057-4BD0-ADFE-BBA63451C1CE"

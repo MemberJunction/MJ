@@ -14,10 +14,10 @@
  */
 
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { type IMetadataProvider, LogError, LogStatus, Metadata, RunView, type UserInfo } from '@memberjunction/core';
+import { EntitySaveOptions, type IMetadataProvider, IsUniqueViolation, LogError, LogStatus, Metadata, RunView, type UserInfo } from '@memberjunction/core';
 import type { MJUserSettingEntity } from '@memberjunction/core-entities';
 import { EncryptionEngine } from '@memberjunction/encryption';
-import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import type { IPIIVaultStorage, PIIVaultSnapshot } from '@memberjunction/pii-protection';
 
 const AES_256_KEY_BYTES = 32; // 256-bit symmetric key required by AES-256-GCM
@@ -50,18 +50,54 @@ export interface EncryptedVaultEnvelope {
     ConversationID?: string;
     CreatedAt: number;
     ExpiresAt?: number;
+    /** Monotonically increasing optimistic-concurrency version (1 on first persisted write). */
+    Version?: number;
     Ciphertext: string;
+}
+
+/** Optional optimistic-concurrency preconditions for `IEncryptedVaultBackingStore.Put`. */
+export interface EncryptedVaultPutOptions {
+    /**
+     * Expected current version of the stored envelope before writing:
+     * - `0`: create-only (fails with `PIIVaultConflictError` if a vault with this ID already exists).
+     * - `N > 0`: update-only when the stored envelope is currently at version `N`.
+     * - `undefined`: unconditional upsert.
+     */
+    ExpectedVersion?: number;
 }
 
 /** Backing store contract holding only encrypted `EncryptedVaultEnvelope` records. */
 export interface IEncryptedVaultBackingStore {
     /** True when envelopes survive process restarts and are shared across server instances. */
     readonly IsDurable?: boolean;
-    Put(envelope: EncryptedVaultEnvelope, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void>;
+    Put(
+        envelope: EncryptedVaultEnvelope,
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider,
+        options?: EncryptedVaultPutOptions
+    ): Promise<void>;
     Get(vaultID: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<EncryptedVaultEnvelope | undefined>;
     Delete(vaultID: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<boolean>;
     SweepExpired(nowMs: number, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<number>;
     Clear(): Promise<void>;
+}
+
+/** Typed optimistic-concurrency conflict error thrown when a vault was modified concurrently by another writer. */
+export class PIIVaultConflictError extends Error {
+    public readonly Code = 'VAULT_CONFLICT';
+    public readonly VaultID: string;
+    public readonly ExpectedVersion: number;
+    public readonly ActualVersion?: number;
+
+    constructor(vaultID: string, expectedVersion: number, actualVersion?: number) {
+        super(
+            `Optimistic concurrency conflict saving PII vault '${vaultID}': expected version ${expectedVersion}, found ${actualVersion ?? 'unknown'}.`
+        );
+        this.name = 'PIIVaultConflictError';
+        this.VaultID = vaultID;
+        this.ExpectedVersion = expectedVersion;
+        this.ActualVersion = actualVersion;
+    }
 }
 
 /** Typed access-denial error thrown when an unauthorized principal attempts to read or tamper with a vault. */
@@ -150,17 +186,32 @@ export class InMemoryEncryptedVaultStore implements IEncryptedVaultBackingStore 
     public readonly IsDurable = false;
     private readonly envelopes = new Map<string, EncryptedVaultEnvelope>();
 
-    public async Put(envelope: EncryptedVaultEnvelope): Promise<void> {
-        this.envelopes.set(envelope.VaultID, { ...envelope });
+    public async Put(
+        envelope: EncryptedVaultEnvelope,
+        _contextUser?: UserInfo,
+        _provider?: IMetadataProvider,
+        options?: EncryptedVaultPutOptions
+    ): Promise<void> {
+        const key = NormalizeUUID(envelope.VaultID);
+        const current = this.envelopes.get(key);
+        const currentVersion = current ? (current.Version ?? 1) : 0;
+        if (options?.ExpectedVersion !== undefined && currentVersion !== options.ExpectedVersion) {
+            throw new PIIVaultConflictError(envelope.VaultID, options.ExpectedVersion, currentVersion);
+        }
+        const nextVersion = currentVersion + 1;
+        this.envelopes.set(key, {
+            ...envelope,
+            Version: options?.ExpectedVersion !== undefined ? nextVersion : (envelope.Version ?? nextVersion),
+        });
     }
 
     public async Get(vaultID: string): Promise<EncryptedVaultEnvelope | undefined> {
-        const found = this.envelopes.get(vaultID);
+        const found = this.envelopes.get(NormalizeUUID(vaultID));
         return found ? { ...found } : undefined;
     }
 
     public async Delete(vaultID: string): Promise<boolean> {
-        return this.envelopes.delete(vaultID);
+        return this.envelopes.delete(NormalizeUUID(vaultID));
     }
 
     public async SweepExpired(nowMs: number): Promise<number> {
@@ -195,7 +246,8 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
     public async Put(
         envelope: EncryptedVaultEnvelope,
         contextUser?: UserInfo,
-        provider?: IMetadataProvider
+        provider?: IMetadataProvider,
+        options?: EncryptedVaultPutOptions
     ): Promise<void> {
         const effectiveProvider = provider ?? Metadata.Provider;
         const userID = envelope.OwnerUserID ?? contextUser?.ID;
@@ -204,7 +256,7 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
                 `Cannot durably persist PII vault '${envelope.VaultID}': a database metadata provider and OwnerUserID/ContextUser are required.`
             );
         }
-        const settingKey = `${USER_SETTING_VAULT_KEY_PREFIX}${envelope.VaultID}`;
+        const settingKey = `${USER_SETTING_VAULT_KEY_PREFIX}${NormalizeUUID(envelope.VaultID)}`;
         const rv = RunView.FromMetadataProvider(effectiveProvider);
         const existing = await rv.RunView<MJUserSettingEntity>(
             {
@@ -212,6 +264,7 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
                 ExtraFilter: `UserID = '${EscapeSQLString(userID)}' AND Setting = '${EscapeSQLString(settingKey)}'`,
                 MaxRows: 1,
                 ResultType: 'entity_object',
+                BypassCache: true,
             },
             contextUser
         );
@@ -220,25 +273,55 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
                 `Failed querying MJ: User Settings for PII vault '${envelope.VaultID}': ${existing.ErrorMessage ?? 'unknown error'}`
             );
         }
+        const existingRow = existing.Results.length > 0 ? existing.Results[0] : undefined;
+        const existingEnvelope = existingRow?.Value ? this.parseEnvelope(existingRow.Value) : undefined;
+        const currentVersion = existingRow ? (existingEnvelope?.Version ?? 1) : 0;
+
+        if (options?.ExpectedVersion !== undefined && currentVersion !== options.ExpectedVersion) {
+            throw new PIIVaultConflictError(envelope.VaultID, options.ExpectedVersion, currentVersion);
+        }
+
+        const nextVersion = currentVersion + 1;
+        const storedEnvelope: EncryptedVaultEnvelope = {
+            ...envelope,
+            Version: nextVersion,
+        };
+
         const settingEntity =
-            existing.Results.length > 0
-                ? existing.Results[0]
-                : await effectiveProvider.GetEntityObject<MJUserSettingEntity>('MJ: User Settings', contextUser);
-        if (existing.Results.length === 0) {
+            existingRow ??
+            (await effectiveProvider.GetEntityObject<MJUserSettingEntity>('MJ: User Settings', contextUser));
+        if (!existingRow) {
             settingEntity.NewRecord();
             settingEntity.UserID = userID;
             settingEntity.Setting = settingKey;
         }
-        settingEntity.Value = JSON.stringify(envelope);
-        const saved = await settingEntity.Save();
+        settingEntity.Value = JSON.stringify(storedEnvelope);
+
+        let saved: boolean;
+        if (existingRow) {
+            const saveOptions = new EntitySaveOptions();
+            saveOptions.ConcurrencyCheck = 'enforce';
+            saved = await settingEntity.Save(saveOptions);
+        } else {
+            saved = await settingEntity.Save();
+        }
         if (!saved) {
+            if (settingEntity.LatestResult?.ConcurrencyConflict) {
+                throw new PIIVaultConflictError(
+                    envelope.VaultID,
+                    options?.ExpectedVersion ?? currentVersion
+                );
+            }
+            if (!existingRow && IsUniqueViolation(settingEntity.LatestResult)) {
+                throw new PIIVaultConflictError(envelope.VaultID, options?.ExpectedVersion ?? 0);
+            }
             throw new Error(
                 `Failed to persist encrypted PII vault '${envelope.VaultID}' to MJ: User Settings: ${
                     settingEntity.LatestResult?.CompleteMessage ?? 'unknown error'
                 }`
             );
         }
-        await this.fallbackCache.Put(envelope);
+        await this.fallbackCache.Put(storedEnvelope);
     }
 
     public async Get(
@@ -251,7 +334,7 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
             return this.fallbackCache.Get(vaultID);
         }
 
-        const settingKey = `${USER_SETTING_VAULT_KEY_PREFIX}${vaultID}`;
+        const settingKey = `${USER_SETTING_VAULT_KEY_PREFIX}${NormalizeUUID(vaultID)}`;
         const rv = RunView.FromMetadataProvider(effectiveProvider);
 
         // Prefer the caller's own User Settings row first so a forged row under another user's ID
@@ -264,6 +347,7 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
                     ExtraFilter: `UserID = '${EscapeSQLString(contextUser.ID)}' AND Setting = '${EscapeSQLString(settingKey)}'`,
                     MaxRows: 1,
                     ResultType: 'simple',
+                    BypassCache: true,
                 },
                 contextUser
             );
@@ -279,6 +363,7 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
                 ExtraFilter: `Setting = '${EscapeSQLString(settingKey)}'`,
                 MaxRows: 1,
                 ResultType: 'simple',
+                BypassCache: true,
             },
             contextUser
         );
@@ -298,7 +383,7 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
         if (!effectiveProvider || !hasRunView(effectiveProvider)) {
             return deletedCache;
         }
-        const settingKey = `${USER_SETTING_VAULT_KEY_PREFIX}${vaultID}`;
+        const settingKey = `${USER_SETTING_VAULT_KEY_PREFIX}${NormalizeUUID(vaultID)}`;
         const rv = RunView.FromMetadataProvider(effectiveProvider);
         const res = await rv.RunView<MJUserSettingEntity>(
             {
@@ -447,11 +532,12 @@ export class EncryptedPIIVaultStorage implements IPIIVaultStorage {
         await this.SaveForUser(snapshot, this.defaultContextUser, this.defaultProvider);
     }
 
-    /** Encrypts and stores `snapshot` with explicit `contextUser` and `provider`. */
+    /** Encrypts and stores `snapshot` with explicit `contextUser`, `provider`, and optional optimistic concurrency check. */
     public async SaveForUser(
         snapshot: PIIVaultSnapshot,
         contextUser?: UserInfo,
-        provider?: IMetadataProvider
+        provider?: IMetadataProvider,
+        options?: EncryptedVaultPutOptions
     ): Promise<void> {
         const ownerUserID = snapshot.OwnerUserID ?? contextUser?.ID;
         const snapshotWithOwner: PIIVaultSnapshot = {
@@ -467,10 +553,11 @@ export class EncryptedPIIVaultStorage implements IPIIVaultStorage {
             ConversationID: snapshot.ConversationID,
             CreatedAt: snapshot.CreatedAt,
             ExpiresAt: snapshot.ExpiresAt,
+            ...(options?.ExpectedVersion !== undefined ? { Version: options.ExpectedVersion + 1 } : {}),
             Ciphertext: ciphertext,
         };
 
-        await this.backingStore.Put(envelope, contextUser, provider ?? this.defaultProvider);
+        await this.backingStore.Put(envelope, contextUser, provider ?? this.defaultProvider, options);
         this.emitAudit({
             Action: 'Save',
             VaultID: snapshot.VaultID,
@@ -502,6 +589,20 @@ export class EncryptedPIIVaultStorage implements IPIIVaultStorage {
         provider?: IMetadataProvider,
         options?: { ThrowOnExpired?: boolean }
     ): Promise<PIIVaultSnapshot | undefined> {
+        const loaded = await this.LoadForUserWithVersion(vaultID, contextUser, provider, options);
+        return loaded?.Snapshot;
+    }
+
+    /**
+     * Loads and decrypts a vault alongside its persisted optimistic-concurrency `Version`
+     * (defaulting to `1` for legacy envelopes saved without a `Version` field).
+     */
+    public async LoadForUserWithVersion(
+        vaultID: string,
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider,
+        options?: { ThrowOnExpired?: boolean }
+    ): Promise<{ Snapshot: PIIVaultSnapshot; Version: number } | undefined> {
         const effectiveProvider = provider ?? this.defaultProvider;
         const envelope = await this.backingStore.Get(vaultID, contextUser, effectiveProvider);
         if (!envelope) {
@@ -553,7 +654,10 @@ export class EncryptedPIIVaultStorage implements IPIIVaultStorage {
             Timestamp: new Date().toISOString(),
         });
 
-        return snapshot;
+        return {
+            Snapshot: snapshot,
+            Version: envelope.Version ?? 1,
+        };
     }
 
     /** Evaluates strict principal authorization: owner match via `UUIDsEqual` OR vault-admin role. */

@@ -55,7 +55,6 @@ import {
 import {
     GetProfileDefinition,
     type IPIIRedactionOperator,
-    IsSemanticEntityType,
     MAX_PLACEHOLDER_BODY_LENGTH,
     type PIIDetectOptions,
     type PIIDetectResult,
@@ -64,6 +63,8 @@ import {
     type PIIProtectionEngine,
     type PIIStage2Mode,
     PIIVault,
+    PolicyRequiresStage2Detection,
+    ValidateStage2ModeForPolicy,
 } from '@memberjunction/pii-protection';
 import {
     EncryptedPIIVaultStorage,
@@ -1058,17 +1059,9 @@ export class ScrubPIIStage extends BasePipelineStage {
                 `ScrubPIIStage: invalid PIIEnableStage2 value '${String(rawValue)}'. Expected one of: Off, AmbiguousOnly, Always (or boolean).`
             );
         }
-        if (parsed === 'Off') {
-            const def = GetProfileDefinition(profile);
-            const requiresStage2 =
-                def.DefaultStage2FailureMode === 'FailClosed' ||
-                def.EntityTypes.some((e) => IsSemanticEntityType(e)) ||
-                (entityTypes?.some((e) => IsSemanticEntityType(e)) ?? false);
-            if (requiresStage2) {
-                throw new FatalStageError(
-                    `ScrubPIIStage: PIIEnableStage2 cannot be 'Off' for profile '${profile}', which requires Stage-2 semantic/fail-closed detection.`
-                );
-            }
+        const stage2PolicyError = ValidateStage2ModeForPolicy(parsed, profile, entityTypes);
+        if (stage2PolicyError) {
+            throw new FatalStageError(`ScrubPIIStage: PII${stage2PolicyError}`);
         }
         return parsed;
     }
@@ -1084,12 +1077,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         if (enableStage2 === 'Always' || enableStage2 === 'AmbiguousOnly') {
             return true;
         }
-        const def = GetProfileDefinition(profile);
-        return (
-            def.DefaultStage2FailureMode === 'FailClosed' ||
-            def.EntityTypes.some((e) => IsSemanticEntityType(e)) ||
-            (entityTypes?.some((e) => IsSemanticEntityType(e)) ?? false)
-        );
+        return PolicyRequiresStage2Detection(profile, entityTypes);
     }
 
     /**

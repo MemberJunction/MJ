@@ -669,11 +669,7 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
                         flatItems.push(...chunkItems);
                     }
                 }
-                return AnchorVerbatimSpans(text, flatItems, {
-                    CaseInsensitiveFallback: true,
-                    RequireWordBoundaries: true,
-                    DefaultRecognizerName: this.Name,
-                });
+                return this.anchorExtractedItemsOrThrow(text, flatItems, docIdx);
             });
         });
     }
@@ -1177,6 +1173,9 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         }
         promptParams.cancellationToken = signal;
         promptParams.data = data;
+        // Disable HTML escaping so apostrophes, ampersands, quotes, and angle brackets in PII text
+        // and JSON payloads render verbatim for exact Stage-2 substring anchoring (F-1).
+        promptParams.templateAutoescape = false;
         // Never persist raw input text, candidate snippets, or extracted PII spans into MJ: AI Prompt Runs (F-2).
         promptParams.OmitResultAndMessagesInRunLog = true;
         promptParams.additionalParameters = {
@@ -1192,6 +1191,52 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
             };
         }
         return promptParams;
+    }
+
+    private anchorExtractedItemsOrThrow(
+        text: string,
+        items: readonly VerbatimExtractedItem[],
+        docIdx: number
+    ): PIISpan[] {
+        if (items.length === 0) {
+            return [];
+        }
+        const anchorOptions = {
+            CaseInsensitiveFallback: true,
+            RequireWordBoundaries: true,
+            DefaultRecognizerName: this.Name,
+        };
+        const spansByKey = new Map<string, PIISpan>();
+        const unanchoredTypes = new Set<PIIEntityType>();
+        let unanchoredCount = 0;
+
+        for (const item of items) {
+            const anchored = AnchorVerbatimSpans(text, [item], anchorOptions);
+            if (anchored.length === 0) {
+                unanchoredCount++;
+                unanchoredTypes.add(item.EntityType);
+                continue;
+            }
+            for (const span of anchored) {
+                const key = `${span.Start}:${span.End}:${span.EntityType}`;
+                const existing = spansByKey.get(key);
+                if (!existing || span.Score > existing.Score) {
+                    spansByKey.set(key, span);
+                }
+            }
+        }
+
+        if (unanchoredCount > 0) {
+            // Never include raw extracted strings in the error message (may contain near-match PII).
+            const typesList = Array.from(unanchoredTypes).join(', ');
+            throw new Error(
+                `Stage-2 extraction prompt '${this.extractPromptName}' returned ${unanchoredCount} extracted value(s) of requested type(s) [${typesList}] that anchored to zero spans in document ${docIdx}.`
+            );
+        }
+
+        const merged = Array.from(spansByKey.values());
+        merged.sort((a, b) => (a.Start !== b.Start ? a.Start - b.Start : a.End - b.End));
+        return merged;
     }
 
     private chunkText(text: string): string[] {

@@ -1,9 +1,12 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { describe, it, expect, afterEach } from 'vitest';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { EntitySaveOptions, IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJEncryptionKeyEntity } from '@memberjunction/core-entities';
 import { ChatParams, ChatResult, BaseLLM, type ChatResultData } from '@memberjunction/ai';
 import type { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
+import { AIPromptRunner } from '@memberjunction/ai-prompts';
 import { ClassRequiresSubclass, RegisterClass } from '@memberjunction/global';
 import {
     type IPIIDecisionModel,
@@ -16,7 +19,10 @@ import {
     BasePIIDetectorProvider,
     ClassifyVendorTrustTier,
     EncryptedPIIVaultStorage,
+    type EncryptedVaultEnvelope,
+    type EncryptedVaultPutOptions,
     FormatInvalidPIIEntityTypesMessage,
+    type IEncryptedVaultBackingStore,
     InMemoryEncryptedVaultStore,
     type IPIIVaultCipher,
     type IPromptExecutionAdapter,
@@ -32,12 +38,14 @@ import {
     PIIProtectionStartup,
     PIIRecursionGuardError,
     PIIVaultAccessDeniedError,
+    PIIVaultConflictError,
     PIIVaultExpiredError,
     PIIVaultStorageNotConfiguredError,
     type PIIVaultAuditEvent,
     RedactionModeResolver,
     type RedactionModeRow,
     type ResolvedPromptModelRoute,
+    UserSettingsEncryptedVaultStore,
 } from '../index.js';
 import { AIEngine } from '@memberjunction/aiengine';
 import { EncryptionEngine } from '@memberjunction/encryption';
@@ -821,6 +829,163 @@ describe('MJPromptPIIDecisionModel', () => {
         // Should abort shortly after the 80ms per-call timeout, well before 17 waves * 80ms = 1360ms
         expect(Date.now() - hungStart).toBeLessThan(600);
     });
+
+    it('disables templateAutoescape so real shipped extract-spans and verify-candidates templates preserve apostrophes, ampersands, quotes, and angle brackets verbatim for anchoring (F-1)', async () => {
+        const extractTemplatePath = fileURLToPath(
+            new URL('../../../../../metadata/prompts/templates/pii-protection/extract-spans.template.md', import.meta.url)
+        );
+        const verifyTemplatePath = fileURLToPath(
+            new URL('../../../../../metadata/prompts/templates/pii-protection/verify-candidates.template.md', import.meta.url)
+        );
+        const extractTemplateSource = readFileSync(extractTemplatePath, 'utf8');
+        const verifyTemplateSource = readFileSync(verifyTemplatePath, 'utf8');
+        const runner = new AIPromptRunner();
+        const templateEngine = (
+            runner as unknown as {
+                _templateEngine: {
+                    RenderTemplateSimple: (
+                        tpl: string,
+                        data: Record<string, unknown>,
+                        opts?: { autoescape?: boolean; ContextUser?: UserInfo }
+                    ) => Promise<{ Success: boolean; Output: string | null; Message?: string }>;
+                };
+            }
+        )._templateEngine;
+
+        let renderedExtractPrompt = '';
+        let renderedVerifyPrompt = '';
+        const observedAutoescapeFlags: Array<boolean | undefined> = [];
+
+        const realTemplateAdapter: IPromptExecutionAdapter = {
+            FindPromptByName: async (name) => ({ ID: `p-${name}`, Name: name } as unknown as MJAIPromptEntityExtended),
+            ResolvePromptRoutes: async () => [
+                { ModelID: 'm-local', ModelName: 'gemma-4-e2b', VendorName: 'LlamaCpp', DriverClass: 'LlamaCppLLM' },
+            ],
+            ExecutePrompt: async <T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>> => {
+                observedAutoescapeFlags.push(params.templateAutoescape);
+                const renderOpts = AIPromptRunner.RenderOptions(params);
+                if (params.prompt.Name.includes('Verify')) {
+                    const rendered = await templateEngine.RenderTemplateSimple(
+                        verifyTemplateSource,
+                        (params.data ?? {}) as Record<string, unknown>,
+                        renderOpts
+                    );
+                    expect(rendered.Success).toBe(true);
+                    renderedVerifyPrompt = rendered.Output ?? '';
+                    return { success: true, result: [{ i: 0, v: 1, c: 0.92 }] as unknown as T } as unknown as AIPromptRunResult<T>;
+                }
+
+                const rendered = await templateEngine.RenderTemplateSimple(
+                    extractTemplateSource,
+                    (params.data ?? {}) as Record<string, unknown>,
+                    renderOpts
+                );
+                expect(rendered.Success).toBe(true);
+                renderedExtractPrompt = rendered.Output ?? '';
+
+                // Stub model echoes the exact substrings it actually sees in the rendered prompt text,
+                // matching the prompt's verbatim extraction instruction.
+                const textSection = renderedExtractPrompt.split('\nText:\n')[1] ?? '';
+                const personMatch = textSection.match(/Patient\s+(.+?)\s+works at/);
+                const orgMatch = textSection.match(/works at\s+(.+?)\s+near/);
+                const items: Array<{ e: string; v: string; s: number }> = [];
+                if (personMatch?.[1]) {
+                    items.push({ e: 'PERSON', v: personMatch[1], s: 0.95 });
+                }
+                if (orgMatch?.[1]) {
+                    items.push({ e: 'ORGANIZATION', v: orgMatch[1], s: 0.93 });
+                }
+                return { success: true, result: items as unknown as T } as unknown as AIPromptRunResult<T>;
+            },
+        };
+
+        const model = new MJPromptPIIDecisionModel({
+            MaxTrustTier: 'Local',
+            PromptAdapter: realTemplateAdapter,
+        });
+        const engine = new PIIProtectionEngine({ Stage2Model: model });
+
+        const inputText = 'Patient Sean O\'Brien works at Smith & Wesson near "Main" <Wing>';
+        const redacted = await engine.Redact(inputText, { Profile: 'HIPAA_SafeHarbor' });
+
+        // 1. templateAutoescape MUST be false and rendered prompt MUST have zero HTML entities
+        expect(observedAutoescapeFlags.every((flag) => flag === false)).toBe(true);
+        expect(renderedExtractPrompt).toContain("Sean O'Brien");
+        expect(renderedExtractPrompt).toContain('Smith & Wesson');
+        expect(renderedExtractPrompt).toContain('"Main" <Wing>');
+        expect(renderedExtractPrompt).not.toContain('&#39;');
+        expect(renderedExtractPrompt).not.toContain('&amp;');
+        expect(renderedExtractPrompt).not.toContain('&quot;');
+        expect(renderedExtractPrompt).not.toContain('&lt;');
+        expect(renderedExtractPrompt).not.toContain('&gt;');
+
+        // 2. Both Sean O'Brien and Smith & Wesson anchor and redact cleanly under HIPAA_SafeHarbor
+        expect(redacted.RedactionCount).toBe(2);
+        expect(redacted.Stage2Used).toBe(true);
+        expect(redacted.Stage2Degraded).toBe(false);
+        expect(redacted.RedactedText).not.toContain("Sean O'Brien");
+        expect(redacted.RedactedText).not.toContain('Smith & Wesson');
+        expect(redacted.RedactedText).toContain('[REDACTED_PERSON]');
+        expect(redacted.RedactedText).toContain('[REDACTED_ORGANIZATION]');
+
+        // 3. Verify-candidates template also renders unescaped JSON (zero &quot; / &#39; / &amp;)
+        await model.VerifyCandidates([
+            {
+                CandidateIndex: 0,
+                EntityType: 'US_SSN',
+                Stage1Score: 0.5,
+                SanitizedSnippet: "O'Brien & Co \"acct\" [[TARGET]]123456789[[/TARGET]]",
+            },
+        ]);
+        expect(renderedVerifyPrompt).toContain('"entityType":"US_SSN"');
+        expect(renderedVerifyPrompt).toContain("O'Brien & Co");
+        expect(renderedVerifyPrompt).not.toContain('&quot;');
+        expect(renderedVerifyPrompt).not.toContain('&#39;');
+        expect(renderedVerifyPrompt).not.toContain('&amp;');
+    });
+
+    it('fails closed under HIPAA_SafeHarbor and marks Stage2Degraded under FallbackToStage1 when an extracted value of a requested type anchors to zero spans without leaking raw PII (F-1)', async () => {
+        const unanchorableAdapter: IPromptExecutionAdapter = {
+            FindPromptByName: async (name) => ({ ID: `p-${name}`, Name: name } as unknown as MJAIPromptEntityExtended),
+            ResolvePromptRoutes: async () => [
+                { ModelID: 'm-local', ModelName: 'gemma-4-e2b', VendorName: 'LlamaCpp', DriverClass: 'LlamaCppLLM' },
+            ],
+            ExecutePrompt: async <T = unknown>(): Promise<AIPromptRunResult<T>> =>
+                ({
+                    success: true,
+                    // Model returns HTML-escaped or mangled string that cannot anchor verbatim in original text
+                    result: [{ e: 'PERSON', v: 'Sean O&#39;Brien', s: 0.95 }] as unknown as T,
+                }) as unknown as AIPromptRunResult<T>,
+        };
+
+        const hipaaEngine = new PIIProtectionEngine({
+            Stage2Model: new MJPromptPIIDecisionModel({
+                MaxTrustTier: 'Local',
+                PromptAdapter: unanchorableAdapter,
+            }),
+        });
+        let caughtError: unknown;
+        try {
+            await hipaaEngine.Redact("Patient Sean O'Brien was admitted", { Profile: 'HIPAA_SafeHarbor' });
+        } catch (err) {
+            caughtError = err;
+        }
+        expect(caughtError).toBeInstanceOf(PIIStage2FailedClosedError);
+        // Error message must never echo the raw extracted PII string
+        expect((caughtError as Error).message).not.toContain('Sean');
+        expect((caughtError as Error).message).not.toContain('Brien');
+        expect((caughtError as Error).message).toContain('PERSON');
+
+        const nerEngine = new PIIProtectionEngine({
+            Stage2Model: new MJPromptPIIDecisionModel({
+                MaxTrustTier: 'Local',
+                PromptAdapter: unanchorableAdapter,
+            }),
+        });
+        const degraded = await nerEngine.Redact("Patient Sean O'Brien was admitted", { Profile: 'EnterpriseNER' });
+        expect(degraded.Stage2Used).toBe(false);
+        expect(degraded.Stage2Degraded).toBe(true);
+    });
 });
 
 describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', () => {
@@ -1317,5 +1482,287 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
         expect(batch.Invalid).toEqual(['SSN', 'EMAIL']);
         expect(FormatInvalidPIIEntityTypesMessage('EntityTypes', batch.Invalid)).toContain('US_SSN');
         expect(FormatInvalidPIIEntityTypesMessage('EntityTypes', batch.Invalid)).toContain('EMAIL_ADDRESS');
+    });
+
+    it('serializes concurrent Redact/Redact and Redact/ScrubStructured calls sharing a VaultID so tokens never collide and each text rehydrates to the right person (F-2)', async () => {
+        const sharedCipher = createAes256GcmTestCipher();
+        const backing = new InMemoryEncryptedVaultStore();
+        const delayedBacking: IEncryptedVaultBackingStore = {
+            IsDurable: true,
+            Put: async (env, user, prov, opts) => {
+                await new Promise((resolve) => setTimeout(resolve, 15));
+                await backing.Put(env, user, prov, opts);
+            },
+            Get: async (id) => {
+                await new Promise((resolve) => setTimeout(resolve, 15));
+                return backing.Get(id);
+            },
+            Delete: (id) => backing.Delete(id),
+            SweepExpired: (now) => backing.SweepExpired(now),
+            Clear: () => backing.Clear(),
+        };
+
+        const engine = new MJPIIProtectionEngine();
+        engine.Configure({
+            VaultStorage: new EncryptedPIIVaultStorage({
+                EncryptionKeyID: '85B814C8-A01B-4AE3-A252-DC9D54C914C7',
+                Cipher: sharedCipher,
+                BackingStore: delayedBacking,
+            }),
+        });
+
+        // Seed vault V with an initial entry
+        const initial = await engine.Redact('Seed seed@corp.org', {
+            Mode: 'pseudonymize',
+            PersistVault: true,
+            ContextUser: owner,
+        });
+        const vaultID = initial.Vault!.VaultID;
+        expect(initial.RedactedText).toBe('Seed [[PII:EMAIL_ADDRESS_1]]');
+
+        // 1. Concurrent Redact + Redact on the SAME VaultID (using mixed UUID case to verify normalization)
+        const [aliceRes, bobRes] = await Promise.all([
+            engine.Redact('Mail alice@corp.org', {
+                Mode: 'pseudonymize',
+                VaultID: vaultID.toUpperCase(),
+                ContextUser: owner,
+            }),
+            engine.Redact('Mail bob@corp.org', {
+                Mode: 'pseudonymize',
+                VaultID: vaultID.toLowerCase(),
+                ContextUser: owner,
+            }),
+        ]);
+
+        expect(aliceRes.RedactedText).not.toBe(bobRes.RedactedText);
+        expect(new Set([aliceRes.RedactedText, bobRes.RedactedText])).toEqual(
+            new Set(['Mail [[PII:EMAIL_ADDRESS_2]]', 'Mail [[PII:EMAIL_ADDRESS_3]]'])
+        );
+        expect((await engine.RehydrateWithVaultID(aliceRes.RedactedText, vaultID, owner))?.Text).toBe(
+            'Mail alice@corp.org'
+        );
+        expect((await engine.RehydrateWithVaultID(bobRes.RedactedText, vaultID, owner))?.Text).toBe(
+            'Mail bob@corp.org'
+        );
+
+        // 2. Concurrent Redact + ScrubStructured on the SAME VaultID
+        const [carolRes, daveScrubRes] = await Promise.all([
+            engine.Redact('Mail carol@corp.org', {
+                Mode: 'pseudonymize',
+                VaultID: vaultID,
+                ContextUser: owner,
+            }),
+            engine.ScrubStructured(
+                { contact: { email: 'dave@corp.org' } },
+                {
+                    Mode: 'pseudonymize',
+                    VaultID: vaultID,
+                    ContextUser: owner,
+                }
+            ),
+        ]);
+
+        const daveToken = (daveScrubRes.ScrubbedData as { contact: { email: string } }).contact.email;
+        expect(carolRes.RedactedText).not.toContain(daveToken);
+        expect(new Set([carolRes.RedactedText, `Mail ${daveToken}`])).toEqual(
+            new Set(['Mail [[PII:EMAIL_ADDRESS_4]]', 'Mail [[PII:EMAIL_ADDRESS_5]]'])
+        );
+        expect((await engine.RehydrateWithVaultID(carolRes.RedactedText, vaultID, owner))?.Text).toBe(
+            'Mail carol@corp.org'
+        );
+        expect((await engine.RehydrateWithVaultID(daveToken, vaultID, owner))?.Text).toBe('dave@corp.org');
+
+        // 3. Per-VaultID lock map MUST be completely empty after all concurrent calls settle
+        const lockMap = (engine as unknown as { vaultLocks: Map<string, Promise<void>> }).vaultLocks;
+        expect(lockMap.size).toBe(0);
+    });
+
+    it('enforces optimistic version checks across two server instances sharing a durable vault, reloading and retrying on conflict without overwriting (F-2)', async () => {
+        const sharedCipher = createAes256GcmTestCipher();
+        const backing = new InMemoryEncryptedVaultStore();
+
+        // Barrier forces both replicas to read version 1 BEFORE either saves version 2
+        let readsOnVersion1 = 0;
+        let releaseBarrier!: () => void;
+        const bothLoadedVersion1 = new Promise<void>((resolve) => {
+            releaseBarrier = resolve;
+        });
+        let conflictCount = 0;
+
+        const racingDurableStore: IEncryptedVaultBackingStore = {
+            IsDurable: true,
+            Get: async (id) => {
+                const env = await backing.Get(id);
+                if (env && env.Version === 1 && readsOnVersion1 < 2) {
+                    readsOnVersion1++;
+                    if (readsOnVersion1 === 2) {
+                        releaseBarrier();
+                    } else {
+                        await bothLoadedVersion1;
+                    }
+                }
+                return env;
+            },
+            Put: async (env, user, prov, opts) => {
+                try {
+                    await backing.Put(env, user, prov, opts);
+                } catch (err) {
+                    if (err instanceof PIIVaultConflictError) {
+                        conflictCount++;
+                    }
+                    throw err;
+                }
+            },
+            Delete: (id) => backing.Delete(id),
+            SweepExpired: (now) => backing.SweepExpired(now),
+            Clear: () => backing.Clear(),
+        };
+
+        // Distinct subclasses simulate separate server processes (separate BaseSingleton instances & lock maps)
+        class ReplicaAEngine extends MJPIIProtectionEngine {}
+        class ReplicaBEngine extends MJPIIProtectionEngine {}
+        class ConflictOnlyEngine extends MJPIIProtectionEngine {}
+
+        const configureReplica = (eng: MJPIIProtectionEngine, backingStore: IEncryptedVaultBackingStore) => {
+            eng.Configure({
+                VaultStorage: new EncryptedPIIVaultStorage({
+                    EncryptionKeyID: '85B814C8-A01B-4AE3-A252-DC9D54C914C7',
+                    Cipher: sharedCipher,
+                    BackingStore: backingStore,
+                }),
+            });
+            return eng;
+        };
+
+        const replicaA = configureReplica(new ReplicaAEngine(), racingDurableStore);
+        const replicaB = configureReplica(new ReplicaBEngine(), racingDurableStore);
+        expect(replicaA).not.toBe(replicaB);
+
+        // Seed durable vault version 1 on replica A
+        const seed = await replicaA.Redact('Seed seed@corp.org', {
+            Mode: 'pseudonymize',
+            PersistVault: true,
+            ContextUser: owner,
+        });
+        const vaultID = seed.Vault!.VaultID;
+        expect((await backing.Get(vaultID))?.Version).toBe(1);
+
+        // Two separate server instances race concurrently on the SAME VaultID
+        const [aliceRes, bobRes] = await Promise.all([
+            replicaA.Redact('Mail alice@corp.org', {
+                Mode: 'pseudonymize',
+                VaultID: vaultID,
+                ContextUser: owner,
+            }),
+            replicaB.Redact('Mail bob@corp.org', {
+                Mode: 'pseudonymize',
+                VaultID: vaultID,
+                ContextUser: owner,
+            }),
+        ]);
+
+        // Conflict was detected on the losing replica, which reloaded v2 and saved v3 cleanly!
+        expect(conflictCount).toBe(1);
+        expect((await backing.Get(vaultID))?.Version).toBe(3);
+        expect(aliceRes.RedactedText).not.toBe(bobRes.RedactedText);
+        expect(new Set([aliceRes.RedactedText, bobRes.RedactedText])).toEqual(
+            new Set(['Mail [[PII:EMAIL_ADDRESS_2]]', 'Mail [[PII:EMAIL_ADDRESS_3]]'])
+        );
+
+        // Both replicas rehydrate every token to the exact right person
+        expect((await replicaA.RehydrateWithVaultID(aliceRes.RedactedText, vaultID, owner))?.Text).toBe(
+            'Mail alice@corp.org'
+        );
+        expect((await replicaB.RehydrateWithVaultID(bobRes.RedactedText, vaultID, owner))?.Text).toBe(
+            'Mail bob@corp.org'
+        );
+
+        // Exhausted conflicts MUST throw PIIVaultConflictError rather than silently overwriting
+        const alwaysConflictingStore: IEncryptedVaultBackingStore = {
+            IsDurable: true,
+            Get: (id) => backing.Get(id),
+            Put: async (env: EncryptedVaultEnvelope, _u, _p, opts?: EncryptedVaultPutOptions) => {
+                throw new PIIVaultConflictError(env.VaultID, opts?.ExpectedVersion ?? 0, 999);
+            },
+            Delete: (id) => backing.Delete(id),
+            SweepExpired: (now) => backing.SweepExpired(now),
+            Clear: () => backing.Clear(),
+        };
+        const conflictEngine = configureReplica(new ConflictOnlyEngine(), alwaysConflictingStore);
+        await expect(
+            conflictEngine.Redact('Mail fail@corp.org', {
+                Mode: 'pseudonymize',
+                VaultID: vaultID,
+                ContextUser: owner,
+            })
+        ).rejects.toBeInstanceOf(PIIVaultConflictError);
+    });
+
+    it('UserSettingsEncryptedVaultStore enforces ConcurrencyCheck=enforce on updates and maps DB concurrency/unique violations to PIIVaultConflictError (F-2)', async () => {
+        const store = new UserSettingsEncryptedVaultStore();
+        const existingEnvelope: EncryptedVaultEnvelope = {
+            VaultID: 'AAAAAAAA-1111-4111-8111-111111111111',
+            OwnerUserID: owner.ID,
+            CreatedAt: Date.now(),
+            Version: 2,
+            Ciphertext: '$ENC$v2',
+        };
+        const capturedSaveOptions: Array<EntitySaveOptions | undefined> = [];
+        let simulateConcurrencyConflict = false;
+        let simulateInsertUniqueViolation = false;
+        let hasExistingRow = true;
+
+        const provider = {
+            RunView: async (params: { BypassCache?: boolean }) => {
+                expect(params.BypassCache).toBe(true);
+                if (!hasExistingRow) {
+                    return { Success: true, Results: [] };
+                }
+                const row = {
+                    UserID: owner.ID,
+                    Setting: `mj.pii.vault.${existingEnvelope.VaultID.toLowerCase()}`,
+                    Value: JSON.stringify(existingEnvelope),
+                    LatestResult: {
+                        CompleteMessage: simulateConcurrencyConflict ? 'Concurrency conflict' : '',
+                        ConcurrencyConflict: simulateConcurrencyConflict ? { ConflictingFields: ['Value'] } : undefined,
+                    },
+                    Save: async (opts?: EntitySaveOptions) => {
+                        capturedSaveOptions.push(opts);
+                        return !simulateConcurrencyConflict;
+                    },
+                };
+                return { Success: true, Results: [row] };
+            },
+            GetEntityObject: async () => ({
+                NewRecord: () => undefined,
+                UserID: '',
+                Setting: '',
+                Value: '',
+                LatestResult: {
+                    CompleteMessage: 'Unique violation',
+                    ConstraintViolation: simulateInsertUniqueViolation ? { Kind: 'unique' as const } : null,
+                },
+                Save: async () => !simulateInsertUniqueViolation,
+            }),
+        } as unknown as IMetadataProvider;
+
+        // 1. Stale ExpectedVersion caught immediately before Save
+        await expect(
+            store.Put({ ...existingEnvelope, Ciphertext: '$ENC$stale' }, owner, provider, { ExpectedVersion: 1 })
+        ).rejects.toBeInstanceOf(PIIVaultConflictError);
+
+        // 2. Matching ExpectedVersion passes ConcurrencyCheck='enforce' and converts DB ConcurrencyConflict -> PIIVaultConflictError
+        simulateConcurrencyConflict = true;
+        await expect(
+            store.Put({ ...existingEnvelope, Ciphertext: '$ENC$v3' }, owner, provider, { ExpectedVersion: 2 })
+        ).rejects.toBeInstanceOf(PIIVaultConflictError);
+        expect(capturedSaveOptions[0]?.ConcurrencyCheck).toBe('enforce');
+
+        // 3. Concurrent create unique violation converts to PIIVaultConflictError
+        hasExistingRow = false;
+        simulateInsertUniqueViolation = true;
+        await expect(
+            store.Put({ ...existingEnvelope, Ciphertext: '$ENC$v1' }, owner, provider, { ExpectedVersion: 0 })
+        ).rejects.toBeInstanceOf(PIIVaultConflictError);
     });
 });

@@ -23,14 +23,15 @@ import { Canonicalize, NormalizeUUID } from '@memberjunction/global';
 import { type DataFeaturePIIProtection, FeatureValueKey } from '@memberjunction/feature-pipelines';
 import {
     GetProfileDefinition,
-    IsSemanticEntityType,
     type PIIEntityType,
     type PIIPolicyProfile,
     type PIIProtectionEngine,
     PIIStage2FailedClosedError,
     type PIIStage2Mode,
     PIIVault,
+    PolicyRequiresStage2Detection,
     type StructuredScrubOptions,
+    ValidateStage2ModeForPolicy,
 } from '@memberjunction/pii-protection';
 import {
     FormatInvalidPIIEntityTypesMessage,
@@ -375,14 +376,9 @@ export class FeaturePipelinePIIScrubber {
         }
         const profileDef = GetProfileDefinition(profile);
         if (explicit === false) {
-            const requiresStage2 =
-                profileDef.DefaultStage2FailureMode === 'FailClosed' ||
-                profileDef.EntityTypes.some((e) => IsSemanticEntityType(e)) ||
-                (entityTypes?.some((e) => IsSemanticEntityType(e)) ?? false);
-            if (requiresStage2) {
-                throw new Error(
-                    `PIIProtection.EnableStage2 cannot be false for profile '${profile}', which requires Stage-2 semantic/fail-closed detection.`
-                );
+            const stage2PolicyError = ValidateStage2ModeForPolicy('Off', profile, entityTypes);
+            if (stage2PolicyError) {
+                throw new Error(`PIIProtection.${stage2PolicyError.replace("cannot be 'Off'", 'cannot be false')}`);
             }
             return 'Off';
         }
@@ -404,12 +400,8 @@ export class FeaturePipelinePIIScrubber {
         if (!stage2Degraded) {
             return;
         }
-        const profileDef = GetProfileDefinition(profile);
         const requiresStage2 =
-            profileDef.DefaultStage2FailureMode === 'FailClosed' ||
-            profileDef.EntityTypes.some((e) => IsSemanticEntityType(e)) ||
-            (entityTypes?.some((e) => IsSemanticEntityType(e)) ?? false) ||
-            this.piiConfig?.EnableStage2 === true;
+            PolicyRequiresStage2Detection(profile, entityTypes) || this.piiConfig?.EnableStage2 === true;
         if (requiresStage2) {
             throw new PIIStage2FailedClosedError(
                 `Feature Pipeline PII scrubbing degraded: Stage-2 decision model was unavailable while semantic/Stage-2 protection is active for profile '${profile}'; failing closed to prevent raw PII egress.`

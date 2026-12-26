@@ -44,7 +44,7 @@ export class RedactTextAction extends BasePIIAction {
                 return entityOperatorsError;
             }
 
-            const { EnableStage2, Error: stage2Error } = this.ParseStage2ModeParam(params);
+            const { EnableStage2, Error: stage2Error } = this.ParseStage2ModeParam(params, Profile, EntityTypes);
             if (stage2Error) {
                 return stage2Error;
             }

@@ -5,7 +5,9 @@ import {
     ComputeBinaryLogprobDecision,
     PIIProtectionEngine,
     PIIStage2FailedClosedError,
+    PolicyRequiresStage2Detection,
     SanitizeStage2Snippet,
+    ValidateStage2ModeForPolicy,
     type IPIIDecisionModel,
 } from '../index.js';
 
@@ -836,5 +838,25 @@ describe('PIIProtectionEngine Stage-2 Orchestration & Safety Invariants', () => 
         expect(res.Stage2Used).toBe(true);
         expect(res.Stage2Degraded).toBe(false);
         expect(res.RedactedText).toBe('Patient [REDACTED_PERSON]');
+    });
+
+    it('PolicyRequiresStage2Detection and ValidateStage2ModeForPolicy enforce Stage-2 requirements consistently across profiles and entity types (F-5)', () => {
+        expect(PolicyRequiresStage2Detection('HIPAA_SafeHarbor')).toBe(true);
+        expect(PolicyRequiresStage2Detection('EnterpriseNER')).toBe(true);
+        expect(PolicyRequiresStage2Detection('PCIDSS')).toBe(true);
+        expect(PolicyRequiresStage2Detection('StructuredPII')).toBe(false);
+        expect(PolicyRequiresStage2Detection('CredentialsOnly')).toBe(false);
+        expect(PolicyRequiresStage2Detection('StructuredPII', ['US_SSN', 'EMAIL_ADDRESS'])).toBe(false);
+        expect(PolicyRequiresStage2Detection('StructuredPII', ['US_SSN', 'PERSON'])).toBe(true);
+        expect(PolicyRequiresStage2Detection('StructuredPII', ['CUSTOM:MRN_EXT'])).toBe(true);
+
+        expect(ValidateStage2ModeForPolicy('Off', 'HIPAA_SafeHarbor')).toMatch(/HIPAA_SafeHarbor/);
+        expect(ValidateStage2ModeForPolicy('Off', 'EnterpriseNER')).toMatch(/EnterpriseNER/);
+        expect(ValidateStage2ModeForPolicy('Off', 'PCIDSS')).toMatch(/PCIDSS/);
+        expect(ValidateStage2ModeForPolicy('Off', 'StructuredPII', ['PERSON'])).toMatch(/PERSON/);
+        expect(ValidateStage2ModeForPolicy('Off', 'StructuredPII')).toBeNull();
+        expect(ValidateStage2ModeForPolicy('Off', 'CredentialsOnly')).toBeNull();
+        expect(ValidateStage2ModeForPolicy('Always', 'HIPAA_SafeHarbor')).toBeNull();
+        expect(ValidateStage2ModeForPolicy(undefined, 'HIPAA_SafeHarbor')).toBeNull();
     });
 });

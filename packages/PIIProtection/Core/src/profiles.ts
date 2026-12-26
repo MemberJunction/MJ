@@ -8,6 +8,7 @@ import type {
     PIIProfileDefinition,
     PIIStage1EntityType,
     PIIStage2EntityType,
+    PIIStage2Mode,
 } from './types.js';
 
 /** All 16 Stage-1 deterministic structured PII and credential entity types. */
@@ -141,4 +142,44 @@ export function IsValidPIIPolicyProfile(value: string): value is PIIPolicyProfil
  */
 export function IsSemanticEntityType(entityType: PIIEntityType): boolean {
     return STAGE2_ENTITY_SET.has(entityType) || entityType.startsWith('CUSTOM:');
+}
+
+/**
+ * Returns `true` when the given `profile` and/or explicit `entityTypes` require Stage-2
+ * semantic or fail-closed detection — meaning `EnableStage2: 'Off'` cannot safely be used.
+ */
+export function PolicyRequiresStage2Detection(
+    profile: PIIPolicyProfile = 'StructuredPII',
+    entityTypes?: readonly PIIEntityType[]
+): boolean {
+    const profileDef = GetProfileDefinition(profile);
+    return (
+        profileDef.DefaultStage2FailureMode === 'FailClosed' ||
+        profileDef.EntityTypes.some((e) => IsSemanticEntityType(e)) ||
+        (entityTypes?.some((e) => IsSemanticEntityType(e)) ?? false)
+    );
+}
+
+/**
+ * Validates that `enableStage2` is compatible with `profile` and `entityTypes`.
+ * Returns a human-readable error message when `enableStage2 === 'Off'` conflicts with a
+ * fail-closed/semantic profile or semantic `entityTypes`, or `null` when valid.
+ */
+export function ValidateStage2ModeForPolicy(
+    enableStage2: PIIStage2Mode | undefined,
+    profile: PIIPolicyProfile = 'StructuredPII',
+    entityTypes?: readonly PIIEntityType[]
+): string | null {
+    if (enableStage2 !== 'Off' || !PolicyRequiresStage2Detection(profile, entityTypes)) {
+        return null;
+    }
+    const profileDef = GetProfileDefinition(profile);
+    const profileRequires =
+        profileDef.DefaultStage2FailureMode === 'FailClosed' ||
+        profileDef.EntityTypes.some((e) => IsSemanticEntityType(e));
+    if (profileRequires) {
+        return `EnableStage2 cannot be 'Off' for profile '${profile}', which requires Stage-2 semantic/fail-closed detection.`;
+    }
+    const semanticTypes = (entityTypes ?? []).filter((e) => IsSemanticEntityType(e));
+    return `EnableStage2 cannot be 'Off' when EntityTypes includes semantic Stage-2 categories (${semanticTypes.join(', ')}).`;
 }

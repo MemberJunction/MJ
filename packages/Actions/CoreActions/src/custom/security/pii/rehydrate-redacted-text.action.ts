@@ -40,7 +40,8 @@ export class RehydrateRedactedTextAction extends BasePIIAction {
 
         const { EntityTypes: allowedEntityTypes, Error: allowedError } = this.ParseEntityTypesParam(
             params,
-            'AllowedEntityTypes'
+            'AllowedEntityTypes',
+            { PreserveEmptyArray: true }
         );
         if (allowedError) {
             return allowedError;

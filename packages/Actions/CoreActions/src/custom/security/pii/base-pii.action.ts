@@ -14,6 +14,7 @@ import {
     type PIIPolicyProfile,
     PIIStage2FailedClosedError,
     type PIIStage2Mode,
+    ValidateStage2ModeForPolicy,
 } from '@memberjunction/pii-protection';
 import {
     FormatInvalidPIIEntityTypesMessage,
@@ -152,7 +153,11 @@ export abstract class BasePIIAction extends BaseAction {
         return { Profile: raw };
     }
 
-    protected ParseStage2ModeParam(params: RunActionParams): { EnableStage2?: PIIStage2Mode; Error?: ActionResultSimple } {
+    protected ParseStage2ModeParam(
+        params: RunActionParams,
+        profile?: PIIPolicyProfile,
+        entityTypes?: readonly PIIEntityType[]
+    ): { EnableStage2?: PIIStage2Mode; Error?: ActionResultSimple } {
         const raw = this.GetTrimmedStringParam(params, 'EnableStage2');
         if (!raw) {
             return {};
@@ -167,16 +172,30 @@ export abstract class BasePIIAction extends BaseAction {
                 },
             };
         }
+        const policyError = ValidateStage2ModeForPolicy(canonical, profile ?? 'StructuredPII', entityTypes);
+        if (policyError) {
+            return {
+                Error: {
+                    Success: false,
+                    ResultCode: 'INVALID_STAGE2_MODE',
+                    Message: policyError,
+                },
+            };
+        }
         return { EnableStage2: canonical };
     }
 
     protected ParseEntityTypesParam(
         params: RunActionParams,
-        paramName: string = 'EntityTypes'
+        paramName: string = 'EntityTypes',
+        options?: { PreserveEmptyArray?: boolean }
     ): { EntityTypes?: PIIEntityType[]; Error?: ActionResultSimple } {
         const list = this.GetStringArrayParam(params, paramName);
-        if (!list || list.length === 0) {
+        if (list === undefined) {
             return {};
+        }
+        if (list.length === 0) {
+            return options?.PreserveEmptyArray ? { EntityTypes: [] } : {};
         }
         const registered = this.GetEngine().GetRegisteredEntityTypes();
         const { Valid, Invalid } = NormalizeAndValidatePIIEntityTypes(list, registered);
@@ -278,6 +297,14 @@ export abstract class BasePIIAction extends BaseAction {
     }
 
     protected AddOutputParam(params: RunActionParams, name: string, value: unknown): void {
+        const lower = name.trim().toLowerCase();
+        const existing = params.Params.find(
+            (p) => (p.Type === 'Output' || p.Type === 'Both') && p.Name.trim().toLowerCase() === lower
+        );
+        if (existing) {
+            existing.Value = value;
+            return;
+        }
         const out = new ActionParam();
         out.Name = name;
         out.Type = 'Output';

@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { ActionParam, RedactParamsToJSON, RunActionParams } from '@memberjunction/actions-base';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJActionParamEntity } from '@memberjunction/core-entities';
-import { PIIVault } from '@memberjunction/pii-protection';
+import { AnchorVerbatimSpans, type IPIIDecisionModel, PIIVault } from '@memberjunction/pii-protection';
 import {
     CreateEphemeralAes256GcmCipher,
     EncryptedPIIVaultStorage,
@@ -52,7 +52,7 @@ function makeParams(
 }
 
 function getOutput(params: RunActionParams, name: string): unknown {
-    return params.Params.find((p) => p.Type === 'Output' && p.Name === name)?.Value;
+    return params.Params.find((p) => (p.Type === 'Output' || p.Type === 'Both') && p.Name === name)?.Value;
 }
 
 const MODE_ROWS: RedactionModeRow[] = [
@@ -677,5 +677,221 @@ describe('PII Protection Core Actions', () => {
         const redacted = String(getOutput(hashParams, 'RedactedText'));
         expect(redacted).toMatch(/^SSN \[HASH:US_SSN:[0-9a-f]{12}\]$/);
         expect(redacted).not.toContain(barePrefix);
+    });
+
+    it('preserves profile ScoreThreshold and EnableStage2 defaults when invoked with MCP-style value ?? DefaultValue parameter filling (F-3)', async () => {
+        const metadataPath = resolve(process.cwd(), '../../../metadata/actions/.pii-protection-actions.json');
+        const rawActions = JSON.parse(readFileSync(metadataPath, 'utf8')) as Array<{
+            fields: { Name: string };
+            relatedEntities: {
+                'MJ: Action Params': Array<{
+                    fields: { Name: string; Type: string; DefaultValue?: string | null };
+                }>;
+            };
+        }>;
+
+        // Verify metadata omits DefaultValue on ScoreThreshold and EnableStage2 across all 3 actions
+        for (const actionName of ['Detect PII', 'Redact Text', 'Scrub Structured Data']) {
+            const actionMeta = rawActions.find((a) => a.fields.Name === actionName)!;
+            const stage2Param = actionMeta.relatedEntities['MJ: Action Params'].find(
+                (p) => p.fields.Name === 'EnableStage2'
+            )!;
+            expect(stage2Param.fields.DefaultValue).toBeUndefined();
+            const thresholdParam = actionMeta.relatedEntities['MJ: Action Params'].find(
+                (p) => p.fields.Name === 'ScoreThreshold'
+            );
+            if (thresholdParam) {
+                expect(thresholdParam.fields.DefaultValue).toBeUndefined();
+            }
+        }
+
+        // Helper reproducing packages/AI/MCPServer/src/Server.ts:1709 (paramsRecord?.[p.Name] ?? p.DefaultValue)
+        const makeMcpParams = (actionName: string, callerArgs: Record<string, unknown>): RunActionParams => {
+            const actionMeta = rawActions.find((a) => a.fields.Name === actionName)!;
+            const runParams = new RunActionParams();
+            runParams.ContextUser = owner;
+            runParams.Params = actionMeta.relatedEntities['MJ: Action Params'].map((p) => {
+                const param = new ActionParam();
+                param.Name = p.fields.Name;
+                param.Type = (p.fields.Type as 'Input' | 'Output' | 'Both') || 'Input';
+                param.Value = callerArgs[p.fields.Name] ?? p.fields.DefaultValue;
+                return param;
+            });
+            return runParams;
+        };
+
+        // Stub Stage-2 model returning a PERSON span at 0.67 (above HIPAA 0.65, below StructuredPII 0.70)
+        // and tracking whether VerifyCandidates / ExtractSpans were called
+        let stage2Calls = 0;
+        const stubStage2: IPIIDecisionModel = {
+            Name: 'StubStage2ProfileTest',
+            SupportsCandidateVerification: true,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            VerifyCandidates: async (cands) => {
+                stage2Calls++;
+                return cands.map((c) => ({ CandidateIndex: c.CandidateIndex, IsPII: true, Confidence: 0.9 }));
+            },
+            ExtractSpans: async (req) => {
+                stage2Calls++;
+                return req.Texts.map((t) =>
+                    AnchorVerbatimSpans(t, [{ EntityType: 'PERSON', Value: 'Jane Doe', Score: 0.67 }])
+                );
+            },
+        };
+        MJPIIProtectionEngine.Instance.Configure({ Stage2Model: stubStage2 });
+
+        // 1. HIPAA_SafeHarbor via MCP defaults MUST match omitted params on Detect PII (0.67 >= 0.65 -> HasPII: true!)
+        const hipaaDirect = makeParams({ Text: 'Patient Jane Doe arrived', Profile: 'HIPAA_SafeHarbor' }, owner);
+        const hipaaMcp = makeMcpParams('Detect PII', { Text: 'Patient Jane Doe arrived', Profile: 'HIPAA_SafeHarbor' });
+        const hipaaDirectRes = await new DetectPIIAction().Run(hipaaDirect);
+        const hipaaMcpRes = await new DetectPIIAction().Run(hipaaMcp);
+        expect(hipaaDirectRes.Success).toBe(true);
+        expect(hipaaMcpRes.Success).toBe(true);
+        expect(getOutput(hipaaDirect, 'HasPII')).toBe(true);
+        expect(getOutput(hipaaMcp, 'HasPII')).toBe(true);
+        expect(getOutput(hipaaMcp, 'Stage2Used')).toBe(true);
+        expect(getOutput(hipaaMcp, 'Stage2Degraded')).toBe(false);
+
+        // 1b. Redact Text & Scrub Structured Data via MCP defaults also preserve HIPAA_SafeHarbor (0.67 redacted, Stage2Used)
+        const redactMcp = makeMcpParams('Redact Text', { Text: 'Patient Jane Doe arrived', Profile: 'HIPAA_SafeHarbor' });
+        const redactMcpRes = await new RedactTextAction().Run(redactMcp);
+        expect(redactMcpRes.Success).toBe(true);
+        expect(getOutput(redactMcp, 'RedactedText')).toBe('Patient [REDACTED_PERSON] arrived');
+
+        const scrubMcp = makeMcpParams('Scrub Structured Data', {
+            Data: { note: 'Patient Jane Doe arrived' },
+            Profile: 'HIPAA_SafeHarbor',
+        });
+        const scrubMcpRes = await new ScrubStructuredDataAction().Run(scrubMcp);
+        expect(scrubMcpRes.Success).toBe(true);
+        expect((getOutput(scrubMcp, 'ScrubbedData') as { note: string }).note).toBe(
+            'Patient [REDACTED_PERSON] arrived'
+        );
+
+        // 2. CredentialsOnly via MCP defaults MUST keep EnableStage2='Off' (0 Stage-2 calls) & ScoreThreshold=0.80
+        //    identical to omitting ScoreThreshold and EnableStage2
+        stage2Calls = 0;
+        const credDirect = makeParams({ Text: 'Note about Jane Doe and token ref 123456789', Profile: 'CredentialsOnly' }, owner);
+        const credMcp = makeMcpParams('Detect PII', {
+            Text: 'Note about Jane Doe and token ref 123456789',
+            Profile: 'CredentialsOnly',
+        });
+        const credDirectRes = await new DetectPIIAction().Run(credDirect);
+        const credMcpRes = await new DetectPIIAction().Run(credMcp);
+        expect(credDirectRes.Success).toBe(true);
+        expect(credMcpRes.Success).toBe(true);
+        expect(getOutput(credDirect, 'HasPII')).toBe(false);
+        expect(getOutput(credMcp, 'HasPII')).toBe(false);
+        expect(getOutput(credDirect, 'Stage2Used')).toBe(false);
+        expect(getOutput(credMcp, 'Stage2Used')).toBe(false);
+        expect(stage2Calls).toBe(0);
+    });
+
+    it('restores ZERO tokens when Rehydrate Redacted Text receives an empty AllowedEntityTypes list ([] or "[]"), while omitted AllowedEntityTypes restores all (F-4)', async () => {
+        const redactAction = new RedactTextAction();
+        const rehydrateAction = new RehydrateRedactedTextAction();
+
+        const redactParams = makeParams(
+            {
+                Text: 'Email alice@example.org and SSN 123-45-6789',
+                Mode: 'pseudonymize',
+            },
+            owner
+        );
+        const redactRes = await redactAction.Run(redactParams);
+        expect(redactRes.Success).toBe(true);
+        const redactedText = String(getOutput(redactParams, 'RedactedText'));
+        const vaultID = String(getOutput(redactParams, 'VaultID'));
+
+        // 1. Empty array [] -> restores NOTHING (ZERO PII disclosed)
+        const emptyArrayParams = makeParams(
+            { Text: redactedText, VaultID: vaultID, AllowedEntityTypes: [] },
+            owner
+        );
+        const emptyArrayRes = await rehydrateAction.Run(emptyArrayParams);
+        expect(emptyArrayRes.Success).toBe(true);
+        expect(getOutput(emptyArrayParams, 'TokensRestoredCount')).toBe(0);
+        expect(getOutput(emptyArrayParams, 'RehydratedText')).toBe(redactedText);
+        expect(String(getOutput(emptyArrayParams, 'RehydratedText'))).not.toContain('alice@example.org');
+        expect(String(getOutput(emptyArrayParams, 'RehydratedText'))).not.toContain('123-45-6789');
+        expect(getOutput(emptyArrayParams, 'UnresolvedTokens')).toEqual([
+            '[[PII:EMAIL_ADDRESS_1]]',
+            '[[PII:US_SSN_1]]',
+        ]);
+
+        // 2. Empty JSON array string "[]" -> restores NOTHING (and respects UnknownTokenBehavior='Redact')
+        const emptyJsonParams = makeParams(
+            {
+                Text: redactedText,
+                VaultID: vaultID,
+                AllowedEntityTypes: '[]',
+                UnknownTokenBehavior: 'Redact',
+            },
+            owner
+        );
+        const emptyJsonRes = await rehydrateAction.Run(emptyJsonParams);
+        expect(emptyJsonRes.Success).toBe(true);
+        expect(getOutput(emptyJsonParams, 'TokensRestoredCount')).toBe(0);
+        expect(getOutput(emptyJsonParams, 'RehydratedText')).toBe('Email [REDACTED_UNKNOWN] and SSN [REDACTED_UNKNOWN]');
+        expect(String(getOutput(emptyJsonParams, 'RehydratedText'))).not.toContain('alice@example.org');
+        expect(String(getOutput(emptyJsonParams, 'RehydratedText'))).not.toContain('123-45-6789');
+
+        // 3. Omitted AllowedEntityTypes -> unrestricted, restores both
+        const omittedParams = makeParams({ Text: redactedText, VaultID: vaultID }, owner);
+        const omittedRes = await rehydrateAction.Run(omittedParams);
+        expect(omittedRes.Success).toBe(true);
+        expect(getOutput(omittedParams, 'TokensRestoredCount')).toBe(2);
+        expect(getOutput(omittedParams, 'RehydratedText')).toBe('Email alice@example.org and SSN 123-45-6789');
+    });
+
+    it('refuses EnableStage2=Off with INVALID_STAGE2_MODE for fail-closed/semantic profiles and semantic EntityTypes across Detect PII, Redact Text, and Scrub Structured Data (F-5)', async () => {
+        const detectAction = new DetectPIIAction();
+        const redactAction = new RedactTextAction();
+        const scrubAction = new ScrubStructuredDataAction();
+
+        const rejectedCases: Array<{ Label: string; Profile?: string; EntityTypes?: string[] }> = [
+            { Label: 'HIPAA_SafeHarbor', Profile: 'HIPAA_SafeHarbor' },
+            { Label: 'EnterpriseNER', Profile: 'EnterpriseNER' },
+            { Label: 'PCIDSS', Profile: 'PCIDSS' },
+            { Label: 'StructuredPII + semantic PERSON', Profile: 'StructuredPII', EntityTypes: ['PERSON'] },
+            { Label: 'Default profile + semantic MRN', EntityTypes: ['MRN'] },
+        ];
+
+        for (const tc of rejectedCases) {
+            const extra = {
+                ...(tc.Profile ? { Profile: tc.Profile } : {}),
+                ...(tc.EntityTypes ? { EntityTypes: tc.EntityTypes } : {}),
+                EnableStage2: 'Off',
+            };
+
+            const dRes = await detectAction.Run(
+                makeParams({ Text: 'Patient Jane Doe was admitted', ...extra }, owner)
+            );
+            expect(dRes.Success, `Detect PII (${tc.Label}) must fail`).toBe(false);
+            expect(dRes.ResultCode, `Detect PII (${tc.Label}) code`).toBe('INVALID_STAGE2_MODE');
+
+            const rRes = await redactAction.Run(
+                makeParams({ Text: 'Patient Jane Doe was admitted', ...extra }, owner)
+            );
+            expect(rRes.Success, `Redact Text (${tc.Label}) must fail`).toBe(false);
+            expect(rRes.ResultCode, `Redact Text (${tc.Label}) code`).toBe('INVALID_STAGE2_MODE');
+
+            const sRes = await scrubAction.Run(
+                makeParams({ Data: { note: 'Patient Jane Doe was admitted' }, ...extra }, owner)
+            );
+            expect(sRes.Success, `Scrub Structured Data (${tc.Label}) must fail`).toBe(false);
+            expect(sRes.ResultCode, `Scrub Structured Data (${tc.Label}) code`).toBe('INVALID_STAGE2_MODE');
+        }
+
+        // Stage-1-only profiles (StructuredPII, CredentialsOnly) continue to allow EnableStage2='Off'
+        const okStructured = await detectAction.Run(
+            makeParams({ Text: 'SSN 123-45-6789', Profile: 'StructuredPII', EnableStage2: 'Off' }, owner)
+        );
+        expect(okStructured.Success).toBe(true);
+        const okCreds = await detectAction.Run(
+            makeParams({ Text: 'Plain text', Profile: 'CredentialsOnly', EnableStage2: 'Off' }, owner)
+        );
+        expect(okCreds.Success).toBe(true);
     });
 });

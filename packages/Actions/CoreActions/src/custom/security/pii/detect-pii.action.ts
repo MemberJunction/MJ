@@ -37,7 +37,7 @@ export class DetectPIIAction extends BasePIIAction {
                 return entityTypesError;
             }
 
-            const { EnableStage2, Error: stage2Error } = this.ParseStage2ModeParam(params);
+            const { EnableStage2, Error: stage2Error } = this.ParseStage2ModeParam(params, Profile, EntityTypes);
             if (stage2Error) {
                 return stage2Error;
             }
