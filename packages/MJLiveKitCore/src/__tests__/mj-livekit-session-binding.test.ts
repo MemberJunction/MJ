@@ -153,6 +153,33 @@ describe('@memberjunction/mj-livekit-core: MJLiveKitSessionBinding', () => {
         AgentName: 'Contoso Assist',
       }),
     );
+
+    await binding.ResolveConnection({
+      Mode: 'agent',
+      TargetAgentID: 'target-1',
+      AgentName: 'Contoso Assist',
+      ConversationID: 'conv-chat-77',
+    });
+    expect(lkClient.StartAgentRoomSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        ConversationID: 'conv-chat-77',
+        EnableCallControl: undefined,
+      }),
+    );
+
+    await binding.ResolveConnection({
+      Mode: 'agent',
+      TargetAgentID: 'target-1',
+      AgentName: 'Contoso Assist',
+      ConversationID: 'conv-chat-77',
+      EnableCallControl: true,
+    });
+    expect(lkClient.StartAgentRoomSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        ConversationID: 'conv-chat-77',
+        EnableCallControl: true,
+      }),
+    );
   });
 
   it('surfaces timeout errors cleanly when ConnectTimeoutMs expires', async () => {

@@ -495,9 +495,9 @@ export interface VirtualScrollState {
  * Internal representation of a timeline event.
  * Created by mapping source records to this structure.
  *
- * @typeParam T - The type of the source record (defaults to `any`)
+ * @typeParam T - The type of the source record (defaults to `Record<string, unknown>`)
  */
-export interface MJTimelineEvent<T = any> {
+export interface MJTimelineEvent<T = Record<string, unknown>> {
   /**
    * Unique identifier for this event.
    * Extracted from the source record using IdFieldName.
@@ -560,7 +560,7 @@ export interface MJTimelineEvent<T = any> {
  * Represents a collapsible time segment (e.g., "December 2025").
  * Contains a collection of events within the time period.
  */
-export interface TimelineSegment {
+export interface TimelineSegment<T = Record<string, unknown>> {
   /**
    * Human-readable label for the segment.
    * @example "December 2025", "Week of Nov 25", "Q4 2025"
@@ -580,7 +580,7 @@ export interface TimelineSegment {
   /**
    * Events within this time segment.
    */
-  events: MJTimelineEvent[];
+  events: MJTimelineEvent<T>[];
 
   /**
    * Current expansion state of the segment.

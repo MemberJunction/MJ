@@ -146,6 +146,12 @@
   color: var(--mj-brand-on-primary);
 }
 
+.mj-embed-picker__hybrid-bar {
+  padding: 8px 16px;
+  border-bottom: 1px solid var(--mj-border-subtle);
+  background: var(--mj-bg-surface);
+}
+
 .mj-embed-picker__body {
   display: grid;
   grid-template-columns: 1.25fr 1fr;

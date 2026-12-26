@@ -155,7 +155,7 @@
     "test:scenario:cos": "tsx --tsconfig tests/scenarios/chief-of-staff/tsconfig.json tests/scenarios/chief-of-staff/src/cli.ts",
     "test:scenario:cos:unit": "vitest run --config tests/scenarios/chief-of-staff/vitest.config.ts",
     "test:scenario:cos:ui": "tsx --tsconfig tests/scenarios/chief-of-staff/tsconfig.json tests/scenarios/chief-of-staff/src/playwright-walkthrough.ts",
-    "check:standards": "node packages/MJCLI/bin/run.js standards check",
+    "check:standards": "NODE_OPTIONS=--max-old-space-size=8192 node packages/MJCLI/bin/run.js standards check",
     "check:guards": "./.github/scripts/check-guards.sh",
     "check:limits-literals": "node .github/scripts/sweep-limits-literals.mjs --check-standards",
     "check:naming": "node packages/MJCLI/bin/run.js standards check --check naming-conventions",
@@ -170,7 +170,11 @@
     "check:entity-documents": "node .github/scripts/check-entity-documents.mjs",
     "check:entity-documents:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-entity-documents",
     "check:prompt-model-routes": "node .github/scripts/check-prompt-model-routes.mjs",
-    "check:prompt-model-routes:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-prompt-model-routes"
+    "check:prompt-model-routes:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-prompt-model-routes",
+    "check:test-ids": "node .github/scripts/check-test-ids.mjs",
+    "check:test-ids:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-test-ids",
+    "check:resolver-coverage": "node .github/scripts/check-graphql-resolver-coverage.mjs",
+    "check:resolver-coverage:test": "vitest run --config .github/scripts/vitest.config.mts __tests__/check-graphql-resolver-coverage"
   },
   "repository": {
     "type": "git",

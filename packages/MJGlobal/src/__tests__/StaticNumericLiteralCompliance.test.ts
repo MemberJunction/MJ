@@ -276,7 +276,6 @@ const UNDOCUMENTED_STATIC_NUMERIC_BASELINE: Record<string, number> = {
     'Angular/Explorer/dashboards/src/Home/home-application.ts': 1,
     'Angular/Explorer/dashboards/src/PredictiveStudio/engine/predictive-studio.engine.ts': 1,
     'Angular/Explorer/dashboards/src/PredictiveStudio/production-distribution.ts': 1,
-    'Angular/Explorer/dashboards/src/QueryBrowser/query-browser-resource.component.ts': 3,
     'Angular/Explorer/dashboards/src/VideoStudio/components/vs-production-brief.component.ts': 3,
     'Angular/Explorer/dashboards/src/Workflows/components/workflow-runs-resource.component.ts': 2,
     'Angular/Explorer/explorer-core/src/lib/resource-wrappers/library-agent-context.ts': 1,

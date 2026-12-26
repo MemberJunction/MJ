@@ -1,0 +1,42 @@
+[
+  {
+    "fields": {
+      "AuthorizationID": "@lookup:MJ: Authorizations.Name=Bulk Edit",
+      "RoleID": "@lookup:MJ: Roles.Name=Developer",
+      "Type": "Allow"
+    },
+    "primaryKey": {
+      "ID": "0F651242-6A14-4478-B74D-93168BEE99BE"
+    }
+  },
+  {
+    "fields": {
+      "AuthorizationID": "@lookup:MJ: Authorizations.Name=Bulk Edit",
+      "RoleID": "@lookup:MJ: Roles.Name=Integration",
+      "Type": "Allow"
+    },
+    "primaryKey": {
+      "ID": "7E910912-8366-4895-B81A-7A40C27B4D1B"
+    }
+  },
+  {
+    "fields": {
+      "AuthorizationID": "@lookup:MJ: Authorizations.Name=Bulk Edit: Quick",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow"
+    },
+    "primaryKey": {
+      "ID": "6B87E119-72DA-4E7A-9A19-255F56A1E241"
+    }
+  },
+  {
+    "fields": {
+      "AuthorizationID": "@lookup:MJ: Authorizations.Name=Bulk Edit: AI Assistant",
+      "RoleID": "@lookup:MJ: Roles.Name=UI",
+      "Type": "Allow"
+    },
+    "primaryKey": {
+      "ID": "490D0498-34C5-4F12-A059-CBFFC3A8A9EC"
+    }
+  }
+]

@@ -119,7 +119,7 @@ interface DisplayStateEntry {
 /**
  * Shared embed frame component for MJ Docs, MJ Sheets, and MJ Slides.
  *
- * Mounts `<mj-entity-viewer>` directly for `user_view` / `entity_records` (supporting all 10 built-in
+ * Mounts `<mj-entity-viewer>` directly for `user_view` / `entity_records` (supporting all 13 built-in
  * ViewTypes), `<mj-artifact-type-plugin-viewer>` for `artifact`, `<mj-react-component>` for
  * `component_spec` (loaded from `MJ: Components`), `<mj-query-viewer>` for `saved_query`
  * (forwarding `MappedParameters` and resolving name-only queries), and zero-network FLS-projected

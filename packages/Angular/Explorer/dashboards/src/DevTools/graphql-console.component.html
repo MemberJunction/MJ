@@ -299,7 +299,7 @@
                     <button class="gc-mini-btn" type="button" (click)="OnFormatQuery()" title="Tidy whitespace">
                         <i class="fa-solid fa-broom"></i> Tidy
                     </button>
-                    <button class="gc-mini-btn gc-mini-btn--danger" type="button" (click)="OnClearQuery()" title="Clear editor">
+                    <button class="gc-mini-btn gc-mini-btn--danger" type="button" (click)="OnClearQuery()" title="Clear editor" aria-label="Clear editor" data-testid="graphql-clear-btn">
                         <i class="fa-solid fa-eraser"></i> Clear
                     </button>
                 </div>
@@ -338,6 +338,8 @@
             <div class="gc-run-bar">
                 <button class="gc-run-btn"
                         type="button"
+                        data-testid="graphql-run-btn"
+                        aria-label="Run query"
                         [disabled]="Running"
                         (click)="OnRun()">
                     @if (Running) {

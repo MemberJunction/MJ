@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ActivityIndicator, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { LockAwareModal } from '@/auth/LockAwareModal';
 import { Icons } from '@/components/Icon';
 import {
     CapturePhoto,
@@ -58,7 +59,7 @@ export function AttachmentPicker({ Visible: visible, OnClose: onClose, OnPicked:
     };
 
     return (
-        <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+        <LockAwareModal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
             <Pressable style={styles.scrim} onPress={() => (busy ? undefined : onClose())}>
                 {/* Stop propagation so taps inside the sheet don't dismiss it. */}
                 <Pressable style={styles.sheet} onPress={() => undefined}>
@@ -95,7 +96,7 @@ export function AttachmentPicker({ Visible: visible, OnClose: onClose, OnPicked:
                     </Pressable>
                 </Pressable>
             </Pressable>
-        </Modal>
+        </LockAwareModal>
     );
 }
 

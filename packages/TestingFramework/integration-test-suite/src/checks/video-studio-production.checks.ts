@@ -1297,6 +1297,9 @@ IntegrationCheckRegistry.Instance.RegisterLifecycle(BUNDLE, {
             return;
         }
 
+        // Combined Teardown (no ResourceTeardown / SupportsPreserveData): fake drivers, API key
+        // locks, and the active MJITMemoryStorage-* provider & account MUST always be restored
+        // even under noTeardown so they never leak into subsequent bundles.
         f.Llm.Reset();
         f.Llm.SetDefaultOutcome({
             kind: 'fail',

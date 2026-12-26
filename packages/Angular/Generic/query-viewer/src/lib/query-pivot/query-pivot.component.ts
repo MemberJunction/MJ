@@ -6,11 +6,24 @@ import {
     Input,
     OnDestroy,
     OnInit,
-    Output
+    Output,
+    ViewChild
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { RunQuery, RunQueryParams, RunQueryResult } from '@memberjunction/core';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
+import type {
+    DisplayRecord,
+    IDataFieldSchema,
+    IDatasetSchema,
+    PivotCellVisualization,
+    PivotNumberFormat,
+    PivotValueConfig
+} from '@memberjunction/display-core';
+import {
+    MJPivotComponent,
+    type AfterPivotCellDrillDownEventArgs
+} from '@memberjunction/ng-pivot';
 import {
     QueryGridColumnConfig,
     QueryGridSelectionMode,
@@ -20,25 +33,18 @@ import {
 import { ComputePivot } from './query-pivot.compute';
 import {
     PivotMeasureColumn,
+    PivotMeasureFormat,
     PivotResult,
     PivotTimeGrain,
     QueryPivotConfig
 } from './query-pivot.types';
 
 /**
- * A generic pivot table component that runs any saved Query or ad-hoc query parameters,
- * groups and aggregates rows across dimensions and time grains, handles comparison windows,
- * formats null values as em dashes ('—'), and renders via mj-query-data-grid.
+ * Thin L3A query pivot component wrapping pure L1A `<mj-pivot>` (`@memberjunction/ng-pivot` -> `MJPivotController`).
  *
- * @example
- * ```html
- * <mj-query-pivot
- *   [QueryName]="'AIUsageHourly'"
- *   [DimensionColumns]="['Agent']"
- *   [MeasureColumns]="[{ Key: 'TotalCost', Label: 'Cost', Format: 'currency' }]"
- *   (RowActivated)="onRowSelected($event)">
- * </mj-query-pivot>
- * ```
+ * Preserves 100% of `<mj-query-pivot>` inputs/outputs and `query-pivot.compute.ts` aggregation
+ * (time bucketing, comparison window deltas, hidden ID columns, multi-currency grouping) while
+ * delegating pivot table presentation, heatmaps/databars, grand totals, and cell drilldown to `<mj-pivot>`.
  */
 @Component({
     standalone: false,
@@ -48,16 +54,13 @@ import {
     changeDetection: ChangeDetectionStrategy.OnPush
 })
 export class QueryPivotComponent extends BaseAngularComponent implements OnInit, OnDestroy {
-    // Inputs are setters rather than an ngOnChanges switch (packages/Angular/CLAUDE.md). Each setter
-    // reacts only when its own value actually changes, so a host that rebinds an equal value — or an
-    // unrelated change-detection pass — never triggers a re-query or a full re-pivot.
+    @ViewChild('pivotWidget') public PivotWidget?: MJPivotComponent;
 
     // ========================================
-    // Inputs: Query Identification & Params
+    // Inputs: Query Execution
     // ========================================
 
     private _queryName: string | null = null;
-    /** Name of the saved Query to execute */
     @Input()
     set QueryName(value: string | null) {
         if (value === this._queryName) return;
@@ -66,11 +69,16 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     }
     get QueryName(): string | null { return this._queryName; }
 
-    /** Category path of the saved Query */
-    @Input() CategoryPath: string | null = null;
+    private _categoryPath: string | null = null;
+    @Input()
+    set CategoryPath(value: string | null) {
+        if (value === this._categoryPath) return;
+        this._categoryPath = value;
+        this.onQueryIdentityChanged();
+    }
+    get CategoryPath(): string | null { return this._categoryPath; }
 
     private _queryID: string | null = null;
-    /** ID of the saved Query (alternative to QueryName) */
     @Input()
     set QueryID(value: string | null) {
         if (value === this._queryID) return;
@@ -79,18 +87,16 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     }
     get QueryID(): string | null { return this._queryID; }
 
-    private _queryParams: RunQueryParams | null = null;
-    /** Full RunQueryParams object passed by host */
+    private _queryParams: Partial<RunQueryParams> | null = null;
     @Input()
-    set QueryParams(value: RunQueryParams | null) {
+    set QueryParams(value: Partial<RunQueryParams> | null) {
         if (value === this._queryParams) return;
         this._queryParams = value;
         this.onQueryIdentityChanged();
     }
-    get QueryParams(): RunQueryParams | null { return this._queryParams; }
+    get QueryParams(): Partial<RunQueryParams> | null { return this._queryParams; }
 
     private _parameters: Record<string, unknown> | null = null;
-    /** Parameter values to supply to the query */
     @Input()
     set Parameters(value: Record<string, unknown> | null) {
         if (value === this._parameters) return;
@@ -99,10 +105,7 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     }
     get Parameters(): Record<string, unknown> | null { return this._parameters; }
 
-    /** Data source to query from: 'Materialized' (default) or 'Live' */
     @Input() DataSource: 'Materialized' | 'Live' = 'Materialized';
-
-    /** Whether to automatically execute the query when inputs initialize or change */
     @Input() AutoRun: boolean = true;
 
     // ========================================
@@ -110,7 +113,6 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     // ========================================
 
     private _dimensionColumns: string[] = [];
-    /** Array of column names to group by */
     @Input()
     set DimensionColumns(value: string[]) {
         if (value === this._dimensionColumns) return;
@@ -120,7 +122,6 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     get DimensionColumns(): string[] { return this._dimensionColumns; }
 
     private _measureColumns: PivotMeasureColumn[] = [];
-    /** Array of measure specifications to aggregate */
     @Input()
     set MeasureColumns(value: PivotMeasureColumn[]) {
         if (value === this._measureColumns) return;
@@ -130,7 +131,6 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     get MeasureColumns(): PivotMeasureColumn[] { return this._measureColumns; }
 
     private _timeColumn: string | null = null;
-    /** Optional date/time column for time bucketing */
     @Input()
     set TimeColumn(value: string | null) {
         if (value === this._timeColumn) return;
@@ -140,7 +140,6 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     get TimeColumn(): string | null { return this._timeColumn; }
 
     private _grain: PivotTimeGrain | null = null;
-    /** Grain for time bucketing: 'hour' | 'day' */
     @Input()
     set Grain(value: PivotTimeGrain | null) {
         if (value === this._grain) return;
@@ -150,7 +149,6 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     get Grain(): PivotTimeGrain | null { return this._grain; }
 
     private _comparisonWindow = false;
-    /** Whether to compute comparison window metrics and deltas */
     @Input()
     set ComparisonWindow(value: boolean) {
         if (value === this._comparisonWindow) return;
@@ -160,7 +158,6 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     get ComparisonWindow(): boolean { return this._comparisonWindow; }
 
     private _comparisonPeriodColumn: string | null = null;
-    /** Optional column identifying comparison/previous period rows */
     @Input()
     set ComparisonPeriodColumn(value: string | null) {
         if (value === this._comparisonPeriodColumn) return;
@@ -170,7 +167,6 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     get ComparisonPeriodColumn(): string | null { return this._comparisonPeriodColumn; }
 
     private _columnLabels: Record<string, string> = {};
-    /** Header titles for dimension/time columns, keyed by column name. */
     @Input()
     set ColumnLabels(value: Record<string, string>) {
         if (value === this._columnLabels) return;
@@ -180,7 +176,6 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     get ColumnLabels(): Record<string, string> { return this._columnLabels; }
 
     private _hiddenColumns: string[] = [];
-    /** Dimension columns used for grouping but not displayed (e.g. an ID shown via its name column). */
     @Input()
     set HiddenColumns(value: string[]) {
         if (value === this._hiddenColumns) return;
@@ -194,7 +189,6 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     // ========================================
 
     private _data: Record<string, unknown>[] | null = null;
-    /** Optional raw data input (bypasses remote query execution if supplied) */
     @Input()
     set Data(value: Record<string, unknown>[] | null) {
         if (value === this._data) return;
@@ -205,70 +199,56 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     }
     get Data(): Record<string, unknown>[] | null { return this._data; }
 
-    /** External loading state override */
     @Input() IsLoading: boolean = false;
-
-    /** Height of the pivot container */
     @Input() Height: string = '100%';
-
-    /** Grid row selection mode */
     @Input() SelectionMode: QueryGridSelectionMode = 'single';
-
-    /** Whether to show the grid toolbar */
     @Input() ShowToolbar: boolean = true;
-
-    /** Visual configuration passed to data grid */
     @Input() VisualConfig: QueryGridVisualConfig = {};
+    @Input() CellVisualization: PivotCellVisualization = 'none';
 
     // ========================================
     // Outputs
     // ========================================
 
-    /**
-     * Emitted when a row is clicked or activated.
-     */
     @Output() RowActivated = new EventEmitter<Record<string, unknown>>();
-
-    /** Fired when query execution starts */
     @Output() QueryStart = new EventEmitter<void>();
-
-    /** Fired when query execution completes */
     @Output() QueryComplete = new EventEmitter<RunQueryResult>();
-
-    /** Fired when query execution encounters an error */
     @Output() QueryError = new EventEmitter<Error>();
-
-    /** Fired when pivot calculation finishes */
     @Output() PivotComplete = new EventEmitter<PivotResult>();
 
     // ========================================
-    // Internal State
+    // Public State
     // ========================================
 
     public PivotedData: Record<string, unknown>[] = [];
     public ColumnConfigs: QueryGridColumnConfig[] = [];
     public RawData: Record<string, unknown>[] = [];
+    public PivotRecords: DisplayRecord[] = [];
+    public PivotSchema: IDatasetSchema | null = null;
+    public PivotRowFields: string[] = [];
+    public PivotColumnFields: string[] = [];
+    public PivotValues: PivotValueConfig[] = [];
     public LastError: string | null = null;
     public ExecutionTimeMs: number | null = null;
     public TotalInputRows: number = 0;
     public GroupedRowCount: number = 0;
 
     private internalIsLoading: boolean = false;
-    private initialized = false;
-    private runScheduled = false;
+    private initialized: boolean = false;
+    private runScheduled: boolean = false;
     private destroy$ = new Subject<void>();
-
-    constructor(private cdr: ChangeDetectorRef) {
-        super();
-    }
 
     public get Loading(): boolean {
         return this.IsLoading || this.internalIsLoading;
     }
 
+    constructor(private cdr: ChangeDetectorRef) {
+        super();
+    }
+
     ngOnInit(): void {
         this.initialized = true;
-        if (this.Data && this.Data.length > 0) {
+        if (this.Data) {
             this.ApplyPivot(this.Data);
         } else if (this.AutoRun && (this.QueryName || this.QueryID || this.QueryParams)) {
             void this.Run();
@@ -280,10 +260,6 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
         this.destroy$.complete();
     }
 
-    /**
-     * A change to what the query is re-runs it; initial values are handled once by ngOnInit. Coalesced
-     * to one run per turn, because a host commonly rebinds QueryName and Parameters in the same pass.
-     */
     private onQueryIdentityChanged(): void {
         if (!this.initialized || !this.AutoRun || this.runScheduled) {
             return;
@@ -295,7 +271,6 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
         });
     }
 
-    /** A change to how rows are pivoted re-pivots the rows already held; no query round trip. */
     private onPivotConfigChanged(): void {
         if (this.initialized && this.RawData.length > 0) {
             this.ApplyPivot(this.RawData);
@@ -306,15 +281,11 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
     // Execution & Calculation
     // ========================================
 
-    /**
-     * Executes the query and calculates the pivot results.
-     */
     public async Run(): Promise<void> {
         if (this.Data && this.Data.length > 0) {
             this.ApplyPivot(this.Data);
             return;
         }
-
         if (!this.QueryName && !this.QueryID && !this.QueryParams) {
             return;
         }
@@ -325,14 +296,12 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
         this.cdr.markForCheck();
 
         const startTime = performance.now();
-
         try {
             const rq = new RunQuery(this.RunQueryToUse);
             const runParams: RunQueryParams = {
                 ...(this.QueryParams || {}),
                 DataSource: this.DataSource || 'Materialized'
             };
-
             if (this.QueryID) runParams.QueryID = this.QueryID;
             if (this.QueryName) runParams.QueryName = this.QueryName;
             if (this.CategoryPath) runParams.CategoryPath = this.CategoryPath;
@@ -360,9 +329,6 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
         }
     }
 
-    /**
-     * Purely calculates the pivot over provided rows and updates the view.
-     */
     public ApplyPivot(rows: Record<string, unknown>[]): void {
         this.RawData = rows;
         const config: QueryPivotConfig = {
@@ -381,21 +347,123 @@ export class QueryPivotComponent extends BaseAngularComponent implements OnInit,
         this.ColumnConfigs = pivotResult.ColumnConfigs;
         this.TotalInputRows = pivotResult.TotalInputRows;
         this.GroupedRowCount = pivotResult.GroupedRowCount;
+        this.syncPivotWidgetInputs(config);
         this.PivotComplete.emit(pivotResult);
         this.cdr.markForCheck();
     }
 
-    /**
-     * Refreshes the query execution.
-     */
     public Refresh(): void {
         void this.Run();
     }
 
     // ========================================
-    // Event Handlers
+    // L1A `<mj-pivot>` Projection & Event Bridge
     // ========================================
 
+    private syncPivotWidgetInputs(config: QueryPivotConfig): void {
+        const hidden = new Set(config.HiddenColumns ?? []);
+        const rowFields: string[] = [];
+        for (const dim of config.DimensionColumns) {
+            if (!hidden.has(dim) && !rowFields.includes(dim)) {
+                rowFields.push(dim);
+            }
+        }
+        if (config.TimeColumn && config.Grain && !rowFields.includes(config.TimeColumn)) {
+            rowFields.push(config.TimeColumn);
+        }
+
+        const values: PivotValueConfig[] = [];
+        for (const measure of config.MeasureColumns) {
+            const format = this.mapMeasureFormat(measure.Format);
+            const currencyCode = this.resolveDefaultCurrencyCode(measure);
+            values.push({
+                Field: `${measure.Key}_raw`,
+                Op: 'sum',
+                Label: measure.Label,
+                Format: format,
+                CurrencyCode: currencyCode,
+                Decimals: measure.Format === 'percent' ? 1 : undefined
+            });
+            if (config.ComparisonWindow) {
+                values.push({
+                    Field: `${measure.Key}_prev_raw`,
+                    Op: 'sum',
+                    Label: `${measure.Label} (Prev)`,
+                    Format: format,
+                    CurrencyCode: currencyCode
+                });
+                values.push({
+                    Field: `${measure.Key}_delta_percent`,
+                    Op: 'avg',
+                    Label: `${measure.Label} Δ`,
+                    Format: 'percent',
+                    Decimals: 1
+                });
+            }
+        }
+
+        const labels = config.ColumnLabels ?? {};
+        const fields: IDataFieldSchema[] = [
+            ...rowFields.map((field): IDataFieldSchema => ({
+                Name: field,
+                DisplayName: labels[field] ?? field,
+                DataType: 'string'
+            })),
+            ...values.map((val): IDataFieldSchema => ({
+                Name: val.Field,
+                DisplayName: val.Label ?? val.Field,
+                DataType: 'number'
+            }))
+        ];
+
+        this.PivotRowFields = rowFields;
+        this.PivotColumnFields = [];
+        this.PivotValues = values;
+        this.PivotSchema = {
+            Name: this.QueryName || 'QueryPivot',
+            KeyFields: rowFields.length > 0 ? [rowFields[0]!] : [],
+            Fields: fields
+        };
+        this.PivotRecords = this.PivotedData as DisplayRecord[];
+    }
+
+    private mapMeasureFormat(format: PivotMeasureFormat): PivotNumberFormat {
+        switch (format) {
+            case 'currency': return 'currency';
+            case 'percent': return 'percent';
+            case 'number': return 'number';
+            case 'duration': return 'number';
+            default: return 'number';
+        }
+    }
+
+    private resolveDefaultCurrencyCode(measure: PivotMeasureColumn): string | undefined {
+        if (measure.Format !== 'currency') return undefined;
+        if (measure.CurrencyColumn && this.PivotedData.length > 0) {
+            const first = this.PivotedData[0]![measure.CurrencyColumn];
+            if (typeof first === 'string' && first.length === 3) {
+                return first.toUpperCase();
+            }
+        }
+        return 'USD';
+    }
+
+    public OnPivotCellDrillDown(args: AfterPivotCellDrillDownEventArgs): void {
+        const labels = args.Row?.RowLabels;
+        if (!labels || labels.length === 0) return;
+        const matched = this.PivotedData.find(row =>
+            this.PivotRowFields.every((field, idx) => {
+                const raw = row[field];
+                const normalized = raw === null || raw === undefined || raw === '' ? '—' : String(raw);
+                return normalized === (labels[idx] ?? '');
+            })
+        );
+        if (matched) {
+            this.RowActivated.emit(matched);
+        }
+    }
+
+    // Backwards-compatible event handlers retained for callers/tests invoking them directly.
     public OnRowClick(event: QueryRowClickEvent): void {
         if (event && event.rowData) {
             this.RowActivated.emit(event.rowData);

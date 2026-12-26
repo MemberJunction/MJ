@@ -3,6 +3,7 @@
  * Zero DOM dependencies: bindings supply item descriptors or element lists and execute the decision.
  */
 
+import type { StructuralElement } from './document-seam.js';
 import type { RowItemRole } from './types.js';
 
 /** Minimal item state needed to resolve which item in a listbox/menu receives `tabindex="0"`. */
@@ -120,4 +121,55 @@ function resolveStartIndex(
   if (action === 'move-last') return itemCount - 1;
   if (action === 'move-next') return currentIndex < 0 ? 0 : (currentIndex + 1) % itemCount;
   return currentIndex <= 0 ? itemCount - 1 : currentIndex - 1;
+}
+
+/**
+ * Applies roving `tabindex` across a structural element collection so strictly one element
+ * holds `tabindex="0"` (one Tab stop per collection, K2).
+ */
+export function ApplyRovingTabIndex(
+  elements: readonly StructuralElement[],
+  activeIndex: number,
+): number {
+  if (elements.length === 0) {
+    return -1;
+  }
+  const clamped = Math.max(0, Math.min(elements.length - 1, activeIndex));
+  for (let idx = 0; idx < elements.length; idx++) {
+    elements[idx]?.setAttribute?.('tabindex', idx === clamped ? '0' : '-1');
+  }
+  return clamped;
+}
+
+/**
+ * Computes the next focusable index in a 2D row/column grid layout (Cards, Calendar, Pivot, etc.).
+ */
+export function ResolveGridRovingIndex(params: {
+  Key: string;
+  CurrentIndex: number;
+  ItemCount: number;
+  Columns: number;
+}): number | null {
+  const { Key, CurrentIndex, ItemCount } = params;
+  if (ItemCount <= 0) {
+    return null;
+  }
+  const cols = Math.max(1, params.Columns);
+  const current = Math.max(0, Math.min(ItemCount - 1, CurrentIndex));
+  switch (Key) {
+    case 'ArrowRight':
+      return Math.min(ItemCount - 1, current + 1);
+    case 'ArrowLeft':
+      return Math.max(0, current - 1);
+    case 'ArrowDown':
+      return Math.min(ItemCount - 1, current + cols);
+    case 'ArrowUp':
+      return Math.max(0, current - cols);
+    case 'Home':
+      return 0;
+    case 'End':
+      return ItemCount - 1;
+    default:
+      return null;
+  }
 }

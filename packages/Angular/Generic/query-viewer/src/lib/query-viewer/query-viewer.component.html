@@ -1,41 +1,179 @@
-<!-- Query Viewer Component -->
-<div class="query-viewer-container">
+<!-- Query Viewer Component (L3A over <mj-data-viewer> + SavedQueryDataSource — ALL 13 modalities including Grid) -->
+<div class="query-viewer-container" role="region" [attr.aria-label]="QueryInfo?.Name || AriaLabel">
+  <div class="mj-qv-sr-only" aria-live="polite" aria-atomic="true">{{ LiveAnnouncement }}</div>
+
   <!-- Header bar when query is loaded -->
-  @if (QueryInfo) {
+  @if (QueryInfo && !HideHeader) {
     <div class="query-header">
       <div class="query-info">
         <h3 class="query-name">{{ QueryInfo.Name }}</h3>
         @if (QueryInfo.Category) {
           <span class="query-category">
-            <i class="fa-solid fa-folder"></i>
+            <i class="fa-solid fa-folder" aria-hidden="true"></i>
             {{ QueryInfo.Category }}
           </span>
         }
       </div>
-      <div class="query-actions">
-        <!-- Info button -->
-        <button (click)="OpenInfoPanel()"
+      <div class="query-actions" role="toolbar" aria-label="Query actions">
+        @if (ShowViewSwitcher && AllowViewSwitch) {
+          <label class="mj-qv-sr-only" for="mj-qv-view-type-select">View type</label>
+          <select
+            #viewTypeSelect
+            id="mj-qv-view-type-select"
+            class="view-type-select"
+            aria-label="View type"
+            (change)="OnViewTypeSelectChange($event)">
+            @for (opt of ViewTypeOptions; track opt.Key) {
+              <option [value]="opt.Key" [selected]="opt.Key === NormalizedActiveViewType" [disabled]="opt.Disabled ?? false">{{ opt.Label }}</option>
+            }
+          </select>
+        }
+        @if (CanSaveView) {
+          <button
+            mjButton
+            Variant="outline"
+            Size="sm"
+            type="button"
+            (click)="SaveDisplayState()"
+            [disabled]="IsLoading || IsSavingView"
+            title="Save view layout to query"
+            aria-label="Save view">
+            <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i>
+            Save view
+          </button>
+        }
+        <!-- Unified Export & Open in Excel control -->
+        @if (ShowToolbar) {
+          @if (CanOpenInExcel) {
+            <div
+              class="qv-excel-dropdown"
+              (click)="$event.stopPropagation()"
+              (keydown.escape)="OnExcelMenuEscape($event)">
+              <button
+                #excelMenuTrigger
+                mjButton
+                Variant="outline"
+                Size="sm"
+                type="button"
+                class="qv-excel-trigger"
+                [disabled]="IsPreparingExport || IsOpeningInExcel"
+                [attr.aria-expanded]="ShowExcelMenu"
+                [attr.aria-controls]="ExcelMenuId"
+                title="Excel &amp; export options"
+                aria-label="Export options"
+                (click)="ToggleExcelMenu()">
+                <i
+                  class="fa-solid"
+                  [class.fa-file-excel]="!IsPreparingExport && !IsOpeningInExcel"
+                  [class.fa-spinner]="IsPreparingExport || IsOpeningInExcel"
+                  [class.fa-spin]="IsPreparingExport || IsOpeningInExcel"
+                  aria-hidden="true"></i>
+                Export
+                <i class="fa-solid fa-chevron-down qv-excel-caret" [class.rotated]="ShowExcelMenu" aria-hidden="true"></i>
+              </button>
+              @if (ShowExcelMenu) {
+                <div class="qv-excel-menu" [id]="ExcelMenuId">
+                  <button
+                    type="button"
+                    class="qv-excel-item qv-open-in-excel-btn"
+                    [disabled]="IsOpeningInExcel"
+                    [title]="OpenInExcelTooltip"
+                    (click)="OnOpenInExcelFromMenu()">
+                    <span class="qv-excel-icon qv-excel-icon-live">
+                      <i class="fa-solid fa-table-cells" aria-hidden="true"></i>
+                    </span>
+                    <span class="qv-excel-copy">
+                      <span class="qv-excel-title">
+                        <span>Open in Excel</span>
+                        <span class="qv-excel-live-pill">Live</span>
+                      </span>
+                      <span class="qv-excel-desc">Connected workbook — sign in &amp; refresh this query live</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    class="qv-excel-item qv-export-snapshot-btn"
+                    [disabled]="QueryData.length === 0 || IsPreparingExport"
+                    title="Download a static Excel, CSV, or JSON file"
+                    (click)="OnExportSnapshotFromMenu()">
+                    <span class="qv-excel-icon">
+                      <i class="fa-solid fa-file-arrow-down" aria-hidden="true"></i>
+                    </span>
+                    <span class="qv-excel-copy">
+                      <span class="qv-excel-title">Export Snapshot…</span>
+                      <span class="qv-excel-desc">Download a static Excel, CSV, or JSON file</span>
+                    </span>
+                  </button>
+                </div>
+              }
+            </div>
+          } @else {
+            <button
+              mjButton
+              Variant="outline"
+              Size="sm"
+              type="button"
+              class="qv-export-snapshot-btn"
+              [disabled]="QueryData.length === 0 || IsPreparingExport"
+              title="Export data"
+              aria-label="Export data"
+              (click)="OpenExportDialog()">
+              <i
+                class="fa-solid"
+                [class.fa-file-excel]="!IsPreparingExport"
+                [class.fa-spinner]="IsPreparingExport"
+                [class.fa-spin]="IsPreparingExport"
+                aria-hidden="true"></i>
+              {{ IsPreparingExport ? 'Preparing…' : 'Export' }}
+            </button>
+          }
+        }
+        <!-- Configure Display & Drill-Downs button -->
+        <button
+          mjButton
+          Variant="outline"
+          Size="sm"
+          type="button"
+          (click)="OpenDisplayConfigDrawer('display')"
           [disabled]="IsLoading"
-          class="btn btn-secondary"
-          title="Query information">
-          <i class="fa-solid fa-info-circle"></i>
+          data-testid="qv-configure-display-btn"
+          title="Configure display options and drill-downs"
+          aria-label="Configure display and drill-downs">
+          <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+          Display &amp; Drill-Downs
+        </button>
+        <!-- Info button -->
+        <button
+          mjButton
+          Variant="outline"
+          Size="sm"
+          type="button"
+          (click)="OpenInfoPanel()"
+          [disabled]="IsLoading"
+          title="Query information"
+          aria-label="Query information">
+          <i class="fa-solid fa-info-circle" aria-hidden="true"></i>
           Info
         </button>
         <!-- Parameters button -->
         @if (HasParameters) {
           <button
+            mjButton
+            Variant="outline"
+            Size="sm"
+            type="button"
             (click)="OpenParametersPanel()"
             [disabled]="IsLoading"
-            class="btn btn-secondary"
-            title="Edit parameters">
-            <i class="fa-solid fa-sliders"></i>
+            title="Edit parameters"
+            aria-label="Edit parameters">
+            <i class="fa-solid fa-filter" aria-hidden="true"></i>
             Parameters
           </button>
         }
         <!-- Execution stats -->
         @if (ExecutionTimeMs !== null) {
-          <span class="execution-stats">
-            <i class="fa-solid fa-clock"></i>
+          <span class="execution-stats" [attr.aria-label]="'Execution time ' + ExecutionTimeMs + ' milliseconds'">
+            <i class="fa-solid fa-clock" aria-hidden="true"></i>
             {{ ExecutionTimeMs }}ms
           </span>
         }
@@ -47,16 +185,16 @@
   <div class="query-content">
     <!-- No query selected state -->
     @if (!QueryId) {
-      <div class="no-query-state">
-        <i class="fa-solid fa-database state-icon"></i>
+      <div class="no-query-state" role="status">
+        <i class="fa-solid fa-database state-icon" aria-hidden="true"></i>
         <p class="state-message">Select a query to view results</p>
       </div>
     }
 
     <!-- Query not found error -->
     @if (QueryId && !QueryInfo && LastError) {
-      <div class="error-state">
-        <i class="fa-solid fa-exclamation-triangle state-icon error"></i>
+      <div class="error-state" role="alert">
+        <i class="fa-solid fa-exclamation-triangle state-icon error" aria-hidden="true"></i>
         <p class="state-message">{{ LastError }}</p>
       </div>
     }
@@ -64,44 +202,219 @@
     <!-- Query description -->
     @if (QueryInfo?.Description && !HasRun) {
       <div class="query-description">
-        <i class="fa-solid fa-info-circle"></i>
+        <i class="fa-solid fa-info-circle" aria-hidden="true"></i>
         {{ QueryInfo?.Description }}
       </div>
     }
 
     <!-- Query execution error -->
     @if (LastError && HasRun) {
-      <div class="execution-error">
-        <i class="fa-solid fa-exclamation-circle"></i>
+      <div class="execution-error" role="alert">
+        <i class="fa-solid fa-exclamation-circle" aria-hidden="true"></i>
         <span>{{ LastError }}</span>
-        <button class="btn btn-secondary" (click)="Refresh()">Try Again</button>
+        <button type="button" mjButton variant="outline" size="sm" (click)="Refresh()">Try Again</button>
       </div>
     }
 
-    <!-- Grid -->
+    <!-- Unified <mj-data-viewer> rendering path for ALL 13 modalities — including Grid -->
     @if (QueryInfo) {
-      <mj-query-data-grid
+      <mj-data-viewer
         [Provider]="Provider"
-        [QueryInfo]="QueryInfo"
-        [Data]="QueryData"
-        [ExportDataProvider]="FetchAllRowsForExport"
-        [ParameterValues]="LastRunParameters"
+        [GeoResolver]="MapGeoResolver"
+        [Schema]="QuerySchema"
+        [Data]="DisplayRows"
+        [DisplayConfiguration]="ActiveDisplayConfig"
+        [ActiveViewType]="ActiveViewType"
+        [ViewTypes]="ViewTypes"
+        [SelectedKeys]="SelectedKeys"
+        [ReadOnly]="true"
+        [Loading]="IsLoading"
         [TotalRowCount]="QueryTotalRowCount"
-        [PageNumber]="CurrentPageNumber"
-        [PageSize]="PageSize"
-        [SelectionMode]="SelectionMode"
         [ShowToolbar]="ShowToolbar"
-        [VisualConfig]="VisualConfig"
-        [IsLoading]="IsLoading"
-        (PageChange)="OnPageChange($event)"
-        (EntityLinkClick)="OnEntityLinkClick($event)"
-        (RowDoubleClick)="OnRowDoubleClick($event)"
-        (SelectionChange)="OnSelectionChange($event)"
-        (GridStateChange)="OnGridStateChange($event)"
-        (RefreshRequest)="OnRefreshRequest()">
-      </mj-query-data-grid>
+        [ShowViewSwitcher]="false"
+        [ShowSearchBar]="ShowSearchBar"
+        [AllowViewSwitch]="AllowViewSwitch"
+        [ParentQueryParameters]="LastRunParameters"
+        [AriaLabel]="QueryInfo.Name || AriaLabel"
+        [DetailRowHeightPx]="PreferredDetailRowHeightPx"
+        (DetailRowHeightChanged)="OnDataViewerDetailRowHeightChanged($event)"
+        (BeforeViewTypeSwitch)="OnDataViewerBeforeViewTypeSwitch($event)"
+        [AllowDrilldownNavigation]="DrilldownNavigateRequested.observed"
+        (DrilldownNavigateRequested)="DrilldownNavigateRequested.emit($event)"
+        (ConfigureDrilldownRequested)="OpenDisplayConfigDrawer('drilldowns')"
+        (AfterViewTypeSwitch)="OnDataViewerAfterViewTypeSwitch($event)"
+        (DisplayConfigurationChange)="OnDataViewerDisplayConfigurationChange($event)"
+        (BeforeRelatedRecordOpen)="OnDataViewerBeforeRelatedRecordOpen($event)"
+        (BeforeRowSelect)="OnDataViewerBeforeRowSelect($event)"
+        (AfterRowSelect)="OnDataViewerAfterRowSelect($event)"
+        (BeforeRowOpen)="OnDataViewerBeforeRowOpen($event)"
+        (AfterRowOpen)="OnDataViewerAfterRowOpen($event)"
+        (SelectionChange)="OnDataViewerSelectionChange($event)"
+        (DataRequest)="OnDataViewerDataRequest($event)"
+        (RefreshRequested)="OnRefreshRequest()">
+      </mj-data-viewer>
+
+      @if (ShowPager) {
+        <div class="mj-qv-pager">
+          <mj-pagination
+            [TotalRowCount]="QueryTotalRowCount"
+            [PageSize]="PageSize"
+            [PageNumber]="CurrentPageNumber"
+            (PageChange)="OnPageChange($event)">
+          </mj-pagination>
+        </div>
+      }
     }
   </div>
+
+  <!-- Configure Display & Drill-Downs 2-tab resizable slide-over drawer -->
+  @if (ShowDisplayConfigDrawer && QueryInfo) {
+    <div
+      class="qv-config-drawer-backdrop"
+      data-testid="qv-display-config-backdrop"
+      (click)="CloseDisplayConfigDrawer()">
+    </div>
+    <aside
+      #displayConfigDrawer
+      class="qv-config-drawer"
+      [class.qv-config-drawer--resizing]="IsResizingDisplayDrawer"
+      [style.width.px]="DisplayDrawerWidthPx"
+      role="dialog"
+      aria-modal="true"
+      tabindex="-1"
+      aria-label="Configure Display and Drill-Downs"
+      data-testid="qv-display-config-drawer"
+      (keydown.escape)="CloseDisplayConfigDrawer()">
+      <div
+        class="qv-drawer-resize-handle"
+        [class.qv-drawer-resize-handle--active]="IsResizingDisplayDrawer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize display configuration drawer"
+        tabindex="0"
+        data-testid="qv-display-drawer-resize-handle"
+        [attr.aria-valuenow]="DisplayDrawerWidthPx"
+        [attr.aria-valuemin]="MinDisplayDrawerWidthPx"
+        [attr.aria-valuemax]="MaxDisplayDrawerWidthPx"
+        title="Drag to resize (double-click to reset)"
+        (mousedown)="OnDisplayDrawerResizeStart($event)"
+        (dblclick)="ResetDisplayDrawerWidth()"
+        (keydown)="OnDisplayDrawerResizeKeydown($event)">
+      </div>
+      <div class="qv-config-drawer-header">
+        <div class="qv-config-drawer-title-wrap">
+          <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+          <h4>Display &amp; Drill-Downs</h4>
+          <span class="qv-config-drawer-mode">{{ NormalizedActiveViewType }}</span>
+        </div>
+        <button
+          type="button"
+          class="qv-config-drawer-close"
+          aria-label="Close configuration drawer"
+          data-testid="qv-display-config-close-btn"
+          (click)="CloseDisplayConfigDrawer()">
+          ×
+        </button>
+      </div>
+      <div class="qv-config-drawer-tabs" role="tablist" aria-label="Configuration sections">
+        <button
+          type="button"
+          role="tab"
+          class="qv-config-drawer-tab"
+          [class.qv-config-drawer-tab--active]="DisplayConfigDrawerTab === 'display'"
+          [attr.aria-selected]="DisplayConfigDrawerTab === 'display'"
+          data-testid="qv-drawer-tab-display"
+          (click)="SelectDisplayConfigDrawerTab('display')">
+          <i class="fa-solid fa-sliders" aria-hidden="true"></i>
+          Display
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="qv-config-drawer-tab"
+          [class.qv-config-drawer-tab--active]="DisplayConfigDrawerTab === 'drilldowns'"
+          [attr.aria-selected]="DisplayConfigDrawerTab === 'drilldowns'"
+          data-testid="qv-drawer-tab-drilldowns"
+          (click)="SelectDisplayConfigDrawerTab('drilldowns')">
+          <i class="fa-solid fa-layer-group" aria-hidden="true"></i>
+          Drill-Downs
+        </button>
+      </div>
+      <div class="qv-config-drawer-body">
+        @if (DisplayConfigDrawerTab === 'display') {
+          <mj-display-config-prop-sheet
+            [ViewType]="NormalizedActiveViewType"
+            [Schema]="QuerySchema"
+            [DisplayConfiguration]="ActiveDisplayConfig"
+            [ViewTypes]="ViewTypes ?? []"
+            [AllowViewTypeSwitch]="AllowViewSwitch"
+            (ViewTypeChange)="OnDisplayPropSheetViewTypeChange($event)"
+            (DisplayConfigurationChange)="OnDisplayPropSheetConfigChange($event)">
+          </mj-display-config-prop-sheet>
+        } @else {
+          <mj-master-detail-prop-sheet
+            [Provider]="ProviderToUse"
+            [Schema]="QuerySchema"
+            [SampleRows]="DisplayRows"
+            [ParentQueryParameters]="LastRunParameters"
+            [DrilldownTargetMode]="IsDrilldownTargetModalityActive"
+            [Config]="ActiveGridMasterDetailConfig"
+            [DrilldownTarget]="ActiveModalityDrilldownTarget"
+            (ConfigChange)="OnQueryMasterDetailConfigChange($event)"
+            (DrilldownTargetChange)="OnQueryDrilldownTargetChange($event)">
+          </mj-master-detail-prop-sheet>
+        }
+      </div>
+      <div class="qv-config-drawer-footer">
+        @if (CanSaveView) {
+          <button
+            mjButton
+            Variant="primary"
+            Size="sm"
+            type="button"
+            data-testid="qv-display-config-save-btn"
+            [disabled]="IsSavingView"
+            (click)="SaveDisplayState()">
+            <i class="fa-solid fa-floppy-disk" aria-hidden="true"></i>
+            Save to Query
+          </button>
+        } @else {
+          <span class="qv-config-drawer-readonly-note" data-testid="qv-display-config-readonly-note">
+            <i class="fa-solid fa-eye" aria-hidden="true"></i>
+            Session preview only (read-only)
+          </span>
+        }
+        <button
+          mjButton
+          Variant="outline"
+          Size="sm"
+          type="button"
+          (click)="CloseDisplayConfigDrawer()">
+          Done
+        </button>
+      </div>
+    </aside>
+  }
+
+  <!-- Export dialog -->
+  <mj-export-dialog
+    [visible]="ShowExportDialog"
+    [config]="ExportDialogConfig"
+    (closed)="OnExportDialogClosed($event)">
+  </mj-export-dialog>
+
+  <!-- Row detail drawer -->
+  <mj-query-row-detail
+    [RowData]="RowDetailData"
+    [Columns]="RowDetailColumns"
+    [QueryInfo]="QueryInfo"
+    [Visible]="ShowRowDetailPanel"
+    [RowIndex]="RowDetailIndex"
+    [TotalRows]="QueryData.length"
+    (Close)="CloseRowDetailPanel()"
+    (EntityLinkClick)="OnRowDetailEntityLinkClick($event)"
+    (NavigateRow)="NavigateRowDetail($event)">
+  </mj-query-row-detail>
 
   <!-- Parameter form panel -->
   <mj-query-parameter-form

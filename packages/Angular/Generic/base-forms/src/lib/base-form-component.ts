@@ -19,6 +19,7 @@ import type { DuplicateEntryCandidate, DuplicateEntryCheckResult } from '@member
 
 import { BaseRecordComponent } from './base-record-component';
 import type { BaseFormPanel } from './panel-slot/base-form-panel';
+import type { IFormPanelHost } from './panel-slot/form-panel-host.interface';
 import { MergePanelValidation } from './panel-slot/merge-panel-validation';
 import type { FormCompositionSnapshot } from './chrome/form-composition-snapshot';
 import { BaseFormSectionInfo } from './base-form-section-info';
@@ -69,7 +70,7 @@ export interface RefreshRecordOptions {
  * these events and maps them to its own services (NavigationService, SharedService, etc.).
  */
 @Directive()
-export abstract class BaseFormComponent extends BaseRecordComponent implements AfterViewInit, OnInit, OnDestroy {
+export abstract class BaseFormComponent extends BaseRecordComponent implements AfterViewInit, OnInit, OnDestroy, IFormPanelHost {
   public EditMode: boolean = false;
   public IsRefreshing: boolean = false;
   public FavoriteInitDone: boolean = false;

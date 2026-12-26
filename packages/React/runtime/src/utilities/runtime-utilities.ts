@@ -30,6 +30,7 @@
  */
 
 import {
+  BaseRemotableOperation,
   Metadata,
   RunView,
   RunQuery,
@@ -45,6 +46,9 @@ import { MJGlobal, RegisterClass } from '@memberjunction/global';
 import { GeoDataEngine } from '@memberjunction/core-entities';
 import {
   ComponentUtilities,
+  IsValidOperationKey,
+  JsonObject,
+  JsonValue,
   SimpleAITools,
   SimpleGeoDataEngine,
   SimpleMetadata,
@@ -52,6 +56,9 @@ import {
   SimpleMLModelInfo,
   SimpleMLListModelsFilter,
   SimpleMLScoreResult,
+  SimpleOperationExecuteResult,
+  SimpleQueryUtilities,
+  SimpleRemoteOperations,
   SimpleRunQuery,
   SimpleRunView,
   SimpleViewingUtilities,
@@ -63,6 +70,7 @@ import {
   SimpleDecideResult
 } from '@memberjunction/interactive-component-types';
 import { CreateInRealmViewingTransport, CreateViewingUtilities } from './viewing-utilities';
+import { CreateInRealmQueryingTransport, CreateQueryingUtilities } from './querying-utilities';
 import type { GraphQLAIClient } from '@memberjunction/graphql-dataprovider';
 import { SimpleVectorService } from '@memberjunction/ai-vectors-memory';
 import {
@@ -76,6 +84,17 @@ import {
 type RuntimeProvider = IMetadataProvider & {
   readonly AI?: Partial<Pick<GraphQLAIClient, 'ExecuteSimplePrompt' | 'EmbedText' | 'RunDecision'>>;
 };
+
+/**
+ * Optional configuration controlling policy-gated `utilities.ops` execution
+ * for in-realm hosts (default-deny when `AllowedOperations` is omitted).
+ */
+export interface RuntimeUtilitiesOptions {
+  /** Exact allowlisted `BaseRemotableOperation` keys permitted on `utilities.ops.Execute`. */
+  AllowedOperations?: readonly string[];
+  /** Optional custom executor overriding `MJGlobal.Instance.ClassFactory` lookup. */
+  OperationExecutor?: (operationKey: string, input: JsonObject) => Promise<SimpleOperationExecuteResult>;
+}
 
 /**
  * Base class for providing runtime utilities to React components in Angular.
@@ -93,20 +112,28 @@ export class RuntimeUtilities {
    *        passes its own `ProviderToUse`; omitting it falls back to the global default, named
    *        explicitly rather than reached for via `new Metadata()`.
    */
-  public BuildUtilities(debug: boolean = false, provider?: IMetadataProvider): ComponentUtilities {
+  public BuildUtilities(
+    debug: boolean = false,
+    provider?: IMetadataProvider,
+    options?: RuntimeUtilitiesOptions
+  ): ComponentUtilities {
     this.debug = debug;
-    return this.setupUtilities(provider ?? Metadata.Provider);
+    return this.setupUtilities(provider ?? Metadata.Provider, options);
   }
 
   /** @deprecated Use {@link BuildUtilities}. */
-  public buildUtilities(debug: boolean = false, provider?: IMetadataProvider): ComponentUtilities {
-    return this.BuildUtilities(debug, provider);
+  public buildUtilities(
+    debug: boolean = false,
+    provider?: IMetadataProvider,
+    options?: RuntimeUtilitiesOptions
+  ): ComponentUtilities {
+    return this.BuildUtilities(debug, provider, options);
   }
 
   /**
    * Sets up the utilities object - copied from skip-chat implementation
    */
-  private setupUtilities(md: IMetadataProvider): ComponentUtilities {
+  private setupUtilities(md: IMetadataProvider, options?: RuntimeUtilitiesOptions): ComponentUtilities {
     const rv = RunView.FromMetadataProvider(md);
     const rq = new RunQuery(md as unknown as IRunQueryProvider);
     const u: ComponentUtilities = {
@@ -116,7 +143,9 @@ export class RuntimeUtilities {
       ai: this.createSimpleAITools(md),
       geoDataEngine: this.createSimpleGeoDataEngine(),
       ml: this.createSimpleMLTools(md),
-      views: this.createSimpleViewingUtilities(md, rv)
+      views: this.createSimpleViewingUtilities(md, rv),
+      queries: this.createSimpleQueryingUtilities(md, rq),
+      ops: this.createSimpleRemoteOperations(md, options)
     };
     return u;
   }
@@ -124,6 +153,87 @@ export class RuntimeUtilities {
   private createSimpleViewingUtilities(md: IMetadataProvider, rv: RunView): SimpleViewingUtilities {
     const transport = CreateInRealmViewingTransport(md, rv);
     return CreateViewingUtilities(transport, md.CurrentUser);
+  }
+
+  private createSimpleQueryingUtilities(md: IMetadataProvider, rq: RunQuery): SimpleQueryUtilities {
+    const transport = CreateInRealmQueryingTransport(md, rq);
+    return CreateQueryingUtilities(transport);
+  }
+
+  private createSimpleRemoteOperations(
+    provider: IMetadataProvider,
+    options?: RuntimeUtilitiesOptions
+  ): SimpleRemoteOperations {
+    const allowlist = new Set<string>(
+      (options?.AllowedOperations ?? []).filter((key) => IsValidOperationKey(key))
+    );
+
+    return {
+      Execute: async <TInput extends JsonObject = JsonObject, TOutput extends JsonValue = JsonValue>(
+        operationKey: string,
+        input: TInput
+      ): Promise<SimpleOperationExecuteResult<TOutput>> => {
+        if (!IsValidOperationKey(operationKey)) {
+          return {
+            Success: false,
+            ResultCode: 'OPERATION_INVALID_KEY',
+            ErrorMessage: `Invalid operationKey "${operationKey}": wildcards and empty keys are rejected.`
+          };
+        }
+        if (!allowlist.has(operationKey)) {
+          return {
+            Success: false,
+            ResultCode: 'OPERATION_NOT_ALLOWED',
+            ErrorMessage: `Operation "${operationKey}" is not declared in component dataRequirements.operations.`
+          };
+        }
+        if (options?.OperationExecutor) {
+          const outcome = await options.OperationExecutor(operationKey, input);
+          return outcome as SimpleOperationExecuteResult<TOutput>;
+        }
+        const started = Date.now();
+        try {
+          const registration = MJGlobal.Instance.ClassFactory.GetRegistration(BaseRemotableOperation, operationKey);
+          if (!registration) {
+            return {
+              Success: false,
+              ResultCode: 'UNKNOWN_OPERATION',
+              ErrorMessage: `No BaseRemotableOperation registered for key "${operationKey}".`,
+              ExecutionTimeMs: Date.now() - started
+            };
+          }
+          const op = MJGlobal.Instance.ClassFactory.CreateInstance<BaseRemotableOperation<JsonObject, JsonValue>>(
+            BaseRemotableOperation,
+            operationKey
+          );
+          if (!op) {
+            return {
+              Success: false,
+              ResultCode: 'OPERATION_INSTANTIATION_FAILED',
+              ErrorMessage: `Failed to instantiate BaseRemotableOperation "${operationKey}".`,
+              ExecutionTimeMs: Date.now() - started
+            };
+          }
+          const result = await op.Execute(input, { provider, user: provider.CurrentUser });
+          return {
+            Success: result.Success,
+            ResultCode: result.ResultCode ?? (result.Success ? 'SUCCESS' : 'EXECUTION_ERROR'),
+            ErrorMessage: result.ErrorMessage,
+            Output: result.Output as TOutput | undefined,
+            Handle: result.Handle,
+            ExecutionTimeMs: Date.now() - started
+          };
+        } catch (error) {
+          LogError(error);
+          return {
+            Success: false,
+            ResultCode: 'EXECUTION_ERROR',
+            ErrorMessage: error instanceof Error ? error.message : String(error),
+            ExecutionTimeMs: Date.now() - started
+          };
+        }
+      }
+    };
   }
 
   private createSimpleAITools(provider: RuntimeProvider): SimpleAITools {

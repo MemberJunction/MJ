@@ -6,6 +6,7 @@
         type="button"
         class="logic-btn"
         [class.active]="filter.logic === 'and'"
+        [attr.aria-pressed]="filter.logic === 'and'"
         (click)="setLogic('and')"
         [disabled]="disabled"
         title="Match ALL conditions">
@@ -15,6 +16,7 @@
         type="button"
         class="logic-btn"
         [class.active]="filter.logic === 'or'"
+        [attr.aria-pressed]="filter.logic === 'or'"
         (click)="setLogic('or')"
         [disabled]="disabled"
         title="Match ANY condition">
@@ -71,8 +73,9 @@
           class="delete-group-btn"
           (click)="onDelete()"
           [disabled]="disabled"
-          title="Remove this group">
-          <i class="fa-solid fa-trash"></i>
+          title="Remove this group"
+          aria-label="Remove this group">
+          <i class="fa-solid fa-trash" aria-hidden="true"></i>
         </button>
       }
     </div>
@@ -149,8 +152,9 @@
                 class="delete-group-btn"
                 (click)="deleteFilter(i)"
                 [disabled]="disabled"
-                title="Remove related condition">
-                <i class="fa-solid fa-trash"></i>
+                title="Remove related condition"
+                aria-label="Remove related condition">
+                <i class="fa-solid fa-trash" aria-hidden="true"></i>
               </button>
             </div>
             <div class="related-filter-body">
@@ -206,8 +210,9 @@
               class="delete-group-btn"
               (click)="deleteFilter(i)"
               [disabled]="disabled"
-              title="Remove list filter">
-              <i class="fa-solid fa-trash"></i>
+              title="Remove list filter"
+              aria-label="Remove list filter">
+              <i class="fa-solid fa-trash" aria-hidden="true"></i>
             </button>
           </div>
         } @else if (isRule(item)) {

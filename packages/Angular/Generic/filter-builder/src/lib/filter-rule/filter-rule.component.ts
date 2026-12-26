@@ -5,16 +5,16 @@ import {
   FilterSource
 } from '../types/filter.types';
 import {
-  CompositeFilter,
-  FilterDescriptor,
-  FilterOperator,
   GetLocalTimeZone,
   IsRelativeDateValue,
   MAX_RELATIVE_DATE_DAYS,
+  ParseFilterField,
   ResolveRelativeDateValue,
+  type FilterDescriptor,
+  type FilterOperator,
   type RelativeDateDirection,
   type RelativeDateValue,
-} from '@memberjunction/core';
+} from '../types/filter-protocol';
 import { GetOperatorsForType, OperatorInfo, OperatorRequiresValue } from '../types/operators';
 
 /**
@@ -59,7 +59,16 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   /**
    * Available fields to filter on
    */
-  @Input() fields: FilterFieldInfo[] = [];
+  @Input() Fields: FilterFieldInfo[] = [];
+
+  /** @deprecated Use {@link Fields}. */
+  @Input() set fields(value: FilterFieldInfo[]) {
+    this.Fields = value;
+  }
+  /** @deprecated Use {@link Fields}. */
+  get fields(): FilterFieldInfo[] {
+    return this.Fields;
+  }
 
   @Input() Sources: FilterSource[] = [];
 
@@ -312,6 +321,7 @@ export class FilterRuleComponent implements OnInit, OnChanges {
     if (
       changes['Filter'] ||
       changes['filter'] ||
+      changes['Fields'] ||
       changes['fields'] ||
       changes['Sources'] ||
       changes['sources']
@@ -324,13 +334,13 @@ export class FilterRuleComponent implements OnInit, OnChanges {
    * Update the selected field and available operators
    */
   private updateFieldSelection(): void {
-    if (!this.Filter || !this.fields.length) return;
+    if (!this.Filter || !this.Fields.length) return;
 
     this.SelectedField =
-      this.fields.find((f) => f.name === this.Filter.field) ||
-      this.fields.find((f) => CompositeFilter.ParseFilterField(f.name).Name === this.Filter.field) ||
+      this.Fields.find((f) => f.name === this.Filter.field) ||
+      this.Fields.find((f) => ParseFilterField(f.name).Name === this.Filter.field) ||
       null;
-    this.ActiveSourceKey = CompositeFilter.ParseFilterField(this.Filter.field).Source || this.Sources[0]?.key || null;
+    this.ActiveSourceKey = ParseFilterField(this.Filter.field).Source || this.Sources[0]?.key || null;
 
     if (this.SelectedField) {
       this.AvailableOperators = GetOperatorsForType(this.SelectedField.type);
@@ -726,9 +736,9 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   GetSelectedFieldDisplayName(): string {
     if (!this.Filter.field) return 'Select field...';
     const field =
-      this.fields.find((f) => f.name === this.Filter.field) ||
-      this.fields.find((f) => CompositeFilter.ParseFilterField(f.name).Name === this.Filter.field);
-    const parsed = CompositeFilter.ParseFilterField(this.Filter.field);
+      this.Fields.find((f) => f.name === this.Filter.field) ||
+      this.Fields.find((f) => ParseFilterField(f.name).Name === this.Filter.field);
+    const parsed = ParseFilterField(this.Filter.field);
     const fieldLabel = field?.displayName || parsed.Name;
     if (this.Sources.length > 1 && parsed.Source) {
       const src = this.Sources.find((s) => s.key === parsed.Source);
@@ -752,8 +762,8 @@ export class FilterRuleComponent implements OnInit, OnChanges {
   }
 
   public FieldsForSource(key: string | null): FilterFieldInfo[] {
-    if (!key) return this.fields;
-    return this.fields.filter((f) => CompositeFilter.ParseFilterField(f.name).Source === key);
+    if (!key) return this.Fields;
+    return this.Fields.filter((f) => ParseFilterField(f.name).Source === key);
   }
 
   /** @deprecated Use {@link FieldsForSource}. */

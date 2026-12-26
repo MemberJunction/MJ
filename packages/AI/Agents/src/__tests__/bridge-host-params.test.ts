@@ -6,7 +6,7 @@ vi.mock('@memberjunction/core', async (importOriginal) => ({
 }));
 
 import { LogError } from '@memberjunction/core';
-import { ReadHostTools, ReadTrimmedString } from '../realtime/bridge-host-params';
+import { ReadConversationArtifacts, ReadHostTools, ReadTrimmedString } from '../realtime/bridge-host-params';
 
 const tool = { Name: 'end_call', Description: 'Hang up.', ParametersSchema: { type: 'object', properties: {} } };
 
@@ -54,5 +54,38 @@ describe('ReadTrimmedString', () => {
         vi.mocked(LogError).mockClear();
         expect(ReadTrimmedString(value, 'realtimeHostFraming')).toBeUndefined();
         expect(LogError).toHaveBeenCalledWith(expect.stringContaining('realtimeHostFraming'));
+    });
+});
+
+describe('ReadConversationArtifacts', () => {
+    const validArtifact = {
+        ArtifactID: 'art-1',
+        Name: 'Q4 Plan',
+        Type: 'Document',
+        LatestVersionID: 'ver-2',
+        LatestVersionNumber: 2,
+    };
+
+    it('passes well-formed conversation artifact summaries through', () => {
+        expect(ReadConversationArtifacts([validArtifact])).toEqual([validArtifact]);
+    });
+
+    it('treats absent, null, and empty as undefined without logging', () => {
+        vi.mocked(LogError).mockClear();
+        expect(ReadConversationArtifacts(undefined)).toBeUndefined();
+        expect(ReadConversationArtifacts(null)).toBeUndefined();
+        expect(ReadConversationArtifacts([])).toBeUndefined();
+        expect(LogError).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        ['a non-array', 'art-1'],
+        ['an element missing ArtifactID', [{ Name: 'Doc' }]],
+        ['an element with blank Name', [{ ArtifactID: 'art-1', Name: '   ' }]],
+        ['an element with non-numeric LatestVersionNumber', [{ ArtifactID: 'art-1', Name: 'Doc', LatestVersionNumber: '2' }]],
+    ])('ignores and logs %s instead of throwing', (_label, value) => {
+        vi.mocked(LogError).mockClear();
+        expect(ReadConversationArtifacts(value)).toBeUndefined();
+        expect(LogError).toHaveBeenCalledTimes(1);
     });
 });

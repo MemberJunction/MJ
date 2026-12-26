@@ -24,6 +24,7 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const { sql, connect } = require('./lib/db.cjs');
+const { isRegressionTestFile } = require('./lib/test-names.cjs');
 
 const TESTS_DIR = process.env.REGRESSION_TESTS_DIR || '/app/metadata-optional/regression-test/tests/regression';
 const FIXTURES_FILE = process.env.TEST_USER_FIXTURES || '/app/docker/regression/test-user-fixtures.json';
@@ -33,13 +34,13 @@ const DEV_USER_HEADER = 'x-mj-dev-user';
 const PARALLEL = 6;
 
 /** Returns the dev login emails that the test files name, sorted, each one time. */
-function readTestUserEmails() {
+function readTestUserEmails(testsDir = TESTS_DIR) {
     const emails = new Set();
-    for (const file of fs.readdirSync(TESTS_DIR)) {
-        if (!/^\.T\d+.*\.json$/.test(file)) {
+    for (const file of fs.readdirSync(testsDir)) {
+        if (!isRegressionTestFile(file)) {
             continue;
         }
-        const parsed = JSON.parse(fs.readFileSync(path.join(TESTS_DIR, file), 'utf8'));
+        const parsed = JSON.parse(fs.readFileSync(path.join(testsDir, file), 'utf8'));
         for (const record of Array.isArray(parsed) ? parsed : [parsed]) {
             const input = JSON.parse(record.fields?.InputDefinition || '{}');
             for (const binding of input.auth?.bindings ?? []) {
@@ -220,61 +221,65 @@ async function seedAgentRun(pool, email) {
     return result.recordset[0].created;
 }
 
-(async () => {
-    const emails = readTestUserEmails();
-    if (emails.length === 0) {
-        console.log('  No test names a dev login user — nothing to do');
-        return;
-    }
+module.exports = { readTestUserEmails };
 
-    const failed = await createUsers(emails);
-    console.log(`  Test users: ${emails.length - failed.length} of ${emails.length} ready`);
-    if (failed.length > 0) {
-        throw new Error(`user setup failed for: ${failed.join(', ')}`);
-    }
-
-    const fixtures = JSON.parse(fs.readFileSync(FIXTURES_FILE, 'utf8'));
-    const known = new Set(emails);
-    const unknown = [
-        ...(fixtures.owners ?? []),
-        ...(fixtures.conversations ?? []),
-        ...(fixtures.lists ?? []),
-        ...(fixtures.agentRuns ?? []),
-        ...(fixtures.dashboards ?? []).map((d) => d.user),
-    ].filter((email) => !known.has(email));
-    if (unknown.length > 0) {
-        throw new Error(`test-user-fixtures.json names users that no test uses: ${[...new Set(unknown)].join(', ')}`);
-    }
-
-    for (const email of fixtures.conversations ?? []) {
-        await seedConversations(email);
-    }
-    console.log(`  Conversation fixture: ${(fixtures.conversations ?? []).length} users`);
-
-    const pool = await connect();
-    for (const email of fixtures.owners ?? []) {
-        console.log(`  Owner type for ${email}: ${(await promoteOwner(pool, email)) ? 'updated' : 'already Owner'}`);
-    }
-    for (const email of fixtures.lists ?? []) {
-        console.log(`  Lists for ${email}: ${await copyLists(pool, email)} copied`);
-    }
-    for (const email of fixtures.agentRuns ?? []) {
-        console.log(`  Agent run for ${email}: ${(await seedAgentRun(pool, email)) ? 'created' : 'exists'}`);
-    }
-    const installedApps = await installedOpenApps(pool);
-    for (const dashboard of fixtures.dashboards ?? []) {
-        if (dashboard.app && !installedApps.has(dashboard.app)) {
-            console.log(`  Dashboard '${dashboard.name}' for ${dashboard.user}: not made, the Open App ${dashboard.app} is not installed`);
-            continue;
+if (require.main === module) {
+    (async () => {
+        const emails = readTestUserEmails();
+        if (emails.length === 0) {
+            console.log('  No test names a dev login user — nothing to do');
+            return;
         }
-        const { copied, present } = dashboard.copyOf ? await copyDashboard(pool, dashboard) : await createBlankDashboard(pool, dashboard);
-        if (!present) {
-            throw new Error(`cannot make dashboard '${dashboard.name}' for ${dashboard.user}${dashboard.copyOf ? ` — dashboard '${dashboard.copyOf}' not found` : ''}`);
+
+        const failed = await createUsers(emails);
+        console.log(`  Test users: ${emails.length - failed.length} of ${emails.length} ready`);
+        if (failed.length > 0) {
+            throw new Error(`user setup failed for: ${failed.join(', ')}`);
         }
-        console.log(`  Dashboard '${dashboard.name}' for ${dashboard.user}: ${copied ? 'created' : 'exists'}`);
-    }
-    await pool.close();
-})().catch((err) => {
-    console.error(`  Per-test user setup failed: ${err.message}`);
-    process.exit(1);
-});
+
+        const fixtures = JSON.parse(fs.readFileSync(FIXTURES_FILE, 'utf8'));
+        const known = new Set(emails);
+        const unknown = [
+            ...(fixtures.owners ?? []),
+            ...(fixtures.conversations ?? []),
+            ...(fixtures.lists ?? []),
+            ...(fixtures.agentRuns ?? []),
+            ...(fixtures.dashboards ?? []).map((d) => d.user),
+        ].filter((email) => !known.has(email));
+        if (unknown.length > 0) {
+            throw new Error(`test-user-fixtures.json names users that no test uses: ${[...new Set(unknown)].join(', ')}`);
+        }
+
+        for (const email of fixtures.conversations ?? []) {
+            await seedConversations(email);
+        }
+        console.log(`  Conversation fixture: ${(fixtures.conversations ?? []).length} users`);
+
+        const pool = await connect();
+        for (const email of fixtures.owners ?? []) {
+            console.log(`  Owner type for ${email}: ${(await promoteOwner(pool, email)) ? 'updated' : 'already Owner'}`);
+        }
+        for (const email of fixtures.lists ?? []) {
+            console.log(`  Lists for ${email}: ${await copyLists(pool, email)} copied`);
+        }
+        for (const email of fixtures.agentRuns ?? []) {
+            console.log(`  Agent run for ${email}: ${(await seedAgentRun(pool, email)) ? 'created' : 'exists'}`);
+        }
+        const installedApps = await installedOpenApps(pool);
+        for (const dashboard of fixtures.dashboards ?? []) {
+            if (dashboard.app && !installedApps.has(dashboard.app)) {
+                console.log(`  Dashboard '${dashboard.name}' for ${dashboard.user}: not made, the Open App ${dashboard.app} is not installed`);
+                continue;
+            }
+            const { copied, present } = dashboard.copyOf ? await copyDashboard(pool, dashboard) : await createBlankDashboard(pool, dashboard);
+            if (!present) {
+                throw new Error(`cannot make dashboard '${dashboard.name}' for ${dashboard.user}${dashboard.copyOf ? ` — dashboard '${dashboard.copyOf}' not found` : ''}`);
+            }
+            console.log(`  Dashboard '${dashboard.name}' for ${dashboard.user}: ${copied ? 'created' : 'exists'}`);
+        }
+        await pool.close();
+    })().catch((err) => {
+        console.error(`  Per-test user setup failed: ${err.message}`);
+        process.exit(1);
+    });
+}

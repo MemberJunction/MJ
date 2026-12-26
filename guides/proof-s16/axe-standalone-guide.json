@@ -1,0 +1,17 @@
+{
+  "errors": [],
+  "audits": [
+    {
+      "label": "standalone-guide-light",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "violations": []
+    },
+    {
+      "label": "standalone-guide-dark",
+      "totalViolations": 0,
+      "criticalOrSerious": 0,
+      "violations": []
+    }
+  ]
+}
