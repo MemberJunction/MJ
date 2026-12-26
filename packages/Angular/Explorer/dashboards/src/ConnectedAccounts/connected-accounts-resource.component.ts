@@ -37,9 +37,7 @@ import {
     IsSecretAuthFlow,
     LaunchOAuthConsentPopup,
     type MyAccountsStatusFilter,
-    ParseBindingAllowedScopes,
     ParseUrlOriginSafe,
-    SerializeBindingAllowedScopes,
 } from './connected-accounts-helpers';
 import {
     type AdminConnectorCategoryGroup,
@@ -96,6 +94,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
 
     private readonly cdr = inject(ChangeDetectorRef);
     private cleanupOAuthPopup: (() => void) | null = null;
+    private loadSequence = 0;
 
     public IsLoading = false;
     public ErrorMessage: string | null = null;
@@ -257,13 +256,19 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         super.ngOnDestroy();
     }
 
-    public async LoadData(): Promise<void> {
-        this.IsLoading = true;
-        this.ErrorMessage = null;
-        this.cdr.markForCheck();
+    public async LoadData(background = false): Promise<void> {
+        const seq = ++this.loadSequence;
+        if (!background) {
+            this.IsLoading = true;
+            this.ErrorMessage = null;
+            this.cdr.markForCheck();
+        }
 
         try {
             const loaded = await LoadConnectedAccountsDashboardData(this.ProviderToUse);
+            if (seq !== this.loadSequence) {
+                return;
+            }
             this.AccountTypes = loaded.AccountTypes;
             this.ConnectedAccounts = loaded.ConnectedAccounts;
             this.AccountBindings = loaded.AccountBindings;
@@ -286,10 +291,14 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.recomputeViewModels();
             this.publishAgentContext();
         } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            if (seq === this.loadSequence) {
+                this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            }
         } finally {
-            this.IsLoading = false;
-            this.cdr.markForCheck();
+            if (seq === this.loadSequence) {
+                this.IsLoading = false;
+                this.cdr.markForCheck();
+            }
         }
     }
 
@@ -574,61 +583,8 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         this.cdr.markForCheck();
     }
 
-    public async OnDrawerToggleTargetBinding(event: {
-        Account: MJUserConnectedAccountEntity;
-        Target: ConnectedAccountBindingTargetOption;
-    }): Promise<void> {
-        await this.runBusyAction(`bind:${event.Account.ID}:${event.Target.RecordID}`, async () => {
-            await ToggleAccountTargetBindingRecord(
-                this.ProviderToUse,
-                this.AccountBindings,
-                event.Account,
-                event.Target
-            );
-            await this.LoadData();
-        });
-    }
-
-    public async OnDrawerToggleBindingEnabled(binding: MJUserConnectedAccountBindingEntity): Promise<void> {
-        await this.runBusyAction(`toggle:${binding.ID}`, async () => {
-            binding.IsEnabled = !binding.IsEnabled;
-            const saved = await binding.Save();
-            if (!saved) {
-                throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to update binding status.');
-            }
-            await this.LoadData();
-        });
-    }
-
-    public async OnDrawerToggleBindingScope(event: {
-        Binding: MJUserConnectedAccountBindingEntity;
-        Scope: string;
-    }): Promise<void> {
-        await this.runBusyAction(`scope:${event.Binding.ID}`, async () => {
-            const set = new Set(ParseBindingAllowedScopes(event.Binding.AllowedScopesJSON));
-            if (set.has(event.Scope)) {
-                set.delete(event.Scope);
-            } else {
-                set.add(event.Scope);
-            }
-            event.Binding.AllowedScopesJSON = SerializeBindingAllowedScopes(Array.from(set), false);
-            const saved = await event.Binding.Save();
-            if (!saved) {
-                throw new Error(event.Binding.LatestResult?.CompleteMessage || 'Failed to update allowed scopes.');
-            }
-            await this.LoadData();
-        });
-    }
-
-    public async OnDrawerResetBindingScopes(binding: MJUserConnectedAccountBindingEntity): Promise<void> {
-        await this.runBusyAction(`scope:${binding.ID}`, async () => {
-            binding.AllowedScopesJSON = SerializeBindingAllowedScopes([], true);
-            const saved = await binding.Save();
-            if (!saved) {
-                throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to reset allowed scopes.');
-            }
-            await this.LoadData();
-        });
+    public async OnDrawerBindingsCommitted(): Promise<void> {
+        await this.LoadData(true);
     }
 
     public DismissBanner(): void {

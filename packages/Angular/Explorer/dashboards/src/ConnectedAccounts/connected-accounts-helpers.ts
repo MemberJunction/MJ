@@ -1,4 +1,10 @@
 import {
+    ParseStrictBindingAllowedScopes,
+    type BindingTargetDescriptor,
+    type ConnectedAccountDescriptor,
+    type TargetBindingState,
+} from '@memberjunction/connected-accounts-core';
+import {
     FORBIDDEN_PROTOTYPE_KEYS,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
@@ -12,7 +18,7 @@ import {
     ValidateConnectedAccountIconClass,
     ValidateConnectedAccountLogoUrl,
 } from '@memberjunction/core-entities';
-import { SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { GroupByUUID, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import { BoundNameList } from '../shared/agent-tool-validation';
 
 /** Standard OAuth consent popup window width in CSS pixels. */
@@ -134,6 +140,10 @@ export interface ConnectedAccountBindingTargetOption {
     Name: string;
     Subtitle: string | null;
     IconClass: string;
+    IsPersonal?: boolean;
+    OwnerUserID?: string | null;
+    ActionNames?: readonly string[];
+    SkillNames?: readonly string[];
 }
 
 /** Returns a sanitized Font Awesome class string, or `fallback` when the input fails strict token validation. */
@@ -638,6 +648,18 @@ export function ParseBindingAllowedScopes(raw: string | null | undefined): strin
 }
 
 /**
+ * Parses `AllowedScopesJSON` strictly with exact parity to backend `ParseBindingAllowedScopesStrict`:
+ * - `null` / blank -> `null` (all account scopes permitted)
+ * - `'[]'` -> `[]` (explicit fail-closed zero permitted scopes)
+ * - Valid JSON string array -> cleaned custom allowlist
+ * - Corrupt / invalid JSON that the backend denies -> `[]` (fail-closed; NEVER widens to `null`)
+ */
+export function ParseBindingAllowedScopesNullable(raw: string | null | undefined): string[] | null {
+    const parsed = ParseStrictBindingAllowedScopes(raw);
+    return parsed.Valid ? parsed.Scopes : [];
+}
+
+/**
  * Serializes selected binding scopes to `AllowedScopesJSON`.
  * - Pass `allowAllScopes = true` explicitly to emit `null` (all account scopes permitted).
  * - Otherwise emits a JSON array (including `'[]'` when empty = zero scopes permitted, never silently widening).
@@ -861,6 +883,7 @@ export function FindBindingForTarget(
 export interface SimpleAgentBindingRow {
     ID: string;
     Name?: string | null;
+    Description?: string | null;
     ParentID?: string | null;
     BaseAgentID?: string | null;
     OwnerUserID?: string | null;
@@ -882,11 +905,40 @@ export function BuildBindingTargetOptions(params: {
     AiAgentsEntityId: string | null;
     ApplicationsEntityId: string | null;
     CurrentUserId: string | null;
+    AgentActionsByAgentId?: UUIDMap<string[]>;
+    AgentSkillsByAgentId?: UUIDMap<string[]>;
 }): {
     AgentTargets: ConnectedAccountBindingTargetOption[];
     ApplicationTargets: ConnectedAccountBindingTargetOption[];
 } {
-    const { Agents, Applications, AiAgentsEntityId, ApplicationsEntityId, CurrentUserId } = params;
+    const {
+        Agents,
+        Applications,
+        AiAgentsEntityId,
+        ApplicationsEntityId,
+        CurrentUserId,
+        AgentActionsByAgentId,
+        AgentSkillsByAgentId,
+    } = params;
+    const collectCapabilityNames = (
+        map: UUIDMap<string[]> | undefined,
+        agent: SimpleAgentBindingRow
+    ): string[] => {
+        if (!map) {
+            return [];
+        }
+        const combined = new Set<string>();
+        for (const item of map.Get(agent.ID) ?? []) {
+            combined.add(item);
+        }
+        if (agent.BaseAgentID) {
+            for (const item of map.Get(agent.BaseAgentID) ?? []) {
+                combined.add(item);
+            }
+        }
+        return Array.from(combined);
+    };
+
     const agentTargets: ConnectedAccountBindingTargetOption[] = AiAgentsEntityId
         ? Agents.filter((a) => a.ParentID == null || Boolean(a.BaseAgentID))
               .sort((a, b) => {
@@ -899,13 +951,23 @@ export function BuildBindingTargetOptions(params: {
               })
               .map((a) => {
                   const isPersonal = Boolean(CurrentUserId && a.OwnerUserID && UUIDsEqual(a.OwnerUserID, CurrentUserId));
+                  const trimmedDesc = a.Description?.trim() || null;
+                  const subtitle = trimmedDesc
+                      ? trimmedDesc.slice(0, MAX_APPLICATION_DESCRIPTION_PREVIEW_CHARS)
+                      : isPersonal
+                        ? 'Personal agent'
+                        : 'Shared agent';
                   return {
                       EntityName: 'MJ: AI Agents' as const,
                       EntityID: AiAgentsEntityId,
                       RecordID: a.ID,
                       Name: a.Name?.trim() || 'Unnamed Agent',
-                      Subtitle: isPersonal ? 'Personal agent' : 'Shared agent',
+                      Subtitle: subtitle,
                       IconClass: SanitizeConnectedAccountIconClass(a.IconClass, DEFAULT_AGENT_ICON_CLASS),
+                      IsPersonal: isPersonal,
+                      OwnerUserID: a.OwnerUserID ?? null,
+                      ActionNames: collectCapabilityNames(AgentActionsByAgentId, a),
+                      SkillNames: collectCapabilityNames(AgentSkillsByAgentId, a),
                   };
               })
         : [];
@@ -922,4 +984,139 @@ export function BuildBindingTargetOptions(params: {
         : [];
 
     return { AgentTargets: agentTargets, ApplicationTargets: appTargets };
+}
+
+
+/** Projects a `ConnectedAccountBindingTargetOption` into an L0 `BindingTargetDescriptor`. */
+export function MapTargetOptionToDescriptor(
+    target: ConnectedAccountBindingTargetOption
+): BindingTargetDescriptor {
+    const isAgent = target.EntityName === 'MJ: AI Agents';
+    return {
+        Id: target.RecordID,
+        Kind: isAgent ? 'agent' : 'application',
+        Name: target.Name,
+        Subtitle: target.Subtitle,
+        BadgeLabel: isAgent ? (target.IsPersonal ? 'My Agent' : 'Shared') : 'Application',
+        IsPersonal: Boolean(target.IsPersonal),
+        OwnerUserId: target.OwnerUserID ?? null,
+        IconClass: target.IconClass,
+        ActionNames: target.ActionNames ?? [],
+        SkillNames: target.SkillNames ?? [],
+    };
+}
+
+/** Minimal read-only account-type metadata shape shared by catalog items and simple RunView projections. */
+export interface ConnectedAccountTypeLike {
+    ID?: string | null;
+    TypeId?: string | null;
+    Name: string;
+    Code: string;
+    Category?: string | null;
+    IconClass?: string | null;
+    LogoURL?: string | null;
+    AvailableScopes?: readonly ConnectedAccountScopeOption[];
+    OAuthConfigJSON?: string | null;
+    FieldSchemaJSON?: string | null;
+}
+
+/** Extracts selectable OAuth scope options from either a catalog item or raw type JSON columns. */
+export function ExtractAccountTypeAvailableScopes(
+    accountType: ConnectedAccountTypeLike | null | undefined
+): readonly ConnectedAccountScopeOption[] {
+    if (!accountType) {
+        return [];
+    }
+    if (accountType.AvailableScopes && accountType.AvailableScopes.length > 0) {
+        return accountType.AvailableScopes;
+    }
+    const oauthCfg = accountType.OAuthConfigJSON
+        ? SafeJSONParse<ConnectedAccountOAuthConfig>(accountType.OAuthConfigJSON)
+        : null;
+    if (oauthCfg?.availableScopes?.length) {
+        return oauthCfg.availableScopes;
+    }
+    const fieldSchema = accountType.FieldSchemaJSON
+        ? SafeJSONParse<ConnectedAccountFieldSchema>(accountType.FieldSchemaJSON)
+        : null;
+    return fieldSchema?.availableScopes ?? [];
+}
+
+/** Projects a connected account entity + optional account-type descriptor into an L0 `ConnectedAccountDescriptor`. */
+export function MapAccountToDescriptor(
+    account: MJUserConnectedAccountEntity,
+    accountType: ConnectedAccountTypeLike | null
+): ConnectedAccountDescriptor {
+    const identity =
+        account.ExternalEmail?.trim() ||
+        account.DisplayName?.trim() ||
+        account.ExternalAccountID?.trim() ||
+        FormatAccountIdentityBadge(account);
+    const availableScopes = ExtractAccountTypeAvailableScopes(accountType);
+    return {
+        AccountId: account.ID,
+        AccountTypeId: accountType?.TypeId ?? accountType?.ID ?? account.TypeID ?? null,
+        ProviderName: accountType?.Name || account.Type || 'Connected Account',
+        ProviderCode: accountType?.Code || account.Type || '',
+        ProviderCategory: accountType?.Category ?? null,
+        Label: account.Label?.trim() || null,
+        IdentitySummary: identity,
+        Status: account.Status || 'Connected',
+        IconClass: SanitizeConnectedAccountIconClass(accountType?.IconClass),
+        LogoUrl: accountType?.LogoURL ?? null,
+        AvailableScopes: availableScopes.map((opt) => ({
+            Scope: opt.scope,
+            Label: opt.label,
+            Description: opt.description ?? null,
+        })),
+    };
+}
+
+/** Projects committed binding rows for a single connected account into L0 `TargetBindingState[]` using UUIDMap indexing. */
+export function MapAccountBindingsToTargetStates(
+    accountId: string,
+    bindings: readonly MJUserConnectedAccountBindingEntity[],
+    agentTargets: readonly ConnectedAccountBindingTargetOption[],
+    applicationTargets: readonly ConnectedAccountBindingTargetOption[]
+): TargetBindingState[] {
+    const bindingsByAccount = GroupByUUID(bindings, (b) => b.UserConnectedAccountID);
+    const accountBindings = bindingsByAccount.Get(accountId) ?? [];
+    const bindingsByTargetRecord = GroupByUUID(accountBindings, (b) => b.TargetRecordID);
+
+    const states: TargetBindingState[] = [];
+    const appendForList = (
+        targets: readonly ConnectedAccountBindingTargetOption[],
+        kind: 'agent' | 'application'
+    ): void => {
+        for (const target of targets) {
+            const candidates = bindingsByTargetRecord.Get(target.RecordID);
+            if (!candidates || candidates.length === 0) {
+                continue;
+            }
+            const match = FindBindingForTarget(
+                candidates,
+                accountId,
+                target.EntityID,
+                target.EntityName,
+                target.RecordID
+            );
+            if (!match) {
+                continue;
+            }
+            const parsed = ParseStrictBindingAllowedScopes(match.AllowedScopesJSON);
+            states.push({
+                AccountId: accountId,
+                TargetId: target.RecordID,
+                Kind: kind,
+                BindingId: match.ID,
+                IsBound: true,
+                IsEnabled: Boolean(match.IsEnabled),
+                AllowedScopes: parsed.Valid ? parsed.Scopes : [],
+                HasInvalidScopes: !parsed.Valid,
+            });
+        }
+    };
+    appendForList(agentTargets, 'agent');
+    appendForList(applicationTargets, 'application');
+    return states;
 }

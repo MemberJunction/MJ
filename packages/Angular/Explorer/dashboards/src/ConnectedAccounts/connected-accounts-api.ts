@@ -1,6 +1,13 @@
-import { type IMetadataProvider, LogWarning, ResolveMJAPIURL, RunView } from '@memberjunction/core';
+import { BaseEngineRegistry, type IMetadataProvider, LogWarning, ResolveMJAPIURL, RunView } from '@memberjunction/core';
+import {
+    ValidateAllowedScopes,
+    type BatchCommitResult,
+    type BindingChangeOperation,
+} from '@memberjunction/connected-accounts-core';
 import {
     DEFAULT_SURFACE_DAILY_COST_CAP_USD,
+    MJAIAgentActionEntity,
+    MJAIAgentSkillEntity,
     MJUserConnectedAccountBindingEntity,
     MJUserConnectedAccountEntity,
     MJUserConnectedAccountTypeEntity,
@@ -12,7 +19,15 @@ import {
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, TrimTrailingSlashes, UUIDMap } from '@memberjunction/global';
+import {
+    EscapeSQLString,
+    GroupByUUID,
+    IndexByUUID,
+    TrimTrailingSlashes,
+    UUIDMap,
+    UUIDSet,
+    UUIDsEqual,
+} from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
     BuildBindingTargetOptions,
@@ -25,6 +40,7 @@ import {
     MergeConnectedAccountTypeCatalog,
     type RawConnectedAccountProviderAvailability,
     RedactConnectedAccountSecret,
+    SerializeBindingAllowedScopes,
     type SimpleAgentBindingRow,
     type SimpleApplicationBindingRow,
 } from './connected-accounts-helpers';
@@ -457,7 +473,7 @@ export async function LoadConnectedAccountsDashboardData(
                 EntityName: 'MJ: AI Agents',
                 ExtraFilter: `Status='Active'`,
                 OrderBy: 'Name ASC',
-                Fields: ['ID', 'Name', 'ParentID', 'BaseAgentID', 'OwnerUserID', 'IconClass'],
+                Fields: ['ID', 'Name', 'Description', 'ParentID', 'BaseAgentID', 'OwnerUserID', 'IconClass'],
                 ResultType: 'simple',
             },
             {
@@ -500,12 +516,15 @@ export async function LoadConnectedAccountsDashboardData(
     }
     const workSurfaceTypes = (surfaceTypesRes.Results ?? []) as MJWorkSurfaceTypeEntity[];
     const workSurfacePreferences = (surfacePrefsRes.Results ?? []) as MJUserWorkSurfacePreferenceEntity[];
+    const { AgentActionsByAgentId, AgentSkillsByAgentId } = collectCachedAgentCapabilities();
     const targets = BuildBindingTargetOptions({
         Agents: agents,
         Applications: apps,
         AiAgentsEntityId: aiAgentsEntityId,
         ApplicationsEntityId: applicationsEntityId,
         CurrentUserId: currentUserId,
+        AgentActionsByAgentId,
+        AgentSkillsByAgentId,
     });
 
     let providerCatalogError: string | null = null;
@@ -679,4 +698,380 @@ export async function SaveWorkSurfacePreferenceToggle(
         isNew,
         `Failed to update ${params.Surface.Name} preference.`
     );
+}
+
+
+/** Collects cached agent action & skill names from `BaseEngineRegistry` (zero extra DB queries). */
+function collectCachedAgentCapabilities(): {
+    AgentActionsByAgentId: UUIDMap<string[]>;
+    AgentSkillsByAgentId: UUIDMap<string[]>;
+} {
+    const actionsMap = new UUIDMap<string[]>();
+    const skillsMap = new UUIDMap<string[]>();
+
+    const cachedActions = BaseEngineRegistry.Instance.TryGetCachedRecords<MJAIAgentActionEntity>(
+        'MJ: AI Agent Actions',
+        { unfilteredOnly: true }
+    );
+    if (cachedActions) {
+        for (const row of cachedActions) {
+            if (!row.AgentID || row.Status !== 'Active' || !row.Action?.trim()) {
+                continue;
+            }
+            const list = actionsMap.Get(row.AgentID) ?? [];
+            list.push(row.Action.trim());
+            actionsMap.Set(row.AgentID, list);
+        }
+    }
+
+    const cachedSkills = BaseEngineRegistry.Instance.TryGetCachedRecords<MJAIAgentSkillEntity>(
+        'MJ: AI Agent Skills',
+        { unfilteredOnly: true }
+    );
+    if (cachedSkills) {
+        for (const row of cachedSkills) {
+            if (!row.AgentID || row.Status !== 'Active' || !row.Skill?.trim()) {
+                continue;
+            }
+            const list = skillsMap.Get(row.AgentID) ?? [];
+            list.push(row.Skill.trim());
+            skillsMap.Set(row.AgentID, list);
+        }
+    }
+
+    return { AgentActionsByAgentId: actionsMap, AgentSkillsByAgentId: skillsMap };
+}
+
+/** Extended commit result carrying newly created and deleted entities for immediate cache reconciliation. */
+export interface ConnectedAccountBindingBatchCommitResult extends BatchCommitResult {
+    CreatedBindings?: readonly MJUserConnectedAccountBindingEntity[];
+    DeletedBindingIds?: readonly string[];
+}
+
+interface SingleBindingCommitOutcome {
+    Key: string;
+    BindingId: string | null;
+    CreatedBinding?: MJUserConnectedAccountBindingEntity;
+    DeletedBindingId?: string;
+}
+
+function serializeAllowedScopesForOp(scopes: readonly string[] | null): string | null {
+    return scopes === null
+        ? SerializeBindingAllowedScopes([], true)
+        : SerializeBindingAllowedScopes(scopes, false);
+}
+
+function bindingMatchesOperationTarget(
+    binding: MJUserConnectedAccountBindingEntity,
+    op: BindingChangeOperation,
+    targetEntityId: string | null,
+    targetEntityName: string,
+    currentUserId: string | undefined
+): boolean {
+    if (!UUIDsEqual(binding.UserConnectedAccountID, op.AccountId)) {
+        return false;
+    }
+    if (!UUIDsEqual(binding.TargetRecordID, op.TargetId)) {
+        return false;
+    }
+    if (currentUserId && binding.UserID && !UUIDsEqual(binding.UserID, currentUserId)) {
+        return false;
+    }
+    const entityMatches =
+        (targetEntityId && UUIDsEqual(binding.TargetEntityID, targetEntityId)) ||
+        (binding.TargetEntity?.trim().toLowerCase() === targetEntityName.toLowerCase());
+    return Boolean(entityMatches);
+}
+
+async function resolveExistingBindingForOp(params: {
+    Metadata: IMetadataProvider;
+    BindingsById: UUIDMap<MJUserConnectedAccountBindingEntity>;
+    BindingsByAccount: UUIDMap<MJUserConnectedAccountBindingEntity[]>;
+    Operation: BindingChangeOperation;
+    TargetEntityId: string | null;
+    TargetEntityName: string;
+}): Promise<MJUserConnectedAccountBindingEntity | null> {
+    const {
+        Metadata: md,
+        BindingsById,
+        BindingsByAccount,
+        Operation: op,
+        TargetEntityId,
+        TargetEntityName,
+    } = params;
+    const currentUser = md.CurrentUser;
+    if (op.BindingId) {
+        const cachedById = BindingsById.Get(op.BindingId);
+        if (cachedById) {
+            if (
+                !bindingMatchesOperationTarget(
+                    cachedById,
+                    op,
+                    TargetEntityId,
+                    TargetEntityName,
+                    currentUser?.ID
+                )
+            ) {
+                throw new Error('Binding identifier does not match the target account or recipient.');
+            }
+            return cachedById;
+        }
+    }
+    const accountBindings = BindingsByAccount.Get(op.AccountId) ?? [];
+    const cachedByTarget = FindBindingForTarget(
+        accountBindings,
+        op.AccountId,
+        TargetEntityId,
+        TargetEntityName,
+        op.TargetId
+    );
+    if (cachedByTarget) {
+        return cachedByTarget;
+    }
+
+    // Cache miss: if we have a concrete BindingId, load it directly from the database and verify
+    // strict account + owner + target entity + target record match before mutating or deleting.
+    if (op.BindingId && currentUser?.ID) {
+        const loaded = await md.GetEntityObject<MJUserConnectedAccountBindingEntity>(
+            USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
+            currentUser
+        );
+        const ok = await loaded.Load(op.BindingId);
+        if (ok) {
+            if (
+                !bindingMatchesOperationTarget(
+                    loaded,
+                    op,
+                    TargetEntityId,
+                    TargetEntityName,
+                    currentUser.ID
+                )
+            ) {
+                throw new Error('Binding identifier does not match the target account or recipient.');
+            }
+            return loaded;
+        }
+    }
+
+    // Verify directly in DB on unbind or bind cache miss (including stale BindingId) so stale caches
+    // never skip a revocation or insert a duplicate binding row.
+    if ((op.Action === 'unbind' || op.Action === 'bind') && currentUser?.ID) {
+        const rv = RunView.FromMetadataProvider(md);
+        const entityFilter = TargetEntityId
+            ? ` AND TargetEntityID='${EscapeSQLString(TargetEntityId)}'`
+            : '';
+        const lookup = await rv.RunView<MJUserConnectedAccountBindingEntity>({
+            EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
+            ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(op.AccountId)}' AND UserID='${EscapeSQLString(currentUser.ID)}' AND TargetRecordID='${EscapeSQLString(op.TargetId)}'${entityFilter}`,
+            MaxRows: 1,
+            ResultType: 'entity_object',
+        });
+        if (!lookup.Success) {
+            if (op.Action === 'unbind') {
+                throw new Error(lookup.ErrorMessage || 'Failed to verify existing binding before removal.');
+            }
+            return null;
+        }
+        const matched = lookup.Results.find((row) =>
+            bindingMatchesOperationTarget(row, op, TargetEntityId, TargetEntityName, currentUser.ID)
+        );
+        return matched ?? null;
+    }
+    return null;
+}
+
+async function commitSingleBindingOperation(params: {
+    Metadata: IMetadataProvider;
+    BindingsById: UUIDMap<MJUserConnectedAccountBindingEntity>;
+    BindingsByAccount: UUIDMap<MJUserConnectedAccountBindingEntity[]>;
+    Operation: BindingChangeOperation;
+    AiAgentsEntityId: string | null;
+    ApplicationsEntityId: string | null;
+}): Promise<SingleBindingCommitOutcome> {
+    const {
+        Metadata: md,
+        BindingsById,
+        BindingsByAccount,
+        Operation: op,
+        AiAgentsEntityId,
+        ApplicationsEntityId,
+    } = params;
+    const currentUser = md.CurrentUser;
+    if (!currentUser?.ID) {
+        throw new Error('No authenticated user session.');
+    }
+
+    if (op.Action === 'bind' || (op.Action === 'update' && op.ScopesChanged)) {
+        const validation = ValidateAllowedScopes(op.AllowedScopes);
+        if (!validation.Valid) {
+            throw new Error(validation.ErrorMessage || 'Invalid OAuth scope configuration.');
+        }
+    }
+
+    const targetEntityName = op.Kind === 'agent' ? 'MJ: AI Agents' : 'MJ: Applications';
+    const targetEntityId = op.Kind === 'agent' ? AiAgentsEntityId : ApplicationsEntityId;
+    const existing = await resolveExistingBindingForOp({
+        Metadata: md,
+        BindingsById,
+        BindingsByAccount,
+        Operation: op,
+        TargetEntityId: targetEntityId,
+        TargetEntityName: targetEntityName,
+    });
+
+    if (op.Action === 'unbind') {
+        if (!existing) {
+            if (op.BindingId) {
+                throw new Error('Could not locate existing binding to remove. Please refresh and retry.');
+            }
+            return { Key: op.Key, BindingId: null };
+        }
+        const deletedId = existing.ID;
+        const deleted = await existing.Delete();
+        if (!deleted) {
+            throw new Error(existing.LatestResult?.CompleteMessage || 'Failed to remove binding.');
+        }
+        return { Key: op.Key, BindingId: null, DeletedBindingId: deletedId };
+    }
+
+    if (existing) {
+        existing.IsEnabled = op.IsEnabled;
+        if (op.ScopesChanged) {
+            existing.AllowedScopesJSON = serializeAllowedScopesForOp(op.AllowedScopes);
+        }
+        let saved = false;
+        try {
+            saved = await existing.Save();
+        } catch (error) {
+            existing.Revert();
+            throw error;
+        }
+        if (!saved) {
+            const msg = existing.LatestResult?.CompleteMessage || 'Failed to update binding.';
+            existing.Revert();
+            throw new Error(msg);
+        }
+        return { Key: op.Key, BindingId: existing.ID };
+    }
+
+    if (op.Action === 'update' && op.BindingId) {
+        throw new Error('Could not locate existing binding to update. Please refresh and retry.');
+    }
+
+    if (!targetEntityId) {
+        throw new Error(`Entity metadata unavailable for ${targetEntityName}.`);
+    }
+    const binding = await md.GetEntityObject<MJUserConnectedAccountBindingEntity>(
+        USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
+        currentUser
+    );
+    binding.UserConnectedAccountID = op.AccountId;
+    binding.UserID = currentUser.ID;
+    binding.TargetEntityID = targetEntityId;
+    binding.TargetRecordID = op.TargetId;
+    binding.IsEnabled = op.IsEnabled;
+    binding.AllowedScopesJSON = serializeAllowedScopesForOp(op.AllowedScopes);
+    const saved = await binding.Save();
+    if (!saved) {
+        throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to save binding.');
+    }
+    return { Key: op.Key, BindingId: binding.ID, CreatedBinding: binding };
+}
+
+/**
+ * Synchronously merges newly created and deleted binding entities into a host's local binding list
+ * so rapid consecutive batch commits always operate against up-to-date entities.
+ */
+export function MergeCommittedBindingsIntoList(
+    current: readonly MJUserConnectedAccountBindingEntity[],
+    result: ConnectedAccountBindingBatchCommitResult
+): MJUserConnectedAccountBindingEntity[] {
+    const deletedSet = new UUIDSet(result.DeletedBindingIds ?? []);
+    const next = current.filter((b) => !deletedSet.Has(b.ID));
+    const existingIds = new UUIDSet(next.map((b) => b.ID));
+    for (const created of result.CreatedBindings ?? []) {
+        if (!existingIds.Has(created.ID)) {
+            existingIds.Add(created.ID);
+            next.push(created);
+        }
+    }
+    return next;
+}
+
+/**
+ * Commits a debounced batch of connected account binding operations via `BaseEntity.Save()` /
+ * `BaseEntity.Delete()` with per-record partial-failure reconciliation, strict scope validation,
+ * and DB fallback loading so retrying or back-to-back batches never duplicate rows or silently skip revocations.
+ */
+export async function CommitConnectedAccountBindingBatch(
+    md: IMetadataProvider,
+    existingBindings: readonly MJUserConnectedAccountBindingEntity[],
+    operations: readonly BindingChangeOperation[]
+): Promise<ConnectedAccountBindingBatchCommitResult> {
+    if (operations.length === 0) {
+        return { Success: true };
+    }
+    const aiAgentsEntityId = md.EntityByName('MJ: AI Agents')?.ID ?? null;
+    const applicationsEntityId = md.EntityByName('MJ: Applications')?.ID ?? null;
+    const bindingsById = IndexByUUID(existingBindings, (b) => b.ID);
+    const bindingsByAccount = GroupByUUID(existingBindings, (b) => b.UserConnectedAccountID);
+
+    const settled = await Promise.allSettled(
+        operations.map((op) =>
+            commitSingleBindingOperation({
+                Metadata: md,
+                BindingsById: bindingsById,
+                BindingsByAccount: bindingsByAccount,
+                Operation: op,
+                AiAgentsEntityId: aiAgentsEntityId,
+                ApplicationsEntityId: applicationsEntityId,
+            })
+        )
+    );
+
+    const committedKeys: string[] = [];
+    const updatedBindingIds = new Map<string, string | null>();
+    const createdBindings: MJUserConnectedAccountBindingEntity[] = [];
+    const deletedBindingIds: string[] = [];
+    const errors: string[] = [];
+
+    for (const outcome of settled) {
+        if (outcome.status === 'fulfilled') {
+            committedKeys.push(outcome.value.Key);
+            updatedBindingIds.set(outcome.value.Key, outcome.value.BindingId);
+            if (outcome.value.CreatedBinding) {
+                createdBindings.push(outcome.value.CreatedBinding);
+            }
+            if (outcome.value.DeletedBindingId) {
+                deletedBindingIds.push(outcome.value.DeletedBindingId);
+            }
+        } else {
+            const msg =
+                outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
+            errors.push(msg);
+        }
+    }
+
+    if (errors.length === 0) {
+        return {
+            Success: true,
+            CommittedOperationKeys: committedKeys,
+            UpdatedBindingIds: updatedBindingIds,
+            CreatedBindings: createdBindings,
+            DeletedBindingIds: deletedBindingIds,
+        };
+    }
+
+    const summary =
+        errors.length === 1
+            ? errors[0]!
+            : `${errors.length} of ${operations.length} binding updates failed: ${errors[0]!}`;
+    return {
+        Success: false,
+        ErrorMessage: summary,
+        CommittedOperationKeys: committedKeys,
+        UpdatedBindingIds: updatedBindingIds,
+        CreatedBindings: createdBindings,
+        DeletedBindingIds: deletedBindingIds,
+    };
 }
