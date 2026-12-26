@@ -437,16 +437,17 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         text: string,
         options: MJPIIContextRedactOptions = {}
     ): Promise<PIIRedactResult> {
-        const { Engine, EffectiveMode, OperatorConfig } = await this.prepareEngineAndMode(
+        const { Engine, EffectiveMode, OperatorConfig, EffectiveEntityOperators } = await this.prepareEngineAndMode(
             options.RedactionModeID,
             options.Mode,
             options.OperatorConfig,
+            options.EntityOperators,
             options.ContextUser,
             options.Provider
         );
 
         const persistVault = options.PersistVault === true;
-        const requiresVault = this.isReversibleMode(Engine, EffectiveMode, options.EntityOperators) || Boolean(options.Vault);
+        const requiresVault = this.isReversibleMode(Engine, EffectiveMode, EffectiveEntityOperators) || Boolean(options.Vault);
         if (persistVault && requiresVault) {
             this.AssertDurableEncryptedVaultStorage('PersistVault=true');
         }
@@ -464,7 +465,7 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         return this.executeWithVaultConcurrency(
             Engine,
             EffectiveMode,
-            options,
+            { ...options, EntityOperators: EffectiveEntityOperators },
             requiresVault,
             persistVault,
             (vault) =>
@@ -472,6 +473,7 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
                     ...options,
                     Mode: EffectiveMode,
                     OperatorConfig: OperatorConfig,
+                    EntityOperators: EffectiveEntityOperators,
                     AllowList: mergedAllowList,
                     Vault: vault,
                     VaultOwnerUserID: options.VaultOwnerUserID ?? options.ContextUser?.ID,
@@ -487,16 +489,17 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         data: T,
         options: MJPIIContextStructuredScrubOptions = {}
     ): Promise<StructuredScrubResult<T>> {
-        const { Engine, EffectiveMode, OperatorConfig } = await this.prepareEngineAndMode(
+        const { Engine, EffectiveMode, OperatorConfig, EffectiveEntityOperators } = await this.prepareEngineAndMode(
             options.RedactionModeID,
             options.Mode,
             options.OperatorConfig,
+            options.EntityOperators,
             options.ContextUser,
             options.Provider
         );
 
         const persistVault = options.PersistVault === true;
-        const requiresVault = this.isReversibleMode(Engine, EffectiveMode, options.EntityOperators) || Boolean(options.Vault);
+        const requiresVault = this.isReversibleMode(Engine, EffectiveMode, EffectiveEntityOperators) || Boolean(options.Vault);
         if (persistVault && requiresVault) {
             this.AssertDurableEncryptedVaultStorage('PersistVault=true');
         }
@@ -514,7 +517,7 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         return this.executeWithVaultConcurrency(
             Engine,
             EffectiveMode,
-            options,
+            { ...options, EntityOperators: EffectiveEntityOperators },
             requiresVault,
             persistVault,
             (vault) =>
@@ -522,6 +525,7 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
                     ...options,
                     Mode: EffectiveMode,
                     OperatorConfig: OperatorConfig,
+                    EntityOperators: EffectiveEntityOperators,
                     AllowList: mergedAllowList,
                     Vault: vault,
                     VaultOwnerUserID: options.VaultOwnerUserID ?? options.ContextUser?.ID,
@@ -618,42 +622,100 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         redactionModeID: string | null | undefined,
         requestedMode: PIIOperatorType | undefined,
         operatorConfig: Partial<Omit<PIIOperatorConfig, 'Type'>> | undefined,
+        entityOperators: MJPIIContextRedactOptions['EntityOperators'],
         contextUser: UserInfo | undefined,
         provider: IMetadataProvider | undefined
     ): Promise<{
         Engine: PIIProtectionEngine;
         EffectiveMode: PIIOperatorType;
         OperatorConfig?: Partial<Omit<PIIOperatorConfig, 'Type'>>;
+        EffectiveEntityOperators?: MJPIIContextRedactOptions['EntityOperators'];
     }> {
+        let baseEngine: PIIProtectionEngine;
+        let effectiveMode: PIIOperatorType;
+
         if (redactionModeID && redactionModeID.trim().length > 0) {
             const resolved = await this.modeResolver.Resolve(redactionModeID, contextUser, provider);
             if (!resolved) {
                 throw new Error(`Active MJ: Redaction Modes record '${redactionModeID}' was not found.`);
             }
-            const engine = this.CreateEngineForResolvedMode(resolved);
+            baseEngine = this.CreateEngineForResolvedMode(resolved);
+            effectiveMode = resolved.OperatorName;
+        } else {
+            const modeName = requestedMode ?? 'redact';
+            if (!this.defaultEngine.GetOperatorRegistry().Has(modeName)) {
+                const resolvedByName = await this.modeResolver.Resolve(modeName, contextUser, provider);
+                if (resolvedByName) {
+                    baseEngine = this.CreateEngineForResolvedMode(resolvedByName);
+                    effectiveMode = resolvedByName.OperatorName;
+                } else {
+                    baseEngine = this.defaultEngine;
+                    effectiveMode = modeName;
+                }
+            } else {
+                baseEngine = this.defaultEngine;
+                effectiveMode = modeName;
+            }
+        }
+
+        // Resolve any unregistered custom MJ: Redaction Modes referenced inside EntityOperators (F-5)
+        // onto a per-call engine clone so customer-added plugin modes work everywhere without mutating defaultEngine.
+        if (!entityOperators || Object.keys(entityOperators).length === 0) {
             return {
-                Engine: engine,
-                EffectiveMode: resolved.OperatorName,
+                Engine: baseEngine,
+                EffectiveMode: effectiveMode,
                 OperatorConfig: operatorConfig,
+                EffectiveEntityOperators: entityOperators,
             };
         }
 
-        const modeName = requestedMode ?? 'redact';
-        if (!this.defaultEngine.GetOperatorRegistry().Has(modeName)) {
-            const resolvedByName = await this.modeResolver.Resolve(modeName, contextUser, provider);
-            if (resolvedByName) {
-                return {
-                    Engine: this.CreateEngineForResolvedMode(resolvedByName),
-                    EffectiveMode: resolvedByName.OperatorName,
-                    OperatorConfig: operatorConfig,
+        const baseRegistry = baseEngine.GetOperatorRegistry();
+        let clonedRegistry: PIIRedactionOperatorRegistry | null = null;
+        let effectiveEntityOps: Record<string, PIIOperatorConfig> | null = null;
+        const resolvedByType = new Map<string, ResolvedRedactionMode | null>();
+
+        for (const [entityKey, cfg] of Object.entries(entityOperators)) {
+            if (!cfg || !cfg.Type) {
+                continue;
+            }
+            const opType = String(cfg.Type);
+            if (baseRegistry.Has(opType) || clonedRegistry?.Has(opType)) {
+                continue;
+            }
+            const lookupKey = opType.trim().toLowerCase();
+            let resolvedOp = resolvedByType.get(lookupKey);
+            if (resolvedOp === undefined) {
+                resolvedOp = await this.modeResolver.Resolve(opType, contextUser, provider);
+                resolvedByType.set(lookupKey, resolvedOp);
+            }
+            if (resolvedOp) {
+                if (!clonedRegistry) {
+                    clonedRegistry = baseRegistry.Clone();
+                }
+                this.modeResolver.RegisterResolvedInto(resolvedOp, clonedRegistry);
+                if (!effectiveEntityOps) {
+                    effectiveEntityOps = { ...(entityOperators as Record<string, PIIOperatorConfig>) };
+                }
+                effectiveEntityOps[entityKey] = {
+                    ...cfg,
+                    Type: resolvedOp.OperatorName,
                 };
             }
         }
 
+        const finalEngine = clonedRegistry
+            ? new PIIProtectionEngine({
+                  ...this.coreConfig,
+                  ...(this.stage2Model ? { Stage2Model: this.stage2Model } : {}),
+                  OperatorRegistry: clonedRegistry,
+              })
+            : baseEngine;
+
         return {
-            Engine: this.defaultEngine,
-            EffectiveMode: modeName,
+            Engine: finalEngine,
+            EffectiveMode: effectiveMode,
             OperatorConfig: operatorConfig,
+            EffectiveEntityOperators: (effectiveEntityOps ?? entityOperators) as MJPIIContextRedactOptions['EntityOperators'],
         };
     }
 

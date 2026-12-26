@@ -344,4 +344,34 @@ describe('BasePIIRedactionMode & RedactionModeResolver', () => {
             void LogWarning;
         });
     });
+
+    it('resolves custom MJ: Redaction Modes referenced inside EntityOperators for Redact and ScrubStructured without mutating defaultEngine (F-5)', async () => {
+        const resolver = new RedactionModeResolver({ Loader: async () => BUILTIN_ROWS });
+        MJPIIProtectionEngine.Instance.Configure({ ModeResolver: resolver });
+
+        const redacted = await MJPIIProtectionEngine.Instance.Redact(
+            'Email alice@example.org or SSN 123-45-6789',
+            {
+                Mode: 'redact',
+                EntityOperators: {
+                    EMAIL_ADDRESS: { Type: 'CustomBracket' },
+                },
+            }
+        );
+        expect(redacted.RedactedText).toBe('Email <<ORG:EMAIL_ADDRESS>> or SSN [REDACTED_US_SSN]');
+        expect(MJPIIProtectionEngine.Instance.CoreEngine.GetOperatorRegistry().Has('CustomBracket')).toBe(false);
+        expect(MJPIIProtectionEngine.Instance.CoreEngine.GetOperatorRegistry().Has('custom_bracket')).toBe(false);
+
+        const structured = await MJPIIProtectionEngine.Instance.ScrubStructured(
+            { email: 'alice@example.org', ssn: '123-45-6789' },
+            {
+                Mode: 'redact',
+                EntityOperators: {
+                    EMAIL_ADDRESS: { Type: 'CustomBracket' },
+                },
+            }
+        );
+        expect(structured.ScrubbedData.email).toBe('<<ORG:EMAIL_ADDRESS>>');
+        expect(structured.ScrubbedData.ssn).toBe('[REDACTED_US_SSN]');
+    });
 });

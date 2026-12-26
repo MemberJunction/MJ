@@ -2913,4 +2913,51 @@ describe('ScrubPIIStage', () => {
         expect(storedFailClosed['ExtractorKey']).toBe('Manifest');
         expect(storedFailClosed['PageCount']).toBe(9);
     });
+
+    it('preserves existing Quarantine attributes and returns Skipped when standalone ScrubPII re-runs on a previously quarantined cleared item (F-3)', async () => {
+        const persisted = new Map<
+            string,
+            Partial<{
+                Action: 'Quarantine';
+                FindingsCount: number;
+                EntityTypes: string[];
+                RedactionModeID: string | null;
+                Quarantined: boolean;
+                VaultID: string | null;
+            }>
+        >();
+        const stage = new ScrubPIIStage();
+        stage.AttributeLoader = async (id) => (persisted.get(id) as never) ?? null;
+        stage.AttributePersister = async (id, meta) => {
+            persisted.set(id, {
+                Action: 'Quarantine',
+                FindingsCount: meta.FindingsCount,
+                EntityTypes: [...meta.EntityTypes],
+                RedactionModeID: meta.RedactionModeID,
+                Quarantined: meta.Quarantined,
+                VaultID: meta.VaultID,
+            });
+        };
+
+        // Run 1: item has SSN -> quarantined and cleared
+        const rec1 = makeRecord('item-q-rerun', 'Payroll SSN 123-45-6789', 'Employee SSN 123-45-6789');
+        const out1 = await stage.Run(rec1, makeContext({ PIIAction: 'Quarantine' }, false));
+        expect(out1.Status).toBe('Skipped');
+        expect(persisted.get('item-q-rerun')?.Quarantined).toBe(true);
+        expect(persisted.get('item-q-rerun')?.FindingsCount).toBe(2);
+        expect(persisted.get('item-q-rerun')?.EntityTypes).toContain('US_SSN');
+
+        // Run 2: standalone ScrubPII re-runs over the cleared DB row (no Text/Title/Decorator/Description)
+        const clearedRec = new WorkingRecord(
+            new WorkingRecordIdentity('Content Item', 'https://x.test/item-q-rerun', 'item-q-rerun')
+        );
+        clearedRec.SetExtension('Pipeline', 'contentSourceID', 'src-1');
+        const out2 = await stage.Run(clearedRec, makeContext({ PIIAction: 'Quarantine' }, false));
+        expect(out2.Status).toBe('Skipped');
+        expect(clearedRec.GetExtension(SCRUB_PII_STAGE, 'quarantined')).toBe(true);
+        expect(clearedRec.GetExtension(SCRUB_PII_STAGE, 'findingsCount')).toBe(2);
+        expect(persisted.get('item-q-rerun')?.Quarantined).toBe(true);
+        expect(persisted.get('item-q-rerun')?.FindingsCount).toBe(2);
+        expect(persisted.get('item-q-rerun')?.EntityTypes).toContain('US_SSN');
+    });
 });

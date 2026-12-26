@@ -169,7 +169,10 @@ export interface FeatureValueWriteParams {
 }
 
 /** The Feature Value fields a key group's sample was written with, shared by the group's other records. */
-type GroupFeatureValues = Omit<FeatureValueWriteParams, 'Record'>;
+type GroupFeatureValues = Omit<FeatureValueWriteParams, 'Record'> & {
+    /** Present on escalated key groups so per-record rehydration preserves the escalation note header (F-1, F-2). */
+    EscalationNotePrefix?: string;
+};
 
 /** A sample's final result, and the Feature Values its group's other records get (absent when it failed). */
 interface FinalizedSample {
@@ -589,6 +592,11 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         return this.featureValueKeys.get(recordID);
     }
 
+    /** The pre-rehydration scrubbed payload computed for a record in this batch when PII redaction is active (F-2). */
+    public ScrubbedPayloadOf(recordID: string): unknown | undefined {
+        return this.scrubbedPayloadByRecord.get(recordID);
+    }
+
     /**
      * Run-level checks before the first record: the prompt template renders the constraint block, and the version
      * registry's run gate resolves the version the run writes under.
@@ -708,7 +716,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             this.championPromptDataByRecord.delete(record.RecordID);
             this.championUserMessageByRecord.delete(record.RecordID);
             this.piiScrubber?.ClearRecordVault(record.RecordID);
-            if (!options?.retainScrubbedForFanOut) {
+            if (!options?.retainScrubbedForFanOut && this.WritesHistory) {
                 this.scrubbedPayloadByRecord.delete(record.RecordID);
             }
         }
@@ -760,6 +768,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                         } catch {
                             // keep as string
                         }
+                    }
+                    if (this.getPiiScrubber()) {
+                        this.scrubbedPayloadByRecord.set(record.RecordID, cachedPayload);
                     }
                     const { Payload: materializedPayload, Annotations: annotations } =
                         await this.materializeScrubbedPayloadForRecord(record, cachedPayload, context);
@@ -998,7 +1009,6 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             return results;
         } finally {
             this.piiScrubber?.ClearAllVaults();
-            this.scrubbedPayloadByRecord.clear();
         }
     }
 
@@ -1070,6 +1080,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                     }
                 }
                 for (const rec of group.records) {
+                    if (this.getPiiScrubber()) {
+                        this.scrubbedPayloadByRecord.set(rec.RecordID, cachedPayload);
+                    }
                     const { Payload: materializedPayload, Annotations: annotations } =
                         await this.materializeScrubbedPayloadForRecord(rec, cachedPayload, context);
                     results.set(rec.RecordID, await this.WithFeatureValues({
@@ -1320,8 +1333,24 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             if (rec.RecordID === sample.RecordID) {
                 results.set(rec.RecordID, result);
             } else if (featureValues) {
-                const { Payload: materializedPayload, Annotations: annotations } =
-                    await this.materializeScrubbedPayloadForRecord(rec, featureValues.Payload, featureValues.Context);
+                const { EscalationNotePrefix: escalationNotePrefix, ...baseFeatureValues } = featureValues;
+                const { Payload: materializedPayload, Rehydrated: rehydrated, Annotations: annotations } =
+                    await this.materializeScrubbedPayloadForRecord(rec, baseFeatureValues.Payload, baseFeatureValues.Context);
+                if (!rehydrated) {
+                    // When per-record rehydration is inactive (including RedactionModeID=null), pass featureValues
+                    // through verbatim so escalation notes and non-PII behavior stay 100% unchanged (F-1).
+                    const copy: FeaturePipelineRecordResult = {
+                        ...result,
+                        ...(result.Warnings ? { Warnings: [...result.Warnings] } : {}),
+                    };
+                    results.set(rec.RecordID, await this.WithFeatureValues(copy, { ...baseFeatureValues, Record: rec }));
+                    continue;
+                }
+                const reasoning = escalationNotePrefix
+                    ? annotations.Reasoning
+                        ? `${escalationNotePrefix}\n\n${annotations.Reasoning}`
+                        : escalationNotePrefix
+                    : annotations.Reasoning;
                 const copy: FeaturePipelineRecordResult = {
                     ...result,
                     ResultPayload: materializedPayload,
@@ -1329,8 +1358,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                     ...(result.Warnings ? { Warnings: [...result.Warnings] } : {}),
                 };
                 results.set(rec.RecordID, await this.WithFeatureValues(copy, {
-                    ...featureValues,
+                    ...baseFeatureValues,
                     ...annotations,
+                    Reasoning: reasoning,
                     Payload: materializedPayload,
                     Record: rec,
                 }));
@@ -1547,8 +1577,17 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             const message = this.FeatureValueWriteFailure(e, record);
             return { Result: { Status: 'Failed', ErrorMessage: message, AIPromptRunID: outcome.AIPromptRunID || decisionRunID } };
         }
-        // The answer is keyed under the target's pin and its input hash: the target computed it
-        const featureValues: GroupFeatureValues = {
+        // The answer is keyed under the target's pin and its input hash: the target computed it.
+        // When the target returned a pre-rehydration scrubbed payload, project & validate it for key-group
+        // fan-out so sibling records rehydrate from their own vaults instead of inheriting the sample's PII (F-2).
+        let fanOutPayload: unknown = payload;
+        if (outcome.ScrubbedPayload !== undefined) {
+            const scrubbedProjected = this.projectEscalatedPayloadFrom(outcome.ScrubbedPayload, outcome.TargetOutputs);
+            const scrubbedChecked = await this.validateOutputs(this.spec?.Outputs ?? [], scrubbedProjected, record, context);
+            fanOutPayload = scrubbedChecked.valid ? this.ApplyConfidenceFloors(scrubbedChecked.payload) : scrubbedProjected;
+        }
+        const escalationPrefix = outcome.EscalationPrefix ?? this.deriveEscalationNotePrefix(outcome.Note, outcome.Payload);
+        const sampleFeatureValues: Omit<FeatureValueWriteParams, 'Record'> = {
             Context: context,
             Payload: payload,
             Reasoning: outcome.Note,
@@ -1559,6 +1598,11 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             InputHash: outcome.InputHash,
             Pin: outcome.Pin,
         };
+        const fanOutFeatureValues: GroupFeatureValues = {
+            ...sampleFeatureValues,
+            Payload: fanOutPayload,
+            EscalationNotePrefix: escalationPrefix,
+        };
         const result = await this.WithFeatureValues({
             Status: 'Succeeded',
             ResultPayload: payload,
@@ -1566,8 +1610,8 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             AIPromptRunID: outcome.AIPromptRunID,
             PromptVersionHash: outcome.PromptVersionHash,
             FeatureValueCacheID: outcome.FeatureValueCacheID,
-        }, { ...featureValues, Record: record });
-        return { Result: result, FeatureValues: result.Status === 'Succeeded' ? featureValues : undefined };
+        }, { ...sampleFeatureValues, Record: record });
+        return { Result: result, FeatureValues: result.Status === 'Succeeded' ? fanOutFeatureValues : undefined };
     }
 
     /**
@@ -1608,13 +1652,17 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
      * payload as is.
      */
     private projectEscalatedPayload(outcome: EscalatedAnswer): unknown {
-        let projected: unknown = isPlainRecord(outcome.Payload) ? structuredClone(outcome.Payload) : outcome.Payload;
+        return this.projectEscalatedPayloadFrom(outcome.Payload, outcome.TargetOutputs);
+    }
+
+    private projectEscalatedPayloadFrom(sourcePayload: unknown, targetOutputs: DataFeatureOutput[]): unknown {
+        let projected: unknown = isPlainRecord(sourcePayload) ? structuredClone(sourcePayload) : sourcePayload;
         for (const output of this.spec?.Outputs ?? []) {
-            const source = FindOutputByName(outcome.TargetOutputs, output.Name);
+            const source = FindOutputByName(targetOutputs, output.Name);
             if (!source || source.Ref === output.Ref) {
                 continue;
             }
-            const value = ResolveMappingRef(source.Ref, { $: outcome.Payload });
+            const value = ResolveMappingRef(source.Ref, { $: sourcePayload });
             if (output.Ref === '$') {
                 projected = value;
             } else if (output.Ref.startsWith('$.')) {
@@ -1624,6 +1672,18 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             }
         }
         return projected;
+    }
+
+    /** Extracts the escalation header line from a combined escalation note when `EscalationPrefix` was not supplied explicitly. */
+    private deriveEscalationNotePrefix(note: string, targetPayload: unknown): string {
+        const modelReasoning = ModelAnswer.Reasoning(targetPayload);
+        if (modelReasoning) {
+            const suffix = `\n\n${modelReasoning}`;
+            if (note.endsWith(suffix)) {
+                return note.slice(0, -suffix.length);
+            }
+        }
+        return note;
     }
 
     /**
@@ -2518,22 +2578,22 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         record: RecordRef,
         scrubbedPayload: unknown,
         context: RecordProcessorContext
-    ): Promise<{ Payload: unknown; Annotations: ReturnType<InferProcessor['RecordedAnnotations']> }> {
+    ): Promise<{ Payload: unknown; Rehydrated: boolean; Annotations: ReturnType<InferProcessor['RecordedAnnotations']> }> {
         const scrubber = this.getPiiScrubber();
         if (!scrubber || !(await scrubber.ShouldRehydrateOutputs(context.ContextUser, context.Provider))) {
-            return { Payload: scrubbedPayload, Annotations: this.RecordedAnnotations(scrubbedPayload) };
+            return { Payload: scrubbedPayload, Rehydrated: false, Annotations: this.RecordedAnnotations(scrubbedPayload) };
         }
         if (!scrubber.HasVault(record.RecordID)) {
             await this.recordDataForCacheKey(record, context);
         }
+        if (scrubber.HasUnresolvedPlaceholders(record.RecordID, scrubbedPayload)) {
+            await this.buildScrubbedPromptData(record, context);
+        }
         if (
-            (this.spec?.Context?.EntityDocumentID ||
-                this.spec?.Context?.QueryID ||
-                this.spec?.Context?.InputMapping ||
-                this.inputMapping) &&
+            this.spec?.Context?.RecordAsUserMessage === true &&
             scrubber.HasUnresolvedPlaceholders(record.RecordID, scrubbedPayload)
         ) {
-            await this.buildScrubbedPromptData(record, context);
+            await this.buildScrubbedUserMessage(record, context);
         }
         const rehydrated = await scrubber.RehydrateOutputPayload(
             record.RecordID,
@@ -2541,7 +2601,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             context.ContextUser,
             context.Provider
         );
-        return { Payload: rehydrated, Annotations: this.RecordedAnnotations(rehydrated) };
+        return { Payload: rehydrated, Rehydrated: true, Annotations: this.RecordedAnnotations(rehydrated) };
     }
 
     /** The driver's callbacks into this processor's overridable steps, so extensions keep working. */

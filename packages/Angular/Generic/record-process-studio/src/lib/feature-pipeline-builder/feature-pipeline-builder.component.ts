@@ -155,6 +155,9 @@ export function ParseConfidenceFloor(raw: string): number {
                         <label>PII Redaction Mode</label>
                         <select class="mj-input fpb-redaction-mode-select" (change)="OnRedactionModeChange($event)">
                             <option value="" [selected]="!Record?.RedactionModeID">None (Off)</option>
+                            @if (HasUnavailableRedactionMode) {
+                                <option [value]="Record!.RedactionModeID!" [selected]="true">{{ UnavailableRedactionModeLabel }}</option>
+                            }
                             @for (mode of AvailableRedactionModes; track mode.ID) {
                                 <option [value]="mode.ID" [selected]="IsSelectedRedactionMode(mode)">{{ mode.Name }}{{ mode.IsReversible ? ' (Reversible)' : '' }}</option>
                             }
@@ -165,6 +168,8 @@ export function ParseConfidenceFloor(raw: string): number {
                         <div class="rpe-static-text fpb-redaction-desc">
                             @if (SelectedRedactionMode) {
                                 <span>{{ SelectedRedactionMode.Description || SelectedRedactionMode.DriverClass }}</span>
+                            } @else if (HasUnavailableRedactionMode) {
+                                <span class="fpb-redaction-unavailable">The configured redaction mode is disabled or could not be loaded. Runs will fail closed until an active mode is chosen or redaction is set to None (Off).</span>
                             } @else {
                                 <span>Disabled — record fields are sent as-is without PII scrubbing.</span>
                             }
@@ -704,6 +709,7 @@ export function ParseConfidenceFloor(raw: string): number {
         .fpb-pii-divider { border-top: 1px solid var(--mj-border-subtle); margin-top: 16px; }
         .fpb-rehydrate-field { justify-content: flex-end; }
         .fpb-rehydrate-toggle { padding: 6px 0; }
+        .fpb-redaction-unavailable { color: var(--mj-status-warning-text); }
     `],
 })
 export class FeaturePipelineBuilderComponent extends BaseAngularComponent implements OnInit, OnChanges, OnDestroy {
@@ -795,6 +801,17 @@ export class FeaturePipelineBuilderComponent extends BaseAngularComponent implem
             return null;
         }
         return this.AvailableRedactionModes.find((m) => UUIDsEqual(m.ID, id)) ?? null;
+    }
+
+    /** True when the pipeline has a saved RedactionModeID that is disabled or absent from loaded active modes (F-4). */
+    public get HasUnavailableRedactionMode(): boolean {
+        return Boolean(this.Record?.RedactionModeID && !this.SelectedRedactionMode);
+    }
+
+    /** Display label for a saved RedactionModeID that is disabled or failed to load (F-4). */
+    public get UnavailableRedactionModeLabel(): string {
+        const name = this.Record?.RedactionMode?.trim();
+        return name ? `${name} (Unavailable)` : `${this.Record?.RedactionModeID ?? 'Configured Mode'} (Unavailable)`;
     }
 
     public IsSelectedRedactionMode(mode: RedactionModeOption): boolean {

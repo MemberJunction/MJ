@@ -1491,5 +1491,46 @@ describe('FeaturePipelineBuilderComponent PII Redaction Mode Picker', () => {
     expect(savedSpec(rec)?.PIIProtection).toBeUndefined();
     expect(query(f, '.fpb-pii-profile-select')).toBeNull();
   });
+
+  it('renders a selected (Unavailable) option and warning when saved RedactionModeID is disabled or RunView fails, allowing clearing to None (Off) (F-4)', async () => {
+    const disabledModeId = '99999999-8888-4777-8666-555555555555';
+    const rec = makeRecord();
+    rec.RedactionModeID = disabledModeId;
+    Object.defineProperty(rec, 'RedactionMode', { value: 'LegacyVault', configurable: true });
+
+    // Case 1: Mode is disabled (absent from Active list)
+    const f = await renderWithRedactionModes(rec);
+    const modeSelect = query(f, '.fpb-redaction-mode-select') as HTMLSelectElement;
+    expect(f.componentInstance.HasUnavailableRedactionMode).toBe(true);
+    expect(modeSelect.value).toBe(disabledModeId);
+    const selectedOpt = Array.from(modeSelect.options).find((o) => o.selected);
+    expect(selectedOpt?.textContent?.trim()).toBe('LegacyVault (Unavailable)');
+    expect(query(f, '.fpb-redaction-unavailable')?.textContent).toContain('disabled or could not be loaded');
+
+    // User can explicitly clear the unavailable mode to None (Off)
+    f.componentInstance.OnRedactionModeChange(eventWithValue(''));
+    f.detectChanges();
+    expect(rec.RedactionModeID).toBeNull();
+    expect(f.componentInstance.HasUnavailableRedactionMode).toBe(false);
+
+    // Case 2: RunView fails while RedactionModeID is set
+    const rec2 = makeRecord();
+    rec2.RedactionModeID = disabledModeId;
+    const failingProvider = providerWithRunView(async (params) => {
+      if (params.EntityName === 'MJ: Redaction Modes') {
+        throw new Error('Transient DB error');
+      }
+      return runViewResult([]);
+    });
+    const f2 = renderComponentFixture(FeaturePipelineBuilderComponent, {
+      inputs: { Record: rec2, Provider: failingProvider, EntityID: rec2.EntityID },
+    });
+    await f2.componentInstance.ngOnInit();
+    f2.detectChanges();
+    const select2 = query(f2, '.fpb-redaction-mode-select') as HTMLSelectElement;
+    expect(f2.componentInstance.HasUnavailableRedactionMode).toBe(true);
+    expect(select2.value).toBe(disabledModeId);
+    expect(query(f2, '.fpb-redaction-unavailable')).not.toBeNull();
+  });
 });
 

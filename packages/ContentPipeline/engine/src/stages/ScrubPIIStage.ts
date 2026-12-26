@@ -501,7 +501,37 @@ export class ScrubPIIStage extends BasePipelineStage {
             );
         }
 
+        const hasAnyScannableText = Boolean(
+            fields.Text ||
+                fields.Title ||
+                fields.Decorator ||
+                fields.Description ||
+                fields.CustomColumnEntries.length > 0
+        );
+
         if (policy.Action === 'Quarantine') {
+            if (totalFindings === 0 && existingMetadata?.Quarantined === true && !hasAnyScannableText) {
+                // Re-running standalone ScrubPII over a previously quarantined & cleared item: preserve
+                // the durable quarantine audit attributes instead of overwriting them with clean/0 (F-3).
+                const preservedCount = existingMetadata.FindingsCount ?? 0;
+                const preservedTypes = existingMetadata.EntityTypes ? [...existingMetadata.EntityTypes] : [];
+                const preservedModeID = existingMetadata.RedactionModeID ?? policy.RedactionModeID;
+                const keptVaultID = preservedVaultID ?? existingMetadata.VaultID ?? null;
+                this.writeExtensions(
+                    record,
+                    preservedCount,
+                    preservedTypes,
+                    'Quarantine',
+                    preservedModeID,
+                    true,
+                    keptVaultID,
+                    stage2Degraded,
+                    existingMetadata.PriorVaultUnrecoverable ?? false
+                );
+                record.ClearChanged();
+                record.MarkComplete();
+                return Outcome.Skipped('Preserved existing PII quarantine disposition on previously cleared content item');
+            }
             const quarantined = totalFindings > 0;
             this.writeExtensions(
                 record,

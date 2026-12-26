@@ -55,6 +55,8 @@ export interface EscalationTargetProcessor {
     ProcessBatch(records: RecordRef[], context: RecordProcessorContext): Promise<Map<string, RecordResult>>;
     /** The pin and input hash the target computed a record's answer under in its last batch; undefined when it did not succeed. */
     FeatureValueKeyOf(recordID: string): FeatureValueKeyParts | undefined;
+    /** Optional pre-rehydration scrubbed payload the target computed for a record in its last batch, for safe per-record fan-out (F-2). */
+    ScrubbedPayloadOf?(recordID: string): unknown | undefined;
 }
 
 /** Builds an Infer Feature Pipeline's processor from its `MJ: Record Processes` row. */
@@ -80,6 +82,8 @@ export interface EscalationRequest {
 export interface EscalatedAnswer {
     /** The target's validated payload, shaped by the target's output Refs. */
     Payload: unknown;
+    /** Optional pre-rehydration scrubbed payload returned by the target when PII redaction is active, used for per-record key-group fan-out (F-2). */
+    ScrubbedPayload?: unknown;
     /** The target pipeline's outputs, so the payload can be read by output name. */
     TargetOutputs: DataFeatureOutput[];
     /** The `MJ: AI Prompts` ID of the target's prompt. */
@@ -97,6 +101,8 @@ export interface EscalatedAnswer {
     InputHash: string | null;
     /** For the history row's reasoning: that the record escalated, to which pipeline, and from what confidence. */
     Note: string;
+    /** The escalation header line without target model reasoning, used when rebuilding per-record rehydrated notes (F-1, F-2). */
+    EscalationPrefix?: string;
     /** Why the record escalated (`Decision confidence below 0.7 (IsVIP 0.4)`), for a failure message. */
     EscalationReason: string;
     /** The target pipeline's name, for a failure message. */
@@ -342,10 +348,12 @@ export class FeaturePipelineEscalator {
                 AIPromptRunID: result.AIPromptRunID,
             };
         }
+        const scrubbedPayload = target.Processor.ScrubbedPayloadOf?.(request.Record.RecordID);
         return {
             Pin: key.Pin,
             InputHash: key.InputHash,
             Payload: result.ResultPayload,
+            ...(scrubbedPayload !== undefined ? { ScrubbedPayload: scrubbedPayload } : {}),
             TargetOutputs: target.Processor.Spec?.Outputs ?? [],
             PromptID: target.Processor.PromptID,
             AIPromptRunID: result.AIPromptRunID,
@@ -353,6 +361,7 @@ export class FeaturePipelineEscalator {
             ConstraintHash: target.Processor.ConstraintHash,
             FeatureValueCacheID: result.FeatureValueCacheID,
             Note: BuildEscalationNote(target.Name, this.settings.BelowConfidence, request.BelowFloor, result.ResultPayload),
+            EscalationPrefix: BuildEscalationNote(target.Name, this.settings.BelowConfidence, request.BelowFloor, null),
             EscalationReason: this.escalationReason(request.BelowFloor),
             PipelineName: target.Name,
             SupersededNote: BuildSupersededDecisionNote(target.Name, this.settings.BelowConfidence, request.BelowFloor),
