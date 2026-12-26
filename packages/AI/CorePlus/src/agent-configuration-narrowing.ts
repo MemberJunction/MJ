@@ -175,10 +175,20 @@ export function IsTopPayloadPathSet(paths: readonly string[] | null | undefined)
     });
 }
 
+function stripEdgeSlashes(value: string): string {
+    let start = 0;
+    let end = value.length;
+    while (start < end && value[start] === '/') {
+        start++;
+    }
+    while (end > start && value[end - 1] === '/') {
+        end--;
+    }
+    return value.slice(start, end);
+}
+
 function splitPathSegments(pattern: string): string[] {
-    return pattern
-        .trim()
-        .replace(/^\/+|\/+$/g, '')
+    return stripEdgeSlashes(pattern.trim())
         .split('.')
         .filter((s) => s.length > 0);
 }
@@ -356,7 +366,7 @@ export function HasPathTraversalSegment(rawPath: string | null | undefined): boo
 
 function normalizeScopeSegments(scope: string): string[] {
     const trimmed = scope.trim().replace(/\\/g, '/');
-    const stripped = trimmed.replace(/^\/+|\/+$/g, '');
+    const stripped = stripEdgeSlashes(trimmed);
     if (stripped.length === 0) {
         return [];
     }
@@ -422,10 +432,7 @@ export function NarrowPayloadScope(
 }
 
 function normalizePathSegments(p: string): string[] {
-    return p
-        .trim()
-        .replace(/\\/g, '/')
-        .replace(/^\/+|\/+$/g, '')
+    return stripEdgeSlashes(p.trim().replace(/\\/g, '/'))
         .split('/')
         .filter((s) => s.length > 0);
 }

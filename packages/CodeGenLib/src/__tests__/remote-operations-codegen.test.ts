@@ -226,6 +226,21 @@ describe('RemoteOperationGeneratorBase', () => {
             expect(out).toContain('LiveOpOperation');
             expect(out).not.toContain('DeadOpOperation');
         });
+        it('skips Manual operations whose custom Input/Output types are not declared in metadata', async () => {
+            const out = await generate([
+                makeOp({ OperationKey: 'Declared.Op' }),
+                makeOp({
+                    OperationKey: 'External.HandAuthored',
+                    GenerationType: 'Manual',
+                    InputTypeName: 'ExternalInput',
+                    InputTypeDefinition: null,
+                    OutputTypeName: 'ExternalOutput',
+                    OutputTypeDefinition: null,
+                }),
+            ]);
+            expect(out).toContain('DeclaredOpOperation');
+            expect(out).not.toContain('ExternalHandAuthoredOperation');
+        });
         it('emits ops sorted by OperationKey', async () => {
             const out = await generate([makeOp({ OperationKey: 'Z.Op' }), makeOp({ OperationKey: 'A.Op' })]);
             expect(out.indexOf('AOpOperation')).toBeLessThan(out.indexOf('ZOpOperation'));

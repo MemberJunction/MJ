@@ -1,4 +1,5 @@
 ---
+"@memberjunction/codegen-lib": minor
 "@memberjunction/core": minor
 "@memberjunction/ai-core-plus": minor
 "@memberjunction/ai-agents": minor
@@ -9,6 +10,7 @@
 "@memberjunction/connected-accounts-core": minor
 "@memberjunction/connected-accounts-react": minor
 "@memberjunction/ng-base-types": minor
+"@memberjunction/ng-bootstrap": minor
 "@memberjunction/ng-connected-accounts": minor
 "@memberjunction/ng-conversations": minor
 "@memberjunction/ng-dashboards": minor
