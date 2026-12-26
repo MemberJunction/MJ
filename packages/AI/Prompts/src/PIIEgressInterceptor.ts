@@ -187,6 +187,7 @@ export interface PIIProseTokenSlice {
 }
 
 export interface PIIProseContextDoc {
+    Source: string;
     ContextText: string;
     ProseTokens: readonly PIIProseTokenSlice[];
     ScrubbedProseValues: string[];
@@ -306,8 +307,11 @@ export class PIIEgressInterceptor {
             const structuredDetections = docs.length ? detections.slice(0, prepared.BatchTexts.length) : detections;
             const proseDetections = docs.length ? detections.slice(prepared.BatchTexts.length) : [];
             const apply = (vault?: PIIVault): StructuredScrubResult<T> => {
-                if (vault && docs.length) {
-                    for (const doc of docs) vault.ReserveTokens(doc.ContextText);
+                if (vault) {
+                    // Reserve every pre-existing placeholder across ALL messages, JSON strings/keys,
+                    // and original unmasked prose before assigning any new vault tokens (S-2).
+                    for (const text of prepared.BatchTexts) vault.ReserveTokens(text);
+                    for (const doc of docs) vault.ReserveTokens(doc.Source);
                 }
                 const result = ApplyPreparedStructuredScrub(prepared, structuredDetections, registry, { Vault: vault });
                 let extraRedactions = 0;
@@ -319,15 +323,33 @@ export class PIIEgressInterceptor {
                     const proseResult = proseDetections[d];
                     if (proseResult.Stage2Used) stage2Used = true;
                     if (proseResult.Stage2Degraded) stage2Degraded = true;
-                    doc.ScrubbedProseValues = doc.ProseTokens.map(token => {
-                        const tokenSpans: PIISpan[] = [];
-                        for (const span of proseResult.Spans) {
-                            if (span.Start >= token.Start && span.End <= token.End) {
-                                tokenSpans.push({ ...span, Start: span.Start - token.Start, End: span.End - token.Start });
+                    // Clip each span to every prose token it intersects so spans crossing a bracket
+                    // or inline JSON (e.g., PEM blocks) never fail open (S-1).
+                    const spansByToken: PIISpan[][] = doc.ProseTokens.map(() => []);
+                    for (const span of proseResult.Spans) {
+                        let intersectedProse = false;
+                        for (let t = 0; t < doc.ProseTokens.length; t++) {
+                            const token = doc.ProseTokens[t];
+                            const clipStart = Math.max(span.Start, token.Start);
+                            const clipEnd = Math.min(span.End, token.End);
+                            if (clipEnd > clipStart) {
+                                intersectedProse = true;
+                                spansByToken[t].push({
+                                    ...span,
+                                    Start: clipStart - token.Start,
+                                    End: clipEnd - token.Start
+                                });
                             }
                         }
+                        if (!intersectedProse && this.BlockOnDetect) {
+                            // Never drop a detected span in BlockOnDetect even if it did not intersect prose.
+                            entityCounts[span.EntityType] = (entityCounts[span.EntityType] ?? 0) + 1;
+                            extraRedactions++;
+                        }
+                    }
+                    doc.ScrubbedProseValues = doc.ProseTokens.map((token, t) => {
                         const applied = applyProseSpans(
-                            token.Value, tokenSpans, operatorName, Plugin?.Config, registry, vault, entityCounts
+                            token.Value, spansByToken[t], operatorName, Plugin?.Config, registry, vault, entityCounts
                         );
                         extraRedactions += applied.Count;
                         return applied.Scrubbed;

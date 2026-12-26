@@ -1,6 +1,7 @@
 import type { ChatMessage, ChatMessageContentBlock, ChatResult, ChatToolCall } from '@memberjunction/ai';
 import {
-    ApplyContextBoost, CreateBuiltInRecognizers, type PIIUnknownTokenBehavior, type PIIVault, type StructuredScalarContext
+    ApplyContextBoost, CreateBuiltInRecognizers, DEFAULT_NEGATIVE_CONTEXT_WORDS,
+    type PIIUnknownTokenBehavior, type PIIVault, type StructuredScalarContext
 } from '@memberjunction/pii-protection';
 import type { PIIEgressInterceptor, PIIOutboundResult, PIIProseContextDoc } from './PIIEgressInterceptor.js';
 
@@ -185,7 +186,12 @@ function detectionValue(token: TextToken): string | number {
 type TextContexts = WeakMap<object, readonly StructuredScalarContext[]>;
 
 // Only pass matched labels as hints. Stage 2 can share ContextWords across a batch.
-const contextLabels = CreateBuiltInRecognizers().flatMap(recognizer => recognizer.PositiveContextWords);
+const builtInRecognizers = CreateBuiltInRecognizers();
+const contextLabels = builtInRecognizers.flatMap(recognizer => recognizer.PositiveContextWords);
+const negativeContextWords = new Set<string>([
+    ...DEFAULT_NEGATIVE_CONTEXT_WORDS,
+    ...builtInRecognizers.flatMap(recognizer => recognizer.NegativeContextWords ?? [])
+].map(word => word.toLowerCase()));
 
 /** Decode escaped sibling values for context only. Padding keeps every token at its original offsets. */
 function contextSource(source: string, tokens: TextToken[]): string {
@@ -202,8 +208,8 @@ function contextSource(source: string, tokens: TextToken[]): string {
 
 /**
  * Build an unsplit view of a mixed prose+JSON message at exact source offsets so prose tokens
- * keep their surrounding labels across brackets/inline JSON while digits and symbols inside JSON
- * tokens cannot create false or duplicate matches.
+ * keep their surrounding labels across brackets/inline JSON while digits, symbols, and negative
+ * JSON schema keys (like "version" or "build") cannot suppress or duplicate matches.
  */
 function buildProseContextSource(source: string, tokens: readonly TextToken[]): string {
     const parts: string[] = [];
@@ -216,7 +222,9 @@ function buildProseContextSource(source: string, tokens: readonly TextToken[]): 
             parts.push(' '.repeat(token.end - token.start));
         } else {
             const rawLen = token.end - token.start;
-            const cleaned = token.value.replace(/[^A-Za-z]/g, ' ');
+            const cleaned = token.value
+                .replace(/[^A-Za-z]/g, ' ')
+                .replace(/[A-Za-z]+/g, word => negativeContextWords.has(word.toLowerCase()) ? ' '.repeat(word.length) : word);
             const innerLen = Math.max(0, rawLen - 2);
             const masked = rawLen >= 2
                 ? ' ' + cleaned.slice(0, innerLen).padEnd(innerLen, ' ') + ' '
@@ -241,6 +249,7 @@ function prepareText(source: string, contexts: TextContexts, proseDocs: PIIProse
     let proseSlotByTokenIndex: Map<number, number> | undefined;
     if (isMixed) {
         proseDoc = {
+            Source: source,
             ContextText: buildProseContextSource(source, tokens),
             ProseTokens: proseTokenIndices.map(i => ({ Start: tokens[i].start, End: tokens[i].end, Value: tokens[i].value })),
             ScrubbedProseValues: proseTokenIndices.map(i => tokens[i].value)

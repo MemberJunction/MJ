@@ -104,6 +104,61 @@ describe('lossless JSON egress and audit', () => {
             expect(wire).toMatchObject({ FindingsCount: 0, Blocked: false, Messages: [{ content }] });
             expect(GetPIIAudit(await policy.Complete(reply(content)))?.Result).toBe(content);
         });
+
+        it.each([
+            '-----BEGIN PRIVATE KEY-----\nowner bob@example.com ssn 123-45-6789 [1] more\n-----END PRIVATE KEY-----',
+            'Format: -----BEGIN PRIVATE KEY----- {"n":1} contact bob@example.com, then -----END PRIVATE KEY-----'
+        ])('clips high-priority spans crossing brackets or inline JSON instead of dropping them (S-1): %s', async (content) => {
+            const policy = await interceptor(mode);
+            const wire = await policy.ScrubOutboundChatMessages([{ role: 'user', content }]);
+            expect(wire.Blocked).toBe(mode === 'BlockOnDetect');
+            expect(wire.FindingsCount).toBeGreaterThan(0);
+            if (mode !== 'BlockOnDetect') {
+                const sent = String(wire.Messages[0].content);
+                expect(sent).not.toContain('bob@example.com');
+                expect(sent).not.toContain('123-45-6789');
+                expect(sent).not.toContain('BEGIN PRIVATE KEY');
+                if (mode === 'Pseudonymize') {
+                    const echo = await policy.Complete(reply(sent));
+                    expect(echo.data.choices[0].message.content).toBe(content);
+                }
+            }
+            const fresh = await policy.Complete(reply(content));
+            const audited = GetPIIAudit(fresh)?.Result ?? '';
+            expect(audited).not.toContain('bob@example.com');
+            expect(audited).not.toContain('123-45-6789');
+            expect(audited).not.toContain('BEGIN PRIVATE KEY');
+        });
+
+        it('does not let negative JSON schema keys suppress neighboring prose detections (S-3)', async () => {
+            const policy = await interceptor(mode);
+            const content = 'Login from 8.8.4.4 {"version":2}';
+            const wire = await policy.ScrubOutboundChatMessages([{ role: 'user', content }]);
+            expect(wire.Blocked).toBe(mode === 'BlockOnDetect');
+            expect(wire.FindingsCount).toBe(1);
+            expect(wire.EntityCounts).toEqual({ IP_ADDRESS: 1 });
+            if (mode !== 'BlockOnDetect') {
+                expect(String(wire.Messages[0].content)).not.toContain('8.8.4.4');
+            }
+        });
+    });
+
+    it('reserves existing placeholders across all messages and JSON strings before assigning mixed-prose tokens (S-2)', async () => {
+        const policy = await interceptor('Pseudonymize');
+        const wire = await policy.ScrubOutboundChatMessages([
+            { role: 'user', content: 'Earlier: [[PII:US_SSN_1]] on file' },
+            { role: 'user', content: 'See [1]: SSN 123-45-6789' }
+        ]);
+        expect(wire.Messages[0].content).toBe('Earlier: [[PII:US_SSN_1]] on file');
+        expect(wire.Messages[1].content).toBe('See [1]: SSN [[PII:US_SSN_2]]');
+        const echo = await policy.Complete(reply('Earlier: [[PII:US_SSN_1]] and now [[PII:US_SSN_2]]'));
+        expect(echo.data.choices[0].message.content).toBe('Earlier: [[PII:US_SSN_1]] and now 123-45-6789');
+
+        const policy2 = await interceptor('Pseudonymize');
+        const wire2 = await policy2.ScrubOutboundChatMessages([
+            { role: 'user', content: '{"note":"[[PII:US_SSN_1]]"} SSN 123-45-6789' }
+        ]);
+        expect(wire2.Messages[0].content).toBe('{"note":"[[PII:US_SSN_1]]"} SSN [[PII:US_SSN_2]]');
     });
 
     it.each([
