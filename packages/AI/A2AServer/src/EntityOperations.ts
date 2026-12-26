@@ -13,6 +13,7 @@ import {
     UserInfo
 } from "@memberjunction/core";
 import { ClientClauseScreen, UserCache } from "@memberjunction/generic-database-provider";
+import { PIIProtectionEngine } from '@memberjunction/pii-protection';
 import { a2aServerSettings } from './config.js';
 import { RunViewForClient } from './viewQueryFailure.js';
 
@@ -105,6 +106,7 @@ export class EntityOperations {
      * @returns JSON representation of the entity
      */
     public async ConvertEntityObjectToJSON(record: BaseEntity): Promise<string> {
+        if (!this.contextUser) throw new Error(this.noUserResult().errorMessage);
         // fls-guard: projected by ProjectEntityValuesForUser below
         const values: Record<string, unknown> = await record.GetDataObject({
             includeRelatedEntityData: false,
@@ -114,7 +116,28 @@ export class EntityOperations {
             excludeFields: [],
             relatedEntityList: [],
         });
-        return JSON.stringify(ProjectEntityValuesForUser(this.provider, record.EntityInfo, values, this.contextUser));
+        const projected = ProjectEntityValuesForUser(this.provider, record.EntityInfo, values, this.contextUser);
+        return JSON.stringify(await this.scrubProjectedValues(projected));
+    }
+
+    /** Only the caller's projected values may reach detection, even for allowed paths. */
+    private async scrubProjectedValues<T>(projected: T): Promise<T> {
+        const policy = a2aServerSettings?.piiScrubbing;
+        if (!policy?.enabled || projected == null) return projected;
+        try {
+            const result = await new PIIProtectionEngine().ScrubStructured(projected, {
+                Profile: policy.profile,
+                Mode: policy.mode,
+                EntityTypes: policy.entityTypes,
+                AllowPaths: policy.allowPaths,
+                ForceRedactPaths: policy.forceRedactPaths,
+                SkipUUIDValues: true,
+            });
+            return result.ScrubbedData;
+        } catch {
+            // Never return raw values or a detector error containing them.
+            throw new Error('PII scrubbing failed for the entity response.');
+        }
     }
 
     /**
@@ -400,7 +423,7 @@ export class EntityOperations {
             }, contextUser), entity.Name);
             const rows = ProjectEntityValueRowsForUser(this.provider, entity, queryResult.Results, contextUser);
 
-            return { success: true, result: { ...queryResult, Results: rows } };
+            return { success: true, result: { ...queryResult, Results: await this.scrubProjectedValues(rows) } };
         } catch (error) {
             return { 
                 success: false, 

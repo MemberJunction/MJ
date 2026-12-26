@@ -1,4 +1,13 @@
-import { ExportOptions, ExportResult, ExportColumn, ExportData, ExportDataRow, DEFAULT_EXPORT_OPTIONS } from './types';
+import {
+  ExportOptions, ExportResult, ExportColumn, ExportData, ExportDataRow, ExportPIIPolicyOptions,
+  SheetDefinition, DEFAULT_EXPORT_OPTIONS
+} from './types.js';
+
+type RowGroup = Pick<SheetDefinition, 'data' | 'columns' | 'headers'>;
+type PositionalRows = Map<number, { keys: string[]; repeated: boolean }>;
+
+// Defer the 338 KB of PII recognizers and engine code (18 ms cold import locally) for ordinary exports.
+let piiModule: Promise<typeof import('@memberjunction/pii-protection')> | undefined;
 
 /**
  * Base class for all exporters
@@ -94,6 +103,69 @@ export abstract class BaseExporter {
       default:
         return data;
     }
+  }
+
+  /** Use the same column names for a single sheet and the text formats. */
+  protected ScrubRows(rows: ExportData, policy: ExportPIIPolicyOptions): Promise<ExportData> {
+    return this.ScrubRowGroups([{ data: rows, columns: this.options.columns }], policy);
+  }
+
+  /** One structured detection batch for the entire export, including nested rows and multiple sheets. */
+  protected async ScrubRowGroups(groups: RowGroup[], policy: ExportPIIPolicyOptions): Promise<ExportData> {
+    const positional: PositionalRows = new Map();
+    const rows = this.normalizeRows(groups, positional);
+    const { Profile, Mode, EntityTypes, AllowPaths, ForceRedactPaths } = policy;
+    const { PIIProtectionEngine } = await (piiModule ??= import('@memberjunction/pii-protection'));
+    try {
+      const { ScrubbedData } = await new PIIProtectionEngine().ScrubStructured(rows, {
+        Profile, Mode, EntityTypes, AllowPaths, ForceRedactPaths, SkipUUIDValues: true
+      });
+      if (!positional.size) return ScrubbedData;
+      return this.restorePositions(ScrubbedData, positional);
+    } catch {
+      // A detector error could contain row data. Neither it nor the original rows may leave on failure.
+      throw new Error('PII scrubbing failed for the export.');
+    }
+  }
+
+  /** Give positional cells field context for detection and path rules, including repeated headers. */
+  private normalizeRows(groups: RowGroup[], positional: PositionalRows): ExportData {
+    const rows: ExportData = [];
+    for (const group of groups) {
+      const names = group.columns?.length ? group.columns.map(col => col.name) : group.headers;
+      for (const row of group.data) {
+        if (!Array.isArray(row) || !names?.length || !row.length) {
+          rows.push(row);
+          continue;
+        }
+        const keys = Array.from(row, (_, i) => names[i] ?? `Column${i + 1}`);
+        const repeated = new Set(keys).size !== keys.length;
+        positional.set(rows.length, { keys, repeated });
+        // Each occurrence of a repeated label needs its own field. Keep unique labels together.
+        if (repeated) keys.forEach((key, i) => rows.push({ [key]: row[i] }));
+        else rows.push(Object.fromEntries(keys.map((key, i) => [key, row[i]])));
+      }
+    }
+    return rows;
+  }
+
+  /** Return cells in their original order without using the source values as a fallback. */
+  private restorePositions(rows: ExportData, positional: PositionalRows): ExportData {
+    const restored: ExportData = [];
+    for (let index = 0; index < rows.length; index++) {
+      const entry = positional.get(index);
+      if (!entry) {
+        restored.push(rows[index]);
+        continue;
+      }
+      const { keys, repeated } = entry;
+      restored.push(keys.map((key, i) => {
+        const row = rows[repeated ? index + i : index];
+        return typeof row === 'object' && !Array.isArray(row) ? row[key] : row;
+      }));
+      if (repeated) index += keys.length - 1;
+    }
+    return restored;
   }
 
   /**

@@ -7,6 +7,7 @@
  */
 
 import { INDEX_ADVISOR_PLUGIN_NAME } from './index-advisor/IndexAdvisorPlugin.js';
+import { PII_SECURITY_ADVISOR_PLUGIN_NAME } from './pii-security-advisor/PIISecurityAdvisorPlugin.js';
 
 export interface BuiltInAutoDocPlugin {
   Name: string;
@@ -14,5 +15,6 @@ export interface BuiltInAutoDocPlugin {
 }
 
 export const BUILT_IN_PLUGINS: BuiltInAutoDocPlugin[] = [
-  { Name: INDEX_ADVISOR_PLUGIN_NAME, EnabledByDefault: true }
+  { Name: INDEX_ADVISOR_PLUGIN_NAME, EnabledByDefault: true },
+  { Name: PII_SECURITY_ADVISOR_PLUGIN_NAME, EnabledByDefault: false }
 ];

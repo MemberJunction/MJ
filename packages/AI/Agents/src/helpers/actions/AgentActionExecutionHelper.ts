@@ -33,6 +33,7 @@ import { BindingsForAction, IsBoundParamName } from '../../bound-action-params';
 import { BuildClientToolResultMessage, ResolveClientToolResultMaxChars } from '../../client-tool-results';
 import { ClientToolRequestManager, ResolveClientToolOwnerKey } from '../../ClientToolRequestManager';
 import { ExecuteActionWithMiddlewareHooks } from '../../hooks/BaseAgentMiddlewareHook';
+import { PIIAfterActionHook } from '../../hooks/PIIAfterActionHook.js';
 import { EnsureCanonMiddlewareHooksLoaded } from '../../hooks/CanonD46GoverningPolicyHook';
 import type { AgentToolContext, AgentToolDefinition, AgentToolResult } from '../../native-tools/agent-tools';
 import { BuildToolResultTurn, type NativeToolResult } from '../../native-tools/tool-result-turns';
@@ -155,7 +156,10 @@ export class AgentActionExecutionHelper {
                 ContextUser: contextUser ?? params.contextUser,
                 Provider: ctx.ProviderToUse,
                 AudienceReaders: audience.Readers,
-                ExtraHooks: options?.MiddlewareHooks,
+                ExtraHooks: [
+                    new PIIAfterActionHook(undefined, ctx.AgentRun?.ID, ctx.IsRunTainted),
+                    ...(options?.MiddlewareHooks ?? []),
+                ],
                 BaseActionContext: (policy.StampActionContext(ctx, params) ?? {}) as Record<string, unknown>,
                 Execute: (mergedActionContext) =>
                     AgentUserPolicyEngine.Instance.RunWithExecutingAgentContext(

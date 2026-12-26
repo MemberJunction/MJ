@@ -9,13 +9,36 @@
  * @since 2.50.0
  */
 
-import { MJAIPromptRunEntity, MJAIConfigurationEntity, MJAIVendorEntity } from '@memberjunction/core-entities';
+import type { PIIEntityType, PIIPolicyProfile, PIIStage2FailureMode, PIIStage2Mode, PIIVendorTrustTier } from '@memberjunction/pii-protection';
+import { type MJAIAgentEntity, MJAIPromptRunEntity, MJAIConfigurationEntity, MJAIVendorEntity } from '@memberjunction/core-entities';
 import { ChatResult, ChatMessage, AIAPIKey, ChatTool, ChatToolChoice } from '@memberjunction/ai';
 import { UserInfo, IMetadataProvider } from '@memberjunction/core';
-import { MJAIPromptEntityExtended } from './MJAIPromptEntityExtended';
-import { MJAIModelEntityExtended } from './MJAIModelEntityExtended';
-import { AIModelRunParams, type AIModelRunResult } from './model-run.types';
-import type { TemplateDataCaptureMode } from './prompt-run-messages.types';
+import { MJAIPromptEntityExtended } from './MJAIPromptEntityExtended.js';
+import { MJAIModelEntityExtended } from './MJAIModelEntityExtended.js';
+import { AIModelRunParams, type AIModelRunResult } from './model-run.types.js';
+import type { TemplateDataCaptureMode } from './prompt-run-messages.types.js';
+
+/** Outbound protection for prompt messages. Omission inherits the configured redaction mode. */
+export type AIPromptPIIPolicyMode = 'Off' | 'Redact' | 'Pseudonymize' | 'BlockOnDetect';
+
+export interface AIPromptPIIPolicyConfig {
+  Mode?: AIPromptPIIPolicyMode;
+  RedactionModeID?: string | null;
+  Profile?: PIIPolicyProfile;
+  EntityTypes?: readonly PIIEntityType[];
+  ScoreThreshold?: number;
+  EnableStage2?: PIIStage2Mode;
+  Stage2FailureMode?: PIIStage2FailureMode;
+  AllowList?: readonly string[];
+  BypassForTrustTiers?: readonly PIIVendorTrustTier[];
+  /** Explicit deployment attestation. BAA coverage is never inferred from a model name. */
+  VendorTrustTier?: PIIVendorTrustTier;
+  ConversationID?: string;
+  VaultID?: string;
+  /** Tool arguments remain pseudonymized unless explicitly enabled for the vault owner. */
+  RehydrateToolArguments?: boolean;
+  UnknownTokenBehavior?: 'KeepLiteral' | 'Redact';
+}
 
 /**
  * Modality types for multi-modal outputs
@@ -384,6 +407,12 @@ export class AIModelSelectionInfo {
  * Parameters for executing an AI prompt
  */
 export class AIPromptParams extends AIModelRunParams {
+  /** Overrides the prompt, agent and configuration policy, in that order. */
+  piiPolicy?: AIPromptPIIPolicyMode | AIPromptPIIPolicyConfig;  // case-violation-ok-legacy-back-compat: existing AIPromptParams call sites use camelCase
+  /** Carry the invoking agent's effective policy even for non-catalog agents. */
+  agent?: Pick<MJAIAgentEntity, 'RedactionModeID'>;  // case-violation-ok-legacy-back-compat: matches ExecuteAgentParams.agent
+  conversationId?: string;  // case-violation-ok-legacy-back-compat: matches ExecuteAgentParams.conversationId
+
   /**
    * The AI prompt to execute.
    * Note: Get prompts from AIEngine.Instance.Prompts after calling AIEngine.Config()

@@ -19,3 +19,4 @@ export * from './EncryptedPIIVaultStorage.js';
 export * from './MJPromptPIIDecisionModel.js';
 export * from './MJPIIProtectionEngine.js';
 export * from './PIIProtectionStartup.js';
+export * from './MJPIIEgressService.js';

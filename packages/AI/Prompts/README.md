@@ -6,6 +6,26 @@ Advanced AI prompt execution engine for MemberJunction. Provides hierarchical te
 
 - **[Assistant Prefill & Stop Sequences](PREFILL_AND_STOP_SEQUENCES.md)** — How to use `assistantPrefill` and `stopSequences` to control output format, reduce token usage, and eliminate verbose format instructions from prompts.
 
+## Protecting prompt text
+
+Set `params.piiPolicy` on an `AIPromptParams` instance to override the prompt, agent and AI configuration defaults. The runner checks those defaults in that order. Protection is off when all three are unset. Explicit `'Off'` bypasses them.
+
+```ts
+params.piiPolicy = {
+    Mode: 'Pseudonymize',
+    ConversationID: conversation.ID,
+    UnknownTokenBehavior: 'Redact'
+};
+params.contextUser = currentUser;
+const result = await runner.ExecutePrompt(params);
+```
+
+Use `Redact` for one-way removal or `BlockOnDetect` to stop before sending detected data. A configured `RedactionModeID` requires the registered MJ service and an active mode. An unresolved mode or mandatory detection failure returns `PII_EGRESS_BLOCKED`. Bypass a trust tier only after verifying the actual deployment.
+
+Pseudonymization restores recognized tokens in response text, parsed JSON values and streaming callbacks. Tool arguments stay pseudonymized unless the vault owner opts in with `RehydrateToolArguments`. Treat the returned values as sensitive. Prompt runs retain scrubbed text snapshots and omit template inputs and provider details. Media bytes, opaque provider signatures and tool declarations are outside text detection.
+
+Authenticated turns can reuse the same conversation or vault ID. The MJ service encrypts those mappings. Without the service, built-in policies use an in-process vault with a one-hour lifetime. Anonymous or unscoped calls use an ephemeral vault.
+
 ## Architecture
 
 ```mermaid

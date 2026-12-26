@@ -1322,9 +1322,10 @@ import {
     RemoteEMeansClusterDriver,
 } from '@memberjunction/clustering-engine';
 
-// @memberjunction/pii-protection-mj (5 classes)
+// @memberjunction/pii-protection-mj (6 classes)
 import {
     HashPIIRedactionMode,
+    MJPIIEgressService,
     MaskPIIRedactionMode,
     PseudonymizePIIRedactionMode,
     RedactPIIRedactionMode,
@@ -3125,6 +3126,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     InProcessClusterDriver,
     RemoteEMeansClusterDriver,
     HashPIIRedactionMode,
+    MJPIIEgressService,
     MaskPIIRedactionMode,
     PseudonymizePIIRedactionMode,
     RedactPIIRedactionMode,
@@ -3304,11 +3306,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     MJAIAgentContextItemEntityServer,
     MJAIAgentEntityServer,
     MJAIAgentExampleEntityServer,
-    MJAIAgentLearningCycleProposalEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    MJAIAgentLearningCycleProposalEntityServer,
     MJAIAgentLearningCycleProposalSourceEntityServer,
     MJAIAgentModalityEntityServer,
     MJAIAgentNoteEntityServer,
@@ -3508,11 +3510,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     CreateSVGDiagramAction,
     CreateSVGInfographicAction,
     CreateSVGNetworkAction,
-    CreateSVGSketchDiagramAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    CreateSVGSketchDiagramAction,
     CreateSVGWordCloudAction,
     CreateSavedQueryAction,
     CreateUserAction_core_actions,
@@ -3712,11 +3714,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     WebPageContentAction,
     WebSearchAction,
     WriteEntityFieldsAction,
-    XMLParserAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    XMLParserAction,
     CreateScheduledJobAction,
     DeleteScheduledJobAction,
     ExecuteScheduledJobNowAction,
@@ -3829,7 +3831,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1693;
+export const CLASS_REGISTRATIONS_COUNT = 1694;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

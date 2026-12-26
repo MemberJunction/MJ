@@ -1565,9 +1565,10 @@ import {
     AutotagWebsite,
 } from '@memberjunction/content-autotagging';
 
-// @memberjunction/pii-protection-mj (5 classes)
+// @memberjunction/pii-protection-mj (6 classes)
 import {
     HashPIIRedactionMode,
+    MJPIIEgressService,
     MaskPIIRedactionMode,
     PseudonymizePIIRedactionMode,
     RedactPIIRedactionMode,
@@ -3670,6 +3671,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     AutotagUpload,
     AutotagWebsite,
     HashPIIRedactionMode,
+    MJPIIEgressService,
     MaskPIIRedactionMode,
     PseudonymizePIIRedactionMode,
     RedactPIIRedactionMode,
@@ -3758,11 +3760,11 @@ const CLASS_REGISTRATIONS_5: any[] = [
     NotetakerAttachLiveAgentSessionOperation,
     NotetakerFinalizeAndTranscribeOperation,
     NotetakerGenerateEnhancedNotesOperation,
-    NotetakerIngestShardOperation,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_6: any[] = [
+    NotetakerIngestShardOperation,
     NotetakerPublishNoteToArtifactOperation,
     NotetakerStartSessionOperation,
     PDFToolLibrary,
@@ -3962,11 +3964,11 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJArtifactPermissionEntityServer,
     MJArtifactVersionAttributeEntityServer,
     MJArtifactVersionEntityServer,
-    MJArtifactWorkingStateEntityServer,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_7: any[] = [
+    MJArtifactWorkingStateEntityServer,
     MJAuthorizationEntityServer,
     MJAuthorizationRoleEntityServer,
     MJBrandKitEntityServer,
@@ -4166,11 +4168,11 @@ const CLASS_REGISTRATIONS_7: any[] = [
     LocalWorkerRenderDriver,
     ProduceVideoAction,
     RemoteRenderDriver,
-    VideoStudioAgent,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_8: any[] = [
+    VideoStudioAgent,
     VideoStudioArtDirectorAgent,
     VideoStudioCriticAgent,
     VideoStudioMotionEngineerAgent,
@@ -4370,11 +4372,11 @@ const CLASS_REGISTRATIONS_8: any[] = [
     RenderArchitectureDiagramAction,
     ReplyInAgentChannelAction,
     ReplyToInboundMessageAction,
-    ResolveAudienceAction,
 ];
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const CLASS_REGISTRATIONS_9: any[] = [
+    ResolveAudienceAction,
     RetryAction,
     ReverseGeocodeAction,
     RevertInteractiveFormAction,
@@ -4538,7 +4540,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1943;
+export const CLASS_REGISTRATIONS_COUNT = 1944;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

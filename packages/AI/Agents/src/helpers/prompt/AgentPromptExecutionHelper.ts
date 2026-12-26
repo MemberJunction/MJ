@@ -22,6 +22,7 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { IsVerboseLoggingEnabled, LogStatus } from '@memberjunction/core';
 import type { MJAIAgentTypeEntity } from '@memberjunction/core-entities';
 import { CopyScalarsAndArrays, MJGlobal } from '@memberjunction/global';
+import { ApplyAgentPIIPolicy } from '../../hooks/PIIAfterActionHook.js';
 import { BaseAgentType } from '../../agent-types/base-agent-type';
 import { LoopAgentType } from '../../agent-types/loop-agent-type';
 import type { ArtifactToolCall } from '../../ArtifactToolManager';
@@ -77,12 +78,10 @@ export class AgentPromptExecutionHelper {
 
         const promptParams = new AIPromptParams();
         promptParams.agentId = params.agent.ID;
-        promptParams.UserID =
-            ResolvePromptRunUserID({
-                UserID: params.userId,
-                AgentRun: ctx.AgentRun,
-                ContextUser: params.contextUser,
-            }) ?? undefined;
+        ApplyAgentPIIPolicy(promptParams, params, ctx.AgentRun?.ID);
+        promptParams.UserID = ResolvePromptRunUserID({
+            UserID: params.userId, AgentRun: ctx.AgentRun, ContextUser: params.contextUser,
+        }) ?? undefined;
 
         if (systemPrompt) {
             promptParams.prompt = systemPrompt;

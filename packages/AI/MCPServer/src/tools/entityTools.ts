@@ -20,7 +20,9 @@ import {
     UserInfo
 } from "@memberjunction/core";
 import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
+import { PIIProtectionEngine } from '@memberjunction/pii-protection';
 import { z } from "zod";
+import { McpServerSettings } from '../config.js';
 import type { AddToolFn } from '../Server.js';
 import { RunViewForClient } from './viewQueryFailure.js';
 
@@ -62,7 +64,7 @@ export function AddEntityRunViewTool(addToolWithFilter: AddToolFn, entity: Entit
                 ResultType: 'simple',
             }, sessionUser), entity.Name);
             const rows = ProjectEntityValueRowsForUser(md, entity, result.Results, sessionUser);
-            return JSON.stringify({ ...result, Results: rows });
+            return JSON.stringify({ ...result, Results: await scrubProjectedValues(rows) });
         }
     });
 }
@@ -230,7 +232,28 @@ async function convertEntityObjectToJSON(record: BaseEntity, user: UserInfo, md:
         excludeFields: [],
         relatedEntityList: [],
     });
-    return JSON.stringify(ProjectEntityValuesForUser(md, record.EntityInfo, values, user));
+    const projected = ProjectEntityValuesForUser(md, record.EntityInfo, values, user);
+    return JSON.stringify(await scrubProjectedValues(projected));
+}
+
+/** Only the caller's projected values may reach detection, even for allowed paths. */
+async function scrubProjectedValues<T>(projected: T): Promise<T> {
+    const policy = McpServerSettings?.piiScrubbing;
+    if (!policy?.enabled || projected == null) return projected;
+    try {
+        const result = await new PIIProtectionEngine().ScrubStructured(projected, {
+            Profile: policy.profile,
+            Mode: policy.mode,
+            EntityTypes: policy.entityTypes,
+            AllowPaths: policy.allowPaths,
+            ForceRedactPaths: policy.forceRedactPaths,
+            SkipUUIDValues: true,
+        });
+        return result.ScrubbedData;
+    } catch {
+        // Never return raw values or a detector error containing them.
+        throw new Error('PII scrubbing failed for the entity response.');
+    }
 }
 
 /**

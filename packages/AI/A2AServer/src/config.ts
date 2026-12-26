@@ -6,6 +6,10 @@ import { z } from 'zod';
 import { cosmiconfigSync } from 'cosmiconfig';
 import { LogError, LogStatus } from '@memberjunction/core';
 import { mergeConfigs } from '@memberjunction/config';
+import {
+  IsValidPIIPolicyProfile, PIIRedactionOperatorRegistry, STAGE1_ENTITY_TYPES, STAGE2_SEMANTIC_ENTITY_TYPES,
+  type PIIEntityType, type PIIOperatorType,
+} from '@memberjunction/pii-protection';
 import { DEFAULT_SERVER_CONFIG } from '@memberjunction/server';
 
 const explorer = cosmiconfigSync('mj');
@@ -35,7 +39,25 @@ const a2aServerAgentCapabilitySchema = z.object({
   cancel: z.boolean().optional().default(false),
 });
 
+const piiEntityTypes = new Set<string>([...STAGE1_ENTITY_TYPES, ...STAGE2_SEMANTIC_ENTITY_TYPES]);
+const piiScrubbingSchema = z.object({
+  enabled: z.boolean().default(false),
+  profile: z.string().refine(IsValidPIIPolicyProfile, 'Invalid PII profile').optional(),
+  mode: z.string().refine(
+    (value): value is PIIOperatorType => PIIRedactionOperatorRegistry.CreateDefault().Has(value),
+    'Invalid PII operator'
+  ).optional(),
+  entityTypes: z.array(z.string().refine(
+    (value): value is PIIEntityType => piiEntityTypes.has(value) || /^CUSTOM:.+$/.test(value),
+    'Invalid PII entity type'
+  )).optional(),
+  allowPaths: z.array(z.string()).optional(),
+  forceRedactPaths: z.array(z.string()).optional(),
+});
+
 const a2aServerInfoSchema = z.object({
+  /** Scrub entity values only after field projection. Use `**.Field` to match records and view rows. */
+  piiScrubbing: piiScrubbingSchema.optional(),
   port: z.coerce.number().optional().default(3200),
   entityCapabilities: z.array(a2aServerEntityCapabilitySchema).optional(),
   agentCapabilities: z.array(a2aServerAgentCapabilitySchema).optional(),

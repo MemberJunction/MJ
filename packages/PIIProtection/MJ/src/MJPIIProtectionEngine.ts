@@ -58,7 +58,7 @@ export const DEFAULT_VAULT_TTL_MS = 60 * 60 * 1000; // 60m default vault lifetim
 export const DEFAULT_VAULT_SWEEP_INTERVAL_MS = 5 * 60 * 1000; // 5m periodic expiry sweep bounding memory & User Settings growth
 
 const MIN_OPPORTUNISTIC_SWEEP_INTERVAL_MS = 60 * 1000; // 60s throttle between opportunistic save-path expiry sweeps
-const MAX_VAULT_SAVE_CONFLICT_RETRIES = 5; // Maximum optimistic-concurrency reload-and-retry attempts when another replica concurrently updates the same durable vault
+export const MAX_VAULT_SAVE_CONFLICT_RETRIES = 5; // Maximum optimistic-concurrency reload-and-retry attempts when another replica concurrently updates the same durable vault
 const EPHEMERAL_ENCRYPTION_KEY_LABEL = 'ephemeral-process-aes-256-gcm';
 const CACHE_HMAC_SECRET_BYTES = 32; // 256-bit key length for server-keyed HMAC-SHA256 cache key hashing
 const CACHE_HMAC_DOMAIN_LABEL = 'mj:pii:feature-cache-hmac:v1';
@@ -850,7 +850,7 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         operation: (vault: PIIVault | undefined) => Promise<TResult>
     ): Promise<TResult> {
         const lockVaultID = requiresVault ? (options.VaultID ?? options.Vault?.VaultID) : undefined;
-        return this.withVaultLock(lockVaultID, async () => {
+        return this.WithVaultLock(lockVaultID, async () => {
             for (let attempt = 0; ; attempt++) {
                 const {
                     Vault: vault,
@@ -908,7 +908,7 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
      * Serializes the full load-redact-save critical section per normalized `VaultID` in process,
      * deterministically removing the lock entry once the last queued operation settles (F-2).
      */
-    private async withVaultLock<T>(vaultID: string | undefined, fn: () => Promise<T>): Promise<T> {
+    public async WithVaultLock<T>(vaultID: string | undefined, fn: () => Promise<T>): Promise<T> {
         const trimmed = vaultID?.trim();
         if (!trimmed) {
             return fn();

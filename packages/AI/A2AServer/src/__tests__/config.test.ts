@@ -39,3 +39,20 @@ describe('A2A server config: statusPollIntervalMs', () => {
         expect((await loadWith({})).a2aServerSettings?.statusPollIntervalMs).toBe(5000);
     });
 });
+
+describe('A2A entity PII settings', () => {
+    it('defaults to disabled even with a policy and preserves explicit settings', async () => {
+        const policy = {
+            profile: 'StructuredPII', mode: 'replace', entityTypes: ['EMAIL_ADDRESS'],
+            allowPaths: ['**.Support'], forceRedactPaths: ['**.Notes'],
+        };
+        const off = await loadWith({ piiScrubbing: policy });
+        expect(off.a2aServerSettings?.piiScrubbing).toEqual({ ...policy, enabled: false });
+        const on = await loadWith({ piiScrubbing: { ...policy, enabled: true } });
+        expect(on.a2aServerSettings?.piiScrubbing).toEqual({ ...policy, enabled: true });
+    });
+
+    it.each([{ mode: 'bad' }, { profile: 'bad' }, { entityTypes: ['bad'] }])('rejects invalid settings %j', async policy => {
+        await expect(loadWith({ piiScrubbing: policy })).rejects.toThrow('Configuration validation failed');
+    });
+});
