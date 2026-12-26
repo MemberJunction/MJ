@@ -233,7 +233,7 @@ export class PipelineProcessor implements IRecordProcessor {
             if (this.shouldSuppressCommitForAbort(context)) {
                 return this.toRecordResult(Outcome.Retry(`${producingStage.Name} stopped: ${reasonOf(context.Signal!)}`), started, null);
             }
-            const committed = await this.persist(working, outcome, context, producingStage);
+            const committed = await this.persist(working, outcome, context, producingStage, stageRun.ScrubPIICompleted);
             await this.settleOwningItems([working], context);
             return this.toRecordResult(outcome, started, committed, children, working.Children.length);
         } catch (error) {
@@ -271,7 +271,14 @@ export class PipelineProcessor implements IRecordProcessor {
             if (context.Signal?.aborted) {
                 break;
             }
-            const ready = new UUIDMap<{ Record: RecordRef; RecordID: string; ResultKey: string; Working: WorkingRecord; Context: RecordProcessorContext }>();
+            const ready = new UUIDMap<{
+                Record: RecordRef;
+                RecordID: string;
+                ResultKey: string;
+                Working: WorkingRecord;
+                Context: RecordProcessorContext;
+                ScrubPIICompleted: boolean;
+            }>();
             const worked: Array<{ Working: WorkingRecord; Context: RecordProcessorContext }> = [];
             for (const { Record: record, Working: working, Started: started } of wave) {
                 if (context.Signal?.aborted) {
@@ -285,7 +292,11 @@ export class PipelineProcessor implements IRecordProcessor {
                     continue;
                 }
                 try {
-                    const { Outcome: outcome, Stage: producingStage } = await this.runStages(working, recordCtx, record.RecordID);
+                    const {
+                        Outcome: outcome,
+                        Stage: producingStage,
+                        ScrubPIICompleted: scrubPIICompleted,
+                    } = await this.runStages(working, recordCtx, record.RecordID);
                     if (this.shouldSuppressCommitForAbort(recordCtx)) {
                         // Lease lost or cancelled during stage execution: never mutate DB state.
                         results.set(resultKey, this.toRecordResult(Outcome.Retry(`${producingStage.Name} stopped: ${reasonOf(recordCtx.Signal!)}`), started, null));
@@ -293,14 +304,28 @@ export class PipelineProcessor implements IRecordProcessor {
                     }
                     worked.push({ Working: working, Context: recordCtx });
                     if (outcome.Status === 'Complete') {
-                        ready.Set(record.RecordID, { Record: record, RecordID: record.RecordID, ResultKey: resultKey, Working: working, Context: recordCtx });
+                        ready.Set(record.RecordID, {
+                            Record: record,
+                            RecordID: record.RecordID,
+                            ResultKey: resultKey,
+                            Working: working,
+                            Context: recordCtx,
+                            ScrubPIICompleted: scrubPIICompleted,
+                        });
                     } else {
                         if (outcome.Status === 'Skipped') {
                             await this.sweepOrphans(working, recordCtx, producingStage);
                         }
                         // Commit the non-Complete outcome too: a status, or for a Retry the wait before the next attempt.
                         // Left alone, the record would be selected again by every run.
-                        results.set(resultKey, this.toRecordResult(outcome, started, await this.persist(working, outcome, recordCtx, producingStage)));
+                        results.set(
+                            resultKey,
+                            this.toRecordResult(
+                                outcome,
+                                started,
+                                await this.persist(working, outcome, recordCtx, producingStage, scrubPIICompleted),
+                            ),
+                        );
                     }
                 } catch (error) {
                     results.set(resultKey, this.toRecordResult(this.classify(error), started, null));
@@ -399,7 +424,14 @@ export class PipelineProcessor implements IRecordProcessor {
     }
 
     private async finalizeBatch(
-        ready: UUIDMap<{ Record: RecordRef; RecordID: string; ResultKey: string; Working: WorkingRecord; Context: RecordProcessorContext }>,
+        ready: UUIDMap<{
+            Record: RecordRef;
+            RecordID: string;
+            ResultKey: string;
+            Working: WorkingRecord;
+            Context: RecordProcessorContext;
+            ScrubPIICompleted: boolean;
+        }>,
         results: Map<string, RecordResult>,
         context: RecordProcessorContext,
     ): Promise<void> {
@@ -455,7 +487,9 @@ export class PipelineProcessor implements IRecordProcessor {
                         );
                         continue;
                     }
-                    const committed = entry ? await this.persist(entry.Working, outcome, recordCtx) : null;
+                    const committed = entry
+                        ? await this.persist(entry.Working, outcome, recordCtx, this.lastStage, entry.ScrubPIICompleted)
+                        : null;
                     results.set(
                         resultKey,
                         this.toRecordResult(outcome, started, committed, children, entry?.Working.Children.length ?? 0),
@@ -463,7 +497,13 @@ export class PipelineProcessor implements IRecordProcessor {
                 } catch (commitError) {
                     const failedOutcome = this.classify(commitError);
                     const committed = entry && !this.shouldSuppressCommitForAbort(recordCtx)
-                        ? await this.persist(entry.Working, failedOutcome, recordCtx).catch(() => null)
+                        ? await this.persist(
+                              entry.Working,
+                              failedOutcome,
+                              recordCtx,
+                              this.lastStage,
+                              entry.ScrubPIICompleted,
+                          ).catch(() => null)
                         : null;
                     results.set(resultKey, this.toRecordResult(failedOutcome, started, committed));
                 }
@@ -478,7 +518,13 @@ export class PipelineProcessor implements IRecordProcessor {
                     );
                     continue;
                 }
-                const committed = await this.persist(entry.Working, outcome, entry.Context).catch(() => null);
+                const committed = await this.persist(
+                    entry.Working,
+                    outcome,
+                    entry.Context,
+                    this.lastStage,
+                    entry.ScrubPIICompleted,
+                ).catch(() => null);
                 results.set(entry.ResultKey, this.toRecordResult(outcome, started, committed));
             }
         } finally {
@@ -513,24 +559,32 @@ export class PipelineProcessor implements IRecordProcessor {
         working: WorkingRecord,
         context: RecordProcessorContext,
         key: string,
-    ): Promise<{ Outcome: StageOutcome; Stage: BasePipelineStage }> {
+    ): Promise<{ Outcome: StageOutcome; Stage: BasePipelineStage; ScrubPIICompleted: boolean }> {
         let last: StageOutcome = Outcome.Complete();
         let producingStage: BasePipelineStage = this.stages[0];
+        let scrubPIICompleted = false;
         let current: WorkingRecord[] = [working];
         for (const stage of this.stages) {
             const targets = current.filter((c) => c.Entity === stage.Entity && !c.IsComplete);
             if (targets.length === 0) {
-                return { Outcome: last, Stage: producingStage }; // nothing of this entity was produced — not a failure
+                return { Outcome: last, Stage: producingStage, ScrubPIICompleted: scrubPIICompleted }; // nothing of this entity was produced — not a failure
             }
             producingStage = stage;
             await this.openStatus(key, stage.Name);
             last = await this.runStageOver(stage, targets, context, key, working);
             if (last.Status !== 'Complete') {
-                return { Outcome: last, Stage: stage };
+                const quarantined =
+                    stage.Name === SCRUB_PII_STAGE &&
+                    last.Status === 'Skipped' &&
+                    working.GetExtension<boolean>(SCRUB_PII_STAGE, 'quarantined') === true;
+                return { Outcome: last, Stage: stage, ScrubPIICompleted: scrubPIICompleted || quarantined };
+            }
+            if (stage.Name === SCRUB_PII_STAGE) {
+                scrubPIICompleted = true;
             }
             current = targets.flatMap((t) => this.expandNextStageRecords(t));
         }
-        return { Outcome: last, Stage: producingStage };
+        return { Outcome: last, Stage: producingStage, ScrubPIICompleted: scrubPIICompleted };
     }
 
     /**
@@ -668,6 +722,7 @@ export class PipelineProcessor implements IRecordProcessor {
         outcome: StageOutcome,
         context: RecordProcessorContext,
         producingStage: BasePipelineStage = this.lastStage,
+        scrubPIICompleted = false,
     ): Promise<string[] | null> {
         if (this.config.IsTest) {
             return null;
@@ -700,9 +755,52 @@ export class PipelineProcessor implements IRecordProcessor {
         if (status === null && !retry) {
             return null;
         }
+        if (this.requiresUnscrubbedEarlyStopSanitization(outcome, scrubPIICompleted)) {
+            this.sanitizeUnscrubbedEarlyStop(working, outcome, producingStage);
+        }
         const committer = this.storage.Committer(context.Provider, context.ContextUser);
         const result = await committer.Commit(working, statusStage.StatusField, status, outcome.Status === 'Complete', retry);
         return [...result.ColumnsWritten];
+    }
+
+    /**
+     * True when the stage chain includes `ScrubPII`, `ScrubPII` has not completed for this record,
+     * and the run ended in a non-Complete outcome (e.g., `Extract` exceeding `StageBudgetMs`,
+     * returning `Retry`/`Fatal`/`Skipped`, or throwing before `ScrubPII` ran).
+     */
+    private requiresUnscrubbedEarlyStopSanitization(outcome: StageOutcome, scrubPIICompleted: boolean): boolean {
+        return (
+            outcome.Status !== 'Complete' &&
+            !scrubPIICompleted &&
+            this.stages.some((s) => s.Name === SCRUB_PII_STAGE)
+        );
+    }
+
+    /**
+     * Discards all proposed well-known fields (`Text`/`Title`/`Decorator`/etc.), strips unscrubbed
+     * text extensions via `ScrubPIIStage.StripUnscrubbedTextExtensions`, and clears `Pipeline.request`.
+     * When an upstream stage before `ScrubPII` stopped early (so `ScrubPII` never ran) or the outcome
+     * is `Retry`, also clears remaining non-status extensions and instructs
+     * `WorkingRecordCommitter.Commit` to commit only status and retry columns.
+     */
+    private sanitizeUnscrubbedEarlyStop(
+        working: WorkingRecord,
+        outcome: StageOutcome,
+        producingStage: BasePipelineStage,
+    ): void {
+        working.ClearChanged();
+        ScrubPIIStage.StripUnscrubbedTextExtensions(working);
+        working.SetExtension('Pipeline', 'request', undefined);
+        const stoppedBeforeScrub = producingStage.Name !== SCRUB_PII_STAGE;
+        if (stoppedBeforeScrub || outcome.Status === 'Retry') {
+            working.SetExtension('Pipeline', 'customColumns', undefined);
+            working.SetExtension('Pipeline', 'columns', undefined);
+            working.SetExtension('Pipeline', 'completionColumns', undefined);
+            working.SetExtension('Pipeline', 'clearColumns', undefined);
+            working.SetExtension('Pipeline', 'completionClears', undefined);
+            working.SetExtension('Pipeline', 'checksum', undefined);
+            working.SetExtension('Pipeline', 'commitStatusAndRetryOnly', true);
+        }
     }
 
     /**

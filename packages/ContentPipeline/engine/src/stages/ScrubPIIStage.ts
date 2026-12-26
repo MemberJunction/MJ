@@ -416,7 +416,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             // customColumns/columns proposed by an earlier stage in the same chain to be persisted when
             // ScrubPII fails or retries (e.g., Stage-2 FailClosed on HIPAA_SafeHarbor).
             record.ClearChanged();
-            this.stripUnscrubbedTextExtensions(record);
+            ScrubPIIStage.StripUnscrubbedTextExtensions(record);
             throw error;
         }
     }
@@ -527,7 +527,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 'childSkipReason',
                 `Content item quarantined after detecting ${totalFindings} PII finding(s) in discovered metadata`
             );
-            const stripped = this.stripUnscrubbedTextExtensions(record);
+            const stripped = ScrubPIIStage.StripUnscrubbedTextExtensions(record);
             const existingCols = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
             record.SetExtension('Pipeline', 'columns', {
                 ...existingCols,
@@ -780,7 +780,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         if (proposedDate) {
             record.Propose('Date', proposedDate.Value, proposedDate.Confidence, proposedDate.SetBy);
         }
-        return this.stripUnscrubbedTextExtensions(record);
+        return ScrubPIIStage.StripUnscrubbedTextExtensions(record);
     }
 
     private async runInternal(record: WorkingRecord, context: StageContext): Promise<StageOutcome> {
@@ -788,10 +788,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         const policy = prepared?.Policy ?? (await this.resolvePolicy(record, context));
 
         if (policy.Action === 'Off') {
-            this.writeExtensions(record, 0, [], 'Off', null, false, null);
-            // Pass-through: must return Complete so downstream stages (e.g. Segment) continue
-            // running and PipelineProcessor does not invoke sweepOrphans on live chunks (F-1).
-            return Outcome.Complete('PII scrubbing is disabled for this content item');
+            return this.handleOffAction(record, context);
         }
 
         const fields = this.collectRecordTextFields(record);
@@ -830,6 +827,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         const existingMetadata = record.Identity.RecordID
             ? await this.loadExistingMetadataAttributes(record.Identity.RecordID, context)
             : null;
+        const wasQuarantined = existingMetadata?.Quarantined === true;
         const preservedVaultID = hasPlaceholders && existingMetadata?.VaultID ? existingMetadata.VaultID : null;
 
         if (policy.Action === 'TagOnly') {
@@ -844,6 +842,9 @@ export class ScrubPIIStage extends BasePipelineStage {
                 stage2Degraded,
                 false
             );
+            if (wasQuarantined) {
+                record.SetExtension(SCRUB_PII_STAGE, 'releasedFromQuarantine', true);
+            }
             await this.persistOrDeferMetadataAttributes(
                 record,
                 context,
@@ -932,7 +933,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 // scheduled Tag/Segment/Embed processes expose PII.
                 record.ClearChanged();
                 record.MarkComplete();
-                const strippedTextColumns = this.stripUnscrubbedTextExtensions(record);
+                const strippedTextColumns = ScrubPIIStage.StripUnscrubbedTextExtensions(record);
                 const sanitizedColumns = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
                 record.SetExtension('Pipeline', 'columns', {
                     ...sanitizedColumns,
@@ -948,6 +949,9 @@ export class ScrubPIIStage extends BasePipelineStage {
                 );
                 return Outcome.Skipped(`Content item quarantined after detecting ${totalFindings} PII finding(s)`);
             }
+            if (wasQuarantined) {
+                record.SetExtension(SCRUB_PII_STAGE, 'releasedFromQuarantine', true);
+            }
             return Outcome.Complete();
         }
 
@@ -959,7 +963,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 const keptCount = existingMetadata.FindingsCount ?? 0;
                 const keptTypes = existingMetadata.EntityTypes ? [...existingMetadata.EntityTypes] : [];
                 const keptModeID = existingMetadata.RedactionModeID ?? policy.RedactionModeID;
-                const keptQuarantined = existingMetadata.Quarantined ?? false;
+                const keptQuarantined = false;
                 this.writeExtensions(
                     record,
                     keptCount,
@@ -971,7 +975,10 @@ export class ScrubPIIStage extends BasePipelineStage {
                     stage2Degraded,
                     existingMetadata.PriorVaultUnrecoverable ?? false
                 );
-                if (stage2Degraded) {
+                if (wasQuarantined) {
+                    record.SetExtension(SCRUB_PII_STAGE, 'releasedFromQuarantine', true);
+                }
+                if (stage2Degraded || wasQuarantined) {
                     await this.persistOrDeferMetadataAttributes(
                         record,
                         context,
@@ -982,7 +989,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                             RedactionModeID: keptModeID,
                             Quarantined: keptQuarantined,
                             VaultID: preservedVaultID,
-                            Stage2Degraded: true,
+                            Stage2Degraded: stage2Degraded,
                             PriorVaultUnrecoverable: existingMetadata.PriorVaultUnrecoverable,
                         },
                         hasPlaceholders
@@ -1001,6 +1008,9 @@ export class ScrubPIIStage extends BasePipelineStage {
                 stage2Degraded,
                 false
             );
+            if (wasQuarantined) {
+                record.SetExtension(SCRUB_PII_STAGE, 'releasedFromQuarantine', true);
+            }
             await this.persistOrDeferMetadataAttributes(
                 record,
                 context,
@@ -1180,6 +1190,11 @@ export class ScrubPIIStage extends BasePipelineStage {
         }
         this.applyScrubbedCustomColumns(record, scrubbedCustomColumns, fields.HasCustomDescription);
 
+        const releasedFromQuarantine = existingMetadata?.Quarantined === true;
+        if (releasedFromQuarantine) {
+            record.SetExtension(SCRUB_PII_STAGE, 'releasedFromQuarantine', true);
+        }
+
         // When only metadata/Decorator/customColumns changed on a persisted record (Text unchanged),
         // signal MetadataChanged so standalone ScrubPII or re-extraction commits refresh vectors and
         // (for Decorator changes) reset SegmentationStatus & EmbeddingStatus to Pending so existing
@@ -1192,6 +1207,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             scrubbedDescription !== null ||
             scrubbedCustomColumns.size > 0;
         if (
+            !releasedFromQuarantine &&
             scrubbedText === null &&
             metadataModified &&
             record.Identity.IsPersisted &&
@@ -1976,12 +1992,107 @@ export class ScrubPIIStage extends BasePipelineStage {
     }
 
     /**
+     * Handles `PIIAction === 'Off'`: loads any pre-existing `ScrubPII:*` attributes so a previously
+     * quarantined item signals `ScrubPII.releasedFromQuarantine = true` (prompting
+     * `WorkingRecordCommitter` to reset downstream `TaggingStatus`/`SegmentationStatus`/`EmbeddingStatus`
+     * from `'Skipped'` back to `'Pending'`) and updates the stale `ScrubPII:Quarantined` and
+     * `ScrubPII:Action` attributes before returning `Outcome.Complete`.
+     */
+    private async handleOffAction(record: WorkingRecord, context: StageContext): Promise<StageOutcome> {
+        const existingMetadata = record.Identity.RecordID
+            ? await this.loadExistingMetadataAttributes(record.Identity.RecordID, context)
+            : null;
+        const releasedFromQuarantine = existingMetadata?.Quarantined === true;
+        const fields = releasedFromQuarantine ? this.collectRecordTextFields(record) : null;
+        const hasPlaceholders = fields
+            ? this.hasPlaceholderTokens(
+                  fields.Text,
+                  fields.Title,
+                  fields.Decorator,
+                  fields.Description,
+                  ...fields.CustomColumnEntries.map((e) => e.Value)
+              )
+            : false;
+        const preservedVaultID = hasPlaceholders && existingMetadata?.VaultID ? existingMetadata.VaultID : null;
+
+        this.writeExtensions(record, 0, [], 'Off', null, false, preservedVaultID);
+        if (releasedFromQuarantine) {
+            record.SetExtension(SCRUB_PII_STAGE, 'releasedFromQuarantine', true);
+            await this.persistOrDeferMetadataAttributes(
+                record,
+                context,
+                {
+                    Action: 'Off',
+                    FindingsCount: 0,
+                    EntityTypes: [],
+                    RedactionModeID: null,
+                    Quarantined: false,
+                    VaultID: preservedVaultID,
+                },
+                hasPlaceholders
+            );
+        } else if (!record.Identity.RecordID && !context.IsTest) {
+            this.deferOffQuarantineReleaseForMatchedChild(record, context);
+        }
+        // Pass-through: must return Complete so downstream stages (e.g. Segment) continue
+        // running and PipelineProcessor does not invoke sweepOrphans on live chunks (F-1).
+        return Outcome.Complete('PII scrubbing is disabled for this content item');
+    }
+
+    /**
+     * For an unpersisted child item running under `PIIAction === 'Off'`, clears stale
+     * `ScrubPII:Quarantined`/`ScrubPII:Action` attributes post-commit only when `CommitChild`
+     * matches an existing previously-quarantined row (`commitResult?.Created !== true`).
+     */
+    private deferOffQuarantineReleaseForMatchedChild(record: WorkingRecord, context: StageContext): void {
+        const existingHooks =
+            record.GetExtension<
+                Array<
+                    (
+                        committed: WorkingRecord,
+                        ctx: { Provider: IMetadataProvider; ContextUser: UserInfo },
+                        commitResult?: { Created?: boolean }
+                    ) => Promise<void>
+                >
+            >('Pipeline', 'postCommit') ?? [];
+        const hook = async (
+            committed: WorkingRecord,
+            ctx: { Provider: IMetadataProvider; ContextUser: UserInfo },
+            commitResult?: { Created?: boolean }
+        ): Promise<void> => {
+            const committedID = committed.Identity.RecordID;
+            if (!committedID || commitResult?.Created === true) {
+                return;
+            }
+            const commitContext: StageContext = {
+                ...context,
+                Provider: ctx.Provider ?? context.Provider,
+                ContextUser: ctx.ContextUser ?? context.ContextUser,
+            };
+            const existing = await this.loadExistingMetadataAttributes(committedID, commitContext);
+            if (existing?.Quarantined !== true) {
+                return;
+            }
+            await this.persistMetadataAttributesForItemID(committedID, commitContext, {
+                Action: 'Off',
+                FindingsCount: 0,
+                EntityTypes: [],
+                RedactionModeID: null,
+                Quarantined: false,
+                VaultID: null,
+            });
+        };
+        record.SetExtension('Pipeline', 'postCommit', [...existingHooks, hook]);
+    }
+
+    /**
      * Removes unscrubbed non-UUID string values from `Pipeline.customColumns`, `Pipeline.columns`
      * (excluding framework metadata/status columns), and `Pipeline.completionColumns`, and nulls
      * `Pipeline.description`. Returns the column names removed so Quarantine can also clear any
-     * previously persisted raw values in `Pipeline.clearColumns`.
+     * previously persisted raw values in `Pipeline.clearColumns`, and so `PipelineProcessor` can
+     * reuse the exact same sanitization when an earlier stage in a `ScrubPII` chain stops early.
      */
-    private stripUnscrubbedTextExtensions(record: WorkingRecord): string[] {
+    public static StripUnscrubbedTextExtensions(record: WorkingRecord): string[] {
         const removedColumns: string[] = [];
 
         const customCols = record.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns');

@@ -262,9 +262,25 @@ function makeContext(config: Record<string, unknown> = {}, isTest = false, provi
     };
 }
 
+/** Programmable stub Extract stage for testing early-stop/budget-expiry & quarantine recovery paths. */
+let customExtractBehaviour: (record: WorkingRecord, context: StageContext) => Promise<StageOutcome> = async () =>
+    Outcome.Complete();
+
+@RegisterClass(BasePipelineStage, 'ScrubTestConfigurableExtract')
+class ScrubTestConfigurableExtractStage extends BasePipelineStage {
+    public readonly Name = 'ScrubTestConfigurableExtract';
+    public readonly Entity = 'Content Item' as const;
+    public readonly StatusField = 'ExtractionStatus';
+
+    public async Run(record: WorkingRecord, context: StageContext): Promise<StageOutcome> {
+        return customExtractBehaviour(record, context);
+    }
+}
+
 /** Builds a realistic in-memory MJ provider supporting Content Items, Content Item Attributes, Chunks, and Sources/Types. */
 function makeInMemoryPipelineProvider(options: {
     storedItem: Record<string, unknown>;
+    extraItemFields?: string[];
     liveChunks?: Array<Record<string, unknown>>;
     sourceRow?: { ID: string; ContentTypeID: string; RedactionModeID: string | null } | 'FAIL';
     typeRow?: { ID: string; RedactionModeID: string | null } | 'FAIL';
@@ -313,7 +329,7 @@ function makeInMemoryPipelineProvider(options: {
         EntityByName: () => undefined,
         GetEntityObject: async (entityName: string) => {
             if (entityName === 'MJ: Content Items') {
-                return wrapEntity(options.storedItem, ITEM_FIELDS);
+                return wrapEntity(options.storedItem, [...ITEM_FIELDS, ...(options.extraItemFields ?? [])]);
             }
             if (entityName === 'MJ: Content Item Attributes') {
                 const row: Record<string, unknown> = { __entity: 'MJ: Content Item Attributes' };
@@ -376,6 +392,7 @@ describe('ScrubPIIStage', () => {
     void CPCustomMaskRedactionMode;
     void ScrubTestSegmentStage;
     void ScrubTestExtractStage;
+    void ScrubTestConfigurableExtractStage;
     void ScrubTestNestedSplitterStage;
     void ScrubTestFlakySegmentStage;
 
@@ -3327,5 +3344,512 @@ describe('ScrubPIIStage', () => {
         );
         expect(offRes.Status).toBe('Succeeded');
         expect(storedOff['Text']).toBe('Keep jane.doe@acme.com');
+    });
+
+    it('commits only status and retry columns when Extract exceeds StageBudgetMs before ScrubPII runs under Redact, Pseudonymize, and Quarantine (Cycle 2 F-1)', async () => {
+        const extraFields = ['Decorator', 'Description', 'ExtractorKey', 'CustomNotes', 'NonTextCount', 'CompletionNote'];
+        const makeRow = (id: string): Record<string, unknown> => ({
+            ID: id,
+            URL: `https://x.test/${id}`,
+            Name: 'Initial Title',
+            Text: null,
+            Decorator: null,
+            Description: null,
+            ExtractorKey: null,
+            CustomNotes: null,
+            NonTextCount: null,
+            CompletionNote: null,
+            Checksum: null,
+            FieldConfidence: null,
+            ContentSourceID: 'src-budget',
+            ExtractionStatus: 'Pending',
+            TaggingStatus: 'Pending',
+            SegmentationStatus: 'Pending',
+            EmbeddingStatus: 'Pending',
+            RetryCount: 0,
+            RetryAfter: null,
+        });
+
+        const runBudgetCase = async (
+            id: string,
+            piiAction: 'Redact' | 'Pseudonymize' | 'Quarantine',
+            extractDelayMs: number,
+            stageBudgetMs: number
+        ) => {
+            const storedItem = makeRow(id);
+            const env = makeInMemoryPipelineProvider({
+                storedItem,
+                extraItemFields: extraFields,
+                sourceRow: { ID: 'src-budget', ContentTypeID: 'ct-budget', RedactionModeID: null },
+                typeRow: { ID: 'ct-budget', RedactionModeID: null },
+            });
+
+            customExtractBehaviour = async (record) => {
+                await new Promise((resolve) => setTimeout(resolve, extractDelayMs));
+                const rawText = 'Patient SSN 536-22-8726 and jane.roe@contoso.com';
+                record.Propose('Text', rawText, 7, 'Extract');
+                record.Propose('Title', 'Chart for jane.roe@contoso.com', 6, 'Extract');
+                record.Propose('Decorator', 'SSN 536-22-8726', 6, 'Extract');
+                record.SetExtension('Pipeline', 'checksum', createHash('sha256').update(rawText, 'utf8').digest('hex'));
+                record.SetExtension('Pipeline', 'customColumns', {
+                    CustomNotes: 'Private note 536-22-8726',
+                    NonTextCount: 7,
+                });
+                record.SetExtension('Pipeline', 'columns', {
+                    Description: 'Raw desc jane.roe@contoso.com',
+                    ExtractorKey: 'StubHtml',
+                });
+                record.SetExtension('Pipeline', 'completionColumns', {
+                    CompletionNote: 'Done 536-22-8726',
+                });
+                record.SetExtension('Pipeline', 'description', 'Hydrated desc 536-22-8726');
+                return Outcome.Complete();
+            };
+
+            const factories: StorageFactories = {
+                Hydrator: () =>
+                    ({
+                        Hydrate: async () => {
+                            const rec = new WorkingRecord(
+                                new WorkingRecordIdentity('Content Item', `https://x.test/${id}`, id)
+                            );
+                            rec.Restore('Title', 'Initial Title', 4, 'Discover');
+                            rec.SetExtension('Pipeline', 'contentSourceID', 'src-budget');
+                            return rec;
+                        },
+                    }) as never,
+                Committer: (prov, user) => new WorkingRecordCommitter(prov, user),
+            };
+
+            const processor = new PipelineProcessor(
+                {
+                    Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE],
+                    IsTest: false,
+                    Configuration: { PIIAction: piiAction },
+                    StageBudgetMs: stageBudgetMs,
+                },
+                factories
+            );
+
+            const result = await processor.ProcessRecord(
+                { RecordID: id, EntityID: 'content-item-entity' },
+                { Provider: env.provider, ContextUser: TEST_USER }
+            );
+            return { result, storedItem };
+        };
+
+        // Over-budget Extract under Redact, Pseudonymize, and Quarantine must NEVER save raw text or custom columns
+        for (const action of ['Redact', 'Pseudonymize', 'Quarantine'] as const) {
+            const { result, storedItem } = await runBudgetCase(`item-over-${action.toLowerCase()}`, action, 80, 30);
+            expect(result.Status).toBe('Failed');
+            const payload = result.ResultPayload as { Outcome: string; CommittedColumns: string[] | null };
+            expect(payload.Outcome).toBe('Retry');
+            expect(payload.CommittedColumns).toEqual(['RetryCount', 'RetryAfter']);
+            expect(storedItem['Text']).toBeNull();
+            expect(storedItem['Name']).toBe('Initial Title');
+            expect(storedItem['Decorator']).toBeNull();
+            expect(storedItem['Description']).toBeNull();
+            expect(storedItem['CustomNotes']).toBeNull();
+            expect(storedItem['NonTextCount']).toBeNull();
+            expect(storedItem['ExtractorKey']).toBeNull();
+            expect(storedItem['CompletionNote']).toBeNull();
+            expect(storedItem['Checksum']).toBeNull();
+            expect(storedItem['FieldConfidence']).toBeNull();
+            expect(storedItem['ExtractionStatus']).toBe('Pending');
+            expect(storedItem['TaggingStatus']).toBe('Pending');
+            expect(storedItem['SegmentationStatus']).toBe('Pending');
+            expect(storedItem['EmbeddingStatus']).toBe('Pending');
+            expect(storedItem['RetryCount']).toBe(1);
+            expect(storedItem['RetryAfter']).toBeInstanceOf(Date);
+        }
+
+        // In-budget control run under Redact succeeds and scrubs all fields
+        const control = await runBudgetCase('item-in-budget-redact', 'Redact', 5, 5_000);
+        expect(control.result.Status).toBe('Succeeded');
+        expect(control.storedItem['Text']).toBe('Patient SSN [REDACTED_US_SSN] and [REDACTED_EMAIL_ADDRESS]');
+        expect(control.storedItem['Name']).toBe('Chart for [REDACTED_EMAIL_ADDRESS]');
+        expect(control.storedItem['Decorator']).toBe('SSN [REDACTED_US_SSN]');
+        expect(control.storedItem['CustomNotes']).toBe('Private note [REDACTED_US_SSN]');
+        expect(control.storedItem['Description']).toBe('Raw desc [REDACTED_EMAIL_ADDRESS]');
+        expect(control.storedItem['ExtractionStatus']).toBe('Complete');
+
+        // Over-budget ScrubPII itself (Extract finishes in-budget, ScrubPII exceeds StageBudgetMs -> Retry)
+        const scrubOverItem = makeRow('item-over-scrub');
+        const scrubOverEnv = makeInMemoryPipelineProvider({
+            storedItem: scrubOverItem,
+            extraItemFields: extraFields,
+            sourceRow: { ID: 'src-budget', ContentTypeID: 'ct-budget', RedactionModeID: null },
+            typeRow: { ID: 'ct-budget', RedactionModeID: null },
+        });
+        const origDetectBatch = MJPIIProtectionEngine.Instance.CoreEngine.DetectBatch.bind(
+            MJPIIProtectionEngine.Instance.CoreEngine
+        );
+        const slowDetectSpy = vi
+            .spyOn(MJPIIProtectionEngine.Instance.CoreEngine, 'DetectBatch')
+            .mockImplementation(async (texts, opts) => {
+                await new Promise((resolve) => setTimeout(resolve, 80));
+                return origDetectBatch(texts, opts);
+            });
+        try {
+            customExtractBehaviour = async (record) => {
+                record.Propose('Text', 'Patient SSN 536-22-8726 and jane.roe@contoso.com', 7, 'Extract');
+                record.SetExtension('Pipeline', 'customColumns', { CustomNotes: 'Private note 536-22-8726' });
+                return Outcome.Complete();
+            };
+            const proc = new PipelineProcessor(
+                {
+                    Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE],
+                    IsTest: false,
+                    Configuration: { PIIAction: 'Redact' },
+                    StageBudgetMs: 30,
+                },
+                {
+                    Hydrator: () =>
+                        ({
+                            Hydrate: async () => {
+                                const rec = new WorkingRecord(
+                                    new WorkingRecordIdentity('Content Item', 'https://x.test/item-over-scrub', 'item-over-scrub')
+                                );
+                                rec.Restore('Title', 'Initial Title', 4, 'Discover');
+                                rec.SetExtension('Pipeline', 'contentSourceID', 'src-budget');
+                                return rec;
+                            },
+                        }) as never,
+                    Committer: (prov, user) => new WorkingRecordCommitter(prov, user),
+                }
+            );
+            const overScrubRes = await proc.ProcessRecord(
+                { RecordID: 'item-over-scrub', EntityID: 'content-item-entity' },
+                { Provider: scrubOverEnv.provider, ContextUser: TEST_USER }
+            );
+            expect(overScrubRes.Status).toBe('Failed');
+            expect((overScrubRes.ResultPayload as { Outcome: string }).Outcome).toBe('Retry');
+            expect((overScrubRes.ResultPayload as { CommittedColumns: string[] }).CommittedColumns).toEqual([
+                'RetryCount',
+                'RetryAfter',
+            ]);
+            expect(scrubOverItem['Text']).toBeNull();
+            expect(scrubOverItem['CustomNotes']).toBeNull();
+            expect(scrubOverItem['ExtractionStatus']).toBe('Pending');
+            expect(scrubOverItem['RetryCount']).toBe(1);
+        } finally {
+            slowDetectSpy.mockRestore();
+        }
+    });
+
+    it('discards raw proposed fields and extensions on every non-budget early-stop path before ScrubPII completes (Cycle 2 F-1)', async () => {
+        const extraFields = ['Decorator', 'Description', 'ExtractorKey', 'CustomNotes', 'NonTextCount'];
+        const cases: Array<{
+            name: string;
+            run: (record: WorkingRecord) => Promise<StageOutcome>;
+            expectedStatus: string;
+            expectedOutcome: string;
+            expectedExtractionStatus: string;
+            expectedDownstreamStatus: string;
+            expectedRetryCount: number;
+            expectedColumns: string[];
+        }> = [
+            {
+                name: 'explicit-retry',
+                run: async () => Outcome.Retry('upstream 503'),
+                expectedStatus: 'Failed',
+                expectedOutcome: 'Retry',
+                expectedExtractionStatus: 'Pending',
+                expectedDownstreamStatus: 'Pending',
+                expectedRetryCount: 1,
+                expectedColumns: ['RetryCount', 'RetryAfter'],
+            },
+            {
+                name: 'explicit-fatal',
+                run: async () => Outcome.Fatal('corrupt file'),
+                expectedStatus: 'Failed',
+                expectedOutcome: 'Failed',
+                expectedExtractionStatus: 'Failed',
+                expectedDownstreamStatus: 'Pending',
+                expectedRetryCount: 0,
+                expectedColumns: ['ExtractionStatus'],
+            },
+            {
+                name: 'thrown-fatal-after-mutations',
+                run: async () => {
+                    throw new FatalStageError('parse error after partial write');
+                },
+                expectedStatus: 'Failed',
+                expectedOutcome: 'Failed',
+                expectedExtractionStatus: 'Failed',
+                expectedDownstreamStatus: 'Pending',
+                expectedRetryCount: 0,
+                expectedColumns: ['ExtractionStatus'],
+            },
+            {
+                name: 'skipped-before-scrub',
+                run: async (record) => {
+                    record.MarkComplete();
+                    return Outcome.Skipped('non-text with multimodal off');
+                },
+                expectedStatus: 'Skipped',
+                expectedOutcome: 'Skipped',
+                expectedExtractionStatus: 'Skipped',
+                expectedDownstreamStatus: 'Skipped',
+                expectedRetryCount: 0,
+                expectedColumns: ['ExtractionStatus', 'TaggingStatus', 'SegmentationStatus', 'EmbeddingStatus'],
+            },
+        ];
+
+        for (const testCase of cases) {
+            const id = `item-early-${testCase.name}`;
+            const storedItem: Record<string, unknown> = {
+                ID: id,
+                URL: `https://x.test/${id}`,
+                Name: 'Original Name',
+                Text: null,
+                Decorator: null,
+                Description: null,
+                ExtractorKey: null,
+                CustomNotes: null,
+                NonTextCount: null,
+                Checksum: null,
+                FieldConfidence: null,
+                ContentSourceID: 'src-early',
+                ExtractionStatus: 'Pending',
+                TaggingStatus: 'Pending',
+                SegmentationStatus: 'Pending',
+                EmbeddingStatus: 'Pending',
+                RetryCount: 0,
+                RetryAfter: null,
+            };
+            const env = makeInMemoryPipelineProvider({
+                storedItem,
+                extraItemFields: extraFields,
+                sourceRow: { ID: 'src-early', ContentTypeID: 'ct-early', RedactionModeID: MODE_ROWS[0].ID },
+                typeRow: { ID: 'ct-early', RedactionModeID: null },
+            });
+
+            customExtractBehaviour = async (record) => {
+                record.Propose('Text', 'Patient SSN 536-22-8726', 7, 'Extract');
+                record.Propose('Title', 'Patient jane.roe@contoso.com', 6, 'Extract');
+                record.Propose('Decorator', 'Raw decorator 536-22-8726', 6, 'Extract');
+                record.SetExtension('Pipeline', 'customColumns', {
+                    CustomNotes: 'Unscrubbed custom 536-22-8726',
+                    NonTextCount: 9,
+                });
+                record.SetExtension('Pipeline', 'columns', {
+                    Description: 'Unscrubbed desc 536-22-8726',
+                    ExtractorKey: 'Html',
+                });
+                record.SetExtension('Pipeline', 'description', 'Unscrubbed ext desc 536-22-8726');
+                return testCase.run(record);
+            };
+
+            const factories: StorageFactories = {
+                Hydrator: () =>
+                    ({
+                        Hydrate: async () => {
+                            const rec = new WorkingRecord(
+                                new WorkingRecordIdentity('Content Item', `https://x.test/${id}`, id)
+                            );
+                            rec.Restore('Title', 'Original Name', 4, 'Discover');
+                            rec.SetExtension('Pipeline', 'contentSourceID', 'src-early');
+                            return rec;
+                        },
+                    }) as never,
+                Committer: (prov, user) => new WorkingRecordCommitter(prov, user),
+            };
+
+            const processor = new PipelineProcessor(
+                {
+                    Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE],
+                    IsTest: false,
+                    Configuration: { PIIAction: 'Redact' },
+                },
+                factories
+            );
+
+            const result = await processor.ProcessRecord(
+                { RecordID: id, EntityID: 'content-item-entity' },
+                { Provider: env.provider, ContextUser: TEST_USER }
+            );
+            expect(result.Status).toBe(testCase.expectedStatus);
+            const payload = result.ResultPayload as { Outcome: string; CommittedColumns: string[] | null };
+            expect(payload.Outcome).toBe(testCase.expectedOutcome);
+            expect(payload.CommittedColumns).toEqual(testCase.expectedColumns);
+            expect(storedItem['Text']).toBeNull();
+            expect(storedItem['Name']).toBe('Original Name');
+            expect(storedItem['Decorator']).toBeNull();
+            expect(storedItem['Description']).toBeNull();
+            expect(storedItem['CustomNotes']).toBeNull();
+            expect(storedItem['NonTextCount']).toBeNull();
+            expect(storedItem['ExtractorKey']).toBeNull();
+            expect(storedItem['Checksum']).toBeNull();
+            expect(storedItem['ExtractionStatus']).toBe(testCase.expectedExtractionStatus);
+            expect(storedItem['TaggingStatus']).toBe(testCase.expectedDownstreamStatus);
+            expect(storedItem['SegmentationStatus']).toBe(testCase.expectedDownstreamStatus);
+            expect(storedItem['EmbeddingStatus']).toBe(testCase.expectedDownstreamStatus);
+            expect(storedItem['RetryCount']).toBe(testCase.expectedRetryCount);
+        }
+    });
+
+    it('recovers a quarantined top-level Content Item back to Pending downstream statuses when source is cleaned or policy turns Off, without resetting unrelated Skipped items (Cycle 2 F-2)', async () => {
+        const extraFields = ['Decorator', 'Description'];
+        const makeQuarantineHarness = (id: string) => {
+            const storedItem: Record<string, unknown> = {
+                ID: id,
+                URL: `https://x.test/${id}`,
+                Name: 'Initial Title',
+                Text: null,
+                Decorator: null,
+                Description: null,
+                Checksum: null,
+                FieldConfidence: null,
+                ContentSourceID: 'src-quar-recover',
+                ExtractionStatus: 'Pending',
+                TaggingStatus: 'Pending',
+                SegmentationStatus: 'Pending',
+                EmbeddingStatus: 'Pending',
+                RetryCount: 0,
+                RetryAfter: null,
+            };
+            const env = makeInMemoryPipelineProvider({
+                storedItem,
+                extraItemFields: extraFields,
+                sourceRow: { ID: 'src-quar-recover', ContentTypeID: 'ct-quar-recover', RedactionModeID: null },
+                typeRow: { ID: 'ct-quar-recover', RedactionModeID: null },
+            });
+            const factories: StorageFactories = {
+                Hydrator: () =>
+                    ({
+                        Hydrate: async () => {
+                            const rec = new WorkingRecord(
+                                new WorkingRecordIdentity('Content Item', `https://x.test/${id}`, id)
+                            );
+                            if (typeof storedItem['Name'] === 'string') {
+                                rec.Restore('Title', storedItem['Name'], 4, 'Discover');
+                            }
+                            if (typeof storedItem['Text'] === 'string') {
+                                rec.Restore('Text', storedItem['Text'], 7, 'Extract');
+                            }
+                            rec.SetExtension('Pipeline', 'contentSourceID', 'src-quar-recover');
+                            return rec;
+                        },
+                    }) as never,
+                Committer: (prov, user) => new WorkingRecordCommitter(prov, user),
+            };
+            const runExtractScrub = async (
+                extractedText: string,
+                extractedTitle: string,
+                piiAction: 'Quarantine' | 'Off' | 'TagOnly'
+            ) => {
+                customExtractBehaviour = async (record) => {
+                    record.Propose('Text', extractedText, 7, 'Extract');
+                    record.Propose('Title', extractedTitle, 6, 'Extract');
+                    record.SetExtension(
+                        'Pipeline',
+                        'checksum',
+                        createHash('sha256').update(extractedText, 'utf8').digest('hex')
+                    );
+                    return Outcome.Complete();
+                };
+                const proc = new PipelineProcessor(
+                    {
+                        Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE],
+                        IsTest: false,
+                        Configuration: { PIIAction: piiAction },
+                    },
+                    factories
+                );
+                return proc.ProcessRecord(
+                    { RecordID: id, EntityID: 'content-item-entity' },
+                    { Provider: env.provider, ContextUser: TEST_USER }
+                );
+            };
+            return { storedItem, env, runExtractScrub };
+        };
+
+        // (a) Quarantine -> Clean source under Quarantine policy
+        const cleanCase = makeQuarantineHarness('item-quar-to-clean');
+        const q1 = await cleanCase.runExtractScrub(
+            'Patient SSN 536-22-8726 and jane.roe@contoso.com',
+            'Patient Chart',
+            'Quarantine'
+        );
+        expect(q1.Status).toBe('Skipped');
+        expect(cleanCase.storedItem['Text']).toBeNull();
+        expect(cleanCase.storedItem['Checksum']).toBeNull();
+        expect(cleanCase.storedItem['ExtractionStatus']).toBe('Skipped');
+        expect(cleanCase.storedItem['TaggingStatus']).toBe('Skipped');
+        expect(cleanCase.storedItem['SegmentationStatus']).toBe('Skipped');
+        expect(cleanCase.storedItem['EmbeddingStatus']).toBe('Skipped');
+        expect(cleanCase.env.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('true');
+
+        // Source is cleaned and re-extracted
+        cleanCase.storedItem['ExtractionStatus'] = 'Pending';
+        const cleanText = 'Quarterly engineering roadmap with zero personal information.';
+        const r1 = await cleanCase.runExtractScrub(cleanText, 'Engineering Roadmap', 'Quarantine');
+        expect(r1.Status).toBe('Succeeded');
+        expect(cleanCase.storedItem['Text']).toBe(cleanText);
+        expect(cleanCase.storedItem['Name']).toBe('Engineering Roadmap');
+        expect(cleanCase.storedItem['Checksum']).toBe(createHash('sha256').update(cleanText, 'utf8').digest('hex'));
+        expect(cleanCase.storedItem['ExtractionStatus']).toBe('Complete');
+        expect(cleanCase.storedItem['TaggingStatus']).toBe('Pending');
+        expect(cleanCase.storedItem['SegmentationStatus']).toBe('Pending');
+        expect(cleanCase.storedItem['EmbeddingStatus']).toBe('Pending');
+        expect(cleanCase.env.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('false');
+        expect(cleanCase.env.attributes.get(SCRUB_PII_ACTION_ATTRIBUTE)?.['Value']).toBe('Quarantine');
+        expect(cleanCase.env.attributes.get(SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE)?.['Value']).toBe('0');
+
+        // (b) Quarantine -> Policy turned Off (updates stale ScrubPII:Quarantined & ScrubPII:Action AND resets downstream)
+        const offCase = makeQuarantineHarness('item-quar-to-off');
+        const q2 = await offCase.runExtractScrub(
+            'Patient SSN 536-22-8726 and jane.roe@contoso.com',
+            'Patient Chart',
+            'Quarantine'
+        );
+        expect(q2.Status).toBe('Skipped');
+        expect(offCase.storedItem['TaggingStatus']).toBe('Skipped');
+        expect(offCase.storedItem['SegmentationStatus']).toBe('Skipped');
+        expect(offCase.storedItem['EmbeddingStatus']).toBe('Skipped');
+        expect(offCase.env.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('true');
+        expect(offCase.env.attributes.get(SCRUB_PII_ACTION_ATTRIBUTE)?.['Value']).toBe('Quarantine');
+
+        offCase.storedItem['ExtractionStatus'] = 'Pending';
+        const reopenedText = 'Patient SSN 536-22-8726 and jane.roe@contoso.com';
+        const r2 = await offCase.runExtractScrub(reopenedText, 'Patient Chart', 'Off');
+        expect(r2.Status).toBe('Succeeded');
+        expect(offCase.storedItem['Text']).toBe(reopenedText);
+        expect(offCase.storedItem['Checksum']).toBe(createHash('sha256').update(reopenedText, 'utf8').digest('hex'));
+        expect(offCase.storedItem['ExtractionStatus']).toBe('Complete');
+        expect(offCase.storedItem['TaggingStatus']).toBe('Pending');
+        expect(offCase.storedItem['SegmentationStatus']).toBe('Pending');
+        expect(offCase.storedItem['EmbeddingStatus']).toBe('Pending');
+        expect(offCase.env.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('false');
+        expect(offCase.env.attributes.get(SCRUB_PII_ACTION_ATTRIBUTE)?.['Value']).toBe('Off');
+        expect(offCase.env.attributes.get(SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE)?.['Value']).toBe('0');
+
+        // (c) Quarantine -> TagOnly (also releases quarantine without text mutation)
+        const tagOnlyCase = makeQuarantineHarness('item-quar-to-tagonly');
+        expect(
+            (await tagOnlyCase.runExtractScrub('Patient SSN 536-22-8726', 'Chart', 'Quarantine')).Status
+        ).toBe('Skipped');
+        tagOnlyCase.storedItem['ExtractionStatus'] = 'Pending';
+        const r3 = await tagOnlyCase.runExtractScrub('Patient SSN 536-22-8726', 'Chart', 'TagOnly');
+        expect(r3.Status).toBe('Succeeded');
+        expect(tagOnlyCase.storedItem['ExtractionStatus']).toBe('Complete');
+        expect(tagOnlyCase.storedItem['TaggingStatus']).toBe('Pending');
+        expect(tagOnlyCase.storedItem['SegmentationStatus']).toBe('Pending');
+        expect(tagOnlyCase.storedItem['EmbeddingStatus']).toBe('Pending');
+        expect(tagOnlyCase.env.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('false');
+        expect(tagOnlyCase.env.attributes.get(SCRUB_PII_ACTION_ATTRIBUTE)?.['Value']).toBe('TagOnly');
+
+        // (d) Control: an item with Skipped downstream statuses that was NOT quarantined keeps Skipped untouched
+        const nonQuarCase = makeQuarantineHarness('item-non-quar-skipped');
+        nonQuarCase.storedItem['TaggingStatus'] = 'Skipped';
+        nonQuarCase.storedItem['SegmentationStatus'] = 'Skipped';
+        nonQuarCase.storedItem['EmbeddingStatus'] = 'Skipped';
+        const r4 = await nonQuarCase.runExtractScrub('Clean content with no prior quarantine', 'Doc', 'Off');
+        expect(r4.Status).toBe('Succeeded');
+        expect(nonQuarCase.storedItem['ExtractionStatus']).toBe('Complete');
+        expect(nonQuarCase.storedItem['TaggingStatus']).toBe('Skipped');
+        expect(nonQuarCase.storedItem['SegmentationStatus']).toBe('Skipped');
+        expect(nonQuarCase.storedItem['EmbeddingStatus']).toBe('Skipped');
     });
 });

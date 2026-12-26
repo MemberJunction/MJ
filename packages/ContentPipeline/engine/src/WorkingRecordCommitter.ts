@@ -145,6 +145,9 @@ export class WorkingRecordCommitter {
     ): Promise<CommitResult> {
         const entityObject = await this.load(record);
         const created = !record.Identity.IsPersisted;
+        if (record.GetExtension<boolean>('Pipeline', 'commitStatusAndRetryOnly') === true) {
+            return this.commitStatusAndRetryOnly(record, entityObject, statusField, status, retry, created);
+        }
         const storedChecksum = this.readString(entityObject, 'Checksum');
         const { written, unresolved, changedNonTextFields } = await this.applyChangedFields(record, entityObject);
         const customWritten = this.applyCustomColumns(record, entityObject);
@@ -157,6 +160,8 @@ export class WorkingRecordCommitter {
         }
         const textChangedByScrub =
             written.includes('Text') && record.GetExtension<boolean>('ScrubPII', 'textModified') === true;
+        const releasedFromQuarantine =
+            record.GetExtension<boolean>('ScrubPII', 'releasedFromQuarantine') === true;
         const resetConfidence = await this.reconcileExtractedContent(
             record,
             entityObject,
@@ -166,6 +171,7 @@ export class WorkingRecordCommitter {
             changedNonTextFields.length > 0 || customWritten.length > 0,
             written,
             textChangedByScrub,
+            releasedFromQuarantine,
         );
         if (statusField && status !== null && this.hasField(entityObject, statusField)) {
             this.writeColumn(entityObject, statusField, status);
@@ -175,6 +181,32 @@ export class WorkingRecordCommitter {
         written.push(...(retry ? this.scheduleRetry(entityObject, retry) : this.clearRetrySchedule(entityObject)));
         this.applyConfidence(record, entityObject, written, resetConfidence, unresolved);
         this.applyCompletionSignal(record, entityObject, statusField, written);
+        return this.save(record, entityObject, written, created);
+    }
+
+    /**
+     * Commits only the stage status column and retry schedule (plus downstream skip completion when
+     * `status === 'Skipped'`), discarding proposed fields, custom columns, and metadata. Used when a
+     * chain containing `ScrubPII` stops early before `ScrubPII` completes so raw PII cannot leak.
+     */
+    private async commitStatusAndRetryOnly(
+        record: WorkingRecord,
+        entityObject: BaseEntity,
+        statusField: string | null,
+        status: string | null,
+        retry: RetryBackoff | undefined,
+        created: boolean,
+    ): Promise<CommitResult> {
+        const written: string[] = [];
+        if (statusField && status !== null && this.hasField(entityObject, statusField)) {
+            this.writeColumn(entityObject, statusField, status);
+            written.push(statusField);
+            written.push(...this.settleEmbeddingAfterSegment(entityObject, statusField, status));
+        }
+        written.push(...(retry ? this.scheduleRetry(entityObject, retry) : this.clearRetrySchedule(entityObject)));
+        if (status === 'Skipped') {
+            this.applyCompletionSignal(record, entityObject, statusField, written);
+        }
         return this.save(record, entityObject, written, created);
     }
 
@@ -426,10 +458,11 @@ export class WorkingRecordCommitter {
         metadataChanged: boolean,
         written: string[],
         textChangedByScrub = false,
+        releasedFromQuarantine = false,
     ): Promise<boolean> {
         const request = record.GetExtension<PipelineStageRequest>('Pipeline', 'request');
         const extractedChecksum = record.GetExtension<string>('Pipeline', 'checksum');
-        if (record.Entity === 'Content Item' && status === 'Complete' && textChangedByScrub) {
+        if (record.Entity === 'Content Item' && status === 'Complete' && (textChangedByScrub || releasedFromQuarantine)) {
             if (extractedChecksum) {
                 written.push(...this.applyValues(entityObject, { Checksum: extractedChecksum }));
             }
