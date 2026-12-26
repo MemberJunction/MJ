@@ -5802,12 +5802,14 @@ describe('Canvas workspace layout and connected records', () => {
       element(host, 'inbox-earlier-messages').click();
       expect(host.querySelectorAll('.mj-inbox-msg-card')).toHaveLength(4);
       element(host, 'inbox-msg-html-toggle-msg-1').click();
+      element(host, 'inbox-open-governance-btn').click();
       element(host, 'inbox-view-mode-timeline').click();
       expect(host.querySelectorAll('.mj-inbox-timeline .mj-inbox-msg-card')).toHaveLength(4);
       expect(host.querySelector('[data-testid="inbox-msg-msg-1"] iframe')).toBeNull();
       expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ ThreadViewMode: 'timeline' }));
       element(host, 'inbox-density-toggle').click();
       element(host, 'inbox-view-mode-classic').click();
+      element(host, 'inbox-utility-close').click();
       expect(ctrl.GetLayoutPrefs()).toMatchObject({ ThreadViewMode: 'classic', Density: 'compact' });
       expect(host.querySelector<HTMLTextAreaElement>('.mj-inbox-reply-dock textarea')!.value).toBe('Keep my reply');
     } finally { ctrl.Destroy(); }
@@ -5838,7 +5840,7 @@ describe('Canvas workspace layout and connected records', () => {
     try {
       await flushMicrotasks();
       expect(host.querySelectorAll('[data-mj-ui-name="MJRecordPreviewCardController"]')).toHaveLength(3);
-      expect(host.querySelector('.mj-inbox-reader-header')!.textContent).not.toContain(link.DisplayName);
+      expect(host.querySelector('.mj-inbox-reader-header [data-mj-ui-name="MJRecordPreviewCardController"]')).toBeNull();
       expect(element(host, 'inbox-toggle-inspector').textContent).toContain('3');
       const firstCard = element(host, 'inbox-record-link-1');
       expect(firstCard.textContent).toContain('Madison');
@@ -5980,6 +5982,169 @@ describe('Canvas workspace layout and connected records', () => {
       document.documentElement.removeAttribute('data-theme');
       ctrl.Destroy();
       host.remove();
+    }
+  });
+});
+
+describe('Inbox Pass 2 L1 DOM upgrades (chat-native Teams composer, participant stack, reactions, avatars, SVG vendor icons, Rule chip, coalescing, Settings drawer)', () => {
+  it('renders chat-native Teams composer header, participant stack popover, reaction pills + quick-react optimistic toggle, SVG vendor icons, Rule chip, and 4-tab Settings drawer', async () => {
+    const host = document.createElement('div');
+    const data = createFixtureData();
+    data.ChannelTypes = [
+      {
+        ...data.ChannelTypes[0]!,
+        ID: 'ch-outlook',
+        Name: 'OutlookGraph',
+        DisplayName: 'Microsoft Outlook',
+        DriverClass: 'OutlookGraph',
+      },
+      {
+        ...data.ChannelTypes[0]!,
+        ID: 'ch-teams',
+        Name: 'TeamsDelegatedChat',
+        DisplayName: 'Microsoft Teams Chat',
+        DriverClass: 'TeamsDelegatedChat',
+        Capabilities: { ...data.ChannelTypes[0]!.Capabilities, Shape: 'Conversation', SupportsReactions: true },
+      },
+    ];
+    data.Categories = [{ ID: 'cat-1', Name: 'Key Sponsors', Description: 'Executive sponsors' }];
+    data.TriageSteering = 'Prioritize board members.';
+
+    const teamsThread = {
+      ...data.Threads[0]!,
+      ID: 'thr-teams-slt',
+      AccountID: data.Accounts[0]!.ID,
+      ChannelTypeID: 'ch-teams',
+      ChannelDisplayName: 'Microsoft Teams Chat',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      ChannelShape: 'Conversation' as const,
+      SourceChannelKind: 'Teams' as const,
+      SupportsReactions: true,
+      Subject: 'BCHQ SLT',
+      IsExternalAudience: false,
+      TriagePriority: 'Urgent' as const,
+      TriageCategoryName: 'Key Sponsors',
+      TriageSummary: null,
+      TriagePromptRunID: null,
+      Participants: [
+        { Name: 'Rob Barnes', Address: 'rob@bluecypress.io', IsExternal: false },
+        { Name: 'John Huisman', Address: 'john@bluecypress.io', IsExternal: false },
+        { Name: 'Sarah Chen', Address: 'sarah@bluecypress.io', IsExternal: false },
+        { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', IsExternal: false, IsSelf: true },
+      ],
+      EntityLinks: [
+        {
+          ID: 'link-p', ThreadID: 'thr-teams-slt', EntityID: 'e-people', EntityName: 'People', RecordID: 'p-1',
+          DisplayName: 'Rob Barnes', MatchedText: 'rob@bluecypress.io', State: 'Confirmed' as const, Confidence: 0.95,
+        },
+        {
+          ID: 'link-u', ThreadID: 'thr-teams-slt', EntityID: 'e-users', EntityName: 'MJ: Users', RecordID: 'u-1',
+          DisplayName: 'Rob Barnes', MatchedText: 'rob@bluecypress.io', State: 'Active' as const, Confidence: 0.9,
+        },
+      ],
+      Messages: [
+        {
+          ...data.Threads[0]!.Messages[0]!,
+          ID: 'msg-teams-1',
+          ThreadID: 'thr-teams-slt',
+          SourceChannelKind: 'Teams' as const,
+          SenderName: 'Rob Barnes',
+          SenderAddress: '5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae',
+          SenderExternalUserID: '5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae',
+          Recipients: [],
+          BodyPlainText: 'Agenda ready for BCHQ SLT.',
+          BodyHTML: null,
+          IsExternalAudience: false,
+          Reactions: [
+            { Emoji: '👍', ReactionType: 'like', Count: 2, Users: [{ Name: 'John Huisman' }, { Name: 'Sarah Chen' }], ReactedByMe: false },
+          ],
+        },
+      ],
+    };
+    data.Threads = [teamsThread];
+
+    const toggleReaction = vi.fn(async () => ({
+      Success: true,
+      MessageID: 'msg-teams-1',
+      Reactions: [
+        { Emoji: '👍', ReactionType: 'like', Count: 3, Users: [{ Name: 'John Huisman' }, { Name: 'Sarah Chen' }, { Name: 'Amith' }], ReactedByMe: true },
+      ],
+    }));
+    const resolveAvatar = vi.fn(async () => 'data:image/jpeg;base64,/9j/4AAQ');
+    const saveSteering = vi.fn(async () => true);
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      CurrentUserAddress: 'amith@bluecypress.io',
+      Callbacks: {
+        OnToggleMessageReaction: toggleReaction,
+        OnResolveParticipantAvatar: resolveAvatar,
+        OnSaveTriageSteering: saveSteering,
+      },
+    });
+    ctrl.Mount(host);
+    try {
+      await flushMicrotasks();
+
+      // 1. Clean vendor names + inline SVG icons in left rail & thread list & detail
+      expect(host.querySelector('[data-testid="inbox-channel-ch-outlook"]')!.textContent).toContain('Outlook');
+      expect(host.querySelector('[data-testid="inbox-channel-ch-teams"]')!.textContent).toContain('Teams');
+      expect(host.querySelector('[data-testid="inbox-channel-ch-teams"] svg[data-vendor="teams"]')).toBeTruthy();
+
+      // 2. Chat-native composer header (no email tabs, no raw To bar, no bogus external banner!)
+      const chatHeader = host.querySelector('[data-testid="inbox-chat-composer-header"]');
+      expect(chatHeader).toBeTruthy();
+      expect(chatHeader!.textContent).toContain('Reply in BCHQ SLT · 4 participants');
+      expect(host.querySelector('[data-testid="inbox-composer-mode-replyAll"]')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-composer-to-input"]')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-composer-external-guardrail"]')).toBeNull();
+
+      // 3. Raw GUID never rendered in message subtitle
+      expect(host.querySelector('[data-testid="inbox-msg-msg-teams-1"]')!.textContent).not.toContain('5a3ab9cd-e395');
+
+      // 4. Participant stack + popover
+      const trigger = host.querySelector<HTMLButtonElement>('[data-testid="inbox-participants-trigger"]')!;
+      expect(trigger.textContent).toContain('Rob Barnes, John Huisman, Sarah Chen + 1 other');
+      trigger.click();
+      const popover = host.querySelector('[data-testid="inbox-participants-popover"]');
+      expect(popover).toBeTruthy();
+      expect(popover!.textContent).toContain('Participants (4)');
+      expect(popover!.textContent).toContain('Internal');
+
+      // 5. Rule triage source chip (NOT "AI Triage" when TriageSummary & TriagePromptRunID are null)
+      const triageChip = host.querySelector('[data-testid="inbox-triage-source-chip"]');
+      expect(triageChip!.textContent).toBe('Rule');
+
+      // 6. Coalesced Connected Records: 1 primary People card + "Also: Users ↗" chip
+      expect(host.querySelectorAll('[data-mj-ui-name="MJRecordPreviewCardController"]')).toHaveLength(1);
+      expect(host.querySelector('[data-testid="inbox-record-also-link-u"]')!.textContent).toContain('Also: Users');
+
+      // 7. Reactions pill + click toggle
+      const likePill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-reaction-pill-msg-teams-1-like"]')!;
+      expect(likePill.textContent).toContain('👍');
+      expect(likePill.textContent).toContain('2');
+      likePill.click();
+      await flushMicrotasks();
+      expect(toggleReaction).toHaveBeenCalledWith({ MessageID: 'msg-teams-1', ReactionType: 'like', Action: 'add' });
+
+      // 8. Lazy avatar resolver called
+      expect(resolveAvatar).toHaveBeenCalled();
+
+      // 9. Unified 4-tab Settings Slide-In Drawer (Display & Layout, AI & Categories, Rules, Governance)
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      expect(host.querySelector('[data-testid="inbox-settings-drawer"]')).toBeTruthy();
+      expect(host.querySelector('[data-testid="inbox-tab-display"]')).toBeTruthy();
+      expect(host.querySelector('[data-testid="inbox-tab-ai"]')).toBeTruthy();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-ai"]')!.click();
+      const steeringInput = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-triage-steering-input"]')!;
+      expect(steeringInput.value).toBe('Prioritize board members.');
+      steeringInput.value = 'Flag SLT threads High';
+      steeringInput.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-save-triage-steering-btn"]')!.click();
+      await flushMicrotasks();
+      expect(saveSteering).toHaveBeenCalledWith('Flag SLT threads High');
+    } finally {
+      ctrl.Destroy();
     }
   });
 });

@@ -241,3 +241,34 @@ describe('MJRecordPreviewPopoverController', () => {
         inlineHost.remove();
     });
 });
+
+describe('Row-level avatar rendering and fallback (Pass 2)', () => {
+    it('renders row-level avatar thumbnail with onerror fallback to EntityIcon', () => {
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const ctrl = new MJRecordPreviewPopoverController(host, {
+            Mode: 'inline',
+            Summary: {
+                EntityName: 'People',
+                EntityDisplayName: 'People',
+                EntityIcon: 'fa-solid fa-user',
+                RecordID: 'p-42',
+                Title: 'Henri Dubois',
+                StatusValue: 'Active',
+                ImageURL: 'https://cdn.example.com/henri.jpg',
+                Fields: [{ FieldName: 'Email', Label: 'Email', Value: 'henri@example.com', IsStatusField: false }],
+            },
+        });
+        try {
+            const img = host.querySelector<HTMLImageElement>('.mj-record-preview-avatar-img');
+            expect(img).toBeTruthy();
+            expect(img!.src).toBe('https://cdn.example.com/henri.jpg');
+            img!.dispatchEvent(new Event('error'));
+            expect(host.querySelector('.mj-record-preview-avatar-img')).toBeNull();
+            expect(host.querySelector('.mj-record-preview-icon-wrap i.fa-user')).toBeTruthy();
+        } finally {
+            ctrl.Destroy();
+            host.remove();
+        }
+    });
+});

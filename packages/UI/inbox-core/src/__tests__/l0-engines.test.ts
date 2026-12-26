@@ -10,6 +10,7 @@ import {
   BuildReplySubmission,
   ClampUserGovernancePatch,
   CollectInboxRecordLinks,
+  CoalesceInboxConnectedRecords,
   SelectInboxConnectedRecords,
   ComputePreviewAudienceHash,
   ComputeViewCounts,
@@ -18,6 +19,8 @@ import {
   CreateNewComposeDraft,
   CreateTextQuoteAnchor,
   CreateThreadReplyDraft,
+  IsAddressExternal,
+  IsChatChannelThread,
   DecideSurface,
   DetectRedactableCandidates,
   EvaluateInboxRules,
@@ -865,6 +868,7 @@ describe('Inbox layout preferences', () => {
     expect(old).toEqual({
       NavCollapsed: true, NavMode: 'hidden', NavWidth: 222, ListWidth: 326, Density: 'compact',
       ListCollapsed: false, InspectorCollapsed: false, InspectorWidth: 304, ThreadViewMode: 'classic',
+      HtmlEmailCanvasMode: 'match-theme',
     });
     const next = NormalizeInboxLayoutPrefs({ NavMode: 'slim', NavCollapsed: true, InspectorWidth: 500, ThreadViewMode: 'timeline' }, old);
     expect(next).toMatchObject({ NavMode: 'slim', NavCollapsed: false, InspectorWidth: 420, ThreadViewMode: 'timeline', Density: 'compact' });
@@ -946,5 +950,56 @@ describe('Self-sent email reply fallback', () => {
       'amith@bluecypress.io',
     );
     expect(replyAllDraft.To.map((r) => r.Address)).toEqual(['amith@bluecypress.io']);
+  });
+});
+
+describe('Inbox Pass 2 L0 engines (chat replies, account domain, and connected-record coalescing)', () => {
+  it('treats Teams/Slack/Collaboration as chat channels, never flags raw GUIDs external, and treats account domain as internal', () => {
+    const teamsThread = makeThread({
+      ChannelShape: 'Conversation',
+      ChannelDriverClass: 'TeamsDelegatedChat',
+      SourceChannelKind: 'Teams',
+      Subject: 'BCHQ SLT',
+      Participants: [
+        { Name: 'Rob Barnes', Address: 'rob@bluecypress.io', IsExternal: false },
+        { Name: 'John Huisman', Address: '5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae', IsExternal: false },
+      ],
+    });
+    expect(IsChatChannelThread(teamsThread)).toBe(true);
+    expect(IsAddressExternal('5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae', [])).toBe(false);
+    expect(IsAddressExternal('rob@bluecypress.io', [], 'amith@bluecypress.io')).toBe(false);
+    expect(IsAddressExternal('partner@outside.org', [], 'amith@bluecypress.io')).toBe(true);
+
+    const draft = CreateThreadReplyDraft(teamsThread, 'reply', 'amith@bluecypress.io', 'amith@bluecypress.io');
+    expect(draft.IsChatReply).toBe(true);
+    expect(draft.To.some((r) => r.Address.includes('5a3ab9cd'))).toBe(false);
+    const val = ValidateComposerDraft(
+      { ...draft, BodyPlainText: 'Sounds great team!' },
+      { EffectivePolicy: { ...CreateFailClosedGovernancePolicy(), InternalDomains: [] }, LockedByTier: {}, AppliedPolicyIDs: [] },
+    );
+    expect(val.CanSend).toBe(true);
+    expect(val.RequiresExternalAck).toBe(false);
+  });
+
+  it('coalesces duplicate People + MJ: Users records into ONE primary People card with folded secondary Users record', () => {
+    const coalesced = CoalesceInboxConnectedRecords([
+      {
+        ID: 'l-user', ThreadID: 't1', EntityID: 'e-users', EntityName: 'MJ: Users', RecordID: 'u-1',
+        DisplayName: 'Henri Dubois', MatchedText: 'henri@example.com', State: 'Active', Confidence: 0.95,
+      },
+      {
+        ID: 'l-person', ThreadID: 't1', EntityID: 'e-people', EntityName: 'People', RecordID: 'p-1',
+        DisplayName: 'Henri Dubois', MatchedText: 'henri@example.com', State: 'Active', Confidence: 0.9,
+      },
+      {
+        ID: 'l-org', ThreadID: 't1', EntityID: 'e-orgs', EntityName: 'Organizations', RecordID: 'o-1',
+        DisplayName: 'Acme Corp', MatchedText: 'Acme Corp', State: 'Active', Confidence: 0.85,
+      },
+    ]);
+    expect(coalesced).toHaveLength(2);
+    expect(coalesced[0]!.Primary.EntityName).toBe('People');
+    expect(coalesced[0]!.Secondary.map((x) => x.EntityName)).toEqual(['MJ: Users']);
+    expect(coalesced[1]!.Primary.EntityName).toBe('Organizations');
+    expect(coalesced[1]!.Secondary).toHaveLength(0);
   });
 });

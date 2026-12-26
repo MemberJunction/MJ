@@ -3,7 +3,7 @@
  * Renders the middle stream pane: header, Unread/Density toggles, active filter bar, and thread rows.
  */
 
-import { CollectInboxRecordLinks, SelectInboxConnectedRecords } from '../engines/connected-records.engine.js';
+import { CoalesceInboxConnectedRecords, CollectInboxRecordLinks } from '../engines/connected-records.engine.js';
 import {
   DecideSurface,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
@@ -19,16 +19,18 @@ import type {
   InboxViewKey,
 } from '../types/inbox-models.js';
 import {
+  AttachLazyAvatarPhoto,
   ClearEl,
   CreateBtn,
   CreateEl,
+  CreateVendorChannelIcon,
   ExtractInitials,
   ResolveAvatarToneIndex,
   FormatFriendlyThreadSourceLabel,
   FormatShortTime,
   InboxDomListenerBag,
   InboxIdsEqual,
-  ResolveThreadSourceDotKind,
+  ResolveVendorIconKind,
 } from './dom-helpers.js';
 
 /** Configuration passed into {@link MJInboxThreadListController}. */
@@ -48,6 +50,7 @@ export interface InboxThreadListControllerOptions {
   OnClearChannelFilter?: () => void;
   OnLoadMoreThreads?: () => void;
   OnCollapseList?: () => void;
+  OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
 }
 
 /** Standalone L1 Vanilla DOM Thread List controller. */
@@ -215,6 +218,12 @@ export class MJInboxThreadListController {
     const avatar = CreateEl(doc, 'span', 'mj-inbox-avatar', ExtractInitials(thread.SenderName));
     avatar.dataset['tone'] = String(ResolveAvatarToneIndex(thread.SenderAddress || thread.SenderName));
     avatar.setAttribute('aria-hidden', 'true');
+    const senderLookupId =
+      (thread.SenderAddress && thread.SenderAddress.includes('@') ? thread.SenderAddress : null) ??
+      thread.Participants.find((pt) => pt.Name === thread.SenderName && (pt.Address || pt.ExternalUserID))?.Address ??
+      thread.Participants.find((pt) => pt.Name === thread.SenderName && pt.ExternalUserID)?.ExternalUserID ??
+      null;
+    AttachLazyAvatarPhoto(avatar, thread.AccountID, senderLookupId, this.options.OnResolveParticipantAvatar, thread.SenderName);
     senderWrap.appendChild(avatar);
     if (!thread.IsRead) {
       senderWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-unread-dot'));
@@ -251,11 +260,10 @@ export class MJInboxThreadListController {
   ): HTMLElement {
     const meta = CreateEl(doc, 'div', 'mj-inbox-thread-meta');
 
-    const chChip = CreateEl(doc, 'span', 'mj-inbox-chip');
+    const chChip = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-vendor');
     const sourceLabel = FormatFriendlyThreadSourceLabel(thread);
-    const dot = CreateEl(doc, 'span', 'mj-inbox-chip-dot');
-    dot.dataset['source'] = ResolveThreadSourceDotKind(thread);
-    chChip.append(dot, doc.createTextNode(sourceLabel));
+    const vendorIcon = CreateVendorChannelIcon(doc, ResolveVendorIconKind(thread), 13);
+    chChip.append(vendorIcon, doc.createTextNode(sourceLabel));
     meta.appendChild(chChip);
 
     if (thread.IsExternalAudience) {
@@ -270,7 +278,7 @@ export class MJInboxThreadListController {
       meta.appendChild(CreateEl(doc, 'span', prioClass, thread.TriagePriority));
     }
 
-    const activeLinks = SelectInboxConnectedRecords(CollectInboxRecordLinks(thread));
+    const activeLinks = CoalesceInboxConnectedRecords(CollectInboxRecordLinks(thread));
     if (activeLinks.length > 0) {
       meta.appendChild(
         CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-link', `${activeLinks.length} linked`),

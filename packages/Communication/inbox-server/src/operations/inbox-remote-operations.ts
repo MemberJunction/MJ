@@ -1068,3 +1068,73 @@ function normalizeCalendarResponseInput(
     Error: `Invalid CalendarResponse '${String(response)}'. Expected 'Accept', 'TentativelyAccept', or 'Decline'.`,
   };
 }
+
+export interface InboxToggleMessageReactionInput {
+  MessageID: string;
+  ReactionType: string;
+  Action: 'add' | 'remove';
+}
+
+export interface InboxToggleMessageReactionOutput {
+  Success: boolean;
+  MessageID: string;
+  ReactionsJSON?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ToggleMessageReaction')
+export class InboxToggleMessageReactionServerOperation extends BaseRemotableOperation<
+  InboxToggleMessageReactionInput,
+  InboxToggleMessageReactionOutput
+> {
+  public readonly OperationKey = 'Inbox.ToggleMessageReaction';
+
+  protected override async InternalExecute(
+    input: InboxToggleMessageReactionInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxToggleMessageReactionOutput> {
+    const res = await getSharedInboxService().ToggleMessageReaction(provider, user, {
+      MessageID: input.MessageID,
+      ReactionType: input.ReactionType,
+      Action: input.Action === 'remove' ? 'remove' : 'add',
+    });
+    return {
+      Success: res.Success,
+      MessageID: res.MessageID,
+      ReactionsJSON: JSON.stringify(res.Reactions ?? []),
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+export interface InboxGetParticipantAvatarInput {
+  AccountID: string;
+  UserIdentifier: string;
+}
+
+export interface InboxGetParticipantAvatarOutput {
+  Success: boolean;
+  DataUrl: string | null;
+  Cached?: boolean;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.GetParticipantAvatar')
+export class InboxGetParticipantAvatarServerOperation extends BaseRemotableOperation<
+  InboxGetParticipantAvatarInput,
+  InboxGetParticipantAvatarOutput
+> {
+  public readonly OperationKey = 'Inbox.GetParticipantAvatar';
+
+  protected override async InternalExecute(
+    input: InboxGetParticipantAvatarInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxGetParticipantAvatarOutput> {
+    return getSharedInboxService().GetParticipantAvatar(provider, user, {
+      AccountID: input.AccountID,
+      UserIdentifier: input.UserIdentifier,
+    });
+  }
+}

@@ -56,6 +56,7 @@ export interface InboxChannelCapabilitiesModel {
   ReadStateMode: 'Bidirectional' | 'SourceToMJ' | 'LocalOnly';
   CachePolicy: 'NoCache' | 'EncryptedBodyCache';
   ExternalAudienceAware: boolean;
+  SupportsReactions?: boolean;
 }
 
 /** Registered channel provider type (`MJ: Inbox Channel Types`). */
@@ -161,6 +162,7 @@ export interface InboxTriageThreadResult {
 
 export type InboxNavMode = 'full' | 'slim' | 'hidden';
 export type InboxThreadViewMode = 'classic' | 'timeline';
+export type InboxHtmlEmailCanvasMode = 'match-theme' | 'light-paper';
 
 /** Persisted multi-pane layout dimensions and collapse flags (stored via `UserInfoEngine`). */
 export interface InboxWorkspaceLayoutPrefs {
@@ -174,6 +176,7 @@ export interface InboxWorkspaceLayoutPrefs {
   InspectorWidth: number;
   Density: InboxDensity;
   ThreadViewMode: InboxThreadViewMode;
+  HtmlEmailCanvasMode?: InboxHtmlEmailCanvasMode;
 }
 
 /** Default left navigation rail width in pixels. */
@@ -218,6 +221,7 @@ export function NormalizeInboxLayoutPrefs(
   const inspector = raw?.InspectorCollapsed ?? raw?.inspectorCollapsed;
   const density = raw?.Density ?? raw?.density;
   const view = raw?.ThreadViewMode ?? raw?.threadViewMode;
+  const htmlCanvas = raw?.HtmlEmailCanvasMode ?? raw?.htmlEmailCanvasMode;
   return {
     NavMode: navMode,
     NavCollapsed: navMode === 'hidden',
@@ -228,6 +232,10 @@ export function NormalizeInboxLayoutPrefs(
     InspectorCollapsed: typeof inspector === 'boolean' ? inspector : previous?.InspectorCollapsed ?? false,
     Density: density === 'comfortable' || density === 'compact' ? density : previous?.Density ?? 'comfortable',
     ThreadViewMode: view === 'timeline' || view === 'classic' ? view : previous?.ThreadViewMode ?? 'classic',
+    HtmlEmailCanvasMode:
+      htmlCanvas === 'light-paper' || htmlCanvas === 'match-theme'
+        ? htmlCanvas
+        : previous?.HtmlEmailCanvasMode ?? 'match-theme',
   };
 }
 
@@ -237,6 +245,45 @@ export interface InboxParticipantModel {
   Address: string;
   Role?: 'To' | 'CC' | 'BCC' | 'From';
   IsExternal: boolean;
+  ExternalUserID?: string | null;
+  IsSelf?: boolean;
+}
+
+/** Single reactor descriptor inside a message reaction bucket. */
+export interface InboxMessageReactionUserModel {
+  ID?: string;
+  Name: string;
+}
+
+/** Aggregated emoji reaction pill rendered below a message. */
+export interface InboxMessageReactionModel {
+  Emoji: string;
+  ReactionType: string;
+  Count: number;
+  Users: InboxMessageReactionUserModel[];
+  ReactedByMe: boolean;
+}
+
+/** Request payload for toggling a message emoji reaction. */
+export interface InboxToggleReactionRequest {
+  MessageID: string;
+  ReactionType: string;
+  Action: 'add' | 'remove';
+}
+
+/** Result returned by host `OnToggleMessageReaction` callback. */
+export interface InboxToggleReactionResult {
+  Success: boolean;
+  MessageID: string;
+  Reactions?: InboxMessageReactionModel[];
+  ErrorMessage?: string | null;
+}
+
+/** Active Inbox Category option shown in Settings -> AI & Categories. */
+export interface InboxCategoryOptionModel {
+  ID: string;
+  Name: string;
+  Description?: string | null;
 }
 
 /** Autocomplete candidate for People / Organization recipient picker. */
@@ -349,6 +396,7 @@ export interface InboxMessageModel extends InboxRecordSources {
   SourceChannelKind?: InboxSourceChannelKind | null;
   SenderName: string;
   SenderAddress: string;
+  SenderExternalUserID?: string | null;
   Recipients: InboxParticipantModel[];
   Subject: string;
   BodyPlainText: string;
@@ -361,6 +409,8 @@ export interface InboxMessageModel extends InboxRecordSources {
   OutboxError?: string | null;
   IsDraft?: boolean;
   Attachments?: InboxAttachmentModel[];
+  /** Aggregated emoji reactions on this message (e.g. Teams / MJ Collaboration). */
+  Reactions?: InboxMessageReactionModel[];
 }
 
 /** Thread item rendered in the stream and hydrated in the detail pane (`MJ: Inbox Threads`). */
@@ -394,6 +444,8 @@ export interface InboxThreadModel extends InboxRecordSources {
   TriagePriority?: 'Urgent' | 'High' | 'Normal' | 'Low' | null;
   TriageCategoryName?: string | null;
   TriageSummary?: string | null;
+  TriagePromptRunID?: string | null;
+  SupportsReactions?: boolean;
   PromotionState?: 'None' | 'Private Link' | 'Shared Snapshot';
   EntityLinks: InboxEntityLinkModel[];
   Messages: InboxMessageModel[];
@@ -714,6 +766,10 @@ export interface InboxWorkspaceData {
   RecipientCandidates: InboxRecipientCandidate[];
   TriagePromptOptions: InboxPromptOptionModel[];
   DraftPromptOptions: InboxPromptOptionModel[];
+  /** Active Inbox triage categories shown in Settings -> AI & Categories. */
+  Categories?: InboxCategoryOptionModel[];
+  /** Personal-account plain-English AI Triage Steering persisted in `UserInfoEngine`. */
+  TriageSteering?: string | null;
   SlotContributions: InboxSlotContributionModel[];
   /** Thread ID that `SlotContributions` were loaded for (`null` = global/no thread; `undefined` = unscoped/static). */
   SlotContributionsThreadID?: string | null;

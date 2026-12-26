@@ -288,14 +288,15 @@ export function CreateSandboxedHtmlFrame(
     const darkStyle = `<style>
     html,body{margin:0;padding:0;background:${bg};color:${text};color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
     body{padding:14px 18px;overflow-wrap:anywhere;word-break:break-word;}
-    a{color:${link};text-decoration:underline;text-underline-offset:2px;}
+    a,a:visited,a *{color:#7cb3ff !important;text-decoration:underline;text-underline-offset:2px;}
     img{max-width:100%;height:auto;}
     table{max-width:100%;border-collapse:collapse;}
     pre,code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;}
     blockquote{margin:10px 0;padding:4px 0 4px 12px;border-left:3px solid ${border};color:${muted};}
     hr{border:none;border-top:1px solid ${border};margin:14px 0;}
     [style*="background:#fff" i],[style*="background: #fff" i],[style*="background:#ffffff" i],[style*="background: #ffffff" i],[style*="background:white" i],[style*="background: white" i],[style*="background-color:#fff" i],[style*="background-color: #fff" i],[style*="background-color:#ffffff" i],[style*="background-color: #ffffff" i],[style*="background-color:white" i],[style*="background-color: white" i],[bgcolor="#ffffff" i],[bgcolor="#fff" i],[bgcolor="white" i]{background:${bg} !important;background-color:${bg} !important;}
-    [style*="color:#000" i],[style*="color: #000" i],[style*="color:#000000" i],[style*="color: #000000" i],[style*="color:black" i],[style*="color: black" i],[style*="color:rgb(0,0,0)" i],[style*="color: rgb(0, 0, 0)" i],[style*="color:#111" i],[style*="color: #111" i],[style*="color:#222" i],[style*="color: #222" i],[style*="color:#333" i],[style*="color: #333" i],[style*="color:#212121" i],[style*="color: #212121" i],[style*="color:windowtext" i]{color:${text} !important;}
+    [style*="color:#000" i],[style*="color: #000" i],[style*="color:#000000" i],[style*="color: #000000" i],[style*="color:black" i],[style*="color: black" i],[style*="color:rgb(0,0,0)" i],[style*="color: rgb(0, 0, 0)" i],[style*="color:#111" i],[style*="color: #111" i],[style*="color:#222" i],[style*="color: #222" i],[style*="color:#333" i],[style*="color: #333" i],[style*="color:#212121" i],[style*="color: #212121" i],[style*="color:windowtext" i],[style*="color:#0f172a" i],[style*="color: #0f172a" i],[style*="color:#1e293b" i],[style*="color: #1e293b" i],[style*="color:#1f2937" i],[style*="color: #1f2937" i],[style*="color:#2d3748" i],[style*="color: #2d3748" i],[style*="color:#374151" i],[style*="color: #374151" i],[style*="color:#444" i],[style*="color: #444" i],[style*="color:#555" i],[style*="color: #555" i],[style*="color:#666" i],[style*="color: #666" i],[style*="color:#4b5563" i],[style*="color: #4b5563" i],[style*="color:#595959" i],[style*="color: #595959" i],[style*="color:#404040" i],[style*="color: #404040" i],[style*="color:rgb(31," i],[style*="color: rgb(31," i],[style*="color:rgb(34," i],[style*="color: rgb(34," i],[style*="color:rgb(51," i],[style*="color: rgb(51," i],[style*="color:rgb(64," i],[style*="color: rgb(64," i],[style*="color:rgb(68," i],[style*="color: rgb(68," i],[style*="color:rgb(85," i],[style*="color: rgb(85," i],[style*="color:rgb(89," i],[style*="color: rgb(89," i],[style*="color:rgb(102," i],[style*="color: rgb(102," i]{color:${text} !important;}
+    [style*="color:#0000ff" i],[style*="color: #0000ff" i],[style*="color:blue" i],[style*="color: blue" i],[style*="color:#0563c1" i],[style*="color: #0563c1" i],[style*="color:#1155cc" i],[style*="color: #1155cc" i]{color:#7cb3ff !important;}
   </style>`;
     frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="dark">${baseTag}${cspMeta}${darkStyle}</head><body>${sanitized}</body></html>`;
     return frame;
@@ -489,8 +490,7 @@ export function FormatFriendlySidebarChannelName(
   ) {
     return 'Email, Slack & Teams';
   }
-  const withoutOpenAppTag = raw.replace(/\s*\(\s*OpenApp\s*\)\s*$/i, '').trim();
-  return withoutOpenAppTag || raw || 'Channel';
+  return NormalizeVendorChannelDisplayName(raw, channel.DriverClass);
 }
 
 const MULTI_SOURCE_BADGE_KINDS: ReadonlySet<InboxSourceChannelKind> = new Set([
@@ -517,7 +517,11 @@ export function FormatFriendlyThreadSourceLabel(
     }
     return 'Email';
   }
-  const cleaned = thread.ChannelDisplayName.trim().replace(/\s*\(\s*OpenApp\s*\)\s*$/i, '').trim();
+  const cleaned = NormalizeVendorChannelDisplayName(
+    thread.ChannelDisplayName,
+    thread.ChannelDriverClass,
+    thread.SourceChannelKind,
+  );
   return cleaned || thread.SourceChannelKind || 'Inbox';
 }
 
@@ -570,4 +574,210 @@ export function FormatFriendlyPromotionSinkLabel(
     return 'Shared Snapshot';
   }
   return sink.DisplayName.trim() || 'Shared Snapshot';
+}
+
+/** Clean vendor channel display names (Outlook, Teams, Slack, Calendar, MJ Collaboration, etc.). */
+export function NormalizeVendorChannelDisplayName(
+  displayName: string | null | undefined,
+  driverClass?: string | null,
+  sourceChannelKind?: InboxSourceChannelKind | null,
+): string {
+  const withoutOpenAppTag = (displayName ?? '').trim().replace(/\s*\(\s*OpenApp\s*\)\s*$/i, '').trim();
+  const lower = withoutOpenAppTag.toLowerCase();
+  if (driverClass === 'OutlookGraph' || lower === 'microsoft outlook' || lower === 'outlook mail') {
+    return 'Outlook';
+  }
+  if (
+    driverClass === 'TeamsDelegatedChat' ||
+    lower === 'microsoft teams' ||
+    lower === 'microsoft teams chat' ||
+    lower === 'teams chat'
+  ) {
+    return 'Teams';
+  }
+  if (driverClass === 'MJCollaboration' || lower === 'mj collaboration') {
+    return 'MJ Collaboration';
+  }
+  if (lower === 'slack' || sourceChannelKind === 'Slack') {
+    return withoutOpenAppTag && lower !== 'local multi-source fixture' ? withoutOpenAppTag : 'Slack';
+  }
+  if (lower === 'calendar' || sourceChannelKind === 'Calendar') {
+    return 'Calendar';
+  }
+  return withoutOpenAppTag || sourceChannelKind || 'Channel';
+}
+
+/** Recognized vendor icon keys for crisp inline SVG channel badges. */
+export type InboxVendorIconKind =
+  | 'outlook'
+  | 'teams'
+  | 'slack'
+  | 'calendar'
+  | 'collab'
+  | 'shared'
+  | 'community'
+  | 'default';
+
+/** Resolve the crisp SVG vendor icon key for a channel or thread. */
+export function ResolveVendorIconKind(input: {
+  ChannelDriverClass?: string | null;
+  DriverClass?: string | null;
+  ChannelDisplayName?: string | null;
+  DisplayName?: string | null;
+  SourceChannelKind?: InboxSourceChannelKind | null;
+}): InboxVendorIconKind {
+  const dc = (input.ChannelDriverClass ?? input.DriverClass ?? '').trim();
+  const label = (input.ChannelDisplayName ?? input.DisplayName ?? '').trim().toLowerCase();
+  const kind = input.SourceChannelKind;
+  if (kind === 'Teams' || dc === 'TeamsDelegatedChat' || label.includes('teams')) return 'teams';
+  if (kind === 'Slack' || label.includes('slack')) return 'slack';
+  if (kind === 'Calendar' || label.includes('calendar')) return 'calendar';
+  if (kind === 'Collaboration' || dc === 'MJCollaboration' || label.includes('collaboration')) return 'collab';
+  if (dc === 'SharedMailbox' || kind === 'Shared Mailbox' || label.includes('shared mailbox')) return 'shared';
+  if (dc === 'BizAppsCommunityForum' || kind === 'Community' || label.includes('community') || label.includes('forum')) return 'community';
+  if (dc === 'OutlookGraph' || kind === 'Email' || label.includes('outlook') || label.includes('email') || label.includes('mail')) return 'outlook';
+  return 'default';
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svgNode<K extends keyof SVGElementTagNameMap>(
+  doc: Document,
+  tag: K,
+  attrs: Record<string, string>,
+): SVGElementTagNameMap[K] {
+  const el = doc.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    el.setAttribute(k, v);
+  }
+  return el;
+}
+
+/**
+ * Create a crisp 14–16px inline SVG vendor icon using DOM SVG APIs (zero innerHTML) and
+ * semantic CSS token classes so icons adapt cleanly across light & dark themes.
+ */
+export function CreateVendorChannelIcon(
+  doc: Document,
+  kind: InboxVendorIconKind,
+  sizePx = 15,
+): SVGSVGElement {
+  const svg = svgNode(doc, 'svg', {
+    width: String(sizePx),
+    height: String(sizePx),
+    viewBox: '0 0 16 16',
+    fill: 'none',
+    'aria-hidden': 'true',
+    focusable: 'false',
+  });
+  svg.setAttribute('class', 'mj-inbox-vendor-icon mj-inbox-vendor-icon--' + kind);
+  svg.dataset['vendor'] = kind;
+
+  switch (kind) {
+    case 'outlook': {
+      svg.append(
+        svgNode(doc, 'rect', { x: '4.5', y: '3', width: '10', height: '10', rx: '2', stroke: 'currentColor', 'stroke-width': '1.35', opacity: '0.78' }),
+        svgNode(doc, 'path', { d: 'M5 4.8L9.5 8.2L14 4.8', stroke: 'currentColor', 'stroke-width': '1.3', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', opacity: '0.78' }),
+        svgNode(doc, 'rect', { x: '1.2', y: '4.2', width: '7.6', height: '7.6', rx: '1.8', fill: 'currentColor' }),
+        svgNode(doc, 'circle', { cx: '5', cy: '8', r: '2.05', stroke: 'var(--mj-inbox-bg-surface)', 'stroke-width': '1.35' }),
+      );
+      break;
+    }
+    case 'teams': {
+      svg.append(
+        svgNode(doc, 'circle', { cx: '11.8', cy: '5.2', r: '1.6', fill: 'currentColor', opacity: '0.75' }),
+        svgNode(doc, 'path', { d: 'M9.5 12.6V9.3C9.5 8.4 10.2 7.7 11.1 7.7H12.9C13.8 7.7 14.5 8.4 14.5 9.3V11.3C14.5 12.1 13.8 12.6 13 12.6H9.5Z', fill: 'currentColor', opacity: '0.68' }),
+        svgNode(doc, 'rect', { x: '1.2', y: '3.6', width: '8.6', height: '8.8', rx: '2', fill: 'currentColor' }),
+        svgNode(doc, 'path', { d: 'M3.6 6.2H7.4M5.5 6.2V10.2', stroke: 'var(--mj-inbox-bg-surface)', 'stroke-width': '1.5', 'stroke-linecap': 'round' }),
+      );
+      break;
+    }
+    case 'slack': {
+      svg.append(
+        svgNode(doc, 'path', { d: 'M6 2.5L4.8 13.5M11.2 2.5L10 13.5M2.6 6H13.4M2.2 10H13', stroke: 'currentColor', 'stroke-width': '1.6', 'stroke-linecap': 'round' }),
+      );
+      break;
+    }
+    case 'calendar': {
+      svg.append(
+        svgNode(doc, 'rect', { x: '2', y: '3.2', width: '12', height: '10.8', rx: '2', stroke: 'currentColor', 'stroke-width': '1.4' }),
+        svgNode(doc, 'path', { d: 'M5.2 1.8V4.2M10.8 1.8V4.2M2.3 6.6H13.7', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linecap': 'round' }),
+        svgNode(doc, 'rect', { x: '5', y: '8.6', width: '2.2', height: '2.2', rx: '0.5', fill: 'currentColor' }),
+        svgNode(doc, 'rect', { x: '8.8', y: '8.6', width: '2.2', height: '2.2', rx: '0.5', fill: 'currentColor', opacity: '0.65' }),
+      );
+      break;
+    }
+    case 'collab': {
+      svg.append(
+        svgNode(doc, 'rect', { x: '1.8', y: '2.2', width: '12.4', height: '11.6', rx: '3', fill: 'currentColor' }),
+        svgNode(doc, 'path', { d: 'M4.4 10.6V5.6L7.1 8.6L9.8 5.6V10.6M11.6 5.6V9.2C11.6 10.1 11 10.7 10.2 10.7', stroke: 'var(--mj-inbox-bg-surface)', 'stroke-width': '1.35', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+      );
+      break;
+    }
+    case 'shared': {
+      svg.append(
+        svgNode(doc, 'rect', { x: '2', y: '3', width: '12', height: '10', rx: '2', stroke: 'currentColor', 'stroke-width': '1.4' }),
+        svgNode(doc, 'path', { d: 'M2.3 8.8H5.6L6.7 10.4H9.3L10.4 8.8H13.7', stroke: 'currentColor', 'stroke-width': '1.35', 'stroke-linejoin': 'round' }),
+      );
+      break;
+    }
+    case 'community': {
+      svg.append(
+        svgNode(doc, 'path', { d: 'M2.5 3.5H13.5V10.5H7.2L4.2 13V10.5H2.5V3.5Z', stroke: 'currentColor', 'stroke-width': '1.4', 'stroke-linejoin': 'round' }),
+      );
+      break;
+    }
+    default: {
+      svg.append(
+        svgNode(doc, 'rect', { x: '2', y: '3.2', width: '12', height: '9.6', rx: '2', stroke: 'currentColor', 'stroke-width': '1.4' }),
+        svgNode(doc, 'path', { d: 'M2.6 4.4L8 8.4L13.4 4.4', stroke: 'currentColor', 'stroke-width': '1.35', 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }),
+      );
+      break;
+    }
+  }
+  return svg;
+}
+
+/**
+ * Lazily hydrate an avatar element with a resolved external profile photo <img>,
+ * keeping the deterministic colored initials as seamless fallback on miss or load error.
+ */
+export function AttachLazyAvatarPhoto(
+  avatarEl: HTMLElement,
+  accountID: string | null | undefined,
+  userIdentifier: string | null | undefined,
+  resolver?: (accountID: string, userIdentifier: string) => Promise<string | null>,
+  altText = '',
+): void {
+  if (!resolver) return;
+  const acct = (accountID ?? '').trim();
+  const ident = (userIdentifier ?? '').trim();
+  if (!acct || !ident) return;
+
+  const fallbackText = avatarEl.textContent ?? '';
+  void resolver(acct, ident)
+    .then((dataUrl) => {
+      if (!dataUrl || !avatarEl.isConnected) return;
+      const trimmed = dataUrl.trim();
+      if (!/^data:image\/(jpeg|jpg|png|gif|webp|avif);base64,/i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
+        return;
+      }
+      const doc = avatarEl.ownerDocument;
+      const img = doc.createElement('img');
+      img.className = 'mj-inbox-avatar-img';
+      img.src = trimmed;
+      img.alt = altText;
+      img.decoding = 'async';
+      img.referrerPolicy = 'no-referrer';
+      img.addEventListener('error', () => {
+        if (!avatarEl.isConnected) return;
+        avatarEl.dataset['hasPhoto'] = 'false';
+        avatarEl.textContent = fallbackText;
+      }, { once: true });
+      avatarEl.dataset['hasPhoto'] = 'true';
+      avatarEl.replaceChildren(img);
+    })
+    .catch(() => {
+      // Keep deterministic initials fallback silently.
+    });
 }

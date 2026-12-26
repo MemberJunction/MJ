@@ -2,7 +2,7 @@
   {
     "fields": {
       "Name": "OutlookGraph",
-      "DisplayName": "Microsoft Outlook",
+      "DisplayName": "Outlook",
       "Description": "First-party Microsoft Outlook mail and calendar channel via delegated Microsoft Graph OAuth.",
       "DriverClass": "OutlookGraph",
       "Category": "First Party",
@@ -45,7 +45,7 @@
   {
     "fields": {
       "Name": "TeamsDelegatedChat",
-      "DisplayName": "Microsoft Teams Chat",
+      "DisplayName": "Teams",
       "Description": "First-party Microsoft Teams delegated chat channel ($0 interactive Graph API via /me/chats; never app-only export).",
       "DriverClass": "TeamsDelegatedChat",
       "Category": "First Party",
@@ -70,7 +70,8 @@
         "MaxCacheDays": 90,
         "DeletionSemantics": "NativeSoftDelete",
         "ExternalAudienceAware": true,
-        "SupportsProviderSearch": true
+        "SupportsProviderSearch": true,
+        "SupportsReactions": true
       },
       "Icon": "fa-solid fa-comments",
       "BrandToken": "--mj-inbox-channel-teams",
@@ -114,7 +115,8 @@
         "MaxCacheDays": 0,
         "DeletionSemantics": "NativeSoftDelete",
         "ExternalAudienceAware": true,
-        "SupportsProviderSearch": true
+        "SupportsProviderSearch": true,
+        "SupportsReactions": true
       },
       "Icon": "fa-solid fa-users",
       "BrandToken": "--mj-brand-primary",
@@ -200,7 +202,8 @@
         "MaxCacheDays": 0,
         "DeletionSemantics": "NativeSoftDelete",
         "ExternalAudienceAware": true,
-        "SupportsProviderSearch": true
+        "SupportsProviderSearch": true,
+        "SupportsReactions": true
       },
       "Icon": "fa-solid fa-database",
       "BrandToken": "--mj-text-secondary",

@@ -63,6 +63,7 @@ import {
   type InboxAccountFoldersResult,
   type InboxAccountHealth,
   type InboxAccountModel,
+  type InboxCategoryOptionModel,
   type InboxAttachSubmission,
   type InboxAttachmentContentResult,
   type InboxAttachmentModel,
@@ -86,6 +87,7 @@ import {
   type InboxRecordPreviewSaveResult,
   type InboxLinkFeedbackKind,
   type InboxMessageModel,
+  type InboxMessageReactionModel,
   type InboxOutboxState,
   type InboxParticipantModel,
   type InboxPromotionSinkModel,
@@ -106,6 +108,7 @@ import {
   type InboxThreadActionKind,
   type InboxThreadModel,
   type InboxThreadStatus,
+  type InboxToggleReactionResult,
   type InboxTriageThreadResult,
   type InboxUISlotName,
   type InboxUpdateAccountSyncPolicyRequest,
@@ -202,6 +205,7 @@ export type InboxThreadRow = Omit<
   TriagePriority?: 'Urgent' | 'High' | 'Normal' | 'Low' | null;
   TriageSummary?: string | null;
   TriageCategory?: string | null;
+  TriagePromptRunID?: string | null;
 };
 
 /** Server-computed summary entry returned in `InboxListThreadsOutput.ThreadSummariesJSON`. */
@@ -242,6 +246,7 @@ export type InboxMessageRow = Omit<
     | 'BodyPlainText'
     | 'BodyHTML'
     | 'AttachmentsJSON'
+    | 'MetadataJSON'
     | 'SentAt'
     | 'ReceivedAt'
     | 'IsDraft'
@@ -857,10 +862,35 @@ class InboxTriageThreadClientOperation extends BaseRemotableOperation<
     Summary?: string | null;
     NeedsReply?: boolean;
     SuggestedTagsJSON?: string;
+    PromptRunID?: string;
     ErrorMessage?: string;
   }
 > {
   public readonly OperationKey = 'Inbox.TriageThread';
+}
+
+class InboxToggleMessageReactionClientOperation extends BaseRemotableOperation<
+  { MessageID: string; ReactionType: string; Action: 'add' | 'remove' },
+  {
+    Success: boolean;
+    MessageID: string;
+    ReactionsJSON?: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.ToggleMessageReaction';
+}
+
+class InboxGetParticipantAvatarClientOperation extends BaseRemotableOperation<
+  { AccountID: string; UserIdentifier: string },
+  {
+    Success: boolean;
+    DataUrl: string | null;
+    Cached?: boolean;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.GetParticipantAvatar';
 }
 
 /**
@@ -868,6 +898,9 @@ class InboxTriageThreadClientOperation extends BaseRemotableOperation<
  * Never touches global `Metadata.Provider` or Angular Router.
  */
 export class InboxRemoteDataAdapter {
+  private readonly avatarCache = new Map<string, string | null>();
+  private readonly avatarInFlight = new Map<string, Promise<string | null>>();
+
   constructor(private readonly provider: IMetadataProvider) {}
 
   /**
@@ -1229,6 +1262,104 @@ export class InboxRemoteDataAdapter {
   }
 
   /** Run user-initiated 1-click AI Triage on a single thread via `Inbox.TriageThread`. */
+  /** Toggle an emoji reaction on a message via `Inbox.ToggleMessageReaction`. */
+  public async ToggleMessageReaction(
+    messageID: string,
+    reactionType: string,
+    action: 'add' | 'remove',
+  ): Promise<InboxToggleReactionResult> {
+    try {
+      const res = await new InboxToggleMessageReactionClientOperation().Execute(
+        { MessageID: messageID, ReactionType: reactionType, Action: action },
+        { provider: this.provider },
+      );
+      if (!res.Success || !res.Output) {
+        return {
+          Success: false,
+          MessageID: messageID,
+          ErrorMessage: res.ErrorMessage ?? 'Failed to update reaction.',
+        };
+      }
+      return {
+        Success: Boolean(res.Output.Success),
+        MessageID: res.Output.MessageID || messageID,
+        Reactions: safeParseArray<InboxMessageReactionModel>(res.Output.ReactionsJSON),
+        ErrorMessage: res.Output.ErrorMessage ?? null,
+      };
+    } catch (err) {
+      return {
+        Success: false,
+        MessageID: messageID,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /**
+   * Lazily resolve a cached external user profile avatar via `Inbox.GetParticipantAvatar`.
+   * Deduplicates concurrent in-flight requests and caches hits & misses per `(accountID, userIdentifier)`.
+   */
+  public async GetParticipantAvatar(
+    accountID: string,
+    userIdentifier: string,
+  ): Promise<string | null> {
+    const acct = accountID.trim();
+    const ident = userIdentifier.trim();
+    if (!acct || !ident) return null;
+    const key = `${acct.toLowerCase()}::${ident.toLowerCase()}`;
+    if (this.avatarCache.has(key)) {
+      return this.avatarCache.get(key) ?? null;
+    }
+    const existing = this.avatarInFlight.get(key);
+    if (existing) {
+      return existing;
+    }
+    const promise = new InboxGetParticipantAvatarClientOperation()
+      .Execute({ AccountID: acct, UserIdentifier: ident }, { provider: this.provider })
+      .then((res) => {
+        const ok = Boolean(res.Success && res.Output?.Success);
+        const dataUrl =
+          ok && typeof res.Output?.DataUrl === 'string' && res.Output.DataUrl.trim()
+            ? res.Output.DataUrl.trim()
+            : null;
+        if (ok) {
+          this.avatarCache.set(key, dataUrl);
+        }
+        return dataUrl;
+      })
+      .catch(() => null)
+      .finally(() => {
+        this.avatarInFlight.delete(key);
+      });
+    this.avatarInFlight.set(key, promise);
+    return promise;
+  }
+
+  /** Load active Inbox triage categories for Settings -> AI & Categories (non-fatal). */
+  public async LoadActiveCategories(): Promise<InboxCategoryOptionModel[]> {
+    try {
+      const rv = RunView.FromMetadataProvider(this.provider);
+      const res = await rv.RunView<{ ID: string; Name: string; Description?: string | null }>(
+        {
+          EntityName: 'MJ: Inbox Categories',
+          Fields: ['ID', 'Name', 'Description'],
+          ExtraFilter: 'IsActive = 1',
+          OrderBy: 'Name ASC',
+          ResultType: 'simple',
+        },
+        this.provider.CurrentUser,
+      );
+      if (!res.Success) return [];
+      return res.Results.filter((c) => Boolean(c.ID && c.Name)).map((c) => ({
+        ID: c.ID,
+        Name: c.Name,
+        Description: c.Description ?? null,
+      }));
+    } catch {
+      return [];
+    }
+  }
+
   public async TriageThread(threadID: string): Promise<InboxTriageThreadResult> {
     const res = await new InboxTriageThreadClientOperation().Execute(
       { ThreadID: threadID },
@@ -2275,6 +2406,32 @@ export class InboxRemoteDataAdapter {
 
     const threadIsExternal = Boolean(rawThread?.IsExternalAudience ?? thread.IsExternalAudience);
     const messages = rawMessages.map((m) => this.mapMessageRow(m, threadIsExternal));
+    const persistedChatParticipants: InboxParticipantModel[] = [];
+    for (const rawMsg of rawMessages) {
+      const meta = safeParseRecord<{
+        chatParticipants?: Array<{
+          Name?: string;
+          Address?: string;
+          ExternalUserID?: string | null;
+          IsExternal?: boolean;
+          IsSelf?: boolean;
+          Role?: 'To' | 'CC' | 'BCC';
+        }>;
+      }>(rawMsg.MetadataJSON, {});
+      if (Array.isArray(meta.chatParticipants) && meta.chatParticipants.length > 0) {
+        for (const cp of meta.chatParticipants) {
+          persistedChatParticipants.push({
+            Name: (cp.Name ?? cp.Address ?? '').trim(),
+            Address: (cp.Address ?? '').trim(),
+            ExternalUserID: cp.ExternalUserID ?? null,
+            IsExternal: Boolean(cp.IsExternal),
+            IsSelf: Boolean(cp.IsSelf),
+            Role: cp.Role ?? 'To',
+          });
+        }
+        break;
+      }
+    }
     const entityLinks = rawLinks.map((l) => this.mapEntityLinkRow(l, reanchoredByLinkId.Get(l.ID)));
     const account = accounts.find((a) => UUIDsEqual(a.ID, thread.AccountID));
     const selfAddress = (account?.AddressOrHandle ?? this.provider.CurrentUser?.Email ?? '')
@@ -2316,11 +2473,12 @@ export class InboxRemoteDataAdapter {
       TriagePriority: rawThread?.TriagePriority ?? thread.TriagePriority ?? null,
       TriageCategoryName: rawThread?.TriageCategory ?? thread.TriageCategoryName ?? null,
       TriageSummary: rawThread?.TriageSummary ?? thread.TriageSummary ?? null,
+      TriagePromptRunID: rawThread?.TriagePromptRunID ?? thread.TriagePromptRunID ?? null,
       PromotionState: rawThread?.PromotionState ?? thread.PromotionState,
       MessageCount: rawThread?.MessageCount ?? (messages.length || thread.MessageCount),
       SenderName: derived.SenderName,
       SenderAddress: derived.SenderAddress,
-      Participants: derived.Participants,
+      Participants: persistedChatParticipants.length > 0 ? persistedChatParticipants : derived.Participants,
       HasSentMessage: derived.HasSentMessage,
       MessagesPerHour: derived.MessagesPerHour,
       MentionsCurrentUser: derived.MentionsCurrentUser,
@@ -2814,6 +2972,14 @@ export class InboxRemoteDataAdapter {
       TriagePriority: row.TriagePriority ?? null,
       TriageCategoryName: row.TriageCategory ?? null,
       TriageSummary: row.TriageSummary ?? null,
+      TriagePromptRunID: row.TriagePromptRunID ?? null,
+      SupportsReactions:
+        Boolean(ch?.Capabilities.SupportsReactions) ||
+        sourceChannelKind === 'Teams' ||
+        sourceChannelKind === 'Slack' ||
+        sourceChannelKind === 'Collaboration' ||
+        channelDriverClass === 'TeamsDelegatedChat' ||
+        channelDriverClass === 'MJCollaboration',
       PromotionState: row.PromotionState ?? 'None',
       EntityLinks: [],
       Messages: [],
@@ -2839,6 +3005,13 @@ export class InboxRemoteDataAdapter {
     const recipients = safeParseArray<InboxParticipantModel>(row.RecipientsJSON);
     const hasExternalRecipient = recipients.some((r) => Boolean(r.IsExternal));
 
+    const parsedMeta = safeParseRecord<{
+      reactions?: InboxMessageReactionModel[];
+      teamsSenderUserId?: string;
+    }>(row.MetadataJSON, {});
+    const reactions = Array.isArray(parsedMeta.reactions)
+      ? parsedMeta.reactions.filter((r) => Boolean(r && r.Emoji && typeof r.Count === 'number' && r.Count > 0))
+      : [];
     const mappedOutboxState = MapOutboxState(row.OutboxState);
     const hasServerStoredDraftAttachments =
       Boolean(row.IsDraft) || mappedOutboxState === 'Cancelled' || mappedOutboxState === 'Failed';
@@ -2856,6 +3029,7 @@ export class InboxRemoteDataAdapter {
       SourceChannelKind: row.SourceChannelKind ?? null,
       SenderName: row.SenderName || row.SenderAddress || 'Unknown',
       SenderAddress: row.SenderAddress ?? '',
+      ...(parsedMeta.teamsSenderUserId ? { SenderExternalUserID: parsedMeta.teamsSenderUserId } : {}),
       Recipients: recipients,
       Subject: row.Subject ?? '',
       BodyPlainText: row.BodyPlainText ?? '',
@@ -2882,6 +3056,7 @@ export class InboxRemoteDataAdapter {
           ...(hasServerStoredDraftAttachments ? { StoredOnDraftMessageID: row.ID } : {}),
           ScanStatus: a.ScanStatus,
         })),
+      ...(reactions.length > 0 ? { Reactions: reactions } : {}),
     };
   }
 
@@ -3036,5 +3211,8 @@ function resolveFriendlyThreadChannelDisplayName(
     }
     return 'Email';
   }
+  const lower = rawDisplayName.trim().toLowerCase();
+  if (driverClass === 'OutlookGraph' || lower === 'microsoft outlook') return 'Outlook';
+  if (driverClass === 'TeamsDelegatedChat' || lower === 'microsoft teams' || lower === 'microsoft teams chat') return 'Teams';
   return rawDisplayName;
 }

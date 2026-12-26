@@ -40,6 +40,9 @@ export interface InboxWorkspaceNotificationEvent {
 
 /** `MJ: User Settings` key storing persisted Inbox pane widths and collapse states via `UserInfoEngine`. */
 const INBOX_LAYOUT_SETTING_KEY = 'Inbox/LayoutState';
+
+/** `MJ: User Settings` key storing personal-account plain-English AI Triage Steering. */
+const INBOX_TRIAGE_STEERING_SETTING_KEY = 'Inbox/TriageSteering';
 import type { InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-core/dom';
 import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
 import {
@@ -189,6 +192,7 @@ export class MJInboxConnectedWorkspaceComponent
   public async ngOnInit(): Promise<void> {
     this.WorkspaceCallbacks = this.buildCallbacks();
     void this.loadLayoutPrefsFromUserSettings();
+    void this.loadCategoriesForSettings();
     await this.Refresh();
   }
 
@@ -201,6 +205,20 @@ export class MJInboxConnectedWorkspaceComponent
     } catch {
       // Never fall back to a different provider's user settings on failure.
       return null;
+    }
+  }
+
+  private async loadCategoriesForSettings(): Promise<void> {
+    const provider = this.resolveProvider();
+    if (!provider) return;
+    try {
+      const adapter = new InboxRemoteDataAdapter(provider);
+      const categories = await adapter.LoadActiveCategories();
+      if (this.isDestroyed || categories.length === 0) return;
+      this.WorkspaceData = { ...this.WorkspaceData, Categories: categories };
+      this.cdr.markForCheck();
+    } catch {
+      // Non-fatal; default categories remain active server-side.
     }
   }
 
@@ -219,10 +237,33 @@ export class MJInboxConnectedWorkspaceComponent
       if (raw?.trim()) {
         const parsed: Partial<InboxWorkspaceLayoutPrefs> | null = JSON.parse(raw);
         this.LayoutPrefs = NormalizeInboxLayoutPrefs(parsed);
-        this.cdr.markForCheck();
       }
+      const rawSteering = engine.GetSetting(INBOX_TRIAGE_STEERING_SETTING_KEY, provider?.CurrentUser);
+      if (typeof rawSteering === 'string' && rawSteering.trim()) {
+        this.WorkspaceData = { ...this.WorkspaceData, TriageSteering: rawSteering.trim() };
+      }
+      this.cdr.markForCheck();
     } catch {
       // Fall back silently to default layout bounds if user settings are unavailable.
+    }
+  }
+
+  private async saveTriageSteeringToUserSettings(steering: string): Promise<boolean> {
+    const cleaned = steering.trim().slice(0, 1500);
+    this.WorkspaceData = { ...this.WorkspaceData, TriageSteering: cleaned };
+    this.cdr.markForCheck();
+    const engine = this.resolveUserInfoEngine();
+    const provider = this.resolveProvider();
+    if (!engine) return true;
+    try {
+      await engine.SetSetting(
+        INBOX_TRIAGE_STEERING_SETTING_KEY,
+        cleaned,
+        provider?.CurrentUser,
+      );
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -1193,6 +1234,41 @@ export class MJInboxConnectedWorkspaceComponent
         }
         return res;
       },
+      OnToggleMessageReaction: async (request) => {
+        const res = await getAdapter().ToggleMessageReaction(
+          request.MessageID,
+          request.ReactionType,
+          request.Action,
+        );
+        if (res.Success && Array.isArray(res.Reactions)) {
+          const targetMsgIds = new UUIDSet([request.MessageID]);
+          this.WorkspaceData = {
+            ...this.WorkspaceData,
+            Threads: this.WorkspaceData.Threads.map((t) =>
+              t.Messages.some((m) => targetMsgIds.Has(m.ID))
+                ? {
+                    ...t,
+                    Messages: t.Messages.map((m) =>
+                      targetMsgIds.Has(m.ID)
+                        ? { ...m, Reactions: res.Reactions }
+                        : m,
+                    ),
+                  }
+                : t,
+            ),
+          };
+          this.cdr.markForCheck();
+        } else if (!res.Success) {
+          this.Notification.emit({
+            Message: res.ErrorMessage || 'Unable to update reaction.',
+            Style: 'error',
+          });
+        }
+        return res;
+      },
+      OnResolveParticipantAvatar: (accountID, userIdentifier) =>
+        getAdapter().GetParticipantAvatar(accountID, userIdentifier),
+      OnSaveTriageSteering: (steering) => this.saveTriageSteeringToUserSettings(steering),
       OnLayoutChange: (prefs) => this.saveLayoutPrefsToUserSettings(prefs),
       OnRemoteSearch: (query) => getAdapter().SearchThreads(query),
       OnLoadMoreThreads: () => this.loadThreadsForActiveView(true),

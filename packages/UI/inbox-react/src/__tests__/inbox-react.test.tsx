@@ -213,7 +213,9 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
         OnLayoutChange={change} />,
     );
     const { getByTestId } = within(container);
+    fireEvent.click(getByTestId('inbox-open-governance-btn'));
     fireEvent.click(getByTestId('inbox-view-mode-timeline'));
+    fireEvent.click(getByTestId('inbox-utility-close'));
     expect(container.querySelector('.mj-inbox-timeline')).toBeTruthy();
     fireEvent.click(getByTestId('inbox-collapse-inspector'));
     expect(change).toHaveBeenCalledTimes(2);

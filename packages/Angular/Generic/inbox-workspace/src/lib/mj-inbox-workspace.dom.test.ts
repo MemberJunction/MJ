@@ -2871,6 +2871,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       const el = fixture.nativeElement as HTMLElement;
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
       fixture.detectChanges();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-governance"]')?.click();
+      fixture.detectChanges();
 
       const triageSelect = el.querySelector<HTMLSelectElement>('[data-testid="inbox-gov-select-DefaultTriagePromptID"]')!;
       const draftSelect = el.querySelector<HTMLSelectElement>('[data-testid="inbox-gov-select-DefaultDraftPromptID"]')!;
@@ -3002,6 +3004,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       const el = fixture.nativeElement as HTMLElement;
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
       fixture.detectChanges();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-governance"]')?.click();
+      fixture.detectChanges();
 
       const undoInput = el.querySelector<HTMLInputElement>('[data-testid="inbox-gov-input-UndoWindowSeconds"]')!;
       undoInput.value = '15';
@@ -3027,6 +3031,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
 
       // Cycle 8 F-1: Clicking Save with NO changes in the Governance modal MUST NOT call Inbox.SaveGovernancePolicy
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      fixture.detectChanges();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-tab-governance"]')?.click();
       fixture.detectChanges();
       el.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-save-btn"]')!.click();
       await flushMicrotasks();
@@ -5698,7 +5704,7 @@ describe('Connected Inbox layout preferences', () => {
     });
     const next: InboxWorkspaceLayoutPrefs = {
       NavMode: 'slim', NavCollapsed: false, NavWidth: 226, ListCollapsed: true, ListWidth: 333,
-      InspectorWidth: 351, InspectorCollapsed: true, Density: 'compact', ThreadViewMode: 'timeline',
+      InspectorWidth: 351, InspectorCollapsed: true, Density: 'compact', ThreadViewMode: 'timeline', HtmlEmailCanvasMode: 'match-theme',
     };
     try {
       const first = mount();

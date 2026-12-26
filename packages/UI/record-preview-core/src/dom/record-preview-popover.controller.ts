@@ -1,5 +1,5 @@
 import {
-    BuildInitialEditDrafts, ComputePopoverPosition, FormatCompactRecordID, type RecordPreviewDrafts,
+    BuildInitialEditDrafts, ComputePopoverPosition, FormatCompactRecordID, IsSafePreviewImageUrl, type RecordPreviewDrafts,
     type RecordPreviewAnchorRect, type RecordPreviewData, type RecordPreviewFieldItemCore,
     type RecordPreviewNavigateEvent
 } from '../index.js';
@@ -120,7 +120,7 @@ export class MJRecordPreviewPopoverController {
         // Compare only rendered data. Wrappers may pass fresh objects on each keystroke,
         // and raw values or framework-specific payloads may contain cyclic references.
         const layoutKey = JSON.stringify([
-            key, inline, summary.Title, summary.EntityDisplayName, summary.EntityIcon, summary.StatusValue,
+            key, inline, summary.Title, summary.EntityDisplayName, summary.EntityIcon, summary.ImageURL ?? null, summary.RowIconClass ?? null, summary.StatusValue,
             summary.CanEditRecord, summary.NameFieldName, summary.NameFieldEditable,
             summary.Fields.map(f => [f.FieldName, f.Label, f.Value, f.IsWide, f.IsEditable, f.InputType, f.PossibleValues]),
             options.IsLoading, options.AllowQuickEdit, options.IsEditing, options.IsSavingEdit, options.EditErrorMessage,
@@ -251,9 +251,27 @@ export class MJRecordPreviewPopoverController {
     private header(summary: RecordPreviewData): HTMLElement {
         const header = this.element('div', 'header');
         const row = this.element('div', 'entity-row');
-        const icon = this.element('span', 'icon-wrap');
-        icon.append(this.icon(summary.EntityIcon));
-        row.append(icon, this.element('span', 'entity-badge', summary.EntityDisplayName));
+        const fallbackIconClass = summary.RowIconClass?.trim() || summary.EntityIcon;
+        const safeImageUrl = IsSafePreviewImageUrl(summary.ImageURL);
+        if (safeImageUrl) {
+            const avatarWrap = this.element('span', 'avatar-wrap');
+            const img = this.element('img', 'avatar-img');
+            img.src = safeImageUrl;
+            img.alt = summary.Title || summary.EntityDisplayName;
+            img.decoding = 'async';
+            img.referrerPolicy = 'no-referrer';
+            img.addEventListener('error', () => {
+                avatarWrap.className = prefix + 'icon-wrap';
+                avatarWrap.replaceChildren(this.icon(fallbackIconClass));
+            }, { signal: this.content.signal, once: true });
+            avatarWrap.append(img);
+            row.append(avatarWrap);
+        } else {
+            const icon = this.element('span', 'icon-wrap');
+            icon.append(this.icon(fallbackIconClass));
+            row.append(icon);
+        }
+        row.append(this.element('span', 'entity-badge', summary.EntityDisplayName));
         if (summary.StatusValue) row.append(this.element('span', 'status-chip', summary.StatusValue));
         row.append(this.actions(summary));
         header.append(row);

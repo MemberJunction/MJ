@@ -11,6 +11,8 @@ import {
   BuildReplySubmission,
   BuildSendDraftSubmission,
   CreateThreadReplyDraft,
+  IsChatChannelThread,
+  IsUuidIdentifier,
   ParseRecipientInput,
   ValidateComposerDraft,
   type InboxComposerDraftState,
@@ -38,8 +40,10 @@ import {
   CreateBtn,
   CreateEl,
   CreateInboxIconButton,
+  CreateVendorChannelIcon,
   InboxDomListenerBag,
   InboxIdsEqual,
+  ResolveVendorIconKind,
 } from './dom-helpers.js';
 
 /** Options controlling draft restoration into {@link MJInboxComposerController}. */
@@ -494,8 +498,14 @@ export class MJInboxComposerController {
       card.appendChild(this.buildResizeHandle(doc));
     }
 
-    card.appendChild(this.buildRouteBar(doc, draft));
-    card.appendChild(this.buildEditableRecipientBar(doc, draft));
+    const isChatThread = IsChatChannelThread(this.options.Thread);
+    if (isChatThread && this.options.Thread) {
+      card.dataset['channelMode'] = 'chat';
+      card.appendChild(this.buildChatComposerHeader(doc, this.options.Thread));
+    } else {
+      card.appendChild(this.buildRouteBar(doc, draft));
+      card.appendChild(this.buildEditableRecipientBar(doc, draft));
+    }
 
     if (validation.RequiresExternalAck) {
       card.appendChild(this.buildExternalGuardrail(doc, draft, validation.ExternalRecipients.length));
@@ -511,7 +521,9 @@ export class MJInboxComposerController {
     const textarea = doc.createElement('textarea');
     textarea.className = 'mj-inbox-textarea';
     textarea.dataset['testid'] = 'inbox-composer-textarea';
-    textarea.placeholder = `Write your ${draft.Mode === 'forward' ? 'forward note' : 'reply'}...`;
+    textarea.placeholder = isChatThread && this.options.Thread
+      ? `Message ${this.options.Thread.Subject || 'chat'}...`
+      : `Write your ${draft.Mode === 'forward' ? 'forward note' : 'reply'}...`;
     textarea.value = draft.BodyPlainText;
     this.listeners.Add(textarea, 'input', () => {
       if (!this.draft) return;
@@ -1059,6 +1071,57 @@ export class MJInboxComposerController {
       drag.Add(handle, 'lostpointercapture', finish);
     });
     return handle;
+  }
+
+  private buildChatComposerHeader(doc: Document, thread: InboxThreadModel): HTMLElement {
+    const bar = CreateEl(doc, 'div', 'mj-inbox-composer-bar mj-inbox-chat-composer-header');
+    bar.dataset['testid'] = 'inbox-chat-composer-header';
+
+    const left = CreateEl(doc, 'div', 'mj-inbox-chat-composer-target');
+    left.appendChild(CreateVendorChannelIcon(doc, ResolveVendorIconKind(thread), 15));
+
+    const selfKeys = new Set(
+      [this.options.CurrentUserAddress, this.options.AccountAddress]
+        .map((a) => (a ?? '').trim().toLowerCase())
+        .filter(Boolean),
+    );
+    const participants = (thread.Participants ?? []).filter(
+      (p) => Boolean(p.Name?.trim()) || (Boolean(p.Address?.trim()) && !IsUuidIdentifier(p.Address)),
+    );
+    const others = participants.filter((p) => {
+      if (p.IsSelf) return false;
+      const addr = (p.Address ?? '').trim().toLowerCase();
+      return !(addr && selfKeys.has(addr));
+    });
+
+    const isOneOnOne = others.length === 1 && participants.length <= 2;
+    const labelText = isOneOnOne
+      ? `Reply to ${others[0]!.Name || others[0]!.Address}`
+      : participants.length > 1
+        ? `Reply in ${thread.Subject} · ${participants.length} participants`
+        : `Reply in ${thread.Subject}`;
+    left.appendChild(CreateEl(doc, 'span', 'mj-inbox-chat-composer-title', labelText));
+
+    const rightControls = CreateEl(doc, 'div', 'mj-inbox-composer-bar-right');
+    if (this.options.OnToggleExpanded) {
+      const expanded = Boolean(this.options.IsExpanded);
+      const expandBtn = CreateInboxIconButton(
+        doc,
+        expanded
+          ? 'fa-solid fa-down-left-and-up-right-to-center'
+          : 'fa-solid fa-up-right-and-down-left-from-center',
+        expanded ? 'Restore composer height' : 'Expand composer to full pane',
+        'inbox-composer-expand-btn',
+      );
+      expandBtn.setAttribute('aria-pressed', String(expanded));
+      this.listeners.Add(expandBtn, 'click', () => {
+        this.options.OnToggleExpanded?.(!expanded);
+      });
+      rightControls.appendChild(expandBtn);
+    }
+
+    bar.append(left, rightControls);
+    return bar;
   }
 
   private buildRouteBar(doc: Document, draft: InboxComposerDraftState): HTMLElement {

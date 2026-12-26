@@ -25,18 +25,21 @@ import {
   BeforeRuleSaveEventArgs,
   RecordOpenRequestedEventArgs,
 } from '../events/inbox-events.js';
-import type {
-  InboxChannelTypeModel,
-  InboxEffectiveGovernanceState,
-  InboxGovernancePolicyModel,
-  InboxGovernanceSaveResult,
-  InboxPromptOptionModel,
-  InboxRuleActionType,
-  InboxRuleConditionField,
-  InboxRuleModel,
-  InboxRuleSaveResult,
-  InboxSearchResultItem,
-  InboxThreadModel,
+import {
+  NormalizeInboxLayoutPrefs,
+  type InboxCategoryOptionModel,
+  type InboxChannelTypeModel,
+  type InboxEffectiveGovernanceState,
+  type InboxGovernancePolicyModel,
+  type InboxGovernanceSaveResult,
+  type InboxPromptOptionModel,
+  type InboxRuleActionType,
+  type InboxRuleConditionField,
+  type InboxRuleModel,
+  type InboxRuleSaveResult,
+  type InboxSearchResultItem,
+  type InboxThreadModel,
+  type InboxWorkspaceLayoutPrefs,
 } from '../types/inbox-models.js';
 import {
   ClearEl,
@@ -47,7 +50,10 @@ import {
 } from './dom-helpers.js';
 
 /** Active panel displayed inside {@link MJInboxRulesController}. */
-export type InboxUtilityModalMode = 'rules' | 'governance' | 'search' | 'shortcuts';
+export type InboxUtilityModalMode = 'display' | 'ai' | 'rules' | 'governance' | 'search' | 'shortcuts';
+
+/** Maximum character length for personal-account AI Triage Steering. */
+const MAX_TRIAGE_STEERING_CHARS = 1500;
 
 /** Governance fields editable in the Governance Policy modal. */
 type EditableGovernanceField =
@@ -70,6 +76,12 @@ export interface InboxRulesControllerOptions {
   DraftPromptOptions: InboxPromptOptionModel[];
   Threads: InboxThreadModel[];
   ChannelTypes: InboxChannelTypeModel[];
+  LayoutPrefs?: InboxWorkspaceLayoutPrefs;
+  Categories?: InboxCategoryOptionModel[];
+  TriageSteering?: string | null;
+  OnLayoutChange?: (patch: Partial<InboxWorkspaceLayoutPrefs>) => void;
+  OnResetLayout?: () => void;
+  OnSaveTriageSteering?: (steering: string) => Promise<boolean> | boolean;
   OnClose?: () => void;
   OnBeforeRuleSave?: (args: BeforeRuleSaveEventArgs) => void;
   OnAfterRuleSave?: (args: AfterRuleSaveEventArgs) => void;
@@ -108,6 +120,11 @@ export class MJInboxRulesController {
   private readonly govDirtyFields = new Set<EditableGovernanceField>();
   private govError: string | null = null;
 
+  // Personal AI Triage Steering state (persisted via UserInfoEngine Inbox/TriageSteering)
+  private steeringDraft = '';
+  private steeringStatus: string | null = null;
+  private isSavingSteering = false;
+
   // Unified search state
   private searchQuery = '';
   private searchResults: InboxSearchResultItem[] = [];
@@ -124,6 +141,7 @@ export class MJInboxRulesController {
     };
     this.govBaseline = { ...options.Governance.EffectivePolicy };
     this.govDraft = { ...options.Governance.EffectivePolicy };
+    this.steeringDraft = (options.TriageSteering ?? '').trim();
   }
 
   public Mount(container: HTMLElement): void {
@@ -153,11 +171,17 @@ export class MJInboxRulesController {
       this.options.IsOpen &&
       this.options.Mode === 'governance' &&
       (!wasOpen || prevMode !== 'governance');
+    if (next.TriageSteering !== undefined && (!wasOpen || this.options.Mode !== 'ai')) {
+      this.steeringDraft = (next.TriageSteering ?? '').trim();
+    }
     if (enteringGovernance || (next.Governance && (!wasOpen || this.options.Mode !== 'governance'))) {
       this.resetGovernanceDraft(this.options.Governance.EffectivePolicy);
     }
-    // Avoid clobbering user input while rules/governance/search modal is actively open.
+    // Re-render live when Display & Layout prefs change while Display tab is open; otherwise avoid clobbering form inputs.
     if (wasOpen && this.options.IsOpen && next.IsOpen === undefined && next.Mode === undefined) {
+      if (this.options.Mode === 'display' && next.LayoutPrefs) {
+        this.Render();
+      }
       return;
     }
     this.Render();
@@ -168,6 +192,8 @@ export class MJInboxRulesController {
     this.options.IsOpen = true;
     this.ruleError = null;
     this.govError = null;
+    this.steeringStatus = null;
+    this.steeringDraft = (this.options.TriageSteering ?? '').trim();
     this.resetGovernanceDraft(this.options.Governance.EffectivePolicy);
     if (mode === 'search') {
       this.searchQuery = '';
@@ -201,10 +227,26 @@ export class MJInboxRulesController {
       return;
     }
 
-    const modal = CreateEl(doc, 'div', 'mj-inbox-modal');
+    const isSettingsDrawer = this.isSettingsDrawerMode(this.options.Mode);
+    if (isSettingsDrawer) {
+      backdrop.classList.add('mj-inbox-drawer-backdrop');
+      backdrop.dataset['drawer'] = 'true';
+    }
+    this.listeners.Add(backdrop, 'click', (evt) => {
+      if (evt.target === backdrop) this.Close();
+    });
+
+    const modal = CreateEl(
+      doc,
+      'div',
+      isSettingsDrawer ? 'mj-inbox-modal mj-inbox-settings-drawer' : 'mj-inbox-modal',
+    );
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', this.getModalTitle());
+    if (isSettingsDrawer) {
+      modal.dataset['testid'] = 'inbox-settings-drawer';
+    }
 
     modal.append(this.buildHeader(doc), this.buildBody(doc), this.buildFooter(doc));
     backdrop.appendChild(modal);
@@ -219,12 +261,17 @@ export class MJInboxRulesController {
     }
   }
 
+  private isSettingsDrawerMode(mode: InboxUtilityModalMode): boolean {
+    return mode === 'display' || mode === 'ai' || mode === 'rules' || mode === 'governance';
+  }
+
   private getModalTitle(): string {
     switch (this.options.Mode) {
+      case 'display':
+      case 'ai':
       case 'rules':
-        return 'Deterministic Inbox Rules (T0)';
       case 'governance':
-        return 'Governance Settings (3-Tier Monotonic)';
+        return 'Inbox Settings';
       case 'search':
         return 'Unified Search';
       case 'shortcuts':
@@ -235,34 +282,47 @@ export class MJInboxRulesController {
   }
 
   private buildHeader(doc: Document): HTMLElement {
-    const header = CreateEl(doc, 'div', 'mj-inbox-modal-header');
-    const titleWrap = CreateEl(doc, 'div');
-    titleWrap.appendChild(CreateEl(doc, 'h2', 'mj-inbox-modal-title', this.getModalTitle()));
-
-    if (this.options.Mode === 'rules' || this.options.Mode === 'governance') {
-      const modeTabs = CreateEl(doc, 'div', 'mj-inbox-mode-tabs');
-      const rulesTab = CreateBtn(doc, 'mj-inbox-mode-tab', 'Inbox Rules (T0)', 'inbox-tab-rules');
-      rulesTab.setAttribute('aria-selected', String(this.options.Mode === 'rules'));
-      this.listeners.Add(rulesTab, 'click', () => this.Open('rules'));
-
-      const govTab = CreateBtn(doc, 'mj-inbox-mode-tab', 'Governance Policy', 'inbox-tab-governance');
-      govTab.setAttribute('aria-selected', String(this.options.Mode === 'governance'));
-      this.listeners.Add(govTab, 'click', () => this.Open('governance'));
-
-      modeTabs.append(rulesTab, govTab);
-      titleWrap.appendChild(modeTabs);
-    }
+    const header = CreateEl(doc, 'div', 'mj-inbox-modal-header mj-inbox-settings-header');
+    const topRow = CreateEl(doc, 'div', 'mj-inbox-settings-header-top');
+    topRow.appendChild(CreateEl(doc, 'h2', 'mj-inbox-modal-title', this.getModalTitle()));
 
     const closeBtn = CreateBtn(doc, 'mj-inbox-icon-btn', '×', 'inbox-utility-close');
     closeBtn.setAttribute('aria-label', 'Close dialog');
     this.listeners.Add(closeBtn, 'click', () => this.Close());
-    header.append(titleWrap, closeBtn);
+    topRow.appendChild(closeBtn);
+    header.appendChild(topRow);
+
+    if (this.isSettingsDrawerMode(this.options.Mode)) {
+      const modeTabs = CreateEl(doc, 'div', 'mj-inbox-mode-tabs mj-inbox-settings-tabs');
+      modeTabs.setAttribute('role', 'tablist');
+      const tabs: ReadonlyArray<{ Mode: InboxUtilityModalMode; Label: string; TestId: string }> = [
+        { Mode: 'display', Label: 'Display & Layout', TestId: 'inbox-tab-display' },
+        { Mode: 'ai', Label: 'AI & Categories', TestId: 'inbox-tab-ai' },
+        { Mode: 'rules', Label: 'Rules', TestId: 'inbox-tab-rules' },
+        { Mode: 'governance', Label: 'Governance', TestId: 'inbox-tab-governance' },
+      ];
+      for (const tab of tabs) {
+        const btn = CreateBtn(doc, 'mj-inbox-mode-tab', tab.Label, tab.TestId);
+        btn.setAttribute('role', 'tab');
+        btn.setAttribute('aria-selected', String(this.options.Mode === tab.Mode));
+        this.listeners.Add(btn, 'click', () => this.Open(tab.Mode));
+        modeTabs.appendChild(btn);
+      }
+      header.appendChild(modeTabs);
+    }
+
     return header;
   }
 
   private buildBody(doc: Document): HTMLElement {
     const body = CreateEl(doc, 'div', 'mj-inbox-modal-body');
     switch (this.options.Mode) {
+      case 'display':
+        this.renderDisplayBody(doc, body);
+        break;
+      case 'ai':
+        this.renderAiCategoriesBody(doc, body);
+        break;
       case 'rules':
         this.renderRulesBody(doc, body);
         break;
@@ -279,7 +339,207 @@ export class MJInboxRulesController {
     return body;
   }
 
+  private renderDisplayBody(doc: Document, body: HTMLElement): void {
+    const prefs = this.options.LayoutPrefs ?? NormalizeInboxLayoutPrefs(null);
+    body.appendChild(
+      CreateEl(
+        doc,
+        'p',
+        'mj-inbox-modal-sub',
+        'Customize how your inbox looks and reads. Changes save automatically to your MemberJunction profile.',
+      ),
+    );
+
+    const list = CreateEl(doc, 'div', 'mj-inbox-card-list');
+
+    list.appendChild(
+      this.buildSegmentedPrefRow(doc, 'Thread Reading Style', 'Choose between clean card view or connected conversation timeline.', [
+        { Label: 'Classic', Active: prefs.ThreadViewMode === 'classic', TestId: 'inbox-view-mode-classic', OnClick: () => this.options.OnLayoutChange?.({ ThreadViewMode: 'classic' }) },
+        { Label: 'Timeline', Active: prefs.ThreadViewMode === 'timeline', TestId: 'inbox-view-mode-timeline', OnClick: () => this.options.OnLayoutChange?.({ ThreadViewMode: 'timeline' }) },
+      ]),
+    );
+
+    list.appendChild(
+      this.buildSegmentedPrefRow(doc, 'Thread List Density', 'Comfortable shows previews; Compact fits more conversations on screen.', [
+        { Label: 'Comfortable', Active: prefs.Density === 'comfortable', TestId: 'inbox-pref-density-comfortable', OnClick: () => this.options.OnLayoutChange?.({ Density: 'comfortable' }) },
+        { Label: 'Compact', Active: prefs.Density === 'compact', TestId: 'inbox-pref-density-compact', OnClick: () => this.options.OnLayoutChange?.({ Density: 'compact' }) },
+      ]),
+    );
+
+    list.appendChild(
+      this.buildSegmentedPrefRow(doc, 'Left Navigation Rail', 'Switch between full sidebar, slim icon rail, or hidden.', [
+        { Label: 'Full', Active: prefs.NavMode === 'full', TestId: 'inbox-pref-nav-full', OnClick: () => this.options.OnLayoutChange?.({ NavMode: 'full', NavCollapsed: false }) },
+        { Label: 'Slim Icon Rail', Active: prefs.NavMode === 'slim', TestId: 'inbox-pref-nav-slim', OnClick: () => this.options.OnLayoutChange?.({ NavMode: 'slim', NavCollapsed: false }) },
+        { Label: 'Hidden', Active: prefs.NavMode === 'hidden', TestId: 'inbox-pref-nav-hidden', OnClick: () => this.options.OnLayoutChange?.({ NavMode: 'hidden', NavCollapsed: true }) },
+      ]),
+    );
+
+    list.appendChild(
+      this.buildSegmentedPrefRow(doc, 'Connected Records Inspector', 'Show linked CRM & MJ records alongside the active conversation.', [
+        { Label: 'Open', Active: !prefs.InspectorCollapsed, TestId: 'inbox-pref-inspector-open', OnClick: () => this.options.OnLayoutChange?.({ InspectorCollapsed: false }) },
+        { Label: 'Collapsed', Active: Boolean(prefs.InspectorCollapsed), TestId: 'inbox-pref-inspector-collapsed', OnClick: () => this.options.OnLayoutChange?.({ InspectorCollapsed: true }) },
+      ]),
+    );
+
+    const canvasMode = prefs.HtmlEmailCanvasMode ?? 'match-theme';
+    list.appendChild(
+      this.buildSegmentedPrefRow(doc, 'HTML Email Background', 'Match Explorer dark/light theme or always render HTML emails on white paper.', [
+        { Label: 'Match Explorer Theme', Active: canvasMode === 'match-theme', TestId: 'inbox-pref-canvas-match', OnClick: () => this.options.OnLayoutChange?.({ HtmlEmailCanvasMode: 'match-theme' }) },
+        { Label: 'Always Light Paper', Active: canvasMode === 'light-paper', TestId: 'inbox-pref-canvas-light', OnClick: () => this.options.OnLayoutChange?.({ HtmlEmailCanvasMode: 'light-paper' }) },
+      ]),
+    );
+
+    body.appendChild(list);
+
+    const resetWrap = CreateEl(doc, 'div', 'mj-inbox-settings-reset-row');
+    const resetBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', 'Reset Layout to Defaults', 'inbox-reset-layout-btn');
+    this.listeners.Add(resetBtn, 'click', () => {
+      if (this.options.OnResetLayout) {
+        this.options.OnResetLayout();
+      } else {
+        this.options.OnLayoutChange?.(NormalizeInboxLayoutPrefs(null));
+      }
+    });
+    resetWrap.appendChild(resetBtn);
+    body.appendChild(resetWrap);
+  }
+
+  private buildSegmentedPrefRow(
+    doc: Document,
+    title: string,
+    description: string,
+    choices: ReadonlyArray<{ Label: string; Active: boolean; TestId: string; OnClick: () => void }>,
+  ): HTMLElement {
+    const row = CreateEl(doc, 'div', 'mj-inbox-card-row mj-inbox-pref-row');
+    const info = CreateEl(doc, 'div', 'mj-inbox-pref-info');
+    info.append(
+      CreateEl(doc, 'strong', undefined, title),
+      CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', description),
+    );
+    const group = CreateEl(doc, 'div', 'mj-inbox-view-modes');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', title);
+    for (const c of choices) {
+      const btn = CreateBtn(doc, 'mj-inbox-view-mode', c.Label, c.TestId);
+      btn.setAttribute('aria-pressed', String(c.Active));
+      this.listeners.Add(btn, 'click', () => {
+        if (!c.Active) c.OnClick();
+      });
+      group.appendChild(btn);
+    }
+    row.append(info, group);
+    return row;
+  }
+
+  private renderAiCategoriesBody(doc: Document, body: HTMLElement): void {
+    const steeringSection = CreateEl(doc, 'div', 'mj-inbox-settings-section');
+    steeringSection.append(
+      CreateEl(doc, 'h3', 'mj-inbox-settings-section-title', 'Personal AI Triage Steering'),
+      CreateEl(
+        doc,
+        'p',
+        'mj-inbox-modal-sub',
+        'Tell AI Triage in plain English how you prioritize messages on your personal accounts (e.g. "Flag board members as High; treat newsletters as Low"). Never applied to Org Shared mailboxes, and Organization governance always takes precedence.',
+      ),
+    );
+
+    const textarea = doc.createElement('textarea');
+    textarea.className = 'mj-inbox-textarea mj-inbox-steering-textarea';
+    textarea.dataset['testid'] = 'inbox-triage-steering-input';
+    textarea.maxLength = MAX_TRIAGE_STEERING_CHARS;
+    textarea.rows = 4;
+    textarea.placeholder = 'Example: Treat messages from board members or enterprise renewals as High priority. Mark automated SaaS digests and receipts as Low.';
+    textarea.value = this.steeringDraft;
+
+    const charCounter = CreateEl(
+      doc,
+      'span',
+      'mj-inbox-rail-item-sub',
+      `${this.steeringDraft.length} / ${MAX_TRIAGE_STEERING_CHARS} characters`,
+    );
+    this.listeners.Add(textarea, 'input', () => {
+      this.steeringDraft = textarea.value.slice(0, MAX_TRIAGE_STEERING_CHARS);
+      charCounter.textContent = `${this.steeringDraft.length} / ${MAX_TRIAGE_STEERING_CHARS} characters`;
+    });
+
+    const actionsRow = CreateEl(doc, 'div', 'mj-inbox-steering-actions');
+    actionsRow.appendChild(charCounter);
+    const saveSteeringBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-primary',
+      this.isSavingSteering ? 'Saving…' : 'Save Preferences',
+      'inbox-save-triage-steering-btn',
+    );
+    saveSteeringBtn.disabled = this.isSavingSteering || !this.options.OnSaveTriageSteering;
+    this.listeners.Add(saveSteeringBtn, 'click', () => {
+      void this.handleSaveTriageSteering();
+    });
+    actionsRow.appendChild(saveSteeringBtn);
+
+    steeringSection.append(textarea, actionsRow);
+    if (this.steeringStatus) {
+      const statusEl = CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', this.steeringStatus);
+      statusEl.dataset['testid'] = 'inbox-triage-steering-status';
+      steeringSection.appendChild(statusEl);
+    }
+    body.appendChild(steeringSection);
+
+    const catSection = CreateEl(doc, 'div', 'mj-inbox-settings-section');
+    catSection.append(
+      CreateEl(doc, 'h3', 'mj-inbox-settings-section-title', 'Active Triage Categories'),
+      CreateEl(
+        doc,
+        'p',
+        'mj-inbox-modal-sub',
+        'Categories automatically injected into AI Triage and available for Rules.',
+      ),
+    );
+    const categories = this.options.Categories ?? [];
+    if (categories.length === 0) {
+      catSection.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', 'Default system categories are active.'));
+    } else {
+      const catList = CreateEl(doc, 'div', 'mj-inbox-card-list');
+      for (const cat of categories) {
+        const row = CreateEl(doc, 'div', 'mj-inbox-card-row');
+        row.dataset['testid'] = `inbox-category-row-${cat.ID}`;
+        const info = CreateEl(doc, 'div');
+        info.appendChild(CreateEl(doc, 'strong', undefined, cat.Name));
+        if (cat.Description) {
+          info.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', cat.Description));
+        }
+        row.appendChild(info);
+        catList.appendChild(row);
+      }
+      catSection.appendChild(catList);
+    }
+    body.appendChild(catSection);
+  }
+
+  private async handleSaveTriageSteering(): Promise<void> {
+    if (!this.options.OnSaveTriageSteering || this.isSavingSteering) return;
+    this.isSavingSteering = true;
+    this.steeringStatus = null;
+    this.Render();
+    try {
+      const ok = await this.options.OnSaveTriageSteering(this.steeringDraft.trim());
+      this.steeringStatus = ok ? 'Saved to your profile.' : 'Failed to save preferences.';
+    } catch (err) {
+      this.steeringStatus = err instanceof Error ? err.message : 'Failed to save preferences.';
+    } finally {
+      this.isSavingSteering = false;
+      this.Render();
+    }
+  }
+
   private renderRulesBody(doc: Document, body: HTMLElement): void {
+    body.appendChild(
+      CreateEl(
+        doc,
+        'p',
+        'mj-inbox-modal-sub',
+        'Runs first at $0 before AI — match senders, domains, or keywords to categorize, tag, or prioritize automatically.',
+      ),
+    );
     const list = CreateEl(doc, 'div', 'mj-inbox-card-list');
     for (const rule of SortInboxRules(this.options.Rules)) {
       const row = CreateEl(doc, 'div', 'mj-inbox-card-row');
@@ -434,7 +694,7 @@ export class MJInboxRulesController {
         doc,
         'p',
         'mj-inbox-modal-sub',
-        'Resolved monotonically: Organization → Department / Role → User. Upper-tier locks cannot be loosened.',
+        'Control AI automation, drafting, and external-recipient safeguards. Organization-level locks cannot be loosened.',
       ),
     );
 

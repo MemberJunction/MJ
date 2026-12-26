@@ -2424,7 +2424,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (50 classes)
+// @memberjunction/inbox-server (52 classes)
 import {
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
@@ -2443,6 +2443,7 @@ import {
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetAttachmentContentServerOperation,
     InboxGetEffectiveGovernancePolicyServerOperation,
+    InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
@@ -2462,6 +2463,7 @@ import {
     InboxSetStarredServerOperation,
     InboxSubmitLinkFeedbackServerOperation,
     InboxSyncAccountServerOperation,
+    InboxToggleMessageReactionServerOperation,
     InboxTriageThreadServerOperation,
     InboxUpdateAccountSyncPolicyServerOperation,
     InboxUpdateDraftServerOperation,
@@ -4503,6 +4505,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetAttachmentContentServerOperation,
     InboxGetEffectiveGovernancePolicyServerOperation,
+    InboxGetParticipantAvatarServerOperation,
     InboxGetThreadServerOperation,
     InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
@@ -4522,6 +4525,7 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxSetStarredServerOperation,
     InboxSubmitLinkFeedbackServerOperation,
     InboxSyncAccountServerOperation,
+    InboxToggleMessageReactionServerOperation,
     InboxTriageThreadServerOperation,
     InboxUpdateAccountSyncPolicyServerOperation,
     InboxUpdateDraftServerOperation,
@@ -4638,7 +4642,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1993;
+export const CLASS_REGISTRATIONS_COUNT = 1995;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

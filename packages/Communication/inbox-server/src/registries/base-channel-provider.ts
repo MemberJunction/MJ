@@ -279,6 +279,98 @@ export interface InboxChannelCapabilities {
   DeletionSemantics: 'NativeSoftDelete' | 'ProbeConfirmed';
   ExternalAudienceAware: boolean;
   SupportsProviderSearch: boolean;
+  /** Whether the channel supports message emoji reactions (read and toggle). */
+  SupportsReactions?: boolean;
+}
+
+/** Single reactor descriptor inside a persisted message reaction bucket. */
+export interface InboxMessageReactionUser {
+  ID?: string;
+  Name: string;
+}
+
+/** Canonical message emoji reaction aggregate persisted in `MJ: Inbox Messages.MetadataJSON`. */
+export interface InboxMessageReaction {
+  Emoji: string;
+  ReactionType: string;
+  Count: number;
+  Users: InboxMessageReactionUser[];
+  ReactedByMe: boolean;
+}
+
+/** Input passed to {@link BaseInboxChannelProvider.ToggleReaction}. */
+export interface InboxToggleReactionInput {
+  ThreadProviderID: string;
+  ProviderMessageID: string;
+  ReactionType: string;
+  Action: 'add' | 'remove';
+  MetadataJSON?: string | null;
+}
+
+/** Outcome returned by {@link BaseInboxChannelProvider.ToggleReaction}. */
+export interface InboxToggleReactionResult {
+  Success: boolean;
+  PropagatedToSource: boolean;
+  ErrorMessage?: string;
+}
+
+/** Deduplicated chat/thread participant persisted inside message/thread metadata (zero DB migration). */
+export interface InboxThreadParticipantRecord {
+  Name: string;
+  Address: string;
+  ExternalUserID?: string | null;
+  TenantID?: string | null;
+  IsExternal: boolean;
+  IsSelf?: boolean;
+  Role?: 'To' | 'CC' | 'BCC';
+}
+
+const UUID_IDENTIFIER_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Check whether a string is a raw UUID / Entra object GUID (never an email domain). */
+export function IsUuidIdentifier(value: string | null | undefined): boolean {
+  return typeof value === 'string' && UUID_IDENTIFIER_RE.test(value.trim());
+}
+
+const TEAMS_REACTION_TYPE_TO_EMOJI: Readonly<Record<string, string>> = {
+  like: '👍',
+  heart: '❤️',
+  laugh: '😂',
+  surprised: '😮',
+  sad: '😢',
+  angry: '😠',
+  celebrate: '🎉',
+};
+
+const EMOJI_TO_TEAMS_REACTION_TYPE: Readonly<Record<string, string>> = {
+  '👍': 'like',
+  '❤️': 'heart',
+  '❤': 'heart',
+  '😂': 'laugh',
+  '😮': 'surprised',
+  '😢': 'sad',
+  '😠': 'angry',
+  '🎉': '🎉',
+};
+
+/** Map a Microsoft Graph Teams `reactionType` token (or raw emoji) to a display emoji. */
+export function MapTeamsReactionTypeToEmoji(reactionType: string): string {
+  const trimmed = reactionType.trim();
+  const mapped = TEAMS_REACTION_TYPE_TO_EMOJI[trimmed.toLowerCase()];
+  return mapped ?? (trimmed || '👍');
+}
+
+/** Normalize a reaction key or emoji into the canonical Teams Graph `reactionType` string. */
+export function NormalizeReactionTypeForTeams(reactionTypeOrEmoji: string): string {
+  const trimmed = reactionTypeOrEmoji.trim();
+  if (!trimmed) return 'like';
+  const fromEmoji = EMOJI_TO_TEAMS_REACTION_TYPE[trimmed];
+  if (fromEmoji) return fromEmoji;
+  const lower = trimmed.toLowerCase();
+  if (lower in TEAMS_REACTION_TYPE_TO_EMOJI) {
+    return lower === 'celebrate' ? '🎉' : lower;
+  }
+  return trimmed;
 }
 
 /**
@@ -807,6 +899,21 @@ export abstract class BaseInboxChannelProvider {
       ErrorMessage: `Channel driver '${this.DriverClass}' does not support on-demand attachment downloads.`,
     };
   }
+
+  /**
+   * Optional emoji reaction toggle hook for reaction-capable channels
+   * (e.g. Teams Graph `setReaction` / `unsetReaction` or native MJ Collaboration).
+   */
+  public async ToggleReaction(
+    _ctx: InboxChannelProviderContext,
+    _input: InboxToggleReactionInput,
+  ): Promise<InboxToggleReactionResult> {
+    return {
+      Success: false,
+      PropagatedToSource: false,
+      ErrorMessage: `Channel driver '${this.DriverClass}' does not support message reactions.`,
+    };
+  }
 }
 
 /**
@@ -1162,6 +1269,10 @@ async function upsertSyncedMessage(
     IsRead?: boolean;
     IsArchived?: boolean;
     ExtraMetadata?: Record<string, unknown>;
+    /** When explicitly provided (e.g. tenant-aware Teams chat membership), overrides domain-only external inference. */
+    AuthoritativeIsExternal?: boolean;
+    /** Optional external participants list to persist in `MJ: Inbox Threads.ExternalParticipantsJSON`. */
+    ThreadExternalParticipants?: ReadonlyArray<InboxRecipient>;
     SkipDedupeCheck?: boolean;
   },
 ): Promise<{ CreatedThread: boolean; CreatedMessage: boolean; MessageID?: string }> {
@@ -1175,10 +1286,18 @@ async function upsertSyncedMessage(
     : ctx.Principal.UserID;
 
   if (!data.SkipDedupeCheck) {
-    const existingMsgRes = await rv.RunView<{ ID: string; ProviderMessageID: string; AttachmentsJSON?: string | null }>(
+    const existingMsgRes = await rv.RunView<{
+      ID: string;
+      ThreadID?: string;
+      ProviderMessageID: string;
+      AttachmentsJSON?: string | null;
+      SenderAddress?: string | null;
+      RecipientsJSON?: string | null;
+      MetadataJSON?: string | null;
+    }>(
       {
         EntityName: 'MJ: Inbox Messages',
-        Fields: ['ID', 'ProviderMessageID', 'AttachmentsJSON'],
+        Fields: ['ID', 'ThreadID', 'ProviderMessageID', 'AttachmentsJSON', 'SenderAddress', 'RecipientsJSON', 'MetadataJSON'],
         ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderMessageID = '${EscapeSQLString(data.ProviderMessageID)}'`,
         MaxRows: 10,
         ResultType: 'simple',
@@ -1189,12 +1308,28 @@ async function upsertSyncedMessage(
       ? existingMsgRes.Results.find((row) => row.ProviderMessageID === data.ProviderMessageID)
       : undefined;
     if (existingExact) {
-      // Backfill AttachmentsJSON on an existing synced message when re-sync discovers attachments.
-      if (
-        data.Attachments &&
-        data.Attachments.length > 0 &&
-        (!existingExact.AttachmentsJSON || existingExact.AttachmentsJSON.trim() === '' || existingExact.AttachmentsJSON.trim() === '[]')
-      ) {
+      const needsAttachmentBackfill =
+        Boolean(data.Attachments && data.Attachments.length > 0) &&
+        (!existingExact.AttachmentsJSON || existingExact.AttachmentsJSON.trim() === '' || existingExact.AttachmentsJSON.trim() === '[]');
+      const prevAddr = (existingExact.SenderAddress ?? '').trim();
+      const nextAddr = (data.SenderAddress ?? '').trim();
+      const needsSenderBackfill =
+        (IsUuidIdentifier(prevAddr) || !prevAddr) &&
+        nextAddr !== prevAddr &&
+        !IsUuidIdentifier(nextAddr);
+      const nextExtraMeta = data.ExtraMetadata && Object.keys(data.ExtraMetadata).length > 0 ? data.ExtraMetadata : null;
+      const mergedMetaCandidate = nextExtraMeta
+        ? MergeInboxMetadataJson(existingExact.MetadataJSON ?? null, nextExtraMeta)
+        : null;
+      const needsMetaBackfill =
+        mergedMetaCandidate !== null && mergedMetaCandidate !== (existingExact.MetadataJSON ?? '');
+      const nextRecipientsJson = JSON.stringify(data.Recipients);
+      const needsRecipientsBackfill =
+        data.SourceChannelKind === 'Teams' &&
+        data.Recipients.length > 0 &&
+        nextRecipientsJson !== (existingExact.RecipientsJSON ?? '');
+
+      if (needsAttachmentBackfill || needsSenderBackfill || needsMetaBackfill || needsRecipientsBackfill) {
         const existingEntityRes = await rv.RunView<MJInboxMessageEntity>(
           {
             EntityName: 'MJ: Inbox Messages',
@@ -1206,8 +1341,46 @@ async function upsertSyncedMessage(
         );
         const existingEntity = existingEntityRes.Success ? existingEntityRes.Results[0] : undefined;
         if (existingEntity) {
-          existingEntity.AttachmentsJSON = JSON.stringify(data.Attachments);
+          if (needsAttachmentBackfill && data.Attachments) {
+            existingEntity.AttachmentsJSON = JSON.stringify(data.Attachments);
+          }
+          if (needsSenderBackfill) {
+            existingEntity.SenderAddress = nextAddr || null;
+          }
+          if (needsRecipientsBackfill) {
+            existingEntity.RecipientsJSON = nextRecipientsJson;
+          }
+          if (needsMetaBackfill && mergedMetaCandidate !== null) {
+            existingEntity.MetadataJSON = mergedMetaCandidate;
+          }
           await RunInInboxServerWriteScope(ctx.Principal.UserID, ['MJ: Inbox Messages'], () => existingEntity.Save());
+        }
+      }
+      if (data.AuthoritativeIsExternal !== undefined && existingExact.ThreadID) {
+        const existingThrRes = await rv.RunView<MJInboxThreadEntity>(
+          {
+            EntityName: 'MJ: Inbox Threads',
+            ExtraFilter: `ID = '${EscapeSQLString(existingExact.ThreadID)}'`,
+            MaxRows: 1,
+            ResultType: 'entity_object',
+          },
+          lookupUser,
+        );
+        const existingThr = existingThrRes.Success ? existingThrRes.Results[0] : undefined;
+        if (existingThr) {
+          const extJson =
+            data.ThreadExternalParticipants && data.ThreadExternalParticipants.length > 0
+              ? JSON.stringify(data.ThreadExternalParticipants)
+              : null;
+          if (
+            existingThr.IsExternalAudience !== data.AuthoritativeIsExternal ||
+            (extJson !== null && existingThr.ExternalParticipantsJSON !== extJson) ||
+            (!data.AuthoritativeIsExternal && existingThr.ExternalParticipantsJSON !== null)
+          ) {
+            existingThr.IsExternalAudience = data.AuthoritativeIsExternal;
+            existingThr.ExternalParticipantsJSON = data.AuthoritativeIsExternal ? extJson : null;
+            await RunInInboxServerWriteScope(lookupUser.ID, ['MJ: Inbox Threads'], () => existingThr.Save());
+          }
         }
       }
       return { CreatedThread: false, CreatedMessage: false };
@@ -1301,8 +1474,12 @@ async function upsertSyncedMessage(
   const senderIsExternal =
     data.Direction === 'Inbound' &&
     Boolean(data.SenderAddress?.trim()) &&
+    !IsUuidIdentifier(data.SenderAddress) &&
     (internalSet.size === 0 || !senderDomain || !internalSet.has(senderDomain));
-  const hasExternal = senderIsExternal || data.Recipients.some((r) => r.IsExternal);
+  const hasExternal =
+    data.AuthoritativeIsExternal !== undefined
+      ? data.AuthoritativeIsExternal
+      : senderIsExternal || data.Recipients.some((r) => r.IsExternal);
   const txProvider = isTransactionalProvider(ctx.Provider) ? ctx.Provider : null;
   const supportsTx = txProvider !== null;
 
@@ -1338,6 +1515,9 @@ async function upsertSyncedMessage(
       thread.IsRead = Boolean(data.IsRead);
       thread.IsArchived = Boolean(data.IsArchived);
       thread.IsExternalAudience = hasExternal;
+      if (data.ThreadExternalParticipants && data.ThreadExternalParticipants.length > 0) {
+        thread.ExternalParticipantsJSON = JSON.stringify(data.ThreadExternalParticipants);
+      }
       thread.Status = data.IsArchived ? 'Archived' : 'Open';
       if (!(await RunInInboxServerWriteScope(lookupUser.ID, ['MJ: Inbox Threads'], () => thread.Save()))) {
         throw new InboxChannelError(
@@ -1420,7 +1600,13 @@ async function upsertSyncedMessage(
         thread.IsArchived = false;
         thread.SnoozedUntil = null;
       }
-      if (hasExternal && !thread.IsExternalAudience) {
+      if (data.AuthoritativeIsExternal !== undefined) {
+        thread.IsExternalAudience = data.AuthoritativeIsExternal;
+        thread.ExternalParticipantsJSON =
+          data.AuthoritativeIsExternal && data.ThreadExternalParticipants && data.ThreadExternalParticipants.length > 0
+            ? JSON.stringify(data.ThreadExternalParticipants)
+            : null;
+      } else if (hasExternal && !thread.IsExternalAudience) {
         thread.IsExternalAudience = true;
       }
       let threadUpdated = false;
@@ -2260,6 +2446,24 @@ interface GraphTeamsChatUser {
   userIdentityType?: string | null;
 }
 
+interface GraphTeamsChatReaction {
+  reactionType?: string | null;
+  createdDateTime?: string | null;
+  user?: {
+    user?: GraphTeamsChatUser | null;
+    application?: { displayName?: string | null } | null;
+  } | null;
+}
+
+interface GraphTeamsChatMember {
+  id?: string | null;
+  displayName?: string | null;
+  email?: string | null;
+  userId?: string | null;
+  tenantId?: string | null;
+  roles?: string[] | null;
+}
+
 interface GraphTeamsChatMessage {
   id?: string;
   messageType?: string;
@@ -2272,6 +2476,7 @@ interface GraphTeamsChatMessage {
     user?: GraphTeamsChatUser | null;
     application?: { displayName?: string | null } | null;
   } | null;
+  reactions?: GraphTeamsChatReaction[] | null;
 }
 
 interface GraphTeamsChat {
@@ -2340,6 +2545,13 @@ async function resolveTeamsDelegatedToken(
 function classifyTeamsGraphError(status: number, rawBody: string, requiredScope: string): InboxChannelError {
   const snippet = rawBody.slice(0, 300).trim();
   if (status === 401 || status === 403 || /Forbidden|Authorization_RequestDenied|Missing scope|Insufficient privileges/i.test(snippet)) {
+    if (requiredScope === 'ChatMessage.Send') {
+      return new InboxChannelError(
+        'Microsoft Teams reply requires the ChatMessage.Send permission — enable it on your Microsoft 365 app registration and reconnect in My Connected Accounts.',
+        'Reauth Required',
+        'Definite',
+      );
+    }
     return new InboxChannelError(
       `Microsoft Teams chat requires the delegated '${requiredScope}' permission on your Microsoft 365 account. Reconnect your account in My Connected Accounts with Teams chat access enabled (Graph HTTP ${status}).`,
       'Reauth Required',
@@ -2375,9 +2587,207 @@ async function fetchTeamsGraphJson<T>(url: string, accessToken: string, required
   return (await res.json()) as T;
 }
 
-function formatTeamsChatTitle(chat: GraphTeamsChat, messages: ReadonlyArray<GraphTeamsChatMessage>, selfNameLower: string): string {
+function extractEmailDomain(address: string | null | undefined): string {
+  const cleaned = (address ?? '').trim().toLowerCase();
+  const at = cleaned.lastIndexOf('@');
+  return at >= 0 ? cleaned.slice(at + 1).trim() : '';
+}
+
+/**
+ * Determine whether a Teams chat member is external to the user's tenant/organization.
+ * Never treats a raw Entra GUID or missing email as an external email domain.
+ */
+export function ClassifyTeamsMemberIsExternal(
+  member: {
+    Email?: string | null;
+    TenantID?: string | null;
+    UserIdentityType?: string | null;
+    IsSelf?: boolean;
+  },
+  context: {
+    SelfTenantID?: string | null;
+    SelfEmailDomain?: string | null;
+    InternalDomains?: ReadonlyArray<string>;
+  },
+): boolean {
+  if (member.IsSelf) return false;
+  const internalSet = new Set(
+    (context.InternalDomains ?? []).map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean),
+  );
+  const memberDomain = extractEmailDomain(member.Email);
+  if (memberDomain && internalSet.has(memberDomain)) {
+    return false;
+  }
+  const selfTenant = (context.SelfTenantID ?? '').trim().toLowerCase();
+  const memberTenant = (member.TenantID ?? '').trim().toLowerCase();
+  if (selfTenant && memberTenant) {
+    return memberTenant !== selfTenant;
+  }
+  if ((member.UserIdentityType ?? '').trim().toLowerCase() === 'federateduser') {
+    return true;
+  }
+  if (memberDomain) {
+    const selfDomain = (context.SelfEmailDomain ?? '').trim().toLowerCase();
+    if (internalSet.size > 0) {
+      return !internalSet.has(memberDomain);
+    }
+    if (selfDomain) {
+      return memberDomain !== selfDomain;
+    }
+    return false;
+  }
+  // Same-tenant Teams member with no email (only Entra userId GUID) is internal by default.
+  return false;
+}
+
+/** Parse Microsoft Graph Teams message `reactions` into deduplicated UI/persistence reaction buckets. */
+export function ParseTeamsGraphReactions(
+  rawReactions: ReadonlyArray<GraphTeamsChatReaction> | null | undefined,
+  membersByUserId: ReadonlyMap<string, InboxThreadParticipantRecord>,
+  selfContext: { UserID?: string | null; Email?: string | null; DisplayName?: string | null },
+): InboxMessageReaction[] {
+  if (!Array.isArray(rawReactions) || rawReactions.length === 0) return [];
+  const selfIdLower = (selfContext.UserID ?? '').trim().toLowerCase();
+  const selfEmailLower = (selfContext.Email ?? '').trim().toLowerCase();
+  const selfNameLower = (selfContext.DisplayName ?? '').trim().toLowerCase();
+
+  const buckets = new Map<string, { Emoji: string; ReactionType: string; Users: Map<string, InboxMessageReactionUser>; ReactedByMe: boolean }>();
+  for (const r of rawReactions) {
+    const rawType = (r.reactionType ?? '').trim();
+    if (!rawType) continue;
+    const normalizedType = NormalizeReactionTypeForTeams(rawType);
+    const key = normalizedType.toLowerCase();
+    const emoji = MapTeamsReactionTypeToEmoji(normalizedType);
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { Emoji: emoji, ReactionType: normalizedType, Users: new Map(), ReactedByMe: false };
+      buckets.set(key, bucket);
+    }
+    const uid = r.user?.user?.id?.trim() || '';
+    const member = uid ? membersByUserId.get(uid.toLowerCase()) : undefined;
+    const displayName =
+      r.user?.user?.displayName?.trim() ||
+      member?.Name ||
+      r.user?.application?.displayName?.trim() ||
+      'Someone';
+    const userKey = (uid || displayName).toLowerCase();
+    if (!bucket.Users.has(userKey)) {
+      bucket.Users.set(userKey, { ...(uid ? { ID: uid } : {}), Name: displayName });
+    }
+    const isMe =
+      (selfIdLower.length > 0 && uid.toLowerCase() === selfIdLower) ||
+      (selfEmailLower.length > 0 && (member?.Address ?? '').toLowerCase() === selfEmailLower) ||
+      (selfNameLower.length > 0 && displayName.toLowerCase() === selfNameLower);
+    if (isMe) {
+      bucket.ReactedByMe = true;
+    }
+  }
+
+  return [...buckets.values()].map((b) => ({
+    Emoji: b.Emoji,
+    ReactionType: b.ReactionType,
+    Count: b.Users.size,
+    Users: [...b.Users.values()],
+    ReactedByMe: b.ReactedByMe,
+  }));
+}
+
+function buildTeamsChatParticipants(
+  rawMembers: ReadonlyArray<GraphTeamsChatMember>,
+  userEmail: string,
+  selfName: string,
+  internalDomains: ReadonlyArray<string>,
+): {
+  Participants: InboxThreadParticipantRecord[];
+  ByUserId: Map<string, InboxThreadParticipantRecord>;
+  ByNameLower: Map<string, InboxThreadParticipantRecord>;
+  SelfUserId: string | null;
+} {
+  const selfEmailLower = userEmail.trim().toLowerCase();
+  const selfNameLower = selfName.trim().toLowerCase();
+  const selfEmailDomain = extractEmailDomain(userEmail);
+
+  let selfTenantId: string | null = null;
+  let selfUserId: string | null = null;
+  for (const m of rawMembers) {
+    const emailLower = (m.email ?? '').trim().toLowerCase();
+    const nameLower = (m.displayName ?? '').trim().toLowerCase();
+    const matchesSelf =
+      (selfEmailLower.length > 0 && emailLower === selfEmailLower) ||
+      (selfNameLower.length > 0 && nameLower === selfNameLower);
+    if (matchesSelf) {
+      if (m.tenantId?.trim()) selfTenantId = m.tenantId.trim();
+      if (m.userId?.trim()) selfUserId = m.userId.trim();
+      break;
+    }
+  }
+
+  const byKey = new Map<string, InboxThreadParticipantRecord>();
+  const byUserId = new Map<string, InboxThreadParticipantRecord>();
+  const byNameLower = new Map<string, InboxThreadParticipantRecord>();
+
+  for (const m of rawMembers) {
+    const name = (m.displayName ?? '').trim();
+    const email = (m.email ?? '').trim();
+    const uid = (m.userId ?? '').trim();
+    const tenantId = (m.tenantId ?? '').trim() || null;
+    if (!name && !email && !uid) continue;
+
+    const isSelf =
+      (selfEmailLower.length > 0 && email.toLowerCase() === selfEmailLower) ||
+      (selfUserId !== null && uid.toLowerCase() === selfUserId.toLowerCase()) ||
+      (selfNameLower.length > 0 && name.toLowerCase() === selfNameLower);
+
+    const isExternal = ClassifyTeamsMemberIsExternal(
+      { Email: email, TenantID: tenantId, IsSelf: isSelf },
+      { SelfTenantID: selfTenantId, SelfEmailDomain: selfEmailDomain, InternalDomains: internalDomains },
+    );
+    const resolvedEmail = email || (isSelf ? userEmail.trim() : '');
+    const resolvedName = name || resolvedEmail || 'Teams Participant';
+    const dedupeKey = (resolvedEmail || uid || resolvedName).toLowerCase();
+
+    const record: InboxThreadParticipantRecord = {
+      Name: resolvedName,
+      Address: resolvedEmail,
+      ExternalUserID: uid || null,
+      TenantID: tenantId,
+      IsExternal: isExternal,
+      IsSelf: isSelf,
+      Role: 'To',
+    };
+    if (!byKey.has(dedupeKey)) {
+      byKey.set(dedupeKey, record);
+    }
+    if (uid) {
+      byUserId.set(uid.toLowerCase(), record);
+    }
+    if (resolvedName) {
+      byNameLower.set(resolvedName.toLowerCase(), record);
+    }
+  }
+
+  return {
+    Participants: [...byKey.values()],
+    ByUserId: byUserId,
+    ByNameLower: byNameLower,
+    SelfUserId: selfUserId,
+  };
+}
+
+function formatTeamsChatTitle(
+  chat: GraphTeamsChat,
+  messages: ReadonlyArray<GraphTeamsChatMessage>,
+  participants: ReadonlyArray<InboxThreadParticipantRecord>,
+  selfNameLower: string,
+): string {
   if (chat.topic && chat.topic.trim().length > 0) {
     return chat.topic.trim();
+  }
+  const otherMembers = participants
+    .filter((p) => !p.IsSelf && p.Name.trim().length > 0)
+    .map((p) => p.Name.trim());
+  if (otherMembers.length > 0) {
+    return otherMembers.slice(0, 3).join(', ');
   }
   const previewSender = chat.lastMessagePreview?.from?.user?.displayName?.trim();
   const otherSenders = new Set<string>();
@@ -2391,9 +2801,9 @@ function formatTeamsChatTitle(chat: GraphTeamsChat, messages: ReadonlyArray<Grap
     otherSenders.add(previewSender);
   }
   if (otherSenders.size > 0) {
-    return `Teams: ${[...otherSenders].slice(0, 3).join(', ')}`;
+    return [...otherSenders].slice(0, 3).join(', ');
   }
-  return chat.chatType === 'oneOnOne' ? 'Microsoft Teams Chat' : 'Microsoft Teams Group Chat';
+  return chat.chatType === 'oneOnOne' ? 'Teams Chat' : 'Teams Group Chat';
 }
 
 @RegisterClass(BaseInboxChannelProvider, 'TeamsDelegatedChat')
@@ -2415,7 +2825,147 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     DeletionSemantics: 'NativeSoftDelete',
     ExternalAudienceAware: true,
     SupportsProviderSearch: true,
+    SupportsReactions: true,
   };
+
+  /**
+   * Preserve tenant-aware Teams chat participant external classification instead of
+   * flagging same-tenant members or non-email handles as external when InternalDomains is empty.
+   */
+  public override ResolveReplyAudience(
+    recipients: ReadonlyArray<InboxRecipient>,
+    secret: string,
+    internalDomains: ReadonlyArray<string> = [],
+  ): InboxReplyAudience {
+    const internalSet = new Set(
+      internalDomains.map((d) => d.trim().toLowerCase().replace(/^@/, '')).filter(Boolean),
+    );
+    const classified = recipients.map((r) => {
+      const addr = r.Address.trim();
+      if (IsUuidIdentifier(addr) || !addr.includes('@')) {
+        return { ...r, IsExternal: Boolean(r.IsExternal) };
+      }
+      const domain = extractEmailDomain(addr);
+      if (internalSet.size > 0) {
+        return { ...r, IsExternal: Boolean(r.IsExternal) || !internalSet.has(domain) };
+      }
+      return { ...r, IsExternal: Boolean(r.IsExternal) };
+    });
+    return {
+      Recipients: classified,
+      HasExternalRecipient: classified.some((r) => r.IsExternal),
+      AudienceHash: ComputeAudienceHash(classified, secret),
+    };
+  }
+
+  public override async ResolveConversationReplyAudience(
+    ctx: InboxChannelProviderContext,
+    input: {
+      ThreadProviderID?: string | null;
+      MessageKind: MJInboxMessageEntity['MessageKind'];
+      RequestedRecipients?: ReadonlyArray<InboxRecipient>;
+      ComposeTarget?: InboxComposeTarget | null;
+    },
+  ): Promise<InboxConversationAudienceResult | null> {
+    const rawThreadId = input.ThreadProviderID?.trim() ?? '';
+    const chatId = rawThreadId.startsWith('teams-') ? rawThreadId.slice('teams-'.length) : rawThreadId;
+    if (!chatId) {
+      return null;
+    }
+    const selfName = (ctx.Principal.ContextUser.Name ?? '').trim();
+    const accountEmail = (ctx.Account.AddressOrHandle ?? ctx.Principal.ContextUser.Email ?? '').trim();
+
+    let participants: InboxThreadParticipantRecord[] = [];
+    try {
+      const rv = RunView.FromMetadataProvider(ctx.Provider);
+      const threadRes = await rv.RunView<{ ID: string }>(
+        {
+          EntityName: 'MJ: Inbox Threads',
+          Fields: ['ID'],
+          ExtraFilter: `AccountID = '${EscapeSQLString(ctx.Account.ID)}' AND ProviderThreadID = '${EscapeSQLString(`teams-${chatId}`)}'`,
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        ctx.Principal.ContextUser,
+      );
+      const threadId = threadRes.Success ? threadRes.Results[0]?.ID : undefined;
+      if (threadId) {
+        const msgRes = await rv.RunView<{ MetadataJSON?: string | null }>(
+          {
+            EntityName: 'MJ: Inbox Messages',
+            Fields: ['MetadataJSON'],
+            ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}'`,
+            OrderBy: '__mj_CreatedAt DESC',
+            MaxRows: 5,
+            ResultType: 'simple',
+          },
+          ctx.Principal.ContextUser,
+        );
+        if (msgRes.Success) {
+          for (const row of msgRes.Results) {
+            if (!row.MetadataJSON) continue;
+            try {
+              const parsed = JSON.parse(row.MetadataJSON) as { chatParticipants?: InboxThreadParticipantRecord[] };
+              if (Array.isArray(parsed.chatParticipants) && parsed.chatParticipants.length > 0) {
+                participants = parsed.chatParticipants;
+                break;
+              }
+            } catch {
+              // ignore malformed JSON
+            }
+          }
+        }
+      }
+    } catch {
+      // Fall through to Graph members lookup.
+    }
+
+    if (participants.length === 0) {
+      try {
+        const { accessToken, userEmail } = await resolveTeamsDelegatedToken(ctx);
+        const membersUrl = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/members`;
+        const membersResp = await fetchTeamsGraphJson<{ value?: GraphTeamsChatMember[] }>(
+          membersUrl,
+          accessToken,
+          'Chat.Read',
+        );
+        const built = buildTeamsChatParticipants(
+          Array.isArray(membersResp.value) ? membersResp.value : [],
+          userEmail || accountEmail,
+          selfName,
+          ctx.InternalDomains ?? [],
+        );
+        participants = built.Participants;
+      } catch {
+        // Non-fatal fallback below.
+      }
+    }
+
+    const others = participants.filter((p) => !p.IsSelf);
+    const chosen = others.length > 0 ? others : participants;
+    const recipients: InboxRecipient[] = chosen
+      .map((p): InboxRecipient => ({
+        Name: p.Name,
+        Address: p.Address || p.ExternalUserID || p.Name,
+        Role: 'To',
+        IsExternal: Boolean(p.IsExternal),
+      }))
+      .filter((r) => Boolean(r.Address.trim()));
+
+    if (recipients.length === 0) {
+      recipients.push({
+        Name: selfName || 'Teams Chat',
+        Address: accountEmail || `teams-chat:${chatId}`,
+        Role: 'To',
+        IsExternal: false,
+      });
+    }
+
+    return {
+      Authoritative: true,
+      Recipients: recipients,
+    };
+  }
 
   public async SyncAccount(
     ctx: InboxChannelProviderContext,
@@ -2423,8 +2973,10 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
   ): Promise<InboxChannelSyncResult> {
     const { accessToken, userEmail } = await resolveTeamsDelegatedToken(ctx);
     const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
-    const selfNameLower = (ctx.Principal.ContextUser.Name ?? '').trim().toLowerCase();
+    const selfName = (ctx.Principal.ContextUser.Name ?? '').trim();
+    const selfNameLower = selfName.toLowerCase();
     const selfEmailLower = userEmail.toLowerCase();
+    const selfEmailDomain = extractEmailDomain(userEmail);
 
     const chatsUrl = `${GRAPH_V1_BASE_URL}/me/chats?$top=${TEAMS_CHATS_PAGE_SIZE}&$expand=lastMessagePreview`;
     const chatsResp = await fetchTeamsGraphJson<{ value?: GraphTeamsChat[] }>(chatsUrl, accessToken, 'Chat.Read');
@@ -2448,6 +3000,26 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         continue;
       }
 
+      let rawMembers: GraphTeamsChatMember[] = [];
+      try {
+        const membersUrl = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/members`;
+        const membersResp = await fetchTeamsGraphJson<{ value?: GraphTeamsChatMember[] }>(
+          membersUrl,
+          accessToken,
+          'Chat.Read',
+        );
+        rawMembers = Array.isArray(membersResp.value) ? membersResp.value : [];
+      } catch {
+        // Non-fatal: continue syncing messages even if /members is unavailable on a specific chat.
+      }
+
+      const memberRoster = buildTeamsChatParticipants(
+        rawMembers,
+        userEmail,
+        selfName,
+        ctx.InternalDomains ?? [],
+      );
+
       const msgsUrl = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/messages?$top=${TEAMS_CHAT_MESSAGES_PAGE_SIZE}`;
       const msgsResp = await fetchTeamsGraphJson<{ value?: GraphTeamsChatMessage[] }>(
         msgsUrl,
@@ -2462,7 +3034,17 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
           return ta - tb;
         });
 
-      const chatTitle = formatTeamsChatTitle(chat, rawMessages, selfNameLower);
+      const chatTitle = formatTeamsChatTitle(chat, rawMessages, memberRoster.Participants, selfNameLower);
+      const isGroupChat = chat.chatType !== 'oneOnOne' || memberRoster.Participants.length > 2;
+      const chatHasExternalMember = memberRoster.Participants.some((p) => p.IsExternal);
+      const externalParticipants: InboxRecipient[] = memberRoster.Participants
+        .filter((p) => p.IsExternal)
+        .map((p) => ({
+          Name: p.Name,
+          Address: p.Address || p.Name,
+          Role: 'To',
+          IsExternal: true,
+        }));
 
       for (const m of rawMessages) {
         const msgId = m.id?.trim();
@@ -2476,22 +3058,74 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
         const plainText = isHtml ? stripHtmlToPlainText(rawContent) : rawContent.trim();
         if (!plainText && !rawContent.trim()) continue;
 
+        const senderId = m.from?.user?.id?.trim() || '';
+        const matchedMember =
+          (senderId ? memberRoster.ByUserId.get(senderId.toLowerCase()) : undefined) ??
+          (m.from?.user?.displayName?.trim()
+            ? memberRoster.ByNameLower.get(m.from.user.displayName.trim().toLowerCase())
+            : undefined);
+
         const senderName =
           m.from?.user?.displayName?.trim() ||
+          matchedMember?.Name ||
           m.from?.application?.displayName?.trim() ||
           'Teams Participant';
-        const senderId = m.from?.user?.id?.trim() || '';
         const isSelf =
+          Boolean(matchedMember?.IsSelf) ||
+          (memberRoster.SelfUserId !== null && senderId.toLowerCase() === memberRoster.SelfUserId.toLowerCase()) ||
           (selfNameLower.length > 0 && senderName.toLowerCase() === selfNameLower) ||
-          (selfEmailLower.length > 0 && senderName.toLowerCase() === selfEmailLower);
+          (selfEmailLower.length > 0 && (matchedMember?.Address ?? '').toLowerCase() === selfEmailLower);
+
         const senderAddress = isSelf
-          ? userEmail || senderId || senderName
-          : senderId || senderName;
+          ? userEmail || matchedMember?.Address || ''
+          : matchedMember?.Address || '';
+
+        const senderExternal = matchedMember
+          ? matchedMember.IsExternal
+          : ClassifyTeamsMemberIsExternal(
+              {
+                Email: senderAddress,
+                UserIdentityType: m.from?.user?.userIdentityType ?? null,
+                IsSelf: isSelf,
+              },
+              {
+                SelfEmailDomain: selfEmailDomain,
+                InternalDomains: ctx.InternalDomains ?? [],
+              },
+            );
+
         const eventDate = Number.isFinite(createdMs) ? new Date(createdMs) : new Date();
-        const recipients = ClassifyRecipientsServerSide(
-          userEmail ? [{ Name: ctx.Principal.ContextUser.Name || userEmail, Address: userEmail, Role: 'To', IsExternal: false }] : [],
-          ctx.InternalDomains ?? [],
-        );
+
+        let recipients: InboxRecipient[];
+        if (isGroupChat) {
+          recipients = memberRoster.Participants
+            .filter((p) => {
+              if (senderAddress && p.Address && p.Address.toLowerCase() === senderAddress.toLowerCase()) return false;
+              if (senderId && p.ExternalUserID && p.ExternalUserID.toLowerCase() === senderId.toLowerCase()) return false;
+              return Boolean(p.Address || p.Name);
+            })
+            .map((p): InboxRecipient => ({
+              Name: p.Name,
+              Address: p.Address || p.Name,
+              Role: 'To',
+              IsExternal: p.IsExternal,
+            }));
+        } else {
+          const other = memberRoster.Participants.find((p) => !p.IsSelf);
+          if (isSelf && other) {
+            recipients = [{ Name: other.Name, Address: other.Address || other.Name, Role: 'To', IsExternal: other.IsExternal }];
+          } else if (!isSelf && userEmail) {
+            recipients = [{ Name: selfName || userEmail, Address: userEmail, Role: 'To', IsExternal: false }];
+          } else {
+            recipients = [];
+          }
+        }
+
+        const reactions = ParseTeamsGraphReactions(m.reactions, memberRoster.ByUserId, {
+          UserID: memberRoster.SelfUserId,
+          Email: userEmail,
+          DisplayName: selfName,
+        });
 
         try {
           const res = await upsertSyncedMessage(ctx, {
@@ -2500,7 +3134,7 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
             SourceChannelKind: 'Teams',
             Direction: isSelf ? 'Outbound' : 'Inbound',
             SenderName: senderName,
-            SenderAddress: senderAddress,
+            SenderAddress: senderAddress || null,
             Recipients: recipients,
             Subject: m.subject?.trim() || chatTitle,
             BodyPlainText: plainText || rawContent.trim(),
@@ -2508,7 +3142,16 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
             SentAt: isSelf ? eventDate : null,
             ReceivedAt: eventDate,
             IsRead: isSelf,
-            ExtraMetadata: { teamsChatId: chatId, teamsMessageId: msgId, chatType: chat.chatType ?? null },
+            AuthoritativeIsExternal: chatHasExternalMember || senderExternal,
+            ThreadExternalParticipants: externalParticipants,
+            ExtraMetadata: {
+              teamsChatId: chatId,
+              teamsMessageId: msgId,
+              chatType: chat.chatType ?? null,
+              ...(senderId ? { teamsSenderUserId: senderId } : {}),
+              ...(memberRoster.Participants.length > 0 ? { chatParticipants: memberRoster.Participants } : {}),
+              reactions: reactions,
+            },
           });
           if (res.CreatedThread) syncedThreads++;
           if (res.CreatedMessage) {
@@ -2584,6 +3227,62 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
       SentAt: new Date().toISOString(),
     };
   }
+
+  public override async ToggleReaction(
+    ctx: InboxChannelProviderContext,
+    input: InboxToggleReactionInput,
+  ): Promise<InboxToggleReactionResult> {
+    const { accessToken } = await resolveTeamsDelegatedToken(ctx);
+    let chatId = input.ThreadProviderID.trim();
+    if (chatId.startsWith('teams-')) chatId = chatId.slice('teams-'.length);
+    let teamsMsgId = input.ProviderMessageID.trim();
+    const msgPrefix = `teams-${chatId}-`;
+    if (chatId && teamsMsgId.startsWith(msgPrefix)) {
+      teamsMsgId = teamsMsgId.slice(msgPrefix.length);
+    }
+    if (input.MetadataJSON) {
+      try {
+        const meta = JSON.parse(input.MetadataJSON) as { teamsChatId?: string; teamsMessageId?: string };
+        if (meta.teamsChatId?.trim()) chatId = meta.teamsChatId.trim();
+        if (meta.teamsMessageId?.trim()) teamsMsgId = meta.teamsMessageId.trim();
+      } catch {
+        // use parsed IDs
+      }
+    }
+    if (!chatId || !teamsMsgId) {
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage: 'Teams message is missing Graph chat/message identifiers.',
+      };
+    }
+
+    const endpoint = input.Action === 'remove' ? 'unsetReaction' : 'setReaction';
+    const reactionType = NormalizeReactionTypeForTeams(input.ReactionType);
+    const url = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(teamsMsgId)}/${endpoint}`;
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({ reactionType }),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const err = classifyTeamsGraphError(res.status, errText, 'ChatMessage.Send');
+      return {
+        Success: false,
+        PropagatedToSource: false,
+        ErrorMessage: err.message,
+      };
+    }
+    return {
+      Success: true,
+      PropagatedToSource: true,
+    };
+  }
 }
 
 @RegisterClass(BaseInboxChannelProvider, 'MJCollaboration')
@@ -2605,7 +3304,15 @@ export class MJCollaborationInboxProvider extends AudienceAwareChannelProviderBa
     DeletionSemantics: 'NativeSoftDelete',
     ExternalAudienceAware: true,
     SupportsProviderSearch: true,
+    SupportsReactions: true,
   };
+
+  public override async ToggleReaction(
+    _ctx: InboxChannelProviderContext,
+    _input: InboxToggleReactionInput,
+  ): Promise<InboxToggleReactionResult> {
+    return { Success: true, PropagatedToSource: true };
+  }
 
   public async SyncAccount(
     ctx: InboxChannelProviderContext,
@@ -3201,7 +3908,17 @@ export class SharedMailboxInboxProvider extends AudienceAwareChannelProviderBase
 @RegisterClass(BaseInboxChannelProvider, 'LocalJsonMultiSource')
 export class LocalJsonMultiSourceInboxProvider extends AudienceAwareChannelProviderBase {
   public readonly DriverClass = 'LocalJsonMultiSource';
-  public readonly Capabilities: InboxChannelCapabilities = BuildLocalJsonSourceCapabilities('Email');
+  public readonly Capabilities: InboxChannelCapabilities = {
+    ...BuildLocalJsonSourceCapabilities('Email'),
+    SupportsReactions: true,
+  };
+
+  public override async ToggleReaction(
+    _ctx: InboxChannelProviderContext,
+    _input: InboxToggleReactionInput,
+  ): Promise<InboxToggleReactionResult> {
+    return { Success: true, PropagatedToSource: true };
+  }
   private readonly overlayDrivers = new Map<string, LocalJsonCommunicationProvider>();
 
   /**

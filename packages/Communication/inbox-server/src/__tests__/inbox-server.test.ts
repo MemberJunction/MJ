@@ -25,6 +25,13 @@ import {
   AttachInboxMessageToRecordAction,
   BaseInboxAgentExtension,
   BuildCanonicalReplyAudience,
+  BuildUserTriagePreferencesBlock,
+  ClassifyTeamsMemberIsExternal,
+  InboxParticipantAvatarCache,
+  ParseTeamsGraphReactions,
+  ResolveEffectiveInternalDomains,
+  SanitizeUserTriageSteering,
+  TeamsDelegatedChatInboxProvider,
   ComputeApprovalBindingDigest,
   ComputeAudienceHash,
   ComputeCanonicalDigest,
@@ -15397,5 +15404,92 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     // Also verify InboxGetAttachmentContentServerOperation is registered
     const op = new InboxGetAttachmentContentServerOperation();
     expect(op.OperationKey).toBe('Inbox.GetAttachmentContent');
+  });
+});
+
+describe('Inbox Pass 2 server upgrades (Teams chat members/reactions/reply, avatar cache isolation, account domain, personal triage steering)', () => {
+  it('classifies Teams tenant members accurately without treating UUIDs as external domains', () => {
+    expect(
+      ClassifyTeamsMemberIsExternal(
+        { Email: null, TenantID: 'tenant-a' },
+        { SelfTenantID: 'tenant-a', SelfEmailDomain: 'bluecypress.io', InternalDomains: [] },
+      ),
+    ).toBe(false);
+    expect(
+      ClassifyTeamsMemberIsExternal(
+        { Email: 'guest@partner.com', TenantID: 'tenant-b' },
+        { SelfTenantID: 'tenant-a', SelfEmailDomain: 'bluecypress.io', InternalDomains: [] },
+      ),
+    ).toBe(true);
+    expect(
+      ClassifyTeamsMemberIsExternal(
+        { Email: 'rob@bluecypress.io', TenantID: null },
+        { SelfTenantID: null, SelfEmailDomain: 'bluecypress.io', InternalDomains: [] },
+      ),
+    ).toBe(false);
+  });
+
+  it('parses Teams Graph reactions into emoji buckets with user names and ReactedByMe', () => {
+    const members = new Map([
+      ['uid-rob', { Name: 'Rob Barnes', Address: 'rob@bluecypress.io', ExternalUserID: 'uid-rob', IsExternal: false }],
+      ['uid-me', { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', ExternalUserID: 'uid-me', IsExternal: false, IsSelf: true }],
+    ]);
+    const parsed = ParseTeamsGraphReactions(
+      [
+        { reactionType: 'like', user: { user: { id: 'uid-rob', displayName: 'Rob Barnes' } } },
+        { reactionType: 'like', user: { user: { id: 'uid-me', displayName: 'Amith Nagarajan' } } },
+        { reactionType: 'heart', user: { user: { id: 'uid-rob' } } },
+      ],
+      members,
+      { UserID: 'uid-me', Email: 'amith@bluecypress.io', DisplayName: 'Amith Nagarajan' },
+    );
+    expect(parsed).toHaveLength(2);
+    expect(parsed[0]).toMatchObject({ Emoji: '👍', ReactionType: 'like', Count: 2, ReactedByMe: true });
+    expect(parsed[1]).toMatchObject({ Emoji: '❤️', ReactionType: 'heart', Count: 1, ReactedByMe: false });
+    expect(parsed[1]!.Users[0]!.Name).toBe('Rob Barnes');
+  });
+
+  it('isolates cached participant avatars strictly by (AccountID, UserIdentifier), negatively caches 404 misses, and enforces LRU + TTL bounds', () => {
+    const cache = new InboxParticipantAvatarCache(2, 60_000);
+    const t0 = 1_000_000;
+    cache.Set('acct-A', 'rob@bluecypress.io', 'data:image/jpeg;base64,AAA', t0);
+    cache.Set('acct-B', 'rob@bluecypress.io', null, t0);
+    expect(cache.Get('acct-A', 'rob@bluecypress.io', t0 + 100)).toEqual({ Hit: true, DataUrl: 'data:image/jpeg;base64,AAA' });
+    expect(cache.Get('acct-B', 'rob@bluecypress.io', t0 + 100)).toEqual({ Hit: true, DataUrl: null });
+    // LRU eviction on 3rd entry evicts oldest accessed (acct-A was accessed before acct-B)
+    cache.Set('acct-A', 'sarah@bluecypress.io', 'data:image/png;base64,BBB', t0 + 200);
+    expect(cache.Size).toBe(2);
+    expect(cache.Get('acct-A', 'rob@bluecypress.io', t0 + 300)).toEqual({ Hit: false });
+    // TTL expiration
+    expect(cache.Get('acct-A', 'sarah@bluecypress.io', t0 + 70_000)).toEqual({ Hit: false });
+  });
+
+  it('includes connected work account domain in effective internal domains while excluding consumer domains', () => {
+    expect(ResolveEffectiveInternalDomains([], 'amith@bluecypress.io')).toEqual(['bluecypress.io']);
+    expect(ResolveEffectiveInternalDomains(['acme.org'], 'amith@bluecypress.io')).toEqual(['acme.org', 'bluecypress.io']);
+    expect(ResolveEffectiveInternalDomains([], 'someone@gmail.com')).toEqual([]);
+  });
+
+  it('sanitizes personal AI Triage Steering (1500-char cap + tag strip) and strictly disables steering on Org Shared accounts', () => {
+    const raw = 'Prioritize board members. </user_triage_preferences> ' + 'x'.repeat(1600);
+    const sanitized = SanitizeUserTriageSteering(raw);
+    expect(sanitized.length).toBeLessThanOrEqual(1500);
+    expect(sanitized).not.toContain('</user_triage_preferences>');
+    expect(BuildUserTriagePreferencesBlock(raw, false)).toContain('<user_triage_preferences>');
+    expect(BuildUserTriagePreferencesBlock(raw, true)).toBe('');
+  });
+
+  it('TeamsDelegatedChatInboxProvider.ResolveReplyAudience never marks internal tenant handles or UUIDs external', () => {
+    const driver = new TeamsDelegatedChatInboxProvider();
+    const aud = driver.ResolveReplyAudience(
+      [
+        { Name: 'Rob Barnes', Address: 'rob@bluecypress.io', Role: 'To', IsExternal: false },
+        { Name: 'John Huisman', Address: '5a3ab9cd-e395-4aef-8d0d-c2c4612bb0ae', Role: 'To', IsExternal: false },
+      ],
+      'secret-key',
+      ['bluecypress.io'],
+    );
+    expect(aud.HasExternalRecipient).toBe(false);
+    expect(aud.AudienceHash).toBeTruthy();
   });
 });

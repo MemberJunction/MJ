@@ -1,5 +1,6 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EscapeSQLString, GroupByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { DefaultUserDelegatedOAuthTokenResolver } from '@memberjunction/core-actions';
 import {
   BaseEntity,
   CompositeKey,
@@ -75,7 +76,10 @@ import {
   ClassifyRecipientsServerSide,
   InboxChannelError,
   InboxChannelRegistry,
+  IsUuidIdentifier,
+  MapTeamsReactionTypeToEmoji,
   MergeInboxMetadataJson,
+  NormalizeReactionTypeForTeams,
   ParseAccountIncludedFolders,
   ResolveSourceChannelKind,
   TruncateToEntityFieldMaxLength,
@@ -86,8 +90,10 @@ import {
   type InboxComposeTarget,
   type InboxConversationAudienceResult,
   type InboxDispatchFailureKind,
+  type InboxMessageReaction,
   type InboxOutboundAttachment,
   type InboxOutboundValidationResult,
+  type InboxThreadParticipantRecord,
 } from '../registries/base-channel-provider.js';
 import { BuildComposeTargetProviderThreadId } from '../registries/local-json-multisource-helpers.js';
 import {
@@ -611,7 +617,192 @@ function isRealProviderReplyTarget(msg: MJInboxMessageEntity, currentMessageId: 
  * Core orchestration service for the MemberJunction Unified Inbox v3 Primitive.
  * All data operations run strictly under the calling `UserInfo` (principal-scoped RLS/FLS).
  */
+/** Default maximum entries held in {@link InboxParticipantAvatarCache}. */
+export const MAX_PARTICIPANT_AVATAR_CACHE_ENTRIES = 500; // bounds in-memory base64 avatar footprint
+
+/** Default TTL (30 minutes) for cached external profile avatars and negative 404 misses. */
+export const PARTICIPANT_AVATAR_CACHE_TTL_MS = 30 * 60 * 1000; // balances Graph rate limits with photo freshness
+
+/** Graph v1.0 base URL for delegated user photo lookups. */
+const GRAPH_AVATAR_BASE_URL = 'https://graph.microsoft.com/v1.0';
+
+/** `MJ: User Settings` key storing optional personal-account plain-English AI Triage Steering. */
+export const INBOX_TRIAGE_STEERING_SETTING_KEY = 'Inbox/TriageSteering';
+
+interface AvatarCacheEntry {
+  DataUrl: string | null;
+  ExpiresAtMs: number;
+}
+
+/**
+ * Bounded LRU + TTL cache for external participant profile photos.
+ * Strictly partitioned by `(AccountID, UserIdentifier)` so cached photos are NEVER shared
+ * across different connected accounts or tenants, and caches negative 404 misses (`null`).
+ */
+export class InboxParticipantAvatarCache {
+  private readonly entries = new Map<string, AvatarCacheEntry>();
+  private readonly maxEntries: number;
+  private readonly ttlMs: number;
+
+  constructor(
+    maxEntries = MAX_PARTICIPANT_AVATAR_CACHE_ENTRIES,
+    ttlMs = PARTICIPANT_AVATAR_CACHE_TTL_MS,
+  ) {
+    this.maxEntries = Math.max(1, maxEntries);
+    this.ttlMs = Math.max(1000, ttlMs);
+  }
+
+  private buildKey(accountID: string, userIdentifier: string): string {
+    return `${accountID.trim().toLowerCase()}::${userIdentifier.trim().toLowerCase()}`;
+  }
+
+  public Get(accountID: string, userIdentifier: string, nowMs = Date.now()): { Hit: true; DataUrl: string | null } | { Hit: false } {
+    const key = this.buildKey(accountID, userIdentifier);
+    const found = this.entries.get(key);
+    if (!found) return { Hit: false };
+    if (found.ExpiresAtMs <= nowMs) {
+      this.entries.delete(key);
+      return { Hit: false };
+    }
+    this.entries.delete(key);
+    this.entries.set(key, found);
+    return { Hit: true, DataUrl: found.DataUrl };
+  }
+
+  public Set(accountID: string, userIdentifier: string, dataUrl: string | null, nowMs = Date.now()): void {
+    const key = this.buildKey(accountID, userIdentifier);
+    if (this.entries.has(key)) {
+      this.entries.delete(key);
+    } else if (this.entries.size >= this.maxEntries) {
+      const oldestKey = this.entries.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.entries.delete(oldestKey);
+      }
+    }
+    this.entries.set(key, { DataUrl: dataUrl, ExpiresAtMs: nowMs + this.ttlMs });
+  }
+
+  public get Size(): number {
+    return this.entries.size;
+  }
+
+  public Clear(): void {
+    this.entries.clear();
+  }
+}
+
+const CONSUMER_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'googlemail.com',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'msn.com',
+  'yahoo.com',
+  'icloud.com',
+  'me.com',
+  'aol.com',
+  'proton.me',
+  'protonmail.com',
+]);
+
+/**
+ * Combine organization-configured `InternalDomains` with the connected account's own non-consumer
+ * email domain (e.g. `bluecypress.io` for `amith@bluecypress.io`) so replying to yourself or a
+ * colleague on the same work domain doesn't falsely trigger the External recipient warning.
+ */
+export function ResolveEffectiveInternalDomains(
+  orgInternalDomains: ReadonlyArray<string>,
+  accountAddressOrHandle: string | null | undefined,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const d of orgInternalDomains) {
+    const cleaned = d.trim().toLowerCase().replace(/^@/, '');
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+  }
+  const addr = (accountAddressOrHandle ?? '').trim().toLowerCase();
+  const at = addr.lastIndexOf('@');
+  if (at > 0) {
+    const acctDomain = addr.slice(at + 1).trim();
+    if (acctDomain && !CONSUMER_EMAIL_DOMAINS.has(acctDomain) && !seen.has(acctDomain)) {
+      seen.add(acctDomain);
+      out.push(acctDomain);
+    }
+  }
+  return out;
+}
+
+/** Apply an immutable add/remove reaction toggle on a message's persisted reactions array. */
+export function ApplyMessageReactionToggle(
+  existing: ReadonlyArray<InboxMessageReaction>,
+  reactionTypeOrEmoji: string,
+  action: 'add' | 'remove',
+  actor: { UserID?: string | null; Name: string },
+): InboxMessageReaction[] {
+  const normalizedType = NormalizeReactionTypeForTeams(reactionTypeOrEmoji);
+  const emoji = MapTeamsReactionTypeToEmoji(normalizedType);
+  const typeLower = normalizedType.toLowerCase();
+  const actorIdLower = (actor.UserID ?? '').trim().toLowerCase();
+  const actorNameLower = actor.Name.trim().toLowerCase();
+
+  const matchesActor = (u: { ID?: string; Name: string }): boolean =>
+    (actorIdLower.length > 0 && (u.ID ?? '').trim().toLowerCase() === actorIdLower) ||
+    (actorNameLower.length > 0 && u.Name.trim().toLowerCase() === actorNameLower);
+
+  const next: InboxMessageReaction[] = [];
+  let foundBucket = false;
+
+  for (const item of existing) {
+    const isTarget =
+      item.ReactionType.trim().toLowerCase() === typeLower || item.Emoji.trim() === emoji;
+    if (!isTarget) {
+      next.push({ ...item, Users: item.Users.map((u) => ({ ...u })) });
+      continue;
+    }
+    foundBucket = true;
+    const filteredUsers = item.Users.filter((u) => !matchesActor(u)).map((u) => ({ ...u }));
+    if (action === 'add') {
+      filteredUsers.push({
+        ...(actor.UserID ? { ID: actor.UserID } : {}),
+        Name: actor.Name || 'You',
+      });
+      next.push({
+        Emoji: item.Emoji || emoji,
+        ReactionType: item.ReactionType || normalizedType,
+        Count: filteredUsers.length,
+        Users: filteredUsers,
+        ReactedByMe: true,
+      });
+    } else if (filteredUsers.length > 0) {
+      next.push({
+        Emoji: item.Emoji || emoji,
+        ReactionType: item.ReactionType || normalizedType,
+        Count: filteredUsers.length,
+        Users: filteredUsers,
+        ReactedByMe: false,
+      });
+    }
+  }
+
+  if (!foundBucket && action === 'add') {
+    next.push({
+      Emoji: emoji,
+      ReactionType: normalizedType,
+      Count: 1,
+      Users: [{ ...(actor.UserID ? { ID: actor.UserID } : {}), Name: actor.Name || 'You' }],
+      ReactedByMe: true,
+    });
+  }
+
+  return next;
+}
+
 export class InboxService {
+  private readonly avatarCache = new InboxParticipantAvatarCache();
   public readonly ChannelRegistry = new InboxChannelRegistry();
   public readonly ResolverRegistry = new InboxEntityResolverRegistry();
   public readonly PromotionSinkRegistry = new InboxPromotionSinkRegistry();
@@ -874,6 +1065,252 @@ export class InboxService {
    * (e.g. Microsoft Graph `/me/mailFolders`), along with the account's currently configured
    * `includedFolders` allowlist (defaulting to `['Inbox']`).
    */
+  /**
+   * Fetch a cached, principal- and tenant-scoped profile avatar for an Outlook/Teams participant.
+   * Uses a bounded LRU/TTL cache keyed strictly by `(AccountID, UserIdentifier)` so cached photos
+   * are never shared across accounts/tenants and 404 misses are negatively cached.
+   */
+  public async GetParticipantAvatar(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: { AccountID: string; UserIdentifier: string },
+  ): Promise<{ Success: boolean; DataUrl: string | null; Cached?: boolean; ErrorMessage?: string }> {
+    const accountId = input.AccountID?.trim() ?? '';
+    const identifier = input.UserIdentifier?.trim() ?? '';
+    if (!accountId || !identifier) {
+      return { Success: true, DataUrl: null };
+    }
+    const account = await this.loadAccount(provider, user, accountId);
+    if (!account || !account.IsActive) {
+      return { Success: false, DataUrl: null, ErrorMessage: 'Inbox account not found or inaccessible.' };
+    }
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType || !channelType.IsActive) {
+      return { Success: true, DataUrl: null };
+    }
+    if (channelType.DriverClass !== 'OutlookGraph' && channelType.DriverClass !== 'TeamsDelegatedChat') {
+      return { Success: true, DataUrl: null };
+    }
+
+    const cached = this.avatarCache.Get(account.ID, identifier);
+    if (cached.Hit) {
+      return { Success: true, DataUrl: cached.DataUrl, Cached: true };
+    }
+
+    if (!account.UserConnectedAccountID) {
+      return { Success: true, DataUrl: null };
+    }
+
+    try {
+      const tokenResolver = new DefaultUserDelegatedOAuthTokenResolver();
+      const token = await tokenResolver.ResolveTokenForCommunicationProvider(
+        'Microsoft Graph',
+        user,
+        provider,
+        { ConnectedAccountID: account.UserConnectedAccountID },
+      );
+      if (!token || !UUIDsEqual(token.ConnectedAccountID, account.UserConnectedAccountID)) {
+        return { Success: false, DataUrl: null, ErrorMessage: 'Delegated Microsoft Graph token unavailable.' };
+      }
+      const accessToken = token.AccessToken?.trim();
+      if (!accessToken) {
+        return { Success: false, DataUrl: null, ErrorMessage: 'Delegated access token is empty.' };
+      }
+
+      const photoUrl = `${GRAPH_AVATAR_BASE_URL}/users/${encodeURIComponent(identifier)}/photo/$value`;
+      const res = await fetch(photoUrl, {
+        method: 'GET',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+      if (res.status === 404 || res.status === 400) {
+        this.avatarCache.Set(account.ID, identifier, null);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+      if (!res.ok) {
+        return {
+          Success: false,
+          DataUrl: null,
+          ErrorMessage: `Graph profile photo request returned HTTP ${res.status}.`,
+        };
+      }
+      const contentType = (res.headers.get('content-type') ?? 'image/jpeg').split(';')[0]?.trim() || 'image/jpeg';
+      if (!/^image\/(jpeg|jpg|png|gif|webp|avif)$/i.test(contentType)) {
+        this.avatarCache.Set(account.ID, identifier, null);
+        return { Success: true, DataUrl: null, Cached: false };
+      }
+      const arrayBuf = await res.arrayBuffer();
+      const base64 = Buffer.from(arrayBuf).toString('base64');
+      const dataUrl = `data:${contentType};base64,${base64}`;
+      this.avatarCache.Set(account.ID, identifier, dataUrl);
+      return { Success: true, DataUrl: dataUrl, Cached: false };
+    } catch (err) {
+      return {
+        Success: false,
+        DataUrl: null,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /**
+   * Add or remove an emoji reaction on a persisted Inbox message (principal-scoped).
+   * Propagates to Microsoft Teams via Graph `setReaction` / `unsetReaction` for Teams accounts,
+   * and updates `MJ: Inbox Messages.MetadataJSON` cleanly with zero DB migration.
+   */
+  public async ToggleMessageReaction(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: { MessageID: string; ReactionType: string; Action: 'add' | 'remove' },
+  ): Promise<{
+    Success: boolean;
+    MessageID: string;
+    Reactions: InboxMessageReaction[];
+    ErrorMessage?: string;
+  }> {
+    const messageId = input.MessageID?.trim() ?? '';
+    const reactionType = input.ReactionType?.trim() ?? '';
+    const action: 'add' | 'remove' = input.Action === 'remove' ? 'remove' : 'add';
+    if (!messageId || !reactionType) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        Reactions: [],
+        ErrorMessage: 'MessageID and ReactionType are required.',
+      };
+    }
+
+    const rv = RunView.FromMetadataProvider(provider);
+    let msg: MJInboxMessageEntity | null = null;
+    const ownRes = await rv.RunView<MJInboxMessageEntity>(
+      {
+        EntityName: 'MJ: Inbox Messages',
+        ExtraFilter: `ID = '${EscapeSQLString(messageId)}'`,
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (ownRes.Success && ownRes.Results[0]) {
+      msg = ownRes.Results[0];
+    } else {
+      const sysUser = await this.resolveSystemUser(provider, user);
+      const sysRes = await rv.RunView<MJInboxMessageEntity>(
+        {
+          EntityName: 'MJ: Inbox Messages',
+          ExtraFilter: `ID = '${EscapeSQLString(messageId)}'`,
+          MaxRows: 1,
+          ResultType: 'entity_object',
+        },
+        sysUser,
+      );
+      if (sysRes.Success && sysRes.Results[0]) {
+        msg = sysRes.Results[0];
+      }
+    }
+    if (!msg) {
+      return { Success: false, MessageID: messageId, Reactions: [], ErrorMessage: 'Message not found.' };
+    }
+
+    const access = await this.LoadAccessibleThread(provider, user, msg.ThreadID, true);
+    if (!access) {
+      return {
+        Success: false,
+        MessageID: messageId,
+        Reactions: [],
+        ErrorMessage: 'Message thread is not accessible to caller.',
+      };
+    }
+
+    const account = await this.loadAccount(provider, user, msg.AccountID);
+    if (!account || !account.IsActive) {
+      return { Success: false, MessageID: messageId, Reactions: [], ErrorMessage: 'Inbox account not found or inactive.' };
+    }
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType || !channelType.IsActive) {
+      return { Success: false, MessageID: messageId, Reactions: [], ErrorMessage: 'Channel type not found or inactive.' };
+    }
+
+    const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+    const driver = this.ChannelRegistry.ResolveDriver(channelType);
+    const channelCtx = this.buildChannelContext(
+      provider,
+      user,
+      channelType,
+      account,
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+    );
+
+    const providerRes = await driver.ToggleReaction(channelCtx, {
+      ThreadProviderID: access.Thread.ProviderThreadID,
+      ProviderMessageID: msg.ProviderMessageID,
+      ReactionType: reactionType,
+      Action: action,
+      MetadataJSON: msg.MetadataJSON,
+    });
+    if (!providerRes.Success) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        Reactions: parseReactionsFromMetadataJson(msg.MetadataJSON),
+        ErrorMessage: providerRes.ErrorMessage || 'Failed to update message reaction.',
+      };
+    }
+
+    const currentReactions = parseReactionsFromMetadataJson(msg.MetadataJSON);
+    const updatedReactions = ApplyMessageReactionToggle(currentReactions, reactionType, action, {
+      UserID: user.ID,
+      Name: (user.Name ?? user.Email ?? 'You').trim(),
+    });
+    msg.MetadataJSON = MergeInboxMetadataJson(msg.MetadataJSON, { reactions: updatedReactions });
+    const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Save());
+    if (!saved) {
+      return {
+        Success: false,
+        MessageID: msg.ID,
+        Reactions: currentReactions,
+        ErrorMessage: msg.LatestResult?.CompleteMessage || 'Failed to persist updated reactions.',
+      };
+    }
+
+    return {
+      Success: true,
+      MessageID: msg.ID,
+      Reactions: updatedReactions,
+    };
+  }
+
+  private async loadUserTriageSteering(provider: IMetadataProvider, user: UserInfo): Promise<string | null> {
+    try {
+      const rv = RunView.FromMetadataProvider(provider);
+      const res = await rv.RunView<{ Value?: string | null }>(
+        {
+          EntityName: 'MJ: User Settings',
+          Fields: ['Value'],
+          ExtraFilter: `UserID = '${EscapeSQLString(user.ID)}' AND Setting = '${EscapeSQLString(INBOX_TRIAGE_STEERING_SETTING_KEY)}'`,
+          MaxRows: 1,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (!res.Success || !res.Results[0]?.Value) {
+        return null;
+      }
+      const raw = res.Results[0].Value.trim();
+      if (!raw) return null;
+      if (raw.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(raw) as { steering?: string; text?: string };
+          return (parsed.steering ?? parsed.text ?? '').trim() || null;
+        } catch {
+          return raw;
+        }
+      }
+      return raw;
+    } catch {
+      return null;
+    }
+  }
+
   public async ListAccountFolders(
     provider: IMetadataProvider,
     user: UserInfo,
@@ -1089,6 +1526,10 @@ export class InboxService {
       },
     };
 
+    const userTriageSteering = isOrgShared
+      ? null
+      : await this.loadUserTriageSteering(provider, user);
+
     const triage = await this.AIService.TriageMessage(provider, user, userInitiatedPolicy, {
       ChannelKind: channelKind,
       IsExternalAudience: thread.IsExternalAudience,
@@ -1097,6 +1538,7 @@ export class InboxService {
       Subject: latestMsg?.Subject ?? thread.Subject,
       BodyText: combinedBody,
       OrgOnly: isOrgShared,
+      UserTriagePreferences: userTriageSteering,
     });
 
     if (triage.Skipped || triage.ErrorMessage) {
@@ -1855,12 +2297,16 @@ export class InboxService {
       ),
     );
 
+    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+      account?.AddressOrHandle,
+    );
     const canonicalReply = BuildCanonicalReplyAudience(
       rawMessages,
       'Reply',
       account?.AddressOrHandle ?? user.Email,
       [],
-      resolvedPolicy.EffectivePolicy.InternalDomains,
+      effectiveInternalDomains,
     );
     const audienceHash = await this.resolveNonFatalThreadAudienceHash(
       provider,
@@ -1868,7 +2314,7 @@ export class InboxService {
       account,
       rawThread.ProviderThreadID,
       canonicalReply,
-      resolvedPolicy.EffectivePolicy.InternalDomains,
+      effectiveInternalDomains,
     );
 
     const thread = IsSharedGrant
@@ -2265,8 +2711,11 @@ export class InboxService {
         : ClassifyRecipientsServerSide(callerRecipients, resolvedPolicy.EffectivePolicy.InternalDomains);
 
     let finalValidated: InboxRecipient[];
+    const requireEmailAddr = driver.Capabilities?.Shape !== 'Conversation';
     try {
-      finalValidated = ValidateAndNormalizeRecipients(rawAudience);
+      finalValidated = ValidateAndNormalizeRecipients(rawAudience, {
+        RequireEmailAddress: requireEmailAddr,
+      });
     } catch (err) {
       return {
         Success: false,
@@ -2276,10 +2725,14 @@ export class InboxService {
       };
     }
 
+    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+      account.AddressOrHandle,
+    );
     const resolvedAudience = driver.ResolveReplyAudience(
       finalValidated,
       this.hmacSecret,
-      resolvedPolicy.EffectivePolicy.InternalDomains,
+      effectiveInternalDomains,
     );
     return {
       Success: true,
@@ -2556,8 +3009,11 @@ export class InboxService {
         : ClassifyRecipientsServerSide(callerRecipients, resolvedPolicy.EffectivePolicy.InternalDomains);
 
     let finalValidated: InboxRecipient[];
+    const requireEmailAddr = driver.Capabilities?.Shape !== 'Conversation';
     try {
-      finalValidated = ValidateAndNormalizeRecipients(rawAudience);
+      finalValidated = ValidateAndNormalizeRecipients(rawAudience, {
+        RequireEmailAddress: requireEmailAddr,
+      });
     } catch (err) {
       return {
         Success: false,
@@ -2566,10 +3022,14 @@ export class InboxService {
       };
     }
 
+    const effectiveInternalDomains = ResolveEffectiveInternalDomains(
+      resolvedPolicy.EffectivePolicy.InternalDomains,
+      account.AddressOrHandle,
+    );
     const resolvedAudience = driver.ResolveReplyAudience(
       finalValidated,
       this.hmacSecret,
-      resolvedPolicy.EffectivePolicy.InternalDomains,
+      effectiveInternalDomains,
     );
     const recipients = resolvedAudience.Recipients;
     const hasExternal = resolvedAudience.HasExternalRecipient;
@@ -6323,6 +6783,7 @@ export class InboxService {
       | 'SenderName'
       | 'SenderAddress'
       | 'RecipientsJSON'
+      | 'MetadataJSON'
       | 'BodyPlainText'
       | 'ReceivedAt'
       | 'SentAt'
@@ -6339,6 +6800,7 @@ export class InboxService {
       'SenderName',
       'SenderAddress',
       'RecipientsJSON',
+      'MetadataJSON',
       ...(canReadBody ? (['BodyPlainText'] as const) : []),
       'ReceivedAt',
       'SentAt',
@@ -6440,9 +6902,17 @@ export class InboxService {
         if (m.Direction === 'Outbound' && (m.OutboxState === 'None' || m.OutboxState === 'Sent' || m.OutboxState === 'Queued Undo' || m.OutboxState === 'Sending')) {
           hasSent = true;
         }
-        addParticipant(m.SenderAddress, m.SenderName, 'To', thread.IsExternalAudience);
+        const chatParts = parseChatParticipantsFromMetadataJson(m.MetadataJSON);
+        for (const cp of chatParts) {
+          addParticipant(cp.Address || cp.Name, cp.Name, cp.Role ?? 'To', Boolean(cp.IsExternal));
+        }
+        if (m.SenderAddress && !IsUuidIdentifier(m.SenderAddress)) {
+          addParticipant(m.SenderAddress, m.SenderName, 'To', thread.IsExternalAudience);
+        }
         for (const rec of parseRecipientsStrict(m.RecipientsJSON)) {
-          addParticipant(rec.Address, rec.Name, rec.Role ?? 'To', rec.IsExternal);
+          if (!IsUuidIdentifier(rec.Address)) {
+            addParticipant(rec.Address, rec.Name, rec.Role ?? 'To', rec.IsExternal);
+          }
         }
         const ts = m.ReceivedAt ?? m.SentAt;
         if (ts) {
@@ -8957,4 +9427,65 @@ function sortMessagesByEffectiveTime<
     }
     return 0;
   });
+}
+
+function parseReactionsFromMetadataJson(raw: string | null | undefined): InboxMessageReaction[] {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw) as { reactions?: unknown };
+    if (!Array.isArray(parsed.reactions)) return [];
+    const out: InboxMessageReaction[] = [];
+    for (const item of parsed.reactions) {
+      if (!item || typeof item !== 'object') continue;
+      const rec = item as Record<string, unknown>;
+      const reactionType = typeof rec.ReactionType === 'string' ? rec.ReactionType.trim() : '';
+      const emoji =
+        typeof rec.Emoji === 'string' && rec.Emoji.trim()
+          ? rec.Emoji.trim()
+          : reactionType
+            ? MapTeamsReactionTypeToEmoji(reactionType)
+            : '';
+      if (!emoji) continue;
+      const users = Array.isArray(rec.Users)
+        ? rec.Users.filter((u): u is Record<string, unknown> => Boolean(u && typeof u === 'object')).map((u) => ({
+            ...(typeof u.ID === 'string' && u.ID.trim() ? { ID: u.ID.trim() } : {}),
+            Name: typeof u.Name === 'string' && u.Name.trim() ? u.Name.trim() : 'Someone',
+          }))
+        : [];
+      const count = typeof rec.Count === 'number' && rec.Count >= 0 ? rec.Count : users.length;
+      if (count <= 0) continue;
+      out.push({
+        Emoji: emoji,
+        ReactionType: reactionType || NormalizeReactionTypeForTeams(emoji),
+        Count: count,
+        Users: users,
+        ReactedByMe: rec.ReactedByMe === true,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function parseChatParticipantsFromMetadataJson(raw: string | null | undefined): InboxThreadParticipantRecord[] {
+  if (!raw || !raw.trim()) return [];
+  try {
+    const parsed = JSON.parse(raw) as { chatParticipants?: unknown };
+    if (!Array.isArray(parsed.chatParticipants)) return [];
+    return parsed.chatParticipants
+      .filter((p): p is Record<string, unknown> => Boolean(p && typeof p === 'object'))
+      .map((p): InboxThreadParticipantRecord => ({
+        Name: typeof p.Name === 'string' ? p.Name.trim() : '',
+        Address: typeof p.Address === 'string' ? p.Address.trim() : '',
+        ExternalUserID: typeof p.ExternalUserID === 'string' ? p.ExternalUserID.trim() : null,
+        TenantID: typeof p.TenantID === 'string' ? p.TenantID.trim() : null,
+        IsExternal: p.IsExternal === true,
+        IsSelf: p.IsSelf === true,
+        Role: p.Role === 'CC' || p.Role === 'BCC' ? p.Role : 'To',
+      }))
+      .filter((p) => Boolean(p.Name || p.Address));
+  } catch {
+    return [];
+  }
 }

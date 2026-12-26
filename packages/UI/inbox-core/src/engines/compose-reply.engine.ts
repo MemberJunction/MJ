@@ -32,6 +32,10 @@ export interface InboxComposerDraftState {
   ExternalAcknowledged: boolean;
   IsDraftingAI: boolean;
   ServerAudienceHash: string | null;
+  /** True when replying inside a chat/conversation channel (Teams, Slack, MJ Collaboration). */
+  IsChatReply?: boolean;
+  /** Connected account email/handle used to treat same-domain colleagues as internal. */
+  AccountAddress?: string | null;
   /** Existing server draft or cancelled message ID when editing an unsent message in place. */
   SourceDraftMessageID?: string | null;
   /** Original account ID of {@link SourceDraftMessageID} (detects cross-account switches in Compose). */
@@ -89,21 +93,83 @@ export function ComputePreviewAudienceHash(
   return `aud_${(hash >>> 0).toString(16).padStart(8, '0')}`;
 }
 
-/** Determine whether an email address is external relative to configured internal domains. */
+const UUID_IDENTIFIER_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const CONSUMER_EMAIL_DOMAINS = new Set([
+  'gmail.com', 'googlemail.com', 'outlook.com', 'hotmail.com', 'live.com', 'msn.com',
+  'yahoo.com', 'icloud.com', 'me.com', 'aol.com', 'proton.me', 'protonmail.com',
+]);
+
+/** Return true when `value` is a raw UUID / Entra object GUID (never an email domain or display subtitle). */
+export function IsUuidIdentifier(value: string | null | undefined): boolean {
+  return typeof value === 'string' && UUID_IDENTIFIER_RE.test(value.trim());
+}
+
+/** Determine whether a thread belongs to a chat/conversation channel (Teams, Slack, MJ Collaboration). */
+export function IsChatChannelThread(
+  thread: Pick<InboxThreadModel, 'ChannelShape' | 'ChannelDriverClass' | 'SourceChannelKind'> | null | undefined,
+): boolean {
+  if (!thread) return false;
+  if (thread.ChannelShape === 'Conversation') return true;
+  if (
+    thread.SourceChannelKind === 'Teams' ||
+    thread.SourceChannelKind === 'Slack' ||
+    thread.SourceChannelKind === 'Collaboration'
+  ) {
+    return true;
+  }
+  return (
+    thread.ChannelDriverClass === 'TeamsDelegatedChat' ||
+    thread.ChannelDriverClass === 'MJCollaboration'
+  );
+}
+
+/** Combine org `internalDomains` with a connected work account's own non-consumer email domain. */
+export function BuildEffectiveInternalDomains(
+  internalDomains: ReadonlyArray<string>,
+  accountAddress?: string | null,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const d of internalDomains) {
+    const cleaned = d.trim().toLowerCase().replace(/^@/, '');
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      out.push(cleaned);
+    }
+  }
+  const acct = (accountAddress ?? '').trim().toLowerCase();
+  const at = acct.lastIndexOf('@');
+  if (at > 0) {
+    const domain = acct.slice(at + 1).trim();
+    if (domain && !CONSUMER_EMAIL_DOMAINS.has(domain) && !seen.has(domain)) {
+      seen.add(domain);
+      out.push(domain);
+    }
+  }
+  return out;
+}
+
+/** Determine whether an email address is external relative to configured internal domains and account domain. */
 export function IsAddressExternal(
   address: string,
   internalDomains: ReadonlyArray<string>,
+  accountAddress?: string | null,
 ): boolean {
   const trimmed = address.trim().toLowerCase();
+  if (!trimmed || IsUuidIdentifier(trimmed)) {
+    return false;
+  }
   const atIndex = trimmed.lastIndexOf('@');
   if (atIndex === -1) {
     return false;
   }
   const domain = trimmed.slice(atIndex + 1);
-  if (internalDomains.length === 0) {
+  const effective = BuildEffectiveInternalDomains(internalDomains, accountAddress);
+  if (effective.length === 0) {
     return true;
   }
-  return !internalDomains.some((d) => d.trim().toLowerCase() === domain);
+  return !effective.some((d) => d === domain);
 }
 
 /** Parse a comma/semicolon-separated address string into normalized recipients. */
@@ -168,6 +234,42 @@ export function CreateThreadReplyDraft(
   currentUserAddress?: string | null,
   accountAddress?: string | null,
 ): InboxComposerDraftState {
+  if (IsChatChannelThread(thread)) {
+    const selfKeys = new Set(
+      [currentUserAddress, accountAddress]
+        .map((a) => (a ?? '').trim().toLowerCase())
+        .filter(Boolean),
+    );
+    const chatParticipants = (thread.Participants ?? [])
+      .filter((p) => {
+        if (p.IsSelf) return false;
+        const addr = (p.Address ?? '').trim().toLowerCase();
+        if (addr && selfKeys.has(addr)) return false;
+        if (IsUuidIdentifier(p.Address) && !p.Name) return false;
+        return Boolean((p.Address && !IsUuidIdentifier(p.Address)) || p.Name);
+      })
+      .map((p): InboxParticipantModel => ({
+        ...p,
+        Address: IsUuidIdentifier(p.Address) ? '' : p.Address,
+        IsExternal: Boolean(p.IsExternal && !IsUuidIdentifier(p.Address)),
+      }));
+    return {
+      Mode: 'reply',
+      AccountID: thread.AccountID,
+      ThreadID: thread.ID,
+      To: chatParticipants,
+      CC: [],
+      BCC: [],
+      Subject: thread.Subject,
+      BodyPlainText: '',
+      Attachments: [],
+      ExternalAcknowledged: false,
+      IsDraftingAI: false,
+      ServerAudienceHash: thread.AudienceHash ?? null,
+      IsChatReply: true,
+      AccountAddress: accountAddress ?? currentUserAddress ?? null,
+    };
+  }
   const selfAddresses = new Set<string>();
   for (const addr of [currentUserAddress, accountAddress]) {
     const norm = (addr ?? '').trim().toLowerCase();
@@ -323,6 +425,8 @@ export function CreateThreadReplyDraft(
     // `Inbox.GetThread` computes `AudienceHash` strictly for the canonical `'Reply'` audience.
     // Never reuse it for `replyAll` or `forward` — those obtain their own server HMAC hash.
     ServerAudienceHash: mode === 'reply' ? (thread.AudienceHash ?? null) : null,
+    IsChatReply: false,
+    AccountAddress: accountAddress ?? currentUserAddress ?? null,
   };
 }
 
@@ -385,9 +489,26 @@ export function ValidateComposerDraft(
   draft: InboxComposerDraftState,
   governance: InboxEffectiveGovernanceState,
 ): InboxComposerValidation {
+  const isChatReply = Boolean(draft.IsChatReply);
+  const internalDomains = governance.EffectivePolicy.InternalDomains ?? [];
   const allRecipients = [...draft.To, ...draft.CC, ...draft.BCC];
-  const invalidRecipient = allRecipients.find((r) => !IsPlausibleRecipientAddress(r.Address));
-  const externalRecipients = allRecipients.filter((r) => r.IsExternal);
+  const invalidRecipient = isChatReply
+    ? undefined
+    : allRecipients.find((r) => !IsPlausibleRecipientAddress(r.Address));
+  const externalRecipients = allRecipients.filter((r) => {
+    const addr = r.Address.trim();
+    if (IsUuidIdentifier(addr)) return false;
+    if (isChatReply) {
+      if (addr.includes('@')) {
+        return r.IsExternal && IsAddressExternal(addr, internalDomains, draft.AccountAddress);
+      }
+      return Boolean(r.IsExternal);
+    }
+    if (addr.includes('@') && draft.AccountAddress && !IsAddressExternal(addr, internalDomains, draft.AccountAddress)) {
+      return false;
+    }
+    return Boolean(r.IsExternal);
+  });
   const hasExternal = externalRecipients.length > 0;
   const requiresExternalAck = hasExternal;
   const effectiveAudienceHash =
@@ -406,7 +527,7 @@ export function ValidateComposerDraft(
   let blockingReason: string | null = null;
   if (!draft.AccountID.trim()) {
     blockingReason = 'Select a connected account before sending.';
-  } else if (allRecipients.length === 0) {
+  } else if (!isChatReply && allRecipients.length === 0) {
     blockingReason = 'Add at least one recipient before sending.';
   } else if (invalidRecipient) {
     blockingReason = invalidRecipient.Address.trim()

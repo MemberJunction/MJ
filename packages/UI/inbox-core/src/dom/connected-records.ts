@@ -37,7 +37,9 @@ import { CreateEl, InboxIdsEqual } from './dom-helpers.js';
 /** Host callbacks required by {@link InboxConnectedRecords}. */
 export interface InboxConnectedRecordsCallbacks {
   GetActiveThreadID: () => string | null;
+  GetActiveAccountID?: () => string | null;
   ResolvePreview: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
+  ResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
   GetSavePreview: () => ((request: InboxRecordPreviewSaveRequest) => Promise<InboxRecordPreviewSaveResult>) | undefined;
   OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
   OnSubmitLinkFeedback?: (linkID: string, feedback: InboxLinkFeedbackKind) => Promise<boolean> | boolean;
@@ -47,6 +49,7 @@ export interface InboxConnectedRecordsCallbacks {
 interface MountedRecordCard {
   Key: string;
   Link: InboxEntityLinkModel;
+  SecondaryLinks: InboxEntityLinkModel[];
   Controller: MJRecordPreviewCardController;
   Summary: RecordPreviewData;
   IsLoading: boolean;
@@ -98,7 +101,11 @@ export class InboxConnectedRecords {
    * Mount a real `@memberjunction/record-preview-core` docked card for `link` and hydrate its
    * live RLS-checked fields automatically when not already provided or cached.
    */
-  public BuildCard(doc: Document, link: InboxEntityLinkModel): HTMLElement {
+  public BuildCard(
+    doc: Document,
+    link: InboxEntityLinkModel,
+    secondaryLinks: ReadonlyArray<InboxEntityLinkModel> = [],
+  ): HTMLElement {
     const key = InboxRecordKey(link);
     const slot = CreateEl(doc, 'div', 'mj-inbox-record-card-slot');
     slot.dataset['testid'] = `inbox-record-${link.ID}`;
@@ -115,6 +122,7 @@ export class InboxConnectedRecords {
     const entry: MountedRecordCard = {
       Key: key,
       Link: link,
+      SecondaryLinks: [...secondaryLinks],
       Controller: new MJRecordPreviewCardController(slot, {
         Summary: initialSummary,
         IsLoading: !cached,
@@ -134,6 +142,8 @@ export class InboxConnectedRecords {
 
     if (!cached && this.callbacks) {
       void this.hydrateCard(entry);
+    } else if (cached) {
+      void this.maybeEnrichCardAvatar(entry);
     }
 
     return slot;
@@ -170,6 +180,7 @@ export class InboxConnectedRecords {
         Allowed: resolved.Allowed,
         ErrorMessage: resolved.ErrorMessage,
       });
+      void this.maybeEnrichCardAvatar(entry);
     } catch (error) {
       if (!this.isEntryCurrent(entry, reqSeq, threadId)) return;
       entry.IsAllowed = false;
@@ -255,10 +266,57 @@ export class InboxConnectedRecords {
     return true;
   }
 
+  private async maybeEnrichCardAvatar(entry: MountedRecordCard): Promise<void> {
+    if (entry.Summary.ImageURL) return;
+    const resolver = this.callbacks?.ResolveParticipantAvatar;
+    const accountId = this.callbacks?.GetActiveAccountID?.();
+    if (!resolver || !accountId) return;
+    const emailRe = /[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}/i;
+    let candidateEmail: string | null = null;
+    for (const f of entry.Summary.Fields) {
+      const m = emailRe.exec(f.Value ?? '');
+      if (m) { candidateEmail = m[0]; break; }
+    }
+    if (!candidateEmail) {
+      const m = emailRe.exec(entry.Link.MatchedText ?? '') ?? emailRe.exec(entry.Link.DisplayName ?? '');
+      if (m) candidateEmail = m[0];
+    }
+    if (!candidateEmail) return;
+    const reqSeq = entry.RequestSeq;
+    const threadId = this.callbacks?.GetActiveThreadID() ?? null;
+    try {
+      const dataUrl = await resolver(accountId, candidateEmail);
+      if (!dataUrl || !this.isEntryCurrent(entry, reqSeq, threadId)) return;
+      entry.Summary = { ...entry.Summary, ImageURL: dataUrl };
+      this.previewCache.set(entry.Key, {
+        Summary: entry.Summary,
+        Allowed: entry.IsAllowed,
+        ErrorMessage: entry.ErrorMessage,
+      });
+      this.syncCard(entry);
+    } catch {
+      // keep default icon
+    }
+  }
+
   private buildFooterActions(entry: MountedRecordCard): RecordPreviewFooterAction[] {
-    if (!this.callbacks?.OnSubmitLinkFeedback) return [];
-    if (this.callbacks.HasSubmitLinkFeedback && !this.callbacks.HasSubmitLinkFeedback()) return [];
     const actions: RecordPreviewFooterAction[] = [];
+    for (const sec of entry.SecondaryLinks) {
+      const friendlyEntity = FormatFriendlyInboxEntityDisplayName(sec.EntityName);
+      actions.push({
+        ID: `also-${sec.ID}`,
+        Label: `Also: ${friendlyEntity} ↗`,
+        TestId: `inbox-record-also-${sec.ID}`,
+        Title: `Open ${sec.DisplayName || friendlyEntity} (${friendlyEntity}) in new tab`,
+        OnClick: () => {
+          this.callbacks?.OnRecordOpenRequested?.(
+            new RecordOpenRequestedEventArgs(sec.EntityName, sec.RecordID, sec.EntityID, true),
+          );
+        },
+      });
+    }
+    if (!this.callbacks?.OnSubmitLinkFeedback) return actions;
+    if (this.callbacks.HasSubmitLinkFeedback && !this.callbacks.HasSubmitLinkFeedback()) return actions;
     if (entry.Link.State !== 'Confirmed') {
       actions.push({
         ID: 'confirm', Label: 'Confirm',

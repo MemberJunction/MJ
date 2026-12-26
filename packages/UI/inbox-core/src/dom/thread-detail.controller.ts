@@ -6,7 +6,12 @@
  * {@link InboxRecordPreviewHost}.
  */
 
-import { CollectInboxRecordLinks, SelectInboxConnectedRecords } from '../engines/connected-records.engine.js';
+import {
+  CoalesceInboxConnectedRecords,
+  CollectInboxRecordLinks,
+  type InboxCoalescedConnectedRecord,
+} from '../engines/connected-records.engine.js';
+import { IsChatChannelThread, IsUuidIdentifier } from '../engines/compose-reply.engine.js';
 import { InboxConnectedRecords } from './connected-records.js';
 import {
   DecideSurface,
@@ -26,20 +31,27 @@ import type {
   InboxAttachmentModel,
   InboxEntityLinkModel,
   InboxHovercardModel,
+  InboxHtmlEmailCanvasMode,
   InboxLinkFeedbackKind,
   InboxMessageModel,
+  InboxMessageReactionModel,
+  InboxParticipantModel,
   InboxRecordPreviewSaveRequest,
   InboxRecordPreviewSaveResult,
   InboxThreadActionKind,
   InboxThreadModel,
   InboxThreadViewMode,
+  InboxToggleReactionRequest,
+  InboxToggleReactionResult,
   InboxTriageThreadResult,
 } from '../types/inbox-models.js';
 import {
+  AttachLazyAvatarPhoto,
   ClearEl,
   CreateBtn,
   CreateEl,
   CreateSandboxedHtmlFrame,
+  CreateVendorChannelIcon,
   ExtractInitials,
   FormatAttachmentSize,
   FormatCleanQuotedText,
@@ -50,7 +62,7 @@ import {
   InboxIdsEqual,
   IsDocumentDarkTheme,
   ResolveAvatarToneIndex,
-  ResolveThreadSourceDotKind,
+  ResolveVendorIconKind,
   SplitPlainTextBodySegments,
 } from './dom-helpers.js';
 import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from './record-preview-host.js';
@@ -60,6 +72,7 @@ export interface InboxThreadDetailControllerOptions {
   Thread: InboxThreadModel | null;
   AccountAddress?: string | null;
   ThreadViewMode?: InboxThreadViewMode;
+  HtmlEmailCanvasMode?: InboxHtmlEmailCanvasMode;
   OnThreadViewModeChange?: (mode: InboxThreadViewMode) => void;
   InspectorHost?: HTMLElement;
   InspectorCollapsed?: boolean;
@@ -101,6 +114,12 @@ export interface InboxThreadDetailControllerOptions {
   OnAfterLinkFeedback?: (args: AfterLinkFeedbackEventArgs) => void;
   OnSubmitLinkFeedback?: (linkID: string, feedback: InboxLinkFeedbackKind) => Promise<boolean> | boolean;
   OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
+  /** Toggle an emoji reaction on a message (optimistic UI + server persistence). */
+  OnToggleMessageReaction?: (request: InboxToggleReactionRequest) => Promise<InboxToggleReactionResult>;
+  /** Lazily resolve a cached external user profile avatar URL for `(accountID, userIdentifier)`. */
+  OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
+  /** Optional notification hook surfaced when a reaction toggle fails (e.g. missing ChatMessage.Send). */
+  OnNotifyError?: (message: string) => void;
 }
 
 /** Standalone L1 Vanilla DOM Thread Detail controller backed by MJ's universal Record Preview popover. */
@@ -127,6 +146,10 @@ export class MJInboxThreadDetailController {
   private triagingThreadIds = new Set<string>();
   private collapsedTriageSummaryThreads = new Set<string>();
   private readonly discardingMessageIds = new Set<string>();
+  private participantsPopoverOpen = false;
+  /** Optimistic local overrides for message reactions keyed by lowercase message ID. */
+  private readonly optimisticReactionsByMsgId = new Map<string, InboxMessageReactionModel[]>();
+  private readonly pendingReactionKeys = new Set<string>();
   private themeObserver: MutationObserver | null = null;
 
   constructor(options: InboxThreadDetailControllerOptions) {
@@ -158,7 +181,12 @@ export class MJInboxThreadDetailController {
 
     this.records.SetCallbacks({
       GetActiveThreadID: () => this.options.Thread?.ID ?? null,
+      GetActiveAccountID: () => this.options.Thread?.AccountID ?? null,
       ResolvePreview: resolvePreview,
+      ResolveParticipantAvatar: (accountID, userIdentifier) =>
+        this.options.OnResolveParticipantAvatar
+          ? this.options.OnResolveParticipantAvatar(accountID, userIdentifier)
+          : Promise.resolve(null),
       GetSavePreview: () => this.options.OnSaveRecordPreview,
       OnRecordOpenRequested: (args) => this.options.OnRecordOpenRequested?.(args),
       OnSubmitLinkFeedback: (linkID, feedback) => this.SubmitLinkFeedback(linkID, feedback),
@@ -187,6 +215,10 @@ export class MJInboxThreadDetailController {
     const nextId = next.Thread !== undefined ? (next.Thread?.ID ?? null) : prevId;
     const sameThread = prevId === null && nextId === null ? true : InboxIdsEqual(prevId, nextId);
     this.options = { ...this.options, ...next };
+    if (!sameThread) {
+      this.participantsPopoverOpen = false;
+      this.optimisticReactionsByMsgId.clear();
+    }
     if (!sameThread || next.InspectorCollapsed) {
       this.CloseHovercard();
     }
@@ -247,7 +279,7 @@ export class MJInboxThreadDetailController {
     const doc = this.container.ownerDocument;
     const thread = this.options.Thread;
     this.links = thread ? CollectInboxRecordLinks(thread) : [];
-    const records = SelectInboxConnectedRecords(this.links);
+    const records = CoalesceInboxConnectedRecords(this.links);
     if (this.options.InspectorHost) this.renderInspector(doc, thread, records);
     if (!thread) {
       const empty = CreateEl(doc, 'div', 'mj-inbox-onboarding');
@@ -352,7 +384,7 @@ export class MJInboxThreadDetailController {
     return button;
   }
 
-  private renderInspector(doc: Document, thread: InboxThreadModel | null, links: InboxEntityLinkModel[]): void {
+  private renderInspector(doc: Document, thread: InboxThreadModel | null, links: InboxCoalescedConnectedRecord[]): void {
     const host = this.options.InspectorHost ?? this.contentHostEl;
     if (!host || !this.previewHost || (!thread && !this.options.InspectorHost)) return;
     const section = CreateEl(doc, 'section', 'mj-inbox-records');
@@ -373,36 +405,17 @@ export class MJInboxThreadDetailController {
       section.appendChild(empty);
     } else if (!this.options.InspectorCollapsed) {
       const cardsWrap = CreateEl(doc, 'div', 'mj-inbox-record-list');
-      for (const link of links) {
-        cardsWrap.appendChild(this.records.BuildCard(doc, link));
+      for (const group of links) {
+        cardsWrap.appendChild(this.records.BuildCard(doc, group.Primary, group.Secondary));
       }
       section.appendChild(cardsWrap);
     }
     host.appendChild(section);
   }
 
-  private buildViewToggle(doc: Document): HTMLElement {
-    const group = CreateEl(doc, 'div', 'mj-inbox-view-modes');
-    group.setAttribute('role', 'group');
-    group.setAttribute('aria-label', 'Reading view');
-    for (const mode of ['classic', 'timeline'] as const) {
-      const btn = CreateBtn(doc, 'mj-inbox-view-mode', mode === 'classic' ? 'Classic' : 'Timeline', `inbox-view-mode-${mode}`);
-      btn.setAttribute('aria-pressed', String((this.options.ThreadViewMode ?? 'classic') === mode));
-      this.listeners.Add(btn, 'click', () => {
-        if (mode === (this.options.ThreadViewMode ?? 'classic')) return;
-        this.Update({ ThreadViewMode: mode });
-        this.options.OnThreadViewModeChange?.(mode);
-        this.container?.querySelector<HTMLButtonElement>('.mj-inbox-view-mode[aria-pressed="true"]')?.focus({ preventScroll: true });
-      });
-      group.appendChild(btn);
-    }
-    return group;
-  }
-
   private buildHeader(doc: Document, thread: InboxThreadModel, count: number): HTMLElement {
     const header = CreateEl(doc, 'div', 'mj-inbox-reader-header');
     const actions = CreateEl(doc, 'div', 'mj-inbox-reader-actions');
-    actions.appendChild(this.buildViewToggle(doc));
 
     if (this.options.OnTriageThread) {
       const isTriaging = this.triagingThreadIds.has(thread.ID.toLowerCase());
@@ -426,7 +439,12 @@ export class MJInboxThreadDetailController {
       this.makeActionBtn(doc, thread, thread.IsStarred ? 'Unstar' : 'Star', thread.IsStarred ? 'Unstar' : 'Star', 'inbox-action-star'),
     );
     actions.appendChild(quick);
-    header.append(actions, CreateEl(doc, 'h2', 'mj-inbox-reader-subject', thread.Subject), this.buildMetadata(doc, thread));
+    header.append(actions, CreateEl(doc, 'h2', 'mj-inbox-reader-subject', thread.Subject));
+    const participantStack = this.buildParticipantStack(doc, thread);
+    if (participantStack) {
+      header.appendChild(participantStack);
+    }
+    header.appendChild(this.buildMetadata(doc, thread));
 
     // Strictly 0px when untriaged — only render triage strip once AI triage metadata exists.
     if (thread.TriagePriority || thread.TriageCategoryName || thread.TriageSummary) {
@@ -435,13 +453,162 @@ export class MJInboxThreadDetailController {
     return header;
   }
 
+  private collectUniqueParticipants(thread: InboxThreadModel): InboxParticipantModel[] {
+    const byKey = new Map<string, InboxParticipantModel>();
+    const keyByNameLower = new Map<string, string>();
+    const add = (p: InboxParticipantModel) => {
+      const cleanAddr = p.Address && !IsUuidIdentifier(p.Address) ? p.Address.trim() : '';
+      const cleanName = (p.Name && !IsUuidIdentifier(p.Name) ? p.Name.trim() : '') || cleanAddr;
+      if (!cleanName && !cleanAddr) return;
+      const nameLower = cleanName.toLowerCase();
+      const existingByNameKey = nameLower ? keyByNameLower.get(nameLower) : undefined;
+      const key =
+        (cleanAddr ? cleanAddr.toLowerCase() : null) ??
+        existingByNameKey ??
+        (p.ExternalUserID ? p.ExternalUserID.toLowerCase() : null) ??
+        nameLower;
+      const prev = byKey.get(key) ?? (existingByNameKey ? byKey.get(existingByNameKey) : undefined);
+      if (!prev) {
+        byKey.set(key, {
+          ...p,
+          Name: cleanName,
+          Address: cleanAddr,
+        });
+        if (nameLower) keyByNameLower.set(nameLower, key);
+      } else {
+        const targetKey = byKey.has(key) ? key : existingByNameKey!;
+        byKey.set(targetKey, {
+          ...prev,
+          Address: prev.Address || cleanAddr,
+          ExternalUserID: prev.ExternalUserID || p.ExternalUserID || null,
+        });
+      }
+    };
+    for (const p of thread.Participants ?? []) add(p);
+    for (const m of thread.Messages ?? []) {
+      if (m.SenderName || (m.SenderAddress && !IsUuidIdentifier(m.SenderAddress))) {
+        add({
+          Name: m.SenderName || m.SenderAddress,
+          Address: m.SenderAddress,
+          ExternalUserID: m.SenderExternalUserID ?? null,
+          IsExternal: Boolean(m.IsExternalAudience && m.SenderAddress && m.SenderAddress.includes('@')),
+        });
+      }
+      for (const r of m.Recipients ?? []) add(r);
+    }
+    return [...byKey.values()];
+  }
+
+  private buildParticipantStack(doc: Document, thread: InboxThreadModel): HTMLElement | null {
+    const participants = this.collectUniqueParticipants(thread);
+    if (participants.length === 0) return null;
+
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-participant-stack-wrap');
+    wrap.dataset['testid'] = 'inbox-participants-bar';
+
+    const trigger = doc.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'mj-inbox-participant-stack-btn';
+    trigger.dataset['testid'] = 'inbox-participants-trigger';
+    trigger.setAttribute('aria-expanded', String(this.participantsPopoverOpen));
+    trigger.setAttribute('aria-haspopup', 'dialog');
+
+    const avatarStack = CreateEl(doc, 'span', 'mj-inbox-avatar-stack');
+    const maxAvatars = 4;
+    for (const pt of participants.slice(0, maxAvatars)) {
+      const mini = CreateEl(doc, 'span', 'mj-inbox-avatar mj-inbox-avatar-mini', ExtractInitials(pt.Name || pt.Address));
+      mini.dataset['tone'] = String(ResolveAvatarToneIndex(pt.Address || pt.Name));
+      mini.setAttribute('aria-hidden', 'true');
+      const lookupId = (pt.Address && pt.Address.includes('@') ? pt.Address : pt.ExternalUserID) ?? null;
+      AttachLazyAvatarPhoto(mini, thread.AccountID, lookupId, this.options.OnResolveParticipantAvatar, pt.Name);
+      avatarStack.appendChild(mini);
+    }
+
+    const visibleNames = participants.slice(0, 3).map((pt) => pt.Name || pt.Address);
+    const remaining = participants.length - visibleNames.length;
+    const summaryText =
+      remaining > 0
+        ? `${visibleNames.join(', ')} + ${remaining} ${remaining === 1 ? 'other' : 'others'} ▾`
+        : participants.length > 1
+          ? `${visibleNames.join(', ')} ▾`
+          : `${visibleNames[0]} ▾`;
+
+    trigger.append(avatarStack, CreateEl(doc, 'span', 'mj-inbox-participant-summary', summaryText));
+    this.listeners.Add(trigger, 'click', (evt) => {
+      evt.stopPropagation();
+      this.participantsPopoverOpen = !this.participantsPopoverOpen;
+      this.Render();
+    });
+    wrap.appendChild(trigger);
+
+    if (this.participantsPopoverOpen) {
+      const popover = CreateEl(doc, 'div', 'mj-inbox-participants-popover');
+      popover.setAttribute('role', 'dialog');
+      popover.setAttribute('aria-label', `Participants (${participants.length})`);
+      popover.dataset['testid'] = 'inbox-participants-popover';
+
+      const popHead = CreateEl(doc, 'div', 'mj-inbox-participants-popover-head');
+      popHead.append(
+        CreateEl(doc, 'strong', undefined, `Participants (${participants.length})`),
+      );
+      const closeBtn = CreateInboxIconButton(doc, 'fa-solid fa-xmark', 'Close participants', 'inbox-participants-close');
+      this.listeners.Add(closeBtn, 'click', () => {
+        this.participantsPopoverOpen = false;
+        this.Render();
+      });
+      popHead.appendChild(closeBtn);
+      popover.appendChild(popHead);
+
+      const list = CreateEl(doc, 'ul', 'mj-inbox-participants-list');
+      for (const pt of participants) {
+        const li = CreateEl(doc, 'li', 'mj-inbox-participant-row');
+        const av = CreateEl(doc, 'span', 'mj-inbox-avatar', ExtractInitials(pt.Name || pt.Address));
+        av.dataset['size'] = 'sm';
+        av.dataset['tone'] = String(ResolveAvatarToneIndex(pt.Address || pt.Name));
+        const lookupId = (pt.Address && pt.Address.includes('@') ? pt.Address : pt.ExternalUserID) ?? null;
+        AttachLazyAvatarPhoto(av, thread.AccountID, lookupId, this.options.OnResolveParticipantAvatar, pt.Name);
+
+        const info = CreateEl(doc, 'div', 'mj-inbox-participant-info');
+        info.appendChild(CreateEl(doc, 'div', 'mj-inbox-participant-name', pt.Name || pt.Address));
+        if (pt.Address && !IsUuidIdentifier(pt.Address) && pt.Address.toLowerCase() !== pt.Name.toLowerCase()) {
+          info.appendChild(CreateEl(doc, 'div', 'mj-inbox-participant-email', pt.Address));
+        }
+        const pill = CreateEl(
+          doc,
+          'span',
+          pt.IsExternal ? 'mj-inbox-chip mj-inbox-chip-ext' : 'mj-inbox-chip mj-inbox-chip-internal',
+          pt.IsExternal ? 'External' : 'Internal',
+        );
+        li.append(av, info, pill);
+        list.appendChild(li);
+      }
+      popover.appendChild(list);
+      wrap.appendChild(popover);
+
+      this.listeners.Add(doc, 'click', (evt) => {
+        const target = evt.target as Node | null;
+        if (target && !wrap.contains(target)) {
+          this.participantsPopoverOpen = false;
+          this.Render();
+        }
+      });
+      this.listeners.Add(doc, 'keydown', (evt) => {
+        if ((evt as KeyboardEvent).key === 'Escape') {
+          this.participantsPopoverOpen = false;
+          this.Render();
+        }
+      });
+    }
+
+    return wrap;
+  }
+
   private buildMetadata(doc: Document, thread: InboxThreadModel): HTMLElement {
     const meta = CreateEl(doc, 'div', 'mj-inbox-reader-meta');
-    const dot = CreateEl(doc, 'span', 'mj-inbox-chip-dot');
-    dot.dataset['source'] = ResolveThreadSourceDotKind(thread);
+    const vendorIcon = CreateVendorChannelIcon(doc, ResolveVendorIconKind(thread), 14);
     const count = thread.MessageCount;
     const source = CreateEl(doc, 'span', 'mj-inbox-entity-strip');
-    source.append(dot, doc.createTextNode(FormatFriendlyThreadSourceLabel(thread)));
+    source.append(vendorIcon, doc.createTextNode(FormatFriendlyThreadSourceLabel(thread)));
     const values = [this.options.AccountAddress,
       count + (count === 1 ? ' message' : ' messages')];
     meta.append(source, CreateEl(doc, 'span', undefined, '· ' + values.filter(Boolean).join(' · ')));
@@ -460,7 +627,18 @@ export class MJInboxThreadDetailController {
 
     const head = CreateEl(doc, 'div', 'mj-inbox-triage-head');
     const chips = CreateEl(doc, 'div', 'mj-inbox-triage-chips');
-    chips.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-ai', 'AI Triage'));
+    const isAiTriaged = Boolean(
+      (thread.TriageSummary && thread.TriageSummary.trim()) ||
+      (thread.TriagePromptRunID && thread.TriagePromptRunID.trim()),
+    );
+    const sourceChip = CreateEl(
+      doc,
+      'span',
+      isAiTriaged ? 'mj-inbox-chip mj-inbox-chip-ai' : 'mj-inbox-chip mj-inbox-chip-rule',
+      isAiTriaged ? 'AI Triage' : 'Rule',
+    );
+    sourceChip.dataset['testid'] = 'inbox-triage-source-chip';
+    chips.appendChild(sourceChip);
     if (thread.TriagePriority) {
       const prioClass =
         thread.TriagePriority === 'Urgent'
@@ -725,22 +903,33 @@ export class MJInboxThreadDetailController {
       isPersistedDraft && (!message.SenderName || message.SenderName === 'Unknown')
         ? 'Draft'
         : message.SenderName;
+    const rawSub = isPersistedDraft && !message.SenderAddress ? 'Unsent draft' : (message.SenderAddress || '');
     const displaySenderSub =
-      isPersistedDraft && !message.SenderAddress ? 'Unsent draft' : message.SenderAddress;
+      rawSub && !IsUuidIdentifier(rawSub) && rawSub.toLowerCase() !== displaySenderName.toLowerCase()
+        ? rawSub
+        : '';
 
     const head = CreateEl(doc, 'div', 'mj-inbox-msg-head');
     const author = CreateEl(doc, 'div', 'mj-inbox-msg-author');
     const avatar = CreateEl(doc, 'div', 'mj-inbox-avatar', ExtractInitials(displaySenderName));
     avatar.dataset['tone'] = String(ResolveAvatarToneIndex(message.SenderAddress || displaySenderName));
+    const avatarLookupId =
+      (message.SenderAddress && !IsUuidIdentifier(message.SenderAddress) && message.SenderAddress.includes('@')
+        ? message.SenderAddress
+        : null) ??
+      message.SenderExternalUserID ??
+      null;
+    AttachLazyAvatarPhoto(avatar, thread.AccountID, avatarLookupId, this.options.OnResolveParticipantAvatar, displaySenderName);
     author.appendChild(avatar);
 
     const authorInfo = CreateEl(doc, 'div');
     authorInfo.style.minWidth = '0';
-    authorInfo.append(
-      CreateEl(doc, 'div', 'mj-inbox-thread-sender', displaySenderName),
-      CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', displaySenderSub),
-    );
-    const recipientsLine = this.formatRecipientsSummary(message);
+    authorInfo.appendChild(CreateEl(doc, 'div', 'mj-inbox-thread-sender', displaySenderName));
+    if (displaySenderSub) {
+      authorInfo.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', displaySenderSub));
+    }
+    const isGroupChat = IsChatChannelThread(thread);
+    const recipientsLine = isGroupChat ? null : this.formatRecipientsSummary(message);
     if (recipientsLine) {
       const recEl = CreateEl(doc, 'div', 'mj-inbox-msg-recipients', recipientsLine);
       recEl.title = recipientsLine;
@@ -775,7 +964,10 @@ export class MJInboxThreadDetailController {
       headRight.appendChild(sendingBadge);
     }
     const isDarkTheme = IsDocumentDarkTheme(doc);
-    const forceLightCanvas = this.lightCanvasMessageIds.has(message.ID);
+    const defaultLightPaper = this.options.HtmlEmailCanvasMode === 'light-paper';
+    const forceLightCanvas = defaultLightPaper
+      ? !this.lightCanvasMessageIds.has(message.ID)
+      : this.lightCanvasMessageIds.has(message.ID);
     if (showHtml && isDarkTheme) {
       const canvasBtn = CreateInboxIconButton(
         doc,
@@ -913,7 +1105,197 @@ export class MJInboxThreadDetailController {
       card.appendChild(this.buildAttachmentsRow(doc, message));
     }
 
+    const reactionsRow = this.buildReactionsBar(doc, thread, message);
+    if (reactionsRow) {
+      card.appendChild(reactionsRow);
+    }
+
     return card;
+  }
+
+  private isReactionCapableThread(thread: InboxThreadModel): boolean {
+    if (thread.SupportsReactions === true) return true;
+    return (
+      thread.SourceChannelKind === 'Teams' ||
+      thread.SourceChannelKind === 'Slack' ||
+      thread.SourceChannelKind === 'Collaboration' ||
+      thread.ChannelDriverClass === 'TeamsDelegatedChat' ||
+      thread.ChannelDriverClass === 'MJCollaboration'
+    );
+  }
+
+  private getEffectiveReactions(message: InboxMessageModel): InboxMessageReactionModel[] {
+    const override = this.optimisticReactionsByMsgId.get(message.ID.toLowerCase());
+    if (override) return override;
+    return message.Reactions ?? [];
+  }
+
+  private buildReactionsBar(
+    doc: Document,
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+  ): HTMLElement | null {
+    const canReact = this.isReactionCapableThread(thread) && !message.IsDraft;
+    const reactions = this.getEffectiveReactions(message);
+    if (!canReact && reactions.length === 0) {
+      return null;
+    }
+
+    const bar = CreateEl(doc, 'div', 'mj-inbox-reactions-bar');
+    bar.dataset['testid'] = `inbox-msg-reactions-${message.ID}`;
+
+    for (const r of reactions) {
+      if (r.Count <= 0) continue;
+      const pill = doc.createElement('button');
+      pill.type = 'button';
+      pill.className = 'mj-inbox-reaction-pill';
+      pill.dataset['reacted'] = String(Boolean(r.ReactedByMe));
+      pill.dataset['reactionType'] = r.ReactionType;
+      pill.dataset['testid'] = `inbox-reaction-pill-${message.ID}-${r.ReactionType}`;
+      pill.setAttribute('aria-pressed', String(Boolean(r.ReactedByMe)));
+      const names = r.Users.map((u) => u.Name).filter(Boolean);
+      pill.title = names.length > 0 ? names.join(', ') : r.Emoji;
+      pill.append(
+        CreateEl(doc, 'span', 'mj-inbox-reaction-emoji', r.Emoji),
+        CreateEl(doc, 'span', 'mj-inbox-reaction-count', String(r.Count)),
+      );
+      if (canReact) {
+        this.listeners.Add(pill, 'click', () => {
+          void this.handleToggleReaction(message, r.ReactionType, r.Emoji, r.ReactedByMe ? 'remove' : 'add');
+        });
+      } else {
+        pill.disabled = true;
+      }
+      bar.appendChild(pill);
+    }
+
+    if (canReact) {
+      const quickOptions: ReadonlyArray<{ Emoji: string; ReactionType: string; Label: string }> = [
+        { Emoji: '👍', ReactionType: 'like', Label: 'Thumbs up' },
+        { Emoji: '❤️', ReactionType: 'heart', Label: 'Heart' },
+        { Emoji: '😂', ReactionType: 'laugh', Label: 'Laugh' },
+        { Emoji: '😮', ReactionType: 'surprised', Label: 'Surprised' },
+        { Emoji: '🎉', ReactionType: '🎉', Label: 'Celebrate' },
+      ];
+      const picker = CreateEl(doc, 'div', 'mj-inbox-quick-react-picker');
+      picker.dataset['testid'] = `inbox-msg-quick-react-${message.ID}`;
+      picker.setAttribute('role', 'group');
+      picker.setAttribute('aria-label', 'Quick reactions');
+
+      for (const opt of quickOptions) {
+        const existing = reactions.find(
+          (r) => r.ReactionType.toLowerCase() === opt.ReactionType.toLowerCase() || r.Emoji === opt.Emoji,
+        );
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'mj-inbox-quick-react-btn';
+        btn.textContent = opt.Emoji;
+        btn.title = existing?.ReactedByMe ? `Remove ${opt.Label}` : `React with ${opt.Label}`;
+        btn.setAttribute('aria-label', btn.title);
+        btn.dataset['testid'] = `inbox-quick-react-${message.ID}-${opt.ReactionType}`;
+        this.listeners.Add(btn, 'click', () => {
+          void this.handleToggleReaction(
+            message,
+            opt.ReactionType,
+            opt.Emoji,
+            existing?.ReactedByMe ? 'remove' : 'add',
+          );
+        });
+        picker.appendChild(btn);
+      }
+      bar.appendChild(picker);
+    }
+
+    return bar;
+  }
+
+  private applyOptimisticReaction(
+    current: ReadonlyArray<InboxMessageReactionModel>,
+    reactionType: string,
+    emoji: string,
+    action: 'add' | 'remove',
+  ): InboxMessageReactionModel[] {
+    const typeLower = reactionType.trim().toLowerCase();
+    const out: InboxMessageReactionModel[] = [];
+    let matched = false;
+    for (const item of current) {
+      const isSame = item.ReactionType.trim().toLowerCase() === typeLower || item.Emoji === emoji;
+      if (!isSame) {
+        out.push({ ...item, Users: item.Users.map((u) => ({ ...u })) });
+        continue;
+      }
+      matched = true;
+      if (action === 'add') {
+        const alreadyMe = item.ReactedByMe;
+        const users = alreadyMe ? item.Users.map((u) => ({ ...u })) : [...item.Users.map((u) => ({ ...u })), { Name: 'You' }];
+        out.push({ ...item, Count: alreadyMe ? item.Count : item.Count + 1, Users: users, ReactedByMe: true });
+      } else {
+        const nextCount = Math.max(0, item.Count - (item.ReactedByMe ? 1 : 0));
+        if (nextCount > 0) {
+          out.push({ ...item, Count: nextCount, Users: item.Users.filter((u) => u.Name !== 'You'), ReactedByMe: false });
+        }
+      }
+    }
+    if (!matched && action === 'add') {
+      out.push({
+        Emoji: emoji,
+        ReactionType: reactionType,
+        Count: 1,
+        Users: [{ Name: 'You' }],
+        ReactedByMe: true,
+      });
+    }
+    return out;
+  }
+
+  private async handleToggleReaction(
+    message: InboxMessageModel,
+    reactionType: string,
+    emoji: string,
+    action: 'add' | 'remove',
+  ): Promise<void> {
+    const msgKey = message.ID.toLowerCase();
+    const pendingKey = `${msgKey}::${reactionType.toLowerCase()}`;
+    if (this.pendingReactionKeys.has(pendingKey)) return;
+
+    const prev = this.getEffectiveReactions(message);
+    const optimistic = this.applyOptimisticReaction(prev, reactionType, emoji, action);
+    this.optimisticReactionsByMsgId.set(msgKey, optimistic);
+    this.pendingReactionKeys.add(pendingKey);
+    this.Render();
+
+    if (!this.options.OnToggleMessageReaction) {
+      this.pendingReactionKeys.delete(pendingKey);
+      return;
+    }
+
+    try {
+      const res = await this.options.OnToggleMessageReaction({
+        MessageID: message.ID,
+        ReactionType: reactionType,
+        Action: action,
+      });
+      if (this.isDestroyed) return;
+      if (res.Success) {
+        if (Array.isArray(res.Reactions)) {
+          this.optimisticReactionsByMsgId.set(msgKey, res.Reactions);
+        }
+      } else {
+        // Rollback on failure & surface actionable error toast (e.g. missing ChatMessage.Send)
+        this.optimisticReactionsByMsgId.set(msgKey, [...prev]);
+        this.options.OnNotifyError?.(res.ErrorMessage || 'Unable to update reaction.');
+      }
+    } catch (err) {
+      if (!this.isDestroyed) {
+        this.optimisticReactionsByMsgId.set(msgKey, [...prev]);
+        this.options.OnNotifyError?.(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      this.pendingReactionKeys.delete(pendingKey);
+      if (!this.isDestroyed && this.container) {
+        this.Render();
+      }
+    }
   }
 
   private buildAttachmentsRow(doc: Document, message: InboxMessageModel): HTMLElement {

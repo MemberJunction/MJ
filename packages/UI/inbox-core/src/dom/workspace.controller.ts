@@ -90,6 +90,8 @@ import {
   type InboxThreadActionKind,
   type InboxThreadModel,
   type InboxToastModel,
+  type InboxToggleReactionRequest,
+  type InboxToggleReactionResult,
   type InboxTriageThreadResult,
   type InboxUpdateAccountSyncPolicyRequest,
   type InboxUpdateAccountSyncPolicyResult,
@@ -106,10 +108,12 @@ import {
   CreateBtn,
   CreateEl,
   CreateInboxIconButton,
+  CreateVendorChannelIcon,
   FormatFriendlySidebarChannelName,
   InboxDomListenerBag,
   InboxIdsEqual,
   IsEditableDomTarget,
+  ResolveVendorIconKind,
 } from './dom-helpers.js';
 import { InboxPaneSplitters } from './pane-splitter.js';
 import { MJInboxRulesController } from './rules.controller.js';
@@ -192,6 +196,9 @@ export interface InboxWorkspaceControllerCallbacks {
     request: InboxUpdateAccountSyncPolicyRequest,
   ) => Promise<InboxUpdateAccountSyncPolicyResult>;
   OnTriageThread?: (threadID: string) => Promise<InboxTriageThreadResult>;
+  OnToggleMessageReaction?: (request: InboxToggleReactionRequest) => Promise<InboxToggleReactionResult>;
+  OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
+  OnSaveTriageSteering?: (steering: string) => Promise<boolean> | boolean;
   OnLayoutChange?: (prefs: InboxWorkspaceLayoutPrefs) => void;
   OnRemoteSearch?: (query: string) => Promise<InboxSearchResultItem[]>;
   OnLoadMoreThreads?: () => Promise<void> | void;
@@ -402,11 +409,18 @@ export class MJInboxWorkspaceController {
       this.streamState = { ...this.streamState, Density: next.Density };
       this.threadListCtrl?.Update({ Density: next.Density });
     }
-    if (next.ThreadViewMode !== previous.ThreadViewMode || next.InspectorCollapsed !== previous.InspectorCollapsed) {
+    if (
+      next.ThreadViewMode !== previous.ThreadViewMode ||
+      next.InspectorCollapsed !== previous.InspectorCollapsed ||
+      next.HtmlEmailCanvasMode !== previous.HtmlEmailCanvasMode
+    ) {
       this.threadDetailCtrl?.Update({
-        ThreadViewMode: next.ThreadViewMode, InspectorCollapsed: next.InspectorCollapsed,
+        ThreadViewMode: next.ThreadViewMode,
+        InspectorCollapsed: next.InspectorCollapsed,
+        HtmlEmailCanvasMode: next.HtmlEmailCanvasMode ?? 'match-theme',
       });
     }
+    this.rulesCtrl?.Update({ LayoutPrefs: next });
     if (this.container && this.rootEl) {
       const doc = this.container.ownerDocument;
       if (next.NavMode !== previous.NavMode) {
@@ -475,6 +489,10 @@ export class MJInboxWorkspaceController {
 
   public OpenSearchModal(): void {
     this.rulesCtrl?.Open('search');
+  }
+
+  public OpenSettings(tab: 'display' | 'ai' | 'rules' | 'governance' = 'display'): void {
+    this.rulesCtrl?.Open(tab);
   }
 
   public OpenGovernanceSettings(): void {
@@ -880,6 +898,7 @@ export class MJInboxWorkspaceController {
             void this.callbacks.OnLoadMoreThreads?.();
           }
         : undefined,
+      OnResolveParticipantAvatar: this.callbacks.OnResolveParticipantAvatar,
     });
 
     const selectedAccountAddress = selectedThread
@@ -895,7 +914,11 @@ export class MJInboxWorkspaceController {
       OnExecuteThreadAction: (threadID, action) => this.executeThreadAction(threadID, action),
       OnRetryHydrateThread: this.callbacks.OnRetryHydrateThread,
       OnOpenAttachModal: (thread) => this.attachModalCtrl?.Open(thread),
+      HtmlEmailCanvasMode: this.layoutPrefs.HtmlEmailCanvasMode ?? 'match-theme',
       OnGetAttachmentContent: this.callbacks.OnGetAttachmentContent,
+      OnToggleMessageReaction: this.callbacks.OnToggleMessageReaction,
+      OnResolveParticipantAvatar: this.callbacks.OnResolveParticipantAvatar,
+      OnNotifyError: (msg) => this.pushToast(msg, 'error'),
       OnTriageThread: this.callbacks.OnTriageThread
         ? (threadID) => this.runTriageForThread(threadID)
         : undefined,
@@ -1095,6 +1118,21 @@ export class MJInboxWorkspaceController {
       DraftPromptOptions: this.data.DraftPromptOptions,
       Threads: this.data.Threads,
       ChannelTypes: this.data.ChannelTypes,
+      LayoutPrefs: this.layoutPrefs,
+      Categories: this.data.Categories ?? [],
+      TriageSteering: this.data.TriageSteering ?? '',
+      OnLayoutChange: (patch) => this.changeLayout(patch),
+      OnResetLayout: () => this.changeLayout(NormalizeInboxLayoutPrefs(null)),
+      OnSaveTriageSteering: this.callbacks.OnSaveTriageSteering
+        ? async (steering) => {
+            const ok = await this.callbacks.OnSaveTriageSteering!(steering);
+            if (ok) {
+              this.data = { ...this.data, TriageSteering: steering };
+              this.pushToast('AI triage preferences saved.', 'success');
+            }
+            return ok;
+          }
+        : undefined,
       OnBeforeRuleSave: this.callbacks.OnBeforeRuleSave,
       OnAfterRuleSave: (args) => {
         this.callbacks.OnAfterRuleSave?.(args);
@@ -1225,7 +1263,7 @@ export class MJInboxWorkspaceController {
     }
 
     const govBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Settings', 'inbox-open-governance-btn');
-    this.topbarListeners.Add(govBtn, 'click', () => this.OpenGovernanceSettings());
+    this.topbarListeners.Add(govBtn, 'click', () => this.OpenSettings('display'));
 
     const shortcutsBtn = CreateBtn(doc, 'mj-inbox-icon-btn', '?', 'inbox-open-shortcuts-btn');
     shortcutsBtn.setAttribute('aria-label', 'Keyboard shortcuts');
@@ -1441,8 +1479,27 @@ export class MJInboxWorkspaceController {
     unread.setAttribute('aria-pressed', String(state.UnreadOnly));
     flagged.setAttribute('aria-pressed', String(state.ActiveView === 'starred'));
     this.addSlimFlyouts(doc, rail, icons);
+    for (const ch of this.data.ChannelTypes.filter((c) => c.IsActive)) {
+      const chBtn = doc.createElement('button');
+      chBtn.type = 'button';
+      chBtn.className = 'mj-inbox-icon-btn mj-inbox-slim-vendor-btn';
+      const label = FormatFriendlySidebarChannelName(ch, this.data.Accounts);
+      chBtn.title = label;
+      chBtn.setAttribute('aria-label', label);
+      chBtn.dataset['testid'] = `inbox-slim-channel-${ch.ID}`;
+      const isSelected = InboxIdsEqual(this.streamState.ChannelTypeID, ch.ID);
+      chBtn.setAttribute('aria-pressed', String(isSelected));
+      chBtn.appendChild(CreateVendorChannelIcon(doc, ResolveVendorIconKind(ch), 15));
+      this.railListeners.Add(chBtn, 'click', () => {
+        this.pendingSelectedThreadID = null;
+        this.streamState = { ...this.streamState, ChannelTypeID: isSelected ? null : ch.ID };
+        this.ensureValidSelection();
+        this.syncView(true);
+      });
+      icons.appendChild(chBtn);
+    }
     action('rules', 'sliders', 'Rules', () => this.OpenRulesModal());
-    action('settings', 'gear', 'Settings', () => this.OpenGovernanceSettings());
+    action('settings', 'gear', 'Settings', () => this.OpenSettings('display'));
     if (this.callbacks.OnSyncAccount) {
       const syncBtn = CreateInboxIconButton(
         doc,
@@ -1822,9 +1879,7 @@ export class MJInboxWorkspaceController {
 
       const left = CreateEl(doc, 'span', 'mj-inbox-rail-item-left');
       const badge = CreateEl(doc, 'span', 'mj-inbox-channel-badge');
-      const icon = CreateEl(doc, 'i', ch.Icon || 'fa-solid fa-envelope');
-      icon.setAttribute('aria-hidden', 'true');
-      badge.appendChild(icon);
+      badge.appendChild(CreateVendorChannelIcon(doc, ResolveVendorIconKind(ch), 15));
       const text = CreateEl(doc, 'span', 'mj-inbox-rail-item-text');
       const friendlyName = FormatFriendlySidebarChannelName(ch, this.data.Accounts);
       text.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-item-name', friendlyName));
