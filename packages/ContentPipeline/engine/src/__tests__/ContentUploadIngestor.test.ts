@@ -2536,6 +2536,169 @@ describe('ContentUploadIngestor', () => {
                 MJPIIProtectionEngine.Instance.ClearStage2Model();
             }
         });
+
+        it('replaces the Content Item when reversible PIIEntityTypes are tightened between identical IngestText pushes (Cycle 2 F-2)', async () => {
+            const key = randomBytes(32);
+            const testCipher: IPIIVaultCipher = {
+                async Encrypt(plaintext: string): Promise<string> {
+                    const iv = randomBytes(12);
+                    const cipher = createCipheriv('aes-256-gcm', key, iv);
+                    const enc = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+                    return `$ENC$test$AES-256-GCM$${iv.toString('base64')}$${enc.toString('base64')}$${cipher.getAuthTag().toString('base64')}`;
+                },
+                async Decrypt(ciphertext: string): Promise<string> {
+                    const parts = ciphertext.split('$');
+                    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(parts[4], 'base64'));
+                    decipher.setAuthTag(Buffer.from(parts[6], 'base64'));
+                    return Buffer.concat([decipher.update(Buffer.from(parts[5], 'base64')), decipher.final()]).toString('utf8');
+                },
+            };
+            const vaultMap = new Map<string, { VaultID: string; OwnerUserID?: string; CreatedAt: number; ExpiresAt?: number; Ciphertext: string }>();
+            MJPIIProtectionEngine.Instance.Configure({
+                VaultStorage: new EncryptedPIIVaultStorage({
+                    EncryptionKeyID: 'test-key-cycle2-f2',
+                    Cipher: testCipher,
+                    BackingStore: {
+                        IsDurable: true,
+                        Put: async (env) => {
+                            vaultMap.set(env.VaultID, { ...env });
+                        },
+                        Get: async (id) => vaultMap.get(id),
+                        Delete: async (id) => vaultMap.delete(id),
+                        SweepExpired: async () => 0,
+                        Clear: async () => vaultMap.clear(),
+                    },
+                }),
+            });
+
+            try {
+                const env = createFakeEnvironment();
+                const savedAttributes = new Map<string, Map<string, string>>();
+                const baseGetEntity = (env.provider as { GetEntityObject: (name: string) => Promise<unknown> }).GetEntityObject;
+                (env.provider as { GetEntityObject: (name: string) => Promise<unknown> }).GetEntityObject = vi.fn(
+                    async (entityName: string) => {
+                        if (entityName === 'MJ: Content Item Attributes') {
+                            const row: Record<string, unknown> = {};
+                            return new Proxy(
+                                {
+                                    NewRecord: () => undefined,
+                                    Save: async () => {
+                                        const cid = String(row['ContentItemID'] ?? '');
+                                        let m = savedAttributes.get(cid);
+                                        if (!m) {
+                                            m = new Map();
+                                            savedAttributes.set(cid, m);
+                                        }
+                                        m.set(String(row['Name']), String(row['Value']));
+                                        return true;
+                                    },
+                                    Delete: async () => true,
+                                },
+                                {
+                                    get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : row[prop]),
+                                    set: (_t, prop: string, val: unknown) => {
+                                        row[prop] = val;
+                                        return true;
+                                    },
+                                },
+                            );
+                        }
+                        return baseGetEntity(entityName);
+                    },
+                );
+
+                let activeEntityTypes: string[] = ['PHONE_NUMBER'];
+                const baseRunView = (env.provider as { RunView: (p: CapturedRunViewParams) => Promise<unknown> }).RunView;
+                (env.provider as { RunView: (p: CapturedRunViewParams) => Promise<unknown> }).RunView = vi.fn(
+                    async (params: CapturedRunViewParams) => {
+                        if (params.EntityName === 'MJ: Record Processes') {
+                            return {
+                                Success: true,
+                                Results: [
+                                    {
+                                        ID: CONTENT_PIPELINE_EXTRACT_PROCESS_ID,
+                                        Status: 'Active',
+                                        Configuration: JSON.stringify({
+                                            Stages: ['Extract', 'ScrubPII'],
+                                            Options: {
+                                                PIIAction: 'Pseudonymize',
+                                                PIIEntityTypes: activeEntityTypes,
+                                            },
+                                        }),
+                                        RedactionModeID: null,
+                                    },
+                                ],
+                            };
+                        }
+                        return baseRunView(params);
+                    },
+                );
+
+                const tightenOrigin = { EntityName: 'MJ: Collaboration Space Items', RecordID: 'REC-TIGHTEN-F2' };
+                const rawText = 'Call 415-555-2671 or mail alice@example.org';
+
+                // 1. Initial reversible push with [PHONE_NUMBER] only
+                const first = await ContentUploadIngestor.IngestText({
+                    ContentSourceID: 'SRC-UPLOAD-1',
+                    Origin: tightenOrigin,
+                    Name: 'Contact Note',
+                    Text: rawText,
+                    ContextUser: env.contextUser,
+                    Provider: env.provider,
+                });
+                expect(first.Unchanged).toBe(false);
+                const firstItem = env.items.find((i) => i.ID === first.ContentItemID)!;
+                expect(firstItem.Text).toBe('Call [[PII:PHONE_NUMBER_1]] or mail alice@example.org');
+                expect(savedAttributes.get(first.ContentItemID)?.get('ScrubPII:FindingsCount')).toBe('1');
+
+                // 2. Tighten policy to [PHONE_NUMBER, EMAIL_ADDRESS] and re-push identical raw text
+                activeEntityTypes = ['PHONE_NUMBER', 'EMAIL_ADDRESS'];
+                const second = await ContentUploadIngestor.IngestText({
+                    ContentSourceID: 'SRC-UPLOAD-1',
+                    Origin: tightenOrigin,
+                    Name: 'Contact Note',
+                    Text: rawText,
+                    ContextUser: env.contextUser,
+                    Provider: env.provider,
+                });
+                expect(second.Unchanged).toBe(false);
+                expect(second.ReplacedContentItemID).toBe(first.ContentItemID);
+                expect(second.ContentItemID).not.toBe(first.ContentItemID);
+
+                const secondItem = env.items.find((i) => i.ID === second.ContentItemID)!;
+                expect(secondItem.Text).toBe('Call [[PII:PHONE_NUMBER_1]] or mail [[PII:EMAIL_ADDRESS_1]]');
+                expect(secondItem.Text).not.toContain('alice@example.org');
+                expect(secondItem.Text).not.toContain('415-555-2671');
+
+                const secondAttrs = savedAttributes.get(second.ContentItemID)!;
+                expect(secondAttrs.get('ScrubPII:FindingsCount')).toBe('2');
+                expect(JSON.parse(secondAttrs.get('ScrubPII:EntityTypes') ?? '[]')).toEqual(
+                    expect.arrayContaining(['PHONE_NUMBER', 'EMAIL_ADDRESS']),
+                );
+                const secondVaultID = secondAttrs.get('ScrubPII:VaultID');
+                expect(secondVaultID).toBeTruthy();
+                const restored = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+                    secondItem.Text!,
+                    secondVaultID!,
+                    env.contextUser,
+                );
+                expect(restored?.Text).toBe(rawText);
+
+                // 3. Re-push identical raw text under the SAME tightened policy -> remains idempotent (Unchanged=true)
+                const third = await ContentUploadIngestor.IngestText({
+                    ContentSourceID: 'SRC-UPLOAD-1',
+                    Origin: tightenOrigin,
+                    Name: 'Contact Note',
+                    Text: rawText,
+                    ContextUser: env.contextUser,
+                    Provider: env.provider,
+                });
+                expect(third.Unchanged).toBe(true);
+                expect(third.ContentItemID).toBe(second.ContentItemID);
+            } finally {
+                MJPIIProtectionEngine.Instance.ResetVaultStorageToDefault();
+            }
+        });
     });
 
     it('Sync and Discover over an Upload source return Skipped, mark zero existing uploaded items for deletion, and stamp LastDiscoveredAt / LastSyncedAt', async () => {

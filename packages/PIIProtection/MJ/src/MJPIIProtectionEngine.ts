@@ -631,46 +631,95 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         OperatorConfig?: Partial<Omit<PIIOperatorConfig, 'Type'>>;
         EffectiveEntityOperators?: MJPIIContextRedactOptions['EntityOperators'];
     }> {
-        let baseEngine: PIIProtectionEngine;
-        let effectiveMode: PIIOperatorType;
+        const baseRegistry = this.defaultEngine.GetOperatorRegistry();
+        const topLevel = await this.resolveTopLevelMode(
+            redactionModeID,
+            requestedMode,
+            baseRegistry,
+            contextUser,
+            provider
+        );
 
+        const entityResult = await this.resolveEntityOperatorModes(
+            entityOperators,
+            baseRegistry,
+            topLevel.WorkingRegistry,
+            contextUser,
+            provider
+        );
+
+        const finalEngine = entityResult.WorkingRegistry
+            ? new PIIProtectionEngine({
+                  ...this.coreConfig,
+                  ...(this.stage2Model ? { Stage2Model: this.stage2Model } : {}),
+                  OperatorRegistry: entityResult.WorkingRegistry,
+              })
+            : this.defaultEngine;
+
+        return {
+            Engine: finalEngine,
+            EffectiveMode: topLevel.EffectiveMode,
+            OperatorConfig: operatorConfig,
+            EffectiveEntityOperators: entityResult.EffectiveEntityOperators,
+        };
+    }
+
+    /**
+     * Resolves a top-level `RedactionModeID` or unregistered `Mode` name onto a cloned registry
+     * under its unique per-row scoped key so built-in operators in `baseRegistry` are never clobbered.
+     */
+    private async resolveTopLevelMode(
+        redactionModeID: string | null | undefined,
+        requestedMode: PIIOperatorType | undefined,
+        baseRegistry: PIIRedactionOperatorRegistry,
+        contextUser: UserInfo | undefined,
+        provider: IMetadataProvider | undefined
+    ): Promise<{
+        EffectiveMode: PIIOperatorType;
+        WorkingRegistry: PIIRedactionOperatorRegistry | null;
+    }> {
         if (redactionModeID && redactionModeID.trim().length > 0) {
             const resolved = await this.modeResolver.Resolve(redactionModeID, contextUser, provider);
             if (!resolved) {
                 throw new Error(`Active MJ: Redaction Modes record '${redactionModeID}' was not found.`);
             }
-            baseEngine = this.CreateEngineForResolvedMode(resolved);
-            effectiveMode = resolved.OperatorName;
-        } else {
-            const modeName = requestedMode ?? 'redact';
-            if (!this.defaultEngine.GetOperatorRegistry().Has(modeName)) {
-                const resolvedByName = await this.modeResolver.Resolve(modeName, contextUser, provider);
-                if (resolvedByName) {
-                    baseEngine = this.CreateEngineForResolvedMode(resolvedByName);
-                    effectiveMode = resolvedByName.OperatorName;
-                } else {
-                    baseEngine = this.defaultEngine;
-                    effectiveMode = modeName;
-                }
-            } else {
-                baseEngine = this.defaultEngine;
-                effectiveMode = modeName;
+            const workingRegistry = baseRegistry.Clone();
+            const scopedKey = this.modeResolver.RegisterResolvedScopedInto(resolved, workingRegistry);
+            return { EffectiveMode: scopedKey, WorkingRegistry: workingRegistry };
+        }
+
+        const modeName = requestedMode ?? 'redact';
+        if (!baseRegistry.Has(modeName)) {
+            const resolvedByName = await this.modeResolver.Resolve(modeName, contextUser, provider);
+            if (resolvedByName) {
+                const workingRegistry = baseRegistry.Clone();
+                const scopedKey = this.modeResolver.RegisterResolvedScopedInto(resolvedByName, workingRegistry);
+                return { EffectiveMode: scopedKey, WorkingRegistry: workingRegistry };
             }
         }
+        return { EffectiveMode: modeName, WorkingRegistry: null };
+    }
 
-        // Resolve any unregistered custom MJ: Redaction Modes referenced inside EntityOperators (F-5)
-        // onto a per-call engine clone so customer-added plugin modes work everywhere without mutating defaultEngine.
+    /**
+     * Resolves any unregistered `MJ: Redaction Modes` rows referenced inside `EntityOperators` under
+     * unique per-row scoped keys so two rows sharing a `DriverClass` (or a top-level `RedactionModeID`
+     * sharing a `DriverClass`) never overwrite each other or any built-in operator in `baseRegistry`.
+     */
+    private async resolveEntityOperatorModes(
+        entityOperators: MJPIIContextRedactOptions['EntityOperators'],
+        baseRegistry: PIIRedactionOperatorRegistry,
+        initialWorkingRegistry: PIIRedactionOperatorRegistry | null,
+        contextUser: UserInfo | undefined,
+        provider: IMetadataProvider | undefined
+    ): Promise<{
+        WorkingRegistry: PIIRedactionOperatorRegistry | null;
+        EffectiveEntityOperators?: MJPIIContextRedactOptions['EntityOperators'];
+    }> {
         if (!entityOperators || Object.keys(entityOperators).length === 0) {
-            return {
-                Engine: baseEngine,
-                EffectiveMode: effectiveMode,
-                OperatorConfig: operatorConfig,
-                EffectiveEntityOperators: entityOperators,
-            };
+            return { WorkingRegistry: initialWorkingRegistry, EffectiveEntityOperators: entityOperators };
         }
 
-        const baseRegistry = baseEngine.GetOperatorRegistry();
-        let clonedRegistry: PIIRedactionOperatorRegistry | null = null;
+        let workingRegistry = initialWorkingRegistry;
         let effectiveEntityOps: Record<string, PIIOperatorConfig> | null = null;
         const resolvedByType = new Map<string, ResolvedRedactionMode | null>();
 
@@ -679,7 +728,7 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
                 continue;
             }
             const opType = String(cfg.Type);
-            if (baseRegistry.Has(opType) || clonedRegistry?.Has(opType)) {
+            if (baseRegistry.Has(opType)) {
                 continue;
             }
             const lookupKey = opType.trim().toLowerCase();
@@ -689,32 +738,18 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
                 resolvedByType.set(lookupKey, resolvedOp);
             }
             if (resolvedOp) {
-                if (!clonedRegistry) {
-                    clonedRegistry = baseRegistry.Clone();
-                }
-                this.modeResolver.RegisterResolvedInto(resolvedOp, clonedRegistry);
-                if (!effectiveEntityOps) {
-                    effectiveEntityOps = { ...(entityOperators as Record<string, PIIOperatorConfig>) };
-                }
+                workingRegistry ??= baseRegistry.Clone();
+                const scopedKey = this.modeResolver.RegisterResolvedScopedInto(resolvedOp, workingRegistry);
+                effectiveEntityOps ??= { ...(entityOperators as Record<string, PIIOperatorConfig>) };
                 effectiveEntityOps[entityKey] = {
                     ...cfg,
-                    Type: resolvedOp.OperatorName,
+                    Type: scopedKey,
                 };
             }
         }
 
-        const finalEngine = clonedRegistry
-            ? new PIIProtectionEngine({
-                  ...this.coreConfig,
-                  ...(this.stage2Model ? { Stage2Model: this.stage2Model } : {}),
-                  OperatorRegistry: clonedRegistry,
-              })
-            : baseEngine;
-
         return {
-            Engine: finalEngine,
-            EffectiveMode: effectiveMode,
-            OperatorConfig: operatorConfig,
+            WorkingRegistry: workingRegistry,
             EffectiveEntityOperators: (effectiveEntityOps ?? entityOperators) as MJPIIContextRedactOptions['EntityOperators'],
         };
     }

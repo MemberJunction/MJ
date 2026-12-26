@@ -1074,4 +1074,59 @@ describe('PII Protection Core Actions', () => {
             }
         }
     });
+
+    it('isolates multiple MJ: Redaction Modes sharing MaskPIIRedactionMode in Redact Text EntityOperators and RedactionModeID (Cycle 2 F-1)', async () => {
+        const sharedDriverRows: RedactionModeRow[] = [
+            ...MODE_ROWS,
+            {
+                ID: '33333333-4444-4555-8666-777777777771',
+                Name: 'Full Mask',
+                DriverClass: 'MaskPIIRedactionMode',
+                IsReversible: false,
+                DefaultConfig: '{"MaskChar":"*","MaskVisibleTailChars":0}',
+                Status: 'Active',
+            },
+            {
+                ID: '33333333-4444-4555-8666-777777777772',
+                Name: 'Mask Last4',
+                DriverClass: 'MaskPIIRedactionMode',
+                IsReversible: false,
+                DefaultConfig: '{"MaskChar":"*","MaskVisibleTailChars":4}',
+                Status: 'Active',
+            },
+        ];
+        MJPIIProtectionEngine.Instance.Configure({
+            ModeResolver: new RedactionModeResolver({ Loader: async () => sharedDriverRows }),
+        });
+
+        const redactAction = new RedactTextAction();
+
+        // 1. RedactionModeID='Full Mask' + EntityOperators PHONE_NUMBER='Mask Last4'
+        const p1 = makeParams(
+            {
+                Text: 'SSN 123-45-4399 Phone 415-555-2671',
+                RedactionModeID: 'Full Mask',
+                EntityOperators: JSON.stringify({ PHONE_NUMBER: { Type: 'Mask Last4' } }),
+            },
+            owner
+        );
+        const r1 = await redactAction.Run(p1);
+        expect(r1.Success).toBe(true);
+        expect(getOutput(p1, 'RedactedText')).toBe('SSN ***-**-**** Phone ***-***-2671');
+
+        // 2. Both US_SSN='Full Mask' and PHONE_NUMBER='Mask Last4' inside EntityOperators
+        const p2 = makeParams(
+            {
+                Text: 'SSN 123-45-4399 Phone 415-555-2671',
+                EntityOperators: JSON.stringify({
+                    US_SSN: { Type: 'Full Mask' },
+                    PHONE_NUMBER: { Type: 'Mask Last4' },
+                }),
+            },
+            owner
+        );
+        const r2 = await redactAction.Run(p2);
+        expect(r2.Success).toBe(true);
+        expect(getOutput(p2, 'RedactedText')).toBe('SSN ***-**-**** Phone ***-***-2671');
+    });
 });

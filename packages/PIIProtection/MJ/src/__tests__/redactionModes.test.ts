@@ -374,4 +374,200 @@ describe('BasePIIRedactionMode & RedactionModeResolver', () => {
         expect(structured.ScrubbedData.email).toBe('<<ORG:EMAIL_ADDRESS>>');
         expect(structured.ScrubbedData.ssn).toBe('[REDACTED_US_SSN]');
     });
+
+    describe('Scoped per-row operator registration on shared DriverClass (Cycle 2 F-1)', () => {
+        const SHARED_DRIVER_ROWS: RedactionModeRow[] = [
+            ...BUILTIN_ROWS,
+            {
+                ID: '22222222-2222-4333-8444-555555555551',
+                Name: 'Full Mask',
+                DriverClass: 'MaskPIIRedactionMode',
+                IsReversible: false,
+                DefaultConfig: '{"MaskChar":"*","MaskVisibleTailChars":0}',
+                Status: 'Active',
+            },
+            {
+                ID: '22222222-2222-4333-8444-555555555552',
+                Name: 'Mask Last4',
+                DriverClass: 'MaskPIIRedactionMode',
+                IsReversible: false,
+                DefaultConfig: '{"MaskChar":"*","MaskVisibleTailChars":4}',
+                Status: 'Active',
+            },
+            {
+                ID: '22222222-2222-4333-8444-555555555553',
+                Name: 'Custom Reversible Pseudo',
+                DriverClass: 'PseudonymizePIIRedactionMode',
+                IsReversible: true,
+                DefaultConfig: '{}',
+                Status: 'Active',
+            },
+        ];
+
+        afterEach(() => {
+            MJPIIProtectionEngine.Instance.ResetVaultStorageToDefault();
+        });
+
+        it('keeps two rows sharing MaskPIIRedactionMode isolated inside EntityOperators for Redact and ScrubStructured', async () => {
+            const resolver = new RedactionModeResolver({ Loader: async () => SHARED_DRIVER_ROWS });
+            MJPIIProtectionEngine.Instance.Configure({ ModeResolver: resolver });
+
+            const input = 'SSN 123-45-4399 Phone 415-555-2671';
+            const redacted = await MJPIIProtectionEngine.Instance.Redact(input, {
+                Mode: 'redact',
+                EntityOperators: {
+                    US_SSN: { Type: 'Full Mask' },
+                    PHONE_NUMBER: { Type: 'Mask Last4' },
+                },
+            });
+            expect(redacted.RedactedText).toBe('SSN ***-**-**** Phone ***-***-2671');
+            expect(redacted.RedactedText).not.toContain('4399');
+
+            const structured = await MJPIIProtectionEngine.Instance.ScrubStructured(
+                { ssn: '123-45-4399', phone: '415-555-2671', email: 'alice@example.org' },
+                {
+                    Mode: 'redact',
+                    EntityOperators: {
+                        US_SSN: { Type: 'Full Mask' },
+                        PHONE_NUMBER: { Type: 'Mask Last4' },
+                    },
+                }
+            );
+            expect(structured.ScrubbedData).toEqual({
+                ssn: '***-**-****',
+                phone: '***-***-2671',
+                email: '[REDACTED_EMAIL_ADDRESS]',
+            });
+
+            // Built-in 'mask' on defaultEngine remains untouched (still preserves last 4)
+            const defaultMask = await MJPIIProtectionEngine.Instance.Redact('SSN 123-45-4399', { Mode: 'mask' });
+            expect(defaultMask.RedactedText).toBe('SSN ***-**-4399');
+        });
+
+        it('keeps RedactionModeID isolated from an EntityOperators row (or built-in operator) sharing the same DriverClass for Redact and ScrubStructured', async () => {
+            const resolver = new RedactionModeResolver({ Loader: async () => SHARED_DRIVER_ROWS });
+            MJPIIProtectionEngine.Instance.Configure({ ModeResolver: resolver });
+
+            const input = 'SSN 123-45-4399 Phone 415-555-2671';
+
+            // 1. RedactionModeID='Full Mask' + EntityOperators.PHONE_NUMBER='Mask Last4'
+            const redactedCustom = await MJPIIProtectionEngine.Instance.Redact(input, {
+                RedactionModeID: 'Full Mask',
+                EntityOperators: {
+                    PHONE_NUMBER: { Type: 'Mask Last4' },
+                },
+            });
+            expect(redactedCustom.RedactedText).toBe('SSN ***-**-**** Phone ***-***-2671');
+            expect(redactedCustom.RedactedText).not.toContain('4399');
+
+            const structuredCustom = await MJPIIProtectionEngine.Instance.ScrubStructured(
+                { ssn: '123-45-4399', phone: '415-555-2671' },
+                {
+                    RedactionModeID: 'Full Mask',
+                    EntityOperators: {
+                        PHONE_NUMBER: { Type: 'Mask Last4' },
+                    },
+                }
+            );
+            expect(structuredCustom.ScrubbedData).toEqual({
+                ssn: '***-**-****',
+                phone: '***-***-2671',
+            });
+
+            // 2. RedactionModeID='Full Mask' + EntityOperators.PHONE_NUMBER='mask' (built-in)
+            const redactedBuiltIn = await MJPIIProtectionEngine.Instance.Redact(input, {
+                RedactionModeID: 'Full Mask',
+                EntityOperators: {
+                    PHONE_NUMBER: { Type: 'mask' },
+                },
+            });
+            expect(redactedBuiltIn.RedactedText).toBe('SSN ***-**-**** Phone ***-***-2671');
+
+            const structuredBuiltIn = await MJPIIProtectionEngine.Instance.ScrubStructured(
+                { ssn: '123-45-4399', phone: '415-555-2671' },
+                {
+                    RedactionModeID: 'Full Mask',
+                    EntityOperators: {
+                        PHONE_NUMBER: { Type: 'mask' },
+                    },
+                }
+            );
+            expect(structuredBuiltIn.ScrubbedData).toEqual({
+                ssn: '***-**-****',
+                phone: '***-***-2671',
+            });
+        });
+
+        it('resolves reversible custom rows through unique scoped keys and creates/rehydrates vaults cleanly', async () => {
+            const resolver = new RedactionModeResolver({ Loader: async () => SHARED_DRIVER_ROWS });
+            MJPIIProtectionEngine.Instance.Configure({ ModeResolver: resolver });
+
+            const owner = { ID: '550E8400-E29B-41D4-A716-446655440900', Name: 'Owner', UserRoles: [] } as never;
+            const redacted = await MJPIIProtectionEngine.Instance.Redact(
+                'SSN 123-45-4399 Email alice@example.org',
+                {
+                    RedactionModeID: 'Full Mask',
+                    EntityOperators: {
+                        EMAIL_ADDRESS: { Type: 'Custom Reversible Pseudo' },
+                    },
+                    ContextUser: owner,
+                }
+            );
+            expect(redacted.RedactedText).toBe('SSN ***-**-**** Email [[PII:EMAIL_ADDRESS_1]]');
+            expect(redacted.Vault).toBeDefined();
+            expect(redacted.Vault!.Size).toBe(1);
+
+            const restored = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+                redacted.RedactedText,
+                redacted.Vault!.VaultID,
+                owner
+            );
+            expect(restored?.Text).toBe('SSN ***-**-**** Email alice@example.org');
+
+            const structured = await MJPIIProtectionEngine.Instance.ScrubStructured(
+                { ssn: '123-45-4399', email: 'bob@example.net' },
+                {
+                    RedactionModeID: 'Full Mask',
+                    EntityOperators: {
+                        EMAIL_ADDRESS: { Type: 'Custom Reversible Pseudo' },
+                    },
+                    ContextUser: owner,
+                }
+            );
+            expect(structured.ScrubbedData).toEqual({
+                ssn: '***-**-****',
+                email: '[[PII:EMAIL_ADDRESS_1]]',
+            });
+            expect(structured.Vault).toBeDefined();
+            const restoredEmail = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+                structured.ScrubbedData.email,
+                structured.Vault!.VaultID,
+                owner
+            );
+            expect(restoredEmail?.Text).toBe('bob@example.net');
+        });
+
+        it('does not let extra rows sharing MaskPIIRedactionMode overwrite the base mask operator in BuildOperatorRegistry', async () => {
+            const resolver = new RedactionModeResolver({ Loader: async () => SHARED_DRIVER_ROWS });
+            const registry = await resolver.BuildOperatorRegistry();
+            const span = { Start: 0, End: 11, EntityType: 'US_SSN' as const, Score: 0.95, Priority: 90 };
+
+            const baseMaskOut = registry.Resolve('mask').Apply({
+                OriginalValue: '123-45-4399',
+                EntityType: 'US_SSN',
+                Span: span,
+                Config: { Type: 'mask' },
+            });
+            const fullMaskOut = registry.Resolve('Full Mask').Apply({
+                OriginalValue: '123-45-4399',
+                EntityType: 'US_SSN',
+                Span: span,
+                Config: { Type: 'Full Mask' },
+            });
+
+            // Row 'Mask' uses MaskChar '#' and tail 4; 'Full Mask' uses MaskChar '*' and tail 0
+            expect(baseMaskOut).toBe('###-##-4399');
+            expect(fullMaskOut).toBe('***-**-****');
+        });
+    });
 });

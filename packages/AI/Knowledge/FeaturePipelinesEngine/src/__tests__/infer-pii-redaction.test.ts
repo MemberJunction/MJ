@@ -1277,4 +1277,340 @@ describe('InferProcessor PII Redaction Integration', () => {
             batchLookupSpy.mockRestore();
         }
     });
+
+    it('materializes escalated key-group siblings through the target scrubber when parent has no RedactionModeID (Cycle 2 F-3 case 1)', async () => {
+        const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
+        const targetPromptID = '99999999-9999-4999-8999-999999999997';
+        const targetPipelineID = 'target-llm-only-pii-pipeline';
+
+        const targetSpec: DataFeatureSpec = {
+            Name: 'Target Reversible LLM',
+            Description: 'Target LLM pipeline with own Pseudonymize + RehydrateOutputs',
+            PromptID: targetPromptID,
+            PipelineType: 'LLM',
+            CaptureReasoning: true,
+            Context: { Fields: ['JobTitle', 'Email'] },
+            Outputs: [
+                { Name: 'Tier', Ref: '$.Tier', Target: { Mode: 'field', EntityFieldName: 'Tier' } },
+                { Name: 'OwnerEmail', Ref: '$.OwnerEmail', Target: { Mode: 'field', EntityFieldName: 'OwnerEmail' } },
+            ],
+            Caching: { Cacheable: false },
+            PIIProtection: { Profile: 'StructuredPII', RehydrateOutputs: true },
+        };
+        const targetRow = {
+            ID: targetPipelineID,
+            Name: 'Target Reversible LLM',
+            EntityID: 'entity-1',
+            WorkType: 'Infer',
+            Status: 'Active',
+            PromptID: targetPromptID,
+            Configuration: JSON.stringify(targetSpec),
+            OutputMapping: null,
+            InputMapping: null,
+            RedactionModeID: MODE_ROWS[1].ID, // Pseudonymize on target ONLY
+            ChallengerConfigurationObject: null,
+        } as unknown as MJRecordProcessEntity;
+
+        const targetDriver = new CapturingDriver();
+        targetDriver.OutputToReturn = {
+            Tier: 'Enterprise',
+            OwnerEmail: '[[PII:EMAIL_ADDRESS_1]]',
+            reasoning: '[[PII:EMAIL_ADDRESS_1]] is the budget owner',
+        };
+
+        const origFromRP = InferProcessor.FromRecordProcess.bind(InferProcessor);
+        const fromSpy = vi.spyOn(InferProcessor, 'FromRecordProcess').mockImplementation((rp, prov, inherited) => {
+            const built = origFromRP(rp, prov, inherited);
+            vi.spyOn(
+                built as unknown as { ResolveDriver: () => Promise<BaseFeaturePipelineDriver> },
+                'ResolveDriver'
+            ).mockResolvedValue(targetDriver);
+            vi.spyOn(
+                built as unknown as { SyncPromptTemplateText: () => Promise<void> },
+                'SyncPromptTemplateText'
+            ).mockResolvedValue(undefined);
+            vi.spyOn(built, 'Preflight').mockResolvedValue();
+            return built;
+        });
+
+        const prevPrompts = AIEngine.Instance.Prompts;
+        const targetPrompt = { ...prevPrompts[0], ID: targetPromptID, Name: 'Target Reversible LLM Prompt' };
+        const promptsSpy = vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([...prevPrompts, targetPrompt]);
+        const batchLookupSpy = vi.spyOn(FeatureValueCacheService.Instance, 'BatchLookup').mockResolvedValue(new Map());
+
+        try {
+            // Parent Decision pipeline has NO RedactionModeID (null) and NO PIIProtection
+            const decisionSpec: DataFeatureSpec = {
+                Name: 'Unredacted Parent Escalating To Reversible Target',
+                Description: 'Cacheable decision pipeline with no RedactionModeID escalating to reversible LLM',
+                PromptID: promptID,
+                PipelineType: 'Decision',
+                CaptureReasoning: true,
+                Context: { Fields: ['JobTitle', 'Email'] },
+                Outputs: [
+                    { Name: 'Tier', Ref: '$.Tier', Target: { Mode: 'field', EntityFieldName: 'Tier' } },
+                    { Name: 'OwnerEmail', Ref: '$.OwnerEmail', Target: { Mode: 'field', EntityFieldName: 'OwnerEmail' } },
+                ],
+                Caching: { Cacheable: true, KeyFields: ['JobTitle'] },
+                Escalation: { PipelineID: targetPipelineID, BelowConfidence: 0.8 },
+            };
+
+            const decisionDriver = new CapturingDriver();
+            decisionDriver.ComputeOutputs = async (params) => {
+                decisionDriver.CallCount++;
+                decisionDriver.CapturedPromptData = await params.Hooks.BuildPromptData(params.Record, params.Context);
+                return {
+                    Success: true,
+                    RawResult: { Tier: 'Standard', OwnerEmail: '' },
+                    Confidence: { Tier: 0.35, OwnerEmail: 0.35 },
+                };
+            };
+
+            const fakeEntity = {
+                ID: 'entity-1',
+                Name: 'Contacts',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+                    { Name: 'JobTitle', IsPrimaryKey: false, Type: 'nvarchar' },
+                    { Name: 'Email', IsPrimaryKey: false, Type: 'nvarchar' },
+                    { Name: 'Tier', IsPrimaryKey: false, Type: 'nvarchar' },
+                    { Name: 'OwnerEmail', IsPrimaryKey: false, Type: 'nvarchar' },
+                ],
+            };
+            const provider = {
+                EntityByName: (name: string) => (name === 'Contacts' ? fakeEntity : undefined),
+                EntityByID: (id: string) => (id === 'entity-1' ? fakeEntity : undefined),
+                GetEntityObject: async () => ({
+                    Load: async () => true,
+                    ...targetRow,
+                }),
+            } as unknown as IMetadataProvider;
+
+            const decisionProc = new TestInferProcessor(
+                promptID,
+                decisionSpec,
+                null, // Parent has NO RedactionModeID!
+                decisionDriver,
+                resolver,
+                true
+            );
+            const ctx: RecordProcessorContext = {
+                ...makeContext(),
+                Provider: provider,
+                EntityID: 'entity-1',
+            };
+
+            const recA = makeRecord({
+                RecordID: 'rec-f3-alice',
+                Record: { ID: '550e8400-e29b-41d4-a716-446655440401', JobTitle: 'CFO', Email: 'alice@example.org' },
+            });
+            const recB = makeRecord({
+                RecordID: 'rec-f3-bob',
+                Record: { ID: '550e8400-e29b-41d4-a716-446655440402', JobTitle: 'CFO', Email: 'bob@example.net' },
+            });
+
+            const batchRes = await decisionProc.ProcessBatch([recA, recB], ctx);
+            expect(batchRes.get('rec-f3-alice')?.Status).toBe('Succeeded');
+            expect(batchRes.get('rec-f3-bob')?.Status).toBe('Succeeded');
+            expect(targetDriver.CallCount).toBe(1);
+
+            const writeA = decisionProc.RecordedWrites.find((w) => w.Record.RecordID === 'rec-f3-alice' && !w.OmitValues)!;
+            const writeB = decisionProc.RecordedWrites.find((w) => w.Record.RecordID === 'rec-f3-bob' && !w.OmitValues)!;
+            expect(writeA).toBeDefined();
+            expect(writeB).toBeDefined();
+
+            // Sample record A is rehydrated with Alice's email
+            expect((writeA.Payload as { OwnerEmail: string }).OwnerEmail).toBe('alice@example.org');
+            expect(writeA.Reasoning).toContain('alice@example.org is the budget owner');
+            expect(JSON.stringify(writeA.Payload)).not.toContain('[[PII:');
+
+            // Sibling record B is ALSO rehydrated with Bob's email (NEVER literal '[[PII:...]]' or Alice's email!)
+            expect((writeB.Payload as { OwnerEmail: string }).OwnerEmail).toBe('bob@example.net');
+            expect(writeB.Reasoning).toContain("Escalated to LLM pipeline 'Target Reversible LLM'");
+            expect(writeB.Reasoning).toContain('bob@example.net is the budget owner');
+            expect(JSON.stringify(writeB.Payload)).not.toContain('[[PII:');
+            expect(writeB.Reasoning).not.toContain('[[PII:');
+            expect(JSON.stringify(writeB.Payload)).not.toContain('alice@example.org');
+            expect((batchRes.get('rec-f3-bob')?.ResultPayload as { OwnerEmail: string }).OwnerEmail).toBe('bob@example.net');
+        } finally {
+            fromSpy.mockRestore();
+            promptsSpy.mockRestore();
+            batchLookupSpy.mockRestore();
+        }
+    });
+
+    it('uses the target pipeline field order when parent and target have different KeyFields / Context.Fields orders (Cycle 2 F-3 case 2)', async () => {
+        const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
+        const targetPromptID = '99999999-9999-4999-8999-999999999996';
+        const targetPipelineID = 'target-llm-different-field-order';
+
+        // Target orders PrimaryEmail BEFORE BackupEmail (and uses PrimaryEmail as its KeyField),
+        // so EMAIL_ADDRESS_1 = PrimaryEmail and EMAIL_ADDRESS_2 = BackupEmail.
+        const targetSpec: DataFeatureSpec = {
+            Name: 'Target Primary First LLM',
+            Description: 'Target LLM pipeline with PrimaryEmail before BackupEmail',
+            PromptID: targetPromptID,
+            PipelineType: 'LLM',
+            CaptureReasoning: true,
+            Context: { Fields: ['JobTitle', 'PrimaryEmail', 'BackupEmail'] },
+            Outputs: [
+                { Name: 'Tier', Ref: '$.Tier', Target: { Mode: 'field', EntityFieldName: 'Tier' } },
+                { Name: 'PrimaryOwner', Ref: '$.PrimaryOwner', Target: { Mode: 'field', EntityFieldName: 'PrimaryOwner' } },
+            ],
+            Caching: { Cacheable: true, KeyFields: ['PrimaryEmail'] },
+            PIIProtection: { Profile: 'StructuredPII', RehydrateOutputs: true },
+        };
+        const targetRow = {
+            ID: targetPipelineID,
+            Name: 'Target Primary First LLM',
+            EntityID: 'entity-1',
+            WorkType: 'Infer',
+            Status: 'Active',
+            PromptID: targetPromptID,
+            Configuration: JSON.stringify(targetSpec),
+            OutputMapping: null,
+            InputMapping: null,
+            RedactionModeID: MODE_ROWS[1].ID, // Pseudonymize
+            ChallengerConfigurationObject: null,
+        } as unknown as MJRecordProcessEntity;
+
+        const targetDriver = new CapturingDriver();
+        targetDriver.OutputToReturn = {
+            Tier: 'Enterprise',
+            PrimaryOwner: '[[PII:EMAIL_ADDRESS_1]]',
+            reasoning: 'Primary is [[PII:EMAIL_ADDRESS_1]], backup is [[PII:EMAIL_ADDRESS_2]]',
+        };
+
+        const origFromRP = InferProcessor.FromRecordProcess.bind(InferProcessor);
+        const fromSpy = vi.spyOn(InferProcessor, 'FromRecordProcess').mockImplementation((rp, prov, inherited) => {
+            const built = origFromRP(rp, prov, inherited);
+            vi.spyOn(
+                built as unknown as { ResolveDriver: () => Promise<BaseFeaturePipelineDriver> },
+                'ResolveDriver'
+            ).mockResolvedValue(targetDriver);
+            vi.spyOn(
+                built as unknown as { SyncPromptTemplateText: () => Promise<void> },
+                'SyncPromptTemplateText'
+            ).mockResolvedValue(undefined);
+            vi.spyOn(built, 'Preflight').mockResolvedValue();
+            return built;
+        });
+
+        const prevPrompts = AIEngine.Instance.Prompts;
+        const targetPrompt = { ...prevPrompts[0], ID: targetPromptID, Name: 'Target Primary First Prompt' };
+        const promptsSpy = vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([...prevPrompts, targetPrompt]);
+        const batchLookupSpy = vi.spyOn(FeatureValueCacheService.Instance, 'BatchLookup').mockResolvedValue(new Map());
+        const storeSpy = vi.spyOn(FeatureValueCacheService.Instance, 'Store').mockResolvedValue({ ID: 'cache-f3-1' } as never);
+
+        try {
+            // Parent Decision pipeline orders BackupEmail BEFORE PrimaryEmail!
+            // If parent's scrubber were used for sibling fan-out, EMAIL_ADDRESS_1 would wrongly resolve to BackupEmail!
+            const decisionSpec: DataFeatureSpec = {
+                Name: 'Parent Backup First Decision',
+                Description: 'Parent pipeline with BackupEmail before PrimaryEmail escalating to PrimaryEmail-first target',
+                PromptID: promptID,
+                PipelineType: 'Decision',
+                CaptureReasoning: true,
+                Context: { Fields: ['JobTitle', 'BackupEmail', 'PrimaryEmail'] },
+                Outputs: [
+                    { Name: 'Tier', Ref: '$.Tier', Target: { Mode: 'field', EntityFieldName: 'Tier' } },
+                    { Name: 'PrimaryOwner', Ref: '$.PrimaryOwner', Target: { Mode: 'field', EntityFieldName: 'PrimaryOwner' } },
+                ],
+                Caching: { Cacheable: true, KeyFields: ['JobTitle'] },
+                Escalation: { PipelineID: targetPipelineID, BelowConfidence: 0.8 },
+                PIIProtection: { Profile: 'StructuredPII', RehydrateOutputs: true },
+            };
+
+            const decisionDriver = new CapturingDriver();
+            decisionDriver.ComputeOutputs = async (params) => {
+                decisionDriver.CallCount++;
+                decisionDriver.CapturedPromptData = await params.Hooks.BuildPromptData(params.Record, params.Context);
+                return {
+                    Success: true,
+                    RawResult: { Tier: 'Standard', PrimaryOwner: '' },
+                    Confidence: { Tier: 0.3, PrimaryOwner: 0.3 },
+                };
+            };
+
+            const fakeEntity = {
+                ID: 'entity-1',
+                Name: 'Contacts',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+                    { Name: 'JobTitle', IsPrimaryKey: false, Type: 'nvarchar' },
+                    { Name: 'PrimaryEmail', IsPrimaryKey: false, Type: 'nvarchar' },
+                    { Name: 'BackupEmail', IsPrimaryKey: false, Type: 'nvarchar' },
+                    { Name: 'Tier', IsPrimaryKey: false, Type: 'nvarchar' },
+                    { Name: 'PrimaryOwner', IsPrimaryKey: false, Type: 'nvarchar' },
+                ],
+            };
+            const provider = {
+                EntityByName: (name: string) => (name === 'Contacts' ? fakeEntity : undefined),
+                EntityByID: (id: string) => (id === 'entity-1' ? fakeEntity : undefined),
+                GetEntityObject: async () => ({
+                    Load: async () => true,
+                    ...targetRow,
+                }),
+            } as unknown as IMetadataProvider;
+
+            const decisionProc = new TestInferProcessor(
+                promptID,
+                decisionSpec,
+                MODE_ROWS[1].ID, // Pseudonymize on parent too
+                decisionDriver,
+                resolver,
+                true
+            );
+            const ctx: RecordProcessorContext = {
+                ...makeContext(),
+                Provider: provider,
+                EntityID: 'entity-1',
+            };
+
+            const recA = makeRecord({
+                RecordID: 'rec-f3-order-alice',
+                Record: {
+                    ID: '550e8400-e29b-41d4-a716-446655440501',
+                    JobTitle: 'CFO',
+                    PrimaryEmail: 'alice-primary@example.org',
+                    BackupEmail: 'alice-backup@example.org',
+                },
+            });
+            const recB = makeRecord({
+                RecordID: 'rec-f3-order-bob',
+                Record: {
+                    ID: '550e8400-e29b-41d4-a716-446655440502',
+                    JobTitle: 'CFO',
+                    PrimaryEmail: 'bob-primary@example.net',
+                    BackupEmail: 'bob-backup@example.net',
+                },
+            });
+
+            const batchRes = await decisionProc.ProcessBatch([recA, recB], ctx);
+            expect(batchRes.get('rec-f3-order-alice')?.Status).toBe('Succeeded');
+            expect(batchRes.get('rec-f3-order-bob')?.Status).toBe('Succeeded');
+            expect(targetDriver.CallCount).toBe(1);
+
+            const writeA = decisionProc.RecordedWrites.find((w) => w.Record.RecordID === 'rec-f3-order-alice' && !w.OmitValues)!;
+            const writeB = decisionProc.RecordedWrites.find((w) => w.Record.RecordID === 'rec-f3-order-bob' && !w.OmitValues)!;
+
+            // Sample record A resolves EMAIL_ADDRESS_1 -> alice-primary and EMAIL_ADDRESS_2 -> alice-backup
+            expect((writeA.Payload as { PrimaryOwner: string }).PrimaryOwner).toBe('alice-primary@example.org');
+            expect(writeA.Reasoning).toContain('Primary is alice-primary@example.org, backup is alice-backup@example.org');
+
+            // Sibling record B MUST resolve EMAIL_ADDRESS_1 -> bob-primary (NOT bob-backup!) using target's field order
+            expect((writeB.Payload as { PrimaryOwner: string }).PrimaryOwner).toBe('bob-primary@example.net');
+            expect((writeB.Payload as { PrimaryOwner: string }).PrimaryOwner).not.toBe('bob-backup@example.net');
+            expect(writeB.Reasoning).toContain('Primary is bob-primary@example.net, backup is bob-backup@example.net');
+            expect(JSON.stringify(writeB.Payload)).not.toContain('alice');
+            expect((batchRes.get('rec-f3-order-bob')?.ResultPayload as { PrimaryOwner: string }).PrimaryOwner).toBe(
+                'bob-primary@example.net'
+            );
+        } finally {
+            fromSpy.mockRestore();
+            promptsSpy.mockRestore();
+            batchLookupSpy.mockRestore();
+            storeSpy.mockRestore();
+        }
+    });
 });

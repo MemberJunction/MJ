@@ -168,10 +168,26 @@ export interface FeatureValueWriteParams {
     Pin: FeaturePipelinePinData;
 }
 
+/** Target-scoped materialization state for escalated key-group siblings (F-3). */
+interface EscalatedSiblingMaterializer {
+    /** Pre-rehydration scrubbed payload in the target pipeline's output shape. */
+    TargetScrubbedPayload: unknown;
+    /** Target pipeline outputs used to project rehydrated payloads into the parent's Refs. */
+    TargetOutputs: DataFeatureOutput[];
+    /** Target pipeline display name for failure reporting if a sibling violates parent constraints. */
+    PipelineName: string;
+    /** Escalation trigger reason for failure reporting. */
+    EscalationReason: string;
+    /** Escalation note header line without target model reasoning. */
+    EscalationNotePrefix: string;
+    /** Rehydrates `TargetScrubbedPayload` using the target processor's own scrubber, spec, and field order. */
+    MaterializeOnTarget: (record: RecordRef, scrubbedPayload: unknown) => Promise<{ Payload: unknown; Rehydrated: boolean }>;
+}
+
 /** The Feature Value fields a key group's sample was written with, shared by the group's other records. */
 type GroupFeatureValues = Omit<FeatureValueWriteParams, 'Record'> & {
-    /** Present on escalated key groups so per-record rehydration preserves the escalation note header (F-1, F-2). */
-    EscalationNotePrefix?: string;
+    /** Present on escalated key groups so siblings materialize through the target processor (F-3). */
+    EscalatedSibling?: EscalatedSiblingMaterializer;
 };
 
 /** A sample's final result, and the Feature Values its group's other records get (absent when it failed). */
@@ -370,7 +386,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         rp: MJRecordProcessEntity,
         provider?: IMetadataProvider,
         inheritedPII?: {
-            RedactionModeID: string;
+            RedactionModeID?: string | null;
             PIIProtection?: DataFeatureSpec['PIIProtection'];
             PIIModeResolver?: RedactionModeResolver;
         }
@@ -595,6 +611,32 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     /** The pre-rehydration scrubbed payload computed for a record in this batch when PII redaction is active (F-2). */
     public ScrubbedPayloadOf(recordID: string): unknown | undefined {
         return this.scrubbedPayloadByRecord.get(recordID);
+    }
+
+    /**
+     * Materializes a pre-rehydration scrubbed payload for `record` using THIS processor's own PII
+     * scrubber, spec, and canonical field order, releasing the record's ephemeral vault on exit (F-3).
+     */
+    public async MaterializeScrubbedPayload(
+        record: RecordRef,
+        scrubbedPayload: unknown,
+        context: RecordProcessorContext
+    ): Promise<{ Payload: unknown; Rehydrated: boolean }> {
+        const scrubber = this.getPiiScrubber();
+        if (!scrubber || !(await scrubber.ShouldRehydrateOutputs(context.ContextUser, context.Provider))) {
+            return { Payload: scrubbedPayload, Rehydrated: false };
+        }
+        await this.ensureRecordsLoaded([record], context);
+        try {
+            const { Payload, Rehydrated } = await this.materializeScrubbedPayloadForRecord(
+                record,
+                scrubbedPayload,
+                context
+            );
+            return { Payload, Rehydrated };
+        } finally {
+            scrubber.ClearRecordVault(record.RecordID);
+        }
     }
 
     /**
@@ -1333,7 +1375,11 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             if (rec.RecordID === sample.RecordID) {
                 results.set(rec.RecordID, result);
             } else if (featureValues) {
-                const { EscalationNotePrefix: escalationNotePrefix, ...baseFeatureValues } = featureValues;
+                const { EscalatedSibling: escalatedSibling, ...baseFeatureValues } = featureValues;
+                if (escalatedSibling) {
+                    results.set(rec.RecordID, await this.fanOutEscalatedSibling(rec, result, baseFeatureValues, escalatedSibling));
+                    continue;
+                }
                 const { Payload: materializedPayload, Rehydrated: rehydrated, Annotations: annotations } =
                     await this.materializeScrubbedPayloadForRecord(rec, baseFeatureValues.Payload, baseFeatureValues.Context);
                 if (!rehydrated) {
@@ -1346,11 +1392,6 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                     results.set(rec.RecordID, await this.WithFeatureValues(copy, { ...baseFeatureValues, Record: rec }));
                     continue;
                 }
-                const reasoning = escalationNotePrefix
-                    ? annotations.Reasoning
-                        ? `${escalationNotePrefix}\n\n${annotations.Reasoning}`
-                        : escalationNotePrefix
-                    : annotations.Reasoning;
                 const copy: FeaturePipelineRecordResult = {
                     ...result,
                     ResultPayload: materializedPayload,
@@ -1360,7 +1401,6 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                 results.set(rec.RecordID, await this.WithFeatureValues(copy, {
                     ...baseFeatureValues,
                     ...annotations,
-                    Reasoning: reasoning,
                     Payload: materializedPayload,
                     Record: rec,
                 }));
@@ -1369,6 +1409,65 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                 results.set(rec.RecordID, copy);
             }
         }
+    }
+
+    /**
+     * Materializes an escalated key-group sibling through the escalation target processor so the target's
+     * own PII scrubber, `RehydrateOutputs` setting, and canonical field order resolve its placeholders (F-3).
+     */
+    private async fanOutEscalatedSibling(
+        rec: RecordRef,
+        sampleResult: FeaturePipelineRecordResult,
+        baseFeatureValues: Omit<FeatureValueWriteParams, 'Record'>,
+        escalated: EscalatedSiblingMaterializer
+    ): Promise<FeaturePipelineRecordResult> {
+        const { Payload: targetPayload, Rehydrated: rehydrated } = await escalated.MaterializeOnTarget(
+            rec,
+            escalated.TargetScrubbedPayload
+        );
+        if (!rehydrated) {
+            const copy: FeaturePipelineRecordResult = {
+                ...sampleResult,
+                ...(sampleResult.Warnings ? { Warnings: [...sampleResult.Warnings] } : {}),
+            };
+            return this.WithFeatureValues(copy, { ...baseFeatureValues, Record: rec });
+        }
+        const projected = this.projectEscalatedPayloadFrom(targetPayload, escalated.TargetOutputs);
+        const checked = await this.validateOutputs(
+            this.spec?.Outputs ?? [],
+            projected,
+            rec,
+            baseFeatureValues.Context
+        );
+        if (!checked.valid) {
+            const reason = `its answer is outside this Decision pipeline's own constraints: ${checked.errorMessage ?? 'Constraint violation'}`;
+            const message = DescribeEscalationFailure(escalated.EscalationReason, escalated.PipelineName, reason);
+            return {
+                Status: 'Failed',
+                FailureKind: 'RejectedInvalid',
+                ErrorMessage: message,
+                AIPromptRunID: sampleResult.AIPromptRunID,
+            };
+        }
+        const materializedPayload = this.ApplyConfidenceFloors(checked.payload);
+        const annotations = this.RecordedAnnotations(materializedPayload);
+        const targetReasoning = ModelAnswer.Reasoning(targetPayload);
+        const reasoning = targetReasoning
+            ? `${escalated.EscalationNotePrefix}\n\n${targetReasoning}`
+            : escalated.EscalationNotePrefix;
+        const copy: FeaturePipelineRecordResult = {
+            ...sampleResult,
+            ResultPayload: materializedPayload,
+            ...(annotations.OutputConfidence ? { Confidence: annotations.OutputConfidence } : {}),
+            ...(sampleResult.Warnings ? { Warnings: [...sampleResult.Warnings] } : {}),
+        };
+        return this.WithFeatureValues(copy, {
+            ...baseFeatureValues,
+            ...annotations,
+            Reasoning: reasoning,
+            Payload: materializedPayload,
+            Record: rec,
+        });
     }
 
     /** The Feature Values a key group's other records get from its sample's computed result: none when it failed. */
@@ -1418,7 +1517,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                 InferProcessor.FromRecordProcess(
                     pipeline,
                     provider,
-                    this.redactionModeID
+                    this.redactionModeID || this.PIIModeResolver
                         ? {
                               RedactionModeID: this.redactionModeID,
                               PIIProtection: this.spec?.PIIProtection,
@@ -1578,14 +1677,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             return { Result: { Status: 'Failed', ErrorMessage: message, AIPromptRunID: outcome.AIPromptRunID || decisionRunID } };
         }
         // The answer is keyed under the target's pin and its input hash: the target computed it.
-        // When the target returned a pre-rehydration scrubbed payload, project & validate it for key-group
-        // fan-out so sibling records rehydrate from their own vaults instead of inheriting the sample's PII (F-2).
-        let fanOutPayload: unknown = payload;
-        if (outcome.ScrubbedPayload !== undefined) {
-            const scrubbedProjected = this.projectEscalatedPayloadFrom(outcome.ScrubbedPayload, outcome.TargetOutputs);
-            const scrubbedChecked = await this.validateOutputs(this.spec?.Outputs ?? [], scrubbedProjected, record, context);
-            fanOutPayload = scrubbedChecked.valid ? this.ApplyConfidenceFloors(scrubbedChecked.payload) : scrubbedProjected;
-        }
+        // When the target returned a pre-rehydration scrubbed payload, delegate key-group sibling
+        // materialization to the target processor so siblings use the target's own scrubber, spec,
+        // and canonical field order instead of the parent's (F-3).
         const escalationPrefix = outcome.EscalationPrefix ?? this.deriveEscalationNotePrefix(outcome.Note, outcome.Payload);
         const sampleFeatureValues: Omit<FeatureValueWriteParams, 'Record'> = {
             Context: context,
@@ -1598,10 +1692,20 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             InputHash: outcome.InputHash,
             Pin: outcome.Pin,
         };
+        const escalatedSibling: EscalatedSiblingMaterializer | undefined =
+            outcome.ScrubbedPayload !== undefined && outcome.MaterializeSibling
+                ? {
+                      TargetScrubbedPayload: outcome.ScrubbedPayload,
+                      TargetOutputs: outcome.TargetOutputs,
+                      PipelineName: outcome.PipelineName,
+                      EscalationReason: outcome.EscalationReason,
+                      EscalationNotePrefix: escalationPrefix,
+                      MaterializeOnTarget: outcome.MaterializeSibling,
+                  }
+                : undefined;
         const fanOutFeatureValues: GroupFeatureValues = {
             ...sampleFeatureValues,
-            Payload: fanOutPayload,
-            EscalationNotePrefix: escalationPrefix,
+            ...(escalatedSibling ? { EscalatedSibling: escalatedSibling } : {}),
         };
         const result = await this.WithFeatureValues({
             Status: 'Succeeded',

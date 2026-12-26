@@ -9,7 +9,7 @@
 
 import { type IMetadataProvider, LogError, Metadata, RunView, type UserInfo } from '@memberjunction/core';
 import type { MJRedactionModeEntity } from '@memberjunction/core-entities';
-import { MJGlobal, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
+import { MJGlobal, NormalizeUUID, SafeJSONParse, UUIDsEqual } from '@memberjunction/global';
 import {
     type IPIIRedactionOperator,
     PIIRedactionOperatorRegistry,
@@ -198,9 +198,23 @@ export class RedactionModeResolver {
     }
 
     /**
+     * Builds a unique, collision-free per-row operator registry key for an `MJ: Redaction Modes` row
+     * so multiple rows sharing the same `DriverClass` (with different `DefaultConfig`s) never overwrite
+     * each other or clobber built-in operators in `PIIRedactionOperatorRegistry`.
+     */
+    public static GetScopedOperatorKey(row: Pick<RedactionModeRow, 'ID' | 'Name'>): string {
+        const trimmedID = row.ID?.trim();
+        if (trimmedID && trimmedID.length > 0) {
+            return `__mj_redaction_mode:${NormalizeUUID(trimmedID)}`;
+        }
+        return `__mj_redaction_mode_name:${row.Name.trim().toLowerCase()}`;
+    }
+
+    /**
      * Builds a fresh `PIIRedactionOperatorRegistry` populated with all 5 L0 built-ins plus every
      * active `MJ: Redaction Modes` row (including custom customer-registered plugins), registered
-     * under the operator's `Name` and aliased by row `Name` when different.
+     * under the row's unique scoped key and name without letting extra rows on a shared `DriverClass`
+     * overwrite an already-registered base operator.
      */
     public async BuildOperatorRegistry(
         contextUser?: UserInfo,
@@ -215,35 +229,61 @@ export class RedactionModeResolver {
         const rows = await this.LoadActiveModes(contextUser, provider);
         for (const row of rows) {
             const resolved = this.InstantiateRow(row);
-            registry.Register(resolved.Operator);
-            if (resolved.Row.Name.trim().toLowerCase() !== resolved.Operator.Name.trim().toLowerCase()) {
-                registry.Register({
-                    Name: resolved.Row.Name.trim(),
-                    IsReversible: resolved.Operator.IsReversible,
-                    Description: resolved.Operator.Description ?? resolved.Row.Description ?? undefined,
-                    Apply: (ctx) => resolved.Operator.Apply(ctx),
-                });
+            const rowName = resolved.Row.Name.trim();
+            const opName = resolved.Operator.Name.trim();
+            const sameName = rowName.toLowerCase() === opName.toLowerCase();
+            if (sameName || !registry.Has(opName)) {
+                registry.Register(this.buildOperatorWithReversibility(resolved, opName));
             }
+            if (!sameName) {
+                registry.Register(this.buildOperatorWithReversibility(resolved, rowName));
+            }
+            this.RegisterResolvedScopedInto(resolved, registry);
         }
         return registry;
     }
 
     /**
-     * Registers a single `ResolvedRedactionMode` into an existing `PIIRedactionOperatorRegistry`.
+     * Registers a single `ResolvedRedactionMode` into an existing `PIIRedactionOperatorRegistry`
+     * under its canonical operator name (and row name when different), intended for single-mode
+     * engines such as `CreateEngineForResolvedMode`.
      */
     public RegisterResolvedInto(
         resolved: ResolvedRedactionMode,
         registry: PIIRedactionOperatorRegistry
     ): void {
-        registry.Register(resolved.Operator);
+        registry.Register(this.buildOperatorWithReversibility(resolved, resolved.Operator.Name));
         if (resolved.Row.Name.trim().toLowerCase() !== resolved.Operator.Name.trim().toLowerCase()) {
-            registry.Register({
-                Name: resolved.Row.Name.trim(),
-                IsReversible: resolved.Operator.IsReversible,
-                Description: resolved.Operator.Description ?? resolved.Row.Description ?? undefined,
-                Apply: (ctx) => resolved.Operator.Apply(ctx),
-            });
+            registry.Register(this.buildOperatorWithReversibility(resolved, resolved.Row.Name.trim()));
         }
+    }
+
+    /**
+     * Registers a `ResolvedRedactionMode` ONLY under its unique per-row scoped key so multiple rows
+     * sharing a `DriverClass` never overwrite each other or any operator already in `registry`.
+     * Returns the unique scoped key for use as `Mode` or `EntityOperators[type].Type`.
+     */
+    public RegisterResolvedScopedInto(
+        resolved: ResolvedRedactionMode,
+        registry: PIIRedactionOperatorRegistry
+    ): string {
+        const scopedKey = RedactionModeResolver.GetScopedOperatorKey(resolved.Row);
+        if (!registry.Has(scopedKey)) {
+            registry.Register(this.buildOperatorWithReversibility(resolved, scopedKey));
+        }
+        return scopedKey;
+    }
+
+    private buildOperatorWithReversibility(
+        resolved: ResolvedRedactionMode,
+        name: string
+    ): IPIIRedactionOperator {
+        return {
+            Name: name,
+            IsReversible: resolved.IsReversible,
+            Description: resolved.Operator.Description ?? resolved.Row.Description ?? undefined,
+            Apply: (ctx) => resolved.Operator.Apply(ctx),
+        };
     }
 
     private findMatchingRow(rows: readonly RedactionModeRow[], needle: string): RedactionModeRow | undefined {

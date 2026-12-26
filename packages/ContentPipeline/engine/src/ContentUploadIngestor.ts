@@ -324,12 +324,16 @@ export class ContentUploadIngestor {
             provider,
             contextUser,
         );
+        // Reversible checksums cover BOTH raw and scrubbed text (length-delimited) so:
+        // (1) distinct raw PII values producing identical placeholders still force replacement, AND
+        // (2) tightening PII policy or changing placeholder layout on identical raw text forces
+        //     replacement instead of keeping stale raw text with mismatched vault/attributes.
         const checksum =
             scrubbed.Text === null
                 ? null
                 : scrubbed.VaultID
                   ? createHmac('sha256', MJPIIProtectionEngine.Instance.GetCacheKeyHmacSecret())
-                        .update(request.Text, 'utf8')
+                        .update(`${request.Text.length}\0${request.Text}\0${scrubbed.Text}`, 'utf8')
                         .digest('hex')
                   : createHash('sha256').update(scrubbed.Text, 'utf8').digest('hex');
         const existing = await this.queryContentItemByURL(source.ID, url, provider, contextUser);
