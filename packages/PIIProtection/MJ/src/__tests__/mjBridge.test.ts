@@ -14,6 +14,7 @@ import {
     BasePIIDetectorProvider,
     ClassifyVendorTrustTier,
     EncryptedPIIVaultStorage,
+    FormatInvalidPIIEntityTypesMessage,
     InMemoryEncryptedVaultStore,
     type IPIIVaultCipher,
     type IPromptExecutionAdapter,
@@ -21,6 +22,8 @@ import {
     MJPIIPolicyResolver,
     MJPIIProtectionEngine,
     MJPromptPIIDecisionModel,
+    NormalizeAndValidatePIIEntityType,
+    NormalizeAndValidatePIIEntityTypes,
     PII_ALLOWED_ROUTES_PARAM_KEY,
     PII_SKIP_EGRESS_PARAM_KEY,
     PIIDataResidencyError,
@@ -34,6 +37,9 @@ import {
     type RedactionModeRow,
     type ResolvedPromptModelRoute,
 } from '../index.js';
+import { AIEngine } from '@memberjunction/aiengine';
+import { EncryptionEngine } from '@memberjunction/encryption';
+import { vi } from 'vitest';
 
 function createAes256GcmTestCipher(): IPIIVaultCipher {
     const key = randomBytes(32);
@@ -463,8 +469,13 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
     const owner = makeUser('11111111-1111-4111-8111-111111111111');
 
     afterEach(() => {
+        vi.restoreAllMocks();
+        delete process.env.MJ_PII_STAGE2_ALLOWED_TRUST_TIERS;
+        delete process.env.MJ_PII_STAGE2_MAX_TRUST_TIER;
+        delete process.env.MJ_PII_STAGE2_ENABLED;
         MJPIIProtectionEngine.Instance.StopVaultExpirySweeper();
         MJPIIProtectionEngine.Instance.ResetVaultStorageToDefault();
+        MJPIIProtectionEngine.Instance.ClearStage2Model();
     });
 
     it('defaults to ephemeral AES-256-GCM encrypted storage, fails closed on PersistVault=true, and sweeps expired vaults (F-8)', async () => {
@@ -587,5 +598,168 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
         const model = await MJPIIProtectionEngine.Instance.CreateDetectorModel('TestEnterpriseDetector');
         expect(model.Name).toBe('TestEnterpriseModel');
         expect(model.TrustTier).toBe('Local');
+    });
+
+    it('PIIProtectionStartup.HandleStartup wires MJPromptPIIDecisionModel onto MJPIIProtectionEngine with per-call ContextUser/Provider and residency gate (F-4)', async () => {
+        const engine = MJPIIProtectionEngine.Instance;
+        engine.ClearStage2Model();
+        expect(engine.Stage2Model).toBeUndefined();
+
+        const startupUser = makeUser('AAAAAAAA-1111-4111-8111-111111111111');
+        const callUserA = makeUser('BBBBBBBB-2222-4222-8222-222222222222');
+        const callUserB = makeUser('CCCCCCCC-3333-4333-8333-333333333333');
+        const startupProvider = { Tag: 'startup-provider' } as unknown as IMetadataProvider;
+        const callProviderA = { Tag: 'call-provider-A' } as unknown as IMetadataProvider;
+        const callProviderB = { Tag: 'call-provider-B' } as unknown as IMetadataProvider;
+
+        const observedCalls: Array<{
+            UserID?: string;
+            ProviderTag?: string;
+            PromptName: string;
+        }> = [];
+
+        const adapter: IPromptExecutionAdapter = {
+            FindPromptByName: async (name, ctxUser, prov) => {
+                observedCalls.push({
+                    UserID: ctxUser?.ID,
+                    ProviderTag: (prov as { Tag?: string } | undefined)?.Tag,
+                    PromptName: name,
+                });
+                return { ID: `p-${name}`, Name: name } as unknown as MJAIPromptEntityExtended;
+            },
+            ResolvePromptRoutes: async () => [
+                {
+                    ModelID: 'm-gem',
+                    ModelName: 'Gemini 3.1 Flash-Lite',
+                    VendorID: 'v-google',
+                    VendorName: 'Google',
+                    DriverClass: 'GeminiLLM',
+                    Priority: 1,
+                },
+            ],
+            ExecutePrompt: async <T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>> => {
+                expect(params.contextUser).toBeDefined();
+                expect(params.provider).toBeDefined();
+                const text = String((params.data as { text?: string } | undefined)?.text ?? '');
+                const items: Array<{ e: string; v: string; s: number }> = [];
+                if (text.includes('Jane Doe')) {
+                    items.push({ e: 'PERSON', v: 'Jane Doe', s: 0.95 });
+                }
+                if (text.includes('Boston')) {
+                    items.push({ e: 'LOCATION', v: 'Boston', s: 0.91 });
+                }
+                return { success: true, result: items as unknown as T } as unknown as AIPromptRunResult<T>;
+            },
+        };
+
+        const stage2Startup = PIIProtectionStartup.Instance.ConfigureStage2Model(startupUser, startupProvider, {
+            PIIEngineOverride: engine,
+            PromptAdapter: adapter,
+        });
+        expect(stage2Startup.ConfiguredStage2Model).toBe(true);
+        expect(stage2Startup.AllowedTrustTiers).toEqual(['Local', 'VPC_Private', 'BAA_Cloud']);
+        expect(engine.Stage2Model).toBeInstanceOf(MJPromptPIIDecisionModel);
+
+        // 1. Concurrent HIPAA_SafeHarbor + PCIDSS + EnterpriseNER calls through engine as startup left it
+        // MUST preserve per-call ContextUser and Provider without cross-call bleed!
+        const [hipaaRes, pciRes, nerRes] = await Promise.all([
+            engine.Detect('Patient Jane Doe in Boston', {
+                Profile: 'HIPAA_SafeHarbor',
+                ContextUser: callUserA,
+                Provider: callProviderA,
+            }),
+            engine.Detect('Card 4532-0151-1283-0366', {
+                Profile: 'PCIDSS',
+                ContextUser: callUserA,
+                Provider: callProviderA,
+            }),
+            engine.Detect('Patient Jane Doe lives in Boston', {
+                Profile: 'EnterpriseNER',
+                EnableStage2: 'Always',
+                ContextUser: callUserB,
+                Provider: callProviderB,
+            }),
+        ]);
+
+        expect(hipaaRes.HasPII).toBe(true);
+        expect(hipaaRes.Stage2Used).toBe(true);
+        expect(hipaaRes.Stage2Degraded).toBe(false);
+        expect(hipaaRes.Spans.some((s) => s.EntityType === 'PERSON')).toBe(true);
+
+        expect(pciRes.HasPII).toBe(true);
+        expect(pciRes.Stage2Used).toBe(true);
+        expect(pciRes.Stage2Degraded).toBe(false);
+        expect(pciRes.Spans.some((s) => s.EntityType === 'CREDIT_CARD')).toBe(true);
+
+        expect(nerRes.HasPII).toBe(true);
+        expect(nerRes.Stage2Used).toBe(true);
+        expect(nerRes.Stage2Degraded).toBe(false);
+        expect(nerRes.Spans.some((s) => s.EntityType === 'PERSON')).toBe(true);
+        expect(nerRes.Spans.some((s) => s.EntityType === 'LOCATION')).toBe(true);
+
+        expect(observedCalls).toEqual(
+            expect.arrayContaining([
+                expect.objectContaining({ UserID: callUserA.ID, ProviderTag: 'call-provider-A' }),
+                expect.objectContaining({ UserID: callUserB.ID, ProviderTag: 'call-provider-B' }),
+            ])
+        );
+
+        // 2. Real HandleStartup() path (without injected PromptAdapter) wires default MJPromptPIIDecisionModel
+        // even when no encryption key is configured, and respects MJ_PII_STAGE2_MAX_TRUST_TIER=Local residency gate!
+        engine.ClearStage2Model();
+        process.env.MJ_PII_STAGE2_MAX_TRUST_TIER = 'Local';
+        vi.spyOn(EncryptionEngine.Instance, 'Config').mockResolvedValue(undefined as never);
+        vi.spyOn(EncryptionEngine.Instance, 'GetKeyByName').mockReturnValue(undefined);
+        const encSpy = vi.spyOn(AIEngine.Instance, 'Config').mockResolvedValue(undefined as never);
+        vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([
+            { ID: 'p-ext', Name: 'PII Protection - Extract Unstructured Spans' } as unknown as MJAIPromptEntityExtended,
+        ]);
+        vi.spyOn(AIEngine.Instance, 'PromptModels', 'get').mockReturnValue([
+            { PromptID: 'p-ext', ModelID: 'm-gem', VendorID: 'v-google', Status: 'Active', Priority: 1 } as never,
+        ]);
+        vi.spyOn(AIEngine.Instance, 'Models', 'get').mockReturnValue([
+            { ID: 'm-gem', Name: 'Gemini 3.1 Flash-Lite', DriverClass: 'GeminiLLM' } as never,
+        ]);
+        vi.spyOn(AIEngine.Instance, 'Vendors', 'get').mockReturnValue([
+            { ID: 'v-google', Name: 'Google' } as never,
+        ]);
+        vi.spyOn(AIEngine.Instance, 'ModelVendors', 'get').mockReturnValue([
+            { ModelID: 'm-gem', VendorID: 'v-google', Status: 'Active', DriverClass: 'GeminiLLM' } as never,
+        ]);
+
+        await PIIProtectionStartup.Instance.HandleStartup(startupUser, startupProvider);
+        expect(engine.Stage2Model).toBeInstanceOf(MJPromptPIIDecisionModel);
+        expect(engine.Stage2Model?.Name).toBe('MJPromptPIIDecisionModel');
+
+        // With MaxTrustTier=Local, Google BAA_Cloud prompt route is blocked by the residency gate
+        // (HIPAA_SafeHarbor fails closed; EnterpriseNER falls back and sets Stage2Degraded=true).
+        const degradedRes = await engine.Detect('Patient Jane Doe lives in Boston', {
+            Profile: 'EnterpriseNER',
+            EnableStage2: 'Always',
+            ContextUser: callUserA,
+            Provider: callProviderA,
+        });
+        expect(degradedRes.Stage2Used).toBe(false);
+        expect(degradedRes.Stage2Degraded).toBe(true);
+        expect(encSpy).toHaveBeenCalledWith(false, callUserA, callProviderA);
+    });
+
+    it('normalizes and validates PIIEntityTypes including lowercase, CUSTOM:*, registered custom types, and rejects invalid names (F-5)', () => {
+        expect(NormalizeAndValidatePIIEntityType('us_ssn')).toBe('US_SSN');
+        expect(NormalizeAndValidatePIIEntityType(' email_address ')).toBe('EMAIL_ADDRESS');
+        expect(NormalizeAndValidatePIIEntityType('person')).toBe('PERSON');
+        expect(NormalizeAndValidatePIIEntityType('custom:employee_id')).toBe('CUSTOM:EMPLOYEE_ID');
+        expect(NormalizeAndValidatePIIEntityType('CUSTOM:')).toBeNull();
+        expect(NormalizeAndValidatePIIEntityType('SSN')).toBeNull();
+        expect(NormalizeAndValidatePIIEntityType('EMAIL')).toBeNull();
+
+        const registered = new Set(['INTERNAL_BADGE_NO']);
+        expect(NormalizeAndValidatePIIEntityType('internal_badge_no', registered)).toBe('INTERNAL_BADGE_NO');
+
+        const batch = NormalizeAndValidatePIIEntityTypes(['us_ssn', 'SSN', 'EMAIL', 'custom:acct'], registered);
+        expect(batch.Valid).toEqual(['US_SSN', 'CUSTOM:ACCT']);
+        expect(batch.Invalid).toEqual(['SSN', 'EMAIL']);
+        expect(FormatInvalidPIIEntityTypesMessage('EntityTypes', batch.Invalid)).toContain('US_SSN');
+        expect(FormatInvalidPIIEntityTypesMessage('EntityTypes', batch.Invalid)).toContain('EMAIL_ADDRESS');
     });
 });

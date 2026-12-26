@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJFeatureValueCacheEntity, MJRecordProcessEntity } from '@memberjunction/core-entities';
@@ -67,6 +68,7 @@ class CapturingDriver extends BaseFeaturePipelineDriver {
     public CapturedPromptData: Record<string, unknown> | null = null;
     public CapturedUserMessage: string | null = null;
     public OutputToReturn: Record<string, unknown> = { Summary: 'Done' };
+    public OutputForPromptData?: (promptData: Record<string, unknown>) => Record<string, unknown>;
 
     public ValidateOutputs(): string[] {
         return [];
@@ -78,7 +80,9 @@ class CapturingDriver extends BaseFeaturePipelineDriver {
         this.CapturedUserMessage = await params.Hooks.BuildUserMessage(params.Record, params.Context);
         return {
             Success: true,
-            RawResult: this.OutputToReturn,
+            RawResult: this.OutputForPromptData
+                ? this.OutputForPromptData(this.CapturedPromptData)
+                : this.OutputToReturn,
         };
     }
 }
@@ -307,7 +311,90 @@ describe('InferProcessor PII Redaction Integration', () => {
         expect(proc.RecordedWrites[0].Reasoning).toBe('Matched record for alice@example.org');
     });
 
-    it('rehydrates per-record outputs accurately on batch cache hits AND batch cache-miss fan-out with aligned numbering (F-5)', async () => {
+    it('keeps distinct PII KeyFields separate via server-keyed HMAC across both cache miss and cache hit while keeping KeyJSON/KeyDisplay scrubbed (F-2)', async () => {
+        const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
+        const spec: DataFeatureSpec = {
+            Name: 'Churn Risk Classifier',
+            Description: 'Classifies churn risk without collapsing distinct PII keys',
+            PromptID: promptID,
+            Context: { Fields: ['Email', 'Notes'] },
+            Outputs: [{ Name: 'Risk', Ref: '$.Risk' }],
+            Caching: { Cacheable: true, KeyFields: ['Email'] },
+        };
+
+        const recAlice = makeRecord({
+            RecordID: 'rec-alice',
+            Record: {
+                ID: '550e8400-e29b-41d4-a716-446655440001',
+                Email: 'alice@example.org',
+                Notes: 'Customer says she wants to churn next month',
+            },
+        });
+        const recBob = makeRecord({
+            RecordID: 'rec-bob',
+            Record: {
+                ID: '550e8400-e29b-41d4-a716-446655440002',
+                Email: 'bob@example.org',
+                Notes: 'Customer renewed happily for two years',
+            },
+        });
+
+        const storedEntries = new Map<string, MJFeatureValueCacheEntity>();
+        vi.spyOn(FeatureValueCacheService.Instance, 'BatchLookup').mockImplementation(async (args) => {
+            const hits = new Map<string, MJFeatureValueCacheEntity>();
+            for (const h of args.keyHashes) {
+                const entry = storedEntries.get(h);
+                if (entry) {
+                    hits.set(h, entry);
+                }
+            }
+            return hits;
+        });
+        const storeSpy = vi.spyOn(FeatureValueCacheService.Instance, 'Store').mockImplementation(async (args) => {
+            // KeyJSON & KeyDisplay MUST contain ZERO raw PII!
+            expect(args.keyJSON).not.toContain('alice@example.org');
+            expect(args.keyJSON).not.toContain('bob@example.org');
+            expect(args.keyDisplay).not.toContain('alice@example.org');
+            expect(args.keyDisplay).not.toContain('bob@example.org');
+            // KeyHash MUST be keyed (never equal to an unkeyed SHA-256 of the raw email)
+            const unkeyedAlice = createHash('sha256').update('{"Email":"alice@example.org"}').digest('hex');
+            expect(args.keyHash).not.toBe(unkeyedAlice);
+            const row = {
+                ID: `cache-${storedEntries.size + 1}`,
+                KeyHash: args.keyHash,
+                OutputsJSON: args.outputsJSON,
+                AIPromptRunID: args.aiPromptRunID ?? 'run-1',
+            } as unknown as MJFeatureValueCacheEntity;
+            storedEntries.set(args.keyHash, row);
+            return row;
+        });
+
+        // 1. Cache MISS batch: Alice & Bob MUST produce 2 distinct keys and 2 driver calls!
+        const missDriver = new CapturingDriver();
+        missDriver.OutputForPromptData = (promptData) => {
+            const notes = String((promptData['record'] as Record<string, unknown> | undefined)?.['Notes'] ?? promptData['Notes'] ?? '');
+            return { Risk: notes.includes('churn') ? 'AT RISK' : 'HEALTHY' };
+        };
+        const missProc = new TestInferProcessor(promptID, spec, MODE_ROWS[0].ID, missDriver, resolver, true);
+        const missResults = await missProc.ProcessBatch([recAlice, recBob], makeContext());
+
+        expect(missDriver.CallCount).toBe(2);
+        expect(storeSpy).toHaveBeenCalledTimes(2);
+        expect(storedEntries.size).toBe(2);
+        expect((missResults.get('rec-alice')?.ResultPayload as Record<string, unknown>)['Risk']).toBe('AT RISK');
+        expect((missResults.get('rec-bob')?.ResultPayload as Record<string, unknown>)['Risk']).toBe('HEALTHY');
+
+        // 2. Cache HIT batch: re-running Alice & Bob hits each record's OWN cached row with 0 driver calls!
+        const hitDriver = new CapturingDriver();
+        const hitProc = new TestInferProcessor(promptID, spec, MODE_ROWS[0].ID, hitDriver, resolver, true);
+        const hitResults = await hitProc.ProcessBatch([recAlice, recBob], makeContext());
+
+        expect(hitDriver.CallCount).toBe(0);
+        expect((hitResults.get('rec-alice')?.ResultPayload as Record<string, unknown>)['Risk']).toBe('AT RISK');
+        expect((hitResults.get('rec-bob')?.ResultPayload as Record<string, unknown>)['Risk']).toBe('HEALTHY');
+    });
+
+    it('rehydrates per-record outputs accurately on batch cache hits AND batch cache-miss fan-out when sharing a non-PII KeyField (F-2, F-5)', async () => {
         const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
         const spec: DataFeatureSpec = {
             Name: 'Batch Cache Rehydration',
@@ -315,7 +402,7 @@ describe('InferProcessor PII Redaction Integration', () => {
             PromptID: promptID,
             Context: { Fields: ['Email', 'Notes'] },
             Outputs: [{ Name: 'Summary', Ref: '$.Summary' }],
-            Caching: { Cacheable: true, KeyFields: ['Email'] },
+            Caching: { Cacheable: true, KeyFields: ['Segment'] },
             CaptureReasoning: true,
             PIIProtection: { Profile: 'StructuredPII', RehydrateOutputs: true },
         };
@@ -325,6 +412,7 @@ describe('InferProcessor PII Redaction Integration', () => {
             RecordID: 'rec-alice',
             Record: {
                 ID: '550e8400-e29b-41d4-a716-446655440001',
+                Segment: 'Enterprise',
                 UnrelatedCol: 'noise@example.org',
                 Notes: 'Applicant SSN is 123-45-6789',
                 Email: 'alice@example.org',
@@ -334,12 +422,13 @@ describe('InferProcessor PII Redaction Integration', () => {
             RecordID: 'rec-bob',
             Record: {
                 ID: '550e8400-e29b-41d4-a716-446655440002',
+                Segment: 'Enterprise',
                 Email: 'bob@example.org',
                 Notes: 'Applicant SSN is 234-56-7890',
             },
         });
 
-        // 1. Batch CACHE HIT: both records share the scrubbed key {"Email":"[[PII:EMAIL_ADDRESS_1]]"}
+        // 1. Batch CACHE HIT: both records legitimately share non-PII KeyFields {"Segment":"enterprise"}
         const hitDriver = new CapturingDriver();
         vi.spyOn(FeatureValueCacheService.Instance, 'BatchLookup').mockImplementation(async (args) => {
             expect(args.keyHashes).toHaveLength(1);
@@ -375,7 +464,7 @@ describe('InferProcessor PII Redaction Integration', () => {
             'Derived for bob@example.org'
         );
 
-        // 2. Batch CACHE MISS fan-out: driver runs ONCE (for Alice) and Bob gets BOB's PII (never Alice's!)
+        // 2. Batch CACHE MISS fan-out: driver runs ONCE for the shared Segment key and Bob gets BOB's PII (never Alice's!)
         const missDriver = new CapturingDriver();
         missDriver.OutputToReturn = { Summary: 'Contact [[PII:EMAIL_ADDRESS_1]] re [[PII:US_SSN_1]]' };
         vi.spyOn(FeatureValueCacheService.Instance, 'BatchLookup').mockResolvedValue(new Map());

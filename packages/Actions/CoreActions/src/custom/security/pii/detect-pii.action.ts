@@ -32,15 +32,21 @@ export class DetectPIIAction extends BasePIIAction {
                 return profileError;
             }
 
+            const { EntityTypes, Error: entityTypesError } = this.ParseEntityTypesParam(params);
+            if (entityTypesError) {
+                return entityTypesError;
+            }
+
             const result = await this.GetEngine().Detect(text, {
                 Profile: Profile,
-                EntityTypes: this.ParseEntityTypesParam(params),
+                EntityTypes: EntityTypes,
                 ScoreThreshold: this.GetNumberParam(params, 'ScoreThreshold'),
                 EnableStage2: this.ParseStage2ModeParam(params),
                 AllowList: this.GetStringArrayParam(params, 'AllowList'),
                 ContextWords: this.GetStringArrayParam(params, 'ContextWords'),
                 IncludeRawValue: false,
                 ContextUser: params.ContextUser,
+                Provider: params.Provider,
             });
 
             const safeFindings = result.Spans.map((span) => ({
@@ -56,6 +62,7 @@ export class DetectPIIAction extends BasePIIAction {
             this.AddOutputParam(params, 'EntityCounts', result.EntityCounts);
             this.AddOutputParam(params, 'HighestRiskScore', result.HighestRiskScore);
             this.AddOutputParam(params, 'Stage2Used', result.Stage2Used);
+            this.AddOutputParam(params, 'Stage2Degraded', result.Stage2Degraded);
 
             return {
                 Success: true,
@@ -66,6 +73,7 @@ export class DetectPIIAction extends BasePIIAction {
                     EntityCounts: result.EntityCounts,
                     HighestRiskScore: result.HighestRiskScore,
                     Stage2Used: result.Stage2Used,
+                    Stage2Degraded: result.Stage2Degraded,
                 }),
             };
         } catch (error) {

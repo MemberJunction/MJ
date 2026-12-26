@@ -52,7 +52,7 @@
             "ValueType": "Scalar",
             "IsArray": true,
             "IsRequired": false,
-            "Description": "Optional explicit list of PIIEntityType names to detect."
+            "Description": "Optional explicit list of PIIEntityType names to detect (case-insensitive). Valid values: US_SSN, US_ITIN, US_EIN, CREDIT_CARD, IBAN_CODE, US_NPI, US_ABA_ROUTING, EMAIL_ADDRESS, PHONE_NUMBER, IP_ADDRESS, US_PASSPORT, US_DRIVER_LICENSE, API_KEY, JWT, BEARER_TOKEN, PEM_PRIVATE_KEY, PERSON, LOCATION, ORGANIZATION, DATE_TIME, FINANCIAL_ACCOUNT, MEDICAL_CONDITION, MEDICAL_MEDICATION, US_MBI, HEALTH_PLAN_ID, MRN, CUSTOM:<NAME>, or registered custom recognizer types."
           },
           "primaryKey": {
             "ID": "7BAC060C-D719-45FE-B4DE-DD67890FF1B9"
@@ -186,6 +186,20 @@
           "primaryKey": {
             "ID": "7293A946-AA92-422B-9468-A12C084C2934"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Stage2Degraded",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when Stage-2 semantic/ambiguous detection was requested but unavailable or failed under FallbackToStage1, meaning only Stage-1 findings were returned."
+          },
+          "primaryKey": {
+            "ID": "7EC74DD6-EA2F-41B8-ABB1-3993EBC628DF"
+          }
         }
       ],
       "MJ: Action Result Codes": [
@@ -220,6 +234,17 @@
           },
           "primaryKey": {
             "ID": "75FBC799-DEF1-4758-8BA4-1D2B00CF755F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_ENTITY_TYPE",
+            "IsSuccess": false,
+            "Description": "Provided EntityTypes contained one or more unrecognized PIIEntityType values."
+          },
+          "primaryKey": {
+            "ID": "1FAF40CD-8A0B-4DC5-9AC8-BCCEF686FB44"
           }
         },
         {
@@ -332,7 +357,7 @@
             "ValueType": "Scalar",
             "IsArray": true,
             "IsRequired": false,
-            "Description": "Optional subset of PIIEntityType values to target."
+            "Description": "Optional subset of PIIEntityType values to target (case-insensitive). Valid values: US_SSN, US_ITIN, US_EIN, CREDIT_CARD, IBAN_CODE, US_NPI, US_ABA_ROUTING, EMAIL_ADDRESS, PHONE_NUMBER, IP_ADDRESS, US_PASSPORT, US_DRIVER_LICENSE, API_KEY, JWT, BEARER_TOKEN, PEM_PRIVATE_KEY, PERSON, LOCATION, ORGANIZATION, DATE_TIME, FINANCIAL_ACCOUNT, MEDICAL_CONDITION, MEDICAL_MEDICATION, US_MBI, HEALTH_PLAN_ID, MRN, CUSTOM:<NAME>, or registered custom recognizer types."
           },
           "primaryKey": {
             "ID": "A26CE809-3880-4B00-83E4-5FCEC8AA7BF7"
@@ -346,7 +371,7 @@
             "ValueType": "Simple Object",
             "IsArray": false,
             "IsRequired": false,
-            "Description": "Optional per-entity-type operator overrides map."
+            "Description": "Optional JSON object mapping valid PIIEntityType keys (same valid names as EntityTypes) to per-type operator configs (e.g. {\"US_SSN\": {\"Type\": \"mask\"}})."
           },
           "primaryKey": {
             "ID": "85247E3A-212B-48A8-88BA-F9D0F4451775"
@@ -467,6 +492,20 @@
           "primaryKey": {
             "ID": "F7AB1E46-7107-4628-BA3F-386021D78AB4"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Stage2Degraded",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when Stage-2 semantic/ambiguous detection was requested but unavailable or failed under FallbackToStage1, meaning only Stage-1 spans were redacted."
+          },
+          "primaryKey": {
+            "ID": "11A4EB78-D234-4319-B282-5C7AC98D9572"
+          }
         }
       ],
       "MJ: Action Result Codes": [
@@ -501,6 +540,39 @@
           },
           "primaryKey": {
             "ID": "C373F7FC-14E3-4C6B-8960-A238BB978BAB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PROFILE",
+            "IsSuccess": false,
+            "Description": "Provided Profile parameter is not a recognized PIIPolicyProfile."
+          },
+          "primaryKey": {
+            "ID": "27EE4672-68BA-4ADF-91DC-626FBD359750"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_ENTITY_TYPE",
+            "IsSuccess": false,
+            "Description": "Provided EntityTypes or EntityOperators contained one or more unrecognized PIIEntityType values."
+          },
+          "primaryKey": {
+            "ID": "CEFD9A37-21F3-4430-B018-B17D4B6E281F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_ENTITY_OPERATORS",
+            "IsSuccess": false,
+            "Description": "Provided EntityOperators parameter was malformed JSON or had an invalid operator configuration."
+          },
+          "primaryKey": {
+            "ID": "34BEE849-A58A-4B88-97FA-50FE820AE769"
           }
         },
         {
@@ -606,7 +678,7 @@
             "ValueType": "Scalar",
             "IsArray": true,
             "IsRequired": false,
-            "Description": "Optional allow-list restricting which PIIEntityType tokens may be restored."
+            "Description": "Optional allow-list restricting which PIIEntityType tokens may be restored (case-insensitive). Valid values: US_SSN, US_ITIN, US_EIN, CREDIT_CARD, IBAN_CODE, US_NPI, US_ABA_ROUTING, EMAIL_ADDRESS, PHONE_NUMBER, IP_ADDRESS, US_PASSPORT, US_DRIVER_LICENSE, API_KEY, JWT, BEARER_TOKEN, PEM_PRIVATE_KEY, PERSON, LOCATION, ORGANIZATION, DATE_TIME, FINANCIAL_ACCOUNT, MEDICAL_CONDITION, MEDICAL_MEDICATION, US_MBI, HEALTH_PLAN_ID, MRN, CUSTOM:<NAME>, or registered custom recognizer types."
           },
           "primaryKey": {
             "ID": "F99306F3-8B80-4872-A172-983A8F29F963"
@@ -692,6 +764,17 @@
           },
           "primaryKey": {
             "ID": "D2053384-944B-4F12-95CB-9ADE6BF7166B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_ENTITY_TYPE",
+            "IsSuccess": false,
+            "Description": "Provided AllowedEntityTypes contained one or more unrecognized PIIEntityType values."
+          },
+          "primaryKey": {
+            "ID": "30637688-8840-41D9-A61D-2FC5ABFC18D1"
           }
         },
         {
@@ -837,7 +920,7 @@
             "ValueType": "Scalar",
             "IsArray": true,
             "IsRequired": false,
-            "Description": "Optional subset of PIIEntityType values to target."
+            "Description": "Optional subset of PIIEntityType values to target (case-insensitive). Valid values: US_SSN, US_ITIN, US_EIN, CREDIT_CARD, IBAN_CODE, US_NPI, US_ABA_ROUTING, EMAIL_ADDRESS, PHONE_NUMBER, IP_ADDRESS, US_PASSPORT, US_DRIVER_LICENSE, API_KEY, JWT, BEARER_TOKEN, PEM_PRIVATE_KEY, PERSON, LOCATION, ORGANIZATION, DATE_TIME, FINANCIAL_ACCOUNT, MEDICAL_CONDITION, MEDICAL_MEDICATION, US_MBI, HEALTH_PLAN_ID, MRN, CUSTOM:<NAME>, or registered custom recognizer types."
           },
           "primaryKey": {
             "ID": "A8C1376B-D23A-428F-890C-0345DE8670A8"
@@ -1015,6 +1098,20 @@
           "primaryKey": {
             "ID": "80AE216B-7B64-4BAA-B215-31ED2BD0A32E"
           }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "Stage2Degraded",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "Description": "True when Stage-2 semantic/ambiguous detection was requested but unavailable or failed under FallbackToStage1, meaning only Stage-1 spans were scrubbed."
+          },
+          "primaryKey": {
+            "ID": "1051638D-8855-4B21-8673-A0CA94D6FB68"
+          }
         }
       ],
       "MJ: Action Result Codes": [
@@ -1049,6 +1146,28 @@
           },
           "primaryKey": {
             "ID": "D2B7C9E6-2945-4F87-8FAE-6221A31D9BC5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_PROFILE",
+            "IsSuccess": false,
+            "Description": "Provided Profile parameter is not a recognized PIIPolicyProfile."
+          },
+          "primaryKey": {
+            "ID": "8857FDE7-D990-471C-9060-1F425275C1BF"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_ENTITY_TYPE",
+            "IsSuccess": false,
+            "Description": "Provided EntityTypes contained one or more unrecognized PIIEntityType values."
+          },
+          "primaryKey": {
+            "ID": "F1EA293D-684E-4AA6-93EB-3A3F955844D6"
           }
         },
         {

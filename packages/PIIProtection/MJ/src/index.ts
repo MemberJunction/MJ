@@ -13,6 +13,7 @@ export * from './redaction-modes/BuiltInRedactionModes.js';
 export * from './redaction-modes/RedactionModeResolver.js';
 export * from './BasePIIDetectorProvider.js';
 export * from './MJPIIPolicyResolver.js';
+export * from './PIIEntityTypeValidation.js';
 export * from './EncryptedPIIVaultStorage.js';
 export * from './MJPromptPIIDecisionModel.js';
 export * from './MJPIIProtectionEngine.js';

@@ -102,9 +102,39 @@ const TRUST_TIER_RANK: Readonly<Record<PIIVendorTrustTier, number>> = {
 /** Async-local recursion guard preventing PII Stage-2 prompts from triggering recursive PII egress hooks. */
 const piiDecisionRecursionStorage = new AsyncLocalStorage<boolean>();
 
+/** Per-call execution context propagated through `AsyncLocalStorage` into Stage-2 `MJPromptPIIDecisionModel` calls. */
+export interface PIIDecisionCallContext {
+    ContextUser?: UserInfo;
+    Provider?: IMetadataProvider;
+}
+
+/** Async-local call context so a shared startup-wired `MJPromptPIIDecisionModel` honors per-call `ContextUser` & `Provider`. */
+const piiDecisionCallContextStorage = new AsyncLocalStorage<PIIDecisionCallContext>();
+
 /** Returns `true` when the current async execution context is already inside a PII Stage-2 decision call. */
 export function IsInsidePIIDecisionCall(): boolean {
     return piiDecisionRecursionStorage.getStore() === true;
+}
+
+/** Returns the active per-call `PIIDecisionCallContext` if running inside `RunWithPIIDecisionContext`. */
+export function GetActivePIIDecisionContext(): PIIDecisionCallContext | undefined {
+    return piiDecisionCallContextStorage.getStore();
+}
+
+/** Executes `fn` with per-call `ContextUser` and `Provider` bound for any Stage-2 `MJPromptPIIDecisionModel` calls. */
+export function RunWithPIIDecisionContext<T>(
+    context: PIIDecisionCallContext,
+    fn: () => Promise<T>
+): Promise<T> {
+    if (!context.ContextUser && !context.Provider) {
+        return fn();
+    }
+    const parent = piiDecisionCallContextStorage.getStore();
+    const merged: PIIDecisionCallContext = {
+        ContextUser: context.ContextUser ?? parent?.ContextUser,
+        Provider: context.Provider ?? parent?.Provider,
+    };
+    return piiDecisionCallContextStorage.run(merged, fn);
 }
 
 /** Target model/vendor descriptor evaluated by the Data-Residency Trust Gate. */
@@ -191,7 +221,11 @@ export class PIIRecursionGuardError extends Error {
 /** Optional runner interface for dependency injection / unit testing without live DB or network. */
 export interface IPromptExecutionAdapter {
     ExecutePrompt<T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>>;
-    FindPromptByName(name: string, contextUser?: UserInfo): Promise<MJAIPromptEntityExtended | undefined>;
+    FindPromptByName(
+        name: string,
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<MJAIPromptEntityExtended | undefined>;
     /**
      * Resolves all candidate model/vendor/driver routes (primary + failover) for `prompt`.
      * When omitted on a custom adapter, `MJPromptPIIDecisionModel` resolves routes directly from
@@ -199,7 +233,8 @@ export interface IPromptExecutionAdapter {
      */
     ResolvePromptRoutes?(
         prompt: MJAIPromptEntityExtended,
-        contextUser?: UserInfo
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider
     ): Promise<ResolvedPromptModelRoute[]>;
 }
 
@@ -365,6 +400,7 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
     private readonly residencyTarget?: PIIModelResidencyDescriptor;
     private readonly allowedTrustTiers: readonly PIIVendorTrustTier[];
     private readonly contextUser?: UserInfo;
+    private readonly provider?: IMetadataProvider;
     private readonly promptAdapter: IPromptExecutionAdapter;
     private readonly usesCustomPromptAdapter: boolean;
     private readonly verifyPromptName: string;
@@ -384,6 +420,7 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
               ? ClassifyVendorTrustTier(options.ResidencyTarget)
               : 'BAA_Cloud';
         this.contextUser = options.ContextUser;
+        this.provider = options.Provider;
         this.usesCustomPromptAdapter = Boolean(options.PromptAdapter);
         this.promptAdapter = options.PromptAdapter ?? this.createDefaultPromptAdapter();
         this.verifyPromptName = options.VerifyPromptName ?? PII_VERIFY_CANDIDATES_PROMPT_NAME;
@@ -546,7 +583,11 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         Prompt: MJAIPromptEntityExtended;
         AllowedRoutes: ResolvedPromptModelRoute[];
     }> {
-        const prompt = await this.promptAdapter.FindPromptByName(promptName, this.contextUser);
+        const prompt = await this.promptAdapter.FindPromptByName(
+            promptName,
+            this.effectiveContextUser(),
+            this.effectiveProvider()
+        );
         if (!prompt) {
             // If a caller supplied an explicit disallowed ResidencyTarget and no prompt exists,
             // still surface a residency violation if that target is disallowed.
@@ -574,9 +615,21 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
 
     private async resolvePromptRoutes(prompt: MJAIPromptEntityExtended): Promise<ResolvedPromptModelRoute[]> {
         if (this.promptAdapter.ResolvePromptRoutes) {
-            return this.promptAdapter.ResolvePromptRoutes(prompt, this.contextUser);
+            return this.promptAdapter.ResolvePromptRoutes(
+                prompt,
+                this.effectiveContextUser(),
+                this.effectiveProvider()
+            );
         }
         return this.resolveRoutesFromAIEngine(prompt);
+    }
+
+    private effectiveContextUser(): UserInfo | undefined {
+        return piiDecisionCallContextStorage.getStore()?.ContextUser ?? this.contextUser;
+    }
+
+    private effectiveProvider(): IMetadataProvider | undefined {
+        return piiDecisionCallContextStorage.getStore()?.Provider ?? this.provider;
     }
 
     /**
@@ -852,7 +905,11 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
     ): AIPromptParams {
         const promptParams = new AIPromptParams();
         promptParams.prompt = prompt;
-        promptParams.contextUser = this.contextUser;
+        promptParams.contextUser = this.effectiveContextUser();
+        const activeProvider = this.effectiveProvider();
+        if (activeProvider) {
+            promptParams.provider = activeProvider;
+        }
         promptParams.cancellationToken = signal;
         promptParams.data = data;
         promptParams.additionalParameters = {
@@ -976,17 +1033,19 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
             },
             FindPromptByName: async (
                 name: string,
-                contextUser?: UserInfo
+                contextUser?: UserInfo,
+                provider?: IMetadataProvider
             ): Promise<MJAIPromptEntityExtended | undefined> => {
-                await AIEngine.Instance.Config(false, contextUser);
+                await AIEngine.Instance.Config(false, contextUser, provider);
                 const lower = name.trim().toLowerCase();
                 return AIEngine.Instance.Prompts.find((p) => p.Name.trim().toLowerCase() === lower);
             },
             ResolvePromptRoutes: async (
                 prompt: MJAIPromptEntityExtended,
-                contextUser?: UserInfo
+                contextUser?: UserInfo,
+                provider?: IMetadataProvider
             ): Promise<ResolvedPromptModelRoute[]> => {
-                await AIEngine.Instance.Config(false, contextUser);
+                await AIEngine.Instance.Config(false, contextUser, provider);
                 const runner = new ResidencyFilteredAIPromptRunner(allowedTiers);
                 try {
                     const runnerRoutes = runner.ResolveCandidateRoutes(prompt);

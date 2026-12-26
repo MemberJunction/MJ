@@ -23,6 +23,13 @@ Use these four security actions whenever handling text, documents, exports, or s
    - Only succeeds for the vault's `OwnerUserID` or an authorized vault-admin role while the vault is unexpired.
    - Use `AllowedEntityTypes` whenever only a subset (e.g., `['PERSON']`) should be restored while keeping high-risk identifiers (`US_SSN`, `CREDIT_CARD`) redacted.
 
+## Valid `EntityTypes` Values
+When passing `EntityTypes`, `AllowedEntityTypes`, or `EntityOperators` keys, always use canonical `PIIEntityType` names (case-insensitive; unrecognized shorthands like `SSN` or `EMAIL` fail with `INVALID_ENTITY_TYPE`):
+- **Stage-1 Structured PII & Credentials**: `US_SSN`, `US_ITIN`, `US_EIN`, `CREDIT_CARD`, `IBAN_CODE`, `US_NPI`, `US_ABA_ROUTING`, `EMAIL_ADDRESS`, `PHONE_NUMBER`, `IP_ADDRESS`, `US_PASSPORT`, `US_DRIVER_LICENSE`, `API_KEY`, `JWT`, `BEARER_TOKEN`, `PEM_PRIVATE_KEY`
+- **Stage-2 Semantic / PHI**: `PERSON`, `LOCATION`, `ORGANIZATION`, `DATE_TIME`, `FINANCIAL_ACCOUNT`, `MEDICAL_CONDITION`, `MEDICAL_MEDICATION`, `US_MBI`, `HEALTH_PLAN_ID`, `MRN`
+- **Custom**: `CUSTOM:<NAME>` or any registered custom recognizer type.
+
 ## Privacy Hygiene Rules
+- Always inspect `Stage2Degraded` on `Detect PII`, `Redact Text`, and `Scrub Structured Data`: when `true`, Stage-2 semantic verification/extraction was unavailable and only Stage-1 deterministic spans were detected/scrubbed.
 - Never echo raw SSNs, payment card numbers, or credentials back into logs, summaries, or untrusted channels.
 - Prefer irreversible modes (`redact`, `mask`, `hash`, `replace`) unless restoration is strictly required for the authorized user.

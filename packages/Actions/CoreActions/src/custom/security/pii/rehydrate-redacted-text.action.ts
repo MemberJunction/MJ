@@ -38,13 +38,22 @@ export class RehydrateRedactedTextAction extends BasePIIAction {
             };
         }
 
+        const { EntityTypes: allowedEntityTypes, Error: allowedError } = this.ParseEntityTypesParam(
+            params,
+            'AllowedEntityTypes'
+        );
+        if (allowedError) {
+            return allowedError;
+        }
+
         const unknownRaw = this.GetTrimmedStringParam(params, 'UnknownTokenBehavior');
         const unknownBehavior: PIIUnknownTokenBehavior = unknownRaw === 'Redact' ? 'Redact' : 'KeepLiteral';
 
         try {
             const restored = await this.GetEngine().RehydrateWithVaultID(text, vaultID, params.ContextUser, {
-                AllowedEntityTypes: this.ParseEntityTypesParam(params, 'AllowedEntityTypes'),
+                AllowedEntityTypes: allowedEntityTypes,
                 UnknownTokenBehavior: unknownBehavior,
+                Provider: params.Provider,
             });
 
             if (!restored) {

@@ -135,6 +135,26 @@ const STAGE2_REQUIRED_PII_PROFILES: ReadonlySet<PIIPolicyProfile> = new Set([
   'PCIDSS',
 ]);
 
+/** Stage-1 deterministic structured PII and credential entity types (mirrors `@memberjunction/pii-protection`). */
+const STAGE1_PII_ENTITY_TYPES: ReadonlySet<string> = new Set([
+  'US_SSN',
+  'US_ITIN',
+  'US_EIN',
+  'CREDIT_CARD',
+  'IBAN_CODE',
+  'US_NPI',
+  'US_ABA_ROUTING',
+  'EMAIL_ADDRESS',
+  'PHONE_NUMBER',
+  'IP_ADDRESS',
+  'US_PASSPORT',
+  'US_DRIVER_LICENSE',
+  'API_KEY',
+  'JWT',
+  'BEARER_TOKEN',
+  'PEM_PRIVATE_KEY',
+]);
+
 /** Stage-2 semantic/unstructured entity types that cannot be detected when `EnableStage2: false`. */
 const STAGE2_SEMANTIC_PII_ENTITY_TYPES: ReadonlySet<string> = new Set([
   'PERSON',
@@ -148,6 +168,26 @@ const STAGE2_SEMANTIC_PII_ENTITY_TYPES: ReadonlySet<string> = new Set([
   'HEALTH_PLAN_ID',
   'MRN',
 ]);
+
+/** All built-in Stage-1 and Stage-2 PIIEntityType values accepted by `PIIProtection.EntityTypes`. */
+const VALID_BUILT_IN_PII_ENTITY_TYPES: ReadonlyArray<string> = [
+  ...STAGE1_PII_ENTITY_TYPES,
+  ...STAGE2_SEMANTIC_PII_ENTITY_TYPES,
+];
+
+function isValidPIIEntityTypeSpecValue(value: unknown): boolean {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const upper = value.trim().toUpperCase();
+  if (upper.length === 0) {
+    return false;
+  }
+  if (STAGE1_PII_ENTITY_TYPES.has(upper) || STAGE2_SEMANTIC_PII_ENTITY_TYPES.has(upper)) {
+    return true;
+  }
+  return upper.startsWith('CUSTOM:') && upper.slice('CUSTOM:'.length).trim().length > 0;
+}
 
 /** The pipeline type a spec without `PipelineType` runs as. */
 export const LLM_PIPELINE_TYPE = 'LLM';
@@ -748,13 +788,23 @@ function validatePIIProtection(spec: DataFeatureSpec): SpecValidationIssue[] {
     });
   }
   if (pii.EntityTypes !== undefined) {
-    if (!Array.isArray(pii.EntityTypes) || pii.EntityTypes.some((e) => typeof e !== 'string' || e.trim().length === 0)) {
+    if (!Array.isArray(pii.EntityTypes)) {
       issues.push({
         Path: 'PIIProtection.EntityTypes',
-        Message: 'PIIProtection.EntityTypes must be an array of non-empty entity type names.',
-        FixRecommendation: 'Provide an array of PIIEntityType strings (for example ["US_SSN", "EMAIL_ADDRESS"]).',
+        Message: 'PIIProtection.EntityTypes must be an array of valid PIIEntityType names.',
+        FixRecommendation: `Provide an array of valid PIIEntityType strings (${VALID_BUILT_IN_PII_ENTITY_TYPES.join(', ')}) or 'CUSTOM:<NAME>'.`,
         Severity: 'error',
       });
+    } else {
+      const invalidTypes = pii.EntityTypes.filter((e) => !isValidPIIEntityTypeSpecValue(e));
+      if (invalidTypes.length > 0) {
+        issues.push({
+          Path: 'PIIProtection.EntityTypes',
+          Message: `PIIProtection.EntityTypes contains unrecognized entity type(s): ${invalidTypes.map((e) => `'${String(e)}'`).join(', ')}.`,
+          FixRecommendation: `Use valid PIIEntityType values (${VALID_BUILT_IN_PII_ENTITY_TYPES.join(', ')}) or 'CUSTOM:<NAME>'.`,
+          Severity: 'error',
+        });
+      }
     }
   }
   if (pii.ScoreThreshold !== undefined) {
@@ -786,7 +836,11 @@ function validatePIIProtection(spec: DataFeatureSpec): SpecValidationIssue[] {
     }
     if (
       Array.isArray(pii.EntityTypes) &&
-      pii.EntityTypes.some((e) => typeof e === 'string' && (STAGE2_SEMANTIC_PII_ENTITY_TYPES.has(e) || e.startsWith('CUSTOM:')))
+      pii.EntityTypes.some((e) => {
+        if (typeof e !== 'string') return false;
+        const upper = e.trim().toUpperCase();
+        return STAGE2_SEMANTIC_PII_ENTITY_TYPES.has(upper) || upper.startsWith('CUSTOM:');
+      })
     ) {
       issues.push({
         Path: 'PIIProtection.EnableStage2',

@@ -54,6 +54,7 @@ import {
 import {
     GetProfileDefinition,
     IsSemanticEntityType,
+    MAX_PLACEHOLDER_BODY_LENGTH,
     type PIIDetectOptions,
     type PIIDetectResult,
     type PIIEntityType,
@@ -64,9 +65,12 @@ import {
 } from '@memberjunction/pii-protection';
 import {
     EncryptedPIIVaultStorage,
+    FormatInvalidPIIEntityTypesMessage,
     MJPIIProtectionEngine,
+    NormalizeAndValidatePIIEntityTypes,
     type RedactionModeResolver,
     type ResolvedRedactionMode,
+    RunWithPIIDecisionContext,
 } from '@memberjunction/pii-protection-mj';
 import { WhereEqual } from '../Filters.js';
 
@@ -101,6 +105,7 @@ const VALID_STAGE2_MODES: ReadonlySet<string> = new Set(['Off', 'AmbiguousOnly',
 
 const PREPARED_EXTENSION_KEY = '_prepared';
 const MIN_SCRUB_CONFIDENCE = 10; // Ensures scrubbed values always replace pre-scrubbed extracted Text/Title proposals
+const PLACEHOLDER_TOKEN_REGEX = new RegExp(`\\[\\[PII:[A-Z0-9_:]{1,${MAX_PLACEHOLDER_BODY_LENGTH}}\\]\\]`);
 
 /** Cascaded `RedactionModeID` values read from `MJ: Content Sources` and `MJ: Content Types`. */
 export interface ContentSourceRedactionCascade {
@@ -132,6 +137,13 @@ export type ScrubPIIAttributePersister = (
     contextUser: UserInfo,
     provider: IMetadataProvider
 ) => Promise<void>;
+
+/** Optional injectable loader hook for unit tests reading pre-existing `ScrubPII:*` attributes without live DB. */
+export type ScrubPIIAttributeLoader = (
+    contentItemID: string,
+    contextUser: UserInfo,
+    provider: IMetadataProvider
+) => Promise<Partial<PersistedScrubPIIMetadata> | null>;
 
 /** Effective per-record policy resolved from `Options` + `ContentSource`/`ContentType` cascade. */
 interface EffectiveScrubPolicy {
@@ -183,6 +195,9 @@ export class ScrubPIIStage extends BasePipelineStage {
 
     /** Optional injectable durable metadata persister override for unit tests. */
     public AttributePersister?: ScrubPIIAttributePersister;
+
+    /** Optional injectable durable metadata loader override for unit tests. */
+    public AttributeLoader?: ScrubPIIAttributeLoader;
 
     /** Optional injectable L0 `PIIProtectionEngine` override (defaults to `MJPIIProtectionEngine.Instance.CoreEngine`). */
     public EngineOverride?: PIIProtectionEngine;
@@ -254,7 +269,13 @@ export class ScrubPIIStage extends BasePipelineStage {
         for (const [engine, entries] of pendingByEngine.entries()) {
             const texts = textsByEngine.get(engine) ?? [];
             const opts = optionsByEngine.get(engine) ?? [];
-            const batchResults = texts.length > 0 ? await engine.DetectBatch(texts, opts) : [];
+            const batchResults =
+                texts.length > 0
+                    ? await RunWithPIIDecisionContext(
+                          { ContextUser: context.ContextUser, Provider: context.Provider },
+                          () => engine.DetectBatch(texts, opts)
+                      )
+                    : [];
 
             for (const entry of entries) {
                 const prepared: PreparedRecordFindings = {
@@ -300,23 +321,34 @@ export class ScrubPIIStage extends BasePipelineStage {
             textVal,
             titleVal,
             policy,
-            prepared
+            prepared,
+            context
         );
 
         const entityTypesSet = new Set<PIIEntityType>();
         const totalFindings = this.collectFindingsSummary(TextResult, TitleResult, entityTypesSet);
         const entityTypes = Array.from(entityTypesSet);
+        const hasPlaceholders = this.hasPlaceholderTokens(textVal, titleVal);
+        const existingMetadata = record.Identity.RecordID
+            ? await this.loadExistingMetadataAttributes(record.Identity.RecordID, context)
+            : null;
+        const preservedVaultID = hasPlaceholders && existingMetadata?.VaultID ? existingMetadata.VaultID : null;
 
         if (policy.Action === 'TagOnly') {
-            this.writeExtensions(record, totalFindings, entityTypes, 'TagOnly', policy.RedactionModeID, false, null);
-            await this.persistMetadataAttributes(record, context, {
-                Action: 'TagOnly',
-                FindingsCount: totalFindings,
-                EntityTypes: entityTypes,
-                RedactionModeID: policy.RedactionModeID,
-                Quarantined: false,
-                VaultID: null,
-            });
+            this.writeExtensions(record, totalFindings, entityTypes, 'TagOnly', policy.RedactionModeID, false, preservedVaultID);
+            await this.persistOrDeferMetadataAttributes(
+                record,
+                context,
+                {
+                    Action: 'TagOnly',
+                    FindingsCount: totalFindings,
+                    EntityTypes: entityTypes,
+                    RedactionModeID: policy.RedactionModeID,
+                    Quarantined: false,
+                    VaultID: preservedVaultID,
+                },
+                hasPlaceholders
+            );
             return Outcome.Complete(
                 totalFindings > 0 ? `Tagged ${totalFindings} PII finding(s) without modifying content` : null
             );
@@ -324,15 +356,20 @@ export class ScrubPIIStage extends BasePipelineStage {
 
         if (policy.Action === 'Quarantine') {
             const quarantined = totalFindings > 0;
-            this.writeExtensions(record, totalFindings, entityTypes, 'Quarantine', policy.RedactionModeID, quarantined, null);
-            await this.persistMetadataAttributes(record, context, {
-                Action: 'Quarantine',
-                FindingsCount: totalFindings,
-                EntityTypes: entityTypes,
-                RedactionModeID: policy.RedactionModeID,
-                Quarantined: quarantined,
-                VaultID: null,
-            });
+            this.writeExtensions(record, totalFindings, entityTypes, 'Quarantine', policy.RedactionModeID, quarantined, preservedVaultID);
+            await this.persistOrDeferMetadataAttributes(
+                record,
+                context,
+                {
+                    Action: 'Quarantine',
+                    FindingsCount: totalFindings,
+                    EntityTypes: entityTypes,
+                    RedactionModeID: policy.RedactionModeID,
+                    Quarantined: quarantined,
+                    VaultID: preservedVaultID,
+                },
+                hasPlaceholders
+            );
             if (quarantined) {
                 // Prevent any un-scrubbed Text/Title proposed earlier in this chain from being committed,
                 // mark the item complete, and explicitly skip downstream stages so separately scheduled
@@ -352,19 +389,55 @@ export class ScrubPIIStage extends BasePipelineStage {
         }
 
         if (totalFindings === 0) {
+            if (preservedVaultID && existingMetadata) {
+                // Re-run over already-pseudonymized content: preserve the existing vault handle and earlier
+                // scrubbing metadata instead of wiping ScrubPII:VaultID while [[PII:...]] tokens remain (F-3).
+                const keptAction = existingMetadata.Action ?? policy.Action;
+                const keptCount = existingMetadata.FindingsCount ?? 0;
+                const keptTypes = existingMetadata.EntityTypes ? [...existingMetadata.EntityTypes] : [];
+                const keptModeID = existingMetadata.RedactionModeID ?? policy.RedactionModeID;
+                const keptQuarantined = existingMetadata.Quarantined ?? false;
+                this.writeExtensions(
+                    record,
+                    keptCount,
+                    keptTypes,
+                    keptAction,
+                    keptModeID,
+                    keptQuarantined,
+                    preservedVaultID
+                );
+                return Outcome.Complete('Preserved existing pseudonymized PII vault handle');
+            }
             this.writeExtensions(record, 0, [], policy.Action, policy.RedactionModeID, false, null);
-            await this.persistMetadataAttributes(record, context, {
-                Action: policy.Action,
-                FindingsCount: 0,
-                EntityTypes: [],
-                RedactionModeID: policy.RedactionModeID,
-                Quarantined: false,
-                VaultID: null,
-            });
+            await this.persistOrDeferMetadataAttributes(
+                record,
+                context,
+                {
+                    Action: policy.Action,
+                    FindingsCount: 0,
+                    EntityTypes: [],
+                    RedactionModeID: policy.RedactionModeID,
+                    Quarantined: false,
+                    VaultID: null,
+                },
+                hasPlaceholders
+            );
             return Outcome.Complete();
         }
 
-        return this.applyTransformation(record, textVal, titleVal, TextResult, TitleResult, policy, totalFindings, entityTypes, context);
+        return this.applyTransformation(
+            record,
+            textVal,
+            titleVal,
+            TextResult,
+            TitleResult,
+            policy,
+            totalFindings,
+            entityTypes,
+            context,
+            existingMetadata,
+            hasPlaceholders
+        );
     }
 
     private async applyTransformation(
@@ -376,7 +449,9 @@ export class ScrubPIIStage extends BasePipelineStage {
         policy: EffectiveScrubPolicy,
         totalFindings: number,
         entityTypes: PIIEntityType[],
-        context: StageContext
+        context: StageContext,
+        existingMetadata: Partial<PersistedScrubPIIMetadata> | null,
+        hasPlaceholders: boolean
     ): Promise<StageOutcome> {
         const operatorName = policy.ResolvedMode
             ? policy.ResolvedMode.OperatorName
@@ -394,13 +469,18 @@ export class ScrubPIIStage extends BasePipelineStage {
             MJPIIProtectionEngine.Instance.AssertDurableEncryptedVaultStorage('ScrubPIIStage reversible mode');
         }
 
-        const vault = isReversible
-            ? new PIIVault({
-                  OwnerUserID: context.ContextUser?.ID,
-                  TTLMs: policy.VaultTTLMs,
-              })
-            : undefined;
-        if (vault) {
+        let vault: PIIVault | undefined;
+        let reusedExistingVault = false;
+        if (isReversible) {
+            const loaded = await this.resolveOrCreateVaultForRecord(
+                record,
+                policy,
+                context,
+                existingMetadata,
+                hasPlaceholders
+            );
+            vault = loaded.Vault;
+            reusedExistingVault = loaded.ReusedExisting;
             if (textVal) vault.ReserveTokens(textVal);
             if (titleVal) vault.ReserveTokens(titleVal);
         }
@@ -427,18 +507,32 @@ export class ScrubPIIStage extends BasePipelineStage {
                     await storage.Save(snapshot);
                 }
             }
+        } else if (hasPlaceholders && existingMetadata?.VaultID) {
+            vaultId = existingMetadata.VaultID;
         }
 
-        // Persist durable metadata attributes BEFORE proposing mutated fields so a transient attribute
-        // persistence failure never leaves pseudonymized text saved without its vault handle (F-2).
-        await this.persistMetadataAttributes(record, context, {
-            Action: policy.Action,
-            FindingsCount: totalFindings,
-            EntityTypes: entityTypes,
-            RedactionModeID: policy.RedactionModeID,
-            Quarantined: false,
-            VaultID: vaultId,
-        });
+        const mergedFindingsCount = reusedExistingVault
+            ? (existingMetadata?.FindingsCount ?? 0) + totalFindings
+            : totalFindings;
+        const mergedEntityTypes = reusedExistingVault
+            ? Array.from(new Set<PIIEntityType>([...(existingMetadata?.EntityTypes ?? []), ...entityTypes]))
+            : entityTypes;
+
+        // Persist durable metadata attributes BEFORE proposing mutated fields for already-persisted records,
+        // or register a Pipeline.postCommit hook for newly extracted children whose RecordID is assigned by CommitChild (F-2, F-3).
+        await this.persistOrDeferMetadataAttributes(
+            record,
+            context,
+            {
+                Action: policy.Action,
+                FindingsCount: mergedFindingsCount,
+                EntityTypes: mergedEntityTypes,
+                RedactionModeID: policy.RedactionModeID,
+                Quarantined: false,
+                VaultID: vaultId,
+            },
+            hasPlaceholders
+        );
 
         if (scrubbedText !== null) {
             const nextConf = Math.max(record.GetConfidence('Text') + 1, MIN_SCRUB_CONFIDENCE);
@@ -451,8 +545,8 @@ export class ScrubPIIStage extends BasePipelineStage {
 
         this.writeExtensions(
             record,
-            totalFindings,
-            entityTypes,
+            mergedFindingsCount,
+            mergedEntityTypes,
             policy.Action,
             policy.RedactionModeID,
             false,
@@ -460,6 +554,60 @@ export class ScrubPIIStage extends BasePipelineStage {
         );
 
         return Outcome.Complete(`Scrubbed ${totalFindings} PII span(s) using ${operatorName}`);
+    }
+
+    /**
+     * Loads and reuses the item's existing `PIIVault` when `Text`/`Title` still contains `[[PII:...]]`
+     * placeholders so adding new PII appends to the SAME vault instead of replacing its handle (F-3).
+     */
+    private async resolveOrCreateVaultForRecord(
+        record: WorkingRecord,
+        policy: EffectiveScrubPolicy,
+        context: StageContext,
+        existingMetadata: Partial<PersistedScrubPIIMetadata> | null,
+        hasPlaceholders: boolean
+    ): Promise<{ Vault: PIIVault; ReusedExisting: boolean }> {
+        const existingVaultID = existingMetadata?.VaultID;
+        if (existingVaultID && hasPlaceholders) {
+            if (context.IsTest) {
+                return {
+                    Vault: new PIIVault({
+                        VaultID: existingVaultID,
+                        OwnerUserID: context.ContextUser?.ID,
+                        TTLMs: policy.VaultTTLMs,
+                    }),
+                    ReusedExisting: true,
+                };
+            }
+            const storage = MJPIIProtectionEngine.Instance.VaultStorage;
+            const snapshot =
+                storage instanceof EncryptedPIIVaultStorage
+                    ? await storage.LoadForUser(existingVaultID, context.ContextUser, context.Provider, {
+                          ThrowOnExpired: true,
+                      })
+                    : await storage.Load(existingVaultID);
+            if (!snapshot) {
+                throw new FatalStageError(
+                    `ScrubPIIStage: existing PII vault '${existingVaultID}' for Content Item '${record.Identity.Key}' could not be loaded while pseudonymized placeholders remain in content.`
+                );
+            }
+            const nextExpiresAt = Math.max(snapshot.ExpiresAt ?? 0, Date.now() + policy.VaultTTLMs);
+            return {
+                Vault: PIIVault.FromSnapshot({
+                    ...snapshot,
+                    ExpiresAt: nextExpiresAt,
+                }),
+                ReusedExisting: true,
+            };
+        }
+
+        return {
+            Vault: new PIIVault({
+                OwnerUserID: context.ContextUser?.ID,
+                TTLMs: policy.VaultTTLMs,
+            }),
+            ReusedExisting: false,
+        };
     }
 
     private applyOperatorToSpans(
@@ -494,7 +642,8 @@ export class ScrubPIIStage extends BasePipelineStage {
         textVal: string | null,
         titleVal: string | null,
         policy: EffectiveScrubPolicy,
-        prepared: PreparedRecordFindings | undefined
+        prepared: PreparedRecordFindings | undefined,
+        context: StageContext
     ): Promise<{ TextResult?: PIIDetectResult; TitleResult?: PIIDetectResult }> {
         if (prepared && (prepared.TextResult !== undefined || prepared.TitleResult !== undefined)) {
             return { TextResult: prepared.TextResult, TitleResult: prepared.TitleResult };
@@ -516,7 +665,10 @@ export class ScrubPIIStage extends BasePipelineStage {
         if (texts.length === 0) {
             return {};
         }
-        const batch = await policy.Engine.DetectBatch(texts, opts);
+        const batch = await RunWithPIIDecisionContext(
+            { ContextUser: context.ContextUser, Provider: context.Provider },
+            () => policy.Engine.DetectBatch(texts, opts)
+        );
         return {
             TextResult: textIdx >= 0 ? batch[textIdx] : undefined,
             TitleResult: titleIdx >= 0 ? batch[titleIdx] : undefined,
@@ -531,17 +683,19 @@ export class ScrubPIIStage extends BasePipelineStage {
         let effectiveModeID: string | null = explicitModeID;
         if (!effectiveModeID && !explicitAction) {
             const sourceID = record.GetExtension<string>('Pipeline', 'contentSourceID') ?? null;
-            if (sourceID) {
-                const cascade = await this.loadSourceCascade(sourceID, context);
-                effectiveModeID = cascade.ContentSourceRedactionModeID ?? cascade.ContentTypeRedactionModeID;
+            if (!sourceID) {
+                throw new FatalStageError(
+                    `ScrubPIIStage: Content Item '${record.Identity.Key}' has no 'Pipeline.contentSourceID' extension and no explicit PIIAction or RedactionModeID was configured; refusing to pass item through unscrubbed.`
+                );
             }
+            const cascade = await this.loadSourceCascade(sourceID, context);
+            effectiveModeID = cascade.ContentSourceRedactionModeID ?? cascade.ContentTypeRedactionModeID;
         }
 
         const profile: PIIPolicyProfile =
             (this.readNonEmptyString(cfg['PIIProfile']) as PIIPolicyProfile | undefined) ?? 'StructuredPII';
-        const entityTypes = Array.isArray(cfg['PIIEntityTypes'])
-            ? (cfg['PIIEntityTypes'] as PIIEntityType[])
-            : undefined;
+        const baseEngine = this.EngineOverride ?? MJPIIProtectionEngine.Instance.CoreEngine;
+        const entityTypes = this.parseConfiguredEntityTypes(cfg['PIIEntityTypes'], baseEngine);
         const enableStage2 = this.resolveStage2Mode(cfg['PIIEnableStage2'], profile, entityTypes);
         const vaultTTLMinutes =
             typeof cfg['PIIVaultTTLMinutes'] === 'number' && Number.isFinite(cfg['PIIVaultTTLMinutes']) && cfg['PIIVaultTTLMinutes'] > 0
@@ -753,16 +907,148 @@ export class ScrubPIIStage extends BasePipelineStage {
     }
 
     /**
+     * Loads any pre-existing `ScrubPII:*` attributes from `MJ: Content Item Attributes` so reruns
+     * preserve existing vault handles and earlier scrubbing metadata (F-3).
+     */
+    private async loadExistingMetadataAttributes(
+        itemID: string,
+        context: StageContext
+    ): Promise<Partial<PersistedScrubPIIMetadata> | null> {
+        if (context.IsTest || !itemID) {
+            return null;
+        }
+        if (this.AttributeLoader) {
+            return this.AttributeLoader(itemID, context.ContextUser, context.Provider);
+        }
+        if (
+            !context.Provider ||
+            !('RunView' in context.Provider) ||
+            typeof context.Provider.RunView !== 'function'
+        ) {
+            return null;
+        }
+
+        const rv = RunView.FromMetadataProvider(context.Provider);
+        const res = await rv.RunView<{ Name: string; Value: string | null }>(
+            {
+                EntityName: 'MJ: Content Item Attributes',
+                Fields: ['Name', 'Value'],
+                ExtraFilter: WhereEqual({ ContentItemID: itemID }),
+                ResultType: 'simple',
+            },
+            context.ContextUser
+        );
+        if (!res.Success) {
+            throw new TransientStageError(
+                `ScrubPIIStage: failed loading existing MJ: Content Item Attributes for '${itemID}': ${res.ErrorMessage ?? 'unknown error'}`
+            );
+        }
+
+        const byLower = new Map<string, string | null>();
+        for (const row of res.Results ?? []) {
+            if (typeof row.Name === 'string') {
+                byLower.set(row.Name.trim().toLowerCase(), row.Value ?? null);
+            }
+        }
+
+        const vaultID = this.readNonEmptyString(byLower.get(SCRUB_PII_VAULT_ID_ATTRIBUTE.toLowerCase()));
+        const action = this.parsePIIAction(byLower.get(SCRUB_PII_ACTION_ATTRIBUTE.toLowerCase()));
+        const findingsRaw = byLower.get(SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE.toLowerCase());
+        const findingsParsed = findingsRaw !== undefined && findingsRaw !== null ? Number(findingsRaw) : NaN;
+        const entityTypesRaw = byLower.get(SCRUB_PII_ENTITY_TYPES_ATTRIBUTE.toLowerCase());
+        let entityTypes: PIIEntityType[] | undefined;
+        if (typeof entityTypesRaw === 'string' && entityTypesRaw.trim().length > 0) {
+            try {
+                const parsed = JSON.parse(entityTypesRaw) as unknown;
+                if (Array.isArray(parsed)) {
+                    entityTypes = parsed.filter((x): x is PIIEntityType => typeof x === 'string' && x.trim().length > 0);
+                }
+            } catch {
+                // Ignore malformed historical JSON attribute
+            }
+        }
+        const modeID = this.readNonEmptyString(byLower.get(SCRUB_PII_REDACTION_MODE_ID_ATTRIBUTE.toLowerCase()));
+        const quarantinedRaw = byLower.get(SCRUB_PII_QUARANTINED_ATTRIBUTE.toLowerCase());
+        const quarantined = quarantinedRaw === 'true' ? true : quarantinedRaw === 'false' ? false : undefined;
+
+        if (
+            vaultID === null &&
+            action === null &&
+            !Number.isFinite(findingsParsed) &&
+            entityTypes === undefined &&
+            modeID === null &&
+            quarantined === undefined
+        ) {
+            return null;
+        }
+
+        return {
+            Action: action ?? undefined,
+            FindingsCount: Number.isFinite(findingsParsed) ? findingsParsed : undefined,
+            EntityTypes: entityTypes,
+            RedactionModeID: modeID,
+            Quarantined: quarantined,
+            VaultID: vaultID,
+        };
+    }
+
+    /**
+     * Persists `ScrubPII:*` attributes immediately when `record.Identity.RecordID` is known, or
+     * registers a `Pipeline.postCommit` hook on newly extracted child items so attributes (including
+     * `ScrubPII:VaultID`) are persisted right after `CommitChild` assigns `RecordID` (F-2, F-3).
+     */
+    private async persistOrDeferMetadataAttributes(
+        record: WorkingRecord,
+        context: StageContext,
+        metadata: PersistedScrubPIIMetadata,
+        hasPlaceholders: boolean
+    ): Promise<void> {
+        if (context.IsTest) {
+            return;
+        }
+        const itemID = record.Identity.RecordID;
+        if (itemID) {
+            await this.persistMetadataAttributesForItemID(itemID, context, metadata);
+            return;
+        }
+        const existingHooks =
+            record.GetExtension<
+                Array<(committed: WorkingRecord, ctx: { Provider: IMetadataProvider; ContextUser: UserInfo }) => Promise<void>>
+            >('Pipeline', 'postCommit') ?? [];
+        const hook = async (
+            committed: WorkingRecord,
+            ctx: { Provider: IMetadataProvider; ContextUser: UserInfo }
+        ): Promise<void> => {
+            const committedID = committed.Identity.RecordID;
+            if (!committedID) {
+                return;
+            }
+            const commitContext: StageContext = {
+                ...context,
+                Provider: ctx.Provider ?? context.Provider,
+                ContextUser: ctx.ContextUser ?? context.ContextUser,
+            };
+            if (hasPlaceholders && metadata.VaultID === null) {
+                const existing = await this.loadExistingMetadataAttributes(committedID, commitContext);
+                if (existing?.VaultID) {
+                    return;
+                }
+            }
+            await this.persistMetadataAttributesForItemID(committedID, commitContext, metadata);
+        };
+        record.SetExtension('Pipeline', 'postCommit', [...existingHooks, hook]);
+    }
+
+    /**
      * Durably upserts `ScrubPII:*` attributes onto `MJ: Content Item Attributes` so `vaultId`,
      * `quarantined`, `findingsCount`, `entityTypes`, `action`, and `redactionModeId` survive
      * beyond in-memory `WorkingRecord` extensions (F-2).
      */
-    private async persistMetadataAttributes(
-        record: WorkingRecord,
+    private async persistMetadataAttributesForItemID(
+        itemID: string,
         context: StageContext,
         metadata: PersistedScrubPIIMetadata
     ): Promise<void> {
-        const itemID = record.Identity.RecordID;
         if (context.IsTest || !itemID) {
             return;
         }
@@ -899,5 +1185,30 @@ export class ScrubPIIStage extends BasePipelineStage {
             return null;
         }
         return str as ScrubPIIActionMode;
+    }
+
+    /** Validates and case-normalizes configured `PIIEntityTypes`, failing closed on unknown names (F-5). */
+    private parseConfiguredEntityTypes(raw: unknown, engine: PIIProtectionEngine): PIIEntityType[] | undefined {
+        if (raw === undefined || raw === null) {
+            return undefined;
+        }
+        if (!Array.isArray(raw)) {
+            throw new FatalStageError(
+                "ScrubPIIStage: configuration 'PIIEntityTypes' must be an array of PIIEntityType strings."
+            );
+        }
+        if (raw.length === 0) {
+            return undefined;
+        }
+        const registered = new Set<string>(engine.GetRecognizers().map((r) => r.EntityType));
+        const { Valid, Invalid } = NormalizeAndValidatePIIEntityTypes(raw as string[], registered);
+        if (Invalid.length > 0) {
+            throw new FatalStageError(`ScrubPIIStage: ${FormatInvalidPIIEntityTypesMessage('PIIEntityTypes', Invalid)}`);
+        }
+        return Valid;
+    }
+
+    private hasPlaceholderTokens(...values: Array<string | null | undefined>): boolean {
+        return values.some((v) => typeof v === 'string' && v.includes('[[PII:') && PLACEHOLDER_TOKEN_REGEX.test(v));
     }
 }

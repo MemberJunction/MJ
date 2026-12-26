@@ -524,11 +524,51 @@ export class PipelineProcessor implements IRecordProcessor {
             if (last.Status !== 'Complete') {
                 return { Outcome: last, Stage: stage };
             }
-            current = targets.flatMap((t) =>
-                t.Children.some((c) => c.Entity === t.Entity) ? [...t.Children] : [t, ...t.Children],
-            );
+            current = targets.flatMap((t) => this.expandNextStageRecords(t));
         }
         return { Outcome: last, Stage: producingStage };
+    }
+
+    /**
+     * Propagates `Pipeline.contentSourceID` recursively from a producing record to all of its
+     * children and grandchildren, and flattens nested same-entity containers (e.g. an archive inside
+     * an archive) so downstream same-entity stages (`ScrubPII`, `Segment`, `Tag`) visit every leaf
+     * item with its source identity intact.
+     */
+    private expandNextStageRecords(record: WorkingRecord): WorkingRecord[] {
+        this.propagateContentSourceID(record);
+        const hasSameEntityChildren = record.Children.some((c) => c.Entity === record.Entity);
+        if (!hasSameEntityChildren) {
+            return [record, ...record.Children];
+        }
+        const expanded: WorkingRecord[] = [];
+        for (const child of record.Children) {
+            if (child.Entity === record.Entity) {
+                expanded.push(...this.expandNextStageRecords(child));
+            } else {
+                expanded.push(child);
+            }
+        }
+        return expanded;
+    }
+
+    /** Recursively copies a parent's contentSourceID onto children and grandchildren that lack one. */
+    private propagateContentSourceID(parent: WorkingRecord): void {
+        const sourceID =
+            parent.Entity === 'Content Source'
+                ? parent.Identity.RecordID
+                : parent.GetExtension<string>('Pipeline', 'contentSourceID');
+        if (!sourceID) {
+            return;
+        }
+        for (const child of parent.Children) {
+            if (!child.GetExtension<string>('Pipeline', 'contentSourceID')) {
+                child.SetExtension('Pipeline', 'contentSourceID', sourceID);
+            }
+            if (child.Children.length > 0) {
+                this.propagateContentSourceID(child);
+            }
+        }
     }
 
     /**
@@ -711,7 +751,7 @@ export class PipelineProcessor implements IRecordProcessor {
         let firstError: string | undefined;
         for (const child of working.Children) {
             this.resolveParentChunkLink(child, chunkIdsBySequence);
-            const outcome = await this.persistOneChild(child, working, defaults, committer);
+            const outcome = await this.persistOneChild(child, working, defaults, committer, context);
             if (outcome.Status === 'Failed') {
                 failed++;
                 firstError ??= outcome.ErrorMessage;
@@ -894,10 +934,22 @@ export class PipelineProcessor implements IRecordProcessor {
         working: WorkingRecord,
         defaults: ChildCommitDefaults,
         committer: WorkingRecordCommitter,
+        context: RecordProcessorContext,
     ): Promise<RecordResult> {
         try {
             if (!this.config.IsTest) {
-                await committer.CommitChild(child, defaults, this.childStatusField(child), this.childStatus(child));
+                const commitResult = await committer.CommitChild(child, defaults, this.childStatusField(child), this.childStatus(child));
+                if (!child.Identity.RecordID && commitResult?.RecordID) {
+                    child.Identity.RecordID = commitResult.RecordID;
+                }
+                const postCommits = child.GetExtension<
+                    Array<(committed: WorkingRecord, ctx: RecordProcessorContext) => Promise<void>>
+                >('Pipeline', 'postCommit');
+                if (postCommits && postCommits.length > 0) {
+                    for (const hook of postCommits) {
+                        await hook(child, context);
+                    }
+                }
             }
             return {
                 Status: 'Succeeded',

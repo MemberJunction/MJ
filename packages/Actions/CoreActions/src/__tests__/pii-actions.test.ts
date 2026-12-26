@@ -2,11 +2,16 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { ActionParam, RedactParamsToJSON, RunActionParams } from '@memberjunction/actions-base';
-import type { UserInfo } from '@memberjunction/core';
+import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJActionParamEntity } from '@memberjunction/core-entities';
 import { PIIVault } from '@memberjunction/pii-protection';
 import {
+    CreateEphemeralAes256GcmCipher,
+    EncryptedPIIVaultStorage,
+    type EncryptedVaultEnvelope,
+    type IEncryptedVaultBackingStore,
     MJPIIInMemoryVaultStorage,
+    MJPIIPolicyResolver,
     MJPIIProtectionEngine,
     RedactionModeResolver,
     type RedactionModeRow,
@@ -25,9 +30,16 @@ function makeUser(id: string, roles: string[] = []): UserInfo {
     } as unknown as UserInfo;
 }
 
-function makeParams(inputs: Record<string, unknown>, contextUser?: UserInfo): RunActionParams {
+function makeParams(
+    inputs: Record<string, unknown>,
+    contextUser?: UserInfo,
+    provider?: IMetadataProvider
+): RunActionParams {
     const params = new RunActionParams();
     params.ContextUser = contextUser as UserInfo;
+    if (provider) {
+        params.Provider = provider;
+    }
     params.Params = Object.entries(inputs).map(([name, value]) => {
         const p = new ActionParam();
         p.Name = name;
@@ -77,9 +89,11 @@ describe('PII Protection Core Actions', () => {
 
     beforeEach(() => {
         vaultStorage = new MJPIIInMemoryVaultStorage();
+        MJPIIProtectionEngine.Instance.ClearStage2Model();
         MJPIIProtectionEngine.Instance.Configure({
             VaultStorage: vaultStorage,
             ModeResolver: new RedactionModeResolver({ Loader: async () => MODE_ROWS }),
+            PolicyResolver: new MJPIIPolicyResolver(),
         });
     });
 
@@ -352,5 +366,255 @@ describe('PII Protection Core Actions', () => {
         expect(scrubLog).not.toContain(rawEmail);
         expect(scrubLog).not.toContain(rawSSN);
         expect(scrubLog).not.toContain(personalAllow);
+    });
+
+    it('surfaces Stage2Degraded=true on Detect PII, Redact Text, and Scrub Structured Data when Stage 2 degrades (F-4)', async () => {
+        MJPIIProtectionEngine.Instance.ClearStage2Model();
+
+        const detectParams = makeParams(
+            {
+                Text: 'Patient Jane Doe lives in Boston',
+                Profile: 'EnterpriseNER',
+                EnableStage2: 'Always',
+            },
+            owner
+        );
+        const detectRes = await new DetectPIIAction().Run(detectParams);
+        expect(detectRes.Success).toBe(true);
+        expect(getOutput(detectParams, 'Stage2Used')).toBe(false);
+        expect(getOutput(detectParams, 'Stage2Degraded')).toBe(true);
+        expect(JSON.parse(detectRes.Message!).Stage2Degraded).toBe(true);
+
+        const redactParams = makeParams(
+            {
+                Text: 'Patient Jane Doe lives in Boston',
+                Profile: 'EnterpriseNER',
+                EnableStage2: 'Always',
+            },
+            owner
+        );
+        const redactRes = await new RedactTextAction().Run(redactParams);
+        expect(redactRes.Success).toBe(true);
+        expect(getOutput(redactParams, 'Stage2Degraded')).toBe(true);
+        expect(JSON.parse(redactRes.Message!).Stage2Degraded).toBe(true);
+
+        const scrubParams = makeParams(
+            {
+                Data: { note: 'Patient Jane Doe lives in Boston' },
+                Profile: 'EnterpriseNER',
+                EnableStage2: 'Always',
+            },
+            owner
+        );
+        const scrubRes = await new ScrubStructuredDataAction().Run(scrubParams);
+        expect(scrubRes.Success).toBe(true);
+        expect(getOutput(scrubParams, 'Stage2Degraded')).toBe(true);
+        expect(JSON.parse(scrubRes.Message!).Stage2Degraded).toBe(true);
+
+        // Verify metadata declares Stage2Degraded output param on all 3 actions
+        const metadataPath = resolve(process.cwd(), '../../../metadata/actions/.pii-protection-actions.json');
+        const rawActions = JSON.parse(readFileSync(metadataPath, 'utf8')) as Array<{
+            fields: { Name: string };
+            relatedEntities: {
+                'MJ: Action Params': Array<{ fields: { Name: string; Type: string } }>;
+                'MJ: Action Result Codes': Array<{ fields: { ResultCode: string } }>;
+            };
+        }>;
+        for (const name of ['Detect PII', 'Redact Text', 'Scrub Structured Data']) {
+            const actionMeta = rawActions.find((a) => a.fields.Name === name)!;
+            expect(
+                actionMeta.relatedEntities['MJ: Action Params'].some(
+                    (p) => p.fields.Name === 'Stage2Degraded' && p.fields.Type === 'Output'
+                )
+            ).toBe(true);
+        }
+        for (const name of ['Detect PII', 'Redact Text', 'Rehydrate Redacted Text', 'Scrub Structured Data']) {
+            const actionMeta = rawActions.find((a) => a.fields.Name === name)!;
+            expect(
+                actionMeta.relatedEntities['MJ: Action Result Codes'].some(
+                    (rc) => rc.fields.ResultCode === 'INVALID_ENTITY_TYPE'
+                )
+            ).toBe(true);
+        }
+    });
+
+    it('normalizes valid EntityTypes case, rejects unrecognized EntityTypes/AllowedEntityTypes/EntityOperators, and fails on malformed EntityOperators JSON (F-5)', async () => {
+        const detectAction = new DetectPIIAction();
+        const redactAction = new RedactTextAction();
+        const scrubAction = new ScrubStructuredDataAction();
+        const rehydrateAction = new RehydrateRedactedTextAction();
+
+        // 1. Unrecognized shorthands ['SSN', 'EMAIL'] MUST fail with INVALID_ENTITY_TYPE (never report SUCCESS with raw text!)
+        const badDetect = await detectAction.Run(
+            makeParams({ Text: 'SSN 123-45-6789 alice@example.org', EntityTypes: ['SSN', 'EMAIL'] }, owner)
+        );
+        expect(badDetect.Success).toBe(false);
+        expect(badDetect.ResultCode).toBe('INVALID_ENTITY_TYPE');
+
+        const badRedact = await redactAction.Run(
+            makeParams({ Text: 'SSN 123-45-6789 alice@example.org', EntityTypes: ['SSN', 'EMAIL'] }, owner)
+        );
+        expect(badRedact.Success).toBe(false);
+        expect(badRedact.ResultCode).toBe('INVALID_ENTITY_TYPE');
+
+        const badScrub = await scrubAction.Run(
+            makeParams({ Data: { ssn: '123-45-6789' }, EntityTypes: ['SSN'] }, owner)
+        );
+        expect(badScrub.Success).toBe(false);
+        expect(badScrub.ResultCode).toBe('INVALID_ENTITY_TYPE');
+
+        // 2. Lowercase built-in names ['us_ssn', 'email_address'] normalize and redact properly
+        const lowerRedactParams = makeParams(
+            { Text: 'SSN 123-45-6789 alice@example.org', EntityTypes: ['us_ssn', 'email_address'] },
+            owner
+        );
+        const lowerRedactRes = await redactAction.Run(lowerRedactParams);
+        expect(lowerRedactRes.Success).toBe(true);
+        expect(getOutput(lowerRedactParams, 'RedactedText')).toBe('SSN [REDACTED_US_SSN] [REDACTED_EMAIL_ADDRESS]');
+        expect(getOutput(lowerRedactParams, 'RedactionCount')).toBe(2);
+
+        // 3. Malformed EntityOperators JSON fails with INVALID_ENTITY_OPERATORS (not silently ignored!)
+        const badJsonOps = await redactAction.Run(
+            makeParams({ Text: 'SSN 123-45-6789', EntityOperators: '{not valid json' }, owner)
+        );
+        expect(badJsonOps.Success).toBe(false);
+        expect(badJsonOps.ResultCode).toBe('INVALID_ENTITY_OPERATORS');
+
+        // 4. Invalid key in EntityOperators fails with INVALID_ENTITY_TYPE
+        const badKeyOps = await redactAction.Run(
+            makeParams({ Text: 'SSN 123-45-6789', EntityOperators: { SSN: { Type: 'mask' } } }, owner)
+        );
+        expect(badKeyOps.Success).toBe(false);
+        expect(badKeyOps.ResultCode).toBe('INVALID_ENTITY_TYPE');
+
+        // 5. Lowercase key in EntityOperators normalizes and applies mask operator
+        const lowerKeyOpsParams = makeParams(
+            { Text: 'SSN 123-45-6789', EntityOperators: '{"us_ssn":{"Type":"mask"}}' },
+            owner
+        );
+        const lowerKeyOpsRes = await redactAction.Run(lowerKeyOpsParams);
+        expect(lowerKeyOpsRes.Success).toBe(true);
+        expect(getOutput(lowerKeyOpsParams, 'RedactedText')).toBe('SSN ***-**-6789');
+
+        // 6. Rehydrate AllowedEntityTypes rejects unrecognized names and normalizes lowercase names
+        const pseudoParams = makeParams(
+            { Text: 'Email alice@example.org and SSN 123-45-6789', Mode: 'pseudonymize' },
+            owner
+        );
+        await redactAction.Run(pseudoParams);
+        const pseudoText = String(getOutput(pseudoParams, 'RedactedText'));
+        const vaultID = String(getOutput(pseudoParams, 'VaultID'));
+
+        const badRehydrate = await rehydrateAction.Run(
+            makeParams({ Text: pseudoText, VaultID: vaultID, AllowedEntityTypes: ['EMAIL'] }, owner)
+        );
+        expect(badRehydrate.Success).toBe(false);
+        expect(badRehydrate.ResultCode).toBe('INVALID_ENTITY_TYPE');
+
+        const lowerRehydrateParams = makeParams(
+            { Text: pseudoText, VaultID: vaultID, AllowedEntityTypes: ['email_address'] },
+            owner
+        );
+        const lowerRehydrateRes = await rehydrateAction.Run(lowerRehydrateParams);
+        expect(lowerRehydrateRes.Success).toBe(true);
+        expect(String(getOutput(lowerRehydrateParams, 'RehydratedText'))).toContain('alice@example.org');
+        expect(String(getOutput(lowerRehydrateParams, 'RehydratedText'))).not.toContain('123-45-6789');
+    });
+
+    it('forwards params.Provider to mode resolver, policy resolver, and vault storage in all four actions (F-7)', async () => {
+        const sentinelProvider = { Name: 'TenantScopedProvider' } as unknown as IMetadataProvider;
+        const modeResolverProviders: Array<IMetadataProvider | undefined> = [];
+        const allowListProviders: Array<IMetadataProvider | undefined> = [];
+        const vaultPutProviders: Array<IMetadataProvider | undefined> = [];
+        const vaultGetProviders: Array<IMetadataProvider | undefined> = [];
+
+        const envelopes = new Map<string, EncryptedVaultEnvelope>();
+        const trackingStore: IEncryptedVaultBackingStore = {
+            IsDurable: true,
+            Put: async (env, _user, prov) => {
+                vaultPutProviders.push(prov);
+                envelopes.set(env.VaultID, { ...env });
+            },
+            Get: async (id, _user, prov) => {
+                vaultGetProviders.push(prov);
+                const found = envelopes.get(id);
+                return found ? { ...found } : undefined;
+            },
+            Delete: async (id) => envelopes.delete(id),
+            SweepExpired: async () => 0,
+            Clear: async () => envelopes.clear(),
+        };
+
+        const modeResolver = new RedactionModeResolver({
+            Loader: async (_user, prov) => {
+                modeResolverProviders.push(prov);
+                return MODE_ROWS;
+            },
+        });
+        const policyResolver = new MJPIIPolicyResolver({
+            ModeResolver: modeResolver,
+            AllowListLoader: async (_user, _tenant, prov) => {
+                allowListProviders.push(prov);
+                return [];
+            },
+        });
+        const storage = new EncryptedPIIVaultStorage({
+            EncryptionKeyID: '85B814C8-A01B-4AE3-A252-DC9D54C914C7',
+            Cipher: CreateEphemeralAes256GcmCipher(),
+            BackingStore: trackingStore,
+        });
+
+        MJPIIProtectionEngine.Instance.Configure({
+            VaultStorage: storage,
+            ModeResolver: modeResolver,
+            PolicyResolver: policyResolver,
+        });
+
+        // 1. Detect PII
+        const detectRes = await new DetectPIIAction().Run(
+            makeParams({ Text: 'SSN 123-45-6789' }, owner, sentinelProvider)
+        );
+        expect(detectRes.Success).toBe(true);
+        expect(allowListProviders).toContain(sentinelProvider);
+
+        // 2. Redact Text (pseudonymize via RedactionModeID)
+        const redactParams = makeParams(
+            {
+                Text: 'SSN 123-45-6789',
+                RedactionModeID: 'F82594DD-C7BE-42DC-B62A-F6434DC5DC23',
+            },
+            owner,
+            sentinelProvider
+        );
+        const redactRes = await new RedactTextAction().Run(redactParams);
+        expect(redactRes.Success).toBe(true);
+        const vaultID = String(getOutput(redactParams, 'VaultID'));
+        expect(modeResolverProviders[0]).toBe(sentinelProvider);
+        expect(vaultPutProviders[0]).toBe(sentinelProvider);
+
+        // 3. Scrub Structured Data (pseudonymize via RedactionModeID)
+        const scrubParams = makeParams(
+            {
+                Data: { email: 'alice@example.org' },
+                RedactionModeID: 'F82594DD-C7BE-42DC-B62A-F6434DC5DC23',
+            },
+            owner,
+            sentinelProvider
+        );
+        const scrubRes = await new ScrubStructuredDataAction().Run(scrubParams);
+        expect(scrubRes.Success).toBe(true);
+        expect(modeResolverProviders[1]).toBe(sentinelProvider);
+        expect(vaultPutProviders[1]).toBe(sentinelProvider);
+
+        // 4. Rehydrate Redacted Text
+        const rehydrateParams = makeParams(
+            { Text: String(getOutput(redactParams, 'RedactedText')), VaultID: vaultID },
+            owner,
+            sentinelProvider
+        );
+        const rehydrateRes = await new RehydrateRedactedTextAction().Run(rehydrateParams);
+        expect(rehydrateRes.Success).toBe(true);
+        expect(getOutput(rehydrateParams, 'RehydratedText')).toBe('SSN 123-45-6789');
+        expect(vaultGetProviders).toContain(sentinelProvider);
     });
 });

@@ -79,6 +79,53 @@ describe('DataFeatureSpec PIIProtection validation & ComputeSpecHash', () => {
         ).toEqual([]);
     });
 
+    it('rejects unrecognized PIIProtection.EntityTypes and accepts case-variant built-ins and CUSTOM:* (F-5)', () => {
+        const badIssues = ValidateSpec(
+            makeBaseSpec({
+                PIIProtection: {
+                    Profile: 'StructuredPII',
+                    EntityTypes: ['SSN', 'EMAIL', 'CUSTOM:'] as unknown as DataFeatureSpec['PIIProtection'] extends { EntityTypes?: infer E } ? E : never,
+                },
+            })
+        );
+        expect(badIssues.some((i) => i.Path === 'PIIProtection.EntityTypes')).toBe(true);
+        expect(badIssues[0].Message).toContain('SSN');
+        expect(badIssues[0].Message).toContain('EMAIL');
+
+        const lowerValid = ValidateSpec(
+            makeBaseSpec({
+                PIIProtection: {
+                    Profile: 'StructuredPII',
+                    EntityTypes: ['us_ssn', 'email_address'] as unknown as NonNullable<DataFeatureSpec['PIIProtection']>['EntityTypes'],
+                    EnableStage2: false,
+                },
+            })
+        );
+        expect(lowerValid).toEqual([]);
+
+        const customValid = ValidateSpec(
+            makeBaseSpec({
+                PIIProtection: {
+                    Profile: 'StructuredPII',
+                    EntityTypes: ['CUSTOM:EMPLOYEE_ID'],
+                },
+            })
+        );
+        expect(customValid).toEqual([]);
+
+        // Lowercase semantic entity type with EnableStage2: false must still be caught!
+        const lowerSemanticIssues = ValidateSpec(
+            makeBaseSpec({
+                PIIProtection: {
+                    Profile: 'StructuredPII',
+                    EntityTypes: ['person'] as unknown as NonNullable<DataFeatureSpec['PIIProtection']>['EntityTypes'],
+                    EnableStage2: false,
+                },
+            })
+        );
+        expect(lowerSemanticIssues.some((i) => i.Path === 'PIIProtection.EnableStage2')).toBe(true);
+    });
+
     it('preserves 100% identical SpecHash when PIIProtection and RedactionModeID are absent, and changes when set', async () => {
         const base = makeBaseSpec();
         const hashLegacy3Arg = await FeaturePipelinePin.ComputeSpecHash(base, null, null);

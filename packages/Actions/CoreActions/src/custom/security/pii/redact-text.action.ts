@@ -34,25 +34,37 @@ export class RedactTextAction extends BasePIIAction {
                 return profileError;
             }
 
+            const { EntityTypes, Error: entityTypesError } = this.ParseEntityTypesParam(params);
+            if (entityTypesError) {
+                return entityTypesError;
+            }
+
+            const { EntityOperators, Error: entityOperatorsError } = this.ParseEntityOperatorsParam(params);
+            if (entityOperatorsError) {
+                return entityOperatorsError;
+            }
+
             const ttlMinutes = this.GetNumberParam(params, 'VaultTTLMinutes');
             const result = await this.GetEngine().Redact(text, {
                 Mode: this.GetTrimmedStringParam(params, 'Mode'),
                 RedactionModeID: this.GetTrimmedStringParam(params, 'RedactionModeID'),
                 Profile: Profile,
-                EntityTypes: this.ParseEntityTypesParam(params),
-                EntityOperators: this.ParseEntityOperatorsParam(params),
+                EntityTypes: EntityTypes,
+                EntityOperators: EntityOperators,
                 VaultID: this.GetTrimmedStringParam(params, 'VaultID'),
                 PersistVault: this.GetBooleanParam(params, 'PersistVault', false),
                 VaultTTLMs: ttlMinutes !== undefined ? Math.max(0, ttlMinutes) * MS_PER_MINUTE : undefined,
                 EnableStage2: this.ParseStage2ModeParam(params),
                 AllowList: this.GetStringArrayParam(params, 'AllowList'),
                 ContextUser: params.ContextUser,
+                Provider: params.Provider,
             });
 
             this.AddOutputParam(params, 'RedactedText', result.RedactedText);
             this.AddOutputParam(params, 'VaultID', result.Vault?.VaultID ?? null);
             this.AddOutputParam(params, 'RedactionCount', result.RedactionCount);
             this.AddOutputParam(params, 'EntityCounts', result.EntityCounts);
+            this.AddOutputParam(params, 'Stage2Degraded', result.Stage2Degraded);
 
             return {
                 Success: true,
@@ -61,6 +73,7 @@ export class RedactTextAction extends BasePIIAction {
                     RedactionCount: result.RedactionCount,
                     VaultID: result.Vault?.VaultID ?? null,
                     EntityCounts: result.EntityCounts,
+                    Stage2Degraded: result.Stage2Degraded,
                 }),
             };
         } catch (error) {

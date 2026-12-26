@@ -2,10 +2,15 @@
  * @fileoverview Server startup wiring for MemberJunction PII Protection (`PIIProtectionStartup`).
  *
  * Registered via `@RegisterForStartup` at priority 250 (after `EncryptionEngineBase` at 100 and
- * `EncryptionStartupValidator` at 200). Resolves the configured `MJ: Encryption Keys` entry,
- * validates that its key material is accessible, configures `MJPIIProtectionEngine.Instance`
- * with durable `EncryptedPIIVaultStorage` backed by `UserSettingsEncryptedVaultStore`, and
- * starts the periodic expired-vault sweeper.
+ * `EncryptionStartupValidator` at 200). Performs two startup responsibilities:
+ * 1. Configures the default Stage-2 `MJPromptPIIDecisionModel` on `MJPIIProtectionEngine.Instance`
+ *    with the Data-Residency Trust Gate (configurable via `MJ_PII_STAGE2_ALLOWED_TRUST_TIERS` /
+ *    `MJ_PII_STAGE2_MAX_TRUST_TIER`, defaulting to `['Local', 'VPC_Private', 'BAA_Cloud']`) and
+ *    per-call `ContextUser` + `Provider` propagation so `HIPAA_SafeHarbor`, `PCIDSS`, and
+ *    `EnterpriseNER` use the shipped managed PII prompts out of the box.
+ * 2. Resolves the configured `MJ: Encryption Keys` entry, validates that its key material is
+ *    accessible, configures `MJPIIProtectionEngine.Instance` with durable `EncryptedPIIVaultStorage`
+ *    backed by `UserSettingsEncryptedVaultStore`, and starts the periodic expired-vault sweeper.
  *
  * When no accessible encryption key is configured on the host, logs a clear status note and
  * leaves `MJPIIProtectionEngine` on its default ephemeral AES-256-GCM store (`IsDurable = false`)
@@ -25,14 +30,20 @@ import {
 import type { MJEncryptionKeyEntity } from '@memberjunction/core-entities';
 import { EncryptionEngine } from '@memberjunction/encryption';
 import { BaseSingleton, UUIDsEqual } from '@memberjunction/global';
+import type { PIIVendorTrustTier } from '@memberjunction/pii-protection';
 import {
     EncryptedPIIVaultStorage,
     UserSettingsEncryptedVaultStore,
 } from './EncryptedPIIVaultStorage.js';
+import { DEFAULT_ALLOWED_TRUST_TIERS } from './MJPIIPolicyResolver.js';
 import {
     DEFAULT_VAULT_SWEEP_INTERVAL_MS,
     MJPIIProtectionEngine,
 } from './MJPIIProtectionEngine.js';
+import {
+    type IPromptExecutionAdapter,
+    MJPromptPIIDecisionModel,
+} from './MJPromptPIIDecisionModel.js';
 
 /** Preferred key names searched when neither explicit env var is set. */
 const PREFERRED_PII_VAULT_KEY_NAMES: readonly string[] = [
@@ -40,6 +51,42 @@ const PREFERRED_PII_VAULT_KEY_NAMES: readonly string[] = [
     'PII Master Key',
     'Base Encryption Key',
 ];
+
+const VALID_TRUST_TIERS: ReadonlySet<PIIVendorTrustTier> = new Set([
+    'Local',
+    'VPC_Private',
+    'BAA_Cloud',
+    'Public_Cloud',
+]);
+
+/** Default Stage-2 timeout in milliseconds for managed-prompt calls wired at server startup (15 seconds). */
+export const DEFAULT_MANAGED_PROMPT_STAGE2_TIMEOUT_MS = 15_000; // Accommodates managed cloud/local LLM Stage-2 round trips while remaining bounded
+
+/** Optional overrides accepted by `PIIProtectionStartup.ConfigureStage2Model`. */
+export interface PIIStage2StartupOptions {
+    /** Explicit allowed data-residency trust tiers (overrides `MJ_PII_STAGE2_ALLOWED_TRUST_TIERS`). */
+    AllowedTrustTiers?: readonly PIIVendorTrustTier[];
+    /** Alternative ceiling trust tier (overrides `MJ_PII_STAGE2_MAX_TRUST_TIER`). */
+    MaxTrustTier?: PIIVendorTrustTier;
+    /** Optional Stage-2 timeout ceiling in ms (overrides `MJ_PII_STAGE2_TIMEOUT_MS`, default 15,000 ms). */
+    Stage2TimeoutMs?: number;
+    /** Optional managed prompt name override for candidate verification. */
+    VerifyPromptName?: string;
+    /** Optional managed prompt name override for unstructured span extraction. */
+    ExtractPromptName?: string;
+    /** Optional prompt execution adapter override (for unit tests). */
+    PromptAdapter?: IPromptExecutionAdapter;
+    /** Optional `MJPIIProtectionEngine` override for unit tests. */
+    PIIEngineOverride?: MJPIIProtectionEngine;
+}
+
+/** Result of wiring Stage-2 `MJPromptPIIDecisionModel` at startup. */
+export interface PIIStage2StartupResult {
+    ConfiguredStage2Model: boolean;
+    AllowedTrustTiers: readonly PIIVendorTrustTier[];
+    Stage2TimeoutMs: number;
+    Reason?: string;
+}
 
 /** Optional overrides accepted by `PIIProtectionStartup.ConfigureVaultStorage`. */
 export interface PIIVaultStartupOptions {
@@ -67,12 +114,13 @@ export interface PIIVaultStartupResult {
 }
 
 /**
- * Configures durable AES-256-GCM PII vault storage and expired-vault sweeping at server boot.
+ * Configures Stage-2 `MJPromptPIIDecisionModel`, durable AES-256-GCM PII vault storage,
+ * and expired-vault sweeping at server boot.
  */
 @RegisterForStartup({
     priority: 250,
     severity: 'warn',
-    description: 'PII Protection durable encrypted vault storage and expiry sweeper',
+    description: 'PII Protection Stage-2 decision model, durable encrypted vault storage, and expiry sweeper',
 })
 export class PIIProtectionStartup extends BaseSingleton<PIIProtectionStartup> implements IStartupSink {
     protected constructor() {
@@ -85,7 +133,65 @@ export class PIIProtectionStartup extends BaseSingleton<PIIProtectionStartup> im
 
     /** Invoked automatically by `StartupManager` during server bootstrap. */
     public async HandleStartup(contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void> {
+        this.ConfigureStage2Model(contextUser, provider);
         await this.ConfigureVaultStorage(contextUser, provider);
+    }
+
+    /**
+     * Configures the default Stage-2 `MJPromptPIIDecisionModel` on `MJPIIProtectionEngine` with
+     * the Data-Residency Trust Gate, per-call `ContextUser`/`Provider` propagation, and
+     * configurable allowed trust tiers.
+     */
+    public ConfigureStage2Model(
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider,
+        options?: PIIStage2StartupOptions
+    ): PIIStage2StartupResult {
+        const piiEngine = options?.PIIEngineOverride ?? MJPIIProtectionEngine.Instance;
+        const stage2TimeoutMs = this.resolveStage2TimeoutMs(options?.Stage2TimeoutMs);
+
+        const disabledFlag = process.env.MJ_PII_STAGE2_ENABLED?.trim().toLowerCase();
+        if (disabledFlag === 'false' || disabledFlag === '0' || disabledFlag === 'no') {
+            piiEngine.ClearStage2Model();
+            const reason = 'Stage-2 PII decision model explicitly disabled via MJ_PII_STAGE2_ENABLED=false.';
+            LogStatus(`[PIIProtectionStartup] ${reason}`);
+            return {
+                ConfiguredStage2Model: false,
+                AllowedTrustTiers: [],
+                Stage2TimeoutMs: stage2TimeoutMs,
+                Reason: reason,
+            };
+        }
+
+        const { AllowedTrustTiers, MaxTrustTier } = this.resolveStage2TrustTiers(options);
+        const stage2Model = new MJPromptPIIDecisionModel({
+            AllowedTrustTiers: AllowedTrustTiers,
+            MaxTrustTier: MaxTrustTier,
+            ContextUser: contextUser,
+            Provider: provider,
+            PromptAdapter: options?.PromptAdapter,
+            VerifyPromptName: options?.VerifyPromptName ?? (process.env.MJ_PII_STAGE2_VERIFY_PROMPT_NAME?.trim() || undefined),
+            ExtractPromptName: options?.ExtractPromptName ?? (process.env.MJ_PII_STAGE2_EXTRACT_PROMPT_NAME?.trim() || undefined),
+        });
+
+        piiEngine.Configure({
+            Stage2Model: stage2Model,
+            CoreConfig: {
+                Stage2TimeoutMs: stage2TimeoutMs,
+            },
+        });
+
+        const effectiveTiers = AllowedTrustTiers ?? (MaxTrustTier ? tiersUpTo(MaxTrustTier) : DEFAULT_ALLOWED_TRUST_TIERS);
+        LogStatusEx({
+            message: `[PIIProtectionStartup] Configured Stage-2 MJPromptPIIDecisionModel (allowedTiers=[${effectiveTiers.join(', ')}], timeoutMs=${stage2TimeoutMs}).`,
+            verboseOnly: true,
+        });
+
+        return {
+            ConfiguredStage2Model: true,
+            AllowedTrustTiers: effectiveTiers,
+            Stage2TimeoutMs: stage2TimeoutMs,
+        };
     }
 
     /**
@@ -181,6 +287,54 @@ export class PIIProtectionStartup extends BaseSingleton<PIIProtectionStartup> im
         return undefined;
     }
 
+    private resolveStage2TrustTiers(options?: PIIStage2StartupOptions): {
+        AllowedTrustTiers?: readonly PIIVendorTrustTier[];
+        MaxTrustTier?: PIIVendorTrustTier;
+    } {
+        if (options?.AllowedTrustTiers && options.AllowedTrustTiers.length > 0) {
+            return { AllowedTrustTiers: [...options.AllowedTrustTiers] };
+        }
+        if (options?.MaxTrustTier) {
+            return { MaxTrustTier: options.MaxTrustTier };
+        }
+
+        const envList = process.env.MJ_PII_STAGE2_ALLOWED_TRUST_TIERS?.trim();
+        if (envList && envList.length > 0) {
+            const parsed = envList
+                .split(',')
+                .map((s) => s.trim())
+                .filter((s): s is PIIVendorTrustTier => VALID_TRUST_TIERS.has(s as PIIVendorTrustTier));
+            if (parsed.length > 0) {
+                return { AllowedTrustTiers: parsed };
+            }
+            LogWarning(
+                `[PIIProtectionStartup] Ignoring unrecognized MJ_PII_STAGE2_ALLOWED_TRUST_TIERS='${envList}'; falling back to default [${DEFAULT_ALLOWED_TRUST_TIERS.join(', ')}].`,
+                'PIIProtection'
+            );
+        }
+
+        const envMax = process.env.MJ_PII_STAGE2_MAX_TRUST_TIER?.trim();
+        if (envMax && VALID_TRUST_TIERS.has(envMax as PIIVendorTrustTier)) {
+            return { MaxTrustTier: envMax as PIIVendorTrustTier };
+        }
+
+        return { AllowedTrustTiers: DEFAULT_ALLOWED_TRUST_TIERS };
+    }
+
+    private resolveStage2TimeoutMs(overrideMs?: number): number {
+        if (overrideMs !== undefined && Number.isFinite(overrideMs) && overrideMs > 0) {
+            return overrideMs;
+        }
+        const envRaw = process.env.MJ_PII_STAGE2_TIMEOUT_MS?.trim();
+        if (envRaw && envRaw.length > 0) {
+            const parsed = Number(envRaw);
+            if (Number.isFinite(parsed) && parsed > 0) {
+                return parsed;
+            }
+        }
+        return DEFAULT_MANAGED_PROMPT_STAGE2_TIMEOUT_MS;
+    }
+
     private resolveSweepIntervalMs(overrideMs?: number): number {
         if (overrideMs !== undefined) {
             return overrideMs;
@@ -194,4 +348,16 @@ export class PIIProtectionStartup extends BaseSingleton<PIIProtectionStartup> im
         }
         return DEFAULT_VAULT_SWEEP_INTERVAL_MS;
     }
+}
+
+const ORDERED_TRUST_TIERS: readonly PIIVendorTrustTier[] = [
+    'Local',
+    'VPC_Private',
+    'BAA_Cloud',
+    'Public_Cloud',
+];
+
+function tiersUpTo(maxTier: PIIVendorTrustTier): readonly PIIVendorTrustTier[] {
+    const idx = ORDERED_TRUST_TIERS.indexOf(maxTier);
+    return idx >= 0 ? ORDERED_TRUST_TIERS.slice(0, idx + 1) : DEFAULT_ALLOWED_TRUST_TIERS;
 }

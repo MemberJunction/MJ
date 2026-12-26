@@ -17,11 +17,14 @@
  * @module @memberjunction/feature-pipelines-engine
  */
 
+import { createHmac } from 'node:crypto';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type { DataFeaturePIIProtection } from '@memberjunction/feature-pipelines';
+import { Canonicalize } from '@memberjunction/global';
+import { type DataFeaturePIIProtection, FeatureValueKey } from '@memberjunction/feature-pipelines';
 import {
     GetProfileDefinition,
     IsSemanticEntityType,
+    type PIIEntityType,
     type PIIPolicyProfile,
     type PIIProtectionEngine,
     type PIIStage2Mode,
@@ -29,9 +32,12 @@ import {
     type StructuredScrubOptions,
 } from '@memberjunction/pii-protection';
 import {
+    FormatInvalidPIIEntityTypesMessage,
     MJPIIProtectionEngine,
+    NormalizeAndValidatePIIEntityTypes,
     RedactionModeResolver,
     type ResolvedRedactionMode,
+    RunWithPIIDecisionContext,
 } from '@memberjunction/pii-protection-mj';
 
 /** Preserved prompt-data keys that carry framework constraint instructions rather than record PII. */
@@ -97,8 +103,50 @@ export class FeaturePipelinePIIScrubber {
     }
 
     /**
+     * Builds the normalized raw cache-key object mirroring `FeatureValueCacheService.ComputeCacheKey`
+     * normalization so equivalent raw key inputs produce identical keyed HMACs while distinct PII
+     * values (such as Alice's vs Bob's email) never collapse onto one cache row (F-2).
+     */
+    public NormalizeRawCacheKeyBasis(
+        rawRecordData: Record<string, unknown>,
+        keyFields?: readonly string[]
+    ): Record<string, unknown> {
+        if (keyFields && keyFields.length > 0) {
+            const keyObj: Record<string, unknown> = {};
+            for (const field of keyFields) {
+                const val = this.readFieldCaseInsensitive(rawRecordData, field);
+                keyObj[field] = val !== undefined ? this.normalizeKeyInput(val) : null;
+            }
+            return keyObj;
+        }
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(rawRecordData)) {
+            out[k] = this.normalizeKeyInput(v);
+        }
+        return out;
+    }
+
+    /**
+     * Computes a 64-char hex server-keyed HMAC-SHA256 cache hash combining the scrubbed key hash
+     * with the normalized raw key basis so:
+     * - `KeyJSON` and `KeyDisplay` remain 100% scrubbed (zero raw PII stored in cache metadata).
+     * - Distinct raw PII key values produce distinct `keyHash`es (no cross-record cache collapse).
+     * - Low-entropy PII (SSNs, phone numbers) cannot be offline brute-forced from `KeyHash` (F-2).
+     */
+    public ComputeKeyedCacheHash(
+        scrubbedKeyHash: string,
+        rawKeyBasis: Record<string, unknown>,
+        hmacSecretOverride?: Buffer
+    ): string {
+        const secret = hmacSecretOverride ?? MJPIIProtectionEngine.Instance.GetCacheKeyHmacSecret();
+        return createHmac('sha256', secret)
+            .update(`mj-pii-cache-key-v1\0${scrubbedKeyHash}\0${Canonicalize(rawKeyBasis)}`)
+            .digest('hex');
+    }
+
+    /**
      * Scrubs a plain record payload before `FeatureValueCacheService.ComputeCacheKey` so
-     * `KeyJSON`, `KeyDisplay`, and `InputHash` never persist raw PII.
+     * `KeyJSON` and `KeyDisplay` never persist raw PII.
      */
     public async ScrubRecordForCacheKey(
         recordID: string,
@@ -108,9 +156,8 @@ export class FeaturePipelinePIIScrubber {
     ): Promise<Record<string, unknown>> {
         const resolved = await this.Resolve(contextUser, provider);
         const vault = this.getOrCreateRecordVault(recordID, resolved.Mode, contextUser);
-        const result = await resolved.Engine.ScrubStructured(
-            recordData,
-            this.buildScrubOptions(resolved.Mode, vault)
+        const result = await RunWithPIIDecisionContext({ ContextUser: contextUser, Provider: provider }, () =>
+            resolved.Engine.ScrubStructured(recordData, this.buildScrubOptions(resolved, vault))
         );
         if (result.Vault) {
             this.vaultsByRecordID.set(recordID, result.Vault);
@@ -130,9 +177,11 @@ export class FeaturePipelinePIIScrubber {
     ): Promise<Record<string, unknown>> {
         const resolved = await this.Resolve(contextUser, provider);
         const vault = this.getOrCreateRecordVault(recordID, resolved.Mode, contextUser);
-        const result = await resolved.Engine.ScrubStructured(
-            promptData,
-            this.buildScrubOptions(resolved.Mode, vault, PROMPT_DATA_ALLOW_PATHS)
+        const result = await RunWithPIIDecisionContext({ ContextUser: contextUser, Provider: provider }, () =>
+            resolved.Engine.ScrubStructured(
+                promptData,
+                this.buildScrubOptions(resolved, vault, PROMPT_DATA_ALLOW_PATHS)
+            )
         );
         if (result.Vault) {
             this.vaultsByRecordID.set(recordID, result.Vault);
@@ -160,9 +209,9 @@ export class FeaturePipelinePIIScrubber {
         try {
             const parsed = JSON.parse(userMessage) as unknown;
             if (parsed && typeof parsed === 'object') {
-                const scrubbed = await resolved.Engine.ScrubStructured(
-                    parsed,
-                    this.buildScrubOptions(resolved.Mode, vault)
+                const scrubbed = await RunWithPIIDecisionContext(
+                    { ContextUser: contextUser, Provider: provider },
+                    () => resolved.Engine.ScrubStructured(parsed, this.buildScrubOptions(resolved, vault))
                 );
                 if (scrubbed.Vault) {
                     this.vaultsByRecordID.set(recordID, scrubbed.Vault);
@@ -174,15 +223,18 @@ export class FeaturePipelinePIIScrubber {
         }
 
         const profile: PIIPolicyProfile = this.piiConfig?.Profile ?? 'StructuredPII';
-        const redacted = await resolved.Engine.Redact(userMessage, {
-            Mode: resolved.Mode.OperatorName,
-            Profile: profile,
-            EntityTypes: this.piiConfig?.EntityTypes,
-            ScoreThreshold: this.piiConfig?.ScoreThreshold,
-            EnableStage2: this.resolveStage2Mode(profile),
-            AllowList: this.piiConfig?.AllowList,
-            Vault: vault,
-        });
+        const entityTypes = this.resolveValidatedEntityTypes(resolved.Engine);
+        const redacted = await RunWithPIIDecisionContext({ ContextUser: contextUser, Provider: provider }, () =>
+            resolved.Engine.Redact(userMessage, {
+                Mode: resolved.Mode.OperatorName,
+                Profile: profile,
+                EntityTypes: entityTypes,
+                ScoreThreshold: this.piiConfig?.ScoreThreshold,
+                EnableStage2: this.resolveStage2Mode(profile, entityTypes),
+                AllowList: this.piiConfig?.AllowList,
+                Vault: vault,
+            })
+        );
         if (redacted.Vault) {
             this.vaultsByRecordID.set(recordID, redacted.Vault);
         }
@@ -261,7 +313,10 @@ export class FeaturePipelinePIIScrubber {
      *   throws for semantic/fail-closed profiles (`HIPAA_SafeHarbor`, `EnterpriseNER`, `PCIDSS`).
      * - Explicit `true`: preserves `'Always'` when the profile requires it, otherwise `'AmbiguousOnly'`.
      */
-    private resolveStage2Mode(profile: PIIPolicyProfile): PIIStage2Mode | undefined {
+    private resolveStage2Mode(
+        profile: PIIPolicyProfile,
+        entityTypes?: readonly PIIEntityType[]
+    ): PIIStage2Mode | undefined {
         const explicit = this.piiConfig?.EnableStage2;
         if (explicit === undefined) {
             return undefined;
@@ -271,7 +326,7 @@ export class FeaturePipelinePIIScrubber {
             const requiresStage2 =
                 profileDef.DefaultStage2FailureMode === 'FailClosed' ||
                 profileDef.EntityTypes.some((e) => IsSemanticEntityType(e)) ||
-                (this.piiConfig?.EntityTypes?.some((e) => IsSemanticEntityType(e)) ?? false);
+                (entityTypes?.some((e) => IsSemanticEntityType(e)) ?? false);
             if (requiresStage2) {
                 throw new Error(
                     `PIIProtection.EnableStage2 cannot be false for profile '${profile}', which requires Stage-2 semantic/fail-closed detection.`
@@ -282,23 +337,50 @@ export class FeaturePipelinePIIScrubber {
         return profileDef.DefaultStage2Mode === 'Always' ? 'Always' : 'AmbiguousOnly';
     }
 
+    private resolveValidatedEntityTypes(engine: PIIProtectionEngine): PIIEntityType[] | undefined {
+        const raw = this.piiConfig?.EntityTypes;
+        if (!raw || raw.length === 0) {
+            return undefined;
+        }
+        const registered = new Set<string>(engine.GetRecognizers().map((r) => r.EntityType));
+        const { Valid, Invalid } = NormalizeAndValidatePIIEntityTypes(raw, registered);
+        if (Invalid.length > 0) {
+            throw new Error(`FeaturePipelinePIIScrubber: ${FormatInvalidPIIEntityTypesMessage('PIIProtection.EntityTypes', Invalid)}`);
+        }
+        return Valid;
+    }
+
     private buildScrubOptions(
-        mode: ResolvedRedactionMode,
+        resolved: ResolvedPipelineRedaction,
         vault: PIIVault | undefined,
         allowPaths?: readonly string[]
     ): StructuredScrubOptions {
         const profile: PIIPolicyProfile = this.piiConfig?.Profile ?? 'StructuredPII';
+        const entityTypes = this.resolveValidatedEntityTypes(resolved.Engine);
         return {
-            Mode: mode.OperatorName,
+            Mode: resolved.Mode.OperatorName,
             Profile: profile,
-            EntityTypes: this.piiConfig?.EntityTypes,
+            EntityTypes: entityTypes,
             ScoreThreshold: this.piiConfig?.ScoreThreshold,
-            EnableStage2: this.resolveStage2Mode(profile),
+            EnableStage2: this.resolveStage2Mode(profile, entityTypes),
             AllowList: this.piiConfig?.AllowList,
             SkipUUIDValues: true,
             AllowPaths: allowPaths,
             Vault: vault,
         };
+    }
+
+    private readFieldCaseInsensitive(data: Record<string, unknown>, field: string): unknown {
+        if (field in data) {
+            return data[field];
+        }
+        const wanted = field.toLowerCase();
+        const actual = Object.keys(data).find((k) => k.toLowerCase() === wanted);
+        return actual === undefined ? undefined : data[actual];
+    }
+
+    private normalizeKeyInput(value: unknown): unknown {
+        return typeof value === 'string' ? FeatureValueKey.NormalizeValue(value) : value;
     }
 
     private hasUnresolvedRecursive(value: unknown, vault: PIIVault | undefined, seen: WeakSet<object>): boolean {

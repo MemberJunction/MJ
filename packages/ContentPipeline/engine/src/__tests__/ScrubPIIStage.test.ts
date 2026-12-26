@@ -3,6 +3,7 @@ import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
 import {
     BasePipelineStage,
+    FatalStageError,
     Outcome,
     type StageContext,
     type StageOutcome,
@@ -115,6 +116,63 @@ class ScrubTestExtractStage extends BasePipelineStage {
         record.Propose('Title', 'Extracted alice@example.org', 6, 'ScrubTestExtract');
         record.Propose('Text', 'Extracted body SSN 123-45-6789', 6, 'ScrubTestExtract');
         record.SetExtension('Pipeline', 'checksum', 'a'.repeat(64));
+        return Outcome.Complete();
+    }
+}
+
+/** Stub container splitter stage producing a direct child AND a nested inner container with a grandchild (F-1, F-3). */
+@RegisterClass(BasePipelineStage, 'ScrubTestNestedSplitter')
+class ScrubTestNestedSplitterStage extends BasePipelineStage {
+    public readonly Name = 'ScrubTestNestedSplitter';
+    public readonly Entity = 'Content Item' as const;
+    public readonly StatusField = 'ExtractionStatus';
+
+    public async Run(record: WorkingRecord): Promise<StageOutcome> {
+        record.MarkComplete();
+
+        // Direct child (intentionally does NOT set Pipeline.contentSourceID — PipelineProcessor must propagate it)
+        const directChild = new WorkingRecord(
+            new WorkingRecordIdentity('Content Item', `${record.Identity.EphemeralID}#member-1.txt`)
+        );
+        directChild.Propose('Title', 'Member 1 alice@example.org', 6, 'ScrubTestNestedSplitter');
+        directChild.Propose('Text', 'Direct child SSN 123-45-6789', 6, 'ScrubTestNestedSplitter');
+        record.AddChild(directChild);
+
+        // Nested archive container containing a grandchild leaf document
+        const nestedContainer = new WorkingRecord(
+            new WorkingRecordIdentity('Content Item', `${record.Identity.EphemeralID}#inner.zip`)
+        );
+        nestedContainer.MarkComplete();
+
+        const grandChild = new WorkingRecord(
+            new WorkingRecordIdentity('Content Item', `${record.Identity.EphemeralID}#inner.zip#deep.txt`)
+        );
+        grandChild.Propose('Title', 'Deep doc bob@example.org', 6, 'ScrubTestNestedSplitter');
+        grandChild.Propose('Text', 'Grandchild SSN 234-56-7890', 6, 'ScrubTestNestedSplitter');
+        nestedContainer.AddChild(grandChild);
+
+        record.AddChild(nestedContainer);
+        return Outcome.Complete('Expanded container with nested archive');
+    }
+}
+
+/** Flaky downstream Segment stage that fails once with TransientStageError, then succeeds (F-3). */
+let flakySegmentAttempts = 0;
+
+@RegisterClass(BasePipelineStage, 'ScrubTestFlakySegment')
+class ScrubTestFlakySegmentStage extends BasePipelineStage {
+    public readonly Name = 'ScrubTestFlakySegment';
+    public readonly Entity = 'Content Item' as const;
+    public readonly StatusField = 'SegmentationStatus';
+
+    public async Run(record: WorkingRecord): Promise<StageOutcome> {
+        flakySegmentAttempts++;
+        if (flakySegmentAttempts === 1) {
+            throw new TransientStageError('Simulated transient segment failure');
+        }
+        const chunk = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', `${record.Identity.Key}#1`, 'chunk-1'));
+        chunk.Propose('Text', String(record.Get('Text') ?? ''), 6, 'ScrubTestFlakySegment');
+        record.AddChild(chunk);
         return Outcome.Complete();
     }
 }
@@ -306,6 +364,8 @@ describe('ScrubPIIStage', () => {
     void CPCustomMaskRedactionMode;
     void ScrubTestSegmentStage;
     void ScrubTestExtractStage;
+    void ScrubTestNestedSplitterStage;
+    void ScrubTestFlakySegmentStage;
 
     let durableBacking: DurableTestVaultBackingStore;
     let encryptedStorage: EncryptedPIIVaultStorage;
@@ -313,6 +373,7 @@ describe('ScrubPIIStage', () => {
     beforeEach(() => {
         segmentRunCount = 0;
         segmentObservedText = null;
+        flakySegmentAttempts = 0;
         durableBacking = new DurableTestVaultBackingStore();
         encryptedStorage = new EncryptedPIIVaultStorage({
             EncryptionKeyID: '85B814C8-A01B-4AE3-A252-DC9D54C914C7',
@@ -657,5 +718,280 @@ describe('ScrubPIIStage', () => {
         expect(detectBatchSpy).toHaveBeenCalledTimes(1);
         expect(r1.Get('Text')).toBe('Body [REDACTED_US_SSN]');
         expect(r2.Get('Text')).toBe('Body [REDACTED_EMAIL_ADDRESS]');
+    });
+
+    it('throws FatalStageError when no explicit action/mode is set and Pipeline.contentSourceID is missing (F-1)', async () => {
+        const stage = new ScrubPIIStage();
+        const orphanRec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/orphan', 'orphan-1'));
+        orphanRec.Restore('Text', 'SSN 123-45-6789', 5, 'Extract');
+
+        await expect(stage.Run(orphanRec, makeContext())).rejects.toBeInstanceOf(FatalStageError);
+    });
+
+    it('propagates contentSourceID to children and nested grandchildren in PipelineProcessor before ScrubPII runs so expanded containers are scrubbed (F-1)', async () => {
+        const committedChildren: Array<{ RecordID: string; URL: string; Title: unknown; Text: unknown }> = [];
+        let nextChildNum = 1;
+
+        const storedContainer: Record<string, unknown> = {
+            ID: 'container-1',
+            URL: 'https://x.test/archive.zip',
+            Name: 'archive.zip',
+            Text: '',
+            ExtractionStatus: 'Pending',
+        };
+        const env = makeInMemoryPipelineProvider({
+            storedItem: storedContainer,
+            sourceRow: { ID: 'src-redact', ContentTypeID: 'type-1', RedactionModeID: MODE_ROWS[0].ID },
+            typeRow: { ID: 'type-1', RedactionModeID: null },
+        });
+
+        const factories: StorageFactories = {
+            Hydrator: () =>
+                ({
+                    Hydrate: async () => {
+                        const container = new WorkingRecord(
+                            new WorkingRecordIdentity('Content Item', 'https://x.test/archive.zip', 'container-1')
+                        );
+                        container.SetExtension('Pipeline', 'contentSourceID', 'src-redact');
+                        return container;
+                    },
+                }) as never,
+            Committer: () =>
+                ({
+                    Commit: async () => ({ RecordID: 'container-1', ColumnsWritten: ['ExtractionStatus'], Created: false }),
+                    CommitChild: async (child: WorkingRecord) => {
+                        const assignedID = `child-${nextChildNum++}`;
+                        child.Identity.RecordID = assignedID;
+                        committedChildren.push({
+                            RecordID: assignedID,
+                            URL: child.Identity.EphemeralID,
+                            Title: child.Get('Title'),
+                            Text: child.Get('Text'),
+                        });
+                        return { RecordID: assignedID, ColumnsWritten: ['Text', 'Name'], Created: true };
+                    },
+                }) as never,
+        };
+
+        const processor = new PipelineProcessor(
+            { Stages: ['ScrubTestNestedSplitter', SCRUB_PII_STAGE], IsTest: false, Configuration: {} },
+            factories
+        );
+
+        const res = await processor.ProcessRecord(
+            { RecordID: 'container-1', EntityID: 'content-item-entity' },
+            { Provider: env.provider, ContextUser: TEST_USER }
+        );
+
+        expect(res.Status).toBe('Succeeded');
+        const directChild = committedChildren.find((c) => c.URL.endsWith('#member-1.txt'));
+        const grandChild = committedChildren.find((c) => c.URL.endsWith('#deep.txt'));
+        expect(directChild).toBeDefined();
+        expect(grandChild).toBeDefined();
+        // Raw PII must NEVER reach CommitChild on either direct child or nested grandchild!
+        expect(directChild!.Text).toBe('Direct child SSN [REDACTED_US_SSN]');
+        expect(directChild!.Title).toBe('Member 1 [REDACTED_EMAIL_ADDRESS]');
+        expect(grandChild!.Text).toBe('Grandchild SSN [REDACTED_US_SSN]');
+        expect(grandChild!.Title).toBe('Deep doc [REDACTED_EMAIL_ADDRESS]');
+    });
+
+    it('preserves ScrubPII:VaultID on rerun over pseudonymized text and merges new PII into the same vault (F-3)', async () => {
+        const storedItem: Record<string, unknown> = {
+            ID: 'item-rerun',
+            URL: 'https://x.test/item-rerun',
+            Name: 'Contact Record',
+            Text: 'Email alice@example.org',
+            ExtractionStatus: 'Complete',
+            SegmentationStatus: 'Pending',
+            RetryCount: 0,
+            RetryAfter: null,
+        };
+        const env = makeInMemoryPipelineProvider({
+            storedItem,
+            sourceRow: { ID: 'src-pseudo', ContentTypeID: 'type-1', RedactionModeID: MODE_ROWS[2].ID },
+        });
+
+        // 1. First run of ['ScrubPII', 'ScrubTestFlakySegment']: ScrubPII pseudonymizes, Segment fails (Retry)
+        const processor = new PipelineProcessor(
+            { Stages: [SCRUB_PII_STAGE, 'ScrubTestFlakySegment'], IsTest: false, Configuration: {} },
+            {
+                Hydrator: () =>
+                    ({
+                        Hydrate: async () =>
+                            makeRecord('item-rerun', String(storedItem['Name']), String(storedItem['Text']), 'src-pseudo'),
+                    }) as never,
+                Committer: (prov, user) => new WorkingRecordCommitter(prov, user),
+            }
+        );
+
+        const firstRun = await processor.ProcessRecord(
+            { RecordID: 'item-rerun', EntityID: 'content-item-entity' },
+            { Provider: env.provider, ContextUser: TEST_USER }
+        );
+        expect(firstRun.Status).toBe('Failed');
+        expect(storedItem['Text']).toBe('Email [[PII:EMAIL_ADDRESS_1]]');
+        const originalVaultID = env.attributes.get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value'] as string;
+        expect(originalVaultID).toBeTruthy();
+
+        // 2. Retry run over already-pseudonymized text (0 new spans): MUST keep originalVaultID & earlier metadata!
+        const secondRun = await processor.ProcessRecord(
+            { RecordID: 'item-rerun', EntityID: 'content-item-entity' },
+            { Provider: env.provider, ContextUser: TEST_USER }
+        );
+        expect(secondRun.Status).toBe('Succeeded');
+        expect(env.attributes.get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value']).toBe(originalVaultID);
+        expect(env.attributes.get(SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE)?.['Value']).toBe('1');
+        expect(env.attributes.get(SCRUB_PII_ENTITY_TYPES_ATTRIBUTE)?.['Value']).toContain('EMAIL_ADDRESS');
+
+        // 3. Third run where new PII is appended to text containing old placeholders: MUST reuse the SAME vault!
+        storedItem['Text'] = `${String(storedItem['Text'])} and SSN 123-45-6789`;
+        const rerunStage = new ScrubPIIStage();
+        const thirdRec = makeRecord('item-rerun', String(storedItem['Name']), String(storedItem['Text']), 'src-pseudo');
+        const thirdOutcome = await rerunStage.Run(thirdRec, makeContext({}, false, env.provider));
+
+        expect(thirdOutcome.Status).toBe('Complete');
+        expect(thirdRec.Get('Text')).toBe('Email [[PII:EMAIL_ADDRESS_1]] and SSN [[PII:US_SSN_1]]');
+        expect(env.attributes.get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value']).toBe(originalVaultID);
+        expect(env.attributes.get(SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE)?.['Value']).toBe('2');
+        expect(env.attributes.get(SCRUB_PII_ENTITY_TYPES_ATTRIBUTE)?.['Value']).toContain('EMAIL_ADDRESS');
+        expect(env.attributes.get(SCRUB_PII_ENTITY_TYPES_ATTRIBUTE)?.['Value']).toContain('US_SSN');
+
+        // Rehydrating with originalVaultID restores BOTH the original email AND the newly added SSN!
+        const restored = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+            String(thirdRec.Get('Text')),
+            originalVaultID,
+            TEST_USER
+        );
+        expect(restored?.Text).toBe('Email alice@example.org and SSN 123-45-6789');
+    });
+
+    it('persists ScrubPII:VaultID for pseudonymized child and grandchild items after CommitChild assigns their IDs (F-3)', async () => {
+        const attributesByItem = new Map<string, Map<string, string>>();
+        const committedChildren: Array<{ RecordID: string; URL: string; Text: string }> = [];
+        let nextID = 1;
+
+        const provider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Content Item Attributes') {
+                    const row: Record<string, unknown> = {};
+                    return new Proxy(
+                        {
+                            NewRecord: () => undefined,
+                            Save: async () => {
+                                const itemID = String(row['ContentItemID']);
+                                let map = attributesByItem.get(itemID);
+                                if (!map) {
+                                    map = new Map<string, string>();
+                                    attributesByItem.set(itemID, map);
+                                }
+                                map.set(String(row['Name']), String(row['Value']));
+                                return true;
+                            },
+                            Delete: async () => true,
+                        },
+                        {
+                            get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : row[prop]),
+                            set: (t, prop: string, val: unknown) => {
+                                row[prop] = val;
+                                return true;
+                            },
+                        }
+                    );
+                }
+                return {};
+            },
+            RunView: async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Content Sources') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'src-pseudo-child', ContentTypeID: 'type-1', RedactionModeID: MODE_ROWS[2].ID }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Content Item Attributes') {
+                    return { Success: true, Results: [] };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as IMetadataProvider;
+
+        const factories: StorageFactories = {
+            Hydrator: () =>
+                ({
+                    Hydrate: async () => {
+                        const container = new WorkingRecord(
+                            new WorkingRecordIdentity('Content Item', 'https://x.test/pseudo.zip', 'pseudo-container')
+                        );
+                        container.SetExtension('Pipeline', 'contentSourceID', 'src-pseudo-child');
+                        return container;
+                    },
+                }) as never,
+            Committer: () =>
+                ({
+                    Commit: async () => ({ RecordID: 'pseudo-container', ColumnsWritten: ['ExtractionStatus'], Created: false }),
+                    CommitChild: async (child: WorkingRecord) => {
+                        const id = `child-pseudo-${nextID++}`;
+                        child.Identity.RecordID = id;
+                        committedChildren.push({
+                            RecordID: id,
+                            URL: child.Identity.EphemeralID,
+                            Text: String(child.Get('Text') ?? ''),
+                        });
+                        return { RecordID: id, ColumnsWritten: ['Text', 'Name'], Created: true };
+                    },
+                }) as never,
+        };
+
+        const processor = new PipelineProcessor(
+            { Stages: ['ScrubTestNestedSplitter', SCRUB_PII_STAGE], IsTest: false, Configuration: {} },
+            factories
+        );
+
+        const res = await processor.ProcessRecord(
+            { RecordID: 'pseudo-container', EntityID: 'content-item-entity' },
+            { Provider: provider, ContextUser: TEST_USER }
+        );
+
+        expect(res.Status).toBe('Succeeded');
+        const directChild = committedChildren.find((c) => c.URL.endsWith('#member-1.txt'))!;
+        const grandChild = committedChildren.find((c) => c.URL.endsWith('#deep.txt'))!;
+        expect(directChild.Text).toBe('Direct child SSN [[PII:US_SSN_1]]');
+        expect(grandChild.Text).toBe('Grandchild SSN [[PII:US_SSN_1]]');
+
+        const childVaultID = attributesByItem.get(directChild.RecordID)?.get(SCRUB_PII_VAULT_ID_ATTRIBUTE);
+        const grandChildVaultID = attributesByItem.get(grandChild.RecordID)?.get(SCRUB_PII_VAULT_ID_ATTRIBUTE);
+        expect(childVaultID).toBeTruthy();
+        expect(grandChildVaultID).toBeTruthy();
+
+        const restoredChild = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+            directChild.Text,
+            childVaultID!,
+            TEST_USER
+        );
+        const restoredGrandChild = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+            grandChild.Text,
+            grandChildVaultID!,
+            TEST_USER
+        );
+        expect(restoredChild?.Text).toBe('Direct child SSN 123-45-6789');
+        expect(restoredGrandChild?.Text).toBe('Grandchild SSN 234-56-7890');
+    });
+
+    it('rejects unrecognized PIIEntityTypes with FatalStageError and normalizes lowercase valid entity types (F-5)', async () => {
+        const stage = new ScrubPIIStage();
+
+        const badRec = makeRecord('r-bad-types', 'Title', 'SSN 123-45-6789 and alice@example.org');
+        await expect(
+            stage.Run(badRec, makeContext({ PIIAction: 'Redact', PIIEntityTypes: ['SSN', 'EMAIL'] }))
+        ).rejects.toBeInstanceOf(FatalStageError);
+        expect(badRec.Get('Text')).toBe('SSN 123-45-6789 and alice@example.org');
+
+        const lowerRec = makeRecord('r-lower-types', 'Title', 'SSN 123-45-6789 and alice@example.org');
+        const outcome = await stage.Run(
+            lowerRec,
+            makeContext({ PIIAction: 'Redact', PIIEntityTypes: ['us_ssn', 'email_address'] })
+        );
+        expect(outcome.Status).toBe('Complete');
+        expect(lowerRec.Get('Text')).toBe('SSN [REDACTED_US_SSN] and [REDACTED_EMAIL_ADDRESS]');
     });
 });

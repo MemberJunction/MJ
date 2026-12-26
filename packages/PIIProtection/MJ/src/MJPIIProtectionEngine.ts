@@ -11,6 +11,7 @@
  * - `MJPromptPIIDecisionModel`
  */
 
+import { createHmac, randomBytes } from 'node:crypto';
 import { type IMetadataProvider, LogError, type UserInfo } from '@memberjunction/core';
 import { BaseSingleton, type IShutdownable, MJGlobal, ShutdownRegistry, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -42,6 +43,7 @@ import {
     PIIVaultStorageNotConfiguredError,
 } from './EncryptedPIIVaultStorage.js';
 import { MJPIIPolicyResolver, type MJPIIPolicyCascadeInput, type ResolvedMJPIIPolicy } from './MJPIIPolicyResolver.js';
+import { RunWithPIIDecisionContext } from './MJPromptPIIDecisionModel.js';
 import { LoadBuiltInPIIRedactionModes } from './redaction-modes/BuiltInRedactionModes.js';
 import { RedactionModeResolver, type ResolvedRedactionMode } from './redaction-modes/RedactionModeResolver.js';
 
@@ -53,6 +55,8 @@ export const DEFAULT_VAULT_SWEEP_INTERVAL_MS = 5 * 60 * 1000; // 5m periodic exp
 
 const MIN_OPPORTUNISTIC_SWEEP_INTERVAL_MS = 60 * 1000; // 60s throttle between opportunistic save-path expiry sweeps
 const EPHEMERAL_ENCRYPTION_KEY_LABEL = 'ephemeral-process-aes-256-gcm';
+const CACHE_HMAC_SECRET_BYTES = 32; // 256-bit key length for server-keyed HMAC-SHA256 cache key hashing
+const CACHE_HMAC_DOMAIN_LABEL = 'mj:pii:feature-cache-hmac:v1';
 
 /** Extended redaction options supporting platform `RedactionModeID`, vault persistence, and MJ context. */
 export interface MJPIIContextRedactOptions extends PIIRedactOptions {
@@ -88,10 +92,13 @@ export interface MJPIIVaultRehydrateResult extends PIIRehydrateResult {
 /** Configuration overrides for `MJPIIProtectionEngine.Configure`. */
 export interface MJPIIEngineConfigureOptions {
     CoreConfig?: PIIProtectionConfig;
-    Stage2Model?: IPIIDecisionModel;
+    /** Pass `null` to explicitly clear the Stage-2 model (e.g. in unit tests). */
+    Stage2Model?: IPIIDecisionModel | null;
     VaultStorage?: IPIIVaultStorage;
     ModeResolver?: RedactionModeResolver;
     PolicyResolver?: MJPIIPolicyResolver;
+    /** Optional explicit server-keyed secret for HMAC hashing of scrubbed Feature Pipeline cache keys. */
+    CacheKeyHmacSecret?: string | Buffer | null;
 }
 
 /**
@@ -128,6 +135,11 @@ export class MJPIIInMemoryVaultStorage extends InMemoryPIIVaultStorage {
     }
 }
 
+/** Derives a domain-separated 256-bit HMAC key from caller/environment key material. */
+function deriveDomainSeparatedSecret(raw: string | Buffer): Buffer {
+    return createHmac('sha256', raw).update(CACHE_HMAC_DOMAIN_LABEL).digest();
+}
+
 /** Builds the default ephemeral AES-256-GCM in-memory vault storage (`IsDurable = false`). */
 function createDefaultEphemeralEncryptedStorage(): EncryptedPIIVaultStorage {
     return new EncryptedPIIVaultStorage({
@@ -152,6 +164,8 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
     private defaultEngine: PIIProtectionEngine;
     private sweepTimer: ReturnType<typeof setInterval> | null = null;
     private lastOpportunisticSweepAtMs = 0;
+    private cacheKeyHmacSecret?: Buffer;
+    private ephemeralCacheKeyHmacSecret?: Buffer;
 
     public constructor() {
         super();
@@ -169,10 +183,10 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
     /** Configures engine dependencies (Stage-2 model, encrypted vault storage, resolvers, core config). */
     public Configure(options: MJPIIEngineConfigureOptions): void {
         if (options.CoreConfig) {
-            this.coreConfig = { ...options.CoreConfig };
+            this.coreConfig = { ...this.coreConfig, ...options.CoreConfig };
         }
         if (options.Stage2Model !== undefined) {
-            this.stage2Model = options.Stage2Model;
+            this.stage2Model = options.Stage2Model ?? undefined;
         }
         if (options.VaultStorage) {
             this.vaultStorage = options.VaultStorage;
@@ -183,10 +197,58 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         if (options.PolicyResolver) {
             this.policyResolver = options.PolicyResolver;
         }
+        if (options.CacheKeyHmacSecret !== undefined) {
+            this.cacheKeyHmacSecret =
+                options.CacheKeyHmacSecret === null
+                    ? undefined
+                    : deriveDomainSeparatedSecret(options.CacheKeyHmacSecret);
+        }
         this.defaultEngine = new PIIProtectionEngine({
             ...this.coreConfig,
             ...(this.stage2Model ? { Stage2Model: this.stage2Model } : {}),
         });
+    }
+
+    /** Clears the configured Stage-2 decision model (primarily for unit tests). */
+    public ClearStage2Model(): void {
+        this.Configure({ Stage2Model: null });
+    }
+
+    /** Returns the currently configured Stage-2 decision model, if any. */
+    public get Stage2Model(): IPIIDecisionModel | undefined {
+        return this.stage2Model;
+    }
+
+    /**
+     * Returns the set of all Stage-1 recognizer entity types currently registered on `CoreEngine`
+     * (built-in plus any custom registered recognizers).
+     */
+    public GetRegisteredEntityTypes(): ReadonlySet<string> {
+        const types = new Set<string>();
+        for (const rec of this.defaultEngine.GetRecognizers()) {
+            types.add(rec.EntityType);
+        }
+        return types;
+    }
+
+    /**
+     * Returns a server-keyed 256-bit HMAC secret for keyed cache hashing of scrubbed inputs so
+     * distinct PII values never collapse onto one cache key and low-entropy PII (SSNs, phone numbers)
+     * cannot be brute-forced from `KeyHash`.
+     *
+     * Resolution order: explicit `Configure({ CacheKeyHmacSecret })` > `MJ_PII_CACHE_HMAC_KEY` >
+     * `MJ_BASE_ENCRYPTION_KEY` (domain-separated) > process-scoped CSPRNG 32-byte key.
+     */
+    public GetCacheKeyHmacSecret(): Buffer {
+        if (this.cacheKeyHmacSecret) {
+            return this.cacheKeyHmacSecret;
+        }
+        const envKey = process.env.MJ_PII_CACHE_HMAC_KEY?.trim() || process.env.MJ_BASE_ENCRYPTION_KEY?.trim();
+        if (envKey && envKey.length > 0) {
+            return deriveDomainSeparatedSecret(envKey);
+        }
+        this.ephemeralCacheKeyHmacSecret ??= randomBytes(CACHE_HMAC_SECRET_BYTES);
+        return this.ephemeralCacheKeyHmacSecret;
     }
 
     /** Resets vault storage back to the default unconfigured ephemeral AES-256-GCM store (for tests). */
@@ -312,7 +374,8 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
     }
 
     /**
-     * Detects PII in `text`, automatically merging the caller's scoped allow-list.
+     * Detects PII in `text`, automatically merging the caller's scoped allow-list and binding
+     * per-call `ContextUser` and `Provider` for Stage-2 `MJPromptPIIDecisionModel` execution.
      */
     public async Detect(
         text: string,
@@ -327,10 +390,14 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
             scopedAllowList.length > 0
                 ? [...scopedAllowList, ...(options?.AllowList ?? [])]
                 : options?.AllowList;
-        return this.defaultEngine.Detect(text, {
-            ...options,
-            AllowList: mergedAllowList,
-        });
+        return RunWithPIIDecisionContext(
+            { ContextUser: options?.ContextUser, Provider: options?.Provider },
+            () =>
+                this.defaultEngine.Detect(text, {
+                    ...options,
+                    AllowList: mergedAllowList,
+                })
+        );
     }
 
     /**
@@ -379,15 +446,19 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
             options.VaultTTLMs
         );
 
-        const result = await Engine.Redact(text, {
-            ...options,
-            Mode: EffectiveMode,
-            OperatorConfig: OperatorConfig,
-            AllowList: mergedAllowList,
-            Vault: vault,
-            VaultOwnerUserID: options.VaultOwnerUserID ?? options.ContextUser?.ID,
-            VaultTTLMs: options.VaultTTLMs ?? DEFAULT_VAULT_TTL_MS,
-        });
+        const result = await RunWithPIIDecisionContext(
+            { ContextUser: options.ContextUser, Provider: options.Provider },
+            () =>
+                Engine.Redact(text, {
+                    ...options,
+                    Mode: EffectiveMode,
+                    OperatorConfig: OperatorConfig,
+                    AllowList: mergedAllowList,
+                    Vault: vault,
+                    VaultOwnerUserID: options.VaultOwnerUserID ?? options.ContextUser?.ID,
+                    VaultTTLMs: options.VaultTTLMs ?? DEFAULT_VAULT_TTL_MS,
+                })
+        );
 
         if (result.Vault && (options.PersistVault || options.VaultID || result.Vault.Size > 0)) {
             await this.saveVaultSnapshot(result.Vault, options.ContextUser, options.Provider);
@@ -439,15 +510,19 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
             options.VaultTTLMs
         );
 
-        const result = await Engine.ScrubStructured(data, {
-            ...options,
-            Mode: EffectiveMode,
-            OperatorConfig: OperatorConfig,
-            AllowList: mergedAllowList,
-            Vault: vault,
-            VaultOwnerUserID: options.VaultOwnerUserID ?? options.ContextUser?.ID,
-            VaultTTLMs: options.VaultTTLMs ?? DEFAULT_VAULT_TTL_MS,
-        });
+        const result = await RunWithPIIDecisionContext(
+            { ContextUser: options.ContextUser, Provider: options.Provider },
+            () =>
+                Engine.ScrubStructured(data, {
+                    ...options,
+                    Mode: EffectiveMode,
+                    OperatorConfig: OperatorConfig,
+                    AllowList: mergedAllowList,
+                    Vault: vault,
+                    VaultOwnerUserID: options.VaultOwnerUserID ?? options.ContextUser?.ID,
+                    VaultTTLMs: options.VaultTTLMs ?? DEFAULT_VAULT_TTL_MS,
+                })
+        );
 
         if (result.Vault && (options.PersistVault || options.VaultID || result.Vault.Size > 0)) {
             await this.saveVaultSnapshot(result.Vault, options.ContextUser, options.Provider);

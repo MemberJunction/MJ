@@ -34,12 +34,17 @@ export class ScrubStructuredDataAction extends BasePIIAction {
                 return profileError;
             }
 
+            const { EntityTypes, Error: entityTypesError } = this.ParseEntityTypesParam(params);
+            if (entityTypesError) {
+                return entityTypesError;
+            }
+
             const ttlMinutes = this.GetNumberParam(params, 'VaultTTLMinutes');
             const result = await this.GetEngine().ScrubStructured(data, {
                 Mode: this.GetTrimmedStringParam(params, 'Mode'),
                 RedactionModeID: this.GetTrimmedStringParam(params, 'RedactionModeID'),
                 Profile: Profile,
-                EntityTypes: this.ParseEntityTypesParam(params),
+                EntityTypes: EntityTypes,
                 AllowPaths: this.GetStringArrayParam(params, 'AllowPaths'),
                 ForceRedactPaths: this.GetStringArrayParam(params, 'ForceRedactPaths'),
                 SkipUUIDValues: this.GetBooleanParam(params, 'SkipUUIDValues', true),
@@ -49,6 +54,7 @@ export class ScrubStructuredDataAction extends BasePIIAction {
                 EnableStage2: this.ParseStage2ModeParam(params),
                 AllowList: this.GetStringArrayParam(params, 'AllowList'),
                 ContextUser: params.ContextUser,
+                Provider: params.Provider,
             });
 
             this.AddOutputParam(params, 'ScrubbedData', result.ScrubbedData);
@@ -56,6 +62,7 @@ export class ScrubStructuredDataAction extends BasePIIAction {
             this.AddOutputParam(params, 'RedactionCount', result.RedactionCount);
             this.AddOutputParam(params, 'TouchedPaths', result.TouchedPaths);
             this.AddOutputParam(params, 'EntityCounts', result.EntityCounts);
+            this.AddOutputParam(params, 'Stage2Degraded', result.Stage2Degraded);
 
             return {
                 Success: true,
@@ -65,6 +72,7 @@ export class ScrubStructuredDataAction extends BasePIIAction {
                     TouchedPaths: result.TouchedPaths,
                     VaultID: result.Vault?.VaultID ?? null,
                     EntityCounts: result.EntityCounts,
+                    Stage2Degraded: result.Stage2Degraded,
                 }),
             };
         } catch (error) {

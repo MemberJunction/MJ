@@ -16,7 +16,10 @@ import {
     type PIIStage2Mode,
 } from '@memberjunction/pii-protection';
 import {
+    FormatInvalidPIIEntityTypesMessage,
     MJPIIProtectionEngine,
+    NormalizeAndValidatePIIEntityType,
+    NormalizeAndValidatePIIEntityTypes,
     PIIVaultAccessDeniedError,
     PIIVaultExpiredError,
     PIIVaultStorageNotConfiguredError,
@@ -156,13 +159,111 @@ export abstract class BasePIIAction extends BaseAction {
         return undefined;
     }
 
-    protected ParseEntityTypesParam(params: RunActionParams, paramName: string = 'EntityTypes'): PIIEntityType[] | undefined {
+    protected ParseEntityTypesParam(
+        params: RunActionParams,
+        paramName: string = 'EntityTypes'
+    ): { EntityTypes?: PIIEntityType[]; Error?: ActionResultSimple } {
         const list = this.GetStringArrayParam(params, paramName);
-        return list && list.length > 0 ? (list as PIIEntityType[]) : undefined;
+        if (!list || list.length === 0) {
+            return {};
+        }
+        const registered = this.GetEngine().GetRegisteredEntityTypes();
+        const { Valid, Invalid } = NormalizeAndValidatePIIEntityTypes(list, registered);
+        if (Invalid.length > 0) {
+            return {
+                Error: {
+                    Success: false,
+                    ResultCode: 'INVALID_ENTITY_TYPE',
+                    Message: FormatInvalidPIIEntityTypesMessage(paramName, Invalid),
+                },
+            };
+        }
+        return { EntityTypes: Valid };
     }
 
-    protected ParseEntityOperatorsParam(params: RunActionParams): Partial<Record<PIIEntityType, PIIOperatorConfig>> | undefined {
-        return this.GetObjectParam<Partial<Record<PIIEntityType, PIIOperatorConfig>>>(params, 'EntityOperators');
+    protected ParseEntityOperatorsParam(
+        params: RunActionParams
+    ): { EntityOperators?: Partial<Record<PIIEntityType, PIIOperatorConfig>>; Error?: ActionResultSimple } {
+        const raw = this.GetRawParam(params, 'EntityOperators');
+        if (raw === undefined || raw === null) {
+            return {};
+        }
+
+        let parsedObj: unknown;
+        if (typeof raw === 'string') {
+            const trimmed = raw.trim();
+            if (trimmed.length === 0) {
+                return {};
+            }
+            try {
+                parsedObj = JSON.parse(trimmed) as unknown;
+            } catch (err) {
+                const detail = err instanceof Error ? err.message : String(err);
+                return {
+                    Error: {
+                        Success: false,
+                        ResultCode: 'INVALID_ENTITY_OPERATORS',
+                        Message: `Parameter 'EntityOperators' is not valid JSON: ${detail}`,
+                    },
+                };
+            }
+        } else {
+            parsedObj = raw;
+        }
+
+        if (!parsedObj || typeof parsedObj !== 'object' || Array.isArray(parsedObj)) {
+            return {
+                Error: {
+                    Success: false,
+                    ResultCode: 'INVALID_ENTITY_OPERATORS',
+                    Message: "Parameter 'EntityOperators' must be a JSON object mapping PIIEntityType keys to operator configs.",
+                },
+            };
+        }
+
+        const registered = this.GetEngine().GetRegisteredEntityTypes();
+        const normalized: Partial<Record<PIIEntityType, PIIOperatorConfig>> = {};
+        const invalidKeys: string[] = [];
+
+        for (const [key, value] of Object.entries(parsedObj as Record<string, unknown>)) {
+            const canonicalKey = NormalizeAndValidatePIIEntityType(key, registered);
+            if (!canonicalKey) {
+                invalidKeys.push(key);
+                continue;
+            }
+            if (!value || typeof value !== 'object' || Array.isArray(value)) {
+                return {
+                    Error: {
+                        Success: false,
+                        ResultCode: 'INVALID_ENTITY_OPERATORS',
+                        Message: `EntityOperators['${key}'] must be an object with a non-empty string 'Type' property.`,
+                    },
+                };
+            }
+            const cfg = value as Record<string, unknown>;
+            if (typeof cfg['Type'] !== 'string' || cfg['Type'].trim().length === 0) {
+                return {
+                    Error: {
+                        Success: false,
+                        ResultCode: 'INVALID_ENTITY_OPERATORS',
+                        Message: `EntityOperators['${key}'].Type must be a non-empty redaction operator name.`,
+                    },
+                };
+            }
+            normalized[canonicalKey] = value as PIIOperatorConfig;
+        }
+
+        if (invalidKeys.length > 0) {
+            return {
+                Error: {
+                    Success: false,
+                    ResultCode: 'INVALID_ENTITY_TYPE',
+                    Message: FormatInvalidPIIEntityTypesMessage('EntityOperators', invalidKeys),
+                },
+            };
+        }
+
+        return { EntityOperators: normalized };
     }
 
     protected AddOutputParam(params: RunActionParams, name: string, value: unknown): void {

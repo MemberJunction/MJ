@@ -712,10 +712,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         if (run.IsCacheable) {
             keyInfo =
                 options?.keyInfo ??
-                (await FeatureValueCacheService.Instance.ComputeCacheKey({
-                    keyFields: this.spec?.Caching?.KeyFields,
-                    recordData: await this.recordDataForCacheKey(record, context),
-                }));
+                (await this.computeCacheKeyForRecord(record, this.spec?.Caching?.KeyFields, context));
 
             // BypassCache treats every key as a miss (an evaluation measures the model, not the cache)
             if (!options?.skipLookup && context.BypassCache !== true) {
@@ -781,10 +778,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
      */
     private async computeSample(group: CacheKeyGroup, context: RecordProcessorContext, run: PipelineRunState): Promise<ComputedSample> {
         const sample = group.records[0];
-        group.keyInfo ??= await FeatureValueCacheService.Instance.ComputeCacheKey({
-            keyFields: this.spec?.Context?.Fields,
-            recordData: await this.recordDataForCacheKey(sample, context),
-        });
+        group.keyInfo ??= await this.computeCacheKeyForRecord(sample, this.spec?.Context?.Fields, context);
         const fieldValues = this.buildFieldValuesLookup(context);
         const reserved = this.reserveRederivationCall(sample.RecordID);
         if (reserved === null) {
@@ -1012,11 +1006,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         // Phase 1: Compute distinct cache keys across the batch
         const keyGroupMap = new Map<string, CacheKeyGroup>();
         for (const record of records) {
-            const recordData = await this.recordDataForCacheKey(record, context);
-            const keyInfo = await FeatureValueCacheService.Instance.ComputeCacheKey({
-                keyFields: this.spec.Caching.KeyFields,
-                recordData,
-            });
+            const keyInfo = await this.computeCacheKeyForRecord(record, this.spec.Caching.KeyFields, context);
             let group = keyGroupMap.get(keyInfo.keyHash);
             if (!group) {
                 group = { keyInfo, records: [] };
@@ -2354,6 +2344,48 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             );
         }
         return this.piiScrubber;
+    }
+
+    /**
+     * Computes a record's cache key. When `redactionModeID` is active:
+     * - `keyJSON` and `keyDisplay` are derived strictly from the scrubbed values (zero raw PII).
+     * - `keyHash` is a server-keyed HMAC-SHA256 over the scrubbed key hash + normalized raw key basis
+     *   so distinct PII keys (e.g. Alice's vs Bob's email) never collapse onto the same cache row
+     *   while remaining resistant to offline brute-force against SSNs/phone numbers (F-2).
+     */
+    private async computeCacheKeyForRecord(
+        record: RecordRef,
+        keyFields: string[] | undefined,
+        context: RecordProcessorContext
+    ): Promise<CacheKeyResult> {
+        const plain = this.recordToPlain(record);
+        const scrubber = this.getPiiScrubber();
+        if (!scrubber) {
+            return FeatureValueCacheService.Instance.ComputeCacheKey({
+                keyFields,
+                recordData: plain,
+            });
+        }
+        const canonical = this.projectCanonicalRecordDataForScrub(plain);
+        const scrubbedData = await scrubber.ScrubRecordForCacheKey(
+            record.RecordID,
+            canonical,
+            context.ContextUser,
+            context.Provider
+        );
+        const scrubbedKey = await FeatureValueCacheService.Instance.ComputeCacheKey({
+            keyFields,
+            recordData: scrubbedData,
+        });
+        const rawBasis = scrubber.NormalizeRawCacheKeyBasis(
+            keyFields && keyFields.length > 0 ? plain : canonical,
+            keyFields
+        );
+        return {
+            keyHash: scrubber.ComputeKeyedCacheHash(scrubbedKey.keyHash, rawBasis),
+            keyJSON: scrubbedKey.keyJSON,
+            keyDisplay: scrubbedKey.keyDisplay,
+        };
     }
 
     /**
