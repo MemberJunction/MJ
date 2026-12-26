@@ -30,6 +30,7 @@ import {
     type IEncryptedVaultBackingStore,
     type IPromptExecutionAdapter,
     MJPIIProtectionEngine,
+    MJPromptPIIDecisionModel,
     PIIProtectionStartup,
     PIIVaultStorageNotConfiguredError,
     RedactionModeResolver,
@@ -4406,5 +4407,897 @@ describe('ScrubPIIStage', () => {
             { Provider: provider }
         );
         expect(restored?.Text).toBe('Email alice@example.org and SSN 536-22-8726');
+    });
+
+    it('isolates per-child Stage-2 PII scrub failures in Discover/Sync for both inline-text and metadata-only children under HIPAA_SafeHarbor and EnterpriseNER so clean siblings commit and parent schedules Retry with backoff (Cycle 4 F-1)', async () => {
+        const promptAdapter: IPromptExecutionAdapter = {
+            FindPromptByName: async (name: string) => ({ ID: `prompt-${name}`, Name: name }) as never,
+            ResolvePromptRoutes: async () => [
+                { ModelID: 'm-local', ModelName: 'llama-3.2', VendorName: 'Local', DriverClass: 'LlamaCppLLM', Priority: 1 },
+            ],
+            ExecutePrompt: async (params) => {
+                const text = String((params.data as { text?: string })?.text ?? '');
+                // Simulate a temperature-0 model that keeps misquoting 'Jane Doe' as non-verbatim 'Doe, Jane',
+                // causing AnchorVerbatimSpans / ExtractSpans to fail closed under HIPAA_SafeHarbor and report
+                // Stage2Degraded=true under EnterpriseNER!
+                if (text.includes('Jane Doe')) {
+                    return {
+                        success: true,
+                        result: [{ e: 'PERSON', v: 'Doe, Jane', s: 0.95 }],
+                    } as never;
+                }
+                const items: Array<{ e: string; v: string; s: number }> = [];
+                for (const name of ['Alice Smith', 'Bob Jones', 'Carol White']) {
+                    if (text.includes(name)) {
+                        items.push({ e: 'PERSON', v: name, s: 0.95 });
+                    }
+                }
+                return { success: true, result: items } as never;
+            },
+        };
+
+        const decisionModel = new MJPromptPIIDecisionModel({
+            PromptAdapter: promptAdapter,
+            AllowedTrustTiers: ['Local'],
+        });
+
+        for (const profile of ['HIPAA_SafeHarbor', 'EnterpriseNER'] as const) {
+            for (const childKind of ['inlineText', 'metadataOnly'] as const) {
+                MJPIIProtectionEngine.Instance.Configure({
+                    Stage2Model: decisionModel,
+                    VaultStorage: encryptedStorage,
+                });
+
+                const storedSource: Record<string, unknown> = {
+                    ID: `src-f1-${profile}-${childKind}`,
+                    URL: 'https://x.test/src',
+                    RetryCount: 0,
+                    RetryAfter: null,
+                    LastDiscoveredAt: null,
+                    ForceDiscovery: true,
+                };
+                const sourceFields = ['ID', 'URL', 'RetryCount', 'RetryAfter', 'LastDiscoveredAt', 'ForceDiscovery'];
+                const committedRows = new Map<string, Record<string, unknown>>();
+                const childOutcomes: Array<{ Key: string; Status: string; ErrorMessage?: string }> = [];
+
+                const provider = {
+                    EntityByName: () => undefined,
+                    RunView: async (params: { EntityName: string; ExtraFilter?: string }) => {
+                        if (params.EntityName === 'MJ: Record Processes') {
+                            return {
+                                Success: true,
+                                Results: [
+                                    {
+                                        ID: CONTENT_PIPELINE_EXTRACT_PROCESS_ID,
+                                        Status: 'Active',
+                                        Configuration: JSON.stringify({
+                                            Stages: ['Extract', 'ScrubPII'],
+                                            Options: { PIIAction: 'Redact', PIIProfile: profile },
+                                        }),
+                                        RedactionModeID: null,
+                                    },
+                                ],
+                            };
+                        }
+                        if (params.EntityName === 'MJ: Content Sources') {
+                            return {
+                                Success: true,
+                                Results: [{ ID: storedSource['ID'], ContentTypeID: 'ct-f1', RedactionModeID: null }],
+                            };
+                        }
+                        if (params.EntityName === 'MJ: Content Types') {
+                            return { Success: true, Results: [{ ID: 'ct-f1', RedactionModeID: null }] };
+                        }
+                        return { Success: true, Results: [] };
+                    },
+                    GetEntityObject: async (entityName: string) => {
+                        if (entityName === 'MJ: Content Sources') {
+                            return new Proxy(
+                                {
+                                    Fields: sourceFields.map((Name) => ({ Name })),
+                                    InnerLoad: async () => true,
+                                    Save: async () => true,
+                                    NewRecord: () => undefined,
+                                },
+                                {
+                                    get: (t, prop: string) =>
+                                        prop in t ? (t as Record<string, unknown>)[prop] : storedSource[prop],
+                                    set: (_t, prop: string, val: unknown) => {
+                                        storedSource[prop] = val;
+                                        return true;
+                                    },
+                                }
+                            );
+                        }
+                        return {
+                            Fields: [],
+                            NewRecord: () => undefined,
+                            InnerLoad: async () => true,
+                            Save: async () => true,
+                        };
+                    },
+                } as unknown as IMetadataProvider;
+
+                const makeChild = (idx: number, personName: string): WorkingRecord => {
+                    const url = `https://x.test/${profile}/${childKind}/doc-${idx}`;
+                    const c = new WorkingRecord(new WorkingRecordIdentity('Content Item', url));
+                    c.SetExtension('Pipeline', 'contentSourceID', String(storedSource['ID']));
+                    if (childKind === 'inlineText') {
+                        c.Propose('Title', `Doc ${idx} for ${personName}`, 5, 'Discover.Entity');
+                        c.Propose('Text', `Record belonging to ${personName} (alice${idx}@example.org)`, 6, 'Discover.Entity');
+                    } else {
+                        c.Propose('Title', `Memo for ${personName} (alice${idx}@example.org)`, 5, 'Discover.Drive');
+                    }
+                    return c;
+                };
+
+                @RegisterClass(BasePipelineStage, `ScrubTestF1Discover_${profile}_${childKind}`)
+                class F1DiscoverStage extends BasePipelineStage {
+                    public readonly Name = `ScrubTestF1Discover_${profile}_${childKind}`;
+                    public readonly Entity = 'Content Source' as const;
+                    public readonly StatusField: string | null = null;
+                    public async Run(record: WorkingRecord): Promise<StageOutcome> {
+                        record.AddChild(makeChild(1, 'Alice Smith'));
+                        record.AddChild(makeChild(2, 'Jane Doe')); // Failing child (misquoted by LLM)
+                        record.AddChild(makeChild(3, 'Bob Jones'));
+                        record.AddChild(makeChild(4, 'Carol White'));
+                        record.SetExtension('Pipeline', 'completionColumns', {
+                            ForceDiscovery: false,
+                            LastDiscoveredAt: new Date(),
+                        });
+                        return Outcome.Complete('found 4');
+                    }
+                }
+                void F1DiscoverStage;
+
+                const proc = new PipelineProcessor(
+                    {
+                        Stages: [`ScrubTestF1Discover_${profile}_${childKind}`],
+                        IsTest: false,
+                        Configuration: {},
+                    },
+                    {
+                        Hydrator: () =>
+                            ({
+                                Hydrate: async () =>
+                                    new WorkingRecord(
+                                        new WorkingRecordIdentity(
+                                            'Content Source',
+                                            'https://x.test/src',
+                                            String(storedSource['ID'])
+                                        )
+                                    ),
+                            }) as never,
+                        Committer: (p, u) => {
+                            const inner = new WorkingRecordCommitter(p, u);
+                            return {
+                                Commit: inner.Commit.bind(inner),
+                                CommitChild: async (child: WorkingRecord) => {
+                                    const url = child.Identity.EphemeralID;
+                                    const id = `committed-${committedRows.size + 1}`;
+                                    committedRows.set(url, {
+                                        ID: id,
+                                        URL: url,
+                                        Title: child.Get('Title'),
+                                        Text: child.Get('Text'),
+                                    });
+                                    return { RecordID: id, ColumnsWritten: ['Name'], Created: true };
+                                },
+                            } as unknown as WorkingRecordCommitter;
+                        },
+                    },
+                    {
+                        OpenRecord: async () => undefined,
+                        ReportProgress: () => undefined,
+                        RecordChildOutcome: async (_parent, childKey, result) => {
+                            childOutcomes.push({
+                                Key: childKey,
+                                Status: result.Status,
+                                ErrorMessage: result.ErrorMessage,
+                            });
+                        },
+                    }
+                );
+
+                const res = await proc.ProcessRecord(
+                    { RecordID: String(storedSource['ID']), EntityID: 'content-source-entity' },
+                    { Provider: provider, ContextUser: TEST_USER }
+                );
+
+                // 3 clean siblings committed with scrubbed values; failing child excluded with ZERO raw PII written!
+                expect(committedRows.size).toBe(3);
+                expect(committedRows.has(`https://x.test/${profile}/${childKind}/doc-2`)).toBe(false);
+                for (const [url, row] of committedRows.entries()) {
+                    expect(url).not.toContain('doc-2');
+                    expect(String(row['Title'] ?? '')).not.toMatch(/Jane Doe|Alice Smith|Bob Jones|Carol White|@example\.org/);
+                    if (childKind === 'inlineText') {
+                        expect(String(row['Text'] ?? '')).toContain('[REDACTED_PERSON]');
+                        expect(String(row['Text'] ?? '')).toContain('[REDACTED_EMAIL_ADDRESS]');
+                    } else {
+                        expect(String(row['Title'] ?? '')).toContain('[REDACTED_PERSON]');
+                        expect(String(row['Title'] ?? '')).toContain('[REDACTED_EMAIL_ADDRESS]');
+                    }
+                }
+                const failedChildEvent = childOutcomes.find((o) => o.Key.endsWith('/doc-2'));
+                expect(failedChildEvent?.Status).toBe('Failed');
+
+                // Parent Content Source gets a normal Retry with RetryCount/RetryAfter backoff and keeps ForceDiscovery=true
+                expect(res.Status).toBe('Failed');
+                expect(res.FailureKind).toBe('Transient');
+                const payload = res.ResultPayload as {
+                    Outcome: string;
+                    ChildrenCommitted: number;
+                    ChildrenProduced: number;
+                };
+                expect(payload.Outcome).toBe('Retry');
+                expect(payload.ChildrenProduced).toBe(4);
+                expect(payload.ChildrenCommitted).toBe(3);
+                expect(storedSource['RetryCount']).toBe(1);
+                expect(storedSource['RetryAfter']).toBeInstanceOf(Date);
+                expect((storedSource['RetryAfter'] as Date).getTime()).toBeGreaterThan(Date.now());
+                expect(storedSource['ForceDiscovery']).toBe(true);
+                expect(storedSource['LastDiscoveredAt']).toBeNull();
+            }
+        }
+    });
+
+    it('renews reused vaults once < half TTL remains AND keeps Sync -> Expiry -> Sync -> Extract idempotent twice with identical Text/Checksum and zero downstream status reset (Cycle 4 F-2)', async () => {
+        const extraFields = ['Decorator', 'Description', 'AuthorNotes'];
+        let putCount = 0;
+        const origPut = durableBacking.Put.bind(durableBacking);
+        const putSpy = vi.spyOn(durableBacking, 'Put').mockImplementation(async (env) => {
+            putCount++;
+            return origPut(env);
+        });
+
+        const baseNow = 1_760_000_000_000;
+        let currentNow = baseNow;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => currentNow);
+
+        const storedItems = new Map<string, Record<string, unknown>>();
+        const attributesByItem = new Map<string, Map<string, Record<string, unknown>>>();
+        const getAttrMap = (itemID: string): Map<string, Record<string, unknown>> => {
+            let map = attributesByItem.get(itemID);
+            if (!map) {
+                map = new Map();
+                attributesByItem.set(itemID, map);
+            }
+            return map;
+        };
+
+        const allItemFields = [...ITEM_FIELDS, 'ContentSourceID', ...extraFields];
+        const makeRowProxy = (backing: Record<string, unknown>) =>
+            new Proxy(
+                {
+                    Fields: allItemFields.map((Name) => ({ Name })),
+                    InnerLoad: async () => true,
+                    Save: async () => {
+                        if (!backing['ID']) {
+                            backing['ID'] = 'item-f2-idempotent';
+                        }
+                        storedItems.set(String(backing['ID']), backing);
+                        return true;
+                    },
+                    NewRecord: () => undefined,
+                    LatestResult: { CompleteMessage: '' },
+                },
+                {
+                    get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : backing[prop]),
+                    set: (_t, prop: string, val: unknown) => {
+                        backing[prop] = val;
+                        return true;
+                    },
+                }
+            );
+
+        const provider = {
+            EntityByName: () => undefined,
+            RunView: async (params: { EntityName: string; ExtraFilter?: string; ResultType?: string }) => {
+                if (params.EntityName === 'MJ: Content Sources') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'src-f2-ttl', ContentTypeID: 'ct-f2-ttl', RedactionModeID: MODE_ROWS[2].ID }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Content Types') {
+                    return { Success: true, Results: [{ ID: 'ct-f2-ttl', RedactionModeID: null }] };
+                }
+                if (params.EntityName === 'MJ: Record Processes') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: CONTENT_PIPELINE_EXTRACT_PROCESS_ID,
+                                Status: 'Active',
+                                Configuration: JSON.stringify({
+                                    Stages: ['Extract', 'ScrubPII'],
+                                    Options: { PIIVaultTTLMinutes: 60 },
+                                }),
+                                RedactionModeID: null,
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Content Items') {
+                    const rows = Array.from(storedItems.values());
+                    const idMatch = params.ExtraFilter?.match(/\bID\s*=\s*'([^']+)'/i);
+                    const urlMatch = params.ExtraFilter?.match(/\bURL\s*=\s*'([^']+)'/i);
+                    const parentMatch = params.ExtraFilter?.match(/\bParentID\s*=\s*'([^']+)'/i);
+                    const matched = rows.filter((r) => {
+                        if (idMatch && r['ID'] !== idMatch[1]) return false;
+                        if (urlMatch && r['URL'] !== urlMatch[1]) return false;
+                        if (parentMatch && r['ParentID'] !== parentMatch[1]) return false;
+                        return true;
+                    });
+                    return { Success: true, Results: matched };
+                }
+                if (params.EntityName === 'MJ: Content Item Attributes') {
+                    const idMatch = params.ExtraFilter?.match(/ContentItemID\s*=\s*'([^']+)'/i);
+                    const itemID = idMatch?.[1] ?? 'item-f2-idempotent';
+                    const attrMap = getAttrMap(itemID);
+                    if (params.ResultType === 'simple') {
+                        return {
+                            Success: true,
+                            Results: Array.from(attrMap.values()).map((a) => ({ Name: a['Name'], Value: a['Value'] })),
+                        };
+                    }
+                    return {
+                        Success: true,
+                        Results: Array.from(attrMap.values()).map((a) => ({
+                            ...a,
+                            get Name() { return a['Name']; },
+                            set Name(v: unknown) { a['Name'] = v; },
+                            get Value() { return a['Value']; },
+                            set Value(v: unknown) { a['Value'] = v; },
+                            Save: async () => true,
+                            Delete: async () => {
+                                attrMap.delete(String(a['Name']));
+                                return true;
+                            },
+                            LatestResult: { CompleteMessage: '' },
+                        })),
+                    };
+                }
+                return { Success: true, Results: [] };
+            },
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Content Item Attributes') {
+                    const draft: Record<string, unknown> = {};
+                    return new Proxy(
+                        {
+                            NewRecord: () => undefined,
+                            Save: async () => {
+                                const cid = String(draft['ContentItemID'] ?? '');
+                                getAttrMap(cid).set(String(draft['Name']), { ...draft });
+                                return true;
+                            },
+                            LatestResult: { CompleteMessage: '' },
+                        },
+                        {
+                            get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : draft[prop]),
+                            set: (_t, prop: string, val: unknown) => {
+                                draft[prop] = val;
+                                return true;
+                            },
+                        }
+                    );
+                }
+                if (entityName === 'MJ: Content Items') {
+                    const existing = storedItems.get('item-f2-idempotent');
+                    const backing: Record<string, unknown> = existing ?? {
+                        ID: 'item-f2-idempotent',
+                        URL: 'https://x.test/f2-unchanged.pdf',
+                        Name: null,
+                        Decorator: null,
+                        Description: null,
+                        AuthorNotes: null,
+                        Text: null,
+                        Checksum: null,
+                        FieldConfidence: null,
+                        ContentSourceID: 'src-f2-ttl',
+                        ContentTypeID: 'ct-f2-ttl',
+                        ContentSourceTypeID: 'cst-f2-ttl',
+                        ContentFileTypeID: 'cft-f2-ttl',
+                        ExtractionStatus: 'Pending',
+                        TaggingStatus: 'Pending',
+                        SegmentationStatus: 'Pending',
+                        EmbeddingStatus: 'Pending',
+                        DeleteStatus: null,
+                        RetryCount: 0,
+                        RetryAfter: null,
+                    };
+                    return makeRowProxy(backing);
+                }
+                return {
+                    Fields: ['ID'],
+                    InnerLoad: async () => true,
+                    Save: async () => true,
+                    NewRecord: () => undefined,
+                };
+            },
+        } as unknown as IMetadataProvider;
+
+        const khConfigSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+        const khSourceSpy = vi
+            .spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceByID')
+            .mockReturnValue({
+                ID: 'src-f2-ttl',
+                ContentTypeID: 'ct-f2-ttl',
+                ContentSourceTypeID: 'cst-f2-ttl',
+                ContentFileTypeID: 'cft-f2-ttl',
+            } as unknown as MJContentSourceEntity);
+
+        const rawTitle = 'Account report for alice@example.org';
+        const rawDecorator = 'Owner alice@example.org';
+        const rawDescription = 'Summary for alice@example.org';
+        const rawNotes = 'Billing note alice@example.org';
+        const rawBody = 'Body mentioning alice@example.org and bob@example.org';
+
+        @RegisterClass(BasePipelineStage, 'ScrubTestF2SyncDiscover')
+        class F2SyncDiscoverStage extends BasePipelineStage {
+            public readonly Name = 'ScrubTestF2SyncDiscover';
+            public readonly Entity = 'Content Source' as const;
+            public readonly StatusField: string | null = null;
+            public async Run(record: WorkingRecord): Promise<StageOutcome> {
+                const child = new WorkingRecord(
+                    new WorkingRecordIdentity('Content Item', 'https://x.test/f2-unchanged.pdf')
+                );
+                child.SetExtension('Pipeline', 'contentSourceID', 'src-f2-ttl');
+                child.SetExtension('Pipeline', 'syncWalk', true);
+                child.Propose('Title', rawTitle, 5, 'Discover.Drive');
+                child.Propose('Decorator', rawDecorator, 5, 'Discover.Drive');
+                child.SetExtension('Pipeline', 'customColumns', {
+                    Description: rawDescription,
+                    AuthorNotes: rawNotes,
+                });
+                record.AddChild(child);
+                return Outcome.Complete('synced 1 item');
+            }
+        }
+        void F2SyncDiscoverStage;
+
+        const runSync = async () => {
+            const proc = new PipelineProcessor(
+                { Stages: ['ScrubTestF2SyncDiscover'], IsTest: false, Configuration: { Mode: 'Sync' } },
+                {
+                    Hydrator: () =>
+                        ({
+                            Hydrate: async () =>
+                                new WorkingRecord(new WorkingRecordIdentity('Content Source', 'https://x.test/src', 'src-f2-ttl')),
+                        }) as never,
+                    Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                }
+            );
+            const res = await proc.ProcessRecord(
+                { RecordID: 'src-f2-ttl', EntityID: 'content-source-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+            expect(res.Status).toBe('Succeeded');
+        };
+
+        const runExtract = async () => {
+            customExtractBehaviour = async (record) => {
+                record.Propose('Text', rawBody, 7, 'Extract');
+                record.SetExtension('Pipeline', 'checksum', createHash('sha256').update(rawBody, 'utf8').digest('hex'));
+                return Outcome.Complete();
+            };
+            const proc = new PipelineProcessor(
+                {
+                    Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE],
+                    IsTest: false,
+                    Configuration: { PIIVaultTTLMinutes: 60 },
+                },
+                {
+                    Hydrator: () =>
+                        ({
+                            Hydrate: async () => {
+                                const row = storedItems.get('item-f2-idempotent')!;
+                                const rec = new WorkingRecord(
+                                    new WorkingRecordIdentity('Content Item', String(row['URL']), String(row['ID']))
+                                );
+                                if (typeof row['Name'] === 'string') rec.Restore('Title', row['Name'], 5, 'Discover.Drive');
+                                if (typeof row['Decorator'] === 'string') rec.Restore('Decorator', row['Decorator'], 5, 'Discover.Drive');
+                                if (typeof row['Text'] === 'string') rec.Restore('Text', row['Text'], 7, 'Extract');
+                                if (typeof row['Description'] === 'string') rec.SetExtension('Pipeline', 'description', row['Description']);
+                                rec.SetExtension('Pipeline', 'contentSourceID', 'src-f2-ttl');
+                                return rec;
+                            },
+                        }) as never,
+                    Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                }
+            );
+            const res = await proc.ProcessRecord(
+                { RecordID: 'item-f2-idempotent', EntityID: 'content-source-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+            expect(res.Status).toBe('Succeeded');
+        };
+
+        try {
+            // --- Initial Sync #1 + Extract #1 at t = 0 ---
+            await runSync();
+            await runExtract();
+
+            const item = storedItems.get('item-f2-idempotent')!;
+            expect(item['ExtractionStatus'], 'after Extract #1').toBe('Complete');
+            // Simulate downstream stages finishing
+            item['TaggingStatus'] = 'Complete';
+            item['SegmentationStatus'] = 'Complete';
+            item['EmbeddingStatus'] = 'Complete';
+
+            const initialText = String(item['Text']);
+            const initialChecksum = String(item['Checksum']);
+            const initialName = String(item['Name']);
+            const initialDecorator = String(item['Decorator']);
+            const initialDescription = String(item['Description']);
+            const initialNotes = String(item['AuthorNotes']);
+            const v1Id = String(getAttrMap('item-f2-idempotent').get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value'] ?? '');
+
+            expect(initialName).toBe('Account report for [[PII:EMAIL_ADDRESS_1]]');
+            expect(initialText).toBe('Body mentioning [[PII:EMAIL_ADDRESS_1]] and [[PII:EMAIL_ADDRESS_2]]');
+            expect(v1Id).toBeTruthy();
+            const v1InitialExpiresAt = durableBacking.Map.get(v1Id)!.ExpiresAt!;
+
+            // --- Part (a): Throttled renewal on unchanged Sync ---
+            // At t + 10m (50m left >= 30m half-TTL): ZERO vault writes!
+            currentNow = baseNow + 10 * 60_000;
+            putCount = 0;
+            await runSync();
+            expect(item['ExtractionStatus'], 'after Sync #2 at t+10m').toBe('Complete');
+            expect(putCount).toBe(0);
+            expect(durableBacking.Map.get(v1Id)!.ExpiresAt).toBe(v1InitialExpiresAt);
+
+            // At t + 40m (20m left < 30m half-TTL): renews v1 IN PLACE!
+            currentNow = baseNow + 40 * 60_000;
+            putCount = 0;
+            await runSync();
+            expect(item['ExtractionStatus'], 'after Sync #3 at t+40m').toBe('Complete');
+            expect(putCount).toBe(1);
+            expect(durableBacking.Map.size).toBe(1);
+            const v1RenewedExpiresAt = durableBacking.Map.get(v1Id)!.ExpiresAt!;
+            expect(v1RenewedExpiresAt).toBe(currentNow + 60 * 60_000);
+
+            // At t + 70m (past original 60m TTL, inside renewed 100m window): v1 still alive, ExtractionStatus stays Complete!
+            currentNow = baseNow + 70 * 60_000;
+            await runSync();
+            expect(item['ExtractionStatus'], 'after Sync #4 at t+70m').toBe('Complete');
+            expect(getAttrMap('item-f2-idempotent').get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value']).toBe(v1Id);
+
+            // --- Part (b): Expiry -> Sync -> Extract TWICE on unchanged content ---
+            for (const cycle of [1, 2]) {
+                const prevVaultId = String(
+                    getAttrMap('item-f2-idempotent').get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value'] ?? ''
+                );
+                // Advance past the current vault's TTL so it genuinely expires
+                const prevEnv = durableBacking.Map.get(prevVaultId)!;
+                currentNow = (prevEnv.ExpiresAt ?? currentNow) + 5_000;
+
+                // Sync detects expiry, mints fresh unified vault from raw metadata, sets ExtractionStatus='Pending'
+                await runSync();
+                expect(item['ExtractionStatus']).toBe('Pending');
+                expect(item['TaggingStatus']).toBe('Complete');
+                expect(item['SegmentationStatus']).toBe('Complete');
+                expect(item['EmbeddingStatus']).toBe('Complete');
+                expect(item['Name']).toBe(initialName);
+                expect(item['Decorator']).toBe(initialDecorator);
+                expect(item['Description']).toBe(initialDescription);
+                expect(item['AuthorNotes']).toBe(initialNotes);
+
+                const rebuiltVaultId = String(
+                    getAttrMap('item-f2-idempotent').get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value'] ?? ''
+                );
+                expect(rebuiltVaultId).toBeTruthy();
+                expect(rebuiltVaultId).not.toBe(prevVaultId);
+
+                // Extract reuses the rebuilt vault -> identical Text & Checksum, ZERO downstream status resets!
+                await runExtract();
+                expect(item['ExtractionStatus']).toBe('Complete');
+                expect(item['Text'], `cycle ${cycle} Text must remain identical`).toBe(initialText);
+                expect(item['Checksum'], `cycle ${cycle} Checksum must remain identical`).toBe(initialChecksum);
+                expect(item['Name'], `cycle ${cycle} Name must remain identical`).toBe(initialName);
+                expect(item['TaggingStatus']).toBe('Complete');
+                expect(item['SegmentationStatus']).toBe('Complete');
+                expect(item['EmbeddingStatus']).toBe('Complete');
+
+                // The single rebuilt vault cleanly rehydrates BOTH Title and Text!
+                const rehydrated = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+                    `${item['Name']} | ${item['Text']}`,
+                    rebuiltVaultId,
+                    TEST_USER
+                );
+                expect(rehydrated?.Text).toBe(`${rawTitle} | ${rawBody}`);
+            }
+        } finally {
+            putSpy.mockRestore();
+            nowSpy.mockRestore();
+            khConfigSpy.mockRestore();
+            khSourceSpy.mockRestore();
+        }
+    });
+
+    it('reuses existing vault for unchanged inline-text Discover children without minting duplicate vault rows and defers brand-new vault saves until CommitChild succeeds (Cycle 4 F-3)', async () => {
+        let putCount = 0;
+        const origPut = durableBacking.Put.bind(durableBacking);
+        const putSpy = vi.spyOn(durableBacking, 'Put').mockImplementation(async (env) => {
+            putCount++;
+            return origPut(env);
+        });
+        const baseNow = 1_765_000_000_000;
+        let currentNow = baseNow;
+        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => currentNow);
+
+        const storedItems = new Map<string, Record<string, unknown>>();
+        const attributesByItem = new Map<string, Map<string, Record<string, unknown>>>();
+        let attrSaveCount = 0;
+        let itemSaveCount = 0;
+        let failItemSave = false;
+
+        const getAttrMap = (itemID: string): Map<string, Record<string, unknown>> => {
+            let map = attributesByItem.get(itemID);
+            if (!map) {
+                map = new Map();
+                attributesByItem.set(itemID, map);
+            }
+            return map;
+        };
+
+        const allItemFields = [...ITEM_FIELDS, 'ContentSourceID'];
+        const makeRowProxy = (backing: Record<string, unknown>) =>
+            new Proxy(
+                {
+                    Fields: allItemFields.map((Name) => ({ Name })),
+                    InnerLoad: async () => true,
+                    Save: async () => {
+                        if (failItemSave) {
+                            return false;
+                        }
+                        itemSaveCount++;
+                        if (!backing['ID']) {
+                            backing['ID'] = `inline-item-${storedItems.size + 1}`;
+                        }
+                        storedItems.set(String(backing['ID']), backing);
+                        return true;
+                    },
+                    NewRecord: () => undefined,
+                    LatestResult: { CompleteMessage: 'simulated item save failure' },
+                },
+                {
+                    get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : backing[prop]),
+                    set: (_t, prop: string, val: unknown) => {
+                        backing[prop] = val;
+                        return true;
+                    },
+                }
+            );
+
+        const provider = {
+            EntityByName: () => undefined,
+            RunView: async (params: { EntityName: string; ExtraFilter?: string; ResultType?: string }) => {
+                if (params.EntityName === 'MJ: Content Sources') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'src-f3-inline', ContentTypeID: 'ct-f3-inline', RedactionModeID: MODE_ROWS[2].ID }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Content Types') {
+                    return { Success: true, Results: [{ ID: 'ct-f3-inline', RedactionModeID: null }] };
+                }
+                if (params.EntityName === 'MJ: Record Processes') {
+                    return {
+                        Success: true,
+                        Results: [
+                            {
+                                ID: CONTENT_PIPELINE_EXTRACT_PROCESS_ID,
+                                Status: 'Active',
+                                Configuration: JSON.stringify({
+                                    Stages: ['Extract', 'ScrubPII'],
+                                    Options: { PIIVaultTTLMinutes: 60 },
+                                }),
+                                RedactionModeID: null,
+                            },
+                        ],
+                    };
+                }
+                if (params.EntityName === 'MJ: Content Items') {
+                    const urlMatch = params.ExtraFilter?.match(/URL\s*=\s*'([^']+)'/i);
+                    const rows = Array.from(storedItems.values()).filter((r) => !urlMatch || r['URL'] === urlMatch[1]);
+                    return { Success: true, Results: rows };
+                }
+                if (params.EntityName === 'MJ: Content Item Attributes') {
+                    const idMatch = params.ExtraFilter?.match(/ContentItemID\s*=\s*'([^']+)'/i);
+                    const itemID = idMatch?.[1] ?? '';
+                    const attrMap = getAttrMap(itemID);
+                    if (params.ResultType === 'simple') {
+                        return {
+                            Success: true,
+                            Results: Array.from(attrMap.values()).map((a) => ({ Name: a['Name'], Value: a['Value'] })),
+                        };
+                    }
+                    return {
+                        Success: true,
+                        Results: Array.from(attrMap.values()).map((a) => ({
+                            ...a,
+                            get Name() { return a['Name']; },
+                            set Name(v: unknown) { a['Name'] = v; },
+                            get Value() { return a['Value']; },
+                            set Value(v: unknown) { a['Value'] = v; },
+                            Save: async () => {
+                                attrSaveCount++;
+                                return true;
+                            },
+                            Delete: async () => {
+                                attrMap.delete(String(a['Name']));
+                                return true;
+                            },
+                            LatestResult: { CompleteMessage: '' },
+                        })),
+                    };
+                }
+                return { Success: true, Results: [] };
+            },
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Content Item Attributes') {
+                    const draft: Record<string, unknown> = {};
+                    return new Proxy(
+                        {
+                            NewRecord: () => undefined,
+                            Save: async () => {
+                                attrSaveCount++;
+                                const cid = String(draft['ContentItemID'] ?? '');
+                                getAttrMap(cid).set(String(draft['Name']), { ...draft });
+                                return true;
+                            },
+                            LatestResult: { CompleteMessage: '' },
+                        },
+                        {
+                            get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : draft[prop]),
+                            set: (_t, prop: string, val: unknown) => {
+                                draft[prop] = val;
+                                return true;
+                            },
+                        }
+                    );
+                }
+                if (entityName === 'MJ: Content Items') {
+                    const existing = Array.from(storedItems.values())[0];
+                    const backing: Record<string, unknown> = existing ?? {
+                        ID: null,
+                        URL: 'entity://contacts/42',
+                        Name: null,
+                        Text: null,
+                        Checksum: null,
+                        FieldConfidence: null,
+                        ContentSourceID: 'src-f3-inline',
+                        ContentTypeID: 'ct-f3-inline',
+                        ContentSourceTypeID: 'cst-f3-inline',
+                        ContentFileTypeID: 'cft-f3-inline',
+                        ExtractionStatus: 'Pending',
+                        TaggingStatus: 'Pending',
+                        SegmentationStatus: 'Pending',
+                        EmbeddingStatus: 'Pending',
+                        DeleteStatus: null,
+                        RetryCount: 0,
+                        RetryAfter: null,
+                    };
+                    return makeRowProxy(backing);
+                }
+                return {
+                    Fields: ['ID'],
+                    InnerLoad: async () => true,
+                    Save: async () => true,
+                    NewRecord: () => undefined,
+                };
+            },
+        } as unknown as IMetadataProvider;
+
+        const khConfigSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+        const khSourceSpy = vi
+            .spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceByID')
+            .mockReturnValue({
+                ID: 'src-f3-inline',
+                ContentTypeID: 'ct-f3-inline',
+                ContentSourceTypeID: 'cst-f3-inline',
+                ContentFileTypeID: 'cft-f3-inline',
+            } as unknown as MJContentSourceEntity);
+
+        let inlineURL = 'entity://contacts/42';
+        @RegisterClass(BasePipelineStage, 'ScrubTestF3InlineDiscover')
+        class F3InlineDiscoverStage extends BasePipelineStage {
+            public readonly Name = 'ScrubTestF3InlineDiscover';
+            public readonly Entity = 'Content Source' as const;
+            public readonly StatusField: string | null = null;
+            public async Run(record: WorkingRecord): Promise<StageOutcome> {
+                const rawText = 'Contact alice@example.org, SSN 536-22-8726';
+                const child = new WorkingRecord(new WorkingRecordIdentity('Content Item', inlineURL));
+                child.SetExtension('Pipeline', 'contentSourceID', 'src-f3-inline');
+                child.SetExtension('Pipeline', 'syncWalk', true);
+                child.Propose('Title', 'Alice (alice@example.org)', 5, 'Discover.Entity');
+                child.Propose('Text', rawText, 6, 'Discover.Entity');
+                child.SetExtension('Pipeline', 'checksum', createHash('sha256').update(rawText, 'utf8').digest('hex'));
+                record.AddChild(child);
+                return Outcome.Complete('found 1 inline child');
+            }
+        }
+        void F3InlineDiscoverStage;
+
+        const runInlineSync = async () => {
+            const proc = new PipelineProcessor(
+                { Stages: ['ScrubTestF3InlineDiscover'], IsTest: false, Configuration: { Mode: 'Sync' } },
+                {
+                    Hydrator: () =>
+                        ({
+                            Hydrate: async () =>
+                                new WorkingRecord(
+                                    new WorkingRecordIdentity('Content Source', 'https://x.test/src', 'src-f3-inline')
+                                ),
+                        }) as never,
+                    Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                }
+            );
+            return proc.ProcessRecord(
+                { RecordID: 'src-f3-inline', EntityID: 'content-source-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+        };
+
+        try {
+            // 0. Failed CommitChild on brand-new inline-text child MUST NOT orphan any vault row!
+            failItemSave = true;
+            const failedRes = await runInlineSync();
+            expect(failedRes.Status).toBe('Failed');
+            expect(durableBacking.Map.size).toBe(0);
+            expect(putCount).toBe(0);
+
+            // 1. First successful Discover/Sync creates 1 Content Item and 1 vault row
+            failItemSave = false;
+            const firstRes = await runInlineSync();
+            expect(firstRes.Status).toBe('Succeeded');
+            expect(durableBacking.Map.size).toBe(1);
+            expect(putCount).toBe(1);
+            const itemID = Array.from(storedItems.keys())[0]!;
+            const originalVaultID = String(getAttrMap(itemID).get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value'] ?? '');
+            expect(originalVaultID).toBeTruthy();
+            expect(getAttrMap(itemID).get(SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE)?.['Value']).toBe('3');
+
+            // 2. Three consecutive unchanged hourly syncs (< half TTL elapsed):
+            //    ZERO new vaults, ZERO vault saves, ZERO Content Item saves, ZERO attribute saves!
+            putCount = 0;
+            itemSaveCount = 0;
+            attrSaveCount = 0;
+            for (const offsetMin of [10, 20, 25]) {
+                currentNow = baseNow + offsetMin * 60_000;
+                const res = await runInlineSync();
+                expect(res.Status).toBe('Succeeded');
+            }
+            expect(durableBacking.Map.size).toBe(1);
+            expect(putCount).toBe(0);
+            expect(itemSaveCount).toBe(0);
+            expect(attrSaveCount).toBe(0);
+            expect(getAttrMap(itemID).get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value']).toBe(originalVaultID);
+            expect(getAttrMap(itemID).get(SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE)?.['Value']).toBe('3');
+
+            // 3. Past half TTL (+40m): renews existing vault IN PLACE (still 1 vault row, 1 in-place Put!)
+            currentNow = baseNow + 40 * 60_000;
+            putCount = 0;
+            const renewRes = await runInlineSync();
+            expect(renewRes.Status).toBe('Succeeded');
+            expect(durableBacking.Map.size).toBe(1);
+            expect(putCount).toBe(1);
+            expect(durableBacking.Map.get(originalVaultID)?.ExpiresAt).toBe(currentNow + 60 * 60_000);
+
+            // Rehydration still works cleanly with the single reused vault
+            const item = storedItems.get(itemID)!;
+            const rehydrated = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+                `${item['Name']} | ${item['Text']}`,
+                originalVaultID,
+                TEST_USER
+            );
+            expect(rehydrated?.Text).toBe('Alice (alice@example.org) | Contact alice@example.org, SSN 536-22-8726');
+        } finally {
+            putSpy.mockRestore();
+            nowSpy.mockRestore();
+            khConfigSpy.mockRestore();
+            khSourceSpy.mockRestore();
+        }
     });
 });

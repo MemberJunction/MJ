@@ -14,10 +14,10 @@
  */
 
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { EntitySaveOptions, type IMetadataProvider, IsUniqueViolation, LogError, LogStatus, Metadata, RunView, type UserInfo } from '@memberjunction/core';
+import { CompositeKey, EntitySaveOptions, type IMetadataProvider, IsUniqueViolation, LogError, LogStatus, Metadata, RunView, type UserInfo } from '@memberjunction/core';
 import type { MJUserSettingEntity } from '@memberjunction/core-entities';
 import { EncryptionEngine } from '@memberjunction/encryption';
-import { EscapeSQLString, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
+import { EscapeSQLString, NormalizeUUID, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { IPIIVaultStorage, PIIVaultSnapshot } from '@memberjunction/pii-protection';
 
 const AES_256_KEY_BYTES = 32; // 256-bit symmetric key required by AES-256-GCM
@@ -154,6 +154,9 @@ export const DEFAULT_VAULT_ADMIN_ROLES: readonly string[] = ['Administrator', 'P
 /** Setting key prefix used when persisting encrypted vaults in `MJ: User Settings`. */
 export const USER_SETTING_VAULT_KEY_PREFIX = 'mj.pii.vault.';
 
+/** Default page size used by `UserSettingsEncryptedVaultStore.SweepExpired` for narrow keyset scans. */
+export const DEFAULT_VAULT_SWEEP_PAGE_SIZE = 250; // Bounded keyset page size avoiding full-table entity hydration during periodic sweeps
+
 /**
  * Creates an in-process AES-256-GCM cipher backed by a fresh CSPRNG 256-bit key.
  * Used as the default ephemeral cipher so even unconfigured in-memory vaults never hold
@@ -253,6 +256,14 @@ export class InMemoryEncryptedVaultStore implements IEncryptedVaultBackingStore 
 export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingStore {
     public readonly IsDurable = true;
     private readonly fallbackCache = new InMemoryEncryptedVaultStore();
+    private readonly sweepPageSize: number;
+
+    constructor(sweepPageSize: number = DEFAULT_VAULT_SWEEP_PAGE_SIZE) {
+        this.sweepPageSize =
+            Number.isFinite(sweepPageSize) && sweepPageSize >= 1
+                ? Math.floor(sweepPageSize)
+                : DEFAULT_VAULT_SWEEP_PAGE_SIZE;
+    }
 
     public async Put(
         envelope: EncryptedVaultEnvelope,
@@ -433,40 +444,114 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
         contextUser?: UserInfo,
         provider?: IMetadataProvider
     ): Promise<number> {
-        let removed = await this.fallbackCache.SweepExpired(nowMs);
         const effectiveProvider = provider ?? Metadata.Provider;
         if (!effectiveProvider || !hasRunView(effectiveProvider)) {
-            return removed;
+            return this.fallbackCache.SweepExpired(nowMs);
         }
 
         const rv = RunView.FromMetadataProvider(effectiveProvider);
-        const res = await rv.RunView<MJUserSettingEntity>(
+        let removed = 0;
+        let afterKey: CompositeKey | undefined;
+        let previousCursorID: string | undefined;
+
+        while (true) {
+            const res = await rv.RunView<{ ID: string; Value: string | null }>(
+                {
+                    EntityName: 'MJ: User Settings',
+                    Fields: ['ID', 'Value'],
+                    ExtraFilter: `Setting LIKE '${EscapeSQLString(USER_SETTING_VAULT_KEY_PREFIX)}%'`,
+                    OrderBy: 'ID ASC',
+                    MaxRows: this.sweepPageSize,
+                    SkipTotalRowCount: true,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                    ...(afterKey ? { AfterKey: afterKey } : {}),
+                },
+                contextUser
+            );
+            if (!res.Success) {
+                LogError(`UserSettingsEncryptedVaultStore.SweepExpired query failed: ${res.ErrorMessage ?? 'unknown error'}`);
+                break;
+            }
+            const rows = res.Results ?? [];
+            if (rows.length === 0) {
+                break;
+            }
+
+            const expiredOnPage = this.collectExpiredPageRows(rows, nowMs);
+            if (expiredOnPage.length > 0) {
+                removed += await this.deleteExpiredSettingRows(rv, expiredOnPage, contextUser);
+            }
+
+            const lastRow = rows[rows.length - 1];
+            if (rows.length < this.sweepPageSize || !lastRow?.ID) {
+                break;
+            }
+            if (previousCursorID && UUIDsEqual(previousCursorID, lastRow.ID)) {
+                break;
+            }
+            previousCursorID = lastRow.ID;
+            afterKey = CompositeKey.FromID(lastRow.ID); // first-pk-ok: MJ: User Settings core entity has single-column ID primary key for keyset AfterKey cursor
+        }
+
+        removed += await this.fallbackCache.SweepExpired(nowMs);
+        return removed;
+    }
+
+    private collectExpiredPageRows(
+        rows: ReadonlyArray<{ ID: string; Value: string | null }>,
+        nowMs: number
+    ): Array<{ ID: string; VaultID: string }> {
+        const expired: Array<{ ID: string; VaultID: string }> = [];
+        for (const row of rows) {
+            if (!row.ID || !row.Value) {
+                continue;
+            }
+            const envelope = this.parseEnvelope(row.Value);
+            if (envelope?.ExpiresAt !== undefined && nowMs >= envelope.ExpiresAt) {
+                expired.push({ ID: row.ID, VaultID: envelope.VaultID });
+            }
+        }
+        return expired;
+    }
+
+    private async deleteExpiredSettingRows(
+        rv: RunView,
+        expiredOnPage: ReadonlyArray<{ ID: string; VaultID: string }>,
+        contextUser?: UserInfo
+    ): Promise<number> {
+        const vaultIDByRowID = new UUIDMap<string>();
+        const idLiterals: string[] = [];
+        for (const item of expiredOnPage) {
+            vaultIDByRowID.Set(item.ID, item.VaultID);
+            idLiterals.push(`'${EscapeSQLString(item.ID)}'`);
+        }
+        const delRes = await rv.RunView<MJUserSettingEntity>(
             {
                 EntityName: 'MJ: User Settings',
-                ExtraFilter: `Setting LIKE '${EscapeSQLString(USER_SETTING_VAULT_KEY_PREFIX)}%'`,
+                ExtraFilter: `ID IN (${idLiterals.join(', ')})`,
                 ResultType: 'entity_object',
                 BypassCache: true,
             },
             contextUser
         );
-        if (!res.Success) {
-            LogError(`UserSettingsEncryptedVaultStore.SweepExpired query failed: ${res.ErrorMessage ?? 'unknown error'}`);
-            return removed;
+        if (!delRes.Success) {
+            LogError(
+                `UserSettingsEncryptedVaultStore.SweepExpired delete lookup failed: ${delRes.ErrorMessage ?? 'unknown error'}`
+            );
+            return 0;
         }
-
-        for (const row of res.Results) {
-            if (!row.Value) {
-                continue;
-            }
-            const envelope = this.parseEnvelope(row.Value);
-            if (envelope?.ExpiresAt !== undefined && nowMs >= envelope.ExpiresAt) {
-                if (await row.Delete()) {
-                    await this.fallbackCache.Delete(envelope.VaultID);
-                    removed++;
+        let deleted = 0;
+        for (const row of delRes.Results ?? []) {
+            if (await row.Delete()) {
+                const vaultID = vaultIDByRowID.Get(row.ID);
+                if (vaultID) {
+                    await this.fallbackCache.Delete(vaultID);
                 }
+                deleted++;
             }
         }
-        return removed;
+        return deleted;
     }
 
     public async Clear(): Promise<void> {

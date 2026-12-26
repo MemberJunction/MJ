@@ -1867,4 +1867,136 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
         } as unknown as IMetadataProvider;
         await expect(store.Get(vaultID, owner, emptySuccessProvider)).resolves.toBeUndefined();
     });
+
+    it('UserSettingsEncryptedVaultStore.SweepExpired scans narrow simple projections in keyset pages and only hydrates expired rows for deletion (Cycle 4 F-3)', async () => {
+        const nowMs = 1_750_000_000_000;
+        const rows = [
+            {
+                ID: '00000001-0000-4000-8000-000000000001',
+                Setting: 'mj.pii.vault.v1',
+                Value: JSON.stringify({ VaultID: 'v1', CreatedAt: nowMs - 20_000, ExpiresAt: nowMs - 5_000, Ciphertext: '$ENC$1' }),
+            },
+            {
+                ID: '00000002-0000-4000-8000-000000000002',
+                Setting: 'mj.pii.vault.v2',
+                Value: JSON.stringify({ VaultID: 'v2', CreatedAt: nowMs - 10_000, ExpiresAt: nowMs + 60_000, Ciphertext: '$ENC$2' }),
+            },
+            {
+                ID: '00000003-0000-4000-8000-000000000003',
+                Setting: 'mj.pii.vault.v3',
+                Value: JSON.stringify({ VaultID: 'v3', CreatedAt: nowMs - 10_000, ExpiresAt: nowMs + 90_000, Ciphertext: '$ENC$3' }),
+            },
+            {
+                ID: '00000004-0000-4000-8000-000000000004',
+                Setting: 'mj.pii.vault.v4',
+                Value: JSON.stringify({ VaultID: 'v4', CreatedAt: nowMs - 10_000, ExpiresAt: nowMs + 120_000, Ciphertext: '$ENC$4' }),
+            },
+            {
+                ID: '00000005-0000-4000-8000-000000000005',
+                Setting: 'mj.pii.vault.v5',
+                Value: JSON.stringify({ VaultID: 'v5', CreatedAt: nowMs - 30_000, ExpiresAt: nowMs - 1_000, Ciphertext: '$ENC$5' }),
+            },
+        ];
+        const liveById = new Map(rows.map((r) => [r.ID, { ...r }]));
+        const deletedIds: string[] = [];
+        const scanCalls: Array<{
+            ResultType?: string;
+            Fields?: string[];
+            OrderBy?: string;
+            MaxRows?: number;
+            SkipTotalRowCount?: boolean;
+            BypassCache?: boolean;
+            AfterKey?: string | null;
+        }> = [];
+        const deleteFetchCalls: Array<{ ResultType?: string; ExtraFilter?: string }> = [];
+
+        const provider = {
+            RunView: async (params: {
+                EntityName: string;
+                ExtraFilter?: string;
+                Fields?: string[];
+                OrderBy?: string;
+                MaxRows?: number;
+                SkipTotalRowCount?: boolean;
+                BypassCache?: boolean;
+                ResultType?: string;
+                AfterKey?: { KeyValuePairs?: Array<{ Value: unknown }> };
+            }) => {
+                if (params.EntityName !== 'MJ: User Settings') {
+                    return { Success: true, Results: [] };
+                }
+                if (params.ResultType === 'simple') {
+                    const afterId = params.AfterKey?.KeyValuePairs?.[0]?.Value
+                        ? String(params.AfterKey.KeyValuePairs[0].Value)
+                        : null;
+                    scanCalls.push({
+                        ResultType: params.ResultType,
+                        Fields: params.Fields,
+                        OrderBy: params.OrderBy,
+                        MaxRows: params.MaxRows,
+                        SkipTotalRowCount: params.SkipTotalRowCount,
+                        BypassCache: params.BypassCache,
+                        AfterKey: afterId,
+                    });
+                    const sorted = Array.from(liveById.values()).sort((a, b) => a.ID.localeCompare(b.ID));
+                    const filtered = afterId ? sorted.filter((r) => r.ID > afterId) : sorted;
+                    const page = params.MaxRows ? filtered.slice(0, params.MaxRows) : filtered;
+                    return {
+                        Success: true,
+                        Results: page.map((r) => ({ ID: r.ID, Value: r.Value })),
+                    };
+                }
+                deleteFetchCalls.push({ ResultType: params.ResultType, ExtraFilter: params.ExtraFilter });
+                const matchedIds = Array.from(
+                    (params.ExtraFilter ?? '').matchAll(/'([0-9a-f-]+)'/gi),
+                    (m) => m[1]
+                );
+                const entityRows = matchedIds
+                    .map((id) => liveById.get(id))
+                    .filter((r): r is NonNullable<typeof r> => Boolean(r))
+                    .map((r) => ({
+                        ID: r.ID,
+                        Value: r.Value,
+                        Delete: async () => {
+                            liveById.delete(r.ID);
+                            deletedIds.push(r.ID);
+                            return true;
+                        },
+                    }));
+                return { Success: true, Results: entityRows };
+            },
+        } as unknown as IMetadataProvider;
+
+        const store = new UserSettingsEncryptedVaultStore(2);
+        const swept = await store.SweepExpired(nowMs, owner, provider);
+
+        expect(swept).toBe(2);
+        expect(deletedIds).toEqual([
+            '00000001-0000-4000-8000-000000000001',
+            '00000005-0000-4000-8000-000000000005',
+        ]);
+        expect(Array.from(liveById.keys())).toEqual([
+            '00000002-0000-4000-8000-000000000002',
+            '00000003-0000-4000-8000-000000000003',
+            '00000004-0000-4000-8000-000000000004',
+        ]);
+        // 3 narrow keyset pages: page 1 (v1,v2), page 2 (v3,v4 — zero expired!), page 3 (v5)
+        expect(scanCalls).toHaveLength(3);
+        expect(scanCalls[0]).toEqual({
+            ResultType: 'simple',
+            Fields: ['ID', 'Value'],
+            OrderBy: 'ID ASC',
+            MaxRows: 2,
+            SkipTotalRowCount: true,
+            BypassCache: true,
+            AfterKey: null,
+        });
+        expect(scanCalls[1]?.AfterKey).toBe('00000002-0000-4000-8000-000000000002');
+        expect(scanCalls[2]?.AfterKey).toBe('00000004-0000-4000-8000-000000000004');
+        // Page 2 had ZERO expired rows, so only 2 entity_object delete lookups ran (never hydrating v2, v3, v4)!
+        expect(deleteFetchCalls).toHaveLength(2);
+        expect(deleteFetchCalls[0]?.ExtraFilter).toContain('00000001-0000-4000-8000-000000000001');
+        expect(deleteFetchCalls[0]?.ExtraFilter).not.toContain('00000002-0000-4000-8000-000000000002');
+        expect(deleteFetchCalls[1]?.ExtraFilter).toContain('00000005-0000-4000-8000-000000000005');
+    });
 });

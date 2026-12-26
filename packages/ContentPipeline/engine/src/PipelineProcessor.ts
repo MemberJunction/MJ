@@ -1070,12 +1070,29 @@ export class PipelineProcessor implements IRecordProcessor {
         }
         const committer = this.storage.Committer(context.Provider, context.ContextUser);
         const defaults = this.childDefaults(working);
-        await this.scrubUnscrubbedInlineTextChildren(working.Children, defaults, record.RecordID, context);
+        const scrubFailures = await this.scrubUnscrubbedInlineTextChildren(
+            working.Children,
+            defaults,
+            record.RecordID,
+            context,
+        );
         const chunkIdsBySequence = new Map<number, string>();
         let committed = 0;
         let failed = 0;
         let firstError: string | undefined;
         for (const child of working.Children) {
+            const scrubError = scrubFailures.get(child);
+            if (scrubError !== undefined) {
+                failed++;
+                firstError ??= scrubError;
+                await this.progress?.RecordChildOutcome?.(
+                    record,
+                    child.Identity.Key,
+                    { Status: 'Failed', AttemptCount: 1, ErrorMessage: scrubError },
+                    this.entityIDFor(child.Entity, context),
+                );
+                continue;
+            }
             this.resolveParentChunkLink(child, chunkIdsBySequence);
             const outcome = await this.persistOneChild(child, working, defaults, committer, context);
             if (outcome.Status === 'Failed') {
@@ -1106,18 +1123,68 @@ export class PipelineProcessor implements IRecordProcessor {
     /**
      * Applies `ScrubPIIStage` (resolving the `ContentSource ?? ContentType` redaction cascade and
      * active Extract process PII options) to discovered `Content Item` children before `CommitChild`:
-     * - Inline-text children (`childStatus === 'Complete'`) run full `Prepare()` + `Run()`.
+     * - Inline-text children (`childStatus === 'Complete'`) run full `Run()`.
      * - Metadata-only children (`Title`, `Decorator`, `Description`, or text `customColumns` without
      *   inline `Text`) run metadata-preserving scrubbing via `ScrubDiscoveredMetadataChild()` so
      *   re-discovery and Sync walks never write raw PII back over already-scrubbed, pseudonymized,
-     *   or quarantined Content Items (F-1).
+     *   or quarantined Content Items.
+     *
+     * Isolates failures per child: if page-level `Prepare()` fails or reports degraded Stage-2
+     * results across a multi-child page, falls back to per-child detection; any child whose scrub
+     * fails is sanitized, excluded from `CommitChild`, and returned in the failure map so clean
+     * siblings still commit and the parent receives a normal Retry with backoff.
      */
     private async scrubUnscrubbedInlineTextChildren(
         children: readonly WorkingRecord[],
         defaults: ChildCommitDefaults,
         parentKey: string,
         context: RecordProcessorContext,
-    ): Promise<void> {
+    ): Promise<Map<WorkingRecord, string>> {
+        const failedChildren = new Map<WorkingRecord, string>();
+        const { InlinePending: inlinePending, MetadataPending: metadataPending } =
+            this.partitionPendingPIIChildren(children, defaults);
+        const allPending = [...inlinePending, ...metadataPending];
+        if (allPending.length === 0) {
+            return failedChildren;
+        }
+
+        const scrubStage = (BasePipelineStage.Resolve(SCRUB_PII_STAGE) as ScrubPIIStage | null) ?? new ScrubPIIStage();
+        let effectivePIIConfig: Record<string, unknown>;
+        try {
+            effectivePIIConfig = await this.resolveInlineChildPIIConfiguration(context);
+        } catch (error) {
+            const msg = messageOf(error);
+            for (const child of allPending) {
+                this.sanitizeFailedChild(child);
+                failedChildren.set(child, msg);
+            }
+            return failedChildren;
+        }
+
+        if (allPending.length > 1) {
+            await this.preparePendingChildrenBestEffort(scrubStage, allPending, parentKey, effectivePIIConfig, context);
+        }
+
+        for (const child of inlinePending) {
+            const err = await this.scrubOneInlineChild(scrubStage, child, parentKey, effectivePIIConfig, context);
+            if (err !== null) {
+                failedChildren.set(child, err);
+            }
+        }
+        for (const child of metadataPending) {
+            const err = await this.scrubOneMetadataChild(scrubStage, child, parentKey, effectivePIIConfig, context);
+            if (err !== null) {
+                failedChildren.set(child, err);
+            }
+        }
+        return failedChildren;
+    }
+
+    /** Partitions unscrubbed `Content Item` children into inline-text vs metadata-only queues and propagates `ContentSourceID`. */
+    private partitionPendingPIIChildren(
+        children: readonly WorkingRecord[],
+        defaults: ChildCommitDefaults,
+    ): { InlinePending: WorkingRecord[]; MetadataPending: WorkingRecord[] } {
         const inlinePending: WorkingRecord[] = [];
         const metadataPending: WorkingRecord[] = [];
         for (const child of children) {
@@ -1130,46 +1197,137 @@ export class PipelineProcessor implements IRecordProcessor {
                 metadataPending.push(child);
             }
         }
-        const allPending = [...inlinePending, ...metadataPending];
-        if (allPending.length === 0) {
-            return;
-        }
         const defaultSourceID = typeof defaults.ContentSourceID === 'string' ? defaults.ContentSourceID : undefined;
-        for (const child of allPending) {
-            if (defaultSourceID && !child.GetExtension<string>('Pipeline', 'contentSourceID')) {
-                child.SetExtension('Pipeline', 'contentSourceID', defaultSourceID);
+        if (defaultSourceID) {
+            for (const child of [...inlinePending, ...metadataPending]) {
+                if (!child.GetExtension<string>('Pipeline', 'contentSourceID')) {
+                    child.SetExtension('Pipeline', 'contentSourceID', defaultSourceID);
+                }
             }
         }
-        const scrubStage = (BasePipelineStage.Resolve(SCRUB_PII_STAGE) as ScrubPIIStage | null) ?? new ScrubPIIStage();
-        const effectivePIIConfig = await this.resolveInlineChildPIIConfiguration(context);
+        return { InlinePending: inlinePending, MetadataPending: metadataPending };
+    }
+
+    /**
+     * Runs page-level `ScrubPIIStage.Prepare` across multiple pending children. On batch failure,
+     * budget exhaustion, or Stage-2 degradation, clears affected prepared stashes so each child
+     * falls back to independent per-child detection.
+     */
+    private async preparePendingChildrenBestEffort(
+        scrubStage: ScrubPIIStage,
+        allPending: readonly WorkingRecord[],
+        parentKey: string,
+        effectivePIIConfig: Record<string, unknown>,
+        context: RecordProcessorContext,
+    ): Promise<void> {
+        if (context.Signal?.aborted) {
+            return;
+        }
         const budget = this.startBudget(context.Signal);
         try {
             const stageCtx = this.buildContext(scrubStage, context, parentKey, budget.Signal, effectivePIIConfig);
             await scrubStage.Prepare(allPending, stageCtx);
-            for (const child of inlinePending) {
-                const outcome = await scrubStage.Run(child, stageCtx);
-                if (outcome.Status === 'Skipped') {
-                    child.MarkComplete();
-                    child.SetExtension('Pipeline', 'childSkipped', true);
-                    if (outcome.Message) {
-                        child.SetExtension('Pipeline', 'childSkipReason', outcome.Message);
-                    }
-                } else if (outcome.Status === 'Retry') {
-                    throw new TransientStageError(
-                        outcome.Message ?? `ScrubPII requested retry for inline-text child '${child.Identity.Key}'`,
-                    );
-                } else if (outcome.Status === 'Failed') {
-                    throw new FatalStageError(
-                        outcome.Message ?? `ScrubPII failed for inline-text child '${child.Identity.Key}'`,
-                    );
+            if (budget.Expired) {
+                for (const child of allPending) {
+                    ScrubPIIStage.ClearPrepared(child);
+                }
+                return;
+            }
+            for (const child of allPending) {
+                if (ScrubPIIStage.HasPreparedStage2Degraded(child)) {
+                    ScrubPIIStage.ClearPrepared(child);
                 }
             }
-            for (const child of metadataPending) {
-                await scrubStage.ScrubDiscoveredMetadataChild(child, stageCtx);
+        } catch (error) {
+            LogStatus(
+                `WARNING: PipelineProcessor: page-level ScrubPII Prepare over ${allPending.length} child(ren) failed (${messageOf(error)}); falling back to per-child detection.`,
+            );
+            for (const child of allPending) {
+                ScrubPIIStage.ClearPrepared(child);
             }
         } finally {
             budget.Dispose();
         }
+    }
+
+    /** Runs `ScrubPIIStage.Run` on one inline-text child; returns an error message on failure (fail-closed) or `null` on success/quarantine. */
+    private async scrubOneInlineChild(
+        scrubStage: ScrubPIIStage,
+        child: WorkingRecord,
+        parentKey: string,
+        effectivePIIConfig: Record<string, unknown>,
+        context: RecordProcessorContext,
+    ): Promise<string | null> {
+        if (context.Signal?.aborted) {
+            this.sanitizeFailedChild(child);
+            return `${SCRUB_PII_STAGE} stopped: ${reasonOf(context.Signal)}`;
+        }
+        const budget = this.startBudget(context.Signal);
+        try {
+            const stageCtx = this.buildContext(scrubStage, context, parentKey, budget.Signal, effectivePIIConfig);
+            const outcome = await scrubStage.Run(child, stageCtx);
+            if (budget.Expired && outcome.Status === 'Complete') {
+                this.sanitizeFailedChild(child);
+                return `${SCRUB_PII_STAGE} ran out of its ${this.config.StageBudgetMs}ms budget while scrubbing inline-text child '${child.Identity.Key}'`;
+            }
+            if (outcome.Status === 'Skipped') {
+                child.MarkComplete();
+                child.SetExtension('Pipeline', 'childSkipped', true);
+                if (outcome.Message) {
+                    child.SetExtension('Pipeline', 'childSkipReason', outcome.Message);
+                }
+                return null;
+            }
+            if (outcome.Status === 'Retry' || outcome.Status === 'Failed') {
+                this.sanitizeFailedChild(child);
+                return (
+                    outcome.Message ??
+                    `ScrubPII ${outcome.Status === 'Retry' ? 'requested retry' : 'failed'} for inline-text child '${child.Identity.Key}'`
+                );
+            }
+            return null;
+        } catch (error) {
+            this.sanitizeFailedChild(child);
+            return messageOf(error);
+        } finally {
+            budget.Dispose();
+        }
+    }
+
+    /** Runs `ScrubPIIStage.ScrubDiscoveredMetadataChild` on one metadata-only child; returns an error message on failure or `null` on success. */
+    private async scrubOneMetadataChild(
+        scrubStage: ScrubPIIStage,
+        child: WorkingRecord,
+        parentKey: string,
+        effectivePIIConfig: Record<string, unknown>,
+        context: RecordProcessorContext,
+    ): Promise<string | null> {
+        if (context.Signal?.aborted) {
+            this.sanitizeFailedChild(child);
+            return `${SCRUB_PII_STAGE} stopped: ${reasonOf(context.Signal)}`;
+        }
+        const budget = this.startBudget(context.Signal);
+        try {
+            const stageCtx = this.buildContext(scrubStage, context, parentKey, budget.Signal, effectivePIIConfig);
+            await scrubStage.ScrubDiscoveredMetadataChild(child, stageCtx);
+            if (budget.Expired) {
+                this.sanitizeFailedChild(child);
+                return `${SCRUB_PII_STAGE} ran out of its ${this.config.StageBudgetMs}ms budget while scrubbing metadata child '${child.Identity.Key}'`;
+            }
+            return null;
+        } catch (error) {
+            this.sanitizeFailedChild(child);
+            return messageOf(error);
+        } finally {
+            budget.Dispose();
+        }
+    }
+
+    /** Clears unscrubbed text fields and extensions from a child that failed PII scrubbing so raw PII cannot leak. */
+    private sanitizeFailedChild(child: WorkingRecord): void {
+        ScrubPIIStage.ClearUnsafeChangedFields(child);
+        ScrubPIIStage.StripUnscrubbedTextExtensions(child);
+        ScrubPIIStage.ClearPrepared(child);
     }
 
     /** True when a metadata-only discovered `Content Item` child proposes any text metadata column (`Title`, `Decorator`, `Description`, or string `customColumns`). */
