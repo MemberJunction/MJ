@@ -113,7 +113,7 @@ const DOMAIN_REFUSAL_RESULT_CODES: ReadonlySet<string> = new Set([
  * so ordinary runtime/DB errors never masquerade as policy refusals.
  */
 const QUERY_POLICY_REFUSAL_MESSAGE_RE =
-    /^The view query failed\. Details are in the server log\.$|No read-only data source available for ad-hoc query execution|Read-only data source is not available\. TestQuerySQL requires a read-only connection for security\.|contains one (?:or )?more (?:for )?forbidden keywords|is not registered on entity|multiple statements are not permitted in client-supplied filters|a backslash inside a quoted string or identifier is not permitted in client-supplied filters|Invalid ExtraFilter:[^\n]*it ends inside an unterminated string literal, quoted identifier or comment|Invalid OrderBy:[^\n]*subquery must use an entity base view, not|write\/DDL nested in a subquery is not permitted|not a safe read-only statement — refusing under uncertainty|only a single read query may be run here, and this SQL is not one:|a query may not call .+These functions run SQL|caller SQL may not reference .+Unfiltered RLS wrapper views|entity metadata is required to allow-list caller SQL relations|Ad-hoc SQL execution is not permitted for scope-limited sessions|Ad-hoc SQL execution is not permitted during user impersonation sessions|reading '[^']+' is prohibited during user impersonation sessions|subquery rejected under user impersonation|no acting user resolved for ad-hoc SQL|not permitted when field-level masking is active|AlternateBaseView '[^']+' on entity '[^']+' (?:is disabled and cannot be used|is deprecated and cannot be used|has an invalid SQL)/i;
+    /contains one (?:or )?more (?:for )?forbidden keywords|is not registered on entity|multiple statements are not permitted in client-supplied filters|a backslash inside a quoted string or identifier is not permitted in client-supplied filters|Invalid ExtraFilter:[^\n]*it ends inside an unterminated string literal, quoted identifier or comment|Invalid OrderBy:[^\n]*subquery must use an entity base view, not|write\/DDL nested in a subquery is not permitted|not a safe read-only statement — refusing under uncertainty|only a single read query may be run here, and this SQL is not one:|a query may not call .+These functions run SQL|caller SQL may not reference .+Unfiltered RLS wrapper views|entity metadata is required to allow-list caller SQL relations|Ad-hoc SQL execution is not permitted for scope-limited sessions|Ad-hoc SQL execution is not permitted during user impersonation sessions|reading '[^']+' is prohibited during user impersonation sessions|subquery rejected under user impersonation|no acting user resolved for ad-hoc SQL|not permitted when field-level masking is active|AlternateBaseView '[^']+' on entity '[^']+' (?:is disabled and cannot be used|is deprecated and cannot be used|has an invalid SQL)/i;
 
 export interface GraphQLWireEndpoint {
     Url: string;
@@ -442,6 +442,37 @@ export function IsQueryPolicyRefusal(
         return msg.length > 0 && (AUTH_REFUSAL_MESSAGE_RE.test(msg) || QUERY_POLICY_REFUSAL_MESSAGE_RE.test(msg));
     }
     return false;
+}
+
+/** The message MJServer returns to a client for a failed view query; the reason goes to its log only. */
+const VIEW_QUERY_FAILED_MESSAGE = 'The view query failed. Details are in the server log.';
+
+/** What the server answers for caller-written SQL when it has no read-only database connection. */
+const ADHOC_SQL_UNAVAILABLE_RE = /^(?:No read-only data source available|Read-only data source is not available)/i;
+
+/** The `ErrorMessage` of a plain HTTP 200 `{ Success: false }` payload, or undefined for any other response. */
+function failedPayloadMessage(response: GraphQLWireResponse, operationField: string): string | undefined {
+    if (response.Status !== HTTP_OK || response.Errors.length > 0) {
+        return undefined;
+    }
+    const payload = response.Data?.[operationField];
+    return isRecord(payload) && payload.Success === false && typeof payload.ErrorMessage === 'string'
+        ? payload.ErrorMessage
+        : undefined;
+}
+
+/**
+ * True when a view query failed and the server withheld the reason. This is NOT proof of a policy
+ * refusal: a query that reached the database and failed there gives the same answer. Accept it only
+ * for a payload whose refusal is proved another way.
+ */
+export function IsMaskedViewFailure(response: GraphQLWireResponse, operationField: string): boolean {
+    return failedPayloadMessage(response, operationField) === VIEW_QUERY_FAILED_MESSAGE;
+}
+
+/** True when the server ran no caller-written SQL because it has no read-only database connection. */
+export function IsAdhocSqlUnavailable(response: GraphQLWireResponse, operationField: string): boolean {
+    return ADHOC_SQL_UNAVAILABLE_RE.test(failedPayloadMessage(response, operationField) ?? '');
 }
 
 /**

@@ -443,7 +443,7 @@ describe('migrated bundles (coverage-loss guard)', () => {
         ['harbor-substrate-driver', HarborSubstrateDriverChecks, 6], // HSD1-HSD6 HarborTaskDriver strictly over SubstrateSandboxProvider, fail-closed isolation invariants, separate clean verifier sandbox, zero local fallback, secret stripping, guaranteed Finalize cleanup, and actor-collision rejection (IT249)
         ['graphql-resolver-pen-it', GraphQLResolverPenItChecks, 4], // GR1-GR4 GraphQL Resolver Auth & IDOR Matrix (IT-MJ-0351)
         ['graphql-wire-auth-ws-pen-it', GraphQLWireAuthWsPenItChecks, 4], // WA1-WA4 Live-Wire HTTP/WS JWT & Subscription Isolation Pen-IT (IT-MJ-0352)
-        ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 4], // FS1-FS4 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
+        ['graphql-fls-sqli-xss-pen-it', GraphQLFlsSqliXssPenItChecks, 5], // FS1-FS5 FLS Exfiltration, SQLi Escape & Stored-XSS Pen-IT (IT-MJ-0353)
     ];
 
     for (const [prefix, checks, expectedCount] of bundles) {
@@ -631,7 +631,7 @@ describe('ALL-bundle coverage-loss guard (auto-derived from the registry)', () =
         'fp-live-jobtitle': 1,
         'gemini-decisions': 9,
         'graph-runtime': 9,
-        'graphql-fls-sqli-xss-pen-it': 4,
+        'graphql-fls-sqli-xss-pen-it': 5,
         'graphql-resolver-pen-it': 4,
         'graphql-wire-auth-ws-pen-it': 4,
         'guided-tours': 6,

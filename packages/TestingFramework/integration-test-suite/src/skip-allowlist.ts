@@ -34,6 +34,11 @@ import { IntegrationCheckRegistry, type AllowedSkip } from '@memberjunction/test
 
 export const SKIP_ALLOWLIST: readonly AllowedSkip[] = [
     {
+        CheckId: 'graphql-fls-sqli-xss-pen-it.FS5',
+        Gate: 'credentials',
+        Reason: 'Needs a read-only database login: the MJAPI read-only connection (DB_READ_ONLY_USERNAME / DB_READ_ONLY_PASSWORD) is not configured on the deterministic lane.'
+    },
+    {
         CheckId: 'runquery-rendering-client.RRC3',
         Gate: 'credentials',
         Reason: 'Needs a read-only database login: the MJAPI read-only connection (DB_READ_ONLY_USERNAME / DB_READ_ONLY_PASSWORD) is not configured on the deterministic lane.'
