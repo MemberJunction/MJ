@@ -3089,7 +3089,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
               ConnectedAccountsJSON: '[]',
             },
           };
-          if (deferFirstListChannels && !includeInactive) {
+          if (deferFirstListChannels) {
             deferFirstListChannels = false;
             return new Promise<RemoteOpResult<unknown>>((resolve) => {
               releaseListChannels = resolve;
@@ -3251,9 +3251,11 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
 
     const adapter = new InboxRemoteDataAdapter(provider);
 
-    // 1. Adapter LoadWorkspaceData preserves server-supplied provenance AND resolves friendly individual source badge!
+    // 1. Adapter LoadWorkspaceData includes hidden (IsActive=false) accounts so users can toggle them in Accounts & Plugins,
+    //    AND resolves friendly individual source badge!
     const wsData = await adapter.LoadWorkspaceData();
-    expect(wsData.Accounts).toHaveLength(0);
+    expect(wsData.Accounts).toHaveLength(1);
+    expect(wsData.Accounts[0]!.IsActive).toBe(false);
     expect(wsData.Threads).toHaveLength(1);
     expect(wsData.Threads[0]!.ChannelTypeID).toBe(chLocalId);
     expect(wsData.Threads[0]!.ChannelDisplayName).toBe('Email');

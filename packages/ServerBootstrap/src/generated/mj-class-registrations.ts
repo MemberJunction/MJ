@@ -2424,7 +2424,7 @@ import {
     SweepCanonContradictionsAction,
 } from '@memberjunction/actions-content-autotag';
 
-// @memberjunction/inbox-server (45 classes)
+// @memberjunction/inbox-server (49 classes)
 import {
     AttachInboxMessageToRecordAction,
     BizAppsActivitySink,
@@ -2439,9 +2439,11 @@ import {
     InboxCancelUndoOutboxServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDraftReplyServerOperation,
+    InboxGenerateDraftReplyServerOperation,
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetEffectiveGovernancePolicyServerOperation,
     InboxGetThreadServerOperation,
+    InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
@@ -2459,6 +2461,8 @@ import {
     InboxSetStarredServerOperation,
     InboxSubmitLinkFeedbackServerOperation,
     InboxSyncAccountServerOperation,
+    InboxTriageThreadServerOperation,
+    InboxUpdateAccountSyncPolicyServerOperation,
     InboxUpdateDraftServerOperation,
     LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
@@ -4494,9 +4498,11 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxCancelUndoOutboxServerOperation,
     InboxDiscardDraftServerOperation,
     InboxDraftReplyServerOperation,
+    InboxGenerateDraftReplyServerOperation,
     InboxGetAgentSlotContributionsServerOperation,
     InboxGetEffectiveGovernancePolicyServerOperation,
     InboxGetThreadServerOperation,
+    InboxListAccountFoldersServerOperation,
     InboxListChannelsServerOperation,
     InboxListRulesServerOperation,
     InboxListSnapshotsForRecordServerOperation,
@@ -4514,6 +4520,8 @@ const CLASS_REGISTRATIONS_9: any[] = [
     InboxSetStarredServerOperation,
     InboxSubmitLinkFeedbackServerOperation,
     InboxSyncAccountServerOperation,
+    InboxTriageThreadServerOperation,
+    InboxUpdateAccountSyncPolicyServerOperation,
     InboxUpdateDraftServerOperation,
     LocalJsonMultiSourceInboxProvider,
     MJCollaborationInboxProvider,
@@ -4628,7 +4636,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1988;
+export const CLASS_REGISTRATIONS_COUNT = 1992;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

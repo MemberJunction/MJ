@@ -1,5 +1,6 @@
 import {
   BaseEntity,
+  BaseRemotableOperation,
   CompositeKey,
   RunView,
   type EntityFieldInfo,
@@ -58,6 +59,8 @@ import {
 } from '@memberjunction/record-preview-core';
 import {
   CreateFailClosedGovernancePolicy,
+  type InboxAccountFolderModel,
+  type InboxAccountFoldersResult,
   type InboxAccountHealth,
   type InboxAccountModel,
   type InboxAttachSubmission,
@@ -101,7 +104,10 @@ import {
   type InboxThreadActionKind,
   type InboxThreadModel,
   type InboxThreadStatus,
+  type InboxTriageThreadResult,
   type InboxUISlotName,
+  type InboxUpdateAccountSyncPolicyRequest,
+  type InboxUpdateAccountSyncPolicyResult,
   type InboxViewKey,
   type InboxWorkspaceData,
 } from '@memberjunction/inbox-core';
@@ -157,10 +163,11 @@ export type InboxAccountRow = Omit<
     | 'HealthStatus'
     | 'LastSyncedAt'
     | 'IsActive'
+    | 'SyncPolicyJSON'
     | 'ChannelType'
   >,
-  'LastSyncedAt'
-> & { LastSyncedAt?: WireDate };
+  'LastSyncedAt' | 'SyncPolicyJSON'
+> & { LastSyncedAt?: WireDate; SyncPolicyJSON?: string | null };
 
 /** JSON-serialized shape of `MJ: Inbox Threads` returned by `Inbox.ListThreads` / `Inbox.GetThread`. */
 export type InboxThreadRow = Omit<
@@ -178,15 +185,21 @@ export type InboxThreadRow = Omit<
     | 'SnoozedUntil'
     | 'IsExternalAudience'
     | 'PromotionState'
+    | 'TriagePriority'
+    | 'TriageSummary'
+    | 'TriageCategory'
     | 'Status'
     | '__mj_UpdatedAt'
   >,
-  'LastMessageAt' | 'SnoozedUntil' | '__mj_UpdatedAt'
+  'LastMessageAt' | 'SnoozedUntil' | '__mj_UpdatedAt' | 'TriagePriority' | 'TriageSummary' | 'TriageCategory'
 > & {
   ProviderThreadID?: string | null;
   LastMessageAt?: WireDate;
   SnoozedUntil?: WireDate;
   __mj_UpdatedAt?: WireDate;
+  TriagePriority?: 'Urgent' | 'High' | 'Normal' | 'Low' | null;
+  TriageSummary?: string | null;
+  TriageCategory?: string | null;
 };
 
 /** Server-computed summary entry returned in `InboxListThreadsOutput.ThreadSummariesJSON`. */
@@ -799,6 +812,40 @@ function buildRowKeyString(
   return parts.join('||');
 }
 
+/** Lightweight client proxy for `Inbox.ListAccountFolders` server operation. */
+class InboxListAccountFoldersClientOperation extends BaseRemotableOperation<
+  { AccountID: string },
+  { Success: boolean; FoldersJSON: string; IncludedFoldersJSON: string; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.ListAccountFolders';
+}
+
+/** Lightweight client proxy for `Inbox.UpdateAccountSyncPolicy` server operation. */
+class InboxUpdateAccountSyncPolicyClientOperation extends BaseRemotableOperation<
+  { AccountID: string; IncludedFolders?: string[]; IsActive?: boolean; ResetCursor?: boolean },
+  { Success: boolean; AccountID: string; IsActive?: boolean; IncludedFoldersJSON?: string; ErrorMessage?: string }
+> {
+  public readonly OperationKey = 'Inbox.UpdateAccountSyncPolicy';
+}
+
+/** Lightweight client proxy for `Inbox.TriageThread` server operation. */
+class InboxTriageThreadClientOperation extends BaseRemotableOperation<
+  { ThreadID: string },
+  {
+    Success: boolean;
+    ThreadID: string;
+    Priority?: 'Urgent' | 'High' | 'Normal' | 'Low' | null;
+    CategoryID?: string | null;
+    CategoryName?: string | null;
+    Summary?: string | null;
+    NeedsReply?: boolean;
+    SuggestedTagsJSON?: string;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.TriageThread';
+}
+
 /**
  * Typed client adapter routing all Unified Inbox v3 operations through `IMetadataProvider` (RO-3).
  * Never touches global `Metadata.Provider` or Angular Router.
@@ -829,7 +876,7 @@ export class InboxRemoteDataAdapter {
       userPolicyID,
       promptOptions,
     ] = await Promise.all([
-      new InboxListChannelsOperation().Execute({ IncludeInactive: false }, { provider: this.provider }),
+      new InboxListChannelsOperation().Execute({ IncludeInactive: true }, { provider: this.provider }),
       new InboxListThreadsOperation().Execute(listInput, { provider: this.provider }),
       new InboxListRulesOperation().Execute({ IncludeInactive: true }, { provider: this.provider }),
       new InboxGetEffectiveGovernancePolicyOperation().Execute({}, { provider: this.provider }),
@@ -855,7 +902,9 @@ export class InboxRemoteDataAdapter {
     }
 
     const rawChannelTypes = safeParseArray<InboxChannelTypeRow>(channelsRes.Output.ChannelTypesJSON);
-    const channelTypes = rawChannelTypes.map((row) => this.mapChannelType(row));
+    const channelTypes = rawChannelTypes
+      .map((row) => this.mapChannelType(row))
+      .filter((ch) => ch.IsActive);
     const channelById = new UUIDMap<InboxChannelTypeModel>();
     for (const ch of channelTypes) {
       channelById.Set(ch.ID, ch);
@@ -1073,6 +1122,79 @@ export class InboxRemoteDataAdapter {
       { provider: this.provider },
     );
     return Boolean(res.Success && res.Output?.Success);
+  }
+
+  /** List selectable mail folders for an account via `Inbox.ListAccountFolders`. */
+  public async ListAccountFolders(accountID: string): Promise<InboxAccountFoldersResult> {
+    const res = await new InboxListAccountFoldersClientOperation().Execute(
+      { AccountID: accountID },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        Folders: [],
+        IncludedFolders: ['Inbox'],
+        ErrorMessage: res.ErrorMessage ?? 'Failed to list account folders.',
+      };
+    }
+    return {
+      Success: Boolean(res.Output.Success),
+      Folders: safeParseArray<InboxAccountFolderModel>(res.Output.FoldersJSON),
+      IncludedFolders: safeParseArray<string>(res.Output.IncludedFoldersJSON),
+      ErrorMessage: res.Output.ErrorMessage ?? null,
+    };
+  }
+
+  /** Persist per-account folder selection and/or active visibility via `Inbox.UpdateAccountSyncPolicy`. */
+  public async UpdateAccountSyncPolicy(
+    request: InboxUpdateAccountSyncPolicyRequest,
+  ): Promise<InboxUpdateAccountSyncPolicyResult> {
+    const res = await new InboxUpdateAccountSyncPolicyClientOperation().Execute(request, {
+      provider: this.provider,
+    });
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        AccountID: request.AccountID,
+        ErrorMessage: res.ErrorMessage ?? 'Failed to update account settings.',
+      };
+    }
+    return {
+      Success: Boolean(res.Output.Success),
+      AccountID: res.Output.AccountID || request.AccountID,
+      IsActive: res.Output.IsActive,
+      IncludedFolders: res.Output.IncludedFoldersJSON
+        ? safeParseArray<string>(res.Output.IncludedFoldersJSON)
+        : undefined,
+      ErrorMessage: res.Output.ErrorMessage ?? null,
+    };
+  }
+
+  /** Run user-initiated 1-click AI Triage on a single thread via `Inbox.TriageThread`. */
+  public async TriageThread(threadID: string): Promise<InboxTriageThreadResult> {
+    const res = await new InboxTriageThreadClientOperation().Execute(
+      { ThreadID: threadID },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        ThreadID: threadID,
+        ErrorMessage: res.ErrorMessage ?? 'Failed to run AI triage.',
+      };
+    }
+    return {
+      Success: Boolean(res.Output.Success),
+      ThreadID: res.Output.ThreadID || threadID,
+      Priority: res.Output.Priority ?? null,
+      CategoryID: res.Output.CategoryID ?? null,
+      CategoryName: res.Output.CategoryName ?? null,
+      Summary: res.Output.Summary ?? null,
+      NeedsReply: res.Output.NeedsReply,
+      SuggestedTags: safeParseArray<string>(res.Output.SuggestedTagsJSON),
+      ErrorMessage: res.Output.ErrorMessage ?? null,
+    };
   }
 
   /** Execute server-side search via `Inbox.Search` using real `ThreadSummariesJSON` sender data. */
@@ -2134,6 +2256,9 @@ export class InboxRemoteDataAdapter {
       IsStarred: rawThread ? Boolean(rawThread.IsStarred) : thread.IsStarred,
       NeedsReply: rawThread ? Boolean(rawThread.NeedsReply) : thread.NeedsReply,
       IsExternalAudience: rawThread ? Boolean(rawThread.IsExternalAudience) : thread.IsExternalAudience,
+      TriagePriority: rawThread?.TriagePriority ?? thread.TriagePriority ?? null,
+      TriageCategoryName: rawThread?.TriageCategory ?? thread.TriageCategoryName ?? null,
+      TriageSummary: rawThread?.TriageSummary ?? thread.TriageSummary ?? null,
       PromotionState: rawThread?.PromotionState ?? thread.PromotionState,
       MessageCount: rawThread?.MessageCount ?? (messages.length || thread.MessageCount),
       SenderName: derived.SenderName,
@@ -2520,11 +2645,26 @@ export class InboxRemoteDataAdapter {
     channelById: UUIDMap<InboxChannelTypeModel>,
   ): InboxAccountModel {
     const ch = channelById.Get(row.ChannelTypeID);
+    const driverClass = ch?.DriverClass ?? 'Unknown';
+    const policy = safeParseRecord<{ includedFolders?: unknown; IncludedFolders?: unknown }>(
+      row.SyncPolicyJSON,
+      {},
+    );
+    const rawFolders = Array.isArray(policy.includedFolders)
+      ? policy.includedFolders
+      : Array.isArray(policy.IncludedFolders)
+        ? policy.IncludedFolders
+        : null;
+    const includedFolders = rawFolders
+      ? rawFolders.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+      : driverClass === 'OutlookGraph'
+        ? ['Inbox']
+        : undefined;
     return {
       ID: row.ID,
       ChannelTypeID: row.ChannelTypeID,
       ChannelTypeName: ch?.Name ?? row.ChannelType ?? 'Channel',
-      DriverClass: ch?.DriverClass ?? 'Unknown',
+      DriverClass: driverClass,
       Category: ch?.Category ?? 'Custom',
       DisplayLabel: row.DisplayLabel || 'Connected Account',
       AddressOrHandle: row.AddressOrHandle ?? '',
@@ -2532,6 +2672,7 @@ export class InboxRemoteDataAdapter {
       HealthStatus: MapAccountHealth(row.HealthStatus),
       LastSyncedAt: toIsoString(row.LastSyncedAt) || null,
       IsActive: Boolean(row.IsActive),
+      ...(includedFolders && includedFolders.length > 0 ? { IncludedFolders: includedFolders } : {}),
     };
   }
 
@@ -2595,6 +2736,9 @@ export class InboxRemoteDataAdapter {
       SnoozedUntil: toIsoString(row.SnoozedUntil) || null,
       AudienceHash: null,
       Tags: summary?.Tags ? [...summary.Tags] : [],
+      TriagePriority: row.TriagePriority ?? null,
+      TriageCategoryName: row.TriageCategory ?? null,
+      TriageSummary: row.TriageSummary ?? null,
       PromotionState: row.PromotionState ?? 'None',
       EntityLinks: [],
       Messages: [],

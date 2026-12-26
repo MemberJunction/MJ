@@ -303,19 +303,29 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     });
     ctrl.Mount(host);
 
-    // Dual-body message renders ONLY entity-linked plain text by default (0 iframes until toggled)
-    expect(host.querySelector('iframe')).toBeNull();
-    expect(host.querySelector('.mj-inbox-msg-body')).not.toBeNull();
+    // Dual-body message renders sanitized Rich HTML by default when BodyHTML is present, with Plain Text toggle
+    const initialIframe = host.querySelector('iframe');
+    expect(initialIframe?.getAttribute('sandbox')).toBe('allow-popups allow-popups-to-escape-sandbox');
+    expect(host.querySelector('.mj-inbox-msg-body')).toBeNull();
     const htmlToggle = host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-1"]')!;
     expect(htmlToggle).not.toBeNull();
-    expect(htmlToggle.textContent).toBe('View HTML');
+    expect(htmlToggle.textContent).toBe('Plain Text');
 
-    // Retracted link MUST NOT appear in strip or body
+    // Retracted link MUST NOT appear in strip
     expect(host.querySelector('[data-testid="inbox-entity-pill-link-retracted"]')).toBeNull();
+
+    // Toggling to Plain Text shows entity-linked plain text and removes iframe
+    htmlToggle.click();
+    expect(host.querySelector('iframe')).toBeNull();
+    expect(host.querySelector('.mj-inbox-msg-body')).not.toBeNull();
+    expect(
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-1"]')!.textContent,
+    ).toBe('Rich HTML');
+
+    // Retracted & empty MatchedText links MUST NOT render inline buttons in body (F-8)
     expect(host.querySelector('[data-testid="inbox-inline-link-link-retracted"]')).toBeNull();
-    // Empty MatchedText link MUST NOT render an empty inline button in body (F-8)
     expect(host.querySelector('[data-testid="inbox-inline-link-link-empty-match"]')).toBeNull();
-    // Valid anchored link renders inline button with real text
+    // Valid anchored link renders inline button with real text and opens universal record preview
     const inlineLink = host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!;
     expect(inlineLink.textContent).toBe('Elena Vance');
     inlineLink.click();
@@ -329,15 +339,11 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     popover.querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!.click();
     expect(openRecordSpy).toHaveBeenCalledTimes(1);
 
-    // Toggling to HTML renders ONLY the sandboxed iframe and removes the plain-text body
+    // Toggling back restores Rich HTML iframe and removes plain-text body
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-1"]')!.click();
     const iframe = host.querySelector('iframe');
     expect(iframe?.getAttribute('sandbox')).toBe('allow-popups allow-popups-to-escape-sandbox');
     expect(host.querySelector('.mj-inbox-msg-body')).toBeNull();
-    // Toggling back restores plain text and removes iframe
-    host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-1"]')!.click();
-    expect(host.querySelector('iframe')).toBeNull();
-    expect(host.querySelector('.mj-inbox-msg-body')).not.toBeNull();
 
     // HydrationError renders alert + Retry button (F-15)
     ctrl.Update({
@@ -1175,7 +1181,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       );
       const draftBtnReturned = host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-draft-btn"]')!;
       expect(draftBtnReturned.disabled).toBe(false);
-      expect(draftBtnReturned.textContent).toBe('Draft Reply');
+      expect(draftBtnReturned.textContent).toBe('Draft with AI');
 
       // Case B: No thread selected (null) when AI draft returns -> never spreads null draft
       draftBtnReturned.click();
@@ -2681,26 +2687,30 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(headerProvenance.textContent).not.toContain('LocalJsonMultiSource');
       expect(headerProvenance.textContent).not.toContain('Local Multi-Source Fixture');
 
-      // F-2: dual-body card shows ONLY plain text by default (never duplicated with iframe)
-      const dualCard = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-dual"]')!;
-      expect(dualCard.querySelectorAll('.mj-inbox-msg-body')).toHaveLength(1);
-      expect(dualCard.querySelectorAll('iframe')).toHaveLength(0);
-      const toggleBtn = dualCard.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-dual"]')!;
-      expect(toggleBtn).not.toBeNull();
-      expect(toggleBtn.textContent).toBe('View HTML');
+      // Earlier messages auto-collapse in multi-message threads -> expand dual & html-only cards to inspect bodies
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-collapsed-msg-dual"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-collapsed-msg-html-only"]')!.click();
 
-      // Toggling shows ONLY the sandboxed iframe with a usable height >= 240px and no plain-text duplicate
-      toggleBtn.click();
-      const dualCardHtml = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-dual"]')!;
-      expect(dualCardHtml.querySelectorAll('.mj-inbox-msg-body')).toHaveLength(0);
-      const htmlFrames = dualCardHtml.querySelectorAll('iframe');
+      // F-2: dual-body card renders ONLY Rich HTML iframe by default (never duplicated with plain text)
+      const dualCard = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-dual"]')!;
+      expect(dualCard.querySelectorAll('.mj-inbox-msg-body')).toHaveLength(0);
+      const htmlFrames = dualCard.querySelectorAll('iframe');
       expect(htmlFrames).toHaveLength(1);
       expect(htmlFrames[0]!.getAttribute('sandbox')).toBe('allow-popups allow-popups-to-escape-sandbox');
-      expect(Number.parseInt(htmlFrames[0]!.style.height, 10)).toBeGreaterThanOrEqual(240);
+      expect(Number.parseInt(htmlFrames[0]!.style.height, 10)).toBeGreaterThanOrEqual(220);
+      const toggleBtn = dualCard.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-dual"]')!;
+      expect(toggleBtn).not.toBeNull();
+      expect(toggleBtn.textContent).toBe('Plain Text');
+
+      // Toggling shows ONLY plain text with no iframe duplicate and flips button to "Rich HTML"
+      toggleBtn.click();
+      const dualCardPlain = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-dual"]')!;
+      expect(dualCardPlain.querySelectorAll('.mj-inbox-msg-body')).toHaveLength(1);
+      expect(dualCardPlain.querySelectorAll('iframe')).toHaveLength(0);
       expect(
-        dualCardHtml.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-dual"]')!
+        dualCardPlain.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-dual"]')!
           .textContent,
-      ).toBe('View Plain Text');
+      ).toBe('Rich HTML');
 
       // HTML-only message renders ONLY the sandboxed iframe with NO toggle button
       const htmlOnlyCard = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-html-only"]')!;
@@ -5206,6 +5216,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     }
   });
 
+
   it('Universal Record Preview (Opus F-1, F-5, F-7, F-10, F-12): Confirm/Dismiss UI actions (success, cancel, failure), idempotent hover/focus/click, OpenInNewTab modifiers, mismatched payload exit, and fail-closed default resolver', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -5592,6 +5603,120 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       ctrl.Destroy();
       host.remove();
       vi.useRealTimers();
+    }
+  });
+
+  it('Dogfood 6-fix suite: splitters + collapse emit OnLayoutChange, Active/Hidden hides account threads, Folders picker saves Outlook folders, and 1-click AI Triage renders collapsible triage strip', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    data.Accounts.push({
+      ID: 'acct-demo-hidden',
+      ChannelTypeID: 'ch-outlook',
+      ChannelTypeName: 'OutlookGraph',
+      DriverClass: 'OutlookGraph',
+      Category: 'FirstParty',
+      DisplayLabel: 'Demo Hidden Account',
+      AddressOrHandle: 'demo@morecheese.org',
+      AccountScope: 'Personal',
+      HealthStatus: 'Healthy',
+      IsActive: true,
+      IncludedFolders: ['Inbox'],
+    });
+    data.Threads.push({
+      ...data.Threads[0]!,
+      ID: 'thr-demo-1',
+      AccountID: 'acct-demo-hidden',
+      Subject: 'Demo Cheese Thread',
+      IsRead: false,
+    });
+
+    const layoutSpy = vi.fn();
+    const listFoldersSpy = vi.fn(async () => ({
+      Success: true,
+      Folders: [
+        { ID: 'f-inbox', Name: 'Inbox', DisplayName: 'Inbox', UnreadCount: 3, IsSystemFolder: true },
+        { ID: 'f-archive', Name: 'Archive', DisplayName: 'Archive', MessageCount: 40, IsSystemFolder: true },
+      ],
+      IncludedFolders: ['Inbox'],
+    }));
+    const updatePolicySpy = vi.fn(async (req: { AccountID: string; IncludedFolders?: string[]; IsActive?: boolean }) => ({
+      Success: true,
+      AccountID: req.AccountID,
+      IsActive: req.IsActive,
+      IncludedFolders: req.IncludedFolders,
+    }));
+    const triageSpy = vi.fn(async (threadID: string) => ({
+      Success: true,
+      ThreadID: threadID,
+      Priority: 'High' as const,
+      CategoryName: 'Action Required',
+      Summary: 'Customer requested follow-up on renewal invoice.',
+      NeedsReply: true,
+      SuggestedTags: ['renewal'],
+    }));
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      LayoutPrefs: { NavWidth: 260, ListWidth: 360, NavCollapsed: false, ListCollapsed: false },
+      Callbacks: {
+        OnLayoutChange: layoutSpy,
+        OnListAccountFolders: listFoldersSpy,
+        OnUpdateAccountSyncPolicy: updatePolicySpy,
+        OnTriageThread: triageSpy,
+      },
+    });
+    ctrl.Mount(host);
+
+    try {
+      // 1. Splitters & collapsible panes emit OnLayoutChange
+      expect(host.querySelector('[data-testid="inbox-splitter-nav"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="inbox-splitter-list"]')).not.toBeNull();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-collapse-nav-btn"]')!.click();
+      expect(host.querySelector('[data-testid="inbox-nav-collapsed-strip"]')).not.toBeNull();
+      expect(layoutSpy).toHaveBeenLastCalledWith(expect.objectContaining({ NavCollapsed: true }));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-expand-nav-btn"]')!.click();
+      expect(layoutSpy).toHaveBeenLastCalledWith(expect.objectContaining({ NavCollapsed: false }));
+
+      // Double-click splitter resets width to default 248px
+      host.querySelector<HTMLElement>('[data-testid="inbox-splitter-nav"]')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      expect(layoutSpy).toHaveBeenLastCalledWith(expect.objectContaining({ NavWidth: 248 }));
+
+      // 2. Active/Hidden toggle in Accounts & Plugins filters out hidden account threads immediately
+      expect(host.querySelector('[data-testid="inbox-thread-row-thr-demo-1"]')).not.toBeNull();
+      ctrl.OpenChannelRegistry();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-toggle-acct-acct-demo-hidden"]')!.click();
+      await flushMicrotasks();
+      expect(updatePolicySpy).toHaveBeenCalledWith({ AccountID: 'acct-demo-hidden', IsActive: false });
+      expect(host.querySelector('[data-testid="inbox-thread-row-thr-demo-1"]')).toBeNull();
+
+      // 3. Outlook Folders picker loads folders and saves updated selection
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-folders-acct-acct-1"]')!.click();
+      await flushMicrotasks();
+      expect(listFoldersSpy).toHaveBeenCalledWith('acct-1');
+      const archiveCb = host.querySelector<HTMLInputElement>('[data-testid="inbox-folder-checkbox-acct-1-Archive"]')!;
+      archiveCb.checked = true;
+      archiveCb.dispatchEvent(new Event('change'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-save-folders-acct-1"]')!.click();
+      await flushMicrotasks();
+      expect(updatePolicySpy).toHaveBeenCalledWith(
+        expect.objectContaining({ AccountID: 'acct-1', IncludedFolders: ['Inbox', 'Archive'], ResetCursor: true }),
+      );
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-channels-done-btn"]')!.click();
+
+      // 4. 1-click AI Triage button renders collapsible AI triage strip (0px before clicked)
+      expect(host.querySelector('[data-testid="inbox-thread-triage-strip"]')).toBeNull();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-ai-triage"]')!.click();
+      await flushMicrotasks();
+      expect(triageSpy).toHaveBeenCalledWith('thread-1');
+      const triageStrip = host.querySelector('[data-testid="inbox-thread-triage-strip"]')!;
+      expect(triageStrip).not.toBeNull();
+      expect(triageStrip.textContent).toContain('High');
+      expect(triageStrip.textContent).toContain('Action Required');
+      expect(triageStrip.textContent).toContain('Customer requested follow-up');
+    } finally {
+      ctrl.Destroy();
+      host.remove();
     }
   });
 });

@@ -85,6 +85,92 @@ export interface InboxAccountModel {
   HealthStatus: InboxAccountHealth;
   LastSyncedAt?: string | null;
   IsActive: boolean;
+  /** Configured mail folders included in sync (e.g. `['Inbox']` for Outlook Graph). */
+  IncludedFolders?: string[];
+}
+
+/** Selectable mail folder returned by `Inbox.ListAccountFolders`. */
+export interface InboxAccountFolderModel {
+  ID: string;
+  Name: string;
+  DisplayName: string;
+  UnreadCount?: number;
+  MessageCount?: number;
+  IsSystemFolder?: boolean;
+  SystemFolderType?: string;
+}
+
+/** Result returned by host `OnListAccountFolders` callback (`Inbox.ListAccountFolders`). */
+export interface InboxAccountFoldersResult {
+  Success: boolean;
+  Folders: InboxAccountFolderModel[];
+  IncludedFolders: string[];
+  ErrorMessage?: string | null;
+}
+
+/** Request payload for `Inbox.UpdateAccountSyncPolicy`. */
+export interface InboxUpdateAccountSyncPolicyRequest {
+  AccountID: string;
+  IncludedFolders?: string[];
+  IsActive?: boolean;
+  ResetCursor?: boolean;
+}
+
+/** Result returned by host `OnUpdateAccountSyncPolicy` callback (`Inbox.UpdateAccountSyncPolicy`). */
+export interface InboxUpdateAccountSyncPolicyResult {
+  Success: boolean;
+  AccountID: string;
+  IsActive?: boolean;
+  IncludedFolders?: string[];
+  ErrorMessage?: string | null;
+}
+
+/** Result returned by host `OnTriageThread` callback (`Inbox.TriageThread`). */
+export interface InboxTriageThreadResult {
+  Success: boolean;
+  ThreadID: string;
+  Priority?: 'Urgent' | 'High' | 'Normal' | 'Low' | null;
+  CategoryID?: string | null;
+  CategoryName?: string | null;
+  Summary?: string | null;
+  NeedsReply?: boolean;
+  SuggestedTags?: string[];
+  ErrorMessage?: string | null;
+}
+
+/** Persisted multi-pane layout dimensions and collapse flags (stored via `UserInfoEngine`). */
+export interface InboxWorkspaceLayoutPrefs {
+  NavWidth: number;
+  ListWidth: number;
+  NavCollapsed: boolean;
+  ListCollapsed: boolean;
+}
+
+/** Default left navigation rail width in pixels. */
+export const DEFAULT_INBOX_NAV_WIDTH_PX = 248; // comfortable width for view labels, counts, and channel names
+/** Minimum resizable left navigation rail width in pixels. */
+export const MIN_INBOX_NAV_WIDTH_PX = 180; // prevents view titles and counts from colliding
+/** Maximum resizable left navigation rail width in pixels. */
+export const MAX_INBOX_NAV_WIDTH_PX = 380; // preserves adequate reading space on standard viewports
+/** Default middle thread list pane width in pixels. */
+export const DEFAULT_INBOX_LIST_WIDTH_PX = 344; // fits view header, sender, subject, and metadata chips cleanly
+/** Minimum resizable thread list pane width in pixels. */
+export const MIN_INBOX_LIST_WIDTH_PX = 260; // keeps stream controls and sender rows readable
+/** Maximum resizable thread list pane width in pixels. */
+export const MAX_INBOX_LIST_WIDTH_PX = 560; // leaves room for the reading pane on wide displays
+
+/** Create normalized default layout preferences with bounds clamping. */
+export function NormalizeInboxLayoutPrefs(
+  raw?: Partial<InboxWorkspaceLayoutPrefs> | null,
+): InboxWorkspaceLayoutPrefs {
+  const navRaw = typeof raw?.NavWidth === 'number' && Number.isFinite(raw.NavWidth) ? raw.NavWidth : DEFAULT_INBOX_NAV_WIDTH_PX;
+  const listRaw = typeof raw?.ListWidth === 'number' && Number.isFinite(raw.ListWidth) ? raw.ListWidth : DEFAULT_INBOX_LIST_WIDTH_PX;
+  return {
+    NavWidth: Math.round(Math.max(MIN_INBOX_NAV_WIDTH_PX, Math.min(MAX_INBOX_NAV_WIDTH_PX, navRaw))),
+    ListWidth: Math.round(Math.max(MIN_INBOX_LIST_WIDTH_PX, Math.min(MAX_INBOX_LIST_WIDTH_PX, listRaw))),
+    NavCollapsed: Boolean(raw?.NavCollapsed),
+    ListCollapsed: Boolean(raw?.ListCollapsed),
+  };
 }
 
 /** Message or thread participant. */
@@ -237,6 +323,9 @@ export interface InboxThreadModel {
   SnoozedUntil?: string | null;
   AudienceHash?: string | null;
   Tags: string[];
+  TriagePriority?: 'Urgent' | 'High' | 'Normal' | 'Low' | null;
+  TriageCategoryName?: string | null;
+  TriageSummary?: string | null;
   PromotionState?: 'None' | 'Private Link' | 'Shared Snapshot';
   EntityLinks: InboxEntityLinkModel[];
   Messages: InboxMessageModel[];

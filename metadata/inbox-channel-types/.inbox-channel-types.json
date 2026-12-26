@@ -36,13 +36,17 @@
     },
     "primaryKey": {
       "ID": "2DBE890C-D677-4B0A-932A-80651EA6A669"
+    },
+    "sync": {
+      "lastModified": "2026-12-26T18:39:19.416Z",
+      "checksum": "afebacba34f3b7259c1150cdd1e431ca837c19930ed27705381ff7d6632427c6"
     }
   },
   {
     "fields": {
       "Name": "TeamsDelegatedChat",
       "DisplayName": "Microsoft Teams Chat",
-      "Description": "First-party Microsoft Teams delegated chat channel ($0 interactive Graph API; never app-only export). Inactive until delegated Chat.ReadWrite adapter is configured.",
+      "Description": "First-party Microsoft Teams delegated chat channel ($0 interactive Graph API via /me/chats; never app-only export).",
       "DriverClass": "TeamsDelegatedChat",
       "Category": "First Party",
       "AuthMode": "OAuth Delegated",
@@ -72,7 +76,7 @@
       "BrandToken": "--mj-inbox-channel-teams",
       "DefaultRetentionDays": 90,
       "MaxCacheDays": 90,
-      "IsActive": false
+      "IsActive": true
     },
     "primaryKey": {
       "ID": "3719E1D3-EAC8-4D2A-8CB9-39402A31A119"
@@ -120,6 +124,10 @@
     },
     "primaryKey": {
       "ID": "93979ACB-FC63-4752-B0D1-AD6F7D168D34"
+    },
+    "sync": {
+      "lastModified": "2026-12-26T18:39:19.438Z",
+      "checksum": "df3b3b982c7fe967aad91c165551501b9fa68d900f8e5999cfa2b3adc813face"
     }
   },
   {

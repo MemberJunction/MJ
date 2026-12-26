@@ -115,39 +115,60 @@ export function ExtractInitials(name: string): string {
   return `${first}${last}`.toUpperCase();
 }
 
-const SAFE_CSS_COLOR_RE = /^[#a-zA-Z0-9(),.\s%-]+$/;
-const MIN_SANDBOX_FRAME_HEIGHT_PX = 240; // ensures short emails and signatures remain visible without inner clipping
-const MAX_SANDBOX_FRAME_HEIGHT_PX = 560; // bounds tall HTML newsletters while keeping reader scroll usable
-const SANDBOX_LINE_HEIGHT_PX = 22; // matches 13.5px * 1.55 line-height inside sandboxed email body
-const SANDBOX_FRAME_VERTICAL_PADDING_PX = 56; // accounts for body margins and paragraph spacing inside iframe
-const SANDBOX_CHARS_PER_LINE = 74; // approximate readable line width inside reader pane
+const MIN_SANDBOX_FRAME_HEIGHT_PX = 220; // ensures short emails and signatures remain visible without inner clipping
+const MAX_SANDBOX_FRAME_HEIGHT_PX = 1200; // generous ceiling for HTML newsletters & GitHub/Stripe cards while keeping page scroll usable
+const SANDBOX_LINE_HEIGHT_PX = 22; // matches 14px * 1.55 line-height inside sandboxed email body
+const SANDBOX_FRAME_VERTICAL_PADDING_PX = 64; // accounts for body margins and card padding inside iframe
+const SANDBOX_CHARS_PER_LINE = 78; // approximate readable line width inside reader pane
+const SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX = 140; // approximate vertical space contributed by embedded inline images
+const SANDBOX_TABLE_ROW_HEIGHT_PX = 28; // approximate vertical space per HTML email layout table row
 
 function estimateSandboxedHtmlHeightPx(rawHtml: string): number {
+  const imgCount = (rawHtml.match(/<\s*img\b/gi) ?? []).length;
+  const trCount = (rawHtml.match(/<\s*tr\b/gi) ?? []).length;
   const withBreaks = rawHtml
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
     .replace(/<\s*br\s*\/?>/gi, '\n')
-    .replace(/<\/\s*(p|div|li|tr|h[1-6]|blockquote)\s*>/gi, '\n\n')
+    .replace(/<\/\s*(p|div|li|tr|h[1-6]|blockquote|section|article|hr)\s*>/gi, '\n')
     .replace(/<[^>]+>/g, ' ');
   const lines = withBreaks.split(/\r?\n/);
   let visualLines = 0;
   for (const line of lines) {
     const trimmed = line.replace(/\s+/g, ' ').trim();
-    visualLines += trimmed.length === 0 ? 1 : Math.ceil(trimmed.length / SANDBOX_CHARS_PER_LINE);
+    if (trimmed.length > 0) {
+      visualLines += Math.ceil(trimmed.length / SANDBOX_CHARS_PER_LINE);
+    }
   }
-  const estimated = visualLines * SANDBOX_LINE_HEIGHT_PX + SANDBOX_FRAME_VERTICAL_PADDING_PX;
+  const textHeight = visualLines * SANDBOX_LINE_HEIGHT_PX;
+  const layoutHeight = Math.min(trCount, 24) * SANDBOX_TABLE_ROW_HEIGHT_PX + Math.min(imgCount, 4) * SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX;
+  const estimated = Math.max(textHeight, layoutHeight) + SANDBOX_FRAME_VERTICAL_PADDING_PX;
   return Math.max(MIN_SANDBOX_FRAME_HEIGHT_PX, Math.min(MAX_SANDBOX_FRAME_HEIGHT_PX, estimated));
 }
 
-function readSafeThemeCssVar(doc: Document, varName: string, fallback: string): string {
-  const win = doc.defaultView;
-  if (!win || typeof win.getComputedStyle !== 'function') {
-    return fallback;
-  }
-  const target = doc.querySelector<HTMLElement>('[data-testid="inbox-workspace-root"]') ?? doc.documentElement;
-  const raw = win.getComputedStyle(target).getPropertyValue(varName).trim();
-  if (raw && SAFE_CSS_COLOR_RE.test(raw)) {
-    return raw;
-  }
-  return fallback;
+/**
+ * Belt-and-suspenders HTML sanitizer applied before loading email HTML into a strict
+ * sandboxed iframe. Strips scripts, active embeds, inline event handlers, and `javascript:` URLs,
+ * and enforces `target="_blank" rel="noopener noreferrer"` on anchor tags.
+ */
+export function SanitizeEmailHtml(rawHtml: string): string {
+  let cleaned = rawHtml
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, '')
+    .replace(/<\s*(?:iframe|object|embed|applet|form|base)\b[^>]*>[\s\S]*?<\/\s*(?:iframe|object|embed|applet|form|base)\s*>/gi, '')
+    .replace(/<\s*(?:iframe|object|embed|applet|base)\b[^>]*\/?>/gi, '')
+    .replace(/<\s*meta\b[^>]*http-equiv\s*=\s*["']?refresh["']?[^>]*>/gi, '')
+    .replace(/\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/\b(href|src)\s*=\s*(["'])\s*(?:javascript|vbscript):[^"']*\2/gi, '$1=$2#$2');
+
+  // Ensure every anchor opens safely in a new tab with noopener noreferrer.
+  cleaned = cleaned.replace(/<a\b([^>]*)>/gi, (_match, attrs: string) => {
+    const withoutTargetRel = attrs
+      .replace(/\s+target\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/\s+rel\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '');
+    return `<a${withoutTargetRel} target="_blank" rel="noopener noreferrer">`;
+  });
+  return cleaned;
 }
 
 /** Build a strict sandboxed `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox">` for rich HTML email bodies. */
@@ -157,15 +178,131 @@ export function CreateSandboxedHtmlFrame(doc: Document, rawHtml: string, title: 
   frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.title = title;
-  frame.style.height = `${estimateSandboxedHtmlHeightPx(rawHtml)}px`;
-  const isDark = doc.documentElement.getAttribute('data-theme') === 'dark';
-  const textColor = readSafeThemeCssVar(doc, '--mj-inbox-text-primary', 'CanvasText');
-  const bgColor = readSafeThemeCssVar(doc, '--mj-inbox-bg-surface', 'transparent');
-  const linkColor = readSafeThemeCssVar(doc, '--mj-inbox-accent', 'LinkText');
-  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:;">`;
-  const colorSchemeMeta = `<meta name="color-scheme" content="${isDark ? 'dark' : 'light'}">`;
-  frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8">${colorSchemeMeta}${cspMeta}<style>body{margin:12px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:13.5px;line-height:1.55;color:${textColor};background:${bgColor};}a{color:${linkColor};}</style></head><body>${rawHtml}</body></html>`;
+  const sanitized = SanitizeEmailHtml(rawHtml);
+  frame.style.height = `${estimateSandboxedHtmlHeightPx(sanitized)}px`;
+  // Render HTML emails on a crisp, light reading surface (like Apple Mail / Superhuman) so
+  // real-world HTML emails (GitHub, Stripe, Outlook, newsletters) with hardcoded dark text
+  // stay high-contrast and legible in both light and dark workspace themes.
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">`;
+  const baseTag = `<base target="_blank">`;
+  const resetStyle = `<style>
+    html,body{margin:0;padding:0;background:#ffffff;color:#1e293b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
+    body{padding:16px 20px;overflow-wrap:anywhere;word-break:break-word;}
+    a{color:#2563eb;text-decoration:underline;text-underline-offset:2px;}
+    img{max-width:100%;height:auto;}
+    table{max-width:100%;border-collapse:collapse;}
+    pre,code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;}
+    blockquote{margin:10px 0;padding:4px 0 4px 12px;border-left:3px solid #cbd5e1;color:#475569;}
+    hr{border:none;border-top:1px solid #e2e8f0;margin:14px 0;}
+  </style>`;
+  frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="light">${baseTag}${cspMeta}${resetStyle}</head><body>${sanitized}</body></html>`;
   return frame;
+}
+
+/** Deterministic avatar tone bucket (0..5) derived from a sender name or address. */
+export function ResolveAvatarToneIndex(seed: string): number {
+  const normalized = seed.trim().toLowerCase();
+  if (!normalized) return 0;
+  let hash = 0;
+  for (let i = 0; i < normalized.length; i++) {
+    hash = (hash * 31 + normalized.charCodeAt(i)) | 0;
+  }
+  return Math.abs(hash) % 6;
+}
+
+/** Parsed segments of a plain-text message body separating main prose, email signature, and quoted reply history. */
+export interface ParsedPlainTextSegments {
+  MainBody: string;
+  Signature: string | null;
+  SignatureStartOffset: number;
+  QuotedText: string | null;
+}
+
+const QUOTE_HEADER_RE = /^(?:On\s+.+wrote:\s*|-{3,}\s*Original Message\s*-{3,}|_{5,}|From:\s+.+@.+)$/i;
+const SIGNATURE_LINE_RE = /^(?:--\s*$|Best(?: regards| wishes)?,|Kind regards,|Warm regards,|Regards,|Thanks(?: again)?,|Thank you,|Cheers,|Sincerely,|Amiti[ée]s,|Cordialement,|Warmly,|Respectfully,|All the best,)/i;
+const MAX_SIGNATURE_LINES = 6; // prevents misclassifying a long main paragraph as an email signature
+
+/**
+ * Split a plain-text email/chat body into primary prose, optional trailing email signature,
+ * and optional quoted reply history (`> ...`, `On ... wrote:`, `-----Original Message-----`),
+ * preserving exact character offsets for `MainBody` and `Signature` so inline entity anchors remain valid.
+ */
+export function SplitPlainTextBodySegments(text: string): ParsedPlainTextSegments {
+  if (!text) {
+    return { MainBody: '', Signature: null, SignatureStartOffset: 0, QuotedText: null };
+  }
+  const lines = text.split('\n');
+  let quoteStartLine = -1;
+
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = (lines[i] ?? '').trim();
+    if (trimmed.startsWith('>')) {
+      // Include an immediately preceding "On ... wrote:" header line if present.
+      const prevTrimmed = i > 0 ? (lines[i - 1] ?? '').trim() : '';
+      quoteStartLine = i > 0 && /wrote:\s*$/i.test(prevTrimmed) ? i - 1 : i;
+      break;
+    }
+    if (QUOTE_HEADER_RE.test(trimmed)) {
+      // Only treat `From: ...` as a quote boundary if it isn't the very first line of the message.
+      if (i > 0 || !/^From:/i.test(trimmed)) {
+        quoteStartLine = i;
+        break;
+      }
+    }
+  }
+
+  let bodyLines = quoteStartLine >= 0 ? lines.slice(0, quoteStartLine) : [...lines];
+  let quotedText: string | null = null;
+  if (quoteStartLine >= 0) {
+    const rawQuoted = lines.slice(quoteStartLine).join('\n').trim();
+    if (rawQuoted.length > 0) {
+      quotedText = rawQuoted;
+    }
+    while (bodyLines.length > 0 && (bodyLines[bodyLines.length - 1] ?? '').trim() === '') {
+      bodyLines.pop();
+    }
+  }
+
+  // Detect optional short trailing signature (only when there is substantive body content above it).
+  let sigStartLine = -1;
+  if (bodyLines.length >= 2) {
+    const searchFrom = Math.max(1, bodyLines.length - MAX_SIGNATURE_LINES);
+    for (let i = searchFrom; i < bodyLines.length; i++) {
+      const trimmed = (bodyLines[i] ?? '').trim();
+      if (SIGNATURE_LINE_RE.test(trimmed)) {
+        sigStartLine = i;
+        break;
+      }
+    }
+  }
+
+  if (sigStartLine > 0) {
+    const mainText = bodyLines.slice(0, sigStartLine).join('\n').replace(/\s+$/, '');
+    const sigText = bodyLines.slice(sigStartLine).join('\n');
+    const sigOffset = text.indexOf(sigText, mainText.length);
+    return {
+      MainBody: mainText,
+      Signature: sigText,
+      SignatureStartOffset: sigOffset >= 0 ? sigOffset : mainText.length,
+      QuotedText: quotedText,
+    };
+  }
+
+  return {
+    MainBody: bodyLines.join('\n').replace(/\s+$/, ''),
+    Signature: null,
+    SignatureStartOffset: 0,
+    QuotedText: quotedText,
+  };
+}
+
+/** Clean raw `> ` quote prefixes when displaying expanded quoted reply text. */
+export function FormatCleanQuotedText(rawQuoted: string): string {
+  return rawQuoted
+    .split('\n')
+    .map((line) => line.replace(/^\s*(?:>\s*)+/, ''))
+    .join('\n')
+    .trim();
 }
 
 /** Case-insensitive ID equality helper for L0/L1 (zero MJ runtime dependency). */

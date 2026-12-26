@@ -76,8 +76,10 @@ import {
   InboxChannelError,
   InboxChannelRegistry,
   MergeInboxMetadataJson,
+  ParseAccountIncludedFolders,
   ResolveSourceChannelKind,
   TruncateToEntityFieldMaxLength,
+  type InboxAccountFolderInfo,
   type InboxCalendarRsvpResponse,
   type InboxChannelProviderContext,
   type InboxComposeTarget,
@@ -677,10 +679,22 @@ export class InboxService {
       chRes.Results.filter((ct) => ct.UserConnectedAccountTypeID),
       (ct) => ct.UserConnectedAccountTypeID!,
     );
+    const teamsChannelTypes = chRes.Results.filter((ct) => ct.DriverClass === 'TeamsDelegatedChat');
+    const ucaTypeCodeById = await this.loadConnectedAccountTypeCodes(provider, user, ucaRes.Results);
     let createdCount = 0;
 
     for (const uca of ucaRes.Results) {
-      const matchingTypes = channelTypesByUcaType.Get(uca.TypeID) ?? [];
+      const matchingTypes = [...(channelTypesByUcaType.Get(uca.TypeID) ?? [])];
+      const matchingTypeIds = new UUIDSet(matchingTypes.map((m) => m.ID));
+      const typeCode = (ucaTypeCodeById.Get(uca.TypeID) ?? '').toLowerCase();
+      if (typeCode === 'microsoft365' || typeCode === 'microsoft-teams' || typeCode === 'teams') {
+        for (const tct of teamsChannelTypes) {
+          if (!matchingTypeIds.Has(tct.ID)) {
+            matchingTypeIds.Add(tct.ID);
+            matchingTypes.push(tct);
+          }
+        }
+      }
       for (const ct of matchingTypes) {
         const pairKey = `${uca.ID.toLowerCase()}:${ct.ID.toLowerCase()}`;
         if (existingPairs.has(pairKey)) {
@@ -691,8 +705,15 @@ export class InboxService {
         acct.OwnerUserID = user.ID;
         acct.UserConnectedAccountID = uca.ID;
         acct.AccountScope = 'Personal';
-        acct.DisplayLabel = uca.Label || uca.DisplayName || `${ct.DisplayName} (${uca.ExternalEmail ?? user.Email})`;
+        const baseLabel = uca.Label || uca.DisplayName || (uca.ExternalEmail ?? user.Email);
+        acct.DisplayLabel =
+          ct.DriverClass === 'TeamsDelegatedChat'
+            ? `${baseLabel} — Teams`
+            : uca.Label || uca.DisplayName || `${ct.DisplayName} (${uca.ExternalEmail ?? user.Email})`;
         acct.AddressOrHandle = uca.ExternalEmail ?? user.Email;
+        if (ct.DriverClass === 'OutlookGraph') {
+          acct.SyncPolicyJSON = JSON.stringify({ includedFolders: ['Inbox'] });
+        }
         acct.HealthStatus = 'Healthy';
         acct.IsActive = true;
         if (!(await acct.Save())) {
@@ -717,6 +738,330 @@ export class InboxService {
     createdCount += collabCreated;
 
     return { CreatedCount: createdCount, Accounts: existingAccounts, Errors: errors };
+  }
+
+  private async loadConnectedAccountTypeCodes(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    connectedAccounts: ReadonlyArray<MJUserConnectedAccountEntity>,
+  ): Promise<UUIDMap<string>> {
+    const out = new UUIDMap<string>();
+    const typeIds = [...new UUIDSet(connectedAccounts.map((u) => u.TypeID).filter(Boolean))];
+    if (typeIds.length === 0 || !provider.EntityByName('MJ: User Connected Account Types')) {
+      return out;
+    }
+    const rv = RunView.FromMetadataProvider(provider);
+    const inList = typeIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+    const res = await rv.RunView<{ ID: string; Code: string }>(
+      {
+        EntityName: 'MJ: User Connected Account Types',
+        Fields: ['ID', 'Code'],
+        ExtraFilter: `ID IN (${inList})`,
+        ResultType: 'simple',
+      },
+      user,
+    );
+    if (res.Success) {
+      for (const row of res.Results) {
+        if (row.ID && row.Code) out.Set(row.ID, row.Code);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * List selectable mail folders for an Inbox account via its registered channel provider
+   * (e.g. Microsoft Graph `/me/mailFolders`), along with the account's currently configured
+   * `includedFolders` allowlist (defaulting to `['Inbox']`).
+   */
+  public async ListAccountFolders(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    accountId: string,
+  ): Promise<{
+    Success: boolean;
+    Folders: InboxAccountFolderInfo[];
+    IncludedFolders: string[];
+    ErrorMessage?: string;
+  }> {
+    const account = await this.loadAccount(provider, user, accountId);
+    if (!account) {
+      return { Success: false, Folders: [], IncludedFolders: [], ErrorMessage: 'Inbox account not found.' };
+    }
+    const includedFolders = ParseAccountIncludedFolders(account.SyncPolicyJSON);
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType) {
+      return { Success: false, Folders: [], IncludedFolders: includedFolders, ErrorMessage: 'Channel type not found.' };
+    }
+    if (!channelType.IsActive) {
+      return {
+        Success: false,
+        Folders: [],
+        IncludedFolders: includedFolders,
+        ErrorMessage: `Channel type '${channelType.Name}' is inactive.`,
+      };
+    }
+    try {
+      const driver = this.ChannelRegistry.ResolveDriver(channelType);
+      const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+      const folders = await driver.ListAccountFolders(
+        this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
+      );
+      return { Success: true, Folders: folders, IncludedFolders: includedFolders };
+    } catch (err) {
+      return {
+        Success: false,
+        Folders: [],
+        IncludedFolders: includedFolders,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  /**
+   * Update per-account sync preferences (`SyncPolicyJSON.includedFolders` and/or `IsActive`).
+   * Clears `SyncCursorJSON` when `IncludedFolders` changes or `ResetCursor` is true so the
+   * next sync reflects the updated folder selection cleanly.
+   */
+  public async UpdateAccountSyncPolicy(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    input: {
+      AccountID: string;
+      IncludedFolders?: string[];
+      IsActive?: boolean;
+      ResetCursor?: boolean;
+    },
+  ): Promise<{
+    Success: boolean;
+    AccountID: string;
+    IsActive?: boolean;
+    IncludedFolders?: string[];
+    ErrorMessage?: string;
+  }> {
+    const account = await this.loadAccount(provider, user, input.AccountID);
+    if (!account) {
+      return { Success: false, AccountID: input.AccountID, ErrorMessage: 'Inbox account not found.' };
+    }
+    const isOwner = Boolean(account.OwnerUserID && UUIDsEqual(account.OwnerUserID, user.ID));
+    const canManageShared = account.AccountScope === 'Org Shared' && this.canSendFromAccount(user, account);
+    if (!isOwner && !canManageShared) {
+      return {
+        Success: false,
+        AccountID: input.AccountID,
+        ErrorMessage: 'You are not authorized to update this Inbox account.',
+      };
+    }
+
+    let nextPolicyJson = account.SyncPolicyJSON;
+    let foldersChanged = false;
+    let effectiveIncludedFolders = ParseAccountIncludedFolders(account.SyncPolicyJSON);
+    if (Array.isArray(input.IncludedFolders)) {
+      const cleaned = input.IncludedFolders
+        .filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+        .map((f) => f.trim());
+      const normalized = cleaned.length > 0 ? [...new Set(cleaned)] : ['Inbox'];
+      const prevNorm = [...effectiveIncludedFolders].map((f) => f.toLowerCase()).sort().join('|');
+      const nextNorm = [...normalized].map((f) => f.toLowerCase()).sort().join('|');
+      foldersChanged = prevNorm !== nextNorm;
+      effectiveIncludedFolders = normalized;
+
+      let existingObj: Record<string, unknown> = {};
+      if (account.SyncPolicyJSON && account.SyncPolicyJSON.trim()) {
+        try {
+          const parsed: unknown = JSON.parse(account.SyncPolicyJSON);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            existingObj = { ...(parsed as Record<string, unknown>) };
+          }
+        } catch {
+          existingObj = {};
+        }
+      }
+      delete existingObj['IncludedFolders'];
+      existingObj['includedFolders'] = normalized;
+      nextPolicyJson = JSON.stringify(existingObj);
+    }
+
+    const nextIsActive = typeof input.IsActive === 'boolean' ? input.IsActive : account.IsActive;
+    const shouldResetCursor = Boolean(input.ResetCursor || foldersChanged);
+
+    account.SyncPolicyJSON = nextPolicyJson;
+    account.IsActive = nextIsActive;
+    if (shouldResetCursor) {
+      account.SyncCursorJSON = null;
+    }
+
+    let saved = false;
+    let errMsg: string | undefined;
+    if (account.AccountScope === 'Personal' && isOwner) {
+      saved = await account.Save();
+      if (!saved) {
+        errMsg = account.LatestResult?.CompleteMessage ?? 'Failed to save account settings.';
+      }
+    } else {
+      const outcome = await StampRecordAsSystem<MJInboxAccountEntity>({
+        EntityName: 'MJ: Inbox Accounts',
+        Key: account.PrimaryKey,
+        Provider: provider,
+        Caller: user,
+        Apply: (record) => {
+          record.SyncPolicyJSON = nextPolicyJson;
+          record.IsActive = nextIsActive;
+          if (shouldResetCursor) {
+            record.SyncCursorJSON = null;
+          }
+        },
+      });
+      saved = outcome === 'Stamped';
+      if (!saved) {
+        errMsg = `Failed to update account settings (${outcome}).`;
+      }
+    }
+
+    if (!saved) {
+      return { Success: false, AccountID: account.ID, ErrorMessage: errMsg };
+    }
+    return {
+      Success: true,
+      AccountID: account.ID,
+      IsActive: nextIsActive,
+      IncludedFolders: effectiveIncludedFolders,
+    };
+  }
+
+  /**
+   * Run user-initiated 1-click AI Triage on a single accessible thread via `InboxAIService.TriageMessage`,
+   * persisting priority, category, summary, needs-reply flag, and suggested tags onto `MJ: Inbox Threads`.
+   */
+  public async TriageThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    threadId: string,
+  ): Promise<{
+    Success: boolean;
+    ThreadID: string;
+    Priority?: MJInboxThreadEntity['TriagePriority'];
+    CategoryID?: string | null;
+    CategoryName?: string | null;
+    Summary?: string | null;
+    NeedsReply?: boolean;
+    SuggestedTags?: string[];
+    PromptRunID?: string;
+    ErrorMessage?: string;
+  }> {
+    const access = await this.LoadAccessibleThread(provider, user, threadId);
+    if (!access) {
+      return { Success: false, ThreadID: threadId, ErrorMessage: 'Thread not found.' };
+    }
+    const { Thread: thread, IsSharedGrant } = access;
+    const [messages, account, resolvedPolicy] = await Promise.all([
+      this.loadThreadMessages(provider, user, thread.ID, IsSharedGrant),
+      this.loadAccount(provider, user, thread.AccountID),
+      LoadAndResolveEffectiveInboxPolicy(provider, user),
+    ]);
+    const channelType = account ? await this.loadChannelType(provider, user, account.ChannelTypeID) : null;
+    const isOrgShared = account?.AccountScope === 'Org Shared';
+
+    const realMessages = messages.filter((m) => !m.IsDraft && m.OutboxState !== 'Cancelled');
+    const latestMsg = realMessages[realMessages.length - 1] ?? messages[messages.length - 1] ?? null;
+    const combinedBody = realMessages
+      .slice(-5)
+      .map((m) => {
+        const who = m.SenderName || m.SenderAddress || 'Participant';
+        return `${who}: ${(m.BodyPlainText || '').trim()}`;
+      })
+      .join('\n\n')
+      .trim() || thread.Snippet || thread.Subject || '';
+
+    const channelKind = ResolveSourceChannelKind({
+      ThreadMessages: messages,
+      ThreadProviderID: thread.ProviderThreadID,
+      MessageSourceChannelKind: latestMsg?.SourceChannelKind ?? null,
+      ChannelType: channelType,
+    });
+
+    // Explicit user-initiated click runs AI Triage on demand even when background auto-triage is $0 off.
+    const userInitiatedPolicy: ResolvedInboxPolicyResult = {
+      ...resolvedPolicy,
+      EffectivePolicy: {
+        ...resolvedPolicy.EffectivePolicy,
+        EnableAITriage: true,
+      },
+    };
+
+    const triage = await this.AIService.TriageMessage(provider, user, userInitiatedPolicy, {
+      ChannelKind: channelKind,
+      IsExternalAudience: thread.IsExternalAudience,
+      SenderName: latestMsg?.SenderName ?? null,
+      SenderAddress: latestMsg?.SenderAddress ?? null,
+      Subject: latestMsg?.Subject ?? thread.Subject,
+      BodyText: combinedBody,
+      OrgOnly: isOrgShared,
+    });
+
+    if (triage.Skipped || triage.ErrorMessage) {
+      return {
+        Success: false,
+        ThreadID: thread.ID,
+        ErrorMessage: triage.ErrorMessage ?? triage.SkipReason ?? 'AI triage could not run.',
+      };
+    }
+
+    const patch: InboxThreadIngestionPatch = {};
+    let dirty = false;
+    if (triage.CategoryID) {
+      patch.TriageCategoryID = triage.CategoryID;
+      dirty = true;
+    }
+    if (triage.Priority) {
+      patch.TriagePriority = triage.Priority;
+      dirty = true;
+    }
+    if (triage.Summary) {
+      patch.TriageSummary = TruncateToEntityFieldMaxLength(
+        provider,
+        'MJ: Inbox Threads',
+        'TriageSummary',
+        triage.Summary,
+        DEFAULT_TRIAGE_SUMMARY_MAX_LENGTH,
+      );
+      dirty = true;
+    }
+    if (triage.NeedsReply !== undefined) {
+      patch.NeedsReply = triage.NeedsReply;
+      dirty = true;
+    }
+
+    const threadIsSharedNonOwner = IsSharedGrant && (!thread.OwnerUserID || !UUIDsEqual(thread.OwnerUserID, user.ID));
+    if (dirty) {
+      const saved = await this.saveThreadForIngestion(provider, user, thread, threadIsSharedNonOwner, patch);
+      if (!saved.Success) {
+        return {
+          Success: false,
+          ThreadID: thread.ID,
+          ErrorMessage: saved.ErrorMessage ?? 'Failed to save AI triage result.',
+        };
+      }
+    }
+    if (triage.SuggestedTags.length > 0) {
+      try {
+        await this.ApplyNativeTags(provider, user, thread.ID, triage.SuggestedTags);
+      } catch {
+        // Non-fatal: keep the saved priority/category/summary even if tagging fails.
+      }
+    }
+
+    return {
+      Success: true,
+      ThreadID: thread.ID,
+      Priority: triage.Priority ?? null,
+      CategoryID: triage.CategoryID ?? null,
+      CategoryName: triage.CategoryName ?? null,
+      Summary: patch.TriageSummary ?? triage.Summary ?? null,
+      NeedsReply: triage.NeedsReply,
+      SuggestedTags: triage.SuggestedTags,
+      PromptRunID: triage.PromptRunID,
+    };
   }
 
   /**
@@ -1031,6 +1376,7 @@ export class InboxService {
       Query?: string;
       StartRow?: number;
       Limit?: number;
+      IncludeInactiveAccounts?: boolean;
     },
   ): Promise<{ Threads: MJInboxThreadEntity[]; ThreadSummaries: InboxThreadSummary[]; TotalCount: number }> {
     if (!this.canReadEntity(provider, user, 'MJ: Inbox Threads')) {
@@ -1044,6 +1390,11 @@ export class InboxService {
       return { Threads: [], ThreadSummaries: [], TotalCount: 0 };
     }
 
+    const inactiveAccountIds =
+      !filters.AccountID && !filters.IncludeInactiveAccounts
+        ? await this.loadInactiveAccountIds(provider, user, partition.AuthorizedIDs)
+        : new UUIDSet();
+
     let allowedAccountIds: string[] | null = null;
     if (filters.ChannelTypeID && filters.ChannelTypeID.trim()) {
       allowedAccountIds = await this.loadAccessibleAccountIdsForChannelType(
@@ -1052,6 +1403,9 @@ export class InboxService {
         filters.ChannelTypeID.trim(),
         partition.AuthorizedIDs,
       );
+      if (inactiveAccountIds.Size > 0) {
+        allowedAccountIds = allowedAccountIds.filter((id) => !inactiveAccountIds.Has(id));
+      }
       if (allowedAccountIds.length === 0) {
         return { Threads: [], ThreadSummaries: [], TotalCount: 0 };
       }
@@ -1062,6 +1416,11 @@ export class InboxService {
 
     const now = new Date();
     const commonClauses: string[] = [`DeletionState = 'Active'`];
+    if (inactiveAccountIds.Size > 0) {
+      commonClauses.push(
+        `AccountID NOT IN (${[...inactiveAccountIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+      );
+    }
     if (filters.Status) commonClauses.push(buildThreadStatusFilterClause(filters.Status, now.toISOString()));
     if (filters.CategoryID) commonClauses.push(`TriageCategoryID = '${EscapeSQLString(filters.CategoryID)}'`);
     if (filters.Priority) commonClauses.push(`TriagePriority = '${EscapeSQLString(filters.Priority)}'`);
@@ -1112,8 +1471,58 @@ export class InboxService {
       filters.Limit ?? DEFAULT_THREAD_LIMIT,
       startRow,
     );
-    const summaries = await this.buildThreadSummaries(provider, user, page.Threads, sharedSet);
-    return { Threads: page.Threads, ThreadSummaries: summaries, TotalCount: page.TotalCount };
+    const visibleThreads =
+      inactiveAccountIds.Size > 0
+        ? page.Threads.filter((t) => !inactiveAccountIds.Has(t.AccountID))
+        : page.Threads;
+    const visibleTotal =
+      inactiveAccountIds.Size > 0 && visibleThreads.length < page.Threads.length
+        ? Math.max(visibleThreads.length, page.TotalCount - (page.Threads.length - visibleThreads.length))
+        : page.TotalCount;
+    const summaries = await this.buildThreadSummaries(provider, user, visibleThreads, sharedSet);
+    return { Threads: visibleThreads, ThreadSummaries: summaries, TotalCount: visibleTotal };
+  }
+
+  private async loadInactiveAccountIds(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    authorizedSharedIds: ReadonlyArray<string>,
+  ): Promise<UUIDSet> {
+    const out = new UUIDSet();
+    const rv = RunView.FromMetadataProvider(provider);
+    const ownRes = await rv.RunView<{ ID: string; IsActive?: boolean }>(
+      {
+        EntityName: 'MJ: Inbox Accounts',
+        Fields: ['ID', 'IsActive'],
+        ExtraFilter: '',
+        ResultType: 'simple',
+      },
+      user,
+    );
+    if (ownRes.Success) {
+      for (const r of ownRes.Results) {
+        if (r.ID && r.IsActive === false) out.Add(r.ID);
+      }
+    }
+    if (authorizedSharedIds.length > 0) {
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const sharedRes = await rv.RunView<{ ID: string; IsActive?: boolean }>(
+        {
+          EntityName: 'MJ: Inbox Accounts',
+          Fields: ['ID', 'IsActive'],
+          ExtraFilter:
+            `ID IN (${authorizedSharedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+          ResultType: 'simple',
+        },
+        systemUser,
+      );
+      if (sharedRes.Success) {
+        for (const r of sharedRes.Results) {
+          if (r.ID && r.IsActive === false) out.Add(r.ID);
+        }
+      }
+    }
+    return out;
   }
 
   /**
@@ -1182,7 +1591,15 @@ export class InboxService {
     );
 
     const now = new Date();
+    const inactiveAccountIds = !filters.AccountID
+      ? await this.loadInactiveAccountIds(provider, user, partition.AuthorizedIDs)
+      : new UUIDSet();
     const commonClauses: string[] = [`DeletionState = 'Active'`];
+    if (inactiveAccountIds.Size > 0) {
+      commonClauses.push(
+        `AccountID NOT IN (${[...inactiveAccountIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
+      );
+    }
     if (filters.Status) commonClauses.push(buildThreadStatusFilterClause(filters.Status, now.toISOString()));
     if (filters.CategoryID) commonClauses.push(`TriageCategoryID = '${EscapeSQLString(filters.CategoryID)}'`);
     if (filters.Priority) commonClauses.push(`TriagePriority = '${EscapeSQLString(filters.Priority)}'`);
@@ -1216,8 +1633,12 @@ export class InboxService {
       filters.Limit ?? DEFAULT_THREAD_LIMIT,
       0,
     );
-    const summaries = await this.buildThreadSummaries(provider, user, page.Threads, sharedSet);
-    return { Threads: page.Threads, ThreadSummaries: summaries, TotalCount: page.TotalCount };
+    const visibleThreads =
+      inactiveAccountIds.Size > 0
+        ? page.Threads.filter((t) => !inactiveAccountIds.Has(t.AccountID))
+        : page.Threads;
+    const summaries = await this.buildThreadSummaries(provider, user, visibleThreads, sharedSet);
+    return { Threads: visibleThreads, ThreadSummaries: summaries, TotalCount: visibleThreads.length };
   }
 
   /**

@@ -6,8 +6,12 @@
 
 import { OpenConnectedAccountsRequestedEventArgs } from '../events/inbox-events.js';
 import type {
+  InboxAccountFolderModel,
+  InboxAccountFoldersResult,
   InboxAccountModel,
   InboxChannelTypeModel,
+  InboxUpdateAccountSyncPolicyRequest,
+  InboxUpdateAccountSyncPolicyResult,
 } from '../types/inbox-models.js';
 import {
   ClearEl,
@@ -23,6 +27,10 @@ export interface InboxChannelRegistryControllerOptions {
   Accounts: InboxAccountModel[];
   OnClose?: () => void;
   OnSyncAccount?: (accountID: string) => Promise<void> | void;
+  OnListAccountFolders?: (accountID: string) => Promise<InboxAccountFoldersResult>;
+  OnUpdateAccountSyncPolicy?: (
+    request: InboxUpdateAccountSyncPolicyRequest,
+  ) => Promise<InboxUpdateAccountSyncPolicyResult>;
   OnOpenConnectedAccounts?: (args: OpenConnectedAccountsRequestedEventArgs) => void;
   /**
    * Optional host handler for registering a downstream channel plugin.
@@ -44,6 +52,12 @@ export class MJInboxChannelRegistryController {
   private draftDriverClass = '';
   private draftAuthMode = 'NativeMJAuth';
   private registerError: string | null = null;
+  private openFoldersAccountId: string | null = null;
+  private loadingFoldersAccountId: string | null = null;
+  private savingAccountIds = new Set<string>();
+  private foldersByAccountId = new Map<string, InboxAccountFolderModel[]>();
+  private draftFoldersByAccountId = new Map<string, Set<string>>();
+  private folderErrorByAccountId = new Map<string, string>();
 
   constructor(options: InboxChannelRegistryControllerOptions) {
     this.options = {
@@ -183,23 +197,77 @@ export class MJInboxChannelRegistryController {
     if (this.options.Accounts.length > 0) {
       list.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', 'Connected Accounts'));
       for (const acct of this.options.Accounts) {
-        const row = CreateEl(doc, 'div', 'mj-inbox-card-row');
-        row.dataset['testid'] = `inbox-account-row-${acct.ID}`;
+        const acctKey = acct.ID.toLowerCase();
+        const isSaving = this.savingAccountIds.has(acctKey);
+        const card = CreateEl(doc, 'div', 'mj-inbox-account-card');
+        card.dataset['testid'] = `inbox-account-row-${acct.ID}`;
+        card.dataset['active'] = String(acct.IsActive);
 
+        const row = CreateEl(doc, 'div', 'mj-inbox-account-row');
         const info = CreateEl(doc, 'div');
+        const folderNote =
+          acct.DriverClass === 'OutlookGraph'
+            ? ` · Folders: ${(acct.IncludedFolders && acct.IncludedFolders.length > 0 ? acct.IncludedFolders : ['Inbox']).join(', ')}`
+            : '';
         info.append(
           CreateEl(doc, 'strong', undefined, acct.DisplayLabel),
-          CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', `${acct.AddressOrHandle} · ${acct.DriverClass} · ${acct.HealthStatus}`),
+          CreateEl(
+            doc,
+            'div',
+            'mj-inbox-rail-item-sub',
+            `${acct.AddressOrHandle} · ${acct.DriverClass} · ${acct.HealthStatus}${folderNote}`,
+          ),
         );
 
         const actions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
+
+        if (this.options.OnUpdateAccountSyncPolicy) {
+          const toggleBtn = CreateBtn(
+            doc,
+            'mj-inbox-btn-subtle',
+            acct.IsActive ? 'Active' : 'Hidden',
+            `inbox-toggle-acct-${acct.ID}`,
+          );
+          toggleBtn.setAttribute('aria-pressed', String(acct.IsActive));
+          toggleBtn.title = acct.IsActive
+            ? 'Hide this account and its threads from Inbox without deleting data'
+            : 'Show this account and its threads in Inbox';
+          toggleBtn.disabled = isSaving;
+          this.listeners.Add(toggleBtn, 'click', () => {
+            void this.handleToggleAccountActive(acct);
+          });
+          actions.appendChild(toggleBtn);
+        }
+
+        if (acct.DriverClass === 'OutlookGraph' && this.options.OnListAccountFolders) {
+          const isFoldersOpen = this.openFoldersAccountId === acctKey;
+          const foldersBtn = CreateBtn(
+            doc,
+            'mj-inbox-btn-subtle',
+            isFoldersOpen ? 'Folders ▲' : 'Folders',
+            `inbox-folders-acct-${acct.ID}`,
+          );
+          foldersBtn.setAttribute('aria-expanded', String(isFoldersOpen));
+          this.listeners.Add(foldersBtn, 'click', () => {
+            void this.handleToggleFolders(acct);
+          });
+          actions.appendChild(foldersBtn);
+        }
+
         const syncBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Sync', `inbox-sync-acct-${acct.ID}`);
+        syncBtn.disabled = !acct.IsActive || isSaving;
         this.listeners.Add(syncBtn, 'click', () => {
           void this.options.OnSyncAccount?.(acct.ID);
         });
         actions.appendChild(syncBtn);
         row.append(info, actions);
-        list.appendChild(row);
+        card.appendChild(row);
+
+        if (this.openFoldersAccountId === acctKey) {
+          card.appendChild(this.buildFolderPickerPanel(doc, acct, isSaving));
+        }
+
+        list.appendChild(card);
       }
     }
 
@@ -223,6 +291,185 @@ export class MJInboxChannelRegistryController {
     }
 
     return list;
+  }
+
+  private buildFolderPickerPanel(
+    doc: Document,
+    acct: InboxAccountModel,
+    isSaving: boolean,
+  ): HTMLElement {
+    const acctKey = acct.ID.toLowerCase();
+    const panel = CreateEl(doc, 'div', 'mj-inbox-folder-panel');
+    panel.dataset['testid'] = `inbox-folder-panel-${acct.ID}`;
+
+    if (this.loadingFoldersAccountId === acctKey) {
+      panel.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', 'Loading Microsoft Outlook mail folders...'));
+      return panel;
+    }
+
+    const err = this.folderErrorByAccountId.get(acctKey);
+    if (err) {
+      panel.appendChild(CreateEl(doc, 'div', 'mj-inbox-preflight', err));
+    }
+
+    const folders = this.foldersByAccountId.get(acctKey) ?? [];
+    const selectedSet =
+      this.draftFoldersByAccountId.get(acctKey) ??
+      new Set((acct.IncludedFolders && acct.IncludedFolders.length > 0 ? acct.IncludedFolders : ['Inbox']).map((f) => f.toLowerCase()));
+
+    panel.appendChild(
+      CreateEl(
+        doc,
+        'div',
+        'mj-inbox-rail-item-sub',
+        'Choose which Outlook folders sync into Inbox (default: Inbox only).',
+      ),
+    );
+
+    const grid = CreateEl(doc, 'div', 'mj-inbox-folder-list');
+    const itemsToRender: InboxAccountFolderModel[] =
+      folders.length > 0
+        ? folders
+        : [{ ID: 'inbox', Name: 'Inbox', DisplayName: 'Inbox', IsSystemFolder: true }];
+
+    for (const folder of itemsToRender) {
+      const label = CreateEl(doc, 'label', 'mj-inbox-folder-item');
+      const left = CreateEl(doc, 'span', 'mj-inbox-folder-item-left');
+      const cb = doc.createElement('input');
+      cb.type = 'checkbox';
+      cb.dataset['testid'] = `inbox-folder-checkbox-${acct.ID}-${folder.Name}`;
+      cb.checked = selectedSet.has(folder.Name.toLowerCase()) || selectedSet.has(folder.ID.toLowerCase());
+      this.listeners.Add(cb, 'change', () => {
+        const next = new Set(selectedSet);
+        if (cb.checked) {
+          next.add(folder.Name.toLowerCase());
+        } else {
+          next.delete(folder.Name.toLowerCase());
+          next.delete(folder.ID.toLowerCase());
+        }
+        this.draftFoldersByAccountId.set(acctKey, next);
+        this.Render();
+      });
+      left.append(cb, CreateEl(doc, 'span', 'mj-inbox-folder-item-name', folder.DisplayName || folder.Name));
+      label.appendChild(left);
+      if (typeof folder.UnreadCount === 'number' && folder.UnreadCount > 0) {
+        label.appendChild(CreateEl(doc, 'span', 'mj-inbox-pill', `${folder.UnreadCount} unread`));
+      } else if (typeof folder.MessageCount === 'number') {
+        label.appendChild(CreateEl(doc, 'span', 'mj-inbox-pill', String(folder.MessageCount)));
+      }
+      grid.appendChild(label);
+    }
+    panel.appendChild(grid);
+
+    // MJ Convention: Primary Save LEFT, Cancel RIGHT
+    const footerActions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
+    const saveBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-primary',
+      isSaving ? 'Saving...' : 'Save Folders',
+      `inbox-save-folders-${acct.ID}`,
+    );
+    saveBtn.disabled = isSaving || selectedSet.size === 0;
+    this.listeners.Add(saveBtn, 'click', () => {
+      void this.handleSaveFolders(acct, itemsToRender);
+    });
+
+    const cancelBtn = CreateBtn(doc, 'mj-inbox-btn-secondary', 'Cancel', `inbox-cancel-folders-${acct.ID}`);
+    cancelBtn.disabled = isSaving;
+    this.listeners.Add(cancelBtn, 'click', () => {
+      this.openFoldersAccountId = null;
+      this.Render();
+    });
+
+    footerActions.append(saveBtn, cancelBtn);
+    panel.appendChild(footerActions);
+    return panel;
+  }
+
+  private async handleToggleAccountActive(acct: InboxAccountModel): Promise<void> {
+    if (!this.options.OnUpdateAccountSyncPolicy) return;
+    const acctKey = acct.ID.toLowerCase();
+    if (this.savingAccountIds.has(acctKey)) return;
+    this.savingAccountIds.add(acctKey);
+    this.Render();
+    try {
+      await this.options.OnUpdateAccountSyncPolicy({
+        AccountID: acct.ID,
+        IsActive: !acct.IsActive,
+      });
+    } finally {
+      this.savingAccountIds.delete(acctKey);
+      this.Render();
+    }
+  }
+
+  private async handleToggleFolders(acct: InboxAccountModel): Promise<void> {
+    const acctKey = acct.ID.toLowerCase();
+    if (this.openFoldersAccountId === acctKey) {
+      this.openFoldersAccountId = null;
+      this.Render();
+      return;
+    }
+    this.openFoldersAccountId = acctKey;
+    this.folderErrorByAccountId.delete(acctKey);
+    if (!this.options.OnListAccountFolders) {
+      this.Render();
+      return;
+    }
+    this.loadingFoldersAccountId = acctKey;
+    this.Render();
+    try {
+      const res = await this.options.OnListAccountFolders(acct.ID);
+      if (res.Success) {
+        this.foldersByAccountId.set(acctKey, res.Folders);
+        const included = res.IncludedFolders.length > 0 ? res.IncludedFolders : ['Inbox'];
+        this.draftFoldersByAccountId.set(acctKey, new Set(included.map((f) => f.toLowerCase())));
+      } else {
+        this.folderErrorByAccountId.set(acctKey, res.ErrorMessage ?? 'Could not load Outlook folders.');
+      }
+    } catch (err) {
+      this.folderErrorByAccountId.set(acctKey, err instanceof Error ? err.message : String(err));
+    } finally {
+      if (this.loadingFoldersAccountId === acctKey) {
+        this.loadingFoldersAccountId = null;
+      }
+      this.Render();
+    }
+  }
+
+  private async handleSaveFolders(
+    acct: InboxAccountModel,
+    availableFolders: ReadonlyArray<InboxAccountFolderModel>,
+  ): Promise<void> {
+    if (!this.options.OnUpdateAccountSyncPolicy) return;
+    const acctKey = acct.ID.toLowerCase();
+    if (this.savingAccountIds.has(acctKey)) return;
+    const selectedLower = this.draftFoldersByAccountId.get(acctKey) ?? new Set(['inbox']);
+    const chosenNames = availableFolders
+      .filter((f) => selectedLower.has(f.Name.toLowerCase()) || selectedLower.has(f.ID.toLowerCase()))
+      .map((f) => f.Name);
+    const includedFolders = chosenNames.length > 0 ? chosenNames : ['Inbox'];
+
+    this.savingAccountIds.add(acctKey);
+    this.folderErrorByAccountId.delete(acctKey);
+    this.Render();
+    try {
+      const res = await this.options.OnUpdateAccountSyncPolicy({
+        AccountID: acct.ID,
+        IncludedFolders: includedFolders,
+        ResetCursor: true,
+      });
+      if (res.Success) {
+        this.openFoldersAccountId = null;
+      } else {
+        this.folderErrorByAccountId.set(acctKey, res.ErrorMessage ?? 'Failed to save folders.');
+      }
+    } catch (err) {
+      this.folderErrorByAccountId.set(acctKey, err instanceof Error ? err.message : String(err));
+    } finally {
+      this.savingAccountIds.delete(acctKey);
+      this.Render();
+    }
   }
 
   private buildRegisterPluginForm(doc: Document): HTMLElement {

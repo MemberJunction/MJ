@@ -1098,9 +1098,12 @@ export class MJInboxComposerController {
     const draftBtn = CreateBtn(
       doc,
       'mj-inbox-btn-secondary',
-      this.draft?.IsDraftingAI ? 'Drafting...' : 'Draft Reply',
+      '',
       'inbox-composer-draft-btn',
     );
+    const sparkIcon = CreateEl(doc, 'i', 'fa-solid fa-wand-magic-sparkles');
+    sparkIcon.setAttribute('aria-hidden', 'true');
+    draftBtn.append(sparkIcon, doc.createTextNode(this.draft?.IsDraftingAI ? 'Drafting...' : 'Draft with AI'));
     draftBtn.disabled = sending || !validation.CanRequestAIDraft || Boolean(this.draft?.IsDraftingAI);
     if (validation.AIDraftDisabledReason) {
       draftBtn.title = validation.AIDraftDisabledReason;
@@ -1111,12 +1114,18 @@ export class MJInboxComposerController {
 
     leftGroup.append(sendBtn, draftBtn);
 
-    const hashLabel = this.isPreviewingAudience
-      ? 'Verifying audience...'
+    const hint = CreateEl(doc, 'span', 'mj-inbox-verified-hint');
+    const shieldIcon = CreateEl(doc, 'i', 'fa-solid fa-shield-halved');
+    shieldIcon.setAttribute('aria-hidden', 'true');
+    const statusText = this.isPreviewingAudience
+      ? 'Checking recipients...'
       : validation.EffectiveAudienceHash
-        ? `AudienceHash: ${validation.EffectiveAudienceHash.slice(0, 12)}`
-        : 'Audience: verified on send';
-    const hint = CreateEl(doc, 'span', 'mj-inbox-mono-tag', hashLabel);
+        ? 'Verified recipients'
+        : 'Recipients checked on send';
+    if (validation.EffectiveAudienceHash) {
+      hint.title = `Audience verified (${validation.EffectiveAudienceHash.slice(0, 12)})`;
+    }
+    hint.append(shieldIcon, doc.createTextNode(statusText));
 
     footer.append(leftGroup, hint);
     return footer;

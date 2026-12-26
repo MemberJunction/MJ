@@ -38,6 +38,7 @@ import {
   InboxAIService,
   InboxAttachToRecordServerOperation,
   InboxChannelRegistry,
+  ParseAccountIncludedFolders,
   InboxDepartmentResolutionError,
   InboxCancelUndoOutboxServerOperation,
   InboxDiscardDraftServerOperation,
@@ -12127,8 +12128,12 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     const channels = await svc.ListChannels(provider, alice, false);
     expect(channels.Accounts).toHaveLength(0);
 
-    // ListThreads STILL returns full channel provenance on ThreadSummaries AND matches ChannelTypeID filter!
-    const listed = await svc.ListThreads(provider, alice, {});
+    // Default ListThreads hides threads belonging to inactive (hidden) accounts from the active feed
+    const defaultListed = await svc.ListThreads(provider, alice, {});
+    expect(defaultListed.Threads).toHaveLength(0);
+
+    // Explicit IncludeInactiveAccounts=true STILL returns full channel provenance on ThreadSummaries AND matches ChannelTypeID filter!
+    const listed = await svc.ListThreads(provider, alice, { IncludeInactiveAccounts: true });
     expect(listed.Threads).toHaveLength(1);
     expect(listed.ThreadSummaries).toHaveLength(1);
     expect(listed.ThreadSummaries[0]!.ChannelTypeID).toBe(CH_OUTLOOK);
@@ -12137,7 +12142,10 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(listed.ThreadSummaries[0]!.ChannelCategory).toBe('First Party');
     expect(listed.ThreadSummaries[0]!.ChannelShape).toBe('Mail');
 
-    const filteredByChannel = await svc.ListThreads(provider, alice, { ChannelTypeID: CH_OUTLOOK });
+    const filteredByChannel = await svc.ListThreads(provider, alice, {
+      ChannelTypeID: CH_OUTLOOK,
+      IncludeInactiveAccounts: true,
+    });
     expect(filteredByChannel.Threads).toHaveLength(1);
     expect(filteredByChannel.Threads[0]!.ID).toBe(inactiveThreadId);
   });
@@ -15142,5 +15150,128 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(tables['MJ: Inbox Threads'].some((t) => t.ID === sharedComposeThreadId)).toBe(false);
     expect(tables['MJ: Inbox Entity Links'].some((l) => l.ID === 'lnk-bob-own-shared-msg')).toBe(false);
     expect(tables['MJ: Inbox Entity Links'].some((l) => l.ID === 'lnk-bob-own-shared-thr')).toBe(false);
+  });
+
+  it('Dogfood 6-fix suite: Outlook defaults strictly to Inbox folder, UpdateAccountSyncPolicy persists folders & IsActive, and TriageThread runs on-demand AI triage', async () => {
+    expect(ParseAccountIncludedFolders(null)).toEqual(['Inbox']);
+    expect(ParseAccountIncludedFolders('{}')).toEqual(['Inbox']);
+    expect(ParseAccountIncludedFolders('{"includedFolders":[]}')).toEqual(['Inbox']);
+    expect(ParseAccountIncludedFolders('{"includedFolders":["Inbox","Archive"]}')).toEqual(['Inbox', 'Archive']);
+
+    const alice = makeUser(USER_ALICE_ID, [], { Name: 'Alice', Email: 'alice@example.org' });
+    const acctId = '50000000-0000-4000-8000-00000000d001';
+    const thrId = '70000000-0000-4000-8000-00000000d001';
+    const msgId = '80000000-0000-4000-8000-00000000d001';
+    const catId = '90000000-0000-4000-8000-00000000d001';
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DisplayName: 'Microsoft Outlook', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: acctId,
+          ChannelTypeID: CH_OUTLOOK,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Outlook',
+          AddressOrHandle: 'alice@example.org',
+          SyncPolicyJSON: null,
+          SyncCursorJSON: '{"syncedAt":"2026-12-25T00:00:00.000Z"}',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        {
+          ID: thrId,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'prov-thr-d1',
+          Subject: 'Urgent Renewal Question',
+          Snippet: 'Can you confirm our invoice today?',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsExternalAudience: true,
+          MessageCount: 1,
+          LastMessageAt: new Date('2026-12-26T10:00:00.000Z'),
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: msgId,
+          ThreadID: thrId,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          Direction: 'Inbound',
+          SenderName: 'Customer',
+          SenderAddress: 'cust@partner.com',
+          RecipientsJSON: '[]',
+          Subject: 'Urgent Renewal Question',
+          BodyPlainText: 'Can you confirm our renewal invoice by 5pm today?',
+          ReceivedAt: new Date('2026-12-26T10:00:00.000Z'),
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Categories': [
+        { ID: catId, Name: 'Action Required', OwnerUserID: null, SortOrder: 1, Save: async () => true },
+      ],
+      'MJ: AI Prompts': [
+        { ID: 'prompt-triage-1', Name: 'Inbox: Categorize & Prioritize Message', Save: async () => true },
+      ],
+      'MJ: Inbox Governance Policies': [
+        makePolicy({ ID: ORG_POLICY_ID, ScopeLevel: 'Organization', EnableAITriage: false }) as unknown as FakeRecord,
+      ],
+      'MJ: Tags': [],
+      'MJ: Tagged Items': [],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const mockAI = new InboxAIService(() => ({
+      ExecutePrompt: async () => ({
+        success: true,
+        result: {
+          categoryName: 'Action Required',
+          priority: 'Urgent',
+          summary: 'Customer needs invoice confirmation by 5pm.',
+          needsReply: true,
+          suggestedTags: [],
+        } as never,
+      }),
+    }));
+    const svc = new InboxService({ HmacSecret: TEST_SECRET, AIService: mockAI });
+
+    // 1. UpdateAccountSyncPolicy persists includedFolders, clears SyncCursorJSON, and toggles IsActive
+    const updFolders = await svc.UpdateAccountSyncPolicy(provider, alice, {
+      AccountID: acctId,
+      IncludedFolders: ['Inbox', 'Archive'],
+    });
+    expect(updFolders.Success).toBe(true);
+    expect(updFolders.IncludedFolders).toEqual(['Inbox', 'Archive']);
+    expect(tables['MJ: Inbox Accounts'][0].SyncCursorJSON).toBeNull();
+    expect(ParseAccountIncludedFolders(tables['MJ: Inbox Accounts'][0].SyncPolicyJSON as string)).toEqual([
+      'Inbox',
+      'Archive',
+    ]);
+
+    // Hide account -> ListThreads excludes its threads automatically
+    const hideRes = await svc.UpdateAccountSyncPolicy(provider, alice, { AccountID: acctId, IsActive: false });
+    expect(hideRes.Success).toBe(true);
+    expect(hideRes.IsActive).toBe(false);
+    expect((await svc.ListThreads(provider, alice, {})).Threads).toHaveLength(0);
+
+    // Show account again -> threads reappear
+    await svc.UpdateAccountSyncPolicy(provider, alice, { AccountID: acctId, IsActive: true });
+    expect((await svc.ListThreads(provider, alice, {})).Threads).toHaveLength(1);
+
+    // 2. Explicit 1-click TriageThread runs even when background EnableAITriage=false and persists summary + priority
+    const triageRes = await svc.TriageThread(provider, alice, thrId);
+    expect(triageRes.Success, triageRes.ErrorMessage).toBe(true);
+    expect(triageRes.Priority).toBe('Urgent');
+    expect(triageRes.CategoryName).toBe('Action Required');
+    expect(triageRes.Summary).toBe('Customer needs invoice confirmation by 5pm.');
+    expect(tables['MJ: Inbox Threads'][0].TriagePriority).toBe('Urgent');
+    expect(tables['MJ: Inbox Threads'][0].TriageSummary).toBe('Customer needs invoice confirmation by 5pm.');
   });
 });

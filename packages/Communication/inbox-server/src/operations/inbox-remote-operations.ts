@@ -825,6 +825,154 @@ export class InboxGetAgentSlotContributionsServerOperation extends InboxGetAgent
   }
 }
 
+export interface InboxListAccountFoldersInput {
+  AccountID: string;
+}
+
+export interface InboxListAccountFoldersOutput {
+  Success: boolean;
+  FoldersJSON: string;
+  IncludedFoldersJSON: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ListAccountFolders')
+export class InboxListAccountFoldersServerOperation extends BaseRemotableOperation<
+  InboxListAccountFoldersInput,
+  InboxListAccountFoldersOutput
+> {
+  public readonly OperationKey = 'Inbox.ListAccountFolders';
+
+  protected override async InternalExecute(
+    input: InboxListAccountFoldersInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxListAccountFoldersOutput> {
+    const res = await getSharedInboxService().ListAccountFolders(provider, user, input.AccountID);
+    return {
+      Success: res.Success,
+      FoldersJSON: JSON.stringify(res.Folders),
+      IncludedFoldersJSON: JSON.stringify(res.IncludedFolders),
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+export interface InboxUpdateAccountSyncPolicyInput {
+  AccountID: string;
+  IncludedFolders?: string[];
+  IsActive?: boolean;
+  ResetCursor?: boolean;
+}
+
+export interface InboxUpdateAccountSyncPolicyOutput {
+  Success: boolean;
+  AccountID: string;
+  IsActive?: boolean;
+  IncludedFoldersJSON?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.UpdateAccountSyncPolicy')
+export class InboxUpdateAccountSyncPolicyServerOperation extends BaseRemotableOperation<
+  InboxUpdateAccountSyncPolicyInput,
+  InboxUpdateAccountSyncPolicyOutput
+> {
+  public readonly OperationKey = 'Inbox.UpdateAccountSyncPolicy';
+
+  protected override async InternalExecute(
+    input: InboxUpdateAccountSyncPolicyInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxUpdateAccountSyncPolicyOutput> {
+    const res = await getSharedInboxService().UpdateAccountSyncPolicy(provider, user, input);
+    return {
+      Success: res.Success,
+      AccountID: res.AccountID,
+      IsActive: res.IsActive,
+      IncludedFoldersJSON: res.IncludedFolders ? JSON.stringify(res.IncludedFolders) : undefined,
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+export interface InboxTriageThreadInput {
+  ThreadID: string;
+}
+
+export interface InboxTriageThreadOutput {
+  Success: boolean;
+  ThreadID: string;
+  Priority?: string | null;
+  CategoryID?: string | null;
+  CategoryName?: string | null;
+  Summary?: string | null;
+  NeedsReply?: boolean;
+  SuggestedTagsJSON?: string;
+  PromptRunID?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.TriageThread')
+export class InboxTriageThreadServerOperation extends BaseRemotableOperation<
+  InboxTriageThreadInput,
+  InboxTriageThreadOutput
+> {
+  public readonly OperationKey = 'Inbox.TriageThread';
+
+  protected override async InternalExecute(
+    input: InboxTriageThreadInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxTriageThreadOutput> {
+    const res = await getSharedInboxService().TriageThread(provider, user, input.ThreadID);
+    return {
+      Success: res.Success,
+      ThreadID: res.ThreadID,
+      Priority: res.Priority ?? null,
+      CategoryID: res.CategoryID ?? null,
+      CategoryName: res.CategoryName ?? null,
+      Summary: res.Summary ?? null,
+      NeedsReply: res.NeedsReply,
+      SuggestedTagsJSON: JSON.stringify(res.SuggestedTags ?? []),
+      PromptRunID: res.PromptRunID,
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.GenerateDraftReply')
+export class InboxGenerateDraftReplyServerOperation extends BaseRemotableOperation<
+  InboxDraftReplyInput,
+  InboxDraftReplyOutput
+> {
+  public readonly OperationKey = 'Inbox.GenerateDraftReply';
+
+  protected override async InternalExecute(
+    input: InboxDraftReplyInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxDraftReplyOutput> {
+    const res = await getSharedInboxService().DraftReply(provider, user, {
+      ThreadID: input.ThreadID,
+      MessageKind: input.MessageKind,
+      Instructions: input.Instructions,
+      PersistDraft: input.PersistDraft,
+    });
+    if (!res.Success) {
+      return { Success: false, ErrorMessage: res.ErrorMessage };
+    }
+    return {
+      Success: true,
+      DraftMessageID: res.DraftMessageID,
+      Subject: res.Subject,
+      BodyPlainText: res.BodyPlainText,
+      CautionsJSON: JSON.stringify(res.Cautions ?? []),
+      PromptRunID: res.PromptRunID,
+    };
+  }
+}
+
 function normalizeMessageKind(raw: string): MJInboxMessageEntity['MessageKind'] {
   switch (raw) {
     case 'Reply':

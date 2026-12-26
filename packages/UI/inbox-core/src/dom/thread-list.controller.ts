@@ -44,6 +44,7 @@ export interface InboxThreadListControllerOptions {
   OnToggleDensity?: (nextDensity: InboxDensity) => void;
   OnClearChannelFilter?: () => void;
   OnLoadMoreThreads?: () => void;
+  OnCollapseList?: () => void;
 }
 
 /** Standalone L1 Vanilla DOM Thread List controller. */
@@ -117,15 +118,28 @@ export class MJInboxThreadListController {
     const densityBtn = CreateBtn(
       doc,
       'mj-inbox-btn-subtle',
-      isCompact ? 'Comfortable' : 'Compact',
+      isCompact ? 'Cozy' : 'Compact',
       'inbox-density-toggle',
     );
     densityBtn.setAttribute('aria-pressed', String(isCompact));
+    densityBtn.title = isCompact ? 'Switch to comfortable density' : 'Switch to compact density';
     this.listeners.Add(densityBtn, 'click', () => {
       this.options.OnToggleDensity?.(isCompact ? 'comfortable' : 'compact');
     });
 
     controls.append(unreadBtn, densityBtn);
+    if (this.options.OnCollapseList) {
+      const collapseBtn = CreateBtn(doc, 'mj-inbox-pane-collapse-btn', '', 'inbox-collapse-list-btn');
+      collapseBtn.title = 'Collapse thread list';
+      collapseBtn.setAttribute('aria-label', 'Collapse thread list');
+      const icon = CreateEl(doc, 'i', 'fa-solid fa-angles-left');
+      icon.setAttribute('aria-hidden', 'true');
+      collapseBtn.appendChild(icon);
+      this.listeners.Add(collapseBtn, 'click', () => {
+        this.options.OnCollapseList?.();
+      });
+      controls.appendChild(collapseBtn);
+    }
     header.append(titleGroup, controls);
     return header;
   }
@@ -239,6 +253,14 @@ export class MJInboxThreadListController {
 
     if (thread.IsExternalAudience) {
       meta.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-ext', 'External'));
+    }
+
+    if (thread.TriagePriority === 'Urgent' || thread.TriagePriority === 'High') {
+      const prioClass =
+        thread.TriagePriority === 'Urgent'
+          ? 'mj-inbox-chip mj-inbox-chip-priority-urgent'
+          : 'mj-inbox-chip mj-inbox-chip-priority-high';
+      meta.appendChild(CreateEl(doc, 'span', prioClass, thread.TriagePriority));
     }
 
     const activeLinks = thread.EntityLinks.filter(

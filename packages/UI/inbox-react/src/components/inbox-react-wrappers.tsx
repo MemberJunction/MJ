@@ -10,7 +10,11 @@ import {
   useRef,
   type CSSProperties,
 } from 'react';
-import type { InboxViewKey, InboxWorkspaceData } from '@memberjunction/inbox-core';
+import type {
+  InboxViewKey,
+  InboxWorkspaceData,
+  InboxWorkspaceLayoutPrefs,
+} from '@memberjunction/inbox-core';
 import {
   MJInboxAttachModalController,
   MJInboxChannelRegistryController,
@@ -57,6 +61,7 @@ export interface MJInboxWorkspaceProps extends CommonInboxReactProps {
   Callbacks?: InboxWorkspaceControllerCallbacks;
   CurrentUserAddress?: string | null;
   EnableGlobalShortcuts?: boolean;
+  LayoutPrefs?: Partial<InboxWorkspaceLayoutPrefs> | null;
   OutboxSettlementRetryDelayMs?: number;
 }
 
@@ -74,6 +79,7 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
         Callbacks: props.Callbacks,
         CurrentUserAddress: props.CurrentUserAddress,
         EnableGlobalShortcuts: props.EnableGlobalShortcuts,
+        LayoutPrefs: props.LayoutPrefs,
         OutboxSettlementRetryDelayMs: props.OutboxSettlementRetryDelayMs,
       });
       ctrl.Mount(host);
@@ -99,6 +105,12 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
     useEffect(() => {
       ctrlRef.current?.UpdateCurrentUserAddress(props.CurrentUserAddress ?? null);
     }, [props.CurrentUserAddress]);
+
+    useEffect(() => {
+      if (props.LayoutPrefs) {
+        ctrlRef.current?.UpdateLayoutPrefs(props.LayoutPrefs);
+      }
+    }, [props.LayoutPrefs]);
 
     useImperativeHandle(
       ref,

@@ -37,6 +37,7 @@ import {
   type InboxStreamFilterState,
   type InboxViewKey,
   type InboxWorkspaceData,
+  type InboxWorkspaceLayoutPrefs,
 } from '@memberjunction/inbox-core';
 import {
   MJInboxWorkspaceController,
@@ -86,6 +87,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   private callbacks: InboxWorkspaceControllerCallbacks = {};
   private currentUserAddress: string | null = null;
   private enableGlobalShortcuts = true;
+  private layoutPrefs: Partial<InboxWorkspaceLayoutPrefs> | null = null;
   private outboxSettlementRetryDelayMs?: number;
 
   @Input()
@@ -121,6 +123,17 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   }
   public get EnableGlobalShortcuts(): boolean {
     return this.enableGlobalShortcuts;
+  }
+
+  @Input()
+  public set LayoutPrefs(value: Partial<InboxWorkspaceLayoutPrefs> | null | undefined) {
+    this.layoutPrefs = value ?? null;
+    if (value) {
+      this.controller?.UpdateLayoutPrefs(value);
+    }
+  }
+  public get LayoutPrefs(): Partial<InboxWorkspaceLayoutPrefs> | null {
+    return this.layoutPrefs;
   }
 
   @Input()
@@ -164,6 +177,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
       Callbacks: this.buildMergedCallbacks(),
       CurrentUserAddress: this.currentUserAddress,
       EnableGlobalShortcuts: this.enableGlobalShortcuts,
+      LayoutPrefs: this.layoutPrefs,
       OutboxSettlementRetryDelayMs: this.outboxSettlementRetryDelayMs,
     });
     this.controller.Mount(host);

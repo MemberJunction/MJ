@@ -87,6 +87,63 @@ const DEFAULT_SENDER_ADDRESS_MAX_LENGTH = 320; // Matches InboxMessage.SenderAdd
 /** Mail folders excluded from Graph and shared-mailbox sync so unsent drafts, deleted items, and junk are never ingested. */
 const GRAPH_SYNC_EXCLUDED_FOLDERS: ReadonlyArray<string> = ['Drafts', 'Deleted Items', 'Junk Email'];
 
+/** Default Outlook Graph mail folder allowlist when `SyncPolicyJSON.includedFolders` is unset or empty. */
+export const DEFAULT_OUTLOOK_INCLUDED_FOLDERS: ReadonlyArray<string> = ['Inbox'];
+
+/** Default maximum number of Microsoft Teams chats fetched per delegated Graph sync. */
+const TEAMS_CHATS_PAGE_SIZE = 25; // keeps interactive delegated Graph /me/chats queries fast and bounded
+
+/** Default maximum number of messages fetched per Microsoft Teams chat during sync. */
+const TEAMS_CHAT_MESSAGES_PAGE_SIZE = 25; // bounds per-chat Graph message reads while capturing recent conversation history
+
+/** Graph v1.0 base URL for delegated Microsoft Teams chat API calls. */
+const GRAPH_V1_BASE_URL = 'https://graph.microsoft.com/v1.0';
+
+/**
+ * Resolve the configured folder allowlist (`includedFolders`) from an account's `SyncPolicyJSON`.
+ * Defaults strictly to `['Inbox']` when unset, invalid, or empty so Outlook sync never pulls
+ * Archive or other folders unless the user explicitly opts in.
+ */
+export function ParseAccountIncludedFolders(
+  syncPolicyJson: string | null | undefined,
+): string[] {
+  if (!syncPolicyJson || !syncPolicyJson.trim()) {
+    return [...DEFAULT_OUTLOOK_INCLUDED_FOLDERS];
+  }
+  try {
+    const parsed: unknown = JSON.parse(syncPolicyJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return [...DEFAULT_OUTLOOK_INCLUDED_FOLDERS];
+    }
+    const obj = parsed as { includedFolders?: unknown; IncludedFolders?: unknown };
+    const rawList = Array.isArray(obj.includedFolders)
+      ? obj.includedFolders
+      : Array.isArray(obj.IncludedFolders)
+        ? obj.IncludedFolders
+        : null;
+    if (!rawList) {
+      return [...DEFAULT_OUTLOOK_INCLUDED_FOLDERS];
+    }
+    const cleaned = rawList
+      .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+      .map((item) => item.trim());
+    return cleaned.length > 0 ? cleaned : [...DEFAULT_OUTLOOK_INCLUDED_FOLDERS];
+  } catch {
+    return [...DEFAULT_OUTLOOK_INCLUDED_FOLDERS];
+  }
+}
+
+/** Normalized mail folder descriptor returned by {@link BaseInboxChannelProvider.ListAccountFolders}. */
+export interface InboxAccountFolderInfo {
+  ID: string;
+  Name: string;
+  DisplayName: string;
+  UnreadCount?: number;
+  MessageCount?: number;
+  IsSystemFolder?: boolean;
+  SystemFolderType?: string;
+}
+
 /** Step back from the earliest failed message when rewinding a cursor so inclusive >= / ge filters always re-fetch it even at 1-second timestamp granularity. */
 const RETRY_CURSOR_LOOKBACK_MS = 1000; // 1 second strictly before earliestFailedMs for inclusive provider filters
 
@@ -687,6 +744,16 @@ export abstract class BaseInboxChannelProvider {
     _input: InboxChannelActionInput,
   ): Promise<InboxChannelActionResult> {
     return { Success: true, PropagatedToSource: false, UpdatedCount: 0 };
+  }
+
+  /**
+   * Optional folder enumeration hook for mail-shaped channels (e.g. Outlook Graph `/me/mailFolders`).
+   * Returns an empty list for channels without user-selectable sync folders.
+   */
+  public async ListAccountFolders(
+    _ctx: InboxChannelProviderContext,
+  ): Promise<InboxAccountFolderInfo[]> {
+    return [];
   }
 }
 
@@ -1474,6 +1541,7 @@ async function fetchAllMessagesPaged(
   extraContextData: Record<string, unknown>,
   pageSize: number = SYNC_PAGE_SIZE,
   excludeFolders?: ReadonlyArray<string>,
+  includeFolders?: ReadonlyArray<string>,
 ): Promise<PagedFetchResult> {
   const seen = new Set<string>();
   const collected: GetMessageMessage[] = [];
@@ -1487,6 +1555,7 @@ async function fetchAllMessagesPaged(
         NumMessages: pageSize,
         ReceivedAfter: receivedAfter,
         ReceivedBefore: receivedBefore,
+        ...(includeFolders && includeFolders.length > 0 ? { IncludeFolders: [...includeFolders] } : {}),
         ...(excludeFolders && excludeFolders.length > 0 ? { ExcludeFolders: [...excludeFolders] } : {}),
         ContextData: extraContextData,
       },
@@ -1846,6 +1915,7 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
   ): Promise<InboxChannelSyncResult> {
     const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
     const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
+    const includedFolders = ParseAccountIncludedFolders(ctx.Account.SyncPolicyJSON);
     const fetched = await fetchAllMessagesPaged(
       driver,
       credentials,
@@ -1854,8 +1924,39 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
       { Email: mailbox, ReturnAsPlainText: true, UseImmutableId: true },
       SYNC_PAGE_SIZE,
       GRAPH_SYNC_EXCLUDED_FOLDERS,
+      includedFolders,
     );
     return persistFetchedMessages(ctx, fetched.Messages, fetched.SourceMetadataByMessageId);
+  }
+
+  public override async ListAccountFolders(
+    ctx: InboxChannelProviderContext,
+  ): Promise<InboxAccountFolderInfo[]> {
+    const { driver, credentials, mailbox } = await resolveGraphProviderAndCredentials(ctx, false);
+    const res = await driver.ListFolders(
+      { IncludeCounts: true, ContextData: { Email: mailbox } },
+      credentials,
+    );
+    if (!res.Success) {
+      throw new InboxChannelError(
+        res.ErrorMessage || 'Failed to list Microsoft Outlook mail folders.',
+        /401|auth|token/i.test(res.ErrorMessage || '') ? 'Reauth Required' : 'Disconnected',
+        ClassifyProviderFailureKind(res.ErrorMessage || ''),
+      );
+    }
+    const excludedSet = new Set(GRAPH_SYNC_EXCLUDED_FOLDERS.map((f) => f.toLowerCase()));
+    const folders: InboxAccountFolderInfo[] = (res.Folders ?? [])
+      .filter((f) => f.Name && !excludedSet.has(f.Name.trim().toLowerCase()))
+      .map((f) => ({
+        ID: f.ID,
+        Name: f.Name,
+        DisplayName: f.Name,
+        UnreadCount: typeof f.UnreadCount === 'number' ? f.UnreadCount : undefined,
+        MessageCount: typeof f.MessageCount === 'number' ? f.MessageCount : undefined,
+        IsSystemFolder: Boolean(f.IsSystemFolder),
+        SystemFolderType: f.SystemFolderType,
+      }));
+    return sortOutlookAccountFolders(folders);
   }
 
   public async DispatchMessage(
@@ -1868,6 +1969,164 @@ export class OutlookGraphInboxProvider extends AudienceAwareChannelProviderBase 
       UseDraftSend: true,
     });
   }
+}
+
+function sortOutlookAccountFolders(folders: InboxAccountFolderInfo[]): InboxAccountFolderInfo[] {
+  const rank = (name: string): number => {
+    const lower = name.trim().toLowerCase();
+    if (lower === 'inbox') return 0;
+    if (lower === 'archive') return 1;
+    if (lower === 'sent items') return 2;
+    return 10;
+  };
+  return [...folders].sort((a, b) => {
+    const ra = rank(a.Name);
+    const rb = rank(b.Name);
+    if (ra !== rb) return ra - rb;
+    return a.Name.localeCompare(b.Name);
+  });
+}
+
+interface GraphTeamsChatUser {
+  id?: string | null;
+  displayName?: string | null;
+  userIdentityType?: string | null;
+}
+
+interface GraphTeamsChatMessage {
+  id?: string;
+  messageType?: string;
+  createdDateTime?: string;
+  lastModifiedDateTime?: string;
+  deletedDateTime?: string | null;
+  subject?: string | null;
+  body?: { contentType?: string; content?: string };
+  from?: {
+    user?: GraphTeamsChatUser | null;
+    application?: { displayName?: string | null } | null;
+  } | null;
+}
+
+interface GraphTeamsChat {
+  id?: string;
+  topic?: string | null;
+  chatType?: string;
+  lastUpdatedDateTime?: string;
+  lastMessagePreview?: {
+    id?: string;
+    createdDateTime?: string;
+    from?: { user?: GraphTeamsChatUser | null } | null;
+    body?: { contentType?: string; content?: string };
+  } | null;
+}
+
+async function resolveTeamsDelegatedToken(
+  ctx: InboxChannelProviderContext,
+): Promise<{ accessToken: string; userEmail: string }> {
+  if (!ctx?.ChannelType || !ctx.ChannelType.IsActive) {
+    throw new InboxChannelError(
+      `Channel type '${ctx?.ChannelType?.Name ?? 'TeamsDelegatedChat'}' is inactive in this deployment.`,
+      'Disconnected',
+      'Definite',
+    );
+  }
+  if (!ctx.Account || !ctx.Account.IsActive) {
+    throw new InboxChannelError(
+      `Inbox account '${ctx?.Account?.DisplayLabel ?? 'Teams'}' is inactive.`,
+      'Disconnected',
+      'Definite',
+    );
+  }
+  if (!ctx.Account.UserConnectedAccountID) {
+    throw new InboxChannelError(
+      `Teams account '${ctx.Account.DisplayLabel}' requires a connected Microsoft 365 or Microsoft Teams OAuth account.`,
+      'Reauth Required',
+      'Definite',
+    );
+  }
+  const tokenResolver = new DefaultUserDelegatedOAuthTokenResolver();
+  const token = await tokenResolver.ResolveTokenForCommunicationProvider(
+    'Microsoft Graph',
+    ctx.Principal.ContextUser,
+    ctx.Provider,
+    { ConnectedAccountID: ctx.Account.UserConnectedAccountID },
+  );
+  if (!token || !UUIDsEqual(token.ConnectedAccountID, ctx.Account.UserConnectedAccountID)) {
+    throw new InboxChannelError(
+      `Connected account '${ctx.Account.UserConnectedAccountID}' requires re-authentication or does not belong to the caller.`,
+      'Reauth Required',
+      'Definite',
+    );
+  }
+  const accessToken = token.AccessToken?.trim();
+  if (!accessToken) {
+    throw new InboxChannelError(
+      `Connected account '${ctx.Account.UserConnectedAccountID}' is missing a valid delegated access token.`,
+      'Reauth Required',
+      'Definite',
+    );
+  }
+  const userEmail = (token.ExternalEmail ?? ctx.Account.AddressOrHandle ?? ctx.Principal.ContextUser.Email ?? '').trim();
+  return { accessToken, userEmail };
+}
+
+function classifyTeamsGraphError(status: number, rawBody: string, requiredScope: string): InboxChannelError {
+  const snippet = rawBody.slice(0, 300).trim();
+  if (status === 401 || status === 403 || /Forbidden|Authorization_RequestDenied|Missing scope|Insufficient privileges/i.test(snippet)) {
+    return new InboxChannelError(
+      `Microsoft Teams chat requires the delegated '${requiredScope}' permission on your Microsoft 365 account. Reconnect your account in My Connected Accounts with Teams chat access enabled (Graph HTTP ${status}).`,
+      'Reauth Required',
+      'Definite',
+    );
+  }
+  if (status === 429) {
+    return new InboxChannelError(
+      `Microsoft Teams Graph API throttled requests (HTTP 429). Retry shortly.`,
+      'Throttled',
+      'Unknown',
+    );
+  }
+  return new InboxChannelError(
+    `Microsoft Teams Graph API error (HTTP ${status}): ${snippet || 'unexpected response'}`,
+    'Disconnected',
+    ClassifyProviderFailureKind(snippet),
+  );
+}
+
+async function fetchTeamsGraphJson<T>(url: string, accessToken: string, requiredScope: string): Promise<T> {
+  const res = await fetch(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+    },
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw classifyTeamsGraphError(res.status, errText, requiredScope);
+  }
+  return (await res.json()) as T;
+}
+
+function formatTeamsChatTitle(chat: GraphTeamsChat, messages: ReadonlyArray<GraphTeamsChatMessage>, selfNameLower: string): string {
+  if (chat.topic && chat.topic.trim().length > 0) {
+    return chat.topic.trim();
+  }
+  const previewSender = chat.lastMessagePreview?.from?.user?.displayName?.trim();
+  const otherSenders = new Set<string>();
+  for (const m of messages) {
+    const name = m.from?.user?.displayName?.trim();
+    if (name && name.toLowerCase() !== selfNameLower) {
+      otherSenders.add(name);
+    }
+  }
+  if (otherSenders.size === 0 && previewSender && previewSender.toLowerCase() !== selfNameLower) {
+    otherSenders.add(previewSender);
+  }
+  if (otherSenders.size > 0) {
+    return `Teams: ${[...otherSenders].slice(0, 3).join(', ')}`;
+  }
+  return chat.chatType === 'oneOnOne' ? 'Microsoft Teams Chat' : 'Microsoft Teams Group Chat';
 }
 
 @RegisterClass(BaseInboxChannelProvider, 'TeamsDelegatedChat')
@@ -1891,20 +2150,172 @@ export class TeamsDelegatedChatInboxProvider extends AudienceAwareChannelProvide
     SupportsProviderSearch: true,
   };
 
-  public async SyncAccount(): Promise<InboxChannelSyncResult> {
-    throw new InboxChannelError(
-      'TeamsDelegatedChat channel provider is deferred and inactive in this deployment (requires Graph delegated Chat.ReadWrite adapter).',
-      'Disconnected',
-      'Definite',
+  public async SyncAccount(
+    ctx: InboxChannelProviderContext,
+    forceFullSync: boolean,
+  ): Promise<InboxChannelSyncResult> {
+    const { accessToken, userEmail } = await resolveTeamsDelegatedToken(ctx);
+    const receivedAfter = parseCursorReceivedAfter(ctx.Account.SyncCursorJSON, forceFullSync);
+    const selfNameLower = (ctx.Principal.ContextUser.Name ?? '').trim().toLowerCase();
+    const selfEmailLower = userEmail.toLowerCase();
+
+    const chatsUrl = `${GRAPH_V1_BASE_URL}/me/chats?$top=${TEAMS_CHATS_PAGE_SIZE}&$expand=lastMessagePreview`;
+    const chatsResp = await fetchTeamsGraphJson<{ value?: GraphTeamsChat[] }>(chatsUrl, accessToken, 'Chat.Read');
+    const chats = Array.isArray(chatsResp.value) ? chatsResp.value : [];
+
+    let syncedThreads = 0;
+    let syncedMessages = 0;
+    const newMessageIds: string[] = [];
+    const handledTimestampsMs: number[] = [];
+    let earliestFailedMs: number | null = null;
+    let hasFailedWithoutTimestamp = false;
+    let firstErrorMessage: string | undefined;
+
+    for (const chat of chats) {
+      const chatId = chat.id?.trim();
+      if (!chatId) continue;
+
+      const chatUpdatedRaw = chat.lastMessagePreview?.createdDateTime ?? chat.lastUpdatedDateTime;
+      const chatUpdatedMs = chatUpdatedRaw ? Date.parse(chatUpdatedRaw) : Number.NaN;
+      if (receivedAfter && Number.isFinite(chatUpdatedMs) && chatUpdatedMs < receivedAfter.getTime()) {
+        continue;
+      }
+
+      const msgsUrl = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/messages?$top=${TEAMS_CHAT_MESSAGES_PAGE_SIZE}`;
+      const msgsResp = await fetchTeamsGraphJson<{ value?: GraphTeamsChatMessage[] }>(
+        msgsUrl,
+        accessToken,
+        'Chat.Read',
+      );
+      const rawMessages = (Array.isArray(msgsResp.value) ? msgsResp.value : [])
+        .filter((m) => m.id && !m.deletedDateTime && (!m.messageType || m.messageType === 'message'))
+        .sort((a, b) => {
+          const ta = a.createdDateTime ? Date.parse(a.createdDateTime) : 0;
+          const tb = b.createdDateTime ? Date.parse(b.createdDateTime) : 0;
+          return ta - tb;
+        });
+
+      const chatTitle = formatTeamsChatTitle(chat, rawMessages, selfNameLower);
+
+      for (const m of rawMessages) {
+        const msgId = m.id?.trim();
+        if (!msgId) continue;
+        const createdMs = m.createdDateTime ? Date.parse(m.createdDateTime) : Number.NaN;
+        if (receivedAfter && Number.isFinite(createdMs) && createdMs < receivedAfter.getTime()) {
+          continue;
+        }
+        const rawContent = m.body?.content ?? '';
+        const isHtml = (m.body?.contentType ?? '').trim().toLowerCase() === 'html';
+        const plainText = isHtml ? stripHtmlToPlainText(rawContent) : rawContent.trim();
+        if (!plainText && !rawContent.trim()) continue;
+
+        const senderName =
+          m.from?.user?.displayName?.trim() ||
+          m.from?.application?.displayName?.trim() ||
+          'Teams Participant';
+        const senderId = m.from?.user?.id?.trim() || '';
+        const isSelf =
+          (selfNameLower.length > 0 && senderName.toLowerCase() === selfNameLower) ||
+          (selfEmailLower.length > 0 && senderName.toLowerCase() === selfEmailLower);
+        const senderAddress = isSelf
+          ? userEmail || senderId || senderName
+          : senderId || senderName;
+        const eventDate = Number.isFinite(createdMs) ? new Date(createdMs) : new Date();
+        const recipients = ClassifyRecipientsServerSide(
+          userEmail ? [{ Name: ctx.Principal.ContextUser.Name || userEmail, Address: userEmail, Role: 'To', IsExternal: false }] : [],
+          ctx.InternalDomains ?? [],
+        );
+
+        try {
+          const res = await upsertSyncedMessage(ctx, {
+            ProviderThreadID: `teams-${chatId}`,
+            ProviderMessageID: `teams-${chatId}-${msgId}`,
+            SourceChannelKind: 'Teams',
+            Direction: isSelf ? 'Outbound' : 'Inbound',
+            SenderName: senderName,
+            SenderAddress: senderAddress,
+            Recipients: recipients,
+            Subject: m.subject?.trim() || chatTitle,
+            BodyPlainText: plainText || rawContent.trim(),
+            BodyHTML: isHtml && rawContent.trim().length > 0 ? rawContent : null,
+            SentAt: isSelf ? eventDate : null,
+            ReceivedAt: eventDate,
+            IsRead: isSelf,
+            ExtraMetadata: { teamsChatId: chatId, teamsMessageId: msgId, chatType: chat.chatType ?? null },
+          });
+          if (res.CreatedThread) syncedThreads++;
+          if (res.CreatedMessage) {
+            syncedMessages++;
+            if (res.MessageID) newMessageIds.push(res.MessageID);
+          }
+          if (Number.isFinite(createdMs)) {
+            handledTimestampsMs.push(createdMs);
+          }
+        } catch (err) {
+          if (!firstErrorMessage) {
+            firstErrorMessage = err instanceof Error ? err.message : String(err);
+          }
+          if (Number.isFinite(createdMs)) {
+            earliestFailedMs = earliestFailedMs === null ? createdMs : Math.min(earliestFailedMs, createdMs);
+          } else {
+            hasFailedWithoutTimestamp = true;
+          }
+        }
+      }
+    }
+
+    const nextCursorJson = computeNextSyncCursorJson(
+      ctx.Account.SyncCursorJSON,
+      handledTimestampsMs,
+      earliestFailedMs,
+      hasFailedWithoutTimestamp,
     );
+    return {
+      SyncedThreads: syncedThreads,
+      SyncedMessages: syncedMessages,
+      NextCursorJSON: nextCursorJson,
+      NewMessageIDs: newMessageIds,
+      ...(firstErrorMessage ? { ErrorMessage: firstErrorMessage, ErrorHealthStatus: 'Disconnected' } : {}),
+    };
   }
 
-  public async DispatchMessage(): Promise<InboxDispatchReceipt> {
-    throw new InboxChannelError(
-      'TeamsDelegatedChat channel provider is deferred and inactive in this deployment.',
-      'Disconnected',
-      'Definite',
-    );
+  public async DispatchMessage(
+    ctx: InboxChannelProviderContext,
+    input: InboxDispatchInput,
+  ): Promise<InboxDispatchReceipt> {
+    const { accessToken } = await resolveTeamsDelegatedToken(ctx);
+    const rawThreadId = input.ThreadProviderID?.trim() ?? '';
+    const chatId = rawThreadId.startsWith('teams-') ? rawThreadId.slice('teams-'.length) : rawThreadId;
+    if (!chatId) {
+      throw new InboxChannelError(
+        'TeamsDelegatedChat requires an existing Teams chat ThreadProviderID to send a reply.',
+        'Healthy',
+        'Definite',
+      );
+    }
+    const url = `${GRAPH_V1_BASE_URL}/me/chats/${encodeURIComponent(chatId)}/messages`;
+    const bodyPayload = input.BodyHTML?.trim()
+      ? { body: { contentType: 'html', content: input.BodyHTML } }
+      : { body: { contentType: 'text', content: input.BodyPlainText } };
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify(bodyPayload),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw classifyTeamsGraphError(res.status, errText, 'ChatMessage.Send');
+    }
+    const created = (await res.json()) as { id?: string };
+    return {
+      ProviderMessageID: created.id ? `teams-${chatId}-${created.id}` : `teams-${chatId}-${randomUUID()}`,
+      ProviderThreadID: `teams-${chatId}`,
+      SentAt: new Date().toISOString(),
+    };
   }
 }
 

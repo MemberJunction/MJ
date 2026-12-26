@@ -10,12 +10,14 @@ import {
   ViewChild,
   inject,
 } from '@angular/core';
+import { UserInfoEngine } from '@memberjunction/core-entities';
 import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   CreateFailClosedGovernancePolicy,
   InboxRecordKeysEqual,
   InboxViewStateChangedEventArgs,
+  NormalizeInboxLayoutPrefs,
   OpenConnectedAccountsRequestedEventArgs,
   RecordOpenRequestedEventArgs,
   SelectVisibleThreads,
@@ -27,7 +29,11 @@ import {
   type InboxThreadModel,
   type InboxViewKey,
   type InboxWorkspaceData,
+  type InboxWorkspaceLayoutPrefs,
 } from '@memberjunction/inbox-core';
+
+/** `MJ: User Settings` key storing persisted Inbox pane widths and collapse states via `UserInfoEngine`. */
+const INBOX_LAYOUT_SETTING_KEY = 'Inbox/LayoutState';
 import type { InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-core/dom';
 import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
 import {
@@ -57,6 +63,7 @@ import {
       [Data]="WorkspaceData"
       [Callbacks]="WorkspaceCallbacks"
       [CurrentUserAddress]="CurrentUserEmail"
+      [LayoutPrefs]="LayoutPrefs"
       [OutboxSettlementRetryDelayMs]="OutboxSettlementRetryDelayMs"
       (RecordOpenRequested)="RecordOpenRequested.emit($event)"
       (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
@@ -116,6 +123,7 @@ export class MJInboxConnectedWorkspaceComponent
   };
 
   public WorkspaceCallbacks: InboxWorkspaceControllerCallbacks = {};
+  public LayoutPrefs: InboxWorkspaceLayoutPrefs = NormalizeInboxLayoutPrefs(null);
   public LoadError: string | null = null;
   @Input() public OutboxSettlementRetryDelayMs?: number;
 
@@ -173,7 +181,67 @@ export class MJInboxConnectedWorkspaceComponent
 
   public async ngOnInit(): Promise<void> {
     this.WorkspaceCallbacks = this.buildCallbacks();
+    void this.loadLayoutPrefsFromUserSettings();
     await this.Refresh();
+  }
+
+  private resolveUserInfoEngine(): UserInfoEngine | null {
+    const provider = this.resolveProvider();
+    try {
+      return provider
+        ? (UserInfoEngine.GetProviderInstance(provider, UserInfoEngine) as UserInfoEngine)
+        : UserInfoEngine.Instance;
+    } catch {
+      try {
+        return UserInfoEngine.Instance;
+      } catch {
+        return null;
+      }
+    }
+  }
+
+  private async loadLayoutPrefsFromUserSettings(): Promise<void> {
+    const engine = this.resolveUserInfoEngine();
+    const provider = this.resolveProvider();
+    if (!engine) return;
+    try {
+      const canRunViews = Boolean(
+        provider &&
+          'RunViews' in provider &&
+          typeof (provider as { RunViews?: unknown }).RunViews === 'function',
+      );
+      if (!engine.Loaded && canRunViews && provider && typeof engine.Config === 'function') {
+        await engine.Config(false, provider.CurrentUser, provider);
+      }
+      if (this.isDestroyed) return;
+      const raw = engine.GetSetting(INBOX_LAYOUT_SETTING_KEY);
+      if (raw && raw.trim()) {
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          this.LayoutPrefs = NormalizeInboxLayoutPrefs(parsed as Partial<InboxWorkspaceLayoutPrefs>);
+          this.cdr.markForCheck();
+        }
+      }
+    } catch {
+      // Fall back silently to default layout bounds if user settings are unavailable.
+    }
+  }
+
+  private saveLayoutPrefsToUserSettings(prefs: InboxWorkspaceLayoutPrefs): void {
+    const normalized = NormalizeInboxLayoutPrefs(prefs);
+    this.LayoutPrefs = normalized;
+    const engine = this.resolveUserInfoEngine();
+    const provider = this.resolveProvider();
+    if (!engine) return;
+    try {
+      engine.SetSettingDebounced(
+        INBOX_LAYOUT_SETTING_KEY,
+        JSON.stringify(normalized),
+        provider?.CurrentUser,
+      );
+    } catch {
+      // Non-fatal; layout remains active in memory.
+    }
   }
 
   public ngOnDestroy(): void {
@@ -1052,6 +1120,55 @@ export class MJInboxConnectedWorkspaceComponent
         await getAdapter().SyncAccount(accountID);
         await this.Refresh();
       },
+      OnListAccountFolders: (accountID) => getAdapter().ListAccountFolders(accountID),
+      OnUpdateAccountSyncPolicy: async (request) => {
+        const res = await getAdapter().UpdateAccountSyncPolicy(request);
+        if (res.Success) {
+          this.WorkspaceData = {
+            ...this.WorkspaceData,
+            Accounts: this.WorkspaceData.Accounts.map((a) =>
+              UUIDsEqual(a.ID, request.AccountID)
+                ? {
+                    ...a,
+                    ...(typeof res.IsActive === 'boolean' ? { IsActive: res.IsActive } : {}),
+                    ...(Array.isArray(res.IncludedFolders) ? { IncludedFolders: res.IncludedFolders } : {}),
+                  }
+                : a,
+            ),
+          };
+          this.cdr.markForCheck();
+          if (typeof request.IsActive === 'boolean') {
+            await this.loadThreadsForActiveView(false);
+          }
+        }
+        return res;
+      },
+      OnTriageThread: async (threadID) => {
+        const res = await getAdapter().TriageThread(threadID);
+        if (res.Success) {
+          this.WorkspaceData = {
+            ...this.WorkspaceData,
+            Threads: this.WorkspaceData.Threads.map((t) =>
+              UUIDsEqual(t.ID, threadID)
+                ? {
+                    ...t,
+                    TriagePriority: res.Priority ?? t.TriagePriority ?? null,
+                    TriageCategoryName: res.CategoryName ?? t.TriageCategoryName ?? null,
+                    TriageSummary: res.Summary ?? t.TriageSummary ?? null,
+                    NeedsReply: res.NeedsReply !== undefined ? res.NeedsReply : t.NeedsReply,
+                    Tags:
+                      res.SuggestedTags && res.SuggestedTags.length > 0
+                        ? [...new Set([...t.Tags, ...res.SuggestedTags])]
+                        : t.Tags,
+                  }
+                : t,
+            ),
+          };
+          this.cdr.markForCheck();
+        }
+        return res;
+      },
+      OnLayoutChange: (prefs) => this.saveLayoutPrefsToUserSettings(prefs),
       OnRemoteSearch: (query) => getAdapter().SearchThreads(query),
       OnLoadMoreThreads: () => this.loadThreadsForActiveView(true),
       OnRetryLoad: () => this.Refresh(),
