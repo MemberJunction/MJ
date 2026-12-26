@@ -195,3 +195,15 @@ export interface SidePanelInboxCaptureItem {
  * Active Side Panel color theme (`'dark'` or `'light'`).
  */
 export type SidePanelColorTheme = 'dark' | 'light';
+
+/**
+ * Active MJ user returned by localhost MJAPI `GET /auth/dev-users`
+ * for one-click Local Dev Quick Sign-In inside Advanced connection options.
+ */
+export interface LocalDevAuthUser {
+  Id: string;
+  Email: string;
+  Name: string;
+  Type: string;
+  Roles: string[];
+}

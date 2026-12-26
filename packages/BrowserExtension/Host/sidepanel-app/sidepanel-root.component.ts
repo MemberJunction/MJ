@@ -16,6 +16,7 @@ import {
   ChangeDetectionStrategy,
   ChangeDetectorRef,
   Component,
+  NgZone,
   OnDestroy,
   OnInit,
   inject,
@@ -138,6 +139,7 @@ import type {
   InteractiveElementRoleFilter,
   LiveBraidedFacetGroup,
   LivePageContextDossier,
+  LocalDevAuthUser,
   MjHostSessionExtractResult,
   PersistedAuthSession,
   SidePanelColorTheme,
@@ -500,6 +502,206 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
 };
 
 /**
+ * Self-contained `MAIN`-world session extractor injected via `chrome.scripting.executeScript`.
+ *
+ * IMPORTANT: This function MUST NOT use `async` / `await` syntax and MUST NOT reference
+ * outer-scope closures or module imports. Angular/esbuild downlevels `async` functions into
+ * `__async(...)` helpers that do not exist in the target tab's `MAIN` world when Chrome
+ * serializes `func.toString()`, causing a silent `ReferenceError: __async is not defined`.
+ * Chrome MV3 natively awaits a returned `Promise` when near-expiry token refresh is invoked.
+ */
+export function ExtractHostSessionInMainWorld():
+  | MjHostSessionExtractResult
+  | Promise<MjHostSessionExtractResult | null>
+  | null {
+  interface InPageProviderCandidate {
+    ConfigData?: {
+      Token?: string;
+      URL?: string;
+      WSURL?: string;
+      RefreshTokenFunction?: () => Promise<string>;
+    };
+    CurrentUser?: {
+      Name?: string;
+      Email?: string;
+    };
+  }
+  interface InPageGlobalStore {
+    ___SINGLETON__GraphQLDataProvider?: InPageProviderCandidate;
+    MJ_MetadataProvider?: InPageProviderCandidate;
+    MJ_RunViewProvider?: InPageProviderCandidate;
+    MJ_BaseEntityProvider?: InPageProviderCandidate;
+    MJ_RunQueryProvider?: InPageProviderCandidate;
+  }
+
+  const decodeJwtExpMs = (jwt: string): number | null => {
+    const segs = jwt.split('.');
+    if (segs.length < 2) {
+      return null;
+    }
+    try {
+      const b64 = segs[1].replace(/-/g, '+').replace(/_/g, '/');
+      const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+      const parsed = JSON.parse(atob(padded)) as { exp?: number };
+      return typeof parsed.exp === 'number' ? parsed.exp * 1000 : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const isFreshJwt = (jwt: string): boolean => {
+    if (!jwt || jwt.split('.').length !== 3) {
+      return false;
+    }
+    const expMs = decodeJwtExpMs(jwt);
+    return expMs === null || expMs > Date.now() + 15_000;
+  };
+
+  const readTokenFromStorage = (): string => {
+    let fallbackExpired = '';
+    const directCandidates: Array<{ storage: Storage | undefined; key: string }> = [
+      { storage: typeof sessionStorage !== 'undefined' ? sessionStorage : undefined, key: 'mj_local_dev_token' },
+      { storage: typeof localStorage !== 'undefined' ? localStorage : undefined, key: 'mj_local_dev_token' },
+      { storage: typeof localStorage !== 'undefined' ? localStorage : undefined, key: 'mj_local_auth_token' },
+      { storage: typeof sessionStorage !== 'undefined' ? sessionStorage : undefined, key: 'mj_local_auth_token' },
+      { storage: typeof sessionStorage !== 'undefined' ? sessionStorage : undefined, key: 'mj_magic_link_token' },
+      { storage: typeof localStorage !== 'undefined' ? localStorage : undefined, key: 'mj_magic_link_token' },
+    ];
+    for (const item of directCandidates) {
+      try {
+        const val = item.storage?.getItem(item.key) || '';
+        if (val && val.split('.').length === 3) {
+          if (isFreshJwt(val)) {
+            return val;
+          }
+          if (!fallbackExpired) {
+            fallbackExpired = val;
+          }
+        }
+      } catch {
+        // Ignore restricted storage contexts
+      }
+    }
+    try {
+      if (typeof localStorage !== 'undefined') {
+        for (let i = 0; i < localStorage.length; i++) {
+          const key = localStorage.key(i) || '';
+          const rawVal = localStorage.getItem(key) || '';
+          if (!rawVal) {
+            continue;
+          }
+          if (rawVal.includes('"credentialType":"IdToken"')) {
+            try {
+              const parsed = JSON.parse(rawVal) as { secret?: string };
+              if (typeof parsed.secret === 'string' && parsed.secret.split('.').length === 3) {
+                if (isFreshJwt(parsed.secret)) {
+                  return parsed.secret;
+                }
+                if (!fallbackExpired) {
+                  fallbackExpired = parsed.secret;
+                }
+              }
+            } catch {
+              // Ignore malformed MSAL entry
+            }
+          } else if (key.startsWith('@@auth0spajs@@')) {
+            try {
+              const parsed = JSON.parse(rawVal) as { body?: { id_token?: string; access_token?: string } };
+              const candidate = parsed.body?.id_token || parsed.body?.access_token || '';
+              if (candidate && candidate.split('.').length === 3) {
+                if (isFreshJwt(candidate)) {
+                  return candidate;
+                }
+                if (!fallbackExpired) {
+                  fallbackExpired = candidate;
+                }
+              }
+            } catch {
+              // Ignore malformed Auth0 entry
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore restricted localStorage contexts
+    }
+    return fallbackExpired;
+  };
+
+  const win: Window & InPageGlobalStore = window;
+  const providerCandidates: Array<InPageProviderCandidate | undefined> = [
+    win.___SINGLETON__GraphQLDataProvider,
+    win.MJ_MetadataProvider,
+    win.MJ_RunViewProvider,
+    win.MJ_BaseEntityProvider,
+    win.MJ_RunQueryProvider,
+  ];
+  let provider: InPageProviderCandidate | undefined;
+  for (const candidate of providerCandidates) {
+    if (candidate?.ConfigData?.Token) {
+      provider = candidate;
+      break;
+    }
+    if (!provider && candidate?.ConfigData) {
+      provider = candidate;
+    }
+  }
+
+  let token = provider?.ConfigData?.Token || '';
+  if (!token) {
+    token = readTokenFromStorage();
+  }
+
+  const buildResult = (resolvedToken: string): MjHostSessionExtractResult | null => {
+    if (!resolvedToken) {
+      return null;
+    }
+    let convId =
+      (document.documentElement &&
+        document.documentElement.getAttribute('data-mj-active-conversation-id')) ||
+      '';
+    if (!convId) {
+      try {
+        const u = new URL(window.location.href);
+        convId = u.searchParams.get('conversationId') || u.searchParams.get('ConversationID') || '';
+      } catch {
+        convId = '';
+      }
+    }
+    return {
+      Success: true,
+      HasHostSession: true,
+      IdToken: resolvedToken,
+      GraphQLUrl: provider?.ConfigData?.URL || null,
+      ConversationID: convId || null,
+      LastSessionID: null,
+      Origin: window.location.origin,
+      Url: window.location.href,
+      UserName: provider?.CurrentUser?.Name || null,
+      UserEmail: provider?.CurrentUser?.Email || null,
+    };
+  };
+
+  const refreshFn = provider?.ConfigData?.RefreshTokenFunction;
+  const expMs = token ? decodeJwtExpMs(token) : null;
+  const needsRefresh =
+    typeof refreshFn === 'function' &&
+    (!token || (expMs !== null && expMs < Date.now() + 120_000));
+
+  if (needsRefresh && refreshFn) {
+    try {
+      return Promise.resolve(refreshFn())
+        .then((refreshed) => buildResult(refreshed || token))
+        .catch(() => buildResult(token));
+    } catch {
+      return buildResult(token);
+    }
+  }
+
+  return buildResult(token);
+}
+
+/**
  * Root Angular standalone component for the Chrome side panel shell.
  * Hydrates runtime branding, authenticates via typed OAuthProviders or MJAPI discovery,
  * enforces MDM policy and SupportPermissionLadder bounds, and hosts chat/context/playbook tabs.
@@ -689,9 +891,44 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
           </div>
         }
 
-        <details id="mj-auth-advanced-details" class="mj-advanced-details">
+        <details
+          id="mj-auth-advanced-details"
+          class="mj-advanced-details"
+          (toggle)="OnAdvancedAuthDetailsToggle($event)"
+        >
           <summary class="mj-advanced-summary">Advanced connection options</summary>
           <div class="mj-advanced-body">
+            @if (IsLocalDevQuickSignInAvailable) {
+              <div id="mj-local-dev-signin-box" class="mj-local-dev-box">
+                <div class="mj-local-dev-header">
+                  <label class="mj-field-label" for="mj-select-local-dev-user">Local Dev Quick Sign-In</label>
+                  <span class="mj-badge mj-badge-info">localhost</span>
+                </div>
+                <div class="mj-local-dev-row">
+                  <select
+                    id="mj-select-local-dev-user"
+                    class="mj-select"
+                    [value]="SelectedLocalDevUserEmail"
+                    (change)="OnLocalDevUserSelected($event)"
+                    aria-label="Select local dev user"
+                  >
+                    @for (devUser of LocalDevUsers; track devUser.Email) {
+                      <option [value]="devUser.Email">{{ devUser.Name }} ({{ devUser.Email }})</option>
+                    }
+                  </select>
+                  <button
+                    id="mj-btn-local-dev-signin"
+                    type="button"
+                    class="mj-ext-btn mj-ext-btn-primary"
+                    [disabled]="IsConnectingProvider || IsLocalDevSigningIn || !SelectedLocalDevUserEmail"
+                    (click)="OnLocalDevQuickSignIn()"
+                  >
+                    {{ IsLocalDevSigningIn ? 'Signing in...' : 'Sign In' }}
+                  </button>
+                </div>
+              </div>
+            }
+
             <div class="mj-toolbar-actions">
               <button id="mj-btn-discover-catalog" type="button" class="mj-ext-btn" (click)="OnDiscoverAuthProviders()">
                 {{ UnderTheHoodEnabled ? '🔄 Discover /auth/providers' : '🔄 Check sign-in options' }}
@@ -2212,6 +2449,27 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
         gap: 6px;
         margin-top: 8px;
       }
+      .mj-local-dev-box {
+        display: flex;
+        flex-direction: column;
+        gap: 6px;
+        padding: 8px;
+        border-radius: 8px;
+        background: var(--mj-bg-surface-card);
+        border: 1px solid var(--mj-border-default);
+      }
+      .mj-local-dev-header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .mj-local-dev-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto;
+        gap: 6px;
+        align-items: center;
+      }
       .mj-field-label {
         font-size: 11px;
         font-weight: 600;
@@ -3260,6 +3518,7 @@ const DEFAULT_BRAND_PROFILE: ExtensionBrandProfile = {
 })
 export class ExtensionSidePanelRootComponent extends BaseAngularComponent implements OnInit, OnDestroy {
   private readonly cdr = inject(ChangeDetectorRef);
+  private readonly ngZone = inject(NgZone, { optional: true });
   private readonly realtimeSession = inject(RealtimeSessionService);
   private readonly agentClient = inject(AgentClientService);
   private readonly brandHydrator = new RuntimeBrandKitHydrator();
@@ -3373,6 +3632,15 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
   public LastOAuthUrl: string | null = null;
   public LastOAuthProvider: string | null = null;
   public DiscoveredProviders: DiscoveredAuthProviderCatalogEntry[] = [];
+  public LocalDevUsers: LocalDevAuthUser[] = [];
+  public SelectedLocalDevUserEmail = '';
+  public IsLocalDevSigningIn = false;
+  private localDevDiscoverySeq = 0;
+  private lastLocalDevDiscoveryKey = '';
+
+  public get IsLocalDevQuickSignInAvailable(): boolean {
+    return this.LocalDevUsers.length > 0 && this.resolveLocalhostApiBaseUrl() !== null;
+  }
 
   // MemberJunction GraphQL Provider & Conversations state
   public GraphQLProvider: GraphQLDataProvider | null = null;
@@ -7906,8 +8174,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       if (this.EffectiveOAuthProviders.length === 0 && this.DiscoveredProviders.length === 0) {
         void this.OnDiscoverAuthProviders();
       }
+      void this.probeLocalDevUsers();
     }
     this.cdr.markForCheck();
+  }
+
+  public OnAdvancedAuthDetailsToggle(event: Event): void {
+    const details = event.target as HTMLDetailsElement | null;
+    if (details?.open) {
+      void this.probeLocalDevUsers();
+    }
   }
 
   public OnToggleSettingsDrawer(): void {
@@ -7936,6 +8212,10 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         this.authDiscoverySeq += 1;
         this.lastAppliedDiscoveryKey = this.getEffectiveServerDiscoveryKey();
         this.DiscoveredProviders = [];
+        this.localDevDiscoverySeq += 1;
+        this.lastLocalDevDiscoveryKey = '';
+        this.LocalDevUsers = [];
+        this.SelectedLocalDevUserEmail = '';
         this.cdr.markForCheck();
       }
     }
@@ -8104,8 +8384,193 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
 
   public async OnSyncFromMjExplorerTab(): Promise<void> {
     const synced = await this.syncWithOpenMjExplorerTab(false);
-    if (!synced) {
+    this.runInAngularZone(() => {
+      if (!synced) {
+        this.cdr.markForCheck();
+      }
+    });
+  }
+
+  public OnLocalDevUserSelected(event: Event): void {
+    const select = event.target as HTMLSelectElement | null;
+    if (select) {
+      this.SelectedLocalDevUserEmail = select.value.trim();
       this.cdr.markForCheck();
+    }
+  }
+
+  public async OnLocalDevQuickSignIn(): Promise<void> {
+    const target = this.resolveLocalhostApiBaseUrl();
+    if (!target) {
+      this.showToast('Local Dev Quick Sign-In is only available for localhost servers.');
+      return;
+    }
+    const email = this.SelectedLocalDevUserEmail.trim();
+    if (!email) {
+      this.showToast('Select a local dev user to sign in.');
+      return;
+    }
+    this.IsLocalDevSigningIn = true;
+    this.cdr.markForCheck();
+    try {
+      const resp = await fetch(`${target.ApiBaseUrl}/auth/dev-login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email }),
+      });
+      const body: unknown = await resp.json().catch(() => null);
+      if (!resp.ok || !this.isPlainRecord(body) || body['success'] !== true || typeof body['token'] !== 'string') {
+        const errMsg =
+          this.isPlainRecord(body) && typeof body['error'] === 'string'
+            ? body['error']
+            : `HTTP ${resp.status}`;
+        this.showToast(`Local Dev sign-in failed: ${errMsg}`, { DurationMs: 5500 });
+        return;
+      }
+      const token = body['token'];
+      if (!token || this.isJwtExpired(token)) {
+        this.showToast('Local Dev sign-in returned an expired or invalid token.', { DurationMs: 5500 });
+        return;
+      }
+      const userObj = this.isPlainRecord(body['user']) ? body['user'] : null;
+      const claims = this.decodeJwtClaims(token);
+      const displayName =
+        (userObj && typeof userObj['name'] === 'string' && userObj['name'].trim()) ||
+        claims.name ||
+        email;
+      const resolvedEmail =
+        (userObj && typeof userObj['email'] === 'string' && userObj['email'].trim()) ||
+        claims.email ||
+        email;
+      this.manualAuthSessionSeq += 1;
+      this.sessionHydrationSeq += 1;
+      await this.applyAuthenticatedSession({
+        Provider: 'Local Dev',
+        IdToken: token,
+        UserName: displayName,
+        Email: resolvedEmail,
+        GraphQLUrl: target.GraphQLUrl,
+        ExplorerOrigin: this.ExplorerOrigin,
+        ActiveConversationId: this.ActiveConversationId ?? undefined,
+      });
+      this.showToast(`Signed in as ${displayName} via Local Dev!`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.showToast(`Local Dev sign-in failed: ${msg}`, { DurationMs: 5500 });
+    } finally {
+      this.runInAngularZone(() => {
+        this.IsLocalDevSigningIn = false;
+        this.cdr.markForCheck();
+      });
+    }
+  }
+
+  private resolveLocalhostApiBaseUrl(): { ApiBaseUrl: string; GraphQLUrl: string } | null {
+    const serverPolicy = ControlModeCascade.ResolveManagedServerUrlPolicy(
+      this.ConnectedServerUrl,
+      this.BrandProfile.DefaultServerUrl,
+      this.ManagedPolicy
+    );
+    const candidate = (serverPolicy.EffectiveServerUrl || this.ConnectedServerUrl || '').trim();
+    if (!candidate || !this.isValidHttpUrl(candidate) || !this.isServerUrlAllowedByMdm(candidate)) {
+      return null;
+    }
+    const hostname = this.extractHostnameFromUrlSafe(candidate);
+    if (!hostname || !this.isLoopbackHostname(hostname)) {
+      return null;
+    }
+    const apiBaseUrl = candidate.replace(/\/graphql\/?$/i, '').replace(/\/+$/, '');
+    return { ApiBaseUrl: apiBaseUrl, GraphQLUrl: candidate };
+  }
+
+  private parseLocalDevUsersPayload(body: unknown): LocalDevAuthUser[] {
+    if (!this.isPlainRecord(body) || body['success'] !== true || !Array.isArray(body['users'])) {
+      return [];
+    }
+    const users: LocalDevAuthUser[] = [];
+    for (const raw of body['users']) {
+      if (!this.isPlainRecord(raw)) {
+        continue;
+      }
+      const email = typeof raw['email'] === 'string' ? raw['email'].trim() : '';
+      if (!email) {
+        continue;
+      }
+      const id = typeof raw['id'] === 'string' ? raw['id'].trim() : email;
+      const name = typeof raw['name'] === 'string' && raw['name'].trim() ? raw['name'].trim() : email;
+      const type = typeof raw['type'] === 'string' ? raw['type'].trim() : '';
+      const roles = Array.isArray(raw['roles'])
+        ? raw['roles'].filter((r): r is string => typeof r === 'string')
+        : [];
+      users.push({ Id: id, Email: email, Name: name, Type: type, Roles: roles });
+    }
+    users.sort((a, b) => {
+      const aOwner = a.Type.toLowerCase() === 'owner' ? 0 : 1;
+      const bOwner = b.Type.toLowerCase() === 'owner' ? 0 : 1;
+      if (aOwner !== bOwner) {
+        return aOwner - bOwner;
+      }
+      return a.Name.localeCompare(b.Name);
+    });
+    return users;
+  }
+
+  private async probeLocalDevUsers(force = false): Promise<void> {
+    const target = this.resolveLocalhostApiBaseUrl();
+    if (!target) {
+      if (this.LocalDevUsers.length > 0 || this.SelectedLocalDevUserEmail) {
+        this.runInAngularZone(() => {
+          this.LocalDevUsers = [];
+          this.SelectedLocalDevUserEmail = '';
+          this.lastLocalDevDiscoveryKey = '';
+          this.cdr.markForCheck();
+        });
+      }
+      return;
+    }
+    if (!force && this.lastLocalDevDiscoveryKey === target.ApiBaseUrl && this.LocalDevUsers.length > 0) {
+      return;
+    }
+    const seq = ++this.localDevDiscoverySeq;
+    const expectedBase = target.ApiBaseUrl;
+    try {
+      const resp = await fetch(`${expectedBase}/auth/dev-users`);
+      if (seq !== this.localDevDiscoverySeq) {
+        return;
+      }
+      if (!resp.ok) {
+        this.runInAngularZone(() => {
+          this.LocalDevUsers = [];
+          this.SelectedLocalDevUserEmail = '';
+          this.lastLocalDevDiscoveryKey = expectedBase;
+          this.cdr.markForCheck();
+        });
+        return;
+      }
+      const body: unknown = await resp.json().catch(() => null);
+      if (seq !== this.localDevDiscoverySeq) {
+        return;
+      }
+      const users = this.parseLocalDevUsersPayload(body);
+      this.runInAngularZone(() => {
+        this.LocalDevUsers = users;
+        this.lastLocalDevDiscoveryKey = expectedBase;
+        if (users.length > 0 && !users.some((u) => u.Email === this.SelectedLocalDevUserEmail)) {
+          this.SelectedLocalDevUserEmail = users[0].Email;
+        } else if (users.length === 0) {
+          this.SelectedLocalDevUserEmail = '';
+        }
+        this.cdr.markForCheck();
+      });
+    } catch {
+      if (seq !== this.localDevDiscoverySeq) {
+        return;
+      }
+      this.runInAngularZone(() => {
+        this.LocalDevUsers = [];
+        this.SelectedLocalDevUserEmail = '';
+        this.cdr.markForCheck();
+      });
     }
   }
 
@@ -8450,10 +8915,16 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       return;
     }
     this.DiscoveredProviders = [];
+    await this.probeLocalDevUsers(true);
+    if (isDiscoveryStale()) {
+      return;
+    }
     this.showToast(
-      this.EffectiveOAuthProviders.length > 0
-        ? `Could not reach /auth/providers — use configured brand providers or ${this.PortalDisplayName}.`
-        : `Could not reach /auth/providers — check Server URL or sign in via ${this.PortalDisplayName}.`
+      this.IsLocalDevQuickSignInAvailable
+        ? `Local Dev auth detected — pick a user below or sign in via ${this.PortalDisplayName}.`
+        : this.EffectiveOAuthProviders.length > 0
+          ? `Could not reach /auth/providers — use configured brand providers or ${this.PortalDisplayName}.`
+          : `Could not reach /auth/providers — check Server URL or sign in via ${this.PortalDisplayName}.`
     );
     this.cdr.markForCheck();
   }
@@ -13398,76 +13869,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
         const results = await chromeApi.scripting.executeScript<MjHostSessionExtractResult | null>({
           target: { tabId },
           world: 'MAIN',
-          func: async (): Promise<MjHostSessionExtractResult | null> => {
-            interface InPageGlobalStore {
-              ___SINGLETON__GraphQLDataProvider?: {
-                ConfigData?: {
-                  Token?: string;
-                  URL?: string;
-                  WSURL?: string;
-                  RefreshTokenFunction?: () => Promise<string>;
-                };
-                CurrentUser?: {
-                  Name?: string;
-                  Email?: string;
-                };
-              };
-            }
-            const win: Window & InPageGlobalStore = window;
-            const gql = win.___SINGLETON__GraphQLDataProvider;
-            if (!gql?.ConfigData) {
-              return null;
-            }
-            let token = gql.ConfigData.Token || '';
-            if (token) {
-              try {
-                const segs = token.split('.');
-                if (segs.length >= 2) {
-                  const payloadJson = atob(segs[1].replace(/-/g, '+').replace(/_/g, '/'));
-                  const parsed = JSON.parse(payloadJson) as { exp?: number };
-                  if (
-                    parsed.exp &&
-                    parsed.exp * 1000 < Date.now() + 120_000 &&
-                    typeof gql.ConfigData.RefreshTokenFunction === 'function'
-                  ) {
-                    const refreshed = await gql.ConfigData.RefreshTokenFunction();
-                    if (refreshed) {
-                      token = refreshed;
-                    }
-                  }
-                }
-              } catch {
-                // Keep existing in-memory token if decode/refresh fails
-              }
-            }
-            if (!token) {
-              return null;
-            }
-            let convId =
-              (document.documentElement &&
-                document.documentElement.getAttribute('data-mj-active-conversation-id')) ||
-              '';
-            if (!convId) {
-              try {
-                const u = new URL(window.location.href);
-                convId = u.searchParams.get('conversationId') || u.searchParams.get('ConversationID') || '';
-              } catch {
-                convId = '';
-              }
-            }
-            return {
-              Success: true,
-              HasHostSession: true,
-              IdToken: token,
-              GraphQLUrl: gql.ConfigData.URL || null,
-              ConversationID: convId || null,
-              LastSessionID: null,
-              Origin: window.location.origin,
-              Url: window.location.href,
-              UserName: gql.CurrentUser?.Name || null,
-              UserEmail: gql.CurrentUser?.Email || null,
-            };
-          },
+          func: ExtractHostSessionInMainWorld,
         });
         const mainResult = results?.[0]?.result ?? null;
         if (mainResult?.Success && mainResult.IdToken) {
@@ -13507,12 +13909,133 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return null;
   }
 
+  private formatPortalHostLabel(rawUrl: string): string {
+    try {
+      return new URL(rawUrl).host || rawUrl;
+    } catch {
+      return rawUrl;
+    }
+  }
+
+  private async trySyncFromTrustedPortalTab(
+    tabId: number,
+    tabUrl: string,
+    defaultPortalOrigin: string | null,
+    silent: boolean,
+    hydrationSeq: number
+  ): Promise<'synced' | 'stale' | 'no-session' | 'rejected-server' | 'unreadable'> {
+    const hostSession = await this.extractHostSessionFromTab(tabId, tabUrl);
+    if (hydrationSeq !== this.sessionHydrationSeq) {
+      return 'stale';
+    }
+    if (!hostSession || !hostSession.Success) {
+      return 'unreadable';
+    }
+    const tabOrigin = this.extractOriginSafe(tabUrl);
+    const isDefaultPortalTab = defaultPortalOrigin !== null && tabOrigin === defaultPortalOrigin;
+    if (!hostSession.HasHostSession && !isDefaultPortalTab) {
+      return 'no-session';
+    }
+    if (hostSession.Origin) {
+      const reportedOrigin = this.extractOriginSafe(hostSession.Origin);
+      if (
+        !reportedOrigin ||
+        !this.isTrustedPortalTabUrl(hostSession.Origin) ||
+        (tabOrigin && reportedOrigin !== tabOrigin)
+      ) {
+        return 'unreadable';
+      }
+    }
+    const syncSourceOrigin = tabOrigin || this.extractOriginSafe(hostSession.Origin);
+    if (!syncSourceOrigin || !this.isTrustedPortalTabUrl(syncSourceOrigin)) {
+      return 'unreadable';
+    }
+    if (
+      hostSession.GraphQLUrl &&
+      !this.isAutomatedSyncServerUrlAllowed(hostSession.GraphQLUrl, syncSourceOrigin)
+    ) {
+      return 'rejected-server';
+    }
+    if (!hostSession.IdToken || this.isJwtExpired(hostSession.IdToken)) {
+      return 'no-session';
+    }
+
+    const resolvedOrigin = syncSourceOrigin || this.ExplorerOrigin;
+    const resolvedGraphQLUrl =
+      hostSession.GraphQLUrl &&
+      this.isAutomatedSyncServerUrlAllowed(hostSession.GraphQLUrl, syncSourceOrigin)
+        ? hostSession.GraphQLUrl
+        : this.ConnectedServerUrl;
+    this.ExplorerTabId = tabId;
+    if (resolvedOrigin && this.isTrustedPortalTabUrl(resolvedOrigin)) {
+      this.ExplorerOrigin = resolvedOrigin;
+    }
+    this.ConnectedServerUrl = resolvedGraphQLUrl;
+    if (hostSession.ConversationID) {
+      this.setActiveConversationSelection(hostSession.ConversationID);
+    }
+    const claims = this.decodeJwtClaims(hostSession.IdToken);
+    await this.applyAuthenticatedSession(
+      {
+        Provider: this.PortalDisplayName,
+        IdToken: hostSession.IdToken,
+        UserName:
+          hostSession.UserName ||
+          claims.name ||
+          claims.preferred_username ||
+          claims.nickname ||
+          'Signed-In User',
+        Email: hostSession.UserEmail || claims.email || claims.preferred_username || '',
+        GraphQLUrl: resolvedGraphQLUrl,
+        ExplorerOrigin: resolvedOrigin,
+        ActiveConversationId: hostSession.ConversationID ?? undefined,
+      },
+      { expectedHydrationSeq: hydrationSeq }
+    );
+    if (hydrationSeq !== this.sessionHydrationSeq) {
+      return 'stale';
+    }
+    if (!silent) {
+      this.showToast(`Connected via ${this.PortalDisplayName} (${this.ExplorerOrigin})!`);
+    }
+    return 'synced';
+  }
+
+  private async resolveFallbackPortalUrl(): Promise<string> {
+    if (this.BrandProfile.DefaultPortalUrl) {
+      return this.BrandProfile.DefaultPortalUrl;
+    }
+    const candidateUrls = [
+      this.ExplorerOrigin,
+      'http://localhost:4215',
+      'http://localhost:4201',
+      'http://localhost:4203',
+    ].filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
+    for (const candidate of candidateUrls) {
+      try {
+        const resp = await fetch(candidate, { method: 'HEAD' });
+        if (resp.ok) {
+          this.ExplorerOrigin = candidate;
+          return candidate;
+        }
+      } catch {
+        // Try next port
+      }
+    }
+    return this.ExplorerOrigin || 'http://localhost:4201';
+  }
+
   private async syncWithOpenMjExplorerTab(
     silent: boolean,
     expectedHydrationSeq?: number
   ): Promise<boolean> {
     const hydrationSeq = expectedHydrationSeq ?? this.sessionHydrationSeq;
     const chromeApi = this.getChromeApi();
+    let tabEnumerationError = false;
+    let fallbackNoSessionTab: { id: number; hostLabel: string } | null = null;
+    let rejectedServerTab: { id: number; hostLabel: string } | null = null;
+    let unreadablePortalTab: { id: number; hostLabel: string } | null = null;
+
     if (chromeApi?.tabs) {
       try {
         const allTabs = await chromeApi.tabs.query({});
@@ -13536,124 +14059,90 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
           return score(b.url) - score(a.url);
         });
 
-        let fallbackExplorerTabId: number | null = null;
         for (const tab of sortedTabs) {
           if (!tab.id || !tab.url) {
             continue;
           }
-
-          const hostSession = await this.extractHostSessionFromTab(tab.id, tab.url);
-          if (hydrationSeq !== this.sessionHydrationSeq) {
-            return false;
-          }
-
-          const tabOrigin = this.extractOriginSafe(tab.url);
-          const isDefaultPortalTab = defaultPortalOrigin !== null && tabOrigin === defaultPortalOrigin;
-
-          if (hostSession?.Success && (hostSession.HasHostSession || isDefaultPortalTab)) {
-            if (isDefaultPortalTab && fallbackExplorerTabId === null) {
-              fallbackExplorerTabId = tab.id;
-            }
-            if (hostSession.Origin) {
-              const reportedOrigin = this.extractOriginSafe(hostSession.Origin);
-              if (
-                !reportedOrigin ||
-                !this.isTrustedPortalTabUrl(hostSession.Origin) ||
-                (tabOrigin && reportedOrigin !== tabOrigin)
-              ) {
-                continue;
-              }
-            }
-            const syncSourceOrigin = tabOrigin || this.extractOriginSafe(hostSession.Origin);
-            if (!syncSourceOrigin || !this.isTrustedPortalTabUrl(syncSourceOrigin)) {
-              continue;
-            }
-            if (
-              hostSession.GraphQLUrl &&
-              !this.isAutomatedSyncServerUrlAllowed(hostSession.GraphQLUrl, syncSourceOrigin)
-            ) {
-              continue;
-            }
-            if (!hostSession.IdToken || this.isJwtExpired(hostSession.IdToken)) {
-              continue;
-            }
-            const resolvedOrigin = syncSourceOrigin || this.ExplorerOrigin;
-            const resolvedGraphQLUrl =
-              hostSession.GraphQLUrl &&
-              this.isAutomatedSyncServerUrlAllowed(hostSession.GraphQLUrl, syncSourceOrigin)
-                ? hostSession.GraphQLUrl
-                : this.ConnectedServerUrl;
-            this.ExplorerTabId = tab.id;
-            if (resolvedOrigin && this.isTrustedPortalTabUrl(resolvedOrigin)) {
-              this.ExplorerOrigin = resolvedOrigin;
-            }
-            this.ConnectedServerUrl = resolvedGraphQLUrl;
-            if (hostSession.ConversationID) {
-              this.setActiveConversationSelection(hostSession.ConversationID);
-            }
-            const claims = this.decodeJwtClaims(hostSession.IdToken);
-            await this.applyAuthenticatedSession(
-              {
-                Provider: this.PortalDisplayName,
-                IdToken: hostSession.IdToken,
-                UserName:
-                  hostSession.UserName ||
-                  claims.name ||
-                  claims.preferred_username ||
-                  claims.nickname ||
-                  'Signed-In User',
-                Email: hostSession.UserEmail || claims.email || claims.preferred_username || '',
-                GraphQLUrl: resolvedGraphQLUrl,
-                ExplorerOrigin: resolvedOrigin,
-                ActiveConversationId: hostSession.ConversationID ?? undefined,
-              },
-              { expectedHydrationSeq: hydrationSeq }
-            );
-            if (hydrationSeq !== this.sessionHydrationSeq) {
-              return false;
-            }
-            if (!silent) {
-              this.showToast(`Connected via ${this.PortalDisplayName} (${this.ExplorerOrigin})!`);
-            }
+          const hostLabel = this.formatPortalHostLabel(tab.url);
+          const outcome = await this.trySyncFromTrustedPortalTab(
+            tab.id,
+            tab.url,
+            defaultPortalOrigin,
+            silent,
+            hydrationSeq
+          );
+          if (outcome === 'synced') {
             return true;
           }
-        }
-
-        if (!silent && fallbackExplorerTabId) {
-          await chromeApi.tabs.update(fallbackExplorerTabId, { active: true });
-          this.showToast(`Focused ${this.PortalDisplayName} — finish signing in there to connect.`);
-          return false;
+          if (outcome === 'stale') {
+            return false;
+          }
+          if (outcome === 'no-session' && !fallbackNoSessionTab) {
+            fallbackNoSessionTab = { id: tab.id, hostLabel };
+          } else if (outcome === 'rejected-server' && !rejectedServerTab) {
+            rejectedServerTab = { id: tab.id, hostLabel };
+          } else if (outcome === 'unreadable' && !unreadablePortalTab) {
+            unreadablePortalTab = { id: tab.id, hostLabel };
+          }
         }
       } catch {
-        // Ignore tab enumeration errors
+        tabEnumerationError = true;
       }
+    } else {
+      tabEnumerationError = true;
     }
 
-    if (!silent) {
-      const candidateUrls = [
-        this.BrandProfile.DefaultPortalUrl,
-        'http://localhost:4215',
-        'http://localhost:4201',
-        'http://localhost:4203',
-      ].filter((v, idx, arr): v is string => Boolean(v) && arr.indexOf(v) === idx);
-      let targetUrl = this.ExplorerOrigin || this.BrandProfile.DefaultPortalUrl || 'http://localhost:4201';
-      for (const candidate of candidateUrls) {
-        try {
-          const resp = await fetch(candidate, { method: 'HEAD' });
-          if (resp.ok) {
-            targetUrl = candidate;
-            this.ExplorerOrigin = candidate;
-            break;
-          }
-        } catch {
-          // Try next port
-        }
-      }
-      if (chromeApi?.tabs) {
-        await chromeApi.tabs.create({ url: targetUrl });
-      }
-      this.showToast(`Opening ${this.PortalDisplayName} (${targetUrl}) — sign in there to connect.`);
+    if (silent) {
+      return false;
     }
+
+    if (fallbackNoSessionTab) {
+      try {
+        await chromeApi?.tabs?.update(fallbackNoSessionTab.id, { active: true });
+      } catch {
+        // Still surface actionable guidance toast below
+      }
+      this.showToast(
+        `Focused ${this.PortalDisplayName} (${fallbackNoSessionTab.hostLabel}) — finish signing in there, then click Sign In again.`,
+        { DurationMs: 6500 }
+      );
+      return false;
+    }
+
+    if (rejectedServerTab) {
+      this.showToast(
+        `${this.PortalDisplayName} (${rejectedServerTab.hostLabel}) is connected to a different API URL than ${this.ConnectedServerUrl}. Sign in under Advanced connection options.`,
+        { DurationMs: 6500 }
+      );
+      return false;
+    }
+
+    if (unreadablePortalTab) {
+      this.showToast(
+        `Refresh your ${this.PortalDisplayName} tab (${unreadablePortalTab.hostLabel}) and click Sign In again, or sign in under Advanced connection options.`,
+        { DurationMs: 6500 }
+      );
+      return false;
+    }
+
+    if (tabEnumerationError && !chromeApi?.tabs) {
+      this.showToast(
+        `Could not read open ${this.PortalDisplayName} tabs — sign in under Advanced connection options.`,
+        { DurationMs: 6500 }
+      );
+      return false;
+    }
+
+    const targetUrl = await this.resolveFallbackPortalUrl();
+    try {
+      await chromeApi?.tabs?.create({ url: targetUrl });
+    } catch {
+      // Still surface actionable guidance toast below
+    }
+    this.showToast(
+      `Opening ${this.PortalDisplayName} (${targetUrl}) — sign in there, then click Sign In again.`,
+      { DurationMs: 6500 }
+    );
     return false;
   }
 
@@ -13790,7 +14279,7 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     }
 
     this.IsConnectingProvider = true;
-    this.cdr.markForCheck();
+    this.runInAngularZone(() => this.cdr.markForCheck());
     void this.HydrateRuntimeBrandKit({ ServerUrl: this.ConnectedServerUrl });
 
     try {
@@ -13829,10 +14318,13 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
       if (hydrationSeq !== this.sessionHydrationSeq) {
         return;
       }
-      this.cdr.markForCheck();
+      this.runInAngularZone(() => this.cdr.markForCheck());
     } finally {
       if (hydrationSeq === this.sessionHydrationSeq) {
-        this.IsConnectingProvider = false;
+        this.runInAngularZone(() => {
+          this.IsConnectingProvider = false;
+          this.cdr.markForCheck();
+        });
       }
     }
   }
@@ -15508,55 +16000,67 @@ export class ExtensionSidePanelRootComponent extends BaseAngularComponent implem
     return this.buildGetPageStatePayloadWithKeys(tabUrl).Payload;
   }
 
+  private runInAngularZone(fn: () => void): void {
+    if (this.ngZone && !NgZone.isInAngularZone()) {
+      this.ngZone.run(fn);
+    } else {
+      fn();
+    }
+  }
+
   private showToast(
     message: string,
     options?: { UndoLabel?: string; OnUndo?: () => void; DurationMs?: number }
   ): void {
-    this.ToastMessage = message;
-    const activeHandle = this.activeUndoCaptureHandle?.CanUndo()
-      ? this.activeUndoCaptureHandle
-      : null;
-    if (options?.UndoLabel && options?.OnUndo) {
-      this.ToastUndoLabel = options.UndoLabel;
-      this.ToastUndoCallback = options.OnUndo;
-    } else if (activeHandle) {
-      this.ToastUndoLabel = 'Undo';
-      this.ToastUndoCallback = () => {
-        activeHandle.Undo();
-      };
-    } else {
-      this.ToastUndoLabel = '';
-      this.ToastUndoCallback = null;
-    }
-    if (this.toastTimer) {
-      clearTimeout(this.toastTimer);
-    }
-    const duration = options?.DurationMs ?? 3800;
-    this.toastTimer = setTimeout(() => {
-      const stillUndoable = this.activeUndoCaptureHandle?.CanUndo()
+    this.runInAngularZone(() => {
+      this.ToastMessage = message;
+      const activeHandle = this.activeUndoCaptureHandle?.CanUndo()
         ? this.activeUndoCaptureHandle
         : null;
-      if (stillUndoable && !(options?.UndoLabel && options?.OnUndo)) {
-        const remainingMs = Math.max(
-          250,
-          Date.parse(stillUndoable.Draft.UndoExpiresAtIso) - Date.now()
-        );
-        this.showToast(
-          `Queued for Inbox (${stillUndoable.Draft.VisibilityLabel}) · Undo pending`,
-          {
-            UndoLabel: 'Undo',
-            OnUndo: () => {
-              stillUndoable.Undo();
-            },
-            DurationMs: remainingMs,
-          }
-        );
-        return;
+      if (options?.UndoLabel && options?.OnUndo) {
+        this.ToastUndoLabel = options.UndoLabel;
+        this.ToastUndoCallback = options.OnUndo;
+      } else if (activeHandle) {
+        this.ToastUndoLabel = 'Undo';
+        this.ToastUndoCallback = () => {
+          activeHandle.Undo();
+        };
+      } else {
+        this.ToastUndoLabel = '';
+        this.ToastUndoCallback = null;
       }
-      this.clearToastState();
+      if (this.toastTimer) {
+        clearTimeout(this.toastTimer);
+      }
+      const duration = options?.DurationMs ?? 3800;
+      this.toastTimer = setTimeout(() => {
+        this.runInAngularZone(() => {
+          const stillUndoable = this.activeUndoCaptureHandle?.CanUndo()
+            ? this.activeUndoCaptureHandle
+            : null;
+          if (stillUndoable && !(options?.UndoLabel && options?.OnUndo)) {
+            const remainingMs = Math.max(
+              250,
+              Date.parse(stillUndoable.Draft.UndoExpiresAtIso) - Date.now()
+            );
+            this.showToast(
+              `Queued for Inbox (${stillUndoable.Draft.VisibilityLabel}) · Undo pending`,
+              {
+                UndoLabel: 'Undo',
+                OnUndo: () => {
+                  stillUndoable.Undo();
+                },
+                DurationMs: remainingMs,
+              }
+            );
+            return;
+          }
+          this.clearToastState();
+          this.cdr.markForCheck();
+        });
+      }, duration);
       this.cdr.markForCheck();
-    }, duration);
-    this.cdr.markForCheck();
+    });
   }
 
   private base64UrlEncode(bytes: Uint8Array): string {

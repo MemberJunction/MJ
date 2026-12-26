@@ -1533,6 +1533,8 @@ export class ExtensionBrandBuilder {
   }
   const EXTENSION_VERSION = ${JSON.stringify(profile.Version)};
   const ASSISTANT_NAME = ${JSON.stringify(profile.AssistantDisplayName)};
+  const DEFAULT_PORTAL_URL = ${JSON.stringify(profile.DefaultPortalUrl ?? '')};
+  const DEFAULT_SERVER_URL = ${JSON.stringify(profile.DefaultServerUrl ?? '')};
   const REDACTED_SENTINEL = ${JSON.stringify(REDACTED_SENTINEL)};
   const BLOCKED_DOMAINS = ${JSON.stringify(mergedBlockedDomains)};
   const EXTERNALLY_CONNECTABLE_MATCHES = ${JSON.stringify(profile.ExternallyConnectableMatches)};
@@ -2422,13 +2424,21 @@ ${this.buildExternallyConnectableMatcherSource()}
       if (!conversationId) {
         conversationId = urlObj.searchParams.get('conversationId') || urlObj.searchParams.get('ConversationID') || '';
       }
-      if (typeof sessionStorage !== 'undefined') {
-        const devToken = sessionStorage.getItem('mj_local_dev_token') || '';
-        if (devToken && devToken.split('.').length === 3) {
-          if (isFreshJwtToken(devToken)) {
-            idToken = devToken;
-          } else {
-            fallbackToken = devToken;
+      const directTokenSources = [
+        typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('mj_local_dev_token') : '',
+        typeof localStorage !== 'undefined' ? localStorage.getItem('mj_local_dev_token') : '',
+        typeof localStorage !== 'undefined' ? localStorage.getItem('mj_local_auth_token') : '',
+        typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('mj_local_auth_token') : '',
+        typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('mj_magic_link_token') : '',
+        typeof localStorage !== 'undefined' ? localStorage.getItem('mj_magic_link_token') : '',
+      ];
+      for (const candidateToken of directTokenSources) {
+        if (candidateToken && candidateToken.split('.').length === 3) {
+          if (isFreshJwtToken(candidateToken)) {
+            idToken = candidateToken;
+            break;
+          } else if (!fallbackToken) {
+            fallbackToken = candidateToken;
           }
         }
       }
@@ -2468,12 +2478,19 @@ ${this.buildExternallyConnectableMatcherSource()}
       if (!idToken && fallbackToken) {
         idToken = fallbackToken;
       }
-      if (!graphQLUrl && window.location.hostname === 'localhost') {
+      if (!graphQLUrl && DEFAULT_PORTAL_URL && DEFAULT_SERVER_URL) {
+        try {
+          if (new URL(DEFAULT_PORTAL_URL).origin === window.location.origin) {
+            graphQLUrl = DEFAULT_SERVER_URL;
+          }
+        } catch {}
+      }
+      if (!graphQLUrl && (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')) {
         const portNum = Number(window.location.port || '0');
         if (portNum >= 4201 && portNum <= 4299) {
-          graphQLUrl = 'http://localhost:' + String(portNum - 100) + '/';
+          graphQLUrl = 'http://' + window.location.hostname + ':' + String(portNum - 200) + '/graphql';
         } else if (portNum === 4200) {
-          graphQLUrl = 'http://localhost:4000/graphql';
+          graphQLUrl = 'http://' + window.location.hostname + ':4000/graphql';
         }
       }
     } catch {}
