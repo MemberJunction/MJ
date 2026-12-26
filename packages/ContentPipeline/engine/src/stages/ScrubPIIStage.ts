@@ -75,6 +75,7 @@ import {
     MJPIIProtectionEngine,
     NormalizeAndValidatePIIEntityTypes,
     PIIVaultAccessDeniedError,
+    PIIVaultConflictError,
     PIIVaultExpiredError,
     PIIVaultStorageNotConfiguredError,
     type RedactionModeResolver,
@@ -577,14 +578,41 @@ export class ScrubPIIStage extends BasePipelineStage {
             ? await this.loadExistingMetadataAttributes(existingItemID, context)
             : null;
 
+        const fields = this.collectRecordTextFields(record);
+        const metadataFields: RecordTextSnapshot = { ...fields, Text: null };
+
         // Discovered child already quarantined in DB: never write raw PII metadata back during Sync/Discover.
+        // Under Quarantine policy, if the incoming source metadata STILL contains PII (e.g., an item
+        // quarantined only for its Title), keep ExtractionStatus='Skipped' via childSkipped + MarkComplete
+        // so non-Sync Discover or a changed Date cannot release the item on a clean body before its title is clean (F-2).
         if (mode === 'discoveredChild' && existingMetadata?.Quarantined === true) {
+            if (policy.Action === 'Quarantine') {
+                const detection = await this.getDetectionResults(metadataFields, policy, prepared, context);
+                const allDetectResults: Array<PIIDetectResult | undefined> = [
+                    detection.TitleResult,
+                    detection.DecoratorResult,
+                    detection.DescriptionResult,
+                    ...(detection.CustomColumnResults ? Array.from(detection.CustomColumnResults.values()) : []),
+                ];
+                const entityTypesSet = new Set<PIIEntityType>();
+                const totalFindings = this.collectFindingsSummary(allDetectResults, entityTypesSet);
+                this.checkMetadataStage2Degraded(allDetectResults, policy, record, context);
+                this.preserveExistingQuarantinedChildClears(record);
+                if (totalFindings > 0) {
+                    record.MarkComplete();
+                    record.SetExtension('Pipeline', 'childSkipped', true);
+                    record.SetExtension(
+                        'Pipeline',
+                        'childSkipReason',
+                        `Content item remains quarantined after detecting ${totalFindings} PII finding(s) in discovered metadata`
+                    );
+                }
+                return;
+            }
             this.preserveExistingQuarantinedChildClears(record);
             return;
         }
 
-        const fields = this.collectRecordTextFields(record);
-        const metadataFields: RecordTextSnapshot = { ...fields, Text: null };
         const detection = await this.getDetectionResults(metadataFields, policy, prepared, context);
         const allDetectResults: Array<PIIDetectResult | undefined> = [
             detection.TitleResult,
@@ -945,6 +973,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                   ReusedExisting: false,
                   VaultSizeBefore: 0,
                   VaultNeedsRenewal: false,
+                  ExpectedVersion: undefined,
                   PriorVaultUnrecoverable: false,
                   RebuildingForReextract: false,
               };
@@ -955,6 +984,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             ReusedExisting: reusedExistingVault,
             VaultSizeBefore: vaultSizeBefore,
             VaultNeedsRenewal: vaultNeedsRenewal,
+            ExpectedVersion: expectedVaultVersion,
             PriorVaultUnrecoverable: priorVaultUnrecoverable,
             RebuildingForReextract: rebuildingForReextract,
         } = vaultResolution;
@@ -1000,7 +1030,7 @@ export class ScrubPIIStage extends BasePipelineStage {
 
         if (mode === 'rootRecord') {
             if (vault && vault.Size > 0 && !context.IsTest && (!reusedExistingVault || vault.Size > vaultSizeBefore || vaultNeedsRenewal)) {
-                await this.saveVaultSnapshot(vault, vaultPrincipal, context, policy.VaultTTLMs);
+                await this.saveVaultSnapshot(vault, vaultPrincipal, context, policy.VaultTTLMs, expectedVaultVersion);
             }
             await this.persistOrDeferMetadataAttributes(
                 record,
@@ -1030,9 +1060,10 @@ export class ScrubPIIStage extends BasePipelineStage {
             );
         } else if (vault && vault.Size > 0 && !context.IsTest) {
             if (reusedExistingVault) {
-                // Persist renewed ExpiresAt (once < half TTL remains) or newly added metadata entries in place.
+                // Persist renewed ExpiresAt (once < half TTL remains) or newly added metadata entries in place
+                // with optimistic-concurrency version checking so concurrent saves never drop tokens (F-1).
                 if (vault.Size > vaultSizeBefore || vaultNeedsRenewal) {
-                    await this.saveVaultSnapshot(vault, vaultPrincipal, context, policy.VaultTTLMs);
+                    await this.saveVaultSnapshot(vault, vaultPrincipal, context, policy.VaultTTLMs, expectedVaultVersion);
                 }
             } else {
                 // Brand-new discovered child or expired-vault rebuild for Reextract: save the fresh vault
@@ -1093,6 +1124,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         ReusedExisting: boolean;
         VaultSizeBefore: number;
         VaultNeedsRenewal: boolean;
+        ExpectedVersion?: number;
         PriorVaultUnrecoverable: boolean;
         RebuildingForReextract: boolean;
     }> {
@@ -1112,6 +1144,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                     ReusedExisting: true,
                     VaultSizeBefore: loaded.Vault.Size,
                     VaultNeedsRenewal: loaded.NeedsRenewal,
+                    ExpectedVersion: loaded.ExpectedVersion,
                     PriorVaultUnrecoverable: false,
                     RebuildingForReextract: false,
                 };
@@ -1261,7 +1294,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         policy: EffectiveScrubPolicy,
         context: StageContext,
         vaultPrincipal: UserInfo
-    ): Promise<{ Vault: PIIVault; NeedsRenewal: boolean } | null> {
+    ): Promise<{ Vault: PIIVault; NeedsRenewal: boolean; ExpectedVersion?: number } | null> {
         if (context.IsTest) {
             return {
                 Vault: new PIIVault({
@@ -1274,12 +1307,17 @@ export class ScrubPIIStage extends BasePipelineStage {
         }
         const storage = MJPIIProtectionEngine.Instance.VaultStorage;
         try {
-            const snapshot =
-                storage instanceof EncryptedPIIVaultStorage
-                    ? await storage.LoadForUser(existingVaultID, vaultPrincipal, context.Provider, {
-                          ThrowOnExpired: true,
-                      })
-                    : await storage.Load(existingVaultID);
+            let snapshot: ReturnType<PIIVault['ExportSnapshot']> | undefined;
+            let expectedVersion: number | undefined;
+            if (storage instanceof EncryptedPIIVaultStorage) {
+                const versioned = await storage.LoadForUserWithVersion(existingVaultID, vaultPrincipal, context.Provider, {
+                    ThrowOnExpired: true,
+                });
+                snapshot = versioned?.Snapshot;
+                expectedVersion = versioned?.Version;
+            } else {
+                snapshot = await storage.Load(existingVaultID);
+            }
             if (!snapshot) {
                 return null;
             }
@@ -1296,6 +1334,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                     ExpiresAt: nextExpiresAt,
                 }),
                 NeedsRenewal: needsRenewal,
+                ExpectedVersion: expectedVersion,
             };
         } catch (err) {
             if (err instanceof PIIVaultExpiredError || err instanceof PIIVaultAccessDeniedError) {
@@ -1315,12 +1354,17 @@ export class ScrubPIIStage extends BasePipelineStage {
         }
     }
 
-    /** Saves `vault` to `MJPIIProtectionEngine.Instance.VaultStorage`, optionally extending `ExpiresAt` to `now + extendTTLMs`. */
+    /**
+     * Saves `vault` to `MJPIIProtectionEngine.Instance.VaultStorage`, optionally extending `ExpiresAt`
+     * to `now + extendTTLMs` and enforcing `expectedVersion` optimistic concurrency so concurrent
+     * pipeline writers never overwrite each other's token mappings (F-1).
+     */
     private async saveVaultSnapshot(
         vault: PIIVault,
         vaultPrincipal: UserInfo | undefined,
         context: StageContext,
-        extendTTLMs?: number
+        extendTTLMs?: number,
+        expectedVersion?: number
     ): Promise<void> {
         const storage = MJPIIProtectionEngine.Instance.VaultStorage;
         const rawSnapshot = vault.ExportSnapshot();
@@ -1329,7 +1373,22 @@ export class ScrubPIIStage extends BasePipelineStage {
                 ? { ...rawSnapshot, ExpiresAt: Math.max(rawSnapshot.ExpiresAt ?? 0, Date.now() + extendTTLMs) }
                 : rawSnapshot;
         if (storage instanceof EncryptedPIIVaultStorage) {
-            await storage.SaveForUser(snapshot, vaultPrincipal ?? context.ContextUser, context.Provider);
+            try {
+                await storage.SaveForUser(
+                    snapshot,
+                    vaultPrincipal ?? context.ContextUser,
+                    context.Provider,
+                    expectedVersion !== undefined ? { ExpectedVersion: expectedVersion } : undefined
+                );
+            } catch (err) {
+                if (err instanceof PIIVaultConflictError) {
+                    throw new TransientStageError(
+                        `ScrubPIIStage: concurrent modification detected while saving PII vault '${vault.VaultID}'; retrying so no token mappings are dropped.`,
+                        { cause: err }
+                    );
+                }
+                throw err;
+            }
         } else {
             await storage.Save(snapshot);
         }
@@ -1651,6 +1710,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         let reusedExistingVault = false;
         let vaultSizeBefore = 0;
         let vaultNeedsRenewal = false;
+        let expectedVaultVersion: number | undefined;
         let priorVaultUnrecoverable = false;
         let vaultPrincipal: UserInfo | undefined;
         if (isReversible) {
@@ -1667,6 +1727,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             reusedExistingVault = loaded.ReusedExisting;
             vaultSizeBefore = loaded.VaultSizeBefore;
             vaultNeedsRenewal = loaded.VaultNeedsRenewal;
+            expectedVaultVersion = loaded.ExpectedVersion;
             priorVaultUnrecoverable = loaded.PriorVaultUnrecoverable;
             this.reserveExistingTokensInVault(vault, fields);
         }
@@ -1733,6 +1794,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             reusedExistingVault,
             vaultSizeBefore,
             vaultNeedsRenewal,
+            expectedVaultVersion,
             desiredMetadata,
             existingItemID,
             existingMetadata,
@@ -1842,6 +1904,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         ReusedExisting: boolean;
         VaultSizeBefore: number;
         VaultNeedsRenewal: boolean;
+        ExpectedVersion?: number;
         PriorVaultUnrecoverable: boolean;
     }> {
         const existingVaultID = existingMetadata?.VaultID;
@@ -1853,6 +1916,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                     ReusedExisting: true,
                     VaultSizeBefore: loaded.Vault.Size,
                     VaultNeedsRenewal: loaded.NeedsRenewal,
+                    ExpectedVersion: loaded.ExpectedVersion,
                     PriorVaultUnrecoverable: false,
                 };
             }
@@ -1901,6 +1965,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         reusedExistingVault: boolean,
         vaultSizeBefore: number,
         vaultNeedsRenewal: boolean,
+        expectedVaultVersion: number | undefined,
         desiredMetadata: PersistedScrubPIIMetadata,
         existingItemID: string | null,
         existingMetadata: Partial<PersistedScrubPIIMetadata> | null,
@@ -1912,7 +1977,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         const hasVaultEntries = Boolean(vault && vault.Size > 0);
         if (reusedExistingVault) {
             if (hasVaultEntries && vault && (vault.Size > vaultSizeBefore || vaultNeedsRenewal)) {
-                await this.saveVaultSnapshot(vault, vaultPrincipal, context, vaultTTLMs);
+                await this.saveVaultSnapshot(vault, vaultPrincipal, context, vaultTTLMs, expectedVaultVersion);
             }
             if (record.Identity.RecordID) {
                 if (this.AttributePersister || !this.metadataMatchesExisting(existingMetadata, desiredMetadata)) {

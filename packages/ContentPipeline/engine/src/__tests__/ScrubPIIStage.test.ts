@@ -27,11 +27,13 @@ import {
     CreateEphemeralAes256GcmCipher,
     EncryptedPIIVaultStorage,
     type EncryptedVaultEnvelope,
+    type EncryptedVaultPutOptions,
     type IEncryptedVaultBackingStore,
     type IPromptExecutionAdapter,
     MJPIIProtectionEngine,
     MJPromptPIIDecisionModel,
     PIIProtectionStartup,
+    PIIVaultConflictError,
     PIIVaultStorageNotConfiguredError,
     RedactionModeResolver,
     type RedactionModeRow,
@@ -68,13 +70,24 @@ class CPCustomMaskRedactionMode extends BasePIIRedactionMode {
     }
 }
 
-/** In-memory durable test backing store (`IsDurable = true`) for verifying encrypted vault persistence. */
+/** In-memory durable test backing store (`IsDurable = true`) for verifying encrypted vault persistence & optimistic version checks. */
 class DurableTestVaultBackingStore implements IEncryptedVaultBackingStore {
     public readonly IsDurable = true;
     public readonly Map = new Map<string, EncryptedVaultEnvelope>();
 
-    public async Put(envelope: EncryptedVaultEnvelope): Promise<void> {
-        this.Map.set(envelope.VaultID, { ...envelope });
+    public async Put(
+        envelope: EncryptedVaultEnvelope,
+        _contextUser?: UserInfo,
+        _provider?: IMetadataProvider,
+        options?: EncryptedVaultPutOptions
+    ): Promise<void> {
+        const existing = this.Map.get(envelope.VaultID);
+        const currentVersion = existing?.Version ?? 0;
+        if (options?.ExpectedVersion !== undefined && existing && currentVersion !== options.ExpectedVersion) {
+            throw new PIIVaultConflictError(envelope.VaultID, options.ExpectedVersion, currentVersion);
+        }
+        const nextVersion = existing ? currentVersion + 1 : 1;
+        this.Map.set(envelope.VaultID, { ...envelope, Version: nextVersion });
     }
     public async Get(vaultID: string): Promise<EncryptedVaultEnvelope | undefined> {
         const found = this.Map.get(vaultID);
@@ -5296,6 +5309,329 @@ describe('ScrubPIIStage', () => {
         } finally {
             putSpy.mockRestore();
             nowSpy.mockRestore();
+            khConfigSpy.mockRestore();
+            khSourceSpy.mockRestore();
+        }
+    });
+
+    it('enforces optimistic-concurrency ExpectedVersion on reused vault saves so concurrent pipeline writers throw TransientStageError instead of dropping tokens (Cycle 4 Med F-1)', async () => {
+        const attrs = new Map<
+            string,
+            Partial<{
+                Action: 'Pseudonymize';
+                FindingsCount: number;
+                EntityTypes: string[];
+                RedactionModeID: string | null;
+                Quarantined: boolean;
+                VaultID: string | null;
+            }>
+        >();
+        const makeStage = () => {
+            const s = new ScrubPIIStage();
+            s.AttributeLoader = async (id) => (attrs.get(id) as never) ?? null;
+            s.AttributePersister = async (id, meta) => {
+                attrs.set(id, {
+                    Action: 'Pseudonymize',
+                    FindingsCount: meta.FindingsCount,
+                    EntityTypes: [...meta.EntityTypes],
+                    RedactionModeID: meta.RedactionModeID,
+                    Quarantined: meta.Quarantined,
+                    VaultID: meta.VaultID,
+                });
+            };
+            return s;
+        };
+
+        // 1. Seed initial vault (Version 1) with alice@example.org -> [[PII:EMAIL_ADDRESS_1]]
+        const stageSeed = makeStage();
+        const recSeed = makeRecord('item-occ', 'Account', 'Primary alice@example.org');
+        const outSeed = await stageSeed.Run(recSeed, makeContext({ PIIAction: 'Pseudonymize' }, false));
+        expect(outSeed.Status).toBe('Complete');
+        const vaultID = attrs.get('item-occ')?.VaultID!;
+        expect(vaultID).toBeTruthy();
+        expect(durableBacking.Map.get(vaultID)?.Version).toBe(1);
+
+        // 2. Interleave two writers: intercept writerA's first Put so writerB loads Version 1,
+        //    adds bob@example.org (Version 2), and saves BEFORE writerA saves carol@example.org!
+        const origPut = durableBacking.Put.bind(durableBacking);
+        let interleavedOnce = false;
+        const putSpy = vi.spyOn(durableBacking, 'Put').mockImplementation(async (env, cu, prov, opts) => {
+            if (!interleavedOnce && env.VaultID === vaultID) {
+                interleavedOnce = true;
+                const stageB = makeStage();
+                const recB = makeRecord('item-occ', 'Account', 'Primary [[PII:EMAIL_ADDRESS_1]] and bob@example.org');
+                const outB = await stageB.Run(recB, makeContext({ PIIAction: 'Pseudonymize' }, false));
+                expect(outB.Status).toBe('Complete');
+                expect(recB.Get('Text')).toBe('Primary [[PII:EMAIL_ADDRESS_1]] and [[PII:EMAIL_ADDRESS_2]]');
+            }
+            return origPut(env, cu, prov, opts);
+        });
+
+        try {
+            const stageA = makeStage();
+            const recA = makeRecord('item-occ', 'Account', 'Primary [[PII:EMAIL_ADDRESS_1]] and carol@example.org');
+            await expect(
+                stageA.Run(recA, makeContext({ PIIAction: 'Pseudonymize' }, false))
+            ).rejects.toBeInstanceOf(TransientStageError);
+        } finally {
+            putSpy.mockRestore();
+        }
+
+        // Writer B's token (bob@example.org -> EMAIL_ADDRESS_2) MUST remain intact in Version 2!
+        expect(durableBacking.Map.get(vaultID)?.Version).toBe(2);
+        const afterConflict = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+            '[[PII:EMAIL_ADDRESS_1]] | [[PII:EMAIL_ADDRESS_2]]',
+            vaultID,
+            TEST_USER
+        );
+        expect(afterConflict?.Text).toBe('alice@example.org | bob@example.org');
+
+        // 3. Retrying Writer A now loads Version 2, appends carol@example.org as EMAIL_ADDRESS_3 (Version 3),
+        //    and ALL three tokens rehydrate cleanly!
+        const stageRetry = makeStage();
+        const recRetry = makeRecord('item-occ', 'Account', 'Primary [[PII:EMAIL_ADDRESS_1]] and carol@example.org');
+        const outRetry = await stageRetry.Run(recRetry, makeContext({ PIIAction: 'Pseudonymize' }, false));
+        expect(outRetry.Status).toBe('Complete');
+        expect(recRetry.Get('Text')).toBe('Primary [[PII:EMAIL_ADDRESS_1]] and [[PII:EMAIL_ADDRESS_3]]');
+        expect(durableBacking.Map.get(vaultID)?.Version).toBe(3);
+
+        const restoredAll = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+            '[[PII:EMAIL_ADDRESS_1]] | [[PII:EMAIL_ADDRESS_2]] | [[PII:EMAIL_ADDRESS_3]]',
+            vaultID,
+            TEST_USER
+        );
+        expect(restoredAll?.Text).toBe('alice@example.org | bob@example.org | carol@example.org');
+    });
+
+    it('keeps a title-only quarantined item Skipped across non-Sync Discover and changed-Date Sync until source title is clean (Cycle 4 Med F-2)', async () => {
+        let discoverTitle = 'jane.doe@acme.com statement.pdf';
+        let discoverDate: Date | null = null;
+        let discoverSyncWalk = false;
+
+        @RegisterClass(BasePipelineStage, 'ScrubTestTitleQuarantineDiscover')
+        class ScrubTestTitleQuarantineDiscoverStage extends BasePipelineStage {
+            public readonly Name = 'ScrubTestTitleQuarantineDiscover';
+            public readonly Entity = 'Content Source' as const;
+            public readonly StatusField = null;
+            public async Run(source: WorkingRecord): Promise<StageOutcome> {
+                const c = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/title-q.pdf'));
+                c.Propose('Title', discoverTitle, 4, 'Discover.FileSystem');
+                if (discoverDate) {
+                    c.Propose('Date', discoverDate, 4, 'Discover.FileSystem');
+                }
+                if (discoverSyncWalk) {
+                    c.SetExtension('Pipeline', 'syncWalk', true);
+                }
+                source.AddChild(c);
+                return Outcome.Complete();
+            }
+        }
+        void ScrubTestTitleQuarantineDiscoverStage;
+
+        @RegisterClass(BasePipelineStage, 'ScrubTestCleanBodyExtract')
+        class ScrubTestCleanBodyExtractStage extends BasePipelineStage {
+            public readonly Name = 'ScrubTestCleanBodyExtract';
+            public readonly Entity = 'Content Item' as const;
+            public readonly StatusField = 'ExtractionStatus';
+            public async Run(record: WorkingRecord): Promise<StageOutcome> {
+                record.Propose('Text', 'Completely clean quarterly financial summary with zero PII.', 6, 'Extract');
+                return Outcome.Complete();
+            }
+        }
+        void ScrubTestCleanBodyExtractStage;
+
+        const storedItem: Record<string, unknown> = {
+            ID: 'item-title-q-1',
+            URL: 'https://x.test/title-q.pdf',
+            Name: null,
+            Text: null,
+            Description: null,
+            Decorator: null,
+            Date: new Date('2026-10-01T00:00:00Z'),
+            Checksum: null,
+            ContentSourceID: 'src-title-q',
+            FieldConfidence: JSON.stringify({}),
+            ExtractionStatus: 'Pending',
+            TaggingStatus: 'Pending',
+            SegmentationStatus: 'Pending',
+            EmbeddingStatus: 'Pending',
+        };
+        const attrs = new Map<string, Record<string, unknown>>();
+        let itemExistsInDB = false;
+
+        const ITEM_FIELDS_Q = [
+            'ID',
+            'URL',
+            'Name',
+            'Text',
+            'Decorator',
+            'Description',
+            'Date',
+            'Checksum',
+            'ParentID',
+            'ContentSourceID',
+            'ContentTypeID',
+            'ContentFileTypeID',
+            'ContentSourceTypeID',
+            'FieldConfidence',
+            'ExtractionStatus',
+            'TaggingStatus',
+            'SegmentationStatus',
+            'EmbeddingStatus',
+            'DeleteStatus',
+        ];
+        const wrapRow = (backing: Record<string, unknown>, fields: string[], onSave?: () => void) =>
+            new Proxy(
+                {
+                    Fields: fields.map((Name) => ({ Name })),
+                    InnerLoad: async () => true,
+                    Load: async () => true,
+                    NewRecord: () => undefined,
+                    Save: async () => {
+                        onSave?.();
+                        return true;
+                    },
+                    Delete: async () => true,
+                },
+                {
+                    get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : backing[prop]),
+                    set: (t, prop: string, val: unknown) => {
+                        if (prop in t) {
+                            (t as Record<string, unknown>)[prop] = val;
+                        } else {
+                            backing[prop] = val;
+                        }
+                        return true;
+                    },
+                }
+            );
+
+        const provider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Content Item Attributes') {
+                    const row: Record<string, unknown> = {};
+                    return wrapRow(row, ['ID', 'ContentItemID', 'Name', 'Value'], () => {
+                        attrs.set(String(row['Name']), { ...row });
+                    });
+                }
+                return wrapRow(storedItem, ITEM_FIELDS_Q, () => {
+                    itemExistsInDB = true;
+                });
+            },
+            RunView: async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Record Processes') {
+                    return { Success: true, Results: [] };
+                }
+                if (params.EntityName === 'MJ: Content Sources') {
+                    return {
+                        Success: true,
+                        Results: [{ ID: 'src-title-q', ContentTypeID: 'ct-q', RedactionModeID: null }],
+                    };
+                }
+                if (params.EntityName === 'MJ: Content Types') {
+                    return { Success: true, Results: [{ ID: 'ct-q', RedactionModeID: null }] };
+                }
+                if (params.EntityName === 'MJ: Content Item Attributes') {
+                    return {
+                        Success: true,
+                        Results: Array.from(attrs.values()).map((a) => wrapRow(a, ['ID', 'ContentItemID', 'Name', 'Value'])),
+                    };
+                }
+                if (params.EntityName === 'MJ: Content Items') {
+                    return { Success: true, Results: itemExistsInDB ? [{ ...storedItem }] : [] };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as IMetadataProvider;
+
+        const khConfigSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+        const khSourceSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceByID').mockReturnValue({
+            ID: 'src-title-q',
+            ContentTypeID: 'ct-q',
+            ContentFileTypeID: 'cft-pdf',
+            ContentSourceTypeID: 'cst-fs',
+        } as unknown as MJContentSourceEntity);
+
+        const runDiscover = async () => {
+            const proc = new PipelineProcessor(
+                {
+                    Stages: ['ScrubTestTitleQuarantineDiscover'],
+                    IsTest: false,
+                    Configuration: { PIIAction: 'Quarantine' },
+                },
+                {
+                    Hydrator: () =>
+                        ({
+                            Hydrate: async () =>
+                                new WorkingRecord(new WorkingRecordIdentity('Content Source', 'https://x.test/src-q', 'src-title-q')),
+                        }) as never,
+                    Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                }
+            );
+            const res = await proc.ProcessRecord(
+                { RecordID: 'src-title-q', EntityID: 'content-source-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+            expect(res.Status).toBe('Succeeded');
+        };
+
+        try {
+            // 1. Initial Discover with PII title -> quarantined immediately (ExtractionStatus='Skipped', Name=null)
+            discoverTitle = 'jane.doe@acme.com statement.pdf';
+            discoverDate = null;
+            discoverSyncWalk = false;
+            await runDiscover();
+            expect(storedItem['ExtractionStatus']).toBe('Skipped');
+            expect(storedItem['Name']).toBeNull();
+            expect(attrs.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('true');
+
+            // 2. Later non-Sync Discover (no Date proposal) while title STILL has PII -> MUST stay Skipped!
+            discoverDate = null;
+            discoverSyncWalk = false;
+            await runDiscover();
+            expect(storedItem['ExtractionStatus']).toBe('Skipped');
+            expect(storedItem['TaggingStatus']).toBe('Skipped');
+            expect(storedItem['Name']).toBeNull();
+            expect(attrs.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('true');
+
+            // 3. Sync walk with changed Date while title STILL has PII -> MUST stay Skipped!
+            discoverDate = new Date('2026-10-05T00:00:00Z');
+            discoverSyncWalk = true;
+            await runDiscover();
+            expect(storedItem['ExtractionStatus']).toBe('Skipped');
+            expect(storedItem['Name']).toBeNull();
+            expect(attrs.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('true');
+
+            // 4. Once source title is cleaned -> Discover advances ExtractionStatus to Pending, then Extract -> ScrubPII releases cleanly!
+            discoverTitle = 'Q4 clean statement.pdf';
+            discoverDate = new Date('2026-10-06T00:00:00Z');
+            discoverSyncWalk = true;
+            await runDiscover();
+            expect(storedItem['ExtractionStatus']).toBe('Pending');
+
+            const extractProc = new PipelineProcessor(
+                {
+                    Stages: ['ScrubTestCleanBodyExtract', SCRUB_PII_STAGE],
+                    IsTest: false,
+                    Configuration: { PIIAction: 'Quarantine' },
+                },
+                {
+                    Hydrator: (p, u) => new WorkingRecordHydrator(p, u),
+                    Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                }
+            );
+            const extractRes = await extractProc.ProcessRecord(
+                { RecordID: 'item-title-q-1', EntityID: 'content-item-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+            expect(extractRes.Status).toBe('Succeeded');
+            expect(storedItem['ExtractionStatus']).toBe('Complete');
+            expect(storedItem['TaggingStatus']).toBe('Pending');
+            expect(storedItem['SegmentationStatus']).toBe('Pending');
+            expect(storedItem['EmbeddingStatus']).toBe('Pending');
+            expect(attrs.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('false');
+        } finally {
             khConfigSpy.mockRestore();
             khSourceSpy.mockRestore();
         }

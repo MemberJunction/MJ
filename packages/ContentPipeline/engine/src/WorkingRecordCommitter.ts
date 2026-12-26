@@ -246,18 +246,21 @@ export class WorkingRecordCommitter {
         if (isChildSkipped) {
             written.push(...this.applyColumns(child, entityObject));
         }
-        written.push(...this.clearColumns(child, entityObject, 'clearColumns'));
+        written.push(...this.clearColumns(child, entityObject, 'clearColumns', created));
         if (wasPendingDelete) {
             this.writeColumn(entityObject, 'DeleteStatus', null);
             written.push('DeleteStatus');
         }
         if (isChildSkipped && !created) {
-            if (this.hasField(entityObject, statusField)) {
+            if (this.hasField(entityObject, statusField) && this.readColumn(entityObject, statusField) !== status) {
                 this.writeColumn(entityObject, statusField, status);
                 written.push(statusField);
             }
-            this.applyConfidence(child, entityObject, written, false, unresolved, storedConfidence);
             this.applyCompletionSignal(child, entityObject, statusField, written);
+            if (written.length === 0 && !this.hasStructuralWrite(entityObject)) {
+                return { RecordID: this.readColumn(entityObject, 'ID') as string, ColumnsWritten: [], Created: false };
+            }
+            this.applyConfidence(child, entityObject, written, false, unresolved, storedConfidence);
             return this.save(child, entityObject, written, false);
         }
         return this.finalizeChildCommit(
@@ -861,11 +864,16 @@ export class WorkingRecordCommitter {
     }
 
     /** Set to null each listed column this entity has (`Pipeline.completionClears` on success, or `Pipeline.clearColumns` unconditionally such as PII quarantine). */
-    private clearColumns(record: WorkingRecord, entityObject: BaseEntity, extension: 'completionClears' | 'clearColumns'): string[] {
+    private clearColumns(
+        record: WorkingRecord,
+        entityObject: BaseEntity,
+        extension: 'completionClears' | 'clearColumns',
+        writeNullWhenUndefined = true,
+    ): string[] {
         const columns = record.GetExtension<string[]>('Pipeline', extension) ?? [];
         const cleared = columns.filter((column) =>
             this.hasField(entityObject, column) &&
-            (extension === 'clearColumns'
+            (extension === 'clearColumns' && writeNullWhenUndefined
                 ? this.readColumn(entityObject, column) !== null
                 : this.readColumn(entityObject, column) != null),
         );
