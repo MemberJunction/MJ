@@ -1288,37 +1288,64 @@ class TestQuantOptimize:
         )
         assert st3 == "error"
 
-    def test_cycle15_f2_presolve_disabled_hang_enforces_hard_timeout(self) -> None:
+    def test_cycle15_f2_presolve_disabled_hang_enforces_hard_timeout(self, monkeypatch) -> None:
         import time
+        from app import quant_optimize as qo
 
-        # Cycle 14 F-2 repro: HiGHS hangs indefinitely with presolve=False and ignores time_limit.
-        # Must terminate near time_limit=2.0 with feasible=True and objective 528934.56.
+        # Cycle 14 F-2 repro: on some HiGHS builds (e.g. ARM64), presolve=False hangs
+        # indefinitely and ignores time_limit; on others (e.g. x86_64), HiGHS solves it
+        # optimally. Either way it must terminate near time_limit=2.0 with feasible=True
+        # and objective 528934.56.
+        f2_payload = {
+            "sense": "minimize",
+            "objective": [1.06, 16.0, 20.0, 0.01],
+            "time_limit": 2.0,
+            "integrality": ["integer", "integer", "binary", "binary"],
+            "bounds": [[0.0, None], [0.0, None], [0.0, 1.0], [0.0, 1.0]],
+            "A_ub": [
+                [1.0, 0.0, -1e10, 0.0],
+                [0.0, 1.0, 0.0, -1e10],
+                [0.0, -1.0, 0.0, 3.0],
+                [-1.0, -1.0, 0.0, 0.0],
+            ],
+            "b_ub": [0.0, 0.0, 0.0, -498976.0],
+        }
         t0 = time.monotonic()
-        res = client.post(
-            "/quant/optimize",
-            json={
-                "sense": "minimize",
-                "objective": [1.06, 16.0, 20.0, 0.01],
-                "time_limit": 2.0,
-                "integrality": ["integer", "integer", "binary", "binary"],
-                "bounds": [[0.0, None], [0.0, None], [0.0, 1.0], [0.0, 1.0]],
-                "A_ub": [
-                    [1.0, 0.0, -1e10, 0.0],
-                    [0.0, 1.0, 0.0, -1e10],
-                    [0.0, -1.0, 0.0, 3.0],
-                    [-1.0, -1.0, 0.0, 0.0],
-                ],
-                "b_ub": [0.0, 0.0, 0.0, -498976.0],
-            },
-        )
+        res = client.post("/quant/optimize", json=f2_payload)
         elapsed = time.monotonic() - t0
         assert res.status_code == 200, res.text
         assert elapsed < 3.5, f"presolve=False cross-check hung for {elapsed:.2f}s (time_limit=2.0)"
         body = res.json()
-        assert body["status"] == "iteration_limit", body
+        assert body["status"] in ("iteration_limit", "optimal"), body
         assert body["feasible"] is True
         assert abs(body["objective_value"] - 528934.56) < 1e-6
         assert np.allclose(body["solution"], [498976.0, 0.0, 1.0, 0.0], atol=1e-6)
+
+        # Deterministically simulate a HiGHS presolve=False C++ hang across all platforms
+        # and verify hard wall-clock termination returns iteration_limit with the presolved
+        # feasible incumbent, kills the hung worker, and lets the pool recover cleanly.
+        assert "            res = milp(" in qo._NOPRE_WORKER_SOURCE
+        hung_source = qo._NOPRE_WORKER_SOURCE.replace(
+            "            res = milp(",
+            "            import time as _t; _t.sleep(30.0)\n            res = milp(",
+            1,
+        )
+        qo._shutdown_nopre_workers()
+        try:
+            with monkeypatch.context() as mp:
+                mp.setattr(qo, "_NOPRE_WORKER_SOURCE", hung_source)
+                t_hung = time.monotonic()
+                res_hung = client.post("/quant/optimize", json={**f2_payload, "time_limit": 1.0})
+                elapsed_hung = time.monotonic() - t_hung
+            assert res_hung.status_code == 200, res_hung.text
+            assert elapsed_hung < 2.5, f"simulated presolve=False hang ran for {elapsed_hung:.2f}s (time_limit=1.0)"
+            body_hung = res_hung.json()
+            assert body_hung["status"] == "iteration_limit", body_hung
+            assert body_hung["feasible"] is True
+            assert abs(body_hung["objective_value"] - 528934.56) < 1e-6
+            assert np.allclose(body_hung["solution"], [498976.0, 0.0, 1.0, 0.0], atol=1e-6)
+        finally:
+            qo._shutdown_nopre_workers()
 
         # Verify worker pool recovers cleanly immediately after killing a hung worker.
         follow_up = client.post(
@@ -1538,6 +1565,13 @@ import subprocess, sys
 import numpy as np
 sys.path.insert(0, {python_root!r})
 from app import quant_optimize as qo
+
+assert "            res = milp(" in qo._NOPRE_WORKER_SOURCE
+qo._NOPRE_WORKER_SOURCE = qo._NOPRE_WORKER_SOURCE.replace(
+    "            res = milp(",
+    "            import time as _t; _t.sleep(60.0)\\n            res = milp(",
+    1,
+)
 
 orig_popen = subprocess.Popen
 def tracking_popen(*args, **kwargs):
