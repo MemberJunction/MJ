@@ -1,4 +1,5 @@
-import { ActivityIndicator, Modal, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { LockAwareModal } from '@/auth/LockAwareModal';
 import { useAgents } from '@/hooks/useAgents';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -50,7 +51,7 @@ export function AgentPicker({
     const styles = UseThemedStyles(createStyles);
     const { agents, loading } = useAgents();
     return (
-        <Modal visible={Visible} animationType="slide" transparent onRequestClose={OnClose}>
+        <LockAwareModal visible={Visible} animationType="slide" transparent onRequestClose={OnClose}>
             <Pressable style={styles.backdrop} onPress={OnClose}>
                 <Pressable style={styles.sheet} onPress={(e) => e.stopPropagation()}>
                     <View style={styles.handle} />
@@ -90,7 +91,7 @@ export function AgentPicker({
                     </Pressable>
                 </Pressable>
             </Pressable>
-        </Modal>
+        </LockAwareModal>
     );
 }
 

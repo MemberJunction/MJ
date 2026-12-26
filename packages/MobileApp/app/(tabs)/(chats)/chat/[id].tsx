@@ -19,7 +19,17 @@ import { Icons } from '@/components/Icon';
 import { MarkdownView } from '@/components/markdown/MarkdownView';
 import { AdaptConversation, AdaptConversationToSummary, type AdaptedAgentRef, type AdaptedMessage } from '@/data/adapt';
 import { SendMessage, type SendProgress } from '@/data/services/agents';
-import { AttachCapturedFile, ComposeMessageWithAttachment, type CapturedAttachment } from '@/data/services/attachments';
+import {
+    AttachCapturedFile,
+    ComposeMessageWithAttachment,
+    type AttachmentUploadProgress,
+    type CapturedAttachment,
+} from '@/data/services/attachments';
+import {
+    FormatUploadProgressLabel,
+    IsActiveUploadPhase,
+} from '@/data/services/attachment-upload-service';
+import { UseMJ } from '@/providers/mj-provider';
 import { GetDefaultAgentId } from '@/data/preferences';
 import { MentionsToPlainText } from '@/data/mention-display';
 import { MJRealtimeSessionCard } from '@/chat/realtime/RealtimeSessionCard';
@@ -82,12 +92,15 @@ export default function ChatThreadScreen() {
     const { Data: data, Loading: loading, Error: error, Refresh: refresh } = useConversation(id);
     const { Conversations: allConversations, Refresh: refreshList } = useConversations();
 
+    const { attachmentUploadService } = UseMJ();
     const [sending, setSending] = useState(false);
     const [stalled, setStalled] = useState(false);
     const [progress, setProgress] = useState<SendProgress | null>(null);
+    const [uploadProgress, setUploadProgress] = useState<AttachmentUploadProgress | null>(null);
     const [pendingUserText, setPendingUserText] = useState<string | null>(null);
     const [sendError, setSendError] = useState<string | null>(null);
     const scrollRef = useRef<ScrollView>(null);
+    const uploadAbortRef = useRef<AbortController | null>(null);
 
     const {
         ProgressMessage: streamedProgress,
@@ -116,12 +129,19 @@ export default function ChatThreadScreen() {
     // Reset per-thread transient UI state when switching threads in-place via RecentsStrip.
     const autoSentRef = useRef(false);
     useEffect(() => {
+        uploadAbortRef.current?.abort();
+        uploadAbortRef.current = null;
         setSending(false);
         setStalled(false);
         setProgress(null);
+        setUploadProgress(null);
         setPendingUserText(null);
         setSendError(null);
         autoSentRef.current = false;
+        return () => {
+            uploadAbortRef.current?.abort();
+            uploadAbortRef.current = null;
+        };
     }, [id]);
 
     // Attach streaming/completion tracking if we open or return to a thread with an already In-Progress AI reply.
@@ -153,9 +173,24 @@ export default function ChatThreadScreen() {
                 },
                 onUserMessageSaved: attachment
                     ? async (userMessageId) => {
-                          const stored = await AttachCapturedFile(attachment, userMessageId);
-                          if (!stored.ok) {
-                              attachmentWarning = `The message sent, but the attachment did not: ${stored.message}`;
+                          const abortController = new AbortController();
+                          uploadAbortRef.current = abortController;
+                          try {
+                              const stored = await AttachCapturedFile(attachment, userMessageId, undefined, {
+                                  UploadService: attachmentUploadService,
+                                  Signal: abortController.signal,
+                                  OnProgress: (p) => {
+                                      setUploadProgress(IsActiveUploadPhase(p.Phase) ? p : null);
+                                  },
+                              });
+                              if (!stored.ok) {
+                                  attachmentWarning = `The message sent, but the attachment did not: ${stored.message}`;
+                              }
+                          } finally {
+                              if (uploadAbortRef.current === abortController) {
+                                  uploadAbortRef.current = null;
+                              }
+                              setUploadProgress(null);
                           }
                       }
                     : undefined,
@@ -199,9 +234,10 @@ export default function ChatThreadScreen() {
         } finally {
             setSending(false);
             setProgress(null);
+            setUploadProgress(null);
             setPendingUserText(null);
         }
-    }, [id, refresh, refreshList, stopStreamingMessage, tailNow, trackStreamingMessage]);
+    }, [attachmentUploadService, id, refresh, refreshList, stopStreamingMessage, tailNow, trackStreamingMessage]);
 
     // Optional deep-link auto-send: /chat/<id>?autosend=<text> sends once on open,
     // running the full send flow (working indicator + agent run + refresh). Useful for
@@ -362,6 +398,32 @@ export default function ChatThreadScreen() {
                 </ScrollView>
 
                 <ArtifactDockHandle conversationId={view.id} count={view.artifacts.length} />
+                {uploadProgress ? (
+                    <View style={styles.uploadBanner} accessibilityRole="progressbar">
+                        <View style={styles.uploadBannerTop}>
+                            <Text style={styles.uploadBannerText} numberOfLines={1}>
+                                {FormatUploadProgressLabel(uploadProgress)}
+                            </Text>
+                            <Pressable
+                                style={styles.uploadCancelBtn}
+                                accessibilityRole="button"
+                                accessibilityLabel="Cancel upload"
+                                hitSlop={8}
+                                onPress={() => uploadAbortRef.current?.abort()}
+                            >
+                                <Text style={styles.uploadCancelText}>Cancel</Text>
+                            </Pressable>
+                        </View>
+                        <View style={styles.uploadTrack}>
+                            <View
+                                style={[
+                                    styles.uploadFill,
+                                    { width: `${Math.min(100, Math.max(0, uploadProgress.Percent))}%` },
+                                ]}
+                            />
+                        </View>
+                    </View>
+                ) : null}
                 <MJComposer OnSend={handleSend} Disabled={sending} ConversationID={view.id} />
             </KeyboardAvoidingView>
         </SafeAreaView>
@@ -637,6 +699,47 @@ const createStyles = (Colors: MobileColorPalette, ChatColors: MobileChatColorPal
     dockIcon: { width: 22, height: 22, borderRadius: 6, backgroundColor: Colors.brandSoft, alignItems: 'center', justifyContent: 'center' },
     dockText: { flex: 1, fontSize: 12.5, color: Colors.ink2, fontWeight: Type.medium },
     dockTextBold: { color: Colors.ink, fontWeight: Type.semibold },
+    uploadBanner: {
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+        gap: 6,
+        backgroundColor: Colors.surface,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: Colors.line2,
+    },
+    uploadBannerTop: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 12,
+    },
+    uploadBannerText: {
+        flex: 1,
+        fontSize: 12.5,
+        fontWeight: Type.medium,
+        color: Colors.ink2,
+    },
+    uploadCancelBtn: {
+        paddingHorizontal: 8,
+        paddingVertical: 3,
+        borderRadius: Radius.sm,
+    },
+    uploadCancelText: {
+        fontSize: 12.5,
+        fontWeight: Type.semibold,
+        color: Colors.danger,
+    },
+    uploadTrack: {
+        height: 4,
+        borderRadius: 2,
+        backgroundColor: Colors.line2,
+        overflow: 'hidden',
+    },
+    uploadFill: {
+        height: 4,
+        borderRadius: 2,
+        backgroundColor: Colors.brand,
+    },
 
     composerActions: { flexDirection: 'row', alignItems: 'center', gap: 2, paddingHorizontal: 10, paddingBottom: 8, paddingTop: 2 },
     actionBtn: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center', borderRadius: Radius.md },

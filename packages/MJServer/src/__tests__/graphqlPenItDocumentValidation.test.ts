@@ -179,6 +179,7 @@ function buildProbeValidationSchema(): GraphQLSchema {
         join(MJSERVER_SRC, 'generic/PushStatusResolver.ts'),
         join(MJSERVER_SRC, 'generic/CacheInvalidationResolver.ts'),
         join(MJSERVER_SRC, 'generic/RunViewResolver.ts'),
+        join(MJSERVER_SRC, 'resolvers/AttachmentUploadResolver.ts'),
         join(MJSERVER_SRC, 'resolvers/ClientToolRequestResolver.ts'),
         join(MJSERVER_SRC, 'resolvers/IdentityClaimRedemptionResolver.ts'),
         join(MJSERVER_SRC, 'resolvers/SearchKnowledgeResolver.ts'),

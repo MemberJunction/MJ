@@ -43,6 +43,7 @@ function formatConnectionStatus(status: ReturnType<typeof useMJ>['status']): str
  * Displays the signed-in user's identity, reactive ThemeEngine appearance toggle,
  * UserInfoEngine-synced preferences (default agent, appearance, voice responses),
  * device push & Face ID toggles, live connected workspace details, and sign-out.
+ * Voice responses controls live spoken agent audio output in LiveKit calls.
  */
 export default function ProfileScreen() {
     const { Colors, Appearance, CycleAppearance } = UseTheme();
@@ -52,7 +53,8 @@ export default function ProfileScreen() {
 
     // Reactive preferences — synced with UserInfoEngine (`MJ: User Settings`) via preferences.ts.
     const [defaultAgentName] = useMMKVString(PrefKeys.defaultAgentName, PrefsStorage);
-    const [voiceOn] = useMMKVBoolean(PrefKeys.voiceResponses, PrefsStorage);
+    const [voiceOnRaw] = useMMKVBoolean(PrefKeys.voiceResponses, PrefsStorage);
+    const voiceOn = voiceOnRaw ?? true;
     const [pushOn, setPushOn] = useMMKVBoolean(PrefKeys.pushNotifications, PrefsStorage);
     const [faceIdOn, setFaceIdOn] = useMMKVBoolean(PrefKeys.faceIdLock, PrefsStorage);
 
@@ -164,7 +166,7 @@ export default function ProfileScreen() {
                         icon={<Icons.Mic size={16} color={Colors.ink2} strokeWidth={2} />}
                         label="Voice responses"
                         sub="Speak agent replies aloud"
-                        value={!!voiceOn}
+                        value={voiceOn}
                         onToggle={() => SetVoiceResponses(!voiceOn)}
                     />
                     <ToggleRow
