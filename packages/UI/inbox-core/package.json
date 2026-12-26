@@ -52,7 +52,9 @@
     "type": "git",
     "url": "https://github.com/MemberJunction/MJ"
   },
-  "dependencies": {},
+  "dependencies": {
+    "@memberjunction/record-preview-core": "6.3.0-edge.7"
+  },
   "devDependencies": {
     "@types/node": "24.10.11",
     "jsdom": "^26.1.0",

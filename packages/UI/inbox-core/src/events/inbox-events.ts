@@ -193,6 +193,7 @@ export class RecordOpenRequestedEventArgs {
     public readonly EntityName: string,
     public readonly RecordID: string,
     public readonly EntityID?: string | null,
+    public readonly OpenInNewTab: boolean = false,
   ) {}
 }
 

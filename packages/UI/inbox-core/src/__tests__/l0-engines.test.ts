@@ -1,13 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import {
+  ApplyQuickEditUpdatesToPreview,
+  BuildLoadingInboxRecordPreview,
+  BuildResolvedInboxRecordPreview,
+  DoesInboxHovercardMatchLink,
   ApplyClientRedactions,
   BuildComposeSubmission,
   BuildReplySubmission,
-  ClampHovercardPosition,
   ClampUserGovernancePatch,
   ComputePreviewAudienceHash,
   ComputeViewCounts,
-  CreateClosedHovercardState,
   CreateFailClosedGovernancePolicy,
   CreateInitialStreamState,
   CreateNewComposeDraft,
@@ -20,11 +22,9 @@ import {
   FilterRecipientCandidates,
   IsGovernanceFieldLocked,
   IsPlausibleRecipientAddress,
-  OpenHovercardLoading,
   ParseInboxViewKey,
   ParseRecipientInput,
   ResolveAdjacentThreadID,
-  ResolveHovercardState,
   ResolveInboxKeyboardCommand,
   ResolveMonotonicGovernancePolicy,
   SearchInboxWorkspace,
@@ -693,83 +693,93 @@ describe('L0 Redaction, Pre-Flight, Rules, Search, Hovercard & Keyboard Engines'
     const retractedHits = SearchInboxWorkspace('Retracted Secret', [thread], channels);
     expect(retractedHits).toHaveLength(0);
 
-    let hc = CreateClosedHovercardState();
-    hc = OpenHovercardLoading(thread.EntityLinks[0]!, 1200, 750);
+    const activeLink = thread.EntityLinks[0]!;
+    const loadingPreview = BuildLoadingInboxRecordPreview(activeLink);
+    expect(loadingPreview.EntityDisplayName).toBe('Members');
+    expect(loadingPreview.CanEditRecord).toBe(false);
+
     // Cycle 5 F-2: mismatched EntityID or RecordID (including case-sensitive non-UUID PKs) MUST be rejected!
-    const wrongEntity = ResolveHovercardState(hc, {
-      Allowed: true,
-      EntityID: 'ent-other',
-      EntityName: 'Other',
-      RecordID: 'rec-42',
-      DisplayName: 'Wrong Entity',
-      Fields: { Secret: 'nope' },
-    });
-    expect(wrongEntity).toBe(hc);
-    expect(wrongEntity.IsLoading).toBe(true);
-    expect(wrongEntity.Data).toBeNull();
+    expect(
+      DoesInboxHovercardMatchLink(activeLink, {
+        Allowed: true,
+        EntityID: 'ent-other',
+        EntityName: 'Other',
+        RecordID: 'rec-42',
+        DisplayName: 'Wrong Entity',
+        Fields: { Secret: 'nope' },
+      }),
+    ).toBe(false);
+    expect(
+      DoesInboxHovercardMatchLink(activeLink, {
+        Allowed: true,
+        EntityID: 'ent-member',
+        EntityName: 'Members',
+        RecordID: 'rec-99',
+        DisplayName: 'Wrong Record',
+        Fields: { Secret: 'nope' },
+      }),
+    ).toBe(false);
+    expect(
+      DoesInboxHovercardMatchLink(activeLink, {
+        Allowed: true,
+        EntityID: 'ent-member',
+        EntityName: 'Members',
+        RecordID: 'REC-42',
+        DisplayName: 'Wrong Case Non-UUID',
+        Fields: { Secret: 'nope' },
+      }),
+    ).toBe(false);
 
-    const wrongRecord = ResolveHovercardState(hc, {
-      Allowed: true,
-      EntityID: 'ent-member',
-      EntityName: 'Members',
-      RecordID: 'rec-99',
-      DisplayName: 'Wrong Record',
-      Fields: { Secret: 'nope' },
-    });
-    expect(wrongRecord).toBe(hc);
-
-    const wrongCaseNonUuid = ResolveHovercardState(hc, {
-      Allowed: true,
-      EntityID: 'ent-member',
-      EntityName: 'Members',
-      RecordID: 'REC-42',
-      DisplayName: 'Wrong Case Non-UUID',
-      Fields: { Secret: 'nope' },
-    });
-    expect(wrongCaseNonUuid).toBe(hc);
-
-    hc = ResolveHovercardState(hc, {
+    // Denied RLS payload fails closed with zero entity fields and CanEditRecord=false
+    const denied = BuildResolvedInboxRecordPreview(activeLink, {
       Allowed: false,
       EntityID: 'ent-member',
       EntityName: 'Members',
       RecordID: 'rec-42',
       DisplayName: 'Elena Vance',
-      Fields: {},
+      Fields: { Secret: 'must-not-appear' },
       Reason: 'Denied by RLS',
     });
-    expect(hc.ErrorMessage).toBe('Denied by RLS');
-
-    // Late allowed payload for a DIFFERENT record MUST NOT overwrite a denied state!
-    const afterLateAllowed = ResolveHovercardState(hc, {
-      Allowed: true,
-      EntityID: 'ent-member',
-      EntityName: 'Members',
-      RecordID: 'rec-other',
-      DisplayName: 'Other Person',
-      Fields: { Status: 'Allowed' },
-    });
-    expect(afterLateAllowed).toBe(hc);
-    expect(afterLateAllowed.Data?.Allowed).toBe(false);
+    expect(denied.Allowed).toBe(false);
+    expect(denied.ErrorMessage).toBe('Denied by RLS');
+    expect(denied.Summary.StatusValue).toBe('Restricted');
+    expect(denied.Summary.Fields).toHaveLength(0);
+    expect(denied.Summary.CanEditRecord).toBe(false);
 
     // UUID EntityID & RecordID match case-insensitively (SQL Server uppercase vs PostgreSQL lowercase)
     const uuidLink = {
-      ...thread.EntityLinks[0]!,
+      ...activeLink,
       EntityID: '550E8400-E29B-41D4-A716-446655440000',
       RecordID: '660E8400-E29B-41D4-A716-446655440001',
     };
-    const uuidHc = ResolveHovercardState(OpenHovercardLoading(uuidLink, 100, 100), {
+    const uuidData = {
       Allowed: true,
       EntityID: '550e8400-e29b-41d4-a716-446655440000',
-      EntityName: 'Members',
+      EntityName: 'MJ: Members',
       RecordID: '660e8400-e29b-41d4-a716-446655440001',
       DisplayName: 'Elena Vance',
-      Fields: { Status: 'Active' },
-    });
-    expect(uuidHc.IsLoading).toBe(false);
-    expect(uuidHc.Data?.Allowed).toBe(true);
+      Fields: { Status: 'Active', City: 'Madison' },
+    };
+    expect(DoesInboxHovercardMatchLink(uuidLink, uuidData)).toBe(true);
+    const allowedPreview = BuildResolvedInboxRecordPreview(uuidLink, uuidData);
+    expect(allowedPreview.Allowed).toBe(true);
+    expect(allowedPreview.Summary.EntityDisplayName).toBe('Members');
+    expect(allowedPreview.Summary.StatusValue).toBe('Active');
+    expect(allowedPreview.Summary.Fields).toHaveLength(2);
 
-    const pos = ClampHovercardPosition(1200, 750, 1280, 800);
-    expect(pos.Left).toBeLessThanOrEqual(1280 - 320);
+    // Quick edit local projection updates Title, StatusValue, and edited field values
+    const updatedPreview = ApplyQuickEditUpdatesToPreview(
+      {
+        ...allowedPreview.Summary,
+        NameFieldName: 'Name',
+        NameFieldEditable: true,
+        CanEditRecord: true,
+      },
+      { Name: 'Elena Vance-Reed', City: 'Chicago', Status: 'Renewed' },
+    );
+    expect(updatedPreview.Title).toBe('Elena Vance-Reed');
+    expect(updatedPreview.StatusValue).toBe('Renewed');
+    expect(updatedPreview.Fields.find((f) => f.FieldName === 'City')?.Value).toBe('Chicago');
 
     expect(
       ResolveInboxKeyboardCommand({

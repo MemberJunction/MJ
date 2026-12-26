@@ -67,6 +67,8 @@ import type {
   InboxGovernancePolicyModel,
   InboxGovernanceSaveResult,
   InboxHovercardModel,
+  InboxRecordPreviewSaveRequest,
+  InboxRecordPreviewSaveResult,
   InboxLinkFeedbackKind,
   InboxMessageModel,
   InboxOutboxTicketModel,
@@ -151,6 +153,7 @@ export interface InboxWorkspaceControllerCallbacks {
   OnSearchPromotionTargets?: (query: string) => Promise<InboxPromotionTargetModel[]>;
   OnSearchRecipients?: (query: string) => Promise<InboxRecipientCandidate[]>;
   OnResolveHovercard?: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
+  OnSaveRecordPreview?: (request: InboxRecordPreviewSaveRequest) => Promise<InboxRecordPreviewSaveResult>;
   OnBeforeLinkFeedback?: (args: BeforeLinkFeedbackEventArgs) => void;
   OnAfterLinkFeedback?: (args: AfterLinkFeedbackEventArgs) => void;
   OnSubmitLinkFeedback?: (linkID: string, feedback: InboxLinkFeedbackKind) => Promise<boolean> | boolean;
@@ -756,6 +759,7 @@ export class MJInboxWorkspaceController {
       OnDiscardCancelledMessage: (thread, message) =>
         this.handleDiscardCancelledMessage(thread, message),
       OnResolveHovercard: this.callbacks.OnResolveHovercard,
+      OnSaveRecordPreview: this.callbacks.OnSaveRecordPreview,
       OnBeforeLinkFeedback: this.callbacks.OnBeforeLinkFeedback,
       OnAfterLinkFeedback: (args) => {
         this.callbacks.OnAfterLinkFeedback?.(args);

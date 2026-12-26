@@ -11,5 +11,5 @@ export * from './engines/governance-settings.engine.js';
 export * from './engines/redaction-preflight.engine.js';
 export * from './engines/rules.engine.js';
 export * from './engines/search.engine.js';
-export * from './engines/hovercard-state.engine.js';
+export * from './engines/record-preview-adapter.engine.js';
 export * from './engines/keyboard-shortcuts.engine.js';

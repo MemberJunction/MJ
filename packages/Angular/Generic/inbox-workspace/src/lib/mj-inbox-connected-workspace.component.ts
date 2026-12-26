@@ -874,6 +874,36 @@ export class MJInboxConnectedWorkspaceComponent
     }
   }
 
+  private updateEntityLinkDisplayName(
+    entityID: string,
+    recordID: string,
+    nextDisplayName: string,
+  ): void {
+    const trimmed = nextDisplayName.trim();
+    if (!trimmed) return;
+    let changed = false;
+    const nextThreads = this.WorkspaceData.Threads.map((thread) => {
+      let threadChanged = false;
+      const nextLinks = thread.EntityLinks.map((link) => {
+        if (
+          UUIDsEqual(link.EntityID, entityID) &&
+          link.RecordID.trim().toLowerCase() === recordID.trim().toLowerCase() &&
+          link.DisplayName !== trimmed
+        ) {
+          threadChanged = true;
+          changed = true;
+          return { ...link, DisplayName: trimmed };
+        }
+        return link;
+      });
+      return threadChanged ? { ...thread, EntityLinks: nextLinks } : thread;
+    });
+    if (changed) {
+      this.WorkspaceData = { ...this.WorkspaceData, Threads: nextThreads };
+      this.cdr.markForCheck();
+    }
+  }
+
   private buildCallbacks(): InboxWorkspaceControllerCallbacks {
     const getAdapter = () => new InboxRemoteDataAdapter(this.ProviderToUse);
     return {
@@ -967,6 +997,17 @@ export class MJInboxConnectedWorkspaceComponent
       },
       OnDraftReply: (request) => getAdapter().DraftReply(request),
       OnResolveHovercard: (link) => getAdapter().ResolveHovercard(link),
+      OnSaveRecordPreview: async (request) => {
+        const res = await getAdapter().SaveRecordPreview(request);
+        if (res.Success && res.Preview?.Title) {
+          this.updateEntityLinkDisplayName(
+            request.Link.EntityID,
+            request.Link.RecordID,
+            res.Preview.Title,
+          );
+        }
+        return res;
+      },
       OnSubmitLinkFeedback: async (linkID, feedback) => {
         const ok = await getAdapter().SubmitLinkFeedback(linkID, feedback);
         if (ok) {

@@ -9569,6 +9569,9 @@ importers:
       '@memberjunction/ng-inbox':
         specifier: 6.3.0-edge.7
         version: link:../inbox
+      '@memberjunction/record-preview-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/record-preview-core
       tslib:
         specifier: ^2.8.1
         version: 2.8.1
@@ -20113,6 +20116,10 @@ importers:
         version: 4.0.18(@opentelemetry/api@1.10.0)(@types/node@24.10.11)(jiti@2.6.1)(jsdom@26.1.0)(less@4.9.0)(lightningcss@1.32.0)(sass@1.97.3)(terser@5.46.0)(tsx@4.21.0)(yaml@2.8.2)
 
   packages/UI/inbox-core:
+    dependencies:
+      '@memberjunction/record-preview-core':
+        specifier: 6.3.0-edge.7
+        version: link:../record-preview-core
     devDependencies:
       '@types/node':
         specifier: 24.10.11

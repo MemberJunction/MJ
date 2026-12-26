@@ -126,7 +126,7 @@ export class MJInboxChannelRegistryController {
     const titleWrap = CreateEl(doc, 'div');
     titleWrap.append(
       CreateEl(doc, 'h2', 'mj-inbox-modal-title', 'Connected Accounts & Channel Plugins'),
-      CreateEl(doc, 'p', 'mj-inbox-modal-sub', 'Classic MJ Type-Table + @RegisterClass(BaseInboxChannelProvider) registry.'),
+      CreateEl(doc, 'p', 'mj-inbox-modal-sub', 'Manage your connected email, calendar, and messaging channels.'),
     );
     const closeBtn = CreateBtn(doc, 'mj-inbox-icon-btn', '×', 'inbox-channels-close');
     closeBtn.setAttribute('aria-label', 'Close channel registry');
@@ -203,7 +203,7 @@ export class MJInboxChannelRegistryController {
       }
     }
 
-    list.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', 'Registered Channel Types (@RegisterClass)'));
+    list.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', 'Registered Channel Types'));
     for (const ch of this.options.ChannelTypes) {
       const row = CreateEl(doc, 'div', 'mj-inbox-card-row');
       row.dataset['testid'] = `inbox-channel-type-row-${ch.ID}`;
@@ -232,7 +232,7 @@ export class MJInboxChannelRegistryController {
         doc,
         'p',
         'mj-inbox-modal-sub',
-        'Register a downstream OpenApp or custom BaseInboxChannelProvider without editing MJ Core.',
+        'Register a custom or OpenApp channel integration to connect additional message sources.',
       ),
     );
 
@@ -249,7 +249,7 @@ export class MJInboxChannelRegistryController {
     });
     nameField.appendChild(nameInput);
 
-    const driverField = CreateEl(doc, 'label', 'mj-inbox-field', '@RegisterClass DriverClass');
+    const driverField = CreateEl(doc, 'label', 'mj-inbox-field', 'Provider Driver Key');
     const driverInput = doc.createElement('input');
     driverInput.className = 'mj-inbox-input';
     driverInput.dataset['testid'] = 'inbox-plugin-driver-input';

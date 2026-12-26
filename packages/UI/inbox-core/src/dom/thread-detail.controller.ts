@@ -1,16 +1,11 @@
 /**
  * L1 Vanilla DOM Controller #2: `MJInboxThreadDetailController`.
  * Renders thread header, provenance, entity link strip, message cards (with strict sandboxed HTML
- * + inline T0 entity buttons), busy-chat collapse toggle, and live RLS-verified Hovercard.
+ * + inline T0 entity buttons), busy-chat collapse toggle, and mounts MJ's universal L0/L1
+ * `MJRecordPreviewPopoverController` (`@memberjunction/record-preview-core/dom`) via
+ * {@link InboxRecordPreviewHost}.
  */
 
-import {
-  ClampHovercardPosition,
-  CreateClosedHovercardState,
-  OpenHovercardLoading,
-  ResolveHovercardState,
-  type InboxHovercardState,
-} from '../engines/hovercard-state.engine.js';
 import {
   DecideSurface,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
@@ -28,6 +23,8 @@ import type {
   InboxHovercardModel,
   InboxLinkFeedbackKind,
   InboxMessageModel,
+  InboxRecordPreviewSaveRequest,
+  InboxRecordPreviewSaveResult,
   InboxThreadActionKind,
   InboxThreadModel,
 } from '../types/inbox-models.js';
@@ -44,6 +41,7 @@ import {
   InboxIdsEqual,
   ResolveThreadSourceDotKind,
 } from './dom-helpers.js';
+import { InboxRecordPreviewHost } from './record-preview-host.js';
 
 /** Configuration passed into {@link MJInboxThreadDetailController}. */
 export interface InboxThreadDetailControllerOptions {
@@ -66,26 +64,32 @@ export interface InboxThreadDetailControllerOptions {
     message: InboxMessageModel,
   ) => Promise<boolean> | boolean;
   OnResolveHovercard?: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
+  /** Optional host handler persisting inline Quick Edit changes made in the universal record preview card. */
+  OnSaveRecordPreview?: (
+    request: InboxRecordPreviewSaveRequest,
+  ) => Promise<InboxRecordPreviewSaveResult>;
+  /** Optional hover intent open delay in ms (defaults to 220ms). */
+  PreviewHoverDelayMs?: number;
+  /** Optional hover intent close grace period in ms (defaults to 180ms). */
+  PreviewCloseDelayMs?: number;
   OnBeforeLinkFeedback?: (args: BeforeLinkFeedbackEventArgs) => void;
   OnAfterLinkFeedback?: (args: AfterLinkFeedbackEventArgs) => void;
   OnSubmitLinkFeedback?: (linkID: string, feedback: InboxLinkFeedbackKind) => Promise<boolean> | boolean;
   OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
 }
 
-/** Standalone L1 Vanilla DOM Thread Detail + RLS Hovercard controller. */
+/** Standalone L1 Vanilla DOM Thread Detail controller backed by MJ's universal Record Preview popover. */
 export class MJInboxThreadDetailController {
   private container: HTMLElement | null = null;
+  private contentHostEl: HTMLElement | null = null;
+  private previewHost: InboxRecordPreviewHost | null = null;
   private options: InboxThreadDetailControllerOptions;
   private readonly listeners = new InboxDomListenerBag();
-  private readonly hovercardListeners = new InboxDomListenerBag();
-  private hovercardState: InboxHovercardState = CreateClosedHovercardState();
-  private hovercardRequestSeq = 0;
   private isDestroyed = false;
   private expandedCollapsedThreads = new Set<string>();
   private openQuotedMessageIds = new Set<string>();
   private htmlViewMessageIds = new Set<string>();
   private readonly discardingMessageIds = new Set<string>();
-  private hovercardEl: HTMLElement | null = null;
   private themeObserver: MutationObserver | null = null;
 
   constructor(options: InboxThreadDetailControllerOptions) {
@@ -95,7 +99,34 @@ export class MJInboxThreadDetailController {
   public Mount(container: HTMLElement): void {
     this.isDestroyed = false;
     this.container = container;
-    this.attachThemeObserver(container.ownerDocument);
+    ClearEl(container);
+
+    const doc = container.ownerDocument;
+    this.contentHostEl = CreateEl(doc, 'div');
+    this.contentHostEl.style.display = 'contents';
+    container.appendChild(this.contentHostEl);
+
+    this.previewHost = new InboxRecordPreviewHost({
+      GetActiveThreadID: () => this.options.Thread?.ID ?? null,
+      GetHoverDelayMs: () => this.options.PreviewHoverDelayMs,
+      GetCloseDelayMs: () => this.options.PreviewCloseDelayMs,
+      ResolvePreview: async (link) =>
+        this.options.OnResolveHovercard
+          ? this.options.OnResolveHovercard(link)
+          : {
+              Allowed: true,
+              EntityID: link.EntityID,
+              EntityName: link.EntityName,
+              RecordID: link.RecordID,
+              DisplayName: link.DisplayName,
+              Fields: { Matched: link.MatchedText, State: link.State },
+            },
+      GetSavePreview: () => this.options.OnSaveRecordPreview,
+      OnRecordOpenRequested: (args) => this.options.OnRecordOpenRequested?.(args),
+    });
+    this.previewHost.Mount(container);
+
+    this.attachThemeObserver(doc);
     this.Render();
   }
 
@@ -103,24 +134,51 @@ export class MJInboxThreadDetailController {
     const prevId = this.options.Thread?.ID ?? null;
     const nextId = next.Thread !== undefined ? (next.Thread?.ID ?? null) : prevId;
     const sameThread = prevId === null && nextId === null ? true : InboxIdsEqual(prevId, nextId);
-    if (!sameThread) {
-      this.hovercardRequestSeq++;
-      this.hovercardState = CreateClosedHovercardState();
-    }
     this.options = { ...this.options, ...next };
+    if (!sameThread) {
+      this.CloseHovercard();
+    }
     this.Render();
   }
 
+  /** Close the active universal record preview popover and invalidate any in-flight preview loads. */
   public CloseHovercard(): void {
-    this.hovercardRequestSeq++;
-    this.hovercardState = CreateClosedHovercardState();
-    this.renderHovercard();
+    this.previewHost?.Close();
+  }
+
+  /** Programmatically submit Confirm/Dismiss feedback for a linked entity on this thread. */
+  public async SubmitLinkFeedback(
+    linkID: string,
+    feedback: InboxLinkFeedbackKind,
+  ): Promise<boolean> {
+    const before = new BeforeLinkFeedbackEventArgs(linkID, feedback);
+    this.options.OnBeforeLinkFeedback?.(before);
+    if (before.Cancel) return false;
+
+    let ok = false;
+    try {
+      ok = this.options.OnSubmitLinkFeedback
+        ? await this.options.OnSubmitLinkFeedback(linkID, feedback)
+        : true;
+    } catch {
+      ok = false;
+    }
+    this.options.OnAfterLinkFeedback?.(new AfterLinkFeedbackEventArgs(linkID, feedback, ok));
+    if (
+      ok &&
+      !this.isDestroyed &&
+      InboxIdsEqual(this.previewHost?.GetActiveLinkID(), linkID)
+    ) {
+      this.CloseHovercard();
+    }
+    return ok;
   }
 
   public Render(): void {
-    if (!this.container) return;
+    if (!this.container || !this.contentHostEl) return;
     this.listeners.Clear();
-    ClearEl(this.container);
+    this.previewHost?.ClearRegisteredTriggers();
+    ClearEl(this.contentHostEl);
 
     const doc = this.container.ownerDocument;
     const thread = this.options.Thread;
@@ -129,9 +187,14 @@ export class MJInboxThreadDetailController {
       empty.dataset['testid'] = 'inbox-detail-empty';
       empty.append(
         CreateEl(doc, 'strong', undefined, 'Select a conversation'),
-        CreateEl(doc, 'span', 'mj-inbox-modal-sub', 'Choose a thread on the left or press c to compose a new message.'),
+        CreateEl(
+          doc,
+          'span',
+          'mj-inbox-modal-sub',
+          'Choose a thread on the left or press c to compose a new message.',
+        ),
       );
-      this.container.appendChild(empty);
+      this.contentHostEl.appendChild(empty);
       return;
     }
 
@@ -139,25 +202,18 @@ export class MJInboxThreadDetailController {
     wrapper.dataset['testid'] = 'inbox-thread-detail';
     wrapper.appendChild(this.buildHeader(doc, thread));
     wrapper.appendChild(this.buildMessagesSection(doc, thread));
+    this.contentHostEl.appendChild(wrapper);
 
-    this.hovercardEl = CreateEl(doc, 'div', 'mj-inbox-hovercard');
-    this.hovercardEl.setAttribute('role', 'dialog');
-    this.hovercardEl.setAttribute('aria-label', 'Entity preview');
-    this.hovercardEl.dataset['testid'] = 'inbox-entity-hovercard';
-    wrapper.appendChild(this.hovercardEl);
-    this.renderHovercard();
-
-    this.container.appendChild(wrapper);
+    this.previewHost?.ReconcileActiveTrigger(thread.EntityLinks);
   }
 
   public Destroy(): void {
     this.isDestroyed = true;
-    this.hovercardRequestSeq++;
-    this.hovercardState = CreateClosedHovercardState();
+    this.previewHost?.Destroy();
+    this.previewHost = null;
     this.listeners.Clear();
-    this.hovercardListeners.Clear();
     this.discardingMessageIds.clear();
-    this.hovercardEl = null;
+    this.contentHostEl = null;
     if (this.themeObserver) {
       this.themeObserver.disconnect();
       this.themeObserver = null;
@@ -258,10 +314,7 @@ export class MJInboxThreadDetailController {
       );
       pill.title = `${pillLabel} (${friendlyEntity})`;
       pill.setAttribute('aria-label', `${pillLabel} (${friendlyEntity})`);
-      this.listeners.Add(pill, 'click', (evt) => {
-        const rect = (evt.currentTarget as HTMLElement).getBoundingClientRect();
-        void this.openHovercard(link, rect.left, rect.bottom);
-      });
+      this.previewHost?.BindTrigger(pill, link, this.listeners);
       entityStrip.appendChild(pill);
     }
 
@@ -706,10 +759,7 @@ export class MJInboxThreadDetailController {
         snippet,
         `inbox-inline-link-${range.Link.ID}`,
       );
-      this.listeners.Add(btn, 'click', (evt) => {
-        const rect = (evt.currentTarget as HTMLElement).getBoundingClientRect();
-        void this.openHovercard(range.Link, rect.left, rect.bottom);
-      });
+      this.previewHost?.BindTrigger(btn, range.Link, this.listeners);
       container.appendChild(btn);
       cursor = range.End;
     }
@@ -719,174 +769,4 @@ export class MJInboxThreadDetailController {
     }
   }
 
-  private async openHovercard(link: InboxEntityLinkModel, x: number, y: number): Promise<void> {
-    const reqSeq = ++this.hovercardRequestSeq;
-    const threadId = this.options.Thread?.ID ?? null;
-    this.hovercardState = OpenHovercardLoading(link, x, y);
-    this.renderHovercard();
-
-    try {
-      const data: InboxHovercardModel = this.options.OnResolveHovercard
-        ? await this.options.OnResolveHovercard(link)
-        : {
-            Allowed: true,
-            EntityID: link.EntityID,
-            EntityName: link.EntityName,
-            RecordID: link.RecordID,
-            DisplayName: link.DisplayName,
-            Fields: { Matched: link.MatchedText, State: link.State },
-          };
-      if (!this.isHovercardRequestCurrent(reqSeq, link.ID, threadId)) {
-        return;
-      }
-      this.hovercardState = ResolveHovercardState(this.hovercardState, data);
-    } catch (error) {
-      if (!this.isHovercardRequestCurrent(reqSeq, link.ID, threadId)) {
-        return;
-      }
-      this.hovercardState = {
-        ...this.hovercardState,
-        IsLoading: false,
-        ErrorMessage: error instanceof Error ? error.message : String(error),
-      };
-    }
-    this.renderHovercard();
-  }
-
-  private isHovercardRequestCurrent(
-    reqSeq: number,
-    linkId: string,
-    threadId: string | null,
-  ): boolean {
-    if (this.isDestroyed || reqSeq !== this.hovercardRequestSeq) {
-      return false;
-    }
-    if (!this.hovercardState.IsOpen || !this.hovercardState.Link) {
-      return false;
-    }
-    if (!InboxIdsEqual(this.hovercardState.Link.ID, linkId)) {
-      return false;
-    }
-    if (threadId !== null && !InboxIdsEqual(this.options.Thread?.ID, threadId)) {
-      return false;
-    }
-    return true;
-  }
-
-  private renderHovercard(): void {
-    const el = this.hovercardEl;
-    if (!el) return;
-    this.hovercardListeners.Clear();
-    ClearEl(el);
-    el.dataset['open'] = String(this.hovercardState.IsOpen);
-    if (!this.hovercardState.IsOpen || !this.hovercardState.Link) {
-      return;
-    }
-
-    const doc = el.ownerDocument;
-    const win = doc.defaultView;
-    const pos = ClampHovercardPosition(
-      this.hovercardState.AnchorX,
-      this.hovercardState.AnchorY,
-      win?.innerWidth ?? 1280,
-      win?.innerHeight ?? 800,
-    );
-    el.style.left = `${pos.Left}px`;
-    el.style.top = `${pos.Top}px`;
-
-    const link = this.hovercardState.Link;
-    const top = CreateEl(doc, 'div', 'mj-inbox-hc-top');
-    const titleWrap = CreateEl(doc, 'div');
-    titleWrap.append(
-      CreateEl(doc, 'div', 'mj-inbox-rail-label', FormatFriendlyEntityName(link.EntityName)),
-      CreateEl(doc, 'strong', undefined, this.hovercardState.Data?.DisplayName ?? link.DisplayName),
-    );
-    const badge = CreateEl(
-      doc,
-      'span',
-      'mj-inbox-hc-rls',
-      this.hovercardState.IsLoading
-        ? 'Checking RLS...'
-        : this.hovercardState.Data?.Allowed
-          ? 'RLS Verified'
-          : 'Restricted',
-    );
-    top.append(titleWrap, badge);
-    el.appendChild(top);
-
-    if (this.hovercardState.ErrorMessage) {
-      el.appendChild(CreateEl(doc, 'div', 'mj-inbox-preflight', this.hovercardState.ErrorMessage));
-    } else if (this.hovercardState.Data?.Allowed) {
-      const grid = CreateEl(doc, 'div', 'mj-inbox-hc-grid');
-      for (const [key, value] of Object.entries(this.hovercardState.Data.Fields)) {
-        const cell = CreateEl(doc, 'div');
-        cell.append(
-          CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', key),
-          CreateEl(doc, 'div', undefined, value),
-        );
-        grid.appendChild(cell);
-      }
-      el.appendChild(grid);
-    }
-
-    const actions = CreateEl(doc, 'div', 'mj-inbox-hc-actions');
-    if (this.hovercardState.Data?.Allowed) {
-      const openBtn = CreateBtn(doc, 'mj-inbox-btn-primary', 'Open Record', 'inbox-hc-open');
-      this.hovercardListeners.Add(openBtn, 'click', () => {
-        this.options.OnRecordOpenRequested?.(
-          new RecordOpenRequestedEventArgs(link.EntityName, link.RecordID, link.EntityID),
-        );
-        this.CloseHovercard();
-      });
-      actions.appendChild(openBtn);
-    }
-
-    const confirmBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Confirm', 'inbox-hc-confirm');
-    this.hovercardListeners.Add(confirmBtn, 'click', () => {
-      void this.submitFeedback(link.ID, 'Confirm');
-    });
-
-    const dismissBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Dismiss', 'inbox-hc-dismiss');
-    this.hovercardListeners.Add(dismissBtn, 'click', () => {
-      void this.submitFeedback(link.ID, 'Dismiss');
-    });
-
-    const closeBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Close', 'inbox-hc-close');
-    this.hovercardListeners.Add(closeBtn, 'click', () => this.CloseHovercard());
-
-    actions.append(confirmBtn, dismissBtn, closeBtn);
-    el.appendChild(actions);
-  }
-
-  private async submitFeedback(linkID: string, feedback: InboxLinkFeedbackKind): Promise<void> {
-    const before = new BeforeLinkFeedbackEventArgs(linkID, feedback);
-    this.options.OnBeforeLinkFeedback?.(before);
-    if (before.Cancel) return;
-
-    let ok = false;
-    try {
-      ok = this.options.OnSubmitLinkFeedback
-        ? await this.options.OnSubmitLinkFeedback(linkID, feedback)
-        : true;
-    } catch {
-      ok = false;
-    }
-    this.options.OnAfterLinkFeedback?.(new AfterLinkFeedbackEventArgs(linkID, feedback, ok));
-    if (
-      this.isDestroyed ||
-      !this.hovercardState.IsOpen ||
-      !InboxIdsEqual(this.hovercardState.Link?.ID, linkID)
-    ) {
-      return;
-    }
-    if (ok) {
-      this.CloseHovercard();
-    } else {
-      this.hovercardState = {
-        ...this.hovercardState,
-        ErrorMessage: `Unable to ${feedback.toLowerCase()} entity link.`,
-      };
-      this.renderHovercard();
-    }
-  }
 }

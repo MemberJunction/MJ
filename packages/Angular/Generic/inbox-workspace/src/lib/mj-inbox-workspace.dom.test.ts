@@ -5315,4 +5315,151 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       vi.useRealTimers();
     }
   });
+
+  it('ResolveHovercard enriches RLS-allowed links with universal RecordPreviewData and SaveRecordPreview enforces update permissions & FLS', async () => {
+    const companyId = '44444444-4444-4444-4444-444444444444';
+    const recordId = '55555555-5555-5555-5555-555555555555';
+    let allowHovercard = true;
+    let canUpdateEntity = true;
+    let canUpdateCity = true;
+    const savedFieldValues: Record<string, unknown> = {};
+
+    const nameField = {
+      Name: 'Name',
+      DisplayNameOrName: 'Name',
+      IsPrimaryKey: false,
+      ReadOnly: false,
+      IsVirtual: false,
+      AllowUpdateAPI: true,
+      DefaultInView: true,
+      TSType: 'string',
+      GetUserFieldPermissions: () => ({ CanRead: true, CanUpdate: true }),
+    };
+    const cityField = {
+      Name: 'City',
+      DisplayNameOrName: 'City',
+      IsPrimaryKey: false,
+      ReadOnly: false,
+      IsVirtual: false,
+      AllowUpdateAPI: true,
+      DefaultInView: true,
+      TSType: 'string',
+      GetUserFieldPermissions: () => ({ CanRead: true, CanUpdate: canUpdateCity }),
+    };
+    const entityStub = {
+      ID: companyId,
+      Name: 'MJ: Companies',
+      DisplayNameOrName: 'MJ: Companies',
+      Icon: 'fa-solid fa-building',
+      AllowUpdateAPI: true,
+      FieldLevelSecurityApplies: true,
+      FirstPrimaryKey: { Name: 'ID' },
+      PrimaryKeys: [{ Name: 'ID', IsPrimaryKey: true }],
+      NameField: nameField,
+      Fields: [{ Name: 'ID', IsPrimaryKey: true }, nameField, cityField],
+      GetUserPermisions: () => ({ CanRead: true, CanUpdate: canUpdateEntity }),
+    };
+
+    const provider = {
+      CurrentUser: { ID: 'user-1', Email: 'demo@example.org' } as UserInfo,
+      Entities: [entityStub],
+      EntityByName: (name: string) => (name === 'MJ: Companies' ? entityStub : undefined),
+      RouteOperation: vi.fn(async (opName: string) => {
+        if (opName === 'Inbox.ResolveEntityHovercard') {
+          return {
+            Success: true,
+            Output: allowHovercard
+              ? {
+                  Allowed: true,
+                  EntityName: 'MJ: Companies',
+                  RecordID: recordId,
+                  DisplayName: 'Fromagerie Saint-Clair',
+                  FieldsJSON: JSON.stringify({ Name: 'Fromagerie Saint-Clair', City: 'Lyon' }),
+                  Reason: null,
+                }
+              : {
+                  Allowed: false,
+                  EntityName: 'MJ: Companies',
+                  RecordID: recordId,
+                  DisplayName: 'Fromagerie Saint-Clair',
+                  FieldsJSON: '{}',
+                  Reason: 'Denied by RLS policy',
+                },
+          } as RemoteOpResult<Record<string, unknown>>;
+        }
+        return { Success: true, Output: {} } as RemoteOpResult<Record<string, unknown>>;
+      }),
+      RunView: vi.fn(async () => ({
+        Success: true,
+        Results: [{ ID: recordId, Name: 'Fromagerie Saint-Clair', City: savedFieldValues['City'] ?? 'Lyon' }],
+      })),
+      GetEntityObject: vi.fn(async () => ({
+        InnerLoad: vi.fn(async () => true),
+        Set: vi.fn((fieldName: string, value: unknown) => {
+          savedFieldValues[fieldName] = value;
+        }),
+        Save: vi.fn(async () => true),
+        LatestResult: { Message: '' },
+      })),
+    } as unknown as IMetadataProvider;
+
+    const adapter = new InboxRemoteDataAdapter(provider);
+    const link = {
+      ID: 'lnk-company-1',
+      ThreadID: 'thr-1',
+      EntityID: companyId,
+      EntityName: 'MJ: Companies',
+      RecordID: recordId,
+      DisplayName: 'Fromagerie Saint-Clair',
+      MatchedText: 'Fromagerie Saint-Clair',
+      State: 'Confirmed' as const,
+    };
+
+    // 1. RLS-allowed resolves full universal RecordPreviewData with icon, stripped badge, and Quick Edit metadata
+    const allowedRes = await adapter.ResolveHovercard(link);
+    expect(allowedRes.Allowed).toBe(true);
+    expect(allowedRes.Preview).not.toBeNull();
+    expect(allowedRes.Preview?.EntityDisplayName).toBe('Companies');
+    expect(allowedRes.Preview?.EntityIcon).toBe('fa-solid fa-building');
+    expect(allowedRes.Preview?.CanEditRecord).toBe(true);
+    expect(allowedRes.Preview?.Fields.find((f) => f.FieldName === 'City')?.Value).toBe('Lyon');
+
+    // 2. SaveRecordPreview persists edited fields and returns refreshed preview
+    const saveOk = await adapter.SaveRecordPreview({
+      Link: link,
+      Summary: allowedRes.Preview!,
+      UpdatedFields: { City: 'Paris' },
+    });
+    expect(saveOk.Success).toBe(true);
+    expect(savedFieldValues['City']).toBe('Paris');
+    expect(saveOk.Preview?.Fields.find((f) => f.FieldName === 'City')?.Value).toBe('Paris');
+
+    // 3. FLS CanUpdate=false rejects unauthorized field edit fail-closed
+    canUpdateCity = false;
+    const flsDenied = await adapter.SaveRecordPreview({
+      Link: link,
+      Summary: allowedRes.Preview!,
+      UpdatedFields: { City: 'Blocked' },
+    });
+    expect(flsDenied.Success).toBe(false);
+    expect(flsDenied.ErrorMessage).toContain('permission');
+    canUpdateCity = true;
+
+    // 4. Entity CanUpdate=false rejects edit fail-closed
+    canUpdateEntity = false;
+    const entityDenied = await adapter.SaveRecordPreview({
+      Link: link,
+      Summary: allowedRes.Preview!,
+      UpdatedFields: { City: 'Blocked' },
+    });
+    expect(entityDenied.Success).toBe(false);
+    canUpdateEntity = true;
+
+    // 5. RLS-denied ResolveHovercard fails closed with zero Preview / zero Fields
+    allowHovercard = false;
+    const deniedRes = await adapter.ResolveHovercard(link);
+    expect(deniedRes.Allowed).toBe(false);
+    expect(deniedRes.Preview).toBeUndefined();
+    expect(deniedRes.Reason).toBe('Denied by RLS policy');
+  });
 });

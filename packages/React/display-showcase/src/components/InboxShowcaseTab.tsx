@@ -1,9 +1,19 @@
 import { useMemo, useState } from 'react';
 import {
+  BuildRecordPreviewData,
+  type RecordPreviewEntityDescriptor,
+  type RecordPreviewFieldDescriptor,
+} from '@memberjunction/record-preview-core';
+import {
   CreateFailClosedGovernancePolicy,
+  type InboxEntityLinkModel,
+  type InboxHovercardModel,
+  type InboxRecordPreviewSaveRequest,
+  type InboxRecordPreviewSaveResult,
   type InboxSlotContributionModel,
   type InboxWorkspaceData,
 } from '@memberjunction/inbox-core';
+import type { InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-core/dom';
 import { MJInboxWorkspace } from '@memberjunction/inbox-react';
 
 /** Optional showcase agent demo switcher modes. Pure Primitive ('none') is always the default. */
@@ -329,10 +339,100 @@ function buildShowcaseInboxData(agentMode: InboxDemoAgentMode): InboxWorkspaceDa
   };
 }
 
+const SHOWCASE_ORG_FIELDS: RecordPreviewFieldDescriptor[] = [
+  { Name: 'Name', DisplayNameOrName: 'Name', TSType: 'string' },
+  { Name: 'Website', DisplayNameOrName: 'Website', TSType: 'string' },
+  { Name: 'City', DisplayNameOrName: 'City', TSType: 'string' },
+  { Name: 'RenewalValue', DisplayNameOrName: 'Renewal Value', TSType: 'string' },
+  {
+    Name: 'Status',
+    DisplayNameOrName: 'Status',
+    TSType: 'string',
+    EntityFieldValues: [{ Value: 'Active' }, { Value: 'Pending Renewal' }, { Value: 'Paused' }],
+  },
+];
+
+const SHOWCASE_ORG_ENTITY: RecordPreviewEntityDescriptor = {
+  Name: 'Organizations',
+  DisplayNameOrName: 'Organization',
+  Icon: 'fa-solid fa-building',
+  NameField: SHOWCASE_ORG_FIELDS[0],
+  Fields: SHOWCASE_ORG_FIELDS,
+  AllowUpdateAPI: true,
+  UserPermissions: { CanUpdate: true },
+};
+
 /** Live L5R showcase tab exercising `<MJInboxWorkspace />` in Light & Dark modes. */
 export function InboxShowcaseTab() {
   const [agentMode, setAgentMode] = useState<InboxDemoAgentMode>('none');
-  const workspaceData = useMemo(() => buildShowcaseInboxData(agentMode), [agentMode]);
+  const [orgRecord, setOrgRecord] = useState<Record<string, string | number | boolean | null>>({
+    Name: 'Meridian Association',
+    Website: 'https://meridian-assoc.org',
+    City: 'Chicago',
+    RenewalValue: '$12,500',
+    Status: 'Active',
+  });
+
+  const workspaceData = useMemo(() => {
+    const base = buildShowcaseInboxData(agentMode);
+    const orgName = String(orgRecord['Name'] ?? 'Meridian Association');
+    return {
+      ...base,
+      Threads: base.Threads.map((thread) => ({
+        ...thread,
+        EntityLinks: thread.EntityLinks.map((link) =>
+          link.RecordID === 'org-meridian' ? { ...link, DisplayName: orgName } : link,
+        ),
+      })),
+    };
+  }, [agentMode, orgRecord]);
+
+  const callbacks = useMemo<InboxWorkspaceControllerCallbacks>(
+    () => ({
+      OnResolveHovercard: async (link: InboxEntityLinkModel): Promise<InboxHovercardModel> => {
+        if (link.RecordID === 'org-meridian') {
+          const preview = BuildRecordPreviewData(SHOWCASE_ORG_ENTITY, link.RecordID, orgRecord);
+          return {
+            Allowed: true,
+            EntityID: link.EntityID,
+            EntityName: link.EntityName,
+            RecordID: link.RecordID,
+            DisplayName: preview.Title,
+            Fields: {
+              Website: String(orgRecord['Website'] ?? ''),
+              City: String(orgRecord['City'] ?? ''),
+              RenewalValue: String(orgRecord['RenewalValue'] ?? ''),
+              Status: String(orgRecord['Status'] ?? ''),
+            },
+            Preview: preview,
+          };
+        }
+        return {
+          Allowed: true,
+          EntityID: link.EntityID,
+          EntityName: link.EntityName,
+          RecordID: link.RecordID,
+          DisplayName: link.DisplayName,
+          Fields: { State: link.State },
+        };
+      },
+      OnSaveRecordPreview: async (
+        request: InboxRecordPreviewSaveRequest,
+      ): Promise<InboxRecordPreviewSaveResult> => {
+        if (request.Link.RecordID !== 'org-meridian') {
+          return { Success: false, ErrorMessage: 'Record is read-only in showcase mode.' };
+        }
+        const nextRow: Record<string, string | number | boolean | null> = {
+          ...orgRecord,
+          ...request.UpdatedFields,
+        };
+        setOrgRecord(nextRow);
+        const preview = BuildRecordPreviewData(SHOWCASE_ORG_ENTITY, request.Link.RecordID, nextRow);
+        return { Success: true, Preview: preview };
+      },
+    }),
+    [orgRecord],
+  );
 
   return (
     <section
@@ -372,7 +472,11 @@ export function InboxShowcaseTab() {
       </div>
 
       <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
-        <MJInboxWorkspace Data={workspaceData} CurrentUserAddress="alex@bluecypress.io" />
+        <MJInboxWorkspace
+          Data={workspaceData}
+          Callbacks={callbacks}
+          CurrentUserAddress="alex@bluecypress.io"
+        />
       </div>
     </section>
   );

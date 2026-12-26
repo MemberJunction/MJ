@@ -1,4 +1,11 @@
-import { RunView, type IMetadataProvider } from '@memberjunction/core';
+import {
+  BaseEntity,
+  CompositeKey,
+  RunView,
+  type EntityFieldInfo,
+  type EntityInfo,
+  type IMetadataProvider,
+} from '@memberjunction/core';
 import {
   InboxArchiveOrSnoozeOperation,
   InboxAttachToRecordOperation,
@@ -40,6 +47,16 @@ import {
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import {
+  BuildRecordPreviewData,
+  CoercePreviewDraftValue,
+  FormatPreviewFieldValue,
+  IsPreviewFieldQuickEditable,
+  IsPreviewFieldWide,
+  ResolvePreviewFieldInputType,
+  SelectPreviewCandidateFields,
+  type RecordPreviewData,
+} from '@memberjunction/record-preview-core';
+import {
   CreateFailClosedGovernancePolicy,
   type InboxAccountHealth,
   type InboxAccountModel,
@@ -57,7 +74,10 @@ import {
   type InboxEntityLinkModel,
   type InboxGovernancePolicyModel,
   type InboxGovernanceSaveResult,
+  FormatFriendlyInboxEntityDisplayName,
   type InboxHovercardModel,
+  type InboxRecordPreviewSaveRequest,
+  type InboxRecordPreviewSaveResult,
   type InboxLinkFeedbackKind,
   type InboxMessageModel,
   type InboxOutboxState,
@@ -1299,7 +1319,7 @@ export class InboxRemoteDataAdapter {
     };
   }
 
-  /** Resolve live RLS/FLS-verified Hovercard preview. */
+  /** Resolve live RLS/FLS-verified Hovercard preview and enrich with universal RecordPreviewData. */
   public async ResolveHovercard(link: InboxEntityLinkModel): Promise<InboxHovercardModel> {
     const res = await new InboxResolveEntityHovercardOperation().Execute(
       { TargetEntityID: link.EntityID, TargetRecordID: link.RecordID },
@@ -1317,15 +1337,209 @@ export class InboxRemoteDataAdapter {
       };
     }
     const fields = safeParseRecord<Record<string, string>>(res.Output.FieldsJSON, {});
+    const entityName = res.Output.EntityName ?? link.EntityName;
+    const recordID = res.Output.RecordID ?? link.RecordID;
+    const displayName = res.Output.DisplayName ?? link.DisplayName;
+    if (!res.Output.Allowed) {
+      return {
+        Allowed: false,
+        EntityID: link.EntityID,
+        EntityName: entityName,
+        RecordID: recordID,
+        DisplayName: displayName,
+        Fields: {},
+        Reason: res.Output.Reason ?? null,
+      };
+    }
+
+    const preview = await this.buildPrincipalRecordPreview(entityName, link.EntityID, recordID, displayName);
     return {
-      Allowed: res.Output.Allowed,
+      Allowed: true,
       EntityID: link.EntityID,
-      EntityName: res.Output.EntityName ?? link.EntityName,
-      RecordID: res.Output.RecordID ?? link.RecordID,
-      DisplayName: res.Output.DisplayName ?? link.DisplayName,
+      EntityName: entityName,
+      RecordID: recordID,
+      DisplayName: preview?.Title || displayName,
       Fields: fields,
       Reason: res.Output.Reason ?? null,
+      Preview: preview,
     };
+  }
+
+  /** Persist inline Quick Edit updates for a linked entity record under the signed-in principal. */
+  public async SaveRecordPreview(
+    request: InboxRecordPreviewSaveRequest,
+  ): Promise<InboxRecordPreviewSaveResult> {
+    const entityInfo = this.resolveEntityInfo(request.Summary.EntityName, request.Link.EntityID);
+    if (!entityInfo) {
+      return { Success: false, ErrorMessage: 'Entity metadata is unavailable.' };
+    }
+    const currentUser = this.provider.CurrentUser;
+    const userPerms = currentUser ? entityInfo.GetUserPermisions(currentUser) : null;
+    if (entityInfo.AllowUpdateAPI === false || (userPerms && !userPerms.CanUpdate)) {
+      return { Success: false, ErrorMessage: 'You do not have permission to edit this record.' };
+    }
+
+    let pk: CompositeKey;
+    try {
+      pk = CompositeKey.FromURLSegment(entityInfo, request.Summary.RecordID.trim());
+    } catch {
+      return { Success: false, ErrorMessage: 'Invalid record identifier.' };
+    }
+
+    try {
+      const record = await this.provider.GetEntityObject<BaseEntity>(
+        entityInfo.Name,
+        this.provider.CurrentUser,
+      );
+      const loaded = await record.InnerLoad(pk);
+      if (!loaded) {
+        return {
+          Success: false,
+          ErrorMessage: record.LatestResult?.Message || 'Could not load target record for editing.',
+        };
+      }
+
+      for (const [fieldName, rawValue] of Object.entries(request.UpdatedFields)) {
+        const fieldMeta = entityInfo.Fields.find((f) => f.Name === fieldName);
+        if (!fieldMeta) continue;
+        if (
+          entityInfo.FieldLevelSecurityApplies &&
+          currentUser &&
+          !fieldMeta.GetUserFieldPermissions(currentUser, true).CanUpdate
+        ) {
+          return {
+            Success: false,
+            ErrorMessage: `You do not have permission to edit ${fieldMeta.DisplayNameOrName}.`,
+          };
+        }
+        const coerced =
+          typeof rawValue === 'string'
+            ? CoercePreviewDraftValue(rawValue, fieldMeta)
+            : rawValue;
+        // Entity and field names are dynamic at runtime in universal record previews.
+        record.Set(fieldName, coerced);
+      }
+
+      const saved = await record.Save();
+      if (!saved) {
+        return {
+          Success: false,
+          ErrorMessage: record.LatestResult?.Message || 'Failed to save record changes.',
+        };
+      }
+
+      const refreshed = await this.buildPrincipalRecordPreview(
+        entityInfo.Name,
+        request.Link.EntityID,
+        request.Summary.RecordID,
+        request.Summary.Title,
+      );
+      return { Success: true, Preview: refreshed };
+    } catch (error) {
+      return {
+        Success: false,
+        ErrorMessage: error instanceof Error ? error.message : 'Unexpected error while saving.',
+      };
+    }
+  }
+
+  private resolveEntityInfo(entityName: string, entityID?: string | null): EntityInfo | null {
+    const byName = entityName ? this.provider.EntityByName?.(entityName) : undefined;
+    if (byName) return byName;
+    const entities = this.provider.Entities;
+    if (!Array.isArray(entities)) return null;
+    if (entityID) {
+      const byId = entities.find((e) => UUIDsEqual(e.ID, entityID));
+      if (byId) return byId;
+    }
+    const normalized = entityName.trim().toLowerCase();
+    return entities.find((e) => e.Name.trim().toLowerCase() === normalized) ?? null;
+  }
+
+  private async buildPrincipalRecordPreview(
+    entityName: string,
+    entityID: string,
+    recordID: string,
+    displayName: string,
+  ): Promise<RecordPreviewData | null> {
+    const entityInfo = this.resolveEntityInfo(entityName, entityID);
+    if (!entityInfo || !recordID.trim()) {
+      return null;
+    }
+
+    let pk: CompositeKey;
+    try {
+      pk = CompositeKey.FromURLSegment(entityInfo, recordID.trim());
+    } catch {
+      return null;
+    }
+
+    const candidateFields: EntityFieldInfo[] = SelectPreviewCandidateFields(entityInfo);
+    const fieldNamesToFetch = new Set<string>();
+    for (const pkField of entityInfo.PrimaryKeys) {
+      fieldNamesToFetch.add(pkField.Name);
+    }
+    if (entityInfo.NameField) {
+      fieldNamesToFetch.add(entityInfo.NameField.Name);
+    }
+    for (const field of candidateFields) {
+      fieldNamesToFetch.add(field.Name);
+      if (field.RelatedEntityNameFieldMap) {
+        fieldNamesToFetch.add(field.RelatedEntityNameFieldMap);
+      }
+    }
+
+    try {
+      const rv = RunView.FromMetadataProvider(this.provider);
+      const result = await rv.RunView<Record<string, unknown>>({
+        EntityName: entityInfo.Name,
+        ExtraFilter: pk.ToWhereClause(),
+        Fields: Array.from(fieldNamesToFetch),
+        MaxRows: 1,
+        SkipTotalRowCount: true,
+        ResultType: 'simple',
+      });
+      const row = result.Success && result.Results?.length > 0 ? result.Results[0] : null;
+      if (!row) {
+        return null;
+      }
+      const currentUser = this.provider.CurrentUser;
+      const canUpdate =
+        entityInfo.AllowUpdateAPI !== false &&
+        Boolean(currentUser && entityInfo.GetUserPermisions(currentUser).CanUpdate);
+      const preview = BuildRecordPreviewData<EntityFieldInfo>(
+        {
+          Name: entityInfo.Name,
+          DisplayNameOrName: entityInfo.DisplayNameOrName,
+          Icon: entityInfo.Icon,
+          Fields: entityInfo.Fields,
+          NameField: entityInfo.NameField,
+          AllowUpdateAPI: entityInfo.AllowUpdateAPI,
+          UserPermissions: { CanUpdate: canUpdate },
+        },
+        recordID.trim(),
+        row,
+        displayName,
+        candidateFields,
+        {
+          IsWide: (field, value) => IsPreviewFieldWide(field, value),
+          IsQuickEditable: (field, allowed) =>
+            IsPreviewFieldQuickEditable(field, allowed) &&
+            (!field ||
+              !entityInfo.FieldLevelSecurityApplies ||
+              !currentUser ||
+              field.GetUserFieldPermissions(currentUser, true).CanUpdate),
+          ResolveInputType: (field) => ResolvePreviewFieldInputType(field),
+          FormatValue: (value, field) => FormatPreviewFieldValue(value, field),
+        },
+      );
+      return {
+        ...preview,
+        EntityDisplayName: FormatFriendlyInboxEntityDisplayName(preview.EntityDisplayName),
+      };
+    } catch {
+      return null;
+    }
   }
 
   /** Record owner-scoped Confirm / Dismiss / Correct feedback on an entity link. */

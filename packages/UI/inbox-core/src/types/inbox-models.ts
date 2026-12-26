@@ -1,3 +1,5 @@
+import type { RecordPreviewData } from '@memberjunction/record-preview-core';
+
 /**
  * Pure L0 Unified Inbox data models (zero framework, zero DOM, zero MJ runtime deps).
  */
@@ -137,6 +139,22 @@ export interface InboxHovercardModel {
   DisplayName: string;
   Fields: Record<string, string>;
   Reason?: string | null;
+  /** Optional universal L0 RecordPreviewData (icon, status, typed Quick Edit fields). */
+  Preview?: RecordPreviewData | null;
+}
+
+/** Request payload when the user saves Quick Edit changes inside a linked entity preview card. */
+export interface InboxRecordPreviewSaveRequest {
+  Link: InboxEntityLinkModel;
+  Summary: RecordPreviewData;
+  UpdatedFields: Record<string, string | number | boolean | null>;
+}
+
+/** Result returned by a host Quick Edit save handler for a linked entity preview card. */
+export interface InboxRecordPreviewSaveResult {
+  Success: boolean;
+  ErrorMessage?: string | null;
+  Preview?: RecordPreviewData | null;
 }
 
 /** Attachment descriptor shown on a message or composer. */

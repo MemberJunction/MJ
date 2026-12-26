@@ -321,10 +321,12 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     inlineLink.click();
     await flushMicrotasks();
 
-    const hc = host.querySelector<HTMLElement>('[data-testid="inbox-entity-hovercard"]')!;
-    expect(hc.dataset['open']).toBe('true');
-    expect(hc.textContent).toContain('RLS Verified');
-    hc.querySelector<HTMLButtonElement>('[data-testid="inbox-hc-open"]')!.click();
+    const popover = host.querySelector<HTMLElement>('[data-mj-ui-name="MJRecordPreviewPopoverController"]')!;
+    expect(popover).not.toBeNull();
+    expect(popover.getAttribute('role')).toBe('dialog');
+    expect(popover.textContent).toContain('Elena Vance');
+    expect(popover.textContent).toContain('Active Member');
+    popover.querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!.click();
     expect(openRecordSpy).toHaveBeenCalledTimes(1);
 
     // Toggling to HTML renders ONLY the sandboxed iframe and removes the plain-text body
@@ -2363,16 +2365,20 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       });
       await flushMicrotasks();
 
-      const hc = host.querySelector<HTMLElement>('[data-testid="inbox-entity-hovercard"]')!;
-      expect(hc.dataset['open']).toBe('true');
-      expect(hc.textContent).toContain('Bob Carter');
-      expect(hc.textContent).toContain('CTO');
-      expect(hc.textContent).not.toContain('Alice Mercer');
-      expect(hc.textContent).not.toContain('CEO');
+      const getPopover = () =>
+        host.querySelector<HTMLElement>('[data-mj-ui-name="MJRecordPreviewPopoverController"]');
 
-      hc.querySelector<HTMLButtonElement>('[data-testid="inbox-hc-open"]')!.click();
+      const pop1 = getPopover()!;
+      expect(pop1).not.toBeNull();
+      expect(pop1.textContent).toContain('Bob Carter');
+      expect(pop1.textContent).toContain('CTO');
+      expect(pop1.textContent).not.toContain('Alice Mercer');
+      expect(pop1.textContent).not.toContain('CEO');
+
+      pop1.querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!.click();
       expect(openRecordSpy).toHaveBeenCalledTimes(1);
       expect(openRecordSpy.mock.calls[0]![0].RecordID).toBe('rec-B');
+      expect(getPopover()).toBeNull();
 
       // 2. Late error: click A, click B, B resolves Allowed, A rejects -> B stays intact without error!
       clickLink('link-A');
@@ -2390,10 +2396,10 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       popPending('link-A').reject(new Error('Late network failure for A'));
       await flushMicrotasks();
 
-      expect(hc.dataset['open']).toBe('true');
-      expect(hc.textContent).toContain('RLS Verified');
-      expect(hc.textContent).toContain('Enterprise');
-      expect(hc.textContent).not.toContain('Late network failure');
+      const pop2 = getPopover()!;
+      expect(pop2).not.toBeNull();
+      expect(pop2.textContent).toContain('Enterprise');
+      expect(pop2.textContent).not.toContain('Late network failure');
 
       // 3. Denied-then-late-allowed: click A, click B, B resolves Allowed=false, A resolves Allowed=true -> B stays Restricted!
       clickLink('link-A');
@@ -2419,12 +2425,15 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       });
       await flushMicrotasks();
 
-      expect(hc.dataset['open']).toBe('true');
-      expect(hc.textContent).toContain('Restricted');
-      expect(hc.textContent).toContain('Row-Level Security denied access to Bob');
-      expect(hc.textContent).not.toContain('RLS Verified');
-      expect(hc.textContent).not.toContain('Should never show');
-      expect(hc.querySelector('[data-testid="inbox-hc-open"]')).toBeNull();
+      const pop3 = getPopover()!;
+      expect(pop3).not.toBeNull();
+      expect(pop3.textContent).toContain('Restricted');
+      expect(pop3.textContent).toContain('Row-Level Security denied access to Bob');
+      expect(pop3.textContent).not.toContain('Should never show');
+      // Clicking title or open-in-new-tab on a restricted card MUST NOT emit OnRecordOpenRequested
+      pop3.querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!.click();
+      pop3.querySelector<HTMLButtonElement>('.mj-record-preview-new-tab-btn')!.click();
+      expect(openRecordSpy).toHaveBeenCalledTimes(1);
 
       // 4. Stale link feedback for A finishing while B is open MUST NOT close or error B's card
       clickLink('link-A');
@@ -2437,7 +2446,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
         Fields: { Status: 'Active' },
       });
       await flushMicrotasks();
-      hc.querySelector<HTMLButtonElement>('[data-testid="inbox-hc-confirm"]')!.click();
+      const pendingFeedbackPromise = ctrl.SubmitLinkFeedback('link-A', 'Confirm');
       clickLink('link-B');
       popPending('link-B').resolve({
         Allowed: true,
@@ -2449,9 +2458,11 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       });
       await flushMicrotasks();
       pendingFeedback.get('link-A')!.shift()!(true);
+      await pendingFeedbackPromise;
       await flushMicrotasks();
-      expect(hc.dataset['open']).toBe('true');
-      expect(hc.textContent).toContain('Bob Carter');
+      const pop4 = getPopover()!;
+      expect(pop4).not.toBeNull();
+      expect(pop4.textContent).toContain('Bob Carter');
 
       // 5. Close before resolve/reject keeps card closed
       clickLink('link-A');
@@ -2465,13 +2476,13 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
         Fields: { Status: 'Late after close' },
       });
       await flushMicrotasks();
-      expect(hc.dataset['open']).toBe('false');
+      expect(getPopover()).toBeNull();
 
       clickLink('link-A');
       ctrl.CloseHovercard();
       popPending('link-A').reject(new Error('Late error after close'));
       await flushMicrotasks();
-      expect(hc.dataset['open']).toBe('false');
+      expect(getPopover()).toBeNull();
 
       // 6. Thread change before resolve/reject keeps card closed on new thread
       clickLink('link-A');
@@ -2485,8 +2496,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
         Fields: { Status: 'Late after thread change' },
       });
       await flushMicrotasks();
-      const hcOnThread2 = host.querySelector<HTMLElement>('[data-testid="inbox-entity-hovercard"]')!;
-      expect(hcOnThread2.dataset['open']).toBe('false');
+      expect(getPopover()).toBeNull();
     } finally {
       ctrl.Destroy();
       host.remove();
@@ -2881,10 +2891,12 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       // 4. Primary message renders cleanly
       expect(host.querySelector('[data-testid="inbox-msg-msg-1"]')).not.toBeNull();
 
-      // 5. Hovercard strips "MJ: " prefix from eyebrow label
+      // 5. Universal MJRecordPreviewPopoverController strips "MJ: " prefix from entity badge
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-lnk-comp"]')!.click();
       await flushMicrotasks();
-      const hovercardText = host.querySelector('[data-testid="inbox-entity-hovercard"]')?.textContent ?? '';
+      const popover = host.querySelector<HTMLElement>('[data-mj-ui-name="MJRecordPreviewPopoverController"]');
+      expect(popover).not.toBeNull();
+      const hovercardText = popover?.textContent ?? '';
       expect(hovercardText).toContain('Fromagerie Saint-Clair');
       expect(hovercardText).toContain('Companies');
       expect(hovercardText).not.toContain('MJ: Companies');
@@ -2910,9 +2922,13 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(sinkOpts.join(' ')).not.toContain('CoreInboxSnapshot');
       attachModal.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-close"]')!.click();
 
-      // 7. Admin/Developer Plugins Registry modal STILL retains driver class names
+      // 7. Connected Accounts & Channel Plugins modal uses calm copy in headers/subtitles (no @RegisterClass jargon)
       ctrl.OpenChannelRegistry();
       const registryModal = host.querySelector<HTMLElement>('[data-testid="inbox-channel-registry-modal"]')!;
+      expect(registryModal.textContent).toContain('Manage your connected email, calendar, and messaging channels.');
+      expect(registryModal.textContent).not.toContain('@RegisterClass');
+      expect(registryModal.textContent).not.toContain('BaseInboxChannelProvider');
+      expect(registryModal.textContent).not.toContain('Type-Table');
       expect(registryModal.textContent).toContain('OutlookGraph');
       expect(registryModal.textContent).toContain('LocalJsonMultiSource');
       expect(registryModal.textContent).toContain('BizAppsCommunityForum');
@@ -5055,6 +5071,125 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       }
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('Universal Record Preview: entity pill hover & focus mount MJRecordPreviewPopoverController directly with Quick Edit, Copy ID, Escape dismissal, and clean Destroy teardown', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    const openSpy = vi.fn();
+    const saveSpy = vi.fn(async (req) => ({
+      Success: true,
+      Preview: {
+        ...req.Summary,
+        Title: String(req.UpdatedFields['Name'] ?? req.Summary.Title),
+        Fields: req.Summary.Fields.map((f) =>
+          f.FieldName === 'City' && req.UpdatedFields['City']
+            ? { ...f, Value: String(req.UpdatedFields['City']), RawValue: req.UpdatedFields['City'] }
+            : f,
+        ),
+      },
+    }));
+
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: data.Threads[0]!,
+      PreviewHoverDelayMs: 10,
+      PreviewCloseDelayMs: 25,
+      OnResolveHovercard: async (link) => ({
+        Allowed: true,
+        EntityID: link.EntityID,
+        EntityName: link.EntityName,
+        RecordID: link.RecordID,
+        DisplayName: link.DisplayName,
+        Fields: { City: 'Madison', Status: 'Active' },
+        Preview: {
+          EntityName: 'MJ: Members',
+          EntityDisplayName: 'MJ: Members',
+          EntityIcon: 'fa-solid fa-user',
+          RecordID: link.RecordID,
+          Title: 'Elena Vance',
+          StatusValue: 'Active',
+          CanEditRecord: true,
+          NameFieldName: 'Name',
+          NameFieldEditable: true,
+          Fields: [
+            {
+              FieldName: 'City',
+              Label: 'City',
+              Value: 'Madison',
+              RawValue: 'Madison',
+              IsStatusField: false,
+              IsWide: false,
+              IsEditable: true,
+              InputType: 'text',
+            },
+          ],
+        },
+      }),
+      OnSaveRecordPreview: saveSpy,
+      OnRecordOpenRequested: openSpy,
+    });
+    ctrl.Mount(host);
+
+    try {
+      const pill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!;
+      expect(pill.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(pill.getAttribute('aria-expanded')).toBe('false');
+      expect(host.querySelector('.mj-inbox-hovercard')).toBeNull();
+
+      // 1. Hover opens MJRecordPreviewPopoverController directly after hover intent delay
+      pill.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      await new Promise((r) => setTimeout(r, 30));
+      await flushMicrotasks();
+
+      const popover = host.querySelector<HTMLElement>('[data-mj-ui-name="MJRecordPreviewPopoverController"]')!;
+      expect(popover).not.toBeNull();
+      expect(popover.dataset['mjUiLayer']).toBe('L1');
+      expect(popover.getAttribute('role')).toBe('dialog');
+      expect(pill.getAttribute('aria-expanded')).toBe('true');
+      expect(popover.textContent).toContain('Members');
+      expect(popover.textContent).not.toContain('MJ: Members');
+      expect(popover.textContent).toContain('Elena Vance');
+      expect(popover.textContent).toContain('Madison');
+      expect(popover.querySelector('[aria-label="Copy Record ID"]')).not.toBeNull();
+      expect(popover.querySelector('[aria-label="Open in new tab"]')).not.toBeNull();
+
+      // 2. Quick Edit inside universal popover saves via OnSaveRecordPreview and updates rendered fields
+      const editBtn = popover.querySelector<HTMLButtonElement>('[aria-label="Quick edit summary fields"]')!;
+      expect(editBtn).not.toBeNull();
+      editBtn.click();
+      const cityInput = popover.querySelector<HTMLInputElement>('[aria-label="Edit City"]')!;
+      expect(cityInput).not.toBeNull();
+      cityInput.value = 'Milwaukee';
+      cityInput.dispatchEvent(new Event('input', { bubbles: true }));
+      const saveBtn = [...popover.querySelectorAll<HTMLButtonElement>('button')].find(
+        (b) => b.textContent?.trim() === 'Save',
+      )!;
+      saveBtn.click();
+      await flushMicrotasks();
+      expect(saveSpy).toHaveBeenCalledTimes(1);
+      expect(saveSpy.mock.calls[0]![0].UpdatedFields).toEqual({ City: 'Milwaukee' });
+      expect(popover.textContent).toContain('Milwaukee');
+
+      // 3. Escape closes the universal popover cleanly without reopening when focus returns to trigger
+      popover.querySelector<HTMLButtonElement>('[aria-label="Copy Record ID"]')!.focus();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      await flushMicrotasks();
+      expect(host.querySelector('[data-mj-ui-name="MJRecordPreviewPopoverController"]')).toBeNull();
+      expect(pill.getAttribute('aria-expanded')).toBe('false');
+
+      // 4. Focus opens immediately, and Destroy() removes the controller and popover completely
+      pill.dispatchEvent(new FocusEvent('focus'));
+      await flushMicrotasks();
+      expect(host.querySelector('[data-mj-ui-name="MJRecordPreviewPopoverController"]')).not.toBeNull();
+
+      ctrl.Destroy();
+      expect(host.querySelector('[data-mj-ui-name="MJRecordPreviewPopoverController"]')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-record-preview-host"]')).toBeNull();
+    } finally {
+      ctrl.Destroy();
+      host.remove();
     }
   });
 });

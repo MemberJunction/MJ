@@ -1231,61 +1231,6 @@
   }
 
   /* =========================================================================
-     RLS-Verified Floating Entity Hovercard
-     ========================================================================= */
-  .mj-inbox-hovercard {
-    position: fixed;
-    z-index: var(--mj-z-popover);
-    width: 320px;
-    background: var(--mj-inbox-bg-elevated);
-    border: 1px solid var(--mj-inbox-border-subtle);
-    border-radius: var(--mj-inbox-radius-lg);
-    box-shadow: var(--mj-inbox-shadow-lg);
-    padding: 13px 14px;
-    display: none;
-  }
-
-  .mj-inbox-hovercard[data-open='true'] {
-    display: block;
-  }
-
-  .mj-inbox-hc-top {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 8px;
-  }
-
-  .mj-inbox-hc-rls {
-    font-size: 10.5px;
-    font-weight: 600;
-    color: var(--mj-inbox-success);
-    background: var(--mj-inbox-success-soft);
-    border: 1px solid var(--mj-inbox-success-border);
-    padding: 2px 7px;
-    border-radius: var(--mj-radius-full);
-    white-space: nowrap;
-  }
-
-  .mj-inbox-hc-grid {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    margin: 10px 0;
-    padding: 9px 0;
-    border-top: 1px solid var(--mj-inbox-border-hairline);
-    border-bottom: 1px solid var(--mj-inbox-border-hairline);
-    font-size: 12px;
-  }
-
-  .mj-inbox-hc-actions {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-
-  /* =========================================================================
      Modals & Dialogs (MJ Convention: Primary Left, Cancel Right)
      ========================================================================= */
   .mj-inbox-modal-backdrop {
