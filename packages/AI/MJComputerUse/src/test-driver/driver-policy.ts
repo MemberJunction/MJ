@@ -8,6 +8,7 @@
 import type { JudgeCriterionInput, OracleResult } from '@memberjunction/testing-engine';
 import { ReadJudgeCriteriaList } from '@memberjunction/testing-engine';
 import type { ComputerUseStatus, ComputerUseFailureReason, BrowserDiagnosticEvent, ReplayHealPolicy, ComputerUseTrace, ReplayTier } from '@memberjunction/computer-use';
+import type { LogprobHealProvider } from '../types/mj-params.js';
 import { ComputerUseTestConfig } from './types';
 
 // ─── Replay-script policy ──────────────────────────────────
@@ -120,6 +121,221 @@ export function ReadReplayRunOverrides(env: Record<string, string | undefined>):
         overrides.ForceTier = tier;
     }
     return overrides;
+}
+
+// ─── Grounding, logprob self-heal & veto safety policy ───
+
+/** Effective grounding & safety settings resolved from defaults ← suite/test config ← `MJ_COMPUTER_USE_*` env vars. */
+export interface ResolvedGroundingPolicy {
+    /** Enable deterministic grounding enhancements (synonyms, row proximity, task-ranked serialization). Default: `true`. */
+    DeterministicGrounding: boolean;
+    /** Enable opt-in single-token logprob + shuffled-list self-heal. Default: `false`. */
+    LogprobHealEnabled: boolean;
+    /** Model identifier or configured MJ `AI Model` name. */
+    Model?: string;
+    /** Optional HTTP endpoint URL (e.g. `http://127.0.0.1:8080/v1` or `http://127.0.0.1:11434`). */
+    Endpoint?: string;
+    /** True when {@link Endpoint} originated from trusted operator env vars (not test JSON config). */
+    EndpointFromEnv?: boolean;
+    /** Optional explicit provider hint (`'llamacpp' | 'ollama' | 'openai' | 'mj-model'`). */
+    Provider?: LogprobHealProvider;
+    /** Optional calibrated softmax probability threshold in `(0, 1]`. */
+    MinConfidence?: number;
+    /** Optional top-1 vs top-2 margin threshold in `[0, 1]`. */
+    MinMargin?: number;
+    /** Whether to run the deterministic shuffled-list consistency pass (default `true`). */
+    VerifyOrderInvariance?: boolean;
+    /** Enable opt-in `VetoOnlySafetyGate` before browser actions execute. Default: `false`. */
+    VetoOnlySafetyEnabled: boolean;
+    /** Optional `log P(yes) - log P(no)` threshold for local safety model vetoes. */
+    VetoLogOddsThreshold?: number;
+    /** When true, `VetoOnlySafetyGate` vetoes actions if the configured safety LLM call errors or times out. Default: `false`. */
+    VetoFailClosedOnLLMError?: boolean;
+}
+
+const LOGPROB_HEAL_PROVIDERS: readonly LogprobHealProvider[] = ['llamacpp', 'ollama', 'openai', 'mj-model'];
+
+/** Minimum accepted log-odds threshold (`log P(yes) - log P(no)`) — beyond -50 nats is numerically saturated (~10^-22). */
+export const MIN_VETO_LOG_ODDS_THRESHOLD = -50; // Extreme safety-veto floor in nats
+
+/** Maximum accepted log-odds threshold (`log P(yes) - log P(no)`) — beyond +50 nats is numerically saturated. */
+export const MAX_VETO_LOG_ODDS_THRESHOLD = 50; // Extreme permissive ceiling in nats
+
+function readFiniteNumber(raw: string | undefined, min: number, max: number, exclusiveMin: boolean = false): number | undefined {
+    const trimmed = raw?.trim();
+    if (!trimmed) {
+        return undefined;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+        return undefined;
+    }
+    if (exclusiveMin ? parsed <= min : parsed < min) {
+        return undefined;
+    }
+    if (parsed > max) {
+        return undefined;
+    }
+    return parsed;
+}
+
+/**
+ * Reads run-level grounding, logprob self-heal, and veto-only safety overrides from environment variables:
+ * - `MJ_COMPUTER_USE_DETERMINISTIC_GROUNDING` (`1`/`true`/`0`/`false`)
+ * - `MJ_COMPUTER_USE_LOGPROB_HEAL` (`1`/`true`/`0`/`false`)
+ * - `MJ_COMPUTER_USE_LOGPROB_MODEL` (model ID or MJ `AI Model` name)
+ * - `MJ_COMPUTER_USE_LOGPROB_ENDPOINT` (`http(s)://...` endpoint URL)
+ * - `MJ_COMPUTER_USE_LOGPROB_PROVIDER` (`llamacpp` | `ollama` | `openai` | `mj-model`)
+ * - `MJ_COMPUTER_USE_LOGPROB_MIN_CONFIDENCE` (`(0, 1]`)
+ * - `MJ_COMPUTER_USE_LOGPROB_MIN_MARGIN` (`[0, 1]`)
+ * - `MJ_COMPUTER_USE_LOGPROB_VERIFY_ORDER` (`1`/`true`/`0`/`false`)
+ * - `MJ_COMPUTER_USE_VETO_SAFETY` (`1`/`true`/`0`/`false`)
+ * - `MJ_COMPUTER_USE_VETO_THRESHOLD` (finite log-odds threshold)
+ * - `MJ_COMPUTER_USE_VETO_FAIL_CLOSED` (`1`/`true`/`0`/`false`)
+ *
+ * Invalid or unset scalar values are ignored cleanly without throwing; endpoint allowlist
+ * validation is enforced fail-closed by `ResolveLogprobLLM` so a disallowed endpoint never
+ * silently falls back to a default cloud provider.
+ */
+export function ReadGroundingRunOverrides(env: Record<string, string | undefined>): Partial<ResolvedGroundingPolicy> {
+    const overrides: Partial<ResolvedGroundingPolicy> = {};
+
+    const deterministic = readBooleanSwitch(env.MJ_COMPUTER_USE_DETERMINISTIC_GROUNDING);
+    if (deterministic !== undefined) {
+        overrides.DeterministicGrounding = deterministic;
+    }
+
+    const logprobHeal = readBooleanSwitch(env.MJ_COMPUTER_USE_LOGPROB_HEAL);
+    if (logprobHeal !== undefined) {
+        overrides.LogprobHealEnabled = logprobHeal;
+    }
+
+    const model = env.MJ_COMPUTER_USE_LOGPROB_MODEL?.trim();
+    if (model) {
+        overrides.Model = model;
+    }
+
+    const endpoint = env.MJ_COMPUTER_USE_LOGPROB_ENDPOINT?.trim();
+    if (endpoint) {
+        overrides.Endpoint = endpoint;
+        overrides.EndpointFromEnv = true;
+    }
+
+    const providerRaw = env.MJ_COMPUTER_USE_LOGPROB_PROVIDER?.trim().toLowerCase();
+    const provider = LOGPROB_HEAL_PROVIDERS.find(p => p === providerRaw);
+    if (provider) {
+        overrides.Provider = provider;
+    }
+
+    const minConfidence = readFiniteNumber(env.MJ_COMPUTER_USE_LOGPROB_MIN_CONFIDENCE, 0, 1, true);
+    if (minConfidence !== undefined) {
+        overrides.MinConfidence = minConfidence;
+    }
+
+    const minMargin = readFiniteNumber(env.MJ_COMPUTER_USE_LOGPROB_MIN_MARGIN, 0, 1, false);
+    if (minMargin !== undefined) {
+        overrides.MinMargin = minMargin;
+    }
+
+    const verifyOrder = readBooleanSwitch(env.MJ_COMPUTER_USE_LOGPROB_VERIFY_ORDER);
+    if (verifyOrder !== undefined) {
+        overrides.VerifyOrderInvariance = verifyOrder;
+    }
+
+    const vetoSafety = readBooleanSwitch(env.MJ_COMPUTER_USE_VETO_SAFETY);
+    if (vetoSafety !== undefined) {
+        overrides.VetoOnlySafetyEnabled = vetoSafety;
+    }
+
+    const vetoThreshold = readFiniteNumber(
+        env.MJ_COMPUTER_USE_VETO_THRESHOLD,
+        MIN_VETO_LOG_ODDS_THRESHOLD,
+        MAX_VETO_LOG_ODDS_THRESHOLD,
+        false
+    );
+    if (vetoThreshold !== undefined) {
+        overrides.VetoLogOddsThreshold = vetoThreshold;
+    }
+
+    const vetoFailClosed = readBooleanSwitch(env.MJ_COMPUTER_USE_VETO_FAIL_CLOSED);
+    if (vetoFailClosed !== undefined) {
+        overrides.VetoFailClosedOnLLMError = vetoFailClosed;
+    }
+
+    return overrides;
+}
+
+function readConfigBoolean(val: unknown): boolean | undefined {
+    return typeof val === 'boolean' ? val : undefined;
+}
+
+function readConfigString(val: unknown): string | undefined {
+    if (typeof val !== 'string') {
+        return undefined;
+    }
+    const trimmed = val.trim();
+    return trimmed || undefined;
+}
+
+function readConfigNumber(val: unknown, min: number, max: number, exclusiveMin: boolean = false): number | undefined {
+    if (typeof val !== 'number' || !Number.isFinite(val)) {
+        return undefined;
+    }
+    if (exclusiveMin ? val <= min : val < min) {
+        return undefined;
+    }
+    if (val > max) {
+        return undefined;
+    }
+    return val;
+}
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+    return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+function readConfigProvider(val: unknown): LogprobHealProvider | undefined {
+    if (typeof val !== 'string') {
+        return undefined;
+    }
+    const lower = val.trim().toLowerCase();
+    const matched = LOGPROB_HEAL_PROVIDERS.find(p => p === lower);
+    if (matched) {
+        return matched;
+    }
+    // Preserve non-empty unrecognized provider strings so ResolveLogprobLLM rejects them
+    // explicitly instead of silently falling back to provider inference (M11).
+    return lower ? (val.trim() as LogprobHealProvider) : undefined;
+}
+
+/**
+ * Resolve effective grounding, logprob self-heal, and veto-only safety settings for a test run.
+ * Precedence: `MJ_COMPUTER_USE_*` env vars > `config.grounding` > defaults
+ * (`DeterministicGrounding: true`, `LogprobHealEnabled: false`, `VetoOnlySafetyEnabled: false`).
+ */
+export function ResolveGroundingPolicy(
+    config: ComputerUseTestConfig,
+    env: Record<string, string | undefined> = process.env
+): ResolvedGroundingPolicy {
+    const cfg = isPlainRecord(config.grounding) ? config.grounding : undefined;
+    const overrides = ReadGroundingRunOverrides(env);
+    const configEndpoint = readConfigString(cfg?.endpoint);
+    const endpoint = overrides.Endpoint ?? configEndpoint;
+
+    return {
+        DeterministicGrounding: overrides.DeterministicGrounding ?? readConfigBoolean(cfg?.deterministicGrounding) ?? true,
+        LogprobHealEnabled: overrides.LogprobHealEnabled ?? readConfigBoolean(cfg?.logprobHeal) ?? false,
+        Model: overrides.Model ?? readConfigString(cfg?.model),
+        Endpoint: endpoint,
+        EndpointFromEnv: overrides.Endpoint !== undefined ? true : false,
+        Provider: overrides.Provider ?? readConfigProvider(cfg?.provider),
+        MinConfidence: overrides.MinConfidence ?? readConfigNumber(cfg?.minConfidence, 0, 1, true),
+        MinMargin: overrides.MinMargin ?? readConfigNumber(cfg?.minMargin, 0, 1, false),
+        VerifyOrderInvariance: overrides.VerifyOrderInvariance ?? readConfigBoolean(cfg?.verifyOrderInvariance),
+        VetoOnlySafetyEnabled: overrides.VetoOnlySafetyEnabled ?? readConfigBoolean(cfg?.vetoOnlySafety) ?? false,
+        VetoLogOddsThreshold: overrides.VetoLogOddsThreshold ?? readConfigNumber(cfg?.vetoLogOddsThreshold, MIN_VETO_LOG_ODDS_THRESHOLD, MAX_VETO_LOG_ODDS_THRESHOLD, false),
+        VetoFailClosedOnLLMError: overrides.VetoFailClosedOnLLMError ?? readConfigBoolean(cfg?.vetoFailClosed),
+    };
 }
 
 // ─── Oracle gating ─────────────────────────────────────────
@@ -561,6 +777,15 @@ export function MergeComputerUseConfig(
     }
     if (suite.appProfile || perTest.appProfile) {
         merged.appProfile = { ...suite.appProfile, ...perTest.appProfile };
+    }
+    if (suite.grounding !== undefined || perTest.grounding !== undefined) {
+        if (isPlainRecord(suite.grounding) && isPlainRecord(perTest.grounding)) {
+            merged.grounding = { ...suite.grounding, ...perTest.grounding };
+        } else if (perTest.grounding !== undefined) {
+            merged.grounding = perTest.grounding;
+        } else {
+            merged.grounding = suite.grounding;
+        }
     }
     return merged;
 }

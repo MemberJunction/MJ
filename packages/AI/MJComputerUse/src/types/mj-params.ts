@@ -19,6 +19,31 @@ import {
     RunComputerUseParams,
     DomainAuthBinding,
 } from '@memberjunction/computer-use';
+import type { LogprobElementSelectorOptions } from '@memberjunction/computer-use';
+
+// ─── Logprob Heal / Local Safety Target ──────────────────────
+/** Supported provider hints for resolving a logprob self-heal or local safety LLM. */
+export type LogprobHealProvider = 'llamacpp' | 'ollama' | 'openai' | 'mj-model';
+
+/**
+ * Declarative target resolved by {@link MJComputerUseEngine} into a concrete
+ * `BaseLLM` + model identifier for single-token logprob replay self-healing
+ * and/or local `VetoOnlySafetyGate` log-odds scoring.
+ */
+export interface LogprobHealTarget {
+    /** Model identifier (e.g. `'gemma-4-E2B-it-Q4_K_M'`, `'gemma4:e2b'`) or configured MJ `AI Models` Name. */
+    Model?: string;
+    /** Optional HTTP endpoint URL (e.g. `'http://127.0.0.1:8080/v1'` for `llama-server`, `'http://127.0.0.1:11434'` for Ollama). */
+    Endpoint?: string;
+    /** True when {@link Endpoint} came from trusted operator process env vars (rather than test JSON config). */
+    EndpointFromEnv?: boolean;
+    /** Optional provider override; auto-inferred from {@link Endpoint}, {@link Model}, and `AIEngine` when omitted. */
+    Provider?: LogprobHealProvider;
+    /** Optional explicit API key override for authenticated endpoints. */
+    ApiKey?: string;
+    /** Optional calibrated softmax probability, margin, and order-invariance settings. */
+    Options?: LogprobElementSelectorOptions;
+}
 
 // ─── Prompt Entity Reference ──────────────────────────────────────
 /**
@@ -153,6 +178,36 @@ export class MJRunComputerUseParams extends RunComputerUseParams {
     public CredentialScope?: AICredentialScope;
     /** Generation overrides of the judge prompt: `temperature` and `effortLevel` (1–100). */
     public JudgeGeneration?: { temperature?: number; effortLevel?: number };
+
+    /**
+     * Declarative target resolved into `LogprobHeal` by {@link MJComputerUseEngine}
+     * at `Run()` / `Replay()` time (supports local `llama-server`, Ollama, OpenAI,
+     * or any configured MJ `AI Model` name). Ignored if `LogprobHeal` is already set.
+     */
+    public LogprobHealTarget?: LogprobHealTarget;
+
+    /**
+     * Enable the opt-in {@link VetoOnlySafetyGate} for this run.
+     * Resolved into `VetoSafetyGate` by {@link MJComputerUseEngine} (reusing any
+     * resolved local LLM for yes/no log-odds when configured, or running
+     * deterministic risky-dialog + prompt-injection gating alone).
+     */
+    public VetoSafetyEnabled?: boolean;
+
+    /** Optional `log P(yes) - log P(no)` threshold for `VetoOnlySafetyGate` (default `-1.5`). */
+    public VetoLogOddsThreshold?: number;
+
+    /**
+     * When `true`, `VetoOnlySafetyGate` vetoes actions if the configured safety LLM call
+     * fails or times out instead of degrading to allow. Default: `false`.
+     */
+    public VetoFailClosedOnLLMError?: boolean;
+
+    /**
+     * Optional model target used solely for `VetoOnlySafetyGate` yes/no log-odds when
+     * `VetoSafetyEnabled` is true without `LogprobHealTarget`.
+     */
+    public SafetyModelTarget?: LogprobHealTarget;
 }
 
 // ─── MJ Domain Auth Binding ──────────────────────────────────

@@ -7,6 +7,7 @@
 
 import type { InteractiveElement, BrowserDiagnosticEvent } from '../types/browser.js';
 import type { StepRecord } from '../types/judge.js';
+import { ScoreElementTaskRelevance } from '../grounding/control-synonyms.js';
 
 // ─── Interactive-Element List ──────────────────────────
 
@@ -65,36 +66,142 @@ function describeElement(el: InteractiveElement): string {
     return parts.join(' ');
 }
 
+/** Optional settings for {@link SerializeInteractiveElements}. */
+export interface SerializeElementsOptions {
+    /**
+     * Optional goal/task text used to rank elements by relevance when the page
+     * exceeds `maxChars`, preserving goal-relevant controls instead of blindly
+     * dropping the bottom of the DOM.
+     */
+    TaskContext?: string;
+}
+
+/** Format the task-ranked truncation notice for `dropped` omitted elements. */
+function formatTaskRankedOmissionNotice(dropped: number, maxChars: number): string {
+    return `… ${dropped} more element(s) omitted (task-ranked to ${maxChars} chars — scroll or narrow the view)`;
+}
+
+/** Truncate a single serialized element line to fit within `maxLen` chars while preserving `[idx] role "name"`. */
+function truncateElementLine(line: string, maxLen: number): string {
+    if (line.length <= maxLen) {
+        return line;
+    }
+    if (maxLen <= 1) {
+        return line.slice(0, Math.max(0, maxLen));
+    }
+    return `${line.slice(0, maxLen - 1)}…`;
+}
+
+/** Select the highest task-relevance lines that fit within `maxChars` (including omission notice), preserving DOM order. */
+function serializeTaskRankedElements(
+    rendered: Array<{ Element: InteractiveElement; Line: string; IsNew: boolean; DomPos: number }>,
+    taskContext: string,
+    maxChars: number
+): string {
+    if (maxChars <= 0) {
+        return '';
+    }
+    const scored = rendered.map(item => ({
+        ...item,
+        Score: ScoreElementTaskRelevance(item.Element, taskContext, item.IsNew),
+    }));
+    scored.sort((a, b) => (b.Score !== a.Score ? b.Score - a.Score : a.DomPos - b.DomPos));
+
+    // Reserve space for the worst-case omission notice so final output stays within maxChars.
+    const maxNoticeChars = rendered.length > 1
+        ? formatTaskRankedOmissionNotice(rendered.length, maxChars).length + 1
+        : 0;
+    const contentBudget = Math.max(0, maxChars - maxNoticeChars);
+
+    const kept: Array<typeof scored[number] & { FinalLine: string }> = [];
+    let used = 0;
+    for (const item of scored) {
+        const sep = kept.length > 0 ? 1 : 0;
+        const remaining = contentBudget - used - sep;
+        if (kept.length === 0) {
+            const lineBudget = Math.max(1, contentBudget);
+            const finalLine = truncateElementLine(item.Line, lineBudget);
+            kept.push({ ...item, FinalLine: finalLine });
+            used += finalLine.length;
+            continue;
+        }
+        if (item.Line.length <= remaining) {
+            kept.push({ ...item, FinalLine: item.Line });
+            used += sep + item.Line.length;
+        }
+    }
+
+    kept.sort((a, b) => a.DomPos - b.DomPos);
+    const lines = kept.map(item => item.FinalLine);
+    const dropped = rendered.length - kept.length;
+    if (dropped > 0) {
+        const notice = formatTaskRankedOmissionNotice(dropped, maxChars);
+        if (used + 1 + notice.length <= maxChars) {
+            lines.push(notice);
+        } else {
+            const shortNotice = `… ${dropped} more element(s) omitted`;
+            if (used + 1 + shortNotice.length <= maxChars) {
+                lines.push(shortNotice);
+            } else {
+                const avail = maxChars - shortNotice.length - 1;
+                if (avail > 0 && lines.length > 0) {
+                    lines[lines.length - 1] = truncateElementLine(lines[lines.length - 1], avail);
+                    lines.push(shortNotice);
+                }
+            }
+        }
+    }
+    return lines.join('\n');
+}
+
 /**
  * Serialize the interactive-element list for a step. `prevElements` (the prior
  * step's list) drives the `*` "new element" marker; omit it on the first step.
  * Output is capped at `maxChars` — once the budget is hit, remaining elements
- * are dropped and a truncation note is appended (never a silent cap).
+ * are dropped and a truncation note is appended (never a silent cap). When
+ * `options.TaskContext` is provided and the list exceeds `maxChars`, elements
+ * are prioritized by lexical/synonym relevance to the task (with `*` new
+ * elements pinned) and emitted in original DOM order.
  */
 export function SerializeInteractiveElements(
     elements: InteractiveElement[],
     prevElements?: InteractiveElement[],
-    maxChars: number = DEFAULT_ELEMENT_LIST_MAX_CHARS
+    maxChars: number = DEFAULT_ELEMENT_LIST_MAX_CHARS,
+    options?: SerializeElementsOptions
 ): string {
     if (elements.length === 0) {
         return '(no interactive elements detected)';
     }
 
     const prevKeys = new Set((prevElements ?? []).map(elementKey));
+    const rendered = elements.map((el, domPos) => {
+        const isNew = prevElements !== undefined && !prevKeys.has(elementKey(el));
+        return {
+            Element: el,
+            IsNew: isNew,
+            DomPos: domPos,
+            Line: `[${el.Index}]${isNew ? '*' : ''} ${describeElement(el)}`,
+        };
+    });
+
+    const totalChars = rendered.reduce((sum, item) => sum + item.Line.length + 1, 0);
+    const taskContext = options?.TaskContext?.trim();
+    if (taskContext && totalChars > maxChars) {
+        return serializeTaskRankedElements(rendered, taskContext, maxChars);
+    }
+
     const lines: string[] = [];
     let used = 0;
     let dropped = 0;
 
-    for (const el of elements) {
-        const isNew = prevElements !== undefined && !prevKeys.has(elementKey(el));
-        const line = `[${el.Index}]${isNew ? '*' : ''} ${describeElement(el)}`;
+    for (const item of rendered) {
         // +1 for the newline join. Keep at least one line even if it alone exceeds budget.
-        if (lines.length > 0 && used + line.length + 1 > maxChars) {
-            dropped = elements.length - lines.length;
+        if (lines.length > 0 && used + item.Line.length + 1 > maxChars) {
+            dropped = rendered.length - lines.length;
             break;
         }
-        lines.push(line);
-        used += line.length + 1;
+        lines.push(item.Line);
+        used += item.Line.length + 1;
     }
 
     if (dropped > 0) {
@@ -107,9 +214,10 @@ export function SerializeInteractiveElements(
 export function serializeInteractiveElements(
     elements: InteractiveElement[],
     prevElements?: InteractiveElement[],
-    maxChars: number = DEFAULT_ELEMENT_LIST_MAX_CHARS
+    maxChars: number = DEFAULT_ELEMENT_LIST_MAX_CHARS,
+    options?: SerializeElementsOptions
 ): string {
-    return SerializeInteractiveElements(elements, prevElements, maxChars);
+    return SerializeInteractiveElements(elements, prevElements, maxChars, options);
 }
 
 // ─── Prompt Digests ────────────────────────────────────

@@ -47,6 +47,13 @@ export * from './judge/HybridJudge.js';
 export * from './prompts/default-judge.js';
 export * from './prompts/default-controller.js';
 
+// ─── Grounding & Safety Exports ────────────────────────────
+export * from './grounding/BaseUITreeProvider.js';
+export * from './grounding/PlaywrightDomTreeProvider.js';
+export * from './grounding/control-synonyms.js';
+export * from './grounding/LogprobElementSelector.js';
+export * from './grounding/VetoOnlySafetyGate.js';
+
 // ─── Engine Exports ─────────────────────────────────────────
 export * from './engine/RunContext.js';
 export * from './engine/ResponseParser.js';

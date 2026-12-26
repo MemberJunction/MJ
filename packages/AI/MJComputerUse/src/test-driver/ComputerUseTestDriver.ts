@@ -129,11 +129,16 @@ import {
     ReadReplayRunOverrides, ResolveBrowserSession,
     RecordsReplayScript,
     ResolveReplayHeal,
+    ResolveGroundingPolicy,
     ResolveMjapiHealthcheckUrl,
+    MIN_VETO_LOG_ODDS_THRESHOLD,
+    MAX_VETO_LOG_ODDS_THRESHOLD,
     type ConsoleLogLevel,
     type FailureSignals,
     type ArtifactRetentionPolicy,
+    type ResolvedGroundingPolicy,
 } from './driver-policy.js';
+import { IsAllowedLogprobEndpoint, NormalizeLogprobProvider, RedactEndpointForLog } from '../engine/logprob-llm-resolver.js';
 import { AllowsLLMFallback, LoadScript, SaveScript } from './script-store.js';
 
 import { GoalCompletionOracle } from './oracles/GoalCompletionOracle.js';
@@ -328,6 +333,17 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             // substitution applies to both so authors can reference {{baseUrl}} etc.
             const applicationContext = this.resolveApplicationContext(context, input, variableValues);
 
+            // 1d. Validate merged grounding config (suite + per-test after variable substitution) (M11).
+            if (config.grounding !== undefined) {
+                const groundingErrors: ValidationError[] = [];
+                this.validateGroundingConfig(config.grounding, groundingErrors);
+                if (groundingErrors.length > 0) {
+                    throw new Error(
+                        `Invalid merged Configuration.grounding: ${groundingErrors.map(e => `${e.field}: ${e.message}`).join('; ')}`
+                    );
+                }
+            }
+
             // 2. Build engine params
             const runParams = this.buildRunParams(config, input, context);
 
@@ -412,6 +428,7 @@ export class ComputerUseTestDriver extends BaseTestDriver {
             }
 
             // Add test configuration metadata for debugging
+            const groundingPolicy = ResolveGroundingPolicy(config, process.env);
             (actualOutput as Record<string, unknown>).executionConfig = {
                 headless: config.headless ?? true,
                 maxSteps: config.maxSteps ?? 30,
@@ -427,6 +444,15 @@ export class ComputerUseTestDriver extends BaseTestDriver {
                 startUrl: input.startUrl,
                 allowedDomains: input.allowedDomains,
                 blockedDomains: input.blockedDomains,
+                grounding: {
+                    deterministicGrounding: groundingPolicy.DeterministicGrounding,
+                    logprobHealEnabled: groundingPolicy.LogprobHealEnabled,
+                    vetoOnlySafetyEnabled: groundingPolicy.VetoOnlySafetyEnabled,
+                    vetoFailClosed: groundingPolicy.VetoFailClosedOnLLMError,
+                    model: groundingPolicy.Model,
+                    endpoint: RedactEndpointForLog(groundingPolicy.Endpoint),
+                    provider: groundingPolicy.Provider,
+                },
             };
 
             // Handle timeout
@@ -705,6 +731,15 @@ export class ComputerUseTestDriver extends BaseTestDriver {
         // records no durable target, so grounding is the precondition for replay.
         params.ElementGrounding = UsesElementGrounding(config);
         params.ReplayHeal = ReadReplayRunOverrides(process.env).ReplayHeal ?? ResolveReplayHeal(config);
+        const groundingPolicy = ResolveGroundingPolicy(config, process.env);
+        this.applyGroundingPolicyToRunParams(params, groundingPolicy);
+        if (groundingPolicy.LogprobHealEnabled && params.ReplayHeal !== 'llm') {
+            this.logToTestRun(
+                context,
+                'warn',
+                `[LogprobHeal] MJ_COMPUTER_USE_LOGPROB_HEAL is enabled but ReplayHeal="${params.ReplayHeal}" disables LLM disambiguation; set CU_REPLAY_HEAL=llm (or SCRIPT_LANE_HEAL=llm in Docker lanes) to activate logprob self-heal`
+            );
+        }
         // Per-test controller generation overrides: determinism knobs.
         if (config.generation) {
             params.ControllerGeneration = config.generation;
@@ -1976,6 +2011,140 @@ export class ComputerUseTestDriver extends BaseTestDriver {
                 field: 'Configuration.maxSteps',
                 suggestion: 'Set maxSteps to a positive integer (e.g., 30)'
             });
+        }
+
+        // Validate optional grounding/logprob/safety config container and field bounds (M11)
+        if (config.grounding !== undefined) {
+            this.validateGroundingConfig(config.grounding, errors);
+        }
+    }
+
+    /** Validate optional `Configuration.grounding` container, runtime types, enum values, and numeric bounds (M11). */
+    private validateGroundingConfig(
+        grounding: unknown,
+        errors: ValidationError[]
+    ): void {
+        if (!grounding || typeof grounding !== 'object' || Array.isArray(grounding)) {
+            errors.push({
+                category: 'configuration',
+                message: 'grounding must be a plain object',
+                field: 'Configuration.grounding',
+                suggestion: 'Set Configuration.grounding to an object (e.g. { "deterministicGrounding": true })',
+            });
+            return;
+        }
+        const raw = grounding as Record<string, unknown>;
+        const booleanFields = [
+            'deterministicGrounding',
+            'logprobHeal',
+            'verifyOrderInvariance',
+            'vetoOnlySafety',
+            'vetoFailClosed',
+        ] as const;
+        for (const field of booleanFields) {
+            if (raw[field] !== undefined && typeof raw[field] !== 'boolean') {
+                errors.push({
+                    category: 'configuration',
+                    message: `grounding.${field} must be a boolean`,
+                    field: `Configuration.grounding.${field}`,
+                    suggestion: `Set grounding.${field} to true or false`,
+                });
+            }
+        }
+        if (raw.model !== undefined && (typeof raw.model !== 'string' || !raw.model.trim())) {
+            errors.push({
+                category: 'configuration',
+                message: 'grounding.model must be a non-empty string',
+                field: 'Configuration.grounding.model',
+                suggestion: 'Set grounding.model to a model identifier or MJ AI Model name',
+            });
+        }
+        if (raw.endpoint !== undefined) {
+            if (typeof raw.endpoint !== 'string' || !IsAllowedLogprobEndpoint(raw.endpoint)) {
+                const display = typeof raw.endpoint === 'string'
+                    ? (RedactEndpointForLog(raw.endpoint) ?? '(invalid URL)')
+                    : String(raw.endpoint);
+                errors.push({
+                    category: 'configuration',
+                    message: `Invalid grounding.endpoint URL "${display}" — must be credential-free http(s):// targeting loopback or an allowlisted host`,
+                    field: 'Configuration.grounding.endpoint',
+                    suggestion: 'Set grounding.endpoint to a loopback http:// or https:// URL (e.g. "http://127.0.0.1:8080/v1") without embedded credentials',
+                });
+            }
+        }
+        if (raw.provider !== undefined && !NormalizeLogprobProvider(raw.provider)) {
+            errors.push({
+                category: 'configuration',
+                message: `Invalid grounding.provider "${String(raw.provider)}" — must be one of "llamacpp", "ollama", "openai", or "mj-model"`,
+                field: 'Configuration.grounding.provider',
+                suggestion: 'Set grounding.provider to "llamacpp", "ollama", "openai", or "mj-model"',
+            });
+        }
+        if (raw.minConfidence !== undefined && (typeof raw.minConfidence !== 'number' || !Number.isFinite(raw.minConfidence) || raw.minConfidence <= 0 || raw.minConfidence > 1)) {
+            errors.push({
+                category: 'configuration',
+                message: 'grounding.minConfidence must be a finite number in (0, 1]',
+                field: 'Configuration.grounding.minConfidence',
+                suggestion: 'Set grounding.minConfidence to a number between 0.01 and 1.0 (default 0.75)',
+            });
+        }
+        if (raw.minMargin !== undefined && (typeof raw.minMargin !== 'number' || !Number.isFinite(raw.minMargin) || raw.minMargin < 0 || raw.minMargin > 1)) {
+            errors.push({
+                category: 'configuration',
+                message: 'grounding.minMargin must be a finite number in [0, 1]',
+                field: 'Configuration.grounding.minMargin',
+                suggestion: 'Set grounding.minMargin to a number between 0.0 and 1.0 (default 0.15)',
+            });
+        }
+        if (raw.vetoLogOddsThreshold !== undefined && (typeof raw.vetoLogOddsThreshold !== 'number' || !Number.isFinite(raw.vetoLogOddsThreshold) || raw.vetoLogOddsThreshold < MIN_VETO_LOG_ODDS_THRESHOLD || raw.vetoLogOddsThreshold > MAX_VETO_LOG_ODDS_THRESHOLD)) {
+            errors.push({
+                category: 'configuration',
+                message: 'grounding.vetoLogOddsThreshold must be a finite number in [-50, 50]',
+                field: 'Configuration.grounding.vetoLogOddsThreshold',
+                suggestion: 'Set grounding.vetoLogOddsThreshold to a finite log-odds value (default -1.5)',
+            });
+        }
+    }
+
+    /** Thread resolved grounding, logprob self-heal, and veto-safety policy onto {@link MJRunComputerUseParams}. */
+    private applyGroundingPolicyToRunParams(
+        params: MJRunComputerUseParams,
+        grounding: ResolvedGroundingPolicy
+    ): void {
+        params.DeterministicGrounding = grounding.DeterministicGrounding;
+
+        if (grounding.LogprobHealEnabled) {
+            const hasSelectorOptions =
+                grounding.MinConfidence !== undefined ||
+                grounding.MinMargin !== undefined ||
+                grounding.VerifyOrderInvariance !== undefined;
+            params.LogprobHealTarget = {
+                Model: grounding.Model,
+                Endpoint: grounding.Endpoint,
+                EndpointFromEnv: grounding.EndpointFromEnv,
+                Provider: grounding.Provider,
+                Options: hasSelectorOptions
+                    ? {
+                        MinConfidence: grounding.MinConfidence,
+                        MinMargin: grounding.MinMargin,
+                        VerifyOrderInvariance: grounding.VerifyOrderInvariance,
+                    }
+                    : undefined,
+            };
+        }
+
+        if (grounding.VetoOnlySafetyEnabled) {
+            params.VetoSafetyEnabled = true;
+            params.VetoLogOddsThreshold = grounding.VetoLogOddsThreshold;
+            params.VetoFailClosedOnLLMError = grounding.VetoFailClosedOnLLMError;
+            if (!grounding.LogprobHealEnabled && (grounding.Model || grounding.Endpoint || grounding.Provider)) {
+                params.SafetyModelTarget = {
+                    Model: grounding.Model,
+                    Endpoint: grounding.Endpoint,
+                    EndpointFromEnv: grounding.EndpointFromEnv,
+                    Provider: grounding.Provider,
+                };
+            }
         }
     }
 

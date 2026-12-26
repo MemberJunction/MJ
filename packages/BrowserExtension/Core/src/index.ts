@@ -14,6 +14,7 @@ export * from './types/extension-types.js';
 export * from './security/SensitivePageGuard.js';
 export * from './security/SupportPermissionLadder.js';
 export * from './security/PreActSupervisorHook.js';
+export * from './security/VetoOnlyPreActSupervisor.js';
 export * from './security/ControlModeCascade.js';
 export * from './adapters/CoachMarkOverlayRenderer.js';
 export * from './adapters/ExecutionGuardHelper.js';

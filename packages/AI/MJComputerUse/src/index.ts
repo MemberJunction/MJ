@@ -13,6 +13,7 @@ export * from './types/mj-params.js';
 // ─── Engine Exports ────────────────────────────────────────
 export * from './engine/MJComputerUseEngine.js';
 export * from './engine/agent-run-step-tracker.js';
+export * from './engine/logprob-llm-resolver.js';
 
 // ─── Judge Exports ─────────────────────────────────────────
 export * from './judge/MJLLMJudge.js';

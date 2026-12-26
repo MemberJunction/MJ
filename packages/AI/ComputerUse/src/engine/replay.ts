@@ -9,6 +9,13 @@
 import { TraceStep, StepPrecondition, StepPostcondition, TraceTarget, ComputerUseTrace, GoalPostcondition } from '../types/trace.js';
 import { ResolveElementByBox, TraceUrlMatches } from './trace.js';
 import {
+    AreControlNamesSynonymous,
+    GetBestPageRowAnchorQuality,
+    GetRowAnchorMatchQuality,
+    HasDestructiveControlToken,
+    SettleTwinByRowProximity,
+} from '../grounding/control-synonyms.js';
+import {
     BrowserAction,
     ClickAction,
     TypeAction,
@@ -282,6 +289,165 @@ export function DescribeReplayedStep(traceStep: TraceStep): string {
 /** How the live element at a recorded selector compares with the recorded element. */
 export type TargetIdentity = 'confirmed' | 'similar' | 'different' | 'absent' | 'unknown';
 
+/**
+ * Tokenize words, numbers, and semantic operator/directional symbols, keeping multi-char
+ * compound operators (`!=`, `<>`, `<=`, `>=`, `==`, `>>`, `<<`, `++`, `--`, `&&`, `||`, `->`, `=>`)
+ * intact while splitting distinct adjacent symbols (`$↑`, `#*`, `?*`). Decimal quantities (`10.00`)
+ * are merged in linear time inside `tokenizeIdentityText` to avoid regex backtracking on long digit runs.
+ */
+const IDENTITY_WORD_OR_OPERATOR_RE = /[\p{L}\p{N}]+|(?:!=|<>|<=|>=|==|>>|<<|\+\+|--|&&|\|\||->|=>)|\p{S}|[+\-#*/<>=%&!?]/gu;
+
+/**
+ * Directional and comparison operators whose meaning depends on which shared operand/field
+ * precedes them ("Sort Name ↑ Date ↓", "Convert 10.00 → 20.00", "Transfer 100 USD → 200 USD").
+ * Ordinary separators/punctuation (`-`, `/`, `$`, `#`, `&`, `*`, `%`, `?`, `!`, `+`) are NOT
+ * anchored to operands so dynamic date/counter changes ("Week of Dec 31 - Jan 6", "Page 1/10",
+ * "Due 2026-01-02") remain `'similar'`.
+ */
+const OPERAND_ANCHORED_OPERATOR_RE = /^(?:!=|<>|<=|>=|==|>>|<<|->|=>|[<>=\u2190-\u21FF\u25B2\u25BC\u25C0\u25B6\u2B05-\u2B07])$/u;
+
+/** Negating prefix before a substring match ("Don't Save", "Do not Save", "Never Save") that inverts intent. */
+const SUBSTRING_NEGATION_PREFIX_RE = /(?:^|[\s,:(\-])(?:don['’]?t|do\s+not|not|never|no|cancel|undo|disable|cannot|can['’]?t)\s+$/i;
+
+/** Mass-destructive scope qualifiers ("Delete All", "Delete Permanently") that must never match a singular recorded label. */
+const MASS_DESTRUCTIVE_QUALIFIER_RE = /\b(all|everything|every|permanently|forever)\b/i;
+
+/** Standalone negating words ("Don't Save Changes", "Do not submit", "Never Delete") that invert control intent. */
+const IDENTITY_NEGATION_TOKEN_RE = /\b(?:don['’]?t|do\s+not|not|never|cannot|can['’]?t)\b/i;
+
+interface IdentityToken {
+    Text: string;
+    IsWord: boolean;
+}
+
+/** Count leading ASCII digits (`0`-`9`) in `token`. */
+function countLeadingAsciiDigits(token: string): number {
+    let i = 0;
+    while (i < token.length) {
+        const code = token.charCodeAt(i);
+        if (code < 48 || code > 57) {
+            break;
+        }
+        i++;
+    }
+    return i;
+}
+
+/** True when `token` is a dotted ASCII digit sequence (`10.00`, `10.5.2`) with no leading, trailing, or repeated dots. */
+function isDecimalNumericToken(token: string): boolean {
+    let hasDot = false;
+    let segmentHasDigit = false;
+    for (let i = 0; i < token.length; i++) {
+        const code = token.charCodeAt(i);
+        if (code >= 48 && code <= 57) {
+            segmentHasDigit = true;
+        } else if (code === 46 && segmentHasDigit) {
+            hasDot = true;
+            segmentHasDigit = false;
+        } else {
+            return false;
+        }
+    }
+    return hasDot && segmentHasDigit;
+}
+
+/** Normalize a decimal/integer token to canonical numeric form ("10.00" -> "10", "200.50" -> "200.5") so formatting changes cannot mask operand swaps. */
+function normalizeIdentityOperandToken(token: string): string {
+    if (isDecimalNumericToken(token)) {
+        const parsed = Number(token);
+        return Number.isFinite(parsed) ? String(parsed) : token;
+    }
+    return token;
+}
+
+/** Linear-time tokenizer for identity comparison that merges immediately adjacent `digits.digits` decimal runs (including attached units like `1.25kg` -> `['1.25', 'kg']`). */
+function tokenizeIdentityText(text: string): IdentityToken[] {
+    const lower = text.toLowerCase();
+    const result: IdentityToken[] = [];
+    let prevEnd = -1;
+    let prevIsNumeric = false;
+    for (const match of lower.matchAll(IDENTITY_WORD_OR_OPERATOR_RE)) {
+        const raw = match[0];
+        const start = match.index ?? 0;
+        const end = start + raw.length;
+        const isWord = /^[\p{L}\p{N}]/u.test(raw);
+        if (isWord && prevIsNumeric && start === prevEnd + 1 && lower.charCodeAt(prevEnd) === 46 /* '.' */) {
+            const digitCount = countLeadingAsciiDigits(raw);
+            if (digitCount > 0) {
+                result[result.length - 1].Text += `.${raw.slice(0, digitCount)}`;
+                if (digitCount < raw.length) {
+                    result.push({ Text: raw.slice(digitCount), IsWord: true });
+                }
+                prevEnd = end;
+                prevIsNumeric = digitCount === raw.length;
+                continue;
+            }
+        }
+        const isDigits = isWord && raw.length > 0 && countLeadingAsciiDigits(raw) === raw.length;
+        result.push({ Text: raw, IsWord: isWord });
+        prevEnd = end;
+        prevIsNumeric = isDigits;
+    }
+    return result;
+}
+
+/** Collect normalized alphanumeric/decimal tokens (excluding am/pm) shared by BOTH labels. */
+function collectSharedIdentityTokens(left: string, right: string): Set<string> {
+    const extract = (text: string): Set<string> => {
+        const set = new Set<string>();
+        for (const tok of tokenizeIdentityText(text)) {
+            if (tok.IsWord && tok.Text !== 'am' && tok.Text !== 'pm') {
+                set.add(normalizeIdentityOperandToken(tok.Text));
+            }
+        }
+        return set;
+    };
+    const leftSet = extract(left);
+    const rightSet = extract(right);
+    const shared = new Set<string>();
+    for (const tok of leftSet) {
+        if (rightSet.has(tok)) {
+            shared.add(tok);
+        }
+    }
+    return shared;
+}
+
+/**
+ * Return semantic operator/directional symbol signatures:
+ *  - Directional/comparison operators (`↑`, `↓`, `→`, `!=`, `<>`, `<`, `>`, `=`, etc.) are
+ *    anchored to the sequence of SHARED operand tokens accumulated immediately before them
+ *    (with decimal normalization so `"Convert 10.00 → 20.00"` vs `"Convert 20 → 10"` and
+ *    `"Transfer 100 USD → 200 USD"` vs `"Transfer 200.00 USD → 100.00 USD"` are opposing).
+ *  - Separators/badges/signs (`-`, `/`, `$`, `#`, `&`, `*`, `%`, `+`, `?`) stay unanchored so date/counter
+ *    changes (`"Week of Dec 31 - Jan 6"` -> `"Week of Jan 7 - Jan 13"`, `"Page 1/10"` -> `"Page 10/10"`,
+ *    `"Due 2026-01-02"` -> `"Due 2026-02-02"`) remain `'similar'`, while `"Qty +1"` vs `"Qty -1"`
+ *    still opposes (`['+']` vs `['-']`).
+ */
+function extractIdentityOperatorSymbols(text: string, sharedTokens: ReadonlySet<string>): string[] {
+    const tokens = tokenizeIdentityText(text);
+    const symbols: string[] = [];
+    let pendingSharedOperand: string[] = [];
+    let lastAnchor = '';
+    for (const token of tokens) {
+        if (token.IsWord) {
+            const norm = normalizeIdentityOperandToken(token.Text);
+            if (sharedTokens.has(norm)) {
+                pendingSharedOperand.push(norm);
+            }
+        } else if (OPERAND_ANCHORED_OPERATOR_RE.test(token.Text)) {
+            if (pendingSharedOperand.length > 0) {
+                lastAnchor = pendingSharedOperand.join(' ');
+                pendingSharedOperand = [];
+            }
+            symbols.push(`${lastAnchor}:${token.Text}`);
+        } else {
+            symbols.push(token.Text);
+        }
+    }
+    return symbols;
+}
+
 /** Share of words two names have in common, from 0 to 1. Numbers and time-of-day markers do not count when other words exist. */
 function nameSimilarity(a: string, b: string): number {
     const words = (text: string) => new Set(text.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean));
@@ -308,6 +474,33 @@ function nameSimilarity(a: string, b: string): number {
 /** Lowest name similarity at which a changed name still counts as the same element. */
 const SIMILAR_NAME_THRESHOLD = 0.5;
 
+/** True when every symbol in `sub` appears in `sup` in the same relative order. */
+function isOrderedSubsequence(sub: readonly string[], sup: readonly string[]): boolean {
+    let i = 0;
+    for (let j = 0; j < sup.length && i < sub.length; j++) {
+        if (sup[j] === sub[i]) {
+            i++;
+        }
+    }
+    return i === sub.length;
+}
+
+/**
+ * True when two symbol sequences contain genuinely opposing or transposed symbols —
+ * i.e. NEITHER sequence is an ordered subsequence of the other.
+ * - One-sided markers/decorations (including adjacent symbols like "Price $" -> "Price $↑",
+ *   "Order #" -> "Order #*", "Required?" -> "Required?*", "Save & Close" -> "Save & Close *",
+ *   "E-mail" -> "E-mail ↑") keep the shorter sequence as an ordered subsequence -> false.
+ * - Opposing or transposed operators ("Zoom +" vs "Zoom -", "C++" vs "C#", "Sort ↑ *" vs "Sort ↓ *",
+ *   "Sort Name ↑ Date ↓" vs "Sort Name ↓ Date ↑") fail both subsequence checks -> true.
+ */
+function hasOpposingOperatorSymbols(liveOps: readonly string[], targetOps: readonly string[]): boolean {
+    if (liveOps.length === 0 || targetOps.length === 0) {
+        return false;
+    }
+    return !isOrderedSubsequence(liveOps, targetOps) && !isOrderedSubsequence(targetOps, liveOps);
+}
+
 /**
  * Compares the live element at the recorded selector with the recorded role and name.
  *  - confirmed: same role and name.
@@ -330,6 +523,27 @@ export function ClassifyTargetIdentity(target: TraceTarget, elements: Interactiv
     }
     if (!target.Name || fold(live.Name) === fold(target.Name)) {
         return 'confirmed';
+    }
+    // Never treat a non-destructive recorded control that turned destructive ("New User Account" ->
+    // "Delete New User Account"), escalated from singular to mass-destructive ("Delete" -> "Delete All",
+    // "Delete Users" -> "Delete All Users", "Remove" -> "Remove All"), or gained/flipped a negation
+    // ("Save Changes" -> "Don't Save Changes") as similar.
+    const recordedIsDestructive = HasDestructiveControlToken(target.Name);
+    const liveIsDestructive = HasDestructiveControlToken(live.Name);
+    if (!recordedIsDestructive && liveIsDestructive) {
+        return 'different';
+    }
+    if (recordedIsDestructive && !MASS_DESTRUCTIVE_QUALIFIER_RE.test(target.Name) && MASS_DESTRUCTIVE_QUALIFIER_RE.test(live.Name ?? '')) {
+        return 'different';
+    }
+    if (IDENTITY_NEGATION_TOKEN_RE.test(target.Name) !== IDENTITY_NEGATION_TOKEN_RE.test(live.Name ?? '')) {
+        return 'different';
+    }
+    const sharedTokens = collectSharedIdentityTokens(live.Name ?? '', target.Name);
+    const liveOps = extractIdentityOperatorSymbols(live.Name ?? '', sharedTokens);
+    const targetOps = extractIdentityOperatorSymbols(target.Name, sharedTokens);
+    if (hasOpposingOperatorSymbols(liveOps, targetOps)) {
+        return 'different';
     }
     return nameSimilarity(live.Name ?? '', target.Name) >= SIMILAR_NAME_THRESHOLD ? 'similar' : 'different';
 }
@@ -504,19 +718,93 @@ function narrowByScope(candidates: InteractiveElement[], scope?: string): Intera
     return scoped.length > 0 ? scoped : candidates;
 }
 
+/** Optional context hints and feature toggles for {@link ReresolveTarget}. */
+export interface ReresolveTargetOptions {
+    /** Recorded step instruction (e.g. "Click Delete for Alice Chen") for row-anchor disambiguation. */
+    Instruction?: string;
+    /** Explicit sibling anchor text (overrides {@link Instruction} when provided). */
+    AnchorText?: string;
+    /** Enable app-agnostic UI control synonym matching at 0.60 confidence (default false unless opted in by caller/engine). */
+    EnableSynonyms?: boolean;
+    /** Enable geometric row-proximity twin disambiguation at 0.78 confidence (default false unless opted in by caller/engine). */
+    EnableRowProximity?: boolean;
+}
+
+/**
+ * Resolve multiple matching twin candidates via semantic row-anchor proximity
+ * first when opted in (survives table row reordering, requiring an exact full-token
+ * sibling anchor match), then recorded bounding-box overlap.
+ */
+function disambiguateTwins(
+    target: TraceTarget,
+    twins: InteractiveElement[],
+    allElements: InteractiveElement[],
+    options?: ReresolveTargetOptions,
+    allowPositionalFallback: boolean = true
+): HealResolution {
+    const anchorContext = options?.AnchorText ?? options?.Instruction ?? '';
+    if (options?.EnableRowProximity === true && anchorContext) {
+        const settled = SettleTwinByRowProximity(twins, allElements, anchorContext, target.Name, target.Role);
+        if (settled) {
+            return {
+                selector: settled.Element.Selector,
+                element: settled.Element,
+                confidence: 0.78,
+                reason: `${twins.length} elements match — disambiguated by row proximity (${settled.MatchQuality})`,
+            };
+        }
+    }
+    if (allowPositionalFallback) {
+        const positioned = ResolveElementByBox(target.BoundingBox, twins);
+        if (positioned) {
+            return {
+                selector: positioned.Selector,
+                element: positioned,
+                confidence: 0.75,
+                reason: `${twins.length} elements match role+name — disambiguated by recorded position`,
+            };
+        }
+    }
+    return { confidence: 0.3, reason: `${twins.length} elements match role+name — ambiguous` };
+}
+
+/** True when `needle` appears in `haystack` on full word boundaries without an inverting negation prefix ("Don't Save"). */
+function matchesOnWordBoundarySafe(haystack: string, needle: string): boolean {
+    const escaped = needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(^|[^\\p{L}\\p{N}])(${escaped})(?=$|[^\\p{L}\\p{N}])`, 'gu');
+    const needleHasNegation = /\b(?:don['’]?t|do\s+not|not|never|no|cancel|undo|disable)\b/i.test(needle);
+    let match: RegExpExecArray | null;
+    while ((match = re.exec(haystack)) !== null) {
+        const prefix = haystack.slice(0, match.index + match[1].length);
+        if (!needleHasNegation && SUBSTRING_NEGATION_PREFIX_RE.test(prefix)) {
+            continue;
+        }
+        return true;
+    }
+    return false;
+}
+
 /**
  * Deterministically re-resolve a recorded target against a fresh element list by
  * accessible role + name. Confidence tiers:
  *  - 0.9  — a UNIQUE exact role+name match (the common "element moved" drift),
  *           after narrowing to the recorded region when one survives.
+ *  - 0.78 — MULTIPLE role+name matches disambiguated by row-proximity to a
+ *           unique full-token sibling row anchor from step context (opt-in via `EnableRowProximity`).
  *  - 0.75 — MULTIPLE role+name matches, one of which sits where the recording
  *           clicked (position breaks the tie; see below).
- *  - 0.6  — a UNIQUE name-substring match (label lightly reworded).
- *  - 0.3  — MULTIPLE role+name matches and no positional evidence (ambiguous;
+ *  - 0.6  — a UNIQUE name-substring match (label lightly reworded), checked BEFORE
+ *           synonyms; OR a UNIQUE UI control-synonym match (e.g. "Delete" <-> "Remove",
+ *           "Settings" <-> "Preferences") when opted in via `EnableSynonyms`.
+ *  - 0.3  — MULTIPLE role+name matches and no positional/anchor evidence (ambiguous;
  *           the LLM seam must disambiguate).
  *  - 0    — nothing plausible, or the recorded target had no role/name.
  */
-export function ReresolveTarget(target: TraceTarget, elements: InteractiveElement[]): HealResolution {
+export function ReresolveTarget(
+    target: TraceTarget,
+    elements: InteractiveElement[],
+    options?: ReresolveTargetOptions
+): HealResolution {
     const role = target.Role?.trim().toLowerCase();
     const name = target.Name?.trim().toLowerCase();
     if (!role && !name) {
@@ -537,38 +825,106 @@ export function ReresolveTarget(target: TraceTarget, elements: InteractiveElemen
         return { selector: exact[0].Selector, element: exact[0], confidence: 0.9, reason: 'unique role+name match' };
     }
     if (exact.length > 1) {
-        // Identical twins are common and NOT a reason to give up. An app launcher
-        // that lists each app in both a "Recent" and an "All" grid gives every
-        // recorded link a same-role, same-name sibling — and declining here is the
-        // worst branch available, because the caller then falls back to the
-        // recorded absolute XPath, the one signal a reordered list has already
-        // invalidated. The recorded box says which twin the passing run clicked,
-        // scored by the same hit-test that grounded it at record time.
-        const positioned = ResolveElementByBox(target.BoundingBox, exact);
-        if (positioned) {
-            return {
-                selector: positioned.Selector,
-                element: positioned,
-                confidence: 0.75,
-                reason: `${exact.length} elements match role+name — disambiguated by recorded position`,
-            };
-        }
-        return { confidence: 0.3, reason: `${exact.length} elements match role+name — ambiguous` };
+        return disambiguateTwins(target, exact, elements, options);
     }
 
-    // No exact match — try a unique name-substring match (label drift).
+    // No exact match — try a unique word-bounded, role-compatible, safety-preserving
+    // name-substring match BEFORE synonyms so a literal label extension ("Save" -> "Save Record")
+    // always outranks a synonym, while blocking:
+    //  - prefix-inverted ("Subscribe" -> "Unsubscribe") and negated ("Save" -> "Don't Save") matches
+    //  - non-destructive -> destructive ("New User Account" -> "Delete New User Account")
+    //  - singular -> mass-destructive escalation ("Delete" -> "Delete All")
+    //  - opposing operator mutations ("Next >" -> "Next >>", "C+" -> "C++", "Price <" -> "Price <>")
     if (name) {
-        const loose = elements.filter(e => (e.Name ?? '').trim().toLowerCase().includes(name));
+        const recordedIsDestructive = HasDestructiveControlToken(name);
+        const recordedHasMassQualifier = MASS_DESTRUCTIVE_QUALIFIER_RE.test(name);
+        const loose = elements.filter(e => {
+            if (role && (e.Role ?? '').trim().toLowerCase() !== role) {
+                return false;
+            }
+            const candName = (e.Name ?? '').trim().toLowerCase();
+            if (!matchesOnWordBoundarySafe(candName, name)) {
+                return false;
+            }
+            if (!recordedIsDestructive && HasDestructiveControlToken(candName)) {
+                return false;
+            }
+            if (recordedIsDestructive && !recordedHasMassQualifier && MASS_DESTRUCTIVE_QUALIFIER_RE.test(candName)) {
+                return false;
+            }
+            const shared = collectSharedIdentityTokens(candName, name);
+            if (hasOpposingOperatorSymbols(extractIdentityOperatorSymbols(candName, shared), extractIdentityOperatorSymbols(name, shared))) {
+                return false;
+            }
+            return true;
+        });
         if (loose.length === 1) {
             return { selector: loose[0].Selector, element: loose[0], confidence: 0.6, reason: 'unique name-substring match' };
         }
     }
+
+    // No exact or substring match — try app-agnostic UI control synonym matching
+    // (e.g. Delete <-> Remove, Settings <-> Preferences) when explicitly opted in.
+    if (name && options?.EnableSynonyms === true) {
+        const roleScoped = elements.filter(e =>
+            (!role || (e.Role ?? '').trim().toLowerCase() === role) &&
+            AreControlNamesSynonymous(name, e.Name ?? '')
+        );
+        // If the recorded Scope STILL EXISTS on the page (even on non-synonymous controls like "Users/Alice/View"),
+        // never let a synonym escape into a different scope ("Archive/Alice/Remove").
+        const recordedScopeLower = target.Scope?.trim().toLowerCase();
+        const scopeStillExistsOnPage = Boolean(
+            recordedScopeLower && elements.some(e => (e.Scope ?? '').trim().toLowerCase() === recordedScopeLower)
+        );
+        const synonymous = scopeStillExistsOnPage
+            ? roleScoped.filter(e => (e.Scope ?? '').trim().toLowerCase() === recordedScopeLower)
+            : narrowByScope(roleScoped, target.Scope);
+        if (synonymous.length === 1) {
+            // Never accept a sole synonym when row-anchor evidence proves a strictly better target
+            // row exists elsewhere on the page (e.g. Bob's "Remove" + Alice's "View", OR
+            // Alice Jr.'s "Remove" + exact Alice's "View").
+            const anchorContext = options?.AnchorText ?? options?.Instruction ?? '';
+            if (options?.EnableRowProximity === true && anchorContext) {
+                const synQuality = GetRowAnchorMatchQuality(synonymous[0], elements, anchorContext, target.Name, target.Role);
+                const bestOtherQuality = GetBestPageRowAnchorQuality(elements, anchorContext, synonymous[0].Selector, target.Name, target.Role);
+                if (
+                    (synQuality === 'none' && bestOtherQuality !== 'none') ||
+                    (synQuality === 'contiguous' && bestOtherQuality === 'exact')
+                ) {
+                    return { confidence: 0, reason: 'unique synonym does not match target row anchor' };
+                }
+            }
+            return {
+                selector: synonymous[0].Selector,
+                element: synonymous[0],
+                confidence: 0.6,
+                reason: `unique control-synonym match ("${target.Name}" -> "${synonymous[0].Name}")`,
+            };
+        }
+        if (synonymous.length > 1) {
+            // Never fall back to stale recorded BoundingBox on synonym twins: if row proximity
+            // cannot settle which renamed row matches, stay ambiguous rather than guessing by coordinates.
+            const twin = disambiguateTwins(target, synonymous, elements, options, false);
+            if (twin.selector) {
+                return {
+                    ...twin,
+                    confidence: 0.6,
+                    reason: `${synonymous.length} synonym matches — ${twin.reason}`,
+                };
+            }
+        }
+    }
+
     return { confidence: 0, reason: 'no element matches the recorded role+name' };
 }
 
 /** @deprecated Use {@link ReresolveTarget}. */
-export function reresolveTarget(target: TraceTarget, elements: InteractiveElement[]): HealResolution {
-    return ReresolveTarget(target, elements);
+export function reresolveTarget(
+    target: TraceTarget,
+    elements: InteractiveElement[],
+    options?: ReresolveTargetOptions
+): HealResolution {
+    return ReresolveTarget(target, elements, options);
 }
 
 /** Whether a re-resolution's confidence clears the acceptance gate. */
@@ -598,7 +954,13 @@ export function shouldAcceptHeal(confidence: number, threshold: number = DEFAULT
  * An exclusion list also fails open — every divergence reason added later is
  * healable until someone remembers to exclude it. This fails closed.
  */
+/** Marker present in action errors produced by {@link VetoOnlySafetyGate} (terminal safety veto, never selector drift). */
+export const VETO_SAFETY_GATE_ERROR_MARKER = 'VetoOnlySafetyGate';
+
 export function IsSelectorHealable(divergenceReason: string): boolean {
+    if (divergenceReason.includes(VETO_SAFETY_GATE_ERROR_MARKER)) {
+        return false;
+    }
     return divergenceReason.includes(PRECONDITION_TARGET_MISSING) || ACTION_FAILED.test(divergenceReason);
 }
 

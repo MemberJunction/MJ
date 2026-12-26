@@ -268,6 +268,55 @@ A rising **heal count** across runs is the signal to watch: it means the UI is d
 
 ---
 
+## Part 8 — Deterministic Grounding Enhancements, Logprob Self-Heal & Veto-Only Safety Gate
+
+`ComputerUseTestDriver` enables the deterministic grounding and self-heal enhancements **by default** (`grounding.deterministicGrounding: true`):
+
+- **UI control synonym matching** (`0.60` confidence, below exact and substring tiers, after the grace window) — heals common label renames (`Delete` ↔ `Remove`, `Settings` ↔ `Preferences`, `Sign In` ↔ `Log In`, etc.).
+- **Geometric row-proximity twin disambiguation** (`0.78` confidence, `SettleTwinByRowProximity`) — resolves identical table row controls (`Edit`/`Delete`) via an exact full-token sibling row-anchor proximity match even after row reordering invalidates recorded bounding boxes.
+- **Task-ranked `SerializeInteractiveElements`** — when dense pages exceed the character budget, prioritizes goal-relevant controls (giving newly-appeared `*` elements a strong relevance boost) while preserving DOM order.
+
+### Environment Variable Switches
+
+Every knob can be set per-test / suite-wide under `Configuration.grounding` or overridden run-wide via environment variables (also forwarded through `docker/regression/docker-compose.test.yml`):
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MJ_COMPUTER_USE_DETERMINISTIC_GROUNDING` | `true` | Toggle deterministic synonym/row-proximity/task-ranking enhancements (`0`/`false` reverts to baseline for A/B testing) |
+| `MJ_COMPUTER_USE_LOGPROB_HEAL` | `false` | Opt into single-token logprob softmax + shuffled-list order-invariance self-healing on replay drift |
+| `MJ_COMPUTER_USE_LOGPROB_ENDPOINT` | *(auto)* | Local OpenAI-compatible `llama-server` (`http://127.0.0.1:8080/v1`) or Ollama (`http://127.0.0.1:11434`) endpoint |
+| `MJ_COMPUTER_USE_LOGPROB_MODEL` | *(auto)* | Local model ID (e.g. `gemma-4-E2B-it-Q4_K_M`, `gemma4:e2b`) or any configured MJ `AI Model` name |
+| `MJ_COMPUTER_USE_LOGPROB_PROVIDER` | *(auto)* | Optional override: `llamacpp`, `ollama`, `openai`, or `mj-model` |
+| `MJ_COMPUTER_USE_LOGPROB_MIN_CONFIDENCE` | `0.75` | Minimum calibrated softmax probability to accept a logprob heal |
+| `MJ_COMPUTER_USE_LOGPROB_MIN_MARGIN` | `0.15` | Minimum `P(top1) - P(top2)` margin to accept a logprob heal |
+| `MJ_COMPUTER_USE_LOGPROB_VERIFY_ORDER` | `true` | Run deterministic shuffled-list pass to veto positional bias (`order_inconsistent`) |
+| `MJ_COMPUTER_USE_VETO_SAFETY` | `false` | Opt into `VetoOnlySafetyGate` pre-action screening (strictly veto-only: never overrides blocks) |
+| `MJ_COMPUTER_USE_VETO_THRESHOLD` | `-1.5` | Optional `log P(yes) - log P(no)` threshold when a local safety model is configured |
+| `MJ_COMPUTER_USE_VETO_FAIL_CLOSED` | `false` | Veto actions if the configured safety LLM call errors or times out instead of degrading to allow |
+
+### Running the Full Regression Suite
+
+**1. Deterministic grounding enhancements (ON by default, `$0.00` extra cost):**
+
+```bash
+mj test suite --name "MJ Explorer Regression Suite" --parallel
+# Or via Docker:
+mj test regression up
+```
+
+**2. Full hybrid cascade with local Gemma 4 E2B logprob self-heal (`llama-server`, `$0.00` cloud cost):**
+
+```bash
+llama-server -m /path/to/gemma-4-E2B-it-Q4_K_M.gguf --port 8080 -ngl 99 -c 4096 --parallel 4 &
+MJ_COMPUTER_USE_LOGPROB_HEAL=1 MJ_COMPUTER_USE_LOGPROB_ENDPOINT=http://127.0.0.1:8080/v1 MJ_COMPUTER_USE_LOGPROB_MODEL=gemma-4-E2B-it-Q4_K_M mj test suite --name "MJ Explorer Regression Suite" --parallel
+```
+
+> **Docker note:** When targeting a host-side `llama-server` from inside `mj test regression up`, use `http://host.docker.internal:8080/v1` for `MJ_COMPUTER_USE_LOGPROB_ENDPOINT` (and set `CU_REPLAY_HEAL=llm` / `SCRIPT_LANE_HEAL=llm` if running a lane script that otherwise defaults `CU_REPLAY_HEAL=deterministic`). Non-loopback endpoints require an operator allowlist via `MJ_COMPUTER_USE_LOGPROB_ALLOW_REMOTE_HOSTS`.
+
+> **Attribution:** The single-token logprob selection (`LogprobElementSelector`), geometric row-proximity twin disambiguation (`SettleTwinByRowProximity`), and veto-only `SecondOpinion` safety gate (`VetoOnlySafetyGate`) techniques were inspired by Kamil Pyć's [`PycKamil/skyfall`](https://github.com/PycKamil/skyfall) (`KamilPyc/gemma-4-E2B-skyfall-coreai`).
+
+---
+
 ## Where the code is
 
 | File | Role |

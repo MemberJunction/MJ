@@ -21,6 +21,10 @@
     "./controls": {
       "types": "./dist/controls/index.d.ts",
       "default": "./dist/controls/index.js"
+    },
+    "./safety": {
+      "types": "./dist/safety/index.d.ts",
+      "default": "./dist/safety/index.js"
     }
   },
   "typesVersions": {
@@ -33,6 +37,9 @@
       ],
       "controls": [
         "dist/controls/index.d.ts"
+      ],
+      "safety": [
+        "dist/safety/index.d.ts"
       ]
     }
   },
