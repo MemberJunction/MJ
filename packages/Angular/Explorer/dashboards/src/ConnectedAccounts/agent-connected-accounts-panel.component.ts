@@ -12,6 +12,7 @@ import {
     USER_CONNECTED_ACCOUNT_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
 import { EscapeSQLString, GroupByUUID, SafeJSONParse, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import {
     FindBindingForTarget,
     FormatAccountIdentityBadge,
@@ -46,6 +47,9 @@ export interface AgentConnectedAccountRow {
     changeDetection: ChangeDetectionStrategy.OnPush,
 })
 export class AgentConnectedAccountsPanelComponent {
+    private static readonly SUCCESS_TOAST_DURATION_MS = 3500; // Auto-hide duration for Explorer shell success toasts
+    private static readonly ERROR_TOAST_DURATION_MS = 6000; // Auto-hide duration for Explorer shell action error toasts
+
     private readonly cdr = inject(ChangeDetectorRef);
     private agentId: string | null = null;
     private provider: IMetadataProvider | null = null;
@@ -87,7 +91,6 @@ export class AgentConnectedAccountsPanelComponent {
 
     public IsLoading = false;
     public ErrorMessage: string | null = null;
-    public SuccessMessage: string | null = null;
     public AccountRows: AgentConnectedAccountRow[] = [];
     public BusyAccountIds = new Set<string>();
 
@@ -172,8 +175,6 @@ export class AgentConnectedAccountsPanelComponent {
             return;
         }
         this.BusyAccountIds.add(row.Account.ID);
-        this.ErrorMessage = null;
-        this.SuccessMessage = null;
         this.cdr.markForCheck();
 
         try {
@@ -186,6 +187,8 @@ export class AgentConnectedAccountsPanelComponent {
                 throw new Error('Unable to resolve MJ: AI Agents entity metadata.');
             }
 
+            const agentLabel = this.AgentName || 'this agent';
+            const accountLabel = row.Account.Type || 'account';
             if (row.BindingForAgent) {
                 if (row.BindingForAgent.IsEnabled) {
                     const deleted = await row.BindingForAgent.Delete();
@@ -194,7 +197,7 @@ export class AgentConnectedAccountsPanelComponent {
                             row.BindingForAgent.LatestResult?.CompleteMessage || 'Failed to remove account binding.'
                         );
                     }
-                    this.SuccessMessage = `Removed ${row.Account.Type || 'account'} binding from ${this.AgentName || 'this agent'}.`;
+                    this.notifySuccess(`Removed ${accountLabel} binding from ${agentLabel}.`);
                 } else {
                     row.BindingForAgent.IsEnabled = true;
                     const saved = await row.BindingForAgent.Save();
@@ -203,7 +206,7 @@ export class AgentConnectedAccountsPanelComponent {
                             row.BindingForAgent.LatestResult?.CompleteMessage || 'Failed to enable account binding.'
                         );
                     }
-                    this.SuccessMessage = `Enabled ${row.Account.Type || 'account'} binding for ${this.AgentName || 'this agent'}.`;
+                    this.notifySuccess(`Enabled ${accountLabel} binding for ${agentLabel}.`);
                 }
             } else {
                 const binding = await md.GetEntityObject<MJUserConnectedAccountBindingEntity>(
@@ -220,12 +223,12 @@ export class AgentConnectedAccountsPanelComponent {
                 if (!saved) {
                     throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to bind account to agent.');
                 }
-                this.SuccessMessage = `Bound ${row.Account.Type || 'account'} to ${this.AgentName || 'this agent'}.`;
+                this.notifySuccess(`Bound ${accountLabel} to ${agentLabel}.`);
             }
 
             await this.LoadData();
         } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            this.notifyError(error instanceof Error ? error.message : String(error));
         } finally {
             this.BusyAccountIds.delete(row.Account.ID);
             this.cdr.markForCheck();
@@ -237,7 +240,6 @@ export class AgentConnectedAccountsPanelComponent {
             return;
         }
         this.BusyAccountIds.add(row.Account.ID);
-        this.ErrorMessage = null;
         this.cdr.markForCheck();
 
         try {
@@ -256,7 +258,7 @@ export class AgentConnectedAccountsPanelComponent {
             }
             await this.LoadData();
         } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            this.notifyError(error instanceof Error ? error.message : String(error));
         } finally {
             this.BusyAccountIds.delete(row.Account.ID);
             this.cdr.markForCheck();
@@ -268,7 +270,6 @@ export class AgentConnectedAccountsPanelComponent {
             return;
         }
         this.BusyAccountIds.add(row.Account.ID);
-        this.ErrorMessage = null;
         this.cdr.markForCheck();
 
         try {
@@ -281,7 +282,7 @@ export class AgentConnectedAccountsPanelComponent {
             }
             await this.LoadData();
         } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            this.notifyError(error instanceof Error ? error.message : String(error));
         } finally {
             this.BusyAccountIds.delete(row.Account.ID);
             this.cdr.markForCheck();
@@ -294,6 +295,22 @@ export class AgentConnectedAccountsPanelComponent {
 
     public OnOpenConnectedAccountsClick(): void {
         this.OpenConnectedAccountsRequested.emit();
+    }
+
+    private notifySuccess(message: string): void {
+        MJNotificationService.Instance.CreateSimpleNotification(
+            message,
+            'success',
+            AgentConnectedAccountsPanelComponent.SUCCESS_TOAST_DURATION_MS
+        );
+    }
+
+    private notifyError(message: string): void {
+        MJNotificationService.Instance.CreateSimpleNotification(
+            message,
+            'error',
+            AgentConnectedAccountsPanelComponent.ERROR_TOAST_DURATION_MS
+        );
     }
 
     private extractAvailableScopes(type: MJUserConnectedAccountTypeEntity | null): readonly ConnectedAccountScopeOption[] {

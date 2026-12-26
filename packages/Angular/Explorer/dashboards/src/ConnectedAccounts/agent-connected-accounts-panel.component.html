@@ -25,12 +25,6 @@
             <span>{{ ErrorMessage }}</span>
         </div>
     }
-    @if (SuccessMessage) {
-        <div class="ca-alert ca-alert--success" role="status">
-            <i class="fa-solid fa-circle-check"></i>
-            <span>{{ SuccessMessage }}</span>
-        </div>
-    }
 
     @if (IsLoading) {
         <div class="ca-loading">
