@@ -113,6 +113,7 @@ packages:
   - 'packages/eSignature/Providers/*'
   - 'packages/WorkQueue/*'
   - 'packages/Diagnostics/*'
+  - 'packages/PIIProtection/*'
   - 'packages/BrowserExtension/*'
   - 'packages/Tours/*'
   - 'packages/Tours/examples/*'
