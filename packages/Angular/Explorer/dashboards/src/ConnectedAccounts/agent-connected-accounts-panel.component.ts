@@ -92,6 +92,7 @@ const ACCOUNT_TYPE_SIMPLE_FIELDS: string[] = [
     standalone: false,
     selector: 'mj-agent-connected-accounts-panel',
     templateUrl: './agent-connected-accounts-panel.component.html',
+    styleUrls: ['../../node_modules/@memberjunction/connected-accounts-core/styles/styles.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
     encapsulation: ViewEncapsulation.None,
 })

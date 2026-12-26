@@ -54,7 +54,6 @@
     "@lezer/highlight": "^1.2.3",
     "@livekit/krisp-noise-filter": "^0.4.3",
     "@livekit/track-processors": "^0.7.2",
-    "@memberjunction/connected-accounts-core": "6.3.0-edge.7",
     "@memberjunction/core": "6.3.0-edge.7",
     "@memberjunction/core-entities": "6.3.0-edge.7",
     "@memberjunction/display-core": "6.3.0-edge.7",

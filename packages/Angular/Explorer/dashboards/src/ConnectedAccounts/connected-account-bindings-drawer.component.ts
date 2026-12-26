@@ -59,6 +59,7 @@ export interface BindingsDrawerTargetSection {
     standalone: false,
     selector: 'mj-connected-account-bindings-drawer',
     templateUrl: './connected-account-bindings-drawer.component.html',
+    styleUrls: ['../../node_modules/@memberjunction/connected-accounts-core/styles/styles.css'],
     changeDetection: ChangeDetectionStrategy.OnPush,
     encapsulation: ViewEncapsulation.None,
 })

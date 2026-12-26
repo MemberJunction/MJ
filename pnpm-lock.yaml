@@ -15155,9 +15155,6 @@ importers:
       '@livekit/track-processors':
         specifier: ^0.7.2
         version: 0.7.2(@types/dom-mediacapture-transform@0.1.11)(livekit-client@2.19.2(@types/dom-mediacapture-record@1.0.22))
-      '@memberjunction/connected-accounts-core':
-        specifier: 6.3.0-edge.7
-        version: link:../UI/connected-accounts-core
       '@memberjunction/core':
         specifier: 6.3.0-edge.7
         version: link:../MJCore
