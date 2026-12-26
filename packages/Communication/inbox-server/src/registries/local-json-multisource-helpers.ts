@@ -278,12 +278,133 @@ function mapEmailMessages(
   return out;
 }
 
+function normalizeIntlSpaces(value: string): string {
+  return value.replace(/[\u202f\u00a0]/g, ' ');
+}
+
+function resolveValidTimeZone(candidate: string | null | undefined): string {
+  const trimmed = candidate?.trim();
+  if (!trimmed) return 'UTC';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: trimmed });
+    return trimmed;
+  } catch {
+    return 'UTC';
+  }
+}
+
+function getZoneDateKey(date: Date, timeZone: string): string {
+  return new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+function getShortTimeZoneLabel(date: Date, timeZone: string): string {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone,
+    timeZoneName: 'short',
+  }).formatToParts(date);
+  return parts.find((p) => p.type === 'timeZoneName')?.value ?? timeZone;
+}
+
+/**
+ * Format a calendar event start/end window as a human-readable date and time range
+ * with an explicit time zone (e.g. `Mon, Dec 28, 2026, 2:00 PM – 3:00 PM UTC`).
+ */
+export function FormatCalendarEventTimeRange(
+  startTime: string,
+  endTime: string,
+  timeZone?: string | null,
+  isAllDay?: boolean,
+): string {
+  const startDate = new Date(startTime);
+  const endDate = new Date(endTime);
+  if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime())) {
+    return `${startTime} – ${endTime}`;
+  }
+  const tz = resolveValidTimeZone(timeZone);
+  const dateFmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    weekday: 'short',
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
+  const startDateStr = normalizeIntlSpaces(dateFmt.format(startDate));
+  const endDateStr = normalizeIntlSpaces(dateFmt.format(endDate));
+  const sameDay = getZoneDateKey(startDate, tz) === getZoneDateKey(endDate, tz);
+
+  if (isAllDay) {
+    const tzLabel = getShortTimeZoneLabel(startDate, tz);
+    return sameDay
+      ? `${startDateStr} (All day, ${tzLabel})`
+      : `${startDateStr} – ${endDateStr} (All day, ${tzLabel})`;
+  }
+
+  const timeFmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  });
+  const endTimeTzFmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+    timeZoneName: 'short',
+  });
+  const startTimeStr = normalizeIntlSpaces(timeFmt.format(startDate));
+  const endTimeWithTzStr = normalizeIntlSpaces(endTimeTzFmt.format(endDate));
+  return sameDay
+    ? `${startDateStr}, ${startTimeStr} – ${endTimeWithTzStr}`
+    : `${startDateStr}, ${startTimeStr} – ${endDateStr}, ${endTimeWithTzStr}`;
+}
+
+/**
+ * Resolve raw conflicting event IDs to human-readable subjects from the event bundle,
+ * falling back to `another event` when an ID is absent or untitled.
+ */
+export function FormatCalendarConflictNote(
+  conflictIds: ReadonlyArray<string> | undefined,
+  subjectByEventId: ReadonlyMap<string, string>,
+): string {
+  if (!conflictIds || conflictIds.length === 0) {
+    return '';
+  }
+  const labels: string[] = [];
+  const seen = new Set<string>();
+  for (const rawId of conflictIds) {
+    const key = rawId?.trim().toLowerCase();
+    if (!key) continue;
+    const label = subjectByEventId.get(key) || 'another event';
+    const dedupKey = label.toLowerCase();
+    if (!seen.has(dedupKey)) {
+      seen.add(dedupKey);
+      labels.push(label);
+    }
+  }
+  return labels.length > 0 ? `\nConflict with: ${labels.join(', ')}` : '';
+}
+
 function mapCalendarEvents(
   events: ReadonlyArray<LocalJsonStoredEvent>,
   mailbox: string,
   internalDomains: ReadonlyArray<string>,
 ): LocalJsonNormalizedItem[] {
   const normalizedMailbox = mailbox.trim().toLowerCase();
+  const subjectByEventId = new Map<string, string>();
+  for (const evt of events) {
+    const idKey = evt.ID?.trim().toLowerCase();
+    const subject = evt.Subject?.trim();
+    if (idKey && subject) {
+      subjectByEventId.set(idKey, subject);
+    }
+  }
+
   const out: LocalJsonNormalizedItem[] = [];
   for (const evt of events) {
     if (!evt.ID?.trim() || evt.IsCancelled) {
@@ -301,12 +422,10 @@ function mapCalendarEvents(
     const tsIso = evt.LastModified || evt.StartTime;
     const ms = Date.parse(tsIso);
     const eventDate = Number.isFinite(ms) ? new Date(ms) : new Date();
-    const conflictNote =
-      evt.ConflictsWithEventIDs && evt.ConflictsWithEventIDs.length > 0
-        ? `\nConflict with: ${evt.ConflictsWithEventIDs.join(', ')}`
-        : '';
+    const timeRange = FormatCalendarEventTimeRange(evt.StartTime, evt.EndTime, evt.TimeZone, evt.IsAllDay);
+    const conflictNote = FormatCalendarConflictNote(evt.ConflictsWithEventIDs, subjectByEventId);
     const locationLine = evt.Location ? `\nLocation: ${evt.Location}` : '';
-    const bodyText = `Calendar Event: ${evt.StartTime} to ${evt.EndTime}${locationLine}${conflictNote}\n\n${evt.Body ?? ''}`.trim();
+    const bodyText = `Calendar Event: ${timeRange}${locationLine}${conflictNote}\n\n${evt.Body ?? ''}`.trim();
 
     out.push({
       ProviderThreadID: `cal-${evt.ID}`,
@@ -328,6 +447,7 @@ function mapCalendarEvents(
         eventId: evt.ID,
         startTime: evt.StartTime,
         endTime: evt.EndTime,
+        timeZone: evt.TimeZone,
         location: evt.Location,
         showAs: evt.ShowAs,
         conflictsWithEventIds: evt.ConflictsWithEventIDs ?? [],

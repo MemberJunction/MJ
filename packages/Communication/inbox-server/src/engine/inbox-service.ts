@@ -2250,7 +2250,6 @@ export class InboxService {
           account.AccountScope === 'Org Shared',
           recipients,
           decision.Reasons,
-          hasExternal,
           audienceHash,
           input.TrustedAgentID ?? null,
           input.TrustedAgentRunID ?? null,
@@ -2306,16 +2305,9 @@ export class InboxService {
     const undoWindowSec = reservation.UndoWindowSeconds ?? 0;
     const sendsAt = reservation.SendsAt;
 
-    await this.updateThreadAfterOutbound(
-      provider,
-      user,
-      activeThread,
-      hasExternal,
-      account.AccountScope === 'Org Shared',
-    );
-
     // When UndoWindowSeconds === 0, dispatch immediately through the real channel driver
-    // instead of marking Sent without calling DispatchMessage.
+    // instead of marking Sent without calling DispatchMessage. Thread activity fields
+    // (MessageCount, LastMessageAt, IsExternalAudience) update only on actual dispatch.
     if (undoWindowSec === 0) {
       const dispatchOutcome = await this.claimAndDispatchMessage(provider, user, messageId, new Date(), false);
       if (!dispatchOutcome.Dispatched) {
@@ -2905,17 +2897,6 @@ export class InboxService {
       );
       if (!writeRes.Success) {
         return { Success: false, OutboxState: 'None', ErrorMessage: writeRes.ErrorMessage ?? 'Failed to queue draft.' };
-      }
-
-      const threadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID);
-      if (threadAccess) {
-        await this.updateThreadAfterOutbound(
-          provider,
-          user,
-          threadAccess.Thread,
-          hasExternal,
-          isSharedAccount,
-        );
       }
 
       if (undoWindowSec === 0) {
@@ -5196,7 +5177,6 @@ export class InboxService {
     isSharedAccount: boolean,
     recipients: ReadonlyArray<InboxRecipient>,
     reasons: ReadonlyArray<string>,
-    hasExternal: boolean,
     audienceHash: string,
     trustedAgentId: string | null,
     trustedAgentRunId: string | null,
@@ -5270,7 +5250,6 @@ export class InboxService {
           ErrorMessage: `Could not create approval request (${approvalResult.ErrorMessage ?? 'missing trusted AgentID'}) AND failed to save plain draft: ${saveErr}`,
         };
       }
-      await this.updateThreadAfterOutbound(provider, user, activeThread, hasExternal, isSharedAccount);
       return {
         Success: false,
         ThreadID: activeThread.ID,
@@ -5291,7 +5270,6 @@ export class InboxService {
         ErrorMessage: msg.LatestResult?.CompleteMessage ?? 'Failed to save pending-approval draft.',
       };
     }
-    await this.updateThreadAfterOutbound(provider, user, activeThread, hasExternal, isSharedAccount);
     return {
       Success: true,
       ThreadID: activeThread.ID,
@@ -5311,14 +5289,6 @@ export class InboxService {
     sentAt: Date,
     isSharedAccount: boolean,
   ): Promise<void> {
-    const needsUpdate =
-      shouldReconcileProviderThreadId(thread.ProviderThreadID, receiptProviderThreadId) ||
-      (hasExternal && !thread.IsExternalAudience) ||
-      shouldAdvanceLastMessageAt(thread.LastMessageAt, sentAt);
-    if (!needsUpdate) {
-      return;
-    }
-
     if (isSharedAccount || (thread.OwnerUserID && !UUIDsEqual(thread.OwnerUserID, user.ID))) {
       const outcome = await RunInInboxServerWriteScope(undefined, ['MJ: Inbox Threads'], () =>
         StampRecordAsSystem<MJInboxThreadEntity>({
@@ -5346,52 +5316,6 @@ export class InboxService {
     if (!saved) {
       LogError(
         `InboxService failed to reconcile thread '${thread.ID}' after dispatch: ${thread.LatestResult?.CompleteMessage ?? 'unknown error'}`,
-      );
-    }
-  }
-
-  private async updateThreadAfterOutbound(
-    provider: IMetadataProvider,
-    user: UserInfo,
-    thread: MJInboxThreadEntity,
-    hasExternal: boolean,
-    isSharedAccount: boolean = false,
-  ): Promise<void> {
-    const now = new Date();
-    const nextMessageCount = (thread.MessageCount ?? 0) + 1;
-    const nextExternal = Boolean(thread.IsExternalAudience || hasExternal);
-    if (isSharedAccount || (thread.OwnerUserID && !UUIDsEqual(thread.OwnerUserID, user.ID))) {
-      const outcome = await RunInInboxServerWriteScope(undefined, ['MJ: Inbox Threads'], () =>
-        StampRecordAsSystem<MJInboxThreadEntity>({
-          EntityName: 'MJ: Inbox Threads',
-          Key: thread.PrimaryKey,
-          Provider: provider,
-          Caller: user,
-          Apply: (record) => {
-            record.LastMessageAt = now;
-            record.MessageCount = (record.MessageCount ?? 0) + 1;
-            if (hasExternal && !record.IsExternalAudience) {
-              record.IsExternalAudience = true;
-            }
-          },
-        }),
-      );
-      if (outcome !== 'Stamped') {
-        LogError(`InboxService.updateThreadAfterOutbound failed to stamp shared thread '${thread.ID}': ${outcome}`);
-      } else {
-        thread.LastMessageAt = now;
-        thread.MessageCount = nextMessageCount;
-        thread.IsExternalAudience = nextExternal;
-      }
-      return;
-    }
-
-    thread.LastMessageAt = now;
-    thread.MessageCount = nextMessageCount;
-    thread.IsExternalAudience = nextExternal;
-    if (!(await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Threads'], () => thread.Save()))) {
-      LogError(
-        `InboxService.updateThreadAfterOutbound failed to save thread '${thread.ID}': ${thread.LatestResult?.CompleteMessage ?? 'unknown error'}`,
       );
     }
   }
@@ -8036,21 +7960,17 @@ function applyDispatchFieldsToThread(
   receiptProviderThreadId: string | null | undefined,
   hasExternal: boolean,
   sentAt: Date,
-): boolean {
-  let changed = false;
+): void {
+  target.MessageCount = (target.MessageCount ?? 0) + 1;
   if (shouldReconcileProviderThreadId(target.ProviderThreadID, receiptProviderThreadId)) {
     target.ProviderThreadID = receiptProviderThreadId;
-    changed = true;
   }
   if (hasExternal && !target.IsExternalAudience) {
     target.IsExternalAudience = true;
-    changed = true;
   }
   if (shouldAdvanceLastMessageAt(target.LastMessageAt, sentAt)) {
     target.LastMessageAt = sentAt;
-    changed = true;
   }
-  return changed;
 }
 
 interface InboxThreadIngestionPatch {

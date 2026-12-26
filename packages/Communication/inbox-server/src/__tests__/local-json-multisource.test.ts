@@ -31,6 +31,7 @@ import type {
 import {
   BaseInboxAgentExtension,
   BuildCanonicalReplyAudience,
+  CollectLocalJsonMultiSourceItems,
   ComputeApprovalBindingDigest,
   ComputeAudienceHash,
   ComputeCanonicalDigest,
@@ -5079,5 +5080,131 @@ describe('LocalJsonMultiSourceInboxProvider — Multi-Source Sync, Bidirectional
       getSysSpy.mockRestore();
       isSysSpy.mockRestore();
     }
+  });
+
+  it('Cycle 9 F-3: formats calendar event times with explicit time zone and resolves conflicting event IDs to subjects while preserving raw values in ExtraMetadata', () => {
+    const state: LocalJsonMailboxState = {
+      Mailbox: mailbox,
+      SeededAt: '2026-12-26T00:00:00.000Z',
+      Messages: [],
+      Events: [
+        {
+          ID: 'evt-saint-clair-review',
+          SeriesID: null,
+          ICalUID: 'ical-saint-clair@example.org',
+          Subject: 'Fromagerie Saint-Clair Sponsorship Amendment Review',
+          Body: 'Walkthrough of the signed Platinum amendment.',
+          StartTime: '2026-12-28T14:00:00.000Z',
+          EndTime: '2026-12-28T15:00:00.000Z',
+          TimeZone: 'UTC',
+          IsAllDay: false,
+          Location: 'Teams Meeting · Lyon / Madison Bridge',
+          Organizer: 'henri.dubois@lakemail.example',
+          Attendees: [{ Email: mailbox, Name: 'Demo User', Required: true, Response: 'Accepted' }],
+          IsCancelled: false,
+          OnlineMeetingUrl: null,
+          ShowAs: 'Busy',
+          LastModified: '2026-12-26T08:00:00.000Z',
+          ConflictsWithEventIDs: ['evt-board-finance-conflict', 'evt-unknown-external-id'],
+          IsRead: false,
+        },
+        {
+          ID: 'evt-board-finance-conflict',
+          SeriesID: null,
+          ICalUID: 'ical-board-finance@example.org',
+          Subject: 'Board Finance & Sponsor Pipeline Review (2:00 PM Conflict)',
+          Body: 'Quarterly board finance alignment.',
+          StartTime: '2026-12-28T14:00:00.000Z',
+          EndTime: '2026-12-28T14:45:00.000Z',
+          TimeZone: 'America/New_York',
+          IsAllDay: false,
+          Location: 'Executive Boardroom',
+          Organizer: 'board@meridian.example',
+          Attendees: [{ Email: mailbox, Name: 'Demo User', Required: true, Response: 'Accepted' }],
+          IsCancelled: false,
+          OnlineMeetingUrl: null,
+          ShowAs: 'Busy',
+          LastModified: '2026-12-26T08:01:00.000Z',
+          ConflictsWithEventIDs: ['evt-saint-clair-review'],
+          IsRead: false,
+        },
+        {
+          ID: 'evt-multiday-summit',
+          SeriesID: null,
+          ICalUID: 'ical-summit@example.org',
+          Subject: 'World Cheese Cup 2026 Summit',
+          Body: 'Two-day summit schedule.',
+          StartTime: '2026-12-29T22:00:00.000Z',
+          EndTime: '2026-12-30T01:30:00.000Z',
+          TimeZone: 'Invalid/Zone_Should_Fallback',
+          IsAllDay: false,
+          Location: 'Madison Expo Hall',
+          Organizer: mailbox,
+          Attendees: [],
+          IsCancelled: false,
+          OnlineMeetingUrl: null,
+          ShowAs: 'Busy',
+          LastModified: '2026-12-26T08:02:00.000Z',
+          IsRead: true,
+        },
+        {
+          ID: 'evt-all-day-holiday',
+          SeriesID: null,
+          ICalUID: 'ical-all-day@example.org',
+          Subject: 'ICF Annual Standards Day',
+          Body: 'All-day standards retreat.',
+          StartTime: '2026-12-31T00:00:00.000Z',
+          EndTime: '2026-12-31T23:59:00.000Z',
+          TimeZone: 'UTC',
+          IsAllDay: true,
+          Location: null,
+          Organizer: mailbox,
+          Attendees: [],
+          IsCancelled: false,
+          OnlineMeetingUrl: null,
+          ShowAs: 'Busy',
+          LastModified: '2026-12-26T08:03:00.000Z',
+          IsRead: true,
+        },
+      ],
+      SlackChannels: [],
+      SlackMessages: [],
+      TeamsChats: [],
+      TeamsMessages: [],
+    };
+
+    const items = CollectLocalJsonMultiSourceItems(state, mailbox, ['meridian.example'], new Set(['Calendar']));
+    expect(items).toHaveLength(4);
+
+    const saintClair = items.find((i) => i.ProviderMessageID === 'cal-evt-saint-clair-review')!;
+    expect(saintClair.BodyPlainText).toContain('Calendar Event: Mon, Dec 28, 2026, 2:00 PM – 3:00 PM UTC');
+    expect(saintClair.BodyPlainText).not.toContain('2026-12-28T14:00:00.000Z');
+    expect(saintClair.BodyPlainText).toContain(
+      'Conflict with: Board Finance & Sponsor Pipeline Review (2:00 PM Conflict), another event',
+    );
+    expect(saintClair.BodyPlainText).not.toContain('evt-board-finance-conflict');
+    expect(saintClair.BodyPlainText).not.toContain('evt-unknown-external-id');
+    expect(saintClair.ExtraMetadata).toMatchObject({
+      eventId: 'evt-saint-clair-review',
+      startTime: '2026-12-28T14:00:00.000Z',
+      endTime: '2026-12-28T15:00:00.000Z',
+      timeZone: 'UTC',
+      conflictsWithEventIds: ['evt-board-finance-conflict', 'evt-unknown-external-id'],
+    });
+
+    const boardFinance = items.find((i) => i.ProviderMessageID === 'cal-evt-board-finance-conflict')!;
+    expect(boardFinance.BodyPlainText).toContain('Calendar Event: Mon, Dec 28, 2026, 9:00 AM – 9:45 AM EST');
+    expect(boardFinance.BodyPlainText).toContain(
+      'Conflict with: Fromagerie Saint-Clair Sponsorship Amendment Review',
+    );
+    expect(boardFinance.BodyPlainText).not.toContain('evt-saint-clair-review');
+
+    const summit = items.find((i) => i.ProviderMessageID === 'cal-evt-multiday-summit')!;
+    expect(summit.BodyPlainText).toContain(
+      'Calendar Event: Tue, Dec 29, 2026, 10:00 PM – Wed, Dec 30, 2026, 1:30 AM UTC',
+    );
+
+    const allDay = items.find((i) => i.ProviderMessageID === 'cal-evt-all-day-holiday')!;
+    expect(allDay.BodyPlainText).toContain('Calendar Event: Thu, Dec 31, 2026 (All day, UTC)');
   });
 });

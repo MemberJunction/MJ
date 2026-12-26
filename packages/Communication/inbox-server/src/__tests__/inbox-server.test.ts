@@ -13757,4 +13757,372 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
       else process.env[INBOX_HMAC_SECRET_ENV] = prevSecret;
     }
   });
+
+  it('Slice I5 Cycle 9 F-1: thread LastMessageAt, MessageCount, and IsExternalAudience update only on actual dispatch across owned, Org Shared, undo/resend, rejected approval, discard, plain-draft fallback, and new compose threads', async () => {
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Name: 'Alice Owner', Email: 'alice@example.org' });
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob Grantee', Email: 'bob@example.org' });
+
+    const personalAcctId = '50000000-0000-4000-8000-00000000c901';
+    const sharedAcctId = '50000000-0000-4000-8000-00000000c902';
+
+    const ownedUndoThrId = '70000000-0000-4000-8000-00000000c901';
+    const sharedUndoThrId = '70000000-0000-4000-8000-00000000c902';
+    const sharedAlreadyNewerThrId = '70000000-0000-4000-8000-00000000c903';
+    const ownedApprovalThrId = '70000000-0000-4000-8000-00000000c904';
+    const sharedApprovalThrId = '70000000-0000-4000-8000-00000000c905';
+
+    const tInitial = new Date('2026-12-25T09:00:00.000Z');
+    const tDispatch = new Date(Date.now() + 60_000);
+    const tEvenLater = new Date(tDispatch.getTime() + 120_000);
+
+    const makeInternalInboundMsg = (id: string, threadId: string, acctId: string, provId: string, subject: string): FakeRecord => ({
+      ID: id,
+      ThreadID: threadId,
+      AccountID: acctId,
+      OwnerUserID: USER_ALICE_ID,
+      ProviderMessageID: provId,
+      Direction: 'Inbound',
+      MessageKind: 'Original',
+      SourceChannelKind: 'Email',
+      SenderName: 'Internal Colleague',
+      SenderAddress: 'colleague@example.org',
+      RecipientsJSON: JSON.stringify([{ Name: 'Alice Owner', Address: 'alice@example.org', Role: 'To', IsExternal: false }]),
+      Subject: subject,
+      BodyPlainText: `Initial internal body for ${subject}.`,
+      CanonicalDigest: ComputeCanonicalDigest(`Initial internal body for ${subject}.`, TEST_SECRET),
+      ReceivedAt: tInitial,
+      SentAt: tInitial,
+      __mj_CreatedAt: tInitial,
+      IsDraft: false,
+      OutboxState: 'None',
+      Save: async () => true,
+    });
+
+    const makeInternalThread = (
+      id: string,
+      acctId: string,
+      provThrId: string,
+      subject: string,
+      lastMessageAt: Date = tInitial,
+    ): FakeRecord => ({
+      ID: id,
+      AccountID: acctId,
+      OwnerUserID: USER_ALICE_ID,
+      ProviderThreadID: provThrId,
+      Subject: subject,
+      Snippet: `Initial internal body for ${subject}.`,
+      Status: 'Open',
+      DeletionState: 'Active',
+      IsArchived: false,
+      IsRead: false,
+      UnreadCount: 1,
+      NeedsReply: false,
+      IsExternalAudience: false,
+      MessageCount: 1,
+      LastMessageAt: lastMessageAt,
+      Save: async () => true,
+    });
+
+    let currentUndoWindowSec = 10;
+    const policyRow = makePolicy({
+      UndoWindowSeconds: 10,
+      AllowExternalAutoSend: false,
+      AllowInternalAutoSend: false,
+      RequireApprovalForExternal: true,
+      ConfigJSON: JSON.stringify({ InternalDomains: ['example.org'] }),
+    }) as unknown as FakeRecord;
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        {
+          ID: CH_LOCAL,
+          Name: 'LocalJsonMultiSource',
+          DisplayName: 'Local Multi-Source',
+          DriverClass: 'LocalJsonMultiSource',
+          Category: 'Custom',
+          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: personalAcctId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Personal',
+          AddressOrHandle: 'alice@example.org',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+        {
+          ID: sharedAcctId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Shared Ops Desk',
+          AddressOrHandle: 'ops@example.org',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_BOB_ID] }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [policyRow],
+      'MJ: Inbox Threads': [
+        makeInternalThread(ownedUndoThrId, personalAcctId, 'prov-c9-owned-undo', 'Internal Owned Thread'),
+        makeInternalThread(sharedUndoThrId, sharedAcctId, 'prov-c9-shared-undo', 'Internal Shared Thread'),
+        makeInternalThread(sharedAlreadyNewerThrId, sharedAcctId, 'prov-c9-shared-newer', 'Shared Already Newer Thread', tEvenLater),
+        makeInternalThread(ownedApprovalThrId, personalAcctId, 'prov-c9-owned-approval', 'Owned Approval Thread'),
+        makeInternalThread(sharedApprovalThrId, sharedAcctId, 'prov-c9-shared-approval', 'Shared Approval Thread'),
+      ],
+      'MJ: Inbox Messages': [
+        makeInternalInboundMsg('80000000-0000-4000-8000-00000000c901', ownedUndoThrId, personalAcctId, 'prov-msg-c9-1', 'Internal Owned Thread'),
+        makeInternalInboundMsg('80000000-0000-4000-8000-00000000c902', sharedUndoThrId, sharedAcctId, 'prov-msg-c9-2', 'Internal Shared Thread'),
+        makeInternalInboundMsg('80000000-0000-4000-8000-00000000c903', sharedAlreadyNewerThrId, sharedAcctId, 'prov-msg-c9-3', 'Shared Already Newer Thread'),
+        makeInternalInboundMsg('80000000-0000-4000-8000-00000000c904', ownedApprovalThrId, personalAcctId, 'prov-msg-c9-4', 'Owned Approval Thread'),
+        makeInternalInboundMsg('80000000-0000-4000-8000-00000000c905', sharedApprovalThrId, sharedAcctId, 'prov-msg-c9-5', 'Shared Approval Thread'),
+      ],
+      'MJ: AI Agent Requests': [],
+    };
+
+    const provider = createStrictInMemoryProvider({
+      tables,
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+    });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const realDriver = svc.ChannelRegistry.ResolveDriver('LocalJsonMultiSource');
+    let dispatchSeq = 0;
+    vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue(
+      Object.assign(Object.create(Object.getPrototypeOf(realDriver)), realDriver, {
+        ValidateOutboundDispatch: async () => ({ Valid: true }),
+        DispatchMessage: vi.fn(async (_ctx, req: { BodyPlainText?: string | null }) => {
+          dispatchSeq++;
+          if (req.BodyPlainText?.includes('Concurrent count bump during dispatch')) {
+            // Simulate a concurrent teammate sync adding a message and archiving while dispatch is in flight.
+            const liveRow = tables['MJ: Inbox Threads'].find((t) => t.ID === sharedAlreadyNewerThrId)!;
+            liveRow.MessageCount = 2;
+            liveRow.IsArchived = true;
+            liveRow.Status = 'Archived';
+          }
+          return {
+            Success: true,
+            ProviderMessageID: `prov-c9-sent-${dispatchSeq}`,
+            ProviderThreadID: `prov-c9-reconciled-${dispatchSeq}`,
+            SentAt: tDispatch.toISOString(),
+          };
+        }),
+      }) as ReturnType<InboxChannelRegistry['ResolveDriver']>,
+    );
+
+    const extRecipient = [{ Name: 'Outside Partner', Address: 'partner@outside.io', Role: 'To' as const, IsExternal: true }];
+    const extHash = ComputeAudienceHash(extRecipient, TEST_SECRET);
+    const getThreadRow = (id: string) => tables['MJ: Inbox Threads'].find((t) => t.ID === id)!;
+
+    // --- 1. Owned internal thread: external forward -> queue -> undo -> resend via SendDraft -> dispatch ---
+    const ownedQueue = await svc.SendOrReply(provider, alice, {
+      ThreadID: ownedUndoThrId,
+      MessageKind: 'Forward',
+      Recipients: extRecipient,
+      BodyPlainText: 'Forwarding externally from owned thread.',
+      ExpectedAudienceHash: extHash,
+      ExternalAcknowledged: true,
+    });
+    expect(ownedQueue.Success, ownedQueue.ErrorMessage).toBe(true);
+    expect(ownedQueue.OutboxState).toBe('Queued Undo');
+    expect(getThreadRow(ownedUndoThrId).MessageCount).toBe(1);
+    expect(new Date(getThreadRow(ownedUndoThrId).LastMessageAt as Date).getTime()).toBe(tInitial.getTime());
+    expect(getThreadRow(ownedUndoThrId).IsExternalAudience).toBe(false);
+
+    const ownedUndo = await svc.CancelUndoOutbox(provider, alice, ownedQueue.MessageID!);
+    expect(ownedUndo.Success, ownedUndo.ErrorMessage).toBe(true);
+    expect(getThreadRow(ownedUndoThrId).MessageCount).toBe(1);
+    expect(new Date(getThreadRow(ownedUndoThrId).LastMessageAt as Date).getTime()).toBe(tInitial.getTime());
+    expect(getThreadRow(ownedUndoThrId).IsExternalAudience).toBe(false);
+
+    const ownedResend = await svc.SendDraft(provider, alice, ownedQueue.MessageID!, {
+      BodyPlainText: 'Resending external forward from owned thread.',
+      ExpectedAudienceHash: extHash,
+      ExternalAcknowledged: true,
+    });
+    expect(ownedResend.Success, ownedResend.ErrorMessage).toBe(true);
+    expect(ownedResend.OutboxState).toBe('Queued Undo');
+    // Still unchanged while queued!
+    expect(getThreadRow(ownedUndoThrId).MessageCount).toBe(1);
+    expect(new Date(getThreadRow(ownedUndoThrId).LastMessageAt as Date).getTime()).toBe(tInitial.getTime());
+    expect(getThreadRow(ownedUndoThrId).IsExternalAudience).toBe(false);
+
+    expect(await svc.FlushDueOutboxMessages(provider, alice, tDispatch)).toBe(1);
+    expect(getThreadRow(ownedUndoThrId).MessageCount).toBe(2);
+    expect(new Date(getThreadRow(ownedUndoThrId).LastMessageAt as Date).getTime()).toBe(tDispatch.getTime());
+    expect(getThreadRow(ownedUndoThrId).IsExternalAudience).toBe(true);
+
+    // --- 2. Org Shared internal thread (Bob grantee): external forward -> queue -> undo -> resend via SendDraft -> dispatch ---
+    const sharedQueue = await svc.SendOrReply(provider, bob, {
+      ThreadID: sharedUndoThrId,
+      MessageKind: 'Forward',
+      Recipients: extRecipient,
+      BodyPlainText: 'Forwarding externally from shared thread.',
+      ExpectedAudienceHash: extHash,
+      ExternalAcknowledged: true,
+    });
+    expect(sharedQueue.Success, sharedQueue.ErrorMessage).toBe(true);
+    expect(sharedQueue.OutboxState).toBe('Queued Undo');
+    expect(getThreadRow(sharedUndoThrId).MessageCount).toBe(1);
+    expect(new Date(getThreadRow(sharedUndoThrId).LastMessageAt as Date).getTime()).toBe(tInitial.getTime());
+    expect(getThreadRow(sharedUndoThrId).IsExternalAudience).toBe(false);
+
+    const sharedUndo = await svc.CancelUndoOutbox(provider, bob, sharedQueue.MessageID!);
+    expect(sharedUndo.Success, sharedUndo.ErrorMessage).toBe(true);
+    expect(getThreadRow(sharedUndoThrId).MessageCount).toBe(1);
+    expect(new Date(getThreadRow(sharedUndoThrId).LastMessageAt as Date).getTime()).toBe(tInitial.getTime());
+    expect(getThreadRow(sharedUndoThrId).IsExternalAudience).toBe(false);
+
+    const sharedResend = await svc.SendDraft(provider, bob, sharedQueue.MessageID!, {
+      BodyPlainText: 'Resending external forward from shared thread.',
+      ExpectedAudienceHash: extHash,
+      ExternalAcknowledged: true,
+    });
+    expect(sharedResend.Success, sharedResend.ErrorMessage).toBe(true);
+    expect(sharedResend.OutboxState).toBe('Queued Undo');
+    expect(getThreadRow(sharedUndoThrId).MessageCount).toBe(1);
+    expect(new Date(getThreadRow(sharedUndoThrId).LastMessageAt as Date).getTime()).toBe(tInitial.getTime());
+    expect(getThreadRow(sharedUndoThrId).IsExternalAudience).toBe(false);
+
+    expect(await svc.FlushDueOutboxMessages(provider, bob, tDispatch)).toBe(1);
+    expect(getThreadRow(sharedUndoThrId).MessageCount).toBe(2);
+    expect(new Date(getThreadRow(sharedUndoThrId).LastMessageAt as Date).getTime()).toBe(tDispatch.getTime());
+    expect(getThreadRow(sharedUndoThrId).IsExternalAudience).toBe(true);
+
+    // --- 3. Org Shared thread where ProviderThreadID is already reconciled, internal reply (hasExternal=false),
+    //        and LastMessageAt is already > sentAt: reconcileThreadAfterDispatch MUST NOT skip +1 and MUST apply to fresh DB row! ---
+    const alreadyNewerQueue = await svc.SendOrReply(provider, bob, {
+      ThreadID: sharedAlreadyNewerThrId,
+      MessageKind: 'Reply',
+      BodyPlainText: 'Concurrent count bump during dispatch.',
+    });
+    expect(alreadyNewerQueue.Success, alreadyNewerQueue.ErrorMessage).toBe(true);
+    expect(getThreadRow(sharedAlreadyNewerThrId).MessageCount).toBe(1);
+    expect(await svc.FlushDueOutboxMessages(provider, bob, tDispatch)).toBe(1);
+    // Live row was bumped 1->2 concurrently during DispatchMessage, so StampRecordAsSystem increments 2->3 while preserving archive & tEvenLater!
+    expect(getThreadRow(sharedAlreadyNewerThrId).MessageCount).toBe(3);
+    expect(getThreadRow(sharedAlreadyNewerThrId).IsArchived).toBe(true);
+    expect(getThreadRow(sharedAlreadyNewerThrId).Status).toBe('Archived');
+    expect(new Date(getThreadRow(sharedAlreadyNewerThrId).LastMessageAt as Date).getTime()).toBe(tEvenLater.getTime());
+    expect(getThreadRow(sharedAlreadyNewerThrId).IsExternalAudience).toBe(false);
+
+    // --- 4. Rejected Approval + Discard on owned AND Org Shared internal threads (plus plain-draft fallback) ---
+    for (const scenario of [
+      { label: 'owned', user: alice, threadId: ownedApprovalThrId },
+      { label: 'shared', user: bob, threadId: sharedApprovalThrId },
+    ]) {
+      const pending = await svc.SendOrReply(provider, scenario.user, {
+        ThreadID: scenario.threadId,
+        MessageKind: 'Forward',
+        Recipients: extRecipient,
+        BodyPlainText: `Agent external forward pending approval (${scenario.label}).`,
+        TrustedAgentID: AGENT_ID,
+        TrustedAgentRunID: AGENT_RUN_ID,
+        ForceAgentGovernance: true,
+      });
+      expect(pending.Success, pending.ErrorMessage).toBe(true);
+      expect(pending.OutboxState).toBe('Pending Approval');
+      expect(getThreadRow(scenario.threadId).MessageCount).toBe(1);
+      expect(new Date(getThreadRow(scenario.threadId).LastMessageAt as Date).getTime()).toBe(tInitial.getTime());
+      expect(getThreadRow(scenario.threadId).IsExternalAudience).toBe(false);
+
+      const reqRow = tables['MJ: AI Agent Requests'].find((r) => r.ID === pending.ApprovalRequestID)!;
+      reqRow.Status = 'Rejected';
+      reqRow.ResponseByUserID = scenario.user.ID;
+      const proc = await svc.ProcessApprovedSendRequests(provider, scenario.user);
+      expect(proc.CancelledCount).toBe(1);
+      expect(proc.SentCount).toBe(0);
+      expect(getThreadRow(scenario.threadId).MessageCount).toBe(1);
+      expect(new Date(getThreadRow(scenario.threadId).LastMessageAt as Date).getTime()).toBe(tInitial.getTime());
+      expect(getThreadRow(scenario.threadId).IsExternalAudience).toBe(false);
+
+      const disc = await svc.DiscardDraft(provider, scenario.user, pending.MessageID!);
+      expect(disc.Success, disc.ErrorMessage).toBe(true);
+      expect(getThreadRow(scenario.threadId).MessageCount).toBe(1);
+      expect(new Date(getThreadRow(scenario.threadId).LastMessageAt as Date).getTime()).toBe(tInitial.getTime());
+      expect(getThreadRow(scenario.threadId).IsExternalAudience).toBe(false);
+
+      // Plain-draft fallback (no TrustedAgentID/RunID) ALSO leaves thread fields untouched!
+      const plainFallback = await svc.SendOrReply(provider, scenario.user, {
+        ThreadID: scenario.threadId,
+        MessageKind: 'Forward',
+        Recipients: extRecipient,
+        BodyPlainText: `Agent external forward plain-draft fallback (${scenario.label}).`,
+        ForceAgentGovernance: true,
+      });
+      expect(plainFallback.Success).toBe(false);
+      expect(plainFallback.MessageID).toBeTruthy();
+      expect(getThreadRow(scenario.threadId).MessageCount).toBe(1);
+      expect(new Date(getThreadRow(scenario.threadId).LastMessageAt as Date).getTime()).toBe(tInitial.getTime());
+      expect(getThreadRow(scenario.threadId).IsExternalAudience).toBe(false);
+      expect((await svc.DiscardDraft(provider, scenario.user, plainFallback.MessageID!)).Success).toBe(true);
+    }
+
+    // --- 5. New compose threads keep createOutboundThread initial MessageCount=0 and end with MessageCount=1 after dispatch ---
+    const composeQueued = await svc.SendOrReply(provider, alice, {
+      AccountID: personalAcctId,
+      MessageKind: 'Original',
+      Subject: 'Brand New Compose Undo+Resend',
+      BodyPlainText: 'First draft of brand new compose.',
+      Recipients: extRecipient,
+      ExpectedAudienceHash: extHash,
+      ExternalAcknowledged: true,
+    });
+    expect(composeQueued.Success, composeQueued.ErrorMessage).toBe(true);
+    expect(composeQueued.OutboxState).toBe('Queued Undo');
+    expect(getThreadRow(composeQueued.ThreadID!).MessageCount).toBe(0);
+
+    expect((await svc.CancelUndoOutbox(provider, alice, composeQueued.MessageID!)).Success).toBe(true);
+    expect(getThreadRow(composeQueued.ThreadID!).MessageCount).toBe(0);
+
+    const composeResend = await svc.SendDraft(provider, alice, composeQueued.MessageID!, {
+      BodyPlainText: 'Resent brand new compose.',
+      ExpectedAudienceHash: extHash,
+      ExternalAcknowledged: true,
+    });
+    expect(composeResend.Success, composeResend.ErrorMessage).toBe(true);
+    expect(getThreadRow(composeQueued.ThreadID!).MessageCount).toBe(0);
+
+    expect(await svc.FlushDueOutboxMessages(provider, alice, tDispatch)).toBe(1);
+    expect(getThreadRow(composeQueued.ThreadID!).MessageCount).toBe(1);
+
+    // Org Shared new compose ends with MessageCount=1 after dispatch
+    const sharedCompose = await svc.SendOrReply(provider, bob, {
+      AccountID: sharedAcctId,
+      MessageKind: 'Original',
+      Subject: 'Org Shared New Compose',
+      BodyPlainText: 'New message from shared mailbox.',
+      Recipients: [{ Name: 'Colleague', Address: 'colleague@example.org', Role: 'To', IsExternal: false }],
+    });
+    expect(sharedCompose.Success, sharedCompose.ErrorMessage).toBe(true);
+    expect(getThreadRow(sharedCompose.ThreadID!).MessageCount).toBe(0);
+    expect(await svc.FlushDueOutboxMessages(provider, bob, tDispatch)).toBe(1);
+    expect(getThreadRow(sharedCompose.ThreadID!).MessageCount).toBe(1);
+
+    // Immediate compose (UndoWindowSeconds=0) also ends with MessageCount=1
+    currentUndoWindowSec = 0;
+    policyRow.UndoWindowSeconds = currentUndoWindowSec;
+    const immediateCompose = await svc.SendOrReply(provider, alice, {
+      AccountID: personalAcctId,
+      MessageKind: 'Original',
+      Subject: 'Immediate Compose Zero Undo',
+      BodyPlainText: 'Sent immediately.',
+      Recipients: [{ Name: 'Colleague', Address: 'colleague@example.org', Role: 'To', IsExternal: false }],
+    });
+    expect(immediateCompose.Success, immediateCompose.ErrorMessage).toBe(true);
+    expect(immediateCompose.OutboxState).toBe('Sent');
+    expect(getThreadRow(immediateCompose.ThreadID!).MessageCount).toBe(1);
+  });
 });

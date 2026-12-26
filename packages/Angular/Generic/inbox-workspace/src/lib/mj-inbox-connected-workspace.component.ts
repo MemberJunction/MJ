@@ -772,12 +772,18 @@ export class MJInboxConnectedWorkspaceComponent
     this.WorkspaceData = {
       ...this.WorkspaceData,
       Threads: this.WorkspaceData.Threads.map((t) => {
+        const removed = t.Messages.filter((m) => targetIds.Has(m.ID));
+        if (removed.length === 0) return t;
         const nextMessages = t.Messages.filter((m) => !targetIds.Has(m.ID));
-        if (nextMessages.length === t.Messages.length) return t;
+        const removedCounted = removed.filter(
+          (m) =>
+            !m.IsDraft &&
+            (m.OutboxState === undefined || m.OutboxState === 'None' || m.OutboxState === 'Sent'),
+        ).length;
         return {
           ...t,
           Messages: nextMessages,
-          MessageCount: Math.max(0, t.MessageCount - (t.Messages.length - nextMessages.length)),
+          MessageCount: Math.max(0, t.MessageCount - removedCounted),
         };
       }),
     };

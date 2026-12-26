@@ -1950,7 +1950,7 @@ export class MJInboxWorkspaceController {
     const resentAtIso = new Date().toISOString();
     this.restoredUndoneMessageIds.delete(msgKey);
     this.notifiedOutboxFailureIds.delete(msgKey);
-    this.data.Threads = this.data.Threads.map((t) => {
+    this.data.Threads = this.data.Threads.map((t): InboxThreadModel => {
       const target = t.Messages.find((m) => InboxIdsEqual(m.ID, draftMessageID));
       if (!target) return t;
       const updatedTarget: InboxMessageModel = {
@@ -1964,7 +1964,7 @@ export class MJInboxWorkspaceController {
       const remaining = t.Messages.filter((m) => !InboxIdsEqual(m.ID, draftMessageID));
       return {
         ...t,
-        LastMessageAt: resentAtIso,
+        ...(result.OutboxState === 'Sent' ? { LastActivityAt: resentAtIso } : {}),
         Messages: [...remaining, updatedTarget],
       };
     });
@@ -1991,14 +1991,20 @@ export class MJInboxWorkspaceController {
   }
 
   private removeLocalMessage(threadID: string | null, messageID: string): void {
-    this.data.Threads = this.data.Threads.map((t) => {
+    this.data.Threads = this.data.Threads.map((t): InboxThreadModel => {
       if (threadID && !InboxIdsEqual(t.ID, threadID)) return t;
-      if (!t.Messages.some((m) => InboxIdsEqual(m.ID, messageID))) return t;
+      const removed = t.Messages.filter((m) => InboxIdsEqual(m.ID, messageID));
+      if (removed.length === 0) return t;
       const nextMessages = t.Messages.filter((m) => !InboxIdsEqual(m.ID, messageID));
+      const removedCounted = removed.filter(
+        (m) =>
+          !m.IsDraft &&
+          (m.OutboxState === undefined || m.OutboxState === 'None' || m.OutboxState === 'Sent'),
+      ).length;
       return {
         ...t,
         Messages: nextMessages,
-        MessageCount: Math.max(0, t.MessageCount - 1),
+        MessageCount: Math.max(0, t.MessageCount - removedCounted),
       };
     });
   }

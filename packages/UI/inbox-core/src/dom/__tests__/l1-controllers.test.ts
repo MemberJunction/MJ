@@ -3952,4 +3952,108 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.remove();
     }
   });
+
+  it('Cycle 9 F-2 (L1): handleDraftResentInPlace omits bogus LastMessageAt, keeps thread LastActivityAt unchanged while Queued, advances LastActivityAt on Sent, and DiscardDraft does not decrement MessageCount for unsent drafts', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    const originalLastActivity = '2026-12-24T09:00:00.000Z';
+    const cancelledDraft = {
+      ID: 'msg-c9-f2-cancelled',
+      ThreadID: 'thread-2',
+      MessageKind: 'Reply' as const,
+      Direction: 'Outbound' as const,
+      SenderName: 'Amith',
+      SenderAddress: 'amith@acme.internal',
+      Recipients: [
+        { Name: 'Alex Rivera', Address: 'alex@acme.internal', Role: 'To' as const, IsExternal: false },
+      ],
+      Subject: 'Re: Internal Team Sync',
+      BodyPlainText: 'Resend test body.',
+      SentOrReceivedAt: '2026-12-24T09:05:00.000Z',
+      IsExternalAudience: false,
+      OutboxState: 'Cancelled' as const,
+      OutboxError: 'Undone by user',
+      IsDraft: true,
+    };
+
+    let nextOutboxState: 'Queued' | 'Sent' = 'Queued';
+    const ws = new MJInboxWorkspaceController({
+      Data: {
+        ...data,
+        InitialThreadID: 'thread-2',
+        Threads: data.Threads.map((t) =>
+          t.ID === 'thread-2'
+            ? {
+                ...t,
+                LastActivityAt: originalLastActivity,
+                MessageCount: 1,
+                Messages: [...t.Messages, cancelledDraft],
+              }
+            : t,
+        ),
+      },
+      Callbacks: {
+        OnSendDraft: async (payload) => ({
+          Success: true,
+          ThreadID: 'thread-2',
+          MessageID: payload.MessageID,
+          OutboxState: nextOutboxState,
+          OutboxSendsAt: nextOutboxState === 'Queued' ? new Date(Date.now() + 10_000).toISOString() : undefined,
+        }),
+        OnDiscardDraft: async () => true,
+      },
+    });
+    ws.Mount(host);
+    try {
+      const readThread2 = () => {
+        const internalThreads = (ws as unknown as { data: { Threads: Array<Record<string, unknown>> } }).data.Threads;
+        return internalThreads.find((t) => t.ID === 'thread-2')!;
+      };
+
+      // 1. Re-send into Queued state: LastActivityAt stays at originalLastActivity, and NO bogus LastMessageAt exists!
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-edit-msg-c9-f2-cancelled"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      const afterQueue = readThread2();
+      expect('LastMessageAt' in afterQueue).toBe(false);
+      expect(afterQueue.LastActivityAt).toBe(originalLastActivity);
+
+      // 2. Re-send with immediate Sent dispatch: LastActivityAt advances and still NO bogus LastMessageAt!
+      const msgList = afterQueue.Messages as Array<Record<string, unknown>>;
+      const draftRow = msgList.find((m) => m.ID === 'msg-c9-f2-cancelled')!;
+      draftRow.OutboxState = 'Cancelled';
+      draftRow.IsDraft = true;
+      ws.UpdateData({
+        ...(ws as unknown as { data: typeof data }).data,
+      });
+
+      nextOutboxState = 'Sent';
+      const beforeSentMs = Date.now();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-edit-msg-c9-f2-cancelled"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      const afterSent = readThread2();
+      expect('LastMessageAt' in afterSent).toBe(false);
+      expect(Date.parse(String(afterSent.LastActivityAt))).toBeGreaterThanOrEqual(beforeSentMs - 1000);
+
+      // 3. Discarding an unsent cancelled draft preserves MessageCount (never decrements below real count)!
+      const msgList2 = afterSent.Messages as Array<Record<string, unknown>>;
+      const draftRow2 = msgList2.find((m) => m.ID === 'msg-c9-f2-cancelled')!;
+      draftRow2.OutboxState = 'Cancelled';
+      draftRow2.IsDraft = true;
+      afterSent.MessageCount = 1;
+      ws.UpdateData({
+        ...(ws as unknown as { data: typeof data }).data,
+      });
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-discard-msg-c9-f2-cancelled"]')!.click();
+      await flushMicrotasks();
+      expect(readThread2().MessageCount).toBe(1);
+    } finally {
+      ws.Destroy();
+      host.remove();
+    }
+  });
 });
