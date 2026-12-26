@@ -170,6 +170,24 @@ describe('prompt PII policy and routing', () => {
 });
 
 describe('actual runner egress boundary', () => {
+    it.each(['Redact', 'Pseudonymize', 'BlockOnDetect'] as const)('applies %s to contextual JSON before dispatch', async mode => {
+        const params = paramsFor({ Mode: mode, EntityTypes: ['US_SSN', 'PHONE_NUMBER'] });
+        const content = 'Patient SSN: [123456789] {"phones":{"5552345678":"home"},"OrderID": 12345678901234567891}';
+        params.conversationMessages = [{ role: 'user', content }];
+        completion.mockResolvedValue(reply(content));
+        const result = await new Runner().Send(params);
+        if (mode === 'BlockOnDetect') {
+            expect(result.statusText).toBe('PII_EGRESS_BLOCKED');
+            expect(completion).not.toHaveBeenCalled();
+            return;
+        }
+        const expected = mode === 'Pseudonymize'
+            ? 'Patient SSN: ["[[PII:US_SSN_1]]"] {"phones":{"[[PII:PHONE_NUMBER_1]]":"home"},"OrderID": 12345678901234567891}'
+            : 'Patient SSN: ["[REDACTED_US_SSN]"] {"phones":{"[REDACTED_PHONE_NUMBER]":"home"},"OrderID": 12345678901234567891}';
+        expect(completion.mock.calls[0][0].messages).toContainEqual({ role: 'user', content: expected });
+        expect(GetPIIAudit(result)?.Result).toBe(expected);
+    });
+
     it('withholds BlockOnDetect findings and never invokes the model', async () => {
         const result = await new Runner().Send(paramsFor('BlockOnDetect'));
         expect(result).toMatchObject({ success: false, statusText: 'PII_EGRESS_BLOCKED', errorInfo: { canFailover: false } });

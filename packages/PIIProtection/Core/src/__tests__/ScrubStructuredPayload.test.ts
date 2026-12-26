@@ -11,6 +11,28 @@ import {
 } from '../index.js';
 
 describe('ScrubStructuredPayload', () => {
+    it('keeps projected scalar hints aligned across skipped, repeated, numeric and key tokens', async () => {
+        const values = ['', '123456789', '123456789', 12345678, 'label'];
+        const contexts = new WeakMap([[values, [
+            { FieldName: 'skip', ContextWords: [] },
+            { FieldName: 'orderNumber', ContextWords: [] },
+            { FieldName: 'value', ContextWords: ['ssn'] },
+            { FieldName: 'SSNs', ContextWords: [] },
+            { FieldName: 'phones', ContextWords: [], IsKey: true }
+        ]]]);
+        const plan = PrepareStructuredScrub({ values }, { EnableStage2: 'Always' }, '', contexts);
+        expect(plan.BatchOptions.slice(0, 4)).toMatchObject([
+            { FieldHint: 'orderNumber', ContextWords: ['order', 'number'] },
+            { FieldHint: 'value', ContextWords: ['value', 'ssn'] },
+            { FieldHint: 'SSNs', ContextWords: ['ssn', 'ssns'] },
+            { FieldHint: 'phones', ContextWords: ['phone', 'phones'], EnableStage2: 'Off' }
+        ]);
+        const engine = new PIIProtectionEngine();
+        const detections = await engine.DetectBatch(plan.BatchTexts, plan.BatchOptions);
+        const result = ApplyPreparedStructuredScrub(plan, detections, engine.GetOperatorRegistry());
+        expect(result.ScrubbedData.values).toEqual(['', '123456789', '[REDACTED_US_SSN]', '[REDACTED_US_SSN]', 'label']);
+    });
+
     describe('semantic scalar leaves', () => {
         const birthDate = new Date('1958-03-14');
         const model: IPIIDecisionModel = {

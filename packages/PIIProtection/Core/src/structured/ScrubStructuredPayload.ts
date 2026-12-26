@@ -95,6 +95,7 @@ interface CollectedLeaf {
     Value: string;
     ScalarKind?: NonStringScalarKind;
     DerivedContextWords: string[];
+    SuppressStage2?: boolean;
 }
 
 interface CollectedKeyScan {
@@ -1006,7 +1007,15 @@ function maybePadNineDigitNumericLeaf(digits: string, derivedWords: readonly str
     return digits;
 }
 
+/** Original field and local hints for a scalar projected into a flat array, such as a JSON token. */
+export interface StructuredScalarContext {
+    FieldName: string;
+    ContextWords: readonly string[];
+    IsKey?: boolean;
+}
+
 interface CollectContext {
+    ScalarContexts?: WeakMap<object, readonly StructuredScalarContext[]>;
     MaxDepth: number;
     Options: StructuredScrubOptions;
     EntityTypes: readonly PIIEntityType[];
@@ -1030,6 +1039,7 @@ function recordLeafIfNew(
     fieldName: string,
     leafValue: string,
     ctx: CollectContext,
+    context?: StructuredScalarContext,
     scalarKind?: NonStringScalarKind,
     precomputedDerivedWords?: string[]
 ): void {
@@ -1053,7 +1063,8 @@ function recordLeafIfNew(
         FieldName: fieldName,
         Value: leafValue,
         ScalarKind: scalarKind,
-        DerivedContextWords: derivedWords,
+        DerivedContextWords: context?.ContextWords.length ? [...derivedWords, ...context.ContextWords] : derivedWords,
+        SuppressStage2: context?.IsKey && PLAIN_SCHEMA_KEY_REGEX.test(leafValue),
     });
 }
 
@@ -1109,7 +1120,8 @@ function collectLeaves(
     fieldName: string,
     depth: number,
     ancestors: WeakSet<object>,
-    ctx: CollectContext
+    ctx: CollectContext,
+    context?: StructuredScalarContext
 ): TraversalOutcome {
     if (value === null || value === undefined || depth > ctx.MaxDepth) {
         return { HitMaxDepth: depth > ctx.MaxDepth, HitMaxNodes: false };
@@ -1125,13 +1137,13 @@ function collectLeaves(
     }
     if (typeof value === 'string') {
         if (value.length > 0 && !((ctx.Options.SkipUUIDValues ?? true) && IsExactUUID(value))) {
-            recordLeafIfNew(owner, leafKey, fieldName, value, ctx);
+            recordLeafIfNew(owner, leafKey, fieldName, value, ctx, context);
         }
         return { HitMaxDepth: false, HitMaxNodes: false };
     }
     if (value instanceof Date) {
         if (ctx.ScanDates && !Number.isNaN(value.getTime())) {
-            recordLeafIfNew(owner, leafKey, fieldName, value.toISOString(), ctx, 'date');
+            recordLeafIfNew(owner, leafKey, fieldName, value.toISOString(), ctx, context, 'date');
         }
         return { HitMaxDepth: false, HitMaxNodes: false };
     }
@@ -1139,7 +1151,7 @@ function collectLeaves(
         const rawDigits = extractRawNumericDigits(value, fieldName, ctx);
         if (rawDigits !== null) {
             const words = deriveEffectiveFieldContextWords(fieldName, ctx.Options.UseFieldNameContextHints ?? true);
-            recordLeafIfNew(owner, leafKey, fieldName, maybePadNineDigitNumericLeaf(rawDigits, words), ctx, 'numeric', words);
+            recordLeafIfNew(owner, leafKey, fieldName, maybePadNineDigitNumericLeaf(rawDigits, words), ctx, context, 'numeric', words);
         }
         return { HitMaxDepth: false, HitMaxNodes: false };
     }
@@ -1178,6 +1190,7 @@ function collectLeaves(
     let hitMaxNodes = false;
     if (Array.isArray(value)) {
         const childSegments = appendArrayPathSegment(currentSegments);
+        const contexts = ctx.ScalarContexts?.get(value);
         for (let i = 0; i < value.length; i++) {
             const child = collectLeaves(
                 value[i],
@@ -1186,10 +1199,11 @@ function collectLeaves(
                 appendArrayCanonicalKey(canonicalKey, i),
                 joinArrayPath(currentPath, i),
                 childSegments,
-                fieldName,
+                contexts?.[i]?.FieldName ?? fieldName,
                 depth + 1,
                 ancestors,
-                ctx
+                ctx,
+                contexts?.[i]
             );
             hitMaxDepth = hitMaxDepth || child.HitMaxDepth;
             hitMaxNodes = hitMaxNodes || child.HitMaxNodes;
@@ -1615,6 +1629,7 @@ function buildPreparedBatchInputs(
         batchOptions[i] = {
             ...options,
             FieldHint: leaf.FieldName || undefined,
+            ...(leaf.SuppressStage2 ? { EnableStage2: 'Off' as const } : {}),
             ContextWords:
                 leaf.DerivedContextWords.length > 0
                     ? [...baseContextWords, ...leaf.DerivedContextWords]
@@ -1642,17 +1657,20 @@ function buildPreparedBatchInputs(
  * Pass 1 of structured PII scrubbing: traverses `data` safely (with optional `rootFieldName`
  * supplying column/field context for root primitives and root arrays), collects scannable
  * string, numeric, bigint and date leaves and nested object keys, and returns the exact batch inputs
- * to feed into `DetectBatch()`.
+ * to feed into `DetectBatch()`. Optional scalar contexts are indexed by array identity and original
+ * position so skipped leaves and duplicate values cannot shift or share detection hints.
  */
 export function PrepareStructuredScrub<T>(
     data: T,
     options: StructuredScrubOptions = {},
-    rootFieldName: string = ''
+    rootFieldName: string = '',
+    scalarContexts?: WeakMap<object, readonly StructuredScalarContext[]>
 ): PreparedStructuredScrub<T> {
     const maxDepth = options.MaxDepth ?? DEFAULT_MAX_STRUCTURED_DEPTH;
     const resolvedBudgets = resolveNodeBudgets(options.MaxNodes);
     const entityTypes = options.EntityTypes ?? GetProfileDefinition(options.Profile ?? 'StructuredPII').EntityTypes;
     const collectCtx: CollectContext = {
+        ScalarContexts: scalarContexts,
         MaxDepth: maxDepth,
         Options: options,
         EntityTypes: entityTypes,

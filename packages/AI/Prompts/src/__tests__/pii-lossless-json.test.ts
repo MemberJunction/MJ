@@ -25,6 +25,50 @@ async function interceptor(mode: 'Redact' | 'Pseudonymize' | 'BlockOnDetect' = '
 }
 
 describe('lossless JSON egress and audit', () => {
+    describe.each(['Redact', 'Pseudonymize', 'BlockOnDetect'] as const)('%s with contextual identifiers', mode => {
+        it.each([
+            ['Patient SSN: [123456789]', '123456789', 'US_SSN'],
+            ['Record: {"type":"SSN","value":"123456789"}', '"123456789"', 'US_SSN'],
+            ['Lookup of patient social security number returned:\n' + FENCE + '{"result": "123456789"}' + END_FENCE, '"123456789"', 'US_SSN'],
+            ['Passport number: ["A12345678"]', '"A12345678"', 'US_PASSPORT'],
+            ['Driver license: ["D1234567"]', '"D1234567"', 'US_DRIVER_LICENSE'],
+            ['NPI: [1234567893]', '1234567893', 'US_NPI'],
+            ['EIN: ["123456789"]', '"123456789"', 'US_EIN'],
+            ['ABA routing number: ["021000021"]', '"021000021"', 'US_ABA_ROUTING'],
+            ['Phone numbers: ["5552345678"]', '"5552345678"', 'PHONE_NUMBER'],
+            ['{"ssnList":{"123456789":{"name":"x"}}}', '"123456789"', 'US_SSN'],
+            ['{"phones":{"5552345678":"home"}}', '"5552345678"', 'PHONE_NUMBER'],
+            ['{"value":"123456789","type":"SSN"}', '"123456789"', 'US_SSN'],
+            ['{"type":"\\u0053SN","value":"123456789"}', '"123456789"', 'US_SSN'],
+            ['SSNs: [123456789]', '123456789', 'US_SSN'],
+            ['{"phones":[{"5552345678":"work"}]}', '"5552345678"', 'PHONE_NUMBER']
+        ])('protects %s on the wire and in fresh model output', async (content, literal, entity) => {
+            const policy = await interceptor(mode);
+            const marker = mode === 'Pseudonymize' ? `[[PII:${entity}_1]]` : `[REDACTED_${entity}]`;
+            const expected = content.replace(literal, JSON.stringify(marker));
+            const wire = await policy.ScrubOutboundChatMessages([{ role: 'user', content }]);
+            expect(wire).toMatchObject({ FindingsCount: 1, EntityCounts: { [entity]: 1 }, Blocked: mode === 'BlockOnDetect' });
+            expect(wire.Messages).toEqual(mode === 'BlockOnDetect' ? [] : [{ role: 'user', content: expected }]);
+            const fresh = await policy.Complete(reply(content));
+            expect(GetPIIAudit(fresh)?.Result).toBe(expected);
+            if (mode === 'Pseudonymize') {
+                const echo = await policy.Complete(reply(expected));
+                // Vault values are strings, including numeric identifiers that may have leading zeros.
+                const restored = literal.startsWith('"') ? content : content.replace(literal, JSON.stringify(literal));
+                expect(echo.data.choices[0].message.content).toBe(restored);
+                expect(GetPIIAudit(echo)?.Result).toBe(expected);
+            }
+        });
+
+        it('leaves a large OrderID and identifiers outside the context window untouched', async () => {
+            const policy = await interceptor(mode);
+            const content = 'Passport: ' + ' '.repeat(80) + '{"OrderID": ' + ID + ',"value":"A12345678"}' + ' '.repeat(40) + 'Passport';
+            const wire = await policy.ScrubOutboundChatMessages([{ role: 'user', content }]);
+            expect(wire).toMatchObject({ FindingsCount: 0, Blocked: false, Messages: [{ content }] });
+            expect(GetPIIAudit(await policy.Complete(reply(content)))?.Result).toBe(content);
+        });
+    });
+
     it.each([
         ['', ''],
         [FENCE, END_FENCE],

@@ -1,5 +1,7 @@
 import type { ChatMessage, ChatMessageContentBlock, ChatResult, ChatToolCall } from '@memberjunction/ai';
-import type { PIIUnknownTokenBehavior, PIIVault } from '@memberjunction/pii-protection';
+import {
+    ApplyContextBoost, CreateBuiltInRecognizers, type PIIUnknownTokenBehavior, type PIIVault, type StructuredScalarContext
+} from '@memberjunction/pii-protection';
 import type { PIIEgressInterceptor, PIIOutboundResult } from './PIIEgressInterceptor.js';
 
 interface PIIAuditPayload {
@@ -46,17 +48,18 @@ interface TextToken {
     value: string;
     kind: 'prose' | 'key' | 'string' | 'number';
     keys?: ObjectKeys;
-    field?: TextToken;
+    field?: string;
 }
 
 interface JSONFrame {
     keys?: ObjectKeys;
-    field?: TextToken;
+    parentFieldName?: string;
+    field?: string;
     next: 'first' | 'item' | 'colon' | 'value' | 'separator';
 }
 
-function openFrame(opening: string, field?: TextToken): JSONFrame {
-    return { next: 'first', keys: opening === '{' ? new ObjectKeys() : undefined, field };
+function openFrame(opening: string, field?: string): JSONFrame {
+    return { next: 'first', keys: opening === '{' ? new ObjectKeys() : undefined, parentFieldName: field, field };
 }
 
 /** Read a JSON string in runs so the regexp engine never stacks one backtracking frame per character. */
@@ -90,8 +93,8 @@ function acceptToken(stack: JSONFrame[], tokens: TextToken[], raw: string, end: 
     const start = end - raw.length;
     if (frame.keys && frame.next !== 'value') {
         if (!raw.startsWith('"')) return false;
-        frame.field = { start, end, value: JSON.parse(raw), kind: 'key', keys: frame.keys };
-        tokens.push(frame.field);
+        frame.field = JSON.parse(raw) as string;
+        tokens.push({ start, end, value: frame.field, kind: 'key', keys: frame.keys, field: frame.parentFieldName });
         frame.next = 'colon';
         return true;
     }
@@ -155,7 +158,7 @@ function scanText(source: string): TextToken[] {
 }
 
 /** Copy untouched ranges verbatim, escaping only replacements inside JSON. */
-function spliceText(source: string, tokens: TextToken[], replace: (token: TextToken) => string): string {
+function spliceText(source: string, tokens: TextToken[], replace: (token: TextToken, index: number) => string): string {
     const values = tokens.map(replace);
     tokens.forEach((token, index) => {
         if (token.value === values[index]) token.keys?.Reserve(token.value);
@@ -179,42 +182,44 @@ function detectionValue(token: TextToken): string | number {
     return Number.isSafeInteger(numeric) ? numeric : token.value;
 }
 
-/**
- * Give each field occurrence its own single-key record. This retains numeric and array context,
- * scans duplicate keys independently and lets us associate renamed keys with exact source spans.
- * Only this projection reaches the detector, never the offsets or an extra copy of the raw text.
- */
-function prepareText(source: string) {
-    const tokens = scanText(source);
-    const fields = new Map<TextToken | undefined, TextToken[]>();
+type TextContexts = WeakMap<object, readonly StructuredScalarContext[]>;
+
+// Only pass matched labels as hints. Stage 2 can share ContextWords across a batch.
+const contextLabels = CreateBuiltInRecognizers().flatMap(recognizer => recognizer.PositiveContextWords);
+
+/** Decode escaped sibling values for context only. Padding keeps every token at its original offsets. */
+function contextSource(source: string, tokens: TextToken[]): string {
+    if (!source.includes('\\u')) return source;
+    const parts: string[] = [];
+    let cursor = 0;
     for (const token of tokens) {
-        if (token.kind === 'key') {
-            fields.set(token, []);
-        } else {
-            const values = fields.get(token.field) ?? [];
-            values.push(token);
-            fields.set(token.field, values);
-        }
+        if (token.kind !== 'string' || token.value.length === token.end - token.start - 2) continue;
+        parts.push(source.slice(cursor, token.start), token.value.padEnd(token.end - token.start));
+        cursor = token.end;
     }
-    const entries = Array.from(fields);
-    const data = entries.map(([key, values]) => ({ [key?.value ?? '']: values.map(detectionValue) }));
-    const render = (clean: typeof data) => {
-        const changes = new Map<TextToken, string>();
-        entries.forEach(([key, values], index) => {
-            const [[name, replacements]] = Object.entries(clean[index]);
-            if (key) changes.set(key, name);
-            replacements.forEach((replacement, i) => {
-                if (typeof replacement === 'string') changes.set(values[i], replacement);
-            });
-        });
-        return spliceText(source, tokens, token => changes.get(token) ?? token.value);
-    };
+    return parts.join('') + source.slice(cursor);
+}
+
+/** Keep each occurrence independent, including repeated values with different surrounding labels. */
+function prepareText(source: string, contexts: TextContexts) {
+    const tokens = scanText(source);
+    const data = tokens.map(detectionValue);
+    const context = contextSource(source, tokens);
+    contexts.set(data, tokens.map(token => ({
+        FieldName: token.field ?? '',
+        IsKey: token.kind === 'key',
+        // Use the engine's bounded phrase and plural matching. Only the labels matter here.
+        ContextWords: token.kind === 'prose' ? [] :
+            ApplyContextBoost(context, token.start, token.end, 0, contextLabels, [], 1, 0).MatchedPositiveWords
+    })));
+    const render = (clean: typeof data) => spliceText(source, tokens, (token, index) =>
+        typeof clean[index] === 'string' ? clean[index] : token.value);
     return { data, render };
 }
 
-function extract(message: ChatMessage) {
-    const texts = typeof message.content === 'string' ? [prepareText(message.content)]
-        : message.content.filter(isText).map(block => prepareText(block.content));
+function extract(message: ChatMessage, contexts: TextContexts) {
+    const texts = typeof message.content === 'string' ? [prepareText(message.content, contexts)]
+        : message.content.filter(isText).map(block => prepareText(block.content, contexts));
     const data = {
         Texts: texts.map(text => text.data),
         Arguments: message.toolCalls?.map(call => call.arguments) ?? [],
@@ -240,8 +245,9 @@ function extract(message: ChatMessage) {
 export async function ScrubOutboundChatMessages(messages: ChatMessage[], interceptor: PIIEgressInterceptor): Promise<PIIOutboundResult> {
     // A bypass must not run the detector, even when called directly through the package export.
     if (interceptor.SkipOutboundScrubbing) return { Messages: messages, Blocked: false, FindingsCount: 0, EntityCounts: {} };
-    const prepared = messages.map(extract);
-    const batch = await interceptor.ScrubStructured(prepared.map(message => message.data));
+    const contexts: TextContexts = new WeakMap();
+    const prepared = messages.map(message => extract(message, contexts));
+    const batch = await interceptor.ScrubStructured(prepared.map(message => message.data), false, contexts);
     const blocked = interceptor.BlockOnDetect && batch.RedactionCount > 0;
     const cleaned = blocked ? [] : prepared.map((message, index) => message.render(batch.ScrubbedData[index]));
     return { Messages: cleaned, Blocked: blocked, FindingsCount: batch.RedactionCount, EntityCounts: batch.EntityCounts };
@@ -259,8 +265,9 @@ export function SerializePIIAuditMessages(messages: ChatMessage[]): string {
 export async function CapturePIIAudit(result: ChatResult, messages: string, interceptor: PIIEgressInterceptor): Promise<void> {
     const text = result.data?.choices?.[0]?.message?.content ?? '';
     // The model may generate fresh identifiers. Scan those too, without adding them to the caller vault.
-    const prepared = prepareText(text);
-    const safe = text ? prepared.render((await interceptor.ScrubStructured(prepared.data, true)).ScrubbedData) : '';
+    const contexts: TextContexts = new WeakMap();
+    const prepared = prepareText(text, contexts);
+    const safe = text ? prepared.render((await interceptor.ScrubStructured(prepared.data, true, contexts)).ScrubbedData) : '';
     audits.set(result, { Messages: messages, Result: safe });
 }
 

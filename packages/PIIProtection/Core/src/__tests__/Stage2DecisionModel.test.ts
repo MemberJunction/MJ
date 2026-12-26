@@ -348,6 +348,18 @@ describe('PIIProtectionEngine Stage-2 Orchestration & Safety Invariants', () => 
         expect(abortedDegraded.Stage2Degraded).toBe(true);
     });
 
+    it('only skips ambiguous verification for a fully covered value in a blocking decision', async () => {
+        const engine = new PIIProtectionEngine();
+        const options = { ContextWords: ['ein'], Stage2FailureMode: 'FailClosed' } as const;
+        const digits = ['123456789'];
+        const [covered] = await engine.DetectBatch(digits, options, true);
+        expect(covered.EntityCounts).toEqual({ US_EIN: 1 });
+        await expect(engine.DetectBatch(digits, options)).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+        await expect(engine.DetectBatch([...digits, '5552345678'], options, true)).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+        await expect(engine.DetectBatch(digits, { ...options, EnableStage2: 'Always' }, true)).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+        await expect(engine.DetectBatch(digits, { ...options, Profile: 'HIPAA_SafeHarbor' }, true)).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+    });
+
     it('enforces FailClosed and FallbackToStage1 when Stage 2 is missing or lacks required capability (F-4)', async () => {
         // 1. Missing Stage2Model altogether
         const noModelEngine = new PIIProtectionEngine();

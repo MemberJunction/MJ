@@ -7,7 +7,7 @@ import { MJGlobal, NormalizeUUID, RequiresSubclass, UserScopedCacheKey, UUIDsEqu
 import {
     type IPIIRedactionOperator, type PIIDetectResult, type PIIOperatorConfig,
     PIIProtectionEngine, PIIStreamingRehydrator, PIIVault, type PIIVendorTrustTier,
-    ApplyPreparedStructuredScrub, PrepareStructuredScrub, type StructuredScrubResult
+    ApplyPreparedStructuredScrub, PrepareStructuredScrub, type StructuredScalarContext, type StructuredScrubResult
 } from '@memberjunction/pii-protection';
 import { CapturePIIAudit, RehydrateCompletion, ScrubOutboundChatMessages, SerializePIIAuditMessages } from './PIIPromptMessages.js';
 
@@ -225,7 +225,8 @@ export class PIIEgressInterceptor {
 
     public get BlockOnDetect(): boolean { return this.policy.Mode === 'BlockOnDetect'; }
 
-    public async ScrubStructured<T>(payload: T, audit = false): Promise<StructuredScrubResult<T>> {
+    public async ScrubStructured<T>(payload: T, audit = false,
+        contexts?: WeakMap<object, readonly StructuredScalarContext[]>): Promise<StructuredScrubResult<T>> {
         try {
             const { Config, Plugin, Mode } = this.policy;
             const engine = this.engine;
@@ -238,9 +239,9 @@ export class PIIEgressInterceptor {
                 Stage2FailureMode: this.BlockOnDetect ? 'FailClosed' : Config.Stage2FailureMode,
                 Mode: Plugin?.OperatorName ?? (Mode === 'Pseudonymize' ? 'pseudonymize' : 'redact'),
                 OperatorConfig: Plugin?.Config, SkipUUIDValues: true
-            });
+            }, '', contexts);
             if (prepared.HasTruncation) throw new PIIEgressError();
-            const detect = () => engine.DetectBatch(prepared.BatchTexts, prepared.BatchOptions);
+            const detect = () => engine.DetectBatch(prepared.BatchTexts, prepared.BatchOptions, this.BlockOnDetect);
             const detections = prepared.BatchTexts.length
                 ? await (this.service?.RunInContext?.(this.context, detect) ?? detect()) : [];
             if (detections.length !== prepared.BatchTexts.length) throw new PIIEgressError();
