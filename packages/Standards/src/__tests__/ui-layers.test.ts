@@ -833,6 +833,57 @@ describe('ui-layers True Lift-and-Shift consumer adoption (requireConsumerIn / r
         expect(result.Violations).toHaveLength(0);
     });
 
+    it('discovers workspace consumers outside narrowed Roots (e.g. Roots: ["packages/UI"] with consumer in packages/Angular)', async () => {
+        writeMultiEntryPackage(
+            'UI/scoped-mounted-core',
+            {
+                name: '@memberjunction/scoped-mounted-core',
+                mjUILayer: 'L0',
+                mjUILayerExports: { '.': 'L0', './dom': 'L1' },
+                exports: {
+                    '.': './dist/index.js',
+                    './dom': './dist/dom/index.js',
+                },
+            },
+            {
+                'src/index.ts': 'export const ok = true;',
+                'src/dom/index.ts': 'export class MJScopedMountedController {}',
+            },
+        );
+        writeMultiEntryPackage(
+            'UI/scoped-orphan-core',
+            {
+                name: '@memberjunction/scoped-orphan-core',
+                mjUILayer: 'L0',
+            },
+            {
+                'src/index.ts': 'export const orphan = true;',
+            },
+        );
+        writeMultiEntryPackage(
+            'Angular/scoped-consumer-ng',
+            {
+                name: '@memberjunction/ng-scoped-consumer',
+                mjUILayer: 'L1A',
+                dependencies: { '@memberjunction/scoped-mounted-core': 'workspace:*' },
+            },
+            {
+                'src/index.ts': `import { MJScopedMountedController } from '@memberjunction/scoped-mounted-core/dom';\nexport function mount() { return new MJScopedMountedController(); }`,
+            },
+        );
+
+        const result = await UILayersCheck.Run({
+            RepoRoot: repo,
+            Roots: ['packages/UI'],
+            Options: {
+                requireConsumerIn: ['packages/UI'],
+                requireControllerConsumerIn: ['packages/Angular'],
+            },
+        });
+        expect(result.Violations).toHaveLength(1);
+        expect(result.Violations[0].Package).toBe('@memberjunction/scoped-orphan-core');
+    });
+
     it('does not flag framework-specific non-L0/L1 packages (e.g. L2S) under requireConsumerIn', async () => {
         writeMultiEntryPackage(
             'UI/forms-svelte',

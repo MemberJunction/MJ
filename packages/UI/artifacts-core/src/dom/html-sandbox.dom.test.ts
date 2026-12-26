@@ -4,7 +4,7 @@ import {
   PrintHtmlInSandboxedIframe,
   SanitizeHtmlForSandboxedFrame,
   SanitizeSvgForSandboxedFrame,
-} from '../html-sandbox.js';
+} from './html-sandbox.js';
 
 describe('html-sandbox.util (DOM)', () => {
   afterEach(() => {
