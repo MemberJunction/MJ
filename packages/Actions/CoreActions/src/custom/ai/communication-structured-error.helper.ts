@@ -1,4 +1,4 @@
-import type { InvokeUICommand } from '@memberjunction/ai-core-plus';
+import type { ActionableCommand, InvokeUICommand, OpenResourceCommand } from '@memberjunction/ai-core-plus';
 import {
     type CommunicationErrorCode,
     type CommunicationStructuredError,
@@ -121,6 +121,132 @@ export function BuildInvokeOAuthConsentCommand(
         command.onSuccessPrompt = onSuccessPrompt.trim();
     }
     return command;
+}
+
+/**
+ * Builds an in-app `open:resource` navigation command pointing the user directly to the
+ * calling agent's Connected Accounts tab (`My Agents → Agents` with `tab: 'connected-accounts'`)
+ * when `AgentId` is known, or to the **My Connected Accounts** app otherwise.
+ */
+export function BuildOpenConnectedAccountsCommand(options?: {
+    AgentId?: string | null;
+    AgentName?: string | null;
+    ProviderDisplayName?: string | null;
+    Purpose?: 'grant_access' | 'update_scopes' | 'manage';
+}): OpenResourceCommand {
+    const cleanAgentId = options?.AgentId?.trim() || null;
+    const cleanAgentName = options?.AgentName?.trim() || null;
+    const cleanProvider = options?.ProviderDisplayName?.trim() || null;
+    const purpose = options?.Purpose ?? 'manage';
+
+    if (cleanAgentId) {
+        let label: string;
+        if (purpose === 'grant_access') {
+            label = cleanAgentName && cleanProvider
+                ? `Grant ${cleanAgentName} Access to ${cleanProvider}`
+                : cleanProvider
+                  ? `Grant Access to ${cleanProvider}`
+                  : 'Grant Connected Account Access';
+        } else if (purpose === 'update_scopes') {
+            label = cleanAgentName && cleanProvider
+                ? `Update ${cleanAgentName} ${cleanProvider} Permissions`
+                : cleanProvider
+                  ? `Update ${cleanProvider} Permissions`
+                  : 'Update Connected Account Permissions';
+        } else {
+            label = cleanAgentName ? `Open ${cleanAgentName} Connected Accounts` : 'Open Connected Accounts';
+        }
+        return {
+            type: 'open:resource',
+            label,
+            icon: 'fa-plug-circle-bolt',
+            resourceType: 'NavItem',
+            entityName: 'My Agents',
+            resourceId: 'Agents',
+            parameters: {
+                agent: cleanAgentId,
+                tab: 'connected-accounts',
+            },
+        };
+    }
+
+    return {
+        type: 'open:resource',
+        label: cleanProvider ? `Open My Connected Accounts (${cleanProvider})` : 'Open My Connected Accounts',
+        icon: 'fa-plug-circle-bolt',
+        resourceType: 'App',
+        resourceId: 'My Connected Accounts',
+    };
+}
+
+/**
+ * Builds an in-app `open:resource` navigation command pointing to the agent's Governance tab
+ * inside **My Agents → Agents** (`tab: 'governance'`).
+ */
+export function BuildOpenAgentGovernanceCommand(options?: {
+    AgentId?: string | null;
+    AgentName?: string | null;
+    Label?: string;
+}): OpenResourceCommand {
+    const cleanAgentId = options?.AgentId?.trim() || null;
+    const cleanAgentName = options?.AgentName?.trim() || null;
+    const parameters: Record<string, string> = { tab: 'governance' };
+    if (cleanAgentId) {
+        parameters['agent'] = cleanAgentId;
+    }
+    return {
+        type: 'open:resource',
+        label:
+            options?.Label?.trim() ||
+            (cleanAgentName ? `Open ${cleanAgentName} Governance` : 'Open My Agents Governance'),
+        icon: 'fa-shield-halved',
+        resourceType: 'NavItem',
+        entityName: 'My Agents',
+        resourceId: 'Agents',
+        parameters,
+    };
+}
+
+const NON_USER_POLICY_FIELDS = new Set<string>(['CommunicationProviderPolicy', 'ConnectedAccountAccess']);
+
+/**
+ * Resolves the best 1-click {@link ActionableCommand} for a structured communication error:
+ * - OAuth consent/reconnect/connect -> `invoke:handler` (`connected-accounts:oauth-consent`)
+ * - Connected account binding denial -> `open:resource` (`My Agents → Agents` `tab: 'connected-accounts'` or `My Connected Accounts`)
+ * - Agent governance policy denial -> `open:resource` (`My Agents → Agents` `tab: 'governance'`)
+ */
+export function BuildActionableCommandForStructuredError(
+    structuredError: CommunicationStructuredError,
+    options?: {
+        OnSuccessPrompt?: string;
+        AgentId?: string | null;
+        AgentName?: string | null;
+    }
+): ActionableCommand | null {
+    const oauthCmd = BuildInvokeOAuthConsentCommand(structuredError, options?.OnSuccessPrompt);
+    if (oauthCmd) {
+        return oauthCmd;
+    }
+    if (structuredError.RemediationKind !== 'update_agent_policy') {
+        return null;
+    }
+    if (structuredError.PolicyField === 'ConnectedAccountBinding') {
+        return BuildOpenConnectedAccountsCommand({
+            AgentId: options?.AgentId,
+            AgentName: options?.AgentName,
+            ProviderDisplayName: structuredError.ProviderSlug
+                ? ResolveProviderDisplayLabel(structuredError.ProviderSlug)
+                : null,
+            Purpose: structuredError.Code === 'INSUFFICIENT_PROVIDER_SCOPES' ? 'update_scopes' : 'grant_access',
+        });
+    }
+    if (structuredError.PolicyField && NON_USER_POLICY_FIELDS.has(structuredError.PolicyField)) {
+        return null;
+    }
+    return BuildOpenAgentGovernanceCommand({
+        AgentId: options?.AgentId,
+        AgentName: options?.AgentName,
+    });
 }
 
 /**
