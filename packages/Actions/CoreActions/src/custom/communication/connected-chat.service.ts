@@ -29,6 +29,9 @@ import {
 } from '../ai/communication-structured-error.helper';
 import {
     DefaultUserDelegatedOAuthTokenResolver,
+    FormatAgentNotBoundMessage,
+    FormatInvalidBindingScopesMessage,
+    FormatScopeDeniedMessage,
     InspectDelegatedAccountScopes,
     RedactOAuthSecrets,
     type DelegatedOAuthResolutionDecision,
@@ -619,7 +622,10 @@ export class ConnectedChatService {
         const connectedProviders: ConnectedChatProvider[] = [];
         const warnings: string[] = [];
         let firstSingleFailure: ListConnectedChatChannelsResult | null = null;
-        let firstFallbackCommand: ActionableCommand | null = null;
+        let firstDeniedFailure: {
+            ResultCode: 'NOT_AUTHORIZED' | 'INSUFFICIENT_SCOPES';
+            ActionableCommand: ActionableCommand | null;
+        } | null = null;
 
         for (const provider of requestedProviders) {
             const spec = PROVIDER_SPECS[provider];
@@ -637,10 +643,13 @@ export class ConnectedChatService {
                     };
                     break;
                 }
-                if (!firstFallbackCommand && tokenCheck.ActionableCommand) {
-                    firstFallbackCommand = tokenCheck.ActionableCommand;
-                }
                 if (tokenCheck.ResultCode !== 'NOT_CONNECTED') {
+                    if (!firstDeniedFailure) {
+                        firstDeniedFailure = {
+                            ResultCode: tokenCheck.ResultCode,
+                            ActionableCommand: tokenCheck.ActionableCommand ?? null,
+                        };
+                    }
                     warnings.push(`${spec.DisplayName}: ${tokenCheck.Message}`);
                 }
                 continue;
@@ -685,7 +694,7 @@ export class ConnectedChatService {
         if (connectedProviders.length === 0) {
             return {
                 Success: false,
-                ResultCode: 'NOT_CONNECTED',
+                ResultCode: firstDeniedFailure?.ResultCode ?? 'NOT_CONNECTED',
                 Message:
                     warnings.length > 0
                         ? warnings.join(' ')
@@ -694,7 +703,7 @@ export class ConnectedChatService {
                 ConnectedProviders: [],
                 Warnings: warnings,
                 ActionableCommand:
-                    firstFallbackCommand ??
+                    firstDeniedFailure?.ActionableCommand ??
                     BuildOpenConnectedAccountsCommand({
                         AgentId: callCtx.AgentId,
                         AgentName: this.resolveAgentName(callCtx),
@@ -885,7 +894,6 @@ export class ConnectedChatService {
         }
 
         const agentName = this.resolveAgentName(callCtx);
-        const agentSubject = agentName ? `Agent '${agentName}'` : 'This agent';
         const decision = await this.tokenResolver.ResolveTokenDecisionForAccountType(
             spec.AccountTypeCode,
             callCtx.ContextUser,
@@ -917,7 +925,7 @@ export class ConnectedChatService {
             };
         }
         if (decision.Status === 'denied') {
-            return this.buildDeniedTokenResult(spec, decision, requiredScopes, agentId, agentName, agentSubject);
+            return this.buildDeniedTokenResult(spec, decision, requiredScopes, agentId, agentName);
         }
 
         const token = decision.Token;
@@ -949,8 +957,7 @@ export class ConnectedChatService {
         decision: Extract<DelegatedOAuthResolutionDecision, { readonly Status: 'denied' }>,
         requiredScopes: readonly string[],
         agentId: string | null,
-        agentName: string | null,
-        agentSubject: string
+        agentName: string | null
     ): {
         Ok: false;
         ResultCode: 'NOT_AUTHORIZED' | 'INSUFFICIENT_SCOPES';
@@ -965,7 +972,7 @@ export class ConnectedChatService {
             return {
                 Ok: false,
                 ResultCode: 'INSUFFICIENT_SCOPES',
-                Message: `${agentSubject} is not permitted to use required ${spec.DisplayName} scope(s) (${missing.join(', ')}) on your connected account. Update the allowed scopes in My Agents → Connected Accounts or My Connected Accounts.`,
+                Message: FormatScopeDeniedMessage(spec.DisplayName, missing, agentName),
                 ActionableCommand: BuildOpenConnectedAccountsCommand({
                     AgentId: agentId,
                     AgentName: agentName,
@@ -978,7 +985,7 @@ export class ConnectedChatService {
             return {
                 Ok: false,
                 ResultCode: 'NOT_AUTHORIZED',
-                Message: `${agentSubject} does not have access to your connected '${spec.DisplayName}' account yet. Grant access in My Agents → Connected Accounts or My Connected Accounts.`,
+                Message: FormatAgentNotBoundMessage(spec.DisplayName, agentName),
                 ActionableCommand: BuildOpenConnectedAccountsCommand({
                     AgentId: agentId,
                     AgentName: agentName,
@@ -991,7 +998,7 @@ export class ConnectedChatService {
             return {
                 Ok: false,
                 ResultCode: 'NOT_AUTHORIZED',
-                Message: `The scope configuration on your '${spec.DisplayName}' connected account binding${agentName ? ` for agent '${agentName}'` : ''} is invalid. Review and re-save its permissions in My Agents → Connected Accounts or My Connected Accounts.`,
+                Message: FormatInvalidBindingScopesMessage(spec.DisplayName, agentName),
                 ActionableCommand: BuildOpenConnectedAccountsCommand({
                     AgentId: agentId,
                     AgentName: agentName,

@@ -88,6 +88,8 @@ export interface InspectBrokenDelegatedConnectionOptions {
     readonly SkipMailboxScopeCheck?: boolean;
     /** Exact denial reason already determined by {@link IUserDelegatedOAuthTokenResolver.ResolveTokenDecisionForCommunicationProvider}. */
     readonly DenialReason?: string | null;
+    /** Specific connected account ID selected by the preceding denial decision (prevents inspecting the wrong row on multi-account types). */
+    readonly ConnectedAccountID?: string | null;
     /** Server-stamped calling agent ID so binding/scope denials can be diagnosed truthfully. */
     readonly AgentId?: string | null;
     /** Display name of the calling agent (e.g. `'Pepper'`) for clear user-facing error messages. */
@@ -98,6 +100,33 @@ export interface InspectBrokenDelegatedConnectionOptions {
     readonly RequiredScopes?: readonly string[];
     /** When `true`, evaluates explicit binding access if `DenialReason` was not precomputed. */
     readonly RequireExplicitBinding?: boolean;
+}
+
+/** Shared truthful error copy when a calling agent lacks an enabled connected-account binding. */
+export function FormatAgentNotBoundMessage(providerDisplayName: string, agentName?: string | null): string {
+    const cleanAgent = agentName?.trim() || null;
+    const subject = cleanAgent ? `Agent '${cleanAgent}'` : 'This agent';
+    return `${subject} does not have access to your connected '${providerDisplayName}' account yet. Grant access in My Agents → Connected Accounts or My Connected Accounts.`;
+}
+
+/** Shared truthful error copy when a connected-account binding denies one or more required OAuth scopes. */
+export function FormatScopeDeniedMessage(
+    providerDisplayName: string,
+    deniedScopes: readonly string[],
+    agentName?: string | null,
+    fallbackContext: string = 'the requested permissions'
+): string {
+    const cleanAgent = agentName?.trim() || null;
+    const subject = cleanAgent ? `Agent '${cleanAgent}'` : 'This agent';
+    const scopeText = deniedScopes.length > 0 ? deniedScopes.join(', ') : fallbackContext;
+    return `${subject} is not permitted to use required '${providerDisplayName}' scope(s) (${scopeText}) on your connected account. Update the allowed scopes in My Agents → Connected Accounts or My Connected Accounts.`;
+}
+
+/** Shared truthful error copy when a connected-account binding has malformed `AllowedScopesJSON`. */
+export function FormatInvalidBindingScopesMessage(providerDisplayName: string, agentName?: string | null): string {
+    const cleanAgent = agentName?.trim() || null;
+    const agentSuffix = cleanAgent ? ` for agent '${cleanAgent}'` : '';
+    return `The scope configuration on your '${providerDisplayName}' connected account binding${agentSuffix} is invalid. Review and re-save its permissions in My Agents → Connected Accounts or My Connected Accounts.`;
 }
 
 /** Stored OAuth JSON envelope inside `MJ: User Connected Account Tokens.EncryptedTokenJSON`. */

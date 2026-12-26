@@ -45,6 +45,9 @@ import {
     DefaultUserDelegatedOAuthTokenResolver,
     type DelegatedCommunicationProviderCredentials,
     type DelegatedOAuthResolutionDecision,
+    FormatAgentNotBoundMessage,
+    FormatInvalidBindingScopesMessage,
+    FormatScopeDeniedMessage,
     type InspectBrokenDelegatedConnectionOptions,
     InspectDelegatedAccountScopes,
     IsDelegatedEmailDomainAllowed,
@@ -761,6 +764,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
 
         const broken = await this.inspectBrokenDelegatedConnection(ProviderName, ContextUser, MetadataProvider, {
             DenialReason: DelegatedDecision.Status === 'denied' ? DelegatedDecision.Reason : null,
+            ConnectedAccountID: DelegatedDecision.Status === 'denied' ? (DelegatedDecision.ConnectedAccountID ?? null) : null,
             AgentId: TrustedCaller?.AgentId ?? TargetAgentId,
             AgentName: agentName,
             ApplicationId: TrustedCaller?.ApplicationId ?? null,
@@ -811,156 +815,139 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
         MissingScopes: readonly string[] | null;
         RequiredScopes: readonly string[];
     }): MailboxGateDecision | null {
-        const {
-            ProviderDisplayName,
-            AccountTypeCode,
-            Channel,
-            UserEmail,
-            ScopeMode,
-            DenialReason,
-            TargetAgentId,
-            AgentName,
-            GrantedScopes,
-            MissingScopes,
-            RequiredScopes,
-        } = params;
-        const agentSubject = AgentName ? `Agent '${AgentName}'` : 'This agent';
         const base = {
             Allowed: false as const,
-            TargetMailbox: UserEmail,
+            TargetMailbox: params.UserEmail,
             UsingUtilityMailbox: false,
             UsingDelegatedOAuth: true,
-            ScopeMode,
+            ScopeMode: params.ScopeMode,
             CanReadMail: false,
             CanReadCalendar: false,
-            AccountTypeCode,
-            GrantedScopes,
+            AccountTypeCode: params.AccountTypeCode,
+            GrantedScopes: params.GrantedScopes,
         };
 
-        switch (DenialReason) {
-            case 'not_bound_or_disabled':
-            case 'binding_required': {
-                const message = `${agentSubject} does not have access to your connected '${ProviderDisplayName}' account yet. Grant access in My Agents → Connected Accounts or My Connected Accounts.`;
-                return {
-                    ...base,
-                    ReasonCode: 'AGENT_NOT_BOUND',
+        if (
+            params.DenialReason === 'not_bound_or_disabled' ||
+            params.DenialReason === 'binding_required' ||
+            params.DenialReason === 'invalid_binding_scopes' ||
+            params.DenialReason === 'scope_denied'
+        ) {
+            return this.buildBindingOrScopeDeniedGate(base, params);
+        }
+        return this.buildOrgOrCallerPolicyDeniedGate(base, params.ProviderDisplayName, params.DenialReason);
+    }
+
+    private buildBindingOrScopeDeniedGate(
+        base: Omit<MailboxGateDecision, 'ReasonCode' | 'Message' | 'StructuredError' | 'ActionableCommand'>,
+        params: {
+            ProviderDisplayName: string;
+            AccountTypeCode: string | null;
+            Channel: 'Mail' | 'Calendar';
+            DenialReason: string;
+            TargetAgentId: string | null;
+            AgentName: string | null;
+            GrantedScopes: readonly string[] | null;
+            MissingScopes: readonly string[] | null;
+            RequiredScopes: readonly string[];
+        }
+    ): MailboxGateDecision {
+        const { ProviderDisplayName, AccountTypeCode, Channel, DenialReason, TargetAgentId, AgentName, GrantedScopes } = params;
+        if (DenialReason === 'scope_denied') {
+            const reportedScopes =
+                params.MissingScopes && params.MissingScopes.length > 0
+                    ? [...params.MissingScopes]
+                    : params.RequiredScopes.length > 0
+                      ? [...params.RequiredScopes]
+                      : [];
+            const message = FormatScopeDeniedMessage(ProviderDisplayName, reportedScopes, AgentName, Channel.toLowerCase());
+            return {
+                ...base,
+                ReasonCode: 'INSUFFICIENT_PROVIDER_SCOPES',
+                Message: message,
+                StructuredError: {
+                    Code: 'INSUFFICIENT_PROVIDER_SCOPES',
                     Message: message,
-                    StructuredError: BuildPolicyBlockedStructuredError({
-                        Message: message,
-                        PolicyField: 'ConnectedAccountBinding',
-                        UserActionMessage: message,
-                    }),
-                    ActionableCommand: BuildOpenConnectedAccountsCommand({
-                        AgentId: TargetAgentId,
-                        AgentName,
-                        ProviderDisplayName,
-                        Purpose: 'grant_access',
-                    }),
-                };
-            }
-            case 'invalid_binding_scopes': {
-                const message = `The scope configuration on your '${ProviderDisplayName}' connected account binding${AgentName ? ` for agent '${AgentName}'` : ''} is invalid. Review and re-save its permissions in My Agents → Connected Accounts or My Connected Accounts.`;
-                return {
-                    ...base,
-                    ReasonCode: 'AGENT_NOT_BOUND',
-                    Message: message,
-                    StructuredError: BuildPolicyBlockedStructuredError({
-                        Message: message,
-                        PolicyField: 'ConnectedAccountBinding',
-                        UserActionMessage: message,
-                    }),
-                    ActionableCommand: BuildOpenConnectedAccountsCommand({
-                        AgentId: TargetAgentId,
-                        AgentName,
-                        ProviderDisplayName,
-                        Purpose: 'update_scopes',
-                    }),
-                };
-            }
-            case 'scope_denied': {
-                const reportedScopes =
-                    MissingScopes && MissingScopes.length > 0
-                        ? [...MissingScopes]
-                        : RequiredScopes.length > 0
-                          ? [...RequiredScopes]
-                          : [];
-                const scopeText = reportedScopes.length > 0 ? reportedScopes.join(', ') : Channel.toLowerCase();
-                const message = `${agentSubject} is not permitted to use required '${ProviderDisplayName}' scope(s) (${scopeText}) on your connected account. Update the allowed scopes in My Agents → Connected Accounts or My Connected Accounts.`;
-                return {
-                    ...base,
-                    ReasonCode: 'INSUFFICIENT_PROVIDER_SCOPES',
-                    Message: message,
-                    StructuredError: {
-                        Code: 'INSUFFICIENT_PROVIDER_SCOPES',
-                        Message: message,
-                        UserActionMessage: message,
-                        ProviderSlug: AccountTypeCode ?? undefined,
-                        AccountTypeCode: AccountTypeCode ?? undefined,
-                        MissingScopes: reportedScopes,
-                        GrantedScopes: GrantedScopes ? [...GrantedScopes] : undefined,
-                        RemediationKind: 'update_agent_policy',
-                        PolicyField: 'ConnectedAccountBinding',
-                    },
-                    ActionableCommand: BuildOpenConnectedAccountsCommand({
-                        AgentId: TargetAgentId,
-                        AgentName,
-                        ProviderDisplayName,
-                        Purpose: 'update_scopes',
-                    }),
-                };
-            }
-            case 'type_disabled': {
-                const message = `Use of personal '${ProviderDisplayName}' OAuth connections is disabled for this organization.`;
-                return {
-                    ...base,
-                    ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
-                    Message: message,
-                    StructuredError: BuildPolicyBlockedStructuredError({
-                        Message: message,
-                        PolicyField: 'CommunicationProviderPolicy',
-                    }),
-                };
-            }
-            case 'communication_provider_policy_denied': {
-                const message = `Your connected '${ProviderDisplayName}' account is blocked by organization communication policy (domain, tenant, or delegated OAuth restriction).`;
-                return {
-                    ...base,
-                    ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
-                    Message: message,
-                    StructuredError: BuildPolicyBlockedStructuredError({
-                        Message: message,
-                        PolicyField: 'CommunicationProviderPolicy',
-                    }),
-                };
-            }
+                    UserActionMessage: message,
+                    ProviderSlug: AccountTypeCode ?? undefined,
+                    AccountTypeCode: AccountTypeCode ?? undefined,
+                    MissingScopes: reportedScopes,
+                    GrantedScopes: GrantedScopes ? [...GrantedScopes] : undefined,
+                    RemediationKind: 'update_agent_policy',
+                    PolicyField: 'ConnectedAccountBinding',
+                },
+                ActionableCommand: BuildOpenConnectedAccountsCommand({
+                    AgentId: TargetAgentId,
+                    AgentName,
+                    ProviderDisplayName,
+                    Purpose: 'update_scopes',
+                }),
+            };
+        }
+
+        const isInvalidScopes = DenialReason === 'invalid_binding_scopes';
+        const message = isInvalidScopes
+            ? FormatInvalidBindingScopesMessage(ProviderDisplayName, AgentName)
+            : FormatAgentNotBoundMessage(ProviderDisplayName, AgentName);
+        return {
+            ...base,
+            ReasonCode: 'AGENT_NOT_BOUND',
+            Message: message,
+            StructuredError: BuildPolicyBlockedStructuredError({
+                Message: message,
+                PolicyField: 'ConnectedAccountBinding',
+                UserActionMessage: message,
+            }),
+            ActionableCommand: BuildOpenConnectedAccountsCommand({
+                AgentId: TargetAgentId,
+                AgentName,
+                ProviderDisplayName,
+                Purpose: isInvalidScopes ? 'update_scopes' : 'grant_access',
+            }),
+        };
+    }
+
+    private buildOrgOrCallerPolicyDeniedGate(
+        base: Omit<MailboxGateDecision, 'ReasonCode' | 'Message' | 'StructuredError' | 'ActionableCommand'>,
+        providerDisplayName: string,
+        denialReason: string
+    ): MailboxGateDecision | null {
+        const orgPolicyGate = (message: string, policyField: string): MailboxGateDecision => ({
+            ...base,
+            ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
+            Message: message,
+            StructuredError: BuildPolicyBlockedStructuredError({
+                Message: message,
+                PolicyField: policyField,
+                UserActionMessage: message,
+            }),
+        });
+
+        switch (denialReason) {
+            case 'type_disabled':
+                return orgPolicyGate(
+                    `Use of personal '${providerDisplayName}' OAuth connections is disabled for this organization.`,
+                    'CommunicationProviderPolicy'
+                );
+            case 'communication_provider_policy_denied':
+                return orgPolicyGate(
+                    `Your connected '${providerDisplayName}' account is blocked by organization communication policy (domain, tenant, or delegated OAuth restriction).`,
+                    'CommunicationProviderPolicy'
+                );
             case 'missing_caller_identity':
-            case 'owner_mismatch': {
-                const message = `Access to your connected '${ProviderDisplayName}' account was denied (${DenialReason}); enterprise credential fallback is blocked.`;
-                return {
-                    ...base,
-                    ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
-                    Message: message,
-                    StructuredError: BuildPolicyBlockedStructuredError({
-                        Message: message,
-                        PolicyField: 'ConnectedAccountAccess',
-                    }),
-                };
-            }
+            case 'owner_mismatch':
+                return orgPolicyGate(
+                    `Access to your connected '${providerDisplayName}' account was denied (${denialReason}); enterprise credential fallback is blocked.`,
+                    'ConnectedAccountAccess'
+                );
             case 'binding_lookup_failed':
             case 'account_lookup_failed':
             case 'system_user_unavailable':
-            case 'type_not_found': {
-                const message = `Unable to verify personal '${ProviderDisplayName}' OAuth access (${DenialReason}); refusing silent organization fallback.`;
-                return {
-                    ...base,
-                    ReasonCode: 'MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY',
-                    Message: message,
-                    StructuredError: BuildPolicyBlockedStructuredError({
-                        Message: message,
-                        PolicyField: 'CommunicationProviderPolicy',
-                    }),
-                };
-            }
+            case 'type_not_found':
+                return orgPolicyGate(
+                    `Unable to verify personal '${providerDisplayName}' OAuth access (${denialReason}); refusing silent organization fallback.`,
+                    'CommunicationProviderPolicy'
+                );
             default:
                 return null;
         }
@@ -1029,6 +1016,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                 ? BuildPolicyBlockedStructuredError({
                       Message: brokenMessage,
                       PolicyField: 'CommunicationProviderPolicy',
+                      UserActionMessage: brokenMessage,
                   })
                 : {
                       Code: 'TOKEN_EXPIRED_REAUTH_REQUIRED',
@@ -1092,6 +1080,7 @@ export abstract class BaseUserScopedCommunicationAction extends BaseAction {
                 : BuildPolicyBlockedStructuredError({
                       Message: deniedMessage,
                       PolicyField: 'ConnectedAccountAccess',
+                      UserActionMessage: deniedMessage,
                   }),
         };
     }

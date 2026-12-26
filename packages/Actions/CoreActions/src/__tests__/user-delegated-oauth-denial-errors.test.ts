@@ -131,7 +131,10 @@ import {
     ManageMyEmailInboxAction,
     VerifyMyCommunicationCapabilitiesAction,
 } from '../custom/ai/user-scoped-communication.action';
-import { DefaultUserDelegatedOAuthTokenResolver } from '../custom/ai/user-delegated-oauth-resolver';
+import {
+    DefaultUserDelegatedOAuthTokenResolver,
+    SetDelegatedOAuthRefreshLeaseProvider,
+} from '../custom/ai/user-delegated-oauth-resolver';
 import {
     BuildActionableCommandForStructuredError,
     BuildOpenAgentGovernanceCommand,
@@ -287,26 +290,54 @@ describe('Truthful OAuth binding, scope, and policy denial diagnostics + 1-click
     function setupLivePepperUnboundScenario(bindings: unknown[], overrides?: {
         accountType?: ReturnType<typeof buildM365AccountType>;
         commProvider?: MJCommunicationProviderEntity;
+        accounts?: Array<ReturnType<typeof buildConnectedM365Account>>;
+        tokens?: Array<ReturnType<typeof buildValidTokenRow>>;
     }): void {
         const accountType = overrides?.accountType ?? buildM365AccountType();
         const commProvider = overrides?.commProvider ?? buildCommProvider();
+        const accounts = overrides?.accounts ?? [buildConnectedM365Account()];
+        const tokens = overrides?.tokens ?? [buildValidTokenRow()];
         mockProvidersList.length = 0;
         mockProvidersList.push(commProvider);
 
-        mockRunViewFn.mockImplementation(async (params: { EntityName: string }) => {
+        const extractSqlEq = (filter: string | undefined, col: string): string | null => {
+            if (!filter) return null;
+            const m = new RegExp(`\\b${col}\\s*=\\s*'([^']*)'`, 'i').exec(filter);
+            return m ? m[1] : null;
+        };
+
+        mockRunViewFn.mockImplementation(async (params: { EntityName: string; ExtraFilter?: string }) => {
             switch (params.EntityName) {
                 case 'MJ: AI Agent User Policies':
                     return { Success: true, Results: [buildPolicy(COS_AGENT_ID)] };
                 case 'MJ: User Connected Account Types':
                     return { Success: true, Results: [accountType] };
-                case 'MJ: User Connected Accounts':
-                    return { Success: true, Results: [buildConnectedM365Account()] };
-                case 'MJ: User Connected Account Bindings':
-                    return { Success: true, Results: bindings };
+                case 'MJ: User Connected Accounts': {
+                    const userFilter = extractSqlEq(params.ExtraFilter, 'UserID');
+                    const filtered = userFilter
+                        ? accounts.filter((a) => a.UserID.toLowerCase() === userFilter.toLowerCase())
+                        : accounts;
+                    return { Success: true, Results: filtered };
+                }
+                case 'MJ: User Connected Account Bindings': {
+                    const acctFilter = extractSqlEq(params.ExtraFilter, 'UserConnectedAccountID');
+                    const typedBindings = bindings as Array<{ UserConnectedAccountID?: string }>;
+                    const filtered = acctFilter
+                        ? typedBindings.filter(
+                              (b) => (b.UserConnectedAccountID ?? '').toLowerCase() === acctFilter.toLowerCase()
+                          )
+                        : typedBindings;
+                    return { Success: true, Results: filtered };
+                }
                 case 'MJ: Communication Providers':
                     return { Success: true, Results: [commProvider] };
-                case 'MJ: User Connected Account Tokens':
-                    return { Success: true, Results: [buildValidTokenRow()] };
+                case 'MJ: User Connected Account Tokens': {
+                    const acctFilter = extractSqlEq(params.ExtraFilter, 'UserConnectedAccountID');
+                    const filtered = acctFilter
+                        ? tokens.filter((t) => t.UserConnectedAccountID.toLowerCase() === acctFilter.toLowerCase())
+                        : tokens;
+                    return { Success: true, Results: filtered };
+                }
                 default:
                     return { Success: true, Results: [] };
             }
@@ -482,6 +513,11 @@ describe('Truthful OAuth binding, scope, and policy denial diagnostics + 1-click
         expect(policyRes.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
         expect(policyRes.Message).toMatch(/organization communication policy/i);
         expect(policyRes.Message).not.toMatch(/refreshing/i);
+        const policyStructured = JSON.parse(
+            String(getOutput(policyParams, 'StructuredErrorJSON'))
+        ) as CommunicationStructuredError;
+        expect(policyStructured.UserActionMessage).not.toMatch(/My Agents -> Governance/i);
+        expect(getOutput(policyParams, 'ActionableCommandJSON')).toBeUndefined();
 
         // type_disabled
         setupLivePepperUnboundScenario([buildAgentBinding(PEPPER_AGENT_ID, { IsEnabled: true })], {
@@ -494,6 +530,106 @@ describe('Truthful OAuth binding, scope, and policy denial diagnostics + 1-click
         expect(disabledRes.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
         expect(disabledRes.Message).toMatch(/disabled for this organization/i);
         expect(disabledRes.Message).not.toMatch(/refreshing/i);
+        const disabledStructured = JSON.parse(
+            String(getOutput(disabledParams, 'StructuredErrorJSON'))
+        ) as CommunicationStructuredError;
+        expect(disabledStructured.UserActionMessage).not.toMatch(/My Agents -> Governance/i);
+        expect(getOutput(disabledParams, 'ActionableCommandJSON')).toBeUndefined();
+    });
+
+    it('ranks multi-account denials deterministically regardless of row order and inspects the winning account ID (M1)', async () => {
+        const ACCT_A = '55555555-5555-4555-8555-555555555551'; // Unbound, valid token
+        const ACCT_B = '55555555-5555-4555-8555-555555555552'; // Bound to Pepper, missing vault token
+
+        const acctA = { ...buildConnectedM365Account(), ID: ACCT_A };
+        const acctB = { ...buildConnectedM365Account(), ID: ACCT_B };
+        const tokA = { ...buildValidTokenRow(), ID: 'tok-a', UserConnectedAccountID: ACCT_A };
+        const bindingB = { ...buildAgentBinding(PEPPER_AGENT_ID, { IsEnabled: true }), UserConnectedAccountID: ACCT_B };
+
+        // Order 1: [acctA (unbound, valid token), acctB (bound, missing token)]
+        // MUST diagnose acctB's missing token (TOKEN_EXPIRED_REAUTH_REQUIRED), NEVER blame acctA as "refreshing"
+        setupLivePepperUnboundScenario([bindingB], {
+            accounts: [acctA, acctB],
+            tokens: [tokA], // No token row for acctB
+        });
+        const emailAction = new ManageMyEmailInboxAction();
+        const paramsOrder1 = makeActionParams({ Operation: 'ListMessages' }, PEPPER_AGENT_ID);
+        const resOrder1 = await emailAction.Run(paramsOrder1);
+
+        expect(resOrder1.Success).toBe(false);
+        expect(resOrder1.ResultCode).toBe('TOKEN_EXPIRED_REAUTH_REQUIRED');
+        expect(resOrder1.Message).toMatch(/token is missing/i);
+        expect(resOrder1.Message).not.toMatch(/refreshing/i);
+
+        // Order 2: [acctB (bound, missing token), acctA (unbound, valid token)]
+        // MUST produce the exact same diagnosis (never downgraded to AGENT_NOT_BOUND by trailing unbound acctA)
+        setupLivePepperUnboundScenario([bindingB], {
+            accounts: [acctB, acctA],
+            tokens: [tokA],
+        });
+        const paramsOrder2 = makeActionParams({ Operation: 'ListMessages' }, PEPPER_AGENT_ID);
+        const resOrder2 = await emailAction.Run(paramsOrder2);
+
+        expect(resOrder2.Success).toBe(false);
+        expect(resOrder2.ResultCode).toBe('TOKEN_EXPIRED_REAUTH_REQUIRED');
+        expect(resOrder2.Message).toMatch(/token is missing/i);
+        expect(resOrder2.Message).not.toMatch(/refreshing/i);
+
+        // Genuine refresh lease contention on bound account STILL reports refreshing/unavailable truthfully
+        SetDelegatedOAuthRefreshLeaseProvider({
+            TryAcquireLease: async () => false,
+            ReleaseLease: async () => undefined,
+        });
+        try {
+            const expiredTokB = {
+                ID: 'tok-b-expiring',
+                UserConnectedAccountID: ACCT_B,
+                RefreshCount: 1,
+                EncryptedTokenJSON: JSON.stringify({
+                    access_token: 'expired-tok',
+                    refresh_token: 'valid-refresh',
+                    expires_at: new Date(Date.now() - 60_000).toISOString(),
+                }),
+            };
+            const expiredAcctB = { ...acctB, ExpiresAt: new Date(Date.now() - 60_000) };
+            setupLivePepperUnboundScenario([bindingB], {
+                accounts: [expiredAcctB],
+                tokens: [expiredTokB],
+            });
+            const leaseParams = makeActionParams({ Operation: 'ListMessages' }, PEPPER_AGENT_ID);
+            const leaseRes = await emailAction.Run(leaseParams);
+            expect(leaseRes.Success).toBe(false);
+            expect(leaseRes.ResultCode).toBe('MAILBOX_ACCESS_DENIED_BY_TENANT_POLICY');
+            expect(leaseRes.Message).toMatch(/currently refreshing or unavailable/i);
+        } finally {
+            SetDelegatedOAuthRefreshLeaseProvider(null);
+        }
+    });
+
+    it('when listing chat channels without a Provider filter, pairs the denied connected provider ResultCode and CTA rather than NOT_CONNECTED Microsoft 365 (M2)', async () => {
+        // Teams = no_account, Slack = connected but Pepper not bound, Google Chat = no_account
+        const multiChatAction = new ListConnectedChatChannelsAction({
+            TokenResolver: {
+                ResolveTokenDecisionForAccountType: vi.fn(async (typeIdentifier: string) => {
+                    if (typeIdentifier === 'slack') {
+                        return { Status: 'denied', Reason: 'not_bound_or_disabled', Provider: 'Slack', AccountTypeCode: 'slack' };
+                    }
+                    return { Status: 'no_account' };
+                }),
+            },
+        });
+        const params = makeActionParams({}, PEPPER_AGENT_ID); // No Provider filter
+        const res = await multiChatAction.Run(params);
+
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('NOT_AUTHORIZED');
+        expect(res.Message).toContain('Slack');
+        expect(res.Message).toContain("Agent 'Pepper'");
+        const cmd = JSON.parse(String(getOutput(res, 'ActionableCommandJSON'))) as OpenResourceCommand;
+        expect(cmd.type).toBe('open:resource');
+        expect(cmd.label).toContain('Slack');
+        expect(cmd.label).not.toContain('Microsoft');
+        expect(cmd.parameters).toEqual({ agent: PEPPER_AGENT_ID, tab: 'connected-accounts' });
     });
 
     it('returns truthful binding/scope errors + ActionableCommandJSON from connected chat actions (Teams)', async () => {

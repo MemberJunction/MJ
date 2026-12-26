@@ -893,7 +893,7 @@ Whenever you tell or suggest that the user go to a MemberJunction Explorer app, 
   "resourceId": "My Connected Accounts"
 }
 ```
-- **Open a Page / NavItem inside an Explorer App** (`resourceType: "NavItem"`, `entityName`: exact app name, `resourceId`: exact nav item label, optional `parameters` query params):
+- **Open a Page / NavItem inside an Explorer App** (`resourceType: "NavItem"`, `entityName`: exact app name, `resourceId`: exact nav item label, optional `parameters` query params — include `"agent": "{{ agentName }}"` when targeting a specific agent tab in My Agents):
 ```json
 {
   "type": "open:resource",
@@ -902,7 +902,7 @@ Whenever you tell or suggest that the user go to a MemberJunction Explorer app, 
   "resourceType": "NavItem",
   "entityName": "My Agents",
   "resourceId": "Agents",
-  "parameters": { "tab": "governance" }
+  "parameters": { "agent": "{{ agentName }}", "tab": "governance" }
 }
 ```
 - **Action-supplied `ActionableCommandJSON`**: Whenever an Action returns an `ActionableCommandJSON` output (for example an `invoke:handler` OAuth consent popup or an `open:resource` navigation button), parse that JSON object and include it directly in `actionableCommands` so the user gets a 1-click inline button right in chat.
@@ -985,7 +985,7 @@ Whenever you tell or suggest that the user go to a MemberJunction Explorer app, 
   "resourceId": "My Connected Accounts"
 }
 ```
-- **Open a Page / NavItem inside an Explorer App** (`resourceType: "NavItem"`, `entityName`: exact app name, `resourceId`: exact nav item label, optional `parameters` query params):
+- **Open a Page / NavItem inside an Explorer App** (`resourceType: "NavItem"`, `entityName`: exact app name, `resourceId`: exact nav item label, optional `parameters` query params — include `"agent": "{{ agentName }}"` when targeting a specific agent tab in My Agents):
 ```json
 {
   "type": "open:resource",
@@ -994,7 +994,7 @@ Whenever you tell or suggest that the user go to a MemberJunction Explorer app, 
   "resourceType": "NavItem",
   "entityName": "My Agents",
   "resourceId": "Agents",
-  "parameters": { "tab": "governance" }
+  "parameters": { "agent": "{{ agentName }}", "tab": "governance" }
 }
 ```
 - **Action-supplied `ActionableCommandJSON`**: Whenever an Action returns an `ActionableCommandJSON` output (for example an `invoke:handler` OAuth consent popup or an `open:resource` navigation button), parse that JSON object and include it directly in `actionableCommands` so the user gets a 1-click inline button right in chat.

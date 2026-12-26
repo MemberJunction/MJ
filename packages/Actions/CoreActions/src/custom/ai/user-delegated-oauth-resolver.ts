@@ -25,6 +25,9 @@ import {
     type DelegatedOAuthResolutionDecision,
     type DelegatedOAuthResolveOptions,
     DISTRIBUTED_REFRESH_LEASE_STORE_KEY,
+    FormatAgentNotBoundMessage,
+    FormatInvalidBindingScopesMessage,
+    FormatScopeDeniedMessage,
     HasDelegatedAllowlistEntries,
     type InspectBrokenDelegatedConnectionOptions,
     InspectDelegatedAccountScopes,
@@ -109,6 +112,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 {
                     EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
                     ExtraFilter: accountFilter,
+                    OrderBy: '__mj_CreatedAt ASC, ID ASC',
                     MaxRows: MAX_CANDIDATE_ACCOUNTS_PER_TYPE,
                     ResultType: 'entity_object',
                 },
@@ -130,7 +134,10 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             if (candidates.length === 0) {
                 return null;
             }
-            const acct = candidates[0];
+            const requestedAccountId = options?.ConnectedAccountID?.trim() || null;
+            const acct =
+                (requestedAccountId ? candidates.find((c) => UUIDsEqual(c.ID, requestedAccountId)) : undefined) ??
+                candidates[0];
             const providerLabel = accountType?.Name ?? connectedProvider;
             const accountTypeCode = accountType?.Code?.trim() || MapCommunicationProviderToAccountTypeCode(providerLabel);
             const parsedGrantedScopes = ParseScopeList(acct.GrantedScopes);
@@ -340,8 +347,6 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         if (!reason) {
             return null;
         }
-        const cleanAgent = params.AgentName?.trim() || null;
-        const agentSubject = cleanAgent ? `Agent '${cleanAgent}'` : 'This agent';
         const baseInfo = {
             ConnectedAccountID: params.Account.ID,
             Provider: params.ProviderLabel,
@@ -358,21 +363,20 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             case 'binding_required':
                 return {
                     ...baseInfo,
-                    FailureDetail: `${agentSubject} does not have access to your connected '${params.ProviderLabel}' account yet. Grant access in My Agents → Connected Accounts or My Connected Accounts.`,
+                    FailureDetail: FormatAgentNotBoundMessage(params.ProviderLabel, params.AgentName),
                 };
             case 'scope_denied': {
                 const deniedScopes = this.computeDeniedScopesList(params.GrantedScopes, params.RequiredScopes);
-                const scopeText = deniedScopes.length > 0 ? deniedScopes.join(', ') : 'the requested permissions';
                 return {
                     ...baseInfo,
                     MissingScopes: deniedScopes.length > 0 ? deniedScopes : null,
-                    FailureDetail: `${agentSubject} is not permitted to use required '${params.ProviderLabel}' scope(s) (${scopeText}) on your connected account. Update the allowed scopes in My Agents → Connected Accounts or My Connected Accounts.`,
+                    FailureDetail: FormatScopeDeniedMessage(params.ProviderLabel, deniedScopes, params.AgentName),
                 };
             }
             case 'invalid_binding_scopes':
                 return {
                     ...baseInfo,
-                    FailureDetail: `The scope configuration on your '${params.ProviderLabel}' connected account binding${cleanAgent ? ` for agent '${cleanAgent}'` : ''} is invalid. Review and re-save its permissions in My Agents → Connected Accounts or My Connected Accounts.`,
+                    FailureDetail: FormatInvalidBindingScopesMessage(params.ProviderLabel, params.AgentName),
                 };
             case 'binding_lookup_failed':
                 return {
@@ -387,6 +391,32 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 };
             default:
                 return null;
+        }
+    }
+
+    /**
+     * Ranks denial reasons when a user holds multiple connected accounts of the same type so
+     * the most specific, actionable failure (e.g. a bound account with an expired/unavailable token
+     * over a separate unbound account) always wins regardless of row order.
+     */
+    private rankDenialReasonPriority(reason: string): number {
+        switch (reason) {
+            case 'token_unavailable_or_expired':
+            case 'expired':
+            case 'revoked':
+            case 'error':
+                return 50;
+            case 'scope_denied':
+            case 'invalid_binding_scopes':
+                return 40;
+            case 'communication_provider_policy_denied':
+            case 'type_disabled':
+                return 30;
+            case 'not_bound_or_disabled':
+            case 'binding_required':
+                return 20;
+            default:
+                return 10;
         }
     }
 
@@ -481,6 +511,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             {
                 EntityName: USER_CONNECTED_ACCOUNT_ENTITY_NAME,
                 ExtraFilter: `UserID='${EscapeSQLString(contextUser.ID)}' AND TypeID='${EscapeSQLString(accountType.ID)}' AND Status<>'Disconnected'`,
+                OrderBy: '__mj_CreatedAt ASC, ID ASC',
                 MaxRows: MAX_CANDIDATE_ACCOUNTS_PER_TYPE,
                 ResultType: 'entity_object',
             },
@@ -495,14 +526,22 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
         }
 
         let anyDenied = false;
-        let lastDenialReason = 'denied';
-        let lastDeniedAccount: MJUserConnectedAccountEntity | null = null;
+        let bestDenialReason = 'denied';
+        let bestDenialPriority = -1;
+        let bestDeniedAccount: MJUserConnectedAccountEntity | null = null;
+        const recordDenial = (reason: string, account: MJUserConnectedAccountEntity): void => {
+            anyDenied = true;
+            const priority = this.rankDenialReasonPriority(reason);
+            if (priority > bestDenialPriority) {
+                bestDenialPriority = priority;
+                bestDenialReason = reason;
+                bestDeniedAccount = account;
+            }
+        };
 
         for (const account of candidates) {
             if (account.Status !== 'Connected') {
-                anyDenied = true;
-                lastDenialReason = account.Status.toLowerCase();
-                lastDeniedAccount = account;
+                recordDenial(account.Status.toLowerCase(), account);
                 continue;
             }
             const access = await EvaluateConnectedAccountAccess({
@@ -517,9 +556,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 MetadataProvider: metadataProvider,
             });
             if (access.Allowed === false) {
-                anyDenied = true;
-                lastDenialReason = 'Reason' in access ? access.Reason : 'denied';
-                lastDeniedAccount = account;
+                recordDenial('Reason' in access ? access.Reason : 'denied', account);
                 continue;
             }
 
@@ -535,9 +572,7 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
                 options?.SkipMailboxScopeCheck === true
             );
             if (!policyAllowed) {
-                anyDenied = true;
-                lastDenialReason = 'communication_provider_policy_denied';
-                lastDeniedAccount = account;
+                recordDenial('communication_provider_policy_denied', account);
                 continue;
             }
 
@@ -553,27 +588,26 @@ export class DefaultUserDelegatedOAuthTokenResolver implements IUserDelegatedOAu
             if (token) {
                 return { Status: 'resolved', Token: token };
             }
-            anyDenied = true;
-            lastDenialReason = 'token_unavailable_or_expired';
-            lastDeniedAccount = account;
+            recordDenial('token_unavailable_or_expired', account);
         }
 
         if (!anyDenied) {
             return { Status: 'no_account' };
         }
+        const winningAccount: MJUserConnectedAccountEntity | null = bestDeniedAccount;
         const providerName = accountType.Name ?? cleanType;
         const accountTypeCode = accountType.Code?.trim() || MapCommunicationProviderToAccountTypeCode(providerName);
-        const parsedGranted = lastDeniedAccount ? ParseScopeList(lastDeniedAccount.GrantedScopes) : [];
+        const parsedGranted = winningAccount ? ParseScopeList(winningAccount.GrantedScopes) : [];
         const grantedScopes = parsedGranted.length > 0 ? parsedGranted : null;
         const requiredScopes = options?.RequiredScopes ? [...options.RequiredScopes] : undefined;
         const missingScopes =
-            lastDenialReason === 'scope_denied'
+            bestDenialReason === 'scope_denied'
                 ? this.computeDeniedScopesList(grantedScopes, requiredScopes)
                 : undefined;
         return {
             Status: 'denied',
-            Reason: lastDenialReason,
-            ConnectedAccountID: lastDeniedAccount?.ID,
+            Reason: bestDenialReason,
+            ConnectedAccountID: winningAccount?.ID,
             Provider: providerName,
             AccountTypeCode: accountTypeCode,
             GrantedScopes: grantedScopes,
