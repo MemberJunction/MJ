@@ -587,11 +587,13 @@ describe('L0 3-Tier Monotonic Governance Engine', () => {
     const sanitizedInvalid = ClampUserGovernancePatch(initialResolved, {
       UndoWindowSeconds: -5,
       MaxAutoSendsPerHour: 12.9,
+      ReadDwellMs: 2500.7,
       BusyChatCollapseThreshold: Number.NaN,
     });
     expect(sanitizedInvalid).toEqual({
       UndoWindowSeconds: 0,
       MaxAutoSendsPerHour: 12,
+      ReadDwellMs: 2500,
     });
   });
 });

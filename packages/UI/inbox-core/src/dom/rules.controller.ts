@@ -814,6 +814,11 @@ export class MJInboxRulesController {
   private async saveGovernance(): Promise<void> {
     const proposed = this.buildChangedGovernancePatch();
     const clamped = ClampUserGovernancePatch(this.options.Governance, proposed);
+    if (Object.keys(clamped).length === 0) {
+      this.govError = null;
+      this.Close();
+      return;
+    }
     const before = new BeforeGovernanceSaveEventArgs(clamped);
     this.options.OnBeforeGovernanceSave?.(before);
     if (before.Cancel) return;

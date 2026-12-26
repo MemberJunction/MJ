@@ -11465,4 +11465,187 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(bobAfterOrgIncrease.EffectivePolicy.MaxAutoSendsPerHour).toBe(120);
     expect(bobAfterOrgIncrease.EffectivePolicy.UndoWindowSeconds).toBe(15);
   });
+
+  it('Slice I3 Cycle 8 F-1: untouched ReadDwellMs and BusyChatCollapseThreshold on a User row inherit upper-tier updates, explicit user values win, and empty User saves do not create a row', async () => {
+    const alice = makeUser(USER_ALICE_ID);
+    const bob = makeUser(USER_BOB_ID);
+    const orgPolicyRow: FakeRecord = {
+      ...makePolicy({
+        ID: ORG_POLICY_ID,
+        ScopeLevel: 'Organization',
+        MaxAutoSendsPerHour: 50,
+        UndoWindowSeconds: 10,
+        ReadDwellMs: 1500,
+        BusyChatCollapseThreshold: 5,
+      }),
+      Save: async () => true,
+    };
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Governance Policies': [orgPolicyRow],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+
+    // 0. Empty User governance save (no PolicyID, no policy fields) MUST NOT create a User row
+    const emptySave = await new InboxSaveGovernancePolicyServerOperation().ExecuteServer(
+      {
+        Name: 'User Inbox Governance Settings',
+        ScopeLevel: 'User',
+      },
+      { provider, user: alice },
+    );
+    expect(emptySave.Success).toBe(true);
+    expect(emptySave.Output?.Success).toBe(true);
+    expect(emptySave.Output?.PolicyID).toBeUndefined();
+    expect(tables['MJ: Inbox Governance Policies']).toHaveLength(1);
+
+    // 1. Alice saves ONLY UndoWindowSeconds: 15 -> creates her User row WITHOUT freezing ReadDwellMs / BusyChatCollapseThreshold
+    const undoOnlySave = await new InboxSaveGovernancePolicyServerOperation().ExecuteServer(
+      {
+        Name: 'User Inbox Governance Settings',
+        ScopeLevel: 'User',
+        UndoWindowSeconds: 15,
+      },
+      { provider, user: alice },
+    );
+    expect(undoOnlySave.Success).toBe(true);
+    expect(undoOnlySave.Output?.Success).toBe(true);
+    const alicePolicyId = undoOnlySave.Output!.PolicyID!;
+    expect(tables['MJ: Inbox Governance Policies']).toHaveLength(2);
+
+    // Org updates BusyChatCollapseThreshold 5 -> 20, ReadDwellMs 1500 -> 4000, MaxAutoSendsPerHour 50 -> 120
+    orgPolicyRow['BusyChatCollapseThreshold'] = 20;
+    orgPolicyRow['ReadDwellMs'] = 4000;
+    orgPolicyRow['MaxAutoSendsPerHour'] = 120;
+
+    const afterOrgUpdate = await LoadAndResolveEffectiveInboxPolicy(provider, alice);
+    expect(afterOrgUpdate.EffectivePolicy.BusyChatCollapseThreshold).toBe(20);
+    expect(afterOrgUpdate.EffectivePolicy.ReadDwellMs).toBe(4000);
+    expect(afterOrgUpdate.EffectivePolicy.MaxAutoSendsPerHour).toBe(120);
+    expect(afterOrgUpdate.EffectivePolicy.UndoWindowSeconds).toBe(15);
+
+    // Even when Org already had non-default 20 / 4000 before a user's first partial save,
+    // the new User row does not snapshot or regress them and continues following Org changes.
+    const bobFirstSave = await new InboxSaveGovernancePolicyServerOperation().ExecuteServer(
+      {
+        Name: 'User Inbox Governance Settings',
+        ScopeLevel: 'User',
+        UndoWindowSeconds: 20,
+      },
+      { provider, user: bob },
+    );
+    expect(bobFirstSave.Success).toBe(true);
+    const bobInitialEffective = JSON.parse(bobFirstSave.Output!.EffectivePolicyJSON!) as {
+      BusyChatCollapseThreshold: number;
+      ReadDwellMs: number;
+    };
+    expect(bobInitialEffective.BusyChatCollapseThreshold).toBe(20);
+    expect(bobInitialEffective.ReadDwellMs).toBe(4000);
+
+    orgPolicyRow['BusyChatCollapseThreshold'] = 25;
+    orgPolicyRow['ReadDwellMs'] = 4500;
+    const bobAfterSecondOrgUpdate = await LoadAndResolveEffectiveInboxPolicy(provider, bob);
+    expect(bobAfterSecondOrgUpdate.EffectivePolicy.BusyChatCollapseThreshold).toBe(25);
+    expect(bobAfterSecondOrgUpdate.EffectivePolicy.ReadDwellMs).toBe(4500);
+
+    // 2. Explicitly submitting BusyChatCollapseThreshold on Alice's User row wins while untouched ReadDwellMs still inherits Org
+    const explicitBusySave = await new InboxSaveGovernancePolicyServerOperation().ExecuteServer(
+      {
+        PolicyID: alicePolicyId,
+        Name: 'User Inbox Governance Settings',
+        ScopeLevel: 'User',
+        BusyChatCollapseThreshold: 9,
+      },
+      { provider, user: alice },
+    );
+    expect(explicitBusySave.Success).toBe(true);
+    const aliceAfterBusy = JSON.parse(explicitBusySave.Output!.EffectivePolicyJSON!) as {
+      BusyChatCollapseThreshold: number;
+      ReadDwellMs: number;
+    };
+    expect(aliceAfterBusy.BusyChatCollapseThreshold).toBe(9);
+    expect(aliceAfterBusy.ReadDwellMs).toBe(4500);
+
+    // Subsequent Org update changes ReadDwellMs (4500 -> 5000) and BusyChatCollapseThreshold (25 -> 30):
+    // Alice keeps explicit BusyChatCollapseThreshold (9) and inherits ReadDwellMs (5000)
+    orgPolicyRow['BusyChatCollapseThreshold'] = 30;
+    orgPolicyRow['ReadDwellMs'] = 5000;
+    const aliceAfterOrgUpdate2 = await LoadAndResolveEffectiveInboxPolicy(provider, alice);
+    expect(aliceAfterOrgUpdate2.EffectivePolicy.BusyChatCollapseThreshold).toBe(9);
+    expect(aliceAfterOrgUpdate2.EffectivePolicy.ReadDwellMs).toBe(5000);
+
+    // 3. Explicitly submitting ReadDwellMs: 0 (valid boundary value) wins AND preserves prior explicit BusyChatCollapseThreshold: 9
+    const explicitDwellSave = await new InboxSaveGovernancePolicyServerOperation().ExecuteServer(
+      {
+        PolicyID: alicePolicyId,
+        Name: 'User Inbox Governance Settings',
+        ScopeLevel: 'User',
+        ReadDwellMs: 0,
+      },
+      { provider, user: alice },
+    );
+    expect(explicitDwellSave.Success).toBe(true);
+    const aliceAfterDwell = JSON.parse(explicitDwellSave.Output!.EffectivePolicyJSON!) as {
+      BusyChatCollapseThreshold: number;
+      ReadDwellMs: number;
+    };
+    expect(aliceAfterDwell.BusyChatCollapseThreshold).toBe(9);
+    expect(aliceAfterDwell.ReadDwellMs).toBe(0);
+
+    // 4. Subsequent unrelated save (UndoWindowSeconds: 25) and unrelated ConfigJSON update preserve both explicit UX overrides
+    const unrelatedFollowUp = await new InboxSaveGovernancePolicyServerOperation().ExecuteServer(
+      {
+        PolicyID: alicePolicyId,
+        Name: 'User Inbox Governance Settings',
+        ScopeLevel: 'User',
+        UndoWindowSeconds: 25,
+        ConfigJSON: JSON.stringify({ Density: 'compact' }),
+      },
+      { provider, user: alice },
+    );
+    expect(unrelatedFollowUp.Success).toBe(true);
+    const aliceAfterUnrelated = JSON.parse(unrelatedFollowUp.Output!.EffectivePolicyJSON!) as {
+      BusyChatCollapseThreshold: number;
+      ReadDwellMs: number;
+      UndoWindowSeconds: number;
+    };
+    expect(aliceAfterUnrelated.BusyChatCollapseThreshold).toBe(9);
+    expect(aliceAfterUnrelated.ReadDwellMs).toBe(0);
+    expect(aliceAfterUnrelated.UndoWindowSeconds).toBe(25);
+
+    // 5. Department / Role upper tiers also propagate ReadDwellMs & BusyChatCollapseThreshold through an untouched User row
+    const deptRow: FakeRecord = {
+      ...makePolicy({
+        ID: DEPT_POLICY_ID,
+        Name: 'Engineering Dept',
+        ScopeLevel: 'Department',
+        DepartmentKey: 'Engineering',
+        ReadDwellMs: 3200,
+        BusyChatCollapseThreshold: 14,
+      }),
+      Save: async () => true,
+    };
+    const roleRow: FakeRecord = {
+      ...makePolicy({
+        ID: ROLE_POLICY_ID,
+        Name: 'Support Role',
+        ScopeLevel: 'Role',
+        RoleID: ROLE_SALES_ID,
+        ReadDwellMs: 3600,
+        BusyChatCollapseThreshold: 18,
+      }),
+      Save: async () => true,
+    };
+    const bobUserRow = tables['MJ: Inbox Governance Policies']!.find((r) => r.UserID === USER_BOB_ID)!;
+    const withDeptAndRole = ResolveEffectiveInboxPolicy(
+      { UserID: USER_BOB_ID, DepartmentKey: 'Engineering', RoleIDs: [ROLE_SALES_ID] },
+      [
+        orgPolicyRow as unknown as InboxGovernancePolicyRecord,
+        deptRow as unknown as InboxGovernancePolicyRecord,
+        roleRow as unknown as InboxGovernancePolicyRecord,
+        bobUserRow as unknown as InboxGovernancePolicyRecord,
+      ],
+    );
+    expect(withDeptAndRole.EffectivePolicy.ReadDwellMs).toBe(3600);
+    expect(withDeptAndRole.EffectivePolicy.BusyChatCollapseThreshold).toBe(18);
+  });
 });

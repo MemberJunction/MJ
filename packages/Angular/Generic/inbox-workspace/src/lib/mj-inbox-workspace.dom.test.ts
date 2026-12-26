@@ -3018,6 +3018,20 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       expect(Object.prototype.hasOwnProperty.call(saveGovInputs[0], 'EnableAITriage')).toBe(false);
       expect(comp.WorkspaceData.Governance.EffectivePolicy.UndoWindowSeconds).toBe(15);
       expect(comp.WorkspaceData.Governance.EffectivePolicy.MaxAutoSendsPerHour).toBe(20);
+
+      // Cycle 8 F-1: Clicking Save with NO changes in the Governance modal MUST NOT call Inbox.SaveGovernancePolicy
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-open-governance-btn"]')!.click();
+      fixture.detectChanges();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-save-btn"]')!.click();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(saveGovInputs).toHaveLength(1);
+
+      // Direct adapter SaveGovernance({}) with empty patch ALSO skips Inbox.SaveGovernancePolicy
+      const emptyAdapterRes = await new InboxRemoteDataAdapter(provider).SaveGovernance({}, null, ['org-1']);
+      expect(emptyAdapterRes.Success).toBe(true);
+      expect(emptyAdapterRes.Governance).toBeNull();
+      expect(saveGovInputs).toHaveLength(1);
     } finally {
       fixture.destroy();
     }

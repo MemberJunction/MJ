@@ -47,9 +47,15 @@ import {
   type TextQuoteAnchor,
 } from '../crypto/inbox-crypto.js';
 import {
+  DEFAULT_INBOX_BUSY_CHAT_THRESHOLD,
+  DEFAULT_INBOX_READ_DWELL_MS,
   EvaluateSendGovernance,
+  ExtractExplicitUserGovernanceOverrides,
+  HasExplicitUserGovernanceOverridesKey,
   LoadAndResolveEffectiveInboxPolicy,
   LoadAndResolveOrgInboxPolicy,
+  MergeExplicitUserGovernanceOverrides,
+  type ExplicitUserGovernanceField,
   type ResolvedInboxPolicyResult,
 } from '../governance/governance-policy-engine.js';
 import {
@@ -3825,6 +3831,15 @@ export class InboxService {
           ErrorMessage: 'Only organization administrators may create Organization, Department, or Role policies.',
         };
       }
+      if (requestedScope === 'User' && !hasGovernancePolicyChanges(input)) {
+        const existingUserPolicy = await this.findExistingActiveUserGovernancePolicy(provider, user);
+        const resolved = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+        return {
+          Success: true,
+          PolicyID: existingUserPolicy?.ID,
+          Resolved: resolved,
+        };
+      }
       const saveActor = requestedScope !== 'User' ? await this.resolveSystemUser(provider, user) : user;
       policy = await this.loadOrCreateNewGovernancePolicy(
         provider,
@@ -3835,6 +3850,11 @@ export class InboxService {
         input.DepartmentKey,
       );
     }
+
+    const existingExplicitOverrides =
+      policy.ScopeLevel === 'User'
+        ? ExtractExplicitUserGovernanceOverrides(policy.ConfigJSON)
+        : new Set<ExplicitUserGovernanceField>();
 
     policy.Name = input.Name;
     if (input.Description !== undefined) policy.Description = input.Description;
@@ -3856,6 +3876,25 @@ export class InboxService {
     if (input.ConfigJSON !== undefined) policy.ConfigJSON = input.ConfigJSON;
     if (input.IsActive !== undefined) policy.IsActive = input.IsActive;
 
+    if (policy.ScopeLevel === 'User') {
+      const submittedExplicitFields: ExplicitUserGovernanceField[] = [];
+      if (input.ReadDwellMs !== undefined) submittedExplicitFields.push('ReadDwellMs');
+      if (input.BusyChatCollapseThreshold !== undefined) submittedExplicitFields.push('BusyChatCollapseThreshold');
+
+      const configDefinesExplicitOverrides =
+        input.ConfigJSON !== undefined && HasExplicitUserGovernanceOverridesKey(input.ConfigJSON);
+
+      if (
+        submittedExplicitFields.length > 0 ||
+        (input.ConfigJSON !== undefined && !configDefinesExplicitOverrides && existingExplicitOverrides.size > 0)
+      ) {
+        const fieldsToMerge: ExplicitUserGovernanceField[] = configDefinesExplicitOverrides
+          ? submittedExplicitFields
+          : [...existingExplicitOverrides, ...submittedExplicitFields];
+        policy.ConfigJSON = MergeExplicitUserGovernanceOverrides(policy.ConfigJSON, fieldsToMerge);
+      }
+    }
+
     if (!(await policy.Save())) {
       return { Success: false, ErrorMessage: policy.LatestResult?.CompleteMessage ?? 'Failed to save governance policy.' };
     }
@@ -3865,9 +3904,39 @@ export class InboxService {
   }
 
   /**
+   * Look up the calling user's existing active `ScopeLevel = 'User'` governance policy row, if any.
+   */
+  private async findExistingActiveUserGovernancePolicy(
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<MJInboxGovernancePolicyEntity | null> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const existing = await rv.RunView<MJInboxGovernancePolicyEntity>(
+      {
+        EntityName: 'MJ: Inbox Governance Policies',
+        ExtraFilter: `ScopeLevel = 'User' AND UserID = '${EscapeSQLString(user.ID)}' AND IsActive = 1`,
+        OrderBy: 'Priority ASC',
+        MaxRows: 1,
+        ResultType: 'entity_object',
+      },
+      user,
+    );
+    if (existing.Success && existing.Results.length > 0) {
+      const matchedUserPolicy = existing.Results.find(
+        (row) => row.ScopeLevel === 'User' && UUIDsEqual(row.UserID, user.ID),
+      );
+      if (matchedUserPolicy) {
+        return matchedUserPolicy;
+      }
+    }
+    return null;
+  }
+
+  /**
    * Load an existing active User policy row (preventing duplicate active rows per user) or
    * initialize a new policy row. New `ScopeLevel = 'User'` rows are seeded with monotonic-identity
-   * defaults so saving a single-field user edit never tightens or freezes upper-tier settings.
+   * defaults and unmarked UX preference defaults (never snapshotting `currentEffective`) so saving
+   * a single-field user edit never tightens or freezes upper-tier settings.
    */
   private async loadOrCreateNewGovernancePolicy(
     provider: IMetadataProvider,
@@ -3878,24 +3947,9 @@ export class InboxService {
     departmentKey?: string,
   ): Promise<MJInboxGovernancePolicyEntity> {
     if (scopeLevel === 'User') {
-      const rv = RunView.FromMetadataProvider(provider);
-      const existing = await rv.RunView<MJInboxGovernancePolicyEntity>(
-        {
-          EntityName: 'MJ: Inbox Governance Policies',
-          ExtraFilter: `ScopeLevel = 'User' AND UserID = '${EscapeSQLString(user.ID)}' AND IsActive = 1`,
-          OrderBy: 'Priority ASC',
-          MaxRows: 1,
-          ResultType: 'entity_object',
-        },
-        user,
-      );
-      if (existing.Success && existing.Results.length > 0) {
-        const matchedUserPolicy = existing.Results.find(
-          (row) => row.ScopeLevel === 'User' && UUIDsEqual(row.UserID, user.ID),
-        );
-        if (matchedUserPolicy) {
-          return matchedUserPolicy;
-        }
+      const existingUserPolicy = await this.findExistingActiveUserGovernancePolicy(provider, user);
+      if (existingUserPolicy) {
+        return existingUserPolicy;
       }
     }
 
@@ -3906,15 +3960,14 @@ export class InboxService {
     policy.DepartmentKey = scopeLevel === 'Department' ? (departmentKey ?? null) : null;
 
     if (scopeLevel === 'User') {
-      const currentEffective = (await LoadAndResolveEffectiveInboxPolicy(provider, user)).EffectivePolicy;
       policy.AllowExternalAutoSend = true;
       policy.AllowInternalAutoSend = true;
       policy.AllowAgentDrafting = true;
       policy.RequireApprovalForExternal = false;
       policy.MaxAutoSendsPerHour = UNBOUNDED_USER_POLICY_CEILING;
       policy.UndoWindowSeconds = 0;
-      policy.ReadDwellMs = currentEffective.ReadDwellMs;
-      policy.BusyChatCollapseThreshold = currentEffective.BusyChatCollapseThreshold;
+      policy.ReadDwellMs = DEFAULT_INBOX_READ_DWELL_MS;
+      policy.BusyChatCollapseThreshold = DEFAULT_INBOX_BUSY_CHAT_THRESHOLD;
       policy.BodyRetentionDays = UNBOUNDED_USER_POLICY_CEILING;
       policy.EnableAITriage = true;
       policy.DefaultTriagePromptID = null;
@@ -7431,6 +7484,48 @@ function countAppliedRedactions(redactionsJson: string | null | undefined): numb
   } catch {
     return 0;
   }
+}
+
+function hasGovernancePolicyChanges(input: {
+  Description?: string;
+  Priority?: number;
+  AllowExternalAutoSend?: boolean;
+  AllowInternalAutoSend?: boolean;
+  AllowAgentDrafting?: boolean;
+  RequireApprovalForExternal?: boolean;
+  MaxAutoSendsPerHour?: number;
+  UndoWindowSeconds?: number;
+  ReadDwellMs?: number;
+  BusyChatCollapseThreshold?: number;
+  BodyRetentionDays?: number;
+  AllowedChannelTypeIDsJSON?: string;
+  EnableAITriage?: boolean;
+  DefaultTriagePromptID?: string | null;
+  DefaultDraftPromptID?: string | null;
+  DefaultEntityLinkPromptID?: string | null;
+  ConfigJSON?: string;
+  IsActive?: boolean;
+}): boolean {
+  return (
+    input.Description !== undefined ||
+    input.Priority !== undefined ||
+    input.AllowExternalAutoSend !== undefined ||
+    input.AllowInternalAutoSend !== undefined ||
+    input.AllowAgentDrafting !== undefined ||
+    input.RequireApprovalForExternal !== undefined ||
+    input.MaxAutoSendsPerHour !== undefined ||
+    input.UndoWindowSeconds !== undefined ||
+    input.ReadDwellMs !== undefined ||
+    input.BusyChatCollapseThreshold !== undefined ||
+    input.BodyRetentionDays !== undefined ||
+    input.AllowedChannelTypeIDsJSON !== undefined ||
+    input.EnableAITriage !== undefined ||
+    input.DefaultTriagePromptID !== undefined ||
+    input.DefaultDraftPromptID !== undefined ||
+    input.DefaultEntityLinkPromptID !== undefined ||
+    input.ConfigJSON !== undefined ||
+    input.IsActive !== undefined
+  );
 }
 
 function buildUserMentionTokens(user: UserInfo): string[] {

@@ -122,13 +122,31 @@ export interface SendGovernanceDecision {
 const DEFAULT_UNDO_WINDOW_SECONDS = 10; // safe human cancel grace period per Inbox v3 spec
 
 /** Fallback default read dwell duration in milliseconds when no policy rows exist. */
-const DEFAULT_READ_DWELL_MS = 1500; // prevents accidental mark-read while skimming threads
+export const DEFAULT_INBOX_READ_DWELL_MS = 1500; // prevents accidental mark-read while skimming threads
 
 /** Fallback default busy-chat collapse threshold when no policy rows exist. */
-const DEFAULT_BUSY_CHAT_THRESHOLD = 5; // folds noisy unmentioned rooms above 5 msgs/hr
+export const DEFAULT_INBOX_BUSY_CHAT_THRESHOLD = 5; // folds noisy unmentioned rooms above 5 msgs/hr
 
 /** Fallback default encrypted body cache retention window in days. */
 const DEFAULT_BODY_RETENTION_DAYS = 90; // balanced default retention ceiling
+
+/**
+ * Non-monotonic, `NOT NULL` UX preference fields on `MJ: Inbox Governance Policies`
+ * whose `ScopeLevel = 'User'` column values only override upper tiers when explicitly
+ * recorded in `ConfigJSON.ExplicitOverrides`.
+ */
+export type ExplicitUserGovernanceField = 'ReadDwellMs' | 'BusyChatCollapseThreshold';
+
+const EXPLICIT_USER_GOVERNANCE_FIELD_ORDER: ReadonlyArray<ExplicitUserGovernanceField> = [
+  'ReadDwellMs',
+  'BusyChatCollapseThreshold',
+];
+
+const EXPLICIT_USER_GOVERNANCE_FIELDS: ReadonlySet<string> = new Set<string>(
+  EXPLICIT_USER_GOVERNANCE_FIELD_ORDER,
+);
+
+const EXPLICIT_OVERRIDES_CONFIG_KEY = 'ExplicitOverrides';
 
 const TIER_RANK: Record<GovernanceScopeLevel, number> = {
   Organization: 1,
@@ -148,8 +166,8 @@ function buildFailClosedBaseline(): EffectiveInboxPolicy {
     RequireApprovalForExternal: true,
     MaxAutoSendsPerHour: 0,
     UndoWindowSeconds: DEFAULT_UNDO_WINDOW_SECONDS,
-    ReadDwellMs: DEFAULT_READ_DWELL_MS,
-    BusyChatCollapseThreshold: DEFAULT_BUSY_CHAT_THRESHOLD,
+    ReadDwellMs: DEFAULT_INBOX_READ_DWELL_MS,
+    BusyChatCollapseThreshold: DEFAULT_INBOX_BUSY_CHAT_THRESHOLD,
     BodyRetentionDays: DEFAULT_BODY_RETENTION_DAYS,
     AllowedChannelTypeIDs: null,
     EnableAITriage: false,
@@ -210,6 +228,10 @@ export function SelectApplicablePolicies(
  * - Safety floor (`UndoWindowSeconds`): **MAX** across tiers.
  * - Channel allowlist (`AllowedChannelTypeIDsJSON`): **set intersection** across non-null tiers.
  * - Prompt overrides: narrowest non-null tier wins (`User > Role > Department > Organization`).
+ * - Non-monotonic UX preferences (`ReadDwellMs`, `BusyChatCollapseThreshold`): upper tiers
+ *   (`Organization`, `Department`, `Role`) apply in tier order; `User` rows apply ONLY the
+ *   fields explicitly recorded in `ConfigJSON.ExplicitOverrides` so untouched fields inherit
+ *   upper-tier updates instead of freezing.
  */
 export function ResolveEffectiveInboxPolicy(
   principal: GovernancePrincipal,
@@ -332,9 +354,22 @@ function applyNextPolicyMonotonically(
     if (isUpperTier) locked.UndoWindowSeconds = policy.ScopeLevel;
   }
 
-  // User-tunable UX preferences (non-security)
-  effective.ReadDwellMs = policy.ReadDwellMs;
-  effective.BusyChatCollapseThreshold = policy.BusyChatCollapseThreshold;
+  // User-tunable UX preferences (non-security):
+  // Upper tiers (Organization / Department / Role) apply in tier order.
+  // Because ReadDwellMs and BusyChatCollapseThreshold are NOT NULL columns without a
+  // monotonic identity value, User rows only override fields explicitly marked in ConfigJSON.
+  if (isUpperTier) {
+    effective.ReadDwellMs = policy.ReadDwellMs;
+    effective.BusyChatCollapseThreshold = policy.BusyChatCollapseThreshold;
+  } else {
+    const explicitOverrides = ExtractExplicitUserGovernanceOverrides(policy.ConfigJSON);
+    if (explicitOverrides.has('ReadDwellMs')) {
+      effective.ReadDwellMs = policy.ReadDwellMs;
+    }
+    if (explicitOverrides.has('BusyChatCollapseThreshold')) {
+      effective.BusyChatCollapseThreshold = policy.BusyChatCollapseThreshold;
+    }
+  }
 
   // Set intersection for AllowedChannelTypeIDs
   const tierChannels = parseStringList(policy.AllowedChannelTypeIDsJSON);
@@ -398,6 +433,79 @@ function parseStringList(raw: string | null | undefined): string[] | null {
   } catch {
     // Unparsable allowlist JSON MUST fail closed (deny all channels).
     return [];
+  }
+}
+
+/**
+ * Return whether `configJson` is a JSON object that explicitly contains the
+ * `ExplicitOverrides` array property.
+ */
+export function HasExplicitUserGovernanceOverridesKey(configJson: string | null | undefined): boolean {
+  const parsed = parseConfigObject(configJson);
+  return Boolean(parsed && Array.isArray(parsed[EXPLICIT_OVERRIDES_CONFIG_KEY]));
+}
+
+/**
+ * Extract the set of non-monotonic UX preference fields (`ReadDwellMs`,
+ * `BusyChatCollapseThreshold`) explicitly set by a `ScopeLevel = 'User'` row.
+ */
+export function ExtractExplicitUserGovernanceOverrides(
+  configJson: string | null | undefined,
+): Set<ExplicitUserGovernanceField> {
+  const result = new Set<ExplicitUserGovernanceField>();
+  const parsed = parseConfigObject(configJson);
+  if (!parsed) {
+    return result;
+  }
+  const raw = parsed[EXPLICIT_OVERRIDES_CONFIG_KEY];
+  if (!Array.isArray(raw)) {
+    return result;
+  }
+  for (const item of raw) {
+    if (typeof item === 'string' && EXPLICIT_USER_GOVERNANCE_FIELDS.has(item)) {
+      result.add(item as ExplicitUserGovernanceField);
+    }
+  }
+  return result;
+}
+
+/**
+ * Merge newly submitted explicit `User`-tier UX preference fields into `configJson`
+ * while preserving all existing JSON properties and any prior valid `ExplicitOverrides`.
+ */
+export function MergeExplicitUserGovernanceOverrides(
+  configJson: string | null | undefined,
+  addedFields: ReadonlyArray<ExplicitUserGovernanceField>,
+): string | null {
+  if (addedFields.length === 0) {
+    return configJson ?? null;
+  }
+  const baseObj = parseConfigObject(configJson) ?? {};
+  const merged = ExtractExplicitUserGovernanceOverrides(configJson);
+  for (const field of addedFields) {
+    if (EXPLICIT_USER_GOVERNANCE_FIELDS.has(field)) {
+      merged.add(field);
+    }
+  }
+  const ordered = EXPLICIT_USER_GOVERNANCE_FIELD_ORDER.filter((field) => merged.has(field));
+  return JSON.stringify({
+    ...baseObj,
+    [EXPLICIT_OVERRIDES_CONFIG_KEY]: ordered,
+  });
+}
+
+function parseConfigObject(configJson: string | null | undefined): Record<string, unknown> | null {
+  if (!configJson || !configJson.trim()) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(configJson);
+    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 

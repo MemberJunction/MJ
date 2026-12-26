@@ -248,6 +248,9 @@ export function ClampUserGovernancePatch(
   if (typeof proposed.UndoWindowSeconds === 'number' && Number.isFinite(proposed.UndoWindowSeconds)) {
     result.UndoWindowSeconds = Math.max(0, Math.floor(proposed.UndoWindowSeconds));
   }
+  if (typeof proposed.ReadDwellMs === 'number' && Number.isFinite(proposed.ReadDwellMs)) {
+    result.ReadDwellMs = Math.max(0, Math.floor(proposed.ReadDwellMs));
+  }
   if (typeof proposed.BusyChatCollapseThreshold === 'number' && Number.isFinite(proposed.BusyChatCollapseThreshold)) {
     result.BusyChatCollapseThreshold = Math.max(1, Math.floor(proposed.BusyChatCollapseThreshold));
   }

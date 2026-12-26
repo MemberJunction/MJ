@@ -612,6 +612,9 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     expect(host.querySelector('[data-testid="inbox-gov-lock-AllowExternalAutoSend"]')?.textContent).toContain(
       'Locked by Organization',
     );
+    const undoIn = host.querySelector<HTMLInputElement>('[data-testid="inbox-gov-input-UndoWindowSeconds"]')!;
+    undoIn.value = '15';
+    undoIn.dispatchEvent(new Event('input'));
     host.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-save-btn"]')!.click();
     await flushMicrotasks();
     expect(resolvedSpy).toHaveBeenCalledWith(
@@ -2565,7 +2568,15 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(saveGovSpy.mock.calls[2]![0]).toEqual({ DefaultTriagePromptID: null });
       expect(Object.keys(saveGovSpy.mock.calls[2]![0])).toEqual(['DefaultTriagePromptID']);
 
-      // 4. Editing a field then reverting it back to its opened baseline before Save omits it
+      // 4. Clicking Save with NO edits skips OnSaveGovernance and closes cleanly (Cycle 8 F-1)
+      ctrl.Open('governance');
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-save-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(saveGovSpy).toHaveBeenCalledTimes(3);
+      expect(ctrl.GetIsOpen()).toBe(false);
+
+      // 4b. Editing a field then reverting it back to its opened baseline before Save also skips OnSaveGovernance
       ctrl.Open('governance');
       const undoInputRevert = host.querySelector<HTMLInputElement>('[data-testid="inbox-gov-input-UndoWindowSeconds"]')!;
       undoInputRevert.value = '45';
@@ -2575,8 +2586,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-save-btn"]')!.click();
       await flushMicrotasks();
 
-      expect(saveGovSpy).toHaveBeenCalledTimes(4);
-      expect(saveGovSpy.mock.calls[3]![0]).toEqual({});
+      expect(saveGovSpy).toHaveBeenCalledTimes(3);
+      expect(ctrl.GetIsOpen()).toBe(false);
 
       // 5. Cancelling edits and re-opening via Update({ IsOpen: true, Mode: 'governance' }) resets dirty tracking
       ctrl.Open('governance');
@@ -2592,9 +2603,9 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-gov-save-btn"]')!.click();
       await flushMicrotasks();
 
-      expect(saveGovSpy).toHaveBeenCalledTimes(5);
-      expect(saveGovSpy.mock.calls[4]![0]).toEqual({ EnableAITriage: false });
-      expect(Object.keys(saveGovSpy.mock.calls[4]![0])).toEqual(['EnableAITriage']);
+      expect(saveGovSpy).toHaveBeenCalledTimes(4);
+      expect(saveGovSpy.mock.calls[3]![0]).toEqual({ EnableAITriage: false });
+      expect(Object.keys(saveGovSpy.mock.calls[3]![0])).toEqual(['EnableAITriage']);
     } finally {
       ctrl.Destroy();
       host.remove();
