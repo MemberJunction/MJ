@@ -82,7 +82,13 @@ import { ResolveUpstreamOAuthEndpoints } from './auth/UpstreamEndpoints.js';
 import { ApplyTrustProxy } from './ProxySettings.js';
 import { StreamableSessionStore } from './StreamableSessionStore.js';
 import { CreateStreamableHttpHandler } from './StreamableHttpHandler.js';
-import { AdmitToSession, UserCacheFreshness } from './SessionAccess.js';
+import {
+    AdmitToSession,
+    CreateRequestScopedSessionContext,
+    GetActiveSessionContext,
+    RunWithSessionContext,
+    UserCacheFreshness,
+} from './SessionAccess.js';
 
 
 /*******************************************************************************
@@ -976,14 +982,15 @@ export function CreateSessionToolRegistrar(
                 inputSchema: config.parametersForUser ? config.parametersForUser(sessionContext.user) : config.parameters
             },
             async (params: Record<string, unknown>) => {
-                return RLSSessionContext.Instance.RunWithUser(sessionContext.user ?? null, async () => {
+                const activeSessionContext = GetActiveSessionContext(sessionContext);
+                return RLSSessionContext.Instance.RunWithUser(activeSessionContext.user ?? null, async () => {
                     // Check authorization if scopeInfo is provided
                     if (config.scopeInfo) {
                         const scopeInfo = typeof config.scopeInfo === 'function'
                             ? config.scopeInfo(params)
                             : config.scopeInfo;
 
-                        const denial = await firstDeniedScope(sessionContext, Array.isArray(scopeInfo) ? scopeInfo : [scopeInfo]);
+                        const denial = await firstDeniedScope(activeSessionContext, Array.isArray(scopeInfo) ? scopeInfo : [scopeInfo]);
                         if (denial) {
                             return {
                                 content: [{ type: "text" as const, text: JSON.stringify({
@@ -996,7 +1003,7 @@ export function CreateSessionToolRegistrar(
                         }
                     }
 
-                    const result = await config.execute(params, sessionContext);
+                    const result = await config.execute(params, activeSessionContext);
                     return {
                         content: [{ type: "text" as const, text: result }]
                     };
@@ -1427,6 +1434,7 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
             }
 
             const sessionContext = ToSessionContext(authResult);
+            const scopedSessionContext = CreateRequestScopedSessionContext(sessionContext);
 
             try {
                 // Create a new MCP server for this connection
@@ -1435,8 +1443,8 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
                     version: "1.0.0"
                 });
 
-                // Register all tools with user-scoped context
-                await registerAllTools(mcpServer, sessionContext, systemUser);
+                // Register all tools with a request-scoped context view
+                await registerAllTools(mcpServer, scopedSessionContext, systemUser);
 
                 // Create SSE transport for this connection
                 const transport = new SSEServerTransport('/mcp/messages', res);
@@ -1514,9 +1522,10 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
             }
 
             // A session opened for another user is reported exactly like one that does not exist.
+            const caller = ToSessionContext(authResult);
             const knownTransport = transports.get(sessionId);
             const sessionContext = knownTransport ? sseSessionContexts.get(knownTransport) : undefined;
-            const transport = knownTransport && sessionContext && AdmitToSession(sessionContext, ToSessionContext(authResult))
+            const transport = knownTransport && sessionContext && AdmitToSession(sessionContext, caller)
                 ? knownTransport
                 : undefined;
             if (!transport) {
@@ -1536,7 +1545,7 @@ export async function InitializeServer(optionsOrFilterOptions: MCPServerOptions 
                 return;
             }
 
-            await ForwardSessionMessage(transport, req, res);
+            await RunWithSessionContext(caller, () => ForwardSessionMessage(transport, req, res));
         });
 
         // Health check endpoint

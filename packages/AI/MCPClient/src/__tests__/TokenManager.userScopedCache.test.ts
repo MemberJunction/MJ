@@ -5,7 +5,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { UserInfo } from '@memberjunction/core';
+import { IMetadataProvider, Metadata, UserInfo } from '@memberjunction/core';
 
 const { state } = vi.hoisted(() => ({
     state: {
@@ -19,6 +19,10 @@ const { state } = vi.hoisted(() => ({
 vi.mock('@memberjunction/core', async (importOriginal) => {
     const actual = await importOriginal<typeof import('@memberjunction/core')>();
     class FakeRunView {
+        static FromMetadataProvider() {
+            return new FakeRunView();
+        }
+
         async RunView(_params: unknown, user?: UserInfo) {
             state.lookups.push(user?.ID);
             const visible = state.visibleTo.has(user?.ID ?? '');
@@ -53,6 +57,8 @@ const BOB = { ID: 'B0000000-0000-0000-0000-00000000000B' } as UserInfo;
 
 describe('TokenManager token cache is scoped to the user', () => {
     beforeEach(() => {
+        // Token state is shared per provider, so each test gets its own
+        Metadata.Provider = {} as IMetadataProvider;
         state.lookups = [];
         state.credentialReads = [];
         state.visibleTo = new Set([ALICE.ID]);

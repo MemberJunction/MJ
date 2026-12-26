@@ -6,7 +6,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Response } from 'express';
 import type { UserInfo } from '@memberjunction/core';
 import type { MCPSessionContext } from '../auth/types.js';
-import { AdmitToSession, SendSessionNotFound, UserCacheFreshness } from '../SessionAccess.js';
+import {
+    AdmitToSession,
+    CreateRequestScopedSessionContext,
+    GetActiveSessionContext,
+    RunWithSessionContext,
+    SendSessionNotFound,
+    UserCacheFreshness,
+} from '../SessionAccess.js';
 
 const ALICE_ID = 'A11CE000-0000-4000-8000-000000000001';
 const BOB_ID = 'B0B00000-0000-4000-8000-000000000002';
@@ -16,15 +23,16 @@ function user(id: string, roles: string[]): UserInfo {
 }
 
 describe('AdmitToSession', () => {
-    it("admits the session's own user and switches the session to that user's current record", () => {
-        const session: MCPSessionContext = { user: user(ALICE_ID, ['Editor']), authMethod: 'oauth', scopes: ['full_access'] };
+    it("admits the session's own user without mutating the stored session context", () => {
+        const original = user(ALICE_ID, ['Editor']);
+        const session: MCPSessionContext = { user: original, authMethod: 'oauth', scopes: ['full_access'] };
         const current = user(ALICE_ID, ['Viewer']);
 
         const admitted = AdmitToSession(session, { user: current, authMethod: 'oauth', scopes: ['entity:read'] });
 
         expect(admitted).toBe(true);
-        expect(session.user).toBe(current);
-        expect(session.scopes).toEqual(['entity:read']);
+        expect(session.user).toBe(original);
+        expect(session.scopes).toEqual(['full_access']);
     });
 
     it('matches the user regardless of the letter case the database returned the ID in', () => {
@@ -43,20 +51,80 @@ describe('AdmitToSession', () => {
         expect(session.user).toBe(alice);
         expect(session.scopes).toEqual(['full_access']);
     });
+});
 
-    it('drops what the previous credential carried when the same user presents a different kind', () => {
-        const alice = user(ALICE_ID, []);
-        const session: MCPSessionContext = {
-            user: alice, authMethod: 'apiKey', apiKey: 'mj_sk_old', apiKeyId: 'key-1', apiKeyHash: 'hash-1', scopes: ['full_access'],
+describe('RunWithSessionContext and CreateRequestScopedSessionContext', () => {
+    it('exposes the caller credential fields inside a request scope and falls back outside it', () => {
+        const alice = user(ALICE_ID, ['Editor']);
+        const updated = user(ALICE_ID, ['Viewer']);
+        const initial: MCPSessionContext = {
+            user: alice,
+            authMethod: 'apiKey',
+            apiKey: 'key-1',
+            apiKeyId: 'key-id-1',
+            apiKeyHash: 'hash-1',
+            scopes: ['full_access'],
         };
-        const oauth = { issuer: 'urn:mj:mcp-server', subject: 'alice', email: 'alice@test.com', tokenExpiresAt: new Date(0) };
+        const oauth = { issuer: 'urn:mj:mcp-server', subject: 'user-a', email: 'user-a@test.com', tokenExpiresAt: new Date(0) };
+        const scoped = CreateRequestScopedSessionContext(initial);
 
-        AdmitToSession(session, { user: alice, authMethod: 'oauth', scopes: ['entity:read'], oauth });
+        const observed = RunWithSessionContext(
+            { user: updated, authMethod: 'oauth', scopes: ['entity:read'], oauth },
+            () => ({
+                active: GetActiveSessionContext(initial),
+                user: scoped.user,
+                authMethod: scoped.authMethod,
+                scopes: scoped.scopes,
+                oauth: scoped.oauth,
+                apiKey: scoped.apiKey,
+                apiKeyId: scoped.apiKeyId,
+                apiKeyHash: scoped.apiKeyHash,
+            })
+        );
 
-        expect(session).toEqual({
-            user: alice, authMethod: 'oauth', scopes: ['entity:read'], oauth,
-            apiKey: undefined, apiKeyId: undefined, apiKeyHash: undefined,
-        });
+        expect(observed.user).toBe(updated);
+        expect(observed.authMethod).toBe('oauth');
+        expect(observed.scopes).toEqual(['entity:read']);
+        expect(observed.oauth).toEqual(oauth);
+        expect(observed.apiKey).toBeUndefined();
+        expect(observed.apiKeyId).toBeUndefined();
+        expect(observed.apiKeyHash).toBeUndefined();
+        expect(observed.active.user).toBe(updated);
+
+        // Outside the request scope, reads fall back to the initial session context
+        expect(scoped.user).toBe(alice);
+        expect(scoped.authMethod).toBe('apiKey');
+        expect(scoped.apiKeyHash).toBe('hash-1');
+    });
+
+    it('keeps overlapping async request scopes isolated for the same user', async () => {
+        const alice = user(ALICE_ID, ['Editor']);
+        const scoped = CreateRequestScopedSessionContext({ user: alice, authMethod: 'oauth', scopes: ['entity:read'] });
+
+        let releaseFirst!: () => void;
+        const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+
+        const first = RunWithSessionContext(
+            { user: alice, authMethod: 'oauth', scopes: ['entity:read'] },
+            async () => {
+                const before = scoped.scopes;
+                await firstGate;
+                return { before, after: scoped.scopes };
+            }
+        );
+
+        const second = RunWithSessionContext(
+            { user: alice, authMethod: 'oauth', scopes: ['full_access'] },
+            async () => {
+                const scopes = scoped.scopes;
+                releaseFirst();
+                return scopes;
+            }
+        );
+
+        const [firstResult, secondResult] = await Promise.all([first, second]);
+        expect(firstResult).toEqual({ before: ['entity:read'], after: ['entity:read'] });
+        expect(secondResult).toEqual(['full_access']);
     });
 });
 

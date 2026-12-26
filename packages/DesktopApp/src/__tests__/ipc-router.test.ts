@@ -1767,6 +1767,41 @@ describe('Main-Process IPC Router & Electron Runtime Bootstrap', () => {
         } finally {
             boot.Dispose();
         }
+
+        // The standalone consent window closes when its request ends, also after its workspace was removed
+        const bundledDataDir = mkdtempSync(join(tmpdir(), 'mj-desktop-bundled-'));
+        tempDirs.push(bundledDataDir);
+        const bundledBoot = await StartDesktopElectronApp({
+            Argv: [],
+            ElectronModule: mockElectron,
+            UserDataDir: bundledDataDir,
+        });
+        try {
+            const workspace = await bundledBoot.WorkspaceRegistry!.Upsert({
+                Name: 'Gamma',
+                ExplorerUrl: 'https://ws-gamma.example.com',
+                SetActive: false,
+            });
+            await bundledBoot.AppShell.SwitchWorkspace(workspace.Id);
+            await bundledBoot.ControlManager.RequestControlLease({
+                RequestId: 'req-removed',
+                SessionId: 'sess-removed',
+                RequesterName: 'Ops Agent',
+                RequesterKind: 'agent',
+                RequestedLevel: 'ActSupervised',
+            });
+            await new Promise((r) => setTimeout(r, 10));
+            const consentWindow = createdWindows.at(-1)!;
+            expect(consentWindow.LoadedUrls[0]).toContain('app://mj-shell/control-consent.html');
+            expect(consentWindow.isDestroyed()).toBe(false);
+
+            await bundledBoot.AppShell.RemoveWorkspace(workspace.Id);
+            await bundledBoot.ControlManager.RespondToConsentRequest('req-removed', false);
+
+            expect(consentWindow.isDestroyed()).toBe(true);
+        } finally {
+            bundledBoot.Dispose();
+        }
     });
 
     it('attaches media permission & display-media handlers to persist:ws-* partitions and swallows Electron 35 TypeError on display-media cancel', async () => {
