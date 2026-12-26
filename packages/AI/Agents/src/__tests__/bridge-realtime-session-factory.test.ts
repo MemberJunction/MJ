@@ -201,6 +201,27 @@ describe('CreateBridgeRealtimeSession', () => {
         expect(lastStartParams?.conversationMessages).toEqual([]);
     });
 
+    it('threads ConversationMessages and ConversationArtifacts into StartBridgeRealtimeSession (F-4)', async () => {
+        const history = [
+            { role: 'user' as const, content: 'Summarize Q4 revenue' },
+            { role: 'assistant' as const, content: 'Q4 revenue grew 18%.' },
+        ];
+        const artifacts = [
+            { ArtifactID: 'art-9', Name: 'Q4 Deck', Type: 'Slides', LatestVersionID: 'ver-3', LatestVersionNumber: 3 },
+        ];
+        await CreateBridgeRealtimeSession({
+            AgentID: 'AAAA0000-0000-0000-0000-000000000001',
+            ConversationID: 'conv-42',
+            ConversationMessages: history,
+            ConversationArtifacts: artifacts,
+        });
+        expect(lastStartParams?.conversationMessages).toEqual(history);
+        expect(lastStartParams?.data).toMatchObject({
+            conversationId: 'conv-42',
+            conversationArtifacts: artifacts,
+        });
+    });
+
     it('throws a clear error when the agent cannot be resolved', async () => {
         await expect(CreateBridgeRealtimeSession({ AgentID: 'missing-id' })).rejects.toThrow(/no agent found/);
     });

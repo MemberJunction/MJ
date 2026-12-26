@@ -1,8 +1,10 @@
 # Screens
 
-Every route in `app/**`, built from the actual code. Routing is **Expo Router**
-(file-based): a file's path *is* its route, and `[param]` segments are dynamic.
-The URL scheme is `memberjunction://`.
+Every route in `app/**`, verified directly against the current `origin/next` file tree
+(`@memberjunction/mobile-app@6.3.0-edge.7`). Routing is **Expo Router** (file-based): a file's path
+*is* its route, group folders in parentheses (such as `(tabs)`, `(home)`, `(chats)`, `(apps)`,
+`(you)`) are invisible in URLs, and `[param]` segments are dynamic. The URL scheme is
+`memberjunction://`.
 
 Data reaches screens through the hook → service → MJ object model chain
 (see [`ARCHITECTURE.md`](ARCHITECTURE.md)); rendering is covered in
@@ -11,25 +13,31 @@ Data reaches screens through the hook → service → MJ object model chain
 
 ---
 
-## Shell & boot
+## Shell, tabs & boot
 
 ### `app/_layout.tsx` — Root layout *(not a screen)*
 - **Route:** wraps every route.
-- **Purpose:** establish the global context tree and shared native stack.
-- **Structure:** `GestureHandlerRootView` › `SafeAreaProvider` › **`MJProviderRoot`**
-  › `StatusBar` + `Stack` (headerless, `slide_from_right`). Imports `@/polyfills`
-  as its **first** line (must precede any `@memberjunction/*` import).
-- **Data:** none of its own; `MJProviderRoot` owns the MJ auth/connection lifecycle
-  exposed via `useMJ()`.
-- **Mockup:** none (navigation shell).
+- **Purpose:** establish the global context tree, error boundary, gates, and native stack.
+- **Structure:** Imports `@/polyfills` first, calls `LoadHostedMobileResources()` and
+  `LoadMobileArtifactRenderers()`, then mounts:
+  `RootErrorBoundary` › `ThemeProvider` (`@memberjunction/theme-engine`) ›
+  `GestureHandlerRootView` › `SafeAreaProvider` › `MJProviderRoot` › (`StatusBar` +
+  `PushNotificationsBoot` + `OfflineQueueBoot` + `AppLockGate` › **`BootGate`** ›
+  (`UpdateBanner` + `Stack`, headerless, `slide_from_right`)).
+- **Data:** `MJProviderRoot` owns the MJ auth/connection lifecycle exposed via `useMJ()`;
+  `ReadExpoStampedMobileBrandConfig()` hydrates initial brand tokens before first paint.
 
-### `app/index.tsx` — Boot gate — `/`
-- **Purpose:** route on launch by MJ `status`: `ready` → `/conversations`, else
-  → `/login`. Shows a "Connecting…" spinner while `loading`, an inline error card
-  on `error`, and a 6 s escape hatch to force `signOut` if boot hangs.
-- **Data:** `useMJ()` (`status`, `error`, `signOut`).
-- **Interactions:** "Clear tokens & sign in again"; otherwise automatic `<Redirect>`.
-- **Mockup:** none (boot gate).
+### `src/boot/BootGate.tsx` — Cold-launch auth gate *(wraps stack, not a route)*
+- **Purpose:** replaces the former `app/index.tsx` route so cold launches never race the user's
+  first tab press. Routes unauthenticated launches to `/login` once provider state resolves.
+
+### `app/(tabs)/_layout.tsx` — Tab bar shell *(not a screen)*
+- **Tabs (4):**
+  - `(home)` — **Home** (`testID: tab-home`)
+  - `(chats)` — **Chats** (`testID: tab-chats`)
+  - `(apps)` — **Apps** (`testID: tab-apps`)
+  - `(you)` — **You** (`testID: tab-you`)
+- **Behavior:** Hides tab bar on Android keyboard so it never overlaps the chat composer.
 
 ---
 
@@ -37,217 +45,152 @@ Data reaches screens through the hook → service → MJ object model chain
 
 ### `app/login.tsx` — Login — `/login`
 - **Purpose:** authenticate and hand tokens to the MJ provider; gates the app.
-- **Data:** `useMJ()` (`bootWithAuth0Tokens`, `bootWithMsalTokens`, `setDevToken`,
-  `status`, `error`), `useAuth0Auth()`, `useMsalAuth()`.
-- **Key components:** `LoginScreen`, `DevTokenSheet` (paste-JWT modal → `setDevToken`,
-  stored in the iOS Keychain via `expo-secure-store`).
-- **Interactions:** Continue with Auth0 (primary), Continue with Microsoft
-  (secondary), Developer options (tertiary); on `ready` redirects to
-  `/conversations`.
+- **Data:** `useMJ()` (`bootWithAuth0Tokens`, `bootWithMsalTokens`, `setDevToken`, `status`,
+  `error`), `useAuth0Auth()`, `useMsalAuth()`, `UseTheme()` (`BrandDisplayName`, `ActiveLogoUrl`).
+- **Key components:** `LoginScreen`, `DevTokenSheet` (paste-JWT modal → `setDevToken`, stored via
+  `expo-secure-store`).
+- **Interactions:** Continue with Auth0 (primary), Continue with Microsoft (secondary), Developer
+  options (tertiary); on `ready` navigates into the tab shell.
 - **Mockup:** `login.html`.
 
 ---
 
-## Chat
+## Home tab — `app/(tabs)/(home)/`
 
-### `app/conversations.tsx` — Conversation list (home) — `/conversations`
-- **Purpose:** the post-login home / navigation root; lists conversations grouped
-  by recency (Pinned / Today / Yesterday / Earlier) with multi-agent avatar stacks,
-  snippet, live dot, and message count.
-- **Data:** `useConversations()` → `loadConversations` (RunViews over `MJ:
-  Conversations` + `Conversation Details`, agent names from `MJ: AI Agents`);
-  `groupConversations()` buckets them.
-- **Key components:** `Section`, `ConversationRow` (→ `/chat/[id]`), `FooterNav`
-  (→ `/explorer`, `/profile`).
-- **Interactions:** pull-to-refresh, New conversation → `/new-conversation`, row
-  tap → thread.
+### `app/(tabs)/(home)/index.tsx` — Home — `/`
+- **Purpose:** landing hub answering what the app offers without running heavy dashboard queries.
+- **Data:** `Metadata().CurrentUser`, `useConversations()` (top 3 non-empty recent threads),
+  `useAgents()` (top 6 agents), `LoadUserApplications()`.
+- **Interactions:** "New conversation" → `/new-conversation`, "Talk" (`testID: home-talk-button`) →
+  `/voice-mode`, pull-to-refresh, quick links to recent chats, agents, Explorer, and apps.
+
+### `app/(tabs)/(home)/artifacts/[id].tsx` — Artifact dock — `/artifacts/:id`
+- **Route param:** `id` is the **conversation** id.
+- **Purpose:** list all artifacts in a conversation, filterable by agent or type.
+- **Data:** `useConversationArtifacts(id)` → `LoadConversationArtifacts`.
+- **Interactions:** filter row; tap card → `/artifact/[id]`.
+- **Mockup:** `artifacts-dock-open.html`.
+
+### `app/(tabs)/(home)/artifact/[id].tsx` — Artifact detail — `/artifact/:id`
+- **Route param:** `id` is the **artifact** id.
+- **Purpose:** render one artifact by classified `kind` (json-table / json / markdown / html /
+  chart / code / text / interactive via sandboxed `DomComponentHost` WebView).
+- **Data:** `useArtifact(id)` → `LoadArtifact`.
+- **Interactions:** back → `router.back()`; mic → `/voice-mode`.
+- **Mockup:** `artifact-detail.html`.
+
+### Data Explorer — `app/(tabs)/(home)/explorer/`
+
+> Distinction: **entity/query lists come from in-memory `Metadata`; records come from `RunView`;
+> saved queries execute via `RunQuery`; single records/dashboards/artifacts use `GetEntityObject` +
+> `Load`.**
+
+- **`explorer/index.tsx` — `/explorer`** — Hub with navigation tiles (Entities / Queries /
+  Dashboards) and live counts.
+- **`explorer/entities.tsx` — `/explorer/entities`** — Searchable entity picker backed by
+  permission-scoped `Metadata.Entities`.
+- **`explorer/entity/[name].tsx` — `/explorer/entity/:name`** — Card list of records for the
+  chosen entity with narrowed `RunView` field projection, pull-to-refresh, and agent FAB.
+- **`explorer/record/[id].tsx` — `/explorer/record/:id`** — Read-only hero card + key/value fields
+  (`id` + `entity` params); links to Edit and "Ask about this entity".
+- **`explorer/record/[id]/edit.tsx` — `/explorer/record/:id/edit`** — Editable sibling of record
+  detail using `useRecordEditor(entity, id)` → `src/data/services/record-edit.ts`, `RecordForm`,
+  and `OfflineQueueBadge`. Validates via `BaseEntity.Validate()` and persists via `Save()`.
+- **`explorer/queries.tsx` — `/explorer/queries`** — Searchable picker over approved saved queries.
+- **`explorer/query/[id].tsx` — `/explorer/query/:id`** — Executes a saved query via `RunQuery`
+  with retry and "Ask Agent about these results".
+- **`explorer/dashboards.tsx` — `/explorer/dashboards`** — Dashboard picker (`MJ: Dashboards`),
+  including entry point to compose a new Config dashboard.
+- **`explorer/dashboard/new.tsx` — `/explorer/dashboard/new`** — Mobile Config dashboard composer:
+  picks approved saved queries and artifacts (`Query`, `Artifact`, or `Interactive` chips) and
+  writes a standard Golden Layout JSON dashboard.
+- **`explorer/dashboard/[id].tsx` — `/explorer/dashboard/:id`** — Renders a dashboard's parts
+  (`QueryPart`, `ArtifactPart`, `DesktopOnlyPart`) with "Open on desktop" fallback for code parts.
+
+---
+
+## Chats tab — `app/(tabs)/(chats)/`
+
+### `app/(tabs)/(chats)/conversations.tsx` — Conversation list — `/conversations`
+- **Purpose:** lists conversations grouped by recency (Pinned / Today / Yesterday / Earlier) with
+  agent avatar stacks, snippet, live indicator, and message count.
+- **Data:** `useConversations()` → `LoadConversations`.
+- **Interactions:** pull-to-refresh, New conversation → `/new-conversation`, row tap → `/chat/[id]`.
 - **Mockup:** `conversation-list.html`.
 
-### `app/new-conversation.tsx` — New conversation — `/new-conversation`
-- **Purpose:** compose the first message, create the MJ conversation, hand off to
-  the thread.
-- **Data:** `useAgents()` (agent rail from `MJ: AI Agents`); `createConversation`
-  (title = first ~6 words of the message).
-- **Key components:** `NewConversationScreen`, `SUGGESTIONS` starter prompts.
-- **Interactions:** type + Send, tap a suggestion to prefill, an agent pill
-  prepends `@AgentName`, mic → `/voice-mode`; on create, `router.replace` →
+### `app/(tabs)/(chats)/chat/[id].tsx` — Chat thread — `/chat/:id`
+- **Purpose:** render a conversation + composer and drive send → agent-run → reply. Accepts
+  optional `?autosend=<text>`.
+- **Data:** `useConversation(id)`, `useConversations()`, `AdaptConversation` /
+  `AdaptConversationToSummary`, live WebSocket completion updates via `@memberjunction/conversations-runtime`.
+- **Composer:** `@` agents/people, `#` records/queries, `/` skills via `MentionAutocomplete`;
+  supports attachments (camera, photo library, Files) and voice button → `/voice-mode`.
+- **Extending:** see [`src/chat/README.md`](../src/chat/README.md) for props, events, and slots.
+- **Mockup:** `chat-thread.html`.
+
+### `app/new-conversation.tsx` — New conversation — `/new-conversation` *(root stack modal/screen)*
+- **Purpose:** compose the first message, pick an agent, create the conversation, and hand off to
   `/chat/[id]?autosend=<text>`.
 - **Mockup:** `new-conversation.html`.
 
-### `app/chat/[id].tsx` — Chat thread — `/chat/:id`
-- **Purpose:** render one conversation + composer and drive send → agent-run →
-  reply. Accepts an optional `?autosend=<text>` deep-link param.
-- **Data:** `useConversation(id)`, `useConversations()`, `AdaptConversation` /
-  `AdaptConversationToSummary`; `SendMessage` runs the agent and resolves only when the
-  turn completes, so the AI `Conversation Detail` status is read once afterwards rather
-  than polled. A 90 s watchdog releases the UI if the run never settles (backgrounded app,
-  dropped socket) — the run is server-side and is never cancelled, and its result is folded
-  back in whenever it lands.
-- **Composer:** three pickers, matching the web — `@` agents and people, `#` records and
-  queries, `/` skills. Suggestions come from `MentionAutocomplete` in
-  `@memberjunction/conversations-runtime`: permission-filtered, with `/` narrowed to the
-  skills the target agent actually accepts. The composer owns the list view and nothing
-  else. A picked suggestion serializes to `@{"type":…}` — byte-identical to what the Angular
-  editor produces — and the runtime's `MentionParser` reads it back on send, so `@agent`
-  routes the turn (outranking the stored default) and `/skill` becomes `requestedSkillIDs`.
-  The action strip below the input mirrors Explorer's order (skills, mention, attach, voice,
-  send); its buttons type the trigger character rather than driving a parallel code path.
-- **Key components:** `ChatHeader`, `RecentsStrip` (+ `RecentChip`),
-  `MessageRenderer` (feed layout — the web's default; `MJChatMessageBubbleDefault` is the
-  bubble alternative, selectable through the `messageRenderer` slot), `MentionSuggestions`,
-  `ArtifactDockHandle` (→ `/artifacts/[id]`), `Composer`.
-- **Extending it:** see [`src/chat/README.md`](../src/chat/README.md) — props, `On*` events
-  including the cancelable `OnBeforeSend`, a `ref` handle, and the seven named slots whose
-  contracts mirror `ng-conversations`' `slot-interfaces.ts`.
-- **Interactions:** send with an optimistic pending bubble + live progress,
-  pull-to-refresh, recents chips, deep-link autosend.
-- **Mockup:** `chat-thread.html`.
-
-### `app/voice-mode.tsx` — Voice mode — `/voice-mode`
-- **Purpose:** Fullscreen realtime voice takeover over `@memberjunction/realtime-runtime`, with an animated
-  orb, ripples, an amplitude-driven waveform, and live captions. Pushed from the chat
-  and new-conversation mic buttons.
-- **Data:** the runtime publishes live captions and connection state; final captions persist to the
-  conversation server-side. When the deployment resolves a
-  provider this build cannot carry audio for, the screen names that provider and offers a way back
-  to text rather than opening a silent session.
-- **Interactions:** close/stop → `router.back()`; side controls are non-functional
-  placeholders. (The dark background colors here are intentionally static, an
-  allowed design-token exception for the immersive surface.)
+### `app/voice-mode.tsx` — Voice mode & MJ Meet — `/voice-mode` *(root stack takeover)*
+- **Purpose:** Fullscreen realtime voice and MJ Meet room screen backed by `@livekit/react-native`,
+  `@memberjunction/livekit-room-core`, and `@memberjunction/mj-livekit-core` (`MJLiveKitSessionBinding`),
+  with an animated orb, ripples, an amplitude-driven waveform, optional Meet video grid (`MeetVideoGrid`),
+  and live `lk.transcription` captions. Supports every server-bridged RealtimeBridge voice provider
+  (OpenAI Realtime, Gemini Live, Grok Voice, ElevenLabs, AssemblyAI, etc.) and multi-person + agent
+  MJ Meet rooms (`?mode=join&roomName=...`).
+- **Data:** `MobileVoiceSession` orchestrates `MJLiveKitSessionBinding` (`StartAgentRoomSession` /
+  `MintClientToken`) and `LiveKitRoomController`, publishing live captions, agent states
+  (`listening`/`thinking`/`speaking`), participant roster, and model/voice metadata. When opened from
+  a chat (`?conversationId=...`), the ID is forwarded to `StartLiveKitAgentRoomSession`, verified for
+  caller ownership server-side, and used for both conversation context and finalized transcript
+  persistence into that conversation (via `CreateBridgeSessionTranscriptSink`).
+- **Interactions:** Mute/unmute microphone, speaker/earpiece audio route toggle, `pref.voiceResponses`
+  spoken-audio toggle (synced via `UserInfoEngine`), agent picker (1:1 mode), optional camera toggle
+  (Meet mode), agent-initiated L0 call control over `mj.callControl` (`EndVoiceCall`, `StopCamera`,
+  `StopScreenShare` — honoring only server-originated or agent-bot packets), and hang up
+  (`router.back()` tears down the LiveKit room, server bridge, and native `AudioSession`). (The dark
+  background colors here are intentionally static, an allowed design-token exception for the
+  immersive surface.)
 - **Mockup:** `voice-mode.html`.
 
 ---
 
-## Artifacts
+## Apps tab — `app/(tabs)/(apps)/`
 
-### `app/artifacts/[id].tsx` — Artifact dock — `/artifacts/:id`
-- **Route param:** `id` is the **conversation** id.
-- **Purpose:** list all artifacts in a conversation, filterable.
-- **Data:** `useConversationArtifacts(id)` → `loadConversationArtifacts` (RunView
-  over `MJ: Conversation Artifacts`, joined with latest `Conversation Artifact
-  Versions` for category/preview and `Conversation Details` for agent attribution).
-- **Key components:** `ArtifactCard`, `FilterChip`, `AgentAvatarStack`.
-- **Interactions:** filter row (All · per-agent · type: Tables/Charts/Documents);
-  tap card → `/artifact/[id]`.
-- **Mockup:** `artifacts-dock-open.html`.
+### `app/(tabs)/(apps)/apps.tsx` — Application launcher — `/apps`
+- **Purpose:** lists active `MJ: Applications` authorized for the signed-in user via
+  `LoadUserApplications()`, gated on provider readiness for safe deep links.
 
-### `app/artifact/[id].tsx` — Artifact detail — `/artifact/:id`
-- **Route param:** `id` is the **artifact** id.
-- **Purpose:** render one artifact by its classified `kind` (json-table / json /
-  markdown / html / chart / code / text; interactive components compile on-device via
-  `@memberjunction/react-runtime`).
-- **Data:** `useArtifact(id)` → `loadArtifact` (`GetEntityObject('MJ: Conversation
-  Artifacts')` + RunView over `MJ: Conversation Artifact Versions` for the latest
-  `Content`, then `classify`).
-- **Key components:** `ArtifactContent` (dispatcher), `CodeView`, `MarkdownView`,
-  and the shared `HtmlRenderer`, `Chart`, `highlightCode`.
-- **Interactions:** back → `router.back()`; mic → `/voice-mode`.
-- **Mockup:** `artifact-detail.html`.
+### `app/(tabs)/(apps)/apps/[appId].tsx` — Application shell — `/apps/:appId`
+- **Purpose:** resolves `Custom` nav items by `DriverClass` and generic nav items by
+  `ResourceType` through `ResolveMobileResource()` (`MJGlobal.ClassFactory` against
+  `BaseMobileResource`). Renders an "Open on desktop" card for unregistered items.
 
 ---
 
-## Data Explorer (read-only)
+## You tab — `app/(tabs)/(you)/`
 
-> Distinction: **entity/query lists come from in-memory `Metadata`; records come
-> from `RunView`; saved queries execute via `RunQuery`; single
-> records/dashboards/artifacts use `GetEntityObject` + `Load`.**
-
-### `app/explorer/index.tsx` — Explorer home — `/explorer`
-- **Purpose:** hub with three nav tiles (Entities / Queries / Dashboards) + live
-  counts.
-- **Data:** `useExplorerCounts()` — entity/query counts from `Metadata`
-  (`entityCount` / `queryCount`), dashboard count from a RunView over `MJ:
-  Dashboards`.
-- **Key components:** `Tile`.
-- **Interactions:** tiles push to the three list routes.
-- **Mockup:** `explorer-home.html`.
-
-### `app/explorer/entities.tsx` — Entity picker — `/explorer/entities`
-- **Purpose:** searchable entity picker.
-- **Data:** `useEntities()` → `loadEntities()` reads `Metadata.Entities` (no
-  network), filtered to user-browsable entities.
-- **Interactions:** client-side filter; tap row → `/explorer/entity/[name]`.
-- **Mockup:** `entity-records.html`.
-
-### `app/explorer/entity/[name].tsx` — Entity records — `/explorer/entity/:name`
-- **Purpose:** read-only card list of records for the chosen entity.
-- **Data:** `useEntityRecords(name)` → `loadEntityRecords` resolves `EntityInfo`
-  from `Metadata`, then `RunView`s the entity with a **narrowed field set**
-  (`simple` result, title/subtitle projection). Pull-to-refresh re-runs the view.
-- **Key components:** `RecordCard`.
-- **Interactions:** tap card → `/explorer/record/[id]` (id + entity); FAB →
-  `/new-conversation` ("Ask Agent about these").
-- **Mockup:** `entity-records.html`.
-
-### `app/explorer/record/[id].tsx` — Record detail — `/explorer/record/:id`
-- **Route params:** `id` + `entity`.
-- **Purpose:** read-only hero card + key/value FIELDS list.
-- **Data:** `useRecordDetail(entity, id)` → `loadRecordDetail` uses
-  `GetEntityObject(entity)` + `InnerLoad(CompositeKey.FromID(id))`, projecting
-  displayable fields.
-- **Interactions:** "Ask about this <entity>" → `/new-conversation`.
-- **Mockup:** `record-detail.html`.
-
-### `app/explorer/queries.tsx` — Query picker — `/explorer/queries`
-- **Purpose:** saved-query picker.
-- **Data:** `useQueries()` → `loadQueries()` reads `QueryEngine.ApprovedQueries`.
-- **Interactions:** client-side filter; tap row → `/explorer/query/[id]`.
-- **Mockup:** `query-run.html`.
-
-### `app/explorer/query/[id].tsx` — Query run — `/explorer/query/:id`
-- **Purpose:** execute a saved query; render rows as key/value cards.
-- **Data:** `useQueryRun(id)` → `runQuery` uses **`RunQuery`** (not RunView),
-  returning `{ columns, rows, rowCount, success, errorMessage }`. Auto-runs on
-  mount; re-runnable.
-- **Interactions:** error state offers "Try again"; success offers "Ask Agent about these results"
-  → `/new-conversation`.
-- **Mockup:** `query-run.html`.
-
-### `app/explorer/dashboards.tsx` — Dashboard picker — `/explorer/dashboards`
-- **Purpose:** dashboard picker with a desktop-oriented notice.
-- **Data:** `useDashboards()` → `loadDashboards` (RunView over `MJ: Dashboards`).
-- **Interactions:** tap row → `/explorer/dashboard/[id]`.
-- **Mockup:** `dashboard-view.html`.
-
-### `app/explorer/dashboard/[id].tsx` — Dashboard view — `/explorer/dashboard/:id`
-- **Purpose:** best-effort mobile render of a dashboard's parts.
-- **Data:** `useDashboard(id)` → `loadDashboard` uses `GetEntityObject('MJ:
-  Dashboards')` + `Load`, parses the Golden-Layout `UIConfigDetails` JSON into
-  typed parts, and resolves part-type names via RunView. Each `query` part runs
-  through `useQueryRun` (`RunQuery`) and is auto-classified by `analyzeResult`.
-- **Key components:** `PartCard` (dispatcher), `QueryPart`, `QueryResultView`,
-  `ResultTable`, `ArtifactPart`, `DesktopOnlyPart`, `Panel`.
-- **Interactions:** artifact part → `/artifact/[id]`; "Open on desktop" →
-  `Linking.openURL`.
-- **Mockup:** `dashboard-view.html`.
-
----
-
-## Profile
-
-### `app/profile.tsx` — Profile — `/profile`
-- **Purpose:** identity, per-user preferences, and sign-out.
-- **Data:** `Metadata().CurrentUser` (identity, gated on `status === 'ready'`);
-  MMKV preferences via `react-native-mmkv` + `@/data/preferences`
-  (`cycleAppearance`, `setDefaultAgent`); `useAgents()`; `useMJ()` (`signOut`,
-  `authMethod`); workspace host from `Env.graphqlUrl`.
-- **Key components:** `SettingRow`, `ToggleRow`, `AgentPickerModal`.
-- **Interactions:** pick the default agent, cycle appearance, toggle
-  voice/push/Face-ID toggles (all wired), sign out → `/login`. The default-agent choice is
-  applied to sends — it was previously stored but never read.
+### `app/(tabs)/(you)/profile.tsx` — Profile & settings — `/profile`
+- **Purpose:** identity, ThemeEngine appearance toggle, `UserInfoEngine`-synced preferences
+  (default agent, appearance, voice responses), device push notification & Face ID toggles,
+  connected workspace URL (copyable), dynamic app version footer (`FormatAppVersionFooter`), and
+  sign-out.
 - **Mockup:** `profile.html`.
 
 ---
 
-## Dev harness *(not shipping screens)*
+## Dev harnesses *(not linked in production navigation)*
 
 ### `app/devchat.tsx` — `/devchat`
-Deep-link-only QA harness: waits for `ready`, `createConversation('Markdown
-demo')`, then `router.replace` → `/chat/[id]?autosend=<markdown-exercising
-prompt>`. Exercises the full send/agent-run path end-to-end. No mockup.
+Deep-link-only QA harness: waits for `ready`, creates a `'Markdown demo'` conversation, and
+redirects to `/chat/[id]?autosend=<prompt>`.
+
+### `app/interactive-demo.tsx` — `/interactive-demo`
+Deep-link-only interactive component harness rendering a sample stateful `DemoCounter` spec through
+`ComponentRenderer` (sandboxed `DomComponentHost` WebView).
 
 ### `app/markdown-preview.tsx` — `/markdown-preview`
-Deep-link-only on-device render showcase (no auth/backend): renders sample content
-through `MarkdownView` (markdown-core AST), `Chart` (pie/bar/line SVG), and
-`HtmlRenderer` (HTML → RN, no WebView), fed by static fixtures. No mockup.
-</content>
+Deep-link-only on-device render showcase (no auth/backend) exercising `MarkdownView`, `Chart`, and
+`HtmlRenderer` with static fixtures.

@@ -22,6 +22,25 @@ export const LIVEKIT_CANONICAL_TOPICS = {
 /** Canonical topic for targeted host/co-host moderation notices (`mj.moderation`). */
 export const LIVEKIT_MODERATION_TOPIC = 'mj.moderation' as const;
 
+/** Canonical topic for server/agent-initiated L0 call-control commands (`mj.callControl`). */
+export const LIVEKIT_CALL_CONTROL_TOPIC = 'mj.callControl' as const;
+
+/** L0 session-lifecycle actions an agent may issue over {@link LIVEKIT_CALL_CONTROL_TOPIC}. */
+export const LIVEKIT_CALL_CONTROL_ACTIONS = ['EndVoiceCall', 'StopScreenShare', 'StopCamera'] as const;
+
+/** Union of valid {@link LIVEKIT_CALL_CONTROL_ACTIONS} values. */
+export type LiveKitCallControlAction = (typeof LIVEKIT_CALL_CONTROL_ACTIONS)[number];
+
+/** Payload sent over {@link LIVEKIT_CALL_CONTROL_TOPIC} by a server/agent host tool. */
+export interface LiveKitCallControlMessage {
+  /** Action requested by the agent or server. */
+  Action: LiveKitCallControlAction;
+  /** Optional human-readable reason. */
+  Reason?: string;
+  /** Sender timestamp in epoch milliseconds. */
+  TimestampMs: number;
+}
+
 /** Canonical topic for host-synchronized room layout state (Host Spotlight pinning, share policy, and annotation lock). */
 export const LIVEKIT_ROOM_STATE_TOPIC = 'mj.roomState' as const;
 
@@ -182,9 +201,54 @@ export function IsVisionAttachmentTopic(topic: string | undefined): boolean {
   return NormalizeLiveKitTopic(topic) === LIVEKIT_VISION_ATTACHMENT_TOPIC;
 }
 
-/** Returns true for canonical `lk.transcription`. */
+/** Returns true for canonical `mj.transcription` (`lk.transcription`). */
 export function IsTranscriptionTopic(topic: string | undefined): boolean {
   return NormalizeLiveKitTopic(topic) === LIVEKIT_TRANSCRIPTION_TOPIC;
+}
+
+/** Returns true for canonical `mj.callControl`. */
+export function IsCallControlTopic(topic: string | undefined): boolean {
+  return NormalizeLiveKitTopic(topic) === LIVEKIT_CALL_CONTROL_TOPIC;
+}
+
+/** Type guard verifying whether a string value is a valid {@link LiveKitCallControlAction}. */
+export function IsValidCallControlAction(value: unknown): value is LiveKitCallControlAction {
+  return typeof value === 'string' && (LIVEKIT_CALL_CONTROL_ACTIONS as readonly string[]).includes(value);
+}
+
+/** Serializes a {@link LiveKitCallControlMessage} for transmission on {@link LIVEKIT_CALL_CONTROL_TOPIC}. */
+export function SerializeCallControlMessage(message: LiveKitCallControlMessage): string {
+  return JSON.stringify(message);
+}
+
+/**
+ * Parses and validates a JSON payload received on {@link LIVEKIT_CALL_CONTROL_TOPIC}.
+ * Returns `null` when malformed or carrying an unrecognized action.
+ */
+export function ParseCallControlMessage(text: string): LiveKitCallControlMessage | null {
+  try {
+    const raw: unknown = JSON.parse(text);
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+      return null;
+    }
+    const candidate = raw as { Action?: unknown; action?: unknown; Reason?: unknown; reason?: unknown; TimestampMs?: unknown };
+    const action = candidate.Action ?? candidate.action;
+    if (!IsValidCallControlAction(action)) {
+      return null;
+    }
+    const rawReason = candidate.Reason ?? candidate.reason;
+    const reason = typeof rawReason === 'string' && rawReason.trim().length > 0 ? rawReason.trim() : undefined;
+    const timestampMs = typeof candidate.TimestampMs === 'number' && Number.isFinite(candidate.TimestampMs)
+      ? candidate.TimestampMs
+      : Date.now();
+    return {
+      Action: action,
+      ...(reason ? { Reason: reason } : {}),
+      TimestampMs: timestampMs,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Returns true for either canonical `lk.agent.state` or legacy `lk-agent-state`. */
