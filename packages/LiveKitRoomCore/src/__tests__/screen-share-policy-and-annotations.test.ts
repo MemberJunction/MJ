@@ -231,6 +231,113 @@ describe('mj.roomState sharePolicy & LiveKitRoomController enforcement', () => {
 
     controller.Dispose();
   });
+
+  it('revokes an active screen share when inbound mj.roomState transitions SharePolicy to Disabled', async () => {
+    const fakeRoom = new FakeLiveKitRoomSdk('room-disabled', 'host-1', 'Host One');
+    fakeRoom.localParticipant.metadata = JSON.stringify({ mjRole: 'host' });
+    const remoteHost = fakeRoom.AddRemoteParticipant('host-2', {
+      name: 'Co-Host',
+      metadata: JSON.stringify({ mjRole: 'host' }),
+    });
+    const { Capture, VideoTrack } = makeCapture();
+
+    const controller = new LiveKitRoomController({
+      RoomFactory: () => fakeRoom,
+      RequestScreenShare: async () => ({ Status: 'started', Capture }),
+    });
+
+    await controller.Connect('wss://lk.example.test', 'tok');
+    await controller.SetScreenShareEnabled(true);
+    expect(controller.State.LocalMedia.ScreenShareEnabled).toBe(true);
+
+    fakeRoom.Emit(
+      RoomEvent.DataReceived,
+      new TextEncoder().encode(
+        SerializeRoomStateMessage({
+          Version: 1,
+          SpotlightIdentity: null,
+          SharePolicy: 'Disabled',
+          UpdatedByIdentity: 'host-2',
+          UpdatedAt: Date.now(),
+        })
+      ),
+      remoteHost,
+      DataPacket_Kind.RELIABLE,
+      LIVEKIT_ROOM_STATE_TOPIC
+    );
+
+    await vi.waitFor(() => expect(controller.State.LocalMedia.ScreenShareEnabled).toBe(false));
+    expect(controller.State.SharePolicy).toBe('Disabled');
+    expect(VideoTrack.Stopped).toBe(true);
+    controller.Dispose();
+  });
+
+  it('revokes an active local screen share when SetSharePolicy sets Disabled locally', async () => {
+    const fakeRoom = new FakeLiveKitRoomSdk('room-local-disabled', 'host-1', 'Host One');
+    fakeRoom.localParticipant.metadata = JSON.stringify({ mjRole: 'host' });
+    const { Capture, VideoTrack } = makeCapture();
+
+    const controller = new LiveKitRoomController({
+      RoomFactory: () => fakeRoom,
+      RequestScreenShare: async () => ({ Status: 'started', Capture }),
+    });
+
+    await controller.Connect('wss://lk.example.test', 'tok');
+    await controller.SetScreenShareEnabled(true);
+    expect(controller.State.LocalMedia.ScreenShareEnabled).toBe(true);
+
+    await controller.SetSharePolicy('Disabled');
+    await vi.waitFor(() => expect(controller.State.LocalMedia.ScreenShareEnabled).toBe(false));
+    expect(VideoTrack.Stopped).toBe(true);
+    controller.Dispose();
+  });
+
+  it('cancels an in-flight non-host screen share awaiting the browser picker when HostOnly arrives', async () => {
+    const fakeRoom = new FakeLiveKitRoomSdk('room-toctou', 'guest-1', 'Guest One');
+    const hostParticipant = fakeRoom.AddRemoteParticipant('host-1', {
+      name: 'Alice Host',
+      metadata: JSON.stringify({ mjRole: 'host' }),
+    });
+    const { Capture, VideoTrack } = makeCapture();
+    let resolvePicker!: (result: DisplayCaptureResult) => void;
+    const pickerPromise = new Promise<DisplayCaptureResult>((resolve) => {
+      resolvePicker = resolve;
+    });
+
+    const controller = new LiveKitRoomController({
+      RoomFactory: () => fakeRoom,
+      RequestScreenShare: () => pickerPromise,
+    });
+
+    await controller.Connect('wss://lk.example.test', 'tok');
+    const shareAttempt = controller.SetScreenShareEnabled(true);
+
+    // Host switches to HostOnly while the guest's browser picker is still open
+    fakeRoom.Emit(
+      RoomEvent.DataReceived,
+      new TextEncoder().encode(
+        SerializeRoomStateMessage({
+          Version: 1,
+          SpotlightIdentity: null,
+          SharePolicy: 'HostOnly',
+          UpdatedByIdentity: 'host-1',
+          UpdatedAt: Date.now(),
+        })
+      ),
+      hostParticipant,
+      DataPacket_Kind.RELIABLE,
+      LIVEKIT_ROOM_STATE_TOPIC
+    );
+
+    // Picker now resolves — the share must be cancelled and never published
+    resolvePicker({ Status: 'started', Capture });
+    await shareAttempt;
+
+    expect(controller.State.LocalMedia.ScreenShareEnabled).toBe(false);
+    expect(VideoTrack.Stopped).toBe(true);
+    expect(fakeRoom.PublishedTracks.has(Track.Source.ScreenShare)).toBe(false);
+    controller.Dispose();
+  });
 });
 
 describe('mj.annotate protocol & AllowAnnotations lock', () => {

@@ -182,4 +182,75 @@ describe('CallLifecycleTracker', () => {
         tracker.Begin('CA1');
         expect(vi.getTimerCount()).toBe(1);
     });
+
+    describe('early release, deadline preservation, and Dispose safety', () => {
+        it('does not resurrect a call or arm a timer when Release runs before Attach', async () => {
+            const tracker = new CallLifecycleTracker(stop, 60);
+            tracker.Begin('CA1');
+            tracker.Release('CA1');
+
+            await tracker.Attach('CA1', SESSION);
+
+            expect(tracker.IsTracking('CA1')).toBe(false);
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(stop).not.toHaveBeenCalled();
+        });
+
+        it('does not resurrect a call when Fail runs before Attach', async () => {
+            const tracker = new CallLifecycleTracker(stop, 60);
+            tracker.Begin('CA1');
+            tracker.Fail('CA1');
+
+            await tracker.Attach('CA1', SESSION);
+
+            expect(tracker.IsTracking('CA1')).toBe(false);
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.advanceTimersByTimeAsync(120_000);
+            expect(stop).not.toHaveBeenCalled();
+        });
+
+        it('preserves end-requested across START_DEADLINE_MS so a slow Attach still stops the session', async () => {
+            const tracker = new CallLifecycleTracker(stop, 60);
+            tracker.Begin('CA1');
+            expect(await tracker.RequestEnd('CA1', 'carrier-status', 'Explicit')).toBe(true);
+
+            await vi.advanceTimersByTimeAsync(65_000);
+            await tracker.Attach('CA1', SESSION);
+
+            expect(stop).toHaveBeenCalledTimes(1);
+            expect(stop).toHaveBeenCalledWith(SESSION, 'Explicit');
+            expect(tracker.IsTracking('CA1')).toBe(false);
+            expect(vi.getTimerCount()).toBe(0);
+        });
+
+        it('ignores Begin and stops any late Attach without arming timers after Dispose', async () => {
+            const tracker = new CallLifecycleTracker(stop, 60);
+            tracker.Begin('CA1');
+            tracker.Dispose();
+
+            tracker.Begin('CA2');
+            expect(tracker.IsTracking('CA2')).toBe(false);
+            expect(vi.getTimerCount()).toBe(0);
+
+            await tracker.Attach('CA1', SESSION);
+            expect(stop).toHaveBeenCalledTimes(1);
+            expect(stop).toHaveBeenCalledWith(SESSION, 'HostEnded');
+            expect(tracker.IsTracking('CA1')).toBe(false);
+            expect(vi.getTimerCount()).toBe(0);
+        });
+
+        it('allows a new Begin for the same callKey after an earlier early Release', async () => {
+            const tracker = new CallLifecycleTracker(stop, 60);
+            tracker.Begin('call-reuse');
+            tracker.Release('call-reuse');
+
+            tracker.Begin('call-reuse');
+            await tracker.Attach('call-reuse', SESSION);
+
+            expect(tracker.IsTracking('call-reuse')).toBe(true);
+            expect(vi.getTimerCount()).toBe(1);
+            tracker.Dispose();
+        });
+    });
 });

@@ -345,3 +345,152 @@ describe('RoomCallSessionStarter.StartRoomAgent (an agent taking over, or the fi
         expect(s.sessionManager.CreateSession).toHaveBeenLastCalledWith(expect.objectContaining({ conversationID: undefined }), USER, expect.anything());
     });
 });
+
+describe('shared Interaction lifecycle across agent handoff and concurrent cold starts', () => {
+    function setupWithLifecycle() {
+        const db = fakeDb();
+        const hostCalls: AgentRoomHostOptions[] = [];
+        let bridgeSeq = 0;
+        let interactionSeq = 0;
+        const coordinator = {
+            StartAgentRoomSession: vi.fn(async (params: { Host?: AgentRoomHostOptions } & Record<string, unknown>) => {
+                hostCalls.push(params.Host as AgentRoomHostOptions);
+                const model = fakeSession();
+                params.Host?.OnModelSession?.(model.session);
+                return { SessionBridgeID: `bridge-${++bridgeSeq}`, RoomName: String(params.RoomName), ServerUrl: 'wss://x' };
+            }),
+            StopAgentRoomSession: vi.fn(async () => true),
+        };
+        const engine = {
+            RequestHandoff: vi.fn(),
+            AgentReadyToLeave: vi.fn(() => true),
+            CancelRoom: vi.fn(),
+            Deps: { Presence: { IsParticipantPresent: async () => true } },
+        };
+        const interactionLifecycle = {
+            CreateInteraction: vi.fn(async () => ({ ID: `INT-${++interactionSeq}` })),
+            CloseInteraction: vi.fn(async () => undefined),
+            RecordEvent: vi.fn(async () => undefined),
+            CreateLink: vi.fn(async () => undefined),
+            RecordRoomEvent: vi.fn(async () => undefined),
+        };
+        let sessionSeq = 0;
+        const sessionManager = {
+            CreateSession: vi.fn(async (input: { conversationID?: string }) => ({
+                ID: `AS-${++sessionSeq}`,
+                ConversationID: input.conversationID ?? 'CONV-SHARED',
+            })),
+        };
+        const gate = new CallCapacityGate(4);
+        const starter = new RoomCallSessionStarter({
+            Coordinator: coordinator as never,
+            SessionManager: sessionManager as never,
+            CoAgentResolver: vi.fn(async () => 'co-agent') as never,
+            CallerResolver: { ResolveCaller: vi.fn(async () => ({ Verified: false })) },
+            Engine: engine as never,
+            Targets: TARGETS,
+            Destinations: { Policy: ResolveOutboundPolicy(), Directory: { FindByEmail: () => undefined, GetSystemUser: () => undefined } },
+            Capacity: gate,
+            AgentNameResolver: vi.fn(async () => 'Sage'),
+            InteractionLifecycle: interactionLifecycle as never,
+        });
+        const args = (over: Partial<RoomCallStartArgs> = {}): RoomCallStartArgs => ({
+            RoomName: 'call-handoff',
+            Agent: { AgentID: 'agent-1', Name: 'Sage' },
+            Channel: 'web',
+            Direction: 'Inbound',
+            Lease: null,
+            ContextUser: USER,
+            MetadataProvider: db.provider,
+            ...over,
+        });
+        return { starter, coordinator, interactionLifecycle, hostCalls, db, args };
+    }
+
+    it('keeps shared Interaction active when Agent 1 ends while handoff Agent 2 is starting, and closes it once Agent 2 ends', async () => {
+        const s = setupWithLifecycle();
+        await s.starter.Start(s.args());
+        expect(s.interactionLifecycle.CreateInteraction).toHaveBeenCalledTimes(1);
+
+        let resolveAgent2!: (v: { SessionBridgeID: string; RoomName: string; ServerUrl: string }) => void;
+        s.coordinator.StartAgentRoomSession.mockImplementationOnce((params: { Host?: AgentRoomHostOptions } & Record<string, unknown>) => {
+            s.hostCalls.push(params.Host as AgentRoomHostOptions);
+            return new Promise((r) => (resolveAgent2 = r));
+        });
+
+        const agent2Promise = s.starter.StartRoomAgent({
+            RoomName: 'call-handoff',
+            AgentID: 'agent-2',
+            AgentName: 'Rex',
+            Brief: 'Takeover',
+            PreviousAgentName: 'Sage',
+            ContextUser: USER,
+            Provider: s.db.provider,
+        });
+        await vi.waitFor(() => expect(s.coordinator.StartAgentRoomSession).toHaveBeenCalledTimes(2));
+
+        // Agent 1 ends while Agent 2 is still starting.
+        await s.hostCalls[0].OnSessionEnded?.('Explicit');
+        expect(s.interactionLifecycle.CloseInteraction).not.toHaveBeenCalled();
+
+        resolveAgent2({ SessionBridgeID: 'bridge-2', RoomName: 'call-handoff', ServerUrl: 'wss://x' });
+        await agent2Promise;
+        expect(s.interactionLifecycle.CreateInteraction).toHaveBeenCalledTimes(1);
+
+        // Now Agent 2 ends — the shared Interaction must close exactly once.
+        await s.hostCalls[1].OnSessionEnded?.('Explicit');
+        expect(s.interactionLifecycle.CloseInteraction).toHaveBeenCalledTimes(1);
+        expect(s.interactionLifecycle.CloseInteraction).toHaveBeenCalledWith(expect.objectContaining({ InteractionID: 'INT-1' }));
+    });
+
+    it('closes the shared Interaction if Agent 1 ends during handoff startup and Agent 2 fails to start', async () => {
+        const s = setupWithLifecycle();
+        await s.starter.Start(s.args());
+
+        let rejectAgent2!: (err: Error) => void;
+        s.coordinator.StartAgentRoomSession.mockImplementationOnce(
+            () => new Promise((_r, rej) => (rejectAgent2 = rej)),
+        );
+
+        const agent2Promise = s.starter.StartRoomAgent({
+            RoomName: 'call-handoff',
+            AgentID: 'agent-2',
+            AgentName: 'Rex',
+            Brief: 'Takeover',
+            PreviousAgentName: 'Sage',
+            ContextUser: USER,
+            Provider: s.db.provider,
+        });
+        await vi.waitFor(() => expect(s.coordinator.StartAgentRoomSession).toHaveBeenCalledTimes(2));
+
+        await s.hostCalls[0].OnSessionEnded?.('Explicit');
+        expect(s.interactionLifecycle.CloseInteraction).not.toHaveBeenCalled();
+
+        rejectAgent2(new Error('LiveKit unavailable'));
+        await expect(agent2Promise).rejects.toThrow('LiveKit unavailable');
+        expect(s.interactionLifecycle.CloseInteraction).toHaveBeenCalledTimes(1);
+        expect(s.interactionLifecycle.CloseInteraction).toHaveBeenCalledWith(expect.objectContaining({ InteractionID: 'INT-1' }));
+    });
+
+    it('coalesces concurrent cold Start calls for the same room so only one Interaction is created', async () => {
+        const s = setupWithLifecycle();
+        let resolveInteraction!: (v: { ID: string }) => void;
+        s.interactionLifecycle.CreateInteraction.mockImplementationOnce(
+            () => new Promise((r) => (resolveInteraction = r)),
+        );
+
+        const p1 = s.starter.Start(s.args({ RoomName: 'call-cold-race', Agent: { AgentID: 'a1', Name: 'A1' } }));
+        const p2 = s.starter.Start(s.args({ RoomName: 'call-cold-race', Agent: { AgentID: 'a2', Name: 'A2' } }));
+        await vi.waitFor(() => expect(s.interactionLifecycle.CreateInteraction).toHaveBeenCalledTimes(1));
+
+        resolveInteraction({ ID: 'INT-COALESCED' });
+        await Promise.all([p1, p2]);
+
+        expect(s.interactionLifecycle.CreateInteraction).toHaveBeenCalledTimes(1);
+        await s.hostCalls[0].OnSessionEnded?.('Explicit');
+        expect(s.interactionLifecycle.CloseInteraction).not.toHaveBeenCalled();
+        await s.hostCalls[1].OnSessionEnded?.('Explicit');
+        expect(s.interactionLifecycle.CloseInteraction).toHaveBeenCalledTimes(1);
+        expect(s.interactionLifecycle.CloseInteraction).toHaveBeenCalledWith(expect.objectContaining({ InteractionID: 'INT-COALESCED' }));
+    });
+});

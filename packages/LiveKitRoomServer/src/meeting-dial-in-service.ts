@@ -57,8 +57,12 @@ export class DialInRateLimiter {
       return { allowed: true };
     }
     const now = Date.now();
-    if (entry.lockedUntil && entry.lockedUntil > now) {
-      return { allowed: false, remainingMs: entry.lockedUntil - now };
+    if (entry.lockedUntil !== undefined) {
+      if (entry.lockedUntil > now) {
+        return { allowed: false, remainingMs: entry.lockedUntil - now };
+      }
+      this.remove(key);
+      return { allowed: true };
     }
     if (now - entry.firstAttemptAt > this.windowMs) {
       this.remove(key);
@@ -67,6 +71,39 @@ export class DialInRateLimiter {
     if (entry.attempts >= this.maxAttempts) {
       this.lock(key, entry, now);
       return { allowed: false, remainingMs: this.lockoutMs };
+    }
+    return { allowed: true };
+  }
+
+  /** Atomically checks eligibility and reserves one attempt slot for `key`. */
+  public TryConsumeAttempt(key: string): { allowed: boolean; remainingMs?: number } {
+    const now = Date.now();
+    let entry = this.entryFor(key);
+    if (entry?.lockedUntil !== undefined) {
+      if (entry.lockedUntil > now) {
+        return { allowed: false, remainingMs: entry.lockedUntil - now };
+      }
+      this.remove(key);
+      entry = undefined;
+    }
+    if (!entry || now - entry.firstAttemptAt > this.windowMs) {
+      this.remove(key);
+      this.makeRoomForNewKey(now);
+      const fresh: RateLimitEntry = { attempts: 1, firstAttemptAt: now };
+      if (fresh.attempts >= this.maxAttempts) {
+        this.lock(key, fresh, now);
+      } else {
+        this.attempts.set(key, fresh);
+      }
+      return { allowed: true };
+    }
+    if (entry.attempts >= this.maxAttempts) {
+      this.lock(key, entry, now);
+      return { allowed: false, remainingMs: this.lockoutMs };
+    }
+    entry.attempts++;
+    if (entry.attempts >= this.maxAttempts) {
+      this.lock(key, entry, now);
     }
     return { allowed: true };
   }
@@ -83,9 +120,13 @@ export class DialInRateLimiter {
 
   public RecordFailure(key: string): void {
     const now = Date.now();
-    const entry = this.entryFor(key);
-    if (entry?.lockedUntil && entry.lockedUntil > now) {
-      return; // already locked out: a further failure neither extends nor resets the lockout
+    let entry = this.entryFor(key);
+    if (entry?.lockedUntil !== undefined) {
+      if (entry.lockedUntil > now) {
+        return; // already locked out: a further failure neither extends nor resets the lockout
+      }
+      this.remove(key);
+      entry = undefined;
     }
     if (!entry || now - entry.firstAttemptAt > this.windowMs) {
       this.remove(key);
@@ -147,8 +188,9 @@ export class DialInRateLimiter {
   private sweepExpired(now: number): void {
     for (const map of [this.attempts, this.lockouts]) {
       for (const [key, entry] of map) {
-        const lockExpired = !entry.lockedUntil || entry.lockedUntil <= now;
-        if (lockExpired && now - entry.firstAttemptAt > this.windowMs) {
+        const expiredLock = entry.lockedUntil !== undefined && entry.lockedUntil <= now;
+        const expiredWindow = entry.lockedUntil === undefined && now - entry.firstAttemptAt > this.windowMs;
+        if (expiredLock || expiredWindow) {
           map.delete(key);
         }
       }
@@ -250,7 +292,7 @@ export class MeetingDialInService extends BaseSingleton<MeetingDialInService> {
         return { Success: false, ErrorMessage: 'Dial-in code is required.' };
       }
 
-      // Check caller-based rate limit
+      // Check both rate limits synchronously before reserving attempt slots
       const callerLimit = this.callerLimiter.CheckAllowed(callerNumber);
       if (!callerLimit.allowed) {
         const remainingSeconds = Math.ceil((callerLimit.remainingMs ?? 0) / 1000);
@@ -260,7 +302,6 @@ export class MeetingDialInService extends BaseSingleton<MeetingDialInService> {
         };
       }
 
-      // Check dialed-number-based rate limit
       const dialedKey = dialedNumber.toLowerCase();
       const dialedLimit = this.dialedLimiter.CheckAllowed(dialedKey);
       if (!dialedLimit.allowed) {
@@ -270,6 +311,10 @@ export class MeetingDialInService extends BaseSingleton<MeetingDialInService> {
           ErrorMessage: `Too many invalid attempts on this line. Please try again in ${remainingSeconds} seconds.`,
         };
       }
+
+      // Reserve attempt slots synchronously before awaiting the database query
+      this.callerLimiter.TryConsumeAttempt(callerNumber);
+      this.dialedLimiter.TryConsumeAttempt(dialedKey);
 
       const escapedDialed = EscapeSQLString(dialedNumber);
       const escapedCode = EscapeSQLString(dialInCode);
@@ -287,8 +332,6 @@ export class MeetingDialInService extends BaseSingleton<MeetingDialInService> {
       );
 
       if (!result.Success || !result.Results || result.Results.length === 0) {
-        this.callerLimiter.RecordFailure(callerNumber);
-        this.dialedLimiter.RecordFailure(dialedKey);
         return { Success: false, ErrorMessage: 'Invalid dial-in code.' };
       }
 

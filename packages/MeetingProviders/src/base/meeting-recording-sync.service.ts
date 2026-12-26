@@ -1,9 +1,11 @@
 import {
     LogError,
     Metadata,
+    RunView,
     type IMetadataProvider,
     type UserInfo,
 } from '@memberjunction/core';
+import { EscapeSQLString } from '@memberjunction/global';
 import type {
     MJFileEntity,
     MJMeetingProviderAccountEntity,
@@ -77,6 +79,14 @@ export interface IMeetingRecordingStorageAdapter {
     ): Promise<void>;
 
     RegisterMJFile(input: RegisterSyncedRecordingFileInput): Promise<string | null>;
+
+    /** Looks up an existing `MJ: Files` row for `(providerID, storagePath)`, returning its ID or `null`. */
+    FindExistingMJFile?(
+        providerID: string,
+        storagePath: string,
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider
+    ): Promise<string | null>;
 }
 
 /**
@@ -164,6 +174,29 @@ export class DefaultMeetingRecordingStorageAdapter implements IMeetingRecordingS
             throw new Error(`Failed to register MJ: Files record for '${input.StoragePath}': ${msg}`);
         }
         return fileEntity.ID;
+    }
+
+    public async FindExistingMJFile(
+        providerID: string,
+        storagePath: string,
+        contextUser: UserInfo,
+        metadataProvider?: IMetadataProvider
+    ): Promise<string | null> {
+        const rv = metadataProvider ? RunView.FromMetadataProvider(metadataProvider) : new RunView();
+        const result = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: FILES_ENTITY_NAME,
+                ExtraFilter: `ProviderID = '${EscapeSQLString(providerID)}' AND ProviderKey = '${EscapeSQLString(storagePath)}'`,
+                Fields: ['ID'],
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            contextUser
+        );
+        if (!result.Success || !result.Results || result.Results.length === 0) {
+            return null;
+        }
+        return result.Results[0].ID ?? null;
     }
 }
 
@@ -524,6 +557,45 @@ export class MeetingRecordingSyncService {
                 if (skipExisting) {
                     const exists = await params.StorageTarget.Driver.ObjectExists(resolvedPath.FullPath);
                     if (exists) {
+                        if (registerMJFile && typeof params.StorageAdapter.FindExistingMJFile === 'function') {
+                            const existingFileId = await params.StorageAdapter.FindExistingMJFile(
+                                params.StorageTarget.ProviderID,
+                                resolvedPath.FullPath,
+                                params.ContextUser,
+                                params.MetadataProvider
+                            );
+                            if (!existingFileId) {
+                                await params.StorageAdapter.AssertPathWritable(
+                                    params.StorageTarget,
+                                    resolvedPath.FullPath,
+                                    params.ContextUser,
+                                    params.MetadataProvider
+                                );
+                                const repairedFileId = await params.StorageAdapter.RegisterMJFile({
+                                    FileName: resolvedPath.FileName,
+                                    StoragePath: resolvedPath.FullPath,
+                                    MimeType: descriptor.MimeType,
+                                    ProviderID: params.StorageTarget.ProviderID,
+                                    Description: `${params.SourceDriver.ProviderDisplayName} meeting ${descriptor.MediaKind} recording (${descriptor.RecordingType})`,
+                                    ContextUser: params.ContextUser,
+                                    MetadataProvider: params.MetadataProvider,
+                                });
+                                synced.push({
+                                    ProviderRecordingID: descriptor.ProviderRecordingID,
+                                    MediaKind: descriptor.MediaKind,
+                                    RecordingType: descriptor.RecordingType,
+                                    StoragePath: resolvedPath.FullPath,
+                                    FileName: resolvedPath.FileName,
+                                    MimeType: descriptor.MimeType,
+                                    SizeBytes: descriptor.SizeBytes ?? 0,
+                                    MJFileID: repairedFileId,
+                                    RecordingStart: descriptor.RecordingStart,
+                                    RecordingEnd: descriptor.RecordingEnd,
+                                    DurationMs: descriptor.DurationMs,
+                                });
+                                continue;
+                            }
+                        }
                         skipped.push({
                             ProviderRecordingID: descriptor.ProviderRecordingID,
                             MediaKind: descriptor.MediaKind,
@@ -549,6 +621,10 @@ export class MeetingRecordingSyncService {
                     params.StorageOptions.MaxFileSizeBytes
                 );
 
+                // An object already at the path is not this run's to delete when registration fails.
+                const objectExisted =
+                    registerMJFile && (await params.StorageTarget.Driver.ObjectExists(resolvedPath.FullPath));
+
                 const uploaded = await params.StorageTarget.Driver.PutObject(
                     resolvedPath.FullPath,
                     downloaded.Buffer,
@@ -568,15 +644,28 @@ export class MeetingRecordingSyncService {
 
                 let mjFileId: string | null = null;
                 if (registerMJFile) {
-                    mjFileId = await params.StorageAdapter.RegisterMJFile({
-                        FileName: resolvedPath.FileName,
-                        StoragePath: resolvedPath.FullPath,
-                        MimeType: downloaded.MimeType,
-                        ProviderID: params.StorageTarget.ProviderID,
-                        Description: `${params.SourceDriver.ProviderDisplayName} meeting ${descriptor.MediaKind} recording (${descriptor.RecordingType})`,
-                        ContextUser: params.ContextUser,
-                        MetadataProvider: params.MetadataProvider,
-                    });
+                    try {
+                        mjFileId = await params.StorageAdapter.RegisterMJFile({
+                            FileName: resolvedPath.FileName,
+                            StoragePath: resolvedPath.FullPath,
+                            MimeType: downloaded.MimeType,
+                            ProviderID: params.StorageTarget.ProviderID,
+                            Description: `${params.SourceDriver.ProviderDisplayName} meeting ${descriptor.MediaKind} recording (${descriptor.RecordingType})`,
+                            ContextUser: params.ContextUser,
+                            MetadataProvider: params.MetadataProvider,
+                        });
+                    } catch (registerErr) {
+                        if (!objectExisted && typeof params.StorageTarget.Driver.DeleteObject === 'function') {
+                            try {
+                                await params.StorageTarget.Driver.DeleteObject(resolvedPath.FullPath);
+                            } catch (cleanupErr) {
+                                LogError(
+                                    `MeetingRecordingSyncService: compensating DeleteObject failed for '${resolvedPath.FullPath}': ${cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr)}`
+                                );
+                            }
+                        }
+                        throw registerErr;
+                    }
                 }
 
                 totalBytesUploaded += downloaded.SizeBytes;

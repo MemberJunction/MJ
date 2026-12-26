@@ -423,4 +423,13 @@ describe('call parity and the concurrent-call cap', () => {
         await expect(h.service.PlaceOutboundCall('ident-1', '+14155550123', USER, dbProvider())).rejects.toBeInstanceOf(OutboundCallRefusedError);
         expect(gate.Active).toBe(0);
     });
+
+    it('does not leak a capacity slot when PlaceOutboundCall fails because the Twilio provider row is missing', async () => {
+        const gate = new CallCapacityGate(1);
+        const h = harness(CONFIG, { capacity: gate });
+        h.engine.ProviderByDriverClass.mockReturnValue(undefined as never);
+        h.engine.ProviderByName.mockReturnValue(undefined as never);
+        await expect(h.service.PlaceOutboundCall('ident-1', '+14155550123', USER, dbProvider())).rejects.toThrow(/AI Bridge Providers/);
+        expect(gate.Active).toBe(0);
+    });
 });

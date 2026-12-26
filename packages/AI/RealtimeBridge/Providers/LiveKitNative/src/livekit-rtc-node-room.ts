@@ -635,29 +635,78 @@ export class LiveKitRtcNodeRoomClient implements NativeRoomClient {
         // Ensure module-level event-loop monitor is initialized (best-effort)
         GetModuleEventLoopMonitor();
 
+        if (this.leftRoom) {
+            throw new Error('LiveKitRtcNodeRoomClient disconnected before connect completed');
+        }
+
         const rtc = await this.loadRtc();
+        if (this.leftRoom) {
+            throw new Error('LiveKitRtcNodeRoomClient disconnected during connect');
+        }
+
         const room = new rtc.Room();
-        this.videoWatcher = this.createVideoWatcher(rtc, room);
+        this.room = room;
+        const videoWatcher = this.createVideoWatcher(rtc, room);
+        this.videoWatcher = videoWatcher;
         this.wireRoomEvents(rtc, room);
 
-        // VERIFY against @livekit/rtc-node: connect(url, token, { autoSubscribe, dynacast }).
-        await room.connect(args.url, args.token, { autoSubscribe: true, dynacast: true });
+        let roomConnected = false;
+        try {
+            // VERIFY against @livekit/rtc-node: connect(url, token, { autoSubscribe, dynacast }).
+            await room.connect(args.url, args.token, { autoSubscribe: true, dynacast: true });
+            roomConnected = true;
+            if (this.leftRoom) {
+                throw new Error('LiveKitRtcNodeRoomClient disconnected during connect');
+            }
 
-        // Publish the bot's outbound audio track (the agent's voice). The options MUST be a real
-        // TrackPublishOptions proto with `source` set — a plain `{ name }` bag leaves the track unbound and
-        // every captureFrame() then fails with `InvalidState` (the agent generates audio but is never heard).
-        const source = new rtc.AudioSource(this.outboundRate, this.channels);
-        const track = rtc.LocalAudioTrack.createAudioTrack('agent-voice', source);
-        const publishOptions = new rtc.TrackPublishOptions({ source: rtc.TrackSource.SOURCE_MICROPHONE });
-        await room.localParticipant.publishTrack(track, publishOptions);
+            // Publish the bot's outbound audio track (the agent's voice). The options MUST be a real
+            // TrackPublishOptions proto with `source` set — a plain `{ name }` bag leaves the track unbound and
+            // every captureFrame() then fails with `InvalidState` (the agent generates audio but is never heard).
+            const source = new rtc.AudioSource(this.outboundRate, this.channels);
+            const track = rtc.LocalAudioTrack.createAudioTrack('agent-voice', source);
+            const publishOptions = new rtc.TrackPublishOptions({ source: rtc.TrackSource.SOURCE_MICROPHONE });
+            await room.localParticipant.publishTrack(track, publishOptions);
+            if (this.leftRoom) {
+                throw new Error('LiveKitRtcNodeRoomClient disconnected during connect');
+            }
 
-        this.rtc = rtc;
-        this.room = room;
-        this.audioSource = source;
-        this.audioTrack = track; // retain — see field doc: losing this to GC orphans the source (InvalidState)
-        this.applyInitialAvatarStatus();
+            this.rtc = rtc;
+            this.room = room;
+            this.audioSource = source;
+            this.audioTrack = track; // retain — see field doc: losing this to GC orphans the source (InvalidState)
+            this.applyInitialAvatarStatus();
 
-        return { localIdentity: room.localParticipant.identity, roomName: room.name ?? '' };
+            return { localIdentity: room.localParticipant.identity, roomName: room.name ?? '' };
+        } catch (err) {
+            await this.cleanupAbortedConnect(room, videoWatcher, roomConnected);
+            throw err;
+        }
+    }
+
+    /** Tears down room state and video watcher when connect() fails or is aborted by disconnect(). */
+    private async cleanupAbortedConnect(
+        room: RtcRoom,
+        videoWatcher: RoomVideoWatcher | null,
+        disconnectRoom: boolean,
+    ): Promise<void> {
+        videoWatcher?.Stop();
+        if (this.videoWatcher === videoWatcher) {
+            this.videoWatcher = null;
+        }
+        this.stopHearing('connect aborted');
+        if (this.room === room) {
+            this.room = null;
+        }
+        this.rtc = null;
+        this.audioSource = null;
+        this.audioTrack = null;
+        if (disconnectRoom) {
+            try {
+                await room.disconnect();
+            } catch (err) {
+                LogError(`[LiveKitRtcNodeRoomClient] disconnect() failed during connect cleanup: ${err instanceof Error ? err.message : String(err)}`);
+            }
+        }
     }
 
     /**
