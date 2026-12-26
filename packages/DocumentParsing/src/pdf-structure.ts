@@ -275,6 +275,10 @@ function isEnumeration(entries: readonly PdfOutlineEntry[]): boolean {
  */
 export function BuildStructuredPdfText(parsed: Pick<ParsedPdf, 'PageTexts' | 'Outline'>): StructuredPdfText {
     const pageCount = parsed.PageTexts.length;
+    if (parsed.PageTexts.every((text) => text.trim().length === 0)) {
+        // A scanned PDF with zero extractable page text must stay empty even if it carries bookmarks.
+        return { Text: '', PageCount: pageCount, OutlineVerdict: 'None', HeadingCount: 0, HeadingsMatchedInText: 0 };
+    }
     const pages = parsed.PageTexts.map((text) => text.split('\n').map(escapeHeadingLookalike));
     const assessment = AssessPdfOutline(parsed.Outline, pageCount);
     let matched = 0;

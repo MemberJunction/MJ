@@ -2,13 +2,15 @@ import { describe, expect, it, vi } from 'vitest';
 import { GeminiEmbedding } from '../geminiEmbedding';
 
 describe('GeminiEmbedding.GetFileCapabilities', () => {
-    it('declares MaxVideoDurationSeconds (120) and MaxAudioDurationSeconds (80) for gemini-embedding-2', () => {
+    it('declares MaxVideoDurationSeconds (120), MaxAudioDurationSeconds (80), and MaxPdfPages (6) for gemini-embedding-2', () => {
         const driver = new GeminiEmbedding('test-api-key');
         const caps = driver.GetFileCapabilities('gemini-embedding-2-exp');
         expect(caps?.MaxVideoDurationSeconds).toBe(120);
         expect(caps?.MaxAudioDurationSeconds).toBe(80);
+        expect(caps?.MaxPdfPages).toBe(6);
         expect(caps?.SupportedMimeTypes).toContain('video/mp4');
         expect(caps?.SupportedMimeTypes).toContain('audio/mpeg');
+        expect(caps?.SupportedMimeTypes).toContain('application/pdf');
     });
 
     it('preserves 0-arg backwards compatibility by returning gemini-embedding-2 caps when modelName is omitted', () => {
@@ -16,6 +18,7 @@ describe('GeminiEmbedding.GetFileCapabilities', () => {
         const caps = driver.GetFileCapabilities();
         expect(caps?.MaxVideoDurationSeconds).toBe(120);
         expect(caps?.MaxAudioDurationSeconds).toBe(80);
+        expect(caps?.MaxPdfPages).toBe(6);
     });
 
     it('returns null (text-only) for text-only Gemini models like gemini-embedding-001 and rejects media in EmbedContent before calling the API', async () => {

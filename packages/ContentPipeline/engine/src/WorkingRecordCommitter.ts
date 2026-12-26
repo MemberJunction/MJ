@@ -5,14 +5,16 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { BaseEntity, CompositeKey, IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
-import { KnowledgeHubMetadataEngine, MJContentSourceEntity } from '@memberjunction/core-entities';
-import { UUIDsEqual } from '@memberjunction/global';
+import { BaseEntity, CompositeKey, IMetadataProvider, LogError, LogStatus, RunView, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import { KnowledgeHubMetadataEngine, MJContentSourceEntity, MJFileEntity } from '@memberjunction/core-entities';
+import { FileStorageEngine, NormalizeStorageObjectKey, StorageObjectKeyOf } from '@memberjunction/storage';
+import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { FieldConfidenceMap, PipelineStageRequest, RetryBackoff, RetryDelayMs, WellKnownField, WorkingRecord } from '@memberjunction/content-pipeline-base';
 import { FieldMapping, GetEntityFieldMap, GetEntityName, GetStatusFields, IsOptionalStatusField } from './EntityFieldMap.js';
 import { LookupNames } from './LookupNames.js';
 import { WhereEqual } from './Filters.js';
 import { BASE_ITEM_ENTITY, ItemEntityResolver } from './ItemEntityResolver.js';
+import { IsUploadItemURL } from './UploadLocator.js';
 
 /** Retries in a row since a stage last settled the record. Content Items and Content Item Chunks carry it. */
 const RETRY_COUNT_FIELD = 'RetryCount';
@@ -146,6 +148,7 @@ export class WorkingRecordCommitter {
         const entityObject = await this.load(record);
         const created = !record.Identity.IsPersisted;
         const storedChecksum = this.readString(entityObject, 'Checksum');
+        const previousFileID = this.readString(entityObject, 'FileID');
         const { written, unresolved, changedNonTextFields } = await this.applyChangedFields(record, entityObject);
         const customWritten = this.applyCustomColumns(record, entityObject);
         written.push(...customWritten);
@@ -171,7 +174,9 @@ export class WorkingRecordCommitter {
         written.push(...(retry ? this.scheduleRetry(entityObject, retry) : this.clearRetrySchedule(entityObject)));
         this.applyConfidence(record, entityObject, written, resetConfidence, unresolved);
         this.applyCompletionSignal(record, entityObject, statusField, written);
-        return this.save(record, entityObject, written, created);
+        const result = await this.save(record, entityObject, written, created);
+        await this.maybeDeleteSupersededFile(record, entityObject, previousFileID);
+        return result;
     }
 
     /**
@@ -188,6 +193,7 @@ export class WorkingRecordCommitter {
         await this.matchExisting(child, parentDefaults);
         const created = !child.Identity.IsPersisted;
         const entityObject = await this.load(child, parentDefaults.ContentSourceID);
+        const previousFileID = created ? null : this.readString(entityObject, 'FileID');
         const wasPendingDelete = !created && this.readColumn(entityObject, 'DeleteStatus') === 'Pending';
         const storedDateBefore = this.readColumn(entityObject, 'Date');
         const storedConfidence = created || wasPendingDelete ? {} : this.parseConfidence(this.readString(entityObject, 'FieldConfidence'));
@@ -202,7 +208,7 @@ export class WorkingRecordCommitter {
             this.writeColumn(entityObject, 'DeleteStatus', null);
             written.push('DeleteStatus');
         }
-        return this.finalizeChildCommit(
+        const result = await this.finalizeChildCommit(
             child,
             entityObject,
             statusField,
@@ -213,7 +219,12 @@ export class WorkingRecordCommitter {
             written,
             unresolved,
             storedConfidence,
+            previousFileID,
         );
+        if (!created) {
+            await this.maybeDeleteSupersededFile(child, entityObject, previousFileID);
+        }
+        return result;
     }
 
     private async seedCreatedChild(child: WorkingRecord, entityObject: BaseEntity, parentDefaults: ChildCommitDefaults): Promise<void> {
@@ -240,6 +251,7 @@ export class WorkingRecordCommitter {
         written: string[],
         unresolved: ReadonlySet<WellKnownField>,
         storedConfidence: FieldConfidenceMap,
+        previousFileID: string | null,
     ): Promise<CommitResult> {
         const request = child.GetExtension<PipelineStageRequest>('Pipeline', 'request');
         if (created) {
@@ -277,6 +289,7 @@ export class WorkingRecordCommitter {
             written,
             unresolved,
             storedConfidence,
+            previousFileID,
         );
     }
 
@@ -361,6 +374,7 @@ export class WorkingRecordCommitter {
         written: string[],
         unresolved: ReadonlySet<WellKnownField>,
         storedConfidence: FieldConfidenceMap,
+        previousFileID: string | null,
     ): Promise<CommitResult> {
         const changed = this.contentChanged(child, entityObject);
         const forceReprocess = request === 'Reprocess';
@@ -382,6 +396,17 @@ export class WorkingRecordCommitter {
         if (resetAll) {
             written.push(...this.resetDownstream(child, entityObject, statusField));
             written.push(...this.applyColumns(child, entityObject));
+            written.push(...this.clearColumns(child, entityObject, 'completionClears'));
+            if (
+                child.GetExtension<boolean>('Pipeline', 'resetMultimodalToText') === true &&
+                this.hasField(entityObject, 'Modality') &&
+                (this.readString(entityObject, 'Modality') === 'multimodal' || previousFileID != null)
+            ) {
+                // Reset Modality to 'text' only when the stored row was previously multimodal or carried a FileID;
+                // existing text rows (Modality = NULL) are left untouched.
+                this.writeColumn(entityObject, 'Modality', 'text');
+                written.push('Modality');
+            }
             const extractedHash = child.GetExtension<string>('Pipeline', 'checksum');
             if (extractedHash) {
                 written.push(...this.applyValues(entityObject, { Checksum: extractedHash }));
@@ -1020,6 +1045,165 @@ export class WorkingRecordCommitter {
             return current === 'Pending' || current == null;
         });
         written.push(...this.applyValues(entityObject, Object.fromEntries(pending.map((f) => [f, 'Skipped']))));
+    }
+
+    /**
+     * Best-effort cleanup of a pipeline-owned durable copy (`MJ: Files` row + backing blob) after
+     * `entityObject.Save()` has settled `FileID`.
+     * - If `FileID` was replaced or cleared, removes `previousFileID`.
+     * - If an unchanged child commit kept `previousFileID` and discarded a speculatively uploaded
+     *   `Pipeline.columns.FileID`, removes that unused upload so no orphan `MJ: Files` row leaks.
+     * Never deletes user-uploaded root files (`upload://<id>` without `#member`) and never fails the save.
+     */
+    private async maybeDeleteSupersededFile(
+        record: WorkingRecord,
+        entityObject: BaseEntity,
+        previousFileID: string | null,
+    ): Promise<void> {
+        if (record.GetExtension<boolean>('Pipeline', 'deleteSupersededFile') !== true) {
+            return;
+        }
+        const url = record.Identity.EphemeralID;
+        if (IsUploadItemURL(url) && !url.includes('#')) {
+            return;
+        }
+        const currentFileID = this.readString(entityObject, 'FileID');
+        const proposedColumns = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
+        const proposedFileID =
+            typeof proposedColumns?.FileID === 'string' && proposedColumns.FileID.trim().length > 0
+                ? proposedColumns.FileID.trim()
+                : null;
+
+        let fileIDToDelete: string | null = null;
+        if (previousFileID && (!currentFileID || !UUIDsEqual(previousFileID, currentFileID))) {
+            fileIDToDelete = previousFileID;
+        } else if (proposedFileID && (!currentFileID || !UUIDsEqual(proposedFileID, currentFileID))) {
+            // Child content was unchanged, so CommitChild kept previousFileID and discarded the speculative upload.
+            fileIDToDelete = proposedFileID;
+        }
+        if (!fileIDToDelete) {
+            return;
+        }
+        try {
+            const file = await this.provider.GetEntityObject<MJFileEntity>('MJ: Files', this.contextUser);
+            if (!(await file.InnerLoad(CompositeKey.FromID(fileIDToDelete)))) { // first-pk-ok: MJ core entity, single-column ID
+                return;
+            }
+            // Defense-in-depth: never delete the backing blob if the active FileID OR any other
+            // MJ: Files row on the same provider still points at the same canonical object key —
+            // only remove the orphaned MJ: Files row in that case.
+            const blobShared = await this.isBlobReferencedByAnotherFile(file, fileIDToDelete, currentFileID);
+            if (!blobShared) {
+                const resolved = await FileStorageEngine.Instance.ResolveFileObject(file, this.contextUser, 'Write', this.provider);
+                if (!resolved) {
+                    LogError(
+                        `WorkingRecordCommitter: no storage account for provider '${file.ProviderID}', so unused copy '${fileIDToDelete}' could not be removed`,
+                    );
+                    return;
+                }
+                const deleted = await resolved.Driver.DeleteObject(resolved.ObjectKey);
+                if (deleted === false) {
+                    LogError(
+                        `WorkingRecordCommitter: storage driver refused to delete unused blob '${resolved.ObjectKey}' for '${fileIDToDelete}'; keeping MJ: Files row`,
+                    );
+                    return;
+                }
+            }
+            if (!(await file.Delete())) {
+                LogError(
+                    `WorkingRecordCommitter: could not delete unused MJ: Files row '${fileIDToDelete}': ` +
+                        `${file.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+                );
+            }
+        } catch (error: unknown) {
+            LogError(
+                `WorkingRecordCommitter: could not clean up unused durable copy '${fileIDToDelete}': ` +
+                    `${error instanceof Error ? error.message : String(error)}`,
+            );
+        }
+    }
+
+    /**
+     * Returns `true` when the active `currentFileID` OR any other `MJ: Files` row on the same
+     * storage provider references the same canonical object key as `candidateFile`. Fails safe
+     * (`true`) if the lookup fails so we never delete a live blob behind another row.
+     */
+    private async isBlobReferencedByAnotherFile(
+        candidateFile: MJFileEntity,
+        candidateFileID: string,
+        currentFileID: string | null,
+    ): Promise<boolean> {
+        const candidateCanonicalKey = NormalizeStorageObjectKey(StorageObjectKeyOf(candidateFile)).toLowerCase();
+        if (
+            candidateCanonicalKey.length === 0 ||
+            typeof candidateFile.ProviderID !== 'string' ||
+            candidateFile.ProviderID.trim().length === 0
+        ) {
+            // Fail safe: without a valid provider and object key, never delete the backing blob.
+            return true;
+        }
+        if (currentFileID) {
+            const activeFile = await this.provider.GetEntityObject<MJFileEntity>('MJ: Files', this.contextUser);
+            if (!(await activeFile.InnerLoad(CompositeKey.FromID(currentFileID)))) { // first-pk-ok: MJ core entity, single-column ID
+                return true;
+            }
+            const activeCanonicalKey = NormalizeStorageObjectKey(StorageObjectKeyOf(activeFile)).toLowerCase();
+            if (
+                UUIDsEqual(activeFile.ProviderID, candidateFile.ProviderID) &&
+                activeCanonicalKey.length > 0 &&
+                activeCanonicalKey === candidateCanonicalKey
+            ) {
+                return true;
+            }
+        }
+        // Query MJ: Files with the elevated system user so row-level security on MJ: Files cannot hide
+        // another principal's row that shares this canonical storage key. Fail safe if MJ: Files metadata
+        // is present (real server) but no system user can be resolved.
+        const systemUser = await WellKnownUserSource.Instance.GetSystemUser(this.provider).catch(() => null);
+        const hasFilesEntityMeta = this.provider.EntityByName('MJ: Files') != null;
+        if (!systemUser && hasFilesEntityMeta) {
+            LogError(
+                `WorkingRecordCommitter: could not resolve elevated reader to verify sibling MJ: Files references for '${candidateFileID}'; keeping backing blob`,
+            );
+            return true;
+        }
+        const reader = systemUser ?? this.contextUser;
+        const rawKey = StorageObjectKeyOf(candidateFile).trim().toLowerCase();
+        const lookupKeys = Array.from(
+            new Set([
+                candidateCanonicalKey,
+                `/${candidateCanonicalKey}`,
+                `${candidateCanonicalKey}/`,
+                `/${candidateCanonicalKey}/`,
+                ...(rawKey ? [rawKey] : []),
+            ]),
+        );
+        const inList = lookupKeys.map((k) => `'${EscapeSQLString(k)}'`).join(', ');
+        const res = await RunView.FromMetadataProvider(this.provider).RunView<Pick<MJFileEntity, 'ID' | 'Name' | 'ProviderKey'>>(
+            {
+                EntityName: 'MJ: Files',
+                ExtraFilter:
+                    `ProviderID = '${EscapeSQLString(candidateFile.ProviderID)}' AND ` +
+                    `(LOWER(ProviderKey) IN (${inList}) OR ((ProviderKey IS NULL OR ProviderKey = '') AND LOWER(Name) IN (${inList})))`,
+                Fields: ['ID', 'Name', 'ProviderKey'],
+                ResultType: 'simple',
+                IgnoreMaxRows: true,
+            },
+            reader,
+        );
+        if (!res.Success) {
+            LogError(
+                `WorkingRecordCommitter: could not verify sibling MJ: Files references for '${candidateFileID}': ${res.ErrorMessage}`,
+            );
+            return true;
+        }
+        return (res.Results ?? []).some((row) => {
+            if (!row?.ID || UUIDsEqual(row.ID, candidateFileID)) {
+                return false;
+            }
+            const rowCanonical = NormalizeStorageObjectKey(StorageObjectKeyOf(row)).toLowerCase();
+            return rowCanonical.length > 0 && rowCanonical === candidateCanonicalKey;
+        });
     }
 
     private hasField(entityObject: BaseEntity, column: string): boolean {

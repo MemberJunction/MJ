@@ -28,6 +28,7 @@ const PIPELINE_COLUMN_EXTENSIONS: readonly (readonly [string, string])[] = [
     ['EmbeddingStatus', 'embeddingStatus'],
     ['SummaryStatus', 'summaryStatus'],
     ['FileID', 'fileID'], // kept bytes, for a record whose URL no longer yields them (an archive member)
+    ['Checksum', 'storedChecksum'], // persisted SHA-256 content hash so Extract can avoid re-uploading unchanged copies
     ['ExtractorKey', 'extractorKey'],
     ['ExtractorKeyOverride', 'extractorKeyOverride'],
     ['VectorRecordID', 'vectorRecordID'], // the receipt Delete and a re-embed need

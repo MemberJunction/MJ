@@ -9,12 +9,22 @@
  * @module @memberjunction/content-pipeline
  */
 
+import { open as openFile } from 'node:fs/promises';
 import { LogError } from '@memberjunction/core';
-import { NormalizeUUID, RegisterClass, UUIDMap } from '@memberjunction/global';
+import { NormalizeUUID, RegisterClass, UUIDMap, UUIDsEqual } from '@memberjunction/global';
 import type { FileCapabilities } from '@memberjunction/ai';
 import { AIEmbeddingRunner, type EmbeddingContent, type EmbeddingContentBlock, type EmbeddingRunParams, type EmbeddingRunResult } from '@memberjunction/ai-prompts';
 import { RecordMetadataValue, VectorRecord } from '@memberjunction/ai-vectordb';
 import { KnowledgeHubMetadataEngine, MJContentItemEntity } from '@memberjunction/core-entities';
+import {
+    DEFAULT_MAX_PDF_PAGES_PER_WINDOW,
+    DEFAULT_MAX_PDF_SOURCE_BYTES,
+    OpenPdfDocument,
+    ParsePdfPageRange,
+    PdfPageWindowError,
+    type ParsedPdfDocument,
+    type PdfPageRange,
+} from '@memberjunction/document-parsing';
 import {
     ContentVectorInfrastructure,
     ContentVectorMetadataBuilder,
@@ -33,6 +43,7 @@ import {
     StageContext,
     StageDeclaration,
     StageOutcome,
+    TransientStageError,
     WorkingRecord,
     WorkingRecordEntity,
 } from '@memberjunction/content-pipeline-base';
@@ -41,16 +52,22 @@ import {
     ContentMediaLoadError,
     ContentMediaLoader,
     DownloadedTempMediaFile,
+    MAX_INLINE_MEDIA_BYTES,
     ToEmbeddingContentBlocks,
 } from '../ContentMediaLoader.js';
 import {
     EffectiveInlineMediaCapBytes,
+    EffectivePdfWindowBytes,
+    HasPdfMagicHeader,
+    MULTIMODAL_PDF_SEGMENTER_KEY,
     ResolveEmbeddingFileCapabilities,
     ResolveMediaClipProcessor,
+    SafePdfPagesPerWindow,
     SliceMediaClipOptions,
     SlicedMediaClip,
     SupportsMediaModality,
     SupportsMimeType,
+    SupportsPdfInput,
 } from '../MediaClipHelper.js';
 import { IsRouteFailure, OwningItemID, RouteVectorRecords, VectorRoute, VectorRouteFailure } from '../VectorRouting.js';
 
@@ -59,6 +76,12 @@ export const EMBED_STAGE = 'Embed';
 
 /** The registered name of the Content Item variant. */
 export const EMBED_ITEM_STAGE = 'EmbedContentItem';
+
+/** Cumulative inline base64 payload ceiling before flushing a multimodal `RunEmbedding` batch to bound heap use. */
+const MAX_MULTIMODAL_BATCH_INLINE_BYTES = 32 * 1024 * 1024; // Caps buffered inline base64 payloads per batch call (two typical ~14 MiB windows or one max inline payload plus metadata)
+
+/** Minimum chunk size used by `readFileBounded` when reading an on-disk temp media file. */
+const BOUNDED_FILE_READ_CHUNK_BYTES = 64 * 1024; // 64 KiB chunk size limits per-read allocation when reading bounded temp files
 
 /** Which operation a record needs. */
 type EmbedOperation = 'Full' | 'MetadataOnly';
@@ -81,15 +104,20 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
 
     public override get Declaration(): StageDeclaration {
         return {
-            Reads: ['Text', 'Title', 'Modality', 'Decorator'],
+            Reads: ['Text', 'Title', 'Modality', 'Decorator', 'FileType'],
             Writes: [],
             ReadsExtensions: [
                 'Pipeline.embedContent',
                 'Pipeline.mediaBlocks',
                 'Pipeline.fileID',
                 'Pipeline.contentItemID',
+                'Pipeline.mimeType',
                 'Pipeline.startMs',
                 'Pipeline.endMs',
+                'Pipeline.pageNumber',
+                'Pipeline.endPage',
+                'Pipeline.segmentTitle',
+                'Pipeline.segmenterKey',
             ],
             WritesExtensions: [`${EMBED_STAGE}.operation`],
         };
@@ -118,7 +146,8 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
     public override async Finalize(records: readonly WorkingRecord[], context: StageContext): Promise<FinalizeResult[]> {
         this._mediaLoader = new ContentMediaLoader();
         this._tempFileCache = new UUIDMap<Promise<DownloadedTempMediaFile>>();
-        this._modelCapsCache = new Map<string, Promise<FileCapabilities | null>>();
+        this._pdfDocCache = new UUIDMap<Promise<ParsedPdfDocument>>();
+        this._modelCapsCache = new UUIDMap<Promise<FileCapabilities | null>>();
         try {
             const outcomes: FinalizeResult[] = [];
             const routes = await this.RouteRecords(records, context);
@@ -167,6 +196,7 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         } finally {
             const tempFiles = this._tempFileCache ? [...this._tempFileCache.Values()] : [];
             this._tempFileCache = undefined;
+            this._pdfDocCache = undefined;
             this._modelCapsCache = undefined;
             this._mediaLoader = undefined;
             await Promise.allSettled(
@@ -260,23 +290,93 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         return ResolveMediaClipProcessor().SliceFileClip(filePath, startMs, endMs, mimeType, maxBytes, options);
     }
 
+    /** Protected PDF page-count inspection seam using per-`Finalize` parsed PDF document caching. */
+    protected async InspectPdfPageCount(filePath: string, fileID: string): Promise<number> {
+        const doc = await this.getCachedPdfDocument(fileID, filePath);
+        return doc.PageCount;
+    }
+
+    /** Protected PDF page-slicing seam operating on an on-disk PDF file with per-`Finalize` parsed document caching. */
+    protected async SlicePdfFile(
+        filePath: string,
+        fileID: string,
+        startPage: number,
+        endPage: number,
+        maxBytes: number,
+    ): Promise<Uint8Array> {
+        const doc = await this.getCachedPdfDocument(fileID, filePath);
+        try {
+            return await doc.SlicePages(startPage, endPage, { MaxBytes: maxBytes });
+        } catch (error: unknown) {
+            throw wrapPdfWindowError(error);
+        }
+    }
+
+    private getCachedPdfDocument(fileID: string, filePath: string): Promise<ParsedPdfDocument> {
+        const cache = this._pdfDocCache;
+        const cached = cache?.Get(fileID);
+        if (cached) {
+            return cached;
+        }
+        const pending = (async (): Promise<ParsedPdfDocument> => {
+            const bytes = await readFileBounded(
+                filePath,
+                DEFAULT_MAX_PDF_SOURCE_BYTES,
+                (size) =>
+                    new ContentMediaLoadError(
+                        `PDF file '${fileID}' (${size} bytes) exceeds maximum source PDF size of ${DEFAULT_MAX_PDF_SOURCE_BYTES} bytes`,
+                        'OVERSIZED_MEDIA',
+                        { MediaSizeBytes: size, MaxAllowedBytes: DEFAULT_MAX_PDF_SOURCE_BYTES },
+                    ),
+            );
+            try {
+                return await OpenPdfDocument(bytes);
+            } catch (error: unknown) {
+                throw wrapPdfWindowError(error);
+            }
+        })().catch((error: unknown) => {
+            // Keep permanent PDF parse/size failures cached until remainingFileRefs hits 0 so a
+            // corrupt 20-chunk PDF does not re-read and re-parse 20 times; only evict transient errors.
+            const isPermanent = error instanceof ContentMediaLoadError && error.Code !== 'STORAGE_UNAVAILABLE';
+            if (!isPermanent) {
+                cache?.Delete(fileID);
+            }
+            throw error;
+        });
+        cache?.Set(fileID, pending);
+        return pending;
+    }
+
     /**
      * Protected media temp-file downloader seam for subclasses/tests. Per-`Finalize` caching and
      * guaranteed `finally` cleanup are enforced by {@link getCachedTempMediaFile}.
      */
-    protected DownloadMediaTempFile(fileID: string, context: StageContext): Promise<DownloadedTempMediaFile> {
+    protected DownloadMediaTempFile(
+        fileID: string,
+        context: StageContext,
+        maxBytes?: number,
+    ): Promise<DownloadedTempMediaFile> {
         const loader = this._mediaLoader ?? new ContentMediaLoader();
-        return loader.DownloadFileToTempFile(fileID, context.Provider, context.ContextUser);
+        return loader.DownloadFileToTempFile(fileID, context.Provider, context.ContextUser, maxBytes);
     }
 
-    private getCachedTempMediaFile(fileID: string, context: StageContext): Promise<DownloadedTempMediaFile> {
+    private getCachedTempMediaFile(
+        fileID: string,
+        context: StageContext,
+        maxBytes?: number,
+    ): Promise<DownloadedTempMediaFile> {
         const cache = this._tempFileCache;
         const cached = cache?.Get(fileID);
         if (cached) {
             return cached;
         }
-        const pending = this.DownloadMediaTempFile(fileID, context).catch((error: unknown) => {
-            cache?.Delete(fileID);
+        const pending = this.DownloadMediaTempFile(fileID, context, maxBytes).catch((error: unknown) => {
+            // Keep permanent download failures (FILE_NOT_FOUND, OVERSIZED_MEDIA, UNSUPPORTED_MIME) cached
+            // until remainingFileRefs hits 0 so a 20-chunk PDF does not repeat 20 failing storage lookups.
+            const isPermanent = error instanceof ContentMediaLoadError && error.Code !== 'STORAGE_UNAVAILABLE';
+            if (!isPermanent) {
+                cache?.Delete(fileID);
+            }
             throw error;
         });
         cache?.Set(fileID, pending);
@@ -288,15 +388,23 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         context: StageContext,
     ): Promise<FileCapabilities | null> {
         const cache = this._modelCapsCache;
-        const cached = cache?.get(embeddingModelID);
+        const cached = cache?.Get(embeddingModelID);
         if (cached) {
             return cached;
         }
-        const pending = this.ResolveModelCapabilities(embeddingModelID, context).catch((error: unknown) => {
-            cache?.delete(embeddingModelID);
-            throw error;
-        });
-        cache?.set(embeddingModelID, pending);
+        const pending = this.ResolveModelCapabilities(embeddingModelID, context)
+            .then((caps) => {
+                // Evict transient null resolutions so a brief metadata blip does not poison the rest of the batch.
+                if (caps == null) {
+                    cache?.Delete(embeddingModelID);
+                }
+                return caps;
+            })
+            .catch((error: unknown) => {
+                cache?.Delete(embeddingModelID);
+                throw error;
+            });
+        cache?.Set(embeddingModelID, pending);
         return pending;
     }
 
@@ -306,7 +414,7 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         context: StageContext,
     ): Promise<EmbeddingContent | null> {
         const text = this.FormatEmbedText(record, route.Item?.Name).trim();
-        const modality = this.nonTextMediaModality(record);
+        const modality = this.nonTextOrMultimodalModality(record);
         const blocks = record.GetExtension<EmbeddingContentBlock[]>('Pipeline', 'embedContent');
         const mediaBlocks = record.GetExtension<GraphExtractionMediaBlock[]>('Pipeline', 'mediaBlocks');
         const hasExplicitMedia =
@@ -318,7 +426,10 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
 
         // Gate ALL multimodal paths (embedContent, mediaBlocks, and FileID) on model capability so text-only models fall back cleanly.
         const caps = await this.getCachedModelCapabilities(route.Infrastructure.embeddingModelID, context);
-        if (modality && !SupportsMediaModality(modality, caps)) {
+        if (modality && modality !== 'multimodal' && !SupportsMediaModality(modality, caps)) {
+            return null;
+        }
+        if (modality === 'multimodal' && caps && caps.SupportedMimeTypes.length === 0) {
             return null;
         }
 
@@ -344,10 +455,12 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
 
         if (modality) {
             const fileID =
-                route.Item?.FileID ??
-                record.GetExtension<string>('Pipeline', 'fileID') ??
-                null;
-            if (typeof fileID === 'string' && fileID.trim().length > 0) {
+                nonEmptyString(route.Item?.FileID) ??
+                nonEmptyString(record.GetExtension<string>('Pipeline', 'fileID'));
+            if (fileID) {
+                if (modality === 'multimodal') {
+                    return this.resolveMultimodalFileContent(record, route, fileID, text, caps, context);
+                }
                 const startMs = record.GetExtension<number>('Pipeline', 'startMs');
                 const endMs = record.GetExtension<number>('Pipeline', 'endMs');
                 if (
@@ -384,9 +497,234 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         return null;
     }
 
+    /**
+     * Resolves a `'multimodal'` `FileID` record: PDFs are downloaded once per batch (bounded to
+     * {@link DEFAULT_MAX_PDF_SOURCE_BYTES}), sliced to the chunk's page range within the model's
+     * `MaxPdfPages` and inline byte ceilings, and gated on `application/pdf` capability; non-PDF
+     * multimodal files are read directly from the downloaded temp file (no double download).
+     */
+    private async resolveMultimodalFileContent(
+        record: WorkingRecord,
+        route: VectorRoute,
+        fileID: string,
+        text: string,
+        caps: FileCapabilities | null,
+        context: StageContext,
+    ): Promise<EmbeddingContent | null> {
+        const isPdfHint = await this.isPdfRecordHint(record, route.Item, context);
+        if (isPdfHint && !SupportsPdfInput(caps)) {
+            return null;
+        }
+        const temp = await this.getCachedTempMediaFile(
+            fileID,
+            context,
+            DEFAULT_MAX_PDF_SOURCE_BYTES,
+        );
+        const normalizedMime = temp.MimeType.split(';')[0].trim().toLowerCase();
+        const isMultimodalPdfChunk =
+            record.GetExtension<string>('Pipeline', 'segmenterKey') === MULTIMODAL_PDF_SEGMENTER_KEY;
+        const isPdf =
+            normalizedMime === 'application/pdf' ||
+            ((isPdfHint || normalizedMime === 'application/octet-stream' || normalizedMime.length === 0) &&
+                (await HasPdfMagicHeader(temp.FilePath)));
+        if (isPdf) {
+            if (!SupportsPdfInput(caps)) {
+                return null;
+            }
+            const range = await this.resolvePdfSliceRange(record, temp.FilePath, fileID, caps);
+            const maxBytes = EffectivePdfWindowBytes(caps);
+            const slicedBytes = await this.SlicePdfFile(temp.FilePath, fileID, range.StartPage, range.EndPage, maxBytes);
+            const block = BuildMediaBlockFromBytes(slicedBytes, 'application/pdf', {
+                FileName: temp.FileName,
+                PageNumber: range.StartPage,
+                MaxBytes: maxBytes,
+            });
+            return ToEmbeddingContentBlocks([block], text);
+        }
+        if (isMultimodalPdfChunk) {
+            throw new ContentMediaLoadError(
+                `MultimodalPdf chunk '${record.Identity.Key}' points to non-PDF file '${fileID}' ('${normalizedMime || 'unknown'}')`,
+                'UNSUPPORTED_MIME',
+            );
+        }
+        if (caps && !SupportsMimeType(normalizedMime, caps.SupportedMimeTypes)) {
+            return null;
+        }
+        // EmbedStage always base64-inlines via BuildMediaBlockFromBytes, so clamp to MAX_INLINE_MEDIA_BYTES even if HasFileAPI is true.
+        const maxBytes = Math.min(EffectiveInlineMediaCapBytes(caps), MAX_INLINE_MEDIA_BYTES);
+        const rawBytes = await readFileBounded(
+            temp.FilePath,
+            maxBytes,
+            (size) =>
+                new ContentMediaLoadError(
+                    `Media file '${temp.FileName ?? fileID}' (${size} bytes) exceeds maximum inline size of ${maxBytes} bytes`,
+                    'OVERSIZED_MEDIA',
+                    { MediaSizeBytes: size, MaxAllowedBytes: maxBytes },
+                ),
+        );
+        const block = BuildMediaBlockFromBytes(rawBytes, normalizedMime, {
+            FileName: temp.FileName,
+            MaxBytes: maxBytes,
+        });
+        return ToEmbeddingContentBlocks([block], text);
+    }
+
+    /** Determines and validates the 1-based inclusive PDF page range to embed for `record`. */
+    private async resolvePdfSliceRange(
+        record: WorkingRecord,
+        filePath: string,
+        fileID: string,
+        caps: FileCapabilities | null,
+    ): Promise<PdfPageRange> {
+        const totalPages = await this.InspectPdfPageCount(filePath, fileID);
+        if (totalPages <= 0) {
+            throw new ContentMediaLoadError(`PDF file '${fileID}' contains 0 pages`, 'UNSUPPORTED_MIME');
+        }
+        // Unknown model capabilities default to the conservative 6-page cap; drivers that explicitly
+        // declare FileCapabilities without MaxPdfPages are only bounded by EffectivePdfWindowBytes.
+        const maxPdfPages = caps == null ? DEFAULT_MAX_PDF_PAGES_PER_WINDOW : SafePdfPagesPerWindow(caps);
+        const segmenterKey = record.GetExtension<string>('Pipeline', 'segmenterKey');
+        const startExt = record.GetExtension<number>('Pipeline', 'pageNumber');
+        const endExt = record.GetExtension<number>('Pipeline', 'endPage');
+        const segmentTitle = record.GetExtension<string>('Pipeline', 'segmentTitle');
+
+        let explicitRange: PdfPageRange | null = null;
+        if (startExt != null && endExt != null) {
+            if (!Number.isInteger(startExt) || !Number.isInteger(endExt) || startExt < 1 || endExt < startExt) {
+                throw new ContentMediaLoadError(
+                    `Invalid PDF page range [${startExt}-${endExt}] on record '${record.Identity.Key}'`,
+                    'UNSUPPORTED_MIME',
+                );
+            }
+            explicitRange = { StartPage: startExt, EndPage: endExt };
+        } else if (segmenterKey === MULTIMODAL_PDF_SEGMENTER_KEY) {
+            // Only parse SegmentTitle as a page range for MultimodalPdf chunks — never mistake a
+            // document's own title on MediaPassthrough chunks, and never silently fall back to a
+            // single page when SegmentTitle is missing or corrupted (would drop pages 2..N).
+            const parsed = ParsePdfPageRange(segmentTitle);
+            if (!parsed) {
+                throw new ContentMediaLoadError(
+                    `MultimodalPdf chunk '${record.Identity.Key}' has no parseable page range in SegmentTitle ('${segmentTitle ?? ''}')`,
+                    'UNSUPPORTED_MIME',
+                );
+            }
+            if (typeof startExt === 'number' && Number.isInteger(startExt) && parsed.StartPage !== startExt) {
+                throw new ContentMediaLoadError(
+                    `MultimodalPdf chunk '${record.Identity.Key}' PageNumber (${startExt}) disagrees with SegmentTitle range [${parsed.StartPage}-${parsed.EndPage}]`,
+                    'UNSUPPORTED_MIME',
+                );
+            }
+            explicitRange = parsed;
+        } else if (typeof startExt === 'number' && Number.isInteger(startExt) && startExt >= 1) {
+            explicitRange = { StartPage: startExt, EndPage: startExt };
+        }
+
+        if (explicitRange) {
+            if (explicitRange.StartPage < 1 || explicitRange.EndPage > totalPages) {
+                throw new ContentMediaLoadError(
+                    `PDF page range [${explicitRange.StartPage}-${explicitRange.EndPage}] is out of bounds for ${totalPages}-page PDF '${fileID}'`,
+                    'UNSUPPORTED_MIME',
+                );
+            }
+            const span = explicitRange.EndPage - explicitRange.StartPage + 1;
+            if (maxPdfPages != null && span > maxPdfPages) {
+                if (caps == null) {
+                    // Capabilities may be temporarily unavailable during a metadata blip; retry instead of
+                    // permanently failing a chunk that a wider-cap model driver may legitimately accept.
+                    throw new TransientStageError(
+                        `Embedding model capabilities are temporarily unavailable to verify ${span}-page PDF chunk [${explicitRange.StartPage}-${explicitRange.EndPage}]`,
+                    );
+                }
+                throw new ContentMediaLoadError(
+                    `PDF chunk pages ${explicitRange.StartPage}-${explicitRange.EndPage} (${span} page(s)) exceed embedding model limit of ${maxPdfPages} page(s)`,
+                    'OVERSIZED_MEDIA',
+                );
+            }
+            return explicitRange;
+        }
+
+        if (maxPdfPages != null && totalPages > maxPdfPages) {
+            if (caps == null) {
+                throw new TransientStageError(
+                    `Embedding model capabilities are temporarily unavailable to verify ${totalPages}-page PDF '${fileID}'`,
+                );
+            }
+            throw new ContentMediaLoadError(
+                `PDF file '${fileID}' has ${totalPages} page(s), exceeding embedding model limit of ${maxPdfPages} page(s); segment into page windows before embedding`,
+                'OVERSIZED_MEDIA',
+            );
+        }
+        return { StartPage: 1, EndPage: totalPages };
+    }
+
+    /** True when chunk/item metadata hints at a PDF before downloading bytes from storage. */
+    private async isPdfRecordHint(
+        record: WorkingRecord,
+        item: MJContentItemEntity | undefined,
+        context: StageContext,
+    ): Promise<boolean> {
+        if (record.GetExtension<string>('Pipeline', 'segmenterKey') === MULTIMODAL_PDF_SEGMENTER_KEY) {
+            return true;
+        }
+        const explicitMime = nonEmptyString(record.GetExtension<string>('Pipeline', 'mimeType'))?.split(';')[0].trim().toLowerCase();
+        if (explicitMime) {
+            if (explicitMime === 'application/pdf') {
+                return true;
+            }
+            if (explicitMime !== 'application/octet-stream' && !explicitMime.endsWith('/*')) {
+                return false;
+            }
+        }
+        const fileType = record.Get('FileType');
+        if (typeof fileType === 'string' && fileType.trim().length > 0) {
+            const normalized = fileType.trim().toLowerCase();
+            if (normalized === 'pdf') {
+                return true;
+            }
+            if (normalized !== 'other') {
+                const knowledge = KnowledgeHubMetadataEngine.Instance;
+                if (knowledge.ContentFileTypes.length === 0) {
+                    await knowledge.Config(false, context.ContextUser, context.Provider).catch((error: unknown) => {
+                        LogError(`EmbedStage: failed to load ContentFileTypes metadata: ${error instanceof Error ? error.message : String(error)}`);
+                    });
+                }
+                const matched = knowledge.ContentFileTypes.find(
+                    (ft) =>
+                        ft.Name?.trim().toLowerCase() === normalized ||
+                        ft.FileExtension?.replace(/^\./, '').trim().toLowerCase() === normalized,
+                );
+                const ext = matched?.FileExtension?.replace(/^\./, '').trim().toLowerCase();
+                if (ext) {
+                    return ext === 'pdf';
+                }
+                return matched?.Name?.trim().toLowerCase() === 'pdf';
+            }
+        }
+        if (item?.ContentFileTypeID) {
+            const knowledge = KnowledgeHubMetadataEngine.Instance;
+            if (knowledge.ContentFileTypes.length === 0) {
+                await knowledge.Config(false, context.ContextUser, context.Provider).catch(() => undefined);
+            }
+            const matched = knowledge.ContentFileTypes.find((ft) =>
+                UUIDsEqual(ft.ID, item.ContentFileTypeID),
+            );
+            const ext = matched?.FileExtension?.replace(/^\./, '').trim().toLowerCase();
+            if (ext && ext !== 'other') {
+                return ext === 'pdf';
+            }
+            if (matched?.Name && matched.Name.trim().toLowerCase() !== 'other') {
+                return matched.Name.trim().toLowerCase() === 'pdf';
+            }
+        }
+        const rawUrl = record.Identity.EphemeralID ?? '';
+        const cleaned = rawUrl.split('#')[0].split('?')[0].toLowerCase();
+        return cleaned.endsWith('.pdf');
+    }
+
     private _mediaLoader?: ContentMediaLoader;
     private _tempFileCache?: UUIDMap<Promise<DownloadedTempMediaFile>>;
-    private _modelCapsCache?: Map<string, Promise<FileCapabilities | null>>;
+    private _pdfDocCache?: UUIDMap<Promise<ParsedPdfDocument>>;
+    private _modelCapsCache?: UUIDMap<Promise<FileCapabilities | null>>;
 
     /** Embed a group (batching plain text and routing multimodal records through EmbedContent), then store it. */
     private async embedAndStore(group: readonly RoutedRecord[], tags: ReadonlyMap<string, string[]>, context: StageContext): Promise<FinalizeResult[]> {
@@ -394,14 +732,99 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         const outcomes: FinalizeResult[] = [];
         const textOnly: Array<{ Routed: RoutedRecord; Text: string }> = [];
         const multimodal: Array<{ Routed: RoutedRecord; Content: EmbeddingContent }> = [];
+        const readyToUpsert: Array<{ Routed: RoutedRecord; Vector: number[]; ModelID: string }> = [];
 
-        for (const routed of group) {
+        // Group records sharing a FileID contiguously (in first-seen order) so at most one parsed
+        // PDF document and temp file stays resident at a time even on interleaved multi-PDF pages.
+        const orderedGroup = orderRecordsByFileID(group);
+
+        // Reference-count FileIDs in this group so each parsed PDF document and its temp file are
+        // evicted immediately after its last chunk in the group finishes slicing, bounding RAM and /tmp.
+        const remainingFileRefs = new UUIDMap<number>();
+        for (const routed of orderedGroup) {
+            const fid =
+                nonEmptyString(routed.Route.Item?.FileID) ??
+                nonEmptyString(routed.Record.GetExtension<string>('Pipeline', 'fileID'));
+            if (fid) {
+                remainingFileRefs.Set(fid, (remainingFileRefs.Get(fid) ?? 0) + 1);
+            }
+        }
+
+        let multimodalBytes = 0;
+        const runMultimodalBatch = async (
+            batch: ReadonlyArray<{ Routed: RoutedRecord; Content: EmbeddingContent }>,
+        ): Promise<void> => {
+            let embedding: EmbeddingRunResult;
+            try {
+                embedding = await this.RunEmbedding({
+                    Contents: batch.map((m) => m.Content),
+                    // Pinned: multimodal vectors share the exact vector space/dimension of this index's model.
+                    ModelID: infra.embeddingModelID,
+                    Dimensions: infra.dimensions,
+                    ContextUser: context.ContextUser,
+                    Provider: context.Provider,
+                    CancellationToken: context.Signal,
+                    Description: 'Content pipeline Embed stage (multimodal)',
+                });
+            } catch (error: unknown) {
+                const message = error instanceof Error ? error.message : String(error);
+                outcomes.push(
+                    ...batch.map((m) => ({
+                        Key: m.Routed.Record.Identity.Key,
+                        Outcome: Outcome.Retry(`multimodal embedding failed: ${message}`),
+                    })),
+                );
+                return;
+            }
+            if (!embedding.Success || embedding.Vectors.length !== batch.length) {
+                const reason = !embedding.Success
+                    ? (embedding.ErrorMessage ?? 'multimodal embedding failed')
+                    : `embedding model returned ${embedding.Vectors.length} vector(s) for ${batch.length} multimodal record(s)`;
+                const isFatal =
+                    !embedding.Success &&
+                    embedding.ErrorInfo?.errorType === 'VendorValidationError';
+                // Never mark an entire multi-record batch Fatal from one bad record: isolate per record so
+                // valid siblings succeed and only the genuinely invalid payload fails fatally.
+                if (isFatal && batch.length > 1) {
+                    for (const item of batch) {
+                        await runMultimodalBatch([item]);
+                    }
+                    return;
+                }
+                outcomes.push(
+                    ...batch.map((m) => ({
+                        Key: m.Routed.Record.Identity.Key,
+                        Outcome: isFatal ? Outcome.Fatal(reason) : Outcome.Retry(reason),
+                    })),
+                );
+            } else {
+                const modelID = embedding.ModelID ?? infra.embeddingModelID;
+                for (let i = 0; i < batch.length; i++) {
+                    readyToUpsert.push({ Routed: batch[i].Routed, Vector: embedding.Vectors[i], ModelID: modelID });
+                }
+            }
+        };
+
+        const flushMultimodal = async (): Promise<void> => {
+            if (multimodal.length === 0) {
+                return;
+            }
+            const batch = multimodal.splice(0, multimodal.length);
+            multimodalBytes = 0;
+            await runMultimodalBatch(batch);
+        };
+
+        for (const routed of orderedGroup) {
+            const fid =
+                nonEmptyString(routed.Route.Item?.FileID) ??
+                nonEmptyString(routed.Record.GetExtension<string>('Pipeline', 'fileID'));
             let content: EmbeddingContent | null = null;
             try {
                 content = await this.ResolveEmbedContent(routed.Record, routed.Route, context);
             } catch (error) {
                 const message = error instanceof Error ? error.message : String(error);
-                const isPermanentMediaError = error instanceof ContentMediaLoadError;
+                const isPermanentMediaError =
+                    error instanceof ContentMediaLoadError && error.Code !== 'STORAGE_UNAVAILABLE';
                 outcomes.push({
                     Key: routed.Record.Identity.Key,
                     Outcome: isPermanentMediaError
@@ -409,9 +832,31 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
                         : Outcome.Retry(`media content load failed: ${message}`),
                 });
                 continue;
+            } finally {
+                if (fid) {
+                    const remaining = (remainingFileRefs.Get(fid) ?? 1) - 1;
+                    if (remaining <= 0) {
+                        remainingFileRefs.Delete(fid);
+                        this._pdfDocCache?.Delete(fid);
+                        const tempPending = this._tempFileCache?.Get(fid);
+                        if (tempPending) {
+                            this._tempFileCache?.Delete(fid);
+                            await tempPending
+                                .then((downloaded) => downloaded.Cleanup())
+                                .catch(() => undefined);
+                        }
+                    } else {
+                        remainingFileRefs.Set(fid, remaining);
+                    }
+                }
             }
             if (content !== null) {
+                const entryBytes = estimateEmbeddingContentBytes(content);
+                if (multimodal.length > 0 && multimodalBytes + entryBytes > MAX_MULTIMODAL_BATCH_INLINE_BYTES) {
+                    await flushMultimodal();
+                }
                 multimodal.push({ Routed: routed, Content: content });
+                multimodalBytes += entryBytes;
                 continue;
             }
             const text = this.FormatEmbedText(routed.Record, routed.Route.Item?.Name);
@@ -428,8 +873,6 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
             }
             textOnly.push({ Routed: routed, Text: text });
         }
-
-        const readyToUpsert: Array<{ Routed: RoutedRecord; Vector: number[]; ModelID: string }> = [];
 
         if (textOnly.length > 0) {
             const embedding = await this.RunEmbedding({
@@ -460,37 +903,7 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
             }
         }
 
-        if (multimodal.length > 0) {
-            const embedding = await this.RunEmbedding({
-                Contents: multimodal.map((m) => m.Content),
-                // Pinned: multimodal vectors share the exact vector space/dimension of this index's model.
-                ModelID: infra.embeddingModelID,
-                Dimensions: infra.dimensions,
-                ContextUser: context.ContextUser,
-                Provider: context.Provider,
-                CancellationToken: context.Signal,
-                Description: 'Content pipeline Embed stage (multimodal)',
-            });
-            if (!embedding.Success || embedding.Vectors.length !== multimodal.length) {
-                const reason = !embedding.Success
-                    ? (embedding.ErrorMessage ?? 'multimodal embedding failed')
-                    : `embedding model returned ${embedding.Vectors.length} vector(s) for ${multimodal.length} multimodal record(s)`;
-                const isFatal =
-                    !embedding.Success &&
-                    embedding.ErrorInfo?.errorType === 'VendorValidationError';
-                outcomes.push(
-                    ...multimodal.map((m) => ({
-                        Key: m.Routed.Record.Identity.Key,
-                        Outcome: isFatal ? Outcome.Fatal(reason) : Outcome.Retry(reason),
-                    })),
-                );
-            } else {
-                const modelID = embedding.ModelID ?? infra.embeddingModelID;
-                for (let i = 0; i < multimodal.length; i++) {
-                    readyToUpsert.push({ Routed: multimodal[i].Routed, Vector: embedding.Vectors[i], ModelID: modelID });
-                }
-            }
-        }
+        await flushMultimodal();
 
         if (readyToUpsert.length === 0) {
             return outcomes;
@@ -690,11 +1103,110 @@ export abstract class BaseEmbedStage extends BasePipelineStage {
         return typeof modality === 'string' && modality !== 'text' && modality.length > 0;
     }
 
-    /** Narrowed media modality for capability checks and clip slicing, or `null` for text/unknown. */
-    private nonTextMediaModality(record: WorkingRecord): 'image' | 'audio' | 'video' | null {
+    /** Narrowed media modality for capability checks and media slicing, or `null` for text/unknown. */
+    private nonTextOrMultimodalModality(record: WorkingRecord): 'image' | 'audio' | 'video' | 'multimodal' | null {
         const modality = record.Get('Modality');
-        return modality === 'image' || modality === 'audio' || modality === 'video' ? modality : null;
+        return modality === 'image' || modality === 'audio' || modality === 'video' || modality === 'multimodal'
+            ? modality
+            : null;
     }
+}
+
+/**
+ * Reads a regular file through a single open file descriptor (`open` -> `handle.stat` -> bounded `handle.read`)
+ * to avoid `stat`-then-`readFile` filesystem race conditions and never buffer more than `maxBytes + 1` bytes.
+ */
+async function readFileBounded(
+    filePath: string,
+    maxBytes: number,
+    onOversized: (size: number) => Error,
+): Promise<Buffer> {
+    const handle = await openFile(filePath, 'r');
+    try {
+        const info = await handle.stat();
+        if (!info.isFile()) {
+            throw new ContentMediaLoadError(`Media temp path '${filePath}' is not a regular file`, 'UNSUPPORTED_MIME');
+        }
+        if (info.size > maxBytes) {
+            throw onOversized(info.size);
+        }
+        const limit = maxBytes + 1;
+        const chunks: Buffer[] = [];
+        let total = 0;
+        const chunkSize = Math.min(limit, Math.max(info.size, BOUNDED_FILE_READ_CHUNK_BYTES));
+        while (true) {
+            const remaining = limit - total;
+            const buf = Buffer.allocUnsafe(Math.min(chunkSize, remaining));
+            const { bytesRead } = await handle.read(buf, 0, buf.byteLength, null);
+            if (bytesRead === 0) {
+                break;
+            }
+            total += bytesRead;
+            if (total > maxBytes) {
+                throw onOversized(total);
+            }
+            chunks.push(bytesRead === buf.byteLength ? buf : buf.subarray(0, bytesRead));
+        }
+        return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+    } finally {
+        await handle.close().catch(() => undefined);
+    }
+}
+
+function wrapPdfWindowError(error: unknown): Error {
+    if (error instanceof PdfPageWindowError) {
+        const code =
+            error.Code === 'OVERSIZED_PAGE' || error.Code === 'OVERSIZED_SLICE'
+                ? 'OVERSIZED_MEDIA'
+                : 'UNSUPPORTED_MIME';
+        return new ContentMediaLoadError(error.message, code);
+    }
+    return error instanceof Error ? error : new Error(String(error));
+}
+
+function estimateEmbeddingContentBytes(content: EmbeddingContent): number {
+    if (typeof content === 'string') {
+        return content.length;
+    }
+    let total = 0;
+    for (const block of content) {
+        total += typeof block.content === 'string' ? block.content.length : 0;
+    }
+    return total;
+}
+
+/**
+ * Stably groups records that share a `FileID` contiguously in first-seen order while leaving
+ * fileless records in place, ensuring at most one parsed PDF / temp file is resident at once.
+ */
+function orderRecordsByFileID(group: readonly RoutedRecord[]): RoutedRecord[] {
+    const fileBuckets = new UUIDMap<RoutedRecord[]>();
+    const slots: Array<{ Kind: 'Single'; Entry: RoutedRecord } | { Kind: 'Bucket'; Key: string }> = [];
+    for (const routed of group) {
+        const fid =
+            nonEmptyString(routed.Route.Item?.FileID) ??
+            nonEmptyString(routed.Record.GetExtension<string>('Pipeline', 'fileID'));
+        if (!fid) {
+            slots.push({ Kind: 'Single', Entry: routed });
+            continue;
+        }
+        let bucket = fileBuckets.Get(fid);
+        if (!bucket) {
+            bucket = [];
+            fileBuckets.Set(fid, bucket);
+            slots.push({ Kind: 'Bucket', Key: fid });
+        }
+        bucket.push(routed);
+    }
+    const ordered: RoutedRecord[] = [];
+    for (const slot of slots) {
+        if (slot.Kind === 'Single') {
+            ordered.push(slot.Entry);
+        } else {
+            ordered.push(...(fileBuckets.Get(slot.Key) ?? []));
+        }
+    }
+    return ordered;
 }
 
 function nonEmptyString(value: unknown): string | null {
@@ -716,8 +1228,12 @@ function areEmbeddingBlocksSupported(
         if (block.type === 'text') {
             continue;
         }
-        if (block.mimeType && block.mimeType.trim().length > 0) {
-            if (!SupportsMimeType(block.mimeType, caps.SupportedMimeTypes)) {
+        const effectiveMime =
+            (block.mimeType && block.mimeType.trim().length > 0 ? block.mimeType : null) ??
+            sniffDataUriMimeType(block.content) ??
+            inferUrlMimeType(block.content);
+        if (effectiveMime) {
+            if (!SupportsMimeType(effectiveMime, caps.SupportedMimeTypes)) {
                 return false;
             }
             continue;
@@ -743,8 +1259,12 @@ function areMediaBlocksSupported(
         return true;
     }
     for (const block of blocks) {
-        if (block.MimeType && block.MimeType.trim().length > 0) {
-            if (!SupportsMimeType(block.MimeType, caps.SupportedMimeTypes)) {
+        const effectiveMime =
+            (block.MimeType && block.MimeType.trim().length > 0 ? block.MimeType : null) ??
+            sniffDataUriMimeType(block.Content) ??
+            inferUrlMimeType(block.Content);
+        if (effectiveMime) {
+            if (!SupportsMimeType(effectiveMime, caps.SupportedMimeTypes)) {
                 return false;
             }
             continue;
@@ -759,6 +1279,29 @@ function areMediaBlocksSupported(
         }
     }
     return true;
+}
+
+function inferUrlMimeType(content: string | undefined): string | null {
+    if (typeof content !== 'string' || content.startsWith('data:')) {
+        return null;
+    }
+    if (/\.pdf(?:[?#]|$)/i.test(content)) {
+        return 'application/pdf';
+    }
+    return null;
+}
+
+function sniffDataUriMimeType(content: string | undefined): string | null {
+    if (typeof content !== 'string' || !content.startsWith('data:')) {
+        return null;
+    }
+    const commaIdx = content.indexOf(',');
+    if (commaIdx <= 5) {
+        return null;
+    }
+    const header = content.slice(5, commaIdx);
+    const mime = header.split(';')[0].trim().toLowerCase();
+    return mime.length > 0 ? mime : null;
 }
 
 function blockTypeToModality(type: string): 'image' | 'audio' | 'video' | null {
