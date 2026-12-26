@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
+import { Component, getDebugNode } from '@angular/core';
+import { TestBed } from '@angular/core/testing';
 import { BaseEntity, CompositeKey, EntityFieldTSType, EntityInfo, IMetadataProvider, KeyValuePair, Metadata, RecordDependency, RunView } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import { renderComponentFixture, query, queryAll, capture } from '@memberjunction/ng-test-utils';
@@ -9,9 +11,25 @@ import {
     MjRecordPreviewPopoverComponent,
     ResolveRecordPreviewPopoverType
 } from '../preview-popover/record-preview-popover.component';
+import { MjRecordPreviewPopoverService } from '../preview-popover/record-preview-popover.service';
 import { FormNavigationEvent } from '../types/navigation-events';
 
 const CONTACT_PK = new CompositeKey([new KeyValuePair('ID', 'contact-1')]);
+const PREVIEW_RECT = { top: 100, bottom: 124, left: 100, right: 220, width: 120, height: 24 };
+
+@Component({ template: '<div #l1Host></div>' })
+class CustomSummaryPreview extends MjRecordPreviewPopoverComponent {
+    protected override async loadSummary(forceRefresh = false): Promise<void> {
+        await super.loadSummary(forceRefresh);
+        if (this.Summary) {
+            this.Summary.Title = 'Custom order title';
+            this.cdr.markForCheck();
+        }
+    }
+}
+
+@Component({ template: '<button (click)="OnCopyRecordID($event)">{{ CopiedID ? "Copied" : CompactRecordID }}</button>' })
+class CustomTemplatePreview extends MjRecordPreviewPopoverComponent {}
 
 const MOCK_ENTITIES = [
     {
@@ -373,7 +391,7 @@ describe('MjRecordLinksComponent', () => {
         expect(modifiedEvents[0].Action).toBe('unlinked');
     });
 
-    it('supports inline quick-editing scalar fields inside MjRecordPreviewPopoverComponent and emits RecordUpdated', async () => {
+    function setupEditableOrder() {
         const editableOrderEntityInfo = {
             Name: 'Orders',
             DisplayNameOrName: 'Orders',
@@ -390,16 +408,13 @@ describe('MjRecordLinksComponent', () => {
             ]
         } as unknown as EntityInfo;
 
-        const savedSetCalls: Array<{ field: string; value: unknown }> = [];
         const fakeOrderEntity = {
             InnerLoad: vi.fn().mockResolvedValue(true),
-            Get: (fieldName: string) => (fieldName === 'Status' ? 'Active' : 'ORD-1001'),
-            Set: (fieldName: string, value: unknown) => {
-                savedSetCalls.push({ field: fieldName, value });
-            },
+            Get: (fieldName: string) => fieldName === 'Status' ? 'Active' : 'ORD-1001',
+            Set: vi.fn(),
             Save: vi.fn().mockResolvedValue(true),
             LatestResult: null
-        } as unknown as BaseEntity;
+        };
 
         const mockProvider = {
             Entities: [editableOrderEntityInfo],
@@ -417,7 +432,7 @@ describe('MjRecordLinksComponent', () => {
 
         vi.spyOn(Metadata, 'Provider', 'get').mockReturnValue(mockProvider);
         vi.spyOn(Metadata.prototype, 'Entities', 'get').mockReturnValue([editableOrderEntityInfo]);
-        vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
+        const runView = vi.spyOn(RunView.prototype, 'RunView').mockResolvedValue({
             Success: true,
             Results: [{ ID: 'order-101', OrderNumber: 'ORD-1001', Status: 'Active' }],
             RowCount: 1,
@@ -426,21 +441,21 @@ describe('MjRecordLinksComponent', () => {
             ErrorMessage: ''
         });
 
+        const inputs = { EntityName: 'Orders', RecordID: 'order-101', Provider: mockProvider, AnchorRect: PREVIEW_RECT, Visible: true };
+        return { inputs, record: fakeOrderEntity, runView };
+    }
+
+    it('writes scalar fields and extra drafts supplied by BeforeQuickEditSave and emits RecordUpdated', async () => {
+        const { inputs, record } = setupEditableOrder();
         const fixture = renderComponentFixture(MjRecordPreviewPopoverComponent, {
             declarations: [MjRecordPreviewPopoverComponent],
-            inputs: {
-                EntityName: 'Orders',
-                RecordID: 'order-101',
-                Provider: mockProvider,
-                AllowQuickEdit: true
-            }
+            inputs
         });
 
         const pop = fixture.componentInstance;
         const updatedEvents = capture(pop.RecordUpdated);
 
-        // Open card directly via internal summary load
-        await (pop as unknown as { loadSummary: () => Promise<void> }).loadSummary();
+        await flushPromises();
         fixture.detectChanges();
 
         expect(pop.Summary).not.toBeNull();
@@ -451,14 +466,138 @@ describe('MjRecordLinksComponent', () => {
         expect(pop.EditDrafts['Status']).toBe('Active');
 
         pop.OnEditDraftInput('Status', 'Shipped');
+        expect(pop.Summary?.Fields.some(field => field.FieldName === 'Phone')).toBe(false);
+        pop.BeforeQuickEditSave.subscribe(args => { args.Drafts['Phone'] = '555-0199'; });
         await pop.OnSaveEdit(new MouseEvent('click'));
         fixture.detectChanges();
 
-        expect(savedSetCalls).toEqual([{ field: 'Status', value: 'Shipped' }]);
+        expect(record.Set.mock.calls).toEqual([['Status', 'Shipped'], ['Phone', '555-0199']]);
         expect(pop.IsEditing).toBe(false);
         expect(updatedEvents).toHaveLength(1);
         expect(updatedEvents[0].EntityName).toBe('Orders');
-        expect(updatedEvents[0].UpdatedFields).toEqual({ Status: 'Shipped' });
+        expect(updatedEvents[0].UpdatedFields).toEqual({ Status: 'Shipped', Phone: '555-0199' });
+    });
+
+    it('renders a subclass summary mutation on the next Angular check', async () => {
+        const { inputs } = setupEditableOrder();
+        const fixture = renderComponentFixture(CustomSummaryPreview, { inputs });
+        await flushPromises();
+        fixture.detectChanges();
+        expect(query(fixture, '.mj-record-preview-title-link')?.textContent).toContain('Custom order title');
+    });
+
+    it('copies and positions a custom template without an L1 host', () => {
+        vi.useFakeTimers();
+        const writeText = vi.fn().mockResolvedValue(undefined);
+        vi.stubGlobal('navigator', { clipboard: { writeText } });
+        try {
+            const fixture = renderComponentFixture(CustomTemplatePreview, {
+                inputs: { RecordID: 'order-101', AnchorRect: PREVIEW_RECT }
+            });
+            const pop = fixture.componentInstance;
+            query(fixture, 'button')?.dispatchEvent(new MouseEvent('click'));
+            expect(writeText).toHaveBeenCalledExactlyOnceWith('order-101');
+            expect(pop.CopiedID).toBe(true);
+            expect(pop.PopoverPositionStyle['z-index']).toBe('10050');
+            vi.advanceTimersByTime(1499);
+            expect(pop.CopiedID).toBe(true);
+            vi.advanceTimersByTime(1);
+            expect(pop.CopiedID).toBe(false);
+        } finally {
+            vi.unstubAllGlobals();
+            vi.useRealTimers();
+        }
+    });
+
+    async function openEditablePreview() {
+        const { inputs, record, runView } = setupEditableOrder();
+        TestBed.configureTestingModule({ declarations: [MjRecordPreviewPopoverComponent] });
+        const service = TestBed.inject(MjRecordPreviewPopoverService);
+        const original = {
+            ...inputs, SourceID: 'original', HoverDelayMs: 0, OnRecordUpdated: vi.fn(),
+            PrimaryKey: new CompositeKey([new KeyValuePair('ID', inputs.RecordID)])
+        };
+        service.RequestOpen(original);
+        await flushPromises();
+        const host = document.querySelector('mj-record-preview-popover');
+        const pop = host && getDebugNode(host)?.injector.get(MjRecordPreviewPopoverComponent);
+        if (!pop) throw new Error('Expected the service to mount the preview');
+        const afterSave = capture(pop.AfterQuickEditSaved);
+        const updates = capture(pop.RecordUpdated);
+        pop.OnStartEdit(new MouseEvent('click'));
+        pop.OnEditDraftInput('Status', 'Shipped');
+        return { service, pop, original, record, runView, afterSave, updates };
+    }
+
+    it.each(['Save', 'refresh'])('delivers a committed edit to its originating link after dismissal during %s', async stage => {
+        const { service, pop, original, record, runView, afterSave, updates } = await openEditablePreview();
+        let resume!: () => void;
+        const paused = new Promise<void>(resolve => { resume = resolve; });
+        if (stage === 'Save') {
+            record.Save.mockReturnValueOnce(paused.then(() => true));
+        } else {
+            runView.mockReturnValueOnce(paused.then(() => ({
+                Success: true, Results: [], RowCount: 0, TotalRowCount: 0, ExecutionTime: 1, ErrorMessage: ''
+            })));
+        }
+        const saving = pop.OnSaveEdit();
+        await flushPromises();
+        expect(record.Save).toHaveBeenCalledOnce();
+        expect(runView).toHaveBeenCalledTimes(stage === 'Save' ? 1 : 2);
+        expect(updates).toHaveLength(0);
+        service.CloseImmediately();
+        const next = {
+            ...original, SourceID: 'next', RecordID: 'order-102', OnRecordUpdated: vi.fn(),
+            PrimaryKey: new CompositeKey([new KeyValuePair('ID', 'order-102')])
+        };
+        service.RequestOpen(next);
+        resume();
+        await saving;
+        const expected = { EntityName: 'Orders', PrimaryKey: original.PrimaryKey, UpdatedFields: { Status: 'Shipped' } };
+        expect(afterSave).toEqual([expected]);
+        expect(updates).toEqual([expected]);
+        expect(original.OnRecordUpdated).toHaveBeenCalledExactlyOnceWith(expected);
+        expect(next.OnRecordUpdated).not.toHaveBeenCalled();
+        expect(pop.Summary?.PrimaryKey).toBe(next.PrimaryKey);
+        expect(service.ActiveSourceID).toBe('next');
+    });
+
+    it('routes overlapping saves of the same record to their own links in completion order', async () => {
+        const { service, pop, original, record } = await openEditablePreview();
+        let finishFirst!: (saved: boolean) => void;
+        record.Save.mockReturnValueOnce(new Promise<boolean>(resolve => { finishFirst = resolve; }));
+        const first = pop.OnSaveEdit();
+        await flushPromises();
+        expect(record.Save).toHaveBeenCalledOnce();
+        service.CloseImmediately();
+
+        const second = { ...original, SourceID: 'second', OnRecordUpdated: vi.fn() };
+        service.RequestOpen(second);
+        await flushPromises();
+        pop.OnStartEdit(new MouseEvent('click'));
+        pop.OnEditDraftInput('Phone', '555-0101');
+        await pop.OnSaveEdit();
+        expect(second.OnRecordUpdated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ UpdatedFields: { Phone: '555-0101' } }));
+        expect(original.OnRecordUpdated).not.toHaveBeenCalled();
+        finishFirst(true);
+        await first;
+        expect(original.OnRecordUpdated).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ UpdatedFields: { Status: 'Shipped' } }));
+        expect(second.OnRecordUpdated).toHaveBeenCalledOnce();
+    });
+
+    it('releases failed saves and only forwards unmatched updates to a link with the same target', async () => {
+        const { service, pop, original, record } = await openEditablePreview();
+        record.Save.mockResolvedValueOnce(false);
+        await pop.OnSaveEdit();
+        service.CloseImmediately();
+        const next = { ...original, SourceID: 'next', OnRecordUpdated: vi.fn() };
+        service.RequestOpen(next);
+        const update = { EntityName: original.EntityName, PrimaryKey: original.PrimaryKey, UpdatedFields: { Status: 'Shipped' } };
+        pop.RecordUpdated.emit({ ...update, PrimaryKey: CONTACT_PK });
+        pop.RecordUpdated.emit({ ...update, EntityName: 'Tasks' });
+        pop.RecordUpdated.emit(update);
+        expect(next.OnRecordUpdated).toHaveBeenCalledExactlyOnceWith(update);
+        expect(original.OnRecordUpdated).not.toHaveBeenCalled();
     });
 
     it('renders Option A header actions, auto-spans wide fields (Email/Title), hides footer in read mode, and honors BeforeQuickEditSave.Cancel', async () => {
@@ -544,9 +683,18 @@ describe('MjRecordLinksComponent', () => {
         const navEvents = capture(pop.Navigate);
         const titleLink = query(fixture, '.mj-record-preview-title-link') as HTMLButtonElement;
         expect(titleLink).not.toBeNull();
+        const primaryClick = vi.spyOn(pop, 'OnTitleClick');
+        const middleClick = vi.spyOn(pop, 'OnTitleAuxClick');
+        const copyClick = vi.spyOn(pop, 'OnCopyRecordID');
         titleLink.click();
+        expect(primaryClick).toHaveBeenCalledOnce();
         expect(navEvents).toHaveLength(1);
         expect(navEvents[0]).toMatchObject({ Kind: 'record', OpenInNewTab: false });
+        titleLink.dispatchEvent(new MouseEvent('auxclick', { button: 1 }));
+        expect(middleClick).toHaveBeenCalledOnce();
+        expect(navEvents[1]).toMatchObject({ Kind: 'record', OpenInNewTab: true });
+        (query(fixture, '.mj-record-preview-copy-id') as HTMLButtonElement).click();
+        expect(copyClick).toHaveBeenCalledOnce();
 
         // Enter Edit mode -> contextual footer bar appears
         pop.OnStartEdit(new MouseEvent('click'));
@@ -556,11 +704,31 @@ describe('MjRecordLinksComponent', () => {
         // Cancel save via BeforeQuickEditSave
         const sub = pop.BeforeQuickEditSave.subscribe(args => {
             args.Cancel = true;
+            pop.EditErrorMessage = 'Custom validation blocked save';
         });
         await pop.OnSaveEdit(new MouseEvent('click'));
+        expect(query(fixture, '.mj-record-preview-error')?.textContent).toBe('Custom validation blocked save');
         expect(mockProvider.GetEntityObject).not.toHaveBeenCalled();
         expect(pop.IsEditing).toBe(true);
         sub.unsubscribe();
+
+        // Native L1 events round-trip through the Angular adapter without replacing the editor.
+        const email = query(fixture, '[aria-label="Edit Email"]');
+        if (!(email instanceof HTMLInputElement)) throw new Error('Expected a mounted email input');
+        email.focus();
+        email.value = 'new@example.com';
+        email.dispatchEvent(new Event('input', { bubbles: true }));
+        fixture.detectChanges();
+        expect(pop.EditDrafts.Email).toBe(email.value);
+        expect(document.activeElement).toBe(email);
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+        expect(pop.IsEditing).toBe(false);
+        expect(pop.Visible).toBe(true);
+        expect(query(fixture, '.mj-record-preview-footer')).toBeNull();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+        expect(pop.Visible).toBe(false);
+        expect(query(fixture, '.mj-record-preview-popover')).toBeNull();
     });
 
     it('resolves custom MjRecordPreviewPopoverComponent subclasses registered in ClassFactory (entity-specific, wildcard, and global)', () => {
