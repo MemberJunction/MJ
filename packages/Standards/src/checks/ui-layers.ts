@@ -1001,7 +1001,12 @@ function fileUsesControllerAtRuntime(
 }
 
 function normalizeRootPrefix(root: string): string {
-    return root.split('\\').join('/').replace(/\/+$/, '');
+    const normalized = root.split('\\').join('/');
+    let end = normalized.length;
+    while (end > 0 && normalized[end - 1] === '/') {
+        end--;
+    }
+    return end === normalized.length ? normalized : normalized.slice(0, end);
 }
 
 function isRootCoveredBy(candidate: string, existingRoots: readonly string[]): boolean {
