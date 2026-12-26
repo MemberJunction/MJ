@@ -579,6 +579,11 @@ function createStrictInMemoryProvider(opts: {
           recognized = true;
           filtered = filtered.filter((r) => String(r.ThreadID ?? '').toLowerCase() === thrEq[1].toLowerCase());
         }
+        const msgEq = f.match(/\bMessageID\s*=\s*'([^']+)'/i);
+        if (msgEq) {
+          recognized = true;
+          filtered = filtered.filter((r) => String(r.MessageID ?? '').toLowerCase() === msgEq[1].toLowerCase());
+        }
         const accEq = f.match(/AccountID\s*=\s*'([^']+)'/i);
         if (accEq) {
           recognized = true;
@@ -14579,5 +14584,563 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
       throwOnRunViewThreadId = null;
       errorLogSpy.mockRestore();
     }
+  });
+
+  it('Slice I5 Cycle 12 F-1: AttachToRecord and PreviewPromotion reject unsent messages, select latest real message when MessageID is omitted without snippet fallback, and DiscardDraft cleans caller Private Links while blocking Shared Snapshots and foreign links', async () => {
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Name: 'Alice Owner', Email: 'alice@example.org' });
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob Grantee', Email: 'bob@example.org' });
+
+    const personalAcctId = '50000000-0000-4000-8000-00000000c121';
+    const sharedAcctId = '50000000-0000-4000-8000-00000000c122';
+    const realThreadId = '70000000-0000-4000-8000-00000000c121';
+    const unsentComposeThreadId = '70000000-0000-4000-8000-00000000c122';
+    const emptyMsgThreadId = '70000000-0000-4000-8000-00000000c123';
+    const sharedComposeThreadId = '70000000-0000-4000-8000-00000000c124';
+    const realMsg1Id = '80000000-0000-4000-8000-00000000c121';
+    const realMsg2Id = '80000000-0000-4000-8000-00000000c122';
+    const memberId = '90000000-0000-4000-8000-00000000c121';
+    const t1 = new Date('2026-12-25T10:00:00.000Z');
+    const t2 = new Date('2026-12-25T11:00:00.000Z');
+    const t3 = new Date('2026-12-25T12:00:00.000Z');
+
+    const unsentCases: Array<{
+      id: string;
+      label: string;
+      isDraft: boolean;
+      messageKind: 'Reply' | 'Draft';
+      outboxState: 'None' | 'Queued Undo' | 'Sending' | 'Pending Approval' | 'Cancelled' | 'Failed';
+    }> = [
+      { id: '80000000-0000-4000-8000-00000000c131', label: 'IsDraft=true', isDraft: true, messageKind: 'Reply', outboxState: 'None' },
+      { id: '80000000-0000-4000-8000-00000000c132', label: 'MessageKind=Draft', isDraft: false, messageKind: 'Draft', outboxState: 'None' },
+      { id: '80000000-0000-4000-8000-00000000c133', label: 'Queued Undo', isDraft: false, messageKind: 'Reply', outboxState: 'Queued Undo' },
+      { id: '80000000-0000-4000-8000-00000000c134', label: 'Sending', isDraft: false, messageKind: 'Reply', outboxState: 'Sending' },
+      { id: '80000000-0000-4000-8000-00000000c135', label: 'Pending Approval', isDraft: true, messageKind: 'Reply', outboxState: 'Pending Approval' },
+      { id: '80000000-0000-4000-8000-00000000c136', label: 'Cancelled', isDraft: true, messageKind: 'Reply', outboxState: 'Cancelled' },
+      { id: '80000000-0000-4000-8000-00000000c137', label: 'Failed', isDraft: false, messageKind: 'Reply', outboxState: 'Failed' },
+    ];
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        {
+          ID: CH_LOCAL,
+          Name: 'LocalJsonMultiSource',
+          DisplayName: 'Local Multi-Source',
+          DriverClass: 'LocalJsonMultiSource',
+          Category: 'Custom',
+          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: personalAcctId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Personal',
+          AddressOrHandle: 'alice@example.org',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+        {
+          ID: sharedAcctId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Shared Desk',
+          AddressOrHandle: 'desk@example.org',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_BOB_ID] }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Entity Resolvers': [
+        { ID: RESOLVER_T0_ID, Name: 'DeterministicT0', DriverClass: 'DeterministicT0', Priority: 1, IsEnabled: true, Save: async () => true },
+      ],
+      'MJ: Inbox Promotion Sinks': [
+        { ID: SINK_CORE_ID, Name: 'CoreInboxSnapshot', DriverClass: 'CoreInboxSnapshot', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Governance Policies': [makePolicy({ UndoWindowSeconds: 10 }) as unknown as FakeRecord],
+      'MJ: Inbox Threads': [
+        {
+          ID: realThreadId,
+          AccountID: personalAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'prov-c12-real',
+          Subject: 'Renewal Thread',
+          Snippet: 'Second real received message body.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsExternalAudience: false,
+          PromotionState: 'None',
+          MessageCount: 2,
+          LastMessageAt: t2,
+          Save: async () => true,
+        },
+        {
+          ID: unsentComposeThreadId,
+          AccountID: personalAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'local-thr-c12-unsent',
+          Subject: 'Unsent Compose Subject',
+          Snippet: 'UNSENT compose snippet that must NEVER be shared.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsExternalAudience: false,
+          PromotionState: 'None',
+          MessageCount: 0,
+          LastMessageAt: t3,
+          Save: async () => true,
+        },
+        {
+          ID: emptyMsgThreadId,
+          AccountID: personalAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'local-thr-c12-empty',
+          Subject: 'Zero Messages Thread',
+          Snippet: 'Orphan snippet that must NEVER be shared.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsExternalAudience: false,
+          PromotionState: 'None',
+          MessageCount: 0,
+          LastMessageAt: t3,
+          Save: async () => true,
+        },
+        {
+          ID: sharedComposeThreadId,
+          AccountID: sharedAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'local-thr-c12-shared-unsent',
+          Subject: 'Shared Unsent Compose',
+          Snippet: 'Shared unsent compose snippet.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsExternalAudience: false,
+          PromotionState: 'None',
+          MessageCount: 0,
+          LastMessageAt: t3,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: realMsg1Id,
+          ThreadID: realThreadId,
+          AccountID: personalAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-c12-real-1',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Colleague',
+          SenderAddress: 'colleague@example.org',
+          RecipientsJSON: '[]',
+          Subject: 'Renewal Thread',
+          BodyPlainText: 'First real received message body.',
+          ReceivedAt: t1,
+          SentAt: t1,
+          __mj_CreatedAt: t1,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+        {
+          ID: realMsg2Id,
+          ThreadID: realThreadId,
+          AccountID: personalAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-c12-real-2',
+          Direction: 'Inbound',
+          MessageKind: 'Reply',
+          SourceChannelKind: 'Email',
+          SenderName: 'Colleague',
+          SenderAddress: 'colleague@example.org',
+          RecipientsJSON: '[]',
+          Subject: 'Re: Renewal Thread',
+          BodyPlainText: 'Second real received message body.',
+          ReceivedAt: t2,
+          SentAt: t2,
+          __mj_CreatedAt: t2,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+        ...unsentCases.map((u, idx) => ({
+          ID: u.id,
+          ThreadID: realThreadId,
+          AccountID: personalAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: `draft-c12-${idx}`,
+          Direction: 'Outbound',
+          MessageKind: u.messageKind,
+          SourceChannelKind: 'Email',
+          SenderName: 'Alice Owner',
+          SenderAddress: 'alice@example.org',
+          RecipientsJSON: '[]',
+          Subject: 'Re: Renewal Thread',
+          BodyPlainText: `UNSENT trailing body (${u.label})`,
+          ReceivedAt: new Date(t3.getTime() + idx * 1000),
+          SentAt: null,
+          __mj_CreatedAt: new Date(t3.getTime() + idx * 1000),
+          IsDraft: u.isDraft,
+          OutboxState: u.outboxState,
+          Save: async () => true,
+        })),
+        {
+          ID: '80000000-0000-4000-8000-00000000c140',
+          ThreadID: unsentComposeThreadId,
+          AccountID: personalAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'draft-c12-compose-1',
+          Direction: 'Outbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Alice Owner',
+          SenderAddress: 'alice@example.org',
+          RecipientsJSON: '[]',
+          Subject: 'Unsent Compose Subject',
+          BodyPlainText: 'UNSENT compose body.',
+          ReceivedAt: t3,
+          SentAt: null,
+          __mj_CreatedAt: t3,
+          IsDraft: true,
+          OutboxState: 'Cancelled',
+          Save: async () => true,
+        },
+        {
+          ID: '80000000-0000-4000-8000-00000000c141',
+          ThreadID: sharedComposeThreadId,
+          AccountID: sharedAcctId,
+          OwnerUserID: USER_BOB_ID,
+          ProviderMessageID: 'draft-c12-shared-compose-1',
+          Direction: 'Outbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Bob Grantee',
+          SenderAddress: 'desk@example.org',
+          RecipientsJSON: '[]',
+          Subject: 'Shared Unsent Compose',
+          BodyPlainText: 'Bob unsent shared compose body.',
+          ReceivedAt: t3,
+          SentAt: null,
+          __mj_CreatedAt: t3,
+          IsDraft: true,
+          OutboxState: 'Cancelled',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Entity Links': [],
+      Members: [{ ID: memberId, Name: 'Fromagerie Saint-Clair', Save: async () => true }],
+    };
+
+    const baseProvider = createStrictInMemoryProvider({
+      tables,
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+      onDelete: (entityName, rec, actor) => {
+        // Mirror real DB FK constraints: InboxEntityLink -> InboxMessage and InboxThread!
+        if (entityName === 'MJ: Inbox Messages') {
+          const refLink = tables['MJ: Inbox Entity Links'].find(
+            (l) => String(l.MessageID ?? '').toLowerCase() === String(rec.ID).toLowerCase(),
+          );
+          if (refLink) {
+            return `This Inbox Message can't be deleted because other records still reference it (Inbox Entity Links via Message ID).`;
+          }
+        }
+        if (entityName === 'MJ: Inbox Threads') {
+          const refLink = tables['MJ: Inbox Entity Links'].find(
+            (l) => String(l.ThreadID ?? '').toLowerCase() === String(rec.ID).toLowerCase(),
+          );
+          if (refLink) {
+            return `This Inbox Thread can't be deleted because other records still reference it (Inbox Entity Links via Thread ID).`;
+          }
+        }
+        // Mirror UI RLS on MJ: Inbox Entity Links (ResolvedForUserID = actor.ID for non-system)
+        if (
+          entityName === 'MJ: Inbox Entity Links' &&
+          actor?.ID.toLowerCase() !== SYSTEM_USER_ID.toLowerCase() &&
+          String(rec.ResolvedForUserID ?? '').toLowerCase() !== String(actor?.ID ?? '').toLowerCase()
+        ) {
+          return `RLS denied delete on MJ: Inbox Entity Links for actor '${actor?.ID}'.`;
+        }
+        return undefined;
+      },
+    });
+
+    let rollbacks = 0;
+    const provider = {
+      ...baseProvider,
+      SupportsEntityTransactions: true,
+      BeginEntityTransaction: async () => {
+        const snapThreads = [...tables['MJ: Inbox Threads']];
+        const snapMsgs = [...tables['MJ: Inbox Messages']];
+        const snapLinks = [...tables['MJ: Inbox Entity Links']];
+        return {
+          IsNested: false,
+          Commit: async () => {},
+          Rollback: async () => {
+            rollbacks++;
+            tables['MJ: Inbox Threads'] = snapThreads;
+            tables['MJ: Inbox Messages'] = snapMsgs;
+            tables['MJ: Inbox Entity Links'] = snapLinks;
+          },
+        };
+      },
+    } as unknown as IMetadataProvider;
+
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    // 1. Explicit MessageID pointing to ANY unsent message is rejected by PreviewPromotion AND AttachToRecord (both modes)
+    for (const u of unsentCases) {
+      const prev = await svc.PreviewPromotion(provider, alice, realThreadId, u.id, []);
+      expect(prev.Success, `PreviewPromotion explicit ${u.label}`).toBe(false);
+      expect(prev.ErrorMessage).toMatch(/has not been sent/i);
+
+      for (const mode of ['Private Link', 'Shared Snapshot'] as const) {
+        const att = await svc.AttachToRecord(provider, alice, {
+          ThreadID: realThreadId,
+          MessageID: u.id,
+          TargetEntityID: ENTITY_MEMBERS_ID,
+          TargetRecordID: memberId,
+          Mode: mode,
+          AcknowledgeWarnings: true,
+        });
+        expect(att.Success, `AttachToRecord (${mode}) explicit ${u.label}`).toBe(false);
+        expect(att.ErrorMessage).toMatch(/has not been sent/i);
+      }
+    }
+    expect(tables['MJ: Inbox Entity Links']).toHaveLength(0);
+
+    // 2. Omitted MessageID skips all trailing unsent rows and selects latest real message (realMsg2Id)!
+    const omittedPreview = await svc.PreviewPromotion(provider, alice, realThreadId, undefined, []);
+    expect(omittedPreview.Success, omittedPreview.ErrorMessage).toBe(true);
+    expect(omittedPreview.RedactedText).toBe('Second real received message body.');
+    expect(omittedPreview.RedactedText).not.toContain('UNSENT');
+
+    const omittedPriv = await svc.AttachToRecord(provider, alice, {
+      ThreadID: realThreadId,
+      TargetEntityID: ENTITY_MEMBERS_ID,
+      TargetRecordID: memberId,
+      Mode: 'Private Link',
+    });
+    expect(omittedPriv.Success, omittedPriv.ErrorMessage).toBe(true);
+    const privRow = tables['MJ: Inbox Entity Links'].find((l) => l.ID === omittedPriv.LinkID)!;
+    expect(privRow.MessageID).toBe(realMsg2Id);
+
+    const omittedSnap = await svc.AttachToRecord(provider, alice, {
+      ThreadID: realThreadId,
+      TargetEntityID: ENTITY_MEMBERS_ID,
+      TargetRecordID: memberId,
+      Mode: 'Shared Snapshot',
+      AcknowledgeWarnings: true,
+    });
+    expect(omittedSnap.Success, omittedSnap.ErrorMessage).toBe(true);
+    const snapRow = tables['MJ: Inbox Entity Links'].find((l) => l.ID === omittedSnap.LinkID)!;
+    expect(snapRow.MessageID).toBe(realMsg2Id);
+    expect(snapRow.RedactedSnapshotText).toBe('Second real received message body.');
+
+    // 3. Unsent-only compose thread AND 0-message thread fail clearly without falling back to Snippet!
+    for (const noRealThrId of [unsentComposeThreadId, emptyMsgThreadId]) {
+      const noRealPrev = await svc.PreviewPromotion(provider, alice, noRealThrId, undefined, []);
+      expect(noRealPrev.Success).toBe(false);
+      expect(noRealPrev.ErrorMessage).toMatch(/no sent or received messages/i);
+      expect(noRealPrev.RedactedText).toBe('');
+
+      for (const mode of ['Private Link', 'Shared Snapshot'] as const) {
+        const noRealAtt = await svc.AttachToRecord(provider, alice, {
+          ThreadID: noRealThrId,
+          TargetEntityID: ENTITY_MEMBERS_ID,
+          TargetRecordID: memberId,
+          Mode: mode,
+          AcknowledgeWarnings: true,
+        });
+        expect(noRealAtt.Success).toBe(false);
+        expect(noRealAtt.ErrorMessage).toMatch(/no sent or received messages/i);
+      }
+    }
+
+    // 4. DiscardDraft handles pre-existing caller Private Link on cancelled reply (kept thread)
+    const cancelledReplyId = '80000000-0000-4000-8000-00000000c136';
+    tables['MJ: Inbox Entity Links'].push({
+      ID: 'lnk-priv-cancelled-reply',
+      ThreadID: realThreadId,
+      MessageID: cancelledReplyId,
+      ResolvedForUserID: USER_ALICE_ID,
+      TargetEntityID: ENTITY_MEMBERS_ID,
+      TargetRecordID: memberId,
+      ResolverID: RESOLVER_T0_ID,
+      LinkKind: 'Private Link',
+      State: 'Confirmed',
+      Save: async () => true,
+    });
+    const discReplyWithLink = await svc.DiscardDraft(provider, alice, cancelledReplyId);
+    expect(discReplyWithLink.Success, discReplyWithLink.ErrorMessage).toBe(true);
+    expect(tables['MJ: Inbox Messages'].some((m) => m.ID === cancelledReplyId)).toBe(false);
+    expect(tables['MJ: Inbox Entity Links'].some((l) => l.ID === 'lnk-priv-cancelled-reply')).toBe(false);
+    // Links on realMsg2Id and the thread itself stay completely intact!
+    expect(tables['MJ: Inbox Threads'].some((t) => t.ID === realThreadId)).toBe(true);
+    expect(tables['MJ: Inbox Entity Links'].some((l) => l.ID === omittedPriv.LinkID)).toBe(true);
+    expect(tables['MJ: Inbox Entity Links'].some((l) => l.ID === omittedSnap.LinkID)).toBe(true);
+
+    // 5. DiscardDraft refuses Shared Snapshot referencing an unsent draft message with specific error (and leaves sibling Private Link intact!)
+    const draftMsgId = '80000000-0000-4000-8000-00000000c131';
+    tables['MJ: Inbox Entity Links'].push(
+      {
+        ID: 'lnk-priv-sibling-draft',
+        ThreadID: realThreadId,
+        MessageID: draftMsgId,
+        ResolvedForUserID: USER_ALICE_ID,
+        TargetEntityID: ENTITY_MEMBERS_ID,
+        TargetRecordID: memberId,
+        ResolverID: RESOLVER_T0_ID,
+        LinkKind: 'Private Link',
+        State: 'Confirmed',
+        Save: async () => true,
+      },
+      {
+        ID: 'lnk-snap-on-draft',
+        ThreadID: realThreadId,
+        MessageID: draftMsgId,
+        ResolvedForUserID: USER_ALICE_ID,
+        TargetEntityID: ENTITY_MEMBERS_ID,
+        TargetRecordID: memberId,
+        ResolverID: RESOLVER_T0_ID,
+        LinkKind: 'Shared Snapshot',
+        RedactedSnapshotText: 'Legacy snapshot',
+        State: 'Confirmed',
+        Save: async () => true,
+      },
+    );
+    const snapBlocked = await svc.DiscardDraft(provider, alice, draftMsgId);
+    expect(snapBlocked.Success).toBe(false);
+    expect(snapBlocked.ErrorMessage).toMatch(/Shared Snapshot/i);
+    expect(tables['MJ: Inbox Messages'].some((m) => m.ID === draftMsgId)).toBe(true);
+    expect(tables['MJ: Inbox Entity Links'].some((l) => l.ID === 'lnk-priv-sibling-draft')).toBe(true);
+    expect(tables['MJ: Inbox Entity Links'].some((l) => l.ID === 'lnk-snap-on-draft')).toBe(true);
+
+    // 6. DiscardDraft on empty compose thread with thread-level Shared Snapshot refuses and rolls back message + Private Link!
+    const unsentComposeMsgId = '80000000-0000-4000-8000-00000000c140';
+    tables['MJ: Inbox Entity Links'].push(
+      {
+        ID: 'lnk-priv-compose-msg',
+        ThreadID: unsentComposeThreadId,
+        MessageID: unsentComposeMsgId,
+        ResolvedForUserID: USER_ALICE_ID,
+        TargetEntityID: ENTITY_MEMBERS_ID,
+        TargetRecordID: memberId,
+        ResolverID: RESOLVER_T0_ID,
+        LinkKind: 'Private Link',
+        State: 'Confirmed',
+        Save: async () => true,
+      },
+      {
+        ID: 'lnk-snap-compose-thread',
+        ThreadID: unsentComposeThreadId,
+        MessageID: null,
+        ResolvedForUserID: USER_ALICE_ID,
+        TargetEntityID: ENTITY_MEMBERS_ID,
+        TargetRecordID: memberId,
+        ResolverID: RESOLVER_T0_ID,
+        LinkKind: 'Shared Snapshot',
+        RedactedSnapshotText: 'Legacy thread snapshot',
+        State: 'Confirmed',
+        Save: async () => true,
+      },
+    );
+    const rollbacksBefore = rollbacks;
+    const thrSnapBlocked = await svc.DiscardDraft(provider, alice, unsentComposeMsgId);
+    expect(thrSnapBlocked.Success).toBe(false);
+    expect(thrSnapBlocked.ErrorMessage).toMatch(/Shared Snapshot/i);
+    expect(rollbacks).toBe(rollbacksBefore + 1);
+    expect(tables['MJ: Inbox Messages'].some((m) => m.ID === unsentComposeMsgId)).toBe(true);
+    expect(tables['MJ: Inbox Threads'].some((t) => t.ID === unsentComposeThreadId)).toBe(true);
+    expect(tables['MJ: Inbox Entity Links'].some((l) => l.ID === 'lnk-priv-compose-msg')).toBe(true);
+
+    // Replace thread-level Shared Snapshot with caller's Private Link -> DiscardDraft now deletes BOTH links, message, AND empty compose thread!
+    tables['MJ: Inbox Entity Links'] = tables['MJ: Inbox Entity Links'].filter(
+      (l) => l.ID !== 'lnk-snap-compose-thread',
+    );
+    tables['MJ: Inbox Entity Links'].push({
+      ID: 'lnk-priv-compose-thread',
+      ThreadID: unsentComposeThreadId,
+      MessageID: null,
+      ResolvedForUserID: USER_ALICE_ID,
+      TargetEntityID: ENTITY_MEMBERS_ID,
+      TargetRecordID: memberId,
+      ResolverID: RESOLVER_T0_ID,
+      LinkKind: 'Private Link',
+      State: 'Confirmed',
+      Save: async () => true,
+    });
+    const composePruneOk = await svc.DiscardDraft(provider, alice, unsentComposeMsgId);
+    expect(composePruneOk.Success, composePruneOk.ErrorMessage).toBe(true);
+    expect(tables['MJ: Inbox Messages'].some((m) => m.ID === unsentComposeMsgId)).toBe(false);
+    expect(tables['MJ: Inbox Threads'].some((t) => t.ID === unsentComposeThreadId)).toBe(false);
+    expect(tables['MJ: Inbox Entity Links'].some((l) => l.ID === 'lnk-priv-compose-msg')).toBe(false);
+    expect(tables['MJ: Inbox Entity Links'].some((l) => l.ID === 'lnk-priv-compose-thread')).toBe(false);
+
+    // 7. Org Shared compose draft: foreign user's Private Link blocks cleanly; caller's own Private Link is deleted cleanly!
+    const sharedDraftId = '80000000-0000-4000-8000-00000000c141';
+    tables['MJ: Inbox Entity Links'].push({
+      ID: 'lnk-alice-foreign-on-bob-draft',
+      ThreadID: sharedComposeThreadId,
+      MessageID: sharedDraftId,
+      ResolvedForUserID: USER_ALICE_ID,
+      TargetEntityID: ENTITY_MEMBERS_ID,
+      TargetRecordID: memberId,
+      ResolverID: RESOLVER_T0_ID,
+      LinkKind: 'Private Link',
+      State: 'Confirmed',
+      Save: async () => true,
+    });
+    const foreignBlocked = await svc.DiscardDraft(provider, bob, sharedDraftId);
+    expect(foreignBlocked.Success).toBe(false);
+    expect(foreignBlocked.ErrorMessage).toMatch(/another user/i);
+    expect(tables['MJ: Inbox Entity Links'].some((l) => l.ID === 'lnk-alice-foreign-on-bob-draft')).toBe(true);
+
+    // Remove foreign link and add Bob's own message + thread Private Links -> Bob's DiscardDraft deletes links, draft, AND empty shared thread!
+    tables['MJ: Inbox Entity Links'] = tables['MJ: Inbox Entity Links'].filter(
+      (l) => l.ID !== 'lnk-alice-foreign-on-bob-draft',
+    );
+    tables['MJ: Inbox Entity Links'].push(
+      {
+        ID: 'lnk-bob-own-shared-msg',
+        ThreadID: sharedComposeThreadId,
+        MessageID: sharedDraftId,
+        ResolvedForUserID: USER_BOB_ID,
+        TargetEntityID: ENTITY_MEMBERS_ID,
+        TargetRecordID: memberId,
+        ResolverID: RESOLVER_T0_ID,
+        LinkKind: 'Private Link',
+        State: 'Confirmed',
+        Save: async () => true,
+      },
+      {
+        ID: 'lnk-bob-own-shared-thr',
+        ThreadID: sharedComposeThreadId,
+        MessageID: null,
+        ResolvedForUserID: USER_BOB_ID,
+        TargetEntityID: ENTITY_MEMBERS_ID,
+        TargetRecordID: memberId,
+        ResolverID: RESOLVER_T0_ID,
+        LinkKind: 'Private Link',
+        State: 'Confirmed',
+        Save: async () => true,
+      },
+    );
+    const bobSharedPruneOk = await svc.DiscardDraft(provider, bob, sharedDraftId);
+    expect(bobSharedPruneOk.Success, bobSharedPruneOk.ErrorMessage).toBe(true);
+    expect(tables['MJ: Inbox Messages'].some((m) => m.ID === sharedDraftId)).toBe(false);
+    expect(tables['MJ: Inbox Threads'].some((t) => t.ID === sharedComposeThreadId)).toBe(false);
+    expect(tables['MJ: Inbox Entity Links'].some((l) => l.ID === 'lnk-bob-own-shared-msg')).toBe(false);
+    expect(tables['MJ: Inbox Entity Links'].some((l) => l.ID === 'lnk-bob-own-shared-thr')).toBe(false);
   });
 });

@@ -3438,41 +3438,37 @@ export class InboxService {
     messageId: string | undefined,
     threadId: string,
     isSharedGrant: boolean,
-  ): Promise<{ Ok: true; SourceSubject: string; SourceText: string } | { Ok: false; ErrorMessage: string }> {
-    const rawTargetMsg = resolveThreadMessage(rawMessages, messageId);
-    if (messageId && !rawTargetMsg) {
-      return {
-        Ok: false,
-        ErrorMessage: `Message '${messageId}' does not belong to thread '${threadId}'.`,
-      };
+  ): Promise<
+    | { Ok: true; TargetMessage: MJInboxMessageEntity; SourceSubject: string; SourceText: string }
+    | { Ok: false; ErrorMessage: string }
+  > {
+    const resolved = resolveAttachableThreadMessage(rawMessages, messageId, threadId);
+    if (resolved.Ok === false) {
+      return resolved;
     }
+    const rawTargetMsg = resolved.Message;
 
     const deniedThreadFields = this.getDeniedReadFields(provider, user, 'MJ: Inbox Threads');
     const deniedMsgFields = this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages');
     if (deniedThreadFields.has('subject')) {
       return { Ok: false, ErrorMessage: 'Caller lacks read permission on Inbox Thread Subject.' };
     }
-    if (rawTargetMsg) {
-      if (deniedMsgFields.has('bodyplaintext')) {
-        return { Ok: false, ErrorMessage: 'Caller lacks read permission on Inbox Message BodyPlainText.' };
-      }
-    } else if (deniedThreadFields.has('snippet')) {
-      return { Ok: false, ErrorMessage: 'Caller lacks read permission on Inbox Thread Snippet.' };
+    if (deniedMsgFields.has('bodyplaintext')) {
+      return { Ok: false, ErrorMessage: 'Caller lacks read permission on Inbox Message BodyPlainText.' };
     }
 
     const projectedThread = isSharedGrant
       ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Threads', rawThread)
       : rawThread;
-    const projectedTargetMsg =
-      rawTargetMsg && isSharedGrant
-        ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', rawTargetMsg)
-        : rawTargetMsg;
+    const projectedTargetMsg = isSharedGrant
+      ? await this.projectEntityForCaller(provider, user, 'MJ: Inbox Messages', rawTargetMsg)
+      : rawTargetMsg;
 
     return {
       Ok: true,
+      TargetMessage: rawTargetMsg,
       SourceSubject: projectedThread.Subject ?? '',
-      // Never fall back to Snippet when a target message exists.
-      SourceText: projectedTargetMsg ? (projectedTargetMsg.BodyPlainText ?? '') : (projectedThread.Snippet ?? ''),
+      SourceText: projectedTargetMsg.BodyPlainText ?? '',
     };
   }
 
@@ -3481,7 +3477,8 @@ export class InboxService {
    * - Requires entity Read permission on `MJ: Inbox Messages` for both modes.
    * - Projects thread/message for the caller and fails closed if any snapshot source field is FLS-denied.
    * - Verifies LIVE caller RLS/FLS access to the target record BEFORE creating the link.
-   * - Validates `MessageID` belongs to the thread.
+   * - Validates `MessageID` belongs to the thread and points to a real (sent or received) message;
+   *   when omitted, selects the latest real message and fails if none exists.
    * - Redacts & preflights BOTH subject and body; `Blocking` warnings are non-bypassable!
    */
   public async AttachToRecord(
@@ -3509,11 +3506,12 @@ export class InboxService {
     const { Thread: thread, IsSharedGrant } = threadAccess;
     const messages = await this.loadThreadMessages(provider, user, thread.ID, IsSharedGrant);
 
-    // Reject foreign MessageIDs that do not belong to this thread.
-    const targetMsg = resolveThreadMessage(messages, input.MessageID);
-    if (input.MessageID && !targetMsg) {
-      return { Success: false, ErrorMessage: `Message '${input.MessageID}' does not belong to thread '${input.ThreadID}'.` };
+    // Reject foreign or unsent MessageIDs, and when omitted pick the latest real message (never an unsent draft/cancelled/queued row).
+    const resolvedTarget = resolveAttachableThreadMessage(messages, input.MessageID, input.ThreadID);
+    if (resolvedTarget.Ok === false) {
+      return { Success: false, ErrorMessage: resolvedTarget.ErrorMessage };
     }
+    const targetMsg = resolvedTarget.Message;
 
     // Resolve and FLS-project source content BEFORE creating any link row for Shared Snapshot mode.
     let sourceContent: { SourceSubject: string; SourceText: string } | null = null;
@@ -3523,7 +3521,7 @@ export class InboxService {
         user,
         thread,
         messages,
-        input.MessageID,
+        targetMsg.ID,
         input.ThreadID,
         IsSharedGrant,
       );
@@ -3552,7 +3550,7 @@ export class InboxService {
 
     const link = await provider.GetEntityObject<MJInboxEntityLinkEntity>('MJ: Inbox Entity Links', user);
     link.ThreadID = thread.ID;
-    link.MessageID = input.MessageID ?? null;
+    link.MessageID = targetMsg.ID;
     link.ResolvedForUserID = user.ID;
     link.TargetEntityID = input.TargetEntityID;
     link.TargetRecordID = input.TargetRecordID;
@@ -3631,7 +3629,7 @@ export class InboxService {
         {
           LinkID: link.ID,
           ThreadID: thread.ID,
-          MessageID: input.MessageID ?? null,
+          MessageID: targetMsg.ID,
           Subject: redactedSubject.RedactedText,
           RedactedText: redactedBody.RedactedText,
           Redactions: redactedBody.AppliedRedactions,
@@ -6225,6 +6223,7 @@ export class InboxService {
     const accountId = msg.AccountID;
 
     let deleteActor: UserInfo = user;
+    let linkInspectActor: UserInfo = user;
     if (isSharedAccount) {
       const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
       if (!systemUser) {
@@ -6232,11 +6231,19 @@ export class InboxService {
         return { Success: false, ErrorMessage: 'System authorization context unavailable for shared draft deletion.' };
       }
       deleteActor = systemUser;
+      linkInspectActor = systemUser;
+    } else {
+      linkInspectActor = await WellKnownUserSource.Instance.GetSystemUserOr(provider, user);
     }
 
     const txProvider = isTransactionalProvider(provider) ? provider : null;
     try {
       await RunInEntityTransaction(txProvider, async () => {
+        await this.cleanupEntityLinksForDiscard(provider, user, linkInspectActor, {
+          Kind: 'message',
+          MessageID: messageId,
+        });
+
         const msgDeleteRes = await this.writeGrantAuthorizedOwnedMessageDelete(
           provider,
           user,
@@ -6251,7 +6258,9 @@ export class InboxService {
 
         await this.pruneEmptyThreadAfterDraftDelete(
           provider,
+          user,
           deleteActor,
+          linkInspectActor,
           threadId,
           accountId,
           isSharedAccount,
@@ -6269,14 +6278,96 @@ export class InboxService {
   }
 
   /**
+   * Remove caller-owned Private Links (and owner-overlay Inline T0 links) referencing a discarded
+   * unsent message or an emptied compose thread inside the active discard transaction.
+   * Refuses cleanly (aborting and rolling back the transaction) if any `Shared Snapshot` or
+   * another user's entity link references the target.
+   */
+  private async cleanupEntityLinksForDiscard(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    inspectActor: UserInfo,
+    scope: { Kind: 'message'; MessageID: string } | { Kind: 'thread'; ThreadID: string },
+  ): Promise<void> {
+    const targetId = scope.Kind === 'message' ? scope.MessageID.trim() : scope.ThreadID.trim();
+    if (!targetId) {
+      return;
+    }
+    const filter =
+      scope.Kind === 'message'
+        ? `MessageID = '${EscapeSQLString(targetId)}'`
+        : `ThreadID = '${EscapeSQLString(targetId)}'`;
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const linksRes = await rv.RunView<
+      Pick<MJInboxEntityLinkEntity, 'ID' | 'LinkKind' | 'ResolvedForUserID'>
+    >(
+      {
+        EntityName: 'MJ: Inbox Entity Links',
+        Fields: ['ID', 'LinkKind', 'ResolvedForUserID'],
+        ExtraFilter: filter,
+        BypassCache: true,
+        ResultType: 'simple',
+      },
+      inspectActor,
+    );
+    if (!linksRes.Success) {
+      const errMsg =
+        linksRes.ErrorMessage?.trim() || `Failed to inspect entity links referencing ${scope.Kind}.`;
+      LogError(`InboxService.cleanupEntityLinksForDiscard (${scope.Kind}) failed: ${errMsg}`);
+      throw new InboxDiscardTransactionAbortError(errMsg);
+    }
+
+    const links = linksRes.Results;
+    if (links.length === 0) {
+      return;
+    }
+    validateDiscardableEntityLinks(links, user.ID, scope.Kind);
+
+    if (!this.canDeleteEntity(provider, user, 'MJ: Inbox Entity Links')) {
+      throw new InboxDiscardTransactionAbortError(
+        'Caller lacks delete permission on MJ: Inbox Entity Links.',
+      );
+    }
+
+    for (const row of links) {
+      const linkEntity = await provider.GetEntityObject<MJInboxEntityLinkEntity>(
+        'MJ: Inbox Entity Links',
+        user,
+      );
+      const linkKey = CompositeKey.FromID(row.ID);
+      if (!(await linkEntity.InnerLoad(linkKey))) {
+        throw new InboxDiscardTransactionAbortError(
+          scope.Kind === 'message'
+            ? 'Cannot discard this message because an entity link referencing it could not be loaded for deletion.'
+            : 'Cannot remove this empty thread because an entity link referencing it could not be loaded for deletion.',
+        );
+      }
+      const deleted = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Entity Links'], () =>
+        linkEntity.Delete(),
+      );
+      if (!deleted) {
+        const errMsg =
+          linkEntity.LatestResult?.CompleteMessage ??
+          'Failed to delete entity link referencing discarded draft.';
+        LogError(`InboxService.cleanupEntityLinksForDiscard failed on link '${row.ID}': ${errMsg}`);
+        throw new InboxDiscardTransactionAbortError(errMsg);
+      }
+    }
+  }
+
+  /**
    * Authoritatively check whether any message rows remain on `threadId` (uncached, under
    * `systemUser` for `Org Shared` accounts so another user's draft is always seen). When
-   * zero message rows remain and `MessageCount === 0`, delete the thread through `BaseEntity.Delete()`
-   * inside {@link RunInInboxServerWriteScope}.
+   * zero message rows remain and `MessageCount === 0`, clean up caller-owned Private Links
+   * on the thread and delete the thread through `BaseEntity.Delete()` inside
+   * {@link RunInInboxServerWriteScope}.
    */
   private async pruneEmptyThreadAfterDraftDelete(
     provider: IMetadataProvider,
+    user: UserInfo,
     actor: UserInfo,
+    linkInspectActor: UserInfo,
     threadId: string,
     accountId: string,
     isSharedAccount: boolean,
@@ -6338,6 +6429,11 @@ export class InboxService {
     if ((threadRecord.MessageCount ?? 0) !== 0) {
       return;
     }
+
+    await this.cleanupEntityLinksForDiscard(provider, user, linkInspectActor, {
+      Kind: 'thread',
+      ThreadID: normalizedThreadId,
+    });
 
     const deleted = await RunInInboxServerWriteScope(
       actor.ID,
@@ -7788,14 +7884,79 @@ function isSharedNonOwnerThread(
   return !thread.OwnerUserID || !UUIDsEqual(thread.OwnerUserID, userId);
 }
 
-function resolveThreadMessage(
+function isRealAttachableMessage(msg: MJInboxMessageEntity): boolean {
+  if (msg.IsDraft || msg.MessageKind === 'Draft') {
+    return false;
+  }
+  const state = msg.OutboxState;
+  if (state && state !== 'None' && state !== 'Sent') {
+    return false;
+  }
+  return true;
+}
+
+function resolveAttachableThreadMessage(
   messages: ReadonlyArray<MJInboxMessageEntity>,
   messageId: string | undefined,
-): MJInboxMessageEntity | undefined {
-  if (!messageId) {
-    return messages[messages.length - 1];
+  threadId: string,
+): { Ok: true; Message: MJInboxMessageEntity } | { Ok: false; ErrorMessage: string } {
+  const normalizedMessageId = typeof messageId === 'string' ? messageId.trim() : '';
+  if (normalizedMessageId) {
+    const explicit = messages.find((m) => UUIDsEqual(m.ID, normalizedMessageId));
+    if (!explicit) {
+      return {
+        Ok: false,
+        ErrorMessage: `Message '${normalizedMessageId}' does not belong to thread '${threadId}'.`,
+      };
+    }
+    if (!isRealAttachableMessage(explicit)) {
+      return {
+        Ok: false,
+        ErrorMessage: `Message '${normalizedMessageId}' has not been sent and cannot be attached to a record.`,
+      };
+    }
+    return { Ok: true, Message: explicit };
   }
-  return messages.find((m) => UUIDsEqual(m.ID, messageId));
+
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const candidate = messages[i];
+    if (candidate && isRealAttachableMessage(candidate)) {
+      return { Ok: true, Message: candidate };
+    }
+  }
+
+  return {
+    Ok: false,
+    ErrorMessage: `Thread '${threadId}' has no sent or received messages to attach to a record.`,
+  };
+}
+
+function validateDiscardableEntityLinks(
+  links: ReadonlyArray<Pick<MJInboxEntityLinkEntity, 'ID' | 'LinkKind' | 'ResolvedForUserID'>>,
+  callerUserId: string,
+  scopeKind: 'message' | 'thread',
+): void {
+  if (links.some((l) => l.LinkKind === 'Shared Snapshot')) {
+    throw new InboxDiscardTransactionAbortError(
+      scopeKind === 'message'
+        ? 'Cannot discard this message because it is referenced by a Shared Snapshot.'
+        : 'Cannot discard this draft and remove its empty thread because a Shared Snapshot references the thread.',
+    );
+  }
+  if (links.some((l) => !l.ResolvedForUserID || !UUIDsEqual(l.ResolvedForUserID, callerUserId))) {
+    throw new InboxDiscardTransactionAbortError(
+      scopeKind === 'message'
+        ? 'Cannot discard this message because another user has an entity link referencing it.'
+        : 'Cannot remove this empty thread because another user has an entity link referencing it.',
+    );
+  }
+  if (links.some((l) => l.LinkKind !== 'Private Link' && l.LinkKind !== 'Inline T0')) {
+    throw new InboxDiscardTransactionAbortError(
+      scopeKind === 'message'
+        ? 'Cannot discard this message because a protected entity link references it.'
+        : 'Cannot remove this empty thread because a protected entity link referencing it.',
+    );
+  }
 }
 
 function mergePreflightWarnings(

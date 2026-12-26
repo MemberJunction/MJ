@@ -50,6 +50,7 @@ import {
   type InboxChannelCategory,
   type InboxChannelTypeModel,
   type InboxComposeSubmission,
+  type InboxDiscardDraftResult,
   type InboxDraftRequestModel,
   type InboxDraftResultModel,
   type InboxEffectiveGovernanceState,
@@ -1257,12 +1258,21 @@ export class InboxRemoteDataAdapter {
   }
 
   /** Permanently discard an owner-only draft or cancelled outbound message. */
-  public async DiscardDraft(messageID: string): Promise<boolean> {
+  public async DiscardDraft(messageID: string): Promise<InboxDiscardDraftResult> {
     const res = await new InboxDiscardDraftOperation().Execute(
       { MessageID: messageID },
       { provider: this.provider },
     );
-    return Boolean(res.Success && res.Output?.Success);
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        ErrorMessage: res.ErrorMessage ?? 'Failed to discard draft.',
+      };
+    }
+    return {
+      Success: Boolean(res.Output.Success),
+      ErrorMessage: res.Output.ErrorMessage ?? null,
+    };
   }
 
   /** Invoke user-requested `Inbox.DraftReply`. */

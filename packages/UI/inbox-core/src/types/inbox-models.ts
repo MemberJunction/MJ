@@ -375,6 +375,12 @@ export interface InboxGovernanceSaveResult {
   ErrorMessage?: string | null;
 }
 
+/** Outcome returned by host `OnDiscardDraft` callback (`Inbox.DiscardDraft`). */
+export interface InboxDiscardDraftResult {
+  Success: boolean;
+  ErrorMessage?: string | null;
+}
+
 /** Declarative contribution payload mounted into one of the 3 zero-footprint agent slots. */
 export interface InboxSlotContributionModel {
   ExtensionDriverClass: string;

@@ -14,6 +14,7 @@ import {
 import {
   DecideSurface,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
+  GetLatestRealInboxMessage,
 } from '../engines/stream-state.engine.js';
 import {
   AfterLinkFeedbackEventArgs,
@@ -204,9 +205,15 @@ export class MJInboxThreadDetailController {
       this.makeActionBtn(doc, thread, thread.IsStarred ? 'Unstar' : 'Star', thread.IsStarred ? 'Unstar' : 'Star', 'inbox-action-star'),
     );
 
+    const hasAttachableMessage = GetLatestRealInboxMessage(thread) !== null;
     const attachBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Attach to Record', 'inbox-action-attach');
     attachBtn.dataset['active'] = String(thread.PromotionState === 'Shared Snapshot');
+    attachBtn.disabled = !hasAttachableMessage;
+    if (!hasAttachableMessage) {
+      attachBtn.title = 'Send or receive a message before attaching this thread to a record.';
+    }
     this.listeners.Add(attachBtn, 'click', () => {
+      if (!hasAttachableMessage) return;
       this.options.OnOpenAttachModal?.(thread);
     });
     actions.appendChild(attachBtn);

@@ -19,6 +19,7 @@ import { ResolveInboxKeyboardCommand } from '../engines/keyboard-shortcuts.engin
 import {
   ComputeViewCounts,
   CreateInitialStreamState,
+  GetLatestRealInboxMessage,
   INBOX_VIEW_LABELS,
   INBOX_VIEW_ORDER,
   ResolveAdjacentThreadID,
@@ -58,6 +59,7 @@ import type {
   InboxChannelTypeModel,
   InboxComposeSubmission,
   InboxDensity,
+  InboxDiscardDraftResult,
   InboxDraftRequestModel,
   InboxDraftResultModel,
   InboxEffectiveGovernanceState,
@@ -140,7 +142,9 @@ export interface InboxWorkspaceControllerCallbacks {
     ticket: InboxOutboxTicketModel,
   ) => Promise<InboxMessageModel | null | void> | InboxMessageModel | null | void;
   /** Permanently discard an owner-only draft or cancelled outbound message (`Inbox.DiscardDraft`). */
-  OnDiscardDraft?: (messageID: string) => Promise<boolean> | boolean;
+  OnDiscardDraft?: (
+    messageID: string,
+  ) => Promise<InboxDiscardDraftResult | boolean> | InboxDiscardDraftResult | boolean;
   OnBeforeAttach?: (args: BeforeAttachToRecordEventArgs) => void;
   OnAfterAttach?: (args: AfterAttachToRecordEventArgs) => void;
   OnAttachToRecord?: (submission: InboxAttachSubmission) => Promise<{ Success: boolean; ErrorMessage?: string }>;
@@ -894,7 +898,15 @@ export class MJInboxWorkspaceController {
         : undefined,
     });
 
+    const openAttachThreadId = this.attachModalCtrl?.GetIsOpen()
+      ? this.attachModalCtrl.GetThreadID()
+      : null;
+    const refreshedAttachThread = openAttachThreadId
+      ? (this.data.Threads.find((t) => InboxIdsEqual(t.ID, openAttachThreadId)) ?? undefined)
+      : undefined;
+
     this.attachModalCtrl?.Update({
+      ...(refreshedAttachThread ? { Thread: refreshedAttachThread } : {}),
       Sinks: this.data.PromotionSinks,
       Targets: this.data.PromotionTargets,
       OnBeforeAttach: this.callbacks.OnBeforeAttach,
@@ -1920,10 +1932,20 @@ export class MJInboxWorkspaceController {
     message: InboxMessageModel,
   ): Promise<boolean> {
     let ok = false;
+    let errorMessage: string | null = null;
     try {
-      ok = this.callbacks.OnDiscardDraft ? await this.callbacks.OnDiscardDraft(message.ID) : true;
-    } catch {
+      const raw = this.callbacks.OnDiscardDraft
+        ? await this.callbacks.OnDiscardDraft(message.ID)
+        : true;
+      if (typeof raw === 'boolean') {
+        ok = raw;
+      } else {
+        ok = Boolean(raw.Success);
+        errorMessage = raw.ErrorMessage?.trim() || null;
+      }
+    } catch (err) {
       ok = false;
+      errorMessage = err instanceof Error ? err.message : String(err);
     }
 
     if (ok) {
@@ -1937,7 +1959,10 @@ export class MJInboxWorkspaceController {
       this.syncView(selectionChanged);
       this.pushToast('Discarded unsent message.', 'info');
     } else {
-      this.pushToast('Could not discard unsent message. Please try again.', 'error');
+      this.pushToast(
+        errorMessage || 'Could not discard unsent message. Please try again.',
+        'error',
+      );
     }
     return ok;
   }
@@ -1979,14 +2004,31 @@ export class MJInboxWorkspaceController {
       this.syncView(selectionChanged);
       return;
     }
+    let ok = false;
+    let errorMessage: string | null = null;
     try {
-      const ok = await this.callbacks.OnDiscardDraft(sourceDraftMessageID);
-      if (ok) {
-        const selectionChanged = this.removeLocalMessage(null, sourceDraftMessageID);
-        this.syncView(selectionChanged);
+      const raw = await this.callbacks.OnDiscardDraft(sourceDraftMessageID);
+      if (typeof raw === 'boolean') {
+        ok = raw;
+      } else {
+        ok = Boolean(raw.Success);
+        errorMessage = raw.ErrorMessage?.trim() || null;
       }
-    } catch {
-      // Best-effort cleanup of superseded cancelled draft; never interfere with the newly queued send.
+    } catch (err) {
+      ok = false;
+      errorMessage = err instanceof Error ? err.message : String(err);
+    }
+    if (ok) {
+      const selectionChanged = this.removeLocalMessage(null, sourceDraftMessageID);
+      this.syncView(selectionChanged);
+    } else {
+      this.syncView(false);
+      this.pushToast(
+        errorMessage
+          ? `Previous draft could not be removed: ${errorMessage}`
+          : 'Previous draft could not be removed and was kept.',
+        'warning',
+      );
     }
   }
 
@@ -2252,7 +2294,16 @@ export class MJInboxWorkspaceController {
         this.composerCtrl?.FocusEditor();
         break;
       case 'AttachToRecord':
-        if (current) this.attachModalCtrl?.Open(current);
+        if (current) {
+          if (!GetLatestRealInboxMessage(current)) {
+            this.pushToast(
+              'Send or receive a message before attaching this thread to a record.',
+              'info',
+            );
+          } else {
+            this.attachModalCtrl?.Open(current);
+          }
+        }
         break;
       case 'Snooze':
         if (current) void this.executeThreadAction(current.ID, 'Snooze');

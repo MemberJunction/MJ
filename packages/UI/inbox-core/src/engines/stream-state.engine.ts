@@ -5,9 +5,48 @@
 
 import type {
   InboxDensity,
+  InboxMessageModel,
   InboxThreadModel,
   InboxViewKey,
 } from '../types/inbox-models.js';
+
+/**
+ * Return `true` when `message` represents a real received or sent message — excluding
+ * drafts (`IsDraft` or `MessageKind === 'Draft'`) and messages in `Queued`, `Sending`,
+ * `Pending Approval`, `Cancelled`, or `Failed` outbox state.
+ */
+export function IsRealInboxMessage(
+  message: Pick<InboxMessageModel, 'IsDraft' | 'OutboxState' | 'MessageKind'>,
+): boolean {
+  if (message.IsDraft || message.MessageKind === 'Draft') {
+    return false;
+  }
+  const state = message.OutboxState;
+  if (state !== undefined && state !== 'None' && state !== 'Sent') {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Return the latest real (received or sent) message in `thread`, or `null` when the thread
+ * has no sent or received messages (for example, an unsent compose thread or a thread
+ * containing only drafts/cancelled/queued/pending/failed rows).
+ */
+export function GetLatestRealInboxMessage(
+  thread: Pick<InboxThreadModel, 'Messages'> | null | undefined,
+): InboxMessageModel | null {
+  if (!thread || !Array.isArray(thread.Messages) || thread.Messages.length === 0) {
+    return null;
+  }
+  for (let i = thread.Messages.length - 1; i >= 0; i--) {
+    const candidate = thread.Messages[i];
+    if (candidate && IsRealInboxMessage(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
+}
 
 /** Default messages/hour threshold above which unmentioned busy chats collapse. */
 export const DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD = 5; // aligns with governance policy BusyChatCollapseThreshold default

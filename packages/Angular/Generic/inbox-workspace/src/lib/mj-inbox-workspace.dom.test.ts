@@ -4702,4 +4702,309 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       fixture.destroy();
     }
   });
+
+  it('Cycle 12 F-1 (L3A): propagates server DiscardDraft ErrorMessage into the UI toast and submits the latest real MessageID on AttachToRecord after reply->undo refresh', async () => {
+    const acctId = '50000000-0000-4000-8000-00000000c121';
+    const chId = '60000000-0000-4000-8000-00000000c121';
+    const threadId = '70000000-0000-4000-8000-00000000c121';
+    const realMsgId = '80000000-0000-4000-8000-00000000c121';
+    const undoneMsgId = '80000000-0000-4000-8000-00000000c122';
+    const blockedDraftId = '80000000-0000-4000-8000-00000000c123';
+    const targetEntId = '90000000-0000-4000-8000-00000000c121';
+
+    let hasCancelledReply = false;
+    const attachInputs: Array<Record<string, unknown>> = [];
+
+    const provider = createMockProvider(async (opKey, input) => {
+      switch (opKey) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: chId,
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook Mail',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'FirstParty',
+                  AuthMode: 'OAuthDelegated',
+                  Icon: 'fa-solid fa-envelope',
+                  IsActive: true,
+                  CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: acctId,
+                  ChannelTypeID: chId,
+                  DisplayLabel: 'Work Mail',
+                  AddressOrHandle: 'exec@acme.internal',
+                  AccountScope: 'Personal',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                },
+              ]),
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              TotalCount: 1,
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: threadId,
+                  AccountID: acctId,
+                  Subject: 'Cycle 12 Attach Thread',
+                  Snippet: 'Real inbound correspondence body.',
+                  Status: 'Open',
+                  IsRead: false,
+                  IsStarred: false,
+                  NeedsReply: true,
+                  IsExternalAudience: false,
+                  MessageCount: 1,
+                  LastMessageAt: '2026-12-26T10:00:00.000Z',
+                },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([
+                {
+                  ThreadID: threadId,
+                  SenderName: 'Jordan Lee',
+                  SenderAddress: 'jordan@acme.internal',
+                  HasSentMessage: false,
+                  ChannelTypeID: chId,
+                  ChannelDisplayName: 'Outlook Mail',
+                  ChannelDriverClass: 'OutlookGraph',
+                  ChannelCategory: 'FirstParty',
+                  ChannelShape: 'Mail',
+                },
+              ]),
+            },
+          };
+        case 'Inbox.GetThread': {
+          const messages: Array<Record<string, unknown>> = [
+            {
+              ID: realMsgId,
+              ThreadID: threadId,
+              MessageKind: 'Original',
+              Direction: 'Inbound',
+              SenderName: 'Jordan Lee',
+              SenderAddress: 'jordan@acme.internal',
+              RecipientsJSON: JSON.stringify([
+                { Name: 'Exec', Address: 'exec@acme.internal', Role: 'To', IsExternal: false },
+              ]),
+              Subject: 'Cycle 12 Attach Thread',
+              BodyPlainText: 'Real inbound correspondence body.',
+              ReceivedAt: '2026-12-26T10:00:00.000Z',
+              IsDraft: false,
+              OutboxState: 'None',
+            },
+            {
+              ID: blockedDraftId,
+              ThreadID: threadId,
+              MessageKind: 'Reply',
+              Direction: 'Outbound',
+              SenderName: 'Exec',
+              SenderAddress: 'exec@acme.internal',
+              RecipientsJSON: JSON.stringify([
+                { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false },
+              ]),
+              Subject: 'Re: Cycle 12 Attach Thread',
+              BodyPlainText: 'Legacy draft blocked by Shared Snapshot.',
+              ReceivedAt: '2026-12-26T10:05:00.000Z',
+              IsDraft: true,
+              OutboxState: 'Cancelled',
+              OutboxError: 'Previously cancelled',
+            },
+          ];
+          if (hasCancelledReply) {
+            messages.push({
+              ID: undoneMsgId,
+              ThreadID: threadId,
+              MessageKind: 'Reply',
+              Direction: 'Outbound',
+              SenderName: 'Exec',
+              SenderAddress: 'exec@acme.internal',
+              RecipientsJSON: JSON.stringify([
+                { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false },
+              ]),
+              Subject: 'Re: Cycle 12 Attach Thread',
+              BodyPlainText: 'UNSENT reply text after undo.',
+              ReceivedAt: '2026-12-26T10:10:00.000Z',
+              IsDraft: true,
+              OutboxState: 'Cancelled',
+            });
+          }
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: threadId,
+                AccountID: acctId,
+                Subject: 'Cycle 12 Attach Thread',
+                Snippet: 'Real inbound correspondence body.',
+                Status: 'Open',
+                IsRead: false,
+                IsStarred: false,
+                NeedsReply: true,
+                IsExternalAudience: false,
+                MessageCount: 1,
+                LastMessageAt: '2026-12-26T10:00:00.000Z',
+              }),
+              MessagesJSON: JSON.stringify(messages),
+              LinksJSON: JSON.stringify([
+                {
+                  ID: 'lnk-c12-1',
+                  ThreadID: threadId,
+                  MessageID: realMsgId,
+                  TargetEntityID: targetEntId,
+                  TargetRecordID: 'rec-c12-1',
+                  TargetDisplayName: 'Fromagerie Saint-Clair',
+                  State: 'Confirmed',
+                },
+              ]),
+              ReanchoredLinksJSON: JSON.stringify([
+                {
+                  LinkID: 'lnk-c12-1',
+                  TargetEntityID: targetEntId,
+                  TargetEntityName: 'MJ: Companies',
+                  TargetRecordID: 'rec-c12-1',
+                  TargetDisplayName: 'Fromagerie Saint-Clair',
+                  State: 'Confirmed',
+                },
+              ]),
+              TagsJSON: '[]',
+            },
+          };
+        }
+        case 'Inbox.ReplyToThread':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              ThreadID: threadId,
+              MessageID: undoneMsgId,
+              OutboxState: 'Queued Undo',
+              OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+            },
+          };
+        case 'Inbox.CancelUndoOutbox':
+          hasCancelledReply = true;
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+        case 'Inbox.AttachToRecord':
+          attachInputs.push(input);
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { Success: true, LinkID: 'lnk-created-c12', LinkKind: String(input['Mode']) },
+          };
+        case 'Inbox.DiscardDraft':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: false,
+              ErrorMessage: 'Cannot discard this message because it is referenced by a Shared Snapshot.',
+            },
+          };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+
+    try {
+      await fixture.componentInstance.Refresh();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      // 1. Discard failure surfaces exact server ErrorMessage in toast instead of generic 'Please try again'
+      (
+        fixture.nativeElement.querySelector(
+          `[data-testid="inbox-msg-discard-${blockedDraftId}"]`,
+        ) as HTMLButtonElement
+      ).click();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const toastText =
+        fixture.nativeElement.querySelector('[data-testid="inbox-toast-region"]')?.textContent ?? '';
+      expect(toastText).toContain('referenced by a Shared Snapshot');
+      expect(toastText).not.toContain('Please try again');
+
+      // 2. Reply -> Undo (triggers refreshAfterOutboundMutation returning undoneMsgId last) -> Attach -> uses realMsgId!
+      const area = fixture.nativeElement.querySelector(
+        '[data-testid="inbox-composer-textarea"]',
+      ) as HTMLTextAreaElement;
+      area.value = 'UNSENT reply text after undo.';
+      area.dispatchEvent(new Event('input'));
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="inbox-composer-send-btn"]',
+        ) as HTMLButtonElement
+      ).click();
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="inbox-outbox-undo-btn"]',
+        ) as HTMLButtonElement
+      ).click();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="inbox-action-attach"]',
+        ) as HTMLButtonElement
+      ).click();
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="inbox-attach-mode-shared"]',
+        ) as HTMLButtonElement
+      ).click();
+      const preview = fixture.nativeElement.querySelector(
+        '[data-testid="inbox-redact-preview"]',
+      ) as HTMLElement;
+      expect(preview.textContent).toContain('Real inbound correspondence body.');
+      expect(preview.textContent).not.toContain('UNSENT reply text');
+
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="inbox-attach-confirm-btn"]',
+        ) as HTMLButtonElement
+      ).click();
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      expect(attachInputs).toHaveLength(1);
+      expect(attachInputs[0]!['MessageID']).toBe(realMsgId);
+    } finally {
+      fixture.destroy();
+    }
+  });
 });

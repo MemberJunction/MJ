@@ -13,12 +13,14 @@ import {
   ToggleRedactionCandidate,
   type InboxRedactableCandidate,
 } from '../engines/redaction-preflight.engine.js';
+import { GetLatestRealInboxMessage } from '../engines/stream-state.engine.js';
 import {
   AfterAttachToRecordEventArgs,
   BeforeAttachToRecordEventArgs,
 } from '../events/inbox-events.js';
 import type {
   InboxAttachSubmission,
+  InboxMessageModel,
   InboxPromotionMode,
   InboxPromotionSinkModel,
   InboxPromotionTargetModel,
@@ -114,6 +116,10 @@ export class MJInboxAttachModalController {
     return this.options.IsOpen;
   }
 
+  public GetThreadID(): string | null {
+    return this.options.Thread?.ID ?? null;
+  }
+
   public Render(): void {
     if (!this.container) return;
     this.listeners.Clear();
@@ -134,15 +140,18 @@ export class MJInboxAttachModalController {
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', 'Attach to Business Record');
 
-    const sourceText = this.getSourceText(this.options.Thread);
-    const candidates = DetectRedactableCandidates(sourceText);
-    const redactedText = ApplyClientRedactions(sourceText, this.redactions);
-    const preflight = EvaluatePreflightWarnings(redactedText, this.options.Thread.IsExternalAudience);
+    const targetMessage = GetLatestRealInboxMessage(this.options.Thread);
+    const sourceText = this.getSourceText(targetMessage);
+    const candidates = targetMessage ? DetectRedactableCandidates(sourceText) : [];
+    const redactedText = targetMessage ? ApplyClientRedactions(sourceText, this.redactions) : '';
+    const preflight = targetMessage
+      ? EvaluatePreflightWarnings(redactedText, this.options.Thread.IsExternalAudience)
+      : { Warnings: [], HasBlockingWarnings: false };
 
     modal.append(
       this.buildHeader(doc),
-      this.buildBody(doc, sourceText, candidates, preflight),
-      this.buildFooter(doc, preflight),
+      this.buildBody(doc, targetMessage, sourceText, candidates, preflight),
+      this.buildFooter(doc, targetMessage, preflight),
     );
     backdrop.appendChild(modal);
     this.container.appendChild(backdrop);
@@ -197,9 +206,11 @@ export class MJInboxAttachModalController {
     return [...byKey.values()];
   }
 
-  private getSourceText(thread: InboxThreadModel): string {
-    const latest = thread.Messages[thread.Messages.length - 1];
-    return NormalizeRedactionText(latest?.BodyPlainText ?? thread.Snippet);
+  private getSourceText(targetMessage: InboxMessageModel | null): string {
+    if (!targetMessage) {
+      return '';
+    }
+    return NormalizeRedactionText(targetMessage.BodyPlainText ?? '');
   }
 
   private buildHeader(doc: Document): HTMLElement {
@@ -218,11 +229,24 @@ export class MJInboxAttachModalController {
 
   private buildBody(
     doc: Document,
+    targetMessage: InboxMessageModel | null,
     sourceText: string,
     candidates: ReadonlyArray<InboxRedactableCandidate>,
     preflight: ReturnType<typeof EvaluatePreflightWarnings>,
   ): HTMLElement {
     const body = CreateEl(doc, 'div', 'mj-inbox-modal-body');
+
+    if (!targetMessage) {
+      const notice = CreateEl(
+        doc,
+        'div',
+        'mj-inbox-preflight',
+        'This thread has no sent or received messages yet. Send or receive a message before attaching it to a record.',
+      );
+      notice.dataset['testid'] = 'inbox-attach-no-real-message';
+      notice.dataset['severity'] = 'Warning';
+      body.appendChild(notice);
+    }
 
     // Mode selection grid
     const modeGrid = CreateEl(doc, 'div', 'mj-inbox-mode-grid');
@@ -309,7 +333,7 @@ export class MJInboxAttachModalController {
     body.appendChild(formGrid);
 
     // Click-to-redact preview & Pre-Flight checks when Shared Snapshot is selected
-    if (this.mode === 'Shared Snapshot') {
+    if (this.mode === 'Shared Snapshot' && targetMessage) {
       const pfBox = CreateEl(doc, 'div', 'mj-inbox-preflight');
       pfBox.dataset['testid'] = 'inbox-attach-preflight';
       if (preflight.Warnings.length === 0) {
@@ -406,6 +430,7 @@ export class MJInboxAttachModalController {
 
   private buildFooter(
     doc: Document,
+    targetMessage: InboxMessageModel | null,
     preflight: ReturnType<typeof EvaluatePreflightWarnings>,
   ): HTMLElement {
     const footer = CreateEl(doc, 'div', 'mj-inbox-modal-footer');
@@ -422,7 +447,8 @@ export class MJInboxAttachModalController {
       this.mode === 'Shared Snapshot' ? 'Publish Shared Snapshot' : 'Save Private Link',
       'inbox-attach-confirm-btn',
     );
-    confirmBtn.disabled = this.isSubmitting || blockedByPreflight || !this.selectedTargetKey;
+    confirmBtn.disabled =
+      !targetMessage || this.isSubmitting || blockedByPreflight || !this.selectedTargetKey;
     this.listeners.Add(confirmBtn, 'click', () => {
       void this.handleConfirm();
     });
@@ -479,23 +505,30 @@ export class MJInboxAttachModalController {
   private updateConfirmDisabled(preflight: ReturnType<typeof EvaluatePreflightWarnings>): void {
     const btn = this.container?.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]');
     if (!btn) return;
+    const hasRealMessage = GetLatestRealInboxMessage(this.options.Thread) !== null;
     const blockedByPreflight =
       this.mode === 'Shared Snapshot' &&
       (preflight.HasBlockingWarnings || (preflight.Warnings.length > 0 && !this.acknowledgeWarnings));
-    btn.disabled = this.isSubmitting || blockedByPreflight || !this.selectedTargetKey;
+    btn.disabled = !hasRealMessage || this.isSubmitting || blockedByPreflight || !this.selectedTargetKey;
   }
 
   private async handleConfirm(): Promise<void> {
     if (!this.options.Thread || this.isSubmitting) return;
+    const targetMessage = GetLatestRealInboxMessage(this.options.Thread);
+    if (!targetMessage) {
+      this.errorMessage =
+        'This thread has no sent or received messages yet. Send or receive a message before attaching it to a record.';
+      this.Render();
+      return;
+    }
     const target = this.getAvailableTargets().find(
       (t) => `${t.EntityID}:${t.RecordID}` === this.selectedTargetKey,
     );
     if (!target) return;
 
-    const latestMsg = this.options.Thread.Messages[this.options.Thread.Messages.length - 1];
     const submission: InboxAttachSubmission = {
       ThreadID: this.options.Thread.ID,
-      MessageID: latestMsg?.ID ?? null,
+      MessageID: targetMessage.ID,
       TargetEntityID: target.EntityID,
       TargetEntityName: target.EntityName,
       TargetRecordID: target.RecordID,

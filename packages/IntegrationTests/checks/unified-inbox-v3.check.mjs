@@ -50,6 +50,7 @@ import {
     InboxService,
     LoadAndResolveEffectiveInboxPolicy,
     LoadInboxServer,
+    RunInInboxServerWriteScope,
 } from '../../Communication/inbox-server/dist/index.js';
 import {
     buildLoomAppendItems,
@@ -2355,6 +2356,240 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         assert.equal(restrictedSnaps.Allowed, false, 'Principal B MUST be denied SharedSnapshots for unauthorized records');
         assert.equal(JSON.parse(restrictedSnaps.SnapshotsJSON).length, 0);
         record('check-6-private-link-vs-click-to-redact-shared-snapshot');
+
+        // =====================================================================
+        // CHECK 6b (Cycle 12 F-1): REPLY -> UNDO -> ATTACH -> DISCARD & LEGACY LINK CLEANUP
+        // =====================================================================
+        // 1. Reply on renewalThread -> Undo (leaves cancelled row last in thread)
+        const renewalBeforeUndo = await inboxService.GetThread(provider, execUser, renewalThread.ID);
+        const latestRealRenewalMsg = [...renewalBeforeUndo.Messages]
+            .reverse()
+            .find((m) => !m.IsDraft && (m.OutboxState === 'None' || m.OutboxState === 'Sent'));
+        assert.ok(latestRealRenewalMsg, 'renewalThread must have a real message before reply/undo');
+
+        const undoneReplyOut = await routeOp(provider, execUser, 'Inbox.ReplyToThread', {
+            ThreadID: renewalThread.ID,
+            MessageKind: 'Reply',
+            RecipientsJSON: JSON.stringify([{ Address: 'marcus.hale@meridian.example', Role: 'To', IsExternal: false }]),
+            Subject: 'Re: Renewal Confirmation',
+            BodyPlainText: 'UNSENT_CYCLE12_REPLY_TEXT_MUST_NEVER_BE_ATTACHED',
+        });
+        assert.equal(undoneReplyOut.Success, true, undoneReplyOut.ErrorMessage);
+        assert.equal(undoneReplyOut.OutboxState, 'Queued Undo');
+        assert.ok(undoneReplyOut.MessageID);
+        assert.equal(
+            (await routeOp(provider, execUser, 'Inbox.CancelUndoOutbox', { MessageID: undoneReplyOut.MessageID })).Success,
+            true,
+            'CancelUndoOutbox on renewalThread reply must succeed',
+        );
+
+        // Verify cancelled row is now the last row on the thread
+        const renewalAfterUndo = await inboxService.GetThread(provider, execUser, renewalThread.ID);
+        assert.equal(
+            UUIDsEqual(renewalAfterUndo.Messages[renewalAfterUndo.Messages.length - 1].ID, undoneReplyOut.MessageID),
+            true,
+            'Cancelled reply should be the last message row on the thread',
+        );
+
+        // 2. Explicit MessageID pointing to the cancelled reply is rejected by PreviewPromotion and AttachToRecord (both modes)
+        const explicitUnsentPreview = await routeOp(provider, execUser, 'Inbox.PreviewPromotion', {
+            ThreadID: renewalThread.ID,
+            MessageID: undoneReplyOut.MessageID,
+        });
+        assert.equal(explicitUnsentPreview.Success, false, 'PreviewPromotion must reject explicit cancelled MessageID');
+        assert.match(String(explicitUnsentPreview.ErrorMessage ?? ''), /has not been sent/i);
+
+        for (const mode of ['Private Link', 'Shared Snapshot']) {
+            const explicitUnsentAttach = await routeOp(provider, execUser, 'Inbox.AttachToRecord', {
+                ThreadID: renewalThread.ID,
+                MessageID: undoneReplyOut.MessageID,
+                TargetEntityID: companyEntity.ID,
+                TargetRecordID: targetCompany.ID,
+                Mode: mode,
+                AcknowledgeWarnings: true,
+            });
+            assert.equal(explicitUnsentAttach.Success, false, `AttachToRecord (${mode}) must reject explicit cancelled MessageID`);
+            assert.match(String(explicitUnsentAttach.ErrorMessage ?? ''), /has not been sent/i);
+        }
+
+        // 3. Omitted MessageID selects latestRealRenewalMsg (NOT undoneReplyOut.MessageID) for PreviewPromotion & AttachToRecord!
+        const omittedRenewalPreview = await routeOp(provider, execUser, 'Inbox.PreviewPromotion', {
+            ThreadID: renewalThread.ID,
+        });
+        assert.equal(omittedRenewalPreview.Success, true, omittedRenewalPreview.ErrorMessage);
+        assert.equal(
+            omittedRenewalPreview.RedactedText.includes('UNSENT_CYCLE12_REPLY_TEXT_MUST_NEVER_BE_ATTACHED'),
+            false,
+            'PreviewPromotion must never return unsent reply text',
+        );
+
+        const omittedRenewalAttach = await routeOp(provider, execUser, 'Inbox.AttachToRecord', {
+            ThreadID: renewalThread.ID,
+            TargetEntityID: companyEntity.ID,
+            TargetRecordID: targetCompany.ID,
+            Mode: 'Shared Snapshot',
+            SinkDriverClass: 'CoreInboxSnapshot',
+            AcknowledgeWarnings: true,
+        });
+        assert.equal(omittedRenewalAttach.Success, true, omittedRenewalAttach.ErrorMessage);
+        const createdRenewalSnapRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Entity Links',
+                Fields: ['ID', 'MessageID', 'RedactedSnapshotText'],
+                ExtraFilter: `ID = '${EscapeSQLString(omittedRenewalAttach.LinkID)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        assert.equal(createdRenewalSnapRes.Success && createdRenewalSnapRes.Results.length === 1, true);
+        assert.equal(
+            UUIDsEqual(createdRenewalSnapRes.Results[0].MessageID, latestRealRenewalMsg.ID),
+            true,
+            'Shared Snapshot created with omitted MessageID must link latestRealRenewalMsg.ID, not the cancelled reply',
+        );
+        assert.equal(
+            String(createdRenewalSnapRes.Results[0].RedactedSnapshotText ?? '').includes(
+                'UNSENT_CYCLE12_REPLY_TEXT_MUST_NEVER_BE_ATTACHED',
+            ),
+            false,
+            'Shared Snapshot RedactedSnapshotText must never contain unsent reply text',
+        );
+
+        // 4. Discarding the cancelled reply succeeds cleanly while leaving the real message & its Shared Snapshot intact!
+        const discardAfterAttach = await routeOp(provider, execUser, 'Inbox.DiscardDraft', {
+            MessageID: undoneReplyOut.MessageID,
+        });
+        assert.equal(
+            discardAfterAttach.Success,
+            true,
+            `DiscardDraft after AttachToRecord must succeed: ${discardAfterAttach.ErrorMessage ?? 'unknown'}`,
+        );
+        await assertRowsState('MJ: Inbox Messages', undoneReplyOut.MessageID, 0, 'Cancelled reply deleted cleanly');
+        await assertRowsState('MJ: Inbox Messages', latestRealRenewalMsg.ID, 1, 'Real message preserved');
+        await assertRowsState('MJ: Inbox Entity Links', omittedRenewalAttach.LinkID, 1, 'Real message Shared Snapshot preserved');
+
+        // 5. Unsent-only compose thread: Attach/Preview rejected; pre-existing caller Private Links are cleaned up atomically by DiscardDraft;
+        //    pre-existing Shared Snapshot blocks DiscardDraft with specific error and rolls back cleanly!
+        const unsentComposePriv = await routeOp(provider, execUser, 'Inbox.SendMessage', {
+            AccountID: localAccount.ID,
+            RecipientsJSON: JSON.stringify([{ Address: 'marcus.hale@meridian.example', Role: 'To', IsExternal: false }]),
+            Subject: 'Cycle 12 Unsent Compose Private Link Cleanup',
+            BodyPlainText: 'Unsent compose draft with legacy Private Links.',
+        });
+        assert.equal(unsentComposePriv.Success, true, unsentComposePriv.ErrorMessage);
+        assert.equal(
+            (await routeOp(provider, execUser, 'Inbox.CancelUndoOutbox', { MessageID: unsentComposePriv.MessageID })).Success,
+            true,
+        );
+
+        const unsentOnlyPreview = await routeOp(provider, execUser, 'Inbox.PreviewPromotion', {
+            ThreadID: unsentComposePriv.ThreadID,
+        });
+        assert.equal(unsentOnlyPreview.Success, false, 'Unsent-only compose thread PreviewPromotion must fail without snippet fallback');
+        assert.match(String(unsentOnlyPreview.ErrorMessage ?? ''), /no sent or received messages/i);
+
+        const unsentOnlyAttach = await routeOp(provider, execUser, 'Inbox.AttachToRecord', {
+            ThreadID: unsentComposePriv.ThreadID,
+            TargetEntityID: companyEntity.ID,
+            TargetRecordID: targetCompany.ID,
+            Mode: 'Private Link',
+        });
+        assert.equal(unsentOnlyAttach.Success, false, 'Unsent-only compose thread AttachToRecord must fail');
+        assert.match(String(unsentOnlyAttach.ErrorMessage ?? ''), /no sent or received messages/i);
+
+        // Seed pre-existing caller Private Links on both the unsent message and its empty thread, then DiscardDraft -> deletes links + message + thread!
+        const legacyMsgPrivLink = await provider.GetEntityObject('MJ: Inbox Entity Links', execUser);
+        legacyMsgPrivLink.NewRecord();
+        legacyMsgPrivLink.ThreadID = unsentComposePriv.ThreadID;
+        legacyMsgPrivLink.MessageID = unsentComposePriv.MessageID;
+        legacyMsgPrivLink.ResolvedForUserID = execUser.ID;
+        legacyMsgPrivLink.TargetEntityID = companyEntity.ID;
+        legacyMsgPrivLink.TargetRecordID = targetCompany.ID;
+        legacyMsgPrivLink.ResolverID = t0Resolver.ID;
+        legacyMsgPrivLink.LinkKind = 'Private Link';
+        legacyMsgPrivLink.Confidence = 1;
+        legacyMsgPrivLink.State = 'Confirmed';
+        assert.equal(
+            await RunInInboxServerWriteScope(execUser.ID, ['MJ: Inbox Entity Links'], () => legacyMsgPrivLink.Save()),
+            true,
+            legacyMsgPrivLink.LatestResult?.CompleteMessage,
+        );
+        const legacyMsgPrivLinkId = legacyMsgPrivLink.ID;
+
+        const legacyThrPrivLink = await provider.GetEntityObject('MJ: Inbox Entity Links', execUser);
+        legacyThrPrivLink.NewRecord();
+        legacyThrPrivLink.ThreadID = unsentComposePriv.ThreadID;
+        legacyThrPrivLink.MessageID = null;
+        legacyThrPrivLink.ResolvedForUserID = execUser.ID;
+        legacyThrPrivLink.TargetEntityID = companyEntity.ID;
+        legacyThrPrivLink.TargetRecordID = targetCompany.ID;
+        legacyThrPrivLink.ResolverID = t0Resolver.ID;
+        legacyThrPrivLink.LinkKind = 'Private Link';
+        legacyThrPrivLink.Confidence = 1;
+        legacyThrPrivLink.State = 'Confirmed';
+        assert.equal(
+            await RunInInboxServerWriteScope(execUser.ID, ['MJ: Inbox Entity Links'], () => legacyThrPrivLink.Save()),
+            true,
+            legacyThrPrivLink.LatestResult?.CompleteMessage,
+        );
+        const legacyThrPrivLinkId = legacyThrPrivLink.ID;
+
+        const discardPrivLinkedCompose = await routeOp(provider, execUser, 'Inbox.DiscardDraft', {
+            MessageID: unsentComposePriv.MessageID,
+        });
+        assert.equal(
+            discardPrivLinkedCompose.Success,
+            true,
+            `DiscardDraft must delete caller Private Links and prune empty thread: ${discardPrivLinkedCompose.ErrorMessage ?? 'unknown'}`,
+        );
+        await assertRowsState('MJ: Inbox Entity Links', legacyMsgPrivLinkId, 0, 'Message Private Link deleted on discard');
+        await assertRowsState('MJ: Inbox Entity Links', legacyThrPrivLinkId, 0, 'Thread Private Link deleted on prune');
+        await assertRowsState('MJ: Inbox Messages', unsentComposePriv.MessageID, 0, 'Unsent compose message deleted');
+        await assertRowsState('MJ: Inbox Threads', unsentComposePriv.ThreadID, 0, 'Empty compose thread deleted');
+
+        // Seed pre-existing Shared Snapshot on an unsent compose draft -> DiscardDraft MUST fail with specific Shared Snapshot error!
+        const unsentComposeSnap = await routeOp(provider, execUser, 'Inbox.SendMessage', {
+            AccountID: localAccount.ID,
+            RecipientsJSON: JSON.stringify([{ Address: 'marcus.hale@meridian.example', Role: 'To', IsExternal: false }]),
+            Subject: 'Cycle 12 Unsent Compose Shared Snapshot Guard',
+            BodyPlainText: 'Unsent compose draft referenced by legacy Shared Snapshot.',
+        });
+        assert.equal(unsentComposeSnap.Success, true, unsentComposeSnap.ErrorMessage);
+        assert.equal(
+            (await routeOp(provider, execUser, 'Inbox.CancelUndoOutbox', { MessageID: unsentComposeSnap.MessageID })).Success,
+            true,
+        );
+        const legacySnapLink = await provider.GetEntityObject('MJ: Inbox Entity Links', execUser);
+        legacySnapLink.NewRecord();
+        legacySnapLink.ThreadID = unsentComposeSnap.ThreadID;
+        legacySnapLink.MessageID = unsentComposeSnap.MessageID;
+        legacySnapLink.ResolvedForUserID = execUser.ID;
+        legacySnapLink.TargetEntityID = companyEntity.ID;
+        legacySnapLink.TargetRecordID = targetCompany.ID;
+        legacySnapLink.ResolverID = t0Resolver.ID;
+        legacySnapLink.LinkKind = 'Shared Snapshot';
+        legacySnapLink.RedactedSnapshotText = 'Legacy shared snapshot text';
+        legacySnapLink.Confidence = 1;
+        legacySnapLink.State = 'Confirmed';
+        assert.equal(
+            await RunInInboxServerWriteScope(execUser.ID, ['MJ: Inbox Entity Links'], () => legacySnapLink.Save()),
+            true,
+            legacySnapLink.LatestResult?.CompleteMessage,
+        );
+        track('MJ: Inbox Entity Links', legacySnapLink.ID);
+
+        const discardSnapBlocked = await routeOp(provider, execUser, 'Inbox.DiscardDraft', {
+            MessageID: unsentComposeSnap.MessageID,
+        });
+        assert.equal(discardSnapBlocked.Success, false, 'DiscardDraft MUST refuse when a Shared Snapshot references the message');
+        assert.match(String(discardSnapBlocked.ErrorMessage ?? ''), /Shared Snapshot/i);
+        await assertRowsState('MJ: Inbox Messages', unsentComposeSnap.MessageID, 1, 'Unsent message kept when Shared Snapshot blocks discard');
+        await assertRowsState('MJ: Inbox Threads', unsentComposeSnap.ThreadID, 1, 'Thread kept when Shared Snapshot blocks discard');
+        await assertRowsState('MJ: Inbox Entity Links', legacySnapLink.ID, 1, 'Shared Snapshot kept intact');
+
+        record('check-6b-attach-skips-unsent-and-discard-handles-links');
 
         // =====================================================================
         // CHECK 7b: EnableAITriage=true (Org -> User prompt override) RUNS

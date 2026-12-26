@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   CreateFailClosedGovernancePolicy,
+  GetLatestRealInboxMessage,
+  IsRealInboxMessage,
+  type InboxAttachSubmission,
   type InboxWorkspaceData,
 } from '../../index.js';
 import {
@@ -4181,6 +4184,252 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(discardSpy).toHaveBeenCalledWith('msg-superseded-compose-1');
       expect(host.querySelector('[data-testid="inbox-thread-row-thread-superseded-compose"]')).toBeNull();
       expect(ws.GetStreamState().SelectedThreadID).toBe(baseData.Threads[0]!.ID);
+    } finally {
+      ws.Destroy();
+      host.remove();
+    }
+  });
+
+  it('Cycle 12 F-1 (L0+L1): Attach-to-Record always uses the latest real message after reply->undo->server refresh, disables attach on unsent-only threads, and surfaces server DiscardDraft errors in UI toasts', async () => {
+    const baseData = createFixtureData();
+    const realMsg1 = {
+      ...baseData.Threads[0]!.Messages[0]!,
+      ID: 'msg-1',
+      SenderName: 'Jordan',
+      SenderAddress: 'jordan@acme.internal',
+      Recipients: [{ Name: 'Amith', Address: 'amith@acme.internal', Role: 'To' as const, IsExternal: false }],
+      IsExternalAudience: false,
+      BodyPlainText: 'Initial inbound inquiry.',
+      OutboxState: 'None' as const,
+      IsDraft: false,
+    };
+    const realMsg2 = {
+      ...realMsg1,
+      ID: 'msg-2',
+      BodyPlainText: 'Confirmed real message #2 body (no sensitive SSN).',
+      OutboxState: 'None' as const,
+      IsDraft: false,
+    };
+
+    // 1. Direct L0 helper contract across every real and unsent state
+    expect(IsRealInboxMessage(realMsg2)).toBe(true);
+    expect(
+      IsRealInboxMessage({ IsDraft: false, MessageKind: 'Reply', OutboxState: 'Sent' }),
+    ).toBe(true);
+    for (const unsent of [
+      { IsDraft: true, MessageKind: 'Reply' as const, OutboxState: 'None' as const },
+      { IsDraft: false, MessageKind: 'Draft' as const, OutboxState: 'None' as const },
+      { IsDraft: false, MessageKind: 'Reply' as const, OutboxState: 'Queued' as const },
+      { IsDraft: false, MessageKind: 'Reply' as const, OutboxState: 'Sending' as const },
+      { IsDraft: false, MessageKind: 'Reply' as const, OutboxState: 'Pending Approval' as const },
+      { IsDraft: true, MessageKind: 'Reply' as const, OutboxState: 'Cancelled' as const },
+      { IsDraft: false, MessageKind: 'Reply' as const, OutboxState: 'Failed' as const },
+    ]) {
+      expect(IsRealInboxMessage(unsent)).toBe(false);
+    }
+    expect(
+      GetLatestRealInboxMessage({
+        Messages: [
+          realMsg1,
+          realMsg2,
+          { ...realMsg2, ID: 'msg-cancelled', IsDraft: true, OutboxState: 'Cancelled' },
+        ],
+      })?.ID,
+    ).toBe('msg-2');
+    expect(
+      GetLatestRealInboxMessage({
+        Messages: [{ ...realMsg2, ID: 'msg-only-draft', IsDraft: true, OutboxState: 'None' }],
+      }),
+    ).toBeNull();
+
+    // 2. Real MJInboxWorkspaceController scenario: reply -> Undo -> server refresh appends cancelled row -> Attach uses msg-2!
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const threadWithTwoReal = {
+      ...baseData.Threads[0]!,
+      ID: 'thread-c12-attach',
+      Subject: 'Q4 Member Renewal',
+      Snippet: 'Confirmed real message #2 body (no sensitive SSN).',
+      SenderName: 'Jordan',
+      SenderAddress: 'jordan@acme.internal',
+      Participants: [
+        { Name: 'Jordan', Address: 'jordan@acme.internal', Role: 'To' as const, IsExternal: false },
+      ],
+      IsExternalAudience: false,
+      MessageCount: 2,
+      Messages: [realMsg1, realMsg2],
+      EntityLinks: [
+        {
+          ...baseData.Threads[0]!.EntityLinks[0]!,
+          ThreadID: 'thread-c12-attach',
+          MessageID: 'msg-2',
+        },
+      ],
+    };
+    const attachSubmissions: InboxAttachSubmission[] = [];
+    const attachSpy = vi.fn(async (submission: InboxAttachSubmission) => {
+      attachSubmissions.push(submission);
+      return { Success: true };
+    });
+    const wsData: InboxWorkspaceData = {
+      ...baseData,
+      InitialThreadID: 'thread-c12-attach',
+      Threads: [threadWithTwoReal],
+    };
+
+    const ws = new MJInboxWorkspaceController({
+      Data: wsData,
+      Callbacks: {
+        OnSendReply: async () => ({
+          Success: true,
+          ThreadID: 'thread-c12-attach',
+          MessageID: 'msg-undone',
+          OutboxState: 'Queued',
+          OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+        }),
+        OnCancelUndoOutbox: async () => true,
+        OnAttachToRecord: attachSpy,
+        OnDiscardDraft: async () => ({
+          Success: false,
+          ErrorMessage: 'Cannot discard this message because it is referenced by a Shared Snapshot.',
+        }),
+      },
+    });
+    ws.Mount(host);
+
+    try {
+      // Reply -> Send -> Undo
+      const composerArea = host.querySelector<HTMLTextAreaElement>(
+        '[data-testid="inbox-composer-textarea"]',
+      )!;
+      composerArea.value = 'UNSENT reply text';
+      composerArea.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      const undoBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]')!;
+      expect(undoBtn).not.toBeNull();
+      undoBtn.click();
+      await flushMicrotasks();
+
+      // Simulate host refresh returning the cancelled row as the last message in the thread!
+      const undoneServerMsg = {
+        ...realMsg2,
+        ID: 'msg-undone',
+        MessageKind: 'Reply' as const,
+        Direction: 'Outbound' as const,
+        BodyPlainText: 'UNSENT reply text',
+        IsDraft: true,
+        OutboxState: 'Cancelled' as const,
+        OutboxError: null,
+      };
+      ws.UpdateData({
+        ...wsData,
+        Threads: [
+          {
+            ...threadWithTwoReal,
+            Messages: [realMsg1, realMsg2, undoneServerMsg],
+          },
+        ],
+      });
+
+      // The undone card remains hidden in the detail stream
+      expect(host.querySelector('[data-testid="inbox-msg-msg-undone"]')).toBeNull();
+
+      // Click Attach to Record -> switch to Shared Snapshot -> preview MUST show realMsg2, NOT 'UNSENT reply text'!
+      const attachBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-attach"]')!;
+      expect(attachBtn.disabled).toBe(false);
+      attachBtn.click();
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-mode-shared"]')!.click();
+      const previewEl = host.querySelector<HTMLElement>('[data-testid="inbox-redact-preview"]')!;
+      expect(previewEl.textContent).toContain('Confirmed real message #2 body');
+      expect(previewEl.textContent).not.toContain('UNSENT reply text');
+
+      // Confirm Shared Snapshot -> submits realMsg2 ID ('msg-2'), NEVER 'msg-undone'!
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.click();
+      await flushMicrotasks();
+      expect(attachSubmissions).toHaveLength(1);
+      expect(attachSubmissions[0]!.MessageID).toBe('msg-2');
+      expect(attachSubmissions[0]!.Mode).toBe('Shared Snapshot');
+
+      // Re-open Attach -> submit Private Link -> ALSO submits 'msg-2'!
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-attach"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.click();
+      await flushMicrotasks();
+      expect(attachSubmissions).toHaveLength(2);
+      expect(attachSubmissions[1]!.MessageID).toBe('msg-2');
+      expect(attachSubmissions[1]!.Mode).toBe('Private Link');
+
+      // 3. Unsent-only compose thread: Attach button disabled, keyboard 'l' does not open modal,
+      //    and DiscardDraft server error message is shown directly in error toast (not 'Please try again')!
+      const unsentOnlyThread = {
+        ...threadWithTwoReal,
+        ID: 'thread-unsent-only',
+        Subject: 'Unsent Compose Only',
+        Snippet: 'Unsent compose snippet that must never be shared',
+        MessageCount: 0,
+        Messages: [
+          {
+            ...undoneServerMsg,
+            ID: 'msg-unsent-only-1',
+            ThreadID: 'thread-unsent-only',
+            MessageKind: 'Original' as const,
+            BodyPlainText: 'Unsent compose body text.',
+            OutboxError: 'Cancelled before dispatch',
+          },
+        ],
+      };
+      ws.UpdateData({
+        ...wsData,
+        InitialThreadID: 'thread-unsent-only',
+        Threads: [unsentOnlyThread],
+      });
+      ws.ApplyNavigationState({ SelectedThreadID: 'thread-unsent-only' });
+
+      const disabledAttachBtn = host.querySelector<HTMLButtonElement>(
+        '[data-testid="inbox-action-attach"]',
+      )!;
+      expect(disabledAttachBtn.disabled).toBe(true);
+
+      // Keyboard shortcut 'l' must NOT open attach modal on unsent-only thread
+      const rootEl = host.querySelector<HTMLElement>('[data-testid="inbox-workspace-root"]')!;
+      rootEl.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
+      expect(
+        host.querySelector('[data-testid="inbox-attach-modal"]')?.getAttribute('data-open'),
+      ).toBe('false');
+
+      // Clicking Discard surfaces the exact server error instead of generic 'Please try again'
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-discard-msg-unsent-only-1"]')!.click();
+      await flushMicrotasks();
+      const toastText = host.querySelector('[data-testid="inbox-toast-region"]')?.textContent ?? '';
+      expect(toastText).toContain('referenced by a Shared Snapshot');
+      expect(toastText).not.toContain('Please try again');
+      expect(host.querySelector('[data-testid="inbox-msg-msg-unsent-only-1"]')).not.toBeNull();
+
+      // 4. Direct MJInboxAttachModalController.Open(unsentOnlyThread) shows clear explanation and disables confirm
+      const modalHost = document.createElement('div');
+      const modalCtrl = new MJInboxAttachModalController({
+        IsOpen: false,
+        Thread: null,
+        Sinks: baseData.PromotionSinks,
+        Targets: baseData.PromotionTargets,
+        OnAttachToRecord: attachSpy,
+      });
+      modalCtrl.Mount(modalHost);
+      modalCtrl.Open(unsentOnlyThread);
+      expect(
+        modalHost.querySelector('[data-testid="inbox-attach-no-real-message"]')?.textContent,
+      ).toContain('no sent or received messages');
+      expect(
+        modalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!
+          .disabled,
+      ).toBe(true);
+      modalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-mode-shared"]')!.click();
+      expect(modalHost.querySelector('[data-testid="inbox-redact-preview"]')).toBeNull();
+      expect(modalHost.textContent).not.toContain('Unsent compose snippet');
+      expect(modalHost.textContent).not.toContain('Unsent compose body text');
+      modalCtrl.Destroy();
     } finally {
       ws.Destroy();
       host.remove();

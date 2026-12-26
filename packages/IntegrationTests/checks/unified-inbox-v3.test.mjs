@@ -94,6 +94,7 @@ describe('Unified Inbox v3 — Deterministic Integration Test World & Live DB Su
             'check-4b-bound-reply-forward-source-immutability-and-direct-create-guard',
             'check-5-t0-self-linking-and-live-fls-rls-isolation',
             'check-6-private-link-vs-click-to-redact-shared-snapshot',
+            'check-6b-attach-skips-unsent-and-discard-handles-links',
             'check-7a-deterministic-rules-zero-ai-calls',
             'check-7b-swappable-ai-triage-hook-before-agent-extensions',
         ]) {

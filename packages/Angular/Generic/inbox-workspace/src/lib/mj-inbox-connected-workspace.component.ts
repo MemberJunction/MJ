@@ -957,12 +957,12 @@ export class MJInboxConnectedWorkspaceComponent
         return refreshedMsg;
       },
       OnDiscardDraft: async (messageID) => {
-        const ok = await getAdapter().DiscardDraft(messageID);
-        if (ok) {
+        const res = await getAdapter().DiscardDraft(messageID);
+        if (res.Success) {
           this.outboxThreadByMessageId.Delete(messageID);
           this.removeMessageFromWorkspaceData(messageID);
         }
-        return ok;
+        return res;
       },
       OnDraftReply: (request) => getAdapter().DraftReply(request),
       OnResolveHovercard: (link) => getAdapter().ResolveHovercard(link),
