@@ -250,6 +250,17 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_STAGE2_MODE",
+            "IsSuccess": false,
+            "Description": "Provided EnableStage2 parameter is not one of Off, AmbiguousOnly, or Always."
+          },
+          "primaryKey": {
+            "ID": "39BFEA99-2889-4485-993E-239F97FBFA85"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "ResultCode": "STAGE2_FAILED_CLOSED",
             "IsSuccess": false,
             "Description": "Stage-2 decision model failed or timed out under FailClosed mode."
@@ -562,6 +573,17 @@
           },
           "primaryKey": {
             "ID": "CEFD9A37-21F3-4430-B018-B17D4B6E281F"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_STAGE2_MODE",
+            "IsSuccess": false,
+            "Description": "Provided EnableStage2 parameter is not one of Off, AmbiguousOnly, or Always."
+          },
+          "primaryKey": {
+            "ID": "13F85482-FD3C-47E4-AF29-90551CE4AA2E"
           }
         },
         {
@@ -1168,6 +1190,17 @@
           },
           "primaryKey": {
             "ID": "F1EA293D-684E-4AA6-93EB-3A3F955844D6"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "INVALID_STAGE2_MODE",
+            "IsSuccess": false,
+            "Description": "Provided EnableStage2 parameter is not one of Off, AmbiguousOnly, or Always."
+          },
+          "primaryKey": {
+            "ID": "DFB1B4AD-9057-4BD0-ADFE-BBA63451C1CE"
           }
         },
         {

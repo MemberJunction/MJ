@@ -27,6 +27,7 @@ import {
     type PIIEntityType,
     type PIIPolicyProfile,
     type PIIProtectionEngine,
+    PIIStage2FailedClosedError,
     type PIIStage2Mode,
     PIIVault,
     type StructuredScrubOptions,
@@ -156,9 +157,12 @@ export class FeaturePipelinePIIScrubber {
     ): Promise<Record<string, unknown>> {
         const resolved = await this.Resolve(contextUser, provider);
         const vault = this.getOrCreateRecordVault(recordID, resolved.Mode, contextUser);
+        const profile: PIIPolicyProfile = this.piiConfig?.Profile ?? 'StructuredPII';
+        const entityTypes = this.resolveValidatedEntityTypes(resolved.Engine);
         const result = await RunWithPIIDecisionContext({ ContextUser: contextUser, Provider: provider }, () =>
             resolved.Engine.ScrubStructured(recordData, this.buildScrubOptions(resolved, vault))
         );
+        this.assertNotDegradedWhenProtected(result.Stage2Degraded, profile, entityTypes);
         if (result.Vault) {
             this.vaultsByRecordID.set(recordID, result.Vault);
         }
@@ -177,12 +181,15 @@ export class FeaturePipelinePIIScrubber {
     ): Promise<Record<string, unknown>> {
         const resolved = await this.Resolve(contextUser, provider);
         const vault = this.getOrCreateRecordVault(recordID, resolved.Mode, contextUser);
+        const profile: PIIPolicyProfile = this.piiConfig?.Profile ?? 'StructuredPII';
+        const entityTypes = this.resolveValidatedEntityTypes(resolved.Engine);
         const result = await RunWithPIIDecisionContext({ ContextUser: contextUser, Provider: provider }, () =>
             resolved.Engine.ScrubStructured(
                 promptData,
                 this.buildScrubOptions(resolved, vault, PROMPT_DATA_ALLOW_PATHS)
             )
         );
+        this.assertNotDegradedWhenProtected(result.Stage2Degraded, profile, entityTypes);
         if (result.Vault) {
             this.vaultsByRecordID.set(recordID, result.Vault);
         }
@@ -205,25 +212,32 @@ export class FeaturePipelinePIIScrubber {
         const resolved = await this.Resolve(contextUser, provider);
         const vault = this.getOrCreateRecordVault(recordID, resolved.Mode, contextUser);
 
+        const profile: PIIPolicyProfile = this.piiConfig?.Profile ?? 'StructuredPII';
+        const entityTypes = this.resolveValidatedEntityTypes(resolved.Engine);
+
         // User messages from BuildUserMessage are JSON objects; scrub structurally to preserve field-name context hints
+        let parsedObject: object | null = null;
         try {
             const parsed = JSON.parse(userMessage) as unknown;
             if (parsed && typeof parsed === 'object') {
-                const scrubbed = await RunWithPIIDecisionContext(
-                    { ContextUser: contextUser, Provider: provider },
-                    () => resolved.Engine.ScrubStructured(parsed, this.buildScrubOptions(resolved, vault))
-                );
-                if (scrubbed.Vault) {
-                    this.vaultsByRecordID.set(recordID, scrubbed.Vault);
-                }
-                return JSON.stringify(scrubbed.ScrubbedData);
+                parsedObject = parsed;
             }
         } catch {
             // Fall through to plain text redaction
         }
 
-        const profile: PIIPolicyProfile = this.piiConfig?.Profile ?? 'StructuredPII';
-        const entityTypes = this.resolveValidatedEntityTypes(resolved.Engine);
+        if (parsedObject !== null) {
+            const scrubbed = await RunWithPIIDecisionContext(
+                { ContextUser: contextUser, Provider: provider },
+                () => resolved.Engine.ScrubStructured(parsedObject, this.buildScrubOptions(resolved, vault))
+            );
+            this.assertNotDegradedWhenProtected(scrubbed.Stage2Degraded, profile, entityTypes);
+            if (scrubbed.Vault) {
+                this.vaultsByRecordID.set(recordID, scrubbed.Vault);
+            }
+            return JSON.stringify(scrubbed.ScrubbedData);
+        }
+
         const redacted = await RunWithPIIDecisionContext({ ContextUser: contextUser, Provider: provider }, () =>
             resolved.Engine.Redact(userMessage, {
                 Mode: resolved.Mode.OperatorName,
@@ -235,6 +249,7 @@ export class FeaturePipelinePIIScrubber {
                 Vault: vault,
             })
         );
+        this.assertNotDegradedWhenProtected(redacted.Stage2Degraded, profile, entityTypes);
         if (redacted.Vault) {
             this.vaultsByRecordID.set(recordID, redacted.Vault);
         }
@@ -335,6 +350,32 @@ export class FeaturePipelinePIIScrubber {
             return 'Off';
         }
         return profileDef.DefaultStage2Mode === 'Always' ? 'Always' : 'AmbiguousOnly';
+    }
+
+    /**
+     * Fails closed whenever Stage-2 detection degraded while semantic or Stage-2 PII protection was
+     * requested (F-3), preventing raw names/PHI from reaching LLM or Decision drivers silently.
+     */
+    private assertNotDegradedWhenProtected(
+        stage2Degraded: boolean,
+        profile: PIIPolicyProfile,
+        entityTypes?: readonly PIIEntityType[]
+    ): void {
+        if (!stage2Degraded) {
+            return;
+        }
+        const profileDef = GetProfileDefinition(profile);
+        const requestsSemanticOrStage2 =
+            profileDef.DefaultStage2Mode !== 'Off' ||
+            profileDef.DefaultStage2FailureMode === 'FailClosed' ||
+            profileDef.EntityTypes.some((e) => IsSemanticEntityType(e)) ||
+            (entityTypes?.some((e) => IsSemanticEntityType(e)) ?? false) ||
+            this.piiConfig?.EnableStage2 === true;
+        if (requestsSemanticOrStage2) {
+            throw new PIIStage2FailedClosedError(
+                `Feature Pipeline PII scrubbing degraded: Stage-2 decision model was unavailable while semantic/Stage-2 protection is active for profile '${profile}'; failing closed to prevent raw PII egress.`
+            );
+        }
     }
 
     private resolveValidatedEntityTypes(engine: PIIProtectionEngine): PIIEntityType[] | undefined {

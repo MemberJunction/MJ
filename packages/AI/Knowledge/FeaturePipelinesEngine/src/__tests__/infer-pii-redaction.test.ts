@@ -9,12 +9,14 @@ import {
 } from '@memberjunction/feature-pipelines';
 import type { RecordProcessorContext, RecordRef } from '@memberjunction/record-set-processor-base';
 import {
+    type IPIIDecisionModel,
     type IPIIRedactionOperator,
     type PIIOperatorApplyContext,
     PIIStage2FailedClosedError,
 } from '@memberjunction/pii-protection';
 import {
     BasePIIRedactionMode,
+    MJPIIProtectionEngine,
     RedactionModeResolver,
     type RedactionModeRow,
 } from '@memberjunction/pii-protection-mj';
@@ -605,5 +607,273 @@ describe('InferProcessor PII Redaction Integration', () => {
         const pinOff = await procOff.ResolvePin(prompt, makeContext());
         const pinOn = await procOn.ResolvePin(prompt, makeContext());
         expect(pinOn.SpecHash).not.toBe(pinOff.SpecHash);
+    });
+
+    it('preserves full-record cache key distinctness for Query and EntityDocument contexts when KeyFields is omitted (Cycle 4 F-1)', async () => {
+        const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
+
+        const checkDistinctness = async (contextSpec: DataFeatureSpec['Context']) => {
+            const spec: DataFeatureSpec = {
+                Name: 'Whole-Record Key Distinctness',
+                Description: 'Omitted KeyFields must keep full record identity including ID',
+                PromptID: promptID,
+                Context: contextSpec,
+                Outputs: [{ Name: 'Summary', Ref: '$.Summary' }],
+                Caching: { Cacheable: true },
+            };
+
+            const cacheStore = new Map<string, MJFeatureValueCacheEntity>();
+            const batchLookupSpy = vi
+                .spyOn(FeatureValueCacheService.Instance, 'BatchLookup')
+                .mockImplementation(async (params) => {
+                    const out = new Map<string, MJFeatureValueCacheEntity>();
+                    for (const h of params.keyHashes) {
+                        const hit = cacheStore.get(h);
+                        if (hit) out.set(h, hit);
+                    }
+                    return out;
+                });
+            const lookupSpy = vi
+                .spyOn(FeatureValueCacheService.Instance, 'Lookup')
+                .mockImplementation(async (params) => cacheStore.get(params.keyHash) ?? null);
+            const storeSpy = vi
+                .spyOn(FeatureValueCacheService.Instance, 'Store')
+                .mockImplementation(async (params) => {
+                    const row = {
+                        ID: `cache-${cacheStore.size + 1}`,
+                        KeyHash: params.keyHash,
+                        KeyJSON: params.keyJSON,
+                        KeyDisplay: params.keyDisplay,
+                        ResultPayload: JSON.stringify(params.resultPayload),
+                    } as unknown as MJFeatureValueCacheEntity;
+                    cacheStore.set(params.keyHash, row);
+                    return row;
+                });
+
+            try {
+                const driverOff = new CapturingDriver();
+                driverOff.OutputForPromptData = (pd) => ({ Summary: `off:${String((pd.record as { ID?: string })?.ID)}` });
+                const driverOn = new CapturingDriver();
+                driverOn.OutputForPromptData = (pd) => ({ Summary: `on:${String((pd.record as { ID?: string })?.ID)}` });
+
+                const recA = makeRecord({
+                    RecordID: '550e8400-e29b-41d4-a716-446655440011',
+                    Record: { ID: '550e8400-e29b-41d4-a716-446655440011', Status: 'Active', Notes: 'No PII' },
+                });
+                const recB = makeRecord({
+                    RecordID: '550e8400-e29b-41d4-a716-446655440022',
+                    Record: { ID: '550e8400-e29b-41d4-a716-446655440022', Status: 'Active', Notes: 'No PII' },
+                });
+
+                // Unredacted baseline: 2 distinct cache entries, 2 driver calls
+                const procOff = new TestInferProcessor(promptID, spec, null, driverOff, resolver);
+                const offRes = await procOff.ProcessBatch([recA, recB], makeContext());
+                expect(driverOff.CallCount).toBe(2);
+                expect(offRes.get(recA.RecordID)?.ResultPayload).not.toEqual(offRes.get(recB.RecordID)?.ResultPayload);
+
+                // Redacted path: MUST produce 2 distinct cache keys and 2 driver calls (never share A's answer with B)
+                cacheStore.clear();
+                const procOn = new TestInferProcessor(promptID, spec, MODE_ROWS[0].ID, driverOn, resolver);
+                const onRes = await procOn.ProcessBatch([recA, recB], makeContext());
+                expect(driverOn.CallCount).toBe(2);
+                expect(cacheStore.size).toBe(2);
+                expect(onRes.get(recA.RecordID)?.ResultPayload).toEqual({
+                    Summary: 'on:550e8400-e29b-41d4-a716-446655440011',
+                });
+                expect(onRes.get(recB.RecordID)?.ResultPayload).toEqual({
+                    Summary: 'on:550e8400-e29b-41d4-a716-446655440022',
+                });
+            } finally {
+                batchLookupSpy.mockRestore();
+                lookupSpy.mockRestore();
+                storeSpy.mockRestore();
+            }
+        };
+
+        // 1. Query context with Context.Fields projection & no KeyFields
+        await checkDistinctness({
+            Fields: ['Status'],
+            QueryID: 'query-account-summary',
+            QueryParams: { AccountID: '$.ID' },
+        });
+        // 2. EntityDocument context with Context.Fields projection & no KeyFields
+        await checkDistinctness({
+            Fields: ['Status'],
+            EntityDocumentID: 'doc-account-profile',
+        });
+    });
+
+    it('fails closed when Stage-2 decision model throws 503 under EnterpriseNER so raw names never reach the LLM (Cycle 4 F-3)', async () => {
+        const failingStage2: IPIIDecisionModel = {
+            ModelID: 'mock-503-stage2',
+            TrustTier: 'Local',
+            VerifyCandidates: async () => {
+                throw new Error('HTTP 503 Service Unavailable');
+            },
+            ExtractSpans: async () => {
+                throw new Error('HTTP 503 Service Unavailable');
+            },
+        };
+        MJPIIProtectionEngine.Instance.Configure({ Stage2Model: failingStage2 });
+
+        try {
+            const driver = new CapturingDriver();
+            const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
+            const spec: DataFeatureSpec = {
+                Name: 'EnterpriseNER Feature Pipeline',
+                Description: 'Must fail closed when Stage 2 returns 503',
+                PromptID: promptID,
+                Context: { Fields: ['Notes'] },
+                Outputs: [{ Name: 'Summary', Ref: '$.Summary' }],
+                Caching: { Cacheable: false },
+                PIIProtection: { Profile: 'EnterpriseNER' },
+            };
+
+            const proc = new TestInferProcessor(promptID, spec, MODE_ROWS[0].ID, driver, resolver);
+            const rec = makeRecord({
+                Record: {
+                    ID: '550e8400-e29b-41d4-a716-446655440088',
+                    Notes: 'Patient Jane Doe lives in Boston',
+                },
+            });
+
+            await expect(proc.ProcessRecord(rec, makeContext())).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+            expect(driver.CallCount).toBe(0);
+            expect(driver.CapturedPromptData).toBeNull();
+        } finally {
+            MJPIIProtectionEngine.Instance.ClearStage2Model();
+        }
+    });
+
+    it('inherits Decision pipeline RedactionModeID & PIIProtection on an unredacted LLM escalation target (Cycle 4 F-6)', async () => {
+        const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
+        const targetPromptID = '99999999-9999-4999-8999-999999999999';
+        const targetPipelineID = 'target-llm-pipeline-id';
+
+        const targetSpec: DataFeatureSpec = {
+            Name: 'Unredacted LLM Target',
+            Description: 'Target row has RedactionModeID = null',
+            PromptID: targetPromptID,
+            PipelineType: 'LLM',
+            Context: { Fields: ['Email', 'Notes'], RecordAsUserMessage: true },
+            Outputs: [{ Name: 'Tier', Ref: '$.Tier', Target: { Mode: 'field', EntityFieldName: 'Tier' } }],
+            Caching: { Cacheable: false },
+        };
+        const targetRow = {
+            ID: targetPipelineID,
+            Name: 'Unredacted LLM Target',
+            EntityID: 'entity-1',
+            WorkType: 'Infer',
+            Status: 'Active',
+            PromptID: targetPromptID,
+            Configuration: JSON.stringify(targetSpec),
+            OutputMapping: null,
+            InputMapping: null,
+            RedactionModeID: null,
+            ChallengerConfigurationObject: null,
+        } as unknown as MJRecordProcessEntity;
+
+        const targetDriver = new CapturingDriver();
+        targetDriver.OutputToReturn = { Tier: 'Enterprise' };
+
+        // Spy on BaseFeaturePipelineDriver resolution via FromRecordProcess target processor
+        const origFromRP = InferProcessor.FromRecordProcess.bind(InferProcessor);
+        let capturedTargetProcessor: InferProcessor | null = null;
+        const fromSpy = vi.spyOn(InferProcessor, 'FromRecordProcess').mockImplementation((rp, prov, inherited) => {
+            const built = origFromRP(rp, prov, inherited);
+            capturedTargetProcessor = built;
+            // Stub driver, prompt-template sync, & preflight on the built target processor
+            vi.spyOn(
+                built as unknown as { ResolveDriver: () => Promise<BaseFeaturePipelineDriver> },
+                'ResolveDriver'
+            ).mockResolvedValue(targetDriver);
+            vi.spyOn(
+                built as unknown as { SyncPromptTemplateText: () => Promise<void> },
+                'SyncPromptTemplateText'
+            ).mockResolvedValue(undefined);
+            vi.spyOn(built, 'Preflight').mockResolvedValue();
+            return built;
+        });
+
+        // Register targetPromptID in AIEngine mock alongside promptID
+        const prevPrompts = AIEngine.Instance.Prompts;
+        const targetPrompt = { ...prevPrompts[0], ID: targetPromptID, Name: 'Target LLM Prompt' };
+        vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([...prevPrompts, targetPrompt]);
+
+        try {
+            const decisionSpec: DataFeatureSpec = {
+                Name: 'Protected Decision Pipeline',
+                Description: 'Redacts records and escalates low-confidence answers',
+                PromptID: promptID,
+                PipelineType: 'Decision',
+                Context: { Fields: ['Email', 'Notes'] },
+                Outputs: [{ Name: 'Tier', Ref: '$.Tier', Target: { Mode: 'field', EntityFieldName: 'Tier' } }],
+                Caching: { Cacheable: false },
+                Escalation: { PipelineID: targetPipelineID, BelowConfidence: 0.8 },
+                PIIProtection: { Profile: 'StructuredPII' },
+            };
+
+            const decisionDriver = new CapturingDriver();
+            // Return low confidence (< 0.8) so the record escalates to the target LLM pipeline
+            decisionDriver.ComputeOutputs = async (params) => {
+                decisionDriver.CallCount++;
+                decisionDriver.CapturedPromptData = await params.Hooks.BuildPromptData(params.Record, params.Context);
+                return {
+                    Success: true,
+                    RawResult: { Tier: 'Standard' },
+                    Confidence: { Tier: 0.35 },
+                };
+            };
+
+            const fakeEntity = {
+                ID: 'entity-1',
+                Name: 'Contacts',
+                Fields: [
+                    { Name: 'ID', IsPrimaryKey: true, Type: 'uniqueidentifier' },
+                    { Name: 'Email', IsPrimaryKey: false, Type: 'nvarchar' },
+                    { Name: 'Notes', IsPrimaryKey: false, Type: 'nvarchar' },
+                    { Name: 'Tier', IsPrimaryKey: false, Type: 'nvarchar' },
+                ],
+            };
+            const provider = {
+                EntityByName: (name: string) => (name === 'Contacts' ? fakeEntity : undefined),
+                EntityByID: (id: string) => (id === 'entity-1' ? fakeEntity : undefined),
+                GetEntityObject: async () => ({
+                    Load: async () => true,
+                    ...targetRow,
+                }),
+            } as unknown as IMetadataProvider;
+
+            const decisionProc = new TestInferProcessor(promptID, decisionSpec, MODE_ROWS[0].ID, decisionDriver, resolver);
+            const ctx: RecordProcessorContext = {
+                ...makeContext(),
+                Provider: provider,
+                EntityID: 'entity-1',
+            };
+
+            const rec = makeRecord();
+            const batchRes = await decisionProc.ProcessBatch([rec], ctx);
+            expect(batchRes.get(rec.RecordID)?.ErrorMessage).toBeUndefined();
+            expect(batchRes.get(rec.RecordID)?.Status).toBe('Succeeded');
+            expect(targetDriver.CallCount).toBe(1);
+
+            // Target LLM driver MUST receive scrubbed data (ZERO raw PII!) even though target row had RedactionModeID = null
+            const targetPromptJson = JSON.stringify(targetDriver.CapturedPromptData);
+            expect(targetPromptJson).not.toContain('alice@example.org');
+            expect(targetPromptJson).not.toContain('123-45-6789');
+            expect(targetPromptJson).toContain('[REDACTED_EMAIL_ADDRESS]');
+            expect(targetPromptJson).toContain('[REDACTED_US_SSN]');
+            expect(targetDriver.CapturedUserMessage).not.toContain('alice@example.org');
+            expect(targetDriver.CapturedUserMessage).toContain('[REDACTED_EMAIL_ADDRESS]');
+
+            // Target pin MUST include the inherited RedactionModeID
+            expect(capturedTargetProcessor).not.toBeNull();
+            const unredactedTarget = origFromRP(targetRow, provider);
+            const targetPinInherited = await capturedTargetProcessor!.ResolvePin(targetPrompt, ctx);
+            const targetPinRaw = await unredactedTarget.ResolvePin(targetPrompt, ctx);
+            expect(targetPinInherited.SpecHash).not.toBe(targetPinRaw.SpecHash);
+        } finally {
+            fromSpy.mockRestore();
+        }
     });
 });

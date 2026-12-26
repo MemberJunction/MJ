@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { KnowledgeHubMetadataEngine, type MJContentSourceEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import {
     BasePipelineStage,
@@ -13,6 +14,7 @@ import {
 } from '@memberjunction/content-pipeline-base';
 import type { RecordProcessorContext, RecordRef } from '@memberjunction/record-set-processor-base';
 import {
+    type IPIIDecisionModel,
     type IPIIRedactionOperator,
     type PIIOperatorApplyContext,
     PIIProtectionEngine,
@@ -35,6 +37,7 @@ import {
     SCRUB_PII_ACTION_ATTRIBUTE,
     SCRUB_PII_ENTITY_TYPES_ATTRIBUTE,
     SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE,
+    SCRUB_PII_PRIOR_VAULT_UNRECOVERABLE_ATTRIBUTE,
     SCRUB_PII_QUARANTINED_ATTRIBUTE,
     SCRUB_PII_STAGE,
     SCRUB_PII_VAULT_ID_ATTRIBUTE,
@@ -617,8 +620,8 @@ describe('ScrubPIIStage', () => {
         expect(storedQuarantine['TaggingStatus']).toBe('Skipped');
         expect(storedQuarantine['SegmentationStatus']).toBe('Skipped');
         expect(storedQuarantine['EmbeddingStatus']).toBe('Skipped');
-        // Raw extracted PII must NOT have been written to ContentItem.Text
-        expect(storedQuarantine['Text']).toBe('');
+        // Raw extracted PII must NOT have been written to ContentItem.Text (wiped to null)
+        expect(storedQuarantine['Text']).toBeNull();
         // Durable quarantine metadata persisted
         expect(envQuar.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('true');
         expect(envQuar.attributes.get(SCRUB_PII_ENTITY_TYPES_ATTRIBUTE)?.['Value']).toContain('US_SSN');
@@ -993,5 +996,334 @@ describe('ScrubPIIStage', () => {
         );
         expect(outcome.Status).toBe('Complete');
         expect(lowerRec.Get('Text')).toBe('SSN [REDACTED_US_SSN] and [REDACTED_EMAIL_ADDRESS]');
+    });
+
+    it('quarantines only the tainted archive sibling, commits clean siblings normally, and keeps container Complete (Cycle 4 F-2)', async () => {
+        @RegisterClass(BasePipelineStage, 'ScrubTestArchiveMixedSplitter')
+        class ScrubTestArchiveMixedSplitter extends BasePipelineStage {
+            public readonly Name = 'ScrubTestArchiveMixedSplitter';
+            public readonly Entity = 'Content Item' as const;
+            public readonly StatusField = 'ExtractionStatus';
+            public async Run(record: WorkingRecord): Promise<StageOutcome> {
+                const c1 = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/arc.zip#clean1.txt'));
+                c1.Propose('Title', 'Clean One', 5, this.Name);
+                c1.Propose('Text', 'Completely clean report alpha.', 5, this.Name);
+
+                const c2 = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/arc.zip#tainted.txt'));
+                c2.Propose('Title', 'Payroll SSN 123-45-6789', 5, this.Name);
+                c2.Propose('Text', 'Confidential employee SSN 123-45-6789', 5, this.Name);
+
+                const c3 = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/arc.zip#clean2.txt'));
+                c3.Propose('Title', 'Clean Two', 5, this.Name);
+                c3.Propose('Text', 'Completely clean report beta.', 5, this.Name);
+
+                record.AddChild(c1);
+                record.AddChild(c2);
+                record.AddChild(c3);
+                return Outcome.Complete();
+            }
+        }
+        void ScrubTestArchiveMixedSplitter;
+
+        const savedChildren: Array<{ RecordID: string; URL: string; Fields: Record<string, unknown> }> = [];
+        const attributesByItem = new Map<string, Map<string, string>>();
+        let parentStatus: string | null = null;
+        let childSeq = 1;
+
+        const makeBackingEntity = (backing: Record<string, unknown>, onSave: () => void) =>
+            new Proxy(
+                {
+                    Fields: [
+                        'ID',
+                        'URL',
+                        'Name',
+                        'Text',
+                        'ParentID',
+                        'ContentSourceID',
+                        'ContentTypeID',
+                        'ContentFileTypeID',
+                        'ContentSourceTypeID',
+                        'ExtractionStatus',
+                        'TaggingStatus',
+                        'SegmentationStatus',
+                        'EmbeddingStatus',
+                        'FieldConfidence',
+                        'ContentItemID',
+                        'Value',
+                    ].map((Name) => ({ Name })),
+                    NewRecord: () => undefined,
+                    InnerLoad: async () => true,
+                    Load: async () => true,
+                    Save: async () => {
+                        onSave();
+                        return true;
+                    },
+                    Delete: async () => true,
+                },
+                {
+                    get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : backing[prop]),
+                    set: (t, prop: string, val: unknown) => {
+                        backing[prop] = val;
+                        return true;
+                    },
+                }
+            );
+
+        const provider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Content Item Attributes') {
+                    const row: Record<string, unknown> = {};
+                    return makeBackingEntity(row, () => {
+                        const cid = String(row['ContentItemID'] ?? '');
+                        let m = attributesByItem.get(cid);
+                        if (!m) {
+                            m = new Map<string, string>();
+                            attributesByItem.set(cid, m);
+                        }
+                        m.set(String(row['Name']), String(row['Value']));
+                    });
+                }
+                const row: Record<string, unknown> = { ID: `arc-child-${childSeq++}` };
+                return makeBackingEntity(row, () => {
+                    savedChildren.push({
+                        RecordID: String(row['ID']),
+                        URL: String(row['URL'] ?? ''),
+                        Fields: { ...row },
+                    });
+                });
+            },
+            RunView: async () => ({ Success: true, Results: [] }),
+        } as unknown as IMetadataProvider;
+
+        const processor = new PipelineProcessor(
+            {
+                Stages: ['ScrubTestArchiveMixedSplitter', SCRUB_PII_STAGE],
+                IsTest: false,
+                Configuration: { PIIAction: 'Quarantine' },
+            },
+            {
+                Hydrator: () =>
+                    ({
+                        Hydrate: async () => {
+                            const container = new WorkingRecord(
+                                new WorkingRecordIdentity('Content Item', 'https://x.test/arc.zip', 'arc-parent-1')
+                            );
+                            container.SetExtension('Pipeline', 'contentSourceID', 'src-arc');
+                            return container;
+                        },
+                    }) as never,
+                Committer: (prov, user) => {
+                    const inner = new WorkingRecordCommitter(prov, user);
+                    return {
+                        Commit: async (_rec: WorkingRecord, _sf: string | null, status: string | null) => {
+                            parentStatus = status;
+                            return { RecordID: 'arc-parent-1', ColumnsWritten: ['ExtractionStatus'], Created: false };
+                        },
+                        CommitChild: inner.CommitChild.bind(inner),
+                    } as never;
+                },
+            }
+        );
+
+        const khConfigSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+        const khSourceSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceByID').mockReturnValue({
+            ID: 'src-arc',
+            ContentTypeID: 'ct-1',
+            ContentFileTypeID: 'cft-1',
+            ContentSourceTypeID: 'cst-1',
+        } as unknown as MJContentSourceEntity);
+
+        try {
+            const res = await processor.ProcessRecord(
+                { RecordID: 'arc-parent-1', EntityID: 'content-item-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+
+            expect(res.Status).toBe('Succeeded');
+            expect(parentStatus).toBe('Complete');
+            expect(savedChildren).toHaveLength(3);
+
+            const clean1 = savedChildren.find((c) => c.URL.endsWith('#clean1.txt'))!;
+            const tainted = savedChildren.find((c) => c.URL.endsWith('#tainted.txt'))!;
+            const clean2 = savedChildren.find((c) => c.URL.endsWith('#clean2.txt'))!;
+
+            expect(clean1.Fields['Text']).toBe('Completely clean report alpha.');
+            expect(clean1.Fields['ExtractionStatus']).toBe('Complete');
+            expect(clean2.Fields['Text']).toBe('Completely clean report beta.');
+            expect(clean2.Fields['ExtractionStatus']).toBe('Complete');
+
+            // Quarantined child committed WITHOUT raw PII (both Text and Name/Title DB columns wiped),
+            // with Skipped statuses and durable ScrubPII:Quarantined attribute.
+            expect(tainted.Fields['Text']).toBeNull();
+            expect(tainted.Fields['Name']).toBeNull();
+            expect(tainted.Fields['ExtractionStatus']).toBe('Skipped');
+            expect(tainted.Fields['TaggingStatus']).toBe('Skipped');
+            expect(tainted.Fields['SegmentationStatus']).toBe('Skipped');
+            expect(tainted.Fields['EmbeddingStatus']).toBe('Skipped');
+            expect(attributesByItem.get(tainted.RecordID)?.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)).toBe('true');
+            expect(attributesByItem.get(tainted.RecordID)?.get(SCRUB_PII_ACTION_ATTRIBUTE)).toBe('Quarantine');
+        } finally {
+            khConfigSpy.mockRestore();
+            khSourceSpy.mockRestore();
+        }
+    });
+
+    it('fails closed with TransientStageError when Stage-2 returns 503 under EnterpriseNER Redact or semantic Quarantine (Cycle 4 F-3)', async () => {
+        const failingStage2: IPIIDecisionModel = {
+            ModelID: 'mock-503-cp',
+            TrustTier: 'Local',
+            VerifyCandidates: async () => {
+                throw new Error('HTTP 503 Service Unavailable');
+            },
+            ExtractSpans: async () => {
+                throw new Error('HTTP 503 Service Unavailable');
+            },
+        };
+        MJPIIProtectionEngine.Instance.Configure({ Stage2Model: failingStage2 });
+
+        const stage = new ScrubPIIStage();
+        const redactRec = makeRecord('r-503-redact', 'Note', 'Patient Jane Doe lives in Boston');
+        await expect(
+            stage.Run(redactRec, makeContext({ PIIAction: 'Redact', PIIProfile: 'EnterpriseNER' }))
+        ).rejects.toBeInstanceOf(TransientStageError);
+
+        const quarantineRec = makeRecord('r-503-quarantine', 'Note', 'Patient Jane Doe lives in Boston');
+        await expect(
+            stage.Run(quarantineRec, makeContext({ PIIAction: 'Quarantine', PIIEntityTypes: ['PERSON'] }))
+        ).rejects.toBeInstanceOf(TransientStageError);
+    });
+
+    it('recovers gracefully when a prior vault is expired, swept, or inaccessible with placeholders in Title only (Cycle 4 F-4)', async () => {
+        const attrs = new Map<string, Partial<{ Action: 'Pseudonymize'; FindingsCount: number; EntityTypes: string[]; RedactionModeID: string | null; Quarantined: boolean; VaultID: string | null; PriorVaultUnrecoverable?: boolean }>>();
+        const stage = new ScrubPIIStage();
+        stage.AttributeLoader = async (id) => (attrs.get(id) as never) ?? null;
+        stage.AttributePersister = async (id, meta) => {
+            attrs.set(id, {
+                Action: 'Pseudonymize',
+                FindingsCount: meta.FindingsCount,
+                EntityTypes: [...meta.EntityTypes],
+                RedactionModeID: meta.RedactionModeID,
+                Quarantined: meta.Quarantined,
+                VaultID: meta.VaultID,
+                PriorVaultUnrecoverable: meta.PriorVaultUnrecoverable,
+            });
+        };
+
+        // 1. First pass scrubs Title 'Re: jane@example.org' into [[PII:EMAIL_ADDRESS_1]] with short TTL
+        const rec1 = makeRecord('item-title-ph', 'Re: jane@example.org', 'Clean body text');
+        const out1 = await stage.Run(rec1, makeContext({ PIIAction: 'Pseudonymize', PIIVaultTTLMinutes: 1 }, false));
+        expect(out1.Status).toBe('Complete');
+        expect(rec1.Get('Title')).toBe('Re: [[PII:EMAIL_ADDRESS_1]]');
+        const firstVaultID = attrs.get('item-title-ph')?.VaultID!;
+        expect(firstVaultID).toBeTruthy();
+
+        // 2. Expired vault rerun: force expiration on stored envelope, rerun with new email in Text & placeholder in Title only
+        const env = durableBacking.Map.get(firstVaultID)!;
+        env.ExpiresAt = Date.now() - 10_000;
+        const rec2 = makeRecord('item-title-ph', 'Re: [[PII:EMAIL_ADDRESS_1]]', 'Updated contact bob@example.org');
+        const out2 = await stage.Run(rec2, makeContext({ PIIAction: 'Pseudonymize' }, false));
+        expect(out2.Status).toBe('Complete');
+        expect(rec2.Get('Title')).toBe('Re: [[PII:EMAIL_ADDRESS_1]]');
+        expect(rec2.Get('Text')).toBe('Updated contact [[PII:EMAIL_ADDRESS_2]]');
+        expect(rec2.GetExtension(SCRUB_PII_STAGE, 'priorVaultUnrecoverable')).toBe(true);
+        expect(attrs.get('item-title-ph')?.PriorVaultUnrecoverable).toBe(true);
+        const secondVaultID = attrs.get('item-title-ph')?.VaultID!;
+        expect(secondVaultID).not.toBe(firstVaultID);
+
+        // 3. Swept/missing vault rerun: delete secondVaultID from store, rerun with new email in Text
+        await durableBacking.Delete(secondVaultID);
+        const rec3 = makeRecord('item-title-ph', 'Re: [[PII:EMAIL_ADDRESS_1]]', 'Another contact carol@example.org');
+        const out3 = await stage.Run(rec3, makeContext({ PIIAction: 'Pseudonymize' }, false));
+        expect(out3.Status).toBe('Complete');
+        expect(rec3.Get('Text')).toBe('Another contact [[PII:EMAIL_ADDRESS_2]]');
+        expect(rec3.GetExtension(SCRUB_PII_STAGE, 'priorVaultUnrecoverable')).toBe(true);
+
+        // 4. Different non-admin user rerun (without PipelineVaultOwner): recovers gracefully instead of throwing AccessDenied
+        const otherNonAdmin = { ID: 'user-nonadmin-2', Name: 'Other User', Email: 'other@test.local', UserRoles: [] } as unknown as UserInfo;
+        const rec4 = makeRecord('item-title-ph', 'Re: [[PII:EMAIL_ADDRESS_1]]', 'Third contact dave@example.org');
+        const ctxOther: StageContext = { ...makeContext({ PIIAction: 'Pseudonymize' }, false), ContextUser: otherNonAdmin };
+        const out4 = await stage.Run(rec4, ctxOther);
+        expect(out4.Status).toBe('Complete');
+        expect(rec4.Get('Text')).toBe('Third contact [[PII:EMAIL_ADDRESS_2]]');
+        expect(rec4.GetExtension(SCRUB_PII_STAGE, 'priorVaultUnrecoverable')).toBe(true);
+
+        // 5. With a stable PipelineVaultOwner configured, different triggering users share the SAME vault with zero loss
+        const stablePrincipal = { ID: 'sys-pipeline-owner', Name: 'System', Email: 'system@test.local', UserRoles: [] } as unknown as UserInfo;
+        const stableStage = new ScrubPIIStage();
+        stableStage.PipelineVaultOwner = stablePrincipal;
+        stableStage.AttributeLoader = stage.AttributeLoader;
+        stableStage.AttributePersister = stage.AttributePersister;
+
+        const recA = makeRecord('item-stable', 'Re: jane@example.org', 'Clean');
+        await stableStage.Run(recA, makeContext({ PIIAction: 'Pseudonymize' }, false));
+        const stableVaultID = attrs.get('item-stable')?.VaultID!;
+
+        const recB = makeRecord('item-stable', 'Re: [[PII:EMAIL_ADDRESS_1]]', 'Added bob@example.org');
+        const outB = await stableStage.Run(recB, ctxOther);
+        expect(outB.Status).toBe('Complete');
+        expect(recB.Get('Text')).toBe('Added [[PII:EMAIL_ADDRESS_2]]');
+        expect(attrs.get('item-stable')?.VaultID).toBe(stableVaultID);
+        expect(recB.GetExtension(SCRUB_PII_STAGE, 'priorVaultUnrecoverable')).toBe(false);
+        expect(SCRUB_PII_PRIOR_VAULT_UNRECOVERABLE_ATTRIBUTE).toBe('ScrubPII:PriorVaultUnrecoverable');
+    });
+
+    it('matches PIIAction and PIIEnableStage2 case-insensitively and throws FatalStageError on unrecognized values (Cycle 4 F-5)', async () => {
+        const stage = new ScrubPIIStage();
+
+        // Lowercase 'quarantine' MUST quarantine, NOT silently turn scrubbing Off
+        const lowerQ = makeRecord('r-lower-q', 'Title', 'SSN 123-45-6789');
+        const qOut = await stage.Run(lowerQ, makeContext({ PIIAction: 'quarantine' }));
+        expect(qOut.Status).toBe('Skipped');
+        expect(lowerQ.GetExtension(SCRUB_PII_STAGE, 'quarantined')).toBe(true);
+
+        // Unrecognized PIIAction MUST fail closed with FatalStageError
+        const badActionRec = makeRecord('r-bad-action', 'Title', 'SSN 123-45-6789');
+        await expect(
+            stage.Run(badActionRec, makeContext({ PIIAction: 'QuarantinedTypo' }))
+        ).rejects.toBeInstanceOf(FatalStageError);
+
+        // Unrecognized PIIEnableStage2 MUST fail closed with FatalStageError
+        const badS2Rec = makeRecord('r-bad-s2', 'Title', 'SSN 123-45-6789');
+        await expect(
+            stage.Run(badS2Rec, makeContext({ PIIAction: 'Redact', PIIEnableStage2: 'Sometimes' }))
+        ).rejects.toBeInstanceOf(FatalStageError);
+
+        // Case-insensitive valid PIIEnableStage2 ('off') works for StructuredPII
+        const okS2Rec = makeRecord('r-ok-s2', 'Title', 'SSN 123-45-6789');
+        const okOut = await stage.Run(okS2Rec, makeContext({ PIIAction: 'redact', PIIEnableStage2: 'off' }));
+        expect(okOut.Status).toBe('Complete');
+        expect(okS2Rec.Get('Text')).toBe('SSN [REDACTED_US_SSN]');
+    });
+
+    it('batches 4 records sharing a cascaded RedactionModeID into ONE DetectBatch call without EngineOverride (Cycle 4 F-7)', async () => {
+        const detectSpy = vi.spyOn(MJPIIProtectionEngine.Instance.CoreEngine, 'DetectBatch');
+        try {
+            const stage = new ScrubPIIStage();
+            stage.SourceCascadeLoader = async () => ({
+                ContentSourceRedactionModeID: MODE_ROWS[0].ID, // Redact
+                ContentTypeRedactionModeID: null,
+            });
+            const records = [
+                makeRecord('cb-1', 'T1', 'SSN 123-45-6789', 'src-cascade-batch'),
+                makeRecord('cb-2', 'T2', 'Email a@example.org', 'src-cascade-batch'),
+                makeRecord('cb-3', 'T3', 'SSN 234-56-7890', 'src-cascade-batch'),
+                makeRecord('cb-4', 'T4', 'Email b@example.org', 'src-cascade-batch'),
+            ];
+            const ctx = makeContext({});
+
+            await stage.Prepare(records, ctx);
+            expect(detectSpy).toHaveBeenCalledTimes(1);
+
+            for (const rec of records) {
+                const outcome = await stage.Run(rec, ctx);
+                expect(outcome.Status).toBe('Complete');
+                expect(rec.Get('Text')).not.toMatch(/123-45-6789|234-56-7890|a@example\.org|b@example\.org/);
+            }
+            // Run() consumed stashed Prepare() findings without extra DetectBatch calls
+            expect(detectSpy).toHaveBeenCalledTimes(1);
+        } finally {
+            detectSpy.mockRestore();
+        }
     });
 });

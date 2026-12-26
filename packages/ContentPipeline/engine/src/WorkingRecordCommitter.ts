@@ -150,6 +150,7 @@ export class WorkingRecordCommitter {
         const customWritten = this.applyCustomColumns(record, entityObject);
         written.push(...customWritten);
         written.push(...this.applyColumns(record, entityObject));
+        written.push(...this.clearColumns(record, entityObject, 'clearColumns'));
         if (succeeded) {
             written.push(...this.applyColumns(record, entityObject, 'completionColumns'));
             written.push(...this.clearColumns(record, entityObject, 'completionClears'));
@@ -191,6 +192,7 @@ export class WorkingRecordCommitter {
         const wasPendingDelete = !created && this.readColumn(entityObject, 'DeleteStatus') === 'Pending';
         const storedDateBefore = this.readColumn(entityObject, 'Date');
         const storedConfidence = created || wasPendingDelete ? {} : this.parseConfidence(this.readString(entityObject, 'FieldConfidence'));
+        const isChildSkipped = child.GetExtension<boolean>('Pipeline', 'childSkipped') === true;
         if (created) {
             await this.seedCreatedChild(child, entityObject, parentDefaults);
         } else {
@@ -198,9 +200,22 @@ export class WorkingRecordCommitter {
         }
         const { written, unresolved } = await this.applyChangedFields(child, entityObject, storedConfidence);
         written.push(...this.applyCustomColumns(child, entityObject));
+        if (isChildSkipped) {
+            written.push(...this.applyColumns(child, entityObject));
+        }
+        written.push(...this.clearColumns(child, entityObject, 'clearColumns'));
         if (wasPendingDelete) {
             this.writeColumn(entityObject, 'DeleteStatus', null);
             written.push('DeleteStatus');
+        }
+        if (isChildSkipped && !created) {
+            if (this.hasField(entityObject, statusField)) {
+                this.writeColumn(entityObject, statusField, status);
+                written.push(statusField);
+            }
+            this.applyConfidence(child, entityObject, written, false, unresolved, storedConfidence);
+            this.applyCompletionSignal(child, entityObject, statusField, written);
+            return this.save(child, entityObject, written, false);
         }
         return this.finalizeChildCommit(
             child,
@@ -793,10 +808,15 @@ export class WorkingRecordCommitter {
         return written;
     }
 
-    /** Set to null each listed column this entity has and that holds a value (`Pipeline.completionClears`). */
-    private clearColumns(record: WorkingRecord, entityObject: BaseEntity, extension: 'completionClears'): string[] {
+    /** Set to null each listed column this entity has (`Pipeline.completionClears` on success, or `Pipeline.clearColumns` unconditionally such as PII quarantine). */
+    private clearColumns(record: WorkingRecord, entityObject: BaseEntity, extension: 'completionClears' | 'clearColumns'): string[] {
         const columns = record.GetExtension<string[]>('Pipeline', extension) ?? [];
-        const cleared = columns.filter((column) => this.hasField(entityObject, column) && this.readColumn(entityObject, column) != null);
+        const cleared = columns.filter((column) =>
+            this.hasField(entityObject, column) &&
+            (extension === 'clearColumns'
+                ? this.readColumn(entityObject, column) !== null
+                : this.readColumn(entityObject, column) != null),
+        );
         cleared.forEach((column) => this.writeColumn(entityObject, column, null));
         return cleared;
     }

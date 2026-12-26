@@ -354,17 +354,30 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
      *
      * @param rp - The pipeline's row (WorkType `Infer`).
      * @param provider - The provider whose metadata the materialization targets are checked against (default: the global one).
+     * @param inheritedPII - Optional PII protection inherited from an escalating Decision pipeline when the target row sets no `RedactionModeID` (F-6).
      * @throws Error when the row has no PromptID, its Configuration is not valid JSON, its spec or
      * materialization targets are invalid, or its ProcessorExtensionKey is not registered.
      */
-    public static FromRecordProcess(rp: MJRecordProcessEntity, provider?: IMetadataProvider): InferProcessor {
+    public static FromRecordProcess(
+        rp: MJRecordProcessEntity,
+        provider?: IMetadataProvider,
+        inheritedPII?: {
+            RedactionModeID: string;
+            PIIProtection?: DataFeatureSpec['PIIProtection'];
+            PIIModeResolver?: RedactionModeResolver;
+        }
+    ): InferProcessor {
         if (!rp.PromptID) {
             throw new Error(`Record Process '${rp.Name}': WorkType=Infer requires PromptID`);
         }
         // unparseable mapping JSON (SafeJSONParse answers null) falls back to the default mapping, as an absent one does
         const inputMapping = (rp.InputMapping ? SafeJSONParse<Record<string, string>>(rp.InputMapping) : null) || undefined;
-        const spec = InferProcessor.parseSpec(rp, provider);
-        const redactionModeID = rp.RedactionModeID || null;
+        let spec = InferProcessor.parseSpec(rp, provider);
+        const ownRedactionModeID = rp.RedactionModeID || null;
+        const redactionModeID = ownRedactionModeID ?? inheritedPII?.RedactionModeID ?? null;
+        if (!ownRedactionModeID && inheritedPII?.RedactionModeID && spec && !spec.PIIProtection && inheritedPII.PIIProtection) {
+            spec = { ...spec, PIIProtection: inheritedPII.PIIProtection };
+        }
         let processor: InferProcessor;
         if (spec?.ProcessorExtensionKey) {
             const custom = MJGlobal.Instance.ClassFactory.CreateInstance<InferProcessor>(InferProcessor, spec.ProcessorExtensionKey, rp.PromptID, inputMapping, spec, rp.OutputMapping || null, redactionModeID);
@@ -375,6 +388,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             }
         } else {
             processor = new InferProcessor(rp.PromptID, inputMapping, spec, rp.OutputMapping || null, redactionModeID);
+        }
+        if (inheritedPII?.PIIModeResolver) {
+            processor.PIIModeResolver = inheritedPII.PIIModeResolver;
         }
         processor.RederivationConfig = RederivationSlice.ConfigOf(rp.Configuration);
 
@@ -1363,7 +1379,18 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         this._escalator ??= new FeaturePipelineEscalator(
             this.spec.Escalation,
             this.spec.Outputs ?? [],
-            (pipeline, provider) => InferProcessor.FromRecordProcess(pipeline, provider)
+            (pipeline, provider) =>
+                InferProcessor.FromRecordProcess(
+                    pipeline,
+                    provider,
+                    this.redactionModeID
+                        ? {
+                              RedactionModeID: this.redactionModeID,
+                              PIIProtection: this.spec?.PIIProtection,
+                              PIIModeResolver: this.PIIModeResolver,
+                          }
+                        : undefined
+                )
         );
         return this._escalator;
     }
@@ -2377,10 +2404,10 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             keyFields,
             recordData: scrubbedData,
         });
-        const rawBasis = scrubber.NormalizeRawCacheKeyBasis(
-            keyFields && keyFields.length > 0 ? plain : canonical,
-            keyFields
-        );
+        // Always derive rawBasis from the full `plain` record (never `canonical`, which drops fields
+        // outside `Context.Fields` like `ID`), so Query and EntityDocument contexts keep identical
+        // per-record cache key distinctness with and without RedactionModeID (F-1).
+        const rawBasis = scrubber.NormalizeRawCacheKeyBasis(plain, keyFields);
         return {
             keyHash: scrubber.ComputeKeyedCacheHash(scrubbedKey.keyHash, rawBasis),
             keyJSON: scrubbedKey.keyJSON,

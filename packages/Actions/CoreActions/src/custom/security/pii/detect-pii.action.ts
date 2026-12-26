@@ -37,11 +37,16 @@ export class DetectPIIAction extends BasePIIAction {
                 return entityTypesError;
             }
 
+            const { EnableStage2, Error: stage2Error } = this.ParseStage2ModeParam(params);
+            if (stage2Error) {
+                return stage2Error;
+            }
+
             const result = await this.GetEngine().Detect(text, {
                 Profile: Profile,
                 EntityTypes: EntityTypes,
                 ScoreThreshold: this.GetNumberParam(params, 'ScoreThreshold'),
-                EnableStage2: this.ParseStage2ModeParam(params),
+                EnableStage2: EnableStage2,
                 AllowList: this.GetStringArrayParam(params, 'AllowList'),
                 ContextWords: this.GetStringArrayParam(params, 'ContextWords'),
                 IncludeRawValue: false,

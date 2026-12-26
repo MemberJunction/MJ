@@ -25,7 +25,11 @@ import {
     PIIVaultStorageNotConfiguredError,
 } from '@memberjunction/pii-protection-mj';
 
-const VALID_STAGE2_MODES: ReadonlySet<string> = new Set(['Off', 'AmbiguousOnly', 'Always']);
+const CANONICAL_STAGE2_MODES: Readonly<Record<string, PIIStage2Mode>> = {
+    off: 'Off',
+    ambiguousonly: 'AmbiguousOnly',
+    always: 'Always',
+};
 
 /**
  * Abstract base action for PII Protection actions (`Detect PII`, `Redact Text`,
@@ -148,15 +152,22 @@ export abstract class BasePIIAction extends BaseAction {
         return { Profile: raw };
     }
 
-    protected ParseStage2ModeParam(params: RunActionParams): PIIStage2Mode | undefined {
+    protected ParseStage2ModeParam(params: RunActionParams): { EnableStage2?: PIIStage2Mode; Error?: ActionResultSimple } {
         const raw = this.GetTrimmedStringParam(params, 'EnableStage2');
         if (!raw) {
-            return undefined;
+            return {};
         }
-        if (VALID_STAGE2_MODES.has(raw)) {
-            return raw as PIIStage2Mode;
+        const canonical = CANONICAL_STAGE2_MODES[raw.toLowerCase()];
+        if (!canonical) {
+            return {
+                Error: {
+                    Success: false,
+                    ResultCode: 'INVALID_STAGE2_MODE',
+                    Message: `Invalid EnableStage2 value '${raw}'. Expected one of: Off, AmbiguousOnly, Always.`,
+                },
+            };
         }
-        return undefined;
+        return { EnableStage2: canonical };
     }
 
     protected ParseEntityTypesParam(

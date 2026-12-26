@@ -520,7 +520,7 @@ export class PipelineProcessor implements IRecordProcessor {
             }
             producingStage = stage;
             await this.openStatus(key, stage.Name);
-            last = await this.runStageOver(stage, targets, context, key);
+            last = await this.runStageOver(stage, targets, context, key, working);
             if (last.Status !== 'Complete') {
                 return { Outcome: last, Stage: stage };
             }
@@ -573,17 +573,29 @@ export class PipelineProcessor implements IRecordProcessor {
 
     /**
      * Run one stage over several records; one failure does not stop the rest, and the worst outcome is
-     * reported. Progress goes to the run's record (`key`), the only one with an open status row.
+     * reported. When running over child records produced by a container (`target !== rootRecord`), a
+     * child-level `Skipped` outcome (such as a quarantined archive member) marks only that child
+     * skipped/complete so clean siblings and the parent container still complete normally (F-2).
+     * Progress goes to the run's record (`key`), the only one with an open status row.
      */
     private async runStageOver(
         stage: BasePipelineStage,
         targets: readonly WorkingRecord[],
         context: RecordProcessorContext,
         key: string,
+        rootRecord?: WorkingRecord,
     ): Promise<StageOutcome> {
         let worst: StageOutcome = Outcome.Complete();
         for (const target of targets) {
             const outcome = await this.runOne(stage, target, context, key);
+            if (outcome.Status === 'Skipped' && rootRecord && target !== rootRecord) {
+                target.MarkComplete();
+                target.SetExtension('Pipeline', 'childSkipped', true);
+                if (outcome.Message) {
+                    target.SetExtension('Pipeline', 'childSkipReason', outcome.Message);
+                }
+                continue;
+            }
             if (outcome.Status !== 'Complete' && worst.Status === 'Complete') {
                 worst = outcome;
             }
@@ -1068,6 +1080,9 @@ export class PipelineProcessor implements IRecordProcessor {
     private childStatus(child: WorkingRecord): string {
         if (child.Entity === 'Content Item Chunk') {
             return 'Pending';
+        }
+        if (child.GetExtension<boolean>('Pipeline', 'childSkipped')) {
+            return 'Skipped';
         }
         const text = child.Get('Text');
         if (typeof text === 'string' && text.length > 0) {

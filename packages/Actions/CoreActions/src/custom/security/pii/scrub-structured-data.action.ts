@@ -39,6 +39,11 @@ export class ScrubStructuredDataAction extends BasePIIAction {
                 return entityTypesError;
             }
 
+            const { EnableStage2, Error: stage2Error } = this.ParseStage2ModeParam(params);
+            if (stage2Error) {
+                return stage2Error;
+            }
+
             const ttlMinutes = this.GetNumberParam(params, 'VaultTTLMinutes');
             const result = await this.GetEngine().ScrubStructured(data, {
                 Mode: this.GetTrimmedStringParam(params, 'Mode'),
@@ -51,7 +56,7 @@ export class ScrubStructuredDataAction extends BasePIIAction {
                 VaultID: this.GetTrimmedStringParam(params, 'VaultID'),
                 PersistVault: this.GetBooleanParam(params, 'PersistVault', false),
                 VaultTTLMs: ttlMinutes !== undefined ? Math.max(0, ttlMinutes) * MS_PER_MINUTE : undefined,
-                EnableStage2: this.ParseStage2ModeParam(params),
+                EnableStage2: EnableStage2,
                 AllowList: this.GetStringArrayParam(params, 'AllowList'),
                 ContextUser: params.ContextUser,
                 Provider: params.Provider,

@@ -617,4 +617,29 @@ describe('PII Protection Core Actions', () => {
         expect(getOutput(rehydrateParams, 'RehydratedText')).toBe('SSN 123-45-6789');
         expect(vaultGetProviders).toContain(sentinelProvider);
     });
+
+    it('rejects unrecognized EnableStage2 values with INVALID_STAGE2_MODE and normalizes valid case-insensitively (Cycle 4 F-5)', async () => {
+        const badDetect = await new DetectPIIAction().Run(
+            makeParams({ Text: 'SSN 123-45-6789', EnableStage2: 'Sometimes' }, owner)
+        );
+        expect(badDetect.Success).toBe(false);
+        expect(badDetect.ResultCode).toBe('INVALID_STAGE2_MODE');
+
+        const badRedact = await new RedactTextAction().Run(
+            makeParams({ Text: 'SSN 123-45-6789', EnableStage2: 'Maybe' }, owner)
+        );
+        expect(badRedact.Success).toBe(false);
+        expect(badRedact.ResultCode).toBe('INVALID_STAGE2_MODE');
+
+        const badScrub = await new ScrubStructuredDataAction().Run(
+            makeParams({ Data: { ssn: '123-45-6789' }, EnableStage2: 'InvalidMode' }, owner)
+        );
+        expect(badScrub.Success).toBe(false);
+        expect(badScrub.ResultCode).toBe('INVALID_STAGE2_MODE');
+
+        const okDetect = await new DetectPIIAction().Run(
+            makeParams({ Text: 'SSN 123-45-6789', EnableStage2: 'off' }, owner)
+        );
+        expect(okDetect.Success).toBe(true);
+    });
 });
