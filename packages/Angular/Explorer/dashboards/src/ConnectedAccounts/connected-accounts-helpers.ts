@@ -76,6 +76,10 @@ export interface ConnectedAccountTypeCatalogItem {
     AuthFlow: ConnectedAccountAuthFlow;
     AllowMultiplePerUser: boolean;
     EnabledForOrg: boolean;
+    /** False when org-level communication/provider policy blocks user delegated OAuth even though `EnabledForOrg` is true. */
+    PolicyAllowed?: boolean;
+    /** Sanitized explanation from server connect-policy evaluation when `EnabledForOrg` is true and `PolicyAllowed` is false. */
+    PolicyBlockedReason?: string | null;
     Configured: boolean;
     Available: boolean;
     /** True when live server availability was fetched from `/oauth/connected-accounts/providers`; false on metadata-only fallback. */
@@ -101,6 +105,8 @@ export interface RawConnectedAccountProviderAvailability {
     authFlow?: ConnectedAccountAuthFlow;
     allowMultiplePerUser?: boolean;
     enabledForOrg?: boolean;
+    policyAllowed?: boolean;
+    policyBlockedReason?: string | null;
     configured?: boolean;
     available?: boolean;
     fieldSchema?: ConnectedAccountFieldSchema | null;
@@ -243,6 +249,53 @@ export interface OAuthConsentPopupResult {
     error?: string | null;
 }
 
+/** Context used by {@link ExecuteConnectedAccountFetch} to format actionable, sanitized network/CORS errors. */
+export interface ConnectedAccountFetchContext {
+    BaseUrl: string;
+    Token: string;
+    ActionDescription: string;
+}
+
+/** Replaces any literal occurrence of `secret` in `detail` with `[redacted]`. */
+export function RedactConnectedAccountSecret(detail: string, secret: string): string {
+    const trimmed = secret.trim();
+    if (!trimmed) {
+        return detail;
+    }
+    return detail.split(trimmed).join('[redacted]');
+}
+
+function getCurrentBrowserOrigin(): string | null {
+    if (typeof window === 'undefined' || !window.location?.origin || window.location.origin === 'null') {
+        return null;
+    }
+    return window.location.origin;
+}
+
+/** Formats a clear, sanitized error message when `fetch()` fails due to network unreachability or CORS rejection. */
+export function FormatConnectedAccountNetworkError(context: ConnectedAccountFetchContext): string {
+    const safeBaseUrl = RedactConnectedAccountSecret(context.BaseUrl, context.Token) || 'configured MJAPI endpoint';
+    const currentOrigin = getCurrentBrowserOrigin();
+    const originClause = currentOrigin ? ` from ${RedactConnectedAccountSecret(currentOrigin, context.Token)}` : '';
+    return (
+        `Unable to ${context.ActionDescription}: could not reach MJAPI (${safeBaseUrl})${originClause}. ` +
+        `Check that MJAPI is running and that this Explorer origin is allowed via MJ_EXPLORER_URL or cors.allowedOrigins in MJAPI configuration.`
+    );
+}
+
+/** Executes a connected-account REST `fetch()` and converts raw network/CORS rejections into actionable errors. */
+export async function ExecuteConnectedAccountFetch(
+    url: string,
+    init: RequestInit,
+    context: ConnectedAccountFetchContext
+): Promise<Response> {
+    try {
+        return await fetch(url, init);
+    } catch {
+        throw new Error(FormatConnectedAccountNetworkError(context));
+    }
+}
+
 /** Completes an authenticated (`H-1`) OAuth callback via `POST /oauth/connected-accounts/:typeCode/complete`. */
 export async function CompleteOAuthPendingConnection(params: {
     BaseUrl: string;
@@ -256,15 +309,21 @@ export async function CompleteOAuthPendingConnection(params: {
     ExternalEmail: string | null;
     ErrorMessage?: string;
 }> {
-    const resp = await fetch(
+    const resp = await ExecuteConnectedAccountFetch(
         `${params.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(params.TypeCode)}/complete`,
         {
             method: 'POST',
+            credentials: 'include',
             headers: {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${params.Token}`,
             },
             body: JSON.stringify({ code: params.Code, state: params.State }),
+        },
+        {
+            BaseUrl: params.BaseUrl,
+            Token: params.Token,
+            ActionDescription: `complete ${params.TypeCode} connection`,
         }
     );
     const data = (await resp.json().catch(() => ({}))) as {
@@ -278,7 +337,9 @@ export async function CompleteOAuthPendingConnection(params: {
             Success: false,
             ConnectedAccountId: null,
             ExternalEmail: null,
-            ErrorMessage: data.errorMessage,
+            ErrorMessage: data.errorMessage
+                ? RedactConnectedAccountSecret(data.errorMessage, params.Token)
+                : undefined,
         };
     }
     return {
@@ -690,6 +751,14 @@ export function MergeConnectedAccountTypeCatalog(
         const availableScopes =
             server?.availableScopes ?? oauthCfg?.availableScopes ?? fieldSchema?.availableScopes ?? [];
         const enabledForOrg = server?.enabledForOrg ?? Boolean(e.IsEnabledForOrg);
+        const policyAllowed = server?.policyAllowed ?? true;
+        const policyBlockedReason =
+            enabledForOrg &&
+            !policyAllowed &&
+            typeof server?.policyBlockedReason === 'string' &&
+            server.policyBlockedReason.trim()
+                ? server.policyBlockedReason.trim()
+                : null;
         const configured =
             server?.configured ??
             (IsSecretAuthFlow(e.AuthFlow) ? Boolean(fieldSchema?.fields?.length) : false);
@@ -704,8 +773,10 @@ export function MergeConnectedAccountTypeCatalog(
             AuthFlow: e.AuthFlow,
             AllowMultiplePerUser: Boolean(e.AllowMultiplePerUser),
             EnabledForOrg: enabledForOrg,
+            PolicyAllowed: policyAllowed,
+            PolicyBlockedReason: policyBlockedReason,
             Configured: configured,
-            Available: server?.available ?? (enabledForOrg && configured),
+            Available: server?.available ?? (enabledForOrg && policyAllowed && configured),
             ServerAvailabilityKnown: Boolean(server),
             FieldSchema: fieldSchema,
             DefaultScopes: defaultScopes,

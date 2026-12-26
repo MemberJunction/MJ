@@ -17,10 +17,14 @@ import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
     BuildBindingTargetOptions,
     type ConnectedAccountBindingTargetOption,
+    type ConnectedAccountFetchContext,
     type ConnectedAccountTypeCatalogItem,
+    ExecuteConnectedAccountFetch,
     FindBindingForTarget,
+    FormatConnectedAccountNetworkError,
     MergeConnectedAccountTypeCatalog,
     type RawConnectedAccountProviderAvailability,
+    RedactConnectedAccountSecret,
     type SimpleAgentBindingRow,
     type SimpleApplicationBindingRow,
 } from './connected-accounts-helpers';
@@ -66,28 +70,43 @@ interface ConnectedAccountApiBody {
     providers?: RawConnectedAccountProviderAvailability[];
 }
 
+/** Options for {@link FetchConnectedAccountProviders}. */
+export interface FetchConnectedAccountProvidersOptions {
+    /** Invoked with a sanitized, user-actionable diagnostic message if the provider catalog request fails. */
+    OnError?: (message: string) => void;
+}
+
 /** Fetches live server readiness metadata from `GET /oauth/connected-accounts/providers`. Fails soft to empty map. */
 export async function FetchConnectedAccountProviders(
-    conn: ConnectedAccountApiConnection
+    conn: ConnectedAccountApiConnection,
+    options?: FetchConnectedAccountProvidersOptions
 ): Promise<UUIDMap<RawConnectedAccountProviderAvailability>> {
     const map = new UUIDMap<RawConnectedAccountProviderAvailability>();
+    const context: ConnectedAccountFetchContext = {
+        BaseUrl: conn.BaseUrl,
+        Token: conn.Token,
+        ActionDescription: 'load connected account providers',
+    };
     try {
-        const resp = await fetch(`${conn.BaseUrl}/oauth/connected-accounts/providers`, {
-            method: 'GET',
-            credentials: 'include',
-            headers: { Authorization: `Bearer ${conn.Token}`, Accept: 'application/json' },
-        });
+        const resp = await ExecuteConnectedAccountFetch(
+            `${conn.BaseUrl}/oauth/connected-accounts/providers`,
+            {
+                method: 'GET',
+                credentials: 'include',
+                headers: { Authorization: `Bearer ${conn.Token}`, Accept: 'application/json' },
+            },
+            context
+        );
         if (!resp.ok) {
             const body = await readConnectedAccountApiBody(resp);
-            logProviderCatalogWarning(
-                connectedAccountFailureMessage(
-                    resp,
-                    body,
-                    'Unable to load connected account providers.',
-                    conn.Token
-                ),
+            const message = connectedAccountFailureMessage(
+                resp,
+                body,
+                'Unable to load connected account providers.',
                 conn.Token
             );
+            logProviderCatalogWarning(message, conn.Token);
+            options?.OnError?.(message);
             return map;
         }
         const body = await readConnectedAccountApiBody(resp);
@@ -97,8 +116,11 @@ export async function FetchConnectedAccountProviders(
             }
         }
     } catch (error) {
-        const detail = error instanceof Error ? error.message : 'network request failed';
-        logProviderCatalogWarning(detail, conn.Token);
+        const detail =
+            error instanceof Error ? error.message : FormatConnectedAccountNetworkError(context);
+        const safeDetail = sanitizeCatalogLogDetail(detail, conn.Token);
+        logProviderCatalogWarning(safeDetail, conn.Token);
+        options?.OnError?.(safeDetail);
     }
     return map;
 }
@@ -127,7 +149,7 @@ export async function StartConnectedAccountOAuth(
     if (body.RequestedScopes && body.RequestedScopes.length > 0) {
         payload['requestedScopes'] = [...body.RequestedScopes];
     }
-    const response = await fetch(
+    const response = await ExecuteConnectedAccountFetch(
         `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(typeCode)}/start`,
         {
             method: 'POST',
@@ -137,6 +159,11 @@ export async function StartConnectedAccountOAuth(
                 Authorization: `Bearer ${conn.Token}`,
             },
             body: JSON.stringify(payload),
+        },
+        {
+            BaseUrl: conn.BaseUrl,
+            Token: conn.Token,
+            ActionDescription: `start ${typeName} connection flow`,
         }
     );
     const data = await readConnectedAccountApiBody(response);
@@ -163,7 +190,7 @@ export async function SubmitConnectedAccountSecret(
     typeName: string,
     body: { Fields: Record<string, string>; Label: string | null; AccountId: string | null }
 ): Promise<{ ConnectedAccountId: string | null }> {
-    const response = await fetch(
+    const response = await ExecuteConnectedAccountFetch(
         `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(typeCode)}/connect-secret`,
         {
             method: 'POST',
@@ -177,6 +204,11 @@ export async function SubmitConnectedAccountSecret(
                 label: body.Label,
                 accountId: body.AccountId,
             }),
+        },
+        {
+            BaseUrl: conn.BaseUrl,
+            Token: conn.Token,
+            ActionDescription: `connect ${typeName}`,
         }
     );
     const data = await readConnectedAccountApiBody(response);
@@ -197,7 +229,7 @@ export async function DisconnectConnectedAccount(
     typeName: string,
     accountId: string
 ): Promise<void> {
-    const resp = await fetch(
+    const resp = await ExecuteConnectedAccountFetch(
         `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(typeCode)}/disconnect`,
         {
             method: 'POST',
@@ -207,6 +239,11 @@ export async function DisconnectConnectedAccount(
                 Authorization: `Bearer ${conn.Token}`,
             },
             body: JSON.stringify({ accountId }),
+        },
+        {
+            BaseUrl: conn.BaseUrl,
+            Token: conn.Token,
+            ActionDescription: `disconnect ${typeName}`,
         }
     );
     if (!resp.ok) {
@@ -224,7 +261,7 @@ export async function SetConnectedAccountOrgEnabled(
     typeName: string,
     enabled: boolean
 ): Promise<boolean> {
-    const resp = await fetch(
+    const resp = await ExecuteConnectedAccountFetch(
         `${conn.BaseUrl}/oauth/connected-accounts/${encodeURIComponent(typeCode)}/org-enabled`,
         {
             method: 'POST',
@@ -234,6 +271,11 @@ export async function SetConnectedAccountOrgEnabled(
                 Authorization: `Bearer ${conn.Token}`,
             },
             body: JSON.stringify({ enabled }),
+        },
+        {
+            BaseUrl: conn.BaseUrl,
+            Token: conn.Token,
+            ActionDescription: `update '${typeName}'`,
         }
     );
     const data = await readConnectedAccountApiBody(resp);
@@ -336,7 +378,7 @@ function connectedAccountFailureMessage(
     secret: string
 ): string {
     const extracted = body?.errorMessage || body?.error || body?.message || fallback;
-    return appendHttpStatus(redactSecret(extracted, secret), response);
+    return appendHttpStatus(RedactConnectedAccountSecret(extracted, secret), response);
 }
 
 function appendHttpStatus(message: string, response: Response): string {
@@ -359,23 +401,15 @@ function logProviderCatalogWarning(detail: string, token: string): void {
 }
 
 function sanitizeCatalogLogDetail(detail: string, token: string): string {
-    const redacted = redactSecret(detail, token);
+    const redacted = RedactConnectedAccountSecret(detail, token);
     if (containsHtmlMarkup(redacted)) {
         return 'non-JSON response';
     }
     return redacted;
 }
 
-function redactSecret(detail: string, secret: string): string {
-    const trimmed = secret.trim();
-    if (!trimmed) {
-        return detail;
-    }
-    return detail.split(trimmed).join('[redacted]');
-}
-
 function containsHtmlMarkup(value: string): boolean {
-    return /<!doctype\s+html\b|<html\b|<body\b|<head\b|<\/?[a-z][^>]*>/i.test(value);
+    return /<!doctype\s+html\b|<html\b|<body\b|<head\b|<\/?[a-z][^<>]*>/i.test(value);
 }
 
 /** Loaded state snapshot returned by {@link LoadConnectedAccountsDashboardData}. */
@@ -387,6 +421,7 @@ export interface LoadedConnectedAccountsDashboardData {
     ApplicationTargets: ConnectedAccountBindingTargetOption[];
     WorkSurfaceTypes: MJWorkSurfaceTypeEntity[];
     WorkSurfacePreferences: MJUserWorkSurfacePreferenceEntity[];
+    ProviderCatalogError?: string | null;
 }
 
 /** Batch-loads connected account types, user's own accounts/bindings, work surfaces, targets, and live server readiness. */
@@ -473,9 +508,14 @@ export async function LoadConnectedAccountsDashboardData(
         CurrentUserId: currentUserId,
     });
 
+    let providerCatalogError: string | null = null;
     const conn = ResolveConnectedAccountsApiConnection(md);
     const availabilityMap = conn
-        ? await FetchConnectedAccountProviders(conn)
+        ? await FetchConnectedAccountProviders(conn, {
+              OnError: (message) => {
+                  providerCatalogError = message;
+              },
+          })
         : new UUIDMap<RawConnectedAccountProviderAvailability>();
     return {
         AccountTypes: MergeConnectedAccountTypeCatalog(typeEntities, availabilityMap),
@@ -485,6 +525,7 @@ export async function LoadConnectedAccountsDashboardData(
         ApplicationTargets: targets.ApplicationTargets,
         WorkSurfaceTypes: workSurfaceTypes,
         WorkSurfacePreferences: workSurfacePreferences,
+        ProviderCatalogError: providerCatalogError,
     };
 }
 
