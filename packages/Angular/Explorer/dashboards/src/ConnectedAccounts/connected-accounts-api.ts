@@ -409,7 +409,7 @@ function sanitizeCatalogLogDetail(detail: string, token: string): string {
 }
 
 function containsHtmlMarkup(value: string): boolean {
-    return /<!doctype\s+html\b|<html\b|<body\b|<head\b|<\/?[a-z][^>]*>/i.test(value);
+    return /<!doctype\s+html\b|<html\b|<body\b|<head\b|<\/?[a-z][^<>]*>/i.test(value);
 }
 
 /** Loaded state snapshot returned by {@link LoadConnectedAccountsDashboardData}. */
