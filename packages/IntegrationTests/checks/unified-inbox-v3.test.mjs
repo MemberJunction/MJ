@@ -89,6 +89,7 @@ describe('Unified Inbox v3 — Deterministic Integration Test World & Live DB Su
             'check-2-ro3-full-round-trip-and-bidirectional-writeback',
             'check-2b-ro3-typed-slack-teams-compose-and-calendar-rsvp',
             'check-3-external-audience-guardrail-and-10s-undo-outbox',
+            'check-3b-discard-draft-personal-and-org-shared',
             'check-4-3tier-monotonic-governance-and-agent-action-approval',
             'check-4b-bound-reply-forward-source-immutability-and-direct-create-guard',
             'check-5-t0-self-linking-and-live-fls-rls-isolation',

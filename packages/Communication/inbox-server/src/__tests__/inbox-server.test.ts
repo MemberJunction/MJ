@@ -417,6 +417,12 @@ function createStrictInMemoryProvider(opts: {
         return false;
       }
       bucket.splice(idx, 1);
+      // Mirror BaseEntity.Delete(), which calls NewRecord() on success and clears loaded fields
+      // (including ID, ThreadID, AccountID, and OwnerUserID).
+      for (const key of Object.keys(rec)) {
+        if (key === 'LatestResult' || typeof rec[key] === 'function') continue;
+        rec[key] = null;
+      }
       return true;
     };
     if (typeof rec.GetAll !== 'function') {
@@ -14333,11 +14339,24 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     };
 
     const deletedThreads: Array<{ id: string; actorId: string | undefined }> = [];
+    const seenRunViewFilters: Array<{ entityName: string; extraFilter: string | undefined }> = [];
     let failThreadDeleteId: string | null = null;
+    let throwOnRunViewThreadId: string | null = null;
     const baseProvider = createStrictInMemoryProvider({
       tables,
       enforceWriteRls: true,
       enforceOwnerThreadReadRls: true,
+      onRunView: (params) => {
+        seenRunViewFilters.push({ entityName: params.EntityName, extraFilter: params.ExtraFilter });
+        if (
+          throwOnRunViewThreadId &&
+          params.EntityName === 'MJ: Inbox Messages' &&
+          typeof params.ExtraFilter === 'string' &&
+          params.ExtraFilter.includes(`ThreadID = '${throwOnRunViewThreadId}'`)
+        ) {
+          throw new Error('Simulated transient socket reset during remaining-message check');
+        }
+      },
       onDelete: (entityName, rec, actor) => {
         // Mirror V202612250400 UI Delete RLS: Org Shared threads/messages cannot be deleted by non-System actors.
         if (
@@ -14502,5 +14521,63 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     // Both message and thread are preserved by the rollback!
     expect(tables['MJ: Inbox Messages'].some((m) => m.ID === rollbackCompose.MessageID)).toBe(true);
     expect(tables['MJ: Inbox Threads'].some((t) => t.ID === rollbackCompose.ThreadID)).toBe(true);
+
+    // 6. Cycle 11 F-1 guard: empty ThreadID fails clearly without running a `ThreadID = ''` query and rolls back!
+    const missingThreadDraftId = '80000000-0000-4000-8000-00000000c1f1';
+    tables['MJ: Inbox Messages'].push({
+      ID: missingThreadDraftId,
+      ThreadID: '',
+      AccountID: personalAcctId,
+      OwnerUserID: USER_ALICE_ID,
+      ProviderMessageID: 'draft-missing-thread-id',
+      Direction: 'Outbound',
+      MessageKind: 'Original',
+      SourceChannelKind: 'Email',
+      SenderName: 'Alice Owner',
+      SenderAddress: 'alice@example.org',
+      RecipientsJSON: '[]',
+      Subject: 'Draft With Empty ThreadID',
+      BodyPlainText: 'Should fail clearly without issuing ThreadID = empty query.',
+      ReceivedAt: new Date(),
+      SentAt: null,
+      IsDraft: true,
+      OutboxState: 'None',
+      Save: async () => true,
+    });
+    const filtersBeforeEmptyGuard = seenRunViewFilters.length;
+    const rollbacksBeforeEmptyGuard = rollbacks;
+    const missingThreadRes = await svc.DiscardDraft(provider, alice, missingThreadDraftId);
+    expect(missingThreadRes.Success).toBe(false);
+    expect(missingThreadRes.ErrorMessage).toContain('missing ThreadID');
+    expect(rollbacks).toBe(rollbacksBeforeEmptyGuard + 1);
+    expect(tables['MJ: Inbox Messages'].some((m) => m.ID === missingThreadDraftId)).toBe(true);
+    const addedFilters = seenRunViewFilters.slice(filtersBeforeEmptyGuard);
+    expect(
+      addedFilters.some((f) => f.entityName === 'MJ: Inbox Messages' && /ThreadID\s*=\s*''/i.test(f.extraFilter ?? '')),
+    ).toBe(false);
+
+    // Also verify unexpected transaction errors after non-shared msg.Delete() log the pre-delete messageId (never 'null')
+    const errorLogSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const unexpectedErrCompose = await svc.SendOrReply(provider, alice, {
+      AccountID: personalAcctId,
+      MessageKind: 'Original',
+      Subject: 'Unexpected Error Log ID Check',
+      BodyPlainText: 'Check catch-block logs captured messageId.',
+      Recipients: [{ Name: 'Colleague', Address: 'colleague@example.org', Role: 'To', IsExternal: false }],
+    });
+    expect(unexpectedErrCompose.Success, unexpectedErrCompose.ErrorMessage).toBe(true);
+    expect((await svc.CancelUndoOutbox(provider, alice, unexpectedErrCompose.MessageID!)).Success).toBe(true);
+    throwOnRunViewThreadId = unexpectedErrCompose.ThreadID!;
+    try {
+      const unexpectedRes = await svc.DiscardDraft(provider, alice, unexpectedErrCompose.MessageID!);
+      expect(unexpectedRes.Success).toBe(false);
+      expect(unexpectedRes.ErrorMessage).toContain('Simulated transient socket reset');
+      const loggedText = errorLogSpy.mock.calls.map((args) => args.map(String).join(' ')).join('\n');
+      expect(loggedText).toContain(unexpectedErrCompose.MessageID!);
+      expect(loggedText).not.toContain("message 'null'");
+    } finally {
+      throwOnRunViewThreadId = null;
+      errorLogSpy.mockRestore();
+    }
   });
 });

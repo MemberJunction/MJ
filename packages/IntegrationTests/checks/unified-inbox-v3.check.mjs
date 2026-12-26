@@ -1542,6 +1542,223 @@ export async function runUnifiedInboxV3LiveCheck(options = {}) {
         record('check-3-external-audience-guardrail-and-10s-undo-outbox');
 
         // =====================================================================
+        // CHECK 3b (Cycle 11 F-1): REAL-ENTITY DiscardDraft ON PERSONAL & ORG SHARED
+        //          (compose -> undo -> discard prunes empty thread;
+        //           reply -> undo -> discard on thread with other messages keeps thread)
+        // =====================================================================
+        const assertRowsState = async (entityName, id, expectedCount, label) => {
+            const res = await rv.RunView(
+                {
+                    EntityName: entityName,
+                    Fields: ['ID'],
+                    ExtraFilter: `ID = '${EscapeSQLString(id)}'`,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                    BypassCache: true,
+                },
+                systemUser,
+            );
+            assert.equal(res.Success, true, `${label}: RunView failed: ${res.ErrorMessage}`);
+            assert.equal(res.Results.length, expectedCount, `${label}: expected ${expectedCount} ${entityName} row(s), got ${res.Results.length}`);
+        };
+
+        // 3b-1. Personal account: compose -> undo -> discard (message AND empty thread gone)
+        const personalDiscardCompose = await routeOp(provider, execUser, 'Inbox.SendMessage', {
+            AccountID: localAccount.ID,
+            RecipientsJSON: JSON.stringify([{ Address: 'marcus.hale@meridian.example', Role: 'To', IsExternal: false }]),
+            Subject: 'IT Discard Personal Compose',
+            BodyPlainText: 'Personal compose draft to undo and discard.',
+        });
+        assert.equal(personalDiscardCompose.Success, true, personalDiscardCompose.ErrorMessage);
+        assert.equal(personalDiscardCompose.OutboxState, 'Queued Undo');
+        assert.ok(personalDiscardCompose.MessageID && personalDiscardCompose.ThreadID);
+        assert.equal(
+            (await routeOp(provider, execUser, 'Inbox.CancelUndoOutbox', { MessageID: personalDiscardCompose.MessageID })).Success,
+            true,
+            'Personal compose CancelUndoOutbox must succeed',
+        );
+        const personalComposeDiscardOut = await routeOp(provider, execUser, 'Inbox.DiscardDraft', {
+            MessageID: personalDiscardCompose.MessageID,
+        });
+        assert.equal(
+            personalComposeDiscardOut.Success,
+            true,
+            `Personal compose DiscardDraft must succeed: ${personalComposeDiscardOut.ErrorMessage ?? 'unknown'}`,
+        );
+        await assertRowsState('MJ: Inbox Messages', personalDiscardCompose.MessageID, 0, 'Personal compose discard message');
+        await assertRowsState('MJ: Inbox Threads', personalDiscardCompose.ThreadID, 0, 'Personal compose discard thread');
+
+        // 3b-2. Personal account: reply -> undo -> discard on thread with existing sent message (message gone, thread kept)
+        const personalReplyBeforeRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Threads',
+                Fields: ['ID', 'MessageCount'],
+                ExtraFilter: `ID = '${EscapeSQLString(internalCompose.ThreadID)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        assert.equal(personalReplyBeforeRes.Success && personalReplyBeforeRes.Results.length === 1, true);
+        const personalReplyBeforeCount = personalReplyBeforeRes.Results[0].MessageCount;
+        assert.ok(personalReplyBeforeCount >= 1, 'Existing personal thread must have at least 1 sent message');
+
+        const personalDiscardReply = await routeOp(provider, execUser, 'Inbox.ReplyToThread', {
+            ThreadID: internalCompose.ThreadID,
+            MessageKind: 'Reply',
+            RecipientsJSON: JSON.stringify([{ Address: 'marcus.hale@meridian.example', Role: 'To', IsExternal: false }]),
+            Subject: 'Re: RO-3 Brand New Compose Test',
+            BodyPlainText: 'Personal reply draft to undo and discard.',
+        });
+        assert.equal(personalDiscardReply.Success, true, personalDiscardReply.ErrorMessage);
+        assert.equal(personalDiscardReply.OutboxState, 'Queued Undo');
+        assert.ok(personalDiscardReply.MessageID);
+        assert.equal(
+            (await routeOp(provider, execUser, 'Inbox.CancelUndoOutbox', { MessageID: personalDiscardReply.MessageID })).Success,
+            true,
+            'Personal reply CancelUndoOutbox must succeed',
+        );
+        const personalReplyDiscardOut = await routeOp(provider, execUser, 'Inbox.DiscardDraft', {
+            MessageID: personalDiscardReply.MessageID,
+        });
+        assert.equal(
+            personalReplyDiscardOut.Success,
+            true,
+            `Personal reply DiscardDraft must succeed: ${personalReplyDiscardOut.ErrorMessage ?? 'unknown'}`,
+        );
+        await assertRowsState('MJ: Inbox Messages', personalDiscardReply.MessageID, 0, 'Personal reply discard message');
+        await assertRowsState('MJ: Inbox Messages', internalCompose.MessageID, 1, 'Personal existing sent message preserved');
+        const personalReplyAfterRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Threads',
+                Fields: ['ID', 'MessageCount'],
+                ExtraFilter: `ID = '${EscapeSQLString(internalCompose.ThreadID)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        assert.equal(personalReplyAfterRes.Success && personalReplyAfterRes.Results.length === 1, true, 'Personal thread with other messages must be kept');
+        assert.equal(personalReplyAfterRes.Results[0].MessageCount, personalReplyBeforeCount, 'Personal thread MessageCount must remain unchanged');
+
+        // Seed an Org Shared account owned by execUser with collabUser as an authorized grantee
+        const sharedMailboxAddress = 'shared.desk@meridian.example';
+        fs.writeFileSync(
+            path.join(tempMockDir, LocalJsonCommunicationProvider.SanitizeMailboxFilename(sharedMailboxAddress)),
+            JSON.stringify({
+                Mailbox: sharedMailboxAddress,
+                Messages: [],
+                Events: [],
+                SlackChannels: [],
+                SlackMessages: [],
+                TeamsChats: [],
+                TeamsMessages: [],
+            }),
+            'utf8',
+        );
+        const sharedAccount = await saveTrackedEntity(
+            provider,
+            systemUser,
+            'MJ: Inbox Accounts',
+            {
+                ChannelTypeID: chLocal.ID,
+                OwnerUserID: execUser.ID,
+                AccountScope: 'Org Shared',
+                DisplayLabel: 'IT Shared Desk',
+                AddressOrHandle: sharedMailboxAddress,
+                SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [collabUser.ID] }),
+                HealthStatus: 'Healthy',
+                IsActive: true,
+            },
+            track,
+        );
+
+        // 3b-3. Org Shared account (grantee collabUser): compose -> undo -> discard (message AND empty thread gone)
+        const sharedDiscardCompose = await routeOp(provider, collabUser, 'Inbox.SendMessage', {
+            AccountID: sharedAccount.ID,
+            RecipientsJSON: JSON.stringify([{ Address: 'inbox.exec@meridian.example', Role: 'To', IsExternal: false }]),
+            Subject: 'IT Discard Org Shared Compose',
+            BodyPlainText: 'Org Shared compose draft to undo and discard.',
+        });
+        assert.equal(sharedDiscardCompose.Success, true, sharedDiscardCompose.ErrorMessage);
+        assert.equal(sharedDiscardCompose.OutboxState, 'Queued Undo');
+        assert.ok(sharedDiscardCompose.MessageID && sharedDiscardCompose.ThreadID);
+        assert.equal(
+            (await routeOp(provider, collabUser, 'Inbox.CancelUndoOutbox', { MessageID: sharedDiscardCompose.MessageID })).Success,
+            true,
+            'Org Shared compose CancelUndoOutbox must succeed',
+        );
+        const sharedComposeDiscardOut = await routeOp(provider, collabUser, 'Inbox.DiscardDraft', {
+            MessageID: sharedDiscardCompose.MessageID,
+        });
+        assert.equal(
+            sharedComposeDiscardOut.Success,
+            true,
+            `Org Shared compose DiscardDraft must succeed: ${sharedComposeDiscardOut.ErrorMessage ?? 'unknown'}`,
+        );
+        await assertRowsState('MJ: Inbox Messages', sharedDiscardCompose.MessageID, 0, 'Org Shared compose discard message');
+        await assertRowsState('MJ: Inbox Threads', sharedDiscardCompose.ThreadID, 0, 'Org Shared compose discard thread');
+
+        // 3b-4. Org Shared account (grantee collabUser): reply -> undo -> discard on thread with sent message (message gone, thread kept)
+        const sharedExistingCompose = await routeOp(provider, collabUser, 'Inbox.SendMessage', {
+            AccountID: sharedAccount.ID,
+            RecipientsJSON: JSON.stringify([{ Address: 'inbox.exec@meridian.example', Role: 'To', IsExternal: false }]),
+            Subject: 'IT Shared Existing Thread',
+            BodyPlainText: 'Initial sent message on Org Shared thread.',
+        });
+        assert.equal(sharedExistingCompose.Success, true, sharedExistingCompose.ErrorMessage);
+        assert.equal(sharedExistingCompose.OutboxState, 'Queued Undo');
+        const flushedSharedSeed = await inboxService.FlushDueOutboxMessages(
+            provider,
+            collabUser,
+            new Date(Date.now() + 20_000),
+        );
+        assert.equal(flushedSharedSeed, 1, 'Org Shared seed message must flush cleanly');
+
+        const sharedDiscardReply = await routeOp(provider, collabUser, 'Inbox.ReplyToThread', {
+            ThreadID: sharedExistingCompose.ThreadID,
+            MessageKind: 'Reply',
+            RecipientsJSON: JSON.stringify([{ Address: 'inbox.exec@meridian.example', Role: 'To', IsExternal: false }]),
+            Subject: 'Re: IT Shared Existing Thread',
+            BodyPlainText: 'Org Shared reply draft to undo and discard.',
+        });
+        assert.equal(sharedDiscardReply.Success, true, sharedDiscardReply.ErrorMessage);
+        assert.equal(sharedDiscardReply.OutboxState, 'Queued Undo');
+        assert.ok(sharedDiscardReply.MessageID);
+        assert.equal(
+            (await routeOp(provider, collabUser, 'Inbox.CancelUndoOutbox', { MessageID: sharedDiscardReply.MessageID })).Success,
+            true,
+            'Org Shared reply CancelUndoOutbox must succeed',
+        );
+        const sharedReplyDiscardOut = await routeOp(provider, collabUser, 'Inbox.DiscardDraft', {
+            MessageID: sharedDiscardReply.MessageID,
+        });
+        assert.equal(
+            sharedReplyDiscardOut.Success,
+            true,
+            `Org Shared reply DiscardDraft must succeed: ${sharedReplyDiscardOut.ErrorMessage ?? 'unknown'}`,
+        );
+        await assertRowsState('MJ: Inbox Messages', sharedDiscardReply.MessageID, 0, 'Org Shared reply discard message');
+        await assertRowsState('MJ: Inbox Messages', sharedExistingCompose.MessageID, 1, 'Org Shared existing sent message preserved');
+        const sharedReplyAfterRes = await rv.RunView(
+            {
+                EntityName: 'MJ: Inbox Threads',
+                Fields: ['ID', 'MessageCount'],
+                ExtraFilter: `ID = '${EscapeSQLString(sharedExistingCompose.ThreadID)}'`,
+                MaxRows: 1,
+                ResultType: 'simple',
+                BypassCache: true,
+            },
+            systemUser,
+        );
+        assert.equal(sharedReplyAfterRes.Success && sharedReplyAfterRes.Results.length === 1, true, 'Org Shared thread with other messages must be kept');
+        assert.equal(sharedReplyAfterRes.Results[0].MessageCount, 1, 'Org Shared thread MessageCount must remain 1');
+
+        record('check-3b-discard-draft-personal-and-org-shared');
+
+        // =====================================================================
         // CHECK 4: 3-TIER MONOTONIC GOVERNANCE + MJ ACTIONS (Send Inbox Message)
         // =====================================================================
         const policyOut = await routeOp(provider, execUser, 'Inbox.GetEffectiveGovernancePolicy', {});

@@ -6218,6 +6218,12 @@ export class InboxService {
     msg: MJInboxMessageEntity,
     isSharedAccount: boolean,
   ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    // Capture IDs before deleting: BaseEntity.Delete() calls NewRecord() on success, which
+    // clears msg.ID, msg.ThreadID, and msg.AccountID on the non-shared path.
+    const messageId = msg.ID;
+    const threadId = msg.ThreadID;
+    const accountId = msg.AccountID;
+
     let deleteActor: UserInfo = user;
     if (isSharedAccount) {
       const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
@@ -6246,8 +6252,8 @@ export class InboxService {
         await this.pruneEmptyThreadAfterDraftDelete(
           provider,
           deleteActor,
-          msg.ThreadID,
-          msg.AccountID,
+          threadId,
+          accountId,
           isSharedAccount,
         );
       });
@@ -6257,7 +6263,7 @@ export class InboxService {
         return { Success: false, ErrorMessage: err.message };
       }
       const errMsg = err instanceof Error ? err.message : String(err);
-      LogError(`InboxService.DiscardDraft transaction failed for message '${msg.ID}': ${errMsg}`);
+      LogError(`InboxService.DiscardDraft transaction failed for message '${messageId}': ${errMsg}`);
       return { Success: false, ErrorMessage: errMsg };
     }
   }
@@ -6275,12 +6281,22 @@ export class InboxService {
     accountId: string,
     isSharedAccount: boolean,
   ): Promise<void> {
+    const normalizedThreadId = typeof threadId === 'string' ? threadId.trim() : '';
+    const normalizedAccountId = typeof accountId === 'string' ? accountId.trim() : '';
+    if (!normalizedThreadId || !normalizedAccountId) {
+      const errMsg = !normalizedThreadId
+        ? 'Cannot check remaining thread messages: missing ThreadID.'
+        : 'Cannot prune empty thread: missing AccountID.';
+      LogError(`InboxService.pruneEmptyThreadAfterDraftDelete: ${errMsg}`);
+      throw new InboxDiscardTransactionAbortError(errMsg);
+    }
+
     const rv = RunView.FromMetadataProvider(provider);
     const remainingRes = await rv.RunView<{ ID: string }>(
       {
         EntityName: 'MJ: Inbox Messages',
         Fields: ['ID'],
-        ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}'`,
+        ExtraFilter: `ThreadID = '${EscapeSQLString(normalizedThreadId)}'`,
         MaxRows: 1,
         BypassCache: true,
         ResultType: 'simple',
@@ -6290,7 +6306,7 @@ export class InboxService {
     if (!remainingRes.Success) {
       const errMsg = remainingRes.ErrorMessage?.trim() || 'Failed to verify remaining thread messages.';
       LogError(
-        `InboxService.pruneEmptyThreadAfterDraftDelete failed to check remaining messages on thread '${threadId}': ${errMsg}`,
+        `InboxService.pruneEmptyThreadAfterDraftDelete failed to check remaining messages on thread '${normalizedThreadId}': ${errMsg}`,
       );
       throw new InboxDiscardTransactionAbortError(errMsg);
     }
@@ -6299,7 +6315,7 @@ export class InboxService {
     }
 
     const threadRecord = await provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', actor);
-    const threadKey = CompositeKey.FromID(threadId);
+    const threadKey = CompositeKey.FromID(normalizedThreadId);
     if (
       !threadRecord.CheckPermissions(EntityPermissionType.Read, false) ||
       !threadRecord.CheckPermissions(EntityPermissionType.Delete, false)
@@ -6307,15 +6323,15 @@ export class InboxService {
       const errMsg = isSharedAccount
         ? 'Server lacks permission to delete empty shared thread.'
         : 'Caller lacks delete permission on MJ: Inbox Threads.';
-      LogError(`InboxService.pruneEmptyThreadAfterDraftDelete: ${errMsg} (thread '${threadId}').`);
+      LogError(`InboxService.pruneEmptyThreadAfterDraftDelete: ${errMsg} (thread '${normalizedThreadId}').`);
       throw new InboxDiscardTransactionAbortError(errMsg);
     }
     if (!(await threadRecord.InnerLoad(threadKey))) {
       return;
     }
-    if (!UUIDsEqual(threadRecord.AccountID, accountId)) {
+    if (!UUIDsEqual(threadRecord.AccountID, normalizedAccountId)) {
       LogError(
-        `InboxService.pruneEmptyThreadAfterDraftDelete: thread '${threadId}' account mismatch; skipping thread delete.`,
+        `InboxService.pruneEmptyThreadAfterDraftDelete: thread '${normalizedThreadId}' account mismatch; skipping thread delete.`,
       );
       return;
     }
@@ -6330,7 +6346,7 @@ export class InboxService {
     );
     if (!deleted) {
       const errMsg = threadRecord.LatestResult?.CompleteMessage ?? 'Failed to delete empty draft thread.';
-      LogError(`InboxService.pruneEmptyThreadAfterDraftDelete failed on thread '${threadId}': ${errMsg}`);
+      LogError(`InboxService.pruneEmptyThreadAfterDraftDelete failed on thread '${normalizedThreadId}': ${errMsg}`);
       throw new InboxDiscardTransactionAbortError(errMsg);
     }
   }
@@ -6347,6 +6363,7 @@ export class InboxService {
     msg: MJInboxMessageEntity,
     isSharedAccount: boolean,
   ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    const messageId = msg.ID;
     if (!isSharedAccount) {
       const deleted = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => msg.Delete());
       return deleted
@@ -6375,7 +6392,7 @@ export class InboxService {
     const deleted = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Messages'], () => record.Delete());
     if (!deleted) {
       const errMsg = record.LatestResult?.CompleteMessage ?? 'Failed to delete shared draft.';
-      LogError(`InboxService.writeGrantAuthorizedOwnedMessageDelete failed on message '${msg.ID}': ${errMsg}`);
+      LogError(`InboxService.writeGrantAuthorizedOwnedMessageDelete failed on message '${messageId}': ${errMsg}`);
       return { Success: false, ErrorMessage: errMsg };
     }
     return { Success: true };
