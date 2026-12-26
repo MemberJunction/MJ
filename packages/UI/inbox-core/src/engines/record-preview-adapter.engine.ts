@@ -3,7 +3,8 @@
  * to `@memberjunction/record-preview-core`'s universal `RecordPreviewData`.
  *
  * All hover-intent timing (`RecordPreviewHoverIntentMachine`), viewport clamping
- * (`ComputePopoverPosition`), Quick Edit diffing (`ComputeQuickEditDiff`), and
+ * (`ComputePopoverPosition`), wide/status field heuristics (`IsPreviewFieldWide`,
+ * `IsPreviewStatusField`), Quick Edit diffing (`ComputeQuickEditDiff`), and
  * popover DOM rendering (`MJRecordPreviewPopoverController`) live solely in
  * `@memberjunction/record-preview-core`.
  */
@@ -11,6 +12,8 @@
 import {
   BalancePreviewFieldGrid,
   FormatPreviewTitle,
+  IsPreviewFieldWide,
+  IsPreviewStatusField,
   IsUuidString,
   type RecordPreviewData,
   type RecordPreviewFieldItemCore,
@@ -21,10 +24,6 @@ import type {
 } from '../types/inbox-models.js';
 
 const MJ_PREFIX_PATTERN = /^MJ:\s+/i;
-const STATUS_FIELD_PATTERN = /^(status|state|stage|priority|health)$/i;
-const WIDE_FIELD_NAME_PATTERN =
-  /(email|url|website|uri|address|street|description|notes|summary|title|subject|headline|path)/i;
-const WIDE_VALUE_LENGTH_THRESHOLD = 22; // matches record-preview-core wide-column heuristic
 
 /** Strip the internal `"MJ: "` catalog prefix for user-facing entity badges. */
 export function FormatFriendlyInboxEntityDisplayName(entityName: string): string {
@@ -35,7 +34,8 @@ export function FormatFriendlyInboxEntityDisplayName(entityName: string): string
   return trimmed.replace(MJ_PREFIX_PATTERN, '');
 }
 
-function matchEntityKey(a: string, b: string): boolean {
+/** Compare two entity IDs/names case-insensitively after trimming. */
+export function InboxEntityKeysEqual(a: string, b: string): boolean {
   const left = a.trim();
   const right = b.trim();
   if (!left || !right) {
@@ -44,7 +44,11 @@ function matchEntityKey(a: string, b: string): boolean {
   return left.toLowerCase() === right.toLowerCase();
 }
 
-function matchRecordKey(a: string, b: string): boolean {
+/**
+ * Compare two record IDs: UUIDs compare case-insensitively (SQL Server uppercase
+ * vs. PostgreSQL lowercase); non-UUID keys compare with exact case sensitivity.
+ */
+export function InboxRecordKeysEqual(a: string, b: string): boolean {
   const left = a.trim();
   const right = b.trim();
   if (!left || !right) {
@@ -57,17 +61,47 @@ function matchRecordKey(a: string, b: string): boolean {
 }
 
 /**
- * Security invariant: verify a resolved hovercard payload targets the exact
- * EntityID and RecordID of the active link before rendering it.
+ * Security invariant: verify BOTH the outer hovercard payload AND any nested
+ * `Preview` object target the exact EntityID, EntityName, and RecordID of `link`.
  */
 export function DoesInboxHovercardMatchLink(
   link: InboxEntityLinkModel,
   data: InboxHovercardModel,
 ): boolean {
-  return (
-    matchEntityKey(link.EntityID, data.EntityID) &&
-    matchRecordKey(link.RecordID, data.RecordID)
-  );
+  if (!InboxEntityKeysEqual(link.EntityID, data.EntityID)) {
+    return false;
+  }
+  if (!InboxRecordKeysEqual(link.RecordID, data.RecordID)) {
+    return false;
+  }
+  const linkEntityName = link.EntityName.trim();
+  const dataEntityName = data.EntityName.trim();
+  if (
+    linkEntityName &&
+    dataEntityName &&
+    !InboxEntityKeysEqual(
+      FormatFriendlyInboxEntityDisplayName(linkEntityName),
+      FormatFriendlyInboxEntityDisplayName(dataEntityName),
+    )
+  ) {
+    return false;
+  }
+  if (data.Preview) {
+    if (!InboxRecordKeysEqual(link.RecordID, data.Preview.RecordID)) {
+      return false;
+    }
+    const expectedEntityName = dataEntityName || linkEntityName;
+    if (
+      expectedEntityName &&
+      !InboxEntityKeysEqual(
+        FormatFriendlyInboxEntityDisplayName(expectedEntityName),
+        FormatFriendlyInboxEntityDisplayName(data.Preview.EntityName),
+      )
+    ) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Build the loading-state `RecordPreviewData` skeleton shown while RLS/FLS verification is in flight. */
@@ -146,7 +180,7 @@ export function BuildResolvedInboxRecordPreview(
   for (const [key, rawVal] of Object.entries(resolved.Fields)) {
     const trimmedVal = String(rawVal ?? '').trim();
     if (!trimmedVal) continue;
-    const isStatus = STATUS_FIELD_PATTERN.test(key.trim());
+    const isStatus = IsPreviewStatusField(key);
     if (isStatus) {
       statusValue ??= trimmedVal;
     }
@@ -156,11 +190,7 @@ export function BuildResolvedInboxRecordPreview(
       Value: trimmedVal,
       RawValue: rawVal,
       IsStatusField: isStatus,
-      IsWide:
-        WIDE_FIELD_NAME_PATTERN.test(key) ||
-        trimmedVal.includes('@') ||
-        /^https?:\/\//.test(trimmedVal) ||
-        trimmedVal.length > WIDE_VALUE_LENGTH_THRESHOLD,
+      IsWide: IsPreviewFieldWide({ Name: key }, trimmedVal),
       IsEditable: false,
     });
   }

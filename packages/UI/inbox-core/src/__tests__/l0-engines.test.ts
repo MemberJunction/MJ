@@ -4,6 +4,7 @@ import {
   BuildLoadingInboxRecordPreview,
   BuildResolvedInboxRecordPreview,
   DoesInboxHovercardMatchLink,
+  InboxRecordKeysEqual,
   ApplyClientRedactions,
   BuildComposeSubmission,
   BuildReplySubmission,
@@ -761,6 +762,47 @@ describe('L0 Redaction, Pre-Flight, Rules, Search, Hovercard & Keyboard Engines'
       Fields: { Status: 'Active', City: 'Madison' },
     };
     expect(DoesInboxHovercardMatchLink(uuidLink, uuidData)).toBe(true);
+    // F-3 & F-8: nested Preview RecordID/EntityName mismatches MUST be rejected; non-UUID keys compare case-sensitively
+    expect(InboxRecordKeysEqual('rec-42', 'REC-42')).toBe(false);
+    expect(InboxRecordKeysEqual('660E8400-E29B-41D4-A716-446655440001', '660e8400-e29b-41d4-a716-446655440001')).toBe(true);
+    expect(
+      DoesInboxHovercardMatchLink(activeLink, {
+        Allowed: true,
+        EntityID: 'ent-member',
+        EntityName: 'Members',
+        RecordID: 'rec-42',
+        DisplayName: 'Elena Vance',
+        Fields: {},
+        Preview: {
+          EntityName: 'Members',
+          EntityDisplayName: 'Members',
+          EntityIcon: 'fa-solid fa-user',
+          RecordID: 'rec-999',
+          Title: 'Other Record',
+          StatusValue: null,
+          Fields: [],
+        },
+      }),
+    ).toBe(false);
+    expect(
+      DoesInboxHovercardMatchLink(activeLink, {
+        Allowed: true,
+        EntityID: 'ent-member',
+        EntityName: 'Members',
+        RecordID: 'rec-42',
+        DisplayName: 'Elena Vance',
+        Fields: {},
+        Preview: {
+          EntityName: 'Invoices',
+          EntityDisplayName: 'Invoices',
+          EntityIcon: 'fa-solid fa-receipt',
+          RecordID: 'rec-42',
+          Title: 'Wrong Entity Preview',
+          StatusValue: null,
+          Fields: [],
+        },
+      }),
+    ).toBe(false);
     const allowedPreview = BuildResolvedInboxRecordPreview(uuidLink, uuidData);
     expect(allowedPreview.Allowed).toBe(true);
     expect(allowedPreview.Summary.EntityDisplayName).toBe('Members');

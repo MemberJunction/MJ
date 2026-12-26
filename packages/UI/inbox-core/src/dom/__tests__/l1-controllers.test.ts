@@ -2446,7 +2446,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
         Fields: { Status: 'Active' },
       });
       await flushMicrotasks();
-      const pendingFeedbackPromise = ctrl.SubmitLinkFeedback('link-A', 'Confirm');
+      const pop4a = getPopover()!;
+      pop4a.querySelector<HTMLButtonElement>('[data-testid="inbox-hc-confirm"]')!.click();
       clickLink('link-B');
       popPending('link-B').resolve({
         Allowed: true,
@@ -2458,7 +2459,6 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       });
       await flushMicrotasks();
       pendingFeedback.get('link-A')!.shift()!(true);
-      await pendingFeedbackPromise;
       await flushMicrotasks();
       const pop4 = getPopover()!;
       expect(pop4).not.toBeNull();
@@ -2856,7 +2856,19 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       ],
     };
 
-    const ctrl = new MJInboxWorkspaceController({ Data: wsData });
+    const ctrl = new MJInboxWorkspaceController({
+      Data: wsData,
+      Callbacks: {
+        OnResolveHovercard: async (link) => ({
+          Allowed: true,
+          EntityID: link.EntityID,
+          EntityName: link.EntityName,
+          RecordID: link.RecordID,
+          DisplayName: link.DisplayName,
+          Fields: { Name: link.DisplayName },
+        }),
+      },
+    });
     ctrl.Mount(host);
 
     try {
@@ -5178,6 +5190,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       await flushMicrotasks();
       expect(host.querySelector('[data-mj-ui-name="MJRecordPreviewPopoverController"]')).toBeNull();
       expect(pill.getAttribute('aria-expanded')).toBe('false');
+      expect(document.activeElement).toBe(pill);
 
       // 4. Focus opens immediately, and Destroy() removes the controller and popover completely
       pill.dispatchEvent(new FocusEvent('focus'));
@@ -5190,6 +5203,395 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     } finally {
       ctrl.Destroy();
       host.remove();
+    }
+  });
+
+  it('Universal Record Preview (Opus F-1, F-5, F-7, F-10, F-12): Confirm/Dismiss UI actions (success, cancel, failure), idempotent hover/focus/click, OpenInNewTab modifiers, mismatched payload exit, and fail-closed default resolver', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    const openSpy = vi.fn();
+    let feedbackResult = true;
+    let cancelFeedback = false;
+    const feedbackSpy = vi.fn(async () => feedbackResult);
+    let resolveMode: 'allowed' | 'mismatch' = 'allowed';
+    const resolveSpy = vi.fn(async (link) => {
+      if (resolveMode === 'mismatch') {
+        return {
+          Allowed: true,
+          EntityID: link.EntityID,
+          EntityName: link.EntityName,
+          RecordID: link.RecordID,
+          DisplayName: link.DisplayName,
+          Fields: {},
+          Preview: {
+            EntityName: link.EntityName,
+            EntityDisplayName: link.EntityName,
+            EntityIcon: 'fa-solid fa-user',
+            RecordID: 'wrong-nested-record-id',
+            Title: 'Wrong Record',
+            StatusValue: null,
+            Fields: [],
+          },
+        };
+      }
+      return {
+        Allowed: true,
+        EntityID: link.EntityID,
+        EntityName: link.EntityName,
+        RecordID: link.RecordID,
+        DisplayName: link.DisplayName,
+        Fields: { Status: 'Active' },
+      };
+    });
+
+    const threadWithActiveLink = {
+      ...data.Threads[0]!,
+      EntityLinks: data.Threads[0]!.EntityLinks.map((l) =>
+        l.ID === 'link-1' ? { ...l, State: 'Active' as const } : l,
+      ),
+    };
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: threadWithActiveLink,
+      PreviewHoverDelayMs: 0,
+      PreviewCloseDelayMs: 30,
+      OnResolveHovercard: resolveSpy,
+      OnBeforeLinkFeedback: (args) => {
+        if (cancelFeedback) args.Cancel = true;
+      },
+      OnSubmitLinkFeedback: feedbackSpy,
+      OnRecordOpenRequested: openSpy,
+    });
+    ctrl.Mount(host);
+
+    try {
+      const pill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!;
+
+      // F-5: mouseenter -> focus -> click -> mouseleave -> mouseenter on one pill resolves ONLY ONCE with no Loading reset
+      pill.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      await flushMicrotasks();
+      pill.dispatchEvent(new FocusEvent('focus'));
+      pill.click();
+      pill.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+      pill.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      await flushMicrotasks();
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+      const pop = host.querySelector<HTMLElement>('[data-mj-ui-name="MJRecordPreviewPopoverController"]')!;
+      expect(pop.querySelector('.mj-record-preview-loading')).toBeNull();
+
+      // F-1: Confirm & Dismiss buttons live inside the universal popover footer
+      const confirmBtn = pop.querySelector<HTMLButtonElement>('[data-testid="inbox-hc-confirm"]')!;
+      const dismissBtn = pop.querySelector<HTMLButtonElement>('[data-testid="inbox-hc-dismiss"]')!;
+      expect(confirmBtn).not.toBeNull();
+      expect(dismissBtn).not.toBeNull();
+
+      // F-1 (cancel via BeforeLinkFeedback): keeps popover open without calling OnSubmitLinkFeedback or showing error
+      cancelFeedback = true;
+      confirmBtn.click();
+      await flushMicrotasks();
+      expect(feedbackSpy).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-mj-ui-name="MJRecordPreviewPopoverController"]')).not.toBeNull();
+      expect(pop.querySelector('[role="alert"]')).toBeNull();
+
+      // F-1 (failure): shows visible inline error and keeps popover open
+      cancelFeedback = false;
+      feedbackResult = false;
+      pop.querySelector<HTMLButtonElement>('[data-testid="inbox-hc-confirm"]')!.click();
+      await flushMicrotasks();
+      expect(feedbackSpy).toHaveBeenCalledWith('link-1', 'Confirm');
+      expect(pop.querySelector('[role="alert"]')?.textContent).toContain('Unable to confirm entity link.');
+
+      // F-1 (success): closes popover cleanly
+      feedbackResult = true;
+      pop.querySelector<HTMLButtonElement>('[data-testid="inbox-hc-dismiss"]')!.click();
+      await flushMicrotasks();
+      expect(feedbackSpy).toHaveBeenCalledWith('link-1', 'Dismiss');
+      expect(host.querySelector('[data-mj-ui-name="MJRecordPreviewPopoverController"]')).toBeNull();
+
+      // F-7: Title click -> OpenInNewTab=false; New-tab button, Ctrl+click, middle-click -> OpenInNewTab=true
+      pill.click();
+      await flushMicrotasks();
+      host.querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!.click();
+      expect(openSpy).toHaveBeenLastCalledWith(expect.objectContaining({ OpenInNewTab: false }));
+
+      pill.click();
+      await flushMicrotasks();
+      host.querySelector<HTMLButtonElement>('.mj-record-preview-new-tab-btn')!.click();
+      expect(openSpy).toHaveBeenLastCalledWith(expect.objectContaining({ OpenInNewTab: true }));
+
+      pill.click();
+      await flushMicrotasks();
+      host
+        .querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, ctrlKey: true }));
+      expect(openSpy).toHaveBeenLastCalledWith(expect.objectContaining({ OpenInNewTab: true }));
+
+      pill.click();
+      await flushMicrotasks();
+      host
+        .querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!
+        .dispatchEvent(new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 }));
+      expect(openSpy).toHaveBeenLastCalledWith(expect.objectContaining({ OpenInNewTab: true }));
+
+      // F-10: Nested Preview RecordID mismatch exits Loading cleanly with 'Preview unavailable.'
+      resolveMode = 'mismatch';
+      pill.click();
+      await flushMicrotasks();
+      const mismatchPop = host.querySelector<HTMLElement>('[data-mj-ui-name="MJRecordPreviewPopoverController"]')!;
+      expect(mismatchPop.querySelector('.mj-record-preview-loading')).toBeNull();
+      expect(mismatchPop.querySelector('[role="alert"]')?.textContent).toContain('Preview unavailable.');
+      expect(mismatchPop.textContent).not.toContain('Wrong Record');
+
+      // F-12: Omitting OnResolveHovercard fails closed with 'Preview unavailable.' and blocks navigation
+      ctrl.CloseHovercard();
+      ctrl.Update({ OnResolveHovercard: undefined });
+      const prevOpenCalls = openSpy.mock.calls.length;
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!.click();
+      await flushMicrotasks();
+      const noResolverPop = host.querySelector<HTMLElement>('[data-mj-ui-name="MJRecordPreviewPopoverController"]')!;
+      expect(noResolverPop.querySelector('[role="alert"]')?.textContent).toContain('Preview unavailable.');
+      noResolverPop.querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!.click();
+      expect(openSpy).toHaveBeenCalledTimes(prevOpenCalls);
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
+
+  it('Universal Record Preview (Opus F-4, F-6, F-9): hover re-render/dismissal races, loading/denied guards, focusout Tab-out, outside click, mouseleave/pointer travel, Escape edit cancel, and Quick Edit save races/errors', async () => {
+    vi.useFakeTimers();
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    const openSpy = vi.fn();
+
+    let resolveHover!: (value: unknown) => void;
+    const resolveSpy = vi.fn(
+      () =>
+        new Promise((res) => {
+          resolveHover = res;
+        }),
+    );
+
+    let resolveSave!: (value: { Success: boolean; ErrorMessage?: string }) => void;
+    let rejectSave!: (err: Error) => void;
+    const saveSpy = vi.fn(
+      () =>
+        new Promise<{ Success: boolean; ErrorMessage?: string }>((res, rej) => {
+          resolveSave = res;
+          rejectSave = rej;
+        }),
+    );
+
+    const link1 = data.Threads[0]!.EntityLinks.find((l) => l.ID === 'link-1')!;
+    const editablePreview = (recordID = link1.RecordID) => ({
+      Allowed: true,
+      EntityID: link1.EntityID,
+      EntityName: link1.EntityName,
+      RecordID: recordID,
+      DisplayName: 'Elena Vance',
+      Fields: { City: 'Madison' },
+      Preview: {
+        EntityName: link1.EntityName,
+        EntityDisplayName: link1.EntityName,
+        EntityIcon: 'fa-solid fa-user',
+        RecordID: recordID,
+        Title: 'Elena Vance',
+        StatusValue: 'Active',
+        CanEditRecord: true,
+        NameFieldName: 'Name',
+        NameFieldEditable: true,
+        Fields: [
+          {
+            FieldName: 'City',
+            Label: 'City',
+            Value: 'Madison',
+            RawValue: 'Madison',
+            IsStatusField: false,
+            IsEditable: true,
+            InputType: 'text' as const,
+          },
+        ],
+      },
+    });
+
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: data.Threads[0]!,
+      PreviewHoverDelayMs: 200,
+      PreviewCloseDelayMs: 150,
+      OnResolveHovercard: resolveSpy as unknown as (link: typeof data.Threads[0]['EntityLinks'][0]) => Promise<never>,
+      OnSaveRecordPreview: saveSpy,
+      OnRecordOpenRequested: openSpy,
+    });
+    ctrl.Mount(host);
+
+    const getPopover = () =>
+      host.querySelector<HTMLElement>('[data-mj-ui-name="MJRecordPreviewPopoverController"]');
+
+    try {
+      // 1. F-4: Re-render during hover delay re-resolves the new connected trigger cleanly
+      const oldPill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!;
+      oldPill.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      vi.advanceTimersByTime(100);
+      ctrl.Update({ Thread: { ...data.Threads[0]!, Subject: 'Updated Subject Mid-Hover' } });
+      expect(oldPill.isConnected).toBe(false);
+      vi.advanceTimersByTime(120);
+      expect(getPopover()).not.toBeNull();
+      expect(resolveSpy).toHaveBeenCalledTimes(1);
+
+      // F-9: While Loading, clicking title or open-in-new-tab MUST NOT navigate, and Quick Edit button is absent
+      const loadingPop = getPopover()!;
+      expect(loadingPop.querySelector('[aria-label="Quick edit summary fields"]')).toBeNull();
+      loadingPop.querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!.click();
+      loadingPop.querySelector<HTMLButtonElement>('.mj-record-preview-new-tab-btn')!.click();
+      expect(openSpy).not.toHaveBeenCalled();
+
+      // F-6(b): Focus inside loading card is preserved when preview resolves
+      loadingPop.querySelector<HTMLButtonElement>('[aria-label="Copy Record ID"]')!.focus();
+      expect(loadingPop.contains(document.activeElement)).toBe(true);
+      resolveHover(editablePreview());
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getPopover()!.contains(document.activeElement)).toBe(true);
+
+      // F-9: mouseleave starts close timer, pointer travel into card cancels it, leaving card closes after grace delay
+      const livePill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!;
+      livePill.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+      vi.advanceTimersByTime(80);
+      getPopover()!.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      vi.advanceTimersByTime(200);
+      expect(getPopover()).not.toBeNull();
+
+      getPopover()!.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
+      vi.advanceTimersByTime(160);
+      expect(getPopover()).toBeNull();
+
+      // 2. F-4: Link dismissed during hover delay aborts cleanly and never opens
+      const livePill2 = host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!;
+      livePill2.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      vi.advanceTimersByTime(100);
+      ctrl.Update({
+        Thread: {
+          ...data.Threads[0]!,
+          EntityLinks: data.Threads[0]!.EntityLinks.map((l) =>
+            l.ID === 'link-1' ? { ...l, State: 'Dismissed' as const } : l,
+          ),
+        },
+      });
+      vi.advanceTimersByTime(150);
+      expect(getPopover()).toBeNull();
+
+      // Restore link-1 for remaining assertions
+      ctrl.Update({ Thread: data.Threads[0]! });
+
+      // 3. F-9: Restricted card hides Quick Edit even when OnSaveRecordPreview is supplied
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!.click();
+      resolveHover({
+        Allowed: false,
+        EntityID: link1.EntityID,
+        EntityName: link1.EntityName,
+        RecordID: link1.RecordID,
+        DisplayName: 'Elena Vance',
+        Fields: {},
+        Reason: 'RLS Denied',
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getPopover()!.querySelector('[aria-label="Quick edit summary fields"]')).toBeNull();
+      ctrl.CloseHovercard();
+
+      // 4. F-6(a): focusout when tabbing outside card & trigger closes popover and resets aria-expanded
+      const pillForFocus = host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!;
+      pillForFocus.click();
+      resolveHover(editablePreview());
+      await vi.advanceTimersByTimeAsync(0);
+      const outsideBtn = document.createElement('button');
+      document.body.appendChild(outsideBtn);
+      try {
+        const previewHost = host.querySelector<HTMLElement>('[data-testid="inbox-record-preview-host"]')!;
+        previewHost.dispatchEvent(new FocusEvent('focusout', { bubbles: true, relatedTarget: outsideBtn }));
+        vi.advanceTimersByTime(160);
+        expect(getPopover()).toBeNull();
+        expect(pillForFocus.getAttribute('aria-expanded')).toBe('false');
+      } finally {
+        outsideBtn.remove();
+      }
+
+      // 5. F-9: Outside pointerdown closes card cleanly
+      pillForFocus.click();
+      resolveHover(editablePreview());
+      await vi.advanceTimersByTimeAsync(0);
+      document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      expect(getPopover()).toBeNull();
+
+      // 6. F-9: Escape cancels Quick Edit without closing popover; failed & rejected saves show inline error
+      pillForFocus.click();
+      resolveHover(editablePreview());
+      await vi.advanceTimersByTimeAsync(0);
+      getPopover()!.querySelector<HTMLButtonElement>('[aria-label="Quick edit summary fields"]')!.click();
+      expect(getPopover()!.querySelector('[aria-label="Edit City"]')).not.toBeNull();
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      expect(getPopover()).not.toBeNull();
+      expect(getPopover()!.querySelector('[aria-label="Edit City"]')).toBeNull();
+
+      // Failed save (Success: false) keeps edit mode open with error alert
+      getPopover()!.querySelector<HTMLButtonElement>('[aria-label="Quick edit summary fields"]')!.click();
+      const cityInput = getPopover()!.querySelector<HTMLInputElement>('[aria-label="Edit City"]')!;
+      cityInput.value = 'Austin';
+      cityInput.dispatchEvent(new Event('input', { bubbles: true }));
+      const clickSave = () =>
+        [...getPopover()!.querySelectorAll<HTMLButtonElement>('button')].find(
+          (b) => b.textContent?.trim() === 'Save',
+        )!.click();
+      clickSave();
+      resolveSave({ Success: false, ErrorMessage: 'Validation rejected city.' });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getPopover()!.querySelector('[role="alert"]')?.textContent).toContain('Validation rejected city.');
+      expect(getPopover()!.querySelector('[aria-label="Edit City"]')).not.toBeNull();
+
+      // Rejected save promise shows error message
+      clickSave();
+      rejectSave(new Error('Network offline during save'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getPopover()!.querySelector('[role="alert"]')?.textContent).toContain('Network offline during save');
+
+      // 7. F-9: Quick Edit save race — thread switch or Close mid-save ignores late save resolution
+      clickSave();
+      ctrl.Update({ Thread: data.Threads[1]! });
+      resolveSave({ Success: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getPopover()).toBeNull();
+
+      // Close mid-save ignores late rejection
+      ctrl.Update({ Thread: data.Threads[0]! });
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!.click();
+      resolveHover(editablePreview());
+      await vi.advanceTimersByTimeAsync(0);
+      getPopover()!.querySelector<HTMLButtonElement>('[aria-label="Quick edit summary fields"]')!.click();
+      const cityInput2 = getPopover()!.querySelector<HTMLInputElement>('[aria-label="Edit City"]')!;
+      cityInput2.value = 'Denver';
+      cityInput2.dispatchEvent(new Event('input', { bubbles: true }));
+      clickSave();
+      ctrl.CloseHovercard();
+      rejectSave(new Error('Late error after close'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getPopover()).toBeNull();
+
+      // Destroy mid-save ignores late resolution
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!.click();
+      resolveHover(editablePreview());
+      await vi.advanceTimersByTimeAsync(0);
+      getPopover()!.querySelector<HTMLButtonElement>('[aria-label="Quick edit summary fields"]')!.click();
+      const cityInput3 = getPopover()!.querySelector<HTMLInputElement>('[aria-label="Edit City"]')!;
+      cityInput3.value = 'Seattle';
+      cityInput3.dispatchEvent(new Event('input', { bubbles: true }));
+      clickSave();
+      ctrl.Destroy();
+      resolveSave({ Success: true });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getPopover()).toBeNull();
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+      vi.useRealTimers();
     }
   });
 });

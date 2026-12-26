@@ -18,6 +18,7 @@
 "@memberjunction/ng-explorer-core": minor
 "@memberjunction/ng-inbox": minor
 "@memberjunction/ng-inbox-workspace": minor
+"@memberjunction/record-preview-core": minor
 "@memberjunction/server": minor
 "@memberjunction/server-bootstrap": minor
 "@memberjunction/server-bootstrap-lite": minor

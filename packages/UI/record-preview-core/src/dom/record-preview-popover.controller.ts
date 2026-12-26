@@ -4,6 +4,17 @@ import {
     type RecordPreviewNavigateEvent
 } from '../index.js';
 
+/** Optional host-provided footer action rendered below the body when not in Quick Edit mode. */
+export interface RecordPreviewFooterAction {
+    ID: string;
+    Label: string;
+    Icon?: string;
+    Variant?: 'primary' | 'secondary';
+    Disabled?: boolean;
+    TestId?: string;
+    OnClick: (event: MouseEvent) => void;
+}
+
 /** Controlled state. Hosts pass updated drafts and save results back through Update. */
 export interface RecordPreviewPopoverOptions {
     Summary: RecordPreviewData | null;
@@ -15,6 +26,7 @@ export interface RecordPreviewPopoverOptions {
     IsSavingEdit?: boolean;
     EditDrafts?: RecordPreviewDrafts;
     EditErrorMessage?: string | null;
+    FooterActions?: ReadonlyArray<RecordPreviewFooterAction>;
     OnNavigate?: (event: RecordPreviewNavigateEvent, mouse: MouseEvent) => void;
     /** Optional host overrides for the title and clipboard actions. */
     OnTitleClick?: (event: MouseEvent) => void;
@@ -53,6 +65,7 @@ export class MJRecordPreviewPopoverController {
         this.document = host.ownerDocument;
         this.card = this.element('div', 'popover');
         this.card.setAttribute('role', 'dialog');
+        this.card.tabIndex = -1;
         this.card.dataset.mjUiLayer = 'L1';
         this.card.dataset.mjUiName = 'MJRecordPreviewPopoverController';
         const { signal } = this.lifetime;
@@ -92,7 +105,8 @@ export class MJRecordPreviewPopoverController {
             key, summary.Title, summary.EntityDisplayName, summary.EntityIcon, summary.StatusValue,
             summary.CanEditRecord, summary.NameFieldName, summary.NameFieldEditable,
             summary.Fields.map(f => [f.FieldName, f.Label, f.Value, f.IsWide, f.IsEditable, f.InputType, f.PossibleValues]),
-            options.IsLoading, options.AllowQuickEdit, options.IsEditing, options.IsSavingEdit, options.EditErrorMessage
+            options.IsLoading, options.AllowQuickEdit, options.IsEditing, options.IsSavingEdit, options.EditErrorMessage,
+            options.FooterActions?.map(a => [a.ID, a.Label, a.Icon, a.Variant, a.Disabled, a.TestId])
         ]);
         if (layoutKey !== this.layoutKey) {
             this.layoutKey = layoutKey;
@@ -107,7 +121,9 @@ export class MJRecordPreviewPopoverController {
     }
 
     private render(summary: RecordPreviewData): void {
-        const hadFocus = this.card.contains(this.document.activeElement);
+        const activeEl = this.document.activeElement as HTMLElement | null;
+        const hadFocus = Boolean(activeEl && this.card.contains(activeEl));
+        const previousFocusKey = hadFocus ? (activeEl?.dataset['mjPreviewFocusKey'] ?? null) : null;
         const wasEditing = this.card.classList.contains(prefix + 'popover--editing');
         this.content.abort();
         this.content = new AbortController();
@@ -120,14 +136,55 @@ export class MJRecordPreviewPopoverController {
             const initial = BuildInitialEditDrafts(summary);
             for (const [name, editor] of this.editors) editor.value = initial[name] ?? editor.value;
         }
-        if (this.options.IsEditing) this.card.append(this.footer());
+        if (this.options.IsEditing) {
+            this.card.append(this.footer());
+        } else if (!this.options.IsLoading && this.options.FooterActions?.length) {
+            this.card.append(this.customFooter(this.options.FooterActions));
+        }
         if (!this.card.parentNode) this.host.append(this.card);
         this.position();
-        // The old action button or editor was removed. Keep keyboard users inside the card.
-        if (hadFocus && wasEditing !== !!this.options.IsEditing) {
-            const next = this.options.IsEditing ? this.editors.values().next().value
-                : this.card.querySelector<HTMLButtonElement>('.' + prefix + 'quick-edit-btn');
-            next?.focus({ preventScroll: true });
+        if (hadFocus) {
+            this.restoreLogicalFocus(wasEditing, previousFocusKey);
+        }
+    }
+
+    private restoreLogicalFocus(wasEditing: boolean, previousFocusKey: string | null): void {
+        const isEditing = !!this.options.IsEditing;
+        if (wasEditing !== isEditing) {
+            const target = isEditing
+                ? this.editors.values().next().value
+                : (this.findEnabledFocusable('quick-edit') ?? this.findEnabledFocusable('title'));
+            this.focusOrPark(target);
+            return;
+        }
+        if (previousFocusKey) {
+            const sameControl = this.findEnabledFocusable(previousFocusKey);
+            if (sameControl) {
+                sameControl.focus({ preventScroll: true });
+                return;
+            }
+        }
+        const firstEnabled = this.card.querySelector<HTMLElement>(
+            'button:not(:disabled), input:not(:disabled), select:not(:disabled)'
+        );
+        this.focusOrPark(firstEnabled);
+    }
+
+    private findEnabledFocusable(focusKey: string): HTMLElement | null {
+        const candidates = this.card.querySelectorAll<HTMLElement>('[data-mj-preview-focus-key]');
+        for (const el of candidates) {
+            if (el.dataset['mjPreviewFocusKey'] === focusKey && !(el as HTMLButtonElement).disabled) {
+                return el;
+            }
+        }
+        return null;
+    }
+
+    private focusOrPark(target: HTMLElement | null | undefined): void {
+        if (target && !(target as HTMLButtonElement).disabled) {
+            target.focus({ preventScroll: true });
+        } else {
+            this.card.focus({ preventScroll: true });
         }
     }
 
@@ -184,6 +241,7 @@ export class MJRecordPreviewPopoverController {
             header.append(this.editor(summary.NameFieldName, summary.EntityDisplayName + ' name', summary.Title));
         } else {
             const link = this.button('title', e => this.openTitle(e));
+            link.dataset['mjPreviewFocusKey'] = 'title';
             link.classList.add(prefix + 'title-link');
             link.title = 'Open ' + summary.Title;
             link.addEventListener('auxclick', event => {
@@ -217,6 +275,7 @@ export class MJRecordPreviewPopoverController {
                 if (this.options.OnCopyRecordID) this.options.OnCopyRecordID(event);
                 else void this.CopyRecordID();
             }, 'Copy Record ID');
+            this.copyButton.dataset['mjPreviewFocusKey'] = 'copy-id';
             this.copyButton.title = 'Copy Record ID: ' + summary.RecordID;
             this.paintCopy();
             actions.append(this.copyButton);
@@ -227,6 +286,7 @@ export class MJRecordPreviewPopoverController {
                 else this.options.OnStartEdit?.(event);
             }, 'Quick edit summary fields');
             edit.disabled = !!this.options.IsSavingEdit;
+            edit.dataset['mjPreviewFocusKey'] = 'quick-edit';
             edit.classList.add(prefix + 'quick-edit-btn');
             edit.classList.toggle('is-active', !!this.options.IsEditing);
             edit.title = this.options.IsEditing ? 'Cancel quick edit' : 'Quick edit fields';
@@ -235,6 +295,7 @@ export class MJRecordPreviewPopoverController {
         }
         const open = this.button('icon-btn', event => this.navigate(event, true), 'Open in new tab');
         open.title = 'Open in new tab';
+        open.dataset['mjPreviewFocusKey'] = 'new-tab';
         open.classList.add(prefix + 'new-tab-btn');
         open.append(this.icon('fa-solid fa-arrow-up-right-from-square'));
         actions.append(open);
@@ -332,6 +393,7 @@ export class MJRecordPreviewPopoverController {
             editor = this.element('input', item ? 'input' : 'title-input');
             editor.type = item?.InputType === 'number' ? 'number' : 'text';
         }
+        editor.dataset['mjPreviewFocusKey'] = 'editor:' + name;
         editor.setAttribute('aria-label', 'Edit ' + label);
         editor.disabled = !!this.options.IsSavingEdit;
         editor.value = this.options.EditDrafts?.[name] ?? value;
@@ -346,14 +408,31 @@ export class MJRecordPreviewPopoverController {
         const footer = this.element('div', 'footer');
         const saving = !!this.options.IsSavingEdit;
         const cancel = this.button('btn', event => this.options.OnCancelEdit?.(event));
+        cancel.dataset['mjPreviewFocusKey'] = 'cancel';
         cancel.classList.add(prefix + 'btn--secondary');
         cancel.append(this.element('span', undefined, 'Cancel'));
         const save = this.button('btn', event => this.options.OnSaveEdit?.(event));
+        save.dataset['mjPreviewFocusKey'] = 'save';
         save.classList.add(prefix + 'btn--primary');
         save.append(this.icon(saving ? 'fa-solid fa-circle-notch fa-spin' : 'fa-solid fa-check'),
             this.element('span', undefined, saving ? 'Saving…' : 'Save'));
         cancel.disabled = save.disabled = saving;
         footer.append(cancel, save);
+        return footer;
+    }
+
+    private customFooter(actions: ReadonlyArray<RecordPreviewFooterAction>): HTMLElement {
+        const footer = this.element('div', 'footer');
+        for (const action of actions) {
+            const btn = this.button('btn', event => action.OnClick(event));
+            btn.classList.add(prefix + (action.Variant === 'primary' ? 'btn--primary' : 'btn--secondary'));
+            btn.dataset['mjPreviewFocusKey'] = 'action:' + action.ID;
+            if (action.TestId) btn.dataset['testid'] = action.TestId;
+            btn.disabled = !!action.Disabled;
+            if (action.Icon) btn.append(this.icon(action.Icon));
+            btn.append(this.element('span', undefined, action.Label));
+            footer.append(btn);
+        }
         return footer;
     }
 

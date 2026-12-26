@@ -147,6 +147,11 @@ describe('InboxDashboardResourceComponent (L4A routing, NotifyLoadComplete & que
     await comp.OnRecordOpenRequested(new RecordOpenRequestedEventArgs('MJ: Companies', 'comp-123'));
     expect(mockNavigationService.OpenEntityRecord).toHaveBeenCalledTimes(1);
     expect(mockNavigationService.OpenEntityRecord.mock.calls[0]?.[0]).toBe('MJ: Companies');
+    expect(mockNavigationService.OpenEntityRecord.mock.calls[0]?.[2]).toBeUndefined();
+
+    await comp.OnRecordOpenRequested(new RecordOpenRequestedEventArgs('MJ: Companies', 'comp-123', 'ent-companies', true));
+    expect(mockNavigationService.OpenEntityRecord).toHaveBeenCalledTimes(2);
+    expect(mockNavigationService.OpenEntityRecord.mock.calls[1]?.[2]).toEqual({ forceNewTab: true });
 
     await comp.OnOpenConnectedAccountsRequested(
       new OpenConnectedAccountsRequestedEventArgs('EmptyOnboarding'),

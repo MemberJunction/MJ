@@ -167,4 +167,50 @@ describe('MJRecordPreviewPopoverController', () => {
         expect(copied).not.toHaveBeenCalled();
         expect(get('copy-id').textContent).toBe('B');
     });
+
+    it('renders host FooterActions when viewing and hides them during loading or Quick Edit', () => {
+        const onConfirm = vi.fn();
+        const onDismiss = vi.fn();
+        update({
+            FooterActions: [
+                { ID: 'confirm', Label: 'Confirm', Icon: 'fa-solid fa-check', TestId: 'custom-confirm', OnClick: onConfirm },
+                { ID: 'dismiss', Label: 'Dismiss', Variant: 'secondary', TestId: 'custom-dismiss', Disabled: true, OnClick: onDismiss },
+            ],
+        });
+        const confirmBtn = host.querySelector<HTMLButtonElement>('[data-testid="custom-confirm"]')!;
+        const dismissBtn = host.querySelector<HTMLButtonElement>('[data-testid="custom-dismiss"]')!;
+        expect(confirmBtn).not.toBeNull();
+        expect(dismissBtn.disabled).toBe(true);
+        confirmBtn.click();
+        expect(onConfirm).toHaveBeenCalledOnce();
+
+        // Hidden while loading
+        update({ IsLoading: true });
+        expect(host.querySelector('[data-testid="custom-confirm"]')).toBeNull();
+
+        // Hidden while Quick Editing
+        update({ IsLoading: false, IsEditing: true });
+        expect(host.querySelector('[data-testid="custom-confirm"]')).toBeNull();
+    });
+
+    it('preserves keyboard focus inside the popover across Loading->Resolved and Edit->Saving->View transitions', () => {
+        // 1. Focus inside card while loading -> stays inside card when resolved
+        update({ IsLoading: true });
+        const copyWhileLoading = get('copy-id');
+        copyWhileLoading.focus();
+        expect(document.activeElement).toBe(copyWhileLoading);
+        update({ IsLoading: false });
+        const copyAfterResolve = get('copy-id');
+        expect(document.activeElement).toBe(copyAfterResolve);
+
+        // 2. Enter edit mode, focus Save, transition to IsSavingEdit (all controls disabled -> parked on card), then back to view -> restored to Quick Edit
+        update({ IsEditing: true });
+        const saveBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Save')!;
+        saveBtn.focus();
+        expect(document.activeElement).toBe(saveBtn);
+        update({ IsEditing: true, IsSavingEdit: true });
+        expect(get('popover').contains(document.activeElement)).toBe(true);
+        update({ IsEditing: false, IsSavingEdit: false });
+        expect(document.activeElement).toBe(get('quick-edit-btn'));
+    });
 });

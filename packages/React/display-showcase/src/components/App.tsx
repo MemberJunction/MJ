@@ -504,7 +504,7 @@ export function App(props: AppProps) {
 
       {activeSurfaceTab === 'inbox' ? (
         <div className="showcase-workspace">
-          <InboxShowcaseTab />
+          <InboxShowcaseTab OnRecordEvent={handleRecordEvent} />
         </div>
       ) : (
         <>

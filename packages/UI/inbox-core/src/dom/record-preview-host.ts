@@ -2,7 +2,8 @@
  * Cohesive L1 bridge mounting MJ's universal `MJRecordPreviewPopoverController`
  * (`@memberjunction/record-preview-core/dom`) + `RecordPreviewHoverIntentMachine`
  * onto Inbox entity pills and inline message links with stale-response guards,
- * RLS fail-closed behavior, keyboard focus management, and inline Quick Edit.
+ * RLS fail-closed behavior, keyboard focus management, Confirm/Dismiss feedback
+ * footer actions, and inline Quick Edit.
  */
 
 import {
@@ -15,6 +16,7 @@ import {
 } from '@memberjunction/record-preview-core';
 import {
   MJRecordPreviewPopoverController,
+  type RecordPreviewFooterAction,
   type RecordPreviewPopoverOptions,
 } from '@memberjunction/record-preview-core/dom';
 import {
@@ -28,6 +30,7 @@ import { RecordOpenRequestedEventArgs } from '../events/inbox-events.js';
 import type {
   InboxEntityLinkModel,
   InboxHovercardModel,
+  InboxLinkFeedbackKind,
   InboxRecordPreviewSaveRequest,
   InboxRecordPreviewSaveResult,
 } from '../types/inbox-models.js';
@@ -36,20 +39,41 @@ import { CreateEl, InboxDomListenerBag, InboxIdsEqual } from './dom-helpers.js';
 const DEFAULT_PREVIEW_HOVER_DELAY_MS = 220; // matches MJ universal record preview hover intent cadence
 const DEFAULT_PREVIEW_CLOSE_DELAY_MS = 180; // grace window for pointer travel from pill into popover card
 
+export type InboxPreviewTriggerKind = 'pill' | 'inline';
+
+interface BoundPreviewTrigger {
+  Button: HTMLButtonElement;
+  Kind: InboxPreviewTriggerKind;
+}
+
 interface InboxPreviewOpenRequest {
   SourceID: string;
   HoverDelayMs?: number;
   Link: InboxEntityLinkModel;
   Trigger: HTMLButtonElement;
+  Kind: InboxPreviewTriggerKind;
+}
+
+/** Result of invoking link feedback through the detail controller. */
+export interface InboxLinkFeedbackExecutionResult {
+  Cancelled: boolean;
+  Success: boolean;
 }
 
 /** Host hooks supplied by `MJInboxThreadDetailController` to {@link InboxRecordPreviewHost}. */
 export interface InboxRecordPreviewHostConfig {
   GetActiveThreadID: () => string | null;
+  GetActiveLinks: () => ReadonlyArray<InboxEntityLinkModel>;
   GetHoverDelayMs: () => number | undefined;
   GetCloseDelayMs: () => number | undefined;
   ResolvePreview: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
-  GetSavePreview: () => ((request: InboxRecordPreviewSaveRequest) => Promise<InboxRecordPreviewSaveResult>) | undefined;
+  GetSavePreview: () =>
+    | ((request: InboxRecordPreviewSaveRequest) => Promise<InboxRecordPreviewSaveResult>)
+    | undefined;
+  SubmitLinkFeedback: (
+    linkID: string,
+    feedback: InboxLinkFeedbackKind,
+  ) => Promise<InboxLinkFeedbackExecutionResult>;
   OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
 }
 
@@ -58,16 +82,19 @@ export class InboxRecordPreviewHost {
   private hostEl: HTMLElement | null = null;
   private popoverController: MJRecordPreviewPopoverController | null = null;
   private hoverIntent: RecordPreviewHoverIntentMachine<InboxPreviewOpenRequest> | null = null;
-  private readonly documentListeners = new InboxDomListenerBag();
-  private readonly triggerButtonsByLinkId = new Map<string, HTMLButtonElement[]>();
+  private readonly hostListeners = new InboxDomListenerBag();
+  private readonly triggerButtonsByLinkId = new Map<string, BoundPreviewTrigger[]>();
   private activeLink: InboxEntityLinkModel | null = null;
   private activeTrigger: HTMLButtonElement | null = null;
+  private activeTriggerKind: InboxPreviewTriggerKind = 'pill';
   private activeAnchorRect: RecordPreviewAnchorRect | null = null;
   private summary: RecordPreviewData | null = null;
   private isLoading = false;
   private isAllowed = false;
   private isEditing = false;
   private isSaving = false;
+  private isSubmittingFeedback = false;
+  private isSyncingPopover = false;
   private editDrafts: RecordPreviewDrafts = {};
   private errorMessage: string | null = null;
   private requestSeq = 0;
@@ -100,13 +127,14 @@ export class InboxRecordPreviewHost {
       },
     });
 
-    this.documentListeners.Clear();
-    this.documentListeners.Add(
+    this.hostListeners.Clear();
+    this.hostListeners.Add(
       doc,
       'pointerdown',
       (evt) => this.handleDocumentPointerDown(evt),
       { capture: true },
     );
+    this.hostListeners.Add(this.hostEl, 'focusout', (evt) => this.handleHostFocusOut(evt));
   }
 
   public ClearRegisteredTriggers(): void {
@@ -120,11 +148,12 @@ export class InboxRecordPreviewHost {
   public BindTrigger(
     trigger: HTMLButtonElement,
     link: InboxEntityLinkModel,
+    kind: InboxPreviewTriggerKind,
     listenerBag: InboxDomListenerBag,
   ): void {
     const key = link.ID.toLowerCase();
     const existing = this.triggerButtonsByLinkId.get(key) ?? [];
-    existing.push(trigger);
+    existing.push({ Button: trigger, Kind: kind });
     this.triggerButtonsByLinkId.set(key, existing);
 
     const isExpanded = Boolean(this.activeLink) && InboxIdsEqual(this.activeLink?.ID, link.ID);
@@ -132,14 +161,14 @@ export class InboxRecordPreviewHost {
     trigger.setAttribute('aria-expanded', String(isExpanded));
 
     listenerBag.Add(trigger, 'mouseenter', () => {
-      this.requestOpen(link, trigger);
+      this.requestOpen(link, trigger, kind);
     });
     listenerBag.Add(trigger, 'mouseleave', () => {
       this.hoverIntent?.RequestClose(link.ID, this.config.GetCloseDelayMs());
     });
     listenerBag.Add(trigger, 'focus', () => {
       if (this.suppressNextFocusOpen) return;
-      this.requestOpen(link, trigger, 0);
+      this.requestOpen(link, trigger, kind, 0);
     });
     listenerBag.Add(trigger, 'blur', (evt) => {
       const related = (evt as FocusEvent).relatedTarget as Node | null;
@@ -149,7 +178,7 @@ export class InboxRecordPreviewHost {
       this.hoverIntent?.RequestClose(link.ID, this.config.GetCloseDelayMs());
     });
     listenerBag.Add(trigger, 'click', () => {
-      this.requestOpen(link, trigger, 0);
+      this.requestOpen(link, trigger, kind, 0);
     });
     listenerBag.Add(trigger, 'keydown', (evt) => {
       const keyEvt = evt as KeyboardEvent;
@@ -169,23 +198,29 @@ export class InboxRecordPreviewHost {
   }
 
   public ReconcileActiveTrigger(activeLinks: ReadonlyArray<InboxEntityLinkModel>): void {
-    if (!this.activeLink) return;
-    const activeId = this.activeLink.ID;
-    const stillPresent = activeLinks.some(
-      (link) =>
-        InboxIdsEqual(link.ID, activeId) &&
-        link.State !== 'Dismissed' &&
-        link.State !== 'Retracted',
-    );
-    if (!stillPresent) {
+    if (!this.activeLink) {
+      const pendingSourceId = this.hoverIntent?.ActiveSourceID ?? null;
+      if (pendingSourceId && !findVisibleLink(activeLinks, pendingSourceId)) {
+        this.hoverIntent?.CancelOpen();
+      }
+      return;
+    }
+
+    const liveLink = findVisibleLink(activeLinks, this.activeLink.ID);
+    if (!liveLink) {
       this.Close();
       return;
     }
-    const refreshedTrigger = this.triggerButtonsByLinkId.get(activeId.toLowerCase())?.[0] ?? null;
-    if (refreshedTrigger) {
-      this.activeTrigger = refreshedTrigger;
+
+    this.activeLink = liveLink;
+    const refreshed = this.findLiveTrigger(liveLink.ID, this.activeTriggerKind);
+    if (refreshed) {
+      this.activeTrigger = refreshed.Button;
+      this.activeTriggerKind = refreshed.Kind;
+      this.activeAnchorRect = measureAnchorRect(refreshed.Button);
     }
     this.syncTriggerExpandedStates();
+    this.syncPopover();
   }
 
   public Close(): void {
@@ -201,7 +236,7 @@ export class InboxRecordPreviewHost {
     this.hoverIntent = null;
     this.popoverController?.Destroy();
     this.popoverController = null;
-    this.documentListeners.Clear();
+    this.hostListeners.Clear();
     this.triggerButtonsByLinkId.clear();
     this.resetFields();
     this.hostEl?.remove();
@@ -211,9 +246,25 @@ export class InboxRecordPreviewHost {
   private requestOpen(
     link: InboxEntityLinkModel,
     trigger: HTMLButtonElement,
+    kind: InboxPreviewTriggerKind,
     delayMs?: number,
   ): void {
     if (this.isDestroyed || this.isEditing || this.isSaving) {
+      return;
+    }
+    // Idempotent for the currently open/loading link: never flash back to Loading or re-fetch.
+    if (
+      this.activeLink &&
+      InboxIdsEqual(this.activeLink.ID, link.ID) &&
+      (this.isLoading || this.isAllowed)
+    ) {
+      this.hoverIntent?.CancelClose();
+      if (trigger !== this.activeTrigger) {
+        this.activeTrigger = trigger;
+        this.activeTriggerKind = kind;
+        this.activeAnchorRect = measureAnchorRect(trigger);
+        this.syncPopover();
+      }
       return;
     }
     this.hoverIntent?.RequestOpen({
@@ -221,11 +272,33 @@ export class InboxRecordPreviewHost {
       HoverDelayMs: delayMs ?? this.config.GetHoverDelayMs(),
       Link: link,
       Trigger: trigger,
+      Kind: kind,
     });
   }
 
+  private handleHostFocusOut(evt: Event): void {
+    if (
+      this.isDestroyed ||
+      this.isSyncingPopover ||
+      !this.activeLink ||
+      this.isEditing ||
+      this.isSaving ||
+      this.isSubmittingFeedback
+    ) {
+      return;
+    }
+    const related = (evt as FocusEvent).relatedTarget as Node | null;
+    if (related && this.hostEl?.contains(related)) {
+      return;
+    }
+    if (related && this.activeTrigger && (related === this.activeTrigger || this.activeTrigger.contains(related))) {
+      return;
+    }
+    this.hoverIntent?.RequestClose(this.activeLink.ID, this.config.GetCloseDelayMs());
+  }
+
   private handleDocumentPointerDown(evt: Event): void {
-    if (!this.activeLink || this.isEditing || this.isSaving) {
+    if (!this.activeLink || this.isEditing || this.isSaving || this.isSubmittingFeedback) {
       return;
     }
     const path = typeof evt.composedPath === 'function' ? evt.composedPath() : [];
@@ -245,52 +318,120 @@ export class InboxRecordPreviewHost {
     this.Close();
   }
 
+  private findLiveTrigger(
+    linkId: string,
+    preferredKind: InboxPreviewTriggerKind,
+  ): BoundPreviewTrigger | null {
+    const entries = this.triggerButtonsByLinkId.get(linkId.toLowerCase()) ?? [];
+    const live = entries.filter((entry) => entry.Button.isConnected);
+    const pool = live.length > 0 ? live : entries;
+    return pool.find((entry) => entry.Kind === preferredKind) ?? pool[0] ?? null;
+  }
+
   private async openPreview(request: InboxPreviewOpenRequest): Promise<void> {
     if (this.isDestroyed) return;
-    const { Link: link, Trigger: trigger } = request;
+    const liveLink = findVisibleLink(this.config.GetActiveLinks(), request.Link.ID);
+    if (!liveLink) {
+      this.hoverIntent?.CloseImmediately();
+      return;
+    }
+
+    let trigger: HTMLButtonElement | null = request.Trigger;
+    let triggerKind: InboxPreviewTriggerKind = request.Kind;
+    if (!trigger.isConnected) {
+      const replacement = this.findLiveTrigger(liveLink.ID, request.Kind);
+      if (replacement && (replacement.Button.isConnected || !this.hostEl?.isConnected)) {
+        trigger = replacement.Button;
+        triggerKind = replacement.Kind;
+      } else if (this.hostEl?.isConnected) {
+        this.hoverIntent?.CloseImmediately();
+        return;
+      }
+    }
+
     const reqSeq = ++this.requestSeq;
     const threadId = this.config.GetActiveThreadID();
 
-    this.activeLink = link;
+    this.activeLink = liveLink;
     this.activeTrigger = trigger;
+    this.activeTriggerKind = triggerKind;
     this.activeAnchorRect = measureAnchorRect(trigger);
-    this.summary = BuildLoadingInboxRecordPreview(link);
+    this.summary = BuildLoadingInboxRecordPreview(liveLink);
     this.isLoading = true;
     this.isAllowed = false;
     this.isEditing = false;
     this.isSaving = false;
+    this.isSubmittingFeedback = false;
     this.editDrafts = {};
     this.errorMessage = null;
     this.syncTriggerExpandedStates();
     this.syncPopover();
 
     try {
-      const data = await this.config.ResolvePreview(link);
-      if (!this.isRequestCurrent(reqSeq, link.ID, threadId)) {
+      const data = await this.config.ResolvePreview(liveLink);
+      if (!this.isRequestCurrent(reqSeq, liveLink.ID, threadId)) {
         return;
       }
-      if (!DoesInboxHovercardMatchLink(link, data)) {
+      if (!DoesInboxHovercardMatchLink(liveLink, data)) {
+        this.isAllowed = false;
+        this.isLoading = false;
+        this.summary = {
+          ...BuildLoadingInboxRecordPreview(liveLink),
+          EntityIcon: 'fa-solid fa-circle-exclamation',
+          StatusValue: 'Unavailable',
+        };
+        this.errorMessage = 'Preview unavailable.';
+        this.syncPopover();
         return;
       }
-      const resolved = BuildResolvedInboxRecordPreview(link, data);
+      const resolved = BuildResolvedInboxRecordPreview(liveLink, data);
       this.summary = resolved.Summary;
       this.isAllowed = resolved.Allowed;
       this.errorMessage = resolved.ErrorMessage;
       this.isLoading = false;
     } catch (error) {
-      if (!this.isRequestCurrent(reqSeq, link.ID, threadId)) {
+      if (!this.isRequestCurrent(reqSeq, liveLink.ID, threadId)) {
         return;
       }
       this.isAllowed = false;
       this.isLoading = false;
       this.summary = {
-        ...BuildLoadingInboxRecordPreview(link),
+        ...BuildLoadingInboxRecordPreview(liveLink),
         EntityIcon: 'fa-solid fa-circle-exclamation',
         StatusValue: 'Unavailable',
       };
       this.errorMessage = error instanceof Error ? error.message : String(error);
     }
 
+    this.syncPopover();
+  }
+
+  private async handleLinkFeedback(feedback: InboxLinkFeedbackKind): Promise<void> {
+    const link = this.activeLink;
+    if (this.isDestroyed || !link || this.isSubmittingFeedback || this.isSaving) {
+      return;
+    }
+    const reqSeq = this.requestSeq;
+    const threadId = this.config.GetActiveThreadID();
+    this.hoverIntent?.CancelClose();
+    this.isSubmittingFeedback = true;
+    this.errorMessage = null;
+    this.syncPopover();
+
+    const result = await this.config.SubmitLinkFeedback(link.ID, feedback);
+    if (!this.isRequestCurrent(reqSeq, link.ID, threadId)) {
+      return;
+    }
+    this.isSubmittingFeedback = false;
+    if (result.Cancelled) {
+      this.syncPopover();
+      return;
+    }
+    if (result.Success) {
+      this.Close();
+      return;
+    }
+    this.errorMessage = `Unable to ${feedback.toLowerCase()} entity link.`;
     this.syncPopover();
   }
 
@@ -364,6 +505,38 @@ export class InboxRecordPreviewHost {
     return true;
   }
 
+  private buildFooterActions(link: InboxEntityLinkModel | null): RecordPreviewFooterAction[] | undefined {
+    if (!link || this.isEditing || this.isLoading) {
+      return undefined;
+    }
+    const actions: RecordPreviewFooterAction[] = [];
+    if (link.State !== 'Confirmed') {
+      actions.push({
+        ID: 'confirm-link',
+        Label: 'Confirm',
+        Icon: 'fa-solid fa-check',
+        Variant: 'secondary',
+        Disabled: this.isSubmittingFeedback,
+        TestId: 'inbox-hc-confirm',
+        OnClick: () => {
+          void this.handleLinkFeedback('Confirm');
+        },
+      });
+    }
+    actions.push({
+      ID: 'dismiss-link',
+      Label: 'Dismiss',
+      Icon: 'fa-solid fa-xmark',
+      Variant: 'secondary',
+      Disabled: this.isSubmittingFeedback,
+      TestId: 'inbox-hc-dismiss',
+      OnClick: () => {
+        void this.handleLinkFeedback('Dismiss');
+      },
+    });
+    return actions;
+  }
+
   private buildPopoverOptions(): RecordPreviewPopoverOptions {
     const link = this.activeLink;
     const summary = this.summary;
@@ -382,11 +555,12 @@ export class InboxRecordPreviewHost {
       IsSavingEdit: this.isSaving,
       EditDrafts: this.editDrafts,
       EditErrorMessage: this.errorMessage,
+      FooterActions: visible ? this.buildFooterActions(link) : undefined,
       OnMouseEnter: () => {
         this.hoverIntent?.CancelClose();
       },
       OnMouseLeave: () => {
-        if (!this.isEditing && !this.isSaving) {
+        if (!this.isEditing && !this.isSaving && !this.isSubmittingFeedback) {
           this.hoverIntent?.RequestClose(link?.ID, this.config.GetCloseDelayMs());
         }
       },
@@ -446,7 +620,12 @@ export class InboxRecordPreviewHost {
   }
 
   private syncPopover(): void {
-    this.popoverController?.Update(this.buildPopoverOptions());
+    this.isSyncingPopover = true;
+    try {
+      this.popoverController?.Update(this.buildPopoverOptions());
+    } finally {
+      this.isSyncingPopover = false;
+    }
   }
 
   private clearState(): void {
@@ -458,25 +637,41 @@ export class InboxRecordPreviewHost {
   private resetFields(): void {
     this.activeLink = null;
     this.activeTrigger = null;
+    this.activeTriggerKind = 'pill';
     this.activeAnchorRect = null;
     this.summary = null;
     this.isLoading = false;
     this.isAllowed = false;
     this.isEditing = false;
     this.isSaving = false;
+    this.isSubmittingFeedback = false;
     this.editDrafts = {};
     this.errorMessage = null;
   }
 
   private syncTriggerExpandedStates(): void {
     const activeKey = this.activeLink?.ID.toLowerCase() ?? null;
-    for (const [key, buttons] of this.triggerButtonsByLinkId.entries()) {
+    for (const [key, entries] of this.triggerButtonsByLinkId.entries()) {
       const expanded = activeKey !== null && key === activeKey;
-      for (const btn of buttons) {
-        btn.setAttribute('aria-expanded', String(expanded));
+      for (const entry of entries) {
+        entry.Button.setAttribute('aria-expanded', String(expanded));
       }
     }
   }
+}
+
+function findVisibleLink(
+  links: ReadonlyArray<InboxEntityLinkModel>,
+  linkId: string,
+): InboxEntityLinkModel | null {
+  return (
+    links.find(
+      (link) =>
+        InboxIdsEqual(link.ID, linkId) &&
+        link.State !== 'Dismissed' &&
+        link.State !== 'Retracted',
+    ) ?? null
+  );
 }
 
 function measureAnchorRect(trigger: HTMLButtonElement): RecordPreviewAnchorRect {

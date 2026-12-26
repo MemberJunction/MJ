@@ -14,6 +14,7 @@ import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   CreateFailClosedGovernancePolicy,
+  InboxRecordKeysEqual,
   InboxViewStateChangedEventArgs,
   OpenConnectedAccountsRequestedEventArgs,
   RecordOpenRequestedEventArgs,
@@ -887,7 +888,7 @@ export class MJInboxConnectedWorkspaceComponent
       const nextLinks = thread.EntityLinks.map((link) => {
         if (
           UUIDsEqual(link.EntityID, entityID) &&
-          link.RecordID.trim().toLowerCase() === recordID.trim().toLowerCase() &&
+          InboxRecordKeysEqual(link.RecordID, recordID) &&
           link.DisplayName !== trimmed
         ) {
           threadChanged = true;

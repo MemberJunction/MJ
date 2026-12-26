@@ -137,7 +137,11 @@ export class InboxDashboardResourceComponent
     const entityInfo = this.ProviderToUse.EntityByName(args.EntityName);
     if (!entityInfo) return;
     const key = CompositeKey.FromURLSegment(entityInfo, args.RecordID);
-    await this.navigationService.OpenEntityRecord(args.EntityName, key);
+    await this.navigationService.OpenEntityRecord(
+      args.EntityName,
+      key,
+      args.OpenInNewTab ? { forceNewTab: true } : undefined,
+    );
   }
 
   public async OnOpenConnectedAccountsRequested(

@@ -41,7 +41,7 @@ import {
   InboxIdsEqual,
   ResolveThreadSourceDotKind,
 } from './dom-helpers.js';
-import { InboxRecordPreviewHost } from './record-preview-host.js';
+import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from './record-preview-host.js';
 
 /** Configuration passed into {@link MJInboxThreadDetailController}. */
 export interface InboxThreadDetailControllerOptions {
@@ -108,20 +108,23 @@ export class MJInboxThreadDetailController {
 
     this.previewHost = new InboxRecordPreviewHost({
       GetActiveThreadID: () => this.options.Thread?.ID ?? null,
+      GetActiveLinks: () => this.options.Thread?.EntityLinks ?? [],
       GetHoverDelayMs: () => this.options.PreviewHoverDelayMs,
       GetCloseDelayMs: () => this.options.PreviewCloseDelayMs,
       ResolvePreview: async (link) =>
         this.options.OnResolveHovercard
           ? this.options.OnResolveHovercard(link)
           : {
-              Allowed: true,
+              Allowed: false,
               EntityID: link.EntityID,
               EntityName: link.EntityName,
               RecordID: link.RecordID,
               DisplayName: link.DisplayName,
-              Fields: { Matched: link.MatchedText, State: link.State },
+              Fields: {},
+              Reason: 'Preview unavailable.',
             },
       GetSavePreview: () => this.options.OnSaveRecordPreview,
+      SubmitLinkFeedback: (linkID, feedback) => this.executeLinkFeedback(linkID, feedback),
       OnRecordOpenRequested: (args) => this.options.OnRecordOpenRequested?.(args),
     });
     this.previewHost.Mount(container);
@@ -151,9 +154,26 @@ export class MJInboxThreadDetailController {
     linkID: string,
     feedback: InboxLinkFeedbackKind,
   ): Promise<boolean> {
+    const res = await this.executeLinkFeedback(linkID, feedback);
+    if (
+      res.Success &&
+      !this.isDestroyed &&
+      InboxIdsEqual(this.previewHost?.GetActiveLinkID(), linkID)
+    ) {
+      this.CloseHovercard();
+    }
+    return res.Success;
+  }
+
+  private async executeLinkFeedback(
+    linkID: string,
+    feedback: InboxLinkFeedbackKind,
+  ): Promise<InboxLinkFeedbackExecutionResult> {
     const before = new BeforeLinkFeedbackEventArgs(linkID, feedback);
     this.options.OnBeforeLinkFeedback?.(before);
-    if (before.Cancel) return false;
+    if (before.Cancel) {
+      return { Cancelled: true, Success: false };
+    }
 
     let ok = false;
     try {
@@ -164,14 +184,7 @@ export class MJInboxThreadDetailController {
       ok = false;
     }
     this.options.OnAfterLinkFeedback?.(new AfterLinkFeedbackEventArgs(linkID, feedback, ok));
-    if (
-      ok &&
-      !this.isDestroyed &&
-      InboxIdsEqual(this.previewHost?.GetActiveLinkID(), linkID)
-    ) {
-      this.CloseHovercard();
-    }
-    return ok;
+    return { Cancelled: false, Success: ok };
   }
 
   public Render(): void {
@@ -314,7 +327,7 @@ export class MJInboxThreadDetailController {
       );
       pill.title = `${pillLabel} (${friendlyEntity})`;
       pill.setAttribute('aria-label', `${pillLabel} (${friendlyEntity})`);
-      this.previewHost?.BindTrigger(pill, link, this.listeners);
+      this.previewHost?.BindTrigger(pill, link, 'pill', this.listeners);
       entityStrip.appendChild(pill);
     }
 
@@ -759,7 +772,7 @@ export class MJInboxThreadDetailController {
         snippet,
         `inbox-inline-link-${range.Link.ID}`,
       );
-      this.previewHost?.BindTrigger(btn, range.Link, this.listeners);
+      this.previewHost?.BindTrigger(btn, range.Link, 'inline', this.listeners);
       container.appendChild(btn);
       cursor = range.End;
     }

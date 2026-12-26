@@ -87,6 +87,10 @@ export function SelectPreviewCandidateFields<T extends RecordPreviewFieldDescrip
     return (preferred.length >= 2 ? preferred : eligible).slice(0, 5);
 }
 
+export function IsPreviewStatusField(fieldName: string): boolean {
+    return /^(status|state|stage|priority|health)$/i.test(fieldName.trim());
+}
+
 export function IsPreviewFieldWide(field: RecordPreviewFieldDescriptor, value: string): boolean {
     return /(email|url|website|uri|address|street|description|notes|summary|title|subject|headline|path)/i.test(field.Name)
         || value.includes('@') || /^https?:\/\//.test(value) || value.length > 22;
@@ -146,7 +150,7 @@ function buildFields<T extends RecordPreviewFieldDescriptor>(
         const raw = row[field.Name];
         const value = hooks.FormatValue(mapped ? row[mapped] ?? raw : raw, field);
         if (!value) continue;
-        const isStatus = /^(status|state|stage|priority|health)$/i.test(field.Name);
+        const isStatus = IsPreviewStatusField(field.Name);
         if (isStatus) status ??= value;
         if (fields.length >= 4) continue;
         const editable = hooks.IsQuickEditable(field, allowed);

@@ -15,6 +15,7 @@ import {
 } from '@memberjunction/inbox-core';
 import type { InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-core/dom';
 import { MJInboxWorkspace } from '@memberjunction/inbox-react';
+import type { ShowcaseEventRecord } from './DisplayStage.js';
 
 /** Optional showcase agent demo switcher modes. Pure Primitive ('none') is always the default. */
 export type InboxDemoAgentMode = 'none' | 'briefing' | 'izzy' | 'all';
@@ -363,7 +364,7 @@ const SHOWCASE_ORG_ENTITY: RecordPreviewEntityDescriptor = {
 };
 
 /** Live L5R showcase tab exercising `<MJInboxWorkspace />` in Light & Dark modes. */
-export function InboxShowcaseTab() {
+export function InboxShowcaseTab({ OnRecordEvent }: { OnRecordEvent?: (entry: ShowcaseEventRecord) => void } = {}) {
   const [agentMode, setAgentMode] = useState<InboxDemoAgentMode>('none');
   const [orgRecord, setOrgRecord] = useState<Record<string, string | number | boolean | null>>({
     Name: 'Meridian Association',
@@ -416,6 +417,21 @@ export function InboxShowcaseTab() {
           Fields: { State: link.State },
         };
       },
+      OnRecordOpenRequested: (args) => {
+        OnRecordEvent?.({
+          ID: crypto.randomUUID(),
+          Timestamp: new Date().toLocaleTimeString(),
+          Widget: 'InboxRecordPreview',
+          EventName: args.OpenInNewTab ? 'OpenRecordInNewTab' : 'OpenRecord',
+          Cancelable: false,
+          Canceled: false,
+          Detail: JSON.stringify({
+            EntityName: args.EntityName,
+            RecordID: args.RecordID,
+            OpenInNewTab: args.OpenInNewTab,
+          }),
+        });
+      },
       OnSaveRecordPreview: async (
         request: InboxRecordPreviewSaveRequest,
       ): Promise<InboxRecordPreviewSaveResult> => {
@@ -431,7 +447,7 @@ export function InboxShowcaseTab() {
         return { Success: true, Preview: preview };
       },
     }),
-    [orgRecord],
+    [orgRecord, OnRecordEvent],
   );
 
   return (

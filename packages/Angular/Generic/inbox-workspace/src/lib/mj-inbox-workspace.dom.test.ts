@@ -5462,4 +5462,218 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
     expect(deniedRes.Preview).toBeUndefined();
     expect(deniedRes.Reason).toBe('Denied by RLS policy');
   });
+
+  it('Opus F-2, F-3, F-8: SaveRecordPreview fails closed without CurrentUser, on unknown/read-only fields, or mismatched Summary (never calls Save); ResolveHovercard rejects entity mismatch; non-UUID DisplayName update is case-sensitive', async () => {
+    const companyId = '44444444-4444-4444-4444-444444444444';
+    const otherEntityId = '99999999-9999-9999-9999-999999999999';
+    const recordId = 'rec-42';
+    const saveSpy = vi.fn(async () => true);
+    const getEntitySpy = vi.fn(async () => ({
+      InnerLoad: vi.fn(async () => true),
+      Set: vi.fn(),
+      Save: saveSpy,
+      LatestResult: { Message: '' },
+    }));
+
+    const nameField = {
+      Name: 'Name',
+      DisplayNameOrName: 'Name',
+      IsPrimaryKey: false,
+      ReadOnly: false,
+      IsVirtual: false,
+      AllowUpdateAPI: true,
+      DefaultInView: true,
+      TSType: 'string',
+      GetUserFieldPermissions: () => ({ CanRead: true, CanUpdate: true }),
+    };
+    const readOnlyField = {
+      Name: 'CreatedCode',
+      DisplayNameOrName: 'Created Code',
+      IsPrimaryKey: false,
+      ReadOnly: true,
+      IsVirtual: false,
+      AllowUpdateAPI: true,
+      TSType: 'string',
+      GetUserFieldPermissions: () => ({ CanRead: true, CanUpdate: true }),
+    };
+    const companyStub = {
+      ID: companyId,
+      Name: 'MJ: Companies',
+      DisplayNameOrName: 'MJ: Companies',
+      Icon: 'fa-solid fa-building',
+      AllowUpdateAPI: true,
+      FieldLevelSecurityApplies: true,
+      FirstPrimaryKey: { Name: 'ID' },
+      PrimaryKeys: [{ Name: 'ID', IsPrimaryKey: true }],
+      NameField: nameField,
+      Fields: [{ Name: 'ID', IsPrimaryKey: true }, nameField, readOnlyField],
+      GetUserPermisions: () => ({ CanRead: true, CanUpdate: true }),
+    };
+    const otherStub = {
+      ID: otherEntityId,
+      Name: 'MJ: Invoices',
+      DisplayNameOrName: 'MJ: Invoices',
+      Icon: 'fa-solid fa-receipt',
+      AllowUpdateAPI: true,
+      FieldLevelSecurityApplies: false,
+      FirstPrimaryKey: { Name: 'ID' },
+      PrimaryKeys: [{ Name: 'ID', IsPrimaryKey: true }],
+      NameField: nameField,
+      Fields: [{ Name: 'ID', IsPrimaryKey: true }, nameField],
+      GetUserPermisions: () => ({ CanRead: true, CanUpdate: true }),
+    };
+
+    let currentUser: UserInfo | undefined = undefined;
+    const provider = {
+      get CurrentUser() {
+        return currentUser;
+      },
+      Entities: [companyStub, otherStub],
+      EntityByName: (name: string) =>
+        name === 'MJ: Companies' ? companyStub : name === 'MJ: Invoices' ? otherStub : undefined,
+      RouteOperation: vi.fn(async (opName: string) => {
+        if (opName === 'Inbox.ResolveEntityHovercard') {
+          return {
+            Success: true,
+            Output: {
+              Allowed: true,
+              EntityName: 'MJ: Invoices', // disagrees with link.EntityID (companyId)!
+              RecordID: recordId,
+              DisplayName: 'Mismatched Invoice',
+              FieldsJSON: JSON.stringify({ Name: 'Secret Invoice' }),
+              Reason: null,
+            },
+          } as RemoteOpResult<Record<string, unknown>>;
+        }
+        return { Success: true, Output: {} } as RemoteOpResult<Record<string, unknown>>;
+      }),
+      RunView: vi.fn(async () => ({ Success: true, Results: [{ ID: recordId, Name: 'Renamed Co' }] })),
+      GetEntityObject: getEntitySpy,
+    } as unknown as IMetadataProvider;
+
+    const adapter = new InboxRemoteDataAdapter(provider);
+    const link = {
+      ID: 'lnk-1',
+      ThreadID: 'thr-1',
+      EntityID: companyId,
+      EntityName: 'MJ: Companies',
+      RecordID: recordId,
+      DisplayName: 'Fromagerie',
+      MatchedText: 'Fromagerie',
+      State: 'Confirmed' as const,
+    };
+    const summary = {
+      EntityName: 'MJ: Companies',
+      EntityDisplayName: 'Companies',
+      EntityIcon: 'fa-solid fa-building',
+      RecordID: recordId,
+      Title: 'Fromagerie',
+      StatusValue: null,
+      Fields: [],
+      CanEditRecord: true,
+      NameFieldName: 'Name',
+      NameFieldEditable: true,
+    };
+
+    // F-3: Server EntityName disagreeing with link.EntityID fails closed
+    const mismatchResolve = await adapter.ResolveHovercard(link);
+    expect(mismatchResolve.Allowed).toBe(false);
+    expect(mismatchResolve.Reason).toContain('mismatch');
+
+    // F-2: Missing CurrentUser fails closed and NEVER calls GetEntityObject/Save
+    const noUserRes = await adapter.SaveRecordPreview({
+      Link: link,
+      Summary: summary,
+      UpdatedFields: { Name: 'Should Fail' },
+    });
+    expect(noUserRes.Success).toBe(false);
+    expect(getEntitySpy).not.toHaveBeenCalled();
+
+    currentUser = { ID: 'u-1', Email: 'demo@example.org' } as UserInfo;
+
+    // F-2: Unknown field fails closed before calling GetEntityObject/Save
+    const unknownFieldRes = await adapter.SaveRecordPreview({
+      Link: link,
+      Summary: summary,
+      UpdatedFields: { NonExistentField: 'Injected' },
+    });
+    expect(unknownFieldRes.Success).toBe(false);
+    expect(unknownFieldRes.ErrorMessage).toContain('Unknown field');
+    expect(getEntitySpy).not.toHaveBeenCalled();
+
+    // F-2: Read-only field fails closed before calling GetEntityObject/Save
+    const readOnlyRes = await adapter.SaveRecordPreview({
+      Link: link,
+      Summary: summary,
+      UpdatedFields: { CreatedCode: 'HACK' },
+    });
+    expect(readOnlyRes.Success).toBe(false);
+    expect(readOnlyRes.ErrorMessage).toContain('not quick-editable');
+    expect(getEntitySpy).not.toHaveBeenCalled();
+
+    // F-3: Summary targeting a different RecordID fails closed
+    const badSummaryRes = await adapter.SaveRecordPreview({
+      Link: link,
+      Summary: { ...summary, RecordID: 'REC-42' },
+      UpdatedFields: { Name: 'Wrong Record' },
+    });
+    expect(badSummaryRes.Success).toBe(false);
+    expect(badSummaryRes.ErrorMessage).toContain('does not match');
+    expect(getEntitySpy).not.toHaveBeenCalled();
+
+    // F-8: updateEntityLinkDisplayName uses exact comparison for non-UUID RecordIDs ('rec-42' != 'REC-42')
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      inputs: { Provider: provider },
+    });
+    try {
+      const comp = fixture.componentInstance;
+      comp.WorkspaceData = {
+        ...comp.WorkspaceData,
+        Threads: [
+          {
+            ID: 'thr-case',
+            AccountID: 'acct-1',
+            ChannelTypeID: 'ch-1',
+            ChannelDisplayName: 'Mail',
+            ChannelDriverClass: 'OutlookGraph',
+            ChannelCategory: 'FirstParty',
+            ChannelShape: 'Mail',
+            Subject: 'Case Test',
+            Snippet: '',
+            SenderName: 'Alice',
+            SenderAddress: 'alice@example.org',
+            Participants: [],
+            LastActivityAt: '2026-12-25T10:00:00.000Z',
+            Status: 'Open',
+            IsRead: true,
+            IsStarred: false,
+            NeedsReply: false,
+            IsExternalAudience: false,
+            HasSentMessage: false,
+            MessageCount: 0,
+            MessagesPerHour: 0,
+            MentionsCurrentUser: false,
+            Tags: [],
+            PromotionState: 'None',
+            Messages: [],
+            EntityLinks: [
+              { ...link, ID: 'lnk-lower', RecordID: 'rec-42', DisplayName: 'Lower Co' },
+              { ...link, ID: 'lnk-upper', RecordID: 'REC-42', DisplayName: 'Upper Co' },
+            ],
+          },
+        ],
+      };
+      const saveOk = await comp.WorkspaceCallbacks.OnSaveRecordPreview!({
+        Link: link,
+        Summary: summary,
+        UpdatedFields: { Name: 'Renamed Co' },
+      });
+      expect(saveOk.Success).toBe(true);
+      const linksAfter = comp.WorkspaceData.Threads[0]!.EntityLinks;
+      expect(linksAfter.find((l) => l.ID === 'lnk-lower')?.DisplayName).toBe('Renamed Co');
+      expect(linksAfter.find((l) => l.ID === 'lnk-upper')?.DisplayName).toBe('Upper Co');
+    } finally {
+      fixture.destroy();
+    }
+  });
 });
