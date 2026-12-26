@@ -1,4 +1,4 @@
-import type { StructuredScrubOptions } from '@memberjunction/pii-protection';
+import type { IPIIDecisionModel, PIIProtectionEngine, StructuredScrubOptions } from '@memberjunction/pii-protection';
 
 /**
  * Export format types
@@ -537,9 +537,13 @@ export interface JSONOptions {
  * Scrub row data before formatting. Paths address the row array (e.g. `[].Email`).
  * Forced paths override allowed paths. UUID values are skipped by default.
  * This covers data rows only. Headers, formulas and workbook metadata are caller-provided.
+ * Semantic entity types require a trusted engine or model capable of Stage-2 span extraction.
  */
 export type ExportPIIPolicyOptions = Pick<StructuredScrubOptions,
-  'Profile' | 'Mode' | 'EntityTypes' | 'AllowPaths' | 'ForceRedactPaths'>;
+  'Profile' | 'Mode' | 'EntityTypes' | 'AllowPaths' | 'ForceRedactPaths'> & {
+    Engine?: PIIProtectionEngine;
+    Stage2Model?: IPIIDecisionModel;
+  };
 
 /** Main export options. */
 export interface ExportOptions {

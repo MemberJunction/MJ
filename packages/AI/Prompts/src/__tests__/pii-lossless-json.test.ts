@@ -1,0 +1,170 @@
+import { describe, expect, it } from 'vitest';
+import { ChatResult } from '@memberjunction/ai';
+import { PIIVault } from '@memberjunction/pii-protection';
+import { PIIEgressInterceptor } from '../PIIEgressInterceptor.js';
+import { GetPIIAudit, RehydrateCompletion } from '../PIIPromptMessages.js';
+
+const EMAIL = 'client@example.org';
+const TOKEN = '[[PII:EMAIL_ADDRESS_1]]';
+const NAME = 'Robert "Bob" Smith';
+const PEM = '-----BEGIN PRIVATE KEY-----\nsynthetic\\fixture\r\n-----END PRIVATE KEY-----';
+const ID = '12345678901234567891'; // Exceeds Number.MAX_SAFE_INTEGER and changes under JSON.parse/stringify.
+const FENCE = '```json\n';
+const END_FENCE = '\n```';
+
+function reply(content: string): ChatResult {
+    const result = new ChatResult(true, new Date(), new Date());
+    result.data = { choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content } }] };
+    return result;
+}
+
+async function interceptor(mode: 'Redact' | 'Pseudonymize' | 'BlockOnDetect' = 'Pseudonymize') {
+    const policy = await PIIEgressInterceptor.Create({ piiPolicy: mode });
+    if (!policy) throw new Error('Expected an active PII policy');
+    return policy;
+}
+
+describe('lossless JSON egress and audit', () => {
+    it.each([
+        ['', ''],
+        [FENCE, END_FENCE],
+        ['🔎 Here is the record ', ' (end)']
+    ])('preserves number lexemes, order, escapes and whitespace around a replacement in %j', async (prefix, suffix) => {
+        const policy = await interceptor();
+        const document = ' { "id": ' + ID + ', "2": [-0,1.00, 1.20E+07,1e900,true,false,null],\n' +
+            '  "raw": "\\u0061\\/b", "contact" : "client\\u0040example.org" } ';
+        const content = prefix + document + suffix;
+        const expected = content.replace('client\\u0040example.org', TOKEN);
+        const wire = await policy.ScrubOutboundChatMessages([{ role: 'user', content }]);
+        expect(wire.Messages[0].content).toBe(expected);
+        const result = await policy.Complete(reply(expected));
+        expect(result.data.choices[0].message.content).toBe(expected.replace(TOKEN, EMAIL));
+        expect(GetPIIAudit(result)?.Result).toBe(expected);
+        const fresh = await policy.Complete(reply(content));
+        expect(GetPIIAudit(fresh)?.Result).toBe(expected);
+        expect(fresh.data.choices[0].message.content).toBe(content);
+    });
+
+    it('preserves a 64-bit OrderID exactly beside both tokenized keys and values', async () => {
+        const policy = await interceptor();
+        const source = '{ "OrderID": ' + ID + ', "' + EMAIL + '": "' + EMAIL + '" }';
+        const wire = await policy.ScrubOutboundChatMessages([{ role: 'user', content: source }]);
+        const expected = source.replaceAll(EMAIL, TOKEN);
+        expect(wire.Messages[0].content).toBe(expected);
+        const result = await policy.Complete(reply(expected));
+        expect(result.data.choices[0].message.content).toBe(source);
+        expect(GetPIIAudit(result)?.Result).toBe(expected);
+    });
+
+    it('retains numeric PII context, including padded array IDs and escaped field names', async () => {
+        const policy = await interceptor('Redact');
+        const content = '{"\\u0073sn":123456789,"ssnList":[[12345678]],"orderNumber":123456789,"card":4111111111111111,"id":' + ID + '}';
+        const wire = await policy.ScrubOutboundChatMessages([{ role: 'tool', content: [{ type: 'tool_result', content, toolCallId: 'id' }] }]);
+        expect(wire.FindingsCount).toBe(3);
+        expect(wire.Messages[0].content).toEqual([{ type: 'tool_result', toolCallId: 'id',
+            content: '{"\\u0073sn":"[REDACTED_US_SSN]","ssnList":[["[REDACTED_US_SSN]"]],"orderNumber":123456789,"card":"[REDACTED_CREDIT_CARD]","id":' + ID + '}' }]);
+    });
+
+    it('scans every occurrence of duplicate keys before a JSON parser could discard them', async () => {
+        const policy = await interceptor('BlockOnDetect');
+        const content = 'Note ' + FENCE + '{"id":"client\\u0040example.org","id":"ok"}' + END_FENCE;
+        expect(await policy.ScrubOutboundChatMessages([{ role: 'user', content }])).toMatchObject({
+            Blocked: true, FindingsCount: 1, Messages: []
+        });
+    });
+
+    it('round trips a multi-line PEM literal in a JSON fence and retains a neighboring trailing backslash', async () => {
+        const policy = await interceptor();
+        const content = FENCE + JSON.stringify({ path: 'folder\\', key: PEM }) + END_FENCE;
+        const wire = await policy.ScrubOutboundChatMessages([{ role: 'user', content }]);
+        const expected = content.replace(JSON.stringify(PEM), '"[[PII:PEM_PRIVATE_KEY_1]]"');
+        expect(wire.Messages[0].content).toBe(expected);
+        const result = await policy.Complete(reply(expected));
+        expect(result.data.choices[0].message.content).toBe(content);
+    });
+
+    it('reserves unchanged redaction keys before suffixing colliding names in source order', async () => {
+        const policy = await interceptor('Redact');
+        const content = '{"client@example.org":1,"other@example.org":2,"[REDACTED_EMAIL_ADDRESS]":3}';
+        const wire = await policy.ScrubOutboundChatMessages([{ role: 'user', content }]);
+        expect(wire.Messages[0].content).toBe('{"[REDACTED_EMAIL_ADDRESS]_2":1,"[REDACTED_EMAIL_ADDRESS]_3":2,"[REDACTED_EMAIL_ADDRESS]":3}');
+    });
+
+    it('scrubs prose before, between and after JSON and leaves malformed text intact around replacements', async () => {
+        const policy = await interceptor();
+        const content = '[Note] ' + EMAIL + ' {"x":"' + EMAIL + '"} ' + EMAIL + ' ["' + EMAIL + '"] {bad ' + EMAIL;
+        const wire = await policy.ScrubOutboundChatMessages([{ role: 'user', content }]);
+        expect(wire.Messages[0].content).toBe(content.replaceAll(EMAIL, TOKEN));
+    });
+});
+
+describe('lossless completion rehydration', () => {
+    it.each([['  ', ' '], [FENCE, END_FENCE]])('recognizes escaped tokens in standalone JSON strings with prefix %j', (prefix, suffix) => {
+        const vault = new PIIVault();
+        const name = vault.GetOrCreateToken('PERSON', NAME);
+        const result = reply(prefix + '"' + name.replaceAll('[', '\\u005b') + '"' + suffix);
+        RehydrateCompletion(result, vault, () => false);
+        expect(result.data.choices[0].message.content).toBe(prefix + JSON.stringify(NAME) + suffix);
+    });
+
+    it('escapes quoted names, multi-line PEM, backslashes and controls in fenced and embedded JSON only', () => {
+        const vault = new PIIVault();
+        const name = vault.GetOrCreateToken('PERSON', NAME);
+        const pem = vault.GetOrCreateToken('PEM_PRIVATE_KEY', PEM);
+        const controls = vault.GetOrCreateToken('PERSON', 'A\tB\b\f\u0000');
+        const prefix = '👋 ' + name + '\n' + FENCE;
+        const body = '{ "name": "' + name + '", "pem": "' + pem + '", "id": ' + ID + ' }';
+        const result = reply(prefix + body + END_FENCE + ' Other ["' + controls + '"] ' + pem);
+        RehydrateCompletion(result, vault, () => false);
+        const text = result.data.choices[0].message.content;
+        expect(text).toBe('👋 ' + NAME + '\n' + FENCE +
+            body.replace('"' + name + '"', JSON.stringify(NAME)).replace('"' + pem + '"', JSON.stringify(PEM)) +
+            END_FENCE + ' Other ["A\\tB\\b\\f\\u0000"] ' + PEM);
+        expect(JSON.parse(text.split(FENCE)[1].split(END_FENCE)[0])).toMatchObject({ name: NAME, pem: PEM });
+    });
+
+    it('restores tokenized keys, including escaped placeholders, without overwriting literal siblings', () => {
+        const vault = new PIIVault();
+        const token = vault.GetOrCreateToken('EMAIL_ADDRESS', EMAIL);
+        const content = '{"' + token + '":1,"' + EMAIL + '":2,"' + EMAIL + '_2":3,"nested":{"' +
+            token.replaceAll('[', '\\u005b') + '":4}}';
+        const result = reply(content);
+        RehydrateCompletion(result, vault, () => false);
+        expect(result.data.choices[0].message.content).toBe('{"' + EMAIL + '_3":1,"' + EMAIL + '":2,"' +
+            EMAIL + '_2":3,"nested":{"' + EMAIL + '":4}}');
+    });
+
+    it('round trips an email used as both a key and a value', async () => {
+        const policy = await interceptor();
+        const content = '{ "' + EMAIL + '" : ["' + EMAIL + '", ' + ID + '] }';
+        const wire = await policy.ScrubOutboundChatMessages([{ role: 'user', content }]);
+        expect(wire.Messages[0].content).toBe(content.replaceAll(EMAIL, TOKEN));
+        const result = await policy.Complete(reply(content.replaceAll(EMAIL, TOKEN)));
+        expect(result.data.choices[0].message.content).toBe(content);
+    });
+
+    it('restores nested tool keys and values only for allowed tools and preserves sibling data', () => {
+        const vault = new PIIVault();
+        const token = vault.GetOrCreateToken('EMAIL_ADDRESS', EMAIL);
+        const proto = vault.GetOrCreateToken('PERSON', '__proto__');
+        const argumentsIn = { [token]: [{ [token]: token, [proto]: 'safe' }], [EMAIL]: 'existing' };
+        const result = reply('done');
+        const message = result.data.choices[0].message;
+        message.toolCalls = ['allow', 'deny'].map(name => ({ id: name, name, arguments: argumentsIn }));
+        RehydrateCompletion(result, vault, name => name === 'allow');
+        const restored = message.toolCalls[0].arguments;
+        expect(restored).toEqual({ [EMAIL + '_2']: [{ [EMAIL]: EMAIL, ['__proto__']: 'safe' }], [EMAIL]: 'existing' });
+        expect(message.toolCalls[1].arguments).toBe(argumentsIn);
+        expect(argumentsIn[token][0][token]).toBe(token);
+    });
+
+    it('keeps unknown-token redaction collision-safe, including keys with escaped quotes and brackets', () => {
+        const vault = new PIIVault();
+        const name = vault.GetOrCreateToken('PERSON', NAME);
+        const result = reply('{"[[PII:PERSON_9]]":"} \\" [","[[PII:PERSON_8]]":"' + name + '"}');
+        RehydrateCompletion(result, vault, () => false, 'Redact');
+        expect(JSON.parse(result.data.choices[0].message.content)).toEqual({
+            '[REDACTED_UNKNOWN]': '} " [', '[REDACTED_UNKNOWN]_2': NAME
+        });
+    });
+});

@@ -35,7 +35,7 @@ export interface AIPromptPIIPolicyConfig {
   VendorTrustTier?: PIIVendorTrustTier;
   ConversationID?: string;
   VaultID?: string;
-  /** Tool arguments remain pseudonymized unless explicitly enabled for the vault owner. */
+  /** Opt the vault owner into restoring external Action arguments. Framework control tools already restore for the owner. */
   RehydrateToolArguments?: boolean;
   UnknownTokenBehavior?: 'KeepLiteral' | 'Redact';
 }
@@ -910,7 +910,7 @@ export class AIPromptParams extends AIModelRunParams {
 /**
  * The {@link AIPromptParams} fields that decide who a prompt runs as and which credentials it may
  * spend: the user, the metadata provider, the AI configuration, the runtime keys and key resolver,
- * the per-request credential and the credential scope.
+ * the per-request credential, the credential scope and the caller's PII and vault scope.
  *
  * A prompt the runner starts on a caller's behalf — AI JSON repair, the parallel result selector —
  * must run under the caller's scope. Each one copying these fields by hand is how JSON repair came to
@@ -927,6 +927,10 @@ export type AIPromptExecutionScope = Pick<
   | 'credentialId'
   | 'CredentialScope'
   | 'OmitResultAndMessagesInRunLog'
+  | 'piiPolicy'
+  | 'agentId'
+  | 'agent'
+  | 'conversationId'
 >;
 
 /**
@@ -946,6 +950,10 @@ export function PickPromptExecutionScope(params: AIPromptExecutionScope): AIProm
     credentialId: params.credentialId,
     CredentialScope: params.CredentialScope,
     OmitResultAndMessagesInRunLog: params.OmitResultAndMessagesInRunLog,
+    piiPolicy: params.piiPolicy,
+    agentId: params.agentId,
+    agent: params.agent,
+    conversationId: params.conversationId,
   } satisfies Record<keyof AIPromptExecutionScope, AIPromptExecutionScope[keyof AIPromptExecutionScope]>;
 }
 

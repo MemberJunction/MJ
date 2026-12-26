@@ -24,7 +24,8 @@ import { AIEngine } from '@memberjunction/aiengine';
 import { IsVerboseLoggingEnabled, LogError, LogStatus } from '@memberjunction/core';
 import { UUIDsEqual } from '@memberjunction/global';
 import _ from 'lodash';
-import { AgentRunner } from '../../AgentRunner';
+import { AgentRunner } from '../../AgentRunner.js';
+import { DelegatedPIIScope } from '../AgentPIIScope.js';
 import type { PayloadChangeResultSummary } from '../../PayloadManager';
 import type { SubAgentConsultRecord } from '../../sub-agent-consult';
 import { FindActiveAgentRelationship } from '../../agent-relationship-lookup';
@@ -295,6 +296,8 @@ export class AgentSubAgentExecutionHelper {
             try {
                 result = await runner.RunAgent<SC, SR>({
                     agent: subAgent,
+                    ...DelegatedPIIScope(params, subAgent, resolvedConfig.configurationId, ctx.AgentRun?.ID, ctx.AgentConfig),
+                    provider: params.provider ?? ctx.ActiveProvider,
                     conversationMessages: subAgentMessages,
                     contextUser: params.contextUser,
                     cancellationToken: params.cancellationToken,

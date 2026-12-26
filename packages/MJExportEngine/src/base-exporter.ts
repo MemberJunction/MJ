@@ -112,20 +112,12 @@ export abstract class BaseExporter {
 
   /** One structured detection batch for the entire export, including nested rows and multiple sheets. */
   protected async ScrubRowGroups(groups: RowGroup[], policy: ExportPIIPolicyOptions): Promise<ExportData> {
+    const { PIIScrubPolicy } = await (piiModule ??= import('@memberjunction/pii-protection'));
+    const scrubber = new PIIScrubPolicy(policy);
     const positional: PositionalRows = new Map();
     const rows = this.normalizeRows(groups, positional);
-    const { Profile, Mode, EntityTypes, AllowPaths, ForceRedactPaths } = policy;
-    const { PIIProtectionEngine } = await (piiModule ??= import('@memberjunction/pii-protection'));
-    try {
-      const { ScrubbedData } = await new PIIProtectionEngine().ScrubStructured(rows, {
-        Profile, Mode, EntityTypes, AllowPaths, ForceRedactPaths, SkipUUIDValues: true
-      });
-      if (!positional.size) return ScrubbedData;
-      return this.restorePositions(ScrubbedData, positional);
-    } catch {
-      // A detector error could contain row data. Neither it nor the original rows may leave on failure.
-      throw new Error('PII scrubbing failed for the export.');
-    }
+    const scrubbed = await scrubber.Scrub(rows);
+    return positional.size ? this.restorePositions(scrubbed, positional) : scrubbed;
   }
 
   /** Give positional cells field context for detection and path rules, including repeated headers. */

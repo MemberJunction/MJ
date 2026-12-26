@@ -199,10 +199,13 @@ describe('AgentRunner.RunAgentInConversation — a progress save still committin
 
         await runner.RunAgentInConversation({
             agent: { ID: 'agent-1', Name: 'Betty' },
+            piiPolicy: 'Pseudonymize',
             conversationMessages: [],
             contextUser: USER,
         } as unknown as ExecuteAgentParams, { userMessage: 'What are the membership tiers?' });
 
+        const [, , , namingScope] = vi.mocked(runner['generateConversationName']).mock.calls[0];
+        expect(namingScope).toMatchObject({ piiPolicy: 'Pseudonymize', conversationId: convEntity.ID });
         // RunAgent starts before generateConversationName finishes (parallel execution)
         expect(events.indexOf('runAgent:start')).toBeLessThan(events.indexOf('rename:done'));
         // Brand-new conversation skips gatherConversationArtifacts DB queries

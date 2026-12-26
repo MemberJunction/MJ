@@ -8,7 +8,7 @@ Advanced AI prompt execution engine for MemberJunction. Provides hierarchical te
 
 ## Protecting prompt text
 
-Set `params.piiPolicy` on an `AIPromptParams` instance to override the prompt, agent and AI configuration defaults. The runner checks those defaults in that order. Protection is off when all three are unset. Explicit `'Off'` bypasses them.
+Set `params.piiPolicy` on an `AIPromptParams` instance to override the prompt, agent and AI configuration defaults. The runner checks child prompts depth-first before the system prompt, then the agent and the configuration chain from child to parent. An unknown configuration ID fails closed. Protection is off when all defaults are unset. Explicit `'Off'` bypasses them.
 
 ```ts
 params.piiPolicy = {
@@ -22,7 +22,7 @@ const result = await runner.ExecutePrompt(params);
 
 Use `Redact` for one-way removal or `BlockOnDetect` to stop before sending detected data. A configured `RedactionModeID` requires the registered MJ service and an active mode. An unresolved mode or mandatory detection failure returns `PII_EGRESS_BLOCKED`. Bypass a trust tier only after verifying the actual deployment.
 
-Pseudonymization restores recognized tokens in response text, parsed JSON values and streaming callbacks. Tool arguments stay pseudonymized unless the vault owner opts in with `RehydrateToolArguments`. Treat the returned values as sensitive. Prompt runs retain scrubbed text snapshots and omit template inputs and provider details. Media bytes, opaque provider signatures and tool declarations are outside text detection.
+Pseudonymization restores recognized tokens in response text, JSON keys and values, and streaming callbacks. The authenticated vault owner also receives restored arguments for declared framework control tools such as `complete_task` and `ask_user`. External Action arguments stay pseudonymized unless the owner opts in with `RehydrateToolArguments`. Treat the returned values as sensitive. Prompt runs retain scrubbed text snapshots and omit template inputs and provider details. A trusted bypass sends text unchanged and withholds the prompt-run payload. Reversible policies still restore earlier tokens on the return path. Media bytes, opaque provider signatures and tool declarations are outside text detection.
 
 Authenticated turns can reuse the same conversation or vault ID. The MJ service encrypts those mappings. Without the service, built-in policies use an in-process vault with a one-hour lifetime. Anonymous or unscoped calls use an ephemeral vault.
 

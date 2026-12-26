@@ -1,4 +1,4 @@
-import { ClassifyLLMTrustTier, ConfiguredPIIPolicy, PIIEgressError, PIIEgressInterceptor } from './PIIEgressInterceptor.js';
+import { ChildPromptsDepthFirst, ClassifyLLMTrustTier, ConfiguredPIIPolicy, PIIEgressError, PIIEgressInterceptor } from './PIIEgressInterceptor.js';
 import { GetPIIAudit } from './PIIPromptMessages.js';
 import { randomUUID } from 'node:crypto';
 import { BaseLLM, ChatParams, ChatResult, ChatMessageRole, ChatMessage, ChatMessageContentBlock, ErrorAnalyzer, AIErrorInfo, ResolveFileInputStrategy, AIPromptConfiguration, EncodeToolTurnsAsText, AIModelConfiguration, CredentialScopeAllows, ResolveEffectiveModelConfiguration, CHAT_FINISH_REASON_MALFORMED_TOOL_CALL, CHAT_FINISH_REASON_UNEXPECTED_TOOL_CALL, MayContainJSONPayload, type AICredentialScope } from '@memberjunction/ai';
@@ -2705,11 +2705,12 @@ export class AIPromptRunner extends BaseModelRunner {
   private nestedPromptScope(params: AIPromptParams) {
     const scope = PickPromptExecutionScope(params);
     const policy = ConfiguredPIIPolicy(params);
-    return policy ? { ...scope, piiPolicy: policy, conversationId: params.conversationId } : scope;
+    return policy ? { ...scope, piiPolicy: policy } : scope;
   }
 
   /** Include a native assistant prefill in the same detection batch as the message history. */
   private async protectChatParams(chat: ChatParams, interceptor: PIIEgressInterceptor): Promise<ChatResult | null> {
+    if (interceptor.SkipOutboundScrubbing) return null;
     const messages = chat.messages.slice();
     if (chat.assistantPrefill) messages.push({ role: 'assistant', content: chat.assistantPrefill });
     const output = await interceptor.ScrubOutboundChatMessages(messages);
@@ -5246,21 +5247,12 @@ export class AIPromptRunner extends BaseModelRunner {
     }
   }
 
-  /** The child prompts rendered in a run, depth first: each child prompt, then its own child prompts. */
-  private childPromptsDepthFirst(children: ChildPromptParam[] | undefined): MJAIPromptEntityExtended[] {
-    const prompts: MJAIPromptEntityExtended[] = [];
-    for (const child of children ?? []) {
-      prompts.push(child.childPrompt.prompt, ...this.childPromptsDepthFirst(child.childPrompt.childPrompts));
-    }
-    return prompts;
-  }
-
   /**
    * `TemplateDataCapture` of each prompt in the run, most specific first: the child prompts depth first, then the
    * main prompt. For a Loop or Harness agent, the agent's own prompt is a child prompt of the agent-type system prompt.
    */
   private promptTemplateDataCaptureSettings(prompt: MJAIPromptEntityExtended, params: AIPromptParams): Array<MJAIPromptEntityExtended['TemplateDataCapture']> {
-    return [...this.childPromptsDepthFirst(params.childPrompts).map((child) => child.TemplateDataCapture), prompt.TemplateDataCapture];
+    return [...Array.from(ChildPromptsDepthFirst(params.childPrompts), child => child.TemplateDataCapture), prompt.TemplateDataCapture];
   }
 
   /** Variables read by the prompt's template and by every child prompt template rendered in the same run. */
@@ -5282,7 +5274,7 @@ export class AIPromptRunner extends BaseModelRunner {
       if (!result.Complete) problems.push(`prompt "${promptName}": ${result.Reason ?? 'incomplete analysis'}`);
     };
     addPromptTemplate(prompt.TemplateID, prompt.Name);
-    for (const child of this.childPromptsDepthFirst(params.childPrompts)) {
+    for (const child of ChildPromptsDepthFirst(params.childPrompts)) {
       addPromptTemplate(child.TemplateID, child.Name);
     }
     return problems.length === 0 ? { Names: names, Complete: true } : { Names: names, Complete: false, Reason: problems.join('; ') };

@@ -7,8 +7,8 @@ import { cosmiconfigSync } from 'cosmiconfig';
 import { LogError, LogStatus } from '@memberjunction/core';
 import { mergeConfigs } from '@memberjunction/config';
 import {
-  IsValidPIIPolicyProfile, PIIRedactionOperatorRegistry, STAGE1_ENTITY_TYPES, STAGE2_SEMANTIC_ENTITY_TYPES,
-  type PIIEntityType, type PIIOperatorType,
+  IsPIIDecisionModel, IsValidPIIEntityType, IsValidPIIPolicyProfile, PIIPolicyConfigurationError,
+  PIIProtectionEngine, PIIRedactionOperatorRegistry, PIIScrubPolicy, type IPIIDecisionModel, type PIIOperatorType,
 } from '@memberjunction/pii-protection';
 import { DEFAULT_SERVER_CONFIG } from '@memberjunction/server';
 
@@ -39,18 +39,17 @@ const a2aServerAgentCapabilitySchema = z.object({
   cancel: z.boolean().optional().default(false),
 });
 
-const piiEntityTypes = new Set<string>([...STAGE1_ENTITY_TYPES, ...STAGE2_SEMANTIC_ENTITY_TYPES]);
 const piiScrubbingSchema = z.object({
   enabled: z.boolean().default(false),
+  // Trusted runtime dependencies from the host configuration only, never client input.
+  engine: z.instanceof(PIIProtectionEngine).optional(),
+  stage2Model: z.custom<IPIIDecisionModel>(IsPIIDecisionModel, 'Invalid Stage-2 decision model').optional(),
   profile: z.string().refine(IsValidPIIPolicyProfile, 'Invalid PII profile').optional(),
   mode: z.string().refine(
     (value): value is PIIOperatorType => PIIRedactionOperatorRegistry.CreateDefault().Has(value),
     'Invalid PII operator'
   ).optional(),
-  entityTypes: z.array(z.string().refine(
-    (value): value is PIIEntityType => piiEntityTypes.has(value) || /^CUSTOM:.+$/.test(value),
-    'Invalid PII entity type'
-  )).optional(),
+  entityTypes: z.array(z.string().refine(IsValidPIIEntityType, 'Invalid PII entity type')).optional(),
   allowPaths: z.array(z.string()).optional(),
   forceRedactPaths: z.array(z.string()).optional(),
 });
@@ -138,9 +137,12 @@ export function LoadConfig(): ConfigInfo {
   // Validate the merged configuration
   const configParsing = configInfoSchema.safeParse(mergedConfig);
   if (!configParsing.success) {
+    const piiIssue = configParsing.error.issues.find(issue => issue.path.includes('piiScrubbing'));
+    if (piiIssue) throw new PIIPolicyConfigurationError(`Configuration validation failed for piiScrubbing. ${piiIssue.message}`);
     LogError('Error parsing config file', '', JSON.stringify(configParsing.error.issues, null, 2));
     throw new Error('Configuration validation failed');
   }
+  PIIScrubPolicy.FromSettings(configParsing.data.a2aServerSettings?.piiScrubbing);
   return configParsing.data;
 }
 

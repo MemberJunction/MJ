@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChatResult, type ChatMessage, type ChatParams } from '@memberjunction/ai';
-import { AIPromptParams, type MJAIModelEntityExtended, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
+import { AIPromptParams, ChildPromptParam, type MJAIModelEntityExtended, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { UserInfo } from '@memberjunction/core';
 import { PIIProtectionEngine, PIIVault } from '@memberjunction/pii-protection';
 import { AIPromptRunner } from '../AIPromptRunner.js';
-import { BasePIIEgressService, ClassifyLLMTrustTier, PIIEgressInterceptor, ResolveAIPromptPIIPolicy } from '../PIIEgressInterceptor.js';
+import { BasePIIEgressService, ClassifyLLMTrustTier, ConfiguredPIIPolicy, PIIEgressInterceptor, PIIEgressError, ResolveAIPromptPIIPolicy } from '../PIIEgressInterceptor.js';
 import { GetPIIAudit, RehydrateCompletion } from '../PIIPromptMessages.js';
 import { StubLLMCreation } from './__fixtures__/llm-class-factory.js';
 
@@ -13,7 +13,15 @@ vi.mock('@memberjunction/aiengine', async importOriginal => ({
     AIEngine: { Instance: {
         IsInferenceProvider: () => true,
         GetEffectiveModelConfiguration: () => ({ LLM: { SupportsNativeToolCalling: true, DefaultToNativeToolCalling: true } }),
-        ConfigurationsByID: new Map([['cfg', { DefaultRedactionModeID: 'configuration' }]]),
+        GetConfigurationChain: (id: string) => {
+            const parent = { DefaultRedactionModeID: 'configuration' };
+            switch (id.toLowerCase()) {
+                case 'cfg': return [{ DefaultRedactionModeID: null }, parent];
+                case 'override': return [{ DefaultRedactionModeID: 'child' }, parent];
+                case 'broken': return [{ DefaultRedactionModeID: null, ParentID: 'missing' }];
+                default: return [];
+            }
+        },
         GetAgentByID: () => ({ RedactionModeID: 'catalog-agent' })
     } }
 }));
@@ -80,6 +88,52 @@ describe('prompt PII policy and routing', () => {
         params.configurationId = undefined;
         expect(await run()).toEqual({ Active: false });
         expect(resolve.mock.calls.map(args => args.at(0))).toEqual(['runtime', 'prompt', 'agent', 'catalog-agent', 'configuration']);
+    });
+
+    it('inherits a parent configuration and rejects an unknown configuration before model dispatch', async () => {
+        const params = paramsFor(undefined);
+        params.configurationId = 'cfg';
+        const operator = new PIIProtectionEngine().GetOperatorRegistry().Resolve('redact');
+        const resolve = vi.fn(async () => ({ Operator: operator, OperatorName: operator.Name, IsReversible: false, Config: {} }));
+        vi.spyOn(BasePIIEgressService, 'ResolveService').mockReturnValue({ ResolveRedactionMode: resolve });
+        expect((await new Runner().Send(params)).success).toBe(true);
+        expect(resolve).toHaveBeenCalledWith('configuration', expect.objectContaining({ ContextUser: undefined }));
+        expect(JSON.stringify(completion.mock.calls.at(-1)?.[0].messages)).not.toContain(EMAIL);
+
+        completion.mockClear();
+        params.configurationId = 'unknown';
+        await expect(ResolveAIPromptPIIPolicy(params)).rejects.toBeInstanceOf(PIIEgressError);
+        expect(await new Runner().Send(params)).toMatchObject({ success: false, statusText: 'PII_EGRESS_BLOCKED' });
+        expect(completion).not.toHaveBeenCalled();
+    });
+
+    it('prefers a configured child and rejects a dangling parent or an unknown ID even with a runtime override', async () => {
+        expect(ConfiguredPIIPolicy({ configurationId: 'override' })).toEqual({ RedactionModeID: 'child' });
+        expect(ConfiguredPIIPolicy({ configurationId: '  ' })).toBeNull();
+        await expect(ResolveAIPromptPIIPolicy({ configurationId: 'broken' })).rejects.toBeInstanceOf(PIIEgressError);
+        await expect(ResolveAIPromptPIIPolicy({ configurationId: 'missing', piiPolicy: 'Off' })).rejects.toBeInstanceOf(PIIEgressError);
+    });
+
+    it('uses the first configured descendant before siblings, the system prompt and the agent', async () => {
+        const params = paramsFor(undefined);
+        const child = paramsFor(undefined);
+        const nested = paramsFor(undefined);
+        nested.prompt = { RedactionModeID: 'inner' } as MJAIPromptEntityExtended;
+        child.childPrompts = [new ChildPromptParam(nested, 'inner')];
+        const sibling = paramsFor(undefined);
+        sibling.prompt = { RedactionModeID: 'sibling' } as MJAIPromptEntityExtended;
+        params.childPrompts = [new ChildPromptParam(child, 'agent'), new ChildPromptParam(sibling, 'sibling')];
+        params.agent = { RedactionModeID: 'agent' };
+        const operator = new PIIProtectionEngine().GetOperatorRegistry().Resolve('pseudonymize');
+        const resolve = vi.fn(async () => ({ Operator: operator, OperatorName: operator.Name, IsReversible: true, Config: {} }));
+        vi.spyOn(BasePIIEgressService, 'ResolveService').mockReturnValue({ ResolveRedactionMode: resolve });
+        completion.mockResolvedValue(reply(TOKEN));
+        const result = await new Runner().Send(params);
+        expect(resolve).toHaveBeenCalledWith('inner', expect.objectContaining({ Provider: undefined }));
+        expect(JSON.stringify(completion.mock.calls[0][0].messages)).toContain(TOKEN);
+        expect(result.data.choices[0].message.content).toBe(EMAIL);
+        expect(GetPIIAudit(result)?.Result).toBe(TOKEN);
+        expect(GetPIIAudit(result)?.Messages).not.toContain(EMAIL);
     });
 
     it('short-circuits both Off spellings and a decision call before invoking a resolver', async () => {
@@ -193,6 +247,57 @@ describe('actual runner egress boundary', () => {
         expect(JSON.parse(result.data.choices[0].message.content)).toEqual({ email: EMAIL });
         expect(result.data.choices[0].message.toolCalls[0].arguments.nested).toEqual([enabled && authenticated ? EMAIL : TOKEN, 3]);
         expect(JSON.stringify(GetPIIAudit(result))).not.toContain(EMAIL);
+    });
+
+    it.each([[false, true], [true, true], [true, false]])('restores framework tools for the owner, gating external actions (opt-in %s, owner %s)', async (optIn, authenticated) => {
+        const params = paramsFor({ Mode: 'Pseudonymize', RehydrateToolArguments: optIn });
+        if (authenticated) params.contextUser = OWNER;
+        params.controlFlowToolNames = ['complete_task', 'ask_user', 'payload_change_request'];
+        const result = reply(TOKEN);
+        const message = result.data.choices[0].message;
+        message.toolCalls = [
+            { id: 'complete', name: 'complete_task', arguments: { message: 'Emailed ' + TOKEN } },
+            { id: 'ask', name: 'ask_user', arguments: { question: 'Email ' + TOKEN + '?' } },
+            { id: 'payload', name: 'payload_change_request', arguments: { update: { contact: TOKEN } } },
+            { id: 'action', name: 'send_mail', arguments: { to: TOKEN } }
+        ];
+        completion.mockResolvedValue(result);
+        await new Runner().Send(params);
+        const ownerValue = authenticated ? EMAIL : TOKEN;
+        expect(message.toolCalls.map(call => call.arguments)).toEqual([
+            { message: 'Emailed ' + ownerValue }, { question: 'Email ' + ownerValue + '?' },
+            { update: { contact: ownerValue } }, { to: authenticated && optIn ? EMAIL : TOKEN }
+        ]);
+        expect(JSON.stringify(GetPIIAudit(result))).not.toContain(EMAIL);
+    });
+
+    it.each([false, true])('restores shared tokens on a Local bypass without outbound detection (plugin %s)', async plugin => {
+        const operator = new PIIProtectionEngine().GetOperatorRegistry().Resolve('pseudonymize');
+        vi.spyOn(BasePIIEgressService, 'ResolveService').mockReturnValue({
+            ResolveRedactionMode: async () => ({ Operator: operator, OperatorName: operator.Name, IsReversible: true, Config: {} })
+        });
+        const params = paramsFor({ ...(plugin ? { RedactionModeID: 'reversible' } : { Mode: 'Pseudonymize' }),
+            BypassForTrustTiers: ['Local'] });
+        params.contextUser = OWNER;
+        params.conversationId = 'cloud-to-local';
+        params.controlFlowToolNames = ['ask_user'];
+        await new Runner().Send(params);
+        const chunks: string[] = [];
+        params.onStreaming = chunk => { chunks.push(chunk.content); };
+        const detect = vi.spyOn(PIIProtectionEngine.prototype, 'DetectBatch');
+        completion.mockImplementation(async chat => {
+            chat.streamingCallbacks?.OnContent?.('[[PII:EMAIL_', false);
+            chat.streamingCallbacks?.OnContent?.('ADDRESS_1]]', true);
+            const result = reply(TOKEN);
+            result.data.choices[0].message.toolCalls = [{ id: 'ask', name: 'ask_user', arguments: { question: TOKEN } }];
+            return result;
+        });
+        const result = await new Runner().Send(params, 'OllamaLLM');
+        expect(JSON.stringify(completion.mock.calls.at(-1)?.[0].messages)).toContain(EMAIL);
+        expect(detect).not.toHaveBeenCalled();
+        expect(chunks.join('')).toBe(EMAIL);
+        expect(result.data.choices[0].message).toMatchObject({ content: EMAIL, toolCalls: [{ arguments: { question: EMAIL } }] });
+        expect(GetPIIAudit(result)).toBeUndefined();
     });
 
     it('snapshots requests before provider mutation and scrubs new identifiers from audit output', async () => {

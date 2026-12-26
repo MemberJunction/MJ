@@ -77,8 +77,7 @@ export class AgentPromptExecutionHelper {
         );
 
         const promptParams = new AIPromptParams();
-        promptParams.agentId = params.agent.ID;
-        ApplyAgentPIIPolicy(promptParams, params, ctx.AgentRun?.ID);
+        ApplyAgentPIIPolicy(promptParams, params, ctx.AgentRun?.ID, config);
         promptParams.UserID = ResolvePromptRunUserID({
             UserID: params.userId, AgentRun: ctx.AgentRun, ContextUser: params.contextUser,
         }) ?? undefined;

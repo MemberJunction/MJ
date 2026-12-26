@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { EntityInfo, FieldPermissionAccess, type IMetadataProvider, UserInfo, UserRoleInfo } from '@memberjunction/core';
-import { PIIProtectionEngine } from '@memberjunction/pii-protection';
+import {
+    AnchorVerbatimSpans, PIIProtectionEngine, type IPIIDecisionModel,
+} from '@memberjunction/pii-protection';
 import type { ConfigInfo } from '../config.js';
 import { EntityOperations } from '../EntityOperations.js';
 
@@ -47,6 +49,9 @@ function caller(role: string): UserInfo {
 }
 
 const record = {
+    SetMany: vi.fn(),
+    Save: vi.fn(async () => true),
+    Delete: vi.fn(async () => true),
     EntityInfo: entity,
     InnerLoad: async () => true,
     GetDataObject: async () => ({ ...row }),
@@ -54,7 +59,56 @@ const record = {
 
 afterEach(() => {
     vi.restoreAllMocks();
+    vi.clearAllMocks();
     delete settings.piiScrubbing;
+});
+
+const nameModel: IPIIDecisionModel = {
+    Name: 'Local test model', TrustTier: 'Local', SupportsCandidateVerification: false, SupportsSpanExtraction: true,
+    ExtractSpans: async ({ Texts }) => Texts.map(text => AnchorVerbatimSpans(text, [
+        { EntityType: 'PERSON', Value: 'Ada Lovelace', Score: 1 }, // Certain match in this fixture.
+    ])),
+};
+
+describe('A2A semantic PII protection', () => {
+    it.each([
+        { profile: 'EnterpriseNER' },
+        { profile: 'HIPAA_SafeHarbor' },
+        { entityTypes: ['PERSON', 'EMAIL_ADDRESS'] },
+    ] satisfies NonNullable<Settings['piiScrubbing']>[])('rejects %j before writes', async policy => {
+        settings.piiScrubbing = { enabled: true, ...policy };
+        const provider = { Entities: [entity], GetEntityObject: async () => record } as Partial<IMetadataProvider>;
+        const operations = new EntityOperations(provider as IMetadataProvider, caller(hrRole));
+        for (const operation of ['create', 'update', 'delete']) {
+            const result = await operations.ProcessOperation(operation, entity.Name, { ID: row.ID });
+            expect(result.success).toBe(false);
+            expect(result.errorMessage).toContain('Stage-2');
+        }
+        expect(record.SetMany).not.toHaveBeenCalled();
+        expect(record.Save).not.toHaveBeenCalled();
+        expect(record.Delete).not.toHaveBeenCalled();
+    });
+
+    it('uses the configured model to redact names after projecting for the caller', async () => {
+        settings.piiScrubbing = { enabled: true, profile: 'EnterpriseNER', stage2Model: nameModel };
+        vi.spyOn(record, 'GetDataObject').mockResolvedValueOnce({ ...row, Email: 'Ada Lovelace' });
+        const text = await read('Get');
+        expect(text).toContain('[REDACTED_PERSON]');
+        expect(text).not.toContain('Ada Lovelace');
+        expect(text).not.toContain(String(row.Salary));
+    });
+
+    it('withholds the response when an injected engine returns a degraded result', async () => {
+        const engine = new PIIProtectionEngine({ Stage2Model: nameModel });
+        const fallback = await new PIIProtectionEngine().ScrubStructured(row, { EntityTypes: ['PERSON'] });
+        expect(fallback.Stage2Degraded).toBe(true);
+        vi.spyOn(engine, 'ScrubStructured').mockResolvedValueOnce(fallback);
+        settings.piiScrubbing = { enabled: true, profile: 'EnterpriseNER', engine };
+        const text = await read('Get');
+        expect(text).toContain('"success":false');
+        expect(text).toContain('PII Stage 2 failed closed');
+        expect(text).not.toContain(row.Email);
+    });
 });
 
 async function read(tool: 'Get' | 'Query', role = internRole): Promise<string> {

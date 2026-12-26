@@ -157,7 +157,7 @@ export class AgentActionExecutionHelper {
                 Provider: ctx.ProviderToUse,
                 AudienceReaders: audience.Readers,
                 ExtraHooks: [
-                    new PIIAfterActionHook(undefined, ctx.AgentRun?.ID, ctx.IsRunTainted),
+                    new PIIAfterActionHook(undefined, ctx.AgentRun?.ID, ctx.IsRunTainted, ctx.AgentConfig),
                     ...(options?.MiddlewareHooks ?? []),
                 ],
                 BaseActionContext: (policy.StampActionContext(ctx, params) ?? {}) as Record<string, unknown>,

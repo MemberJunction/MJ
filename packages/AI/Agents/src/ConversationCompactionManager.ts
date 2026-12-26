@@ -457,6 +457,11 @@ export class ConversationCompactionManager {
         if (input.ExecutionScope) {
             Object.assign(promptParams, PickPromptExecutionScope(input.ExecutionScope));
         }
+        // Direct compaction callers can omit ExecutionScope. Keep their agent and conversation protected too.
+        promptParams.agentId ??= input.Agent.ID;
+        promptParams.agent ??= { RedactionModeID: input.Agent.RedactionModeID };
+        promptParams.conversationId ??= input.ConversationId;
+        promptParams.provider ??= input.Provider;
         promptParams.prompt = prompt;
         // Keys are the conversation-summary.template.md contract ({{ priorSummary }}, {{ deltaMessages }})
         promptParams.data = {

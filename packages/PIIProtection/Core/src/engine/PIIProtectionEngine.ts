@@ -186,6 +186,16 @@ export class PIIProtectionEngine {
         this.operatorRegistry.Register(operator);
     }
 
+    /** Profile used when a call leaves Profile unspecified. */
+    public get DefaultProfile(): PIIPolicyProfile {
+        return this.defaultProfile;
+    }
+
+    /** True only when the configured model can actually extract semantic spans. */
+    public get SupportsStage2SpanExtraction(): boolean {
+        return this.stage2Model?.SupportsSpanExtraction === true && typeof this.stage2Model.ExtractSpans === 'function';
+    }
+
     /** Returns the active `PIIRedactionOperatorRegistry` used by this engine. */
     public GetOperatorRegistry(): PIIRedactionOperatorRegistry {
         return this.operatorRegistry;
@@ -813,9 +823,7 @@ export class PIIProtectionEngine {
         RequiredDocIndices: number[];
         ExtractDocIndices: number[];
     } {
-        const canExtract = Boolean(
-            this.stage2Model?.SupportsSpanExtraction && typeof this.stage2Model.ExtractSpans === 'function'
-        );
+        const canExtract = this.SupportsStage2SpanExtraction;
         const requiredDocIndices: number[] = [];
         const extractDocIndices: number[] = [];
 
@@ -931,11 +939,10 @@ export class PIIProtectionEngine {
             return 'No Stage-2 decision model is configured';
         }
         const canVerify = Boolean(model.SupportsCandidateVerification && typeof model.VerifyCandidates === 'function');
-        const canExtract = Boolean(model.SupportsSpanExtraction && typeof model.ExtractSpans === 'function');
         if (verifyRequired && !canVerify) {
             return `Stage-2 model '${model.Name}' does not support required candidate verification`;
         }
-        if (extractRequired && !canExtract) {
+        if (extractRequired && !this.SupportsStage2SpanExtraction) {
             return `Stage-2 model '${model.Name}' does not support required span extraction`;
         }
         return null;

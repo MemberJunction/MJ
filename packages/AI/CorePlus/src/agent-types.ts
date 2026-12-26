@@ -2007,6 +2007,9 @@ export type ExecuteAgentParams<TContext = any, P = any, TAgentTypeParams = unkno
     /** Explicit override shared by action result scrubbing and the prompt runner. */
     piiPolicy?: AIPromptParams['piiPolicy'];
 
+    /** Vault scope inherited by delegated runs. Unlike conversationId this grants no history or artifact access. */
+    PIIConversationID?: string;
+
     /**
      * Optional history floor for a conversation run: the first moment of the conversation
      * this run may read. Meaningful only with {@link conversationId}.

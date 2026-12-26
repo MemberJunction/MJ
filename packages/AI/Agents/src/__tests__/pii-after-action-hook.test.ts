@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RunActionParams, type MJActionEntityExtended } from '@memberjunction/actions-base';
 import { AIPromptParams, type MJAIAgentEntityExtended } from '@memberjunction/ai-core-plus';
-import { PIIEgressInterceptor } from '@memberjunction/ai-prompts';
+import { AIEngine } from '@memberjunction/aiengine';
+import { PIIProtectionEngine } from '@memberjunction/pii-protection';
+import type { MJAIAgentPromptEntity } from '@memberjunction/core-entities';
+import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
+import { BasePIIEgressService, PIIEgressInterceptor } from '@memberjunction/ai-prompts';
 import { UserInfo } from '@memberjunction/core';
 import type { AgentAfterActionHookContext } from '../hooks/BaseAgentMiddlewareHook.js';
 import { ApplyAgentPIIPolicy, PIIAfterActionHook } from '../hooks/PIIAfterActionHook.js';
@@ -28,6 +32,25 @@ function context(name = 'Lookup', disallowWhenTainted = false): AgentAfterAction
 }
 
 describe('PIIAfterActionHook', () => {
+    afterEach(() => vi.restoreAllMocks());
+
+    it('uses the linked agent prompt for Loop action outputs and reuses the same owner vault in a delegated turn', async () => {
+        const ctx = context();
+        vi.spyOn(AIEngine.Instance, 'GetEffectiveAgentPrompts').mockReturnValue([{ PromptID: ID } as MJAIAgentPromptEntity]);
+        vi.spyOn(AIEngine.Instance, 'Prompts', 'get').mockReturnValue([{ ID, RedactionModeID: 'mode' } as MJAIPromptEntityExtended]);
+        const operator = new PIIProtectionEngine().GetOperatorRegistry().Resolve('pseudonymize');
+        vi.spyOn(BasePIIEgressService, 'ResolveService').mockReturnValue({
+            ResolveRedactionMode: async () => ({ Operator: operator, OperatorName: operator.Name, IsReversible: true, Config: {} })
+        });
+        await new PIIAfterActionHook(undefined, 'parent-run').AfterAction(ctx);
+        expect(ctx.Result.Message).toBe('Contact [[PII:EMAIL_ADDRESS_1]]');
+        const prompt = new AIPromptParams();
+        prompt.contextUser = ctx.ContextUser;
+        ApplyAgentPIIPolicy(prompt, { ...ctx.Params, PIIConversationID: 'parent-run', piiPolicy: 'Pseudonymize' }, 'child-run');
+        const child = await PIIEgressInterceptor.Create(prompt);
+        expect(child?.CreateStreamingRehydrator()?.Push(ctx.Result.Message!)).toBe('Contact ' + EMAIL);
+    });
+
     it('does no work by default and respects explicit Off before the agent policy', async () => {
         const ctx = context();
         const original = ctx.Result.Params;

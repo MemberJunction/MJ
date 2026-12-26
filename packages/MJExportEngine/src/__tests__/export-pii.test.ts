@@ -1,6 +1,6 @@
 import ExcelJS from 'exceljs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PIIProtectionEngine } from '@memberjunction/pii-protection';
+import { AnchorVerbatimSpans, PIIProtectionEngine, type IPIIDecisionModel } from '@memberjunction/pii-protection';
 import { ExportEngine } from '../export-engine.js';
 import type { ExportFormat, ExportPIIPolicyOptions, ExportResult } from '../types.js';
 
@@ -28,7 +28,51 @@ async function content(result: ExportResult, format: ExportFormat): Promise<stri
 
 afterEach(() => vi.restoreAllMocks());
 
+const nameModel: IPIIDecisionModel = {
+    Name: 'Local test model', TrustTier: 'Local', SupportsCandidateVerification: false, SupportsSpanExtraction: true,
+    ExtractSpans: async ({ Texts }) => Texts.map(text => AnchorVerbatimSpans(text, [
+        { EntityType: 'PERSON', Value: 'Ada Lovelace', Score: 1 }, // Certain match in this fixture.
+    ])),
+};
+
+
 describe.each(ExportEngine.GetSupportedFormats())('%s PII policy', format => {
+    it.each([
+        { Profile: 'EnterpriseNER' },
+        { Profile: 'HIPAA_SafeHarbor' },
+        { EntityTypes: ['PERSON', 'EMAIL_ADDRESS'] },
+    ] satisfies ExportPIIPolicyOptions[])('refuses unsupported semantic detection before scanning %j', async policy => {
+        const scrub = vi.spyOn(PIIProtectionEngine.prototype, 'ScrubStructured');
+        const result = await ExportEngine.Export(rows, { format, piiPolicy: policy });
+        expect(result.success).toBe(false);
+        expect(result.data).toBeUndefined();
+        expect(result.error).toContain('Stage-2');
+        expect(scrub).not.toHaveBeenCalled();
+    });
+
+    it('redacts semantic and structured fields with a configured model', async () => {
+        const data = [{ Name: 'Ada Lovelace', Email: 'ada@example.org' }];
+        const result = await ExportEngine.Export(data, {
+            format, piiPolicy: { Profile: 'EnterpriseNER', Stage2Model: nameModel },
+        });
+        const text = await content(result, format);
+        expect(text).toContain('[REDACTED_PERSON]');
+        expect(text).toContain('[REDACTED_EMAIL_ADDRESS]');
+        expect(text).not.toContain('Ada Lovelace');
+        expect(text).not.toContain('ada@example.org');
+    });
+
+    it('exports no bytes when a configured engine returns a degraded result', async () => {
+        const engine = new PIIProtectionEngine({ Stage2Model: nameModel });
+        const fallback = await new PIIProtectionEngine().ScrubStructured(rows, { EntityTypes: ['PERSON'] });
+        expect(fallback.Stage2Degraded).toBe(true);
+        vi.spyOn(engine, 'ScrubStructured').mockResolvedValueOnce(fallback);
+        const result = await ExportEngine.Export(rows, { format, piiPolicy: { Engine: engine, EntityTypes: ['PERSON'] } });
+        expect(result.success).toBe(false);
+        expect(result.error).toContain('PII Stage 2 failed closed');
+        expect(result.data).toBeUndefined();
+    });
+
     it('skips detection entirely when the policy is omitted', async () => {
         const scrub = vi.spyOn(PIIProtectionEngine.prototype, 'ScrubStructured');
         const text = await content(await ExportEngine.Export(rows, { format }), format);

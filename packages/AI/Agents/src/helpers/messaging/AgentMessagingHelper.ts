@@ -801,7 +801,6 @@ export class AgentMessagingHelper extends BaseAgentMessagingHelper {
                 Object.assign(promptParams, ctx.Hooks.RunPromptExecutionScope(params));
                 promptParams.prompt = prompt;
                 promptParams.data = { lens, messages: rangeText };
-                promptParams.agentId = params.agent.ID;
                 promptParams.UserID = ResolvePromptRunUserID({
                     UserID: params.userId,
                     AgentRun: ctx.AgentRun,

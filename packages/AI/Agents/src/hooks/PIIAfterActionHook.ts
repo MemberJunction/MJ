@@ -1,6 +1,7 @@
-import type { AIPromptParams, ExecuteAgentParams } from '@memberjunction/ai-core-plus';
+import type { AgentConfiguration, AIPromptParams, ExecuteAgentParams } from '@memberjunction/ai-core-plus';
 import { PIIEgressInterceptor } from '@memberjunction/ai-prompts';
 import { GenerateVaultID } from '@memberjunction/pii-protection';
+import { AgentPromptPIIScope } from '../helpers/AgentPIIScope.js';
 import { BaseAgentMiddlewareHook, type AgentAfterActionHookContext } from './BaseAgentMiddlewareHook.js';
 
 /** Scrub only the values returned to the agent. The caller's original input bindings remain intact. */
@@ -10,19 +11,21 @@ export class PIIAfterActionHook extends BaseAgentMiddlewareHook {
     private readonly runScopes = new WeakMap<AgentAfterActionHookContext['Params'], string>();
 
     public constructor(private readonly policy?: AIPromptParams['piiPolicy'],
-        private readonly runID?: string, private readonly tainted = false) {
+        private readonly runID?: string, private readonly tainted = false, private readonly config?: AgentConfiguration) {
         super();
     }
 
     public override async AfterAction(context: AgentAfterActionHookContext): Promise<void> {
         const { ActionEntity, Params, Result } = context;
         const policy = this.policy ?? context.Metadata.piiPolicy ?? Params.piiPolicy;
-        if (!policy && !Params.agent?.RedactionModeID && !Params.configurationId) return;
+        if (policy === 'Off' || (typeof policy === 'object' && policy.Mode === 'Off')) return;
         try {
+            const scope = AgentPromptPIIScope(Params, this.runID, this.config);
+            if (!policy && !scope.agent?.RedactionModeID && !Params.configurationId) return;
             const interceptor = await PIIEgressInterceptor.Create({
-                piiPolicy: policy, agent: Params.agent, configurationId: Params.configurationId,
+                ...scope, piiPolicy: policy, configurationId: Params.configurationId,
                 contextUser: context.ContextUser ?? Params.contextUser, provider: context.Provider ?? Params.provider,
-                conversationId: Params.conversationId ?? this.runID ?? this.runScope(Params),
+                conversationId: scope.conversationId ?? this.runScope(Params),
                 cancellationToken: Params.cancellationToken
             });
             if (!interceptor) return;
@@ -64,8 +67,7 @@ export class PIIAfterActionHook extends BaseAgentMiddlewareHook {
 }
 
 /** Carry the same reversible scope across the action and the next model turn. */
-export function ApplyAgentPIIPolicy(prompt: AIPromptParams, params: ExecuteAgentParams, runID?: string): void {
-    prompt.agent = { RedactionModeID: params.agent.RedactionModeID };
-    prompt.piiPolicy = params.piiPolicy;
-    prompt.conversationId = params.conversationId ?? runID;
+export function ApplyAgentPIIPolicy(prompt: AIPromptParams, params: ExecuteAgentParams, runID?: string,
+    config?: AgentConfiguration): void {
+    Object.assign(prompt, AgentPromptPIIScope(params, runID, config));
 }

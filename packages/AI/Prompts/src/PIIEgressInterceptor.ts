@@ -1,5 +1,5 @@
 import { ChatResult, type ChatMessage } from '@memberjunction/ai';
-import type { AIPromptParams, AIPromptPIIPolicyConfig } from '@memberjunction/ai-core-plus';
+import type { AIPromptParams, AIPromptPIIPolicyConfig, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJAIConfigurationEntity, MJAIPromptEntity } from '@memberjunction/core-entities';
@@ -51,7 +51,7 @@ export abstract class BasePIIEgressService {
 }
 
 type PolicyParams = Pick<AIPromptParams, 'piiPolicy' | 'agentId' | 'agent' | 'configurationId' | 'contextUser' |
-    'provider' | 'conversationId' | 'cancellationToken'> & { prompt?: Pick<MJAIPromptEntity, 'RedactionModeID'> };
+    'provider' | 'conversationId' | 'cancellationToken' | 'childPrompts' | 'controlFlowToolNames'> & { prompt?: Pick<MJAIPromptEntity, 'RedactionModeID'> };
 type Configuration = Pick<MJAIConfigurationEntity, 'DefaultRedactionModeID'>;
 
 export type ResolvedAIPromptPIIPolicy = { Active: false } | {
@@ -59,6 +59,8 @@ export type ResolvedAIPromptPIIPolicy = { Active: false } | {
     Config: AIPromptPIIPolicyConfig;
     Mode: 'Redact' | 'Pseudonymize' | 'BlockOnDetect';
     Plugin?: ResolvedPIIEgressMode;
+    /** A trusted model still needs the conversation's reversible mapping for its reply. */
+    SkipOutboundScrubbing?: boolean;
 };
 
 export class PIIEgressError extends Error {
@@ -88,29 +90,54 @@ export function ClassifyLLMTrustTier(driverClass: string, vendorName = '', model
     return 'Public_Cloud';
 }
 
+/** The agent-specific templates precede the shared system prompt, in rendering order. */
+export function* ChildPromptsDepthFirst(children: AIPromptParams['childPrompts']): Generator<MJAIPromptEntityExtended> {
+    for (const { childPrompt } of children ?? []) {
+        if (childPrompt.prompt) yield childPrompt.prompt;
+        yield* ChildPromptsDepthFirst(childPrompt.childPrompts);
+    }
+}
+
+function promptMode(params: PolicyParams, prompt?: PolicyParams['prompt']): string | null | undefined {
+    for (const child of ChildPromptsDepthFirst(params.childPrompts)) {
+        if (child.RedactionModeID != null) return child.RedactionModeID;
+    }
+    return prompt?.RedactionModeID;
+}
+
+/** Validate even if a higher-priority mode exists. A stale configuration must never silently disable protection. */
+function configurationMode(id?: string, configuration?: Configuration): string | null | undefined {
+    if (!id?.trim()) return configuration?.DefaultRedactionModeID;
+    try {
+        const chain = AIEngine.Instance.GetConfigurationChain(id.trim());
+        // The engine stops at a missing parent, leaving the final row's ParentID unresolved.
+        if (chain.length && !chain.at(-1)?.ParentID) {
+            return configuration?.DefaultRedactionModeID ?? chain.find(row => row.DefaultRedactionModeID != null)?.DefaultRedactionModeID;
+        }
+    } catch {
+        // Invalid hierarchies and unresolved IDs share a safe, non-retryable failure.
+    }
+    throw new PIIEgressError();
+}
+
 /** Synchronous so even an INSERT queued before credential resolution can withhold sensitive fields. */
 export function ConfiguredPIIPolicy(params: PolicyParams, prompt = params.prompt, configuration?: Configuration): AIPromptPIIPolicyConfig | null {
+    const fallback = configurationMode(params.configurationId, configuration);
     const runtime = typeof params.piiPolicy === 'string' ? { Mode: params.piiPolicy } : params.piiPolicy;
     if (runtime?.Mode === 'Off') return null;
     if (runtime?.Mode || runtime?.RedactionModeID != null) return runtime;
-    const id = prompt?.RedactionModeID ?? params.agent?.RedactionModeID ??
-        (params.agentId ? AIEngine.Instance.GetAgentByID?.(params.agentId)?.RedactionModeID : null) ??
-        (configuration ?? (params.configurationId
-            ? AIEngine.Instance.ConfigurationsByID?.get(NormalizeUUID(params.configurationId))
-            : undefined))?.DefaultRedactionModeID;
+    const id = promptMode(params, prompt) ?? params.agent?.RedactionModeID ??
+        (params.agentId ? AIEngine.Instance.GetAgentByID?.(params.agentId)?.RedactionModeID : null) ?? fallback;
     return id == null ? null : { ...runtime, RedactionModeID: id };
 }
 
 export async function ResolveAIPromptPIIPolicy(params: PolicyParams, prompt = params.prompt,
     configuration?: Configuration, service?: BasePIIEgressService | null,
     tier?: PIIVendorTrustTier): Promise<ResolvedAIPromptPIIPolicy> {
-    if (params.piiPolicy === 'Off' || (typeof params.piiPolicy === 'object' && params.piiPolicy?.Mode === 'Off')) {
-        return { Active: false };
-    }
-    const bridge = service === undefined ? BasePIIEgressService.ResolveService() : service;
-    if (bridge?.IsInsidePIIDecisionCall?.()) return { Active: false };
     const config = ConfiguredPIIPolicy(params, prompt, configuration);
     if (!config) return { Active: false };
+    const bridge = service === undefined ? BasePIIEgressService.ResolveService() : service;
+    if (bridge?.IsInsidePIIDecisionCall?.()) return { Active: false };
     const threshold = config.ScoreThreshold;
     if (threshold !== undefined && (!Number.isFinite(threshold) || threshold < 0 || threshold > 1)) {
         throw new RangeError('ScoreThreshold must be a finite number between 0 and 1.');
@@ -121,12 +148,12 @@ export async function ResolveAIPromptPIIPolicy(params: PolicyParams, prompt = pa
             ContextUser: params.contextUser, Provider: params.provider
         });
         if (!plugin) throw new PIIEgressError();
-        if (bypass) return { Active: false };
-        const mode = config.Mode === 'BlockOnDetect' ? config.Mode : plugin.IsReversible ? 'Pseudonymize' : 'Redact';
-        return { Active: true, Config: config, Mode: mode, Plugin: plugin };
+        if (bypass && !plugin.IsReversible) return { Active: false };
+        const mode = !bypass && config.Mode === 'BlockOnDetect' ? config.Mode : plugin.IsReversible ? 'Pseudonymize' : 'Redact';
+        return { Active: true, Config: config, Mode: mode, Plugin: plugin, SkipOutboundScrubbing: bypass };
     }
-    if (bypass || !config.Mode || config.Mode === 'Off') return { Active: false };
-    return { Active: true, Config: config, Mode: config.Mode };
+    if (!config.Mode || config.Mode === 'Off' || (bypass && config.Mode !== 'Pseudonymize')) return { Active: false };
+    return { Active: true, Config: config, Mode: config.Mode, SkipOutboundScrubbing: bypass };
 }
 
 // Match the platform's one-hour conversation lifetime, including when the bridge is absent.
@@ -165,9 +192,10 @@ export class PIIEgressInterceptor {
 
     private constructor(
         private readonly policy: Extract<ResolvedAIPromptPIIPolicy, { Active: true }>,
-        private readonly engine: PIIProtectionEngine,
+        private readonly engine: PIIProtectionEngine | undefined,
         private readonly service: BasePIIEgressService | null,
         private readonly context: PIIEgressVaultContext,
+        private readonly controlTools: ReadonlySet<string>,
         private vault?: PIIVault,
         private readonly signal?: AbortSignal
     ) {}
@@ -181,23 +209,28 @@ export class PIIEgressInterceptor {
                 ContextUser: params.contextUser, Provider: params.provider,
                 ConversationID: policy.Config.ConversationID ?? params.conversationId, VaultID: policy.Config.VaultID
             };
-            const engine = await service?.ResolveEngine?.(context) ?? new PIIProtectionEngine();
+            const engine = policy.SkipOutboundScrubbing ? undefined : await service?.ResolveEngine?.(context) ?? new PIIProtectionEngine();
             const vault = policy.Mode === 'Pseudonymize'
                 ? await service?.GetOrCreateVault?.(context) ?? localVault(context) : undefined;
             if (vault && (vault.IsExpired() || !UUIDsEqual(vault.OwnerUserID, context.ContextUser?.ID) ||
                 !UUIDsEqual(vault.ConversationID, context.ConversationID))) throw new PIIEgressError();
-            return new PIIEgressInterceptor(policy, engine, service, context, vault, params.cancellationToken);
+            return new PIIEgressInterceptor(policy, engine, service, context,
+                new Set(params.controlFlowToolNames), vault, params.cancellationToken);
         } catch {
             throw new PIIEgressError();
         }
     }
+
+    public get SkipOutboundScrubbing(): boolean { return this.policy.SkipOutboundScrubbing === true; }
 
     public get BlockOnDetect(): boolean { return this.policy.Mode === 'BlockOnDetect'; }
 
     public async ScrubStructured<T>(payload: T, audit = false): Promise<StructuredScrubResult<T>> {
         try {
             const { Config, Plugin, Mode } = this.policy;
-            const registry = this.engine.GetOperatorRegistry().Clone();
+            const engine = this.engine;
+            if (!engine) throw new PIIEgressError();
+            const registry = engine.GetOperatorRegistry().Clone();
             if (Plugin) registry.Register(Plugin.Operator);
             const prepared = PrepareStructuredScrub(payload, {
                 Profile: Config.Profile, ScoreThreshold: Config.ScoreThreshold, EntityTypes: Config.EntityTypes,
@@ -207,7 +240,7 @@ export class PIIEgressInterceptor {
                 OperatorConfig: Plugin?.Config, SkipUUIDValues: true
             });
             if (prepared.HasTruncation) throw new PIIEgressError();
-            const detect = () => this.engine.DetectBatch(prepared.BatchTexts, prepared.BatchOptions);
+            const detect = () => engine.DetectBatch(prepared.BatchTexts, prepared.BatchOptions);
             const detections = prepared.BatchTexts.length
                 ? await (this.service?.RunInContext?.(this.context, detect) ?? detect()) : [];
             if (detections.length !== prepared.BatchTexts.length) throw new PIIEgressError();
@@ -237,7 +270,8 @@ export class PIIEgressInterceptor {
 
     public async ScrubOutboundChatMessages(messages: ChatMessage[]): Promise<PIIOutboundResult> {
         const result = await ScrubOutboundChatMessages(messages, this);
-        this.auditMessages = SerializePIIAuditMessages(result.Messages);
+        // Bypassed traffic keeps the protected run's withholding marker. Never snapshot the raw request.
+        if (!this.SkipOutboundScrubbing) this.auditMessages = SerializePIIAuditMessages(result.Messages);
         return result;
     }
 
@@ -250,11 +284,12 @@ export class PIIEgressInterceptor {
     }
 
     public async Complete(result: ChatResult): Promise<ChatResult> {
-        await CapturePIIAudit(result, this.auditMessages, this);
+        if (!this.SkipOutboundScrubbing) await CapturePIIAudit(result, this.auditMessages, this);
         if (this.vault && result.success) {
-            const restoreTools = this.policy.Config.RehydrateToolArguments === true && !!this.context.ContextUser?.ID &&
-                UUIDsEqual(this.context.ContextUser.ID, this.vault.OwnerUserID);
-            RehydrateCompletion(result, this.vault, restoreTools, this.unknownTokenBehavior);
+            const owner = !!this.context.ContextUser?.ID && UUIDsEqual(this.context.ContextUser.ID, this.vault.OwnerUserID);
+            const restoreTool = (name: string) => owner &&
+                (this.controlTools.has(name) || this.policy.Config.RehydrateToolArguments === true);
+            RehydrateCompletion(result, this.vault, restoreTool, this.unknownTokenBehavior);
         }
         return result;
     }

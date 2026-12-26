@@ -104,7 +104,9 @@ vi.mock('cosmiconfig', () => ({ cosmiconfigSync: () => ({ search: () => null }) 
 import { AIPromptRunner } from '../AIPromptRunner';
 import { ParallelExecutionCoordinator } from '../ParallelExecutionCoordinator';
 import { BaseLLM } from '@memberjunction/ai';
-import { AIPromptParams, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
+import { BasePIIEgressService } from '../PIIEgressInterceptor.js';
+import { PIIProtectionEngine } from '@memberjunction/pii-protection';
+import { AIPromptParams, ChildPromptParam, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
 import { MJGlobal } from '@memberjunction/global';
 import { Metadata, type IMetadataProvider, UserInfo } from '@memberjunction/core';
@@ -239,6 +241,44 @@ describe('Findings 772, 802 & 862: End-to-end ExecutePrompt blind-sample run-log
         expect(createdRuns[0].Result).toContain(token);
         expect(createdRuns[0].Snapshots.length).toBeGreaterThanOrEqual(2);
         expect(createdRuns[0].Snapshots.join('')).not.toContain(email);
+    });
+
+    it.each(['None', 'StaticCount'])('protects every queued write and outbound call with a Loop child prompt mode (%s)', async parallelization => {
+        const operator = new PIIProtectionEngine().GetOperatorRegistry().Resolve('pseudonymize');
+        vi.spyOn(BasePIIEgressService, 'ResolveService').mockReturnValue({
+            ResolveRedactionMode: async () => ({ Operator: operator, OperatorName: operator.Name, IsReversible: true, Config: {} })
+        });
+        const email = 'contact@example.org';
+        const token = '[[PII:EMAIL_ADDRESS_1]]';
+        testLLM.Script({ kind: 'succeed', content: JSON.stringify({ email: token }), usage: makeModelUsage() });
+        const params = new AIPromptParams();
+        params.prompt = makePrompt({
+            OutputExample: '{"email":"value"}', RedactionModeID: null, ParallelizationMode: parallelization,
+            ParallelCount: 2, // Enable parallel routing even when selection yields a single preselected task.
+        });
+        const child = new AIPromptParams();
+        child.prompt = makePrompt({ ID: 'specific', RedactionModeID: 'mode' });
+        params.childPrompts = [new ChildPromptParam(child, 'agentSpecificPrompt')];
+        params.systemPromptOverride = 'Contact ' + email;
+        params.contextUser = new UserInfo(undefined, { ID: 'owner' });
+        params.provider = fakeProvider;
+        params.conversationMessages = [{ role: 'user', content: email }];
+        const runner = new AIPromptRunner();
+        const result = await runner.ExecutePrompt<{ email: string }>(params);
+        await runner.WaitForPendingPromptRunSaves();
+        expect(result.success).toBe(true);
+        expect(result.result).toEqual({ email });
+        expect(testLLM.Calls.length).toBeGreaterThan(0);
+        for (const call of testLLM.Calls) {
+            expect(JSON.stringify(call.messages)).toContain(token);
+            expect(JSON.stringify(call.messages)).not.toContain(email);
+        }
+        if (parallelization === 'StaticCount') expect(createdRuns.some(run => run.RunType === 'ParallelChild')).toBe(true);
+        for (const run of createdRuns) {
+            expect(run.Snapshots.join('')).not.toContain(email);
+            expect(run.Messages).toContain(token);
+            expect(run.Result).toContain(token);
+        }
     });
 
     it('redacts Result, Messages, and ALL validation/error/provider-detail columns across ExecutePrompt', async () => {

@@ -18,50 +18,232 @@ function isText(block: ChatMessageContentBlock): boolean {
     return block.type === 'text' || block.type === 'tool_result';
 }
 
-type JSONValue = string | number | boolean | null | JSONValue[] | { [key: string]: JSONValue };
+/** Unmodified sibling keys take precedence. Match the structured scrubber's _2, _3, ... convention. */
+class ObjectKeys {
+    private readonly occupied = new Set<string>();
+    private readonly suffixes = new Map<string, number>();
 
-/** Decode complete JSON containers so escaped strings and numeric identifiers are scanned as values. */
-function decode(text: string): JSONValue {
-    if (/^\s*[{[]/.test(text)) {
-        try { return JSON.parse(text) as JSONValue; } catch { /* Ordinary text or a partial JSON document. */ }
+    public Reserve(key: string): void {
+        this.occupied.add(key);
     }
-    return text;
+
+    public Claim(key: string): string {
+        let output = key;
+        if (this.occupied.has(output)) {
+            let suffix = this.suffixes.get(key) ?? 2; // The unsuffixed name already denotes the first occurrence.
+            do { output = `${key}_${suffix++}`; } while (this.occupied.has(output));
+            this.suffixes.set(key, suffix);
+        }
+        this.occupied.add(output);
+        return output;
+    }
 }
 
-function encode(value: JSONValue, original: JSONValue, text: string): string {
-    if (typeof value === 'string') return value;
-    const encoded = JSON.stringify(value);
-    return encoded === JSON.stringify(original) ? text : encoded;
+/** Half-open UTF-16 offsets in the original text, including the delimiters of string literals. */
+interface TextToken {
+    start: number;
+    end: number;
+    value: string;
+    kind: 'prose' | 'key' | 'string' | 'number';
+    keys?: ObjectKeys;
+    field?: TextToken;
+}
+
+interface JSONFrame {
+    keys?: ObjectKeys;
+    field?: TextToken;
+    next: 'first' | 'item' | 'colon' | 'value' | 'separator';
+}
+
+function openFrame(opening: string, field?: TextToken): JSONFrame {
+    return { next: 'first', keys: opening === '{' ? new ObjectKeys() : undefined, field };
+}
+
+/** Read a JSON string in runs so the regexp engine never stacks one backtracking frame per character. */
+function readString(source: string, start: number): string | undefined {
+    const part = /[^"\\\u0000-\u001f]+|\\(?:["\\/bfnrt]|u[\da-fA-F]{4})|"/y;
+    part.lastIndex = start + 1; // The caller consumed the opening quote.
+    let match: RegExpExecArray | null;
+    while ((match = part.exec(source))) {
+        if (match[0] === '"') return source.slice(start, part.lastIndex);
+    }
+    return undefined;
+}
+
+/** Advance one JSON grammar token. Array elements inherit the enclosing field's detection hints. */
+function acceptToken(stack: JSONFrame[], tokens: TextToken[], raw: string, end: number): boolean {
+    const frame = stack.at(-1)!;
+    if (raw === '}' || raw === ']') {
+        if (frame.next !== 'first' && frame.next !== 'separator') return false;
+        if (raw !== (frame.keys ? '}' : ']')) return false;
+        stack.pop();
+        return true;
+    }
+    if (frame.next === 'separator') {
+        frame.next = 'item';
+        return raw === ',';
+    }
+    if (frame.next === 'colon') {
+        frame.next = 'value';
+        return raw === ':';
+    }
+    const start = end - raw.length;
+    if (frame.keys && frame.next !== 'value') {
+        if (!raw.startsWith('"')) return false;
+        frame.field = { start, end, value: JSON.parse(raw), kind: 'key', keys: frame.keys };
+        tokens.push(frame.field);
+        frame.next = 'colon';
+        return true;
+    }
+    frame.next = 'separator';
+    if (raw === '{' || raw === '[') {
+        stack.push(openFrame(raw, frame.field));
+    } else if (raw.startsWith('"')) {
+        tokens.push({ start, end, value: JSON.parse(raw), kind: 'string', field: frame.field });
+    } else if (raw === ':' || raw === ',') {
+        return false;
+    } else if (raw !== 'true' && raw !== 'false' && raw !== 'null') {
+        tokens.push({ start, end, value: raw, kind: 'number', field: frame.field });
+    }
+    return true;
+}
+
+/**
+ * Scan bare, fenced and inline JSON without parsing objects or numbers. The sticky lexer only
+ * advances from the current offset. A failed candidate remains part of the surrounding prose,
+ * and searching resumes at the rejected token, never at each nested opening delimiter.
+ */
+function scanText(source: string): TextToken[] {
+    const tokens: TextToken[] = [];
+    const opening = /[{\[]|(?:^|```(?:json)?)\s*"/gi;
+    const lexeme = /[ \t\r\n]*("|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}[\],:])/y;
+    const endOfStringDocument = /\s*(?:```|$)/y;
+    let plainStart = 0; // Include the full prefix before the first JSON document.
+    const addProse = (end: number) => {
+        if (end > plainStart) tokens.push({ start: plainStart, end, value: source.slice(plainStart, end), kind: 'prose' });
+    };
+    while (opening.exec(source)) {
+        const start = opening.lastIndex - 1; // The final matched character opens the container or string.
+        const candidate: TextToken[] = [];
+        if (source[start] === '"') {
+            // A standalone JSON string needs escaping too. Keep quotes within ordinary prose literal.
+            const raw = readString(source, start);
+            if (!raw) continue;
+            endOfStringDocument.lastIndex = start + raw.length;
+            if (!endOfStringDocument.test(source)) continue;
+            opening.lastIndex = start + raw.length;
+            candidate.push({ start, end: opening.lastIndex, value: JSON.parse(raw), kind: 'string' });
+        } else {
+            const stack = [openFrame(source[start])];
+            while (stack.length) {
+                lexeme.lastIndex = opening.lastIndex;
+                const head = lexeme.exec(source)?.[1];
+                if (!head) break;
+                const offset = lexeme.lastIndex - head.length;
+                const raw = head === '"' ? readString(source, offset) : head;
+                if (!raw || !acceptToken(stack, candidate, raw, offset + raw.length)) break;
+                opening.lastIndex = offset + raw.length;
+            }
+            if (stack.length) continue;
+        }
+        addProse(start);
+        for (const token of candidate) tokens.push(token);
+        plainStart = opening.lastIndex;
+    }
+    addProse(source.length);
+    return tokens;
+}
+
+/** Copy untouched ranges verbatim, escaping only replacements inside JSON. */
+function spliceText(source: string, tokens: TextToken[], replace: (token: TextToken) => string): string {
+    const values = tokens.map(replace);
+    tokens.forEach((token, index) => {
+        if (token.value === values[index]) token.keys?.Reserve(token.value);
+    });
+    const parts: string[] = [];
+    let cursor = 0; // Copy from the start of the source up to the first replacement.
+    tokens.forEach((token, index) => {
+        if (token.value === values[index]) return;
+        const value = token.keys?.Claim(values[index]) ?? values[index];
+        parts.push(source.slice(cursor, token.start), token.kind === 'prose' ? value : JSON.stringify(value));
+        cursor = token.end;
+    });
+    parts.push(source.slice(cursor));
+    return parts.join('');
+}
+
+function detectionValue(token: TextToken): string | number {
+    if (token.kind !== 'number') return token.value;
+    const numeric = Number(token.value);
+    // Preserve numeric ID handling (including lost leading zeros) and scan larger IDs as exact digits.
+    return Number.isSafeInteger(numeric) ? numeric : token.value;
+}
+
+/**
+ * Give each field occurrence its own single-key record. This retains numeric and array context,
+ * scans duplicate keys independently and lets us associate renamed keys with exact source spans.
+ * Only this projection reaches the detector, never the offsets or an extra copy of the raw text.
+ */
+function prepareText(source: string) {
+    const tokens = scanText(source);
+    const fields = new Map<TextToken | undefined, TextToken[]>();
+    for (const token of tokens) {
+        if (token.kind === 'key') {
+            fields.set(token, []);
+        } else {
+            const values = fields.get(token.field) ?? [];
+            values.push(token);
+            fields.set(token.field, values);
+        }
+    }
+    const entries = Array.from(fields);
+    const data = entries.map(([key, values]) => ({ [key?.value ?? '']: values.map(detectionValue) }));
+    const render = (clean: typeof data) => {
+        const changes = new Map<TextToken, string>();
+        entries.forEach(([key, values], index) => {
+            const [[name, replacements]] = Object.entries(clean[index]);
+            if (key) changes.set(key, name);
+            replacements.forEach((replacement, i) => {
+                if (typeof replacement === 'string') changes.set(values[i], replacement);
+            });
+        });
+        return spliceText(source, tokens, token => changes.get(token) ?? token.value);
+    };
+    return { data, render };
 }
 
 function extract(message: ChatMessage) {
-    return {
-        Texts: typeof message.content === 'string' ? [decode(message.content)]
-            : message.content.filter(isText).map(block => decode(block.content)),
+    const texts = typeof message.content === 'string' ? [prepareText(message.content)]
+        : message.content.filter(isText).map(block => prepareText(block.content));
+    const data = {
+        Texts: texts.map(text => text.data),
         Arguments: message.toolCalls?.map(call => call.arguments) ?? [],
         Reasoning: message.reasoning?.map(block => block.text ?? '') ?? []
     };
-}
-
-/** Batch only text and arguments. Do not transform opaque provider signatures or media bytes. */
-export async function ScrubOutboundChatMessages(messages: ChatMessage[], interceptor: PIIEgressInterceptor): Promise<PIIOutboundResult> {
-    const original = messages.map(extract);
-    const batch = await interceptor.ScrubStructured(original);
-    const blocked = interceptor.BlockOnDetect && batch.RedactionCount > 0;
-    const cleaned = blocked ? [] : messages.map((message, index) => {
-        const clean = batch.ScrubbedData[index];
+    const render = (clean: typeof data) => {
         let cursor = 0;
-        const next = (text: string) => encode(clean.Texts[cursor], original[index].Texts[cursor++], text);
+        const next = () => texts[cursor].render(clean.Texts[cursor++]);
         const copy = { ...message };
-        copy.content = typeof message.content === 'string' ? next(message.content)
-            : message.content.map(block => isText(block) ? { ...block, content: next(block.content) } : block);
+        copy.content = typeof message.content === 'string' ? next()
+            : message.content.map(block => isText(block) ? { ...block, content: next() } : block);
         if (message.toolCalls) {
             copy.toolCalls = message.toolCalls.map((call, i) => ({ ...call, arguments: clean.Arguments[i] }));
         }
         // A signed thinking block cannot be edited and replayed with its old signature.
-        if (clean.Reasoning.some((text, i) => text !== original[index].Reasoning[i])) delete copy.reasoning;
+        if (clean.Reasoning.some((text, i) => text !== data.Reasoning[i])) delete copy.reasoning;
         return copy;
-    });
+    };
+    return { data, render };
+}
+
+/** Batch only text and arguments. Do not transform opaque provider signatures or media bytes. */
+export async function ScrubOutboundChatMessages(messages: ChatMessage[], interceptor: PIIEgressInterceptor): Promise<PIIOutboundResult> {
+    // A bypass must not run the detector, even when called directly through the package export.
+    if (interceptor.SkipOutboundScrubbing) return { Messages: messages, Blocked: false, FindingsCount: 0, EntityCounts: {} };
+    const prepared = messages.map(extract);
+    const batch = await interceptor.ScrubStructured(prepared.map(message => message.data));
+    const blocked = interceptor.BlockOnDetect && batch.RedactionCount > 0;
+    const cleaned = blocked ? [] : prepared.map((message, index) => message.render(batch.ScrubbedData[index]));
     return { Messages: cleaned, Blocked: blocked, FindingsCount: batch.RedactionCount, EntityCounts: batch.EntityCounts };
 }
 
@@ -77,32 +259,48 @@ export function SerializePIIAuditMessages(messages: ChatMessage[]): string {
 export async function CapturePIIAudit(result: ChatResult, messages: string, interceptor: PIIEgressInterceptor): Promise<void> {
     const text = result.data?.choices?.[0]?.message?.content ?? '';
     // The model may generate fresh identifiers. Scan those too, without adding them to the caller vault.
-    const original = decode(text);
-    const safe = text ? (await interceptor.ScrubStructured(original, true)).ScrubbedData : '';
-    audits.set(result, { Messages: messages, Result: encode(safe, original, text) });
+    const prepared = prepareText(text);
+    const safe = text ? prepared.render((await interceptor.ScrubStructured(prepared.data, true)).ScrubbedData) : '';
+    audits.set(result, { Messages: messages, Result: safe });
 }
 
-function restoreJSON<T>(json: string, restore: (text: string) => string): T {
-    return JSON.parse(json, (_key: string, value: JSONValue) => typeof value === 'string' ? restore(value) : value) as T;
+type Restore = (text: string) => string;
+type ToolValue = ChatToolCall['arguments'][string];
+
+function restoreText(text: string, restore: Restore): string {
+    if (!text.includes('[[PII:') && !text.includes('\\u')) return text;
+    return spliceText(text, scanText(text), token => restore(token.value));
 }
 
-/** Restore string values before the runner validates or parses the response. JSON escaping is owned by JSON.stringify. */
-export function RehydrateCompletion(result: ChatResult, vault: PIIVault, restoreTools: boolean,
+function restoreToolValue(value: ToolValue, restore: Restore): ToolValue {
+    if (typeof value === 'string') return restoreText(value, restore);
+    if (Array.isArray(value)) return value.map(item => restoreToolValue(item, restore));
+    if (value && typeof value === 'object') return restoreArguments(value as ChatToolCall['arguments'], restore);
+    return value;
+}
+
+/** Native tool arguments are already parsed. Object.fromEntries keeps __proto__ an own data property. */
+function restoreArguments(args: ChatToolCall['arguments'], restore: Restore): ChatToolCall['arguments'] {
+    const keys = new ObjectKeys();
+    const entries = Object.entries<ToolValue>(args).map(([key, value]) => {
+        const name = restore(key);
+        if (name === key) keys.Reserve(key);
+        return { key, name, value };
+    });
+    return Object.fromEntries(entries.map(({ key, name, value }) =>
+        [key === name ? key : keys.Claim(name), restoreToolValue(value, restore)]));
+}
+
+/** Restore tokens before the runner validates or parses the response. Tool authorization is per call. */
+export function RehydrateCompletion(result: ChatResult, vault: PIIVault, restoreTools: boolean | ((name: string) => boolean),
     behavior?: PIIUnknownTokenBehavior): void {
+    const shouldRestore = typeof restoreTools === 'function' ? restoreTools : () => restoreTools;
     const restore = (value: string) => vault.Rehydrate(value, { UnknownTokenBehavior: behavior }).Text;
     for (const { message } of result.data?.choices ?? []) {
-        if (message.content?.includes('[[PII:')) {
-            const text = message.content;
-            try {
-                message.content = JSON.stringify(restoreJSON<JSONValue>(text, restore));
-            } catch {
-                message.content = restore(text);
-            }
-        }
-        if (restoreTools && message.toolCalls) {
-            message.toolCalls = message.toolCalls.map(call => ({
-                ...call, arguments: restoreJSON<ChatToolCall['arguments']>(JSON.stringify(call.arguments), restore)
-            }));
+        if (message.content) message.content = restoreText(message.content, restore);
+        if (message.toolCalls) {
+            message.toolCalls = message.toolCalls.map(call => shouldRestore(call.name)
+                ? { ...call, arguments: restoreArguments(call.arguments, restore) } : call);
         }
     }
 }
