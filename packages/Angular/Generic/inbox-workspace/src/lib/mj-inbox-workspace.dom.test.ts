@@ -562,6 +562,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
         IsDraft: false,
         OutboxState: 'None',
         OutboxSendsAt: null,
+        MetadataJSON: null,
+        OutboxError: null,
       },
     ];
     const linksT1: InboxEntityLinkRow[] = [
@@ -661,6 +663,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
               IsDraft: false,
               OutboxState: 'None',
               OutboxSendsAt: null,
+              MetadataJSON: null,
+              OutboxError: null,
             };
             return {
               Success: true,
@@ -910,6 +914,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
                     IsDraft: false,
                     OutboxState: 'None',
                     OutboxSendsAt: null,
+                    MetadataJSON: null,
+                    OutboxError: null,
                   },
                 ]),
                 LinksJSON: '[]',
@@ -942,6 +948,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
                   IsDraft: false,
                   OutboxState: 'None',
                   OutboxSendsAt: null,
+                  MetadataJSON: null,
+                  OutboxError: null,
                 },
               ]),
               LinksJSON: '[]',
@@ -1022,6 +1030,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
             IsDraft: false,
             OutboxState: 'None',
             OutboxSendsAt: null,
+            MetadataJSON: null,
+            OutboxError: null,
           },
         ]),
         LinksJSON: '[]',
@@ -1248,6 +1258,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
                   IsDraft: false,
                   OutboxState: 'None',
                   OutboxSendsAt: null,
+                  MetadataJSON: null,
+                  OutboxError: null,
                 },
               ]),
               LinksJSON: JSON.stringify(tid === 't-1' ? linksForT1 : []),
@@ -1378,6 +1390,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       IsDraft: false,
       OutboxState: 'None' as const,
       OutboxSendsAt: null,
+      MetadataJSON: null,
+      OutboxError: null,
     }));
 
     const provider = createMockProvider(async (key) => {
@@ -1511,6 +1525,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
         IsDraft: false,
         OutboxState: 'None',
         OutboxSendsAt: null,
+        MetadataJSON: null,
+        OutboxError: null,
       },
     ];
 
@@ -1602,6 +1618,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
             IsDraft: false,
             OutboxState: 'Queued Undo',
             OutboxSendsAt: '2026-12-25T10:05:10.000Z',
+            MetadataJSON: null,
+            OutboxError: null,
           });
           return {
             Success: true,
@@ -1676,6 +1694,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       IsDraft: false,
       OutboxState: 'None',
       OutboxSendsAt: null,
+      MetadataJSON: null,
+      OutboxError: null,
     });
 
     // Switch view to starred and back to inbox so loadThreadsForActiveView fetches the newer summary
@@ -1807,6 +1827,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
                   IsDraft: false,
                   OutboxState: 'None',
                   OutboxSendsAt: null,
+                  MetadataJSON: null,
+                  OutboxError: null,
                 },
               ]),
               LinksJSON: '[]',
@@ -2014,6 +2036,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
               IsDraft: false,
               OutboxState: 'None',
               OutboxSendsAt: null,
+              MetadataJSON: null,
+              OutboxError: null,
             },
           ];
           if (tid === 't-1' && replySent) {
@@ -2034,6 +2058,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
               IsDraft: false,
               OutboxState: 'Queued Undo',
               OutboxSendsAt: null,
+              MetadataJSON: null,
+              OutboxError: null,
             });
           }
           const threadPayload: RemoteOpResult<unknown> = {
@@ -2274,6 +2300,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
                   IsDraft: false,
                   OutboxState: 'None',
                   OutboxSendsAt: null,
+                  MetadataJSON: null,
+                  OutboxError: null,
                 },
               ]),
               LinksJSON: '[]',
@@ -3548,6 +3576,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
                   IsDraft: false,
                   OutboxState: 'None',
                   OutboxSendsAt: null,
+                  MetadataJSON: null,
+                  OutboxError: null,
                 },
               ]),
               LinksJSON: '[]',
@@ -3696,6 +3726,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
               IsDraft: false,
               OutboxState: 'None',
               OutboxSendsAt: null,
+              MetadataJSON: null,
               OutboxError: null,
             },
           ];
@@ -3720,6 +3751,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
               IsDraft: true,
               OutboxState: 'Cancelled',
               OutboxSendsAt: null,
+              MetadataJSON: null,
               OutboxError: 'Caller lost send grant on account before dispatch.',
             });
           }
@@ -4240,6 +4272,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
               IsDraft: false,
               OutboxState: 'None',
               OutboxSendsAt: null,
+              MetadataJSON: null,
               OutboxError: null,
             },
           ];
@@ -4468,14 +4501,12 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       SenderName: 'Bob',
       SenderAddress: 'bob@example.org',
       Participants: [],
-      LastMessageAt: '2026-12-25T15:00:00.000Z',
-      UnreadCount: 0,
+      LastActivityAt: '2026-12-25T15:00:00.000Z',
       MessageCount: 3,
       Status: 'Open',
       SnoozedUntil: null,
       IsRead: true,
       IsStarred: false,
-      IsArchived: false,
       IsExternalAudience: false,
       NeedsReply: false,
       HasSentMessage: true,

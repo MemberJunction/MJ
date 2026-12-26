@@ -23,7 +23,9 @@ describe('InboxShowcaseTab (L5R React Display Showcase)', () => {
   it('retains the timeline and slim rail when switching optional agent slots and choosing folders', async () => {
     const { container } = render(<InboxShowcaseTab />);
     const { getByTestId, findByTestId } = within(container);
+    fireEvent.click(getByTestId('inbox-open-governance-btn'));
     fireEvent.click(getByTestId('inbox-view-mode-timeline'));
+    fireEvent.click(getByTestId('inbox-utility-close'));
     fireEvent.click(getByTestId('inbox-slim-nav-btn'));
     fireEvent.click(getByTestId('inbox-demo-agent-all'));
     expect(getByTestId('inbox-thread-detail').dataset['viewMode']).toBe('timeline');
