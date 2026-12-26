@@ -425,7 +425,26 @@ function sanitizeCatalogLogDetail(detail: string, token: string): string {
 }
 
 function containsHtmlMarkup(value: string): boolean {
-    return /<!doctype\s+html\b|<html\b|<body\b|<head\b|<\/?[a-z][^>]*>/i.test(value);
+    const lower = value.toLowerCase();
+    if (
+        lower.includes('<!doctype html') ||
+        lower.includes('<html') ||
+        lower.includes('<body') ||
+        lower.includes('<head')
+    ) {
+        return true;
+    }
+    // Linear-time O(n) check for `<tag...>` / `</tag...>` markup without polynomial regex backtracking.
+    let idx = lower.indexOf('<');
+    while (idx !== -1) {
+        const nextPos = lower[idx + 1] === '/' ? idx + 2 : idx + 1;
+        const ch = lower[nextPos] ?? '';
+        if (ch >= 'a' && ch <= 'z') {
+            return lower.indexOf('>', nextPos + 1) !== -1;
+        }
+        idx = lower.indexOf('<', idx + 1);
+    }
+    return false;
 }
 
 /** Loaded state snapshot returned by {@link LoadConnectedAccountsDashboardData}. */

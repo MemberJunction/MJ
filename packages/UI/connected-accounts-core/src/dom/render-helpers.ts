@@ -224,7 +224,7 @@ function formatStatusAnnouncement(snapshot: BatcherStatusSnapshot): string {
 
 /** Renders the drawer footer save-status cluster (`saved` / `pending` / `saving` / `error`). */
 export function RenderDrawerSaveStatusHtml(snapshot: BatcherStatusSnapshot): string {
-  const n = snapshot.PendingChangeCount;
+  const safeCount = Math.max(0, Math.trunc(Number(snapshot.PendingChangeCount) || 0));
 
   if (snapshot.Status === 'pending') {
     return `
@@ -251,20 +251,20 @@ export function RenderDrawerSaveStatusHtml(snapshot: BatcherStatusSnapshot): str
     return `
       <span class="mj-ca-save-indicator mj-ca-save-indicator--error" data-mj-ca-role="status-tooltip" title="${EscapeHtml(msg)}">
         ${ICON_ALERT_SVG}
-        <span data-mj-ca-role="status-text">Save failed (${n} unsaved)</span>
+        <span data-mj-ca-role="status-text">Save failed (${EscapeHtml(String(safeCount))} unsaved)</span>
       </span>
       <button type="button" class="mj-ca-btn mj-ca-btn--subtle mj-ca-btn--xs" data-mj-ca-action="save-now">Retry</button>
       <button type="button" class="mj-ca-btn mj-ca-btn--ghost mj-ca-btn--xs" data-mj-ca-action="undo-pending">Undo</button>
     `;
   }
 
-  const autoSaveSecs = Math.round(snapshot.DebounceMs / MS_PER_SECOND);
+  const autoSaveSecs = Math.max(0, Math.round((Number(snapshot.DebounceMs) || 0) / MS_PER_SECOND));
   return `
     <span class="mj-ca-save-indicator mj-ca-save-indicator--saved">
       ${ICON_CHECK_SVG}
       <span data-mj-ca-role="status-text">All changes saved</span>
     </span>
-    <span class="mj-ca-save-subnote" data-mj-ca-role="status-subnote">Auto-saves ${autoSaveSecs}s after edits</span>
+    <span class="mj-ca-save-subnote" data-mj-ca-role="status-subnote">Auto-saves ${EscapeHtml(String(autoSaveSecs))}s after edits</span>
   `;
 }
 
