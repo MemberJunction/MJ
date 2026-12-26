@@ -353,11 +353,11 @@
           "fields": {
             "ActionID": "@parent:ID",
             "Name": "VaultID",
-            "Type": "Input",
+            "Type": "Both",
             "ValueType": "Scalar",
             "IsArray": false,
             "IsRequired": false,
-            "Description": "Optional existing PIIVault ID to preserve coreference across multiple calls."
+            "Description": "Optional input PIIVault ID to preserve coreference across calls; populated as output handle when a reversible mode is used."
           },
           "primaryKey": {
             "ID": "E8A41016-E79B-44CB-90A1-F98A0C7DCB3D"
@@ -434,20 +434,6 @@
           },
           "primaryKey": {
             "ID": "E4225C31-CA4E-4310-8C27-2DDC081A5C5C"
-          }
-        },
-        {
-          "fields": {
-            "ActionID": "@parent:ID",
-            "Name": "VaultID",
-            "Type": "Output",
-            "ValueType": "Scalar",
-            "IsArray": false,
-            "IsRequired": false,
-            "Description": "Opaque PIIVault handle populated when a reversible mode is used."
-          },
-          "primaryKey": {
-            "ID": "895B746A-BCEA-4A5C-9B5F-CCF125D19B30"
           }
         },
         {
@@ -886,11 +872,11 @@
           "fields": {
             "ActionID": "@parent:ID",
             "Name": "VaultID",
-            "Type": "Input",
+            "Type": "Both",
             "ValueType": "Scalar",
             "IsArray": false,
             "IsRequired": false,
-            "Description": "Optional shared PIIVault ID when using a reversible redaction mode."
+            "Description": "Optional shared input PIIVault ID; populated as output handle when a reversible redaction mode is used."
           },
           "primaryKey": {
             "ID": "CF0E8DD0-0075-44FA-A445-C79F07E1D578"
@@ -937,20 +923,6 @@
           },
           "primaryKey": {
             "ID": "CB95DB5E-07AC-4743-AC8C-A4E587274874"
-          }
-        },
-        {
-          "fields": {
-            "ActionID": "@parent:ID",
-            "Name": "VaultID",
-            "Type": "Output",
-            "ValueType": "Scalar",
-            "IsArray": false,
-            "IsRequired": false,
-            "Description": "Opaque PIIVault handle populated when a reversible mode is used."
-          },
-          "primaryKey": {
-            "ID": "C760EA93-F7AE-49E1-B62D-F93B578A84AD"
           }
         },
         {
