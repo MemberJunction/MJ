@@ -1,20 +1,44 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import { RegisterClass } from '@memberjunction/global';
-import { BasePipelineStage, type StageContext, WorkingRecord } from '@memberjunction/content-pipeline-base';
+import {
+    BasePipelineStage,
+    Outcome,
+    type StageContext,
+    type StageOutcome,
+    TransientStageError,
+    WorkingRecord,
+    WorkingRecordIdentity,
+} from '@memberjunction/content-pipeline-base';
+import type { RecordProcessorContext, RecordRef } from '@memberjunction/record-set-processor-base';
 import {
     type IPIIRedactionOperator,
-    InMemoryPIIVaultStorage,
     type PIIOperatorApplyContext,
     PIIProtectionEngine,
+    PIIStage2FailedClosedError,
 } from '@memberjunction/pii-protection';
 import {
     BasePIIRedactionMode,
+    CreateEphemeralAes256GcmCipher,
+    EncryptedPIIVaultStorage,
+    type EncryptedVaultEnvelope,
+    type IEncryptedVaultBackingStore,
     MJPIIProtectionEngine,
+    PIIVaultStorageNotConfiguredError,
     RedactionModeResolver,
     type RedactionModeRow,
 } from '@memberjunction/pii-protection-mj';
-import { SCRUB_PII_STAGE, ScrubPIIStage } from '../stages/ScrubPIIStage.js';
+import { PipelineProcessor, type StorageFactories } from '../PipelineProcessor.js';
+import { WorkingRecordCommitter } from '../WorkingRecordCommitter.js';
+import {
+    SCRUB_PII_ACTION_ATTRIBUTE,
+    SCRUB_PII_ENTITY_TYPES_ATTRIBUTE,
+    SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE,
+    SCRUB_PII_QUARANTINED_ATTRIBUTE,
+    SCRUB_PII_STAGE,
+    SCRUB_PII_VAULT_ID_ATTRIBUTE,
+    ScrubPIIStage,
+} from '../stages/ScrubPIIStage.js';
 
 @RegisterClass(BasePIIRedactionMode, 'CPCustomMaskRedactionMode')
 class CPCustomMaskRedactionMode extends BasePIIRedactionMode {
@@ -27,6 +51,71 @@ class CPCustomMaskRedactionMode extends BasePIIRedactionMode {
             IsReversible: false,
             Apply: (ctx: PIIOperatorApplyContext) => `<CP:${ctx.EntityType}>`,
         };
+    }
+}
+
+/** In-memory durable test backing store (`IsDurable = true`) for verifying encrypted vault persistence. */
+class DurableTestVaultBackingStore implements IEncryptedVaultBackingStore {
+    public readonly IsDurable = true;
+    public readonly Map = new Map<string, EncryptedVaultEnvelope>();
+
+    public async Put(envelope: EncryptedVaultEnvelope): Promise<void> {
+        this.Map.set(envelope.VaultID, { ...envelope });
+    }
+    public async Get(vaultID: string): Promise<EncryptedVaultEnvelope | undefined> {
+        const found = this.Map.get(vaultID);
+        return found ? { ...found } : undefined;
+    }
+    public async Delete(vaultID: string): Promise<boolean> {
+        return this.Map.delete(vaultID);
+    }
+    public async SweepExpired(nowMs: number): Promise<number> {
+        let count = 0;
+        for (const [id, env] of this.Map.entries()) {
+            if (env.ExpiresAt !== undefined && nowMs >= env.ExpiresAt) {
+                this.Map.delete(id);
+                count++;
+            }
+        }
+        return count;
+    }
+    public async Clear(): Promise<void> {
+        this.Map.clear();
+    }
+}
+
+/** Stub downstream Segment stage for PipelineProcessor chain tests. */
+let segmentRunCount = 0;
+let segmentObservedText: string | null = null;
+
+@RegisterClass(BasePipelineStage, 'ScrubTestSegment')
+class ScrubTestSegmentStage extends BasePipelineStage {
+    public readonly Name = 'ScrubTestSegment';
+    public readonly Entity = 'Content Item' as const;
+    public readonly StatusField = 'SegmentationStatus';
+
+    public async Run(record: WorkingRecord): Promise<StageOutcome> {
+        segmentRunCount++;
+        segmentObservedText = record.Get('Text') as string | null;
+        const chunk = new WorkingRecord(new WorkingRecordIdentity('Content Item Chunk', `${record.Identity.Key}#1`, 'chunk-1'));
+        chunk.Propose('Text', segmentObservedText ?? '', 6, 'ScrubTestSegment');
+        record.AddChild(chunk);
+        return Outcome.Complete();
+    }
+}
+
+/** Stub upstream Extract stage for ['Extract', 'ScrubPII'] chain tests. */
+@RegisterClass(BasePipelineStage, 'ScrubTestExtract')
+class ScrubTestExtractStage extends BasePipelineStage {
+    public readonly Name = 'ScrubTestExtract';
+    public readonly Entity = 'Content Item' as const;
+    public readonly StatusField = 'ExtractionStatus';
+
+    public async Run(record: WorkingRecord): Promise<StageOutcome> {
+        record.Propose('Title', 'Extracted alice@example.org', 6, 'ScrubTestExtract');
+        record.Propose('Text', 'Extracted body SSN 123-45-6789', 6, 'ScrubTestExtract');
+        record.SetExtension('Pipeline', 'checksum', 'a'.repeat(64));
+        return Outcome.Complete();
     }
 }
 
@@ -64,18 +153,36 @@ const MODE_ROWS: RedactionModeRow[] = [
     },
 ];
 
+const ITEM_FIELDS = [
+    'ID',
+    'URL',
+    'Name',
+    'Text',
+    'Checksum',
+    'FieldConfidence',
+    'ExtractionStatus',
+    'TaggingStatus',
+    'SegmentationStatus',
+    'EmbeddingStatus',
+    'DeleteStatus',
+    'RetryCount',
+    'RetryAfter',
+];
+
 function makeRecord(id: string, title: string, text: string, sourceID = 'src-1'): WorkingRecord {
-    const rec = new WorkingRecord({ Entity: 'Content Item', RecordID: id, EphemeralID: id });
+    const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', `https://x.test/${id}`, id));
     rec.Restore('Title', title, 5, 'Extract');
     rec.Restore('Text', text, 5, 'Extract');
     rec.SetExtension('Pipeline', 'contentSourceID', sourceID);
     return rec;
 }
 
-function makeContext(config: Record<string, unknown> = {}, isTest = false): StageContext {
+const TEST_USER = { ID: '11111111-1111-4111-8111-111111111111', Name: 'Admin' } as unknown as UserInfo;
+
+function makeContext(config: Record<string, unknown> = {}, isTest = false, provider: unknown = {}): StageContext {
     return {
-        ContextUser: { ID: '11111111-1111-4111-8111-111111111111', Name: 'Admin' } as unknown as UserInfo,
-        Provider: {} as unknown as IMetadataProvider,
+        ContextUser: TEST_USER,
+        Provider: provider as IMetadataProvider,
         Configuration: config,
         IsTest: isTest,
         Signal: new AbortController().signal,
@@ -85,35 +192,398 @@ function makeContext(config: Record<string, unknown> = {}, isTest = false): Stag
     };
 }
 
+/** Builds a realistic in-memory MJ provider supporting Content Items, Content Item Attributes, Chunks, and Sources/Types. */
+function makeInMemoryPipelineProvider(options: {
+    storedItem: Record<string, unknown>;
+    liveChunks?: Array<Record<string, unknown>>;
+    sourceRow?: { ID: string; ContentTypeID: string; RedactionModeID: string | null } | 'FAIL';
+    typeRow?: { ID: string; RedactionModeID: string | null } | 'FAIL';
+}) {
+    const attributes = new Map<string, Record<string, unknown>>();
+    const savedChunks: Array<Record<string, unknown>> = [];
+    const deletedChunkMarks: string[] = [];
+
+    const wrapEntity = (backing: Record<string, unknown>, fieldNames: string[], onDelete?: () => void) => {
+        const target: Record<string, unknown> = {
+            Fields: fieldNames.map((Name) => ({ Name })),
+            InnerLoad: async () => true,
+            Load: async () => true,
+            Save: async () => {
+                if (backing['__entity'] === 'MJ: Content Item Attributes') {
+                    attributes.set(String(backing['Name']), { ...backing });
+                } else if (backing['__entity'] === 'MJ: Content Item Chunks') {
+                    if (backing['DeleteStatus'] === 'Pending') {
+                        deletedChunkMarks.push(String(backing['ID']));
+                    } else {
+                        savedChunks.push({ ...backing });
+                    }
+                }
+                return true;
+            },
+            Delete: async () => {
+                onDelete?.();
+                return true;
+            },
+            NewRecord: () => undefined,
+        };
+        return new Proxy(target, {
+            get: (t, prop: string) => (prop in t ? t[prop] : backing[prop]),
+            set: (t, prop: string, value: unknown) => {
+                if (prop in t) {
+                    t[prop] = value;
+                } else {
+                    backing[prop] = value;
+                }
+                return true;
+            },
+        });
+    };
+
+    const provider = {
+        EntityByName: () => undefined,
+        GetEntityObject: async (entityName: string) => {
+            if (entityName === 'MJ: Content Items') {
+                return wrapEntity(options.storedItem, ITEM_FIELDS);
+            }
+            if (entityName === 'MJ: Content Item Attributes') {
+                const row: Record<string, unknown> = { __entity: 'MJ: Content Item Attributes' };
+                return wrapEntity(row, ['ID', 'ContentItemID', 'Name', 'Value'], () => {
+                    attributes.delete(String(row['Name']));
+                });
+            }
+            if (entityName === 'MJ: Content Item Chunks') {
+                const existingLive = (options.liveChunks ?? [])[0];
+                const row: Record<string, unknown> = existingLive
+                    ? { ...existingLive, __entity: 'MJ: Content Item Chunks' }
+                    : { __entity: 'MJ: Content Item Chunks', ID: 'chunk-new' };
+                return wrapEntity(row, ['ID', 'ContentItemID', 'Text', 'TaggingStatus', 'EmbeddingStatus', 'DeleteStatus', 'FieldConfidence']);
+            }
+            return wrapEntity({ __entity: entityName }, ['ID']);
+        },
+        RunView: async (params: { EntityName: string }) => {
+            if (params.EntityName === 'MJ: Content Sources') {
+                if (options.sourceRow === 'FAIL') {
+                    return { Success: false, Results: [], ErrorMessage: 'Simulated DB error reading ContentSource' };
+                }
+                return {
+                    Success: true,
+                    Results: options.sourceRow ? [options.sourceRow] : [],
+                };
+            }
+            if (params.EntityName === 'MJ: Content Types') {
+                if (options.typeRow === 'FAIL') {
+                    return { Success: false, Results: [], ErrorMessage: 'Simulated DB error reading ContentType' };
+                }
+                return {
+                    Success: true,
+                    Results: options.typeRow ? [options.typeRow] : [],
+                };
+            }
+            if (params.EntityName === 'MJ: Content Item Attributes') {
+                const rows = Array.from(attributes.values()).map((attr) =>
+                    wrapEntity(attr, ['ID', 'ContentItemID', 'Name', 'Value'], () => {
+                        attributes.delete(String(attr['Name']));
+                    })
+                );
+                return { Success: true, Results: rows };
+            }
+            if (params.EntityName === 'MJ: Content Item Chunks') {
+                return { Success: true, Results: options.liveChunks ?? [] };
+            }
+            return { Success: true, Results: [{ ID: options.storedItem['ID'] }] };
+        },
+    };
+
+    return {
+        provider: provider as unknown as IMetadataProvider,
+        attributes,
+        savedChunks,
+        deletedChunkMarks,
+    };
+}
+
 describe('ScrubPIIStage', () => {
     void CPCustomMaskRedactionMode;
-    let vaultStorage: InMemoryPIIVaultStorage;
+    void ScrubTestSegmentStage;
+    void ScrubTestExtractStage;
+
+    let durableBacking: DurableTestVaultBackingStore;
+    let encryptedStorage: EncryptedPIIVaultStorage;
 
     beforeEach(() => {
-        vaultStorage = new InMemoryPIIVaultStorage();
+        segmentRunCount = 0;
+        segmentObservedText = null;
+        durableBacking = new DurableTestVaultBackingStore();
+        encryptedStorage = new EncryptedPIIVaultStorage({
+            EncryptionKeyID: '85B814C8-A01B-4AE3-A252-DC9D54C914C7',
+            Cipher: CreateEphemeralAes256GcmCipher(),
+            BackingStore: durableBacking,
+        });
         MJPIIProtectionEngine.Instance.Configure({
-            VaultStorage: vaultStorage,
+            VaultStorage: encryptedStorage,
             ModeResolver: new RedactionModeResolver({ Loader: async () => MODE_ROWS }),
         });
     });
 
-    it('registers under BasePipelineStage "ScrubPII" with IsolatesRetryState=true and proper Declaration', () => {
+    afterEach(() => {
+        MJPIIProtectionEngine.Instance.ResetVaultStorageToDefault();
+    });
+
+    it('registers under BasePipelineStage "ScrubPII" with IsolatesRetryState=false and proper Declaration (F-2)', () => {
         const resolved = BasePipelineStage.Resolve(SCRUB_PII_STAGE);
         expect(resolved).toBeInstanceOf(ScrubPIIStage);
-        expect(resolved!.IsolatesRetryState).toBe(true);
+        expect(resolved!.IsolatesRetryState).toBe(false);
         expect(resolved!.Declaration.Reads).toEqual(['Text', 'Title']);
         expect(resolved!.Declaration.Writes).toEqual(['Text', 'Title']);
         expect(resolved!.Declaration.WritesExtensions).toContain('ScrubPII.vaultId');
     });
 
-    it('mode Off skips cleanly without modifying text', async () => {
+    it('mode Off passes through with Outcome.Complete without modifying text (F-1)', async () => {
         const stage = new ScrubPIIStage();
         const rec = makeRecord('r-off', 'Alice alice@example.org', 'SSN 123-45-6789');
         const outcome = await stage.Run(rec, makeContext({ PIIAction: 'Off' }));
 
-        expect(outcome.Status).toBe('Skipped');
+        expect(outcome.Status).toBe('Complete');
         expect(rec.Get('Text')).toBe('SSN 123-45-6789');
         expect(rec.GetExtension('ScrubPII', 'action')).toBe('Off');
+    });
+
+    it('PipelineProcessor ["ScrubPII", "Segment"] with Off runs Segment and marks ZERO live chunks for deletion (F-1)', async () => {
+        const storedItem: Record<string, unknown> = {
+            ID: 'item-1',
+            URL: 'https://x.test/item-1',
+            Name: 'Public Guide',
+            Text: 'No PII policy configured on this source.',
+            ExtractionStatus: 'Complete',
+            TaggingStatus: 'Complete',
+            SegmentationStatus: 'Pending',
+            EmbeddingStatus: 'Pending',
+        };
+        const liveChunks = [{ ID: 'chunk-1', ContentItemID: 'item-1', DeleteStatus: null }];
+        const env = makeInMemoryPipelineProvider({
+            storedItem,
+            liveChunks,
+            sourceRow: { ID: 'src-1', ContentTypeID: 'type-1', RedactionModeID: null },
+            typeRow: { ID: 'type-1', RedactionModeID: null },
+        });
+
+        const factories: StorageFactories = {
+            Hydrator: () => ({ Hydrate: async () => makeRecord('item-1', 'Public Guide', 'No PII policy configured on this source.', 'src-1') } as never),
+            Committer: (prov, user) => new WorkingRecordCommitter(prov, user),
+        };
+
+        const processor = new PipelineProcessor(
+            { Stages: [SCRUB_PII_STAGE, 'ScrubTestSegment'], IsTest: false, Configuration: {} },
+            factories
+        );
+        const ref: RecordRef = { RecordID: 'item-1', EntityID: 'content-item-entity' };
+        const ctx: RecordProcessorContext = { Provider: env.provider, ContextUser: TEST_USER };
+
+        const result = await processor.ProcessRecord(ref, ctx);
+
+        expect(result.Status).toBe('Succeeded');
+        expect(segmentRunCount).toBe(1);
+        expect(storedItem['SegmentationStatus']).toBe('Complete');
+        expect(env.deletedChunkMarks).toEqual([]);
+    });
+
+    it('loadSourceCascade throws TransientStageError on ContentSource or ContentType failure and does NOT cache failures (F-1)', async () => {
+        const storedItem: Record<string, unknown> = {
+            ID: 'item-fail',
+            URL: 'https://x.test/item-fail',
+            Name: 'Sensitive Doc',
+            Text: 'SSN 123-45-6789',
+            SegmentationStatus: 'Pending',
+            RetryCount: 0,
+            RetryAfter: null,
+        };
+
+        // 1. ContentSource lookup fails -> Retry, Segment does NOT run
+        const failSourceEnv = makeInMemoryPipelineProvider({
+            storedItem,
+            sourceRow: 'FAIL',
+        });
+        const factories: StorageFactories = {
+            Hydrator: () => ({ Hydrate: async () => makeRecord('item-fail', 'Sensitive Doc', 'SSN 123-45-6789', 'src-fail') } as never),
+            Committer: (prov, user) => new WorkingRecordCommitter(prov, user),
+        };
+        const procFailSource = new PipelineProcessor(
+            { Stages: [SCRUB_PII_STAGE, 'ScrubTestSegment'], IsTest: false, Configuration: {} },
+            factories
+        );
+        const resSourceFail = await procFailSource.ProcessRecord(
+            { RecordID: 'item-fail', EntityID: 'content-item-entity' },
+            { Provider: failSourceEnv.provider, ContextUser: TEST_USER }
+        );
+        expect(resSourceFail.Status).toBe('Failed');
+        expect(resSourceFail.FailureKind).toBe('Transient');
+        expect(segmentRunCount).toBe(0);
+
+        // 2. ContentType lookup fails -> throws TransientStageError and does NOT cache null
+        const stage = new ScrubPIIStage();
+        let typeCalls = 0;
+        const providerFlakyType = {
+            RunView: async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Content Sources') {
+                    return { Success: true, Results: [{ ID: 'src-2', ContentTypeID: 'type-flaky', RedactionModeID: null }] };
+                }
+                typeCalls++;
+                if (typeCalls === 1) {
+                    return { Success: false, Results: [], ErrorMessage: 'Transient ContentType timeout' };
+                }
+                return { Success: true, Results: [{ ID: 'type-flaky', RedactionModeID: MODE_ROWS[0].ID }] };
+            },
+        };
+        const rec = makeRecord('r-flaky', 'Title', 'SSN 123-45-6789', 'src-2');
+        await expect(stage.Run(rec, makeContext({}, false, providerFlakyType))).rejects.toBeInstanceOf(
+            TransientStageError
+        );
+
+        // Second attempt after recovery MUST re-query and apply Redact (was NOT cached as null!)
+        const secondOutcome = await stage.Run(rec, makeContext({}, false, providerFlakyType));
+        expect(secondOutcome.Status).toBe('Complete');
+        expect(rec.Get('Text')).toBe('SSN [REDACTED_US_SSN]');
+    });
+
+    it('commits scrubbed Text/Title and durably persists VaultID & findings metadata when ScrubPII is terminal (["ScrubPII"] & ["Extract", "ScrubPII"]) (F-2)', async () => {
+        // 1. Terminal ["ScrubPII"] with Pseudonymize
+        const storedStandalone: Record<string, unknown> = {
+            ID: 'item-term',
+            URL: 'https://x.test/item-term',
+            Name: 'User alice@example.org',
+            Text: 'Email alice@example.org SSN 123-45-6789',
+            ExtractionStatus: 'Complete',
+            TaggingStatus: 'Pending',
+            SegmentationStatus: 'Pending',
+            EmbeddingStatus: 'Pending',
+        };
+        const envStandalone = makeInMemoryPipelineProvider({ storedItem: storedStandalone });
+        const procStandalone = new PipelineProcessor(
+            { Stages: [SCRUB_PII_STAGE], IsTest: false, Configuration: { PIIAction: 'Pseudonymize' } },
+            {
+                Hydrator: () =>
+                    ({
+                        Hydrate: async () =>
+                            makeRecord('item-term', 'User alice@example.org', 'Email alice@example.org SSN 123-45-6789'),
+                    }) as never,
+                Committer: (prov, user) => new WorkingRecordCommitter(prov, user),
+            }
+        );
+
+        const resStandalone = await procStandalone.ProcessRecord(
+            { RecordID: 'item-term', EntityID: 'content-item-entity' },
+            { Provider: envStandalone.provider, ContextUser: TEST_USER }
+        );
+
+        expect(resStandalone.Status).toBe('Succeeded');
+        expect(storedStandalone['Name']).toBe('User [[PII:EMAIL_ADDRESS_1]]');
+        expect(storedStandalone['Text']).toBe('Email [[PII:EMAIL_ADDRESS_1]] SSN [[PII:US_SSN_1]]');
+        const persistedVaultId = envStandalone.attributes.get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value'] as string;
+        expect(persistedVaultId).toBeTruthy();
+        expect(durableBacking.Map.has(persistedVaultId)).toBe(true);
+        // Vault MUST have a finite ExpiresAt TTL (F-8)
+        expect(durableBacking.Map.get(persistedVaultId)?.ExpiresAt).toBeGreaterThan(Date.now());
+        expect(envStandalone.attributes.get(SCRUB_PII_ACTION_ATTRIBUTE)?.['Value']).toBe('Pseudonymize');
+        expect(envStandalone.attributes.get(SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE)?.['Value']).toBe('3');
+        expect(envStandalone.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('false');
+
+        // 2. Terminal ["Extract", "ScrubPII"] commits BOTH ExtractionStatus='Complete' AND scrubbed Text/Title
+        const storedExtractScrub: Record<string, unknown> = {
+            ID: 'item-ext',
+            URL: 'https://x.test/item-ext',
+            Name: '',
+            Text: '',
+            Checksum: null,
+            ExtractionStatus: 'Pending',
+            TaggingStatus: 'Pending',
+            SegmentationStatus: 'Pending',
+            EmbeddingStatus: 'Pending',
+        };
+        const envExtractScrub = makeInMemoryPipelineProvider({ storedItem: storedExtractScrub });
+        const procExtractScrub = new PipelineProcessor(
+            { Stages: ['ScrubTestExtract', SCRUB_PII_STAGE], IsTest: false, Configuration: { PIIAction: 'Redact' } },
+            {
+                Hydrator: () =>
+                    ({
+                        Hydrate: async () => new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/item-ext', 'item-ext')),
+                    }) as never,
+                Committer: (prov, user) => new WorkingRecordCommitter(prov, user),
+            }
+        );
+
+        const resExt = await procExtractScrub.ProcessRecord(
+            { RecordID: 'item-ext', EntityID: 'content-item-entity' },
+            { Provider: envExtractScrub.provider, ContextUser: TEST_USER }
+        );
+        expect(resExt.Status).toBe('Succeeded');
+        expect(storedExtractScrub['ExtractionStatus']).toBe('Complete');
+        expect(storedExtractScrub['Name']).toBe('Extracted [REDACTED_EMAIL_ADDRESS]');
+        expect(storedExtractScrub['Text']).toBe('Extracted body SSN [REDACTED_US_SSN]');
+        expect(envExtractScrub.attributes.get(SCRUB_PII_ACTION_ATTRIBUTE)?.['Value']).toBe('Redact');
+    });
+
+    it('Quarantine commits Skipped downstream statuses, prevents raw Extract text persistence, and saves Quarantined attribute (F-2)', async () => {
+        const storedQuarantine: Record<string, unknown> = {
+            ID: 'item-quar',
+            URL: 'https://x.test/item-quar',
+            Name: 'Original Safe Name',
+            Text: '',
+            ExtractionStatus: 'Pending',
+            TaggingStatus: 'Pending',
+            SegmentationStatus: 'Pending',
+            EmbeddingStatus: 'Pending',
+        };
+        const envQuar = makeInMemoryPipelineProvider({ storedItem: storedQuarantine });
+        const procQuar = new PipelineProcessor(
+            { Stages: ['ScrubTestExtract', SCRUB_PII_STAGE], IsTest: false, Configuration: { PIIAction: 'Quarantine' } },
+            {
+                Hydrator: () =>
+                    ({
+                        Hydrate: async () => new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/item-quar', 'item-quar')),
+                    }) as never,
+                Committer: (prov, user) => new WorkingRecordCommitter(prov, user),
+            }
+        );
+
+        const res = await procQuar.ProcessRecord(
+            { RecordID: 'item-quar', EntityID: 'content-item-entity' },
+            { Provider: envQuar.provider, ContextUser: TEST_USER }
+        );
+
+        expect(res.Status).toBe('Skipped');
+        // Downstream statuses MUST all be marked Skipped so Tag, Segment, and Embed skip the item
+        expect(storedQuarantine['ExtractionStatus']).toBe('Skipped');
+        expect(storedQuarantine['TaggingStatus']).toBe('Skipped');
+        expect(storedQuarantine['SegmentationStatus']).toBe('Skipped');
+        expect(storedQuarantine['EmbeddingStatus']).toBe('Skipped');
+        // Raw extracted PII must NOT have been written to ContentItem.Text
+        expect(storedQuarantine['Text']).toBe('');
+        // Durable quarantine metadata persisted
+        expect(envQuar.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('true');
+        expect(envQuar.attributes.get(SCRUB_PII_ENTITY_TYPES_ATTRIBUTE)?.['Value']).toContain('US_SSN');
+    });
+
+    it('fails closed with VAULT_STORAGE_NOT_CONFIGURED when reversible mode runs without durable encrypted storage (F-8)', async () => {
+        MJPIIProtectionEngine.Instance.ResetVaultStorageToDefault();
+
+        const stage = new ScrubPIIStage();
+        const rec = makeRecord('r-nodurable', 'User alice@example.org', 'SSN 123-45-6789');
+
+        await expect(
+            stage.Run(rec, makeContext({ PIIAction: 'Pseudonymize' }, false))
+        ).rejects.toBeInstanceOf(PIIVaultStorageNotConfiguredError);
+        // Raw record fields must NOT have been mutated into unrecoverable placeholders
+        expect(rec.Get('Text')).toBe('SSN 123-45-6789');
+        expect(rec.ChangedFields).toEqual([]);
+    });
+
+    it('fails closed when HIPAA_SafeHarbor profile is configured with no Stage-2 model (F-6)', async () => {
+        const stage = new ScrubPIIStage();
+        const rec = makeRecord('r-hipaa', 'Chart', 'Patient Jane Doe diagnosed with diabetes, MRN 994422');
+
+        await expect(
+            stage.Run(rec, makeContext({ PIIAction: 'Redact', PIIProfile: 'HIPAA_SafeHarbor' }, false))
+        ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
     });
 
     it('mode TagOnly records findings metadata without modifying Text or Title', async () => {
@@ -139,30 +609,6 @@ describe('ScrubPIIStage', () => {
         expect(rec.Get('Title')).toBe('User [REDACTED_EMAIL_ADDRESS]');
         expect(rec.Get('Text')).toBe('SSN [REDACTED_US_SSN]');
         expect(rec.GetExtension('ScrubPII', 'vaultId')).toBeNull();
-    });
-
-    it('mode Pseudonymize replaces spans with placeholders and stores reversible vault handle in ScrubPII.vaultId', async () => {
-        const stage = new ScrubPIIStage();
-        const rec = makeRecord('r-pseudo', 'User alice@example.org', 'Email alice@example.org SSN 123-45-6789');
-        const outcome = await stage.Run(rec, makeContext({ PIIAction: 'Pseudonymize' }));
-
-        expect(outcome.Status).toBe('Complete');
-        expect(rec.Get('Title')).toBe('User [[PII:EMAIL_ADDRESS_1]]');
-        expect(rec.Get('Text')).toBe('Email [[PII:EMAIL_ADDRESS_1]] SSN [[PII:US_SSN_1]]');
-        const vaultId = rec.GetExtension<string>('ScrubPII', 'vaultId');
-        expect(vaultId).toBeTruthy();
-        expect(await vaultStorage.Has(vaultId!)).toBe(true);
-    });
-
-    it('mode Quarantine marks record complete and skips downstream stages when PII is found', async () => {
-        const stage = new ScrubPIIStage();
-        const rec = makeRecord('r-quar', 'Invoice', 'Patient SSN 123-45-6789');
-        const outcome = await stage.Run(rec, makeContext({ PIIAction: 'Quarantine' }));
-
-        expect(outcome.Status).toBe('Skipped');
-        expect(rec.IsComplete).toBe(true);
-        expect(rec.GetExtension('ScrubPII', 'quarantined')).toBe(true);
-        expect(rec.GetExtension('ScrubPII', 'findingsCount')).toBe(1);
     });
 
     it('cascades ContentSource.RedactionModeID ?? ContentType.RedactionModeID and supports custom BasePIIRedactionMode plugins', async () => {

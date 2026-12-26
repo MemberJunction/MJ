@@ -629,7 +629,7 @@ export class PipelineProcessor implements IRecordProcessor {
         if (outcome.Status !== 'Complete' && context.Signal?.aborted) {
             return null;
         }
-        const statusStage = this.lastStage.IsolatesRetryState ? producingStage : this.lastStage;
+        const statusStage = this.resolveStatusStage(producingStage);
         const isFinalAttempt =
             typeof context.Attempt === 'number' &&
             typeof context.MaxAttempts === 'number' &&
@@ -647,6 +647,28 @@ export class PipelineProcessor implements IRecordProcessor {
         const committer = this.storage.Committer(context.Provider, context.ContextUser);
         const result = await committer.Commit(working, statusStage.StatusField, status, outcome.Status === 'Complete', retry);
         return [...result.ColumnsWritten];
+    }
+
+    /**
+     * Resolves which stage owns the status column committed by {@link persist}.
+     * When the terminal stage has `StatusField = null` (for example `['Extract', 'ScrubPII']`),
+     * walks backwards from `producingStage` so the preceding status-bearing stage's status column
+     * (`ExtractionStatus`) is still advanced instead of leaving the item stuck in `Pending`.
+     */
+    private resolveStatusStage(producingStage: BasePipelineStage): BasePipelineStage {
+        const initial = this.lastStage.IsolatesRetryState ? producingStage : this.lastStage;
+        if (initial.StatusField !== null) {
+            return initial;
+        }
+        const producingIndex = this.stages.lastIndexOf(producingStage);
+        const start = producingIndex >= 0 ? producingIndex : this.stages.length - 1;
+        for (let i = start; i >= 0; i--) {
+            const candidate = this.stages[i];
+            if (candidate.StatusField !== null && !candidate.IsolatesRetryState) {
+                return candidate;
+            }
+        }
+        return initial;
     }
 
     /**

@@ -1,22 +1,26 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import type { MJRecordProcessEntity } from '@memberjunction/core-entities';
+import type { MJFeatureValueCacheEntity, MJRecordProcessEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import {
     type DataFeatureSpec,
     FeatureValueCacheService,
 } from '@memberjunction/feature-pipelines';
 import type { RecordProcessorContext, RecordRef } from '@memberjunction/record-set-processor-base';
-import type { IPIIRedactionOperator, PIIOperatorApplyContext } from '@memberjunction/pii-protection';
+import {
+    type IPIIRedactionOperator,
+    type PIIOperatorApplyContext,
+    PIIStage2FailedClosedError,
+} from '@memberjunction/pii-protection';
 import {
     BasePIIRedactionMode,
     RedactionModeResolver,
     type RedactionModeRow,
 } from '@memberjunction/pii-protection-mj';
 import { BaseFeaturePipelineDriver, type FeaturePipelineComputeParams, type FeaturePipelineComputeResult } from '../drivers/BaseFeaturePipelineDriver';
-import { InferProcessor } from '../processors/InferProcessor';
+import { InferProcessor, type FeatureValueWriteParams } from '../processors/InferProcessor';
 import { AIEngine } from '@memberjunction/aiengine';
-import type { MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
+import type { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 
 @RegisterClass(BasePIIRedactionMode, 'FPTestCustomTagRedactionMode')
 class FPTestCustomTagRedactionMode extends BasePIIRedactionMode {
@@ -59,6 +63,7 @@ const MODE_ROWS: RedactionModeRow[] = [
 ];
 
 class CapturingDriver extends BaseFeaturePipelineDriver {
+    public CallCount = 0;
     public CapturedPromptData: Record<string, unknown> | null = null;
     public CapturedUserMessage: string | null = null;
     public OutputToReturn: Record<string, unknown> = { Summary: 'Done' };
@@ -68,6 +73,7 @@ class CapturingDriver extends BaseFeaturePipelineDriver {
     }
 
     public async ComputeOutputs(params: FeaturePipelineComputeParams): Promise<FeaturePipelineComputeResult> {
+        this.CallCount++;
         this.CapturedPromptData = await params.Hooks.BuildPromptData(params.Record, params.Context);
         this.CapturedUserMessage = await params.Hooks.BuildUserMessage(params.Record, params.Context);
         return {
@@ -79,18 +85,21 @@ class CapturingDriver extends BaseFeaturePipelineDriver {
 
 class TestInferProcessor extends InferProcessor {
     private readonly driver: CapturingDriver;
+    public RecordedWrites: FeatureValueWriteParams[] = [];
+    public CapturedChallengerParams: AIPromptParams[] = [];
 
     constructor(
         promptID: string,
         spec: DataFeatureSpec,
         redactionModeID: string | null,
         driver: CapturingDriver,
-        resolver?: RedactionModeResolver
+        resolver?: RedactionModeResolver,
+        writesHistory = false
     ) {
         super(promptID, undefined, spec, null, redactionModeID);
         this.driver = driver;
         this.PIIModeResolver = resolver;
-        this.WritesHistory = false;
+        this.WritesHistory = writesHistory;
     }
 
     protected override async ResolveDriver(): Promise<BaseFeaturePipelineDriver> {
@@ -99,6 +108,19 @@ class TestInferProcessor extends InferProcessor {
 
     protected override async SyncPromptTemplateText(): Promise<void> {
         // No-op in unit test
+    }
+
+    protected override async UpsertFeatureValues(params: FeatureValueWriteParams): Promise<{ Upserted: number; Unchanged: number; Previous: Record<string, null> }> {
+        this.RecordedWrites.push(params);
+        return { Upserted: 1, Unchanged: 0, Previous: {} };
+    }
+
+    protected override async ExecuteChallengerPrompt(params: AIPromptParams): Promise<AIPromptRunResult<unknown>> {
+        this.CapturedChallengerParams.push(params);
+        return {
+            success: true,
+            result: { Summary: 'Challenger done' },
+        } as unknown as AIPromptRunResult<unknown>;
     }
 }
 
@@ -116,11 +138,11 @@ function makeContext(): RecordProcessorContext {
     };
 }
 
-function makeRecord(): RecordRef {
+function makeRecord(overrides?: Partial<{ RecordID: string; Record: Record<string, unknown> }>): RecordRef {
     return {
-        RecordID: 'rec-101',
+        RecordID: overrides?.RecordID ?? 'rec-101',
         EntityID: '22222222-2222-4222-8222-222222222222',
-        Record: {
+        Record: overrides?.Record ?? {
             ID: '550e8400-e29b-41d4-a716-446655440000',
             Email: 'alice@example.org',
             Notes: 'Applicant SSN is 123-45-6789',
@@ -131,6 +153,7 @@ function makeRecord(): RecordRef {
 describe('InferProcessor PII Redaction Integration', () => {
     void FPTestCustomTagRedactionMode;
     const promptID = '44444444-4444-4444-8444-444444444444';
+    const challengerPromptID = '55555555-5555-4555-8555-555555555555';
 
     beforeEach(() => {
         vi.restoreAllMocks();
@@ -140,6 +163,12 @@ describe('InferProcessor PII Redaction Integration', () => {
                 ID: promptID,
                 Name: 'Test Feature Prompt',
                 TemplateText: 'Analyze {{ record }} {{ constraints }}',
+                ResponseFormat: 'JSON',
+            } as unknown as MJAIPromptEntityExtended,
+            {
+                ID: challengerPromptID,
+                Name: 'Challenger Feature Prompt',
+                TemplateText: 'Shadow analyze {{ record }}',
                 ResponseFormat: 'JSON',
             } as unknown as MJAIPromptEntityExtended,
         ]);
@@ -237,6 +266,204 @@ describe('InferProcessor PII Redaction Integration', () => {
         expect((res.ResultPayload as Record<string, unknown>)['Summary']).toBe(
             'Contact alice@example.org regarding 123-45-6789'
         );
+    });
+
+    it('rehydrates cached outputs and recomputes annotations on single-record cache hit (F-5)', async () => {
+        const driver = new CapturingDriver();
+        const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
+        const spec: DataFeatureSpec = {
+            Name: 'Single Cache Hit Rehydration',
+            Description: 'Tests single-record cache hit rehydration',
+            PromptID: promptID,
+            Context: { Fields: ['Email', 'Notes'] },
+            Outputs: [{ Name: 'Summary', Ref: '$.Summary' }],
+            Caching: { Cacheable: true, KeyFields: ['Email'] },
+            CaptureReasoning: true,
+            PIIProtection: { Profile: 'StructuredPII', RehydrateOutputs: true },
+        };
+
+        const cachedRow = {
+            ID: 'cache-hit-1',
+            AIPromptRunID: 'run-cached-1',
+            OutputsJSON: JSON.stringify({
+                Summary: 'Reach [[PII:EMAIL_ADDRESS_1]] about [[PII:US_SSN_1]]',
+                reasoning: 'Matched record for [[PII:EMAIL_ADDRESS_1]]',
+            }),
+        } as unknown as MJFeatureValueCacheEntity;
+        vi.spyOn(FeatureValueCacheService.Instance, 'Lookup').mockResolvedValue(cachedRow);
+
+        const proc = new TestInferProcessor(promptID, spec, MODE_ROWS[1].ID, driver, resolver, true);
+        const res = await proc.ProcessRecord(makeRecord(), makeContext());
+
+        expect(res.Status).toBe('Succeeded');
+        expect(driver.CallCount).toBe(0);
+        expect((res.ResultPayload as Record<string, unknown>)['Summary']).toBe(
+            'Reach alice@example.org about 123-45-6789'
+        );
+        expect(proc.RecordedWrites).toHaveLength(1);
+        expect((proc.RecordedWrites[0].Payload as Record<string, unknown>)['Summary']).toBe(
+            'Reach alice@example.org about 123-45-6789'
+        );
+        expect(proc.RecordedWrites[0].Reasoning).toBe('Matched record for alice@example.org');
+    });
+
+    it('rehydrates per-record outputs accurately on batch cache hits AND batch cache-miss fan-out with aligned numbering (F-5)', async () => {
+        const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
+        const spec: DataFeatureSpec = {
+            Name: 'Batch Cache Rehydration',
+            Description: 'Tests batch cache hit & miss fan-out per-record rehydration',
+            PromptID: promptID,
+            Context: { Fields: ['Email', 'Notes'] },
+            Outputs: [{ Name: 'Summary', Ref: '$.Summary' }],
+            Caching: { Cacheable: true, KeyFields: ['Email'] },
+            CaptureReasoning: true,
+            PIIProtection: { Profile: 'StructuredPII', RehydrateOutputs: true },
+        };
+
+        // Intentionally reverse JS property order + include an unrelated PII column to verify canonical numbering
+        const recAlice = makeRecord({
+            RecordID: 'rec-alice',
+            Record: {
+                ID: '550e8400-e29b-41d4-a716-446655440001',
+                UnrelatedCol: 'noise@example.org',
+                Notes: 'Applicant SSN is 123-45-6789',
+                Email: 'alice@example.org',
+            },
+        });
+        const recBob = makeRecord({
+            RecordID: 'rec-bob',
+            Record: {
+                ID: '550e8400-e29b-41d4-a716-446655440002',
+                Email: 'bob@example.org',
+                Notes: 'Applicant SSN is 234-56-7890',
+            },
+        });
+
+        // 1. Batch CACHE HIT: both records share the scrubbed key {"Email":"[[PII:EMAIL_ADDRESS_1]]"}
+        const hitDriver = new CapturingDriver();
+        vi.spyOn(FeatureValueCacheService.Instance, 'BatchLookup').mockImplementation(async (args) => {
+            expect(args.keyHashes).toHaveLength(1);
+            return new Map<string, MJFeatureValueCacheEntity>([
+                [
+                    args.keyHashes[0],
+                    {
+                        ID: 'cache-batch-1',
+                        AIPromptRunID: 'run-batch-1',
+                        OutputsJSON: JSON.stringify({
+                            Summary: 'Contact [[PII:EMAIL_ADDRESS_1]] re [[PII:US_SSN_1]]',
+                            reasoning: 'Derived for [[PII:EMAIL_ADDRESS_1]]',
+                        }),
+                    } as unknown as MJFeatureValueCacheEntity,
+                ],
+            ]);
+        });
+
+        const hitProc = new TestInferProcessor(promptID, spec, MODE_ROWS[1].ID, hitDriver, resolver, true);
+        const hitResults = await hitProc.ProcessBatch([recAlice, recBob], makeContext());
+
+        expect(hitDriver.CallCount).toBe(0);
+        expect((hitResults.get('rec-alice')?.ResultPayload as Record<string, unknown>)['Summary']).toBe(
+            'Contact alice@example.org re 123-45-6789'
+        );
+        expect((hitResults.get('rec-bob')?.ResultPayload as Record<string, unknown>)['Summary']).toBe(
+            'Contact bob@example.org re 234-56-7890'
+        );
+        expect(hitProc.RecordedWrites.find((w) => w.Record.RecordID === 'rec-alice')?.Reasoning).toBe(
+            'Derived for alice@example.org'
+        );
+        expect(hitProc.RecordedWrites.find((w) => w.Record.RecordID === 'rec-bob')?.Reasoning).toBe(
+            'Derived for bob@example.org'
+        );
+
+        // 2. Batch CACHE MISS fan-out: driver runs ONCE (for Alice) and Bob gets BOB's PII (never Alice's!)
+        const missDriver = new CapturingDriver();
+        missDriver.OutputToReturn = { Summary: 'Contact [[PII:EMAIL_ADDRESS_1]] re [[PII:US_SSN_1]]' };
+        vi.spyOn(FeatureValueCacheService.Instance, 'BatchLookup').mockResolvedValue(new Map());
+        vi.spyOn(FeatureValueCacheService.Instance, 'Store').mockResolvedValue({ ID: 'cache-batch-2' } as never);
+
+        const missProc = new TestInferProcessor(promptID, spec, MODE_ROWS[1].ID, missDriver, resolver, true);
+        const missResults = await missProc.ProcessBatch([recAlice, recBob], makeContext());
+
+        expect(missDriver.CallCount).toBe(1);
+        expect((missResults.get('rec-alice')?.ResultPayload as Record<string, unknown>)['Summary']).toBe(
+            'Contact alice@example.org re 123-45-6789'
+        );
+        expect((missResults.get('rec-bob')?.ResultPayload as Record<string, unknown>)['Summary']).toBe(
+            'Contact bob@example.org re 234-56-7890'
+        );
+    });
+
+    it('scrubs shadow challenger inputs on a Feature Value Cache hit (F-4)', async () => {
+        const driver = new CapturingDriver();
+        const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
+        const spec: DataFeatureSpec = {
+            Name: 'Shadow Challenger Scrubbing',
+            Description: 'Tests challenger scrubbing on cache hit',
+            PromptID: promptID,
+            Context: { Fields: ['Email', 'Notes'], RecordAsUserMessage: true },
+            Outputs: [{ Name: 'Summary', Ref: '$.Summary' }],
+            Caching: { Cacheable: true, KeyFields: ['Email'] },
+        };
+
+        vi.spyOn(FeatureValueCacheService.Instance, 'Lookup').mockResolvedValue({
+            ID: 'cache-shadow-1',
+            AIPromptRunID: 'run-cached-shadow',
+            OutputsJSON: JSON.stringify({ Summary: 'Cached result' }),
+        } as unknown as MJFeatureValueCacheEntity);
+
+        const proc = new TestInferProcessor(promptID, spec, MODE_ROWS[0].ID, driver, resolver, true);
+        proc.ChallengerConfig = {
+            Enabled: true,
+            WorkType: 'Infer',
+            SampleRate: 1,
+            ChallengerPromptID: challengerPromptID,
+            MaxLatencyMs: 5_000,
+        };
+
+        const res = await proc.ProcessRecord(makeRecord(), makeContext());
+        await proc.FlushShadowInFlight();
+
+        expect(res.Status).toBe('Succeeded');
+        expect(driver.CallCount).toBe(0);
+        expect(proc.CapturedChallengerParams).toHaveLength(1);
+        const shadowParams = proc.CapturedChallengerParams[0];
+        const shadowDataJson = JSON.stringify(shadowParams.data);
+        expect(shadowDataJson).not.toContain('alice@example.org');
+        expect(shadowDataJson).not.toContain('123-45-6789');
+        expect(shadowDataJson).toContain('[REDACTED_EMAIL_ADDRESS]');
+        expect(shadowDataJson).toContain('[REDACTED_US_SSN]');
+
+        const shadowUserMsg = String(shadowParams.conversationMessages?.[0]?.content ?? '');
+        expect(shadowUserMsg).not.toContain('alice@example.org');
+        expect(shadowUserMsg).not.toContain('123-45-6789');
+        expect(shadowUserMsg).toContain('[REDACTED_EMAIL_ADDRESS]');
+    });
+
+    it('fails closed when HIPAA_SafeHarbor profile is selected with no Stage-2 model configured (F-6)', async () => {
+        const driver = new CapturingDriver();
+        const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
+        const spec: DataFeatureSpec = {
+            Name: 'HIPAA Clinical Notes',
+            Description: 'Must fail closed without Stage-2 model',
+            PromptID: promptID,
+            Context: { Fields: ['Notes'] },
+            Outputs: [{ Name: 'Summary', Ref: '$.Summary' }],
+            Caching: { Cacheable: false },
+            PIIProtection: { Profile: 'HIPAA_SafeHarbor' },
+        };
+
+        const proc = new TestInferProcessor(promptID, spec, MODE_ROWS[0].ID, driver, resolver);
+        const hipaaRec = makeRecord({
+            Record: {
+                ID: '550e8400-e29b-41d4-a716-446655440099',
+                Notes: 'Patient Jane Doe diagnosed with diabetes, MRN 994422',
+            },
+        });
+
+        await expect(proc.ProcessRecord(hipaaRec, makeContext())).rejects.toBeInstanceOf(
+            PIIStage2FailedClosedError
+        );
+        expect(driver.CapturedPromptData).toBeNull();
     });
 
     it('has zero overhead and leaves data untouched when RecordProcess.RedactionModeID is null', async () => {

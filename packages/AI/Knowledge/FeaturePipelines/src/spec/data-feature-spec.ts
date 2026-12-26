@@ -128,6 +128,27 @@ const VALID_PII_PROFILES: ReadonlyArray<PIIPolicyProfile> = [
   'PCIDSS',
 ];
 
+/** Profiles that require Stage-2 semantic/fail-closed detection and therefore cannot set `EnableStage2: false`. */
+const STAGE2_REQUIRED_PII_PROFILES: ReadonlySet<PIIPolicyProfile> = new Set([
+  'HIPAA_SafeHarbor',
+  'EnterpriseNER',
+  'PCIDSS',
+]);
+
+/** Stage-2 semantic/unstructured entity types that cannot be detected when `EnableStage2: false`. */
+const STAGE2_SEMANTIC_PII_ENTITY_TYPES: ReadonlySet<string> = new Set([
+  'PERSON',
+  'LOCATION',
+  'ORGANIZATION',
+  'DATE_TIME',
+  'FINANCIAL_ACCOUNT',
+  'MEDICAL_CONDITION',
+  'MEDICAL_MEDICATION',
+  'US_MBI',
+  'HEALTH_PLAN_ID',
+  'MRN',
+]);
+
 /** The pipeline type a spec without `PipelineType` runs as. */
 export const LLM_PIPELINE_TYPE = 'LLM';
 
@@ -754,6 +775,26 @@ function validatePIIProtection(spec: DataFeatureSpec): SpecValidationIssue[] {
       FixRecommendation: 'Set EnableStage2 to true or false, or omit it.',
       Severity: 'error',
     });
+  } else if (pii.EnableStage2 === false) {
+    if (pii.Profile !== undefined && STAGE2_REQUIRED_PII_PROFILES.has(pii.Profile)) {
+      issues.push({
+        Path: 'PIIProtection.EnableStage2',
+        Message: `PIIProtection.EnableStage2 cannot be false when Profile is '${pii.Profile}', which requires Stage-2 semantic/fail-closed detection.`,
+        FixRecommendation: "Remove EnableStage2: false so the profile default applies, or select 'StructuredPII' or 'CredentialsOnly'.",
+        Severity: 'error',
+      });
+    }
+    if (
+      Array.isArray(pii.EntityTypes) &&
+      pii.EntityTypes.some((e) => typeof e === 'string' && (STAGE2_SEMANTIC_PII_ENTITY_TYPES.has(e) || e.startsWith('CUSTOM:')))
+    ) {
+      issues.push({
+        Path: 'PIIProtection.EnableStage2',
+        Message: 'PIIProtection.EnableStage2 cannot be false when EntityTypes includes semantic Stage-2 categories.',
+        FixRecommendation: 'Remove EnableStage2: false or remove semantic entity types from PIIProtection.EntityTypes.',
+        Severity: 'error',
+      });
+    }
   }
   if (pii.AllowList !== undefined) {
     if (!Array.isArray(pii.AllowList) || pii.AllowList.some((item) => typeof item !== 'string')) {

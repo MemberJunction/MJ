@@ -4,13 +4,15 @@
  * - L0 `PIIProtectionEngine`
  * - Platform-wide `RedactionModeResolver` (`MJ: Redaction Modes` + `BasePIIRedactionMode` plugins)
  * - ClassFactory `BasePIIDetectorProvider` resolution
- * - Pluggable `IPIIVaultStorage` / `EncryptedPIIVaultStorage`
+ * - Pluggable AES-256-GCM `EncryptedPIIVaultStorage` (ephemeral encrypted by default; upgraded to
+ *   durable `UserSettingsEncryptedVaultStore` via `PIIProtectionStartup` at server boot)
+ * - Automatic expired-vault sweeping (periodic + opportunistic) with `ShutdownRegistry` teardown
  * - `MJPIIPolicyResolver` (cascaded `RedactionModeID` + scoped allow-lists)
  * - `MJPromptPIIDecisionModel`
  */
 
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
-import { BaseSingleton, MJGlobal, UUIDsEqual } from '@memberjunction/global';
+import { type IMetadataProvider, LogError, type UserInfo } from '@memberjunction/core';
+import { BaseSingleton, type IShutdownable, MJGlobal, ShutdownRegistry, UUIDsEqual } from '@memberjunction/global';
 import {
     type IPIIDecisionModel,
     type IPIIVaultStorage,
@@ -32,9 +34,12 @@ import {
 } from '@memberjunction/pii-protection';
 import { BasePIIDetectorProvider, type PIIDetectorProviderInitOptions } from './BasePIIDetectorProvider.js';
 import {
+    CreateEphemeralAes256GcmCipher,
     EncryptedPIIVaultStorage,
+    InMemoryEncryptedVaultStore,
     PIIVaultAccessDeniedError,
     PIIVaultExpiredError,
+    PIIVaultStorageNotConfiguredError,
 } from './EncryptedPIIVaultStorage.js';
 import { MJPIIPolicyResolver, type MJPIIPolicyCascadeInput, type ResolvedMJPIIPolicy } from './MJPIIPolicyResolver.js';
 import { LoadBuiltInPIIRedactionModes } from './redaction-modes/BuiltInRedactionModes.js';
@@ -43,13 +48,19 @@ import { RedactionModeResolver, type ResolvedRedactionMode } from './redaction-m
 /** Default in-memory/persisted vault TTL in milliseconds (60 minutes). */
 export const DEFAULT_VAULT_TTL_MS = 60 * 60 * 1000; // 60m default vault lifetime for action/conversation pseudonymization
 
+/** Default periodic background sweep interval for expired PII vaults (5 minutes). */
+export const DEFAULT_VAULT_SWEEP_INTERVAL_MS = 5 * 60 * 1000; // 5m periodic expiry sweep bounding memory & User Settings growth
+
+const MIN_OPPORTUNISTIC_SWEEP_INTERVAL_MS = 60 * 1000; // 60s throttle between opportunistic save-path expiry sweeps
+const EPHEMERAL_ENCRYPTION_KEY_LABEL = 'ephemeral-process-aes-256-gcm';
+
 /** Extended redaction options supporting platform `RedactionModeID`, vault persistence, and MJ context. */
 export interface MJPIIContextRedactOptions extends PIIRedactOptions {
     /** Optional `MJ: Redaction Modes` ID (or name/driver class) overriding `Mode`. */
     RedactionModeID?: string | null;
     /** Optional existing vault ID to load for coreference continuity. */
     VaultID?: string;
-    /** When `true` and an encrypted storage is configured, persists the vault snapshot. */
+    /** When `true`, requires a durable encrypted vault store (fails with `PIIVaultStorageNotConfiguredError` otherwise). */
     PersistVault?: boolean;
     /** Caller user context (required for vault ownership & persistence). */
     ContextUser?: UserInfo;
@@ -84,8 +95,9 @@ export interface MJPIIEngineConfigureOptions {
 }
 
 /**
- * Default in-memory vault storage for `MJPIIProtectionEngine` that surfaces expired snapshots
- * to `loadAuthorizedVaultSnapshot` so callers receive `VAULT_EXPIRED` instead of `VAULT_NOT_FOUND`.
+ * Plaintext in-memory vault storage retained for explicit unit-test injection where callers inspect
+ * `WasExpired` without encryption setup. The default `MJPIIProtectionEngine` singleton instead uses
+ * `EncryptedPIIVaultStorage` with an ephemeral AES-256-GCM cipher so raw PII is never held in plaintext.
  */
 export class MJPIIInMemoryVaultStorage extends InMemoryPIIVaultStorage {
     private readonly expiryByVaultID = new Map<string, number>();
@@ -116,17 +128,30 @@ export class MJPIIInMemoryVaultStorage extends InMemoryPIIVaultStorage {
     }
 }
 
+/** Builds the default ephemeral AES-256-GCM in-memory vault storage (`IsDurable = false`). */
+function createDefaultEphemeralEncryptedStorage(): EncryptedPIIVaultStorage {
+    return new EncryptedPIIVaultStorage({
+        EncryptionKeyID: EPHEMERAL_ENCRYPTION_KEY_LABEL,
+        Cipher: CreateEphemeralAes256GcmCipher(),
+        BackingStore: new InMemoryEncryptedVaultStore(),
+    });
+}
+
 /**
  * MemberJunction PII Protection Engine singleton bridging L0 `@memberjunction/pii-protection`
  * with MJ metadata, ClassFactory plugins, encrypted vaults, and AI prompts.
  */
-export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> {
+export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> implements IShutdownable {
+    public readonly ShutdownName = 'MJPIIProtectionEngine';
+
     private coreConfig: PIIProtectionConfig = {};
     private stage2Model?: IPIIDecisionModel;
-    private vaultStorage: IPIIVaultStorage = new MJPIIInMemoryVaultStorage();
+    private vaultStorage: IPIIVaultStorage = createDefaultEphemeralEncryptedStorage();
     private modeResolver: RedactionModeResolver;
     private policyResolver: MJPIIPolicyResolver;
     private defaultEngine: PIIProtectionEngine;
+    private sweepTimer: ReturnType<typeof setInterval> | null = null;
+    private lastOpportunisticSweepAtMs = 0;
 
     public constructor() {
         super();
@@ -134,6 +159,7 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         this.modeResolver = new RedactionModeResolver();
         this.policyResolver = new MJPIIPolicyResolver({ ModeResolver: this.modeResolver });
         this.defaultEngine = new PIIProtectionEngine(this.coreConfig);
+        ShutdownRegistry.Instance.Register(this);
     }
 
     public static get Instance(): MJPIIProtectionEngine {
@@ -163,6 +189,12 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         });
     }
 
+    /** Resets vault storage back to the default unconfigured ephemeral AES-256-GCM store (for tests). */
+    public ResetVaultStorageToDefault(): void {
+        this.vaultStorage = createDefaultEphemeralEncryptedStorage();
+        this.lastOpportunisticSweepAtMs = 0;
+    }
+
     public get ModeResolver(): RedactionModeResolver {
         return this.modeResolver;
     }
@@ -177,6 +209,75 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
 
     public get CoreEngine(): PIIProtectionEngine {
         return this.defaultEngine;
+    }
+
+    /** True when the active vault storage encrypts all snapshots with AES-256-GCM. */
+    public get HasEncryptedVaultStorage(): boolean {
+        return this.vaultStorage instanceof EncryptedPIIVaultStorage;
+    }
+
+    /**
+     * True ONLY when the active vault storage is BOTH AES-256-GCM encrypted AND backed by a
+     * durable store (e.g., `UserSettingsEncryptedVaultStore` wired at server startup).
+     */
+    public get HasDurableEncryptedVaultStorage(): boolean {
+        return this.vaultStorage instanceof EncryptedPIIVaultStorage && this.vaultStorage.IsDurable;
+    }
+
+    /**
+     * Throws `PIIVaultStorageNotConfiguredError` when durable encrypted vault storage is not configured.
+     */
+    public AssertDurableEncryptedVaultStorage(callerDescription: string): void {
+        if (!this.HasDurableEncryptedVaultStorage) {
+            throw new PIIVaultStorageNotConfiguredError(
+                `${callerDescription} requires a durable encrypted PII vault store backed by EncryptionEngine, ` +
+                    'but none is configured. Configure an active MJ: Encryption Keys entry (for example ' +
+                    "'Base Encryption Key' via MJ_BASE_ENCRYPTION_KEY, or set MJ_PII_VAULT_ENCRYPTION_KEY_ID / " +
+                    'MJ_PII_VAULT_ENCRYPTION_KEY_NAME) and ensure PIIProtectionStartup runs at server boot.'
+            );
+        }
+    }
+
+    /** Sweeps expired vaults from the active vault storage and returns the number removed. */
+    public async SweepExpiredVaults(
+        nowMs: number = Date.now(),
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<number> {
+        if (this.vaultStorage instanceof EncryptedPIIVaultStorage) {
+            return this.vaultStorage.SweepExpired(nowMs, contextUser, provider);
+        }
+        return this.vaultStorage.SweepExpired(nowMs);
+    }
+
+    /** Starts a periodic unref'd background timer that sweeps expired vaults. */
+    public StartVaultExpirySweeper(intervalMs: number = DEFAULT_VAULT_SWEEP_INTERVAL_MS): void {
+        this.StopVaultExpirySweeper();
+        if (!Number.isFinite(intervalMs) || intervalMs <= 0) {
+            return;
+        }
+        this.sweepTimer = setInterval(() => {
+            void this.SweepExpiredVaults().catch((err: unknown) => {
+                const msg = err instanceof Error ? err.message : String(err);
+                LogError(`MJPIIProtectionEngine: periodic expired-vault sweep failed: ${msg}`);
+            });
+        }, intervalMs);
+        if (typeof this.sweepTimer.unref === 'function') {
+            this.sweepTimer.unref();
+        }
+    }
+
+    /** Stops the periodic expired-vault sweep timer if running. */
+    public StopVaultExpirySweeper(): void {
+        if (this.sweepTimer !== null) {
+            clearInterval(this.sweepTimer);
+            this.sweepTimer = null;
+        }
+    }
+
+    /** Releases timers on coordinated server shutdown (`IShutdownable`). */
+    public Shutdown(): void {
+        this.StopVaultExpirySweeper();
     }
 
     /**
@@ -235,7 +336,8 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
     /**
      * Redacts `text` using either an explicit `RedactionModeID` (resolved through `MJ: Redaction Modes`
      * + `BasePIIRedactionMode` plugin) or an L0 `Mode` operator name. Automatically handles reversible
-     * vault creation/reuse and storage persistence.
+     * vault creation/reuse and storage persistence; refuses `PersistVault=true` when no durable
+     * encrypted vault storage is configured.
      */
     public async Redact(
         text: string,
@@ -248,6 +350,11 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
             options.ContextUser,
             options.Provider
         );
+
+        const requiresVault = this.isReversibleMode(Engine, EffectiveMode, options.EntityOperators) || Boolean(options.Vault);
+        if (options.PersistVault === true && requiresVault) {
+            this.AssertDurableEncryptedVaultStorage('PersistVault=true');
+        }
 
         const scopedAllowList = await this.policyResolver.GetScopedAllowList(
             options.ContextUser,
@@ -303,6 +410,11 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
             options.ContextUser,
             options.Provider
         );
+
+        const requiresVault = this.isReversibleMode(Engine, EffectiveMode, options.EntityOperators) || Boolean(options.Vault);
+        if (options.PersistVault === true && requiresVault) {
+            this.AssertDurableEncryptedVaultStorage('PersistVault=true');
+        }
 
         const scopedAllowList = await this.policyResolver.GetScopedAllowList(
             options.ContextUser,
@@ -398,6 +510,20 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         });
     }
 
+    private isReversibleMode(
+        engine: PIIProtectionEngine,
+        mode: PIIOperatorType,
+        entityOperators: Readonly<Partial<Record<string, PIIOperatorConfig>>> | undefined
+    ): boolean {
+        const registry = engine.GetOperatorRegistry();
+        return (
+            registry.Resolve(mode).IsReversible ||
+            Object.values(entityOperators ?? {}).some(
+                (cfg) => cfg && registry.Resolve(cfg.Type).IsReversible
+            )
+        );
+    }
+
     private async prepareEngineAndMode(
         redactionModeID: string | null | undefined,
         requestedMode: PIIOperatorType | undefined,
@@ -456,13 +582,7 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         if (providedVault) {
             return providedVault;
         }
-        const registry = engine.GetOperatorRegistry();
-        const isReversible =
-            registry.Resolve(mode).IsReversible ||
-            Object.values(entityOperators ?? {}).some(
-                (cfg) => cfg && registry.Resolve(cfg.Type).IsReversible
-            );
-        if (!isReversible) {
+        if (!this.isReversibleMode(engine, mode, entityOperators)) {
             return undefined;
         }
         if (vaultID) {
@@ -489,6 +609,24 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
             await this.vaultStorage.SaveForUser(snapshot, contextUser, provider);
         } else {
             await this.vaultStorage.Save(snapshot);
+        }
+        await this.maybeSweepExpired(contextUser, provider);
+    }
+
+    private async maybeSweepExpired(
+        contextUser: UserInfo | undefined,
+        provider: IMetadataProvider | undefined
+    ): Promise<void> {
+        const now = Date.now();
+        if (now - this.lastOpportunisticSweepAtMs < MIN_OPPORTUNISTIC_SWEEP_INTERVAL_MS) {
+            return;
+        }
+        this.lastOpportunisticSweepAtMs = now;
+        try {
+            await this.SweepExpiredVaults(now, contextUser, provider);
+        } catch (err: unknown) {
+            const msg = err instanceof Error ? err.message : String(err);
+            LogError(`MJPIIProtectionEngine: opportunistic expired-vault sweep failed: ${msg}`);
         }
     }
 

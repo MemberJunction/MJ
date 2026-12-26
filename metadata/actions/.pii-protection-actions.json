@@ -22,6 +22,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "IsRequired": true,
+            "LogValue": false,
             "Description": "Text content to scan for PII, PHI, or secrets."
           },
           "primaryKey": {
@@ -95,6 +96,7 @@
             "ValueType": "Scalar",
             "IsArray": true,
             "IsRequired": false,
+            "LogValue": false,
             "Description": "Additional safe literal terms/phrases to ignore during this call."
           },
           "primaryKey": {
@@ -271,6 +273,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "IsRequired": true,
+            "LogValue": false,
             "Description": "Input text to redact or pseudonymize."
           },
           "primaryKey": {
@@ -416,6 +419,7 @@
             "ValueType": "Scalar",
             "IsArray": true,
             "IsRequired": false,
+            "LogValue": false,
             "Description": "Safe literal terms to preserve untouched."
           },
           "primaryKey": {
@@ -513,6 +517,17 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "ResultCode": "VAULT_STORAGE_NOT_CONFIGURED",
+            "IsSuccess": false,
+            "Description": "PersistVault=true requires a durable encrypted PII vault store configured at server startup via EncryptionEngine."
+          },
+          "primaryKey": {
+            "ID": "4119BF2D-16A3-41B6-849F-0B30CCF90C06"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "ResultCode": "STAGE2_FAILED_CLOSED",
             "IsSuccess": false,
             "Description": "Stage-2 decision model failed or timed out under FailClosed mode."
@@ -562,6 +577,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "IsRequired": true,
+            "LogValue": false,
             "Description": "Text containing [[PII:TYPE_N]] placeholders to restore."
           },
           "primaryKey": {
@@ -619,6 +635,7 @@
             "ValueType": "Scalar",
             "IsArray": false,
             "IsRequired": false,
+            "LogValue": false,
             "Description": "Restored plaintext returned exclusively to the authorized caller."
           },
           "primaryKey": {
@@ -761,6 +778,7 @@
             "ValueType": "Simple Object",
             "IsArray": false,
             "IsRequired": true,
+            "LogValue": false,
             "Description": "Arbitrary JSON object or array of records to scrub recursively."
           },
           "primaryKey": {
@@ -885,6 +903,36 @@
         {
           "fields": {
             "ActionID": "@parent:ID",
+            "Name": "PersistVault",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "false",
+            "Description": "When true in a reversible mode, encrypts and persists the vault via EncryptionEngine."
+          },
+          "primaryKey": {
+            "ID": "4853DBC7-0B12-499F-955B-13D42C688A14"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "VaultTTLMinutes",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "IsRequired": false,
+            "DefaultValue": "60",
+            "Description": "Expiration TTL in minutes for reversible vault entries."
+          },
+          "primaryKey": {
+            "ID": "AE80EADB-1278-4A51-A629-23201E7B8BCB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
             "Name": "EnableStage2",
             "Type": "Input",
             "ValueType": "Scalar",
@@ -905,6 +953,7 @@
             "ValueType": "Scalar",
             "IsArray": true,
             "IsRequired": false,
+            "LogValue": false,
             "Description": "Safe literal terms to ignore."
           },
           "primaryKey": {
@@ -1000,6 +1049,17 @@
           },
           "primaryKey": {
             "ID": "D2B7C9E6-2945-4F87-8FAE-6221A31D9BC5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "ResultCode": "VAULT_STORAGE_NOT_CONFIGURED",
+            "IsSuccess": false,
+            "Description": "PersistVault=true requires a durable encrypted PII vault store configured at server startup via EncryptionEngine."
+          },
+          "primaryKey": {
+            "ID": "BAFF8CC5-238F-49E0-BFBD-26ED867E6E10"
           }
         },
         {

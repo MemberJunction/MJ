@@ -1,22 +1,27 @@
 /**
  * `MJPromptPIIDecisionModel` — MJ-backed Stage-2 `IPIIDecisionModel` supporting:
- * 1. Data-Residency Trust Gate: classifies `(model, vendor, driverClass)` into `PIIVendorTrustTier`
- *    (`Local`, `VPC_Private`, `BAA_Cloud`, `Public_Cloud`) and refuses to route raw PII snippets
- *    to disallowed tiers.
- * 2. Skyfall Single-Token Logprob Fast-Path: invokes `BaseLLM.ChatCompletion` with
- *    `maxOutputTokens: 1`, `temperature: 0`, `includeLogProbs: true`, `topLogProbs: 20`, sanitizing
- *    snippets via L0 `SanitizeStage2Snippet` and scoring via L0 `ComputeBinaryLogprobDecision`.
- * 3. Managed Prompt Path: falls back to `AIPromptRunner` executing `"PII Protection - Verify Candidates"`
- *    or `"PII Protection - Extract Unstructured Spans"` (anchoring verbatim strings via L0 `AnchorVerbatimSpans`),
- *    guarded by a strict recursion guard preventing recursive PII egress scrubbing.
+ * 1. Data-Residency Trust Gate: classifies the ACTUAL executing `(model, vendor, driverClass)`
+ *    routes (never trusting a spoofed caller-declared `ResidencyTarget` label!) into
+ *    `PIIVendorTrustTier` (`Local`, `VPC_Private`, `BAA_Cloud`, `Public_Cloud`) and restricts
+ *    BOTH primary selection and failover to allowed routes — refusing with `PIIDataResidencyError`
+ *    when no allowed route exists.
+ * 2. Skyfall Single-Token Logprob Fast-Path: derives residency tier directly from the actual
+ *    `BaseLLM` driver class, then invokes `ChatCompletion` with `maxOutputTokens: 1`,
+ *    `temperature: 0`, `includeLogProbs: true`, `topLogProbs: 20`, sanitizing snippets via L0
+ *    `SanitizeStage2Snippet` and scoring via L0 `ComputeBinaryLogprobDecision`.
+ * 3. Managed Prompt Path: falls back to `AIPromptRunner` (with residency-filtered candidate
+ *    selection + failover) executing `"PII Protection - Verify Candidates"` or
+ *    `"PII Protection - Extract Unstructured Spans"` (anchoring verbatim strings via L0
+ *    `AnchorVerbatimSpans`), guarded by a strict recursion guard preventing recursive egress.
  */
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { BaseLLM, ChatMessageRole, ChatParams } from '@memberjunction/ai';
 import { AIPromptParams, type AIPromptRunResult, type MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
-import { AIPromptRunner } from '@memberjunction/ai-prompts';
+import { AIPromptRunner, type ModelVendorCandidate } from '@memberjunction/ai-prompts';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { GroupByUUID, IndexByUUID, NormalizeUUID, UUIDsEqual } from '@memberjunction/global';
 import {
     AnchorVerbatimSpans,
     ComputeBinaryLogprobDecision,
@@ -40,6 +45,9 @@ export const PII_EXTRACT_SPANS_PROMPT_NAME = 'PII Protection - Extract Unstructu
 
 /** Internal parameter key stamped on `AIPromptParams.additionalParameters` to disable egress recursion. */
 export const PII_SKIP_EGRESS_PARAM_KEY = '__mjPiiSkipEgress';
+
+/** Internal parameter key stamped with the residency-approved candidate routes for custom adapters. */
+export const PII_ALLOWED_ROUTES_PARAM_KEY = '__mjPiiAllowedRoutes';
 
 /** Default top-k logprobs requested on the Skyfall single-token verification fast-path. */
 export const DEFAULT_SKYFALL_TOP_LOGPROBS = 20; // Matches OpenAI / llama-server max top_logprobs for yes/no mass calibration
@@ -74,7 +82,9 @@ const VPC_DRIVER_TOKENS: readonly string[] = [
 
 const BAA_VENDOR_TOKENS: readonly string[] = [
     'google',
+    'gemini',
     'anthropic',
+    'claude',
     'openai',
     'azure',
     'aws',
@@ -107,6 +117,14 @@ export interface PIIModelResidencyDescriptor {
     IsVPCPrivate?: boolean;
 }
 
+/** Concrete candidate model/vendor/driver route resolved for a managed prompt (including failover). */
+export interface ResolvedPromptModelRoute extends PIIModelResidencyDescriptor {
+    ModelID: string;
+    ModelName: string;
+    VendorID?: string;
+    Priority?: number;
+}
+
 /**
  * Classifies a `(model, vendor, driverClass)` descriptor into its `PIIVendorTrustTier`.
  */
@@ -114,17 +132,31 @@ export function ClassifyVendorTrustTier(descriptor: PIIModelResidencyDescriptor)
     if (descriptor.ExplicitTrustTier) {
         return descriptor.ExplicitTrustTier;
     }
-    const combined = `${descriptor.DriverClass ?? ''} ${descriptor.VendorName ?? ''} ${descriptor.ModelName ?? ''}`
+    const driverAndVendor = `${descriptor.DriverClass ?? ''} ${descriptor.VendorName ?? ''}`
         .trim()
         .toLowerCase();
 
-    if (LOCAL_DRIVER_TOKENS.some((tok) => combined.includes(tok))) {
+    if (driverAndVendor.length > 0) {
+        if (LOCAL_DRIVER_TOKENS.some((tok) => driverAndVendor.includes(tok))) {
+            return 'Local';
+        }
+        if (descriptor.IsVPCPrivate || VPC_DRIVER_TOKENS.some((tok) => driverAndVendor.includes(tok))) {
+            return 'VPC_Private';
+        }
+        if (descriptor.HasBAA || BAA_VENDOR_TOKENS.some((tok) => driverAndVendor.includes(tok))) {
+            return 'BAA_Cloud';
+        }
+        return 'Public_Cloud';
+    }
+
+    const modelOnly = (descriptor.ModelName ?? '').trim().toLowerCase();
+    if (LOCAL_DRIVER_TOKENS.some((tok) => modelOnly.includes(tok))) {
         return 'Local';
     }
-    if (descriptor.IsVPCPrivate || VPC_DRIVER_TOKENS.some((tok) => combined.includes(tok))) {
+    if (descriptor.IsVPCPrivate || VPC_DRIVER_TOKENS.some((tok) => modelOnly.includes(tok))) {
         return 'VPC_Private';
     }
-    if (descriptor.HasBAA || BAA_VENDOR_TOKENS.some((tok) => combined.includes(tok))) {
+    if (descriptor.HasBAA || BAA_VENDOR_TOKENS.some((tok) => modelOnly.includes(tok))) {
         return 'BAA_Cloud';
     }
     return 'Public_Cloud';
@@ -160,6 +192,15 @@ export class PIIRecursionGuardError extends Error {
 export interface IPromptExecutionAdapter {
     ExecutePrompt<T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>>;
     FindPromptByName(name: string, contextUser?: UserInfo): Promise<MJAIPromptEntityExtended | undefined>;
+    /**
+     * Resolves all candidate model/vendor/driver routes (primary + failover) for `prompt`.
+     * When omitted on a custom adapter, `MJPromptPIIDecisionModel` resolves routes directly from
+     * `AIEngine.Instance` for `prompt.ID`.
+     */
+    ResolvePromptRoutes?(
+        prompt: MJAIPromptEntityExtended,
+        contextUser?: UserInfo
+    ): Promise<ResolvedPromptModelRoute[]>;
 }
 
 /** Configuration for `MJPromptPIIDecisionModel`. */
@@ -168,7 +209,10 @@ export interface MJPromptPIIDecisionModelOptions {
     LogprobLLM?: BaseLLM;
     /** Model name passed in `ChatParams.model` when using `LogprobLLM`. */
     LogprobModelName?: string;
-    /** Target model/vendor descriptor for Data-Residency Trust Gate enforcement. */
+    /**
+     * Optional supplementary residency metadata (such as `HasBAA` or `IsVPCPrivate` attestation).
+     * Never overrides the actual executing `LogprobLLM` driver or managed prompt candidate routes.
+     */
     ResidencyTarget?: PIIModelResidencyDescriptor;
     /** Explicit allowed trust tiers (default: `['Local', 'VPC_Private', 'BAA_Cloud']`). */
     AllowedTrustTiers?: readonly PIIVendorTrustTier[];
@@ -178,7 +222,7 @@ export interface MJPromptPIIDecisionModelOptions {
     ContextUser?: UserInfo;
     /** Optional metadata provider. */
     Provider?: IMetadataProvider;
-    /** Optional prompt runner adapter override (defaults to `AIPromptRunner` + `AIEngine`). */
+    /** Optional prompt runner adapter override (defaults to residency-filtered `AIPromptRunner` + `AIEngine`). */
     PromptAdapter?: IPromptExecutionAdapter;
     /** Optional custom prompt name for verification. */
     VerifyPromptName?: string;
@@ -216,8 +260,99 @@ interface CompactExtractItem {
 }
 
 /**
- * MemberJunction Stage-2 `IPIIDecisionModel` with Data-Residency Trust Gate,
- * Skyfall single-token logprob fast-path, managed `AIPromptRunner` fallback, and recursion guard.
+ * `AIPromptRunner` subclass that filters BOTH primary selection AND failover candidates by
+ * `allowedTiers`, refusing execution with `PIIDataResidencyError` if no allowed route remains.
+ */
+class ResidencyFilteredAIPromptRunner extends AIPromptRunner {
+    private readonly allowedTiers: readonly PIIVendorTrustTier[];
+    private readonly allowedTierSet: ReadonlySet<PIIVendorTrustTier>;
+
+    constructor(allowedTiers: readonly PIIVendorTrustTier[]) {
+        super();
+        this.allowedTiers = allowedTiers;
+        this.allowedTierSet = new Set(allowedTiers);
+    }
+
+    /** Public helper exposing the runner's full unfiltered candidate routes for inspection & gating. */
+    public ResolveCandidateRoutes(
+        prompt: MJAIPromptEntityExtended,
+        configurationId?: string
+    ): ResolvedPromptModelRoute[] {
+        const candidates = this.BuildUnfilteredCandidates(prompt, undefined, configurationId);
+        return candidates.map((c) => ({
+            ModelID: c.model.ID,
+            ModelName: c.model.Name,
+            VendorID: c.vendorId,
+            VendorName: c.vendorName,
+            DriverClass: c.driverClass,
+            Priority: c.priority,
+        }));
+    }
+
+    protected BuildUnfilteredCandidates(
+        prompt: MJAIPromptEntityExtended,
+        explicitModelId?: string,
+        configurationId?: string,
+        preferredVendorId?: string,
+        verbose?: boolean
+    ): ModelVendorCandidate[] {
+        return super.BuildModelVendorCandidates(
+            prompt,
+            explicitModelId,
+            configurationId,
+            preferredVendorId,
+            verbose
+        );
+    }
+
+    protected override BuildModelVendorCandidates(
+        prompt: MJAIPromptEntityExtended,
+        explicitModelId?: string,
+        configurationId?: string,
+        preferredVendorId?: string,
+        verbose?: boolean
+    ): ModelVendorCandidate[] {
+        const all = super.BuildModelVendorCandidates(
+            prompt,
+            explicitModelId,
+            configurationId,
+            preferredVendorId,
+            verbose
+        );
+        const allowed: ModelVendorCandidate[] = [];
+        let firstRejected: { Label: string; Tier: PIIVendorTrustTier } | undefined;
+
+        for (const candidate of all) {
+            const tier = ClassifyVendorTrustTier({
+                ModelName: candidate.model.Name,
+                VendorName: candidate.vendorName,
+                DriverClass: candidate.driverClass,
+            });
+            if (this.allowedTierSet.has(tier)) {
+                allowed.push(candidate);
+            } else if (!firstRejected) {
+                firstRejected = {
+                    Label: `${candidate.model.Name} (${candidate.vendorName ?? candidate.driverClass})`,
+                    Tier: tier,
+                };
+            }
+        }
+
+        if (allowed.length === 0) {
+            throw new PIIDataResidencyError(
+                firstRejected?.Tier ?? 'Public_Cloud',
+                this.allowedTiers,
+                firstRejected?.Label ?? prompt.Name
+            );
+        }
+        return allowed;
+    }
+}
+
+/**
+ * MemberJunction Stage-2 `IPIIDecisionModel` with real-route Data-Residency Trust Gate,
+ * Skyfall single-token logprob fast-path, residency-filtered managed `AIPromptRunner` fallback,
+ * and recursion guard.
  */
 export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
     public readonly Name = 'MJPromptPIIDecisionModel';
@@ -227,10 +362,11 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
 
     private readonly logprobLLM?: BaseLLM;
     private readonly logprobModelName: string;
-    private readonly residencyTarget: PIIModelResidencyDescriptor;
+    private readonly residencyTarget?: PIIModelResidencyDescriptor;
     private readonly allowedTrustTiers: readonly PIIVendorTrustTier[];
     private readonly contextUser?: UserInfo;
     private readonly promptAdapter: IPromptExecutionAdapter;
+    private readonly usesCustomPromptAdapter: boolean;
     private readonly verifyPromptName: string;
     private readonly extractPromptName: string;
     private readonly verifyBatchSize: number;
@@ -240,24 +376,39 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
     constructor(options: MJPromptPIIDecisionModelOptions = {}) {
         this.logprobLLM = options.LogprobLLM;
         this.logprobModelName = options.LogprobModelName ?? options.ResidencyTarget?.ModelName ?? 'gemma-4-e2b';
-        this.residencyTarget = options.ResidencyTarget ?? {
-            DriverClass: options.LogprobLLM?.constructor?.name,
-            ModelName: options.LogprobModelName,
-        };
-        this.TrustTier = ClassifyVendorTrustTier(this.residencyTarget);
+        this.residencyTarget = options.ResidencyTarget;
         this.allowedTrustTiers = this.resolveAllowedTiers(options.AllowedTrustTiers, options.MaxTrustTier);
+        this.TrustTier = this.logprobLLM
+            ? ClassifyVendorTrustTier(this.buildLogprobResidencyDescriptor())
+            : options.ResidencyTarget
+              ? ClassifyVendorTrustTier(options.ResidencyTarget)
+              : 'BAA_Cloud';
         this.contextUser = options.ContextUser;
+        this.usesCustomPromptAdapter = Boolean(options.PromptAdapter);
         this.promptAdapter = options.PromptAdapter ?? this.createDefaultPromptAdapter();
         this.verifyPromptName = options.VerifyPromptName ?? PII_VERIFY_CANDIDATES_PROMPT_NAME;
         this.extractPromptName = options.ExtractPromptName ?? PII_EXTRACT_SPANS_PROMPT_NAME;
         this.verifyBatchSize = Math.max(1, options.VerifyBatchSize ?? DEFAULT_VERIFY_BATCH_SIZE);
         this.extractChunkChars = Math.max(200, options.ExtractChunkChars ?? DEFAULT_EXTRACT_CHUNK_CHARS);
-        this.extractOverlapChars = Math.max(0, Math.min(options.ExtractOverlapChars ?? DEFAULT_EXTRACT_OVERLAP_CHARS, Math.floor(this.extractChunkChars / 2)));
+        this.extractOverlapChars = Math.max(
+            0,
+            Math.min(options.ExtractOverlapChars ?? DEFAULT_EXTRACT_OVERLAP_CHARS, Math.floor(this.extractChunkChars / 2))
+        );
     }
 
-    /** Enforces the Data-Residency Trust Gate before any snippet leaves the process. */
+    /**
+     * Evaluates a target descriptor against `allowedTrustTiers`.
+     * When `targetOverride` is omitted:
+     * - On the logprob path, evaluates the actual `LogprobLLM` driver class (never a spoofed label).
+     * - On the managed-prompt path, evaluates `residencyTarget` only when explicitly provided.
+     */
     public AssertDataResidencyAllowed(targetOverride?: PIIModelResidencyDescriptor): void {
-        const target = targetOverride ?? this.residencyTarget;
+        const target =
+            targetOverride ??
+            (this.logprobLLM ? this.buildLogprobResidencyDescriptor() : this.residencyTarget);
+        if (!target) {
+            return;
+        }
         const tier = ClassifyVendorTrustTier(target);
         if (!this.allowedTrustTiers.includes(tier)) {
             const label = target.ModelName || target.DriverClass || target.VendorName || 'Stage2Model';
@@ -266,8 +417,43 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
     }
 
     /**
+     * Evaluates a prompt's actual candidate model/vendor/driver routes against `allowedTrustTiers`
+     * and returns only the routes permitted to receive PII. Throws `PIIDataResidencyError` if
+     * zero candidate routes are allowed.
+     */
+    public FilterAllowedPromptRoutes(
+        promptName: string,
+        routes: readonly ResolvedPromptModelRoute[]
+    ): ResolvedPromptModelRoute[] {
+        const allowed: ResolvedPromptModelRoute[] = [];
+        let firstRejected: { Label: string; Tier: PIIVendorTrustTier } | undefined;
+
+        for (const route of routes) {
+            const tier = ClassifyVendorTrustTier(route);
+            if (this.allowedTrustTiers.includes(tier)) {
+                allowed.push(route);
+            } else if (!firstRejected) {
+                firstRejected = {
+                    Label: `${route.ModelName} (${route.VendorName ?? route.DriverClass ?? 'unknown'})`,
+                    Tier: tier,
+                };
+            }
+        }
+
+        if (allowed.length === 0) {
+            throw new PIIDataResidencyError(
+                firstRejected?.Tier ?? 'Public_Cloud',
+                this.allowedTrustTiers,
+                firstRejected?.Label ?? promptName
+            );
+        }
+        return allowed;
+    }
+
+    /**
      * Verifies ambiguous Stage-1 candidates via Skyfall single-token logprobs when `LogprobLLM`
-     * is configured, falling back to managed prompt `"PII Protection - Verify Candidates"`.
+     * is configured, falling back to managed prompt `"PII Protection - Verify Candidates"` with
+     * real-route data-residency filtering.
      */
     public async VerifyCandidates(
         candidates: readonly PIICandidateForVerification[],
@@ -277,19 +463,23 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
             return [];
         }
         this.assertNotRecursive();
-        this.AssertDataResidencyAllowed();
 
-        return piiDecisionRecursionStorage.run(true, async () => {
-            if (this.logprobLLM) {
-                return this.verifyCandidatesViaLogprobs(candidates, signal);
-            }
-            return this.verifyCandidatesViaManagedPrompt(candidates, signal);
-        });
+        if (this.logprobLLM) {
+            this.AssertDataResidencyAllowed(this.buildLogprobResidencyDescriptor());
+            return piiDecisionRecursionStorage.run(true, async () =>
+                this.verifyCandidatesViaLogprobs(candidates, signal)
+            );
+        }
+
+        return piiDecisionRecursionStorage.run(true, async () =>
+            this.verifyCandidatesViaManagedPrompt(candidates, signal)
+        );
     }
 
     /**
      * Extracts unstructured/semantic PII spans via managed prompt `"PII Protection - Extract Unstructured Spans"`
-     * and anchors every returned verbatim value back to exact UTF-16 offsets via L0 `AnchorVerbatimSpans`.
+     * (enforcing real-route data residency across primary + failover candidates) and anchors every
+     * returned verbatim value back to exact UTF-16 offsets via L0 `AnchorVerbatimSpans`.
      */
     public async ExtractSpans(
         request: PIIBatchExtractRequest,
@@ -299,20 +489,17 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
             return request.Texts.map(() => []);
         }
         this.assertNotRecursive();
-        this.AssertDataResidencyAllowed();
 
         return piiDecisionRecursionStorage.run(true, async () => {
-            const prompt = await this.promptAdapter.FindPromptByName(this.extractPromptName, this.contextUser);
-            if (!prompt) {
-                throw new Error(`Managed prompt '${this.extractPromptName}' was not found in AIEngine.`);
-            }
+            const { Prompt: prompt, AllowedRoutes: allowedRoutes } =
+                await this.resolveAuthorizedManagedPrompt(this.extractPromptName);
 
             const results: PIISpan[][] = [];
             for (const text of request.Texts) {
                 if (signal?.aborted) {
                     throw new Error('PII Stage-2 extraction aborted.');
                 }
-                const docSpans = await this.extractSingleDocument(text, request, prompt, signal);
+                const docSpans = await this.extractSingleDocument(text, request, prompt, allowedRoutes, signal);
                 results.push(docSpans);
             }
             return results;
@@ -321,15 +508,146 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
 
     public async HealthCheck(): Promise<boolean> {
         try {
-            this.AssertDataResidencyAllowed();
             if (this.logprobLLM) {
+                this.AssertDataResidencyAllowed(this.buildLogprobResidencyDescriptor());
                 return true;
             }
-            const prompt = await this.promptAdapter.FindPromptByName(this.verifyPromptName, this.contextUser);
-            return prompt !== undefined;
+            await this.resolveAuthorizedManagedPrompt(this.verifyPromptName);
+            return true;
         } catch {
             return false;
         }
+    }
+
+    /**
+     * Builds the residency descriptor for `this.logprobLLM` strictly from the actual `BaseLLM`
+     * driver class so a caller-supplied `ResidencyTarget.DriverClass` or `ExplicitTrustTier` can
+     * never disguise a cloud LLM driver as `'Local'`.
+     */
+    private buildLogprobResidencyDescriptor(): PIIModelResidencyDescriptor {
+        const driverClass = this.logprobLLM?.constructor?.name ?? '';
+        const driverTier = ClassifyVendorTrustTier({ DriverClass: driverClass });
+        const target = this.residencyTarget;
+        return {
+            DriverClass: driverClass,
+            ModelName: this.logprobModelName,
+            // Only preserve VPC/BAA attestations when they do not falsely downgrade a known cloud driver to Local
+            IsVPCPrivate: driverTier !== 'Local' ? target?.IsVPCPrivate : undefined,
+            HasBAA: driverTier !== 'Local' ? target?.HasBAA : undefined,
+        };
+    }
+
+    /**
+     * Finds the managed prompt and verifies that at least one actual candidate model/vendor/driver
+     * route satisfies `allowedTrustTiers` (never trusting a caller-declared `ResidencyTarget` to
+     * bypass bound cloud routes).
+     */
+    private async resolveAuthorizedManagedPrompt(promptName: string): Promise<{
+        Prompt: MJAIPromptEntityExtended;
+        AllowedRoutes: ResolvedPromptModelRoute[];
+    }> {
+        const prompt = await this.promptAdapter.FindPromptByName(promptName, this.contextUser);
+        if (!prompt) {
+            // If a caller supplied an explicit disallowed ResidencyTarget and no prompt exists,
+            // still surface a residency violation if that target is disallowed.
+            if (this.residencyTarget) {
+                this.AssertDataResidencyAllowed(this.residencyTarget);
+            }
+            throw new Error(`Managed prompt '${promptName}' was not found in AIEngine.`);
+        }
+
+        const routes = await this.resolvePromptRoutes(prompt);
+        if (routes.length > 0) {
+            const allowedRoutes = this.FilterAllowedPromptRoutes(prompt.Name, routes);
+            return { Prompt: prompt, AllowedRoutes: allowedRoutes };
+        }
+
+        // Only when no concrete model/vendor routes exist (e.g., unit test stub prompt with no
+        // AIEngine prompt-model rows or ResolvePromptRoutes hook), evaluate ResidencyTarget or fail closed.
+        if (this.residencyTarget) {
+            this.AssertDataResidencyAllowed(this.residencyTarget);
+            return { Prompt: prompt, AllowedRoutes: [] };
+        }
+
+        throw new PIIDataResidencyError('Public_Cloud', this.allowedTrustTiers, prompt.Name);
+    }
+
+    private async resolvePromptRoutes(prompt: MJAIPromptEntityExtended): Promise<ResolvedPromptModelRoute[]> {
+        if (this.promptAdapter.ResolvePromptRoutes) {
+            return this.promptAdapter.ResolvePromptRoutes(prompt, this.contextUser);
+        }
+        return this.resolveRoutesFromAIEngine(prompt);
+    }
+
+    /**
+     * Resolves concrete candidate `(model, vendor, driverClass)` routes for `prompt` from
+     * `AIEngine.Instance` (`PromptModels`, `Models`, `Vendors`, `ModelVendors`).
+     */
+    private resolveRoutesFromAIEngine(prompt: MJAIPromptEntityExtended): ResolvedPromptModelRoute[] {
+        const promptModels = (AIEngine.Instance.PromptModels ?? [])
+            .filter((pm) => UUIDsEqual(pm.PromptID, prompt.ID) && (pm.Status === 'Active' || pm.Status === 'Preview'))
+            .sort((a, b) => (b.Priority ?? 0) - (a.Priority ?? 0));
+
+        if (promptModels.length === 0) {
+            return [];
+        }
+
+        const modelsByID = IndexByUUID(AIEngine.Instance.Models ?? []);
+        const vendorsByID = IndexByUUID(AIEngine.Instance.Vendors ?? []);
+        const activeModelVendors = (AIEngine.Instance.ModelVendors ?? []).filter((mv) => mv.Status === 'Active');
+        const activeModelVendorsByModelID = GroupByUUID(activeModelVendors, (mv) => mv.ModelID);
+        const activeModelVendorsByPair = new Map<string, typeof activeModelVendors>();
+        for (const mv of activeModelVendors) {
+            const pairKey = `${NormalizeUUID(mv.ModelID)}::${NormalizeUUID(mv.VendorID)}`;
+            const existing = activeModelVendorsByPair.get(pairKey);
+            if (existing) {
+                existing.push(mv);
+            } else {
+                activeModelVendorsByPair.set(pairKey, [mv]);
+            }
+        }
+
+        const routes: ResolvedPromptModelRoute[] = [];
+        for (const pm of promptModels) {
+            const model =
+                AIEngine.Instance.ModelsByID?.get(NormalizeUUID(pm.ModelID)) ??
+                modelsByID.Get(pm.ModelID);
+            const modelName = model?.Name ?? pm.Model ?? pm.ModelID;
+
+            const matchingModelVendors = pm.VendorID
+                ? (activeModelVendorsByPair.get(`${NormalizeUUID(pm.ModelID)}::${NormalizeUUID(pm.VendorID)}`) ?? [])
+                : (activeModelVendorsByModelID.Get(pm.ModelID) ?? []);
+
+            if (matchingModelVendors.length > 0) {
+                for (const mv of matchingModelVendors) {
+                    const vendor =
+                        AIEngine.Instance.VendorsByID?.get(NormalizeUUID(mv.VendorID)) ??
+                        vendorsByID.Get(mv.VendorID);
+                    routes.push({
+                        ModelID: pm.ModelID,
+                        ModelName: modelName,
+                        VendorID: mv.VendorID,
+                        VendorName: vendor?.Name ?? mv.Vendor ?? pm.Vendor ?? undefined,
+                        DriverClass: mv.DriverClass ?? model?.DriverClass ?? undefined,
+                        Priority: pm.Priority ?? 0,
+                    });
+                }
+            } else {
+                const vendor = pm.VendorID
+                    ? AIEngine.Instance.VendorsByID?.get(NormalizeUUID(pm.VendorID)) ??
+                      vendorsByID.Get(pm.VendorID)
+                    : undefined;
+                routes.push({
+                    ModelID: pm.ModelID,
+                    ModelName: modelName,
+                    VendorID: pm.VendorID ?? undefined,
+                    VendorName: vendor?.Name ?? pm.Vendor ?? undefined,
+                    DriverClass: model?.DriverClass ?? undefined,
+                    Priority: pm.Priority ?? 0,
+                });
+            }
+        }
+        return routes;
     }
 
     private async verifyCandidatesViaLogprobs(
@@ -411,10 +729,8 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         candidates: readonly PIICandidateForVerification[],
         signal?: AbortSignal
     ): Promise<PIICandidateVerdict[]> {
-        const prompt = await this.promptAdapter.FindPromptByName(this.verifyPromptName, this.contextUser);
-        if (!prompt) {
-            throw new Error(`Managed prompt '${this.verifyPromptName}' was not found in AIEngine.`);
-        }
+        const { Prompt: prompt, AllowedRoutes: allowedRoutes } =
+            await this.resolveAuthorizedManagedPrompt(this.verifyPromptName);
 
         const verdicts: PIICandidateVerdict[] = [];
         for (let offset = 0; offset < candidates.length; offset += this.verifyBatchSize) {
@@ -430,13 +746,7 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
                 ...(c.FieldHint ? { fieldHint: SanitizeStage2Snippet(c.FieldHint) } : {}),
             }));
 
-            const promptParams = new AIPromptParams();
-            promptParams.prompt = prompt;
-            promptParams.contextUser = this.contextUser;
-            promptParams.cancellationToken = signal;
-            promptParams.data = { candidates: sanitizedBatch };
-            promptParams.additionalParameters = { [PII_SKIP_EGRESS_PARAM_KEY]: true };
-
+            const promptParams = this.buildManagedPromptParams(prompt, { candidates: sanitizedBatch }, allowedRoutes, signal);
             const runResult = await this.promptAdapter.ExecutePrompt<unknown>(promptParams);
             if (!runResult.success) {
                 throw new Error(runResult.errorMessage || `Prompt '${this.verifyPromptName}' failed.`);
@@ -476,6 +786,7 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         text: string,
         request: PIIBatchExtractRequest,
         prompt: MJAIPromptEntityExtended,
+        allowedRoutes: readonly ResolvedPromptModelRoute[],
         signal?: AbortSignal
     ): Promise<PIISpan[]> {
         if (text.trim().length === 0) {
@@ -488,18 +799,18 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
             if (signal?.aborted) {
                 throw new Error('PII Stage-2 extraction aborted.');
             }
-            const promptParams = new AIPromptParams();
-            promptParams.prompt = prompt;
-            promptParams.contextUser = this.contextUser;
-            promptParams.cancellationToken = signal;
-            promptParams.data = {
-                text: chunkText,
-                entityTypes: [...request.EntityTypes],
-                language: request.Language ?? 'en',
-                allowList: request.AllowList ? [...request.AllowList] : [],
-                contextWords: request.ContextWords ? [...request.ContextWords] : [],
-            };
-            promptParams.additionalParameters = { [PII_SKIP_EGRESS_PARAM_KEY]: true };
+            const promptParams = this.buildManagedPromptParams(
+                prompt,
+                {
+                    text: chunkText,
+                    entityTypes: [...request.EntityTypes],
+                    language: request.Language ?? 'en',
+                    allowList: request.AllowList ? [...request.AllowList] : [],
+                    contextWords: request.ContextWords ? [...request.ContextWords] : [],
+                },
+                allowedRoutes,
+                signal
+            );
 
             const runResult = await this.promptAdapter.ExecutePrompt<unknown>(promptParams);
             if (!runResult.success) {
@@ -531,6 +842,32 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
             RequireWordBoundaries: true,
             DefaultRecognizerName: this.Name,
         });
+    }
+
+    private buildManagedPromptParams(
+        prompt: MJAIPromptEntityExtended,
+        data: Record<string, unknown>,
+        allowedRoutes: readonly ResolvedPromptModelRoute[],
+        signal?: AbortSignal
+    ): AIPromptParams {
+        const promptParams = new AIPromptParams();
+        promptParams.prompt = prompt;
+        promptParams.contextUser = this.contextUser;
+        promptParams.cancellationToken = signal;
+        promptParams.data = data;
+        promptParams.additionalParameters = {
+            [PII_SKIP_EGRESS_PARAM_KEY]: true,
+            ...(allowedRoutes.length > 0 ? { [PII_ALLOWED_ROUTES_PARAM_KEY]: allowedRoutes } : {}),
+        };
+        // On custom adapters that do not use ResidencyFilteredAIPromptRunner, explicitly pin
+        // the top allowed route so execution cannot drift onto a disallowed route.
+        if (this.usesCustomPromptAdapter && allowedRoutes.length > 0) {
+            promptParams.override = {
+                modelId: allowedRoutes[0].ModelID,
+                ...(allowedRoutes[0].VendorID ? { vendorId: allowedRoutes[0].VendorID } : {}),
+            };
+        }
+        return promptParams;
     }
 
     private chunkText(text: string): string[] {
@@ -631,9 +968,10 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
     }
 
     private createDefaultPromptAdapter(): IPromptExecutionAdapter {
+        const allowedTiers = this.allowedTrustTiers;
         return {
             ExecutePrompt: async <T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>> => {
-                const runner = new AIPromptRunner();
+                const runner = new ResidencyFilteredAIPromptRunner(allowedTiers);
                 return runner.ExecutePrompt<T>(params);
             },
             FindPromptByName: async (
@@ -643,6 +981,22 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
                 await AIEngine.Instance.Config(false, contextUser);
                 const lower = name.trim().toLowerCase();
                 return AIEngine.Instance.Prompts.find((p) => p.Name.trim().toLowerCase() === lower);
+            },
+            ResolvePromptRoutes: async (
+                prompt: MJAIPromptEntityExtended,
+                contextUser?: UserInfo
+            ): Promise<ResolvedPromptModelRoute[]> => {
+                await AIEngine.Instance.Config(false, contextUser);
+                const runner = new ResidencyFilteredAIPromptRunner(allowedTiers);
+                try {
+                    const runnerRoutes = runner.ResolveCandidateRoutes(prompt);
+                    if (runnerRoutes.length > 0) {
+                        return runnerRoutes;
+                    }
+                } catch {
+                    // Fall back to direct AIEngine prompt-model lookup when model-type catalog is partial
+                }
+                return this.resolveRoutesFromAIEngine(prompt);
             },
         };
     }

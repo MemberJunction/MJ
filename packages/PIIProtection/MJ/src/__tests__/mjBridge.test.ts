@@ -1,6 +1,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import type { MJEncryptionKeyEntity } from '@memberjunction/core-entities';
 import { ChatParams, ChatResult, BaseLLM, type ChatResultData } from '@memberjunction/ai';
 import type { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 import { ClassRequiresSubclass, RegisterClass } from '@memberjunction/global';
@@ -20,14 +21,18 @@ import {
     MJPIIPolicyResolver,
     MJPIIProtectionEngine,
     MJPromptPIIDecisionModel,
+    PII_ALLOWED_ROUTES_PARAM_KEY,
     PII_SKIP_EGRESS_PARAM_KEY,
     PIIDataResidencyError,
+    PIIProtectionStartup,
     PIIRecursionGuardError,
     PIIVaultAccessDeniedError,
     PIIVaultExpiredError,
+    PIIVaultStorageNotConfiguredError,
     type PIIVaultAuditEvent,
     RedactionModeResolver,
     type RedactionModeRow,
+    type ResolvedPromptModelRoute,
 } from '../index.js';
 
 function createAes256GcmTestCipher(): IPIIVaultCipher {
@@ -61,7 +66,7 @@ function makeUser(id: string, roles: string[] = []): UserInfo {
     } as unknown as UserInfo;
 }
 
-class FakeLogprobLLM extends BaseLLM {
+class FakeLocalLogprobLLM extends BaseLLM {
     public LastParams?: ChatParams;
     private readonly topLogProbs: Array<{ token: string; logprob: number; bytes: null }>;
 
@@ -106,6 +111,8 @@ class FakeLogprobLLM extends BaseLLM {
         throw new Error('not implemented');
     }
 }
+
+class FakeOpenAILLM extends FakeLocalLogprobLLM {}
 
 @RegisterClass(BasePIIDetectorProvider, 'TestEnterpriseDetector')
 class TestEnterpriseDetectorProvider extends BasePIIDetectorProvider {
@@ -198,6 +205,59 @@ describe('EncryptedPIIVaultStorage', () => {
             storage.LoadForUser(expiredVault.VaultID, owner, undefined, { ThrowOnExpired: true })
         ).rejects.toBeInstanceOf(PIIVaultExpiredError);
     });
+
+    it('rejects tampered plaintext envelopes forging OwnerUserID, ExpiresAt, or VaultID after decryption (F-9)', async () => {
+        const backing = new InMemoryEncryptedVaultStore();
+        const audits: PIIVaultAuditEvent[] = [];
+        const storage = new EncryptedPIIVaultStorage({
+            EncryptionKeyID: '11111111-1111-4111-8111-111111111111',
+            Cipher: createAes256GcmTestCipher(),
+            BackingStore: backing,
+            OnAudit: (evt) => audits.push(evt),
+        });
+
+        // 1. Forged OwnerUserID: attacker copies owner's ciphertext into an envelope naming attacker as owner
+        const ownerVault = new PIIVault({ OwnerUserID: owner.ID, TTLMs: 60_000 });
+        ownerVault.GetOrCreateToken('US_SSN', '123-45-6789');
+        await storage.SaveForUser(ownerVault.ExportSnapshot(), owner);
+        const origEnvelope = (await backing.Get(ownerVault.VaultID))!;
+        await backing.Put({
+            ...origEnvelope,
+            OwnerUserID: otherUser.ID, // Forged plaintext envelope owner
+        });
+        await expect(storage.LoadForUser(ownerVault.VaultID, otherUser)).rejects.toBeInstanceOf(
+            PIIVaultAccessDeniedError
+        );
+        expect(audits.some((a) => a.Action === 'AccessDenied' && a.Reason?.includes('Authenticated snapshot'))).toBe(
+            true
+        );
+
+        // 2. Forged VaultID transplant: ciphertext from ownerVault stored under a different VaultID
+        const transplantedID = '99999999-9999-4999-8999-999999999999';
+        await backing.Put({
+            ...origEnvelope,
+            VaultID: transplantedID,
+            OwnerUserID: owner.ID,
+        });
+        await expect(storage.LoadForUser(transplantedID, owner)).rejects.toBeInstanceOf(PIIVaultAccessDeniedError);
+
+        // 3. Forged extended ExpiresAt: expired vault ciphertext wrapped with future plaintext ExpiresAt
+        const expiredVault = new PIIVault({
+            OwnerUserID: owner.ID,
+            CreatedAt: Date.now() - 20_000,
+            ExpiresAt: Date.now() - 5_000,
+        });
+        expiredVault.GetOrCreateToken('EMAIL_ADDRESS', 'expired@example.org');
+        await storage.SaveForUser(expiredVault.ExportSnapshot(), owner);
+        const expiredEnv = (await backing.Get(expiredVault.VaultID))!;
+        await backing.Put({
+            ...expiredEnv,
+            ExpiresAt: Date.now() + 3_600_000, // Forged future expiry in plaintext envelope
+        });
+        await expect(
+            storage.LoadForUser(expiredVault.VaultID, owner, undefined, { ThrowOnExpired: true })
+        ).rejects.toBeInstanceOf(PIIVaultExpiredError);
+    });
 });
 
 describe('MJPromptPIIDecisionModel', () => {
@@ -207,11 +267,24 @@ describe('MJPromptPIIDecisionModel', () => {
         expect(ClassifyVendorTrustTier({ VendorName: 'LM Studio' })).toBe('Local');
         expect(ClassifyVendorTrustTier({ VendorName: 'Vertex AI' })).toBe('VPC_Private');
         expect(ClassifyVendorTrustTier({ VendorName: 'Google' })).toBe('BAA_Cloud');
+        expect(ClassifyVendorTrustTier({ DriverClass: 'GeminiLLM' })).toBe('BAA_Cloud');
+        expect(ClassifyVendorTrustTier({ DriverClass: 'AnthropicLLM' })).toBe('BAA_Cloud');
         expect(ClassifyVendorTrustTier({ VendorName: 'RandomPublicVendor' })).toBe('Public_Cloud');
+        // ModelName mentioning "local" cannot spoof an OpenAI driver to Local
+        expect(ClassifyVendorTrustTier({ DriverClass: 'OpenAILLM', ModelName: 'local-gemma' })).toBe('BAA_Cloud');
 
         const blockedModel = new MJPromptPIIDecisionModel({
             ResidencyTarget: { VendorName: 'RandomPublicVendor', ModelName: 'public-mini' },
             MaxTrustTier: 'Local',
+            PromptAdapter: {
+                FindPromptByName: async (name) => ({ ID: 'p-pub', Name: name } as unknown as MJAIPromptEntityExtended),
+                ResolvePromptRoutes: async () => [
+                    { ModelID: 'm-pub', ModelName: 'public-mini', VendorName: 'RandomPublicVendor', DriverClass: 'PublicLLM' },
+                ],
+                ExecutePrompt: async () => {
+                    throw new Error('Must not execute disallowed route');
+                },
+            },
         });
 
         await expect(
@@ -221,8 +294,92 @@ describe('MJPromptPIIDecisionModel', () => {
         ).rejects.toBeInstanceOf(PIIDataResidencyError);
     });
 
+    it('blocks managed prompts bound to Google or Anthropic under MaxTrustTier=Local even when ResidencyTarget claims Local (F-7)', async () => {
+        let executeCalled = false;
+        const cloudRoutes: ResolvedPromptModelRoute[] = [
+            { ModelID: 'm-gem', ModelName: 'Gemini 3.1 Flash-Lite', VendorID: 'v-google', VendorName: 'Google', DriverClass: 'GeminiLLM', Priority: 1 },
+            { ModelID: 'm-haiku', ModelName: 'Claude Haiku 4.5', VendorID: 'v-anth', VendorName: 'Anthropic', DriverClass: 'AnthropicLLM', Priority: 2 },
+        ];
+        const adapter: IPromptExecutionAdapter = {
+            FindPromptByName: async (name) => ({ ID: 'p-cloud', Name: name } as unknown as MJAIPromptEntityExtended),
+            ResolvePromptRoutes: async () => cloudRoutes,
+            ExecutePrompt: async <T = unknown>(): Promise<AIPromptRunResult<T>> => {
+                executeCalled = true;
+                return { success: true, result: [] as unknown as T } as unknown as AIPromptRunResult<T>;
+            },
+        };
+
+        // Caller claims Local in ResidencyTarget, but the prompt is bound to Google + Anthropic
+        const spoofedLocal = new MJPromptPIIDecisionModel({
+            ResidencyTarget: { DriverClass: 'LlamaCppLLM', ModelName: 'gemma-4-e2b' },
+            MaxTrustTier: 'Local',
+            PromptAdapter: adapter,
+        });
+
+        await expect(
+            spoofedLocal.VerifyCandidates([
+                { CandidateIndex: 0, EntityType: 'US_SSN', Stage1Score: 0.5, SanitizedSnippet: 'SSN [[TARGET]]123-45-6789[[/TARGET]]' },
+            ])
+        ).rejects.toBeInstanceOf(PIIDataResidencyError);
+        await expect(
+            spoofedLocal.ExtractSpans({ Texts: ['Patient Jane Doe'], EntityTypes: ['PERSON'] })
+        ).rejects.toBeInstanceOf(PIIDataResidencyError);
+        expect(executeCalled).toBe(false);
+    });
+
+    it('allows default managed prompt bound to BAA_Cloud routes with NO ResidencyTarget and filters mixed routes to allowed ones only (F-7)', async () => {
+        let capturedParams: AIPromptParams | undefined;
+        const mixedRoutes: ResolvedPromptModelRoute[] = [
+            { ModelID: 'm-gem', ModelName: 'Gemini 3.1 Flash-Lite', VendorID: 'v-google', VendorName: 'Google', DriverClass: 'GeminiLLM', Priority: 10 },
+            { ModelID: 'm-local', ModelName: 'gemma-4-e2b', VendorID: 'v-llama', VendorName: 'LlamaCpp', DriverClass: 'LlamaCppLLM', Priority: 5 },
+        ];
+        const adapter: IPromptExecutionAdapter = {
+            FindPromptByName: async (name) => ({ ID: 'p-mixed', Name: name } as unknown as MJAIPromptEntityExtended),
+            ResolvePromptRoutes: async () => mixedRoutes,
+            ExecutePrompt: async <T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>> => {
+                capturedParams = params;
+                return { success: true, result: [{ i: 0, v: 1, c: 0.92 }] as unknown as T } as unknown as AIPromptRunResult<T>;
+            },
+        };
+
+        // 1. Default options (no ResidencyTarget!) allows Google + Local routes without throwing Public_Cloud error
+        const defaultModel = new MJPromptPIIDecisionModel({ PromptAdapter: adapter });
+        const defaultVerdicts = await defaultModel.VerifyCandidates([
+            { CandidateIndex: 0, EntityType: 'US_SSN', Stage1Score: 0.5, SanitizedSnippet: 'SSN [[TARGET]]123-45-6789[[/TARGET]]' },
+        ]);
+        expect(defaultVerdicts).toHaveLength(1);
+        expect(defaultVerdicts[0].IsPII).toBe(true);
+
+        // 2. MaxTrustTier='Local' strips Google and pins execution strictly to the Local route
+        const localOnlyModel = new MJPromptPIIDecisionModel({ MaxTrustTier: 'Local', PromptAdapter: adapter });
+        await localOnlyModel.VerifyCandidates([
+            { CandidateIndex: 0, EntityType: 'US_SSN', Stage1Score: 0.5, SanitizedSnippet: 'SSN [[TARGET]]123-45-6789[[/TARGET]]' },
+        ]);
+        expect(capturedParams?.override?.modelId).toBe('m-local');
+        expect(capturedParams?.override?.vendorId).toBe('v-llama');
+        const allowedList = capturedParams?.additionalParameters?.[PII_ALLOWED_ROUTES_PARAM_KEY] as ResolvedPromptModelRoute[];
+        expect(allowedList.map((r) => r.ModelID)).toEqual(['m-local']);
+    });
+
+    it('derives logprob tier from the actual BaseLLM driver, blocking cloud LogprobLLM under MaxTrustTier=Local (F-7)', async () => {
+        const cloudLLM = new FakeOpenAILLM([{ token: 'yes', logprob: -0.05, bytes: null }]);
+        const blockedLogprob = new MJPromptPIIDecisionModel({
+            LogprobLLM: cloudLLM,
+            LogprobModelName: 'gpt-4o-mini',
+            ResidencyTarget: { DriverClass: 'LlamaCppLLM' }, // Spoofed claim must be ignored!
+            MaxTrustTier: 'Local',
+        });
+
+        await expect(
+            blockedLogprob.VerifyCandidates([
+                { CandidateIndex: 0, EntityType: 'US_SSN', Stage1Score: 0.5, SanitizedSnippet: 'ID [[TARGET]]123456789[[/TARGET]]' },
+            ])
+        ).rejects.toBeInstanceOf(PIIDataResidencyError);
+        expect(cloudLLM.LastParams).toBeUndefined();
+    });
+
     it('executes Skyfall single-token logprob fast-path with maxOutputTokens=1, temperature=0, includeLogProbs=true', async () => {
-        const fakeLLM = new FakeLogprobLLM([
+        const fakeLLM = new FakeLocalLogprobLLM([
             { token: 'yes', logprob: -0.05, bytes: null },
             { token: 'no', logprob: -3.2, bytes: null },
         ]);
@@ -230,7 +387,6 @@ describe('MJPromptPIIDecisionModel', () => {
         const model = new MJPromptPIIDecisionModel({
             LogprobLLM: fakeLLM,
             LogprobModelName: 'gemma-4-e2b',
-            ResidencyTarget: { DriverClass: 'LlamaCppLLM', ModelName: 'gemma-4-e2b' },
             MaxTrustTier: 'Local',
         });
 
@@ -263,6 +419,9 @@ describe('MJPromptPIIDecisionModel', () => {
 
         const adapter: IPromptExecutionAdapter = {
             FindPromptByName: async (name) => ({ ID: 'p-1', Name: name } as unknown as MJAIPromptEntityExtended),
+            ResolvePromptRoutes: async () => [
+                { ModelID: 'm-gem', ModelName: 'Gemini 3.1 Flash-Lite', VendorName: 'Google', DriverClass: 'GeminiLLM' },
+            ],
             ExecutePrompt: async <T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>> => {
                 sawInsideRecursion = IsInsidePIIDecisionCall();
                 sawSkipEgressParam = params.additionalParameters?.[PII_SKIP_EGRESS_PARAM_KEY] === true;
@@ -281,7 +440,6 @@ describe('MJPromptPIIDecisionModel', () => {
         };
 
         modelRef = new MJPromptPIIDecisionModel({
-            ResidencyTarget: { VendorName: 'Google', ModelName: 'Gemini 3.1 Flash-Lite' },
             AllowedTrustTiers: ['Local', 'VPC_Private', 'BAA_Cloud'],
             PromptAdapter: adapter,
         });
@@ -300,8 +458,92 @@ describe('MJPromptPIIDecisionModel', () => {
     });
 });
 
-describe('MJPIIPolicyResolver & MJPIIProtectionEngine', () => {
+describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', () => {
     void TestEnterpriseDetectorProvider;
+    const owner = makeUser('11111111-1111-4111-8111-111111111111');
+
+    afterEach(() => {
+        MJPIIProtectionEngine.Instance.StopVaultExpirySweeper();
+        MJPIIProtectionEngine.Instance.ResetVaultStorageToDefault();
+    });
+
+    it('defaults to ephemeral AES-256-GCM encrypted storage, fails closed on PersistVault=true, and sweeps expired vaults (F-8)', async () => {
+        const engine = MJPIIProtectionEngine.Instance;
+        engine.ResetVaultStorageToDefault();
+
+        expect(engine.HasEncryptedVaultStorage).toBe(true);
+        expect(engine.HasDurableEncryptedVaultStorage).toBe(false);
+
+        // Unconfigured engine MUST fail closed when PersistVault=true on reversible mode
+        await expect(
+            engine.Redact('SSN 123-45-6789', { Mode: 'pseudonymize', PersistVault: true, ContextUser: owner })
+        ).rejects.toBeInstanceOf(PIIVaultStorageNotConfiguredError);
+
+        await expect(
+            engine.ScrubStructured({ ssn: '123-45-6789' }, { Mode: 'pseudonymize', PersistVault: true, ContextUser: owner })
+        ).rejects.toBeInstanceOf(PIIVaultStorageNotConfiguredError);
+
+        // Ephemeral reversible mode still encrypts in memory (zero plaintext), round-trips while live,
+        // and sweeps cleanly once expired
+        const shortRes = await engine.Redact('SSN 123-45-6789', {
+            Mode: 'pseudonymize',
+            PersistVault: false,
+            VaultTTLMs: 5_000,
+            ContextUser: owner,
+        });
+        expect(shortRes.Vault).toBeDefined();
+        const liveRehydrated = await engine.RehydrateWithVaultID(shortRes.RedactedText, shortRes.Vault!.VaultID, owner);
+        expect(liveRehydrated?.Text).toBe('SSN 123-45-6789');
+
+        const swept = await engine.SweepExpiredVaults(Date.now() + 10_000);
+        expect(swept).toBeGreaterThanOrEqual(1);
+        const afterSweep = await engine.RehydrateWithVaultID(shortRes.RedactedText, shortRes.Vault!.VaultID, owner);
+        expect(afterSweep).toBeNull();
+    });
+
+    it('PIIProtectionStartup wires durable EncryptedPIIVaultStorage when key is accessible and fails closed when unavailable (F-8)', async () => {
+        const engine = MJPIIProtectionEngine.Instance;
+        engine.ResetVaultStorageToDefault();
+        const keyEntity = { ID: '85B814C8-A01B-4AE3-A252-DC9D54C914C7', Name: 'Base Encryption Key', IsActive: true } as unknown as MJEncryptionKeyEntity;
+        const testCipher = createAes256GcmTestCipher();
+
+        // 1. Key unavailable -> remains non-durable
+        const unavailable = await PIIProtectionStartup.Instance.ConfigureVaultStorage(owner, undefined, {
+            PIIEngineOverride: engine,
+            SweepIntervalMs: 0,
+            EncryptionEngineOverride: {
+                Config: async () => undefined,
+                GetKeyByID: () => keyEntity,
+                GetKeyByName: () => keyEntity,
+                ValidateAllKeys: async () => [
+                    { KeyId: keyEntity.ID, KeyName: keyEntity.Name, SourceType: 'EnvVarKeySource', LookupValue: 'MJ_BASE_ENCRYPTION_KEY', IsAccessible: false, Error: 'Not set' },
+                ],
+                Encrypt: testCipher.Encrypt,
+                Decrypt: testCipher.Decrypt,
+            },
+        });
+        expect(unavailable.ConfiguredDurableStorage).toBe(false);
+        expect(engine.HasDurableEncryptedVaultStorage).toBe(false);
+
+        // 2. Key accessible -> configures durable EncryptedPIIVaultStorage
+        const configured = await PIIProtectionStartup.Instance.ConfigureVaultStorage(owner, undefined, {
+            PIIEngineOverride: engine,
+            SweepIntervalMs: 0,
+            EncryptionEngineOverride: {
+                Config: async () => undefined,
+                GetKeyByID: () => keyEntity,
+                GetKeyByName: () => keyEntity,
+                ValidateAllKeys: async () => [
+                    { KeyId: keyEntity.ID, KeyName: keyEntity.Name, SourceType: 'EnvVarKeySource', LookupValue: 'MJ_BASE_ENCRYPTION_KEY', IsAccessible: true },
+                ],
+                Encrypt: testCipher.Encrypt,
+                Decrypt: testCipher.Decrypt,
+            },
+        });
+        expect(configured.ConfiguredDurableStorage).toBe(true);
+        expect(configured.EncryptionKeyID).toBe(keyEntity.ID);
+        expect(engine.HasDurableEncryptedVaultStorage).toBe(true);
+    });
 
     it('resolves RedactionModeID cascade in strict precedence order and isolates scoped allow-lists per provider+user', async () => {
         const rows: RedactionModeRow[] = [

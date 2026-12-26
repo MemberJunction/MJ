@@ -16,3 +16,4 @@ export * from './MJPIIPolicyResolver.js';
 export * from './EncryptedPIIVaultStorage.js';
 export * from './MJPromptPIIDecisionModel.js';
 export * from './MJPIIProtectionEngine.js';
+export * from './PIIProtectionStartup.js';

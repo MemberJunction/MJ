@@ -19,6 +19,7 @@ import {
     MJPIIProtectionEngine,
     PIIVaultAccessDeniedError,
     PIIVaultExpiredError,
+    PIIVaultStorageNotConfiguredError,
 } from '@memberjunction/pii-protection-mj';
 
 const VALID_STAGE2_MODES: ReadonlySet<string> = new Set(['Off', 'AmbiguousOnly', 'Always']);
@@ -191,6 +192,13 @@ export abstract class BasePIIAction extends BaseAction {
             return {
                 Success: false,
                 ResultCode: 'VAULT_EXPIRED',
+                Message: error.message,
+            };
+        }
+        if (error instanceof PIIVaultStorageNotConfiguredError) {
+            return {
+                Success: false,
+                ResultCode: 'VAULT_STORAGE_NOT_CONFIGURED',
                 Message: error.message,
             };
         }

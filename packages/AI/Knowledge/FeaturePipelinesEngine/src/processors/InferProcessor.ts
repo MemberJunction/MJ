@@ -14,7 +14,7 @@
  * @module @memberjunction/feature-pipelines-engine
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { BaseEntity, EntityInfo, GetIndexRestrictedFieldNames, type IMetadataProvider, LogError, LogStatus, Metadata, OmitDeniedFieldKeys, RunQuery, RunView } from '@memberjunction/core';
 import { MJGlobal, UUIDsEqual, Canonicalize, ComputeContentHashAsync, EscapeSQLString, ResolveMappingRef, ResolveValueMapping, SafeJSONParse } from '@memberjunction/global';
 import {
@@ -301,6 +301,13 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
 
     /** Lazily created per-processor PII scrubber when `redactionModeID` is configured. */
     private piiScrubber?: FeaturePipelinePIIScrubber;
+
+    /**
+     * Pre-rehydration scrubbed payload retained briefly during batch cache-miss fan-out so each
+     * non-sample record in the key group rehydrates against its own vault rather than inheriting
+     * the sample record's rehydrated PII.
+     */
+    private readonly scrubbedPayloadByRecord = new Map<string, unknown>();
 
     /** Maximum number of concurrent in-flight shadow challenger tasks per processor. */
     public MaxInFlightShadow = 64;
@@ -669,7 +676,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     public async ProcessRecord(
         record: RecordRef,
         context: RecordProcessorContext,
-        options?: { skipLookup?: boolean; keyInfo?: CacheKeyResult }
+        options?: { skipLookup?: boolean; keyInfo?: CacheKeyResult; retainScrubbedForFanOut?: boolean }
     ): Promise<FeaturePipelineRecordResult> {
         if (this.IsRederivationDeferred(record.RecordID)) {
             return InferProcessor.DeferredResult();
@@ -680,6 +687,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             this.championPromptDataByRecord.delete(record.RecordID);
             this.championUserMessageByRecord.delete(record.RecordID);
             this.piiScrubber?.ClearRecordVault(record.RecordID);
+            if (!options?.retainScrubbedForFanOut) {
+                this.scrubbedPayloadByRecord.delete(record.RecordID);
+            }
         }
     }
 
@@ -687,7 +697,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     private async processOneRecord(
         record: RecordRef,
         context: RecordProcessorContext,
-        options?: { skipLookup?: boolean; keyInfo?: CacheKeyResult }
+        options?: { skipLookup?: boolean; keyInfo?: CacheKeyResult; retainScrubbedForFanOut?: boolean }
     ): Promise<FeaturePipelineRecordResult> {
         const dry = context.DryRun === true;
         await this.ensureRecordsLoaded([record], context);
@@ -733,10 +743,11 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                             // keep as string
                         }
                     }
-                    const annotations = this.RecordedAnnotations(cachedPayload);
+                    const { Payload: materializedPayload, Annotations: annotations } =
+                        await this.materializeScrubbedPayloadForRecord(record, cachedPayload, context);
                     return this.WithFeatureValues({
                         Status: 'Succeeded',
-                        ResultPayload: cachedPayload,
+                        ResultPayload: materializedPayload,
                         AIPromptRunID: cached.AIPromptRunID ?? undefined,
                         PromptVersionHash: promptVersionHash,
                         FeatureValueCacheID: cached.ID,
@@ -744,7 +755,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                     }, {
                         Record: record,
                         Context: context,
-                        Payload: cachedPayload,
+                        Payload: materializedPayload,
                         ...annotations,
                         PromptID: prompt.ID,
                         ConstraintHash: constraintHash,
@@ -842,7 +853,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             return this.finalizeEscalated(sample, computed, outcomes.get(sample.Sample.RecordID), context, run);
         }
         const result = await this.finalizeComputed(sample.Sample, context, run, sample.Group.keyInfo, computed);
-        return { Result: result, FeatureValues: this.missFanOutFeatureValues(result, context, run, sample.Group.keyInfo) };
+        return { Result: result, FeatureValues: this.missFanOutFeatureValues(result, context, run, sample.Group.keyInfo, sample.Sample.RecordID) };
     }
 
     /**
@@ -921,6 +932,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         // Optionally rehydrate string outputs for materialization when mode is reversible and RehydrateOutputs is true
         // (while keeping FeatureValueCache keys/outputs and LLM prompt inputs scrubbed)
         const scrubber = this.getPiiScrubber();
+        if (scrubber) {
+            this.scrubbedPayloadByRecord.set(record.RecordID, payload);
+        }
         const materializedPayload = scrubber
             ? await scrubber.RehydrateOutputPayload(record.RecordID, payload, context.ContextUser, context.Provider)
             : payload;
@@ -959,13 +973,18 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         // renew before each batch: a lost lease makes no further re-derivation call
         await this.rederivation?.Renew();
         const admitted = records.filter((r) => !this.IsRederivationDeferred(r.RecordID));
-        const results = await this.processAdmittedBatch(admitted, context);
-        for (const r of records) {
-            if (!results.has(r.RecordID) && this.IsRederivationDeferred(r.RecordID)) {
-                results.set(r.RecordID, InferProcessor.DeferredResult());
+        try {
+            const results = await this.processAdmittedBatch(admitted, context);
+            for (const r of records) {
+                if (!results.has(r.RecordID) && this.IsRederivationDeferred(r.RecordID)) {
+                    results.set(r.RecordID, InferProcessor.DeferredResult());
+                }
             }
+            return results;
+        } finally {
+            this.piiScrubber?.ClearAllVaults();
+            this.scrubbedPayloadByRecord.clear();
         }
-        return results;
     }
 
     /** {@link ProcessBatch}'s work over the records the re-derivation slice admits. */
@@ -1039,11 +1058,12 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                         // keep as string
                     }
                 }
-                const annotations = this.RecordedAnnotations(cachedPayload);
                 for (const rec of group.records) {
+                    const { Payload: materializedPayload, Annotations: annotations } =
+                        await this.materializeScrubbedPayloadForRecord(rec, cachedPayload, context);
                     results.set(rec.RecordID, await this.WithFeatureValues({
                         Status: 'Succeeded',
-                        ResultPayload: cachedPayload,
+                        ResultPayload: materializedPayload,
                         AIPromptRunID: cached.AIPromptRunID ?? undefined,
                         PromptVersionHash: promptVersionHash,
                         FeatureValueCacheID: cached.ID,
@@ -1051,7 +1071,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                     }, {
                         Record: rec,
                         Context: context,
-                        Payload: cachedPayload,
+                        Payload: materializedPayload,
                         ...annotations,
                         PromptID: prompt.ID,
                         ConstraintHash: constraintHash,
@@ -1070,10 +1090,11 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                 const singleResult = await this.ProcessRecord(sampleRecord, context, {
                     skipLookup: true,
                     keyInfo: group.keyInfo,
+                    retainScrubbedForFanOut: group.records.length > 1,
                 });
 
-                // Fan out result to all records in this group
-                await this.fanOutGroupResult(group, sampleRecord, singleResult, this.missFanOutFeatureValues(singleResult, context, run, group.keyInfo), results);
+                // Fan out result to all records in this group (rehydrating per record when reversible)
+                await this.fanOutGroupResult(group, sampleRecord, singleResult, this.missFanOutFeatureValues(singleResult, context, run, group.keyInfo, sampleRecord.RecordID), results);
             }
         }
         await this.computeGroupsWithEscalation(escalatingMisses, context, run, results);
@@ -1138,6 +1159,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         this.championPromptDataByRecord.clear();
         this.championUserMessageByRecord.clear();
         this.piiScrubber?.ClearAllVaults();
+        this.scrubbedPayloadByRecord.clear();
     }
 
     /**
@@ -1275,7 +1297,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         return OutputConstraintResolver.Resolve(outputs, entity, (resolved) => LookupConstraintValues.Load(resolved, context.Provider, context.ContextUser));
     }
 
-    /** Gives every record in a key group its sample's result, each with its own Feature Values (absent when the sample failed). */
+    /** Gives every record in a key group its sample's result, each with its own Feature Values (rehydrated per record when reversible). */
     private async fanOutGroupResult(
         group: CacheKeyGroup,
         sample: RecordRef,
@@ -1286,9 +1308,24 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         for (const rec of group.records) {
             if (rec.RecordID === sample.RecordID) {
                 results.set(rec.RecordID, result);
+            } else if (featureValues) {
+                const { Payload: materializedPayload, Annotations: annotations } =
+                    await this.materializeScrubbedPayloadForRecord(rec, featureValues.Payload, featureValues.Context);
+                const copy: FeaturePipelineRecordResult = {
+                    ...result,
+                    ResultPayload: materializedPayload,
+                    ...(annotations.OutputConfidence ? { Confidence: annotations.OutputConfidence } : {}),
+                    ...(result.Warnings ? { Warnings: [...result.Warnings] } : {}),
+                };
+                results.set(rec.RecordID, await this.WithFeatureValues(copy, {
+                    ...featureValues,
+                    ...annotations,
+                    Payload: materializedPayload,
+                    Record: rec,
+                }));
             } else {
                 const copy: FeaturePipelineRecordResult = { ...result, ...(result.Warnings ? { Warnings: [...result.Warnings] } : {}) };
-                results.set(rec.RecordID, featureValues ? await this.WithFeatureValues(copy, { ...featureValues, Record: rec }) : copy);
+                results.set(rec.RecordID, copy);
             }
         }
     }
@@ -1298,14 +1335,17 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         result: FeaturePipelineRecordResult,
         context: RecordProcessorContext,
         run: PipelineRunState,
-        keyInfo: CacheKeyResult | undefined
+        keyInfo: CacheKeyResult | undefined,
+        sampleRecordID?: string
     ): GroupFeatureValues | undefined {
+        const scrubbedPayload = sampleRecordID !== undefined ? this.scrubbedPayloadByRecord.get(sampleRecordID) : undefined;
         if (result.Status !== 'Succeeded') {
             return undefined;
         }
+        const fanOutPayload = scrubbedPayload !== undefined ? scrubbedPayload : result.ResultPayload;
         return {
             Context: context,
-            Payload: result.ResultPayload,
+            Payload: fanOutPayload,
             PromptID: run.Prompt.ID,
             ConstraintHash: run.ConstraintHash,
             AIPromptRunID: result.AIPromptRunID,
@@ -1313,7 +1353,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             InputHash: keyInfo?.keyHash || null,
             Pin: run.Pin,
             // The same reasoning and confidences the sample recorded, from the same payload a later hit replays
-            ...this.RecordedAnnotations(result.ResultPayload),
+            ...this.RecordedAnnotations(fanOutPayload),
         };
     }
 
@@ -1775,6 +1815,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             }, maxLatencyMs);
         });
 
+        const shadowVaultKey = `shadow:${record.RecordID}:${randomUUID()}`;
         let runPromise: Promise<unknown> | undefined;
         try {
             runPromise = (async () => {
@@ -1790,9 +1831,11 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
 
                 const params = new AIPromptParams();
                 params.prompt = challengerPrompt as MJAIPromptEntityExtended;
-                params.data = capturedPromptData ?? (await this.buildPromptData(record, context));
+                params.data = capturedPromptData ?? (await this.buildScrubbedPromptData(record, context, shadowVaultKey));
                 const userMessage =
-                    capturedUserMessage !== undefined ? capturedUserMessage : await this.BuildUserMessage(record);
+                    capturedUserMessage !== undefined
+                        ? capturedUserMessage
+                        : await this.buildScrubbedUserMessage(record, context, shadowVaultKey);
                 if (userMessage !== null) {
                     params.templateMessageRole = 'system';
                     params.conversationMessages = [{ role: ChatMessageRole.user, content: userMessage }];
@@ -1829,6 +1872,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             if (timer !== undefined) {
                 clearTimeout(timer);
             }
+            this.piiScrubber?.ClearRecordVault(shadowVaultKey);
         }
 
         await this.persistChallengerFeatureValues({
@@ -2312,25 +2356,135 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         return this.piiScrubber;
     }
 
-    /** Returns plain record data for cache-key computation, scrubbed first when `redactionModeID` is active. */
+    /**
+     * Returns plain record data for cache-key computation, scrubbed first in a deterministic canonical
+     * field order (`Caching.KeyFields` first, then `Context.Fields`, else sorted keys) when
+     * `redactionModeID` is active so placeholder numbering aligns identically across cache misses,
+     * single-record cache hits, batch cache hits, and batch fan-out.
+     */
     private async recordDataForCacheKey(record: RecordRef, context: RecordProcessorContext): Promise<Record<string, unknown>> {
         const plain = this.recordToPlain(record);
         const scrubber = this.getPiiScrubber();
         if (!scrubber) {
             return plain;
         }
-        return scrubber.ScrubRecordForCacheKey(record.RecordID, plain, context.ContextUser, context.Provider);
+        const canonical = this.projectCanonicalRecordDataForScrub(plain);
+        return scrubber.ScrubRecordForCacheKey(record.RecordID, canonical, context.ContextUser, context.Provider);
+    }
+
+    /** Orders record fields deterministically (`KeyFields` -> `Context.Fields` -> sorted) before PII vaulting. */
+    private projectCanonicalRecordDataForScrub(plain: Record<string, unknown>): Record<string, unknown> {
+        const keyFields = this.spec?.Caching?.KeyFields;
+        const contextFields = this.spec?.Context?.Fields;
+        const byLower = new Map<string, string>();
+        for (const key of Object.keys(plain)) {
+            byLower.set(key.toLowerCase(), key);
+        }
+
+        const ordered: Record<string, unknown> = {};
+        const addedLower = new Set<string>();
+        const addIfPresent = (fieldName: string): void => {
+            const lower = fieldName.toLowerCase();
+            if (addedLower.has(lower)) {
+                return;
+            }
+            const actualKey = byLower.get(lower);
+            if (actualKey !== undefined) {
+                ordered[actualKey] = plain[actualKey];
+                addedLower.add(lower);
+            }
+        };
+
+        if (keyFields && keyFields.length > 0) {
+            for (const f of keyFields) {
+                addIfPresent(f);
+            }
+        }
+        if (contextFields && contextFields.length > 0) {
+            for (const f of contextFields) {
+                addIfPresent(f);
+            }
+        }
+        if ((!keyFields || keyFields.length === 0) && (!contextFields || contextFields.length === 0)) {
+            for (const key of Object.keys(plain).sort()) {
+                addIfPresent(key);
+            }
+        }
+        return ordered;
+    }
+
+    /**
+     * Shared scrubbed prompt-data builder used by both champion compute hooks and shadow challenger
+     * fallbacks on cache hits (F-4).
+     */
+    private async buildScrubbedPromptData(
+        record: RecordRef,
+        context: RecordProcessorContext,
+        vaultRecordID: string = record.RecordID
+    ): Promise<Record<string, unknown>> {
+        const rawData = await this.buildPromptData(record, context);
+        const scrubber = this.getPiiScrubber();
+        return scrubber
+            ? scrubber.ScrubPromptData(vaultRecordID, rawData, context.ContextUser, context.Provider)
+            : rawData;
+    }
+
+    /**
+     * Shared scrubbed user-message builder used by both champion compute hooks and shadow challenger
+     * fallbacks on cache hits (F-4).
+     */
+    private async buildScrubbedUserMessage(
+        record: RecordRef,
+        context: RecordProcessorContext,
+        vaultRecordID: string = record.RecordID
+    ): Promise<string | null> {
+        const rawMsg = await this.BuildUserMessage(record);
+        const scrubber = this.getPiiScrubber();
+        return scrubber
+            ? scrubber.ScrubUserMessage(vaultRecordID, rawMsg, context.ContextUser, context.Provider)
+            : rawMsg;
+    }
+
+    /**
+     * Materializes a cached or fan-out scrubbed payload for `record`: when `RehydrateOutputs === true`
+     * and the active redaction mode is reversible, rehydrates string values against `record`'s own vault
+     * and recomputes `RecordedAnnotations` (F-5).
+     */
+    private async materializeScrubbedPayloadForRecord(
+        record: RecordRef,
+        scrubbedPayload: unknown,
+        context: RecordProcessorContext
+    ): Promise<{ Payload: unknown; Annotations: ReturnType<InferProcessor['RecordedAnnotations']> }> {
+        const scrubber = this.getPiiScrubber();
+        if (!scrubber || !(await scrubber.ShouldRehydrateOutputs(context.ContextUser, context.Provider))) {
+            return { Payload: scrubbedPayload, Annotations: this.RecordedAnnotations(scrubbedPayload) };
+        }
+        if (!scrubber.HasVault(record.RecordID)) {
+            await this.recordDataForCacheKey(record, context);
+        }
+        if (
+            (this.spec?.Context?.EntityDocumentID ||
+                this.spec?.Context?.QueryID ||
+                this.spec?.Context?.InputMapping ||
+                this.inputMapping) &&
+            scrubber.HasUnresolvedPlaceholders(record.RecordID, scrubbedPayload)
+        ) {
+            await this.buildScrubbedPromptData(record, context);
+        }
+        const rehydrated = await scrubber.RehydrateOutputPayload(
+            record.RecordID,
+            scrubbedPayload,
+            context.ContextUser,
+            context.Provider
+        );
+        return { Payload: rehydrated, Annotations: this.RecordedAnnotations(rehydrated) };
     }
 
     /** The driver's callbacks into this processor's overridable steps, so extensions keep working. */
     private buildComputeHooks(): FeaturePipelineComputeHooks {
         return {
             BuildPromptData: async (record, ctx) => {
-                const rawData = await this.buildPromptData(record, ctx);
-                const scrubber = this.getPiiScrubber();
-                const data = scrubber
-                    ? await scrubber.ScrubPromptData(record.RecordID, rawData, ctx.ContextUser, ctx.Provider)
-                    : rawData;
+                const data = await this.buildScrubbedPromptData(record, ctx);
                 if (record.RecordID && this.capturesChampionInputs) {
                     this.championPromptDataByRecord.set(record.RecordID, data);
                 }
@@ -2343,11 +2497,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                 return this.afterPromptExecute(result, record, ctx);
             },
             BuildUserMessage: async (record, ctx) => {
-                const rawMsg = await this.BuildUserMessage(record);
-                const scrubber = this.getPiiScrubber();
-                const msg = scrubber
-                    ? await scrubber.ScrubUserMessage(record.RecordID, rawMsg, ctx.ContextUser, ctx.Provider)
-                    : rawMsg;
+                const msg = await this.buildScrubbedUserMessage(record, ctx);
                 if (record.RecordID && this.capturesChampionInputs) {
                     this.championUserMessageByRecord.set(record.RecordID, msg);
                 }

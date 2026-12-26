@@ -1,6 +1,9 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, it, expect, beforeEach } from 'vitest';
-import { ActionParam, RunActionParams } from '@memberjunction/actions-base';
+import { ActionParam, RedactParamsToJSON, RunActionParams } from '@memberjunction/actions-base';
 import type { UserInfo } from '@memberjunction/core';
+import type { MJActionParamEntity } from '@memberjunction/core-entities';
 import { PIIVault } from '@memberjunction/pii-protection';
 import {
     MJPIIInMemoryVaultStorage,
@@ -227,5 +230,127 @@ describe('PII Protection Core Actions', () => {
         expect((scrubbed['metadata'] as Record<string, unknown>)['contactEmail']).toBe('keep@example.org');
         expect(scrubbed['secretNote']).toBe('[REDACTED_CUSTOM:FORCED_REDACTION]');
         expect(getOutput(params, 'RedactionCount')).toBe(2);
+    });
+
+    it('fails with VAULT_STORAGE_NOT_CONFIGURED when PersistVault=true on default unconfigured engine (F-8)', async () => {
+        MJPIIProtectionEngine.Instance.ResetVaultStorageToDefault();
+
+        const redactAction = new RedactTextAction();
+        const redactRes = await redactAction.Run(
+            makeParams(
+                {
+                    Text: 'SSN 123-45-6789',
+                    Mode: 'pseudonymize',
+                    PersistVault: true,
+                },
+                owner
+            )
+        );
+        expect(redactRes.Success).toBe(false);
+        expect(redactRes.ResultCode).toBe('VAULT_STORAGE_NOT_CONFIGURED');
+
+        const scrubAction = new ScrubStructuredDataAction();
+        const scrubRes = await scrubAction.Run(
+            makeParams(
+                {
+                    Data: { ssn: '123-45-6789' },
+                    Mode: 'pseudonymize',
+                    PersistVault: true,
+                },
+                owner
+            )
+        );
+        expect(scrubRes.Success).toBe(false);
+        expect(scrubRes.ResultCode).toBe('VAULT_STORAGE_NOT_CONFIGURED');
+    });
+
+    it('withholds raw Text, Data, AllowList, and RehydratedText from ActionExecutionLog via LogValue=false metadata (F-3)', async () => {
+        const metadataPath = resolve(
+            process.cwd(),
+            '../../../metadata/actions/.pii-protection-actions.json'
+        );
+        const rawActions = JSON.parse(readFileSync(metadataPath, 'utf8')) as Array<{
+            fields: { Name: string };
+            relatedEntities: {
+                'MJ: Action Params': Array<{
+                    fields: { Name: string; Type: string; ValueType: string; LogValue?: boolean };
+                    primaryKey: { ID: string };
+                }>;
+            };
+        }>;
+
+        const defsFor = (actionName: string): MJActionParamEntity[] => {
+            const entry = rawActions.find((a) => a.fields.Name === actionName);
+            expect(entry).toBeDefined();
+            return entry!.relatedEntities['MJ: Action Params'].map(
+                (p) =>
+                    ({
+                        ID: p.primaryKey.ID,
+                        Name: p.fields.Name,
+                        Type: p.fields.Type,
+                        ValueType: p.fields.ValueType,
+                        LogValue: p.fields.LogValue !== undefined ? p.fields.LogValue : true,
+                    }) as unknown as MJActionParamEntity
+            );
+        };
+
+        const rawEmail = 'secret-patient@example.org';
+        const rawSSN = '123-45-6789';
+        const personalAllow = 'Dr. Evelyn Carter';
+
+        // 1. Detect PII
+        const detectParams = makeParams(
+            { Text: `Email ${rawEmail}, SSN ${rawSSN}, Doctor ${personalAllow}`, AllowList: [personalAllow] },
+            owner
+        );
+        await new DetectPIIAction().Run(detectParams);
+        const detectLog = RedactParamsToJSON(detectParams.Params, defsFor('Detect PII'));
+        expect(detectLog).not.toContain(rawEmail);
+        expect(detectLog).not.toContain(rawSSN);
+        expect(detectLog).not.toContain(personalAllow);
+        expect(detectLog).toContain('"Reason":"ParamLogValueFalse"');
+
+        // 2. Redact Text (Pseudonymize)
+        const redactParams = makeParams(
+            {
+                Text: `Email ${rawEmail}, SSN ${rawSSN}`,
+                Mode: 'pseudonymize',
+                AllowList: [personalAllow],
+            },
+            owner
+        );
+        await new RedactTextAction().Run(redactParams);
+        const redactLog = RedactParamsToJSON(redactParams.Params, defsFor('Redact Text'));
+        expect(redactLog).not.toContain(rawEmail);
+        expect(redactLog).not.toContain(rawSSN);
+        expect(redactLog).not.toContain(personalAllow);
+
+        // 3. Rehydrate Redacted Text
+        const redactedText = String(getOutput(redactParams, 'RedactedText'));
+        const vaultID = String(getOutput(redactParams, 'VaultID'));
+        const rehydrateParams = makeParams({ Text: redactedText, VaultID: vaultID }, owner);
+        const rehydrateRes = await new RehydrateRedactedTextAction().Run(rehydrateParams);
+        expect(rehydrateRes.Success).toBe(true);
+        expect(String(getOutput(rehydrateParams, 'RehydratedText'))).toContain(rawEmail);
+        const rehydrateLog = RedactParamsToJSON(rehydrateParams.Params, defsFor('Rehydrate Redacted Text'));
+        expect(rehydrateLog).not.toContain(rawEmail);
+        expect(rehydrateLog).not.toContain(rawSSN);
+        expect(rehydrateLog).toContain('"Name":"RehydratedText"');
+        expect(rehydrateLog).toContain('"Reason":"ParamLogValueFalse"');
+
+        // 4. Scrub Structured Data
+        const scrubParams = makeParams(
+            {
+                Data: { email: rawEmail, ssn: rawSSN },
+                Mode: 'redact',
+                AllowList: [personalAllow],
+            },
+            owner
+        );
+        await new ScrubStructuredDataAction().Run(scrubParams);
+        const scrubLog = RedactParamsToJSON(scrubParams.Params, defsFor('Scrub Structured Data'));
+        expect(scrubLog).not.toContain(rawEmail);
+        expect(scrubLog).not.toContain(rawSSN);
+        expect(scrubLog).not.toContain(personalAllow);
     });
 });

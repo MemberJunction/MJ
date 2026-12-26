@@ -3,6 +3,8 @@ import { BaseAction } from '@memberjunction/actions';
 import { RegisterClass } from '@memberjunction/global';
 import { BasePIIAction } from './base-pii.action.js';
 
+const MS_PER_MINUTE = 60_000; // Converts caller VaultTTLMinutes into milliseconds for PIIVault
+
 /**
  * Core Action: "Scrub Structured Data"
  *
@@ -32,6 +34,7 @@ export class ScrubStructuredDataAction extends BasePIIAction {
                 return profileError;
             }
 
+            const ttlMinutes = this.GetNumberParam(params, 'VaultTTLMinutes');
             const result = await this.GetEngine().ScrubStructured(data, {
                 Mode: this.GetTrimmedStringParam(params, 'Mode'),
                 RedactionModeID: this.GetTrimmedStringParam(params, 'RedactionModeID'),
@@ -41,6 +44,8 @@ export class ScrubStructuredDataAction extends BasePIIAction {
                 ForceRedactPaths: this.GetStringArrayParam(params, 'ForceRedactPaths'),
                 SkipUUIDValues: this.GetBooleanParam(params, 'SkipUUIDValues', true),
                 VaultID: this.GetTrimmedStringParam(params, 'VaultID'),
+                PersistVault: this.GetBooleanParam(params, 'PersistVault', false),
+                VaultTTLMs: ttlMinutes !== undefined ? Math.max(0, ttlMinutes) * MS_PER_MINUTE : undefined,
                 EnableStage2: this.ParseStage2ModeParam(params),
                 AllowList: this.GetStringArrayParam(params, 'AllowList'),
                 ContextUser: params.ContextUser,

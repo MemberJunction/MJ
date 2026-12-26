@@ -53,6 +53,32 @@ describe('DataFeatureSpec PIIProtection validation & ComputeSpecHash', () => {
         expect(paths).toContain('PIIProtection.AllowList');
     });
 
+    it('rejects EnableStage2=false with profiles or entity types that require Stage-2 detection (F-6)', () => {
+        for (const profile of ['HIPAA_SafeHarbor', 'EnterpriseNER', 'PCIDSS'] as const) {
+            const issues = ValidateSpec(
+                makeBaseSpec({
+                    PIIProtection: { Profile: profile, EnableStage2: false },
+                })
+            );
+            expect(issues.some((i) => i.Path === 'PIIProtection.EnableStage2')).toBe(true);
+        }
+
+        const semanticIssues = ValidateSpec(
+            makeBaseSpec({
+                PIIProtection: { Profile: 'StructuredPII', EntityTypes: ['PERSON', 'MRN'], EnableStage2: false },
+            })
+        );
+        expect(semanticIssues.some((i) => i.Path === 'PIIProtection.EnableStage2')).toBe(true);
+
+        // Omitting EnableStage2 on HIPAA_SafeHarbor / EnterpriseNER is valid (profile default applies)
+        expect(
+            ValidateSpec(makeBaseSpec({ PIIProtection: { Profile: 'HIPAA_SafeHarbor' } }))
+        ).toEqual([]);
+        expect(
+            ValidateSpec(makeBaseSpec({ PIIProtection: { Profile: 'CredentialsOnly', EnableStage2: false } }))
+        ).toEqual([]);
+    });
+
     it('preserves 100% identical SpecHash when PIIProtection and RedactionModeID are absent, and changes when set', async () => {
         const base = makeBaseSpec();
         const hashLegacy3Arg = await FeaturePipelinePin.ComputeSpecHash(base, null, null);

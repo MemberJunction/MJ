@@ -4,17 +4,25 @@
  *
  * Security invariants:
  * - Never stores plaintext PII in backing storage (all snapshots encrypted via AES-256-GCM).
- * - Enforces strict principal authorization on `LoadForUser`: caller MUST be the vault's
- *   `OwnerUserID` (`UUIDsEqual`) OR hold an explicitly authorized vault-admin role.
+ * - Enforces strict principal authorization on `LoadForUser` BOTH before decryption (fast-fail)
+ *   AND after decryption against the AEAD-authenticated snapshot's `VaultID`, `OwnerUserID`,
+ *   and `ExpiresAt` fields so forged/tampered plaintext envelope metadata can never bypass
+ *   ownership, vault-ID binding, or expiration checks.
  * - Never logs raw PII values in audit events or error messages.
- * - Supports both an in-memory encrypted store and optional `MJ: User Settings` persistence.
+ * - Supports both an in-memory encrypted store (`IsDurable = false`) and durable `MJ: User Settings`
+ *   persistence (`IsDurable = true`).
  */
 
-import { type IMetadataProvider, LogStatus, Metadata, RunView, type UserInfo } from '@memberjunction/core';
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { type IMetadataProvider, LogError, LogStatus, Metadata, RunView, type UserInfo } from '@memberjunction/core';
 import type { MJUserSettingEntity } from '@memberjunction/core-entities';
 import { EncryptionEngine } from '@memberjunction/encryption';
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import type { IPIIVaultStorage, PIIVaultSnapshot } from '@memberjunction/pii-protection';
+
+const AES_256_KEY_BYTES = 32; // 256-bit symmetric key required by AES-256-GCM
+const AES_GCM_IV_BYTES = 12; // NIST SP 800-38D recommended 96-bit nonce length for GCM
+const EPHEMERAL_ENVELOPE_PREFIX = '$EPHEMERAL_ENC$AES-256-GCM$';
 
 /** Structured audit event emitted by `EncryptedPIIVaultStorage` (ZERO raw PII values). */
 export interface PIIVaultAuditEvent {
@@ -47,14 +55,16 @@ export interface EncryptedVaultEnvelope {
 
 /** Backing store contract holding only encrypted `EncryptedVaultEnvelope` records. */
 export interface IEncryptedVaultBackingStore {
+    /** True when envelopes survive process restarts and are shared across server instances. */
+    readonly IsDurable?: boolean;
     Put(envelope: EncryptedVaultEnvelope, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<void>;
     Get(vaultID: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<EncryptedVaultEnvelope | undefined>;
     Delete(vaultID: string, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<boolean>;
-    SweepExpired(nowMs: number): Promise<number>;
+    SweepExpired(nowMs: number, contextUser?: UserInfo, provider?: IMetadataProvider): Promise<number>;
     Clear(): Promise<void>;
 }
 
-/** Typed access-denial error thrown when an unauthorized principal attempts to read a vault. */
+/** Typed access-denial error thrown when an unauthorized principal attempts to read or tamper with a vault. */
 export class PIIVaultAccessDeniedError extends Error {
     public readonly Code = 'VAULT_ACCESS_DENIED';
     public readonly VaultID: string;
@@ -66,7 +76,7 @@ export class PIIVaultAccessDeniedError extends Error {
     }
 }
 
-/** Typed expiration error thrown when a caller loads an expired vault via `LoadForUserStrict`. */
+/** Typed expiration error thrown when a caller loads an expired vault via `LoadForUser` with `ThrowOnExpired`. */
 export class PIIVaultExpiredError extends Error {
     public readonly Code = 'VAULT_EXPIRED';
     public readonly VaultID: string;
@@ -78,6 +88,19 @@ export class PIIVaultExpiredError extends Error {
     }
 }
 
+/**
+ * Typed configuration error thrown when a caller requires durable encrypted PII vault storage
+ * (e.g., `PersistVault=true` or `ScrubPIIStage` reversible mode) and none is configured.
+ */
+export class PIIVaultStorageNotConfiguredError extends Error {
+    public readonly Code = 'VAULT_STORAGE_NOT_CONFIGURED';
+
+    constructor(message: string) {
+        super(message);
+        this.name = 'PIIVaultStorageNotConfiguredError';
+    }
+}
+
 /** Default roles permitted to access another user's vault for compliance/audit rehydration. */
 export const DEFAULT_VAULT_ADMIN_ROLES: readonly string[] = ['Administrator', 'PII Vault Admin'];
 
@@ -85,10 +108,46 @@ export const DEFAULT_VAULT_ADMIN_ROLES: readonly string[] = ['Administrator', 'P
 export const USER_SETTING_VAULT_KEY_PREFIX = 'mj.pii.vault.';
 
 /**
- * Default in-memory encrypted backing store. Holds ONLY ciphertext envelopes with TTL sweeping
- * and explicit `Clear()` teardown (zero arbitrary count caps).
+ * Creates an in-process AES-256-GCM cipher backed by a fresh CSPRNG 256-bit key.
+ * Used as the default ephemeral cipher so even unconfigured in-memory vaults never hold
+ * plaintext `OriginalValue` entries in process memory.
+ */
+export function CreateEphemeralAes256GcmCipher(): IPIIVaultCipher {
+    const key = randomBytes(AES_256_KEY_BYTES);
+    return {
+        async Encrypt(plaintext: string): Promise<string> {
+            const iv = randomBytes(AES_GCM_IV_BYTES);
+            const cipher = createCipheriv('aes-256-gcm', key, iv);
+            const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+            const authTag = cipher.getAuthTag();
+            return `${EPHEMERAL_ENVELOPE_PREFIX}${iv.toString('base64')}$${encrypted.toString('base64')}$${authTag.toString('base64')}`;
+        },
+        async Decrypt(ciphertext: string): Promise<string> {
+            if (!ciphertext.startsWith(EPHEMERAL_ENVELOPE_PREFIX)) {
+                throw new Error('Invalid ephemeral encrypted PII vault ciphertext format.');
+            }
+            const rest = ciphertext.slice(EPHEMERAL_ENVELOPE_PREFIX.length);
+            const parts = rest.split('$');
+            if (parts.length !== 3) {
+                throw new Error('Malformed ephemeral encrypted PII vault ciphertext.');
+            }
+            const iv = Buffer.from(parts[0], 'base64');
+            const data = Buffer.from(parts[1], 'base64');
+            const authTag = Buffer.from(parts[2], 'base64');
+            const decipher = createDecipheriv('aes-256-gcm', key, iv);
+            decipher.setAuthTag(authTag);
+            return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+        },
+    };
+}
+
+/**
+ * Default in-memory encrypted backing store (`IsDurable = false`).
+ * Holds ONLY ciphertext envelopes with TTL sweeping and explicit `Clear()` teardown
+ * (zero arbitrary count caps).
  */
 export class InMemoryEncryptedVaultStore implements IEncryptedVaultBackingStore {
+    public readonly IsDurable = false;
     private readonly envelopes = new Map<string, EncryptedVaultEnvelope>();
 
     public async Put(envelope: EncryptedVaultEnvelope): Promise<void> {
@@ -126,9 +185,11 @@ export class InMemoryEncryptedVaultStore implements IEncryptedVaultBackingStore 
 }
 
 /**
- * Optional `MJ: User Settings` backing store persisting encrypted vault envelopes for the owning user.
+ * Durable `MJ: User Settings` backing store (`IsDurable = true`) persisting encrypted vault
+ * envelopes for the owning user across server restarts and horizontal replicas.
  */
 export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingStore {
+    public readonly IsDurable = true;
     private readonly fallbackCache = new InMemoryEncryptedVaultStore();
 
     public async Put(
@@ -136,11 +197,12 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
         contextUser?: UserInfo,
         provider?: IMetadataProvider
     ): Promise<void> {
-        await this.fallbackCache.Put(envelope);
         const effectiveProvider = provider ?? Metadata.Provider;
         const userID = envelope.OwnerUserID ?? contextUser?.ID;
-        if (!effectiveProvider || !userID) {
-            return;
+        if (!effectiveProvider || !hasRunView(effectiveProvider) || !userID) {
+            throw new PIIVaultStorageNotConfiguredError(
+                `Cannot durably persist PII vault '${envelope.VaultID}': a database metadata provider and OwnerUserID/ContextUser are required.`
+            );
         }
         const settingKey = `${USER_SETTING_VAULT_KEY_PREFIX}${envelope.VaultID}`;
         const rv = RunView.FromMetadataProvider(effectiveProvider);
@@ -153,11 +215,16 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
             },
             contextUser
         );
+        if (!existing.Success) {
+            throw new Error(
+                `Failed querying MJ: User Settings for PII vault '${envelope.VaultID}': ${existing.ErrorMessage ?? 'unknown error'}`
+            );
+        }
         const settingEntity =
-            existing.Success && existing.Results.length > 0
+            existing.Results.length > 0
                 ? existing.Results[0]
                 : await effectiveProvider.GetEntityObject<MJUserSettingEntity>('MJ: User Settings', contextUser);
-        if (!existing.Success || existing.Results.length === 0) {
+        if (existing.Results.length === 0) {
             settingEntity.NewRecord();
             settingEntity.UserID = userID;
             settingEntity.Setting = settingKey;
@@ -171,6 +238,7 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
                 }`
             );
         }
+        await this.fallbackCache.Put(envelope);
     }
 
     public async Get(
@@ -178,16 +246,32 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
         contextUser?: UserInfo,
         provider?: IMetadataProvider
     ): Promise<EncryptedVaultEnvelope | undefined> {
-        const cached = await this.fallbackCache.Get(vaultID);
-        if (cached) {
-            return cached;
-        }
         const effectiveProvider = provider ?? Metadata.Provider;
-        if (!effectiveProvider) {
-            return undefined;
+        if (!effectiveProvider || !hasRunView(effectiveProvider)) {
+            return this.fallbackCache.Get(vaultID);
         }
+
         const settingKey = `${USER_SETTING_VAULT_KEY_PREFIX}${vaultID}`;
         const rv = RunView.FromMetadataProvider(effectiveProvider);
+
+        // Prefer the caller's own User Settings row first so a forged row under another user's ID
+        // cannot shadow the legitimate owner's row; fall back to any matching Setting for vault admins.
+        if (contextUser?.ID) {
+            const ownRes = await rv.RunView<{ Value: string | null }>(
+                {
+                    EntityName: 'MJ: User Settings',
+                    Fields: ['Value'],
+                    ExtraFilter: `UserID = '${EscapeSQLString(contextUser.ID)}' AND Setting = '${EscapeSQLString(settingKey)}'`,
+                    MaxRows: 1,
+                    ResultType: 'simple',
+                },
+                contextUser
+            );
+            if (ownRes.Success && ownRes.Results.length > 0 && ownRes.Results[0].Value) {
+                return this.parseEnvelope(ownRes.Results[0].Value);
+            }
+        }
+
         const res = await rv.RunView<{ Value: string | null }>(
             {
                 EntityName: 'MJ: User Settings',
@@ -201,13 +285,7 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
         if (!res.Success || res.Results.length === 0 || !res.Results[0].Value) {
             return undefined;
         }
-        try {
-            const envelope = JSON.parse(res.Results[0].Value) as EncryptedVaultEnvelope;
-            await this.fallbackCache.Put(envelope);
-            return envelope;
-        } catch {
-            return undefined;
-        }
+        return this.parseEnvelope(res.Results[0].Value);
     }
 
     public async Delete(
@@ -217,7 +295,7 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
     ): Promise<boolean> {
         const deletedCache = await this.fallbackCache.Delete(vaultID);
         const effectiveProvider = provider ?? Metadata.Provider;
-        if (!effectiveProvider) {
+        if (!effectiveProvider || !hasRunView(effectiveProvider)) {
             return deletedCache;
         }
         const settingKey = `${USER_SETTING_VAULT_KEY_PREFIX}${vaultID}`;
@@ -226,25 +304,88 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
             {
                 EntityName: 'MJ: User Settings',
                 ExtraFilter: `Setting = '${EscapeSQLString(settingKey)}'`,
-                MaxRows: 1,
                 ResultType: 'entity_object',
             },
             contextUser
         );
+        let deletedAny = deletedCache;
         if (res.Success && res.Results.length > 0) {
-            const deleted = await res.Results[0].Delete();
-            return deleted || deletedCache;
+            for (const row of res.Results) {
+                if (await row.Delete()) {
+                    deletedAny = true;
+                }
+            }
         }
-        return deletedCache;
+        return deletedAny;
     }
 
-    public async SweepExpired(nowMs: number): Promise<number> {
-        return this.fallbackCache.SweepExpired(nowMs);
+    public async SweepExpired(
+        nowMs: number,
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<number> {
+        let removed = await this.fallbackCache.SweepExpired(nowMs);
+        const effectiveProvider = provider ?? Metadata.Provider;
+        if (!effectiveProvider || !hasRunView(effectiveProvider)) {
+            return removed;
+        }
+
+        const rv = RunView.FromMetadataProvider(effectiveProvider);
+        const res = await rv.RunView<MJUserSettingEntity>(
+            {
+                EntityName: 'MJ: User Settings',
+                ExtraFilter: `Setting LIKE '${EscapeSQLString(USER_SETTING_VAULT_KEY_PREFIX)}%'`,
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            contextUser
+        );
+        if (!res.Success) {
+            LogError(`UserSettingsEncryptedVaultStore.SweepExpired query failed: ${res.ErrorMessage ?? 'unknown error'}`);
+            return removed;
+        }
+
+        for (const row of res.Results) {
+            if (!row.Value) {
+                continue;
+            }
+            const envelope = this.parseEnvelope(row.Value);
+            if (envelope?.ExpiresAt !== undefined && nowMs >= envelope.ExpiresAt) {
+                if (await row.Delete()) {
+                    await this.fallbackCache.Delete(envelope.VaultID);
+                    removed++;
+                }
+            }
+        }
+        return removed;
     }
 
     public async Clear(): Promise<void> {
         await this.fallbackCache.Clear();
     }
+
+    private parseEnvelope(raw: string): EncryptedVaultEnvelope | undefined {
+        try {
+            const parsed = JSON.parse(raw) as EncryptedVaultEnvelope;
+            if (!parsed || typeof parsed.Ciphertext !== 'string') {
+                return undefined;
+            }
+            return parsed;
+        } catch {
+            return undefined;
+        }
+    }
+}
+
+function hasRunView(provider: IMetadataProvider): boolean {
+    return 'RunView' in provider && typeof (provider as { RunView?: unknown }).RunView === 'function';
+}
+
+function vaultIdsMatch(a: string | undefined, b: string): boolean {
+    if (!a || typeof a !== 'string') {
+        return false;
+    }
+    return a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
 /** Options configuring `EncryptedPIIVaultStorage`. */
@@ -266,8 +407,8 @@ export interface EncryptedPIIVaultStorageOptions {
 }
 
 /**
- * Authenticated AES-256-GCM encrypted `IPIIVaultStorage` with owner/admin principal enforcement
- * and zero-PII audit logging.
+ * Authenticated AES-256-GCM encrypted `IPIIVaultStorage` with pre- and post-decryption
+ * authenticated owner/admin, vault-ID, and expiry enforcement, plus zero-PII audit logging.
  */
 export class EncryptedPIIVaultStorage implements IPIIVaultStorage {
     private readonly encryptionKeyID: string;
@@ -294,6 +435,11 @@ export class EncryptedPIIVaultStorage implements IPIIVaultStorage {
         this.onAudit = options.OnAudit;
         this.defaultContextUser = options.DefaultContextUser;
         this.defaultProvider = options.DefaultProvider;
+    }
+
+    /** True when backed by a durable store (survives process restarts and multi-replica hops). */
+    public get IsDurable(): boolean {
+        return this.backingStore.IsDurable === true;
     }
 
     /** Encrypts and stores `snapshot` (L0 `IPIIVaultStorage` contract). */
@@ -347,7 +493,8 @@ export class EncryptedPIIVaultStorage implements IPIIVaultStorage {
 
     /**
      * Loads and decrypts a vault for an explicit `contextUser`, returning `undefined` when missing
-     * or expired, and throwing `PIIVaultAccessDeniedError` when the principal is unauthorized.
+     * or expired, and throwing `PIIVaultAccessDeniedError` when the principal is unauthorized or
+     * when decrypted AEAD-authenticated snapshot metadata disagrees with the request/envelope.
      */
     public async LoadForUser(
         vaultID: string,
@@ -355,55 +502,52 @@ export class EncryptedPIIVaultStorage implements IPIIVaultStorage {
         provider?: IMetadataProvider,
         options?: { ThrowOnExpired?: boolean }
     ): Promise<PIIVaultSnapshot | undefined> {
-        const envelope = await this.backingStore.Get(vaultID, contextUser, provider ?? this.defaultProvider);
+        const effectiveProvider = provider ?? this.defaultProvider;
+        const envelope = await this.backingStore.Get(vaultID, contextUser, effectiveProvider);
         if (!envelope) {
             return undefined;
         }
 
-        if (!this.IsAuthorizedPrincipal(envelope.OwnerUserID, contextUser)) {
-            this.emitAudit({
-                Action: 'AccessDenied',
-                VaultID: vaultID,
-                OwnerUserID: envelope.OwnerUserID,
-                CallerUserID: contextUser?.ID,
-                ConversationID: envelope.ConversationID,
-                Authorized: false,
-                Reason: contextUser ? 'Caller is neither vault owner nor authorized vault admin.' : 'Missing ContextUser.',
-                Timestamp: new Date().toISOString(),
-            });
-            throw new PIIVaultAccessDeniedError(
-                vaultID,
-                `Access denied for PII vault '${vaultID}': caller is not authorized to access this vault.`
-            );
-        }
-
-        if (envelope.ExpiresAt !== undefined && Date.now() >= envelope.ExpiresAt) {
-            await this.backingStore.Delete(vaultID, contextUser, provider ?? this.defaultProvider);
-            this.emitAudit({
-                Action: 'Expired',
-                VaultID: vaultID,
-                OwnerUserID: envelope.OwnerUserID,
-                CallerUserID: contextUser?.ID,
-                ConversationID: envelope.ConversationID,
-                Authorized: true,
-                Reason: 'Vault TTL expired.',
-                Timestamp: new Date().toISOString(),
-            });
-            if (options?.ThrowOnExpired) {
-                throw new PIIVaultExpiredError(vaultID);
-            }
+        // Pre-decryption fast-fail checks against envelope metadata
+        this.assertAuthorizedOrDeny(vaultID, envelope.OwnerUserID, envelope.ConversationID, contextUser, false);
+        if (await this.isExpiredAndCleanup(vaultID, envelope.ExpiresAt, envelope.OwnerUserID, envelope.ConversationID, contextUser, effectiveProvider, options)) {
             return undefined;
         }
 
         const decrypted = await this.cipher.Decrypt(envelope.Ciphertext, contextUser);
         const snapshot = JSON.parse(decrypted) as PIIVaultSnapshot;
 
+        // Post-decryption authenticated checks against AEAD-protected snapshot fields (F-9):
+        // plaintext envelope fields are untrusted and could be tampered with by an attacker
+        // who copies another user's ciphertext into their own MJ: User Settings row.
+        if (!vaultIdsMatch(snapshot?.VaultID, vaultID)) {
+            this.emitAudit({
+                Action: 'AccessDenied',
+                VaultID: vaultID,
+                OwnerUserID: snapshot?.OwnerUserID,
+                CallerUserID: contextUser?.ID,
+                ConversationID: snapshot?.ConversationID,
+                Authorized: false,
+                Reason: 'Authenticated snapshot VaultID does not match requested VaultID.',
+                Timestamp: new Date().toISOString(),
+            });
+            throw new PIIVaultAccessDeniedError(
+                vaultID,
+                `Access denied for PII vault '${vaultID}': authenticated vault identifier mismatch.`
+            );
+        }
+
+        this.assertAuthorizedOrDeny(vaultID, snapshot.OwnerUserID, snapshot.ConversationID, contextUser, true);
+        if (await this.isExpiredAndCleanup(vaultID, snapshot.ExpiresAt, snapshot.OwnerUserID, snapshot.ConversationID, contextUser, effectiveProvider, options)) {
+            return undefined;
+        }
+
         this.emitAudit({
             Action: 'Load',
-            VaultID: vaultID,
-            OwnerUserID: envelope.OwnerUserID,
+            VaultID: snapshot.VaultID,
+            OwnerUserID: snapshot.OwnerUserID,
             CallerUserID: contextUser?.ID,
-            ConversationID: envelope.ConversationID,
+            ConversationID: snapshot.ConversationID,
             EntryCount: snapshot.Entries.length,
             Authorized: true,
             Timestamp: new Date().toISOString(),
@@ -441,7 +585,8 @@ export class EncryptedPIIVaultStorage implements IPIIVaultStorage {
         contextUser?: UserInfo,
         provider?: IMetadataProvider
     ): Promise<boolean> {
-        const envelope = await this.backingStore.Get(vaultID, contextUser, provider ?? this.defaultProvider);
+        const effectiveProvider = provider ?? this.defaultProvider;
+        const envelope = await this.backingStore.Get(vaultID, contextUser, effectiveProvider);
         if (!envelope) {
             return false;
         }
@@ -451,7 +596,7 @@ export class EncryptedPIIVaultStorage implements IPIIVaultStorage {
                 `Access denied deleting PII vault '${vaultID}'.`
             );
         }
-        const removed = await this.backingStore.Delete(vaultID, contextUser, provider ?? this.defaultProvider);
+        const removed = await this.backingStore.Delete(vaultID, contextUser, effectiveProvider);
         if (removed) {
             this.emitAudit({
                 Action: 'Delete',
@@ -478,12 +623,80 @@ export class EncryptedPIIVaultStorage implements IPIIVaultStorage {
         return true;
     }
 
-    public async SweepExpired(nowMs: number = Date.now()): Promise<number> {
-        return this.backingStore.SweepExpired(nowMs);
+    public async SweepExpired(
+        nowMs: number = Date.now(),
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<number> {
+        return this.backingStore.SweepExpired(
+            nowMs,
+            contextUser ?? this.defaultContextUser,
+            provider ?? this.defaultProvider
+        );
     }
 
     public async Dispose(): Promise<void> {
         await this.backingStore.Clear();
+    }
+
+    private assertAuthorizedOrDeny(
+        vaultID: string,
+        ownerUserID: string | undefined,
+        conversationID: string | undefined,
+        contextUser: UserInfo | undefined,
+        postDecryption: boolean
+    ): void {
+        if (this.IsAuthorizedPrincipal(ownerUserID, contextUser)) {
+            return;
+        }
+        const reason = !contextUser
+            ? 'Missing ContextUser.'
+            : postDecryption
+              ? 'Authenticated snapshot owner mismatch: caller is neither vault owner nor authorized vault admin.'
+              : 'Caller is neither vault owner nor authorized vault admin.';
+        this.emitAudit({
+            Action: 'AccessDenied',
+            VaultID: vaultID,
+            OwnerUserID: ownerUserID,
+            CallerUserID: contextUser?.ID,
+            ConversationID: conversationID,
+            Authorized: false,
+            Reason: reason,
+            Timestamp: new Date().toISOString(),
+        });
+        throw new PIIVaultAccessDeniedError(
+            vaultID,
+            `Access denied for PII vault '${vaultID}': caller is not authorized to access this vault.`
+        );
+    }
+
+    private async isExpiredAndCleanup(
+        vaultID: string,
+        expiresAt: number | undefined,
+        ownerUserID: string | undefined,
+        conversationID: string | undefined,
+        contextUser: UserInfo | undefined,
+        effectiveProvider: IMetadataProvider | undefined,
+        options?: { ThrowOnExpired?: boolean }
+    ): Promise<boolean> {
+        if (expiresAt === undefined || Date.now() < expiresAt) {
+            return false;
+        }
+        await this.backingStore.Delete(vaultID, contextUser, effectiveProvider);
+        this.emitAudit({
+            Action: 'Expired',
+            VaultID: vaultID,
+            OwnerUserID: ownerUserID,
+            CallerUserID: contextUser?.ID,
+            ConversationID: conversationID,
+            Authorized: true,
+            Reason: 'Vault TTL expired.',
+            Timestamp: new Date().toISOString(),
+        });
+        if (options?.ThrowOnExpired) {
+            throw new PIIVaultExpiredError(vaultID);
+        }
+        return true;
     }
 
     private emitAudit(event: PIIVaultAuditEvent): void {

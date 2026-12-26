@@ -5,8 +5,14 @@
  * Resolves the `MJ: Redaction Modes` plugin via `RedactionModeResolver` (supporting all 5 built-ins
  * and any customer-registered `@RegisterClass(BasePIIRedactionMode, ...)` plugin), scrubs record data
  * BEFORE `FeatureValueCache` keys (`KeyJSON` / `KeyDisplay` / `InputHash`) and BEFORE LLM/Decision
- * drivers receive `promptData` or `BuildUserMessage`, and optionally rehydrates string output values
- * when the resolved mode has `IsReversible === true` AND `spec.PIIProtection?.RehydrateOutputs === true`.
+ * drivers or shadow challengers receive `promptData` or `BuildUserMessage`, and optionally rehydrates
+ * string output values (on fresh computes, single-record cache hits, batch cache hits, and batch
+ * miss fan-out) when the resolved mode has `IsReversible === true` AND
+ * `spec.PIIProtection?.RehydrateOutputs === true`.
+ *
+ * When `spec.PIIProtection?.EnableStage2` is omitted, passes `undefined` to L0 so the chosen
+ * `PIIPolicyProfile`'s own `DefaultStage2Mode` and `DefaultStage2FailureMode` apply (for example,
+ * `HIPAA_SafeHarbor` defaults to `'Always'` + `'FailClosed'`).
  *
  * @module @memberjunction/feature-pipelines-engine
  */
@@ -14,7 +20,11 @@
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { DataFeaturePIIProtection } from '@memberjunction/feature-pipelines';
 import {
+    GetProfileDefinition,
+    IsSemanticEntityType,
+    type PIIPolicyProfile,
     type PIIProtectionEngine,
+    type PIIStage2Mode,
     PIIVault,
     type StructuredScrubOptions,
 } from '@memberjunction/pii-protection';
@@ -63,6 +73,29 @@ export class FeaturePipelinePIIScrubber {
         return this.resolvedPromise;
     }
 
+    /** Returns `true` when `RehydrateOutputs === true` AND the active redaction mode is reversible. */
+    public async ShouldRehydrateOutputs(
+        contextUser?: UserInfo,
+        provider?: IMetadataProvider
+    ): Promise<boolean> {
+        if (this.piiConfig?.RehydrateOutputs !== true) {
+            return false;
+        }
+        const resolved = await this.Resolve(contextUser, provider);
+        return resolved.Mode.IsReversible;
+    }
+
+    /** Returns `true` when a per-record ephemeral vault already exists for `recordID`. */
+    public HasVault(recordID: string): boolean {
+        return this.vaultsByRecordID.has(recordID);
+    }
+
+    /** Returns `true` when any string inside `payload` contains a `[[PII:...]]` placeholder not in `recordID`'s vault. */
+    public HasUnresolvedPlaceholders(recordID: string, payload: unknown): boolean {
+        const vault = this.vaultsByRecordID.get(recordID);
+        return this.hasUnresolvedRecursive(payload, vault, new WeakSet<object>());
+    }
+
     /**
      * Scrubs a plain record payload before `FeatureValueCacheService.ComputeCacheKey` so
      * `KeyJSON`, `KeyDisplay`, and `InputHash` never persist raw PII.
@@ -87,7 +120,7 @@ export class FeaturePipelinePIIScrubber {
 
     /**
      * Scrubs `promptData` (keeping `constraints` and `ConstraintBlock` untouched) before passing it
-     * to `LLMFeaturePipelineDriver` or `DecisionFeaturePipelineDriver`.
+     * to `LLMFeaturePipelineDriver`, `DecisionFeaturePipelineDriver`, or a shadow challenger.
      */
     public async ScrubPromptData(
         recordID: string,
@@ -108,7 +141,8 @@ export class FeaturePipelinePIIScrubber {
     }
 
     /**
-     * Scrubs a JSON-encoded `BuildUserMessage` string before it reaches `LLMFeaturePipelineDriver`.
+     * Scrubs a JSON-encoded `BuildUserMessage` string before it reaches `LLMFeaturePipelineDriver`
+     * or a shadow challenger.
      */
     public async ScrubUserMessage(
         recordID: string,
@@ -139,12 +173,13 @@ export class FeaturePipelinePIIScrubber {
             // Fall through to plain text redaction
         }
 
+        const profile: PIIPolicyProfile = this.piiConfig?.Profile ?? 'StructuredPII';
         const redacted = await resolved.Engine.Redact(userMessage, {
             Mode: resolved.Mode.OperatorName,
-            Profile: this.piiConfig?.Profile ?? 'StructuredPII',
+            Profile: profile,
             EntityTypes: this.piiConfig?.EntityTypes,
             ScoreThreshold: this.piiConfig?.ScoreThreshold,
-            EnableStage2: this.piiConfig?.EnableStage2 === true ? 'AmbiguousOnly' : 'Off',
+            EnableStage2: this.resolveStage2Mode(profile),
             AllowList: this.piiConfig?.AllowList,
             Vault: vault,
         });
@@ -219,22 +254,79 @@ export class FeaturePipelinePIIScrubber {
         return vault;
     }
 
+    /**
+     * Resolves `EnableStage2` without silently disabling profile-mandated Stage-2 detection (F-6).
+     * - Omitted (`undefined`): returns `undefined` so L0 honors the profile's default mode and failure mode.
+     * - Explicit `false`: honored ONLY for Stage-1-only profiles (`StructuredPII`, `CredentialsOnly`);
+     *   throws for semantic/fail-closed profiles (`HIPAA_SafeHarbor`, `EnterpriseNER`, `PCIDSS`).
+     * - Explicit `true`: preserves `'Always'` when the profile requires it, otherwise `'AmbiguousOnly'`.
+     */
+    private resolveStage2Mode(profile: PIIPolicyProfile): PIIStage2Mode | undefined {
+        const explicit = this.piiConfig?.EnableStage2;
+        if (explicit === undefined) {
+            return undefined;
+        }
+        const profileDef = GetProfileDefinition(profile);
+        if (explicit === false) {
+            const requiresStage2 =
+                profileDef.DefaultStage2FailureMode === 'FailClosed' ||
+                profileDef.EntityTypes.some((e) => IsSemanticEntityType(e)) ||
+                (this.piiConfig?.EntityTypes?.some((e) => IsSemanticEntityType(e)) ?? false);
+            if (requiresStage2) {
+                throw new Error(
+                    `PIIProtection.EnableStage2 cannot be false for profile '${profile}', which requires Stage-2 semantic/fail-closed detection.`
+                );
+            }
+            return 'Off';
+        }
+        return profileDef.DefaultStage2Mode === 'Always' ? 'Always' : 'AmbiguousOnly';
+    }
+
     private buildScrubOptions(
         mode: ResolvedRedactionMode,
         vault: PIIVault | undefined,
         allowPaths?: readonly string[]
     ): StructuredScrubOptions {
+        const profile: PIIPolicyProfile = this.piiConfig?.Profile ?? 'StructuredPII';
         return {
             Mode: mode.OperatorName,
-            Profile: this.piiConfig?.Profile ?? 'StructuredPII',
+            Profile: profile,
             EntityTypes: this.piiConfig?.EntityTypes,
             ScoreThreshold: this.piiConfig?.ScoreThreshold,
-            EnableStage2: this.piiConfig?.EnableStage2 === true ? 'AmbiguousOnly' : 'Off',
+            EnableStage2: this.resolveStage2Mode(profile),
             AllowList: this.piiConfig?.AllowList,
             SkipUUIDValues: true,
             AllowPaths: allowPaths,
             Vault: vault,
         };
+    }
+
+    private hasUnresolvedRecursive(value: unknown, vault: PIIVault | undefined, seen: WeakSet<object>): boolean {
+        if (typeof value === 'string') {
+            if (!value.includes('[[PII:')) {
+                return false;
+            }
+            if (!vault) {
+                return true;
+            }
+            return vault.Rehydrate(value).UnresolvedTokens.length > 0;
+        }
+        if (value === null || value === undefined || typeof value !== 'object') {
+            return false;
+        }
+        if (seen.has(value)) {
+            return false;
+        }
+        seen.add(value);
+        if (Array.isArray(value)) {
+            return value.some((item) => this.hasUnresolvedRecursive(item, vault, seen));
+        }
+        for (const v of Object.values(value as Record<string, unknown>)) {
+            if (this.hasUnresolvedRecursive(v, vault, seen)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private rehydrateRecursive(value: unknown, vault: PIIVault, seen: WeakSet<object>): unknown {
