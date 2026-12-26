@@ -1,6 +1,6 @@
 import type { Injector } from '@angular/core';
 import { BaseEntity, EntityInfo, IMetadataProvider } from '@memberjunction/core';
-import { MJGlobal, RegisterClassEx } from '@memberjunction/global';
+import { MJGlobal, RegisterClassEx, StampClassName } from '@memberjunction/global';
 import type { BaseFormComponent } from '../base-form-component';
 import type { FormAgentLinksSummary } from '../chrome/form-composition-snapshot';
 import {
@@ -434,3 +434,7 @@ export function ResolveFormToolbarActionsForEntity(
 
     return instances.sort((a, b) => (a.Metadata.Order ?? 100) - (b.Metadata.Order ?? 100));
 }
+
+// The on-demand forms bundle is found by this class's name. A minified build shortens the runtime
+// name, so record the real one (see CORE_FORMS_WILDCARD_BASE_CLASSES in ng-explorer-modules).
+StampClassName(BaseFormToolbarAction, 'BaseFormToolbarAction');

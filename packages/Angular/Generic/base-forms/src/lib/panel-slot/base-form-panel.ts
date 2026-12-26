@@ -1,5 +1,6 @@
 import { Directive, HostBinding, Input } from '@angular/core';
 import { BaseEntity, ValidationResult, type FormInclusion, type FormWhenEmpty } from '@memberjunction/core';
+import { StampClassName } from '@memberjunction/global';
 import { BaseFormComponent } from '../base-form-component';
 import { FormContext } from '../types/form-types';
 import { FormToolbarItemConfig, FormToolbarItemKey } from '../types/form-toolbar-item';
@@ -394,3 +395,7 @@ export abstract class BaseFormPanel<TRecord extends BaseEntity = BaseEntity> {
         this.FormComponent?.SetToolbarItemOrder(key, order);
     }
 }
+
+// The on-demand forms bundle is found by this class's name. A minified build shortens the runtime
+// name, so record the real one (see CORE_FORMS_WILDCARD_BASE_CLASSES in ng-explorer-modules).
+StampClassName(BaseFormPanel, 'BaseFormPanel');
