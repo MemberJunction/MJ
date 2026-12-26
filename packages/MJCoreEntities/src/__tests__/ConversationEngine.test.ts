@@ -42,6 +42,10 @@ const runViewHook = vi.hoisted(() => ({
     before: undefined as ((params: Record<string, unknown>) => Promise<void>) | undefined,
 }));
 
+const runQueryHook = vi.hoisted(() => ({
+    before: undefined as (() => Promise<void>) | undefined,
+}));
+
 /**
  * Queue of results that the RunQuery mock will return in order.
  */
@@ -202,8 +206,12 @@ vi.mock('@memberjunction/core', () => {
             }
         },
         RunQuery: class MockRunQuery {
-            RunQuery() {
-                return Promise.resolve(nextRunQueryResult());
+            async RunQuery() {
+                const result = nextRunQueryResult();
+                if (runQueryHook.before) {
+                    await runQueryHook.before();
+                }
+                return result;
             }
         },
         TransformSimpleObjectToEntityObject: vi.fn().mockImplementation(
@@ -328,6 +336,28 @@ function createMockAgentRun(overrides: Record<string, unknown> = {}) {
         ConversationDetailID: overrides['ConversationDetailID'] ?? 'detail-1',
         ...overrides,
     };
+}
+
+/** Stands in for a loaded run entity: only Hydrate can change its ID and creation date. */
+class RunEntityStub {
+    [field: string]: unknown;
+
+    constructor(data: Record<string, unknown>) {
+        Object.assign(this, data);
+    }
+    public SetMany(data: Record<string, unknown>): void {
+        Object.assign(this, data, { ID: this['ID'], __mj_CreatedAt: this['__mj_CreatedAt'] });
+    }
+    public async LoadFromData(data: Record<string, unknown>): Promise<boolean> {
+        this.SetMany(data);
+        return true;
+    }
+    public Hydrate(data: Record<string, unknown>): void {
+        for (const field of Object.keys(this)) {
+            delete this[field];
+        }
+        Object.assign(this, data);
+    }
 }
 
 /**
@@ -4061,7 +4091,278 @@ describe('ConversationEngine', () => {
             expect(engine.CanEditConversation(notInheriting as never, 'user-1')).toBe(false);
         });
     });
+
+    describe('Concurrency and entity-event safety invariants', () => {
+        afterEach(() => {
+            runQueryHook.before = undefined;
+        });
+
+        it('does not drop remote-invalidate events while a local self-mutation is in flight', async () => {
+            let resolveSave!: (value: boolean) => void;
+            const conv1 = createMockConversation({
+                ID: 'c-1',
+                Name: 'Conv 1',
+                UserID: 'user-1',
+                Save: vi.fn().mockImplementation(() => new Promise<boolean>((r) => { resolveSave = r; })),
+            });
+            const conv2 = createMockConversation({
+                ID: 'c-2',
+                Name: 'Conv 2',
+                UserID: 'user-1',
+            });
+
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
+                Success: true,
+                Results: [conv1, conv2],
+            });
+            await engine.LoadConversations('env-1', contextUser);
+            expect(engine.Conversations).toHaveLength(2);
+
+            const savePromise = engine.SaveConversation('c-1', { Name: 'Renamed' }, contextUser);
+
+            const dispatcher = engine as unknown as {
+                HandleIndividualBaseEntityEvent(event: Record<string, unknown>): Promise<boolean>;
+            };
+            await dispatcher.HandleIndividualBaseEntityEvent({
+                type: 'remote-invalidate',
+                baseEntity: null,
+                entityName: 'MJ: Conversations',
+                payload: {
+                    action: 'delete',
+                    primaryKeyValues: JSON.stringify([{ FieldName: 'ID', Value: 'c-2' }]),
+                },
+            });
+
+            expect(engine.GetConversation('c-2')).toBeUndefined();
+
+            resolveSave(true);
+            await savePromise;
+        });
+
+        it('keeps local self-mutation guard active across overlapping mutations until all finish', async () => {
+            let resolveSave1!: (v: boolean) => void;
+            let resolveSave2!: (v: boolean) => void;
+            const conv1 = createMockConversation({
+                ID: 'c-ov-1',
+                UserID: 'user-1',
+                Save: vi.fn().mockImplementation(() => new Promise<boolean>((r) => { resolveSave1 = r; })),
+            });
+            const conv2 = createMockConversation({
+                ID: 'c-ov-2',
+                UserID: 'user-1',
+                Save: vi.fn().mockImplementation(() => new Promise<boolean>((r) => { resolveSave2 = r; })),
+            });
+            const localSyntheticConv = createMockConversation({ ID: 'c-local-dup', UserID: 'user-1' });
+
+            runViewResultQueue.push(DEFAULT_RV_RESULT, {
+                Success: true,
+                Results: [conv1, conv2],
+            });
+            await engine.LoadConversations('env-1', contextUser);
+
+            const save1 = engine.SaveConversation('c-ov-1', { Name: 'One' }, contextUser);
+            const save2 = engine.SaveConversation('c-ov-2', { Name: 'Two' }, contextUser);
+
+            // First mutation finishes while second is still in flight
+            resolveSave1(true);
+            await save1;
+
+            // Local event arriving while save2 is still in flight must still be suppressed
+            const dispatcher = engine as unknown as {
+                HandleIndividualBaseEntityEvent(event: Record<string, unknown>): Promise<boolean>;
+            };
+            await dispatcher.HandleIndividualBaseEntityEvent({
+                type: 'save',
+                baseEntity: {
+                    ...localSyntheticConv,
+                    EntityInfo: { Name: 'MJ: Conversations' },
+                    GetAll: () => localSyntheticConv,
+                },
+            });
+            expect(engine.GetConversation('c-local-dup')).toBeUndefined();
+
+            resolveSave2(true);
+            await save2;
+        });
+
+        it('DeleteConversationDetail removes the cached entity even when Delete() wipes detail.ID', async () => {
+            const detail1 = createMockDetail({
+                ID: 'd-wipe-1',
+                ConversationID: 'conv-1',
+                Delete: vi.fn().mockImplementation(async function (this: { ID: string }) {
+                    // BaseEntity.Delete() calls NewRecord(), clearing ID before resolving
+                    this.ID = '';
+                    return true;
+                }),
+            });
+            const detail2 = createMockDetail({
+                ID: 'd-keep-2',
+                ConversationID: 'conv-1',
+            });
+            enqueueDetailsResults([detail1, detail2]);
+            await engine.LoadConversationDetails('conv-1', contextUser);
+
+            await engine.DeleteConversationDetail('conv-1', 'd-wipe-1', contextUser);
+
+            const remaining = engine.GetCachedDetails('conv-1');
+            expect(remaining).toBeDefined();
+            expect(remaining).toHaveLength(1);
+            expect(remaining![0].ID).toBe('d-keep-2');
+        });
+
+        it('handleAgentRunEntityEvent ignores child sub-agent runs (ParentRunID != null) so they never overwrite or delete the root run', async () => {
+            const detail = createMockDetail({ ID: 'd-run-1', ConversationID: 'conv-1' });
+            enqueueDetailsResults([detail]);
+            await engine.LoadConversationDetails('conv-1', contextUser);
+
+            const rootRun = {
+                ID: 'run-root',
+                ConversationDetailID: 'd-run-1',
+                ParentRunID: null,
+                ContinuationDepth: 0,
+                Status: 'Running',
+            };
+            engine.SetAgentRunForDetail('conv-1', 'd-run-1', rootRun as never);
+
+            const dispatcher = engine as unknown as {
+                HandleIndividualBaseEntityEvent(event: Record<string, unknown>): Promise<boolean>;
+            };
+
+            // Local save of a child sub-agent run
+            const childRun = {
+                ID: 'run-child',
+                ConversationDetailID: 'd-run-1',
+                ParentRunID: 'run-root',
+                Status: 'Completed',
+                EntityInfo: { Name: 'MJ: AI Agent Runs' },
+                GetAll: () => ({
+                    ID: 'run-child',
+                    ConversationDetailID: 'd-run-1',
+                    ParentRunID: 'run-root',
+                    Status: 'Completed',
+                }),
+            };
+            await dispatcher.HandleIndividualBaseEntityEvent({
+                type: 'save',
+                baseEntity: childRun,
+            });
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-run-1')?.ID).toBe('run-root');
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-run-1')?.Status).toBe('Running');
+
+            // Remote save of a child sub-agent run
+            await dispatcher.HandleIndividualBaseEntityEvent({
+                type: 'remote-invalidate',
+                baseEntity: null,
+                entityName: 'MJ: AI Agent Runs',
+                payload: {
+                    action: 'save',
+                    primaryKeyValues: JSON.stringify([{ FieldName: 'ID', Value: 'run-child' }]),
+                    recordData: JSON.stringify({
+                        ID: 'run-child',
+                        ConversationDetailID: 'd-run-1',
+                        ParentRunID: 'run-root',
+                        Status: 'Failed',
+                    }),
+                },
+            });
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-run-1')?.ID).toBe('run-root');
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-run-1')?.Status).toBe('Running');
+
+            // Delete of a child sub-agent run
+            await dispatcher.HandleIndividualBaseEntityEvent({
+                type: 'delete',
+                baseEntity: childRun,
+            });
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-run-1')?.ID).toBe('run-root');
+        });
+
+        it('LoadConversationDetails does not repopulate _detailCache if ClearCache() runs while the query is in flight', async () => {
+            let releaseQuery!: () => void;
+            runQueryHook.before = () => new Promise<void>((r) => { releaseQuery = r; });
+
+            enqueueDetailsResults([createMockDetail({ ID: 'd-stale', ConversationID: 'conv-stale' })]);
+
+            const loadPromise = engine.LoadConversationDetails('conv-stale', contextUser);
+            await Promise.resolve();
+
+            engine.ClearCache();
+
+            releaseQuery();
+            await loadPromise;
+
+            expect(engine.GetCachedDetails('conv-stale')).toBeUndefined();
+        });
+
+        interface RemoteEventDispatcher {
+            HandleIndividualBaseEntityEvent(event: Record<string, unknown>): Promise<boolean>;
+        }
+        const dispatchRemoteSave = (entityName: string, row: Record<string, unknown>): Promise<boolean> =>
+            (engine as unknown as RemoteEventDispatcher).HandleIndividualBaseEntityEvent({
+                type: 'remote-invalidate',
+                baseEntity: null,
+                entityName,
+                payload: {
+                    action: 'save',
+                    primaryKeyValues: JSON.stringify([{ FieldName: 'ID', Value: row['ID'] }]),
+                    recordData: JSON.stringify(row),
+                },
+            });
+
+        it.each([
+            ['a plain object', (data: Record<string, unknown>) => createMockAgentRun(data)],
+            ['an entity', (data: Record<string, unknown>) => new RunEntityStub(data)],
+        ])('shows a remote retry run in place of the earlier root run when the cached run is %s', async (_kind, createRun) => {
+            enqueueDetailsResults([createMockDetail({ ID: 'd-1' })]);
+            await engine.LoadConversationDetails('conv-1', contextUser);
+            const cachedRun = createRun({
+                ID: 'run-old', ConversationDetailID: 'd-1', Status: 'Failed', __mj_CreatedAt: new Date(1000),
+            });
+            engine.SetAgentRunForDetail('conv-1', 'd-1', cachedRun as never);
+            const retryRun = {
+                ID: 'run-new', ConversationDetailID: 'd-1', ParentRunID: null, ContinuationDepth: 0,
+                Status: 'Running', __mj_CreatedAt: new Date(2000).toISOString(),
+            };
+
+            await dispatchRemoteSave('MJ: AI Agent Runs', retryRun);
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')?.ID).toBe('run-new');
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')?.Status).toBe('Running');
+
+            await dispatchRemoteSave('MJ: AI Agent Runs', { ...retryRun, Status: 'Completed' });
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')?.Status).toBe('Completed');
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')).toBe(cachedRun);
+        });
+
+        it('a refresh shows a retry run, with its own ID, in place of the earlier run entity', async () => {
+            const detail = createMockDetail({ ID: 'd-1', LoadFromData: vi.fn() });
+            enqueueDetailsResults([detail]);
+            await engine.LoadConversationDetails('conv-1', contextUser);
+            const cachedRun = new RunEntityStub({
+                ID: 'run-old', ConversationDetailID: 'd-1', Status: 'Failed', __mj_CreatedAt: new Date(1000),
+            });
+            engine.SetAgentRunForDetail('conv-1', 'd-1', cachedRun as never);
+
+            enqueueDetailsResults([detail], [{
+                ID: 'run-new', ConversationDetailID: 'd-1', Status: 'Running', __mj_CreatedAt: new Date(2000).toISOString(),
+            }]);
+            await engine.RefreshConversationDetails('conv-1', contextUser);
+
+            expect(engine.GetAgentRunForDetail('conv-1', 'd-1')).toBe(cachedRun);
+            expect(cachedRun['ID']).toBe('run-new');
+            expect(cachedRun['Status']).toBe('Running');
+        });
+
+        it('does not cache a load that was in flight when a remote message was saved', async () => {
+            let releaseQuery!: () => void;
+            runQueryHook.before = () => new Promise<void>((r) => { releaseQuery = r; });
+            enqueueDetailsResults([createMockDetail({ ID: 'd-1' })]);
+
+            const load = engine.LoadConversationDetails('conv-1', contextUser);
+            await Promise.resolve();
+            await dispatchRemoteSave('MJ: Conversation Details', { ID: 'd-2', ConversationID: 'conv-1' });
+            releaseQuery();
+            await load;
+
+            expect(engine.GetCachedDetails('conv-1')).toBeUndefined();
+        });
+    });
 });
-
-
-

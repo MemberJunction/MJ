@@ -79,7 +79,14 @@ vi.mock('@memberjunction/graphql-dataprovider', () => {
         SocketReconnected$: {
             subscribe: (listener: () => void) => {
                 hoisted.socketListeners.push(listener);
-                return { unsubscribe: () => undefined };
+                return {
+                    unsubscribe: () => {
+                        const idx = hoisted.socketListeners.indexOf(listener);
+                        if (idx >= 0) {
+                            hoisted.socketListeners.splice(idx, 1);
+                        }
+                    },
+                };
             },
         },
     };
@@ -194,6 +201,61 @@ describe('ConversationsRuntime', () => {
 
     it('Dispose is safe to call', () => {
         expect(() => ConversationsRuntime.Instance.Dispose()).not.toThrow();
+    });
+
+    it('Dispose tears down Liveness subscriptions, resets Tail, completes StreamReconnected$, and re-wires Liveness on reuse', () => {
+        const runtime = ConversationsRuntime.Instance;
+        runtime.Dispose();
+        hoisted.socketListeners.length = 0;
+
+        const liveness1 = runtime.Liveness;
+        const streaming1 = runtime.Streaming;
+        const tail1 = runtime.Tail;
+        expect(hoisted.socketListeners).toHaveLength(1);
+
+        let streamCompleted = false;
+        streaming1.StreamReconnected$.subscribe({ complete: () => { streamCompleted = true; } });
+
+        runtime.Dispose();
+
+        expect(hoisted.socketListeners).toHaveLength(0);
+        expect(streamCompleted).toBe(true);
+
+        const liveness2 = runtime.Liveness;
+        const streaming2 = runtime.Streaming;
+        const tail2 = runtime.Tail;
+        expect(liveness2).not.toBe(liveness1);
+        expect(streaming2).not.toBe(streaming1);
+        expect(tail2).not.toBe(tail1);
+
+        const seen: string[] = [];
+        liveness2.ReconciliationRequired$.subscribe((reason) => seen.push(reason));
+        streaming2.StreamReconnected$.next();
+        expect(seen).toEqual(['stream-reconnected']);
+    });
+
+    it('Dispose allows SessionsObserver reuse via UseSessionsAdapter()', async () => {
+        const { Subject } = await import('rxjs');
+        const runtime = ConversationsRuntime.Instance;
+        const oldSessions = runtime.Sessions;
+        let oldCompleted = false;
+        oldSessions.SessionLifecycle$.subscribe({ complete: () => { oldCompleted = true; } });
+
+        runtime.Dispose();
+        expect(oldCompleted).toBe(true);
+
+        const events$ = new Subject<{ kind: 'session-started'; sessionId: string }>();
+        runtime.UseSessionsAdapter({ SessionLifecycle$: events$.asObservable() });
+
+        const received: string[] = [];
+        runtime.Sessions.SessionLifecycle$.subscribe((e) => {
+            if (e.kind === 'session-started') {
+                received.push(e.sessionId);
+            }
+        });
+        events$.next({ kind: 'session-started', sessionId: 'sess-after-dispose' });
+
+        expect(received).toEqual(['sess-after-dispose']);
     });
 
     // ────────────────────────────────────────────────────────────────────

@@ -53,8 +53,11 @@ export class ConversationTail {
         }
 
         const result = await client.TailConversationEvents(conversationDetailId, since);
-        if (result.Success && result.LatestSeq > since) {
-            this.cursors.set(conversationDetailId, result.LatestSeq);
+        if (result.Success) {
+            const current = this.cursors.get(conversationDetailId) ?? 0;
+            if (result.LatestSeq > current) {
+                this.cursors.set(conversationDetailId, result.LatestSeq);
+            }
         }
         return result;
     }

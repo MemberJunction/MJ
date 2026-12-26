@@ -161,6 +161,7 @@ const CLIENT_FRAME_RATE_WINDOW_MS = 10_000;
 const MAX_CLIENT_FRAMES_PER_WINDOW = 500; // Per-connection flood guard (50 frames/sec sustained over 10s window)
 const MAX_VERSION_SAVE_ATTEMPTS = 3; // Optimistic-concurrency retry attempts when persisting MJ: Artifact Versions
 const MAX_IDLE_FLUSH_RETRIES = 3; // Retry attempts for transient DB errors during idle room working-state flush
+const MAX_SHUTDOWN_FLUSHES_PER_ROOM = 5; // Edits can arrive during a save; the cap lets shutdown end while a client keeps typing (its edits also stay in its own Y.Doc)
 const COLLABORATION_ALLOWED_ORIGINS_ENV = 'MJ_COLLABORATION_ALLOWED_ORIGINS';
 const REALTIME_ALLOWED_ORIGINS_ENV = 'MJ_REALTIME_PROXY_ALLOWED_ORIGINS';
 const MAX_LOGGED_ORIGIN_CHARS = 200; // Truncation length when logging untrusted Origin headers to prevent log bloat
@@ -372,6 +373,10 @@ export interface CollaborationRoom {
     DirtyWorkingState: boolean;
     /** Whether `Doc` has changes not yet compacted into an immutable `MJ: Artifact Versions` row. */
     DirtyVersion: boolean;
+    /** Monotonic counter incremented on every non-hydrate `Doc` mutation. */
+    EditGeneration?: number;
+    /** Monotonic counter incremented on every content/suggestion `Doc` mutation (excludes `version-meta`). */
+    ContentEditGeneration?: number;
     /** Cached flag indicating whether any document, slide, or spreadsheet lock is currently present (`O(1)` fast path). */
     HasActiveLocks: boolean;
     /** Consecutive failed flush/compaction attempts during idle room disposal (capped at `MAX_IDLE_FLUSH_RETRIES`). */
@@ -1720,7 +1725,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             }
 
             try {
-                // Encode Y.Doc state inside the serialized queue task so we always persist the latest state
+                // Capture generation and encode Y.Doc state inside the serialized queue task
+                const capturedEditGeneration = room.EditGeneration ?? 0;
                 let stateBytes = Y.encodeStateAsUpdate(room.Doc);
                 let stateBase64 = BytesToBase64(stateBytes);
                 const rv = RunView.FromMetadataProvider(provider);
@@ -1803,8 +1809,13 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 entity.LastModifiedByUserID = actor.ID;
                 const saved = await entity.Save();
                 if (saved) {
-                    room.DirtyWorkingState = false;
-                    room.CompactionRetryCount = 0;
+                    const hasConcurrentEdits = (room.EditGeneration ?? 0) !== capturedEditGeneration;
+                    room.DirtyWorkingState = hasConcurrentEdits;
+                    if (!hasConcurrentEdits) {
+                        room.CompactionRetryCount = 0;
+                    } else if (!this._shuttingDown && this._rooms.get(key) === room) {
+                        this.scheduleWorkingStateFlush(room);
+                    }
                     const updatedRaw = entity.__mj_UpdatedAt;
                     const updatedMs =
                         updatedRaw instanceof Date
@@ -2013,20 +2024,25 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 });
             }
 
-            const currentContent = await this.extractRoomSerializedContentIsolated(room.Doc);
+            const capturedContentGen = room.ContentEditGeneration ?? 0;
+            const preMetaStateVector = Y.encodeStateVector(room.Doc);
+            const preMetaStateVectorB64 = BytesToBase64(preMetaStateVector);
+            const preMetaSnapshotB64 = BytesToBase64(Y.encodeSnapshot(Y.snapshot(room.Doc)));
+            const preMetaStateBytes = Y.encodeStateAsUpdate(room.Doc);
             const roomSuggestions = this.readSuggestionsFromDoc(room.Doc);
+            const currentContent = await this.extractRoomSerializedContentIsolated(room.Doc);
             const latestSuggestions = latest
                 ? this.readSuggestionsFromVersionConfiguration(latest.Configuration)
                 : [];
             const suggestionsUnchanged =
                 JSON.stringify(roomSuggestions) === JSON.stringify(latestSuggestions);
-            const preMetaStateVectorB64 = BytesToBase64(Y.encodeStateVector(room.Doc));
             const contentHash = createHash('sha256').update(currentContent, 'utf8').digest('hex');
 
             if (
                 latest &&
                 suggestionsUnchanged &&
                 !room.PreserveLiveConfiguration &&
+                (room.ContentEditGeneration ?? 0) === capturedContentGen &&
                 (latest.ContentHash === contentHash || latest.Content === currentContent)
             ) {
                 room.DirtyVersion = false;
@@ -2145,8 +2161,11 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
             if (saved) {
                 const prevCompactedSv = room.LastCompactedStateVector ?? null;
-                room.DirtyVersion = false;
-                room.CompactionRetryCount = 0;
+                const hasConcurrentContentEdits = (room.ContentEditGeneration ?? 0) !== capturedContentGen;
+                room.DirtyVersion = hasConcurrentContentEdits;
+                if (!hasConcurrentContentEdits) {
+                    room.CompactionRetryCount = 0;
+                }
                 room.BaseVersionID = versionEntity.ID;
                 room.BaseVersionNumber = versionEntity.VersionNumber;
                 room.BaseVersionText = currentContent;
@@ -2155,7 +2174,6 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 room.RejectedOobVersionNumber = undefined;
                 this.recordServerWatermark(room);
                 const versionVectorMetaKey = `art:${NormalizeUUID(room.ArtifactID)}:v:${versionEntity.VersionNumber}`;
-                const preMetaSnapshotB64 = BytesToBase64(Y.encodeSnapshot(Y.snapshot(room.Doc)));
                 const versionVectorMetaValue = JSON.stringify({
                     sv: preMetaStateVectorB64,
                     ...(preMetaSnapshotB64.length < MAX_META_INLINE_SNAPSHOT_B64_CHARS
@@ -2179,14 +2197,31 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     meta.set('roomEpoch', room.RoomEpoch);
                 }, 'version-meta');
 
-                const postMetaStateVector = Y.encodeStateVector(room.Doc);
-                const savedStateVectorB64 = BytesToBase64(postMetaStateVector);
-                const savedSnapshotB64 = BytesToBase64(Y.encodeSnapshot(Y.snapshot(room.Doc)));
-                const deltaUpdate = prevCompactedSv
-                    ? this.encodeSafeDeltaUpdate(room.Doc, prevCompactedSv)
-                    : Y.encodeStateAsUpdate(room.Doc);
+                const compactedStateVector = hasConcurrentContentEdits
+                    ? preMetaStateVector
+                    : Y.encodeStateVector(room.Doc);
+                const savedStateVectorB64 = BytesToBase64(compactedStateVector);
+                const savedSnapshotB64 = hasConcurrentContentEdits
+                    ? preMetaSnapshotB64
+                    : BytesToBase64(Y.encodeSnapshot(Y.snapshot(room.Doc)));
+                let deltaUpdate: Uint8Array;
+                if (hasConcurrentContentEdits) {
+                    if (prevCompactedSv) {
+                        try {
+                            deltaUpdate = Y.diffUpdate(preMetaStateBytes, prevCompactedSv);
+                        } catch {
+                            deltaUpdate = preMetaStateBytes;
+                        }
+                    } else {
+                        deltaUpdate = preMetaStateBytes;
+                    }
+                } else {
+                    deltaUpdate = prevCompactedSv
+                        ? this.encodeSafeDeltaUpdate(room.Doc, prevCompactedSv)
+                        : Y.encodeStateAsUpdate(room.Doc);
+                }
                 const prevStateVectorB64 = prevCompactedSv ? BytesToBase64(prevCompactedSv) : undefined;
-                room.LastCompactedStateVector = postMetaStateVector;
+                room.LastCompactedStateVector = compactedStateVector;
 
                 this.recordCompactedStateVector(
                     room.ArtifactID,
@@ -2448,7 +2483,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
 
         let mutationMergeResult: ConcurrentDocumentMergeResult | null = null;
         let isStructuredSlideOrSheet = false;
-        let lockFailureReason: string | undefined;
+        let rejectionReason: string | undefined;
         let mergedContent = '';
 
         await this.enqueueRoomReconcile(room, async () => {
@@ -2486,6 +2521,10 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     }
                 }
             }
+            if (this._rooms.get(room.RoomKey) !== room) {
+                rejectionReason = 'The document was closed before the change could be applied. Please try again.';
+                return;
+            }
             const authoritativeExisting = this.extractRoomSerializedContent(room.Doc);
             if (!isRestore) {
                 const lockValidation = ValidateArtifactContentMutationAgainstLocks(
@@ -2496,7 +2535,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     preParsedMap.size > 0 ? { preParsedWorkbooks: preParsedMap } : undefined
                 );
                 if (!lockValidation.Allowed) {
-                    lockFailureReason = lockValidation.Reason;
+                    rejectionReason = lockValidation.Reason;
                     return;
                 }
             }
@@ -2578,10 +2617,10 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             mergedContent = this.extractRoomSerializedContent(room.Doc);
         });
 
-        if (lockFailureReason !== undefined) {
+        if (rejectionReason !== undefined) {
             return {
                 Success: false,
-                ErrorMessage: lockFailureReason
+                ErrorMessage: rejectionReason
             };
         }
         const resolvedMerge = mutationMergeResult as ConcurrentDocumentMergeResult | null;
@@ -2919,12 +2958,7 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 clearTimeout(room.WorkingStateTimer);
                 room.WorkingStateTimer = null;
             }
-            if (room.DirtyWorkingState) {
-                const flushActor = room.LastModifiedByUser ?? UserCache.Instance.GetSystemUser();
-                if (flushActor) {
-                    await this.FlushWorkingState(room.ArtifactID, flushActor, { provider: room.Provider });
-                }
-            }
+            await this.flushRoomForShutdown(room);
             for (const conn of room.Connections) {
                 try {
                     conn.Socket.close(1001, 'Server shutting down');
@@ -2987,6 +3021,20 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         this._agentPresenceTtlMs = DEFAULT_AGENT_PRESENCE_TTL_MS;
         this._agentPresenceExitGraceMs = DEFAULT_AGENT_PRESENCE_EXIT_GRACE_MS;
         await this._relay.Shutdown();
+    }
+
+    /** Saves the room's working state, again while edits arrive during the save. Stops when a save fails. */
+    private async flushRoomForShutdown(room: CollaborationRoom): Promise<void> {
+        for (let flush = 0; room.DirtyWorkingState && flush < MAX_SHUTDOWN_FLUSHES_PER_ROOM; flush++) {
+            const flushActor = room.LastModifiedByUser ?? UserCache.Instance.GetSystemUser();
+            if (!flushActor) {
+                return;
+            }
+            const saved = await this.FlushWorkingState(room.ArtifactID, flushActor, { provider: room.Provider });
+            if (!saved) {
+                return;
+            }
+        }
     }
 
     /** Clears `_shuttingDown` after `Shutdown()` in isolated unit tests reusing the process singleton. */
@@ -5793,8 +5841,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     return;
                 }
 
-                if (!room) {
-                    this.rejectRawUpgrade(socket, 404, 'Not Found');
+                if (!room || this._shuttingDown || this._rooms.get(roomKey) !== room) {
+                    this.rejectRawUpgrade(
+                        socket,
+                        this._shuttingDown ? 503 : 404,
+                        this._shuttingDown ? 'Service Unavailable' : 'Not Found'
+                    );
                     return;
                 }
 
@@ -5804,6 +5856,14 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 }
 
                 this._wss.handleUpgrade(req, socket, head, (ws) => {
+                    if (this._shuttingDown || this._rooms.get(roomKey) !== room) {
+                        try {
+                            ws.close(1012, 'Room unavailable');
+                        } catch {
+                            // Socket already closed
+                        }
+                        return;
+                    }
                     this.attachClientToRoom(
                         room!,
                         ws,
@@ -5924,10 +5984,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                 return n;
             };
             if (countUserRooms() >= MAX_ACTIVE_ROOMS_PER_USER) {
-                for (const [rKey, r] of this._rooms.entries()) {
+                for (const [rKey, r] of Array.from(this._rooms.entries())) {
                     if (
                         r.CreatedByUserID === normalizedCreatorId &&
                         r.Connections.size === 0 &&
+                        (this._pendingUpgradesByArtifact.get(rKey) ?? 0) === 0 &&
+                        !this._roomInitPromises.has(rKey) &&
                         !r.DirtyWorkingState &&
                         !r.DirtyVersion
                     ) {
@@ -5969,6 +6031,8 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             Connections: new Set(),
             DirtyWorkingState: false,
             DirtyVersion: false,
+            EditGeneration: 0,
+            ContentEditGeneration: 0,
             CompactionRetryCount: 0,
             LastModifiedByUser: contextUser,
             BaseVersionID: null,
@@ -7203,6 +7267,10 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
         if (origin === 'hydrate') {
             return;
         }
+        room.EditGeneration = (room.EditGeneration ?? 0) + 1;
+        if (origin !== 'version-meta') {
+            room.ContentEditGeneration = (room.ContentEditGeneration ?? 0) + 1;
+        }
         room.HasActiveLocks = this.computeContentHasActiveLocks(this.extractRoomSerializedContent(room.Doc));
 
         const encoder = encoding.createEncoder();
@@ -7574,7 +7642,11 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
     private pruneExcessIdleRooms(): void {
         const nowMs = Date.now();
         for (const [roomKey, room] of Array.from(this._rooms.entries())) {
-            if (room.Connections.size > 0 || (this._pendingUpgradesByArtifact.get(roomKey) ?? 0) > 0) {
+            if (
+                room.Connections.size > 0 ||
+                (this._pendingUpgradesByArtifact.get(roomKey) ?? 0) > 0 ||
+                this._roomInitPromises.has(roomKey)
+            ) {
                 continue;
             }
             const isClean = !room.DirtyWorkingState && !room.DirtyVersion;
@@ -7621,7 +7693,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
                     await this.FlushWorkingState(room.ArtifactID, actor, { provider: room.Provider });
                 }
             }
-            if (room.Connections.size > 0 || (this._pendingUpgradesByArtifact.get(key) ?? 0) > 0) {
+            if (
+                this._shuttingDown ||
+                this._rooms.get(key) !== room ||
+                room.Connections.size > 0 ||
+                (this._pendingUpgradesByArtifact.get(key) ?? 0) > 0
+            ) {
                 return;
             }
             if (room.DirtyWorkingState || room.DirtyVersion) {
@@ -7649,7 +7726,12 @@ export class ArtifactCollaborationServer extends BaseSingleton<ArtifactCollabora
             }
         }
 
-        if (room.Connections.size > 0 || (this._pendingUpgradesByArtifact.get(key) ?? 0) > 0) {
+        if (
+            this._shuttingDown ||
+            this._rooms.get(key) !== room ||
+            room.Connections.size > 0 ||
+            (this._pendingUpgradesByArtifact.get(key) ?? 0) > 0
+        ) {
             return;
         }
 
