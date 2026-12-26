@@ -2322,6 +2322,11 @@ export class InboxRemoteDataAdapter {
     const hasServerStoredDraftAttachments =
       Boolean(row.IsDraft) || mappedOutboxState === 'Cancelled' || mappedOutboxState === 'Failed';
 
+    const effectiveTimestamp =
+      row.Direction === 'Outbound'
+        ? (row.SentAt ?? row.ReceivedAt ?? row.__mj_CreatedAt)
+        : (row.ReceivedAt ?? row.SentAt ?? row.__mj_CreatedAt);
+
     return {
       ID: row.ID,
       ThreadID: row.ThreadID,
@@ -2334,7 +2339,7 @@ export class InboxRemoteDataAdapter {
       Subject: row.Subject ?? '',
       BodyPlainText: row.BodyPlainText ?? '',
       BodyHTML: row.BodyHTML ?? null,
-      SentOrReceivedAt: toIsoString(row.ReceivedAt ?? row.SentAt ?? row.__mj_CreatedAt),
+      SentOrReceivedAt: toIsoString(effectiveTimestamp),
       IsExternalAudience: hasExternalRecipient || threadIsExternalAudience,
       OutboxState: mappedOutboxState,
       OutboxSendsAt: toIsoString(row.OutboxSendsAt) || null,

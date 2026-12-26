@@ -3864,4 +3864,92 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.remove();
     }
   });
+
+  it('Cycle 6 F-1 (L1): re-sending an older cancelled message via OnSendDraft stamps current time and moves the card to the end of the thread', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    const olderCancelled = {
+      ID: 'msg-old-cancelled-c6',
+      ThreadID: 'thread-2',
+      MessageKind: 'Reply' as const,
+      Direction: 'Outbound' as const,
+      SenderName: 'Amith',
+      SenderAddress: 'amith@acme.internal',
+      Recipients: [
+        { Name: 'Alex Rivera', Address: 'alex@acme.internal', Role: 'To' as const, IsExternal: false },
+      ],
+      Subject: 'Re: Internal Team Sync',
+      BodyPlainText: 'Cancelled two days ago.',
+      SentOrReceivedAt: '2026-12-23T08:00:00.000Z',
+      IsExternalAudience: false,
+      OutboxState: 'Cancelled' as const,
+      OutboxError: 'Undone by user',
+      IsDraft: true,
+    };
+    const newerInbound = {
+      ID: 'msg-newer-inbound-c6',
+      ThreadID: 'thread-2',
+      MessageKind: 'Reply' as const,
+      Direction: 'Inbound' as const,
+      SenderName: 'Alex Rivera',
+      SenderAddress: 'alex@acme.internal',
+      Recipients: [
+        { Name: 'Amith', Address: 'amith@acme.internal', Role: 'To' as const, IsExternal: false },
+      ],
+      Subject: 'Re: Internal Team Sync',
+      BodyPlainText: 'Following up yesterday!',
+      SentOrReceivedAt: '2026-12-24T12:00:00.000Z',
+      IsExternalAudience: false,
+      OutboxState: 'None' as const,
+    };
+
+    const ws = new MJInboxWorkspaceController({
+      Data: {
+        ...data,
+        InitialThreadID: 'thread-2',
+        Threads: data.Threads.map((t) =>
+          t.ID === 'thread-2' ? { ...t, Messages: [olderCancelled, ...t.Messages, newerInbound] } : t,
+        ),
+      },
+      Callbacks: {
+        OnSendDraft: async (payload) => ({
+          Success: true,
+          ThreadID: 'thread-2',
+          MessageID: payload.MessageID,
+          OutboxState: 'Queued',
+          OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+        }),
+      },
+    });
+    ws.Mount(host);
+    try {
+      const beforeCards = Array.from(host.querySelectorAll<HTMLElement>('[data-testid^="inbox-msg-"]')).filter(
+        (el) => /^inbox-msg-(?!status-|edit-|discard-)/.test(el.getAttribute('data-testid') ?? ''),
+      );
+      expect(beforeCards[0]!.getAttribute('data-testid')).toBe('inbox-msg-msg-old-cancelled-c6');
+
+      const beforeSendMs = Date.now();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-edit-msg-old-cancelled-c6"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      const afterCards = Array.from(host.querySelectorAll<HTMLElement>('[data-testid^="inbox-msg-"]')).filter(
+        (el) => /^inbox-msg-(?!status-|edit-|discard-)/.test(el.getAttribute('data-testid') ?? ''),
+      );
+      const lastCard = afterCards[afterCards.length - 1]!;
+      expect(lastCard.getAttribute('data-testid')).toBe('inbox-msg-msg-old-cancelled-c6');
+      expect(
+        host.querySelector('[data-testid="inbox-msg-status-badge-msg-old-cancelled-c6"]')?.textContent,
+      ).toBe('Queued');
+      // Verify rendered card timestamp was refreshed (not the 2-day-old Dec 23 timestamp!)
+      const renderedTime = lastCard.querySelector('.mj-inbox-thread-time')?.textContent?.trim() ?? '';
+      expect(renderedTime).not.toContain('Dec 23');
+      expect(renderedTime).not.toBe('2d');
+      expect(renderedTime).toBeTruthy();
+    } finally {
+      ws.Destroy();
+      host.remove();
+    }
+  });
 });

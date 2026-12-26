@@ -1947,23 +1947,25 @@ export class MJInboxWorkspaceController {
     result: InboxSendResultModel,
   ): void {
     const msgKey = draftMessageID.toLowerCase();
+    const resentAtIso = new Date().toISOString();
     this.restoredUndoneMessageIds.delete(msgKey);
     this.notifiedOutboxFailureIds.delete(msgKey);
     this.data.Threads = this.data.Threads.map((t) => {
-      if (!t.Messages.some((m) => InboxIdsEqual(m.ID, draftMessageID))) return t;
+      const target = t.Messages.find((m) => InboxIdsEqual(m.ID, draftMessageID));
+      if (!target) return t;
+      const updatedTarget: InboxMessageModel = {
+        ...target,
+        IsDraft: false,
+        OutboxState: result.OutboxState,
+        OutboxSendsAt: result.OutboxSendsAt ?? null,
+        OutboxError: null,
+        SentOrReceivedAt: resentAtIso,
+      };
+      const remaining = t.Messages.filter((m) => !InboxIdsEqual(m.ID, draftMessageID));
       return {
         ...t,
-        Messages: t.Messages.map((m) =>
-          InboxIdsEqual(m.ID, draftMessageID)
-            ? {
-                ...m,
-                IsDraft: false,
-                OutboxState: result.OutboxState,
-                OutboxSendsAt: result.OutboxSendsAt ?? null,
-                OutboxError: null,
-              }
-            : m,
-        ),
+        LastMessageAt: resentAtIso,
+        Messages: [...remaining, updatedTarget],
       };
     });
     this.syncView(false);

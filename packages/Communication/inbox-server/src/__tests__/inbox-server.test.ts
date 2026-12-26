@@ -12396,5 +12396,450 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(persistedDraft.OutboxState).toBe('None');
     expect(persistedDraft.SenderName).toBe('Alice Mercer');
     expect(persistedDraft.SenderAddress).toBe('alice@example.org');
+    expect(persistedDraft.ReceivedAt).toBeInstanceOf(Date);
+    expect(persistedDraft.SentAt).toBeNull();
+  });
+
+  it('Cycle 6 F-1 (a): re-sending a 2-day-old cancelled message after a newer inbound reply stamps current ReceivedAt, places it last in GetThread, binds follow-up replies to it, and enforces FLS on ReceivedAt/SentAt', async () => {
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Name: 'Alice Mercer', Email: 'alice@example.org' });
+    const acctId = '50000000-0000-4000-8000-00000000c601';
+    const threadId = '70000000-0000-4000-8000-00000000c601';
+    const firstInboundId = '80000000-0000-4000-8000-00000000c601';
+    const oldCancelledId = '80000000-0000-4000-8000-00000000c602';
+    const newerInboundId = '80000000-0000-4000-8000-00000000c603';
+
+    const threeDaysAgo = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000);
+    const twoDaysAgo = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+    const oneDayAgo = new Date(Date.now() - 1 * 24 * 60 * 60 * 1000);
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        {
+          ID: CH_LOCAL,
+          Name: 'LocalJsonMultiSource',
+          DisplayName: 'Local Multi-Source Fixture',
+          DriverClass: 'LocalJsonMultiSource',
+          Category: 'Custom',
+          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: acctId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Work',
+          AddressOrHandle: 'alice@example.org',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        {
+          ID: threadId,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'thread-c6-f1a',
+          Subject: 'Renewal Follow-up',
+          IsExternalAudience: false,
+          Status: 'Open',
+          LastMessageAt: oneDayAgo,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: firstInboundId,
+          ThreadID: threadId,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-in-1',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Bob',
+          SenderAddress: 'bob@example.org',
+          RecipientsJSON: JSON.stringify([{ Name: 'Alice Mercer', Address: 'alice@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Renewal Follow-up',
+          BodyPlainText: 'Initial request from three days ago.',
+          ReceivedAt: threeDaysAgo,
+          SentAt: threeDaysAgo,
+          __mj_CreatedAt: threeDaysAgo,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+        {
+          ID: oldCancelledId,
+          ThreadID: threadId,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'pending-out-old-cancelled',
+          Direction: 'Outbound',
+          MessageKind: 'Reply',
+          SourceChannelKind: 'Email',
+          SenderName: 'Alice Mercer',
+          SenderAddress: 'alice@example.org',
+          RecipientsJSON: JSON.stringify([{ Name: 'Bob', Address: 'bob@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Re: Renewal Follow-up',
+          BodyPlainText: 'Cancelled two days ago.',
+          ReceivedAt: twoDaysAgo,
+          SentAt: null,
+          __mj_CreatedAt: twoDaysAgo,
+          IsDraft: true,
+          OutboxState: 'Cancelled',
+          OutboxError: 'Undone by user',
+          Save: async () => true,
+        },
+        {
+          ID: newerInboundId,
+          ThreadID: threadId,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-in-2',
+          Direction: 'Inbound',
+          MessageKind: 'Reply',
+          SourceChannelKind: 'Email',
+          SenderName: 'Bob',
+          SenderAddress: 'bob@example.org',
+          RecipientsJSON: JSON.stringify([{ Name: 'Alice Mercer', Address: 'alice@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Re: Renewal Follow-up',
+          BodyPlainText: 'Checking in yesterday — any update?',
+          ReceivedAt: oneDayAgo,
+          SentAt: oneDayAgo,
+          __mj_CreatedAt: oneDayAgo,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        makePolicy({ UndoWindowSeconds: 10, AllowAgentDrafting: true }) as unknown as FakeRecord,
+      ],
+    };
+
+    const observedOrderBys: string[] = [];
+    const provider = createStrictInMemoryProvider({
+      tables,
+      enforceWriteRls: true,
+      onRunView: (params) => {
+        if (params.EntityName === 'MJ: Inbox Messages' && 'OrderBy' in params) {
+          observedOrderBys.push(String((params as { OrderBy?: string }).OrderBy ?? ''));
+        }
+      },
+    });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const realDriver = svc.ChannelRegistry.ResolveDriver('LocalJsonMultiSource');
+    const dispatchedSources: Array<string | null | undefined> = [];
+    vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue(
+      Object.assign(Object.create(Object.getPrototypeOf(realDriver)), realDriver, {
+        ValidateOutboundDispatch: async () => ({ Valid: true }),
+        DispatchMessage: vi.fn(async (_ctx: unknown, req: { ReplyToProviderMessageID?: string | null }) => {
+          dispatchedSources.push(req.ReplyToProviderMessageID);
+          return {
+            Success: true,
+            ProviderMessageID: `prov-sent-${dispatchedSources.length}`,
+            SentAt: new Date().toISOString(),
+          };
+        }),
+      }) as ReturnType<InboxChannelRegistry['ResolveDriver']>,
+    );
+
+    const beforeResendMs = Date.now();
+    const resendRes = await svc.SendDraft(provider, alice, oldCancelledId, {
+      BodyPlainText: 'Sending today after seeing your follow-up.',
+    });
+    expect(resendRes.Success, resendRes.ErrorMessage).toBe(true);
+    expect(resendRes.OutboxState).toBe('Queued Undo');
+
+    // While queued: ReceivedAt was refreshed to current time, SentAt is null, and message sits LAST in GetThread!
+    const afterQueueThread = await svc.GetThread(provider, alice, threadId);
+    expect(afterQueueThread.Messages.map((m) => m.ID)).toEqual([
+      firstInboundId,
+      newerInboundId,
+      oldCancelledId,
+    ]);
+    const queuedRow = afterQueueThread.Messages[2]!;
+    expect(queuedRow.SentAt).toBeNull();
+    expect(queuedRow.ReceivedAt).toBeInstanceOf(Date);
+    expect((queuedRow.ReceivedAt as Date).getTime()).toBeGreaterThanOrEqual(beforeResendMs - 1000);
+    expect(observedOrderBys.some((o) => o.includes('COALESCE(ReceivedAt, SentAt, __mj_CreatedAt) ASC'))).toBe(true);
+
+    // Flush outbox -> dispatched row gets current SentAt AND ReceivedAt and remains LAST in GetThread!
+    const flushed = await svc.FlushDueOutboxMessages(provider, alice, new Date(Date.now() + 60_000));
+    expect(flushed).toBe(1);
+    const afterDispatchThread = await svc.GetThread(provider, alice, threadId);
+    expect(afterDispatchThread.Messages.map((m) => m.ID)).toEqual([
+      firstInboundId,
+      newerInboundId,
+      oldCancelledId,
+    ]);
+    const sentRow = afterDispatchThread.Messages[2]!;
+    expect(sentRow.OutboxState).toBe('Sent');
+    expect(sentRow.SentAt).toBeInstanceOf(Date);
+    expect(sentRow.ReceivedAt).toBeInstanceOf(Date);
+    expect((sentRow.SentAt as Date).getTime()).toBeGreaterThanOrEqual(beforeResendMs - 1000);
+    expect((sentRow.ReceivedAt as Date).getTime()).toBe((sentRow.SentAt as Date).getTime());
+
+    // A follow-up reply binds to the newly dispatched message (prov-sent-1), NOT the older inbound message!
+    const followUp = await svc.SendOrReply(provider, alice, {
+      AccountID: acctId,
+      ThreadID: threadId,
+      MessageKind: 'Reply',
+      Subject: 'Re: Renewal Follow-up',
+      BodyPlainText: 'One more detail right after my reply.',
+      Recipients: [{ Name: 'Bob', Address: 'bob@example.org', Role: 'To', IsExternal: false }],
+    });
+    expect(followUp.Success, followUp.ErrorMessage).toBe(true);
+    const flushedFollowUp = await svc.FlushDueOutboxMessages(provider, alice, new Date(Date.now() + 120_000));
+    expect(flushedFollowUp).toBe(1);
+    expect(dispatchedSources[1]).toBe('prov-sent-1');
+
+    // FLS check: denying Update on ReceivedAt or SentAt blocks SendDraft fail-closed!
+    for (const deniedField of ['ReceivedAt', 'SentAt'] as const) {
+      const flsEntity = {
+        ID: '60000000-0000-4000-8000-00000000c609',
+        Name: 'MJ: Inbox Messages',
+        FirstPrimaryKey: { Name: 'ID' },
+        PrimaryKeys: [{ Name: 'ID' }],
+        FieldLevelSecurityApplies: true,
+        CheckPermissions: () => true,
+        GetDeniedUpdateFields: () => new Set<string>([deniedField.toLowerCase()]),
+        GetDeniedReadFields: () => new Set<string>(),
+        Fields: [
+          {
+            Name: deniedField,
+            UserCanUpdate: () => false,
+            UserCanRead: () => true,
+          },
+        ],
+      } as unknown as FakeEntityDef;
+      const flsProvider = createStrictInMemoryProvider({
+        tables,
+        entities: [flsEntity],
+      });
+      const deniedRes = await svc.SendDraft(flsProvider, alice, oldCancelledId);
+      expect(deniedRes.Success).toBe(false);
+      expect(deniedRes.ErrorMessage).toContain(deniedField);
+    }
+  });
+
+  it('Cycle 6 F-1 (b): persisted agent drafts from DraftReply and ProposeDraft stamp ReceivedAt and appear last in GetThread before and after sending, and legacy NULL ReceivedAt rows sort identically across SQL Server & PostgreSQL', async () => {
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Name: 'Alice Mercer', Email: 'alice@example.org' });
+    const acctId = '50000000-0000-4000-8000-00000000c611';
+    const threadId = '70000000-0000-4000-8000-00000000c611';
+    const inbound1Id = '80000000-0000-4000-8000-00000000c611';
+    const inbound2Id = '80000000-0000-4000-8000-00000000c612';
+    const legacyNullDraftId = '80000000-0000-4000-8000-00000000c613';
+
+    const t1 = new Date('2026-12-20T09:00:00.000Z');
+    const t2 = new Date('2026-12-21T09:00:00.000Z');
+    const t3 = new Date('2026-12-22T09:00:00.000Z');
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        {
+          ID: CH_LOCAL,
+          Name: 'LocalJsonMultiSource',
+          DisplayName: 'Local Multi-Source Fixture',
+          DriverClass: 'LocalJsonMultiSource',
+          Category: 'Custom',
+          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: acctId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Work',
+          AddressOrHandle: 'alice@example.org',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        {
+          ID: threadId,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'thread-c6-f1b',
+          Subject: 'Agent Draft Ordering Thread',
+          IsExternalAudience: false,
+          Status: 'Open',
+          LastMessageAt: t2,
+          Save: async () => true,
+        },
+      ],
+      // Deliberately insert the legacy NULL-ReceivedAt draft FIRST (simulating SQL Server NULLS FIRST!)
+      'MJ: Inbox Messages': [
+        {
+          ID: legacyNullDraftId,
+          ThreadID: threadId,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'draft-legacy-null-receivedat',
+          Direction: 'Outbound',
+          MessageKind: 'Reply',
+          SourceChannelKind: 'Email',
+          SenderName: 'Alice Mercer',
+          SenderAddress: 'alice@example.org',
+          RecipientsJSON: JSON.stringify([{ Name: 'Bob', Address: 'bob@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Re: Agent Draft Ordering Thread',
+          BodyPlainText: 'Legacy draft created before ReceivedAt fix.',
+          ReceivedAt: null,
+          SentAt: null,
+          __mj_CreatedAt: t3,
+          IsDraft: true,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+        {
+          ID: inbound1Id,
+          ThreadID: threadId,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-b-1',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Bob',
+          SenderAddress: 'bob@example.org',
+          RecipientsJSON: JSON.stringify([{ Name: 'Alice Mercer', Address: 'alice@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Agent Draft Ordering Thread',
+          BodyPlainText: 'Oldest inbound message.',
+          ReceivedAt: t1,
+          SentAt: t1,
+          __mj_CreatedAt: t1,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+        {
+          ID: inbound2Id,
+          ThreadID: threadId,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-b-2',
+          Direction: 'Inbound',
+          MessageKind: 'Reply',
+          SourceChannelKind: 'Email',
+          SenderName: 'Bob',
+          SenderAddress: 'bob@example.org',
+          RecipientsJSON: JSON.stringify([{ Name: 'Alice Mercer', Address: 'alice@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Re: Agent Draft Ordering Thread',
+          BodyPlainText: 'Second inbound message.',
+          ReceivedAt: t2,
+          SentAt: t2,
+          __mj_CreatedAt: t2,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        makePolicy({ UndoWindowSeconds: 0, AllowAgentDrafting: true }) as unknown as FakeRecord,
+      ],
+    };
+
+    const provider = createStrictInMemoryProvider({ tables, enforceWriteRls: true });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const realDriver = svc.ChannelRegistry.ResolveDriver('LocalJsonMultiSource');
+    vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue(
+      Object.assign(Object.create(Object.getPrototypeOf(realDriver)), realDriver, {
+        ValidateOutboundDispatch: async () => ({ Valid: true }),
+        DispatchMessage: vi.fn(async () => ({
+          Success: true,
+          ProviderMessageID: `prov-draft-sent-${Math.random().toString(36).slice(2, 8)}`,
+          SentAt: new Date().toISOString(),
+        })),
+      }) as ReturnType<InboxChannelRegistry['ResolveDriver']>,
+    );
+
+    // 1. Even for a pre-existing row with ReceivedAt=NULL, GetThread sorts by COALESCE(ReceivedAt, SentAt, __mj_CreatedAt)
+    //    so legacyNullDraftId (__mj_CreatedAt=t3) comes AFTER inbound1 (t1) and inbound2 (t2)!
+    const legacyThread = await svc.GetThread(provider, alice, threadId);
+    expect(legacyThread.Messages.map((m) => m.ID)).toEqual([
+      inbound1Id,
+      inbound2Id,
+      legacyNullDraftId,
+    ]);
+
+    // 2. DraftReply(PersistDraft=true) stamps ReceivedAt=now and places the draft LAST in GetThread before & after send!
+    vi.spyOn(svc.AIService, 'GenerateDraftReply').mockResolvedValue({
+      Success: true,
+      Subject: 'Re: Agent Draft Ordering Thread',
+      BodyPlainText: 'Fresh agent draft from DraftReply.',
+      Cautions: [],
+      PromptRunID: 'pr-c6-1',
+    });
+    const beforeDraftMs = Date.now();
+    const draftRes = await svc.DraftReply(provider, alice, {
+      ThreadID: threadId,
+      MessageKind: 'Reply',
+      PersistDraft: true,
+    });
+    expect(draftRes.Success, draftRes.ErrorMessage).toBe(true);
+    expect(draftRes.DraftMessageID).toBeTruthy();
+    const draftId = draftRes.DraftMessageID!;
+
+    // Move the persisted row to index 0 of the raw table to simulate worst-case unordered/NULLS-FIRST DB return!
+    const draftIdx = tables['MJ: Inbox Messages'].findIndex((m) => m.ID === draftId);
+    const [draftRow] = tables['MJ: Inbox Messages'].splice(draftIdx, 1);
+    tables['MJ: Inbox Messages'].unshift(draftRow!);
+    expect(draftRow!.ReceivedAt).toBeInstanceOf(Date);
+    expect((draftRow!.ReceivedAt as Date).getTime()).toBeGreaterThanOrEqual(beforeDraftMs - 1000);
+    expect(draftRow!.SentAt).toBeNull();
+
+    const beforeSendThread = await svc.GetThread(provider, alice, threadId);
+    expect(beforeSendThread.Messages[beforeSendThread.Messages.length - 1]!.ID).toBe(draftId);
+
+    // Send the persisted agent draft -> remains LAST in GetThread after immediate dispatch!
+    const sentDraft = await svc.SendDraft(provider, alice, draftId);
+    expect(sentDraft.Success, sentDraft.ErrorMessage).toBe(true);
+    expect(sentDraft.OutboxState).toBe('Sent');
+    const afterSendThread = await svc.GetThread(provider, alice, threadId);
+    expect(afterSendThread.Messages[afterSendThread.Messages.length - 1]!.ID).toBe(draftId);
+    expect(afterSendThread.Messages[afterSendThread.Messages.length - 1]!.ReceivedAt).toBeInstanceOf(Date);
+    expect(afterSendThread.Messages[afterSendThread.Messages.length - 1]!.SentAt).toBeInstanceOf(Date);
+
+    // 3. ProposeDraft via Agent Extension tools ALSO stamps ReceivedAt=now and places the draft LAST before & after send!
+    // Ensure a strictly newer wall-clock tick than the previous draft sent in the same millisecond.
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const tools = (
+      svc as unknown as {
+        buildPrincipalScopedTools: (p: IMetadataProvider, u: UserInfo) => PrincipalScopedInboxTools;
+      }
+    ).buildPrincipalScopedTools(provider, alice);
+    const beforeProposeMs = Date.now();
+    const proposed = await tools.ProposeDraft(threadId, 'Extension proposed draft reply.');
+    expect(proposed.DraftMessageID).toBeTruthy();
+    const extDraftRow = tables['MJ: Inbox Messages'].find((m) => m.ID === proposed.DraftMessageID)!;
+    expect(extDraftRow.ReceivedAt).toBeInstanceOf(Date);
+    expect((extDraftRow.ReceivedAt as Date).getTime()).toBeGreaterThanOrEqual(beforeProposeMs - 1000);
+    expect(extDraftRow.SentAt).toBeNull();
+
+    // Put it at index 0 to prove GetThread orders it last!
+    const extIdx = tables['MJ: Inbox Messages'].findIndex((m) => m.ID === proposed.DraftMessageID);
+    const [extRow] = tables['MJ: Inbox Messages'].splice(extIdx, 1);
+    tables['MJ: Inbox Messages'].unshift(extRow!);
+
+    const threadWithProposed = await svc.GetThread(provider, alice, threadId);
+    expect(threadWithProposed.Messages[threadWithProposed.Messages.length - 1]!.ID).toBe(
+      proposed.DraftMessageID,
+    );
+
+    const sentProposed = await svc.SendDraft(provider, alice, proposed.DraftMessageID);
+    expect(sentProposed.Success, sentProposed.ErrorMessage).toBe(true);
+    const threadAfterProposedSent = await svc.GetThread(provider, alice, threadId);
+    expect(threadAfterProposedSent.Messages[threadAfterProposedSent.Messages.length - 1]!.ID).toBe(
+      proposed.DraftMessageID,
+    );
   });
 });

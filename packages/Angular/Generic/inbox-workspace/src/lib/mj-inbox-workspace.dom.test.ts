@@ -4357,4 +4357,130 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       fixture.destroy();
     }
   });
+
+  it('Cycle 6 F-1 (L3A): maps Outbound SentAt ahead of older ReceivedAt on sent messages while keeping ReceivedAt for Inbound and unsent Outbound messages', async () => {
+    const threadId = '70000000-0000-4000-8000-00000000c621';
+    const inboundId = '80000000-0000-4000-8000-00000000c621';
+    const sentOutboundId = '80000000-0000-4000-8000-00000000c622';
+    const queuedOutboundId = '80000000-0000-4000-8000-00000000c623';
+
+    const provider = createMockProvider(async (opName) => {
+      if (opName === 'Inbox.GetThread') {
+        return {
+          Success: true,
+          ResultCode: 'SUCCESS',
+          Output: {
+            Found: true,
+            ThreadJSON: JSON.stringify({
+              ID: threadId,
+              AccountID: 'acct-1',
+              Subject: 'Timestamp Parity Thread',
+              Status: 'Open',
+              IsRead: true,
+              IsStarred: false,
+              IsArchived: false,
+              IsExternalAudience: false,
+              NeedsReply: false,
+              UnreadCount: 0,
+              MessageCount: 3,
+              LastMessageAt: '2026-12-25T15:00:00.000Z',
+              PromotionState: 'None',
+            }),
+            MessagesJSON: JSON.stringify([
+              {
+                ID: inboundId,
+                ThreadID: threadId,
+                MessageKind: 'Original',
+                Direction: 'Inbound',
+                SenderName: 'Bob',
+                SenderAddress: 'bob@example.org',
+                RecipientsJSON: '[]',
+                Subject: 'Timestamp Parity Thread',
+                BodyPlainText: 'Inbound message.',
+                ReceivedAt: '2026-12-24T10:00:00.000Z',
+                SentAt: '2026-12-24T09:59:00.000Z',
+                IsDraft: false,
+                OutboxState: 'None',
+              },
+              {
+                ID: sentOutboundId,
+                ThreadID: threadId,
+                MessageKind: 'Reply',
+                Direction: 'Outbound',
+                SenderName: 'Alice',
+                SenderAddress: 'alice@example.org',
+                RecipientsJSON: '[]',
+                Subject: 'Re: Timestamp Parity Thread',
+                BodyPlainText: 'Dispatched outbound reply.',
+                ReceivedAt: '2026-12-23T08:00:00.000Z',
+                SentAt: '2026-12-25T14:30:00.000Z',
+                IsDraft: false,
+                OutboxState: 'Sent',
+              },
+              {
+                ID: queuedOutboundId,
+                ThreadID: threadId,
+                MessageKind: 'Reply',
+                Direction: 'Outbound',
+                SenderName: 'Alice',
+                SenderAddress: 'alice@example.org',
+                RecipientsJSON: '[]',
+                Subject: 'Re: Timestamp Parity Thread',
+                BodyPlainText: 'Queued outbound reply.',
+                ReceivedAt: '2026-12-25T15:00:00.000Z',
+                SentAt: null,
+                IsDraft: false,
+                OutboxState: 'Queued Undo',
+              },
+            ]),
+            LinksJSON: '[]',
+            ReanchoredLinksJSON: '[]',
+            TagsJSON: '[]',
+          },
+        };
+      }
+      return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+    });
+
+    const adapter = new InboxRemoteDataAdapter(provider);
+    const hydrated = await adapter.HydrateThread({
+      ID: threadId,
+      AccountID: 'acct-1',
+      ChannelTypeID: 'ch-1',
+      ChannelDisplayName: 'Email',
+      ChannelDriverClass: 'LocalJsonMultiSource',
+      ChannelCategory: 'Custom',
+      ChannelShape: 'Mail',
+      SourceChannelKind: 'Email',
+      Subject: 'Timestamp Parity Thread',
+      Snippet: '',
+      SenderName: 'Bob',
+      SenderAddress: 'bob@example.org',
+      Participants: [],
+      LastMessageAt: '2026-12-25T15:00:00.000Z',
+      UnreadCount: 0,
+      MessageCount: 3,
+      Status: 'Open',
+      SnoozedUntil: null,
+      IsRead: true,
+      IsStarred: false,
+      IsArchived: false,
+      IsExternalAudience: false,
+      NeedsReply: false,
+      HasSentMessage: true,
+      MessagesPerHour: 1,
+      MentionsCurrentUser: false,
+      AudienceHash: null,
+      Tags: [],
+      PromotionState: 'None',
+      EntityLinks: [],
+      Messages: [],
+    });
+
+    expect(hydrated).not.toBeNull();
+    expect(hydrated!.Messages).toHaveLength(3);
+    expect(hydrated!.Messages[0]!.SentOrReceivedAt).toBe('2026-12-24T10:00:00.000Z');
+    expect(hydrated!.Messages[1]!.SentOrReceivedAt).toBe('2026-12-25T14:30:00.000Z');
+    expect(hydrated!.Messages[2]!.SentOrReceivedAt).toBe('2026-12-25T15:00:00.000Z');
+  });
 });

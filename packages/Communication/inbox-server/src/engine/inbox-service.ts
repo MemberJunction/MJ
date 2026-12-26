@@ -1468,6 +1468,8 @@ export class InboxService {
         DEFAULT_INBOX_SUBJECT_MAX_LENGTH,
       );
       msg.BodyPlainText = NormalizeCanonicalText(draft.BodyPlainText ?? '');
+      msg.SentAt = null;
+      msg.ReceivedAt = new Date();
       msg.IsDraft = true;
       msg.IsRead = true;
       msg.OutboxState = 'None';
@@ -2585,6 +2587,8 @@ export class InboxService {
       'SourceChannelKind',
       'AuthoredBy',
       'SendAuthorizedByUserID',
+      'SentAt',
+      'ReceivedAt',
       'IsDraft',
       'OutboxState',
       'OutboxSendsAt',
@@ -2877,6 +2881,8 @@ export class InboxService {
           record.AuthoredBy = record.AuthoredBy === 'Agent Draft Unedited' ? 'Agent Draft Edited' : 'Human';
           // Record human authorization separately while preserving InitiatedByAgentRunID for authoring audit (N-7).
           record.SendAuthorizedByUserID = user.ID;
+          record.SentAt = null;
+          record.ReceivedAt = new Date();
           record.IsDraft = false;
           record.OutboxState = 'Queued Undo';
           record.OutboxSendsAt = sendsAt;
@@ -4717,6 +4723,8 @@ export class InboxService {
           DEFAULT_INBOX_SUBJECT_MAX_LENGTH,
         );
         draft.BodyPlainText = NormalizeCanonicalText(bodyPlainText);
+        draft.SentAt = null;
+        draft.ReceivedAt = new Date();
         draft.IsDraft = true;
         draft.IsRead = true;
         draft.OutboxState = 'None';
@@ -5111,9 +5119,12 @@ export class InboxService {
           : msg.MetadataJSON,
       );
     }
+    const parsedSentAt = receipt.SentAt ? new Date(receipt.SentAt) : new Date();
+    const sentAt = Number.isNaN(parsedSentAt.getTime()) ? new Date() : parsedSentAt;
     msg.OutboxState = 'Sent';
     msg.IsDraft = false;
-    msg.SentAt = new Date(receipt.SentAt);
+    msg.SentAt = sentAt;
+    msg.ReceivedAt = sentAt;
     msg.OutboxError = null;
     msg.ExternalAcknowledged = msg.ExternalAcknowledged || approvedByHuman;
     msg.GovernanceDecisionJSON = JSON.stringify(decision);
@@ -5147,6 +5158,10 @@ export class InboxService {
       }
       if (hasExternal && !thread.IsExternalAudience) {
         thread.IsExternalAudience = true;
+        threadDirty = true;
+      }
+      if (!thread.LastMessageAt || new Date(thread.LastMessageAt).getTime() < sentAt.getTime()) {
+        thread.LastMessageAt = sentAt;
         threadDirty = true;
       }
       if (threadDirty) {
@@ -5806,6 +5821,7 @@ export class InboxService {
       | 'BodyPlainText'
       | 'ReceivedAt'
       | 'SentAt'
+      | '__mj_CreatedAt'
       | 'IsDraft'
       | 'OutboxState'
     >;
@@ -5821,10 +5837,13 @@ export class InboxService {
       ...(canReadBody ? (['BodyPlainText'] as const) : []),
       'ReceivedAt',
       'SentAt',
+      '__mj_CreatedAt',
       'IsDraft',
       'OutboxState',
     ].filter((f) => !deniedMsgFields.has(f.toLowerCase())) as Array<keyof SummaryMessageRow>;
 
+    const summaryOrderByOwn = buildMessageEffectiveTimeOrderBy(deniedMsgFields);
+    const summaryOrderByShared = buildMessageEffectiveTimeOrderBy(new Set<string>());
     const messagesByThread = new UUIDMap<SummaryMessageRow[]>();
     if (canReadMessages && allSummaryFields.includes('ThreadID')) {
       const addRows = (rows: ReadonlyArray<SummaryMessageRow>) => {
@@ -5841,7 +5860,7 @@ export class InboxService {
             EntityName: 'MJ: Inbox Messages',
             Fields: allSummaryFields,
             ExtraFilter: `ThreadID IN (${ownThreadIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
-            OrderBy: 'ReceivedAt ASC, __mj_CreatedAt ASC',
+            OrderBy: summaryOrderByOwn,
             ResultType: 'simple',
           },
           user,
@@ -5855,7 +5874,7 @@ export class InboxService {
             EntityName: 'MJ: Inbox Messages',
             Fields: allSummaryFields,
             ExtraFilter: `ThreadID IN (${sharedThreadIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
-            OrderBy: 'ReceivedAt ASC, __mj_CreatedAt ASC',
+            OrderBy: summaryOrderByShared,
             ResultType: 'simple',
           },
           systemUser,
@@ -5889,7 +5908,7 @@ export class InboxService {
     const nowMs = Date.now();
     const userTokens = buildUserMentionTokens(user);
     return threads.map((thread): InboxThreadSummary => {
-      const msgs = messagesByThread.Get(thread.ID) ?? [];
+      const msgs = sortMessagesByEffectiveTime(messagesByThread.Get(thread.ID) ?? []);
       const nonDrafts = msgs.filter((m) => !m.IsDraft && m.OutboxState !== 'Cancelled');
       const latestInbound = [...nonDrafts].reverse().find((m) => m.Direction === 'Inbound');
       const latestAny = nonDrafts[nonDrafts.length - 1] ?? msgs[msgs.length - 1];
@@ -6909,18 +6928,22 @@ export class InboxService {
     bypassCache: boolean = false,
   ): Promise<MJInboxMessageEntity[]> {
     const readUser = isSharedGrant ? await this.resolveSystemUser(provider, user) : user;
+    const deniedMsgFields = isSharedGrant
+      ? new Set<string>()
+      : this.getDeniedReadFields(provider, user, 'MJ: Inbox Messages');
+    const orderBy = buildMessageEffectiveTimeOrderBy(deniedMsgFields);
     const rv = RunView.FromMetadataProvider(provider);
     const res = await rv.RunView<MJInboxMessageEntity>(
       {
         EntityName: 'MJ: Inbox Messages',
         ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}'`,
-        OrderBy: 'ReceivedAt ASC, SentAt ASC',
+        OrderBy: orderBy,
         BypassCache: bypassCache,
         ResultType: 'entity_object',
       },
       readUser,
     );
-    return res.Success ? res.Results : [];
+    return res.Success ? sortMessagesByEffectiveTime(res.Results) : [];
   }
 
   private async findThreadByProviderThreadId(
@@ -7929,4 +7952,68 @@ function parseChannelShapeFromCapabilities(
     // Malformed capabilities JSON falls back safely to 'Mail'.
   }
   return 'Mail';
+}
+
+function buildMessageEffectiveTimeOrderBy(deniedFields: ReadonlySet<string>): string {
+  const canUseReceivedAt = !deniedFields.has('receivedat');
+  const canUseSentAt = !deniedFields.has('sentat');
+  if (canUseReceivedAt && canUseSentAt) {
+    return 'COALESCE(ReceivedAt, SentAt, __mj_CreatedAt) ASC, __mj_CreatedAt ASC';
+  }
+  if (canUseReceivedAt) {
+    return 'COALESCE(ReceivedAt, __mj_CreatedAt) ASC, __mj_CreatedAt ASC';
+  }
+  if (canUseSentAt) {
+    return 'COALESCE(SentAt, __mj_CreatedAt) ASC, __mj_CreatedAt ASC';
+  }
+  return '__mj_CreatedAt ASC';
+}
+
+function parseTimestampMs(value: Date | string | null | undefined): number | null {
+  if (value == null) return null;
+  const ms = value instanceof Date ? value.getTime() : Date.parse(String(value));
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function getEffectiveMessageTimestampMs(msg: {
+  ReceivedAt?: Date | string | null;
+  SentAt?: Date | string | null;
+  __mj_CreatedAt?: Date | string | null;
+}): number | null {
+  return (
+    parseTimestampMs(msg.ReceivedAt) ??
+    parseTimestampMs(msg.SentAt) ??
+    parseTimestampMs(msg.__mj_CreatedAt)
+  );
+}
+
+function sortMessagesByEffectiveTime<
+  T extends {
+    ReceivedAt?: Date | string | null;
+    SentAt?: Date | string | null;
+    __mj_CreatedAt?: Date | string | null;
+  },
+>(messages: ReadonlyArray<T>): T[] {
+  if (messages.length <= 1) {
+    return [...messages];
+  }
+  return [...messages].sort((a, b) => {
+    const effA = getEffectiveMessageTimestampMs(a);
+    const effB = getEffectiveMessageTimestampMs(b);
+    if (effA !== null && effB !== null && effA !== effB) {
+      return effA - effB;
+    }
+    if (effA === null && effB !== null) {
+      return 1;
+    }
+    if (effA !== null && effB === null) {
+      return -1;
+    }
+    const createdA = parseTimestampMs(a.__mj_CreatedAt);
+    const createdB = parseTimestampMs(b.__mj_CreatedAt);
+    if (createdA !== null && createdB !== null && createdA !== createdB) {
+      return createdA - createdB;
+    }
+    return 0;
+  });
 }
