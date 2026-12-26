@@ -16,6 +16,7 @@ import { type IMetadataProvider, LogError, type UserInfo } from '@memberjunction
 import { BaseSingleton, type IShutdownable, MJGlobal, NormalizeUUID, ShutdownRegistry, UUIDsEqual } from '@memberjunction/global';
 import {
     type IPIIDecisionModel,
+    type IPIIRecognizer,
     type IPIIVaultStorage,
     InMemoryPIIVaultStorage,
     type PIIDetectOptions,
@@ -171,6 +172,7 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
     private modeResolver: RedactionModeResolver;
     private policyResolver: MJPIIPolicyResolver;
     private defaultEngine: PIIProtectionEngine;
+    private defaultEngineSeededRecognizerCount = 0;
     private sweepTimer: ReturnType<typeof setInterval> | null = null;
     private lastOpportunisticSweepAtMs = 0;
     private cacheKeyHmacSecret?: Buffer;
@@ -184,7 +186,9 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         this.vaultStorage = this.ephemeralVaultStorage;
         this.modeResolver = new RedactionModeResolver();
         this.policyResolver = new MJPIIPolicyResolver({ ModeResolver: this.modeResolver });
-        this.defaultEngine = this.createDefaultCoreEngine();
+        const initial = this.createCoreEngine(this.createDefaultOperatorRegistry(), [], true);
+        this.defaultEngine = initial.Engine;
+        this.defaultEngineSeededRecognizerCount = initial.SeededRecognizerCount;
         ShutdownRegistry.Instance.Register(this);
     }
 
@@ -194,6 +198,19 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
 
     /** Configures engine dependencies (Stage-2 model, encrypted vault storage, resolvers, core config). */
     public Configure(options: MJPIIEngineConfigureOptions): void {
+        const hasExplicitRecognizersOverride = Boolean(
+            options.CoreConfig && Object.prototype.hasOwnProperty.call(options.CoreConfig, 'Recognizers')
+        );
+        const runtimeRecognizers = hasExplicitRecognizersOverride ? [] : this.getRuntimeRegisteredRecognizers();
+        const hasExplicitOperatorOverride = Boolean(
+            options.CoreConfig &&
+                (Object.prototype.hasOwnProperty.call(options.CoreConfig, 'OperatorRegistry') ||
+                    Object.prototype.hasOwnProperty.call(options.CoreConfig, 'AdditionalOperators'))
+        );
+        const preservedOperatorRegistry = hasExplicitOperatorOverride
+            ? null
+            : this.defaultEngine.GetOperatorRegistry().Clone();
+
         if (options.CoreConfig) {
             this.coreConfig = { ...this.coreConfig, ...options.CoreConfig };
         }
@@ -223,7 +240,13 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
                     : {}),
             });
         }
-        this.defaultEngine = this.createDefaultCoreEngine();
+        const rebuilt = this.createCoreEngine(
+            preservedOperatorRegistry ?? this.createDefaultOperatorRegistry(),
+            runtimeRecognizers,
+            hasExplicitOperatorOverride
+        );
+        this.defaultEngine = rebuilt.Engine;
+        this.defaultEngineSeededRecognizerCount = rebuilt.SeededRecognizerCount;
     }
 
     /** Clears the configured Stage-2 decision model (primarily for unit tests). */
@@ -575,33 +598,72 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
     }
 
     /**
-     * Builds an L0 `PIIProtectionEngine` pre-populated with server-keyed HMAC `hash` plus a resolved
-     * `MJ: Redaction Modes` plugin so callers (`InferProcessor`, `ScrubPIIStage`, actions) execute
-     * both built-in and custom plugin modes cleanly without ever falling back to unsalted SHA-256.
+     * Builds an L0 `PIIProtectionEngine` pre-populated with server-keyed HMAC `hash`, all live
+     * runtime-registered `CoreEngine` recognizers, plus a resolved `MJ: Redaction Modes` plugin so
+     * callers (`InferProcessor`, `ScrubPIIStage`, actions) execute both built-in and custom plugin
+     * modes cleanly without ever falling back to unsalted SHA-256 or dropping custom recognizers.
      */
     public CreateEngineForResolvedMode(resolvedMode: ResolvedRedactionMode): PIIProtectionEngine {
-        const registry = PIIRedactionOperatorRegistry.CreateDefault();
-        registry.Register(new KeyedHmacHashOperator());
+        const registry = this.defaultEngine.GetOperatorRegistry().Clone();
+        if (!this.coreConfig.OperatorRegistry && !registry.Has('hash')) {
+            registry.Register(new KeyedHmacHashOperator());
+        }
         this.modeResolver.RegisterResolvedInto(resolvedMode, registry);
-        return new PIIProtectionEngine({
-            ...this.coreConfig,
-            ...(this.stage2Model ? { Stage2Model: this.stage2Model } : {}),
-            OperatorRegistry: registry,
-        });
+        return this.createCoreEngine(registry, this.getRuntimeRegisteredRecognizers(), false).Engine;
     }
 
-    private createDefaultCoreEngine(): PIIProtectionEngine {
+    private createDefaultOperatorRegistry(): PIIRedactionOperatorRegistry {
         const registry = this.coreConfig.OperatorRegistry
             ? this.coreConfig.OperatorRegistry.Clone()
             : PIIRedactionOperatorRegistry.CreateDefault();
         if (!this.coreConfig.OperatorRegistry) {
             registry.Register(new KeyedHmacHashOperator());
         }
-        return new PIIProtectionEngine({
-            ...this.coreConfig,
+        return registry;
+    }
+
+    /**
+     * Returns Stage-1 recognizers added at runtime through `CoreEngine.RegisterRecognizer(...)`
+     * (entries appended beyond the initial built-in / `CoreConfig` recognizer set).
+     */
+    private getRuntimeRegisteredRecognizers(): readonly IPIIRecognizer[] {
+        const recognizers = this.defaultEngine.GetRecognizers();
+        if (recognizers.length <= this.defaultEngineSeededRecognizerCount) {
+            return [];
+        }
+        return recognizers.slice(this.defaultEngineSeededRecognizerCount);
+    }
+
+    /**
+     * Unified L0 engine factory used across constructor, `Configure()`, `CreateEngineForResolvedMode()`,
+     * and `prepareEngineAndMode()`. Re-registers runtime-added recognizers via `RegisterRecognizer()`
+     * rather than passing built-ins through `config.Recognizers` so narrow profiles like
+     * `CredentialsOnly` never widen with built-in entity types while explicit `CoreConfig.Recognizers`
+     * overrides remain in full effect.
+     */
+    private createCoreEngine(
+        operatorRegistry: PIIRedactionOperatorRegistry,
+        runtimeRecognizers: readonly IPIIRecognizer[],
+        includeAdditionalOperators: boolean
+    ): { Engine: PIIProtectionEngine; SeededRecognizerCount: number } {
+        const { AdditionalOperators, ...restCoreConfig } = this.coreConfig;
+        const engine = new PIIProtectionEngine({
+            ...restCoreConfig,
+            ...(includeAdditionalOperators && AdditionalOperators ? { AdditionalOperators } : {}),
             ...(this.stage2Model ? { Stage2Model: this.stage2Model } : {}),
-            OperatorRegistry: registry,
+            OperatorRegistry: operatorRegistry,
         });
+        const seededRecognizerCount = engine.GetRecognizers().length;
+        if (runtimeRecognizers.length > 0) {
+            const existing = new Set<IPIIRecognizer>(engine.GetRecognizers());
+            for (const recognizer of runtimeRecognizers) {
+                if (!existing.has(recognizer)) {
+                    engine.RegisterRecognizer(recognizer);
+                    existing.add(recognizer);
+                }
+            }
+        }
+        return { Engine: engine, SeededRecognizerCount: seededRecognizerCount };
     }
 
     private isReversibleMode(
@@ -649,11 +711,11 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         );
 
         const finalEngine = entityResult.WorkingRegistry
-            ? new PIIProtectionEngine({
-                  ...this.coreConfig,
-                  ...(this.stage2Model ? { Stage2Model: this.stage2Model } : {}),
-                  OperatorRegistry: entityResult.WorkingRegistry,
-              })
+            ? this.createCoreEngine(
+                  entityResult.WorkingRegistry,
+                  this.getRuntimeRegisteredRecognizers(),
+                  false
+              ).Engine
             : this.defaultEngine;
 
         return {

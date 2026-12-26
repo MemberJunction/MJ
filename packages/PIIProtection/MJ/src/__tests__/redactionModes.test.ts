@@ -3,9 +3,11 @@ import { describe, it, expect, afterEach, vi } from 'vitest';
 import { ClassRequiresSubclass, MJGlobal, RegisterClass } from '@memberjunction/global';
 import { type IMetadataProvider, LogWarning } from '@memberjunction/core';
 import {
+    type IPIIRecognizer,
     type IPIIRedactionOperator,
     type PIIOperatorApplyContext,
     PIIProtectionEngine,
+    type PIIRawCandidate,
     PIIVault,
 } from '@memberjunction/pii-protection';
 import {
@@ -568,6 +570,249 @@ describe('BasePIIRedactionMode & RedactionModeResolver', () => {
             // Row 'Mask' uses MaskChar '#' and tail 4; 'Full Mask' uses MaskChar '*' and tail 0
             expect(baseMaskOut).toBe('###-##-4399');
             expect(fullMaskOut).toBe('***-**-****');
+        });
+    });
+
+    describe('Runtime CoreEngine.RegisterRecognizer preservation across modes and Configure (Cycle 3 F-1)', () => {
+        function createBadgeRecognizer(): IPIIRecognizer {
+            return {
+                Name: 'CustomBadgeRecognizer',
+                EntityType: 'CUSTOM:BADGE',
+                Priority: 80,
+                PositiveContextWords: ['badge'],
+                NegativeContextWords: [],
+                ContextBoostDelta: 0.1,
+                NegativeContextPenalty: 0,
+                Detect(normalizedText: string): PIIRawCandidate[] {
+                    const candidates: PIIRawCandidate[] = [];
+                    const regex = /\bBDG-\d{6}\b/g;
+                    let match = regex.exec(normalizedText);
+                    while (match !== null) {
+                        candidates.push({
+                            Start: match.index,
+                            End: match.index + match[0].length,
+                            EntityType: 'CUSTOM:BADGE',
+                            BaseScore: 0.95,
+                            Priority: 80,
+                            RecognizerName: 'CustomBadgeRecognizer',
+                        });
+                        match = regex.exec(normalizedText);
+                    }
+                    return candidates;
+                },
+            };
+        }
+
+        function createEmployeeCodeRecognizer(): IPIIRecognizer {
+            return {
+                Name: 'CustomEmployeeCodeRecognizer',
+                EntityType: 'CUSTOM:EMP_CODE',
+                Priority: 80,
+                PositiveContextWords: ['employee'],
+                NegativeContextWords: [],
+                ContextBoostDelta: 0.1,
+                NegativeContextPenalty: 0,
+                Detect(normalizedText: string): PIIRawCandidate[] {
+                    const candidates: PIIRawCandidate[] = [];
+                    const regex = /\bEMP-\d{4}\b/g;
+                    let match = regex.exec(normalizedText);
+                    while (match !== null) {
+                        candidates.push({
+                            Start: match.index,
+                            End: match.index + match[0].length,
+                            EntityType: 'CUSTOM:EMP_CODE',
+                            BaseScore: 0.95,
+                            Priority: 80,
+                            RecognizerName: 'CustomEmployeeCodeRecognizer',
+                        });
+                        match = regex.exec(normalizedText);
+                    }
+                    return candidates;
+                },
+            };
+        }
+
+        const REDACT_ROW_ID = 'FA7F2EAE-0713-40DD-9EA8-AEC33A80A6B5';
+        const SAMPLE_INPUT = 'Badge BDG-123456 for jane@example.org';
+
+        it('preserves CoreEngine.RegisterRecognizer across RedactionModeID, unregistered custom modes, custom EntityOperators, ScrubStructured, CreateEngineForResolvedMode, and subsequent Configure calls', async () => {
+            class IsolatedF1Engine extends MJPIIProtectionEngine {}
+            const resolver = new RedactionModeResolver({ Loader: async () => BUILTIN_ROWS });
+            const engine = new IsolatedF1Engine();
+            engine.Configure({ ModeResolver: resolver });
+
+            const badgeRecognizer = createBadgeRecognizer();
+            engine.CoreEngine.RegisterRecognizer(badgeRecognizer);
+            expect(engine.GetRegisteredEntityTypes().has('CUSTOM:BADGE')).toBe(true);
+
+            // 1. Plain Mode='redact' (baseline control)
+            const plainRedact = await engine.Redact(SAMPLE_INPUT, { Mode: 'redact' });
+            expect(plainRedact.RedactedText).toBe('Badge [REDACTED_CUSTOM:BADGE] for [REDACTED_EMAIL_ADDRESS]');
+
+            // 2. Redact with RedactionModeID
+            const byModeID = await engine.Redact(SAMPLE_INPUT, { RedactionModeID: REDACT_ROW_ID });
+            expect(byModeID.RedactedText).toBe('Badge [REDACTED_CUSTOM:BADGE] for [REDACTED_EMAIL_ADDRESS]');
+
+            // 3. Redact with unregistered custom mode name
+            const byCustomModeName = await engine.Redact(SAMPLE_INPUT, { Mode: 'CustomBracket' });
+            expect(byCustomModeName.RedactedText).toBe('Badge <<ORG:CUSTOM:BADGE>> for <<ORG:EMAIL_ADDRESS>>');
+
+            // 4. Redact with custom EntityOperators
+            const byCustomEntityOps = await engine.Redact(SAMPLE_INPUT, {
+                Mode: 'redact',
+                EntityOperators: {
+                    'CUSTOM:BADGE': { Type: 'CustomBracket' },
+                },
+            });
+            expect(byCustomEntityOps.RedactedText).toBe('Badge <<ORG:CUSTOM:BADGE>> for [REDACTED_EMAIL_ADDRESS]');
+
+            const byEmailCustomEntityOps = await engine.Redact(SAMPLE_INPUT, {
+                Mode: 'redact',
+                EntityOperators: {
+                    EMAIL_ADDRESS: { Type: 'CustomBracket' },
+                },
+            });
+            expect(byEmailCustomEntityOps.RedactedText).toBe('Badge [REDACTED_CUSTOM:BADGE] for <<ORG:EMAIL_ADDRESS>>');
+
+            // 5. ScrubStructured with RedactionModeID
+            const structured = await engine.ScrubStructured(
+                { badge: 'Badge BDG-123456', email: 'jane@example.org' },
+                { RedactionModeID: REDACT_ROW_ID }
+            );
+            expect(structured.ScrubbedData).toEqual({
+                badge: 'Badge [REDACTED_CUSTOM:BADGE]',
+                email: '[REDACTED_EMAIL_ADDRESS]',
+            });
+
+            // 6. CreateEngineForResolvedMode (used by Feature Pipelines)
+            const resolvedRedact = (await resolver.ResolveByID(REDACT_ROW_ID))!;
+            const modeEngine = engine.CreateEngineForResolvedMode(resolvedRedact);
+            const viaModeEngine = await modeEngine.Redact(SAMPLE_INPUT, { Mode: resolvedRedact.OperatorName });
+            expect(viaModeEngine.RedactedText).toBe('Badge [REDACTED_CUSTOM:BADGE] for [REDACTED_EMAIL_ADDRESS]');
+
+            // 7. After a later Configure({}) and a second recognizer + second Configure(...)
+            engine.Configure({});
+            expect(engine.GetRegisteredEntityTypes().has('CUSTOM:BADGE')).toBe(true);
+            const afterEmptyConfigure = await engine.Redact(SAMPLE_INPUT, { Mode: 'redact' });
+            expect(afterEmptyConfigure.RedactedText).toBe('Badge [REDACTED_CUSTOM:BADGE] for [REDACTED_EMAIL_ADDRESS]');
+
+            const afterConfigureByModeID = await engine.Redact(SAMPLE_INPUT, { RedactionModeID: REDACT_ROW_ID });
+            expect(afterConfigureByModeID.RedactedText).toBe('Badge [REDACTED_CUSTOM:BADGE] for [REDACTED_EMAIL_ADDRESS]');
+
+            const empRecognizer = createEmployeeCodeRecognizer();
+            engine.CoreEngine.RegisterRecognizer(empRecognizer);
+            engine.Configure({ CoreConfig: { AllowList: ['harmless@allow.test'] } });
+
+            const multiInput = 'Badge BDG-123456 Emp EMP-7788 Mail jane@example.org Safe harmless@allow.test';
+            const afterSecondConfigure = await engine.Redact(multiInput, { RedactionModeID: REDACT_ROW_ID });
+            expect(afterSecondConfigure.RedactedText).toBe(
+                'Badge [REDACTED_CUSTOM:BADGE] Emp [REDACTED_CUSTOM:EMP_CODE] Mail [REDACTED_EMAIL_ADDRESS] Safe harmless@allow.test'
+            );
+
+            const modeEngineAfterConfigure = engine.CreateEngineForResolvedMode(resolvedRedact);
+            const viaModeEngineAfterConfigure = await modeEngineAfterConfigure.Redact(multiInput, {
+                Mode: resolvedRedact.OperatorName,
+            });
+            expect(viaModeEngineAfterConfigure.RedactedText).toBe(
+                'Badge [REDACTED_CUSTOM:BADGE] Emp [REDACTED_CUSTOM:EMP_CODE] Mail [REDACTED_EMAIL_ADDRESS] Safe harmless@allow.test'
+            );
+        });
+
+        it('does not widen narrow profiles like CredentialsOnly with extra built-in types on derived engines or after Configure', async () => {
+            class NarrowProfileF1Engine extends MJPIIProtectionEngine {}
+            const resolver = new RedactionModeResolver({ Loader: async () => BUILTIN_ROWS });
+            const engine = new NarrowProfileF1Engine();
+            engine.Configure({ ModeResolver: resolver });
+
+            const textWithEmailSsnAndBadge = 'Email jane@example.org SSN 123-45-6789 Badge BDG-123456';
+
+            // Before registering any custom recognizer: CredentialsOnly MUST NOT redact email or SSN
+            const beforeModeID = await engine.Redact(textWithEmailSsnAndBadge, {
+                Profile: 'CredentialsOnly',
+                RedactionModeID: REDACT_ROW_ID,
+            });
+            expect(beforeModeID.RedactedText).toBe(textWithEmailSsnAndBadge);
+
+            // After registering CUSTOM:BADGE on CoreEngine: CredentialsOnly gains ONLY CUSTOM:BADGE,
+            // NEVER built-ins like EMAIL_ADDRESS or US_SSN!
+            engine.CoreEngine.RegisterRecognizer(createBadgeRecognizer());
+
+            const credsViaModeID = await engine.Redact(textWithEmailSsnAndBadge, {
+                Profile: 'CredentialsOnly',
+                RedactionModeID: REDACT_ROW_ID,
+            });
+            expect(credsViaModeID.RedactedText).toBe('Email jane@example.org SSN 123-45-6789 Badge [REDACTED_CUSTOM:BADGE]');
+
+            const credsViaCustomMode = await engine.Redact(textWithEmailSsnAndBadge, {
+                Profile: 'CredentialsOnly',
+                Mode: 'CustomBracket',
+            });
+            expect(credsViaCustomMode.RedactedText).toBe('Email jane@example.org SSN 123-45-6789 Badge <<ORG:CUSTOM:BADGE>>');
+
+            const resolvedRedact = (await resolver.ResolveByID(REDACT_ROW_ID))!;
+            const credsViaResolvedEngine = await engine
+                .CreateEngineForResolvedMode(resolvedRedact)
+                .Redact(textWithEmailSsnAndBadge, {
+                    Profile: 'CredentialsOnly',
+                    Mode: resolvedRedact.OperatorName,
+                });
+            expect(credsViaResolvedEngine.RedactedText).toBe(
+                'Email jane@example.org SSN 123-45-6789 Badge [REDACTED_CUSTOM:BADGE]'
+            );
+
+            // After Configure({}), CredentialsOnly STILL must not widen with built-ins
+            engine.Configure({});
+            const credsAfterConfigure = await engine.Redact(textWithEmailSsnAndBadge, {
+                Profile: 'CredentialsOnly',
+                RedactionModeID: REDACT_ROW_ID,
+            });
+            expect(credsAfterConfigure.RedactedText).toBe(
+                'Email jane@example.org SSN 123-45-6789 Badge [REDACTED_CUSTOM:BADGE]'
+            );
+        });
+
+        it('honors explicit CoreConfig.Recognizers overrides without re-injecting built-ins or pre-override runtime recognizers', async () => {
+            class OverrideRecognizersF1Engine extends MJPIIProtectionEngine {}
+            const resolver = new RedactionModeResolver({ Loader: async () => BUILTIN_ROWS });
+            const engine = new OverrideRecognizersF1Engine();
+            engine.Configure({ ModeResolver: resolver });
+
+            // Register an earlier runtime recognizer BEFORE explicit CoreConfig.Recognizers override
+            engine.CoreEngine.RegisterRecognizer(createEmployeeCodeRecognizer());
+            expect(engine.GetRegisteredEntityTypes().has('CUSTOM:EMP_CODE')).toBe(true);
+
+            // Explicit Recognizers override replaces both built-ins AND prior runtime recognizers
+            const badgeOnly = createBadgeRecognizer();
+            engine.Configure({ CoreConfig: { Recognizers: [badgeOnly] } });
+
+            expect(Array.from(engine.GetRegisteredEntityTypes())).toEqual(['CUSTOM:BADGE']);
+
+            const mixed = 'Badge BDG-123456 Emp EMP-7788 Email jane@example.org SSN 123-45-6789';
+            const overriddenDefault = await engine.Redact(mixed, { Mode: 'redact' });
+            expect(overriddenDefault.RedactedText).toBe(
+                'Badge [REDACTED_CUSTOM:BADGE] Emp EMP-7788 Email jane@example.org SSN 123-45-6789'
+            );
+
+            const overriddenByModeID = await engine.Redact(mixed, { RedactionModeID: REDACT_ROW_ID });
+            expect(overriddenByModeID.RedactedText).toBe(
+                'Badge [REDACTED_CUSTOM:BADGE] Emp EMP-7788 Email jane@example.org SSN 123-45-6789'
+            );
+
+            // Runtime recognizer registered AFTER the explicit override IS preserved alongside the override
+            engine.CoreEngine.RegisterRecognizer(createEmployeeCodeRecognizer());
+            engine.Configure({});
+
+            const afterPostOverride = await engine.Redact(mixed, { RedactionModeID: REDACT_ROW_ID });
+            expect(afterPostOverride.RedactedText).toBe(
+                'Badge [REDACTED_CUSTOM:BADGE] Emp [REDACTED_CUSTOM:EMP_CODE] Email jane@example.org SSN 123-45-6789'
+            );
+
+            const resolvedRedact = (await resolver.ResolveByID(REDACT_ROW_ID))!;
+            const modeEngine = engine.CreateEngineForResolvedMode(resolvedRedact);
+            const viaModeEngine = await modeEngine.Redact(mixed, { Mode: resolvedRedact.OperatorName });
+            expect(viaModeEngine.RedactedText).toBe(
+                'Badge [REDACTED_CUSTOM:BADGE] Emp [REDACTED_CUSTOM:EMP_CODE] Email jane@example.org SSN 123-45-6789'
+            );
         });
     });
 });

@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import { ActionParam, RedactParamsToJSON, RunActionParams } from '@memberjunction/actions-base';
 import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
 import type { MJActionParamEntity } from '@memberjunction/core-entities';
-import { AnchorVerbatimSpans, type IPIIDecisionModel, PIIVault } from '@memberjunction/pii-protection';
+import { AnchorVerbatimSpans, type IPIIDecisionModel, type IPIIRecognizer, type PIIRawCandidate, PIIVault } from '@memberjunction/pii-protection';
 import {
     CreateEphemeralAes256GcmCipher,
     EncryptedPIIVaultStorage,
@@ -1128,5 +1128,69 @@ describe('PII Protection Core Actions', () => {
         const r2 = await redactAction.Run(p2);
         expect(r2.Success).toBe(true);
         expect(getOutput(p2, 'RedactedText')).toBe('SSN ***-**-**** Phone ***-***-2671');
+    });
+
+    it('redacts runtime CoreEngine.RegisterRecognizer custom types through Redact Text and Scrub Structured Data with RedactionModeID (Cycle 3 F-1)', async () => {
+        const badgeRecognizer: IPIIRecognizer = {
+            Name: 'ActionBadgeRecognizer',
+            EntityType: 'CUSTOM:BADGE',
+            Priority: 80,
+            PositiveContextWords: ['badge'],
+            NegativeContextWords: [],
+            ContextBoostDelta: 0.1,
+            NegativeContextPenalty: 0,
+            Detect(normalizedText: string): PIIRawCandidate[] {
+                const hits: PIIRawCandidate[] = [];
+                const regex = /\bBDG-\d{6}\b/g;
+                let m = regex.exec(normalizedText);
+                while (m !== null) {
+                    hits.push({
+                        Start: m.index,
+                        End: m.index + m[0].length,
+                        EntityType: 'CUSTOM:BADGE',
+                        BaseScore: 0.95,
+                        Priority: 80,
+                        RecognizerName: 'ActionBadgeRecognizer',
+                    });
+                    m = regex.exec(normalizedText);
+                }
+                return hits;
+            },
+        };
+
+        try {
+            MJPIIProtectionEngine.Instance.CoreEngine.RegisterRecognizer(badgeRecognizer);
+
+            const redactAction = new RedactTextAction();
+            const redactParams = makeParams(
+                {
+                    Text: 'Badge BDG-123456 for jane@example.org',
+                    RedactionModeID: 'FA7F2EAE-0713-40DD-9EA8-AEC33A80A6B5',
+                },
+                owner
+            );
+            const redactRes = await redactAction.Run(redactParams);
+            expect(redactRes.Success).toBe(true);
+            expect(getOutput(redactParams, 'RedactedText')).toBe(
+                'Badge [REDACTED_CUSTOM:BADGE] for [REDACTED_EMAIL_ADDRESS]'
+            );
+
+            const scrubAction = new ScrubStructuredDataAction();
+            const scrubParams = makeParams(
+                {
+                    Data: { badge: 'Badge BDG-123456', email: 'jane@example.org' },
+                    RedactionModeID: 'FA7F2EAE-0713-40DD-9EA8-AEC33A80A6B5',
+                },
+                owner
+            );
+            const scrubRes = await scrubAction.Run(scrubParams);
+            expect(scrubRes.Success).toBe(true);
+            expect(getOutput(scrubParams, 'ScrubbedData')).toEqual({
+                badge: 'Badge [REDACTED_CUSTOM:BADGE]',
+                email: '[REDACTED_EMAIL_ADDRESS]',
+            });
+        } finally {
+            MJPIIProtectionEngine.Instance.Configure({ CoreConfig: { Recognizers: undefined } });
+        }
     });
 });
