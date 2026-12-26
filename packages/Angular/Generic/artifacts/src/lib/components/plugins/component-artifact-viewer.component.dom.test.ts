@@ -3,9 +3,9 @@ import { Component, EventEmitter, Input, Output } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { FormsModule } from '@angular/forms';
 import { MJArtifactVersionEntity } from '@memberjunction/core-entities';
-import { EntityInfo, type BaseEntity, type IMetadataProvider } from '@memberjunction/core';
+import { EntityInfo, type BaseEntity, type IMetadataProvider, type RunViewParams } from '@memberjunction/core';
 import { AngularAdapterService } from '@memberjunction/ng-react';
-import { renderComponentFixture, query, text } from '@memberjunction/ng-test-utils';
+import { createFakeProvider, renderComponentFixture, query, text } from '@memberjunction/ng-test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { IsArtifactVersionWrittenByUser } from '../../utils/component-run-consent.util';
 import { ComponentArtifactViewerComponent } from './component-artifact-viewer.component';
@@ -97,6 +97,18 @@ describe('ComponentArtifactViewerComponent code written by a different user', ()
     fixture.detectChanges();
 
     expect(query(fixture, '.stub-react-component')).not.toBeNull();
+  });
+
+  it.each([true, false])('takes the first record by name only when the user may read the name (%s)', async (readable) => {
+    const fixture = renderViewerForAuthor({ UserID: CURRENT_USER_ID, User: 'Viewer' });
+    const entity = new EntityInfo({ ID: 'e-people', Name: 'People', EntityFields: [{ ID: 'f-name', Name: 'Name', Sequence: 1, IsNameField: true }] });
+    vi.spyOn(entity, 'IsFieldReadableByUser').mockImplementation((field) => readable || field !== 'Name');
+    const orders: RunViewParams['OrderBy'][] = [];
+    fixture.componentInstance.Provider = createFakeProvider({ runViewResults: (params) => { orders.push(params.OrderBy); return []; } });
+
+    await fixture.componentInstance['loadTopOneRecord'](entity);
+
+    expect(orders).toEqual([readable ? 'Name ASC' : '__mj_CreatedAt DESC']);
   });
 
   it('does not run the code when the author is not known', () => {

@@ -69,9 +69,21 @@ export class Scope {
     private resolveBare(name: string): ResolvedColumn {
         for (let level: Scope | null = this; level?.parent; level = level.parent) {
             const found = level.resolveAtLevel(name);
-            if (found) return found;
+            if (found === null) continue;
+            this.refuseHiddenQualifier(name, found.ImpliedQualifier, level);
+            return found;
         }
         return this.resolveOuter(name);
+    }
+
+    /** The column is written with the name of its table, which must not mean another table here. */
+    private refuseHiddenQualifier(column: string, qualifier: string | null, owner: Scope): void {
+        if (qualifier === null) return;
+        let namesakes = 0;
+        for (let level: Scope | null = this; level; level = level === owner ? null : level.parent) {
+            namesakes += level.sources.filter(source => same(source.Alias ?? source.Table?.Table ?? '', qualifier)).length;
+        }
+        if (namesakes > 1) Refuse(`"${column}" belongs to one of several tables named "${qualifier}"; give each its own alias`);
     }
 
     private resolveAtLevel(name: string): ResolvedColumn | null {

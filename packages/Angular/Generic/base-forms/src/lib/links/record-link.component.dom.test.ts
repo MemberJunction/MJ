@@ -12,7 +12,10 @@ interface Lookup {
 }
 
 describe('MjRecordLinkComponent: the record name', () => {
-    it('keeps the later answer when an earlier lookup of the same record fails after it', async () => {
+    it.each<[string, (earlier: Lookup) => void]>([
+        ['fails', (earlier) => earlier.Reject(new Error('late'))],
+        ['answers', (earlier) => earlier.Resolve('Old name')],
+    ])('keeps the later answer when an earlier lookup of the same record %s after it', async (_what, finishEarlier) => {
         const lookups: Lookup[] = [];
         const entity = new EntityInfo({
             ID: 'e-org', Name: 'Organizations',
@@ -37,12 +40,13 @@ describe('MjRecordLinkComponent: the record name', () => {
 
         lookups[2].Resolve('Acme');
         await new Promise((resolve) => setTimeout(resolve, 0));
-        lookups[0].Reject(new Error('late'));
+        finishEarlier(lookups[0]);
         await new Promise((resolve) => setTimeout(resolve, 0));
         fixture.detectChanges();
 
         const text = (fixture.nativeElement as HTMLElement).textContent;
         expect(text).toContain('Acme');
+        expect(text).not.toContain('Old name');
         expect(text).not.toContain('Retry');
     });
 });

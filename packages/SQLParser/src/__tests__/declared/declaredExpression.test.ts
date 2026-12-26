@@ -140,6 +140,11 @@ describe('subqueries', () => {
         expect(result.OuterColumns).toEqual(['FirstName']);
     });
 
+    it('qualifies a bare name of an outer subquery\'s table, when no nearer table has its name', () => {
+        expect(sqlOf('(SELECT Name FROM apps x WHERE ID IN (SELECT y.ID FROM roles y WHERE Code = 1))', 'sqlserver')).toContain('[x].[Code] = 1');
+        expect(sqlOf('(SELECT Name FROM apps x WHERE Code = 1 AND ID IN (SELECT x.ID FROM roles x))', 'sqlserver')).toContain('[x].[Code] = 1');
+    });
+
     it('accepts a qualified name of a table whose columns are not known', () => {
         const result = parsed('(SELECT t.Title FROM dbo.other t WHERE t.ID = 1)');
         expect(result.TableColumns).toContainEqual({ Schema: 'dbo', Table: 'other', Column: 'Title' });
@@ -163,6 +168,8 @@ describe('subqueries', () => {
         ['(SELECT r.Missing FROM roles r)', /not a column of roles/],
         ['(SELECT x.Missing FROM (SELECT Name FROM roles) x)', /not a column of x/],
         ['(SELECT roles.Name FROM dbo.roles, sales.roles)', /more than one table/],
+        ['(SELECT Name FROM apps x WHERE ID IN (SELECT x.ID FROM roles x WHERE Code = 1))', /"Code" belongs to one of several tables named "x"; give each its own alias/],
+        ['(SELECT Name FROM app.apps WHERE ID IN (SELECT ID FROM roles Apps WHERE Code = 1))', /several tables named "apps"/],
         ['(SELECT Missing FROM roles)', /not a column/],
         ['Missing', /not a column/],
         ['e.Application', /write outer columns bare/],

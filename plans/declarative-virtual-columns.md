@@ -202,7 +202,7 @@ NULLIF(CONCAT_WS(N' · ', NULLIF(TRIM(MJApplication_ApplicationID.[Name]), N''),
 CodeGen writes that SELECT list itself, so it can record the SQL behind every column as it goes: the table's own columns, foreign-key names, IS-A parent fields and the rest.
 
 - **Every column gets its table alias,** including the entity's own. A bare `Name` would be ambiguous once other tables are joined.
-- **Inside a subquery,** a bare name belongs to the subquery's own table if that table has it, as in SQL. If CodeGen does not know the table's columns, the name must be qualified, or CodeGen stops.
+- **Inside a subquery,** a bare name belongs to the subquery's own table if that table has it, as in SQL. If CodeGen does not know the table's columns, the name must be qualified, or CodeGen stops. It also stops when a bare name belongs to an outer subquery's table and a nearer table goes by the same name.
 - **Custom functions work.** `dbo.fnLabel(Application, 2)` parses, so its columns are replaced like any others.
 - **Where the parser cannot read the syntax,** the author marks each column as `{{Application}}`. Organic keys already use this kind of marker in `CustomNormalizationExpression`.
 

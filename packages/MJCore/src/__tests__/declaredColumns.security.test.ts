@@ -138,7 +138,7 @@ describe('declared columns: each closed source, followed through three linked en
         });
 
         it('are not a foreign key to the subject of the record', () => {
-            const w = world((s) => { fieldOf(s, 'Contacts', 'Card').Sources = [{ Entity: 'Contacts', Field: 'AccountID', OtherRows: true }, { Entity: 'Contacts', Field: 'Title' }]; });
+            const w = world((s) => { fieldOf(s, 'Contacts', 'Card').Sources = [{ Entity: 'Contacts', Field: 'Account', OtherRows: true }, { Entity: 'Contacts', Field: 'Title' }]; });
 
             expect(w.Entity('Contacts').RecordNameSubjectField).toBeNull();
         });

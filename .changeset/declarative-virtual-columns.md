@@ -34,6 +34,7 @@
 "@memberjunction/ng-data-viewer": minor
 "@memberjunction/ng-entity-viewer": minor
 "@memberjunction/ng-explorer-core": minor
+"@memberjunction/ng-hierarchy-tree": minor
 "@memberjunction/ng-link-directives": minor
 "@memberjunction/ng-react": minor
 "@memberjunction/postgresql-dataprovider": minor

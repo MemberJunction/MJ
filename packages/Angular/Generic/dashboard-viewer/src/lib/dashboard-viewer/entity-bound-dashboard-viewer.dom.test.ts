@@ -2,7 +2,7 @@
 import { Component, ViewChild, ViewContainerRef } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
 import { By } from '@angular/platform-browser';
-import { CompositeKey, EntityInfo, KeyValuePair, type IMetadataProvider } from '@memberjunction/core';
+import { CompositeKey, EntityInfo, KeyValuePair, type IMetadataProvider, type IRunViewProvider } from '@memberjunction/core';
 import { MJDashboardEntity } from '@memberjunction/core-entities';
 import { MJGlobal } from '@memberjunction/global';
 import {
@@ -134,6 +134,26 @@ describe('Entity-Bound Dashboard Viewer — Record Picker, Host Binding & Compac
         expect(keyChanges).toEqual(['aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa']);
         expect(fixture.nativeElement.querySelector('[data-testid="bound-record-empty-state"]')).toBeNull();
         expect(fixture.nativeElement.querySelector('[data-testid="bound-record-picker-pill"]')?.textContent).toContain('Sage Assistant');
+    });
+
+    it.each([true, false])('sorts the Entity Record Picker by name and asks for it only when the user may read the name (%s)', async (readable) => {
+        const agentEntity = makeAgentEntity();
+        vi.spyOn(agentEntity, 'IsFieldReadableByUser').mockImplementation((field) => readable || field !== 'Name');
+        const provider = makeProvider([agentEntity], [{ ID: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', Status: 'Active' }]);
+        const runView = vi.spyOn(provider as IMetadataProvider & IRunViewProvider, 'RunView');
+        await TestBed.configureTestingModule({ imports: [DashboardViewerModule] }).compileComponents();
+        const fixture = TestBed.createComponent(DashboardViewerComponent);
+        const viewer = fixture.componentInstance;
+        viewer.Provider = provider;
+        viewer.Dashboard = makeBoundDashboardEntity('MJ: AI Agents');
+        fixture.detectChanges();
+        await fixture.whenStable();
+
+        viewer.OnBoundPickerFocus();
+        await vi.waitFor(() => expect(viewer.PickerOptions).toHaveLength(1));
+
+        const params = runView.mock.calls.at(-1)![0];
+        expect([params.OrderBy, params.Fields?.includes('Name')]).toEqual(readable ? ['Name ASC', true] : [undefined, false]);
     });
 
     it('hides the Entity Record Picker and renders immediately with CompactEmbedded chrome when BoundRecordKey is supplied by host', async () => {
