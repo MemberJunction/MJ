@@ -2,14 +2,17 @@ import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto
 import { EscapeSQLString, GroupByUUID, UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import {
   BaseEntity,
+  CompositeKey,
   DatabaseProviderBase,
   EntityPermissionType,
   LogError,
   ProjectEntityValuesForUser,
+  RunInEntityTransaction,
   RunView,
   ServerOperationScopeManager,
   StampRecordAsSystem,
   WellKnownUserSource,
+  type IEntityDataProvider,
   type IMetadataProvider,
   type UserInfo,
 } from '@memberjunction/core';
@@ -125,6 +128,9 @@ const DEFAULT_TAG_NAME_MAX_LENGTH = 255; // Matches Tag.Name / Tag.DisplayName N
 
 /** Fallback MaxLength for InboxMessage.Subject / InboxThread.Subject (NVARCHAR(500)). */
 const DEFAULT_INBOX_SUBJECT_MAX_LENGTH = 500; // Matches InboxThread.Subject / InboxMessage.Subject NVARCHAR(500) schema column
+
+/** Maximum preview length stored in InboxThread.Snippet (within NVARCHAR(1000) schema column). */
+const DEFAULT_INBOX_SNIPPET_PREVIEW_LENGTH = 240; // Concise UI thread snippet preview length, matching base-channel-provider ingest
 
 /** Fallback MaxLength for InboxEntityLink.TargetDisplayName (NVARCHAR(255)). */
 const DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH = 255; // Matches InboxEntityLink.TargetDisplayName NVARCHAR(255) schema column
@@ -2525,8 +2531,14 @@ export class InboxService {
           ErrorMessage: `Message cannot be discarded in state '${msg.OutboxState}'.`,
         };
       }
-      const isShared = await this.isSharedAccountId(provider, user, msg.AccountID);
-      return this.writeGrantAuthorizedOwnedMessageDelete(provider, user, msg, isShared);
+      const account = await this.loadAccount(provider, user, msg.AccountID);
+      if (!account) {
+        return { Success: false, ErrorMessage: 'Inbox account not found.' };
+      }
+      const isShared = account.AccountScope === 'Org Shared';
+      return withMessageLock(`thread:${msg.ThreadID}`, () =>
+        this.deleteDraftAndPruneEmptyThread(provider, user, msg, isShared),
+      );
     });
   }
 
@@ -5164,6 +5176,8 @@ export class InboxService {
         hasExternal,
         sentAt,
         isSharedGrant || account.AccountScope === 'Org Shared',
+        msg.Subject,
+        msg.BodyPlainText,
       );
     }
     return { Dispatched: true, OutboxState: 'Sent', ProviderMessageID: receipt.ProviderMessageID };
@@ -5288,7 +5302,17 @@ export class InboxService {
     hasExternal: boolean,
     sentAt: Date,
     isSharedAccount: boolean,
+    dispatchedSubject: string | null | undefined,
+    dispatchedBodyPlainText: string | null | undefined,
   ): Promise<void> {
+    const dispatchFields: InboxThreadDispatchFields = {
+      ReceiptProviderThreadId: receiptProviderThreadId,
+      HasExternal: hasExternal,
+      SentAt: sentAt,
+      Subject: formatThreadSubject(provider, dispatchedSubject),
+      Snippet: formatThreadSnippet(provider, dispatchedBodyPlainText),
+    };
+
     if (isSharedAccount || (thread.OwnerUserID && !UUIDsEqual(thread.OwnerUserID, user.ID))) {
       const outcome = await RunInInboxServerWriteScope(undefined, ['MJ: Inbox Threads'], () =>
         StampRecordAsSystem<MJInboxThreadEntity>({
@@ -5297,7 +5321,7 @@ export class InboxService {
           Provider: provider,
           Caller: user,
           Apply: (record) => {
-            applyDispatchFieldsToThread(record, receiptProviderThreadId, hasExternal, sentAt);
+            applyDispatchFieldsToThread(record, dispatchFields);
           },
         }),
       );
@@ -5307,7 +5331,7 @@ export class InboxService {
       return;
     }
 
-    applyDispatchFieldsToThread(thread, receiptProviderThreadId, hasExternal, sentAt);
+    applyDispatchFieldsToThread(thread, dispatchFields);
     const saved = await RunInInboxServerWriteScope(
       thread.ContextCurrentUser?.ID ?? user.ID,
       ['MJ: Inbox Threads'],
@@ -6184,6 +6208,134 @@ export class InboxService {
   }
 
   /**
+   * Atomically delete an owner-only draft/cancelled message and prune its parent thread when
+   * no message rows remain on the thread and `MessageCount === 0`. Runs inside
+   * {@link RunInEntityTransaction} when supported so a failed thread prune rolls back cleanly.
+   */
+  private async deleteDraftAndPruneEmptyThread(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    msg: MJInboxMessageEntity,
+    isSharedAccount: boolean,
+  ): Promise<{ Success: boolean; ErrorMessage?: string }> {
+    let deleteActor: UserInfo = user;
+    if (isSharedAccount) {
+      const systemUser = await WellKnownUserSource.Instance.GetSystemUser(provider);
+      if (!systemUser) {
+        LogError('InboxService.deleteDraftAndPruneEmptyThread: MJ system user unavailable.');
+        return { Success: false, ErrorMessage: 'System authorization context unavailable for shared draft deletion.' };
+      }
+      deleteActor = systemUser;
+    }
+
+    const txProvider = isTransactionalProvider(provider) ? provider : null;
+    try {
+      await RunInEntityTransaction(txProvider, async () => {
+        const msgDeleteRes = await this.writeGrantAuthorizedOwnedMessageDelete(
+          provider,
+          user,
+          msg,
+          isSharedAccount,
+        );
+        if (!msgDeleteRes.Success) {
+          throw new InboxDiscardTransactionAbortError(
+            msgDeleteRes.ErrorMessage ?? 'Failed to delete draft.',
+          );
+        }
+
+        await this.pruneEmptyThreadAfterDraftDelete(
+          provider,
+          deleteActor,
+          msg.ThreadID,
+          msg.AccountID,
+          isSharedAccount,
+        );
+      });
+      return { Success: true };
+    } catch (err) {
+      if (err instanceof InboxDiscardTransactionAbortError) {
+        return { Success: false, ErrorMessage: err.message };
+      }
+      const errMsg = err instanceof Error ? err.message : String(err);
+      LogError(`InboxService.DiscardDraft transaction failed for message '${msg.ID}': ${errMsg}`);
+      return { Success: false, ErrorMessage: errMsg };
+    }
+  }
+
+  /**
+   * Authoritatively check whether any message rows remain on `threadId` (uncached, under
+   * `systemUser` for `Org Shared` accounts so another user's draft is always seen). When
+   * zero message rows remain and `MessageCount === 0`, delete the thread through `BaseEntity.Delete()`
+   * inside {@link RunInInboxServerWriteScope}.
+   */
+  private async pruneEmptyThreadAfterDraftDelete(
+    provider: IMetadataProvider,
+    actor: UserInfo,
+    threadId: string,
+    accountId: string,
+    isSharedAccount: boolean,
+  ): Promise<void> {
+    const rv = RunView.FromMetadataProvider(provider);
+    const remainingRes = await rv.RunView<{ ID: string }>(
+      {
+        EntityName: 'MJ: Inbox Messages',
+        Fields: ['ID'],
+        ExtraFilter: `ThreadID = '${EscapeSQLString(threadId)}'`,
+        MaxRows: 1,
+        BypassCache: true,
+        ResultType: 'simple',
+      },
+      actor,
+    );
+    if (!remainingRes.Success) {
+      const errMsg = remainingRes.ErrorMessage?.trim() || 'Failed to verify remaining thread messages.';
+      LogError(
+        `InboxService.pruneEmptyThreadAfterDraftDelete failed to check remaining messages on thread '${threadId}': ${errMsg}`,
+      );
+      throw new InboxDiscardTransactionAbortError(errMsg);
+    }
+    if (remainingRes.Results.length > 0) {
+      return;
+    }
+
+    const threadRecord = await provider.GetEntityObject<MJInboxThreadEntity>('MJ: Inbox Threads', actor);
+    const threadKey = CompositeKey.FromID(threadId);
+    if (
+      !threadRecord.CheckPermissions(EntityPermissionType.Read, false) ||
+      !threadRecord.CheckPermissions(EntityPermissionType.Delete, false)
+    ) {
+      const errMsg = isSharedAccount
+        ? 'Server lacks permission to delete empty shared thread.'
+        : 'Caller lacks delete permission on MJ: Inbox Threads.';
+      LogError(`InboxService.pruneEmptyThreadAfterDraftDelete: ${errMsg} (thread '${threadId}').`);
+      throw new InboxDiscardTransactionAbortError(errMsg);
+    }
+    if (!(await threadRecord.InnerLoad(threadKey))) {
+      return;
+    }
+    if (!UUIDsEqual(threadRecord.AccountID, accountId)) {
+      LogError(
+        `InboxService.pruneEmptyThreadAfterDraftDelete: thread '${threadId}' account mismatch; skipping thread delete.`,
+      );
+      return;
+    }
+    if ((threadRecord.MessageCount ?? 0) !== 0) {
+      return;
+    }
+
+    const deleted = await RunInInboxServerWriteScope(
+      actor.ID,
+      ['MJ: Inbox Threads'],
+      () => threadRecord.Delete(),
+    );
+    if (!deleted) {
+      const errMsg = threadRecord.LatestResult?.CompleteMessage ?? 'Failed to delete empty draft thread.';
+      LogError(`InboxService.pruneEmptyThreadAfterDraftDelete failed on thread '${threadId}': ${errMsg}`);
+      throw new InboxDiscardTransactionAbortError(errMsg);
+    }
+  }
+
+  /**
    * Dedicated server delete path for grant-authorized, owner-only deletion of draft/cancelled
    * `Org Shared` `MJ: Inbox Messages` rows (excluded from UI Delete RLS). Callers reach this
    * method ONLY after verifying entity Delete permission, draft/cancelled state, message
@@ -6946,8 +7098,8 @@ export class InboxService {
     thread.AccountID = account.ID;
     thread.OwnerUserID = ownerUserId;
     thread.ProviderThreadID = explicitProviderThreadId?.trim() || `local-thr-${randomUUID()}`;
-    thread.Subject = subject;
-    thread.Snippet = bodyText.slice(0, 240);
+    thread.Subject = formatThreadSubject(provider, subject);
+    thread.Snippet = formatThreadSnippet(provider, bodyText);
     thread.LastMessageAt = new Date();
     thread.UnreadCount = 0;
     thread.MessageCount = 0;
@@ -7947,29 +8099,92 @@ function shouldReconcileProviderThreadId(
   );
 }
 
+class InboxDiscardTransactionAbortError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = 'InboxDiscardTransactionAbortError';
+  }
+}
+
+function isTransactionalProvider(
+  provider:
+    | IMetadataProvider
+    | (IMetadataProvider & Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'>),
+): provider is IMetadataProvider &
+  Required<Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'>> {
+  return (
+    'SupportsEntityTransactions' in provider &&
+    provider.SupportsEntityTransactions === true &&
+    'BeginEntityTransaction' in provider &&
+    typeof provider.BeginEntityTransaction === 'function'
+  );
+}
+
+function formatThreadSubject(
+  provider: IMetadataProvider,
+  subject: string | null | undefined,
+): string {
+  return TruncateToEntityFieldMaxLength(
+    provider,
+    'MJ: Inbox Threads',
+    'Subject',
+    NormalizeCanonicalText(subject ?? ''),
+    DEFAULT_INBOX_SUBJECT_MAX_LENGTH,
+  );
+}
+
+function formatThreadSnippet(
+  provider: IMetadataProvider,
+  bodyPlainText: string | null | undefined,
+): string {
+  const normalizedBody = NormalizeCanonicalText(bodyPlainText ?? '');
+  return TruncateToEntityFieldMaxLength(
+    provider,
+    'MJ: Inbox Threads',
+    'Snippet',
+    normalizedBody.slice(0, DEFAULT_INBOX_SNIPPET_PREVIEW_LENGTH),
+    DEFAULT_INBOX_SNIPPET_PREVIEW_LENGTH,
+  );
+}
+
 function shouldAdvanceLastMessageAt(
   currentLastMessageAt: Date | string | null | undefined,
   sentAt: Date,
 ): boolean {
   const existingMs = parseTimestampMs(currentLastMessageAt);
-  return existingMs === null || existingMs < sentAt.getTime();
+  return existingMs === null || existingMs <= sentAt.getTime();
+}
+
+interface InboxThreadDispatchFields {
+  ReceiptProviderThreadId: string | null | undefined;
+  HasExternal: boolean;
+  SentAt: Date;
+  Subject: string;
+  Snippet: string;
 }
 
 function applyDispatchFieldsToThread(
   target: MJInboxThreadEntity,
-  receiptProviderThreadId: string | null | undefined,
-  hasExternal: boolean,
-  sentAt: Date,
+  fields: InboxThreadDispatchFields,
 ): void {
+  const isFirstCountedMessage = (target.MessageCount ?? 0) === 0;
   target.MessageCount = (target.MessageCount ?? 0) + 1;
-  if (shouldReconcileProviderThreadId(target.ProviderThreadID, receiptProviderThreadId)) {
-    target.ProviderThreadID = receiptProviderThreadId;
+  if (shouldReconcileProviderThreadId(target.ProviderThreadID, fields.ReceiptProviderThreadId)) {
+    target.ProviderThreadID = fields.ReceiptProviderThreadId;
   }
-  if (hasExternal && !target.IsExternalAudience) {
+  if (isFirstCountedMessage) {
+    target.Subject = fields.Subject;
+    target.Snippet = fields.Snippet;
+    target.IsExternalAudience = fields.HasExternal;
+    target.LastMessageAt = fields.SentAt;
+    return;
+  }
+  if (fields.HasExternal && !target.IsExternalAudience) {
     target.IsExternalAudience = true;
   }
-  if (shouldAdvanceLastMessageAt(target.LastMessageAt, sentAt)) {
-    target.LastMessageAt = sentAt;
+  if (shouldAdvanceLastMessageAt(target.LastMessageAt, fields.SentAt)) {
+    target.LastMessageAt = fields.SentAt;
+    target.Snippet = fields.Snippet;
   }
 }
 

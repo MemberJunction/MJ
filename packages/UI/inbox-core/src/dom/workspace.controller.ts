@@ -1933,8 +1933,8 @@ export class MJInboxWorkspaceController {
       this.clearOutboxSettlement(message.ID);
       this.composerCtrl?.ClearSourceDraftReference(message.ID);
       this.composeModalCtrl?.ClearSourceDraftReference(message.ID);
-      this.removeLocalMessage(thread.ID, message.ID);
-      this.syncView(false);
+      const selectionChanged = this.removeLocalMessage(thread.ID, message.ID);
+      this.syncView(selectionChanged);
       this.pushToast('Discarded unsent message.', 'info');
     } else {
       this.pushToast('Could not discard unsent message. Please try again.', 'error');
@@ -1975,38 +1975,69 @@ export class MJInboxWorkspaceController {
     const msgKey = sourceDraftMessageID.toLowerCase();
     this.restoredUndoneMessageIds.delete(msgKey);
     if (!this.callbacks.OnDiscardDraft) {
-      this.removeLocalMessage(null, sourceDraftMessageID);
-      this.syncView(false);
+      const selectionChanged = this.removeLocalMessage(null, sourceDraftMessageID);
+      this.syncView(selectionChanged);
       return;
     }
     try {
       const ok = await this.callbacks.OnDiscardDraft(sourceDraftMessageID);
       if (ok) {
-        this.removeLocalMessage(null, sourceDraftMessageID);
-        this.syncView(false);
+        const selectionChanged = this.removeLocalMessage(null, sourceDraftMessageID);
+        this.syncView(selectionChanged);
       }
     } catch {
       // Best-effort cleanup of superseded cancelled draft; never interfere with the newly queued send.
     }
   }
 
-  private removeLocalMessage(threadID: string | null, messageID: string): void {
-    this.data.Threads = this.data.Threads.map((t): InboxThreadModel => {
-      if (threadID && !InboxIdsEqual(t.ID, threadID)) return t;
+  private removeLocalMessage(threadID: string | null, messageID: string): boolean {
+    const prevSelected = this.streamState.SelectedThreadID;
+    const removedThreadIds = new Set<string>();
+    const nextThreads: InboxThreadModel[] = [];
+
+    for (const t of this.data.Threads) {
+      if (threadID && !InboxIdsEqual(t.ID, threadID)) {
+        nextThreads.push(t);
+        continue;
+      }
       const removed = t.Messages.filter((m) => InboxIdsEqual(m.ID, messageID));
-      if (removed.length === 0) return t;
+      if (removed.length === 0) {
+        nextThreads.push(t);
+        continue;
+      }
       const nextMessages = t.Messages.filter((m) => !InboxIdsEqual(m.ID, messageID));
       const removedCounted = removed.filter(
         (m) =>
           !m.IsDraft &&
           (m.OutboxState === undefined || m.OutboxState === 'None' || m.OutboxState === 'Sent'),
       ).length;
-      return {
+      const nextMessageCount = Math.max(0, t.MessageCount - removedCounted);
+      if (nextMessages.length === 0 && nextMessageCount === 0) {
+        removedThreadIds.add(t.ID.toLowerCase());
+        continue;
+      }
+      nextThreads.push({
         ...t,
         Messages: nextMessages,
-        MessageCount: Math.max(0, t.MessageCount - removedCounted),
-      };
-    });
+        MessageCount: nextMessageCount,
+      });
+    }
+
+    this.data.Threads = nextThreads;
+    if (removedThreadIds.size > 0) {
+      if (typeof this.data.TotalThreadCount === 'number' && this.data.TotalThreadCount > 0) {
+        this.data.TotalThreadCount = Math.max(0, this.data.TotalThreadCount - removedThreadIds.size);
+      }
+      if (
+        this.pendingSelectedThreadID &&
+        removedThreadIds.has(this.pendingSelectedThreadID.toLowerCase())
+      ) {
+        this.pendingSelectedThreadID = null;
+      }
+      this.ensureValidSelection();
+    }
+
+    return !InboxIdsEqual(prevSelected, this.streamState.SelectedThreadID);
   }
 
   private buildDraftFromCancelledMessage(

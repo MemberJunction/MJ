@@ -70,6 +70,7 @@ import {
   LoadInboxServer,
   MJInboxEntityLinkEntityServer,
   MJInboxMessageEntityServer,
+  NormalizeCanonicalText,
   ReanchorTextQuote,
   ResolveEffectiveInboxPolicy,
   ResolveInboxHmacSecret,
@@ -229,6 +230,7 @@ function createStrictInMemoryProvider(opts: {
   enforceOwnerThreadReadRls?: boolean;
   enforceUniqueKeys?: boolean;
   onSave?: (entityName: string, rec: FakeRecord, actor?: UserInfo) => boolean | string | void;
+  onDelete?: (entityName: string, rec: FakeRecord, actor?: UserInfo) => boolean | string | void;
   onRunView?: (params: { EntityName: string; ExtraFilter?: string }, actor?: UserInfo) => void;
 }): IMetadataProvider {
   const entities: FakeEntityDef[] = opts.entities ?? [
@@ -398,6 +400,17 @@ function createStrictInMemoryProvider(opts: {
       return true;
     };
     rec.Delete = async () => {
+      if (opts.onDelete) {
+        const verdict = opts.onDelete(entityName, rec, actor);
+        if (verdict === false) {
+          rec.LatestResult = { CompleteMessage: `Delete rejected for '${entityName}'.` };
+          return false;
+        }
+        if (typeof verdict === 'string') {
+          rec.LatestResult = { CompleteMessage: verdict };
+          return false;
+        }
+      }
       const idx = bucket.findIndex((r) => r.ID.toLowerCase() === rec.ID.toLowerCase());
       if (idx < 0) {
         rec.LatestResult = { CompleteMessage: `Record '${rec.ID}' not found for delete.` };
@@ -13963,6 +13976,9 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(getThreadRow(ownedUndoThrId).MessageCount).toBe(2);
     expect(new Date(getThreadRow(ownedUndoThrId).LastMessageAt as Date).getTime()).toBe(tDispatch.getTime());
     expect(getThreadRow(ownedUndoThrId).IsExternalAudience).toBe(true);
+    // Cycle 10 F-1: later dispatch advances Snippet along with LastMessageAt, leaving Subject unchanged.
+    expect(getThreadRow(ownedUndoThrId).Subject).toBe('Internal Owned Thread');
+    expect(getThreadRow(ownedUndoThrId).Snippet).toBe('Resending external forward from owned thread.');
 
     // --- 2. Org Shared internal thread (Bob grantee): external forward -> queue -> undo -> resend via SendDraft -> dispatch ---
     const sharedQueue = await svc.SendOrReply(provider, bob, {
@@ -14000,6 +14016,9 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(getThreadRow(sharedUndoThrId).MessageCount).toBe(2);
     expect(new Date(getThreadRow(sharedUndoThrId).LastMessageAt as Date).getTime()).toBe(tDispatch.getTime());
     expect(getThreadRow(sharedUndoThrId).IsExternalAudience).toBe(true);
+    // Cycle 10 F-1: later dispatch on Org Shared thread also updates Snippet and preserves Subject.
+    expect(getThreadRow(sharedUndoThrId).Subject).toBe('Internal Shared Thread');
+    expect(getThreadRow(sharedUndoThrId).Snippet).toBe('Resending external forward from shared thread.');
 
     // --- 3. Org Shared thread where ProviderThreadID is already reconciled, internal reply (hasExternal=false),
     //        and LastMessageAt is already > sentAt: reconcileThreadAfterDispatch MUST NOT skip +1 and MUST apply to fresh DB row! ---
@@ -14017,6 +14036,8 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(getThreadRow(sharedAlreadyNewerThrId).Status).toBe('Archived');
     expect(new Date(getThreadRow(sharedAlreadyNewerThrId).LastMessageAt as Date).getTime()).toBe(tEvenLater.getTime());
     expect(getThreadRow(sharedAlreadyNewerThrId).IsExternalAudience).toBe(false);
+    // Cycle 10 F-1: when LastMessageAt does NOT advance (tEvenLater > tDispatch), Snippet stays unchanged!
+    expect(getThreadRow(sharedAlreadyNewerThrId).Snippet).toBe('Initial internal body for Shared Already Newer Thread.');
 
     // --- 4. Rejected Approval + Discard on owned AND Org Shared internal threads (plus plain-draft fallback) ---
     for (const scenario of [
@@ -14070,7 +14091,12 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
       expect((await svc.DiscardDraft(provider, scenario.user, plainFallback.MessageID!)).Success).toBe(true);
     }
 
-    // --- 5. New compose threads keep createOutboundThread initial MessageCount=0 and end with MessageCount=1 after dispatch ---
+    // --- 5. New compose threads keep createOutboundThread initial MessageCount=0, end with MessageCount=1 after dispatch,
+    //        and (Cycle 10 F-1) reconcile Subject, normalized/truncated Snippet, and IsExternalAudience from the actually sent message ---
+    const internalRecipient = [{ Name: 'Colleague', Address: 'colleague@example.org', Role: 'To' as const, IsExternal: false }];
+    const longCorrectedBody = `Corrected owned body\r\nwith normalized line endings — ${'A'.repeat(260)}`;
+    const expectedOwnedSnippet = NormalizeCanonicalText(longCorrectedBody).slice(0, 240);
+
     const composeQueued = await svc.SendOrReply(provider, alice, {
       AccountID: personalAcctId,
       MessageKind: 'Original',
@@ -14083,46 +14109,398 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(composeQueued.Success, composeQueued.ErrorMessage).toBe(true);
     expect(composeQueued.OutboxState).toBe('Queued Undo');
     expect(getThreadRow(composeQueued.ThreadID!).MessageCount).toBe(0);
+    expect(getThreadRow(composeQueued.ThreadID!).IsExternalAudience).toBe(true);
 
     expect((await svc.CancelUndoOutbox(provider, alice, composeQueued.MessageID!)).Success).toBe(true);
     expect(getThreadRow(composeQueued.ThreadID!).MessageCount).toBe(0);
 
     const composeResend = await svc.SendDraft(provider, alice, composeQueued.MessageID!, {
-      BodyPlainText: 'Resent brand new compose.',
-      ExpectedAudienceHash: extHash,
-      ExternalAcknowledged: true,
+      Subject: 'CORRECTED Owned Subject',
+      BodyPlainText: longCorrectedBody,
+      Recipients: internalRecipient,
+      ExternalAcknowledged: false,
     });
     expect(composeResend.Success, composeResend.ErrorMessage).toBe(true);
     expect(getThreadRow(composeQueued.ThreadID!).MessageCount).toBe(0);
 
     expect(await svc.FlushDueOutboxMessages(provider, alice, tDispatch)).toBe(1);
-    expect(getThreadRow(composeQueued.ThreadID!).MessageCount).toBe(1);
+    const ownedComposeThread = getThreadRow(composeQueued.ThreadID!);
+    expect(ownedComposeThread.MessageCount).toBe(1);
+    expect(ownedComposeThread.Subject).toBe('CORRECTED Owned Subject');
+    expect(ownedComposeThread.Snippet).toBe(expectedOwnedSnippet);
+    expect(ownedComposeThread.IsExternalAudience).toBe(false);
+    expect(new Date(ownedComposeThread.LastMessageAt as Date).getTime()).toBe(tDispatch.getTime());
 
-    // Org Shared new compose ends with MessageCount=1 after dispatch
+    // Org Shared new compose: external initially -> undo -> edit Subject, Body & internal-only recipient -> resend -> dispatch
+    const sharedCorrectedBody = `Corrected shared body\r\nfor teammates only — ${'B'.repeat(260)}`;
+    const expectedSharedSnippet = NormalizeCanonicalText(sharedCorrectedBody).slice(0, 240);
     const sharedCompose = await svc.SendOrReply(provider, bob, {
       AccountID: sharedAcctId,
       MessageKind: 'Original',
-      Subject: 'Org Shared New Compose',
-      BodyPlainText: 'New message from shared mailbox.',
-      Recipients: [{ Name: 'Colleague', Address: 'colleague@example.org', Role: 'To', IsExternal: false }],
+      Subject: 'Org Shared Initial Mistake Subject',
+      BodyPlainText: 'Initial external shared mistake.',
+      Recipients: extRecipient,
+      ExpectedAudienceHash: extHash,
+      ExternalAcknowledged: true,
     });
     expect(sharedCompose.Success, sharedCompose.ErrorMessage).toBe(true);
     expect(getThreadRow(sharedCompose.ThreadID!).MessageCount).toBe(0);
-    expect(await svc.FlushDueOutboxMessages(provider, bob, tDispatch)).toBe(1);
-    expect(getThreadRow(sharedCompose.ThreadID!).MessageCount).toBe(1);
+    expect(getThreadRow(sharedCompose.ThreadID!).IsExternalAudience).toBe(true);
 
-    // Immediate compose (UndoWindowSeconds=0) also ends with MessageCount=1
+    expect((await svc.CancelUndoOutbox(provider, bob, sharedCompose.MessageID!)).Success).toBe(true);
+    expect(getThreadRow(sharedCompose.ThreadID!).MessageCount).toBe(0);
+
+    const sharedComposeResend = await svc.SendDraft(provider, bob, sharedCompose.MessageID!, {
+      Subject: 'CORRECTED Org Shared Subject',
+      BodyPlainText: sharedCorrectedBody,
+      Recipients: internalRecipient,
+      ExternalAcknowledged: false,
+    });
+    expect(sharedComposeResend.Success, sharedComposeResend.ErrorMessage).toBe(true);
+    expect(getThreadRow(sharedCompose.ThreadID!).MessageCount).toBe(0);
+
+    expect(await svc.FlushDueOutboxMessages(provider, bob, tDispatch)).toBe(1);
+    const sharedComposeThread = getThreadRow(sharedCompose.ThreadID!);
+    expect(sharedComposeThread.MessageCount).toBe(1);
+    expect(sharedComposeThread.Subject).toBe('CORRECTED Org Shared Subject');
+    expect(sharedComposeThread.Snippet).toBe(expectedSharedSnippet);
+    expect(sharedComposeThread.IsExternalAudience).toBe(false);
+    expect(new Date(sharedComposeThread.LastMessageAt as Date).getTime()).toBe(tDispatch.getTime());
+
+    // Immediate compose (UndoWindowSeconds=0) with >500-char subject also normalizes/truncates Subject & Snippet identically to ingest!
     currentUndoWindowSec = 0;
     policyRow.UndoWindowSeconds = currentUndoWindowSec;
+    const overlongSubject = `Immediate\r\nSubject — ${'S'.repeat(520)}`;
     const immediateCompose = await svc.SendOrReply(provider, alice, {
       AccountID: personalAcctId,
       MessageKind: 'Original',
-      Subject: 'Immediate Compose Zero Undo',
+      Subject: overlongSubject,
       BodyPlainText: 'Sent immediately.',
-      Recipients: [{ Name: 'Colleague', Address: 'colleague@example.org', Role: 'To', IsExternal: false }],
+      Recipients: internalRecipient,
     });
     expect(immediateCompose.Success, immediateCompose.ErrorMessage).toBe(true);
     expect(immediateCompose.OutboxState).toBe('Sent');
     expect(getThreadRow(immediateCompose.ThreadID!).MessageCount).toBe(1);
+    expect(getThreadRow(immediateCompose.ThreadID!).Subject).toBe(NormalizeCanonicalText(overlongSubject).slice(0, 500));
+    expect(getThreadRow(immediateCompose.ThreadID!).Snippet).toBe('Sent immediately.');
+    expect(getThreadRow(immediateCompose.ThreadID!).IsExternalAudience).toBe(false);
+  });
+
+  it('Slice I5 Cycle 10 F-2: DiscardDraft atomically deletes empty compose threads on owned and Org Shared accounts while preserving threads with any remaining message (including another user draft) and rolling back on thread delete failure', async () => {
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Name: 'Alice Owner', Email: 'alice@example.org' });
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob Grantee', Email: 'bob@example.org' });
+
+    const personalAcctId = '50000000-0000-4000-8000-00000000c101';
+    const sharedAcctId = '50000000-0000-4000-8000-00000000c102';
+    const ownedExistingThrId = '70000000-0000-4000-8000-00000000c101';
+    const sharedExistingThrId = '70000000-0000-4000-8000-00000000c102';
+    const tInitial = new Date('2026-12-25T10:00:00.000Z');
+
+    const policyRow = makePolicy({
+      UndoWindowSeconds: 10,
+      AllowExternalAutoSend: false,
+      AllowInternalAutoSend: false,
+      RequireApprovalForExternal: true,
+      ConfigJSON: JSON.stringify({ InternalDomains: ['example.org'] }),
+    }) as unknown as FakeRecord;
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        {
+          ID: CH_LOCAL,
+          Name: 'LocalJsonMultiSource',
+          DisplayName: 'Local Multi-Source',
+          DriverClass: 'LocalJsonMultiSource',
+          Category: 'Custom',
+          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: personalAcctId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Personal',
+          AddressOrHandle: 'alice@example.org',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+        {
+          ID: sharedAcctId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Shared Desk',
+          AddressOrHandle: 'desk@example.org',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_BOB_ID] }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [policyRow],
+      'MJ: Inbox Threads': [
+        {
+          ID: ownedExistingThrId,
+          AccountID: personalAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'prov-c10-owned-existing',
+          Subject: 'Existing Owned Thread',
+          Snippet: 'Original message.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsArchived: false,
+          IsRead: true,
+          UnreadCount: 0,
+          NeedsReply: false,
+          IsExternalAudience: false,
+          MessageCount: 1,
+          LastMessageAt: tInitial,
+          Save: async () => true,
+        },
+        {
+          ID: sharedExistingThrId,
+          AccountID: sharedAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'prov-c10-shared-existing',
+          Subject: 'Existing Shared Thread',
+          Snippet: 'Original shared message.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsArchived: false,
+          IsRead: true,
+          UnreadCount: 0,
+          NeedsReply: false,
+          IsExternalAudience: false,
+          MessageCount: 1,
+          LastMessageAt: tInitial,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: '80000000-0000-4000-8000-00000000c101',
+          ThreadID: ownedExistingThrId,
+          AccountID: personalAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-msg-c10-1',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Colleague',
+          SenderAddress: 'colleague@example.org',
+          RecipientsJSON: JSON.stringify([{ Name: 'Alice', Address: 'alice@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Existing Owned Thread',
+          BodyPlainText: 'Original message.',
+          ReceivedAt: tInitial,
+          SentAt: tInitial,
+          __mj_CreatedAt: tInitial,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+        {
+          ID: '80000000-0000-4000-8000-00000000c102',
+          ThreadID: sharedExistingThrId,
+          AccountID: sharedAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-msg-c10-2',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Colleague',
+          SenderAddress: 'colleague@example.org',
+          RecipientsJSON: JSON.stringify([{ Name: 'Desk', Address: 'desk@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Existing Shared Thread',
+          BodyPlainText: 'Original shared message.',
+          ReceivedAt: tInitial,
+          SentAt: tInitial,
+          __mj_CreatedAt: tInitial,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Tagged Items': [],
+    };
+
+    const deletedThreads: Array<{ id: string; actorId: string | undefined }> = [];
+    let failThreadDeleteId: string | null = null;
+    const baseProvider = createStrictInMemoryProvider({
+      tables,
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+      onDelete: (entityName, rec, actor) => {
+        // Mirror V202612250400 UI Delete RLS: Org Shared threads/messages cannot be deleted by non-System actors.
+        if (
+          (entityName === 'MJ: Inbox Threads' || entityName === 'MJ: Inbox Messages') &&
+          String(rec.AccountID ?? '').toLowerCase() === sharedAcctId.toLowerCase() &&
+          actor?.ID.toLowerCase() !== SYSTEM_USER_ID.toLowerCase()
+        ) {
+          return `RLS denied non-system delete on Org Shared ${entityName} for actor '${actor?.ID}'.`;
+        }
+        if (entityName === 'MJ: Inbox Threads') {
+          if (failThreadDeleteId && rec.ID.toLowerCase() === failThreadDeleteId.toLowerCase()) {
+            return 'Simulated thread delete FK failure';
+          }
+          deletedThreads.push({ id: rec.ID, actorId: actor?.ID });
+        }
+        return undefined;
+      },
+    });
+
+    let commits = 0;
+    let rollbacks = 0;
+    const provider = {
+      ...baseProvider,
+      SupportsEntityTransactions: true,
+      BeginEntityTransaction: async () => {
+        const snapshotThreads = [...tables['MJ: Inbox Threads']];
+        const snapshotMessages = [...tables['MJ: Inbox Messages']];
+        return {
+          IsNested: false,
+          Commit: async () => {
+            commits++;
+          },
+          Rollback: async () => {
+            rollbacks++;
+            tables['MJ: Inbox Threads'] = snapshotThreads;
+            tables['MJ: Inbox Messages'] = snapshotMessages;
+          },
+        };
+      },
+    } as unknown as IMetadataProvider;
+
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const extRecipient = [{ Name: 'Outside', Address: 'outside@partner.io', Role: 'To' as const, IsExternal: true }];
+    const extHash = ComputeAudienceHash(extRecipient, TEST_SECRET);
+
+    // 1. Owned personal compose -> undo -> discard: message AND empty thread are deleted atomically!
+    const ownedCompose = await svc.SendOrReply(provider, alice, {
+      AccountID: personalAcctId,
+      MessageKind: 'Original',
+      Subject: 'Ghost Owned',
+      BodyPlainText: 'Text the owner undid and discarded.',
+      Recipients: extRecipient,
+      ExpectedAudienceHash: extHash,
+      ExternalAcknowledged: true,
+    });
+    expect(ownedCompose.Success, ownedCompose.ErrorMessage).toBe(true);
+    expect((await svc.CancelUndoOutbox(provider, alice, ownedCompose.MessageID!)).Success).toBe(true);
+    const ownedDiscard = await svc.DiscardDraft(provider, alice, ownedCompose.MessageID!);
+    expect(ownedDiscard.Success, ownedDiscard.ErrorMessage).toBe(true);
+    expect(tables['MJ: Inbox Messages'].some((m) => m.ID === ownedCompose.MessageID)).toBe(false);
+    expect(tables['MJ: Inbox Threads'].some((t) => t.ID === ownedCompose.ThreadID)).toBe(false);
+    expect(deletedThreads.find((d) => d.id === ownedCompose.ThreadID)?.actorId).toBe(USER_ALICE_ID);
+
+    // 2. Org Shared compose (Bob grantee) -> undo -> discard: message AND empty thread deleted under system context!
+    const sharedCompose = await svc.SendOrReply(provider, bob, {
+      AccountID: sharedAcctId,
+      MessageKind: 'Original',
+      Subject: 'Ghost Shared',
+      BodyPlainText: 'Text the grantee undid and discarded.',
+      Recipients: extRecipient,
+      ExpectedAudienceHash: extHash,
+      ExternalAcknowledged: true,
+    });
+    expect(sharedCompose.Success, sharedCompose.ErrorMessage).toBe(true);
+    expect((await svc.CancelUndoOutbox(provider, bob, sharedCompose.MessageID!)).Success).toBe(true);
+    const sharedDiscard = await svc.DiscardDraft(provider, bob, sharedCompose.MessageID!);
+    expect(sharedDiscard.Success, sharedDiscard.ErrorMessage).toBe(true);
+    expect(tables['MJ: Inbox Messages'].some((m) => m.ID === sharedCompose.MessageID)).toBe(false);
+    expect(tables['MJ: Inbox Threads'].some((t) => t.ID === sharedCompose.ThreadID)).toBe(false);
+    expect(deletedThreads.find((d) => d.id === sharedCompose.ThreadID)?.actorId).toBe(SYSTEM_USER_ID);
+    const aliceList = await svc.ListThreads(provider, alice, { AccountID: sharedAcctId });
+    expect(aliceList.Threads.some((t) => t.ID === sharedCompose.ThreadID)).toBe(false);
+
+    // 3. Discarding a draft reply on a thread with existing messages keeps the thread (owned & Org Shared)!
+    for (const scenario of [
+      { user: alice, threadId: ownedExistingThrId },
+      { user: bob, threadId: sharedExistingThrId },
+    ]) {
+      const reply = await svc.SendOrReply(provider, scenario.user, {
+        ThreadID: scenario.threadId,
+        MessageKind: 'Reply',
+        BodyPlainText: 'Draft reply to discard.',
+      });
+      expect(reply.Success, reply.ErrorMessage).toBe(true);
+      expect((await svc.CancelUndoOutbox(provider, scenario.user, reply.MessageID!)).Success).toBe(true);
+      const disc = await svc.DiscardDraft(provider, scenario.user, reply.MessageID!);
+      expect(disc.Success, disc.ErrorMessage).toBe(true);
+      expect(tables['MJ: Inbox Messages'].some((m) => m.ID === reply.MessageID)).toBe(false);
+      expect(tables['MJ: Inbox Threads'].some((t) => t.ID === scenario.threadId)).toBe(true);
+    }
+
+    // 4. Org Shared compose thread (MessageCount=0) with ANOTHER user's draft: discarding Bob's draft MUST keep thread!
+    const sharedTwoDraftCompose = await svc.SendOrReply(provider, bob, {
+      AccountID: sharedAcctId,
+      MessageKind: 'Original',
+      Subject: 'Shared Multi-Draft Thread',
+      BodyPlainText: 'Bob draft.',
+      Recipients: [{ Name: 'Colleague', Address: 'colleague@example.org', Role: 'To', IsExternal: false }],
+    });
+    expect(sharedTwoDraftCompose.Success, sharedTwoDraftCompose.ErrorMessage).toBe(true);
+    expect((await svc.CancelUndoOutbox(provider, bob, sharedTwoDraftCompose.MessageID!)).Success).toBe(true);
+    const aliceDraftOnSameThreadId = '80000000-0000-4000-8000-00000000c199';
+    tables['MJ: Inbox Messages'].push({
+      ID: aliceDraftOnSameThreadId,
+      ThreadID: sharedTwoDraftCompose.ThreadID!,
+      AccountID: sharedAcctId,
+      OwnerUserID: USER_ALICE_ID,
+      ProviderMessageID: 'draft-alice-coauthor',
+      Direction: 'Outbound',
+      MessageKind: 'Reply',
+      SourceChannelKind: 'Email',
+      SenderName: 'Alice Owner',
+      SenderAddress: 'desk@example.org',
+      RecipientsJSON: '[]',
+      Subject: 'Shared Multi-Draft Thread',
+      BodyPlainText: 'Alice separate draft on same shared thread.',
+      ReceivedAt: new Date(),
+      SentAt: null,
+      IsDraft: true,
+      OutboxState: 'None',
+      Save: async () => true,
+    });
+    expect((await svc.DiscardDraft(provider, bob, sharedTwoDraftCompose.MessageID!)).Success).toBe(true);
+    expect(tables['MJ: Inbox Messages'].some((m) => m.ID === sharedTwoDraftCompose.MessageID)).toBe(false);
+    expect(tables['MJ: Inbox Messages'].some((m) => m.ID === aliceDraftOnSameThreadId)).toBe(true);
+    expect(tables['MJ: Inbox Threads'].some((t) => t.ID === sharedTwoDraftCompose.ThreadID)).toBe(true);
+
+    // Now Alice discards the final draft on that shared thread -> thread becomes empty and IS deleted!
+    expect((await svc.DiscardDraft(provider, alice, aliceDraftOnSameThreadId)).Success).toBe(true);
+    expect(tables['MJ: Inbox Threads'].some((t) => t.ID === sharedTwoDraftCompose.ThreadID)).toBe(false);
+
+    // 5. Atomicity: when empty-thread Delete() fails inside RunInEntityTransaction, transaction rolls back BOTH message & thread!
+    const rollbackCompose = await svc.SendOrReply(provider, alice, {
+      AccountID: personalAcctId,
+      MessageKind: 'Original',
+      Subject: 'Rollback Test Thread',
+      BodyPlainText: 'Must roll back if thread delete fails.',
+      Recipients: [{ Name: 'Colleague', Address: 'colleague@example.org', Role: 'To', IsExternal: false }],
+    });
+    expect(rollbackCompose.Success, rollbackCompose.ErrorMessage).toBe(true);
+    expect((await svc.CancelUndoOutbox(provider, alice, rollbackCompose.MessageID!)).Success).toBe(true);
+
+    const rollbacksBefore = rollbacks;
+    const commitsBefore = commits;
+    failThreadDeleteId = rollbackCompose.ThreadID!;
+    const rollbackRes = await svc.DiscardDraft(provider, alice, rollbackCompose.MessageID!);
+    failThreadDeleteId = null;
+    expect(rollbackRes.Success).toBe(false);
+    expect(rollbackRes.ErrorMessage).toContain('Simulated thread delete FK failure');
+    expect(rollbacks).toBe(rollbacksBefore + 1);
+    expect(commits).toBe(commitsBefore);
+    // Both message and thread are preserved by the rollback!
+    expect(tables['MJ: Inbox Messages'].some((m) => m.ID === rollbackCompose.MessageID)).toBe(true);
+    expect(tables['MJ: Inbox Threads'].some((t) => t.ID === rollbackCompose.ThreadID)).toBe(true);
   });
 });

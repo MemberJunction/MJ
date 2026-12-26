@@ -4483,4 +4483,223 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
     expect(hydrated!.Messages[1]!.SentOrReceivedAt).toBe('2026-12-25T14:30:00.000Z');
     expect(hydrated!.Messages[2]!.SentOrReceivedAt).toBe('2026-12-25T15:00:00.000Z');
   });
+
+  it('Cycle 10 F-2 (L3A): discarding the last message of a MessageCount=0 compose thread removes the thread from WorkspaceData, moves selection to a valid thread, and blocks stale ListThreads resurrection', async () => {
+    const acctId = '50000000-0000-4000-8000-00000000c10f';
+    const chId = '40000000-0000-4000-8000-00000000c10f';
+    const ghostThreadId = '70000000-0000-4000-8000-00000000c101';
+    const realThreadId = '70000000-0000-4000-8000-00000000c102';
+    const ghostMsgId = '80000000-0000-4000-8000-00000000c101';
+    const realMsgId = '80000000-0000-4000-8000-00000000c102';
+
+    let discarded = false;
+    const provider = createMockProvider(async (opName, params) => {
+      switch (opName) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                { ID: chId, Name: 'OutlookGraph', DisplayName: 'Microsoft Outlook', DriverClass: 'OutlookGraph', Category: 'First Party', IsActive: true },
+              ]),
+              AccountsJSON: JSON.stringify([
+                { ID: acctId, ChannelTypeID: chId, AccountScope: 'Personal', DisplayLabel: 'Work Mail', AddressOrHandle: 'amith@acme.internal', HealthStatus: 'Healthy', IsActive: true },
+              ]),
+            },
+          };
+        case 'Inbox.ListThreads':
+          // Intentionally still returns ghostThreadId even after discard to simulate a stale in-flight list refresh!
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: ghostThreadId,
+                  AccountID: acctId,
+                  Subject: 'Ghost Compose Thread',
+                  Snippet: 'Discarded draft text',
+                  LastMessageAt: '2026-12-26T12:00:00.000Z',
+                  Status: 'Open',
+                  IsRead: true,
+                  IsStarred: false,
+                  NeedsReply: false,
+                  IsExternalAudience: true,
+                  PromotionState: 'None',
+                  MessageCount: 0,
+                },
+                {
+                  ID: realThreadId,
+                  AccountID: acctId,
+                  Subject: 'Real Active Thread',
+                  Snippet: 'Actual conversation',
+                  LastMessageAt: '2026-12-26T11:00:00.000Z',
+                  Status: 'Open',
+                  IsRead: false,
+                  IsStarred: false,
+                  NeedsReply: true,
+                  IsExternalAudience: false,
+                  PromotionState: 'None',
+                  MessageCount: 1,
+                },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([
+                { ThreadID: ghostThreadId, ChannelTypeID: chId, ChannelDisplayName: 'Microsoft Outlook', ChannelDriverClass: 'OutlookGraph', ChannelCategory: 'First Party', ChannelShape: 'Mail' },
+                { ThreadID: realThreadId, ChannelTypeID: chId, ChannelDisplayName: 'Microsoft Outlook', ChannelDriverClass: 'OutlookGraph', ChannelCategory: 'First Party', ChannelShape: 'Mail' },
+              ]),
+              TotalCount: 2,
+            },
+          };
+        case 'Inbox.GetThread': {
+          const requestedId = String((params as { ThreadID?: string })?.ThreadID ?? '');
+          if (requestedId.toLowerCase() === ghostThreadId.toLowerCase()) {
+            return {
+              Success: true,
+              ResultCode: 'SUCCESS',
+              Output: {
+                Found: !discarded,
+                ThreadJSON: JSON.stringify({
+                  ID: ghostThreadId,
+                  AccountID: acctId,
+                  Subject: 'Ghost Compose Thread',
+                  Snippet: 'Discarded draft text',
+                  LastMessageAt: '2026-12-26T12:00:00.000Z',
+                  Status: 'Open',
+                  IsRead: true,
+                  IsStarred: false,
+                  NeedsReply: false,
+                  IsExternalAudience: true,
+                  PromotionState: 'None',
+                  MessageCount: 0,
+                }),
+                MessagesJSON: JSON.stringify([
+                  {
+                    ID: ghostMsgId,
+                    ThreadID: ghostThreadId,
+                    MessageKind: 'Original',
+                    Direction: 'Outbound',
+                    SenderName: 'Amith',
+                    SenderAddress: 'amith@acme.internal',
+                    RecipientsJSON: '[]',
+                    Subject: 'Ghost Compose Thread',
+                    BodyPlainText: 'Discarded draft text',
+                    ReceivedAt: '2026-12-26T12:00:00.000Z',
+                    SentAt: null,
+                    IsDraft: true,
+                    OutboxState: 'Cancelled',
+                    OutboxError: 'Undone by user',
+                  },
+                ]),
+                LinksJSON: '[]',
+                ReanchoredLinksJSON: '[]',
+                TagsJSON: '[]',
+              },
+            };
+          }
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: realThreadId,
+                AccountID: acctId,
+                Subject: 'Real Active Thread',
+                Snippet: 'Actual conversation',
+                LastMessageAt: '2026-12-26T11:00:00.000Z',
+                Status: 'Open',
+                IsRead: false,
+                IsStarred: false,
+                NeedsReply: true,
+                IsExternalAudience: false,
+                PromotionState: 'None',
+                MessageCount: 1,
+              }),
+              MessagesJSON: JSON.stringify([
+                {
+                  ID: realMsgId,
+                  ThreadID: realThreadId,
+                  MessageKind: 'Original',
+                  Direction: 'Inbound',
+                  SenderName: 'Alex',
+                  SenderAddress: 'alex@acme.internal',
+                  RecipientsJSON: '[]',
+                  Subject: 'Real Active Thread',
+                  BodyPlainText: 'Actual conversation',
+                  ReceivedAt: '2026-12-26T11:00:00.000Z',
+                  SentAt: '2026-12-26T11:00:00.000Z',
+                  IsDraft: false,
+                  OutboxState: 'None',
+                },
+              ]),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+            },
+          };
+        }
+        case 'Inbox.DiscardDraft':
+          discarded = true;
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' } };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const viewEvents: Array<string | null> = [];
+    fixture.componentInstance.ViewStateChanged.subscribe((e) => viewEvents.push(e.SelectedThreadID));
+
+    try {
+      await fixture.componentInstance.Refresh();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      expect(
+        fixture.nativeElement.querySelector(`[data-testid="inbox-thread-row-${ghostThreadId}"]`),
+      ).not.toBeNull();
+
+      (
+        fixture.nativeElement.querySelector(
+          `[data-testid="inbox-msg-discard-${ghostMsgId}"]`,
+        ) as HTMLButtonElement
+      ).click();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      expect(discarded).toBe(true);
+      expect(
+        fixture.componentInstance.WorkspaceData.Threads.some((t) => t.ID === ghostThreadId),
+      ).toBe(false);
+      expect(
+        fixture.nativeElement.querySelector(`[data-testid="inbox-thread-row-${ghostThreadId}"]`),
+      ).toBeNull();
+      expect(viewEvents[viewEvents.length - 1]).toBe(realThreadId);
+
+      // Simulate a stale in-flight ListThreads response arriving right after discard -> MUST NOT resurrect ghostThreadId!
+      await (
+        fixture.componentInstance as unknown as {
+          loadThreadsForActiveView: (append: boolean, skipAutoHydrate?: boolean) => Promise<void>;
+        }
+      ).loadThreadsForActiveView(false, true);
+      fixture.detectChanges();
+      expect(
+        fixture.componentInstance.WorkspaceData.Threads.some((t) => t.ID === ghostThreadId),
+      ).toBe(false);
+    } finally {
+      fixture.destroy();
+    }
+  });
 });

@@ -4056,4 +4056,134 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.remove();
     }
   });
+
+  it('Cycle 10 F-2 (L1): discarding the sole unsent message of a MessageCount=0 compose thread removes the emptied thread from the list, moves selection to a valid thread, and also prunes superseded compose threads on account switch', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const baseData = createFixtureData();
+    const emptyComposeThread = {
+      ...baseData.Threads[0]!,
+      ID: 'thread-ghost-compose',
+      Subject: 'Ghost Compose Draft',
+      Snippet: 'Text the user undid and discarded.',
+      MessageCount: 0,
+      UnreadCount: 0,
+      IsRead: true,
+      IsExternalAudience: true,
+      LastActivityAt: '2026-12-26T12:00:00.000Z',
+      Messages: [
+        {
+          ID: 'msg-ghost-compose-1',
+          ThreadID: 'thread-ghost-compose',
+          MessageKind: 'Original' as const,
+          Direction: 'Outbound' as const,
+          SenderName: 'Amith',
+          SenderAddress: 'amith@acme.internal',
+          Recipients: [
+            { Name: 'Elena Vance', Address: 'elena@memberorg.org', Role: 'To' as const, IsExternal: true },
+          ],
+          Subject: 'Ghost Compose Draft',
+          BodyPlainText: 'Text the user undid and discarded.',
+          SentOrReceivedAt: '2026-12-26T12:00:00.000Z',
+          IsExternalAudience: true,
+          OutboxState: 'Cancelled' as const,
+          OutboxError: 'Undone by user',
+          IsDraft: true,
+        },
+      ],
+    };
+
+    const viewStateChanges: Array<{ SelectedThreadID: string | null }> = [];
+    const discardSpy = vi.fn(async () => true);
+    const sendMessageSpy = vi.fn(async () => ({
+      Success: true,
+      ThreadID: 'thread-new-acct-send',
+      MessageID: 'msg-new-acct-send',
+      OutboxState: 'Queued' as const,
+      OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+    }));
+
+    const secondAccount = {
+      ...baseData.Accounts[0]!,
+      ID: 'acct-secondary',
+      DisplayLabel: 'Secondary Shared Account',
+      AddressOrHandle: 'shared@acme.internal',
+    };
+
+    const ws = new MJInboxWorkspaceController({
+      Data: {
+        ...baseData,
+        Accounts: [...baseData.Accounts, secondAccount],
+        InitialThreadID: 'thread-ghost-compose',
+        TotalThreadCount: baseData.Threads.length + 1,
+        Threads: [emptyComposeThread, ...baseData.Threads],
+      },
+      Callbacks: {
+        OnDiscardDraft: discardSpy,
+        OnSendMessage: sendMessageSpy,
+        OnViewStateChanged: (args) => {
+          viewStateChanges.push({ SelectedThreadID: args.SelectedThreadID });
+        },
+      },
+    });
+    ws.Mount(host);
+
+    try {
+      // 1. Discarding the sole cancelled message of a MessageCount=0 compose thread removes the thread row and selects a valid thread!
+      expect(host.querySelector('[data-testid="inbox-thread-row-thread-ghost-compose"]')).not.toBeNull();
+      expect(ws.GetStreamState().SelectedThreadID).toBe('thread-ghost-compose');
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-discard-msg-ghost-compose-1"]')!.click();
+      await flushMicrotasks();
+
+      expect(discardSpy).toHaveBeenCalledWith('msg-ghost-compose-1');
+      expect(host.querySelector('[data-testid="inbox-thread-row-thread-ghost-compose"]')).toBeNull();
+      expect(ws.GetStreamState().SelectedThreadID).toBe(baseData.Threads[0]!.ID);
+      expect(viewStateChanges[viewStateChanges.length - 1]?.SelectedThreadID).toBe(baseData.Threads[0]!.ID);
+
+      // 2. Superseded compose path (Edit -> switch From account -> Send -> cleanupSupersededDraft) also removes the emptied compose thread!
+      const supersededComposeThread = {
+        ...emptyComposeThread,
+        ID: 'thread-superseded-compose',
+        Subject: 'Superseded Compose',
+        Messages: [
+          {
+            ...emptyComposeThread.Messages[0]!,
+            ID: 'msg-superseded-compose-1',
+            ThreadID: 'thread-superseded-compose',
+            Subject: 'Superseded Compose',
+            Recipients: [
+              { Name: 'Jordan', Address: 'jordan@acme.internal', Role: 'To' as const, IsExternal: false },
+            ],
+            IsExternalAudience: false,
+          },
+        ],
+      };
+      ws.UpdateData({
+        ...baseData,
+        Accounts: [...baseData.Accounts, secondAccount],
+        TotalThreadCount: baseData.Threads.length + 1,
+        Threads: [supersededComposeThread, ...baseData.Threads],
+      });
+      ws.ApplyNavigationState({ SelectedThreadID: 'thread-superseded-compose' });
+      expect(host.querySelector('[data-testid="inbox-thread-row-thread-superseded-compose"]')).not.toBeNull();
+
+      // Open Edit into Compose modal, switch From account, and Send -> triggers OnSupersededDraftSent -> cleanupSupersededDraft
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-edit-msg-superseded-compose-1"]')!.click();
+      const acctSelect = host.querySelector<HTMLSelectElement>('[data-testid="inbox-compose-account-select"]')!;
+      acctSelect.value = 'acct-secondary';
+      acctSelect.dispatchEvent(new Event('change'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      expect(sendMessageSpy).toHaveBeenCalledTimes(1);
+      expect(discardSpy).toHaveBeenCalledWith('msg-superseded-compose-1');
+      expect(host.querySelector('[data-testid="inbox-thread-row-thread-superseded-compose"]')).toBeNull();
+      expect(ws.GetStreamState().SelectedThreadID).toBe(baseData.Threads[0]!.ID);
+    } finally {
+      ws.Destroy();
+      host.remove();
+    }
+  });
 });

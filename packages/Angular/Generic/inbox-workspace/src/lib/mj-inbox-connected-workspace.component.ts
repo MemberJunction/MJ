@@ -90,6 +90,7 @@ export class MJInboxConnectedWorkspaceComponent
   private viewQuerySeq = 0;
   private currentPageOffset = 0;
   private readonly outboxThreadByMessageId = new UUIDMap<string>();
+  private readonly discardedThreadIds = new UUIDSet();
 
   public WorkspaceData: InboxWorkspaceData = {
     Threads: [],
@@ -189,6 +190,7 @@ export class MJInboxConnectedWorkspaceComponent
     }
 
     this.slotContributionsThreadID = undefined;
+    this.discardedThreadIds.Clear();
     this.WorkspaceData = {
       ...this.WorkspaceData,
       SlotContributions: [],
@@ -617,6 +619,9 @@ export class MJInboxConnectedWorkspaceComponent
       indexById.Set(merged[i]!.ID, i);
     }
     for (const next of incoming) {
+      if (this.discardedThreadIds.Has(next.ID)) {
+        continue;
+      }
       const idx = indexById.Get(next.ID);
       if (idx !== undefined) {
         const existing = merged[idx]!;
@@ -769,24 +774,78 @@ export class MJInboxConnectedWorkspaceComponent
 
   private removeMessageFromWorkspaceData(messageID: string): void {
     const targetIds = new UUIDSet([messageID]);
+    const removedThreadIds = new UUIDSet();
+    const nextThreads: InboxThreadModel[] = [];
+
+    for (const t of this.WorkspaceData.Threads) {
+      const removed = t.Messages.filter((m) => targetIds.Has(m.ID));
+      if (removed.length === 0) {
+        nextThreads.push(t);
+        continue;
+      }
+      const nextMessages = t.Messages.filter((m) => !targetIds.Has(m.ID));
+      const removedCounted = removed.filter(
+        (m) =>
+          !m.IsDraft &&
+          (m.OutboxState === undefined || m.OutboxState === 'None' || m.OutboxState === 'Sent'),
+      ).length;
+      const nextMessageCount = Math.max(0, t.MessageCount - removedCounted);
+      if (nextMessages.length === 0 && nextMessageCount === 0) {
+        removedThreadIds.Add(t.ID);
+        this.discardedThreadIds.Add(t.ID);
+        continue;
+      }
+      nextThreads.push({
+        ...t,
+        Messages: nextMessages,
+        MessageCount: nextMessageCount,
+      });
+    }
+
+    const currentSelected = this.getCurrentSelectedThreadID();
+    const selectedWasRemoved =
+      currentSelected !== null && removedThreadIds.Has(currentSelected);
+    let fallbackId: string | null | undefined = undefined;
+    if (selectedWasRemoved) {
+      const visible = SelectVisibleThreads(
+        nextThreads,
+        CreateInitialStreamState({
+          ActiveView: this.activeView,
+          ChannelTypeID: this.activeChannelID,
+        }),
+      );
+      fallbackId = visible[0]?.ID ?? null;
+      this.initialThreadID = fallbackId;
+      this.activeSelectedThreadID = fallbackId;
+    }
+
+    const nextTotalCount =
+      removedThreadIds.Size > 0 && typeof this.WorkspaceData.TotalThreadCount === 'number'
+        ? Math.max(0, this.WorkspaceData.TotalThreadCount - removedThreadIds.Size)
+        : this.WorkspaceData.TotalThreadCount;
+
     this.WorkspaceData = {
       ...this.WorkspaceData,
-      Threads: this.WorkspaceData.Threads.map((t) => {
-        const removed = t.Messages.filter((m) => targetIds.Has(m.ID));
-        if (removed.length === 0) return t;
-        const nextMessages = t.Messages.filter((m) => !targetIds.Has(m.ID));
-        const removedCounted = removed.filter(
-          (m) =>
-            !m.IsDraft &&
-            (m.OutboxState === undefined || m.OutboxState === 'None' || m.OutboxState === 'Sent'),
-        ).length;
-        return {
-          ...t,
-          Messages: nextMessages,
-          MessageCount: Math.max(0, t.MessageCount - removedCounted),
-        };
-      }),
+      Threads: nextThreads,
+      TotalThreadCount: nextTotalCount,
+      ...(selectedWasRemoved ? { InitialThreadID: fallbackId } : {}),
     };
+
+    if (this.workspaceComp) {
+      this.workspaceComp.Data = this.WorkspaceData;
+    } else if (selectedWasRemoved) {
+      this.clearSlotContributions();
+      this.ViewStateChanged.emit({
+        View: this.activeView,
+        ChannelID: this.activeChannelID,
+        SelectedThreadID: fallbackId ?? null,
+      });
+      if (fallbackId) {
+        void this.ensureThreadHydratedAndSlotsLoaded(fallbackId, false);
+      } else {
+        void this.reloadSlotContributions(null);
+      }
+    }
     this.cdr.markForCheck();
   }
 
@@ -900,6 +959,7 @@ export class MJInboxConnectedWorkspaceComponent
       OnDiscardDraft: async (messageID) => {
         const ok = await getAdapter().DiscardDraft(messageID);
         if (ok) {
+          this.outboxThreadByMessageId.Delete(messageID);
           this.removeMessageFromWorkspaceData(messageID);
         }
         return ok;
