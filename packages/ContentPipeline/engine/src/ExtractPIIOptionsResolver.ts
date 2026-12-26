@@ -48,6 +48,27 @@ export function ExtractScrubPIIOptions(
 }
 
 /**
+ * Copies a Record Process row's nullable `RedactionModeID` FK column into a stage options
+ * object when `Options.RedactionModeID` is not explicitly configured. Shared by
+ * `BuildPipelineProcessor` (main `Extract -> ScrubPII` runs) and `parseExtractProcessRowPIIOptions`
+ * (`IngestText` & discovered-child paths) so precedence across all ingestion paths stays identical (F-2).
+ */
+export function ApplyRecordProcessRedactionModeID(
+    options: Readonly<Record<string, unknown>> | null | undefined,
+    recordProcessRedactionModeID: string | null | undefined,
+): Record<string, unknown> {
+    const merged: Record<string, unknown> = options ? { ...options } : {};
+    if (
+        merged['RedactionModeID'] === undefined &&
+        typeof recordProcessRedactionModeID === 'string' &&
+        recordProcessRedactionModeID.trim().length > 0
+    ) {
+        merged['RedactionModeID'] = recordProcessRedactionModeID.trim();
+    }
+    return merged;
+}
+
+/**
  * Loads `ScrubPII` configuration options from the active `Content Pipeline — Extract`
  * `MJ: Record Processes` row.
  *
@@ -134,14 +155,7 @@ function parseExtractProcessRowPIIOptions(row: ExtractProcessPIIRow): Record<str
             Object.assign(piiOptions, ExtractScrubPIIOptions(configObj.Options as Record<string, unknown>));
         }
     }
-    if (
-        piiOptions['RedactionModeID'] === undefined &&
-        typeof row.RedactionModeID === 'string' &&
-        row.RedactionModeID.trim().length > 0
-    ) {
-        piiOptions['RedactionModeID'] = row.RedactionModeID.trim();
-    }
-    return piiOptions;
+    return ApplyRecordProcessRedactionModeID(piiOptions, row.RedactionModeID);
 }
 
 function warnOnConflictingPIIOptions(

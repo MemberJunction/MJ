@@ -797,10 +797,13 @@ export class PipelineProcessor implements IRecordProcessor {
     }
 
     /**
-     * Applies `ScrubPIIStage` (resolving the `ContentSource ?? ContentType` redaction cascade) to any
-     * child `Content Item` that carries inline `Text` (and will therefore commit with
-     * `ExtractionStatus = 'Complete'`, bypassing `Extract` + `ScrubPII`) when `ScrubPII` has not
-     * already run on it (F-3). Fails closed if the cascade, redaction mode, or Stage-2 check fails.
+     * Applies `ScrubPIIStage` (resolving the `ContentSource ?? ContentType` redaction cascade and
+     * active Extract process PII options) to discovered `Content Item` children before `CommitChild`:
+     * - Inline-text children (`childStatus === 'Complete'`) run full `Prepare()` + `Run()`.
+     * - Metadata-only children (`Title`, `Decorator`, `Description`, or text `customColumns` without
+     *   inline `Text`) run metadata-preserving scrubbing via `ScrubDiscoveredMetadataChild()` so
+     *   re-discovery and Sync walks never write raw PII back over already-scrubbed, pseudonymized,
+     *   or quarantined Content Items (F-1).
      */
     private async scrubUnscrubbedInlineTextChildren(
         children: readonly WorkingRecord[],
@@ -808,17 +811,24 @@ export class PipelineProcessor implements IRecordProcessor {
         parentKey: string,
         context: RecordProcessorContext,
     ): Promise<void> {
-        const pending = children.filter(
-            (child) =>
-                child.Entity === 'Content Item' &&
-                this.childStatus(child) === 'Complete' &&
-                child.GetExtension(SCRUB_PII_STAGE, 'action') === undefined,
-        );
-        if (pending.length === 0) {
+        const inlinePending: WorkingRecord[] = [];
+        const metadataPending: WorkingRecord[] = [];
+        for (const child of children) {
+            if (child.Entity !== 'Content Item' || child.GetExtension(SCRUB_PII_STAGE, 'action') !== undefined) {
+                continue;
+            }
+            if (this.childStatus(child) === 'Complete') {
+                inlinePending.push(child);
+            } else if (this.hasDiscoveredMetadataToScrub(child)) {
+                metadataPending.push(child);
+            }
+        }
+        const allPending = [...inlinePending, ...metadataPending];
+        if (allPending.length === 0) {
             return;
         }
         const defaultSourceID = typeof defaults.ContentSourceID === 'string' ? defaults.ContentSourceID : undefined;
-        for (const child of pending) {
+        for (const child of allPending) {
             if (defaultSourceID && !child.GetExtension<string>('Pipeline', 'contentSourceID')) {
                 child.SetExtension('Pipeline', 'contentSourceID', defaultSourceID);
             }
@@ -828,8 +838,8 @@ export class PipelineProcessor implements IRecordProcessor {
         const budget = this.startBudget(context.Signal);
         try {
             const stageCtx = this.buildContext(scrubStage, context, parentKey, budget.Signal, effectivePIIConfig);
-            await scrubStage.Prepare(pending, stageCtx);
-            for (const child of pending) {
+            await scrubStage.Prepare(allPending, stageCtx);
+            for (const child of inlinePending) {
                 const outcome = await scrubStage.Run(child, stageCtx);
                 if (outcome.Status === 'Skipped') {
                     child.MarkComplete();
@@ -847,9 +857,41 @@ export class PipelineProcessor implements IRecordProcessor {
                     );
                 }
             }
+            for (const child of metadataPending) {
+                await scrubStage.ScrubDiscoveredMetadataChild(child, stageCtx);
+            }
         } finally {
             budget.Dispose();
         }
+    }
+
+    /** True when a metadata-only discovered `Content Item` child proposes any text metadata column (`Title`, `Decorator`, `Description`, or string `customColumns`). */
+    private hasDiscoveredMetadataToScrub(child: WorkingRecord): boolean {
+        const title = child.Get('Title');
+        if (typeof title === 'string' && title.length > 0) {
+            return true;
+        }
+        const decorator = child.Get('Decorator');
+        if (typeof decorator === 'string' && decorator.length > 0) {
+            return true;
+        }
+        const descExt = child.GetExtension<unknown>('Pipeline', 'description');
+        if (typeof descExt === 'string' && descExt.length > 0) {
+            return true;
+        }
+        const cols = child.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
+        if (cols && typeof cols['Description'] === 'string' && (cols['Description'] as string).length > 0) {
+            return true;
+        }
+        const customCols = child.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns');
+        if (customCols && typeof customCols === 'object' && !Array.isArray(customCols)) {
+            for (const val of Object.values(customCols)) {
+                if (typeof val === 'string' && val.length > 0) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     /**

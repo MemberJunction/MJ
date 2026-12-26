@@ -37,6 +37,8 @@ import {
     UserSettingsEncryptedVaultStore,
 } from '@memberjunction/pii-protection-mj';
 import { PipelineProcessor, type StorageFactories } from '../PipelineProcessor.js';
+import { BuildPipelineProcessor, PIPELINE_STAGE_WORK_TYPE } from '../PipelineStageRegistration.js';
+import { CONTENT_PIPELINE_EXTRACT_PROCESS_ID, ResolveExtractProcessPIIOptions } from '../ExtractPIIOptionsResolver.js';
 import { WorkingRecordCommitter } from '../WorkingRecordCommitter.js';
 import { WorkingRecordHydrator } from '../WorkingRecordHydrator.js';
 import {
@@ -2959,5 +2961,371 @@ describe('ScrubPIIStage', () => {
         expect(persisted.get('item-q-rerun')?.Quarantined).toBe(true);
         expect(persisted.get('item-q-rerun')?.FindingsCount).toBe(2);
         expect(persisted.get('item-q-rerun')?.EntityTypes).toContain('US_SSN');
+    });
+
+    it('prevents unchanged Sync walks and date-unchanged Discover from overwriting redacted, pseudonymized, quarantined, or customColumn-scrubbed items with raw PII (Cycle 4 F-1)', async () => {
+        let discoverChildrenFactory: () => WorkingRecord[] = () => [];
+
+        @RegisterClass(BasePipelineStage, 'ScrubTestMetadataDiscover')
+        class ScrubTestMetadataDiscoverStage extends BasePipelineStage {
+            public readonly Name = 'ScrubTestMetadataDiscover';
+            public readonly Entity = 'Content Source' as const;
+            public readonly StatusField = null;
+            public async Run(source: WorkingRecord): Promise<StageOutcome> {
+                for (const child of discoverChildrenFactory()) {
+                    source.AddChild(child);
+                }
+                return Outcome.Complete();
+            }
+        }
+        void ScrubTestMetadataDiscoverStage;
+
+        const ITEM_COLS = [
+            'ID',
+            'URL',
+            'Name',
+            'Text',
+            'Decorator',
+            'Description',
+            'Date',
+            'Checksum',
+            'ParentID',
+            'ContentSourceID',
+            'FieldConfidence',
+            'ExtractionStatus',
+            'TaggingStatus',
+            'SegmentationStatus',
+            'EmbeddingStatus',
+            'DeleteStatus',
+        ];
+
+        const makeTestEnv = (
+            initialRow: Record<string, unknown>,
+            sourceModeID: string | null,
+            initialAttrs: Record<string, string> = {}
+        ) => {
+            let saveCount = 0;
+            const storedRow: Record<string, unknown> = { ...initialRow };
+            const attrs = new Map<string, Record<string, unknown>>();
+            for (const [k, v] of Object.entries(initialAttrs)) {
+                attrs.set(k, { ID: `attr-${k}`, ContentItemID: storedRow['ID'], Name: k, Value: v });
+            }
+
+            const wrap = (backing: Record<string, unknown>, fields: string[], onSave?: () => void) =>
+                new Proxy(
+                    {
+                        Fields: fields.map((Name) => ({ Name })),
+                        InnerLoad: async () => true,
+                        Load: async () => true,
+                        NewRecord: () => undefined,
+                        Save: async () => {
+                            onSave?.();
+                            return true;
+                        },
+                        Delete: async () => true,
+                    },
+                    {
+                        get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : backing[prop]),
+                        set: (t, prop: string, val: unknown) => {
+                            if (prop in t) {
+                                (t as Record<string, unknown>)[prop] = val;
+                            } else {
+                                backing[prop] = val;
+                            }
+                            return true;
+                        },
+                    }
+                );
+
+            const provider = {
+                EntityByName: () => undefined,
+                GetEntityObject: async (entityName: string) => {
+                    if (entityName === 'MJ: Content Item Attributes') {
+                        const row: Record<string, unknown> = {};
+                        return wrap(row, ['ID', 'ContentItemID', 'Name', 'Value'], () => {
+                            attrs.set(String(row['Name']), { ...row });
+                        });
+                    }
+                    return wrap(storedRow, ITEM_COLS, () => {
+                        saveCount++;
+                    });
+                },
+                RunView: async (params: { EntityName: string }) => {
+                    if (params.EntityName === 'MJ: Record Processes') {
+                        return { Success: true, Results: [] };
+                    }
+                    if (params.EntityName === 'MJ: Content Sources') {
+                        return {
+                            Success: true,
+                            Results: [{ ID: 'src-sync', ContentTypeID: 'ct-sync', RedactionModeID: sourceModeID }],
+                        };
+                    }
+                    if (params.EntityName === 'MJ: Content Types') {
+                        return { Success: true, Results: [{ ID: 'ct-sync', RedactionModeID: null }] };
+                    }
+                    if (params.EntityName === 'MJ: Content Item Attributes') {
+                        return {
+                            Success: true,
+                            Results: Array.from(attrs.values()).map((a) => wrap(a, ['ID', 'ContentItemID', 'Name', 'Value'])),
+                        };
+                    }
+                    if (params.EntityName === 'MJ: Content Items') {
+                        return { Success: true, Results: [{ ...storedRow }] };
+                    }
+                    return { Success: true, Results: [] };
+                },
+            } as unknown as IMetadataProvider;
+
+            return {
+                provider,
+                storedRow,
+                attrs,
+                getSaveCount: () => saveCount,
+                resetSaveCount: () => {
+                    saveCount = 0;
+                },
+            };
+        };
+
+        const runDiscoverModes = async (
+            env: ReturnType<typeof makeTestEnv>,
+            processorConfig: Record<string, unknown>,
+            buildChild: (isSync: boolean) => WorkingRecord
+        ) => {
+            for (const isSync of [true, false]) {
+                env.resetSaveCount();
+                discoverChildrenFactory = () => {
+                    const child = buildChild(isSync);
+                    if (isSync) {
+                        child.SetExtension('Pipeline', 'syncWalk', true);
+                    }
+                    return [child];
+                };
+                const proc = new PipelineProcessor(
+                    {
+                        Stages: ['ScrubTestMetadataDiscover'],
+                        IsTest: false,
+                        Configuration: processorConfig,
+                    },
+                    {
+                        Hydrator: () =>
+                            ({
+                                Hydrate: async () =>
+                                    new WorkingRecord(new WorkingRecordIdentity('Content Source', 'https://x.test/src', 'src-sync')),
+                            }) as never,
+                        Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                    }
+                );
+                const res = await proc.ProcessRecord(
+                    { RecordID: 'src-sync', EntityID: 'content-source-entity' },
+                    { Provider: env.provider, ContextUser: TEST_USER }
+                );
+                expect(res.Status).toBe('Succeeded');
+            }
+        };
+
+        const docDate = new Date('2026-10-01T00:00:00Z');
+
+        // (a) Redacted item + (d) customColumns.Description: unchanged Sync & date-unchanged Discover are clean no-ops
+        const redactedEnv = makeTestEnv(
+            {
+                ID: 'item-redacted-sync',
+                URL: 'https://x.test/statement.pdf',
+                Name: '[REDACTED_EMAIL_ADDRESS] statement.pdf',
+                Text: 'Redacted body text',
+                Description: 'Billing contact [REDACTED_EMAIL_ADDRESS]',
+                Date: docDate,
+                ContentSourceID: 'src-sync',
+                FieldConfidence: JSON.stringify({ Title: { Score: 4, SetBy: 'Discover.FileSystem' } }),
+                ExtractionStatus: 'Complete',
+                TaggingStatus: 'Complete',
+                SegmentationStatus: 'Complete',
+                EmbeddingStatus: 'Complete',
+            },
+            MODE_ROWS[0].ID // Redact
+        );
+        await runDiscoverModes(redactedEnv, {}, () => {
+            const c = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/statement.pdf'));
+            c.Propose('Title', 'jane.doe@acme.com statement.pdf', 4, 'Discover.FileSystem');
+            c.Propose('Date', docDate, 4, 'Discover.FileSystem');
+            c.SetExtension('Pipeline', 'customColumns', { Description: 'Billing contact jane.doe@acme.com' });
+            return c;
+        });
+        expect(redactedEnv.storedRow['Name']).toBe('[REDACTED_EMAIL_ADDRESS] statement.pdf');
+        expect(redactedEnv.storedRow['Description']).toBe('Billing contact [REDACTED_EMAIL_ADDRESS]');
+        expect(redactedEnv.storedRow['ExtractionStatus']).toBe('Complete');
+        expect(redactedEnv.storedRow['EmbeddingStatus']).toBe('Complete');
+        expect(redactedEnv.getSaveCount()).toBe(0);
+
+        // (b) Pseudonymized item with [[PII:...]] tokens in Text: reuses existing vault, preserves VaultID & Text tokens!
+        const seedStage = new ScrubPIIStage();
+        const seedRec = makeRecord('item-pseudo-sync', 'jane.doe@acme.com statement.pdf', 'Contact bob@acme.com about invoice');
+        let seededVaultID = '';
+        seedStage.AttributeLoader = async () => null;
+        seedStage.AttributePersister = async (_id, meta) => {
+            seededVaultID = meta.VaultID ?? '';
+        };
+        await seedStage.Run(seedRec, makeContext({ PIIAction: 'Pseudonymize' }, false));
+        expect(seededVaultID).toBeTruthy();
+        expect(seedRec.Get('Title')).toBe('[[PII:EMAIL_ADDRESS_2]] statement.pdf');
+        expect(seedRec.Get('Text')).toBe('Contact [[PII:EMAIL_ADDRESS_1]] about invoice');
+
+        const pseudoEnv = makeTestEnv(
+            {
+                ID: 'item-pseudo-sync',
+                URL: 'https://x.test/pseudo.pdf',
+                Name: String(seedRec.Get('Title')),
+                Text: String(seedRec.Get('Text')),
+                Date: docDate,
+                ContentSourceID: 'src-sync',
+                FieldConfidence: JSON.stringify({ Title: { Score: 4, SetBy: 'Discover.FileSystem' } }),
+                ExtractionStatus: 'Complete',
+                TaggingStatus: 'Complete',
+                SegmentationStatus: 'Complete',
+                EmbeddingStatus: 'Complete',
+            },
+            MODE_ROWS[2].ID, // Pseudonymize
+            {
+                [SCRUB_PII_ACTION_ATTRIBUTE]: 'Pseudonymize',
+                [SCRUB_PII_VAULT_ID_ATTRIBUTE]: seededVaultID,
+                [SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE]: '2',
+                [SCRUB_PII_ENTITY_TYPES_ATTRIBUTE]: JSON.stringify(['EMAIL_ADDRESS']),
+            }
+        );
+        await runDiscoverModes(pseudoEnv, {}, () => {
+            const c = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/pseudo.pdf'));
+            c.Propose('Title', 'jane.doe@acme.com statement.pdf', 4, 'Discover.FileSystem');
+            c.Propose('Date', docDate, 4, 'Discover.FileSystem');
+            return c;
+        });
+        expect(pseudoEnv.storedRow['Name']).toBe('[[PII:EMAIL_ADDRESS_2]] statement.pdf');
+        expect(pseudoEnv.storedRow['EmbeddingStatus']).toBe('Complete');
+        expect(pseudoEnv.attrs.get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value']).toBe(seededVaultID);
+        expect(pseudoEnv.getSaveCount()).toBe(0);
+        // Stored Text tokens MUST still rehydrate cleanly through the original untouched VaultID!
+        const restored = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+            String(pseudoEnv.storedRow['Text']),
+            seededVaultID,
+            TEST_USER
+        );
+        expect(restored?.Text).toBe('Contact bob@acme.com about invoice');
+
+        // (c) Quarantined item: keeps Name/Text/Description null, ExtractionStatus='Skipped', and ScrubPII:Quarantined='true'
+        const quarEnv = makeTestEnv(
+            {
+                ID: 'item-quar-sync',
+                URL: 'https://x.test/quar.pdf',
+                Name: null,
+                Text: null,
+                Description: null,
+                Date: docDate,
+                ContentSourceID: 'src-sync',
+                FieldConfidence: JSON.stringify({}),
+                ExtractionStatus: 'Skipped',
+                TaggingStatus: 'Skipped',
+                SegmentationStatus: 'Skipped',
+                EmbeddingStatus: 'Skipped',
+            },
+            null,
+            {
+                [SCRUB_PII_ACTION_ATTRIBUTE]: 'Quarantine',
+                [SCRUB_PII_QUARANTINED_ATTRIBUTE]: 'true',
+                [SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE]: '1',
+                [SCRUB_PII_ENTITY_TYPES_ATTRIBUTE]: JSON.stringify(['EMAIL_ADDRESS']),
+            }
+        );
+        await runDiscoverModes(quarEnv, { PIIAction: 'Quarantine' }, () => {
+            const c = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/quar.pdf'));
+            c.Propose('Title', 'jane.doe@acme.com statement.pdf', 4, 'Discover.FileSystem');
+            c.Propose('Date', docDate, 4, 'Discover.FileSystem');
+            c.SetExtension('Pipeline', 'customColumns', { Description: 'Secret jane.doe@acme.com' });
+            return c;
+        });
+        expect(quarEnv.storedRow['Name']).toBeNull();
+        expect(quarEnv.storedRow['Text']).toBeNull();
+        expect(quarEnv.storedRow['Description']).toBeNull();
+        expect(quarEnv.storedRow['ExtractionStatus']).toBe('Skipped');
+        expect(quarEnv.attrs.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('true');
+        expect(quarEnv.getSaveCount()).toBe(0);
+    });
+
+    it('honors MJRecordProcessEntity.RedactionModeID in BuildPipelineProcessor with exact parity across Extract, IngestText, and discovered children (Cycle 4 F-2)', async () => {
+        const storedItem: Record<string, unknown> = {
+            ID: 'item-rp-mode',
+            URL: 'https://x.test/rp-mode',
+            Name: 'Account',
+            Text: 'Mail jane.doe@acme.com or SSN 123-45-6789',
+            ContentSourceID: 'src-no-mode',
+            ExtractionStatus: 'Complete',
+            TaggingStatus: 'Pending',
+            SegmentationStatus: 'Pending',
+            EmbeddingStatus: 'Pending',
+        };
+
+        const env = makeInMemoryPipelineProvider({
+            storedItem,
+            sourceRow: { ID: 'src-no-mode', ContentTypeID: 'ct-no-mode', RedactionModeID: null },
+            typeRow: { ID: 'ct-no-mode', RedactionModeID: null },
+        });
+        const baseRunView = (env.provider as unknown as { RunView: (p: { EntityName: string }) => Promise<unknown> }).RunView;
+        const extractRow = {
+            ID: CONTENT_PIPELINE_EXTRACT_PROCESS_ID,
+            Status: 'Active',
+            Configuration: JSON.stringify({ Stages: ['ScrubPII'] }),
+            RedactionModeID: MODE_ROWS[0].ID, // Redact set ONLY on RecordProcess.RedactionModeID!
+        };
+        const parityProvider = {
+            ...env.provider,
+            RunView: async (params: { EntityName: string }) => {
+                if (params.EntityName === 'MJ: Record Processes') {
+                    return { Success: true, Results: [extractRow] };
+                }
+                return baseRunView(params);
+            },
+        } as unknown as IMetadataProvider;
+
+        // 1. BuildPipelineProcessor with RecordProcess.RedactionModeID set & NO source/type mode MUST scrub committed Text
+        const builtProc = BuildPipelineProcessor({
+            WorkType: PIPELINE_STAGE_WORK_TYPE,
+            Configuration: extractRow.Configuration,
+            RecordProcessID: extractRow.ID,
+            RecordProcessName: 'Content Pipeline — Extract',
+            RecordProcess: extractRow,
+        }) as PipelineProcessor;
+
+        const res = await builtProc.ProcessRecord(
+            { RecordID: 'item-rp-mode', EntityID: 'content-item-entity' },
+            { Provider: parityProvider, ContextUser: TEST_USER }
+        );
+        expect(res.Status).toBe('Succeeded');
+        expect(storedItem['Text']).toBe('Mail [REDACTED_EMAIL_ADDRESS] or SSN [REDACTED_US_SSN]');
+
+        // 2. Shared ExtractPIIOptionsResolver parity: ResolveExtractProcessPIIOptions returns the SAME RedactionModeID
+        const resolvedForIngestAndChildren = await ResolveExtractProcessPIIOptions(parityProvider, TEST_USER);
+        expect(resolvedForIngestAndChildren['RedactionModeID']).toBe(MODE_ROWS[0].ID);
+
+        // 3. Explicit Options.PIIAction='Off' remains authoritative over RecordProcess.RedactionModeID
+        const storedOff: Record<string, unknown> = {
+            ...storedItem,
+            ID: 'item-rp-off',
+            Text: 'Keep jane.doe@acme.com',
+        };
+        const offEnv = makeInMemoryPipelineProvider({
+            storedItem: storedOff,
+            sourceRow: { ID: 'src-no-mode', ContentTypeID: 'ct-no-mode', RedactionModeID: null },
+            typeRow: { ID: 'ct-no-mode', RedactionModeID: null },
+        });
+        const builtOff = BuildPipelineProcessor({
+            WorkType: PIPELINE_STAGE_WORK_TYPE,
+            Configuration: JSON.stringify({ Stages: ['ScrubPII'], Options: { PIIAction: 'Off' } }),
+            RecordProcessID: extractRow.ID,
+            RecordProcess: extractRow,
+        }) as PipelineProcessor;
+        const offRes = await builtOff.ProcessRecord(
+            { RecordID: 'item-rp-off', EntityID: 'content-item-entity' },
+            { Provider: offEnv.provider, ContextUser: TEST_USER }
+        );
+        expect(offRes.Status).toBe('Succeeded');
+        expect(storedOff['Text']).toBe('Keep jane.doe@acme.com');
     });
 });
