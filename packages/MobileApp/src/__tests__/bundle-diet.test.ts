@@ -6,8 +6,25 @@ import { HasNativeInteractiveRuntime, GetInteractiveRuntime } from '@/interactiv
 import { BuildHostPage } from '@/interactive/dom-host/host-page';
 import { SerializeNativeMessage, type InitMessage } from '@/interactive/dom-host/bridge-protocol';
 
+interface StubManifestEntry {
+    id: string;
+    stubFile: string;
+    stubPath: string;
+    ownerPackage: string;
+    category: 'server-only' | 'desktop-only' | 'unsupported-transport' | 'bundle-size-shim';
+    matchKind: 'specifier' | 'path' | 'custom';
+    specifiers?: readonly string[];
+    exactSpecifiers?: readonly string[];
+    patterns?: readonly RegExp[];
+    predicate?: (normalizedPath: string) => boolean;
+    rationale: string;
+}
+
 const require = createRequire(import.meta.url);
 const bundleDiet = require('../config/metro-bundle-diet.cjs') as {
+    STUBS_DIR: string;
+    STUB_MANIFEST: readonly StubManifestEntry[];
+    FORBIDDEN_SERVER_PACKAGES: readonly string[];
     EMPTY_MODULE_STUB: string;
     CORE_ENTITIES_NOOP_STUB: string;
     GOOGLE_GENAI_STUB: string;
@@ -21,6 +38,9 @@ const bundleDiet = require('../config/metro-bundle-diet.cjs') as {
     ACORN_STUB: string;
     REALTIME_DRIVERS_NOOP_STUB: string;
     VIEWING_CORE_UNUSED_STUB: string;
+    SQL_SCHEMA_DDL_STUB: string;
+    LIVEKIT_EFFECTS_STUB: string;
+    REALTIME_MEDIA_STUB: string;
     CanonicalizeRxjsSpecifier: (moduleName: string) => string | null;
     ResolveRxjsEsm5IndexPath: () => string | null;
     ResolveMobileBundleDietStub: (moduleName: string, resolvedFilePath: string | null) => string | null;
@@ -181,12 +201,26 @@ describe('ADR-3 Hermes Bundle Diet', () => {
                 '/repo/packages/MJCoreEntities/dist/engines/UserInfoEngine.js',
             ),
         ).toBeNull();
+        // Direct client-side realtime drivers and browser-only LiveKit processors MUST be stubbed
+        // in the LiveKit-only Hermes bundle (ADR-2 / ADR-3).
         expect(
             bundleDiet.ResolveMobileBundleDietStub(
                 './drivers/openAILiveClient.js',
                 '/repo/packages/AI/RealtimeClient/dist/drivers/openAILiveClient.js',
             ),
-        ).toBeNull();
+        ).toBe(bundleDiet.EMPTY_MODULE_STUB);
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './drivers/openAIRealtimeClient.js',
+                '/repo/packages/AI/RealtimeClient/dist/drivers/openAIRealtimeClient.js',
+            ),
+        ).toBe(bundleDiet.EMPTY_MODULE_STUB);
+        expect(bundleDiet.ResolveMobileBundleDietStub('@livekit/krisp-noise-filter', null)).toBe(
+            bundleDiet.EMPTY_MODULE_STUB,
+        );
+        expect(bundleDiet.ResolveMobileBundleDietStub('@livekit/track-processors', null)).toBe(
+            bundleDiet.EMPTY_MODULE_STUB,
+        );
 
         // L0 convergence packages (Slice 2B) MUST NOT be stubbed.
         expect(bundleDiet.ResolveMobileBundleDietStub('@memberjunction/theme-engine', null)).toBeNull();
@@ -319,6 +353,48 @@ describe('ADR-3 Hermes Bundle Diet', () => {
         expect(missing).toEqual([]);
     });
 
+    it('preserves every MJ*Entity subclass referenced by class or EntityName across all unstubbed transitive @memberjunction/* modules (P1-3)', () => {
+        const mjEntitiesPath = resolve(__dirname, '../../../MJCoreEntities/dist/generated/entities/__mj.js');
+        const mjSrc = readFileSync(mjEntitiesPath, 'utf8');
+        const nameToClass = new Map<string, string>();
+        const blockRe =
+            /let (MJ[A-Za-z0-9_]+Entity) = class \1 extends BaseEntity \{[\s\S]*?RegisterClass\(BaseEntity,\s*['"]([^'"]+)['"]\)[\s\S]*?export \{ \1 \};/g;
+        for (const m of mjSrc.matchAll(blockRe)) {
+            nameToClass.set(m[2], m[1]);
+        }
+
+        const packages = collectTransitiveMemberJunctionPackages(resolve(__dirname, '../..'));
+        const missing: string[] = [];
+        for (const pkg of packages) {
+            for (const file of collectCompiledJsFiles(join(pkg.dir, 'dist'))) {
+                if (file.includes('MJCoreEntities/dist/generated/') || file.endsWith('MJCoreEntities/dist/index.js')) {
+                    continue;
+                }
+                if (file.endsWith('runtime.umd.js') || file.endsWith('RegisterClass.js')) continue;
+                if (bundleDiet.ResolveMobileBundleDietStub(`./${basename(file)}`, file) !== null) continue;
+                const src = readFileSync(file, 'utf8');
+                for (const m of src.matchAll(/\b(MJ[A-Za-z0-9_]+Entity)\b/g)) {
+                    if (!m[1].endsWith('Extended') && !entityTransformer.KEPT_MOBILE_ENTITY_CLASSES.has(m[1])) {
+                        missing.push(`${m[1]} (${file})`);
+                    }
+                }
+                for (const [entityName, cls] of nameToClass) {
+                    if (
+                        (src.includes(`'${entityName}'`) || src.includes(`"${entityName}"`)) &&
+                        (src.includes('BaseEngine') ||
+                            src.includes("ResultType: 'entity_object'") ||
+                            src.includes('ResultType: "entity_object"') ||
+                            src.includes('GetEntityObject')) &&
+                        !entityTransformer.KEPT_MOBILE_ENTITY_CLASSES.has(cls)
+                    ) {
+                        missing.push(`${cls} via "${entityName}" (${file})`);
+                    }
+                }
+            }
+        }
+        expect(missing).toEqual([]);
+    });
+
     it('never stubs away symbols imported by kept @memberjunction/* runtime modules (P0-1, P0-2, P1-1)', () => {
         const criticalImports = [
             {
@@ -437,6 +513,21 @@ describe('ADR-3 Hermes Bundle Diet', () => {
         const acornStub = require(bundleDiet.ACORN_STUB) as { parse: () => never };
         expect(() => acornStub.parse()).toThrow(/acorn\.parse is not available/i);
 
+        const sqlSchemaDdlStub = require(bundleDiet.SQL_SCHEMA_DDL_STUB) as {
+            BaseSchemaDDL: new () => object;
+            SQLServerSchemaDDL: new () => object;
+            PostgreSQLSchemaDDL: new () => object;
+        };
+        expect(new sqlSchemaDdlStub.SQLServerSchemaDDL()).toBeInstanceOf(sqlSchemaDdlStub.BaseSchemaDDL);
+        expect(new sqlSchemaDdlStub.PostgreSQLSchemaDDL()).toBeInstanceOf(sqlSchemaDdlStub.BaseSchemaDDL);
+
+        const livekitEffectsStub = require(bundleDiet.LIVEKIT_EFFECTS_STUB) as {
+            ApplyNoiseFilterWithFallback: () => Promise<{ Applied: boolean; Backend: string }>;
+            ApplyBackgroundEffect: () => Promise<boolean>;
+        };
+        expect(typeof livekitEffectsStub.ApplyNoiseFilterWithFallback).toBe('function');
+        expect(typeof livekitEffectsStub.ApplyBackgroundEffect).toBe('function');
+
         const realtimeStub = require(bundleDiet.REALTIME_DRIVERS_NOOP_STUB) as Record<string, () => void>;
         for (const loaderName of [
             'LoadOpenAIRealtimeClient',
@@ -499,6 +590,41 @@ describe('ADR-3 Hermes Bundle Diet', () => {
                 '/repo/packages/AI/CorePlus/dist/human-task-provider.js',
             ),
         ).toBe(bundleDiet.EMPTY_MODULE_STUB);
+    });
+
+    it('keeps edge-pre-discovery unstubbed and provides safe display-capture fallbacks for RealtimeClient/media (F-9)', async () => {
+        // ConversationAgentRunner imports SanitizeEdgePreDiscoveryHint & EDGE_PRE_DISCOVERY_DATA_KEY;
+        // edge-pre-discovery is small and pure-JS so it remains unstubbed.
+        expect(
+            bundleDiet.ResolveMobileBundleDietStub(
+                './edge-pre-discovery.js',
+                '/repo/packages/AI/CorePlus/dist/edge-pre-discovery.js',
+            ),
+        ).toBeNull();
+
+        // Browser-only RealtimeClient/media directory stays stubbed out of Hermes (~100 KB),
+        // but exports safe fallback functions imported by LiveKitRoomController.
+        const mediaStubPath = bundleDiet.ResolveMobileBundleDietStub(
+            './media/index.js',
+            '/repo/packages/AI/RealtimeClient/dist/media/index.js',
+        );
+        expect(mediaStubPath).toBe(bundleDiet.REALTIME_MEDIA_STUB);
+        const mediaStub = require(mediaStubPath!) as {
+            GetDisplayCaptureSupport: () => { Display: boolean; ElementCapture: boolean; RegionCapture: boolean };
+            RequestDisplayCapture: () => Promise<{ Status: string; Reason?: string; Message?: string }>;
+            CapturedSurfaceOf: (track: unknown) => string;
+        };
+        expect(mediaStub.GetDisplayCaptureSupport()).toEqual({
+            Display: false,
+            ElementCapture: false,
+            RegionCapture: false,
+        });
+        expect(await mediaStub.RequestDisplayCapture()).toEqual({
+            Status: 'failed',
+            Reason: 'unsupported',
+            Message: 'Display capture is not supported in React Native.',
+        });
+        expect(mediaStub.CapturedSurfaceOf({})).toBe('unknown');
     });
 
     it('ensures every named import from a Metro-stubbed module across all kept transitive @memberjunction/* packages exists on the stub (P1-1)', () => {
@@ -593,5 +719,88 @@ describe('ADR-3 Hermes Bundle Diet', () => {
         const arg = serialized.slice('window.__mjReceive('.length, serialized.lastIndexOf(')'));
         const decoded = JSON.parse(JSON.parse(arg) as string) as InitMessage;
         expect(decoded.ComponentProps).toEqual({ region: 'West', metricKey: 'ARR' });
+    });
+
+    it('declares a valid, complete STUB_MANIFEST with existing targets and zero orphaned metro-stubs files', () => {
+        const validCategories = new Set(['server-only', 'desktop-only', 'unsupported-transport', 'bundle-size-shim']);
+        const seenIds = new Set<string>();
+        const referencedStubFiles = new Set<string>();
+
+        expect(bundleDiet.STUB_MANIFEST.length).toBeGreaterThanOrEqual(15);
+
+        for (const entry of bundleDiet.STUB_MANIFEST) {
+            expect(entry.id.trim().length, 'manifest entry id must be non-empty').toBeGreaterThan(0);
+            expect(seenIds.has(entry.id), `duplicate manifest id "${entry.id}"`).toBe(false);
+            seenIds.add(entry.id);
+
+            expect(entry.ownerPackage.trim().length, `${entry.id} must declare ownerPackage`).toBeGreaterThan(0);
+            expect(validCategories.has(entry.category), `${entry.id} has invalid category "${entry.category}"`).toBe(true);
+            expect(entry.rationale.trim().length, `${entry.id} must document rationale`).toBeGreaterThan(10);
+            expect(existsSync(entry.stubPath), `${entry.id} stub target missing on disk: ${entry.stubPath}`).toBe(true);
+            referencedStubFiles.add(entry.stubFile);
+
+            if (entry.matchKind === 'specifier') {
+                const count = (entry.specifiers?.length ?? 0) + (entry.exactSpecifiers?.length ?? 0);
+                expect(count, `${entry.id} specifier rule must declare at least one specifier`).toBeGreaterThan(0);
+            } else if (entry.matchKind === 'path') {
+                expect(entry.patterns?.length ?? 0, `${entry.id} path rule must declare at least one pattern`).toBeGreaterThan(0);
+            } else if (entry.matchKind === 'custom') {
+                expect(typeof entry.predicate, `${entry.id} custom rule must provide predicate`).toBe('function');
+            }
+        }
+
+        const diskStubFiles = readdirSync(bundleDiet.STUBS_DIR)
+            .filter((name) => !name.startsWith('.'))
+            .sort();
+        expect(diskStubFiles.filter((name) => !referencedStubFiles.has(name))).toEqual([]);
+    });
+
+    it('blocks server-only packages (mssql, pg, typeorm, express, playwright, etc.) from entering the mobile dependency graph', () => {
+        const mobilePkgDir = resolve(__dirname, '../..');
+        const forbidden = new Set(bundleDiet.FORBIDDEN_SERVER_PACKAGES);
+        for (const required of ['mssql', 'pg', 'typeorm', 'express', 'playwright']) {
+            expect(forbidden.has(required), `FORBIDDEN_SERVER_PACKAGES must include "${required}"`).toBe(true);
+        }
+
+        const mobilePkgJson = JSON.parse(readFileSync(join(mobilePkgDir, 'package.json'), 'utf8')) as {
+            dependencies?: Record<string, string>;
+            peerDependencies?: Record<string, string>;
+        };
+        const violations: string[] = [];
+        for (const dep of [...Object.keys(mobilePkgJson.dependencies ?? {}), ...Object.keys(mobilePkgJson.peerDependencies ?? {})]) {
+            if (forbidden.has(dep)) {
+                violations.push(`@memberjunction/mobile-app -> ${dep}`);
+            }
+        }
+
+        const transitivePackages = collectTransitiveMemberJunctionPackages(mobilePkgDir);
+        expect(transitivePackages.length).toBeGreaterThan(10);
+        for (const pkg of transitivePackages) {
+            const pkgJson = JSON.parse(readFileSync(join(pkg.dir, 'package.json'), 'utf8')) as {
+                dependencies?: Record<string, string>;
+            };
+            for (const dep of Object.keys(pkgJson.dependencies ?? {})) {
+                if (forbidden.has(dep)) {
+                    violations.push(`${pkg.name} -> ${dep}`);
+                }
+            }
+        }
+
+        const runtimeFiles = [
+            ...collectRuntimeSourceFiles(resolve(__dirname, '..')),
+            ...collectRuntimeSourceFiles(resolve(__dirname, '../../app')),
+        ];
+        for (const filePath of runtimeFiles) {
+            const content = readFileSync(filePath, 'utf8');
+            for (const pkg of forbidden) {
+                const escaped = pkg.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                const importRe = new RegExp(`(?:from\\s+|import\\s*\\(\\s*|import\\s+|require\\s*\\(\\s*)['"]${escaped}(?:/[^'"]*)?['"]`);
+                if (importRe.test(content)) {
+                    violations.push(`${relative(resolve(mobilePkgDir, '../..'), filePath)} imports "${pkg}"`);
+                }
+            }
+        }
+
+        expect(violations).toEqual([]);
     });
 });

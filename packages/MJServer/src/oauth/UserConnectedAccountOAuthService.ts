@@ -181,34 +181,45 @@ export class UserConnectedAccountOAuthService {
             if (accountType.Status !== 'Active') {
                 continue;
             }
-            const fullConnectAllowed = await this.isTypeEnabledAtStart(accountType);
             const configured = await this.isTypeConfigured(accountType);
-            let allowedAtStart = fullConnectAllowed;
+            let policyAllowed = true;
+            let policyBlockedReason: string | null = null;
             let availableScopes =
                 accountType.OAuthConfig?.availableScopes ?? accountType.FieldSchema?.availableScopes ?? [];
             let defaultScopes = accountType.OAuthConfig?.defaultScopes ?? null;
 
-            // Under UtilityMailboxesOnly, full mailbox connect is denied, but non-mailbox chat/meeting
-            // scopes (e.g. Microsoft Teams, Google Chat/Meet) may still be permitted. Probe policy with
-            // the non-mailbox subset of availableScopes and expose ONLY those permitted scopes to the wizard.
-            if (
-                !fullConnectAllowed &&
-                accountType.IsEnabledForOrg &&
-                IsOAuthFlow(accountType.AuthFlow) &&
-                accountType.OAuthConfig
-            ) {
-                const nonMailboxAvailableScopes = availableScopes.filter((opt) =>
-                    IsNonMailboxOrIdentityScope(opt.scope)
-                );
-                const nonMailboxTokens = nonMailboxAvailableScopes.map((opt) => opt.scope);
+            // Only evaluate communication-provider connect policy when the connector itself is enabled
+            // for the org; otherwise ValidateConnectPolicy short-circuits on !IsEnabledForOrg and would
+            // falsely report a separate policy block on every disabled connector.
+            if (accountType.IsEnabledForOrg) {
+                const fullConnectPolicy = await this.evaluateConnectPolicyAtStart(accountType);
+                policyAllowed = fullConnectPolicy.Allowed;
+                policyBlockedReason = fullConnectPolicy.Allowed ? null : fullConnectPolicy.Reason;
+
+                // Under UtilityMailboxesOnly, full mailbox connect is denied, but non-mailbox chat/meeting
+                // scopes (e.g. Microsoft Teams, Google Chat/Meet) may still be permitted. Probe policy with
+                // the non-mailbox subset of availableScopes and expose ONLY those permitted scopes to the wizard.
                 if (
-                    AreScopesNonMailboxOnly(nonMailboxTokens) &&
-                    (await this.isTypeEnabledAtStart(accountType, nonMailboxTokens))
+                    !fullConnectPolicy.Allowed &&
+                    IsOAuthFlow(accountType.AuthFlow) &&
+                    accountType.OAuthConfig
                 ) {
-                    const scopeDelimiter = accountType.OAuthConfig.scopeParam === 'user_scope' ? ',' : ' ';
-                    allowedAtStart = true;
-                    availableScopes = nonMailboxAvailableScopes;
-                    defaultScopes = FilterNonMailboxScopes(accountType.OAuthConfig.defaultScopes, scopeDelimiter);
+                    const nonMailboxAvailableScopes = availableScopes.filter((opt) =>
+                        IsNonMailboxOrIdentityScope(opt.scope)
+                    );
+                    const nonMailboxTokens = nonMailboxAvailableScopes.map((opt) => opt.scope);
+                    if (AreScopesNonMailboxOnly(nonMailboxTokens)) {
+                        const nonMailboxPolicy = await this.evaluateConnectPolicyAtStart(accountType, nonMailboxTokens);
+                        if (nonMailboxPolicy.Allowed) {
+                            const scopeDelimiter = accountType.OAuthConfig.scopeParam === 'user_scope' ? ',' : ' ';
+                            policyAllowed = true;
+                            policyBlockedReason = null;
+                            availableScopes = nonMailboxAvailableScopes;
+                            defaultScopes = FilterNonMailboxScopes(accountType.OAuthConfig.defaultScopes, scopeDelimiter);
+                        } else if (nonMailboxPolicy.Reason) {
+                            policyBlockedReason = nonMailboxPolicy.Reason;
+                        }
+                    }
                 }
             }
 
@@ -222,9 +233,11 @@ export class UserConnectedAccountOAuthService {
                 LogoURL: accountType.LogoURL,
                 AuthFlow: accountType.AuthFlow,
                 AllowMultiplePerUser: accountType.AllowMultiplePerUser,
-                EnabledForOrg: accountType.IsEnabledForOrg && allowedAtStart,
+                EnabledForOrg: accountType.IsEnabledForOrg,
+                PolicyAllowed: policyAllowed,
+                PolicyBlockedReason: accountType.IsEnabledForOrg && !policyAllowed ? policyBlockedReason : null,
                 Configured: configured,
-                Available: accountType.IsEnabledForOrg && allowedAtStart && configured,
+                Available: accountType.IsEnabledForOrg && policyAllowed && configured,
                 FieldSchema: accountType.FieldSchema,
                 DefaultScopes: defaultScopes,
                 AvailableScopes: availableScopes,
@@ -1020,10 +1033,10 @@ export class UserConnectedAccountOAuthService {
         });
     }
 
-    private async isTypeEnabledAtStart(
+    private async evaluateConnectPolicyAtStart(
         accountType: ConnectedAccountTypeDescriptor,
         requestedScopes?: string | readonly string[] | null
-    ): Promise<boolean> {
+    ): Promise<{ Allowed: boolean; Reason: string | null }> {
         if (typeof this.store.ValidateConnectPolicy === 'function') {
             const policy = await this.store.ValidateConnectPolicy({
                 Provider: accountType.Name,
@@ -1031,12 +1044,31 @@ export class UserConnectedAccountOAuthService {
                 Phase: 'start',
                 ...(requestedScopes != null ? { RequestedScopes: requestedScopes } : {}),
             });
-            return policy.Allowed;
+            if (policy.Allowed) {
+                return { Allowed: true, Reason: null };
+            }
+            const rawReason = policy.ErrorMessage?.trim();
+            return {
+                Allowed: false,
+                Reason: rawReason ? RedactSensitiveOAuthText(rawReason) : null,
+            };
         }
         if (typeof this.store.IsProviderEnabledForOrg === 'function') {
-            return this.store.IsProviderEnabledForOrg(accountType.Name);
+            const allowed = await this.store.IsProviderEnabledForOrg(accountType.Name);
+            return {
+                Allowed: allowed,
+                Reason: allowed ? null : `Organization policy does not allow '${accountType.Name}' connected accounts.`,
+            };
         }
-        return accountType.IsEnabledForOrg;
+        return { Allowed: accountType.IsEnabledForOrg, Reason: null };
+    }
+
+    private async isTypeEnabledAtStart(
+        accountType: ConnectedAccountTypeDescriptor,
+        requestedScopes?: string | readonly string[] | null
+    ): Promise<boolean> {
+        const evaluated = await this.evaluateConnectPolicyAtStart(accountType, requestedScopes);
+        return evaluated.Allowed;
     }
 
     private async isTypeConfigured(accountType: ConnectedAccountTypeDescriptor): Promise<boolean> {
