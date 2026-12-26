@@ -895,3 +895,56 @@ describe('Connected record identity', () => {
     expect(SelectInboxConnectedRecords(links).map(item => item.ID)).toEqual(['link-1', 'second', 'fourth']);
   });
 });
+
+describe('Self-sent email reply fallback', () => {
+  it('falls back to keeping selfAddress on Reply and Reply All when stripping self leaves 0 recipients', () => {
+    const selfThread = makeThread({
+      SenderName: 'Amith Nagarajan',
+      SenderAddress: 'amith@bluecypress.io',
+      Participants: [
+        { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', Role: 'To', IsExternal: false },
+      ],
+      Messages: [
+        {
+          ID: 'msg-self',
+          ThreadID: 'thread-1',
+          MessageKind: 'Original',
+          Direction: 'Inbound',
+          SenderName: 'Amith Nagarajan',
+          SenderAddress: 'amith@bluecypress.io',
+          Recipients: [
+            { Name: 'Amith Nagarajan', Address: 'amith@bluecypress.io', Role: 'To', IsExternal: false },
+          ],
+          Subject: 'Amith Q1 focus',
+          BodyPlainText: 'Notes to self.',
+          SentOrReceivedAt: '2026-12-26T10:00:00.000Z',
+          IsExternalAudience: false,
+        },
+      ],
+    });
+
+    const replyDraft = CreateThreadReplyDraft(
+      selfThread,
+      'reply',
+      'amith@bluecypress.io',
+      'amith@bluecypress.io',
+    );
+    expect(replyDraft.To.map((r) => r.Address)).toEqual(['amith@bluecypress.io']);
+    replyDraft.BodyPlainText = 'Adding Q1 follow-up item.';
+    const gov = {
+      EffectivePolicy: CreateFailClosedGovernancePolicy(),
+      LockedByTier: {},
+      AppliedPolicyIDs: [],
+    };
+    const validation = ValidateComposerDraft(replyDraft, gov);
+    expect(validation.CanSend).toBe(true);
+
+    const replyAllDraft = CreateThreadReplyDraft(
+      selfThread,
+      'replyAll',
+      'amith@bluecypress.io',
+      'amith@bluecypress.io',
+    );
+    expect(replyAllDraft.To.map((r) => r.Address)).toEqual(['amith@bluecypress.io']);
+  });
+});

@@ -67,6 +67,13 @@ export function ParseResolverTargets(configJson: string | null | undefined): Det
 }
 
 /**
+ * Per-sync-run memoization cache for {@link DeterministicT0Resolver} entity table scans.
+ * Scoped strictly to a single ingestion batch (never process-global) and keyed by
+ * `(userId, entityId, fields)` so live per-user RLS/FLS results are never shared across principals.
+ */
+export type DeterministicT0BatchCache = Map<string, ReadonlyArray<Record<string, unknown>>>;
+
+/**
  * Axis 2 Plugin Base Class — Entity Link Resolvers.
  * Implementations MUST execute all entity lookups under `principal.ContextUser`
  * so zero entity highlights leak without live RLS/FLS read access.
@@ -83,6 +90,7 @@ export abstract class BaseInboxEntityResolver {
     secret: string,
     participants: ReadonlyArray<InboxRecipient>,
     targets?: ReadonlyArray<DeterministicEntityTarget>,
+    batchCache?: DeterministicT0BatchCache,
   ): Promise<InlineEntityLinkDraft[]>;
 }
 
@@ -137,6 +145,7 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
     secret: string,
     participants: ReadonlyArray<InboxRecipient>,
     targets: ReadonlyArray<DeterministicEntityTarget> = [],
+    batchCache?: DeterministicT0BatchCache,
   ): Promise<InlineEntityLinkDraft[]> {
     if (principal.IsSystem !== false) {
       throw new Error('DeterministicT0Resolver requires a non-System principal context.');
@@ -164,80 +173,118 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
           ? { EntityName: target.EntityName, DisplayField: target.DisplayField }
           : target;
       const fieldsToSelect = collectTargetFields(pkName, effectiveTarget);
-      let afterKey: CompositeKey | undefined;
-      let keepPaging = true;
+      const cacheKey = `${principal.UserID.toLowerCase()}|${entityInfo.ID.toLowerCase()}|${fieldsToSelect.join(',')}`;
+      const rows = await this.loadTargetRows(
+        provider,
+        rv,
+        principal,
+        entityInfo,
+        fieldsToSelect,
+        cacheKey,
+        batchCache,
+      );
 
-      while (keepPaging) {
-        const res = await rv.RunView<Record<string, unknown>>(
-          {
-            EntityName: entityInfo.Name,
-            Fields: fieldsToSelect,
-            AfterKey: afterKey,
-            MaxRows: T0_KEYSET_PAGE_SIZE,
-            ResultType: 'simple',
-          },
-          principal.ContextUser,
+      for (const row of rows) {
+        const recordId = String(row[pkName] ?? '');
+        const displayName = String(row[effectiveTarget.DisplayField] ?? '').trim();
+        if (!recordId || !displayName || displayName.length < DEFAULT_MIN_CODE_LENGTH) {
+          continue;
+        }
+        const dedupKey = `${entityInfo.ID.toLowerCase()}:${recordId.toLowerCase()}`;
+        if (seen.has(dedupKey)) {
+          continue;
+        }
+
+        const codeValue = effectiveTarget.CodeField
+          ? String(row[effectiveTarget.CodeField] ?? '').trim()
+          : '';
+        const matched = findMatchOffset(canonicalText, displayName, codeValue);
+        const participantMatch = participants.some(
+          (p) =>
+            (p.Name && displayName.toLowerCase() === p.Name.trim().toLowerCase()) ||
+            (codeValue && codeValue.toLowerCase() === p.Address.trim().toLowerCase()),
         );
-        if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
-          // Fail closed when the caller lacks read access, RLS blocks the entity, or table ends.
-          break;
+        if (!matched && !participantMatch) {
+          continue;
         }
 
-        for (const rawRow of res.Results) {
-          const row = entityInfo.FieldLevelSecurityApplies
-            ? (ProjectEntityValuesForUser(provider, entityInfo, rawRow, principal.ContextUser) ?? rawRow)
-            : rawRow;
-          const recordId = String(rawRow[pkName] ?? '');
-          const displayName = String(row[effectiveTarget.DisplayField] ?? '').trim();
-          if (!recordId || !displayName || displayName.length < DEFAULT_MIN_CODE_LENGTH) {
-            continue;
-          }
-          const dedupKey = `${entityInfo.ID.toLowerCase()}:${recordId.toLowerCase()}`;
-          if (seen.has(dedupKey)) {
-            continue;
-          }
-
-          const codeValue = effectiveTarget.CodeField
-            ? String(row[effectiveTarget.CodeField] ?? '').trim()
-            : '';
-          const matched = findMatchOffset(canonicalText, displayName, codeValue);
-          const participantMatch = participants.some(
-            (p) =>
-              (p.Name && displayName.toLowerCase() === p.Name.trim().toLowerCase()) ||
-              (codeValue && codeValue.toLowerCase() === p.Address.trim().toLowerCase()),
-          );
-          if (!matched && !participantMatch) {
-            continue;
-          }
-
-          seen.add(dedupKey);
-          drafts.push({
-            TargetEntityID: entityInfo.ID,
-            TargetEntityName: entityInfo.Name,
-            TargetRecordID: recordId,
-            TargetDisplayName: displayName,
-            // Omit anchor for participant-only matches so unrelated opening body text is never highlighted.
-            Anchor: matched ? CreateTextQuoteAnchor(canonicalText, matched.start, matched.end, secret) : null,
-            Confidence: participantMatch && !matched ? CONFIDENCE_EXACT_PARTICIPANT : CONFIDENCE_EXACT_TEXT,
-            ResolverDriverClass: this.DriverClass,
-          });
-        }
-
-        if (res.Results.length < T0_KEYSET_PAGE_SIZE) {
-          keepPaging = false;
-        } else {
-          const lastRow = res.Results[res.Results.length - 1];
-          const nextKey = CompositeKey.FromEntityRecord(entityInfo, lastRow);
-          if (!nextKey || nextKey.KeyValuePairs.length === 0) {
-            keepPaging = false;
-          } else {
-            afterKey = nextKey;
-          }
-        }
+        seen.add(dedupKey);
+        drafts.push({
+          TargetEntityID: entityInfo.ID,
+          TargetEntityName: entityInfo.Name,
+          TargetRecordID: recordId,
+          TargetDisplayName: displayName,
+          // Omit anchor for participant-only matches so unrelated opening body text is never highlighted.
+          Anchor: matched ? CreateTextQuoteAnchor(canonicalText, matched.start, matched.end, secret) : null,
+          Confidence: participantMatch && !matched ? CONFIDENCE_EXACT_PARTICIPANT : CONFIDENCE_EXACT_TEXT,
+          ResolverDriverClass: this.DriverClass,
+        });
       }
     }
 
     return drafts;
+  }
+
+  private async loadTargetRows(
+    provider: IMetadataProvider,
+    rv: RunView,
+    principal: InboxPrincipalContext,
+    entityInfo: NonNullable<ReturnType<IMetadataProvider['EntityByName']>>,
+    fieldsToSelect: string[],
+    cacheKey: string,
+    batchCache?: DeterministicT0BatchCache,
+  ): Promise<ReadonlyArray<Record<string, unknown>>> {
+    if (batchCache) {
+      const cached = batchCache.get(cacheKey);
+      if (cached) {
+        return cached;
+      }
+    }
+
+    const collected: Record<string, unknown>[] = [];
+    let afterKey: CompositeKey | undefined;
+    let keepPaging = true;
+
+    while (keepPaging) {
+      const res = await rv.RunView<Record<string, unknown>>(
+        {
+          EntityName: entityInfo.Name,
+          Fields: fieldsToSelect,
+          AfterKey: afterKey,
+          MaxRows: T0_KEYSET_PAGE_SIZE,
+          ResultType: 'simple',
+        },
+        principal.ContextUser,
+      );
+      if (!res.Success || !Array.isArray(res.Results) || res.Results.length === 0) {
+        // Fail closed when the caller lacks read access, RLS blocks the entity, or table ends.
+        break;
+      }
+
+      for (const rawRow of res.Results) {
+        const projected = entityInfo.FieldLevelSecurityApplies
+          ? (ProjectEntityValuesForUser(provider, entityInfo, rawRow, principal.ContextUser) ?? rawRow)
+          : rawRow;
+        collected.push(projected);
+      }
+
+      if (res.Results.length < T0_KEYSET_PAGE_SIZE) {
+        keepPaging = false;
+      } else {
+        const lastRow = res.Results[res.Results.length - 1];
+        const nextKey = CompositeKey.FromEntityRecord(entityInfo, lastRow);
+        if (!nextKey || nextKey.KeyValuePairs.length === 0) {
+          keepPaging = false;
+        } else {
+          afterKey = nextKey;
+        }
+      }
+    }
+
+    if (batchCache) {
+      batchCache.set(cacheKey, collected);
+    }
+    return collected;
   }
 
   /**

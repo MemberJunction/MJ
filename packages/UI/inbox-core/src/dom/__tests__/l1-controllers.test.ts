@@ -2307,6 +2307,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       Messages: [
         {
           ...base.Threads[0]!.Messages[0]!,
+          BodyHTML: null,
           BodyPlainText: 'Discuss Alice Mercer and Bob Carter today.',
         },
       ],
@@ -2337,6 +2338,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
     const ctrl = new MJInboxThreadDetailController({
       Thread: threadWithTwoLinks,
+      InspectorCollapsed: true,
       OnResolveHovercard: resolveSpy,
       OnSubmitLinkFeedback: feedbackSpy,
       OnRecordOpenRequested: openRecordSpy,
@@ -2344,7 +2346,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     ctrl.Mount(host);
 
     const clickLink = (id: string) => {
-      host.querySelector<HTMLButtonElement>(`[data-testid="inbox-entity-pill-${id}"]`)!.click();
+      host.querySelector<HTMLButtonElement>(`[data-testid="inbox-inline-link-${id}"]`)!.click();
     };
     const popPending = (id: string) => pendingByLink.get(id)!.shift()!;
 
@@ -2901,25 +2903,26 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       const streamText = host.querySelector('[data-testid="inbox-thread-list"]')?.textContent ?? '';
       expect(streamText).not.toContain('Local Multi-Source Fixture');
 
-      // 3. Thread detail header hides raw driver pills and formats entity chips cleanly without "MJ: " prefixes
+      // 3. Thread detail header hides raw driver pills and docked right-rail cards format human entity names without "MJ: " prefixes
       const detailHeaderText = host.querySelector('.mj-inbox-reader-header')?.textContent ?? '';
       expect(detailHeaderText).not.toContain('LocalJsonMultiSource');
       expect(detailHeaderText).not.toContain('MJ: Users:');
       expect(detailHeaderText).not.toContain('MJ: Companies:');
-      expect(host.querySelector('[data-testid="inbox-entity-pill-lnk-user"]')?.textContent).toBe('Henri Dubois');
-      expect(host.querySelector('[data-testid="inbox-entity-pill-lnk-comp"]')?.textContent).toBe(
+      await flushMicrotasks();
+      expect(host.querySelector('[data-testid="inbox-record-lnk-user"]')?.textContent).toContain('Henri Dubois');
+      expect(host.querySelector('[data-testid="inbox-record-lnk-comp"]')?.textContent).toContain(
         'Fromagerie Saint-Clair',
       );
 
       // 4. Primary message renders cleanly
       expect(host.querySelector('[data-testid="inbox-msg-msg-1"]')).not.toBeNull();
 
-      // 5. Universal MJRecordPreviewPopoverController strips "MJ: " prefix from entity badge
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-lnk-comp"]')!.click();
-      await flushMicrotasks();
-      const popover = host.querySelector<HTMLElement>('[data-mj-ui-name="MJRecordPreviewPopoverController"]');
-      expect(popover).not.toBeNull();
-      const hovercardText = popover?.textContent ?? '';
+      // 5. Docked universal MJRecordPreviewCardController strips "MJ: " prefix from entity badge
+      const compCard = host.querySelector<HTMLElement>(
+        '[data-testid="inbox-record-lnk-comp"] [data-mj-ui-name="MJRecordPreviewCardController"]',
+      );
+      expect(compCard).not.toBeNull();
+      const hovercardText = compCard?.textContent ?? '';
       expect(hovercardText).toContain('Fromagerie Saint-Clair');
       expect(hovercardText).toContain('Companies');
       expect(hovercardText).not.toContain('MJ: Companies');
@@ -5101,6 +5104,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const data = createFixtureData();
+    data.Threads[0]!.Messages[0]!.BodyHTML = null;
     const openSpy = vi.fn();
     const saveSpy = vi.fn(async (req) => ({
       Success: true,
@@ -5156,7 +5160,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     ctrl.Mount(host);
 
     try {
-      const pill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!;
+      const pill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!;
       expect(pill.getAttribute('aria-haspopup')).toBe('dialog');
       expect(pill.getAttribute('aria-expanded')).toBe('false');
       expect(host.querySelector('.mj-inbox-hovercard')).toBeNull();
@@ -5260,12 +5264,14 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
     const threadWithActiveLink = {
       ...data.Threads[0]!,
+      Messages: data.Threads[0]!.Messages.map((m) => ({ ...m, BodyHTML: null })),
       EntityLinks: data.Threads[0]!.EntityLinks.map((l) =>
         l.ID === 'link-1' ? { ...l, State: 'Active' as const } : l,
       ),
     };
     const ctrl = new MJInboxThreadDetailController({
       Thread: threadWithActiveLink,
+      InspectorCollapsed: true,
       PreviewHoverDelayMs: 0,
       PreviewCloseDelayMs: 30,
       OnResolveHovercard: resolveSpy,
@@ -5278,7 +5284,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     ctrl.Mount(host);
 
     try {
-      const pill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!;
+      const pill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!;
 
       // F-5: mouseenter -> focus -> click -> mouseleave -> mouseenter on one pill resolves ONLY ONCE with no Loading reset
       pill.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
@@ -5359,7 +5365,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       ctrl.CloseHovercard();
       ctrl.Update({ OnResolveHovercard: undefined });
       const prevOpenCalls = openSpy.mock.calls.length;
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!.click();
       await flushMicrotasks();
       const noResolverPop = host.querySelector<HTMLElement>('[data-mj-ui-name="MJRecordPreviewPopoverController"]')!;
       expect(noResolverPop.querySelector('[role="alert"]')?.textContent).toContain('Preview unavailable.');
@@ -5428,8 +5434,10 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       },
     });
 
+    data.Threads[0]!.Messages[0]!.BodyHTML = null;
     const ctrl = new MJInboxThreadDetailController({
       Thread: data.Threads[0]!,
+      InspectorCollapsed: true,
       PreviewHoverDelayMs: 200,
       PreviewCloseDelayMs: 150,
       OnResolveHovercard: resolveSpy as unknown as (link: typeof data.Threads[0]['EntityLinks'][0]) => Promise<never>,
@@ -5443,7 +5451,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
     try {
       // 1. F-4: Re-render during hover delay re-resolves the new connected trigger cleanly
-      const oldPill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!;
+      const oldPill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!;
       oldPill.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
       vi.advanceTimersByTime(100);
       ctrl.Update({ Thread: { ...data.Threads[0]!, Subject: 'Updated Subject Mid-Hover' } });
@@ -5467,7 +5475,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(getPopover()!.contains(document.activeElement)).toBe(true);
 
       // F-9: mouseleave starts close timer, pointer travel into card cancels it, leaving card closes after grace delay
-      const livePill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!;
+      const livePill = host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!;
       livePill.dispatchEvent(new MouseEvent('mouseleave', { bubbles: true }));
       vi.advanceTimersByTime(80);
       getPopover()!.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
@@ -5479,7 +5487,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(getPopover()).toBeNull();
 
       // 2. F-4: Link dismissed during hover delay aborts cleanly and never opens
-      const livePill2 = host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!;
+      const livePill2 = host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!;
       livePill2.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
       vi.advanceTimersByTime(100);
       ctrl.Update({
@@ -5497,7 +5505,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       ctrl.Update({ Thread: data.Threads[0]! });
 
       // 3. F-9: Restricted card hides Quick Edit even when OnSaveRecordPreview is supplied
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!.click();
       resolveHover({
         Allowed: false,
         EntityID: link1.EntityID,
@@ -5512,7 +5520,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       ctrl.CloseHovercard();
 
       // 4. F-6(a): focusout when tabbing outside card & trigger closes popover and resets aria-expanded
-      const pillForFocus = host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!;
+      const pillForFocus = host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!;
       pillForFocus.click();
       resolveHover(editablePreview());
       await vi.advanceTimersByTimeAsync(0);
@@ -5575,7 +5583,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
 
       // Close mid-save ignores late rejection
       ctrl.Update({ Thread: data.Threads[0]! });
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!.click();
       resolveHover(editablePreview());
       await vi.advanceTimersByTimeAsync(0);
       getPopover()!.querySelector<HTMLButtonElement>('[aria-label="Quick edit summary fields"]')!.click();
@@ -5589,7 +5597,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(getPopover()).toBeNull();
 
       // Destroy mid-save ignores late resolution
-      host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-link-1"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-inline-link-link-1"]')!.click();
       resolveHover(editablePreview());
       await vi.advanceTimersByTimeAsync(0);
       getPopover()!.querySelector<HTMLButtonElement>('[aria-label="Quick edit summary fields"]')!.click();
@@ -5828,21 +5836,19 @@ describe('Canvas workspace layout and connected records', () => {
     });
     ctrl.Mount(host);
     try {
-      expect(host.querySelectorAll('.mj-inbox-record')).toHaveLength(3);
+      await flushMicrotasks();
+      expect(host.querySelectorAll('[data-mj-ui-name="MJRecordPreviewCardController"]')).toHaveLength(3);
       expect(host.querySelector('.mj-inbox-reader-header')!.textContent).not.toContain(link.DisplayName);
       expect(element(host, 'inbox-toggle-inspector').textContent).toContain('3');
-      element(host, 'inbox-record-open-link-1').click();
+      const firstCard = element(host, 'inbox-record-link-1');
+      expect(firstCard.textContent).toContain('Madison');
+      firstCard.querySelector<HTMLButtonElement>('.mj-record-preview-title-link')!.click();
       expect(open).toHaveBeenCalledWith(expect.objectContaining({ EntityID: link.EntityID, RecordID: link.RecordID }));
-      element(host, 'inbox-record-copy-link-1').click();
+      const copyBtn = firstCard.querySelector<HTMLButtonElement>('[aria-label="Copy Record ID"]')!;
+      copyBtn.click();
       await flushMicrotasks();
       expect(copy).toHaveBeenCalledWith(link.RecordID);
-      expect(element(host, 'inbox-record-copy-link-1').textContent).toBe('Copied');
-      const preview = element(host, 'inbox-record-preview-link-1');
-      preview.click();
-      preview.dispatchEvent(new MouseEvent('mouseleave'));
-      await flushMicrotasks();
-      expect(host.querySelector('[data-mj-ui-name="MJRecordPreviewPopoverController"]')?.textContent).toContain('Madison');
-      expect(element(host, 'inbox-record-link-1').textContent).toContain('Madison');
+      expect(copyBtn.textContent).toContain('Copied!');
       element(host, 'inbox-collapse-inspector').click();
       expect(element(host, 'inbox-inspector').hidden).toBe(true);
       element(host, 'inbox-toggle-inspector').click();
@@ -5850,7 +5856,7 @@ describe('Canvas workspace layout and connected records', () => {
       const empty = createFixtureData();
       empty.Threads[0]!.EntityLinks = [];
       ctrl.UpdateData(empty);
-      expect(host.querySelectorAll('.mj-inbox-record')).toHaveLength(0);
+      expect(host.querySelectorAll('[data-mj-ui-name="MJRecordPreviewCardController"]')).toHaveLength(0);
       element(host, 'inbox-link-record-empty').click();
       expect(element(host, 'inbox-attach-modal').dataset['open']).toBe('true');
     } finally {
@@ -5867,7 +5873,8 @@ describe('Canvas workspace layout and connected records', () => {
     ctrl.Mount(host);
     const before = document.body.style.userSelect;
     try {
-      expect(host.querySelectorAll('[role="separator"]')).toHaveLength(3);
+      expect(host.querySelectorAll('[role="separator"][aria-orientation="vertical"]')).toHaveLength(3);
+      expect(host.querySelector('[data-testid="inbox-composer-resizer"]')?.getAttribute('aria-orientation')).toBe('horizontal');
       expect(host.querySelector('.mj-inbox-sandbox-frame')).toBeTruthy();
       for (const [pane, field, direction] of [['nav', 'NavWidth', 1], ['list', 'ListWidth', 1], ['inspector', 'InspectorWidth', -1]] as const) {
         const splitter = element(host, 'inbox-splitter-' + pane);
@@ -5894,5 +5901,85 @@ describe('Canvas workspace layout and connected records', () => {
     } finally { ctrl.Destroy(); }
     expect(document.body.style.userSelect).toBe(before);
     expect(document.body.dataset['mjInboxResizing']).toBeUndefined();
+  });
+
+  it('Live dogfooding fixes: editable To bar, dark HTML canvas toggle, attachment downloads, composer expand, GroupLabel, and 1-click Sync UX', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    document.documentElement.setAttribute('data-theme', 'dark');
+    const data = createFixtureData();
+    data.Accounts[0]!.GroupLabel = 'ICF Demo';
+    data.Threads[0]!.Messages[0]!.BodyHTML = '<p style="color:#000;background:#fff">Q1 Focus Plan</p>';
+    data.Threads[0]!.Messages[0]!.Attachments = [
+      { ID: 'att-q1', FileName: 'Q1-Focus.pdf', ContentType: 'application/pdf', SizeBytes: 253952 },
+    ];
+    const getAttachmentSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      Name: 'Q1-Focus.pdf',
+      ContentType: 'application/pdf',
+      Base64Content: btoa('PDF'),
+      SizeBytes: 3,
+    });
+    const syncSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      AccountID: data.Accounts[0]!.ID,
+      SyncedThreads: 3,
+      SyncedMessages: 3,
+    });
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      Callbacks: {
+        OnGetAttachmentContent: getAttachmentSpy,
+        OnSyncAccount: syncSpy,
+      },
+    });
+    ctrl.Mount(host);
+
+    try {
+      // 1. Instance-configured GroupLabel renders cleanly in sidebar without hardcoding in core
+      expect(host.querySelector(`[data-testid="inbox-channel-${data.ChannelTypes[0]!.ID}"]`)?.textContent).toContain('ICF Demo');
+
+      // 2. Dark-mode HTML iframe renders with dark surface + 1-click light background toggle
+      const darkFrame = host.querySelector<HTMLIFrameElement>('.mj-inbox-sandbox-frame')!;
+      expect(darkFrame.dataset['themeSurface']).toBe('dark');
+      expect(darkFrame.srcdoc).toContain('color-scheme:dark');
+      const canvasToggle = element(host, `inbox-msg-canvas-toggle-${data.Threads[0]!.Messages[0]!.ID}`);
+      canvasToggle.click();
+      const lightFrame = host.querySelector<HTMLIFrameElement>('.mj-inbox-sandbox-frame')!;
+      expect(lightFrame.dataset['themeSurface']).toBe('light');
+      expect(lightFrame.srcdoc).toContain('background:#ffffff');
+
+      // 3. Clickable attachment chip triggers OnGetAttachmentContent
+      const attBtn = element(host, 'inbox-msg-attachment-att-q1');
+      expect(attBtn.textContent).toContain('Q1-Focus.pdf');
+      expect(attBtn.textContent).toContain('248 KB');
+      attBtn.click();
+      await flushMicrotasks();
+      expect(getAttachmentSpy).toHaveBeenCalledWith(data.Threads[0]!.Messages[0]!.ID, 'att-q1');
+
+      // 4. Editable To: input in Reply mode adds recipient and activates Send
+      const toInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-composer-to-input"]')!;
+      toInput.value = 'colleague@acme.internal';
+      toInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      expect(host.querySelector('[data-testid="inbox-composer-to-chip-colleague@acme.internal"]')).not.toBeNull();
+
+      // 5. Expand/restore composer button toggles full-pane composer state
+      const expandBtn = element(host, 'inbox-composer-expand-btn');
+      expandBtn.click();
+      expect(host.querySelector('.mj-inbox-reader-pane')?.getAttribute('data-composer-expanded')).toBe('true');
+      element(host, 'inbox-composer-expand-btn').click();
+      expect(host.querySelector('.mj-inbox-reader-pane')?.getAttribute('data-composer-expanded')).toBeNull();
+
+      // 6. 1-click Sync button in left rail syncs active accounts and displays toast
+      element(host, 'inbox-sync-all-btn').click();
+      await flushMicrotasks();
+      expect(syncSpy).toHaveBeenCalledWith(data.Accounts[0]!.ID);
+      expect(host.querySelector('[data-testid="inbox-toast-region"]')?.textContent).toContain('3 threads');
+    } finally {
+      document.documentElement.removeAttribute('data-theme');
+      ctrl.Destroy();
+      host.remove();
+    }
   });
 });

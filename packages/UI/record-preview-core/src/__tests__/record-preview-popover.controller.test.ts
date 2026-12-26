@@ -1,6 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MJRecordPreviewPopoverController, type RecordPreviewPopoverOptions } from '../dom/index.js';
+import {
+    MJRecordPreviewCardController,
+    MJRecordPreviewPopoverController,
+    type RecordPreviewPopoverOptions,
+} from '../dom/index.js';
 import { BuildInitialEditDrafts, FormatCompactRecordID, type RecordPreviewData } from '../index.js';
 
 const summary: RecordPreviewData = {
@@ -212,5 +216,28 @@ describe('MJRecordPreviewPopoverController', () => {
         expect(get('popover').contains(document.activeElement)).toBe(true);
         update({ IsEditing: false, IsSavingEdit: false });
         expect(document.activeElement).toBe(get('quick-edit-btn'));
+    });
+
+    it('renders inline/docked cards via MJRecordPreviewCardController without AnchorRect and supports FooterActions', () => {
+        const inlineHost = document.createElement('div');
+        document.body.appendChild(inlineHost);
+        const onConfirm = vi.fn();
+        const cardCtrl = new MJRecordPreviewCardController(inlineHost, {
+            Summary: summary,
+            AllowQuickEdit: true,
+            FooterActions: [{ ID: 'confirm', Label: 'Confirm', TestId: 'card-confirm-btn', OnClick: onConfirm }],
+        });
+        const cardEl = inlineHost.querySelector('.mj-record-preview-card');
+        expect(cardEl).not.toBeNull();
+        expect(cardEl?.getAttribute('role')).toBe('article');
+        expect(cardEl?.getAttribute('data-mj-ui-name')).toBe('MJRecordPreviewCardController');
+        expect(cardEl?.textContent).toContain('Sam <Lee>');
+        const confirmBtn = inlineHost.querySelector<HTMLButtonElement>('[data-testid="card-confirm-btn"]');
+        expect(confirmBtn).not.toBeNull();
+        confirmBtn!.click();
+        expect(onConfirm).toHaveBeenCalledTimes(1);
+        cardCtrl.Destroy();
+        expect(inlineHost.querySelector('.mj-record-preview-card')).toBeNull();
+        inlineHost.remove();
     });
 });

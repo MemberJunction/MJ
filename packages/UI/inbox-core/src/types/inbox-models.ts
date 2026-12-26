@@ -85,8 +85,29 @@ export interface InboxAccountModel {
   HealthStatus: InboxAccountHealth;
   LastSyncedAt?: string | null;
   IsActive: boolean;
+  /** Optional display group label override configured via `SyncPolicyJSON.GroupLabel` / `DisplayName`. */
+  GroupLabel?: string | null;
   /** Configured mail folders included in sync (e.g. `['Inbox']` for Outlook Graph). */
   IncludedFolders?: string[];
+}
+
+/** Result returned by host `OnSyncAccount` callback (`Inbox.SyncAccount`). */
+export interface InboxSyncAccountResult {
+  Success: boolean;
+  AccountID: string;
+  SyncedThreads: number;
+  SyncedMessages: number;
+  ErrorMessage?: string | null;
+}
+
+/** Result returned by host `OnGetAttachmentContent` callback (`Inbox.GetAttachmentContent`). */
+export interface InboxAttachmentContentResult {
+  Success: boolean;
+  Name?: string;
+  ContentType?: string;
+  Base64Content?: string;
+  SizeBytes?: number;
+  ErrorMessage?: string | null;
 }
 
 /** Selectable mail folder returned by `Inbox.ListAccountFolders`. */
@@ -288,6 +309,7 @@ export interface InboxAttachmentModel {
   FileName: string;
   ContentType: string;
   SizeBytes: number;
+  IsInline?: boolean;
   ContentBase64?: string;
   /**
    * When an attachment's bytes are stored server-side on an existing draft/cancelled message

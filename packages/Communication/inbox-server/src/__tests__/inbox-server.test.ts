@@ -24,11 +24,13 @@ import {
   ApplyRedactions,
   AttachInboxMessageToRecordAction,
   BaseInboxAgentExtension,
+  BuildCanonicalReplyAudience,
   ComputeApprovalBindingDigest,
   ComputeAudienceHash,
   ComputeCanonicalDigest,
   CreateTextQuoteAnchor,
   DeterministicT0Resolver,
+  type DeterministicT0BatchCache,
   DraftInboxReplyAction,
   EscapeInboxLikePattern,
   EvaluateDeterministicRules,
@@ -44,6 +46,7 @@ import {
   InboxDiscardDraftServerOperation,
   InboxDraftReplyServerOperation,
   InboxEntityResolverRegistry,
+  InboxGetAttachmentContentServerOperation,
   InboxGetThreadServerOperation,
   InboxListSnapshotsForRecordServerOperation,
   InboxListThreadsServerOperation,
@@ -15273,5 +15276,126 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(triageRes.Summary).toBe('Customer needs invoice confirmation by 5pm.');
     expect(tables['MJ: Inbox Threads'][0].TriagePriority).toBe('Urgent');
     expect(tables['MJ: Inbox Threads'][0].TriageSummary).toBe('Customer needs invoice confirmation by 5pm.');
+  });
+
+  it('Live dogfooding server fixes: self-sent BuildCanonicalReplyAudience fallback, T0 batch memoization, and principal-scoped Inbox.GetAttachmentContent', async () => {
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+
+    // 1. Self-sent email fallback keeps selfAddress instead of returning []
+    const selfMsg = {
+      Direction: 'Inbound' as const,
+      SenderName: 'Amith Nagarajan',
+      SenderAddress: 'amith@bluecypress.io',
+      RecipientsJSON: JSON.stringify([{ Address: 'amith@bluecypress.io', Name: 'Amith Nagarajan', Role: 'To', IsExternal: false }]),
+      IsDraft: false,
+      OutboxState: 'None' as const,
+      ProviderMessageID: 'outlook-self-1',
+    };
+    const replyRecipients = BuildCanonicalReplyAudience(
+      [selfMsg],
+      'Reply',
+      'amith@bluecypress.io',
+      [],
+      ['bluecypress.io'],
+    );
+    expect(replyRecipients).toHaveLength(1);
+    expect(replyRecipients[0]!.Address).toBe('amith@bluecypress.io');
+    expect(replyRecipients[0]!.IsExternal).toBe(false);
+
+    // 2. DeterministicT0 batch memoization runs each entity query ONCE per batch across multiple messages
+    const tables: Record<string, FakeRecord[]> = {
+      Members: [
+        { ID: 'm-1', Name: 'Fromagerie Saint-Clair' },
+        { ID: 'm-2', Name: 'World Cheese Cup' },
+      ],
+    };
+    const provider = createStrictInMemoryProvider({ tables });
+    const runViewSpy = vi.spyOn(provider as unknown as { RunView: (...args: unknown[]) => unknown }, 'RunView');
+    const resolver = new DeterministicT0Resolver();
+    const alice = makeUser();
+    const principal = { UserID: alice.ID, ContextUser: alice, IsSystem: false as const };
+    const batchCache: DeterministicT0BatchCache = new Map();
+    const targets = [{ EntityName: 'Members', DisplayField: 'Name' }];
+
+    const res1 = await resolver.ResolveCandidates(provider, principal, 'Invoice for Fromagerie Saint-Clair', TEST_SECRET, [], targets, batchCache);
+    const res2 = await resolver.ResolveCandidates(provider, principal, 'Agenda for World Cheese Cup', TEST_SECRET, [], targets, batchCache);
+    const res3 = await resolver.ResolveCandidates(provider, principal, 'Follow-up on Fromagerie Saint-Clair', TEST_SECRET, [], targets, batchCache);
+
+    expect(res1.map((d) => d.TargetRecordID)).toEqual(['m-1']);
+    expect(res2.map((d) => d.TargetRecordID)).toEqual(['m-2']);
+    expect(res3.map((d) => d.TargetRecordID)).toEqual(['m-1']);
+    expect(runViewSpy).toHaveBeenCalledTimes(1);
+
+    // 3. Principal-scoped Inbox.GetAttachmentContent enforces RLS ownership and fetches attachment bytes
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob', Email: 'bob@example.org' });
+    const acctId = '50000000-0000-4000-8000-00000000a771';
+    const thrId = '70000000-0000-4000-8000-00000000a771';
+    const msgId = '80000000-0000-4000-8000-00000000a771';
+    const attTables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_OUTLOOK, Name: 'OutlookGraph', DriverClass: 'OutlookGraph', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Governance Policies': [makePolicy({}) as unknown as FakeRecord],
+      'MJ: Inbox Accounts': [
+        {
+          ID: acctId,
+          ChannelTypeID: CH_OUTLOOK,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Outlook',
+          AddressOrHandle: 'alice@example.org',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        { ID: thrId, AccountID: acctId, OwnerUserID: USER_ALICE_ID, Subject: 'Q1 Focus', DeletionState: 'Active', Save: async () => true },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: msgId,
+          AccountID: acctId,
+          ThreadID: thrId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'graph-msg-q1',
+          AttachmentsJSON: JSON.stringify([
+            { ID: 'att-pdf-1', FileName: 'Q1.pdf', ContentType: 'application/pdf', SizeBytes: 1024, IsInline: false },
+          ]),
+          Save: async () => true,
+        },
+      ],
+    };
+    const attProvider = createStrictInMemoryProvider({
+      tables: attTables,
+      enforceOwnerThreadReadRls: true,
+    });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue({
+      GetAttachmentContent: vi.fn().mockResolvedValue({
+        Success: true,
+        Name: 'Q1.pdf',
+        ContentType: 'application/pdf',
+        Base64Content: Buffer.from('PDF-BYTES').toString('base64'),
+        SizeBytes: 9,
+      }),
+    } as never);
+
+    // Non-owner Bob is denied
+    const bobRes = await svc.GetAttachmentContent(attProvider, bob, msgId, 'att-pdf-1');
+    expect(bobRes.Success).toBe(false);
+
+    // Owner Alice requesting unknown attachment ID is denied
+    const badAttRes = await svc.GetAttachmentContent(attProvider, alice, msgId, 'att-missing');
+    expect(badAttRes.Success).toBe(false);
+
+    // Owner Alice requesting valid attachment ID succeeds
+    const okRes = await svc.GetAttachmentContent(attProvider, alice, msgId, 'att-pdf-1');
+    expect(okRes.Success).toBe(true);
+    expect(okRes.Name).toBe('Q1.pdf');
+    expect(okRes.Base64Content).toBe(Buffer.from('PDF-BYTES').toString('base64'));
+
+    // Also verify InboxGetAttachmentContentServerOperation is registered
+    const op = new InboxGetAttachmentContentServerOperation();
+    expect(op.OperationKey).toBe('Inbox.GetAttachmentContent');
   });
 });

@@ -54,6 +54,7 @@ import {
 } from '../events/inbox-events.js';
 import {
   type InboxAccountModel,
+  type InboxAttachmentContentResult,
   type InboxNavMode,
   NormalizeInboxLayoutPrefs,
   type InboxAccountFoldersResult,
@@ -85,6 +86,7 @@ import {
   type InboxSendDraftSubmission,
   type InboxSendResultModel,
   type InboxSlotContributionModel,
+  type InboxSyncAccountResult,
   type InboxThreadActionKind,
   type InboxThreadModel,
   type InboxToastModel,
@@ -180,7 +182,11 @@ export interface InboxWorkspaceControllerCallbacks {
   OnSaveGovernance?: (
     patch: Partial<InboxGovernancePolicyModel>,
   ) => Promise<InboxGovernanceSaveResult | boolean> | InboxGovernanceSaveResult | boolean;
-  OnSyncAccount?: (accountID: string) => Promise<void> | void;
+  OnSyncAccount?: (accountID: string) => Promise<InboxSyncAccountResult | void> | void;
+  OnGetAttachmentContent?: (
+    messageID: string,
+    attachmentID: string,
+  ) => Promise<InboxAttachmentContentResult>;
   OnListAccountFolders?: (accountID: string) => Promise<InboxAccountFoldersResult>;
   OnUpdateAccountSyncPolicy?: (
     request: InboxUpdateAccountSyncPolicyRequest,
@@ -228,6 +234,9 @@ export class MJInboxWorkspaceController {
   private layoutPrefs: InboxWorkspaceLayoutPrefs;
   private isBatchTriagingUnread = false;
   private batchTriageProgressLabel: string | null = null;
+  private isSyncingAccounts = false;
+  private isComposerExpanded = false;
+  private composerCustomHeightPx: number | null = null;
 
   private readonly topbarListeners = new InboxDomListenerBag();
   private readonly railListeners = new InboxDomListenerBag();
@@ -276,6 +285,8 @@ export class MJInboxWorkspaceController {
   private listHostEl: HTMLElement | null = null;
   private listCollapsedStripHostEl: HTMLElement | null = null;
   private listSplitterEl: HTMLElement | null = null;
+  private readerPaneEl: HTMLElement | null = null;
+  private composerDockEl: HTMLElement | null = null;
   private inspectorSplitterEl: HTMLElement | null = null;
   private inspectorPaneEl: HTMLElement | null = null;
   private inlineThreadSlotEl: HTMLElement | null = null;
@@ -666,6 +677,7 @@ export class MJInboxWorkspaceController {
 
     const readerPane = CreateEl(doc, 'main', 'mj-inbox-reader-pane');
     readerPane.setAttribute('aria-label', 'Thread detail');
+    this.readerPaneEl = readerPane;
     const readerScroll = CreateEl(doc, 'div', 'mj-inbox-reader-scroll');
     const readerInner = CreateEl(doc, 'div', 'mj-inbox-reader-inner');
 
@@ -705,6 +717,7 @@ export class MJInboxWorkspaceController {
     });
     this.composerCtrl.Mount(composerHost);
     composerHost.className = 'mj-inbox-reply-dock';
+    this.composerDockEl = composerHost;
 
     readerScroll.appendChild(readerInner);
     readerPane.append(readerScroll, composerHost);
@@ -834,11 +847,16 @@ export class MJInboxWorkspaceController {
       SelectedThreadID: this.streamState.SelectedThreadID,
       UnreadOnly: this.streamState.UnreadOnly,
       Density: this.streamState.Density,
-      ActiveChannelLabel: activeChannel ? FormatFriendlySidebarChannelName(activeChannel) : null,
+      ActiveChannelLabel: activeChannel
+        ? FormatFriendlySidebarChannelName(activeChannel, this.data.Accounts)
+        : null,
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
       OnBeforeThreadSelect: (args) => this.callbacks.OnBeforeThreadSelect?.(args),
       OnAfterThreadSelect: (args) => {
         this.pendingSelectedThreadID = null;
+        if (!InboxIdsEqual(this.streamState.SelectedThreadID, args.ThreadID)) {
+          this.isComposerExpanded = false;
+        }
         this.streamState = { ...this.streamState, SelectedThreadID: args.ThreadID };
         this.callbacks.OnAfterThreadSelect?.(args);
         this.syncView(true);
@@ -877,6 +895,7 @@ export class MJInboxWorkspaceController {
       OnExecuteThreadAction: (threadID, action) => this.executeThreadAction(threadID, action),
       OnRetryHydrateThread: this.callbacks.OnRetryHydrateThread,
       OnOpenAttachModal: (thread) => this.attachModalCtrl?.Open(thread),
+      OnGetAttachmentContent: this.callbacks.OnGetAttachmentContent,
       OnTriageThread: this.callbacks.OnTriageThread
         ? (threadID) => this.runTriageForThread(threadID)
         : undefined,
@@ -916,6 +935,17 @@ export class MJInboxWorkspaceController {
       Governance: this.data.Governance,
       CurrentUserAddress: this.currentUserAddress,
       AccountAddress: selectedAccountAddress,
+      IsExpanded: this.isComposerExpanded,
+      OnToggleExpanded: (expanded) => {
+        this.isComposerExpanded = expanded;
+        this.applyComposerLayoutStyles();
+        this.composerCtrl?.Update({ IsExpanded: expanded });
+      },
+      CustomHeightPx: this.composerCustomHeightPx,
+      OnResizeHeight: (heightPx) => {
+        this.composerCustomHeightPx = heightPx;
+        this.applyComposerLayoutStyles();
+      },
       OnReplyQueuedDraft: (draft) => {
         this.latestQueuedDraft = { Source: 'reply', Draft: draft };
       },
@@ -1002,7 +1032,9 @@ export class MJInboxWorkspaceController {
     this.channelRegistryCtrl?.Update({
       ChannelTypes: this.data.ChannelTypes,
       Accounts: this.data.Accounts,
-      OnSyncAccount: this.callbacks.OnSyncAccount,
+      OnSyncAccount: this.callbacks.OnSyncAccount
+        ? (accountID) => this.handleSyncSingleAccount(accountID)
+        : undefined,
       OnListAccountFolders: this.callbacks.OnListAccountFolders,
       OnUpdateAccountSyncPolicy: this.callbacks.OnUpdateAccountSyncPolicy
         ? (req) => this.handleUpdateAccountSyncPolicy(req)
@@ -1276,6 +1308,19 @@ export class MJInboxWorkspaceController {
 
     const railHead = CreateEl(doc, 'div', 'mj-inbox-rail-head');
     railHead.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-label', 'Views'));
+    if (this.callbacks.OnSyncAccount) {
+      const syncAllBtn = CreateInboxIconButton(
+        doc,
+        this.isSyncingAccounts ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate',
+        this.isSyncingAccounts ? 'Syncing active accounts…' : 'Sync all active accounts',
+        'inbox-sync-all-btn',
+      );
+      syncAllBtn.disabled = this.isSyncingAccounts || !this.data.Accounts.some((a) => a.IsActive);
+      this.railListeners.Add(syncAllBtn, 'click', () => {
+        void this.handleSyncAllAccounts();
+      });
+      railHead.appendChild(syncAllBtn);
+    }
     railHead.append(
       this.navModeButton(doc, 'slim', 'fa-solid fa-angles-left', 'Use slim navigation', 'inbox-slim-nav-btn'),
       this.navModeButton(doc, 'hidden', 'fa-solid fa-xmark', 'Hide navigation', 'inbox-collapse-nav-btn'),
@@ -1398,6 +1443,19 @@ export class MJInboxWorkspaceController {
     this.addSlimFlyouts(doc, rail, icons);
     action('rules', 'sliders', 'Rules', () => this.OpenRulesModal());
     action('settings', 'gear', 'Settings', () => this.OpenGovernanceSettings());
+    if (this.callbacks.OnSyncAccount) {
+      const syncBtn = CreateInboxIconButton(
+        doc,
+        this.isSyncingAccounts ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate',
+        this.isSyncingAccounts ? 'Syncing active accounts…' : 'Sync all active accounts',
+        'inbox-sync-all-btn',
+      );
+      syncBtn.disabled = this.isSyncingAccounts || !this.data.Accounts.some((a) => a.IsActive);
+      this.railListeners.Add(syncBtn, 'click', () => {
+        void this.handleSyncAllAccounts();
+      });
+      icons.appendChild(syncBtn);
+    }
     icons.append(
       this.navModeButton(doc, 'full', 'fa-solid fa-angles-right', 'Expand navigation', 'inbox-expand-nav-btn'),
       this.navModeButton(doc, 'hidden', 'fa-solid fa-angles-left', 'Hide navigation', 'inbox-hide-nav-btn'),
@@ -1552,6 +1610,91 @@ export class MJInboxWorkspaceController {
       this.inspectorSplitterEl.style.display = this.layoutPrefs.InspectorCollapsed ? 'none' : '';
       this.inspectorSplitterEl.setAttribute('aria-valuenow', String(this.layoutPrefs.InspectorWidth));
     }
+    this.applyComposerLayoutStyles();
+  }
+
+  private applyComposerLayoutStyles(): void {
+    if (this.readerPaneEl) {
+      if (this.isComposerExpanded) {
+        this.readerPaneEl.dataset['composerExpanded'] = 'true';
+      } else {
+        delete this.readerPaneEl.dataset['composerExpanded'];
+      }
+    }
+    if (this.composerDockEl) {
+      if (this.isComposerExpanded) {
+        this.composerDockEl.style.height = '';
+        this.composerDockEl.style.maxHeight = '';
+      } else if (this.composerCustomHeightPx !== null) {
+        this.composerDockEl.style.height = `${this.composerCustomHeightPx}px`;
+        this.composerDockEl.style.maxHeight = '85%';
+      } else {
+        this.composerDockEl.style.height = '';
+        this.composerDockEl.style.maxHeight = '';
+      }
+    }
+  }
+
+  private async handleSyncSingleAccount(accountID: string): Promise<InboxSyncAccountResult | void> {
+    if (!this.callbacks.OnSyncAccount) return;
+    const acct = this.data.Accounts.find((a) => InboxIdsEqual(a.ID, accountID));
+    const label = acct?.DisplayLabel || acct?.AddressOrHandle || 'Account';
+    const result = await this.callbacks.OnSyncAccount(accountID);
+    if (this.isDestroyed) return result;
+    if (result && typeof result === 'object' && 'Success' in result) {
+      if (result.Success) {
+        const summary =
+          result.SyncedThreads > 0
+            ? `Synced ${label} — ${result.SyncedThreads} ${result.SyncedThreads === 1 ? 'thread' : 'threads'}`
+            : `Synced ${label} — up to date`;
+        this.pushToast(summary, 'success');
+      } else {
+        this.pushToast(result.ErrorMessage || `Failed to sync ${label}.`, 'error');
+      }
+    }
+    return result;
+  }
+
+  private async handleSyncAllAccounts(): Promise<void> {
+    if (this.isSyncingAccounts || !this.callbacks.OnSyncAccount) return;
+    const activeAccounts = this.data.Accounts.filter((a) => a.IsActive);
+    if (activeAccounts.length === 0) return;
+
+    this.isSyncingAccounts = true;
+    if (this.container) this.renderLeftRail(this.container.ownerDocument);
+    let totalThreads = 0;
+    let failedCount = 0;
+    let lastError: string | null = null;
+    try {
+      for (const acct of activeAccounts) {
+        if (this.isDestroyed) break;
+        const res = await this.callbacks.OnSyncAccount(acct.ID);
+        if (res && typeof res === 'object' && 'Success' in res) {
+          if (res.Success) {
+            totalThreads += res.SyncedThreads;
+          } else {
+            failedCount++;
+            lastError = res.ErrorMessage || `Failed to sync ${acct.DisplayLabel}`;
+          }
+        }
+      }
+      if (!this.isDestroyed) {
+        if (failedCount > 0) {
+          this.pushToast(lastError || `Synced with ${failedCount} error(s).`, 'error');
+        } else {
+          const msg =
+            totalThreads > 0
+              ? `Synced ${activeAccounts.length} account${activeAccounts.length === 1 ? '' : 's'} — ${totalThreads} ${totalThreads === 1 ? 'thread' : 'threads'}`
+              : `Synced ${activeAccounts.length} account${activeAccounts.length === 1 ? '' : 's'} — up to date`;
+          this.pushToast(msg, 'success');
+        }
+      }
+    } finally {
+      this.isSyncingAccounts = false;
+      if (!this.isDestroyed && this.container) {
+        this.renderLeftRail(this.container.ownerDocument);
+      }
+    }
   }
 
   private changeLayout(patch: Partial<InboxWorkspaceLayoutPrefs>): void {
@@ -1683,7 +1826,7 @@ export class MJInboxWorkspaceController {
       icon.setAttribute('aria-hidden', 'true');
       badge.appendChild(icon);
       const text = CreateEl(doc, 'span', 'mj-inbox-rail-item-text');
-      const friendlyName = FormatFriendlySidebarChannelName(ch);
+      const friendlyName = FormatFriendlySidebarChannelName(ch, this.data.Accounts);
       text.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-item-name', friendlyName));
       left.append(badge, text);
 

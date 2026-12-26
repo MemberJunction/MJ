@@ -12,13 +12,16 @@ export interface RecordPreviewFooterAction {
     Variant?: 'primary' | 'secondary';
     Disabled?: boolean;
     TestId?: string;
+    Title?: string;
     OnClick: (event: MouseEvent) => void;
 }
 
 /** Controlled state. Hosts pass updated drafts and save results back through Update. */
 export interface RecordPreviewPopoverOptions {
     Summary: RecordPreviewData | null;
-    AnchorRect: RecordPreviewAnchorRect | null;
+    AnchorRect?: RecordPreviewAnchorRect | null;
+    /** Presentation mode: 'popover' (default floating dialog anchored to AnchorRect) or 'inline' (docked card in normal flow). */
+    Mode?: 'popover' | 'inline';
     Visible?: boolean;
     IsLoading?: boolean;
     AllowQuickEdit?: boolean;
@@ -40,6 +43,9 @@ export interface RecordPreviewPopoverOptions {
     OnDraftChange?: (name: string, value: string) => void;
     OnCopiedChange?: (copied: boolean) => void;
 }
+
+/** Controlled options for a docked/inline {@link MJRecordPreviewCardController}. */
+export type RecordPreviewCardOptions = Omit<RecordPreviewPopoverOptions, 'Mode' | 'AnchorRect'>;
 
 export function IsPreviewNewTabClick(event: MouseEvent): boolean {
     return event.ctrlKey || event.metaKey || event.shiftKey || event.button === 1;
@@ -63,11 +69,12 @@ export class MJRecordPreviewPopoverController {
 
     constructor(private readonly host: HTMLElement, private options: RecordPreviewPopoverOptions) {
         this.document = host.ownerDocument;
-        this.card = this.element('div', 'popover');
-        this.card.setAttribute('role', 'dialog');
+        const inline = options.Mode === 'inline';
+        this.card = this.element('div', inline ? 'card' : 'popover');
+        this.card.setAttribute('role', inline ? 'article' : 'dialog');
         this.card.tabIndex = -1;
         this.card.dataset.mjUiLayer = 'L1';
-        this.card.dataset.mjUiName = 'MJRecordPreviewPopoverController';
+        this.card.dataset.mjUiName = inline ? 'MJRecordPreviewCardController' : 'MJRecordPreviewPopoverController';
         const { signal } = this.lifetime;
         this.card.addEventListener('mouseenter', () => this.options.OnMouseEnter?.(), { signal });
         this.card.addEventListener('mouseleave', () => {
@@ -75,21 +82,32 @@ export class MJRecordPreviewPopoverController {
         }, { signal });
         this.document.addEventListener('keydown', event => {
             if (event.key !== 'Escape' || !this.card.isConnected || event.defaultPrevented) return;
+            if (this.options.Mode === 'inline') {
+                if (this.options.IsEditing && !this.options.IsSavingEdit && this.card.contains(this.document.activeElement)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    this.options.OnCancelEdit?.();
+                }
+                return;
+            }
             event.preventDefault();
             event.stopPropagation();
             if (this.options.IsSavingEdit) return;
             if (this.options.IsEditing) this.options.OnCancelEdit?.();
             else this.options.OnClose?.();
         }, { signal, capture: true });
-        this.document.defaultView?.addEventListener('resize', () => this.position(), { signal });
+        if (!inline) {
+            this.document.defaultView?.addEventListener('resize', () => this.position(), { signal });
+        }
         this.Update(options);
     }
 
     public Update(options: RecordPreviewPopoverOptions): void {
         if (this.lifetime.signal.aborted) return;
         const { Summary: summary, AnchorRect: rect } = options;
+        const inline = options.Mode === 'inline';
         this.options = options;
-        if (!summary || !rect || options.Visible === false) {
+        if (!summary || (!inline && !rect) || options.Visible === false) {
             if (this.layoutKey) this.clear();
             return;
         }
@@ -102,7 +120,7 @@ export class MJRecordPreviewPopoverController {
         // Compare only rendered data. Wrappers may pass fresh objects on each keystroke,
         // and raw values or framework-specific payloads may contain cyclic references.
         const layoutKey = JSON.stringify([
-            key, summary.Title, summary.EntityDisplayName, summary.EntityIcon, summary.StatusValue,
+            key, inline, summary.Title, summary.EntityDisplayName, summary.EntityIcon, summary.StatusValue,
             summary.CanEditRecord, summary.NameFieldName, summary.NameFieldEditable,
             summary.Fields.map(f => [f.FieldName, f.Label, f.Value, f.IsWide, f.IsEditable, f.InputType, f.PossibleValues]),
             options.IsLoading, options.AllowQuickEdit, options.IsEditing, options.IsSavingEdit, options.EditErrorMessage,
@@ -111,7 +129,7 @@ export class MJRecordPreviewPopoverController {
         if (layoutKey !== this.layoutKey) {
             this.layoutKey = layoutKey;
             this.render(summary);
-        } else if (this.anchor !== rect) {
+        } else if (!inline && this.anchor !== rect) {
             this.position();
         }
         for (const [name, editor] of this.editors) {
@@ -124,12 +142,14 @@ export class MJRecordPreviewPopoverController {
         const activeEl = this.document.activeElement as HTMLElement | null;
         const hadFocus = Boolean(activeEl && this.card.contains(activeEl));
         const previousFocusKey = hadFocus ? (activeEl?.dataset['mjPreviewFocusKey'] ?? null) : null;
-        const wasEditing = this.card.classList.contains(prefix + 'popover--editing');
+        const inline = this.options.Mode === 'inline';
+        const editClass = prefix + (inline ? 'card--editing' : 'popover--editing');
+        const wasEditing = this.card.classList.contains(editClass);
         this.content.abort();
         this.content = new AbortController();
         this.editors.clear();
         this.copyButton = undefined;
-        this.card.classList.toggle(prefix + 'popover--editing', !!this.options.IsEditing);
+        this.card.classList.toggle(editClass, !!this.options.IsEditing);
         this.card.setAttribute('aria-label', summary.EntityDisplayName + ' preview: ' + summary.Title);
         this.card.replaceChildren(this.header(summary), this.body(summary));
         if (this.options.IsEditing && !this.options.EditDrafts) {
@@ -142,7 +162,7 @@ export class MJRecordPreviewPopoverController {
             this.card.append(this.customFooter(this.options.FooterActions));
         }
         if (!this.card.parentNode) this.host.append(this.card);
-        this.position();
+        if (!inline) this.position();
         if (hadFocus) {
             this.restoreLogicalFocus(wasEditing, previousFocusKey);
         }
@@ -423,11 +443,13 @@ export class MJRecordPreviewPopoverController {
 
     private customFooter(actions: ReadonlyArray<RecordPreviewFooterAction>): HTMLElement {
         const footer = this.element('div', 'footer');
+        if (this.options.Mode === 'inline') footer.classList.add(prefix + 'footer--actions');
         for (const action of actions) {
             const btn = this.button('btn', event => action.OnClick(event));
             btn.classList.add(prefix + (action.Variant === 'primary' ? 'btn--primary' : 'btn--secondary'));
             btn.dataset['mjPreviewFocusKey'] = 'action:' + action.ID;
             if (action.TestId) btn.dataset['testid'] = action.TestId;
+            if (action.Title) btn.title = action.Title;
             btn.disabled = !!action.Disabled;
             if (action.Icon) btn.append(this.icon(action.Icon));
             btn.append(this.element('span', undefined, action.Label));
@@ -449,5 +471,35 @@ export class MJRecordPreviewPopoverController {
     public Destroy(): void {
         this.lifetime.abort();
         this.clear();
+    }
+}
+
+/**
+ * Docked/inline variant of {@link MJRecordPreviewPopoverController} sharing 100% of the
+ * universal card markup, Copy ID, Quick Edit, Open in New Tab, and semantic CSS tokens.
+ */
+export class MJRecordPreviewCardController {
+    private readonly controller: MJRecordPreviewPopoverController;
+
+    constructor(host: HTMLElement, options: RecordPreviewCardOptions) {
+        this.controller = new MJRecordPreviewPopoverController(host, {
+            ...options,
+            Mode: 'inline',
+        });
+    }
+
+    public Update(options: RecordPreviewCardOptions): void {
+        this.controller.Update({
+            ...options,
+            Mode: 'inline',
+        });
+    }
+
+    public CopyRecordID(): Promise<void> {
+        return this.controller.CopyRecordID();
+    }
+
+    public Destroy(): void {
+        this.controller.Destroy();
     }
 }

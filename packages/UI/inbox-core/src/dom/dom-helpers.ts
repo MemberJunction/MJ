@@ -4,7 +4,9 @@
  * and sandboxed HTML iframe builder.
  */
 
+import { InboxIdsEqual } from '../engines/inbox-ids.js';
 import type {
+  InboxAccountModel,
   InboxChannelTypeModel,
   InboxPromotionSinkModel,
   InboxSourceChannelKind,
@@ -116,16 +118,18 @@ export function ExtractInitials(name: string): string {
 }
 
 const MIN_SANDBOX_FRAME_HEIGHT_PX = 220; // ensures short emails and signatures remain visible without inner clipping
-const MAX_SANDBOX_FRAME_HEIGHT_PX = 1200; // generous ceiling for HTML newsletters & GitHub/Stripe cards while keeping page scroll usable
-const SANDBOX_LINE_HEIGHT_PX = 22; // matches 14px * 1.55 line-height inside sandboxed email body
-const SANDBOX_FRAME_VERTICAL_PADDING_PX = 64; // accounts for body margins and card padding inside iframe
-const SANDBOX_CHARS_PER_LINE = 78; // approximate readable line width inside reader pane
+const MAX_SANDBOX_FRAME_HEIGHT_PX = 1600; // generous ceiling for HTML newsletters & rich cards while keeping page scroll usable
+const SANDBOX_LINE_HEIGHT_PX = 23; // matches 14px * 1.6 line-height inside sandboxed email body
+const SANDBOX_FRAME_VERTICAL_PADDING_PX = 52; // accounts for body margins and padding inside iframe
+const SANDBOX_CHARS_PER_LINE = 74; // approximate readable line width inside reader pane
 const SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX = 140; // approximate vertical space contributed by embedded inline images
-const SANDBOX_TABLE_ROW_HEIGHT_PX = 28; // approximate vertical space per HTML email layout table row
+const SANDBOX_TABLE_ROW_HEIGHT_PX = 30; // approximate vertical space per HTML email layout table row
+const SANDBOX_PARAGRAPH_MARGIN_PX = 10; // accounts for vertical margins between HTML paragraphs/blocks
 
 function estimateSandboxedHtmlHeightPx(rawHtml: string): number {
   const imgCount = (rawHtml.match(/<\s*img\b/gi) ?? []).length;
   const trCount = (rawHtml.match(/<\s*tr\b/gi) ?? []).length;
+  const blockCount = (rawHtml.match(/<\/\s*(?:p|div|li|h[1-6]|blockquote)\s*>/gi) ?? []).length;
   const withBreaks = rawHtml
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
     .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
@@ -140,10 +144,91 @@ function estimateSandboxedHtmlHeightPx(rawHtml: string): number {
       visualLines += Math.ceil(trimmed.length / SANDBOX_CHARS_PER_LINE);
     }
   }
-  const textHeight = visualLines * SANDBOX_LINE_HEIGHT_PX;
-  const layoutHeight = Math.min(trCount, 24) * SANDBOX_TABLE_ROW_HEIGHT_PX + Math.min(imgCount, 4) * SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX;
+  const textHeight =
+    visualLines * SANDBOX_LINE_HEIGHT_PX + Math.min(blockCount, 40) * SANDBOX_PARAGRAPH_MARGIN_PX;
+  const layoutHeight =
+    Math.min(trCount, 32) * SANDBOX_TABLE_ROW_HEIGHT_PX +
+    Math.min(imgCount, 5) * SANDBOX_IMAGE_HEIGHT_ESTIMATE_PX;
   const estimated = Math.max(textHeight, layoutHeight) + SANDBOX_FRAME_VERTICAL_PADDING_PX;
   return Math.max(MIN_SANDBOX_FRAME_HEIGHT_PX, Math.min(MAX_SANDBOX_FRAME_HEIGHT_PX, estimated));
+}
+
+function parseColorLuminance(raw: string): number | null {
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+  const rgbMatch = /^rgba?\(\s*(\d+)\s*[,\s]\s*(\d+)\s*[,\s]\s*(\d+)/.exec(trimmed);
+  if (rgbMatch) {
+    const r = Number(rgbMatch[1]) / 255;
+    const g = Number(rgbMatch[2]) / 255;
+    const b = Number(rgbMatch[3]) / 255;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  const hexMatch = /^#([0-9a-f]{3}|[0-9a-f]{6})$/.exec(trimmed);
+  if (hexMatch) {
+    const hex = hexMatch[1]!;
+    const full = hex.length === 3 ? hex.split('').map((c) => c + c).join('') : hex;
+    const r = parseInt(full.slice(0, 2), 16) / 255;
+    const g = parseInt(full.slice(2, 4), 16) / 255;
+    const b = parseInt(full.slice(4, 6), 16) / 255;
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  }
+  return null;
+}
+
+/** Detect whether the host document is currently rendering in Dark Mode. */
+export function IsDocumentDarkTheme(doc: Document): boolean {
+  const rootTheme = doc.documentElement?.getAttribute('data-theme')?.trim().toLowerCase();
+  const bodyTheme = doc.body?.getAttribute('data-theme')?.trim().toLowerCase();
+  if (rootTheme === 'dark' || bodyTheme === 'dark') return true;
+  if (rootTheme === 'light' || bodyTheme === 'light') return false;
+  if (
+    doc.documentElement?.classList.contains('dark-theme') ||
+    doc.body?.classList.contains('dark-theme')
+  ) {
+    return true;
+  }
+  const win = doc.defaultView;
+  if (win && typeof win.getComputedStyle === 'function' && doc.documentElement) {
+    try {
+      const surface = win.getComputedStyle(doc.documentElement).getPropertyValue('--mj-bg-surface');
+      const lum = parseColorLuminance(surface);
+      if (lum !== null) {
+        return lum < 0.45;
+      }
+    } catch {
+      // Ignore environments without full computed style support.
+    }
+  }
+  return false;
+}
+
+function readHostThemeToken(doc: Document, tokenName: string, fallback: string): string {
+  const win = doc.defaultView;
+  if (!win || typeof win.getComputedStyle !== 'function' || !doc.documentElement) {
+    return fallback;
+  }
+  try {
+    const val = win.getComputedStyle(doc.documentElement).getPropertyValue(tokenName).trim();
+    return val || fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+/** Options controlling theme-aware rendering of {@link CreateSandboxedHtmlFrame}. */
+export interface SandboxedHtmlFrameOptions {
+  IsDarkTheme?: boolean;
+  ForceLightCanvas?: boolean;
+}
+
+/** Format an attachment size in bytes into a concise human-readable label (e.g. `248 KB`, `1.4 MB`). */
+export function FormatAttachmentSize(sizeBytes: number): string {
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) return '0 KB';
+  const kb = sizeBytes / 1024;
+  if (kb < 1) return '< 1 KB';
+  if (kb < 1024) return `${Math.round(kb)} KB`;
+  const mb = kb / 1024;
+  return `${mb.toFixed(1)} MB`;
 }
 
 /**
@@ -172,7 +257,12 @@ export function SanitizeEmailHtml(rawHtml: string): string {
 }
 
 /** Build a strict sandboxed `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox">` for rich HTML email bodies. */
-export function CreateSandboxedHtmlFrame(doc: Document, rawHtml: string, title: string): HTMLIFrameElement {
+export function CreateSandboxedHtmlFrame(
+  doc: Document,
+  rawHtml: string,
+  title: string,
+  options?: SandboxedHtmlFrameOptions,
+): HTMLIFrameElement {
   const frame = doc.createElement('iframe');
   frame.className = 'mj-inbox-sandbox-frame';
   frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
@@ -180,13 +270,39 @@ export function CreateSandboxedHtmlFrame(doc: Document, rawHtml: string, title: 
   frame.title = title;
   const sanitized = SanitizeEmailHtml(rawHtml);
   frame.style.height = `${estimateSandboxedHtmlHeightPx(sanitized)}px`;
-  // Render HTML emails on a crisp, light reading surface (like Apple Mail / Superhuman) so
-  // real-world HTML emails (GitHub, Stripe, Outlook, newsletters) with hardcoded dark text
-  // stay high-contrast and legible in both light and dark workspace themes.
+
+  const isDarkHost = options?.IsDarkTheme ?? IsDocumentDarkTheme(doc);
+  const useDarkSurface = isDarkHost && !options?.ForceLightCanvas;
+  frame.dataset['themeSurface'] = useDarkSurface ? 'dark' : 'light';
+  frame.style.colorScheme = useDarkSurface ? 'dark' : 'light';
+
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;">`;
   const baseTag = `<base target="_blank">`;
+
+  if (useDarkSurface) {
+    const bg = readHostThemeToken(doc, '--mj-bg-surface', '#111827');
+    const text = readHostThemeToken(doc, '--mj-text-primary', '#e5e7eb');
+    const muted = readHostThemeToken(doc, '--mj-text-muted', '#9ca3af');
+    const link = readHostThemeToken(doc, '--mj-text-link', '#60a5fa');
+    const border = readHostThemeToken(doc, '--mj-border-default', '#334155');
+    const darkStyle = `<style>
+    html,body{margin:0;padding:0;background:${bg};color:${text};color-scheme:dark;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
+    body{padding:14px 18px;overflow-wrap:anywhere;word-break:break-word;}
+    a{color:${link};text-decoration:underline;text-underline-offset:2px;}
+    img{max-width:100%;height:auto;}
+    table{max-width:100%;border-collapse:collapse;}
+    pre,code{white-space:pre-wrap;word-break:break-word;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12.5px;}
+    blockquote{margin:10px 0;padding:4px 0 4px 12px;border-left:3px solid ${border};color:${muted};}
+    hr{border:none;border-top:1px solid ${border};margin:14px 0;}
+    [style*="background:#fff" i],[style*="background: #fff" i],[style*="background:#ffffff" i],[style*="background: #ffffff" i],[style*="background:white" i],[style*="background: white" i],[style*="background-color:#fff" i],[style*="background-color: #fff" i],[style*="background-color:#ffffff" i],[style*="background-color: #ffffff" i],[style*="background-color:white" i],[style*="background-color: white" i],[bgcolor="#ffffff" i],[bgcolor="#fff" i],[bgcolor="white" i]{background:${bg} !important;background-color:${bg} !important;}
+    [style*="color:#000" i],[style*="color: #000" i],[style*="color:#000000" i],[style*="color: #000000" i],[style*="color:black" i],[style*="color: black" i],[style*="color:rgb(0,0,0)" i],[style*="color: rgb(0, 0, 0)" i],[style*="color:#111" i],[style*="color: #111" i],[style*="color:#222" i],[style*="color: #222" i],[style*="color:#333" i],[style*="color: #333" i],[style*="color:#212121" i],[style*="color: #212121" i],[style*="color:windowtext" i]{color:${text} !important;}
+  </style>`;
+    frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="color-scheme" content="dark">${baseTag}${cspMeta}${darkStyle}</head><body>${sanitized}</body></html>`;
+    return frame;
+  }
+
   const resetStyle = `<style>
-    html,body{margin:0;padding:0;background:#ffffff;color:#1e293b;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
+    html,body{margin:0;padding:0;background:#ffffff;color:#1e293b;color-scheme:light;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;font-size:14px;line-height:1.6;-webkit-font-smoothing:antialiased;}
     body{padding:16px 20px;overflow-wrap:anywhere;word-break:break-word;}
     a{color:#2563eb;text-decoration:underline;text-underline-offset:2px;}
     img{max-width:100%;height:auto;}
@@ -349,12 +465,23 @@ export function FormatFriendlyEntityName(entityName: string): string {
 }
 
 /**
- * Format a channel type display name for end-user sidebar navigation, hiding raw
- * developer/fixture suffixes while preserving developer metadata inside the Plugins modal.
+ * Format a channel type display name for end-user sidebar navigation, honoring any optional
+ * instance-configured `GroupLabel` on the channel's accounts and hiding raw fixture suffixes.
  */
 export function FormatFriendlySidebarChannelName(
-  channel: Pick<InboxChannelTypeModel, 'DisplayName' | 'DriverClass'>,
+  channel: Pick<InboxChannelTypeModel, 'DisplayName' | 'DriverClass'> & { ID?: string },
+  accounts?: ReadonlyArray<Pick<InboxAccountModel, 'ChannelTypeID' | 'GroupLabel'>>,
 ): string {
+  if (channel.ID && accounts && accounts.length > 0) {
+    const customLabel = accounts.find(
+      (a) =>
+        InboxIdsEqual(a.ChannelTypeID, channel.ID) &&
+        Boolean(a.GroupLabel && a.GroupLabel.trim()),
+    )?.GroupLabel?.trim();
+    if (customLabel) {
+      return customLabel;
+    }
+  }
   const raw = channel.DisplayName.trim();
   if (
     channel.DriverClass === 'LocalJsonMultiSource' &&

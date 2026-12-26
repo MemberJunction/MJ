@@ -825,6 +825,41 @@ export class InboxGetAgentSlotContributionsServerOperation extends InboxGetAgent
   }
 }
 
+export interface InboxGetAttachmentContentInput {
+  MessageID: string;
+  AttachmentID: string;
+}
+
+export interface InboxGetAttachmentContentOutput {
+  Success: boolean;
+  Name?: string;
+  ContentType?: string;
+  Base64Content?: string;
+  SizeBytes?: number;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.GetAttachmentContent')
+export class InboxGetAttachmentContentServerOperation extends BaseRemotableOperation<
+  InboxGetAttachmentContentInput,
+  InboxGetAttachmentContentOutput
+> {
+  public readonly OperationKey = 'Inbox.GetAttachmentContent';
+
+  protected override async InternalExecute(
+    input: InboxGetAttachmentContentInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxGetAttachmentContentOutput> {
+    return await getSharedInboxService().GetAttachmentContent(
+      provider,
+      user,
+      input.MessageID,
+      input.AttachmentID,
+    );
+  }
+}
+
 export interface InboxListAccountFoldersInput {
   AccountID: string;
 }

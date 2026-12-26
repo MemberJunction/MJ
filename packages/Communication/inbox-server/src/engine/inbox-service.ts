@@ -80,6 +80,7 @@ import {
   ResolveSourceChannelKind,
   TruncateToEntityFieldMaxLength,
   type InboxAccountFolderInfo,
+  type InboxAttachmentContentResult,
   type InboxCalendarRsvpResponse,
   type InboxChannelProviderContext,
   type InboxComposeTarget,
@@ -93,6 +94,7 @@ import {
   DeterministicT0Resolver,
   InboxEntityResolverRegistry,
   ParseResolverTargets,
+  type DeterministicT0BatchCache,
 } from '../registries/base-entity-resolver.js';
 import { InboxPromotionSinkRegistry } from '../registries/inbox-promotion-sink-registry.js';
 import { InboxAgentExtensionRegistry } from '../registries/inbox-agent-extension-registry.js';
@@ -767,6 +769,104 @@ export class InboxService {
       }
     }
     return out;
+  }
+
+  /**
+   * Download attachment bytes for a message after verifying live principal-scoped RLS ownership
+   * of the message, its thread, and its connected account.
+   */
+  public async GetAttachmentContent(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    messageId: string,
+    attachmentId: string,
+  ): Promise<InboxAttachmentContentResult> {
+    if (!messageId?.trim() || !attachmentId?.trim()) {
+      return { Success: false, ErrorMessage: 'MessageID and AttachmentID are required.' };
+    }
+    const msg = await this.loadAccessibleMessage(provider, user, messageId.trim());
+    if (!msg) {
+      return { Success: false, ErrorMessage: 'Message not found or access denied.' };
+    }
+    const threadAccess = await this.LoadAccessibleThread(provider, user, msg.ThreadID);
+    if (!threadAccess) {
+      return { Success: false, ErrorMessage: 'Thread not found or access denied.' };
+    }
+    const account = await this.loadAccount(provider, user, msg.AccountID);
+    if (!account) {
+      return { Success: false, ErrorMessage: 'Inbox account not found or access denied.' };
+    }
+    const channelType = await this.loadChannelType(provider, user, account.ChannelTypeID);
+    if (!channelType || !channelType.IsActive) {
+      return { Success: false, ErrorMessage: 'Channel type not found or inactive.' };
+    }
+
+    // Verify the requested attachment belongs to this persisted message.
+    const storedAttachments = this.parsePersistedAttachments(msg.AttachmentsJSON);
+    const requestedKey = attachmentId.trim();
+    const matched = storedAttachments.find((att) => att.AttachmentKey === requestedKey);
+    if (!matched) {
+      return { Success: false, ErrorMessage: 'Attachment not found on this message.' };
+    }
+    if (!msg.ProviderMessageID?.trim()) {
+      return { Success: false, ErrorMessage: 'Message does not have a provider message ID.' };
+    }
+
+    try {
+      const driver = this.ChannelRegistry.ResolveDriver(channelType);
+      const resolvedPolicy = await LoadAndResolveEffectiveInboxPolicy(provider, user);
+      return await driver.GetAttachmentContent(
+        this.buildChannelContext(provider, user, channelType, account, resolvedPolicy.EffectivePolicy.InternalDomains),
+        { ProviderMessageID: msg.ProviderMessageID, AttachmentID: matched.AttachmentKey },
+      );
+    } catch (err) {
+      return {
+        Success: false,
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
+    }
+  }
+
+  private parsePersistedAttachments(
+    rawJson: string | null | undefined,
+  ): Array<{ AttachmentKey: string; FileName: string; ContentType: string; SizeBytes: number }> {
+    if (!rawJson || !rawJson.trim()) return [];
+    try {
+      const parsed: unknown = JSON.parse(rawJson);
+      if (!Array.isArray(parsed)) return [];
+      const out: Array<{ AttachmentKey: string; FileName: string; ContentType: string; SizeBytes: number }> = [];
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const rec = item as Record<string, unknown>;
+        const key = typeof rec['ID'] === 'string' ? rec['ID'] : typeof rec['id'] === 'string' ? rec['id'] : '';
+        const name =
+          typeof rec['FileName'] === 'string'
+            ? rec['FileName']
+            : typeof rec['name'] === 'string'
+              ? rec['name']
+              : '';
+        if (!key || !name) continue;
+        out.push({
+          AttachmentKey: key,
+          FileName: name,
+          ContentType:
+            typeof rec['ContentType'] === 'string'
+              ? rec['ContentType']
+              : typeof rec['contentType'] === 'string'
+                ? rec['contentType']
+                : 'application/octet-stream',
+          SizeBytes:
+            typeof rec['SizeBytes'] === 'number'
+              ? rec['SizeBytes']
+              : typeof rec['size'] === 'number'
+                ? rec['size']
+                : 0,
+        });
+      }
+      return out;
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -4837,6 +4937,7 @@ export class InboxService {
     const resolvers = resolversRes.Success ? resolversRes.Results : [];
     const extensions = extRes.Success ? extRes.Results : [];
     const principal = CreatePrincipalContext(user);
+    const t0BatchCache: DeterministicT0BatchCache = new Map();
 
     for (const msgId of newMessageIds) {
       let msg: MJInboxMessageEntity | null;
@@ -4954,6 +5055,7 @@ export class InboxService {
             this.hmacSecret,
             recipients,
             targets,
+            t0BatchCache,
           );
           for (const candidate of candidates) {
             const link = await provider.GetEntityObject<MJInboxEntityLinkEntity>('MJ: Inbox Entity Links', user);

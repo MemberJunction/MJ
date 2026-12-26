@@ -64,6 +64,7 @@ import {
   type InboxAccountHealth,
   type InboxAccountModel,
   type InboxAttachSubmission,
+  type InboxAttachmentContentResult,
   type InboxAttachmentModel,
   type InboxAudiencePreviewRequest,
   type InboxAudiencePreviewResult,
@@ -101,6 +102,7 @@ import {
   type InboxSendDraftSubmission,
   type InboxSendResultModel,
   type InboxSlotContributionModel,
+  type InboxSyncAccountResult,
   type InboxThreadActionKind,
   type InboxThreadModel,
   type InboxThreadStatus,
@@ -812,6 +814,21 @@ function buildRowKeyString(
   return parts.join('||');
 }
 
+/** Lightweight client proxy for `Inbox.GetAttachmentContent` server operation. */
+class InboxGetAttachmentContentClientOperation extends BaseRemotableOperation<
+  { MessageID: string; AttachmentID: string },
+  {
+    Success: boolean;
+    Name?: string;
+    ContentType?: string;
+    Base64Content?: string;
+    SizeBytes?: number;
+    ErrorMessage?: string;
+  }
+> {
+  public readonly OperationKey = 'Inbox.GetAttachmentContent';
+}
+
 /** Lightweight client proxy for `Inbox.ListAccountFolders` server operation. */
 class InboxListAccountFoldersClientOperation extends BaseRemotableOperation<
   { AccountID: string },
@@ -1115,13 +1132,53 @@ export class InboxRemoteDataAdapter {
     };
   }
 
-  /** Trigger incremental sync on a connected Inbox account. */
-  public async SyncAccount(accountID: string): Promise<boolean> {
+  /** Trigger incremental sync on a connected Inbox account and return thread/message counts. */
+  public async SyncAccount(accountID: string): Promise<InboxSyncAccountResult> {
     const res = await new InboxSyncAccountOperation().Execute(
       { AccountID: accountID, ForceFullSync: false },
       { provider: this.provider },
     );
-    return Boolean(res.Success && res.Output?.Success);
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        AccountID: accountID,
+        SyncedThreads: 0,
+        SyncedMessages: 0,
+        ErrorMessage: res.ErrorMessage ?? 'Failed to sync account.',
+      };
+    }
+    return {
+      Success: Boolean(res.Output.Success),
+      AccountID: res.Output.AccountID || accountID,
+      SyncedThreads: typeof res.Output.SyncedThreads === 'number' ? res.Output.SyncedThreads : 0,
+      SyncedMessages: typeof res.Output.SyncedMessages === 'number' ? res.Output.SyncedMessages : 0,
+      ErrorMessage: res.Output.ErrorMessage ?? null,
+    };
+  }
+
+  /** Download attachment bytes on demand via `Inbox.GetAttachmentContent`. */
+  public async GetAttachmentContent(
+    messageID: string,
+    attachmentID: string,
+  ): Promise<InboxAttachmentContentResult> {
+    const res = await new InboxGetAttachmentContentClientOperation().Execute(
+      { MessageID: messageID, AttachmentID: attachmentID },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        ErrorMessage: res.ErrorMessage ?? 'Failed to load attachment.',
+      };
+    }
+    return {
+      Success: Boolean(res.Output.Success),
+      Name: res.Output.Name,
+      ContentType: res.Output.ContentType,
+      Base64Content: res.Output.Base64Content,
+      SizeBytes: res.Output.SizeBytes,
+      ErrorMessage: res.Output.ErrorMessage ?? null,
+    };
   }
 
   /** List selectable mail folders for an account via `Inbox.ListAccountFolders`. */
@@ -2646,10 +2703,27 @@ export class InboxRemoteDataAdapter {
   ): InboxAccountModel {
     const ch = channelById.Get(row.ChannelTypeID);
     const driverClass = ch?.DriverClass ?? 'Unknown';
-    const policy = safeParseRecord<{ includedFolders?: unknown; IncludedFolders?: unknown }>(
+    const policy = safeParseRecord<{
+      includedFolders?: unknown;
+      IncludedFolders?: unknown;
+      groupLabel?: unknown;
+      GroupLabel?: unknown;
+      displayName?: unknown;
+      DisplayName?: unknown;
+    }>(
       row.SyncPolicyJSON,
       {},
     );
+    const rawGroupLabel =
+      typeof policy.GroupLabel === 'string' && policy.GroupLabel.trim()
+        ? policy.GroupLabel.trim()
+        : typeof policy.groupLabel === 'string' && policy.groupLabel.trim()
+          ? policy.groupLabel.trim()
+          : typeof policy.DisplayName === 'string' && policy.DisplayName.trim()
+            ? policy.DisplayName.trim()
+            : typeof policy.displayName === 'string' && policy.displayName.trim()
+              ? policy.displayName.trim()
+              : null;
     const rawFolders = Array.isArray(policy.includedFolders)
       ? policy.includedFolders
       : Array.isArray(policy.IncludedFolders)
@@ -2672,6 +2746,7 @@ export class InboxRemoteDataAdapter {
       HealthStatus: MapAccountHealth(row.HealthStatus),
       LastSyncedAt: toIsoString(row.LastSyncedAt) || null,
       IsActive: Boolean(row.IsActive),
+      ...(rawGroupLabel ? { GroupLabel: rawGroupLabel } : {}),
       ...(includedFolders && includedFolders.length > 0 ? { IncludedFolders: includedFolders } : {}),
     };
   }
@@ -2750,9 +2825,15 @@ export class InboxRemoteDataAdapter {
   private mapMessageRow(row: InboxMessageRow, threadIsExternalAudience: boolean): InboxMessageModel {
     const rawAttachments = safeParseArray<{
       ID?: string;
+      id?: string;
       FileName?: string;
+      name?: string;
       ContentType?: string;
+      contentType?: string;
       SizeBytes?: number;
+      size?: number;
+      IsInline?: boolean;
+      isInline?: boolean;
       ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
     }>(row.AttachmentsJSON);
     const recipients = safeParseArray<InboxParticipantModel>(row.RecipientsJSON);
@@ -2786,12 +2867,18 @@ export class InboxRemoteDataAdapter {
       OutboxError: row.OutboxError ?? null,
       IsDraft: Boolean(row.IsDraft),
       Attachments: rawAttachments
-        .filter((a) => Boolean(a.FileName))
+        .filter((a) => Boolean(a.FileName || a.name) && a.IsInline !== true && a.isInline !== true)
         .map((a, idx) => ({
-          ID: a.ID ?? `${row.ID}-att-${idx}`,
-          FileName: a.FileName!,
-          ContentType: a.ContentType ?? 'application/octet-stream',
-          SizeBytes: typeof a.SizeBytes === 'number' ? a.SizeBytes : 0,
+          ID: a.ID ?? a.id ?? `${row.ID}-att-${idx}`,
+          FileName: (a.FileName ?? a.name)!,
+          ContentType: a.ContentType ?? a.contentType ?? 'application/octet-stream',
+          SizeBytes:
+            typeof a.SizeBytes === 'number'
+              ? a.SizeBytes
+              : typeof a.size === 'number'
+                ? a.size
+                : 0,
+          IsInline: false,
           ...(hasServerStoredDraftAttachments ? { StoredOnDraftMessageID: row.ID } : {}),
           ScanStatus: a.ScanStatus,
         })),

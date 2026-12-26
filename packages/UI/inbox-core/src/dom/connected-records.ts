@@ -1,98 +1,337 @@
-import type { RecordPreviewData } from '@memberjunction/record-preview-core';
-import { NormalizeInboxRecordKey } from '../engines/inbox-ids.js';
-import { InboxRecordKey } from '../engines/connected-records.engine.js';
-import { RecordOpenRequestedEventArgs } from '../events/inbox-events.js';
-import type { InboxEntityLinkModel } from '../types/inbox-models.js';
-import { CreateBtn, CreateEl, FormatFriendlyEntityName, type InboxDomListenerBag } from './dom-helpers.js';
-import type { InboxRecordPreviewHost } from './record-preview-host.js';
+/**
+ * Single-source-of-truth Connected Records right-rail manager mounting MJ's universal
+ * `MJRecordPreviewCardController` (`@memberjunction/record-preview-core/dom`) for every
+ * linked record — zero bespoke card HTML or duplicated Quick Edit/Copy ID logic!
+ */
 
-interface RecordCard {
-  Title: HTMLButtonElement;
-  Status: HTMLElement;
-  Fields: HTMLElement;
-  CanOpen: boolean;
-  Open: HTMLButtonElement;
-  Copy: HTMLButtonElement;
+import {
+  BuildInitialEditDrafts,
+  ComputeQuickEditDiff,
+  type RecordPreviewData,
+  type RecordPreviewDrafts,
+} from '@memberjunction/record-preview-core';
+import {
+  MJRecordPreviewCardController,
+  type RecordPreviewFooterAction,
+  type RecordPreviewCardOptions,
+} from '@memberjunction/record-preview-core/dom';
+import { InboxRecordKey } from '../engines/connected-records.engine.js';
+import { NormalizeInboxRecordKey } from '../engines/inbox-ids.js';
+import {
+  ApplyQuickEditUpdatesToPreview,
+  BuildLoadingInboxRecordPreview,
+  BuildResolvedInboxRecordPreview,
+  DoesInboxHovercardMatchLink,
+  FormatFriendlyInboxEntityDisplayName,
+} from '../engines/record-preview-adapter.engine.js';
+import { RecordOpenRequestedEventArgs } from '../events/inbox-events.js';
+import type {
+  InboxEntityLinkModel,
+  InboxHovercardModel,
+  InboxLinkFeedbackKind,
+  InboxRecordPreviewSaveRequest,
+  InboxRecordPreviewSaveResult,
+} from '../types/inbox-models.js';
+import { CreateEl, InboxIdsEqual } from './dom-helpers.js';
+
+/** Host callbacks required by {@link InboxConnectedRecords}. */
+export interface InboxConnectedRecordsCallbacks {
+  GetActiveThreadID: () => string | null;
+  ResolvePreview: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
+  GetSavePreview: () => ((request: InboxRecordPreviewSaveRequest) => Promise<InboxRecordPreviewSaveResult>) | undefined;
+  OnRecordOpenRequested?: (args: RecordOpenRequestedEventArgs) => void;
+  OnSubmitLinkFeedback?: (linkID: string, feedback: InboxLinkFeedbackKind) => Promise<boolean> | boolean;
+  HasSubmitLinkFeedback?: () => boolean;
 }
 
-/** Uses the detail's single preview host, so a hover, click and Quick Edit share the same access checks. */
+interface MountedRecordCard {
+  Key: string;
+  Link: InboxEntityLinkModel;
+  Controller: MJRecordPreviewCardController;
+  Summary: RecordPreviewData;
+  IsLoading: boolean;
+  IsAllowed: boolean;
+  IsEditing: boolean;
+  IsSaving: boolean;
+  EditDrafts: RecordPreviewDrafts;
+  ErrorMessage: string | null;
+  RequestSeq: number;
+}
+
+interface CachedResolvedPreview {
+  Summary: RecordPreviewData;
+  Allowed: boolean;
+  ErrorMessage: string | null;
+}
+
+/**
+ * Renders every Connected Record in the right-rail inspector as a real docked
+ * `MJRecordPreviewCardController` with live RLS-verified fields, Copy ID, inline Quick Edit,
+ * Open in New Tab, and Confirm/Dismiss feedback actions.
+ */
 export class InboxConnectedRecords {
-  private readonly cards = new Map<string, RecordCard>();
-  private readonly feedbackTimers = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>();
+  private readonly mounted = new Map<string, MountedRecordCard>();
+  private readonly previewCache = new Map<string, CachedResolvedPreview>();
+  private callbacks: InboxConnectedRecordsCallbacks | null = null;
+  private isDestroyed = false;
+
+  public SetCallbacks(callbacks: InboxConnectedRecordsCallbacks): void {
+    this.callbacks = callbacks;
+  }
 
   public Clear(): void {
-    this.cards.clear();
-    for (const timer of this.feedbackTimers.values()) clearTimeout(timer);
-    this.feedbackTimers.clear();
+    for (const entry of this.mounted.values()) {
+      entry.RequestSeq++;
+      entry.Controller.Destroy();
+    }
+    this.mounted.clear();
   }
 
-  public BuildCard(
-    doc: Document, link: InboxEntityLinkModel, host: InboxRecordPreviewHost,
-    listeners: InboxDomListenerBag, navigate?: (event: RecordOpenRequestedEventArgs) => void,
-  ): HTMLElement {
-    const card = CreateEl(doc, 'article', 'mj-inbox-record');
-    card.dataset['testid'] = `inbox-record-${link.ID}`;
-    const head = CreateEl(doc, 'header', 'mj-inbox-record-type');
-    const entity = FormatFriendlyEntityName(link.EntityName);
-    const status = CreateEl(doc, 'span', 'mj-inbox-record-status', link.State);
-    head.append(CreateEl(doc, 'i', 'fa-solid fa-layer-group'), CreateEl(doc, 'span', undefined, entity), status);
-
-    const title = CreateBtn(doc, 'mj-inbox-record-name', link.DisplayName.trim() || entity, `inbox-entity-pill-${link.ID}`);
-    const fields = CreateEl(doc, 'dl', 'mj-inbox-record-fields');
-    if (link.MatchedText && link.MatchedText !== link.DisplayName) {
-      fields.append(CreateEl(doc, 'dt', undefined, 'Mention'), CreateEl(doc, 'dd', undefined, link.MatchedText));
-    }
-    const actions = CreateEl(doc, 'footer', 'mj-inbox-record-actions');
-    const open = CreateBtn(doc, 'mj-inbox-link-btn', 'Open', `inbox-record-open-${link.ID}`);
-    open.disabled = !navigate;
-    listeners.Add(open, 'click', () => navigate?.(new RecordOpenRequestedEventArgs(link.EntityName, link.RecordID, link.EntityID)));
-    const copy = CreateBtn(doc, 'mj-inbox-link-btn', 'Copy ID', `inbox-record-copy-${link.ID}`);
-    copy.setAttribute('aria-live', 'polite');
-    listeners.Add(copy, 'click', () => void this.copyId(copy, link.RecordID));
-    const preview = CreateBtn(doc, 'mj-inbox-link-btn', 'Preview', `inbox-record-preview-${link.ID}`);
-    host.BindTrigger(title, link, 'pill', listeners);
-    host.BindTrigger(preview, link, 'preview', listeners, card);
-    actions.append(open, copy, preview);
-    card.append(head, title, fields, actions);
-    this.cards.set(InboxRecordKey(link), { Title: title, Status: status, Fields: fields, CanOpen: Boolean(navigate), Open: open, Copy: copy });
-    if (link.Preview && link.EntityName === link.Preview.EntityName &&
-        NormalizeInboxRecordKey(link.RecordID) === NormalizeInboxRecordKey(link.Preview.RecordID)) {
-      this.ShowSummary(link, link.Preview, true);
-    }
-    return card;
+  public Destroy(): void {
+    this.isDestroyed = true;
+    this.Clear();
+    this.previewCache.clear();
+    this.callbacks = null;
   }
 
-  /** Only project fields returned by the verified preview. Avoid an eager remote request per anchor. */
+  /**
+   * Mount a real `@memberjunction/record-preview-core` docked card for `link` and hydrate its
+   * live RLS-checked fields automatically when not already provided or cached.
+   */
+  public BuildCard(doc: Document, link: InboxEntityLinkModel): HTMLElement {
+    const key = InboxRecordKey(link);
+    const slot = CreateEl(doc, 'div', 'mj-inbox-record-card-slot');
+    slot.dataset['testid'] = `inbox-record-${link.ID}`;
+
+    const preloaded =
+      link.Preview &&
+      link.EntityName === link.Preview.EntityName &&
+      NormalizeInboxRecordKey(link.RecordID) === NormalizeInboxRecordKey(link.Preview.RecordID)
+        ? { Summary: link.Preview, Allowed: true, ErrorMessage: null }
+        : null;
+    const cached = preloaded ?? this.previewCache.get(key) ?? null;
+
+    const initialSummary = cached ? cached.Summary : BuildLoadingInboxRecordPreview(link);
+    const entry: MountedRecordCard = {
+      Key: key,
+      Link: link,
+      Controller: new MJRecordPreviewCardController(slot, {
+        Summary: initialSummary,
+        IsLoading: !cached,
+      }),
+      Summary: initialSummary,
+      IsLoading: !cached,
+      IsAllowed: cached ? cached.Allowed : false,
+      IsEditing: false,
+      IsSaving: false,
+      EditDrafts: {},
+      ErrorMessage: cached ? cached.ErrorMessage : null,
+      RequestSeq: 0,
+    };
+
+    this.mounted.set(key, entry);
+    this.syncCard(entry);
+
+    if (!cached && this.callbacks) {
+      void this.hydrateCard(entry);
+    }
+
+    return slot;
+  }
+
+  /** Synchronize a newly resolved or quick-edited summary from the inline hover popover into the docked card. */
   public ShowSummary(link: InboxEntityLinkModel, summary: RecordPreviewData, allowed: boolean): void {
-    const card = this.cards.get(InboxRecordKey(link));
-    if (!card) return;
-    const doc = card.Fields.ownerDocument;
-    card.Status.textContent = summary.StatusValue || link.State;
-    card.Title.textContent = summary.Title;
-    card.Fields.replaceChildren();
-    card.Open.disabled = !allowed || !card.CanOpen;
-    card.Copy.disabled = !allowed;
-    if (!allowed) return;
-    // Two rows keep cards scannable. Preview exposes the complete field set.
-    for (const field of summary.Fields.filter(item => !item.IsStatusField && item.Value).slice(0, 2)) {
-      card.Fields.append(CreateEl(doc, 'dt', undefined, field.Label), CreateEl(doc, 'dd', undefined, field.Value));
+    const key = InboxRecordKey(link);
+    this.previewCache.set(key, { Summary: summary, Allowed: allowed, ErrorMessage: null });
+    const entry = this.mounted.get(key);
+    if (!entry) return;
+    entry.Summary = summary;
+    entry.IsAllowed = allowed;
+    entry.IsLoading = false;
+    entry.ErrorMessage = null;
+    this.syncCard(entry);
+  }
+
+  private async hydrateCard(entry: MountedRecordCard): Promise<void> {
+    if (this.isDestroyed || !this.callbacks) return;
+    const reqSeq = ++entry.RequestSeq;
+    const threadId = this.callbacks.GetActiveThreadID();
+    try {
+      const data = await this.callbacks.ResolvePreview(entry.Link);
+      if (!this.isEntryCurrent(entry, reqSeq, threadId)) return;
+      if (!DoesInboxHovercardMatchLink(entry.Link, data)) return;
+      const resolved = BuildResolvedInboxRecordPreview(entry.Link, data);
+      entry.Summary = resolved.Summary;
+      entry.IsAllowed = resolved.Allowed;
+      entry.ErrorMessage = resolved.ErrorMessage;
+      entry.IsLoading = false;
+      this.previewCache.set(entry.Key, {
+        Summary: resolved.Summary,
+        Allowed: resolved.Allowed,
+        ErrorMessage: resolved.ErrorMessage,
+      });
+    } catch (error) {
+      if (!this.isEntryCurrent(entry, reqSeq, threadId)) return;
+      entry.IsAllowed = false;
+      entry.IsLoading = false;
+      entry.Summary = {
+        ...BuildLoadingInboxRecordPreview(entry.Link),
+        EntityIcon: 'fa-solid fa-circle-exclamation',
+        StatusValue: 'Unavailable',
+      };
+      entry.ErrorMessage = error instanceof Error ? error.message : String(error);
+    }
+    this.syncCard(entry);
+  }
+
+  private async saveQuickEdit(entry: MountedRecordCard): Promise<void> {
+    const saveHandler = this.callbacks?.GetSavePreview();
+    if (this.isDestroyed || !entry.IsAllowed || !saveHandler || entry.IsSaving) return;
+
+    const updatedFields = ComputeQuickEditDiff(entry.Summary, entry.EditDrafts);
+    if (Object.keys(updatedFields).length === 0) {
+      entry.IsEditing = false;
+      entry.EditDrafts = {};
+      entry.ErrorMessage = null;
+      this.syncCard(entry);
+      return;
+    }
+
+    const reqSeq = entry.RequestSeq;
+    const threadId = this.callbacks?.GetActiveThreadID() ?? null;
+    entry.IsSaving = true;
+    entry.ErrorMessage = null;
+    this.syncCard(entry);
+
+    try {
+      const result = await saveHandler({
+        Link: entry.Link,
+        Summary: entry.Summary,
+        UpdatedFields: updatedFields,
+      });
+      if (!this.isEntryCurrent(entry, reqSeq, threadId)) return;
+      if (!result.Success) {
+        entry.IsSaving = false;
+        entry.ErrorMessage = result.ErrorMessage?.trim() || 'Unable to save record changes.';
+        this.syncCard(entry);
+        return;
+      }
+      entry.Summary = result.Preview
+        ? {
+            ...result.Preview,
+            EntityDisplayName: FormatFriendlyInboxEntityDisplayName(
+              result.Preview.EntityDisplayName || entry.Link.EntityName,
+            ),
+          }
+        : ApplyQuickEditUpdatesToPreview(entry.Summary, updatedFields);
+      this.previewCache.set(entry.Key, {
+        Summary: entry.Summary,
+        Allowed: true,
+        ErrorMessage: null,
+      });
+      entry.IsEditing = false;
+      entry.IsSaving = false;
+      entry.EditDrafts = {};
+      entry.ErrorMessage = null;
+      this.syncCard(entry);
+    } catch (error) {
+      if (!this.isEntryCurrent(entry, reqSeq, threadId)) return;
+      entry.IsSaving = false;
+      entry.ErrorMessage = error instanceof Error ? error.message : String(error);
+      this.syncCard(entry);
     }
   }
 
-  private async copyId(button: HTMLButtonElement, recordId: string): Promise<void> {
-    try {
-      const clipboard = button.ownerDocument.defaultView?.navigator.clipboard;
-      if (!clipboard) throw new Error('Clipboard unavailable');
-      await clipboard.writeText(recordId);
-      button.textContent = 'Copied';
-    } catch {
-      button.textContent = 'Copy failed';
+  private isEntryCurrent(
+    entry: MountedRecordCard,
+    reqSeq: number,
+    threadId: string | null,
+  ): boolean {
+    if (this.isDestroyed || entry.RequestSeq !== reqSeq) return false;
+    if (this.mounted.get(entry.Key) !== entry) return false;
+    if (threadId !== null && !InboxIdsEqual(this.callbacks?.GetActiveThreadID(), threadId)) {
+      return false;
     }
-    if (![...this.cards.values()].some(card => card.Copy === button)) return;
-    clearTimeout(this.feedbackTimers.get(button));
-    this.feedbackTimers.set(button, setTimeout(() => {
-      button.textContent = 'Copy ID';
-      this.feedbackTimers.delete(button);
-    }, 1800));
+    return true;
+  }
+
+  private buildFooterActions(entry: MountedRecordCard): RecordPreviewFooterAction[] {
+    if (!this.callbacks?.OnSubmitLinkFeedback) return [];
+    if (this.callbacks.HasSubmitLinkFeedback && !this.callbacks.HasSubmitLinkFeedback()) return [];
+    const actions: RecordPreviewFooterAction[] = [];
+    if (entry.Link.State !== 'Confirmed') {
+      actions.push({
+        ID: 'confirm', Label: 'Confirm',
+        Icon: 'fa-solid fa-check',
+        TestId: `inbox-record-confirm-${entry.Link.ID}`,
+        Title: 'Confirm this linked record',
+        OnClick: () => {
+          void this.callbacks?.OnSubmitLinkFeedback?.(entry.Link.ID, 'Confirm');
+        },
+      });
+    }
+    actions.push({
+      ID: 'dismiss', Label: 'Dismiss',
+      Icon: 'fa-solid fa-xmark',
+      TestId: `inbox-record-dismiss-${entry.Link.ID}`,
+      Title: 'Dismiss this linked record',
+      OnClick: () => {
+        void this.callbacks?.OnSubmitLinkFeedback?.(entry.Link.ID, 'Dismiss');
+      },
+    });
+    return actions;
+  }
+
+  private syncCard(entry: MountedRecordCard): void {
+    const canQuickEdit = Boolean(
+      entry.IsAllowed && Boolean(this.callbacks?.GetSavePreview()) && entry.Summary.CanEditRecord,
+    );
+    const options: RecordPreviewCardOptions = {
+      Summary: entry.Summary,
+      IsLoading: entry.IsLoading,
+      AllowQuickEdit: canQuickEdit,
+      IsEditing: entry.IsEditing,
+      IsSavingEdit: entry.IsSaving,
+      EditDrafts: entry.EditDrafts,
+      EditErrorMessage: entry.ErrorMessage,
+      FooterActions: this.buildFooterActions(entry),
+      OnNavigate:
+        entry.IsAllowed && this.callbacks?.OnRecordOpenRequested
+          ? (event) => {
+              this.callbacks?.OnRecordOpenRequested?.(
+                new RecordOpenRequestedEventArgs(
+                  entry.Link.EntityName,
+                  entry.Link.RecordID,
+                  entry.Link.EntityID,
+                  event.OpenInNewTab,
+                ),
+              );
+            }
+          : undefined,
+      OnTitleClick: entry.IsAllowed ? undefined : () => {},
+      OnStartEdit: () => {
+        if (!canQuickEdit) return;
+        entry.IsEditing = true;
+        entry.IsSaving = false;
+        entry.ErrorMessage = null;
+        entry.EditDrafts = BuildInitialEditDrafts(entry.Summary);
+        this.syncCard(entry);
+      },
+      OnDraftChange: (name, value) => {
+        entry.EditDrafts = { ...entry.EditDrafts, [name]: value };
+        this.syncCard(entry);
+      },
+      OnCancelEdit: () => {
+        if (entry.IsSaving) return;
+        entry.IsEditing = false;
+        entry.EditDrafts = {};
+        entry.ErrorMessage = null;
+        this.syncCard(entry);
+      },
+      OnSaveEdit: () => {
+        void this.saveQuickEdit(entry);
+      },
+    };
+    entry.Controller.Update(options);
   }
 }

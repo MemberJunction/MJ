@@ -10,6 +10,7 @@ import type {
   InboxAccountFoldersResult,
   InboxAccountModel,
   InboxChannelTypeModel,
+  InboxSyncAccountResult,
   InboxUpdateAccountSyncPolicyRequest,
   InboxUpdateAccountSyncPolicyResult,
 } from '../types/inbox-models.js';
@@ -27,7 +28,7 @@ export interface InboxChannelRegistryControllerOptions {
   ChannelTypes: InboxChannelTypeModel[];
   Accounts: InboxAccountModel[];
   OnClose?: () => void;
-  OnSyncAccount?: (accountID: string) => Promise<void> | void;
+  OnSyncAccount?: (accountID: string) => Promise<InboxSyncAccountResult | void> | void;
   OnListAccountFolders?: (accountID: string) => Promise<InboxAccountFoldersResult>;
   OnUpdateAccountSyncPolicy?: (
     request: InboxUpdateAccountSyncPolicyRequest,
@@ -57,6 +58,7 @@ export class MJInboxChannelRegistryController {
   private openFoldersAccountId: string | null = null;
   private loadingFoldersAccountId: string | null = null;
   private savingAccountIds = new Set<string>();
+  private syncingAccountIds = new Set<string>();
   private foldersByAccountId = new Map<string, InboxAccountFolderModel[]>();
   private draftFoldersByAccountId = new Map<string, Set<string>>();
   private folderErrorByAccountId = new Map<string, string>();
@@ -278,10 +280,18 @@ export class MJInboxChannelRegistryController {
           actions.appendChild(foldersBtn);
         }
 
-        const syncBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Sync', `inbox-sync-acct-${acct.ID}`);
-        syncBtn.disabled = !acct.IsActive || isSaving;
+        const isSyncing = this.syncingAccountIds.has(acctKey);
+        const syncBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', '', `inbox-sync-acct-${acct.ID}`);
+        const syncIcon = CreateEl(
+          doc,
+          'i',
+          isSyncing ? 'fa-solid fa-arrows-rotate fa-spin' : 'fa-solid fa-arrows-rotate',
+        );
+        syncIcon.setAttribute('aria-hidden', 'true');
+        syncBtn.append(syncIcon, doc.createTextNode(isSyncing ? 'Syncing…' : 'Sync'));
+        syncBtn.disabled = !acct.IsActive || isSaving || isSyncing;
         this.listeners.Add(syncBtn, 'click', () => {
-          void this.options.OnSyncAccount?.(acct.ID);
+          void this.handleSyncAccount(acct.ID);
         });
         actions.appendChild(syncBtn);
         row.append(info, actions);
@@ -433,6 +443,22 @@ export class MJInboxChannelRegistryController {
     footerActions.append(saveBtn, cancelBtn);
     panel.appendChild(footerActions);
     return panel;
+  }
+
+  private async handleSyncAccount(accountID: string): Promise<void> {
+    if (!this.options.OnSyncAccount) return;
+    const acctKey = accountID.toLowerCase();
+    if (this.syncingAccountIds.has(acctKey)) return;
+    this.syncingAccountIds.add(acctKey);
+    this.Render();
+    try {
+      await this.options.OnSyncAccount(accountID);
+    } finally {
+      this.syncingAccountIds.delete(acctKey);
+      if (this.container) {
+        this.Render();
+      }
+    }
   }
 
   private async handleToggleAccountActive(acct: InboxAccountModel): Promise<void> {

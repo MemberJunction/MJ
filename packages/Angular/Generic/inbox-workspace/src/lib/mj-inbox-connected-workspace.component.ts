@@ -32,6 +32,12 @@ import {
   type InboxWorkspaceLayoutPrefs,
 } from '@memberjunction/inbox-core';
 
+/** Notification event emitted upward by {@link MJInboxConnectedWorkspaceComponent} for host shell toasts. */
+export interface InboxWorkspaceNotificationEvent {
+  Message: string;
+  Style: 'success' | 'error' | 'info' | 'warning';
+}
+
 /** `MJ: User Settings` key storing persisted Inbox pane widths and collapse states via `UserInfoEngine`. */
 const INBOX_LAYOUT_SETTING_KEY = 'Inbox/LayoutState';
 import type { InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-core/dom';
@@ -178,6 +184,7 @@ export class MJInboxConnectedWorkspaceComponent
     new EventEmitter<OpenConnectedAccountsRequestedEventArgs>();
   @Output() public readonly ViewStateChanged = new EventEmitter<InboxViewStateChangedEventArgs>();
   @Output() public readonly WorkspaceLoaded = new EventEmitter<InboxWorkspaceData>();
+  @Output() public readonly Notification = new EventEmitter<InboxWorkspaceNotificationEvent>();
 
   public async ngOnInit(): Promise<void> {
     this.WorkspaceCallbacks = this.buildCallbacks();
@@ -1110,8 +1117,33 @@ export class MJInboxConnectedWorkspaceComponent
         return res;
       },
       OnSyncAccount: async (accountID) => {
-        await getAdapter().SyncAccount(accountID);
-        await this.Refresh();
+        const acct = this.WorkspaceData.Accounts.find((a) => UUIDsEqual(a.ID, accountID));
+        const label = acct?.DisplayLabel || acct?.AddressOrHandle || 'Account';
+        const res = await getAdapter().SyncAccount(accountID);
+        if (res.Success) {
+          await this.Refresh();
+          const msg =
+            res.SyncedThreads > 0
+              ? `Synced ${label} — ${res.SyncedThreads} ${res.SyncedThreads === 1 ? 'thread' : 'threads'}`
+              : `Synced ${label} — up to date`;
+          this.Notification.emit({ Message: msg, Style: 'success' });
+        } else {
+          this.Notification.emit({
+            Message: res.ErrorMessage || `Failed to sync ${label}.`,
+            Style: 'error',
+          });
+        }
+        return res;
+      },
+      OnGetAttachmentContent: async (messageID, attachmentID) => {
+        const res = await getAdapter().GetAttachmentContent(messageID, attachmentID);
+        if (!res.Success) {
+          this.Notification.emit({
+            Message: res.ErrorMessage || 'Failed to download attachment.',
+            Style: 'error',
+          });
+        }
+        return res;
       },
       OnListAccountFolders: (accountID) => getAdapter().ListAccountFolders(accountID),
       OnUpdateAccountSyncPolicy: async (request) => {

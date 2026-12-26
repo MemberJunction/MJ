@@ -342,7 +342,7 @@
     flex: 1;
     min-height: 0;
     display: flex;
-    overflow: auto;
+    overflow: hidden;
     position: relative;
   }
 
@@ -350,6 +350,7 @@
   .mj-inbox-rail {
     width: 248px;
     min-width: 180px;
+    flex: 0 1 auto;
     background: var(--mj-inbox-bg-rail);
     border-right: 1px solid var(--mj-inbox-border-hairline);
     display: flex;
@@ -360,7 +361,7 @@
   .mj-inbox-rail-scroll {
     flex: 1;
     overflow-y: auto;
-    padding: 12px 10px;
+    padding: 12px 10px 12px 14px;
     display: flex;
     flex-direction: column;
     gap: 18px;
@@ -789,8 +790,8 @@
      Right Reader Pane & Messages
      ========================================================================= */
   .mj-inbox-reader-pane {
-    flex: 1 0 370px;
-    min-width: min(370px, 100%);
+    flex: 1 1 320px;
+    min-width: min(280px, 100%);
     container: inbox-reader / inline-size;
     display: flex;
     flex-direction: column;
@@ -1190,12 +1191,17 @@
 
   .mj-inbox-sandbox-frame {
     width: 100%;
-    min-height: 220px;
+    min-height: 100px;
     border: 1px solid var(--mj-inbox-border-hairline);
     border-radius: var(--mj-inbox-radius-md);
     background: var(--mj-inbox-bg-surface);
     color-scheme: light;
     display: block;
+  }
+
+  .mj-inbox-sandbox-frame[data-theme-surface='dark'] {
+    background: var(--mj-inbox-bg-surface);
+    color-scheme: dark;
   }
 
   body[data-mj-inbox-resizing='true'] { cursor: col-resize; }
@@ -1289,7 +1295,7 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 8px 10px 4px 12px;
+    padding: 10px 10px 4px 14px;
     flex-shrink: 0;
   }
 
@@ -1469,8 +1475,47 @@
     flex-wrap: wrap;
   }
 
+  .mj-inbox-attachment-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    max-width: 100%;
+    padding: 6px 10px;
+    border-radius: var(--mj-inbox-radius-md);
+    border: 1px solid var(--mj-inbox-border-hairline);
+    background: var(--mj-inbox-bg-rail);
+    color: var(--mj-inbox-text-primary);
+    font-size: 12px;
+    font-weight: 500;
+    transition: background var(--mj-inbox-transition-ms) ease, border-color var(--mj-inbox-transition-ms) ease, color var(--mj-inbox-transition-ms) ease;
+  }
+
+  .mj-inbox-attachment-chip:hover:not(:disabled) {
+    background: var(--mj-inbox-bg-hover);
+    border-color: var(--mj-inbox-accent-border);
+    color: var(--mj-inbox-accent);
+  }
+
+  .mj-inbox-attachment-chip:disabled {
+    opacity: 0.65;
+    cursor: default;
+  }
+
+  .mj-inbox-attachment-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 240px;
+  }
+
+  .mj-inbox-attachment-meta {
+    font-size: 11px;
+    color: var(--mj-inbox-text-muted);
+    white-space: nowrap;
+  }
+
   /* =========================================================================
-     Composer + External-Audience Guardrail
+     Composer + External-Audience Guardrail + Resizer + Editable To Bar
      ========================================================================= */
   .mj-inbox-composer-card {
     border: 1px solid var(--mj-inbox-border-subtle);
@@ -1478,6 +1523,108 @@
     background: var(--mj-inbox-bg-surface);
     overflow: hidden;
     box-shadow: var(--mj-inbox-shadow-sm);
+    display: flex;
+    flex-direction: column;
+  }
+
+  .mj-inbox-composer-resizer {
+    height: 7px;
+    width: 100%;
+    cursor: row-resize;
+    position: relative;
+    flex-shrink: 0;
+    background: transparent;
+    touch-action: none;
+  }
+
+  .mj-inbox-composer-resizer::after {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: 3px;
+    transform: translateX(-50%);
+    width: 36px;
+    height: 3px;
+    border-radius: var(--mj-radius-full);
+    background: var(--mj-inbox-border-subtle);
+    opacity: 0.65;
+    transition: background var(--mj-inbox-transition-ms) ease, opacity var(--mj-inbox-transition-ms) ease;
+  }
+
+  .mj-inbox-composer-resizer:hover::after,
+  .mj-inbox-composer-resizer[data-dragging='true']::after {
+    background: var(--mj-inbox-accent);
+    opacity: 1;
+  }
+
+  .mj-inbox-composer-bar-right {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-inline-start: auto;
+    min-width: 0;
+  }
+
+  .mj-inbox-to-editor {
+    justify-content: flex-start;
+    align-items: center;
+    gap: 6px;
+    padding: 6px 12px;
+  }
+
+  .mj-inbox-to-label {
+    font-size: 11.5px;
+    font-weight: 600;
+    color: var(--mj-inbox-text-muted);
+    flex-shrink: 0;
+  }
+
+  .mj-inbox-to-chips {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
+  .mj-inbox-recipient-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    padding: 2px 7px;
+    border-radius: var(--mj-radius-full);
+    background: var(--mj-inbox-bg-surface);
+    border: 1px solid var(--mj-inbox-border-hairline);
+    color: var(--mj-inbox-text-primary);
+    font-size: 11.5px;
+    line-height: 1.3;
+  }
+
+  .mj-inbox-recipient-chip-remove {
+    border: none;
+    background: transparent;
+    color: var(--mj-inbox-text-muted);
+    padding: 0 2px;
+    font-size: 13px;
+    line-height: 1;
+    border-radius: var(--mj-radius-full);
+  }
+
+  .mj-inbox-recipient-chip-remove:hover {
+    color: var(--mj-inbox-danger);
+    background: var(--mj-inbox-danger-soft);
+  }
+
+  .mj-inbox-to-input {
+    flex: 1;
+    min-width: 120px;
+    border: none;
+    background: transparent;
+    color: var(--mj-inbox-text-primary);
+    font-size: 12px;
+    padding: 3px 4px;
+    outline: none;
   }
 
   .mj-inbox-composer-bar {
@@ -2061,7 +2208,7 @@
   .mj-inbox-account-folders { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; grid-column: 1 / -1; }
   .mj-inbox-account-folders .mj-inbox-chip { white-space: normal; overflow-wrap: anywhere; color: var(--mj-text-link); }
   .mj-inbox-rail-footer-btn { flex-wrap: wrap; }
-  .mj-inbox-list-host { min-width: 260px; }
+  .mj-inbox-list-host { min-width: 240px; flex: 0 1 auto; }
   .mj-inbox-thread-row .mj-inbox-thread-subject,
   .mj-inbox-rail-item-name,
   .mj-inbox-msg-author .mj-inbox-thread-sender,
@@ -2157,9 +2304,37 @@
     max-height: 44%;
     overflow: auto;
     padding: 8px clamp(16px, 5cqi, 34px) 18px;
+    display: flex;
+    flex-direction: column;
+    flex-shrink: 0;
   }
   .mj-inbox-reply-dock:empty { display: none; }
-  .mj-inbox-reply-dock .mj-inbox-composer-card { max-width: 760px; margin: auto; }
+  .mj-inbox-reply-dock .mj-inbox-composer-card {
+    max-width: 760px;
+    width: 100%;
+    margin: 0 auto;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .mj-inbox-reply-dock .mj-inbox-textarea {
+    flex: 1 1 auto;
+  }
+  .mj-inbox-reader-pane[data-composer-expanded='true'] .mj-inbox-reader-scroll {
+    display: none;
+  }
+  .mj-inbox-reader-pane[data-composer-expanded='true'] .mj-inbox-reply-dock {
+    flex: 1 1 auto;
+    max-height: none;
+    height: 100%;
+    padding-top: 14px;
+  }
+  .mj-inbox-reader-pane[data-composer-expanded='true'] .mj-inbox-composer-card {
+    height: 100%;
+  }
+  .mj-inbox-reader-pane[data-composer-expanded='true'] .mj-inbox-textarea {
+    resize: none;
+    min-height: 160px;
+  }
   .mj-inbox-reply-dock .mj-inbox-composer-bar { background: transparent; overflow-wrap: anywhere; }
   .mj-inbox-reply-dock .mj-inbox-guardrail { padding: 5px 12px; gap: 6px; }
   .mj-inbox-reply-dock .mj-inbox-mode-tabs { flex-wrap: wrap; }
@@ -2174,20 +2349,50 @@
   /* The associated agent slot still occupies zero space until a contribution exists. */
   .mj-inbox-inspector {
     min-width: 240px;
+    flex: 0 1 auto;
     overflow: auto;
     background: var(--mj-inbox-bg-rail);
+    border-left: 1px solid var(--mj-inbox-border-hairline);
     container: inbox-records / inline-size;
   }
   .mj-inbox-records { padding: 0 14px 14px; }
-  .mj-inbox-records-heading, .mj-inbox-record-type, .mj-inbox-record-actions {
+  .mj-inbox-records-heading {
     display: flex;
     align-items: center;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     gap: 6px;
+    padding-block: 14px;
+    min-width: 0;
   }
-  .mj-inbox-records-heading { padding-block: 14px; }
-  .mj-inbox-records-heading h3 { margin: 0; font-size: 14px; letter-spacing: -0.015em; }
-  .mj-inbox-records-heading .mj-inbox-btn-subtle { width: auto; margin-inline-start: auto; color: var(--mj-text-link); }
+  .mj-inbox-records-heading h3 {
+    margin: 0;
+    font-size: 13.5px;
+    letter-spacing: -0.015em;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .mj-inbox-records-heading .mj-inbox-pill,
+  .mj-inbox-records-heading .mj-inbox-icon-btn {
+    flex-shrink: 0;
+  }
+  .mj-inbox-records-heading .mj-inbox-btn-subtle {
+    width: auto;
+    margin-inline-start: auto;
+    color: var(--mj-text-link);
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .mj-inbox-record-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+  .mj-inbox-record-card-slot {
+    width: 100%;
+    min-width: 0;
+  }
   .mj-inbox-record-empty {
     padding: 32px 14px;
     display: grid;
@@ -2196,65 +2401,10 @@
     color: var(--mj-inbox-text-muted);
     text-align: center;
   }
-  .mj-inbox-record {
-    background: var(--mj-inbox-bg-surface);
-    border: 1px solid var(--mj-inbox-border-hairline);
-    box-shadow: var(--mj-inbox-shadow-sm);
-    padding: 14px 14px 5px;
-    margin-bottom: 12px;
-    border-radius: var(--mj-inbox-radius-lg);
-    overflow-wrap: anywhere;
-  }
-  .mj-inbox-record-type { color: var(--mj-inbox-text-secondary); font-size: 12px; }
-  .mj-inbox-record-type i {
-    padding: 7px;
-    color: var(--mj-text-link);
-    border-radius: var(--mj-inbox-radius-md);
-    background: var(--mj-inbox-accent-soft);
-  }
-  .mj-inbox-record-status {
-    margin-inline-start: auto;
-    border-radius: var(--mj-radius-full);
-    padding: 2px 7px;
-    font-size: 11px;
-    color: var(--mj-inbox-info);
-    background: var(--mj-inbox-info-soft);
-  }
-  .mj-inbox-record-name {
-    border: none;
-    background: transparent;
-    color: var(--mj-inbox-text-primary);
-    font-size: 14px;
-    font-weight: 600;
-    padding: 0;
-    margin: 12px 0;
-    max-width: 100%;
-    overflow-wrap: anywhere;
-    text-align: left;
-  }
-  .mj-inbox-record-name:hover { color: var(--mj-text-link); }
-  .mj-inbox-record-fields {
-    display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-    font-size: 12px;
-    gap: 5px 8px;
-    color: var(--mj-inbox-text-muted);
-    margin: 0 0 10px;
-  }
-  .mj-inbox-record-fields:empty { display: none; }
-  .mj-inbox-record-fields dd { margin: 0; text-align: end; color: var(--mj-inbox-text-secondary); }
-  .mj-inbox-record-actions {
-    justify-content: space-between;
-    border-top: 1px solid var(--mj-border-subtle);
-    padding-top: 4px;
-  }
-  .mj-inbox-record-actions button { min-height: 28px; color: var(--mj-inbox-text-secondary); }
-  .mj-inbox-record-actions button:hover { color: var(--mj-text-link); }
-  .mj-inbox-record-actions button:disabled { color: var(--mj-inbox-text-disabled); cursor: default; }
   @container inbox-records (max-width: 275px) {
     .mj-inbox-records { padding-inline: 9px; }
     .mj-inbox-records-heading { gap: 4px; }
-    .mj-inbox-records-heading h3 { font-size: 13px; }
+    .mj-inbox-records-heading h3 { font-size: 12.5px; }
     .mj-inbox-records-heading .mj-inbox-icon-btn { width: 22px; }
   }
 }

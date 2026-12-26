@@ -22,6 +22,8 @@ import {
   RecordOpenRequestedEventArgs,
 } from '../events/inbox-events.js';
 import type {
+  InboxAttachmentContentResult,
+  InboxAttachmentModel,
   InboxEntityLinkModel,
   InboxHovercardModel,
   InboxLinkFeedbackKind,
@@ -39,12 +41,14 @@ import {
   CreateEl,
   CreateSandboxedHtmlFrame,
   ExtractInitials,
+  FormatAttachmentSize,
   FormatCleanQuotedText,
   CreateInboxIconButton,
   FormatFriendlyThreadSourceLabel,
   FormatShortTime,
   InboxDomListenerBag,
   InboxIdsEqual,
+  IsDocumentDarkTheme,
   ResolveAvatarToneIndex,
   ResolveThreadSourceDotKind,
   SplitPlainTextBodySegments,
@@ -70,6 +74,11 @@ export interface InboxThreadDetailControllerOptions {
   OnOpenAttachModal?: (thread: InboxThreadModel) => void;
   /** Optional 1-click user-initiated AI Triage callback (`Inbox.TriageThread`). */
   OnTriageThread?: (threadID: string) => Promise<InboxTriageThreadResult>;
+  /** Optional callback fetching attachment bytes on demand (`Inbox.GetAttachmentContent`). */
+  OnGetAttachmentContent?: (
+    messageID: string,
+    attachmentID: string,
+  ) => Promise<InboxAttachmentContentResult>;
   /** Message IDs whose text was restored into a composer/compose modal via Undo and should stay hidden. */
   HiddenUndoneMessageIDs?: ReadonlyArray<string>;
   /** Invoked when the user clicks Edit on a Cancelled ('Not sent') message card. */
@@ -109,6 +118,10 @@ export class MJInboxThreadDetailController {
   private openQuotedMessageIds = new Set<string>();
   /** Message IDs explicitly toggled by the user to Plain Text when `BodyHTML` is available (HTML is default). */
   private plainTextViewMessageIds = new Set<string>();
+  /** Message IDs explicitly toggled by the user to white-paper light canvas while in Dark Mode. */
+  private lightCanvasMessageIds = new Set<string>();
+  /** Attachment keys (`messageID:attachmentID`) currently downloading bytes from the server. */
+  private downloadingAttachmentKeys = new Set<string>();
   /** Per-message expand/collapse overrides for multi-message threads (older messages auto-collapse by default). */
   private messageExpandedOverrides = new Map<string, boolean>();
   private triagingThreadIds = new Set<string>();
@@ -130,24 +143,35 @@ export class MJInboxThreadDetailController {
     this.contentHostEl.style.display = 'contents';
     container.appendChild(this.contentHostEl);
 
+    const resolvePreview = async (link: InboxEntityLinkModel): Promise<InboxHovercardModel> =>
+      this.options.OnResolveHovercard
+        ? this.options.OnResolveHovercard(link)
+        : {
+            Allowed: false,
+            EntityID: link.EntityID,
+            EntityName: link.EntityName,
+            RecordID: link.RecordID,
+            DisplayName: link.DisplayName,
+            Fields: {},
+            Reason: 'Preview unavailable.',
+          };
+
+    this.records.SetCallbacks({
+      GetActiveThreadID: () => this.options.Thread?.ID ?? null,
+      ResolvePreview: resolvePreview,
+      GetSavePreview: () => this.options.OnSaveRecordPreview,
+      OnRecordOpenRequested: (args) => this.options.OnRecordOpenRequested?.(args),
+      OnSubmitLinkFeedback: (linkID, feedback) => this.SubmitLinkFeedback(linkID, feedback),
+      HasSubmitLinkFeedback: () => Boolean(this.options.OnSubmitLinkFeedback),
+    });
+
     this.previewHost = new InboxRecordPreviewHost({
       OnSummary: (link, summary, allowed) => this.records.ShowSummary(link, summary, allowed),
       GetActiveThreadID: () => this.options.Thread?.ID ?? null,
       GetActiveLinks: () => this.options.Thread?.EntityLinks ?? [],
       GetHoverDelayMs: () => this.options.PreviewHoverDelayMs,
       GetCloseDelayMs: () => this.options.PreviewCloseDelayMs,
-      ResolvePreview: async (link) =>
-        this.options.OnResolveHovercard
-          ? this.options.OnResolveHovercard(link)
-          : {
-              Allowed: false,
-              EntityID: link.EntityID,
-              EntityName: link.EntityName,
-              RecordID: link.RecordID,
-              DisplayName: link.DisplayName,
-              Fields: {},
-              Reason: 'Preview unavailable.',
-            },
+      ResolvePreview: resolvePreview,
       GetSavePreview: () => this.options.OnSaveRecordPreview,
       SubmitLinkFeedback: (linkID, feedback) => this.executeLinkFeedback(linkID, feedback),
       OnRecordOpenRequested: (args) => this.options.OnRecordOpenRequested?.(args),
@@ -255,12 +279,13 @@ export class MJInboxThreadDetailController {
 
   public Destroy(): void {
     this.isDestroyed = true;
-    this.records.Clear();
+    this.records.Destroy();
     this.options.InspectorHost?.replaceChildren();
     this.previewHost?.Destroy();
     this.previewHost = null;
     this.listeners.Clear();
     this.discardingMessageIds.clear();
+    this.downloadingAttachmentKeys.clear();
     this.contentHostEl = null;
     if (this.themeObserver) {
       this.themeObserver.disconnect();
@@ -291,8 +316,14 @@ export class MJInboxThreadDetailController {
     });
     this.themeObserver.observe(doc.documentElement, {
       attributes: true,
-      attributeFilter: ['data-theme'],
+      attributeFilter: ['data-theme', 'class'],
     });
+    if (doc.body) {
+      this.themeObserver.observe(doc.body, {
+        attributes: true,
+        attributeFilter: ['data-theme', 'class'],
+      });
+    }
   }
 
   private buildRecordsToggle(doc: Document, count: number): HTMLButtonElement {
@@ -340,9 +371,12 @@ export class MJInboxThreadDetailController {
         thread ? 'No records linked yet' : 'Select a thread to see connected records.'));
       if (thread) empty.appendChild(this.buildAttach(doc, thread, true));
       section.appendChild(empty);
-    }
-    for (const link of links) {
-      section.appendChild(this.records.BuildCard(doc, link, this.previewHost, this.listeners, this.options.OnRecordOpenRequested));
+    } else if (!this.options.InspectorCollapsed) {
+      const cardsWrap = CreateEl(doc, 'div', 'mj-inbox-record-list');
+      for (const link of links) {
+        cardsWrap.appendChild(this.records.BuildCard(doc, link));
+      }
+      section.appendChild(cardsWrap);
     }
     host.appendChild(section);
   }
@@ -740,6 +774,26 @@ export class MJInboxThreadDetailController {
       sendingBadge.dataset['testid'] = `inbox-msg-status-badge-${message.ID}`;
       headRight.appendChild(sendingBadge);
     }
+    const isDarkTheme = IsDocumentDarkTheme(doc);
+    const forceLightCanvas = this.lightCanvasMessageIds.has(message.ID);
+    if (showHtml && isDarkTheme) {
+      const canvasBtn = CreateInboxIconButton(
+        doc,
+        forceLightCanvas ? 'fa-solid fa-moon' : 'fa-solid fa-sun',
+        forceLightCanvas ? 'Dark background' : 'Light background',
+        `inbox-msg-canvas-toggle-${message.ID}`,
+      );
+      canvasBtn.setAttribute('aria-pressed', String(forceLightCanvas));
+      this.listeners.Add(canvasBtn, 'click', () => {
+        if (this.lightCanvasMessageIds.has(message.ID)) {
+          this.lightCanvasMessageIds.delete(message.ID);
+        } else {
+          this.lightCanvasMessageIds.add(message.ID);
+        }
+        this.Render();
+      });
+      headRight.appendChild(canvasBtn);
+    }
     if (hasHtml && hasPlain) {
       const toggleHtmlBtn = CreateBtn(
         doc,
@@ -801,7 +855,12 @@ export class MJInboxThreadDetailController {
     // inline smart entity links + auto-collapsed quoted replies when viewing plain text.
     let inlineQuotedText: string | null = null;
     if (showHtml && message.BodyHTML) {
-      card.appendChild(CreateSandboxedHtmlFrame(doc, message.BodyHTML, `Message from ${message.SenderName}`));
+      card.appendChild(
+        CreateSandboxedHtmlFrame(doc, message.BodyHTML, `Message from ${message.SenderName}`, {
+          IsDarkTheme: isDarkTheme,
+          ForceLightCanvas: forceLightCanvas,
+        }),
+      );
     } else {
       const segments = SplitPlainTextBodySegments(message.BodyPlainText || '');
       inlineQuotedText = segments.QuotedText;
@@ -851,16 +910,141 @@ export class MJInboxThreadDetailController {
     }
 
     if (message.Attachments && message.Attachments.length > 0) {
-      const attRow = CreateEl(doc, 'div', 'mj-inbox-attachments-row');
-      for (const att of message.Attachments) {
-        const kb = Math.max(1, Math.round(att.SizeBytes / 1024));
-        const scanTag = att.ScanStatus ? ` · ${att.ScanStatus}` : '';
-        attRow.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip', `${att.FileName} (${kb} KB${scanTag})`));
-      }
-      card.appendChild(attRow);
+      card.appendChild(this.buildAttachmentsRow(doc, message));
     }
 
     return card;
+  }
+
+  private buildAttachmentsRow(doc: Document, message: InboxMessageModel): HTMLElement {
+    const attRow = CreateEl(doc, 'div', 'mj-inbox-attachments-row');
+    attRow.dataset['testid'] = `inbox-msg-attachments-${message.ID}`;
+    for (const att of message.Attachments ?? []) {
+      const dlKey = `${message.ID.toLowerCase()}:${att.ID.toLowerCase()}`;
+      const isDownloading = this.downloadingAttachmentKeys.has(dlKey);
+      const canDownload = Boolean(att.ContentBase64 || this.options.OnGetAttachmentContent);
+
+      const chip = CreateBtn(
+        doc,
+        'mj-inbox-attachment-chip',
+        '',
+        `inbox-msg-attachment-${att.ID}`,
+      );
+      chip.disabled = !canDownload || isDownloading;
+      chip.title = canDownload
+        ? `Open or download ${att.FileName} (${FormatAttachmentSize(att.SizeBytes)})`
+        : `${att.FileName} (${FormatAttachmentSize(att.SizeBytes)})`;
+
+      const fileIcon = CreateEl(
+        doc,
+        'i',
+        isDownloading ? 'fa-solid fa-circle-notch fa-spin' : this.resolveAttachmentIcon(att),
+      );
+      fileIcon.setAttribute('aria-hidden', 'true');
+      const nameSpan = CreateEl(doc, 'span', 'mj-inbox-attachment-name', att.FileName);
+      const metaText = [
+        FormatAttachmentSize(att.SizeBytes),
+        att.ScanStatus ?? null,
+      ]
+        .filter(Boolean)
+        .join(' · ');
+      const metaSpan = CreateEl(doc, 'span', 'mj-inbox-attachment-meta', metaText);
+      chip.append(fileIcon, nameSpan, metaSpan);
+
+      if (canDownload) {
+        this.listeners.Add(chip, 'click', () => {
+          void this.handleOpenAttachment(doc, message, att);
+        });
+      }
+      attRow.appendChild(chip);
+    }
+    return attRow;
+  }
+
+  private resolveAttachmentIcon(att: InboxAttachmentModel): string {
+    const ct = (att.ContentType || '').toLowerCase();
+    const name = (att.FileName || '').toLowerCase();
+    if (ct.includes('pdf') || name.endsWith('.pdf')) return 'fa-regular fa-file-pdf';
+    if (ct.startsWith('image/') || /\.(png|jpe?g|gif|webp|svg)$/.test(name)) return 'fa-regular fa-file-image';
+    if (ct.includes('spreadsheet') || ct.includes('excel') || /\.(xlsx?|csv)$/.test(name)) return 'fa-regular fa-file-excel';
+    if (ct.includes('wordprocessing') || ct.includes('msword') || /\.docx?$/.test(name)) return 'fa-regular fa-file-word';
+    if (ct.startsWith('text/') || /\.(txt|md|json|log)$/.test(name)) return 'fa-regular fa-file-lines';
+    return 'fa-solid fa-paperclip';
+  }
+
+  private async handleOpenAttachment(
+    doc: Document,
+    message: InboxMessageModel,
+    att: InboxAttachmentModel,
+  ): Promise<void> {
+    const dlKey = `${message.ID.toLowerCase()}:${att.ID.toLowerCase()}`;
+    if (this.downloadingAttachmentKeys.has(dlKey)) return;
+
+    let base64 = att.ContentBase64 ?? null;
+    let fileName = att.FileName;
+    let contentType = att.ContentType || 'application/octet-stream';
+
+    if (!base64 && this.options.OnGetAttachmentContent) {
+      this.downloadingAttachmentKeys.add(dlKey);
+      this.Render();
+      try {
+        const res = await this.options.OnGetAttachmentContent(message.ID, att.ID);
+        if (!res.Success || !res.Base64Content) {
+          return;
+        }
+        base64 = res.Base64Content;
+        fileName = res.Name || fileName;
+        contentType = res.ContentType || contentType;
+      } finally {
+        this.downloadingAttachmentKeys.delete(dlKey);
+        if (!this.isDestroyed && this.container) {
+          this.Render();
+        }
+      }
+    }
+
+    if (!base64 || this.isDestroyed) return;
+    this.openOrDownloadBase64Attachment(doc, fileName, contentType, base64);
+  }
+
+  private openOrDownloadBase64Attachment(
+    doc: Document,
+    fileName: string,
+    contentType: string,
+    base64Content: string,
+  ): void {
+    const win = doc.defaultView;
+    if (!win || typeof win.atob !== 'function' || typeof URL.createObjectURL !== 'function') {
+      return;
+    }
+    const binary = win.atob(base64Content);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) {
+      bytes[i] = binary.charCodeAt(i);
+    }
+    const blob = new Blob([bytes], { type: contentType });
+    const objectUrl = URL.createObjectURL(blob);
+    const isPreviewable =
+      contentType.toLowerCase().includes('pdf') ||
+      contentType.toLowerCase().startsWith('image/') ||
+      contentType.toLowerCase().startsWith('text/plain');
+
+    if (isPreviewable && typeof win.open === 'function') {
+      const opened = win.open(objectUrl, '_blank', 'noopener,noreferrer');
+      if (opened) {
+        setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+        return;
+      }
+    }
+
+    const link = doc.createElement('a');
+    link.href = objectUrl;
+    link.download = fileName;
+    link.style.display = 'none';
+    doc.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 10_000);
   }
 
   private buildNotSentBanner(

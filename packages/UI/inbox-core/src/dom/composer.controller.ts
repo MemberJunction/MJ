@@ -37,6 +37,7 @@ import {
   ClearEl,
   CreateBtn,
   CreateEl,
+  CreateInboxIconButton,
   InboxDomListenerBag,
   InboxIdsEqual,
 } from './dom-helpers.js';
@@ -77,6 +78,14 @@ export interface InboxComposerControllerOptions {
   OnSupersededDraftSent?: (sourceDraftMessageID: string) => void;
   /** Internal workspace hook invoked when an existing draft row was re-queued in place via `OnSendDraft`. */
   OnDraftResentInPlace?: (draftMessageID: string, result: InboxSendResultModel) => void;
+  /** Whether the reply composer is currently expanded to fill the Thread Detail reading pane. */
+  IsExpanded?: boolean;
+  /** Invoked when the user toggles Expand / Restore (`⤢` / `⤡`) in the composer header. */
+  OnToggleExpanded?: (expanded: boolean) => void;
+  /** Optional user-dragged custom height (px) for the reply dock (`null` resets to auto). */
+  CustomHeightPx?: number | null;
+  /** Invoked when the user drags the top composer resize handle or double-clicks to reset. */
+  OnResizeHeight?: (heightPx: number | null) => void;
 }
 
 interface SavedForwardModeState {
@@ -166,6 +175,8 @@ export class MJInboxComposerController {
   private isPreviewingAudience = false;
   private previewSeq = 0;
   private isDestroyed = false;
+  private pendingToInputValue = '';
+  private endResizeDrag?: () => void;
 
   constructor(options: InboxComposerControllerOptions) {
     this.options = { ...options };
@@ -181,6 +192,7 @@ export class MJInboxComposerController {
   public Update(next: Partial<InboxComposerControllerOptions>): void {
     const prevThread = this.options.Thread;
     const prevGov = this.options.Governance;
+    const prevExpanded = Boolean(this.options.IsExpanded);
     this.options = { ...this.options, ...next };
     const nextThread = next.Thread !== undefined ? next.Thread : this.options.Thread;
     const nextId = nextThread?.ID ?? null;
@@ -191,6 +203,7 @@ export class MJInboxComposerController {
       if (prevKey && this.draft) {
         this.draftsByThread.set(prevKey, this.draft);
       }
+      this.pendingToInputValue = '';
       const needsPreview = this.syncThread(
         nextThread,
         next.InitialMode ?? this.options.InitialMode ?? 'reply',
@@ -201,6 +214,9 @@ export class MJInboxComposerController {
       }
       return;
     }
+
+    const expandChanged =
+      next.IsExpanded !== undefined && next.IsExpanded !== prevExpanded;
 
     // Same thread updated (e.g. Starred, Read, Hydrated, newer message arrived, Governance or self address updated):
     // NEVER discard the user's typed draft, and NEVER adopt a new AudienceHash without its matching recipients!
@@ -226,11 +242,11 @@ export class MJInboxComposerController {
           this.options.Governance.EffectivePolicy.AllowAgentDrafting ||
         prevGov.EffectivePolicy.UndoWindowSeconds !==
           this.options.Governance.EffectivePolicy.UndoWindowSeconds;
-      if (isTyping && !govChanged && InboxIdsEqual(prevThread?.ID, nextThread.ID)) {
+      if (isTyping && !govChanged && !expandChanged && InboxIdsEqual(prevThread?.ID, nextThread.ID)) {
         this.updateSendButtonState();
         return;
       }
-      if (govChanged) {
+      if (govChanged || expandChanged) {
         this.Render();
       }
       return;
@@ -470,12 +486,16 @@ export class MJInboxComposerController {
     const card = CreateEl(doc, 'section', 'mj-inbox-composer-card');
     card.setAttribute('aria-label', 'Reply composer');
     card.dataset['testid'] = 'inbox-composer';
+    if (this.options.IsExpanded) {
+      card.dataset['expanded'] = 'true';
+    }
+
+    if (this.options.OnResizeHeight && !this.options.IsExpanded) {
+      card.appendChild(this.buildResizeHandle(doc));
+    }
 
     card.appendChild(this.buildRouteBar(doc, draft));
-
-    if (draft.Mode === 'forward') {
-      card.appendChild(this.buildForwardRecipientBar(doc, draft));
-    }
+    card.appendChild(this.buildEditableRecipientBar(doc, draft));
 
     if (validation.RequiresExternalAck) {
       card.appendChild(this.buildExternalGuardrail(doc, draft, validation.ExternalRecipients.length));
@@ -530,6 +550,7 @@ export class MJInboxComposerController {
 
   public Destroy(): void {
     this.isDestroyed = true;
+    this.endResizeDrag?.();
     this.listeners.Clear();
     if (this.container) {
       ClearEl(this.container);
@@ -976,6 +997,70 @@ export class MJInboxComposerController {
     }
   }
 
+  private buildResizeHandle(doc: Document): HTMLElement {
+    const handle = CreateEl(doc, 'div', 'mj-inbox-composer-resizer');
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-orientation', 'horizontal');
+    handle.setAttribute('aria-label', 'Resize reply composer height');
+    handle.tabIndex = 0;
+    handle.dataset['testid'] = 'inbox-composer-resizer';
+    handle.title = 'Drag to resize composer · Double-click to reset';
+
+    this.listeners.Add(handle, 'dblclick', () => {
+      this.options.OnResizeHeight?.(null);
+    });
+    this.listeners.Add(handle, 'pointerdown', (event) => {
+      const pointer = event as PointerEvent;
+      if (pointer.button !== 0) return;
+      const win = doc.defaultView;
+      if (!win) return;
+      pointer.preventDefault();
+      this.endResizeDrag?.();
+
+      const dock = handle.closest<HTMLElement>('.mj-inbox-reply-dock') ?? this.container;
+      const reader = handle.closest<HTMLElement>('.mj-inbox-reader-pane');
+      const startHeight =
+        this.options.CustomHeightPx ??
+        (dock ? Math.round(dock.getBoundingClientRect().height) : 220);
+      const minHeight = 160;
+      const maxHeight = reader ? Math.max(280, Math.round(reader.getBoundingClientRect().height * 0.85)) : 700;
+
+      const drag = new InboxDomListenerBag();
+      const prevSelect = doc.body.style.userSelect;
+      doc.body.style.userSelect = 'none';
+      handle.dataset['dragging'] = 'true';
+      if (pointer.isTrusted) handle.setPointerCapture?.(pointer.pointerId);
+
+      this.endResizeDrag = () => {
+        drag.Clear();
+        if (handle.hasPointerCapture?.(pointer.pointerId)) {
+          handle.releasePointerCapture(pointer.pointerId);
+        }
+        delete handle.dataset['dragging'];
+        doc.body.style.userSelect = prevSelect;
+        this.endResizeDrag = undefined;
+      };
+      const finish = (evt: Event) => {
+        if ('pointerId' in evt && (evt as PointerEvent).pointerId !== pointer.pointerId) return;
+        this.endResizeDrag?.();
+      };
+      drag.Add(win, 'pointermove', (evt) => {
+        const cur = evt as PointerEvent;
+        if (cur.pointerId !== pointer.pointerId) return;
+        // Dragging UP (smaller clientY) grows the docked composer taller.
+        const nextHeight = Math.round(
+          Math.max(minHeight, Math.min(maxHeight, startHeight + (pointer.clientY - cur.clientY))),
+        );
+        this.options.OnResizeHeight?.(nextHeight);
+      });
+      for (const evtName of ['pointerup', 'pointercancel', 'blur']) {
+        drag.Add(win, evtName, finish);
+      }
+      drag.Add(handle, 'lostpointercapture', finish);
+    });
+    return handle;
+  }
+
   private buildRouteBar(doc: Document, draft: InboxComposerDraftState): HTMLElement {
     const bar = CreateEl(doc, 'div', 'mj-inbox-composer-bar');
     const modeTabs = CreateEl(doc, 'div', 'mj-inbox-mode-tabs');
@@ -993,25 +1078,140 @@ export class MJInboxComposerController {
       modeTabs.appendChild(btn);
     }
 
-    const primaryRecipients = [...draft.To, ...draft.CC]
-      .map((r) => r.Address)
-      .filter(Boolean)
-      .join(', ');
-    const bccRecipients = draft.BCC.map((r) => r.Address).filter(Boolean).join(', ');
-    const recipientsLabel = primaryRecipients
-      ? bccRecipients
-        ? `${primaryRecipients} (BCC: ${bccRecipients})`
-        : primaryRecipients
-      : bccRecipients
-        ? `BCC: ${bccRecipients}`
-        : 'No recipients yet';
-    const dest = CreateEl(doc, 'span', undefined, `To: ${recipientsLabel}`);
-    bar.append(modeTabs, dest);
+    const rightControls = CreateEl(doc, 'div', 'mj-inbox-composer-bar-right');
+    if (draft.CC.length > 0) {
+      rightControls.appendChild(
+        CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', `CC: ${draft.CC.map((r) => r.Address).join(', ')}`),
+      );
+    }
+    if (draft.BCC.length > 0) {
+      rightControls.appendChild(
+        CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', `BCC: ${draft.BCC.map((r) => r.Address).join(', ')}`),
+      );
+    }
+    if (this.options.OnToggleExpanded) {
+      const expanded = Boolean(this.options.IsExpanded);
+      const expandBtn = CreateInboxIconButton(
+        doc,
+        expanded
+          ? 'fa-solid fa-down-left-and-up-right-to-center'
+          : 'fa-solid fa-up-right-and-down-left-from-center',
+        expanded ? 'Restore composer height' : 'Expand composer to full pane',
+        'inbox-composer-expand-btn',
+      );
+      expandBtn.setAttribute('aria-pressed', String(expanded));
+      this.listeners.Add(expandBtn, 'click', () => {
+        this.options.OnToggleExpanded?.(!expanded);
+      });
+      rightControls.appendChild(expandBtn);
+    }
+
+    bar.append(modeTabs, rightControls);
     return bar;
   }
 
-  private buildForwardRecipientBar(doc: Document, draft: InboxComposerDraftState): HTMLElement {
-    const bar = CreateEl(doc, 'div', 'mj-inbox-composer-bar');
+  private buildEditableRecipientBar(doc: Document, draft: InboxComposerDraftState): HTMLElement {
+    const bar = CreateEl(doc, 'div', 'mj-inbox-composer-bar mj-inbox-to-editor');
+    const isForward = draft.Mode === 'forward';
+    const label = CreateEl(doc, 'span', 'mj-inbox-to-label', isForward ? 'Forward To:' : 'To:');
+    bar.appendChild(label);
+
+    const sending = this.isActiveThreadSending();
+    if (!isForward) {
+      const chipsWrap = CreateEl(doc, 'div', 'mj-inbox-to-chips');
+      for (const rec of draft.To) {
+        const chip = CreateEl(doc, 'span', 'mj-inbox-recipient-chip');
+        chip.dataset['testid'] = `inbox-composer-to-chip-${rec.Address.toLowerCase()}`;
+        chip.appendChild(CreateEl(doc, 'span', undefined, rec.Address));
+        const removeBtn = CreateBtn(doc, 'mj-inbox-recipient-chip-remove', '×');
+        removeBtn.setAttribute('aria-label', `Remove ${rec.Address}`);
+        removeBtn.disabled = sending;
+        this.listeners.Add(removeBtn, 'click', () => {
+          if (!this.draft) return;
+          this.draft = {
+            ...this.draft,
+            To: this.draft.To.filter(
+              (r) => r.Address.trim().toLowerCase() !== rec.Address.trim().toLowerCase(),
+            ),
+            ExternalAcknowledged: false,
+            ServerAudienceHash: null,
+          };
+          this.saveActiveDraft();
+          this.Render();
+          if (this.draft.To.length + this.draft.CC.length + this.draft.BCC.length > 0) {
+            void this.refreshAudiencePreview();
+          }
+        });
+        chip.appendChild(removeBtn);
+        chipsWrap.appendChild(chip);
+      }
+
+      const input = doc.createElement('input');
+      input.type = 'text';
+      input.className = 'mj-inbox-to-input';
+      input.placeholder = draft.To.length === 0 ? 'Add recipient email...' : 'Add recipient...';
+      input.dataset['testid'] = 'inbox-composer-to-input';
+      input.value = this.pendingToInputValue;
+      input.disabled = sending;
+
+      const commitReplyInput = (): void => {
+        const raw = input.value.trim();
+        this.pendingToInputValue = '';
+        if (!raw || !this.draft) return;
+        const parsed = ParseRecipientInput(
+          raw,
+          'To',
+          this.options.Governance.EffectivePolicy.InternalDomains,
+        );
+        if (parsed.length === 0) return;
+        const existingKeys = new Set(this.draft.To.map((r) => r.Address.trim().toLowerCase()));
+        const added = parsed.filter((r) => !existingKeys.has(r.Address.trim().toLowerCase()));
+        if (added.length === 0) {
+          input.value = '';
+          return;
+        }
+        this.draft = {
+          ...this.draft,
+          To: [...this.draft.To, ...added],
+          ExternalAcknowledged: false,
+          ServerAudienceHash: null,
+        };
+        this.saveActiveDraft();
+        this.Render();
+        void this.refreshAudiencePreview();
+      };
+
+      this.listeners.Add(input, 'input', () => {
+        this.pendingToInputValue = input.value;
+      });
+      this.listeners.Add(input, 'keydown', (evt) => {
+        const keyEvt = evt as KeyboardEvent;
+        if (keyEvt.key === 'Enter' || keyEvt.key === ',' || keyEvt.key === ';') {
+          if (input.value.trim()) {
+            keyEvt.preventDefault();
+            commitReplyInput();
+          }
+        } else if (keyEvt.key === 'Backspace' && !input.value && this.draft && this.draft.To.length > 0) {
+          this.draft = {
+            ...this.draft,
+            To: this.draft.To.slice(0, -1),
+            ExternalAcknowledged: false,
+            ServerAudienceHash: null,
+          };
+          this.saveActiveDraft();
+          this.Render();
+          if (this.draft.To.length + this.draft.CC.length + this.draft.BCC.length > 0) {
+            void this.refreshAudiencePreview();
+          }
+        }
+      });
+      this.listeners.Add(input, 'change', commitReplyInput);
+      chipsWrap.appendChild(input);
+      bar.appendChild(chipsWrap);
+      return bar;
+    }
+
+    // Forward mode preserves exact `inbox-forward-to-input` value + change semantics.
     const input = doc.createElement('input');
     input.type = 'text';
     input.className = 'mj-inbox-input';
@@ -1019,6 +1219,7 @@ export class MJInboxComposerController {
     input.placeholder = 'Forward to (comma-separated emails)...';
     input.dataset['testid'] = 'inbox-forward-to-input';
     input.value = draft.To.map((r) => r.Address).join(', ');
+    input.disabled = sending;
     this.listeners.Add(input, 'change', () => {
       if (!this.draft) return;
       const parsed = ParseRecipientInput(
@@ -1038,7 +1239,7 @@ export class MJInboxComposerController {
         void this.refreshAudiencePreview();
       }
     });
-    bar.append(CreateEl(doc, 'span', undefined, 'Forward To:'), input);
+    bar.appendChild(input);
     return bar;
   }
 
@@ -1267,6 +1468,27 @@ export class MJInboxComposerController {
   private async handleSend(): Promise<void> {
     if (!this.draft || !this.draft.ThreadID) return;
     const targetThreadId = this.draft.ThreadID;
+    if (this.pendingToInputValue.trim() && this.draft.Mode !== 'forward') {
+      const parsed = ParseRecipientInput(
+        this.pendingToInputValue,
+        'To',
+        this.options.Governance.EffectivePolicy.InternalDomains,
+      );
+      this.pendingToInputValue = '';
+      if (parsed.length > 0) {
+        const existingKeys = new Set(this.draft.To.map((r) => r.Address.trim().toLowerCase()));
+        const added = parsed.filter((r) => !existingKeys.has(r.Address.trim().toLowerCase()));
+        if (added.length > 0) {
+          this.draft = {
+            ...this.draft,
+            To: [...this.draft.To, ...added],
+            ExternalAcknowledged: false,
+            ServerAudienceHash: null,
+          };
+          this.saveActiveDraft();
+        }
+      }
+    }
     const targetKey = targetThreadId.toLowerCase();
     if (this.sendingThreadKeys.has(targetKey)) return;
 

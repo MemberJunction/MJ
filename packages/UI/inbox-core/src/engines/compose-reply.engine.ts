@@ -269,6 +269,35 @@ export function CreateThreadReplyDraft(
       toList = [{ ...firstCc!, Role: 'To' }];
       ccList = restCc;
     }
+
+    // Self-sent email fallback (Apple Mail / Gmail / Outlook behavior):
+    // When stripping self addresses leaves 0 recipients on Reply / Reply All, fall back to
+    // keeping the original sender / self address so the user can reply cleanly.
+    if (toList.length === 0 && ccList.length === 0) {
+      const fallbackAddress =
+        anchorMsg?.SenderAddress.trim() ||
+        thread.SenderAddress.trim() ||
+        accountAddress?.trim() ||
+        currentUserAddress?.trim() ||
+        '';
+      if (fallbackAddress) {
+        const fallbackName =
+          (anchorMsg?.SenderAddress.trim() ? anchorMsg.SenderName.trim() : '') ||
+          (thread.SenderAddress.trim() ? thread.SenderName.trim() : '') ||
+          fallbackAddress;
+        const matchedStored = (anchorMsg?.Recipients ?? thread.Participants).find(
+          (p) => p.Address.trim().toLowerCase() === fallbackAddress.toLowerCase(),
+        );
+        toList = [
+          {
+            Name: fallbackName,
+            Address: fallbackAddress,
+            Role: 'To',
+            IsExternal: matchedStored ? matchedStored.IsExternal : false,
+          },
+        ];
+      }
+    }
   }
 
   const baseSubject = thread.Subject.replace(/^(re|fwd|fw):\s*/i, '').trim();

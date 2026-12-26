@@ -19,7 +19,11 @@ import {
   type InboxViewKey,
   type InboxWorkspaceData,
 } from '@memberjunction/inbox-core';
-import { MJInboxConnectedWorkspaceComponent } from '@memberjunction/ng-inbox-workspace';
+import {
+  MJInboxConnectedWorkspaceComponent,
+  type InboxWorkspaceNotificationEvent,
+} from '@memberjunction/ng-inbox-workspace';
+import { MJNotificationService } from '@memberjunction/ng-notifications';
 import { BaseResourceComponent } from '@memberjunction/ng-shared';
 import { BuildInboxAgentContext } from './inbox-agent-context';
 
@@ -61,6 +65,7 @@ const MY_CONNECTED_ACCOUNTS_APP_ID = '8FE5E5AC-46AD-4101-BE62-CF48F0C639B1';
       (OpenConnectedAccountsRequested)="OnOpenConnectedAccountsRequested($event)"
       (ViewStateChanged)="OnViewStateChanged($event)"
       (WorkspaceLoaded)="OnWorkspaceLoaded($event)"
+      (Notification)="OnInboxNotification($event)"
     />
   `,
   changeDetection: ChangeDetectionStrategy.OnPush,
@@ -118,6 +123,10 @@ export class InboxDashboardResourceComponent
   public OnWorkspaceLoaded(data: InboxWorkspaceData): void {
     this.lastWorkspaceData = data;
     this.publishAgentContext();
+  }
+
+  public OnInboxNotification(event: InboxWorkspaceNotificationEvent): void {
+    MJNotificationService.Instance.CreateSimpleNotification(event.Message, event.Style, 4500);
   }
 
   public OnViewStateChanged(args: InboxViewStateChangedEventArgs): void {

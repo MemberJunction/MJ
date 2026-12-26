@@ -26,7 +26,10 @@ export {
   type ServerInboxRuleConditions,
   type SharedSnapshotSummaryRow,
 } from './lib/inbox-remote-adapter';
-export { MJInboxConnectedWorkspaceComponent } from './lib/mj-inbox-connected-workspace.component';
+export {
+  MJInboxConnectedWorkspaceComponent,
+  type InboxWorkspaceNotificationEvent,
+} from './lib/mj-inbox-connected-workspace.component';
 export {
   MJInboxRecordTimelineComponent,
   TimelineThreadOpenRequestedEventArgs,
