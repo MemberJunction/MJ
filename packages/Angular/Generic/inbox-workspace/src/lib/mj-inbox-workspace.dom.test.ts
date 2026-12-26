@@ -5007,4 +5007,312 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       fixture.destroy();
     }
   });
+
+  it('Cycle 13 F-1 (L3A connected workspace): keeps Attach-to-Record pinned to the reviewed message with its staged redactions and acknowledgement when an undo-window reply settles to Sent mid-review', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-26T12:00:00.000Z'));
+
+    const acctId = '50000000-0000-4000-8000-00000000c131';
+    const chId = '60000000-0000-4000-8000-00000000c131';
+    const threadId = '70000000-0000-4000-8000-00000000c131';
+    const recvMsgId = '80000000-0000-4000-8000-00000000c131';
+    const replyMsgId = '80000000-0000-4000-8000-00000000c132';
+    const targetEntId = '90000000-0000-4000-8000-00000000c131';
+
+    let replyState: 'none' | 'Queued Undo' | 'Sent' = 'none';
+    let replyBody = '';
+    const attachInputs: Array<Record<string, unknown>> = [];
+
+    const provider = createMockProvider(async (opKey, input) => {
+      switch (opKey) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: chId,
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook Mail',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'FirstParty',
+                  AuthMode: 'OAuthDelegated',
+                  Icon: 'fa-solid fa-envelope',
+                  IsActive: true,
+                  CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: acctId,
+                  ChannelTypeID: chId,
+                  DisplayLabel: 'Work Mail',
+                  AddressOrHandle: 'exec@acme.internal',
+                  AccountScope: 'Personal',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                },
+              ]),
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              TotalCount: 1,
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: threadId,
+                  AccountID: acctId,
+                  Subject: 'Cycle 13 Mid-Review Settlement Thread',
+                  Snippet: 'Vendor accepts renewal. Contact SSN 123-45-6789.',
+                  Status: 'Open',
+                  IsRead: true,
+                  IsStarred: false,
+                  NeedsReply: true,
+                  IsExternalAudience: true,
+                  MessageCount: replyState === 'Sent' ? 2 : 1,
+                  LastMessageAt:
+                    replyState === 'Sent'
+                      ? '2026-12-26T12:00:02.000Z'
+                      : '2026-12-26T11:00:00.000Z',
+                },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([
+                {
+                  ThreadID: threadId,
+                  SenderName: 'Elena Vance',
+                  SenderAddress: 'elena@memberorg.org',
+                  HasSentMessage: replyState === 'Sent',
+                  ChannelTypeID: chId,
+                  ChannelDisplayName: 'Outlook Mail',
+                  ChannelDriverClass: 'OutlookGraph',
+                  ChannelCategory: 'FirstParty',
+                  ChannelShape: 'Mail',
+                },
+              ]),
+            },
+          };
+        case 'Inbox.GetThread': {
+          const messages: Array<Record<string, unknown>> = [
+            {
+              ID: recvMsgId,
+              ThreadID: threadId,
+              MessageKind: 'Original',
+              Direction: 'Inbound',
+              SenderName: 'Elena Vance',
+              SenderAddress: 'elena@memberorg.org',
+              RecipientsJSON: JSON.stringify([
+                { Name: 'Exec', Address: 'exec@acme.internal', Role: 'To', IsExternal: false },
+              ]),
+              Subject: 'Cycle 13 Mid-Review Settlement Thread',
+              BodyPlainText: 'Vendor accepts renewal. Contact SSN 123-45-6789.',
+              ReceivedAt: '2026-12-26T11:00:00.000Z',
+              IsDraft: false,
+              OutboxState: 'None',
+            },
+          ];
+          if (replyState !== 'none') {
+            messages.push({
+              ID: replyMsgId,
+              ThreadID: threadId,
+              MessageKind: 'Reply',
+              Direction: 'Outbound',
+              SenderName: 'Exec',
+              SenderAddress: 'exec@acme.internal',
+              RecipientsJSON: JSON.stringify([
+                { Name: 'Elena Vance', Address: 'elena@memberorg.org', Role: 'To', IsExternal: true },
+              ]),
+              Subject: 'Re: Cycle 13 Mid-Review Settlement Thread',
+              BodyPlainText: replyBody,
+              ReceivedAt: '2026-12-26T12:00:01.000Z',
+              SentAt: replyState === 'Sent' ? '2026-12-26T12:00:02.000Z' : null,
+              IsDraft: false,
+              OutboxState: replyState,
+              OutboxSendsAt:
+                replyState === 'Queued Undo' ? '2026-12-26T12:00:01.500Z' : null,
+            });
+          }
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: threadId,
+                AccountID: acctId,
+                Subject: 'Cycle 13 Mid-Review Settlement Thread',
+                Snippet: 'Vendor accepts renewal. Contact SSN 123-45-6789.',
+                Status: 'Open',
+                IsRead: true,
+                IsStarred: false,
+                NeedsReply: true,
+                IsExternalAudience: true,
+                MessageCount: replyState === 'Sent' ? 2 : 1,
+                LastMessageAt:
+                  replyState === 'Sent'
+                    ? '2026-12-26T12:00:02.000Z'
+                    : '2026-12-26T11:00:00.000Z',
+              }),
+              MessagesJSON: JSON.stringify(messages),
+              LinksJSON: JSON.stringify([
+                {
+                  ID: 'lnk-c13-1',
+                  ThreadID: threadId,
+                  MessageID: recvMsgId,
+                  TargetEntityID: targetEntId,
+                  TargetRecordID: 'rec-c13-1',
+                  TargetDisplayName: 'Fromagerie Saint-Clair',
+                  State: 'Confirmed',
+                },
+              ]),
+              ReanchoredLinksJSON: JSON.stringify([
+                {
+                  LinkID: 'lnk-c13-1',
+                  TargetEntityID: targetEntId,
+                  TargetEntityName: 'MJ: Companies',
+                  TargetRecordID: 'rec-c13-1',
+                  TargetDisplayName: 'Fromagerie Saint-Clair',
+                  State: 'Confirmed',
+                },
+              ]),
+              TagsJSON: '[]',
+              AudienceHash: 'hmac-c13-ext',
+            },
+          };
+        }
+        case 'Inbox.PreviewAudience':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              RecipientsJSON: JSON.stringify([
+                { Name: 'Elena Vance', Address: 'elena@memberorg.org', Role: 'To', IsExternal: true },
+              ]),
+              HasExternalRecipient: true,
+              AudienceHash: 'hmac-c13-ext',
+            },
+          };
+        case 'Inbox.ReplyToThread':
+          replyBody = String(input['BodyPlainText'] ?? '');
+          replyState = 'Queued Undo';
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              ThreadID: threadId,
+              MessageID: replyMsgId,
+              OutboxState: 'Queued Undo',
+              OutboxSendsAt: new Date(Date.now() + 1_500).toISOString(),
+              AudienceHash: 'hmac-c13-ext',
+            },
+          };
+        case 'Inbox.AttachToRecord':
+          attachInputs.push(input);
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { Success: true, LinkID: 'lnk-c13-shared', LinkKind: String(input['Mode']) },
+          };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              EffectivePolicyJSON: JSON.stringify({
+                UndoWindowSeconds: 10,
+                InternalDomains: ['acme.internal'],
+              }),
+              LockedByTierJSON: '{}',
+              AppliedPolicyIDsJSON: '[]',
+            },
+          };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider, OutboxSettlementRetryDelayMs: 50 },
+    });
+
+    try {
+      await fixture.componentInstance.Refresh();
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      const el = fixture.nativeElement as HTMLElement;
+
+      // 1. Send confidential reply (enters 1.5s undo window)
+      const area = el.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      area.value = 'INTERNAL: strictly confidential - our walk-away price is 40k.';
+      area.dispatchEvent(new Event('input'));
+      const extAck = el.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+      extAck.checked = true;
+      extAck.dispatchEvent(new Event('change'));
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      // 2. Open Attach to Record during the undo window, choose Shared Snapshot, redact SSN, acknowledge warning
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-action-attach"]')!.click();
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-mode-shared"]')!.click();
+      expect(el.querySelector('[data-testid="inbox-redact-preview"]')?.textContent).toContain(
+        'Vendor accepts renewal.',
+      );
+      el.querySelector<HTMLButtonElement>('[data-testid^="inbox-redact-span-SSN_PATTERN"]')!.click();
+      const ack = el.querySelector<HTMLInputElement>('[data-testid="inbox-attach-ack-warnings"]')!;
+      ack.checked = true;
+      ack.dispatchEvent(new Event('change'));
+
+      // 3. Server dispatches reply ('Sent') as undo window elapses -> OnOutboxWindowElapsed rehydrates thread while modal stays open!
+      replyState = 'Sent';
+      await vi.advanceTimersByTimeAsync(1_600);
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      // Verify thread now holds the settled reply, yet the open Attach modal STILL previews & targets recvMsgId with SSN redacted!
+      expect(
+        fixture.componentInstance.WorkspaceData.Threads[0]?.Messages.some(
+          (m) => m.ID === replyMsgId && m.OutboxState === 'Sent',
+        ),
+      ).toBe(true);
+      const previewAfter = el.querySelector('[data-testid="inbox-redact-preview"]')?.textContent ?? '';
+      expect(previewAfter).toContain('Vendor accepts renewal.');
+      expect(previewAfter).toContain('[REDACTED: SSN]');
+      expect(previewAfter).not.toContain('walk-away price');
+
+      // 4. Publish Shared Snapshot -> MUST submit recvMsgId + SSN redaction span, NEVER replyMsgId!
+      el.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+      fixture.detectChanges();
+
+      expect(attachInputs).toHaveLength(1);
+      expect(attachInputs[0]!['MessageID']).toBe(recvMsgId);
+      expect(attachInputs[0]!['Mode']).toBe('Shared Snapshot');
+      expect(attachInputs[0]!['AcknowledgeWarnings']).toBe(true);
+      const spans = JSON.parse(String(attachInputs[0]!['RedactionSpansJSON'] ?? '[]')) as Array<{
+        ExpectedText: string;
+      }>;
+      expect(spans).toHaveLength(1);
+      expect(spans[0]!.ExpectedText).toBe('123-45-6789');
+    } finally {
+      fixture.destroy();
+      vi.useRealTimers();
+    }
+  });
 });

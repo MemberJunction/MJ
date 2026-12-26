@@ -13,7 +13,10 @@ import {
   ToggleRedactionCandidate,
   type InboxRedactableCandidate,
 } from '../engines/redaction-preflight.engine.js';
-import { GetLatestRealInboxMessage } from '../engines/stream-state.engine.js';
+import {
+  GetLatestRealInboxMessage,
+  IsRealInboxMessage,
+} from '../engines/stream-state.engine.js';
 import {
   AfterAttachToRecordEventArgs,
   BeforeAttachToRecordEventArgs,
@@ -34,6 +37,7 @@ import {
   FormatFriendlyEntityName,
   FormatFriendlyPromotionSinkLabel,
   InboxDomListenerBag,
+  InboxIdsEqual,
 } from './dom-helpers.js';
 
 /** Configuration passed into {@link MJInboxAttachModalController}. */
@@ -63,6 +67,12 @@ export class MJInboxAttachModalController {
   private redactions: InboxRedactionSpanModel[] = [];
   private acknowledgeWarnings = false;
   private errorMessage: string | null = null;
+  private contentChangedNotice: string | null = null;
+  private openedThreadID: string | null = null;
+  private targetMessageID: string | null = null;
+  private targetMessageBodyNormalized: string | null = null;
+  private targetThreadExternalAudience: boolean | null = null;
+  private targetMessageUnavailable = false;
   private isSubmitting = false;
 
   constructor(options: InboxAttachModalControllerOptions) {
@@ -81,19 +91,30 @@ export class MJInboxAttachModalController {
 
   public Update(next: Partial<InboxAttachModalControllerOptions>): void {
     const wasOpen = this.options.IsOpen;
+    const prevThread = this.options.Thread;
+    const threadProvided = next.Thread !== undefined;
     this.options = {
       ...this.options,
       ...next,
+      Thread: threadProvided ? next.Thread! : this.options.Thread,
       IsOpen: next.IsOpen !== undefined ? next.IsOpen : this.options.IsOpen,
       Sinks: next.Sinks ? [...next.Sinks] : this.options.Sinks,
       Targets: next.Targets ? [...next.Targets] : this.options.Targets,
     };
     if (!wasOpen && this.options.IsOpen) {
       this.resetDefaults();
-    } else if (!this.selectedTargetKey) {
-      const firstTarget = this.getAvailableTargets()[0];
-      if (firstTarget) {
-        this.selectedTargetKey = `${firstTarget.EntityID}:${firstTarget.RecordID}`;
+    } else if (wasOpen && !this.options.IsOpen) {
+      this.searchSeq++;
+      this.clearPinnedTarget();
+    } else if (wasOpen && this.options.IsOpen) {
+      if (threadProvided) {
+        this.reconcileTargetMessageOnRefresh(prevThread, this.options.Thread);
+      }
+      if (!this.selectedTargetKey) {
+        const firstTarget = this.getAvailableTargets()[0];
+        if (firstTarget) {
+          this.selectedTargetKey = `${firstTarget.EntityID}:${firstTarget.RecordID}`;
+        }
       }
     }
     this.Render();
@@ -101,13 +122,15 @@ export class MJInboxAttachModalController {
 
   public Open(thread: InboxThreadModel): void {
     this.options.Thread = thread;
-    this.resetDefaults();
     this.options.IsOpen = true;
+    this.resetDefaults();
     this.Render();
   }
 
   public Close(): void {
     this.options.IsOpen = false;
+    this.searchSeq++;
+    this.clearPinnedTarget();
     this.Render();
     this.options.OnClose?.();
   }
@@ -117,7 +140,11 @@ export class MJInboxAttachModalController {
   }
 
   public GetThreadID(): string | null {
-    return this.options.Thread?.ID ?? null;
+    return this.options.Thread?.ID ?? this.openedThreadID;
+  }
+
+  public GetTargetMessageID(): string | null {
+    return this.targetMessageUnavailable ? null : this.targetMessageID;
   }
 
   public Render(): void {
@@ -130,7 +157,7 @@ export class MJInboxAttachModalController {
     backdrop.dataset['open'] = String(this.options.IsOpen);
     backdrop.dataset['testid'] = 'inbox-attach-modal';
 
-    if (!this.options.IsOpen || !this.options.Thread) {
+    if (!this.options.IsOpen || (!this.options.Thread && !this.targetMessageUnavailable)) {
       this.container.appendChild(backdrop);
       return;
     }
@@ -140,13 +167,10 @@ export class MJInboxAttachModalController {
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-label', 'Attach to Business Record');
 
-    const targetMessage = GetLatestRealInboxMessage(this.options.Thread);
+    const targetMessage = this.resolveTargetMessage();
     const sourceText = this.getSourceText(targetMessage);
     const candidates = targetMessage ? DetectRedactableCandidates(sourceText) : [];
-    const redactedText = targetMessage ? ApplyClientRedactions(sourceText, this.redactions) : '';
-    const preflight = targetMessage
-      ? EvaluatePreflightWarnings(redactedText, this.options.Thread.IsExternalAudience)
-      : { Warnings: [], HasBlockingWarnings: false };
+    const preflight = this.evaluateTargetPreflight(targetMessage);
 
     modal.append(
       this.buildHeader(doc),
@@ -158,6 +182,7 @@ export class MJInboxAttachModalController {
   }
 
   public Destroy(): void {
+    this.searchSeq++;
     this.listeners.Clear();
     if (this.container) {
       ClearEl(this.container);
@@ -170,11 +195,140 @@ export class MJInboxAttachModalController {
     this.redactions = [];
     this.acknowledgeWarnings = false;
     this.errorMessage = null;
+    this.contentChangedNotice = null;
     this.targetSearchQuery = '';
     this.searchedTargets = [];
+    this.searchSeq++;
+    this.openedThreadID = this.options.Thread?.ID ?? null;
+    this.pinTargetMessage(GetLatestRealInboxMessage(this.options.Thread), this.options.Thread);
     const firstTarget = this.getAvailableTargets()[0];
     this.selectedTargetKey = firstTarget ? `${firstTarget.EntityID}:${firstTarget.RecordID}` : '';
     this.selectedSinkDriver = this.options.Sinks[0]?.DriverClass ?? 'CoreInboxSnapshot';
+  }
+
+  private clearPinnedTarget(): void {
+    this.openedThreadID = null;
+    this.targetMessageID = null;
+    this.targetMessageBodyNormalized = null;
+    this.targetThreadExternalAudience = null;
+    this.targetMessageUnavailable = false;
+    this.contentChangedNotice = null;
+  }
+
+  private pinTargetMessage(
+    message: InboxMessageModel | null,
+    thread: InboxThreadModel | null,
+  ): void {
+    if (message && thread) {
+      this.targetMessageID = message.ID;
+      this.targetMessageBodyNormalized = NormalizeRedactionText(message.BodyPlainText ?? '');
+      this.targetThreadExternalAudience = Boolean(thread.IsExternalAudience);
+    } else {
+      this.targetMessageID = null;
+      this.targetMessageBodyNormalized = null;
+      this.targetThreadExternalAudience = thread ? Boolean(thread.IsExternalAudience) : null;
+    }
+    this.targetMessageUnavailable = false;
+    this.contentChangedNotice = null;
+  }
+
+  private resolveTargetMessage(): InboxMessageModel | null {
+    if (this.targetMessageUnavailable || !this.options.Thread || !this.targetMessageID) {
+      return null;
+    }
+    const recorded =
+      this.options.Thread.Messages.find((m) => InboxIdsEqual(m.ID, this.targetMessageID)) ?? null;
+    if (!recorded || !IsRealInboxMessage(recorded)) {
+      return null;
+    }
+    return recorded;
+  }
+
+  private reconcileTargetMessageOnRefresh(
+    prevThread: InboxThreadModel | null,
+    nextThread: InboxThreadModel | null,
+  ): void {
+    if (this.targetMessageUnavailable) {
+      return;
+    }
+
+    if (!this.targetMessageID) {
+      const latest = GetLatestRealInboxMessage(nextThread);
+      if (latest && nextThread) {
+        this.redactions = [];
+        this.acknowledgeWarnings = false;
+        this.errorMessage = null;
+        this.openedThreadID = nextThread.ID;
+        this.pinTargetMessage(latest, nextThread);
+      } else {
+        this.targetThreadExternalAudience = nextThread ? Boolean(nextThread.IsExternalAudience) : null;
+      }
+      return;
+    }
+
+    const threadSwapped = Boolean(
+      prevThread && nextThread && !InboxIdsEqual(prevThread.ID, nextThread.ID),
+    );
+    const recorded =
+      !threadSwapped && nextThread
+        ? (nextThread.Messages.find((m) => InboxIdsEqual(m.ID, this.targetMessageID)) ?? null)
+        : null;
+
+    if (!recorded || !IsRealInboxMessage(recorded)) {
+      this.targetMessageUnavailable = true;
+      this.redactions = [];
+      this.acknowledgeWarnings = false;
+      this.contentChangedNotice = null;
+      this.errorMessage = null;
+      return;
+    }
+
+    const nextBody = NormalizeRedactionText(recorded.BodyPlainText ?? '');
+    const nextExternal = Boolean(nextThread!.IsExternalAudience);
+    const bodyChanged =
+      this.targetMessageBodyNormalized !== null && nextBody !== this.targetMessageBodyNormalized;
+    const audienceChanged =
+      this.targetThreadExternalAudience !== null &&
+      nextExternal !== this.targetThreadExternalAudience;
+
+    if (bodyChanged || audienceChanged) {
+      this.targetMessageBodyNormalized = nextBody;
+      this.targetThreadExternalAudience = nextExternal;
+      this.redactions = [];
+      this.acknowledgeWarnings = false;
+      this.errorMessage = null;
+      this.contentChangedNotice = this.buildContentChangedNotice(bodyChanged, audienceChanged);
+    }
+  }
+
+  private buildContentChangedNotice(bodyChanged: boolean, audienceChanged: boolean): string {
+    if (bodyChanged && audienceChanged) {
+      return 'This message content and thread audience changed while the dialog was open. Staged redactions and warning acknowledgement were cleared — please review again before sharing.';
+    }
+    if (bodyChanged) {
+      return 'This message content changed while the dialog was open. Staged redactions and warning acknowledgement were cleared — please review again before sharing.';
+    }
+    return 'The thread audience changed while the dialog was open. Staged redactions and warning acknowledgement were cleared — please review again before sharing.';
+  }
+
+  private evaluateTargetPreflight(
+    targetMessage: InboxMessageModel | null,
+  ): ReturnType<typeof EvaluatePreflightWarnings> {
+    if (!targetMessage || !this.options.Thread) {
+      return { Warnings: [], HasBlockingWarnings: false };
+    }
+    const sourceText = this.getSourceText(targetMessage);
+    const redactedText = ApplyClientRedactions(sourceText, this.redactions);
+    return EvaluatePreflightWarnings(redactedText, this.options.Thread.IsExternalAudience);
+  }
+
+  private isConfirmBlockedByPreflight(
+    preflight: ReturnType<typeof EvaluatePreflightWarnings>,
+  ): boolean {
+    return (
+      this.mode === 'Shared Snapshot' &&
+      (preflight.HasBlockingWarnings || (preflight.Warnings.length > 0 && !this.acknowledgeWarnings))
+    );
   }
 
   private getAvailableTargets(): InboxPromotionTargetModel[] {
@@ -236,7 +390,17 @@ export class MJInboxAttachModalController {
   ): HTMLElement {
     const body = CreateEl(doc, 'div', 'mj-inbox-modal-body');
 
-    if (!targetMessage) {
+    if (this.targetMessageUnavailable) {
+      const notice = CreateEl(
+        doc,
+        'div',
+        'mj-inbox-preflight',
+        'The message you were reviewing is no longer available to attach. Close and reopen this dialog to select a current message.',
+      );
+      notice.dataset['testid'] = 'inbox-attach-message-unavailable';
+      notice.dataset['severity'] = 'Blocking';
+      body.appendChild(notice);
+    } else if (!targetMessage) {
       const notice = CreateEl(
         doc,
         'div',
@@ -246,6 +410,18 @@ export class MJInboxAttachModalController {
       notice.dataset['testid'] = 'inbox-attach-no-real-message';
       notice.dataset['severity'] = 'Warning';
       body.appendChild(notice);
+    }
+
+    if (this.contentChangedNotice && targetMessage) {
+      const changedNotice = CreateEl(
+        doc,
+        'div',
+        'mj-inbox-preflight',
+        this.contentChangedNotice,
+      );
+      changedNotice.dataset['testid'] = 'inbox-attach-content-changed';
+      changedNotice.dataset['severity'] = 'Warning';
+      body.appendChild(changedNotice);
     }
 
     // Mode selection grid
@@ -284,13 +460,18 @@ export class MJInboxAttachModalController {
           return;
         }
         void this.options.OnSearchTargets?.(q).then((hits) => {
-          if (seq !== this.searchSeq) return;
+          if (seq !== this.searchSeq || !this.container || !this.options.IsOpen) return;
           this.searchedTargets = hits;
           if (!this.selectedTargetKey && hits[0]) {
             this.selectedTargetKey = `${hits[0].EntityID}:${hits[0].RecordID}`;
           }
-          this.populateTargetSelect(targetSelect);
-          this.updateConfirmDisabled(preflight);
+          const liveSelect = this.container.querySelector<HTMLSelectElement>(
+            '[data-testid="inbox-attach-target-select"]',
+          );
+          if (liveSelect) {
+            this.populateTargetSelect(liveSelect);
+          }
+          this.updateConfirmDisabled();
         }).catch(() => {
           // Non-fatal search failure keeps existing targets usable.
         });
@@ -309,7 +490,7 @@ export class MJInboxAttachModalController {
     this.populateTargetSelect(targetSelect);
     this.listeners.Add(targetSelect, 'change', () => {
       this.selectedTargetKey = targetSelect.value;
-      this.updateConfirmDisabled(preflight);
+      this.updateConfirmDisabled();
     });
     targetField.appendChild(targetSelect);
 
@@ -436,9 +617,7 @@ export class MJInboxAttachModalController {
     const footer = CreateEl(doc, 'div', 'mj-inbox-modal-footer');
     const actions = CreateEl(doc, 'div', 'mj-inbox-modal-actions');
 
-    const blockedByPreflight =
-      this.mode === 'Shared Snapshot' &&
-      (preflight.HasBlockingWarnings || (preflight.Warnings.length > 0 && !this.acknowledgeWarnings));
+    const blockedByPreflight = this.isConfirmBlockedByPreflight(preflight);
 
     // MJ Convention: Primary LEFT, Cancel RIGHT
     const confirmBtn = CreateBtn(
@@ -448,7 +627,11 @@ export class MJInboxAttachModalController {
       'inbox-attach-confirm-btn',
     );
     confirmBtn.disabled =
-      !targetMessage || this.isSubmitting || blockedByPreflight || !this.selectedTargetKey;
+      !targetMessage ||
+      this.targetMessageUnavailable ||
+      this.isSubmitting ||
+      blockedByPreflight ||
+      !this.selectedTargetKey;
     this.listeners.Add(confirmBtn, 'click', () => {
       void this.handleConfirm();
     });
@@ -502,22 +685,32 @@ export class MJInboxAttachModalController {
     }
   }
 
-  private updateConfirmDisabled(preflight: ReturnType<typeof EvaluatePreflightWarnings>): void {
+  private updateConfirmDisabled(): void {
     const btn = this.container?.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]');
     if (!btn) return;
-    const hasRealMessage = GetLatestRealInboxMessage(this.options.Thread) !== null;
-    const blockedByPreflight =
-      this.mode === 'Shared Snapshot' &&
-      (preflight.HasBlockingWarnings || (preflight.Warnings.length > 0 && !this.acknowledgeWarnings));
-    btn.disabled = !hasRealMessage || this.isSubmitting || blockedByPreflight || !this.selectedTargetKey;
+    const targetMessage = this.resolveTargetMessage();
+    const preflight = this.evaluateTargetPreflight(targetMessage);
+    const blockedByPreflight = this.isConfirmBlockedByPreflight(preflight);
+    btn.disabled =
+      !targetMessage ||
+      this.targetMessageUnavailable ||
+      this.isSubmitting ||
+      blockedByPreflight ||
+      !this.selectedTargetKey;
   }
 
   private async handleConfirm(): Promise<void> {
-    if (!this.options.Thread || this.isSubmitting) return;
-    const targetMessage = GetLatestRealInboxMessage(this.options.Thread);
-    if (!targetMessage) {
-      this.errorMessage =
-        'This thread has no sent or received messages yet. Send or receive a message before attaching it to a record.';
+    if (this.isSubmitting) return;
+    const targetMessage = this.resolveTargetMessage();
+    if (!this.options.Thread || !targetMessage || this.targetMessageUnavailable) {
+      this.errorMessage = this.targetMessageUnavailable
+        ? 'The message you were reviewing is no longer available to attach. Close and reopen this dialog to select a current message.'
+        : 'This thread has no sent or received messages yet. Send or receive a message before attaching it to a record.';
+      this.Render();
+      return;
+    }
+    const preflight = this.evaluateTargetPreflight(targetMessage);
+    if (this.isConfirmBlockedByPreflight(preflight)) {
       this.Render();
       return;
     }

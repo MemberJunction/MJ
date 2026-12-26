@@ -902,11 +902,13 @@ export class MJInboxWorkspaceController {
       ? this.attachModalCtrl.GetThreadID()
       : null;
     const refreshedAttachThread = openAttachThreadId
-      ? (this.data.Threads.find((t) => InboxIdsEqual(t.ID, openAttachThreadId)) ?? undefined)
+      ? (this.data.Threads.find((t) => InboxIdsEqual(t.ID, openAttachThreadId)) ?? null)
       : undefined;
 
     this.attachModalCtrl?.Update({
-      ...(refreshedAttachThread ? { Thread: refreshedAttachThread } : {}),
+      ...(openAttachThreadId && (refreshedAttachThread !== null || !this.data.IsLoading)
+        ? { Thread: refreshedAttachThread }
+        : {}),
       Sinks: this.data.PromotionSinks,
       Targets: this.data.PromotionTargets,
       OnBeforeAttach: this.callbacks.OnBeforeAttach,

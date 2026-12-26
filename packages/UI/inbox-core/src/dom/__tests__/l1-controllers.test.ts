@@ -4435,4 +4435,626 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.remove();
     }
   });
+
+  it('Cycle 13 F-1 (L1 workspace): pins Attach-to-Record target across undo-window settlement (ack + redactions + Private Link), mid-review inbound arrival, body/audience changes, disappearance, and closed-to-open transitions', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-26T12:00:00.000Z'));
+
+    try {
+      const baseData = createFixtureData();
+      const baseThread = baseData.Threads[0]!;
+      const makeThread = (
+        id: string,
+        messages: InboxMessageModel[],
+        overrides: Partial<InboxThreadModel> = {},
+      ): InboxThreadModel => ({
+        ...baseThread,
+        ID: id,
+        Subject: 'Renewal Terms Review',
+        Snippet: messages[messages.length - 1]?.BodyPlainText ?? '',
+        IsExternalAudience: true,
+        MessageCount: messages.filter((m) => IsRealInboxMessage(m)).length,
+        Messages: messages,
+        EntityLinks: [
+          {
+            ...baseThread.EntityLinks[0]!,
+            ThreadID: id,
+            MessageID: messages[0]?.ID ?? 'msg-recv',
+          },
+        ],
+        ...overrides,
+      });
+
+      const makeInbound = (id: string, body: string): InboxMessageModel => ({
+        ...baseThread.Messages[0]!,
+        ID: id,
+        Direction: 'Inbound',
+        MessageKind: 'Original',
+        SenderName: 'Elena Vance',
+        SenderAddress: 'elena@memberorg.org',
+        Recipients: [{ Name: 'Amith', Address: 'amith@acme.internal', Role: 'To', IsExternal: false }],
+        BodyPlainText: body,
+        BodyHTML: null,
+        IsExternalAudience: true,
+        IsDraft: false,
+        OutboxState: 'None',
+        OutboxSendsAt: null,
+      });
+
+      // (a) Reply -> open Attach during undo window -> Shared Snapshot + acknowledge -> reply settles to 'Sent'
+      //     Preview & submitted MessageID MUST stay on originally reviewed received message (never switch to reply)!
+      {
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const receivedMsg = makeInbound('msg-recv-a', 'Vendor accepts the renewal terms.');
+        const replyBody = 'INTERNAL: strictly confidential - our walk-away price is 40k.';
+        const initialThread = makeThread('thread-c13-a', [receivedMsg]);
+        let replySettledMsg: InboxMessageModel | null = null;
+        const submissions: InboxAttachSubmission[] = [];
+
+        const ws = new MJInboxWorkspaceController({
+          Data: {
+            ...baseData,
+            InitialThreadID: 'thread-c13-a',
+            Threads: [initialThread],
+          },
+          OutboxSettlementRetryDelayMs: 50,
+          Callbacks: {
+            OnSendReply: async (payload) => {
+              replySettledMsg = {
+                ...receivedMsg,
+                ID: 'msg-reply-a',
+                ThreadID: 'thread-c13-a',
+                Direction: 'Outbound',
+                MessageKind: 'Reply',
+                SenderName: 'Amith',
+                SenderAddress: 'amith@acme.internal',
+                BodyPlainText: payload.BodyPlainText,
+                IsDraft: false,
+                OutboxState: 'Sent',
+                OutboxSendsAt: null,
+              };
+              return {
+                Success: true,
+                ThreadID: 'thread-c13-a',
+                MessageID: 'msg-reply-a',
+                OutboxState: 'Queued',
+                OutboxSendsAt: new Date(Date.now() + 1_000).toISOString(),
+              };
+            },
+            OnOutboxWindowElapsed: async () => replySettledMsg,
+            OnAttachToRecord: async (sub) => {
+              submissions.push(sub);
+              return { Success: true };
+            },
+          },
+        });
+        ws.Mount(host);
+
+        try {
+          // Send reply (enters 1s undo window)
+          const area = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+          area.value = replyBody;
+          area.dispatchEvent(new Event('input'));
+          const extAck = host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+          extAck.checked = true;
+          extAck.dispatchEvent(new Event('change'));
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+          await Promise.resolve();
+          await Promise.resolve();
+
+          // Host refreshes with the queued reply appended while still in the undo window
+          const queuedReply: InboxMessageModel = {
+            ...replySettledMsg!,
+            OutboxState: 'Queued',
+            OutboxSendsAt: new Date(Date.now() + 1_000).toISOString(),
+          };
+          ws.UpdateData({
+            ...baseData,
+            InitialThreadID: 'thread-c13-a',
+            Threads: [makeThread('thread-c13-a', [receivedMsg, queuedReply])],
+          });
+
+          // Open Attach during undo window -> choose Shared Snapshot -> acknowledge external warning
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-attach"]')!.click();
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-mode-shared"]')!.click();
+          expect(host.querySelector('[data-testid="inbox-redact-preview"]')?.textContent).toBe(
+            'Vendor accepts the renewal terms.',
+          );
+          const ackBox = host.querySelector<HTMLInputElement>('[data-testid="inbox-attach-ack-warnings"]')!;
+          ackBox.checked = true;
+          ackBox.dispatchEvent(new Event('change'));
+          expect(
+            host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.disabled,
+          ).toBe(false);
+
+          // Let the 1s undo window expire so reply settles to 'Sent' and refreshes the open modal!
+          await vi.advanceTimersByTimeAsync(1_200);
+
+          // Preview MUST STILL show the original received message, NOT the newly settled confidential reply!
+          const previewAfterSettle =
+            host.querySelector('[data-testid="inbox-redact-preview"]')?.textContent ?? '';
+          expect(previewAfterSettle).toBe('Vendor accepts the renewal terms.');
+          expect(previewAfterSettle).not.toContain('walk-away price');
+          expect(host.querySelector('[data-testid="inbox-attach-content-changed"]')).toBeNull();
+          expect(
+            host.querySelector<HTMLInputElement>('[data-testid="inbox-attach-ack-warnings"]')!.checked,
+          ).toBe(true);
+
+          // Clicking Publish submits the originally reviewed received message ID ('msg-recv-a'), NOT 'msg-reply-a'!
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.click();
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(submissions).toHaveLength(1);
+          expect(submissions[0]!.MessageID).toBe('msg-recv-a');
+          expect(submissions[0]!.Mode).toBe('Shared Snapshot');
+          expect(submissions[0]!.AcknowledgeWarnings).toBe(true);
+
+          // Private Link mode ALSO stays pinned when a newer message settles mid-review
+          const threadPriv = makeThread('thread-c13-priv', [receivedMsg]);
+          ws.UpdateData({
+            ...baseData,
+            InitialThreadID: 'thread-c13-priv',
+            Threads: [threadPriv],
+          });
+          ws.ApplyNavigationState({ SelectedThreadID: 'thread-c13-priv' });
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-attach"]')!.click();
+          ws.UpdateData({
+            ...baseData,
+            InitialThreadID: 'thread-c13-priv',
+            Threads: [
+              makeThread('thread-c13-priv', [
+                receivedMsg,
+                { ...replySettledMsg!, ID: 'msg-priv-sent', ThreadID: 'thread-c13-priv' },
+              ]),
+            ],
+          });
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.click();
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(submissions).toHaveLength(2);
+          expect(submissions[1]!.MessageID).toBe('msg-recv-a');
+          expect(submissions[1]!.Mode).toBe('Private Link');
+        } finally {
+          ws.Destroy();
+          host.remove();
+        }
+      }
+
+      // (b) Same undo-window settlement flow with a staged SSN redaction -> redaction stays bound to original message!
+      {
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const recvWithSsn = makeInbound(
+          'msg-recv-ssn',
+          'Vendor accepts renewal. Tax contact SSN 123-45-6789.',
+        );
+        const submissions: InboxAttachSubmission[] = [];
+        let settledReply: InboxMessageModel | null = null;
+
+        const ws = new MJInboxWorkspaceController({
+          Data: {
+            ...baseData,
+            InitialThreadID: 'thread-c13-b',
+            Threads: [makeThread('thread-c13-b', [recvWithSsn])],
+          },
+          OutboxSettlementRetryDelayMs: 50,
+          Callbacks: {
+            OnSendReply: async (payload) => {
+              settledReply = {
+                ...recvWithSsn,
+                ID: 'msg-reply-b',
+                ThreadID: 'thread-c13-b',
+                Direction: 'Outbound',
+                MessageKind: 'Reply',
+                BodyPlainText: payload.BodyPlainText,
+                OutboxState: 'Sent',
+                OutboxSendsAt: null,
+              };
+              return {
+                Success: true,
+                ThreadID: 'thread-c13-b',
+                MessageID: 'msg-reply-b',
+                OutboxState: 'Queued',
+                OutboxSendsAt: new Date(Date.now() + 1_000).toISOString(),
+              };
+            },
+            OnOutboxWindowElapsed: async () => settledReply,
+            OnAttachToRecord: async (sub) => {
+              submissions.push(sub);
+              return { Success: true };
+            },
+          },
+        });
+        ws.Mount(host);
+
+        try {
+          const area = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+          area.value = 'Thanks — sending countersigned PDF now.';
+          area.dispatchEvent(new Event('input'));
+          const extAck = host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+          extAck.checked = true;
+          extAck.dispatchEvent(new Event('change'));
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+          await Promise.resolve();
+          await Promise.resolve();
+
+          // Open Attach during undo window, choose Shared Snapshot, redact SSN, acknowledge external warning
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-attach"]')!.click();
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-mode-shared"]')!.click();
+          host
+            .querySelector<HTMLButtonElement>('[data-testid^="inbox-redact-span-SSN_PATTERN"]')!
+            .click();
+          const ack = host.querySelector<HTMLInputElement>('[data-testid="inbox-attach-ack-warnings"]')!;
+          ack.checked = true;
+          ack.dispatchEvent(new Event('change'));
+
+          // Let reply settle to 'Sent'
+          await vi.advanceTimersByTimeAsync(1_200);
+
+          // Redacted SSN span & preview MUST remain on recvWithSsn!
+          const ssnBtnAfter = host.querySelector<HTMLButtonElement>(
+            '[data-testid^="inbox-redact-span-SSN_PATTERN"]',
+          );
+          expect(ssnBtnAfter).not.toBeNull();
+          expect(ssnBtnAfter?.dataset['redacted']).toBe('true');
+          expect(host.querySelector('[data-testid="inbox-redact-preview"]')?.textContent).toContain(
+            '[REDACTED: SSN]',
+          );
+
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.click();
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(submissions).toHaveLength(1);
+          expect(submissions[0]!.MessageID).toBe('msg-recv-ssn');
+          expect(submissions[0]!.RedactionSpans).toHaveLength(1);
+          expect(submissions[0]!.RedactionSpans[0]!.ExpectedText).toBe('123-45-6789');
+        } finally {
+          ws.Destroy();
+          host.remove();
+        }
+      }
+
+      // (c) New inbound message arriving mid-review -> pinned message, redaction, and ack stay on original message!
+      {
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const msg1 = makeInbound('msg-inbound-1', 'Original message with $45,000 fee.');
+        const msg2 = makeInbound(
+          'msg-inbound-2',
+          'Newer inbound message: strictly confidential legal hold.',
+        );
+        const submissions: InboxAttachSubmission[] = [];
+
+        const ws = new MJInboxWorkspaceController({
+          Data: {
+            ...baseData,
+            InitialThreadID: 'thread-c13-c',
+            Threads: [makeThread('thread-c13-c', [msg1])],
+          },
+          Callbacks: {
+            OnAttachToRecord: async (sub) => {
+              submissions.push(sub);
+              return { Success: true };
+            },
+          },
+        });
+        ws.Mount(host);
+
+        try {
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-attach"]')!.click();
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-mode-shared"]')!.click();
+          host
+            .querySelector<HTMLButtonElement>('[data-testid^="inbox-redact-span-CURRENCY_AMOUNT"]')!
+            .click();
+          const ack = host.querySelector<HTMLInputElement>('[data-testid="inbox-attach-ack-warnings"]')!;
+          ack.checked = true;
+          ack.dispatchEvent(new Event('change'));
+
+          // Mid-review refresh adds newer inbound msg2
+          ws.UpdateData({
+            ...baseData,
+            InitialThreadID: 'thread-c13-c',
+            Threads: [makeThread('thread-c13-c', [msg1, msg2])],
+          });
+
+          const preview = host.querySelector('[data-testid="inbox-redact-preview"]')?.textContent ?? '';
+          expect(preview).toContain('Original message with [REDACTED: AMOUNT] fee.');
+          expect(preview).not.toContain('legal hold');
+
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.click();
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(submissions).toHaveLength(1);
+          expect(submissions[0]!.MessageID).toBe('msg-inbound-1');
+          expect(submissions[0]!.RedactionSpans[0]!.ExpectedText).toBe('$45,000');
+        } finally {
+          ws.Destroy();
+          host.remove();
+        }
+      }
+
+      // (d) Recorded message body changing, IsExternalAudience changing, recorded message disappearing or becoming non-real:
+      //     clears redactions & acknowledgement, warns user, and blocks stale publish!
+      {
+        const host = document.createElement('div');
+        document.body.appendChild(host);
+        const origMsg = makeInbound(
+          'msg-mut-1',
+          'Renewal quote $45,000 for external review.\nSSN 123-45-6789.',
+        );
+        const fallbackOtherMsg = makeInbound('msg-other-2', 'Unrelated older message.');
+        const submissions: InboxAttachSubmission[] = [];
+
+        const ws = new MJInboxWorkspaceController({
+          Data: {
+            ...baseData,
+            InitialThreadID: 'thread-c13-d',
+            Threads: [makeThread('thread-c13-d', [fallbackOtherMsg, origMsg])],
+          },
+          Callbacks: {
+            OnAttachToRecord: async (sub) => {
+              submissions.push(sub);
+              return { Success: true };
+            },
+          },
+        });
+        ws.Mount(host);
+
+        try {
+          // 1. Body text changes mid-review -> clears redactions & ack, shows content-changed notice, disables Publish
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-attach"]')!.click();
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-mode-shared"]')!.click();
+          host
+            .querySelector<HTMLButtonElement>('[data-testid^="inbox-redact-span-SSN_PATTERN"]')!
+            .click();
+          const ack = host.querySelector<HTMLInputElement>('[data-testid="inbox-attach-ack-warnings"]')!;
+          ack.checked = true;
+          ack.dispatchEvent(new Event('change'));
+          expect(
+            host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.disabled,
+          ).toBe(false);
+
+          // CRLF-only normalization difference does NOT falsely clear redactions/ack!
+          ws.UpdateData({
+            ...baseData,
+            InitialThreadID: 'thread-c13-d',
+            Threads: [
+              makeThread('thread-c13-d', [
+                fallbackOtherMsg,
+                {
+                  ...origMsg,
+                  BodyPlainText: origMsg.BodyPlainText.replace('\n', '\r\n'),
+                },
+              ]),
+            ],
+          });
+          expect(host.querySelector('[data-testid="inbox-attach-content-changed"]')).toBeNull();
+          expect(
+            host.querySelector<HTMLInputElement>('[data-testid="inbox-attach-ack-warnings"]')!.checked,
+          ).toBe(true);
+
+          // Actual body text change clears redactions + ack and displays clear notice
+          const changedBodyMsg: InboxMessageModel = {
+            ...origMsg,
+            BodyPlainText: 'Updated strictly confidential body with new SSN 987-65-4321.',
+          };
+          ws.UpdateData({
+            ...baseData,
+            InitialThreadID: 'thread-c13-d',
+            Threads: [makeThread('thread-c13-d', [fallbackOtherMsg, changedBodyMsg])],
+          });
+
+          expect(
+            host.querySelector('[data-testid="inbox-attach-content-changed"]')?.textContent,
+          ).toContain('content changed');
+          expect(host.textContent).toContain('0 redaction(s) staged');
+          expect(
+            host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.disabled,
+          ).toBe(true);
+          // Clicking disabled confirm cannot publish stale content
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.click();
+          await Promise.resolve();
+          expect(submissions).toHaveLength(0);
+
+          // 2. Thread IsExternalAudience changes from false -> true mid-review -> clears redactions & ack and notifies user
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-close"]')!.click();
+          const internalMsg = makeInbound(
+            'msg-int-1',
+            'Internal pricing $12,000 — strictly confidential.',
+          );
+          ws.UpdateData({
+            ...baseData,
+            InitialThreadID: 'thread-c13-d',
+            Threads: [
+              makeThread('thread-c13-d', [internalMsg], { IsExternalAudience: false }),
+            ],
+          });
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-attach"]')!.click();
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-mode-shared"]')!.click();
+          host
+            .querySelector<HTMLButtonElement>('[data-testid^="inbox-redact-span-CURRENCY_AMOUNT"]')!
+            .click();
+          const ackInt = host.querySelector<HTMLInputElement>('[data-testid="inbox-attach-ack-warnings"]')!;
+          ackInt.checked = true;
+          ackInt.dispatchEvent(new Event('change'));
+          expect(
+            host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.disabled,
+          ).toBe(false);
+
+          // External participant joins thread -> IsExternalAudience becomes true
+          ws.UpdateData({
+            ...baseData,
+            InitialThreadID: 'thread-c13-d',
+            Threads: [
+              makeThread('thread-c13-d', [internalMsg], { IsExternalAudience: true }),
+            ],
+          });
+          expect(
+            host.querySelector('[data-testid="inbox-attach-content-changed"]')?.textContent,
+          ).toContain('audience changed');
+          expect(host.textContent).toContain('0 redaction(s) staged');
+          expect(
+            host.querySelector<HTMLInputElement>('[data-testid="inbox-attach-ack-warnings"]')!.checked,
+          ).toBe(false);
+          expect(
+            host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.disabled,
+          ).toBe(true);
+
+          // 3. Recorded message disappears while another message still exists -> MUST NOT auto-switch!
+          //    Clears redactions & ack, disables confirm, asks user to reopen.
+          host
+            .querySelector<HTMLButtonElement>('[data-testid^="inbox-redact-span-CURRENCY_AMOUNT"]')!
+            .click();
+          const ackBeforeGone = host.querySelector<HTMLInputElement>(
+            '[data-testid="inbox-attach-ack-warnings"]',
+          )!;
+          ackBeforeGone.checked = true;
+          ackBeforeGone.dispatchEvent(new Event('change'));
+
+          ws.UpdateData({
+            ...baseData,
+            InitialThreadID: 'thread-c13-d',
+            Threads: [makeThread('thread-c13-d', [fallbackOtherMsg], { IsExternalAudience: true })],
+          });
+          expect(
+            host.querySelector('[data-testid="inbox-attach-message-unavailable"]')?.textContent,
+          ).toContain('reopen');
+          expect(host.querySelector('[data-testid="inbox-redact-preview"]')).toBeNull();
+          expect(host.textContent).toContain('0 redaction(s) staged');
+          expect(
+            host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.disabled,
+          ).toBe(true);
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.click();
+          await Promise.resolve();
+          expect(submissions).toHaveLength(0);
+
+          // 4. Recorded message becomes non-real (Cancelled draft) -> same unavailable guard, no auto-switch!
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-close"]')!.click();
+          ws.UpdateData({
+            ...baseData,
+            InitialThreadID: 'thread-c13-d',
+            Threads: [makeThread('thread-c13-d', [fallbackOtherMsg, internalMsg])],
+          });
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-attach"]')!.click();
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-mode-shared"]')!.click();
+          ws.UpdateData({
+            ...baseData,
+            InitialThreadID: 'thread-c13-d',
+            Threads: [
+              makeThread('thread-c13-d', [
+                fallbackOtherMsg,
+                { ...internalMsg, IsDraft: true, OutboxState: 'Cancelled' },
+              ]),
+            ],
+          });
+          expect(
+            host.querySelector('[data-testid="inbox-attach-message-unavailable"]')?.textContent,
+          ).toContain('reopen');
+          expect(
+            host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.disabled,
+          ).toBe(true);
+
+          // 5. Thread itself disappears from workspace while modal is open -> modal stays usable with unavailable notice & disabled confirm!
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-close"]')!.click();
+          ws.UpdateData({
+            ...baseData,
+            InitialThreadID: 'thread-c13-d',
+            Threads: [makeThread('thread-c13-d', [internalMsg])],
+          });
+          host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-attach"]')!.click();
+          ws.UpdateData({
+            ...baseData,
+            InitialThreadID: null,
+            Threads: [],
+          });
+          expect(
+            host.querySelector('[data-testid="inbox-attach-message-unavailable"]')?.textContent,
+          ).toContain('reopen');
+          expect(
+            host.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!.disabled,
+          ).toBe(true);
+        } finally {
+          ws.Destroy();
+          host.remove();
+        }
+      }
+
+      // (e) Direct MJInboxAttachModalController: closed-to-open Update pins target, and opening with NO real message
+      //     selects a later-arriving real message with empty redactions & no acknowledgement!
+      {
+        const modalHost = document.createElement('div');
+        const submissions: InboxAttachSubmission[] = [];
+        const unsentOnlyThread = makeThread('thread-c13-e', [
+          {
+            ...makeInbound('msg-queued-only', 'Still queued.'),
+            Direction: 'Outbound',
+            OutboxState: 'Queued',
+          },
+        ]);
+        const realMsg = makeInbound('msg-arrived-real', 'Arrived real message with SSN 123-45-6789.');
+        const laterMsg = makeInbound('msg-arrived-later', 'Later message that must not hijack pin.');
+
+        const modalCtrl = new MJInboxAttachModalController({
+          IsOpen: false,
+          Thread: unsentOnlyThread,
+          Sinks: baseData.PromotionSinks,
+          Targets: baseData.PromotionTargets,
+          OnAttachToRecord: async (sub) => {
+            submissions.push(sub);
+            return { Success: true };
+          },
+        });
+        modalCtrl.Mount(modalHost);
+
+        try {
+          // Closed-to-open transition with no real message
+          modalCtrl.Update({ IsOpen: true });
+          expect(modalCtrl.GetTargetMessageID()).toBeNull();
+          expect(
+            modalHost.querySelector('[data-testid="inbox-attach-no-real-message"]'),
+          ).not.toBeNull();
+          expect(
+            modalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!
+              .disabled,
+          ).toBe(true);
+
+          // Real message arrives while open -> selects it cleanly with empty redactions & no ack
+          modalCtrl.Update({ Thread: makeThread('thread-c13-e', [realMsg]) });
+          expect(modalCtrl.GetTargetMessageID()).toBe('msg-arrived-real');
+          modalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-mode-shared"]')!.click();
+          expect(modalHost.textContent).toContain('0 redaction(s) staged');
+          expect(
+            modalHost.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!
+              .disabled,
+          ).toBe(true); // blocked by SSN + unacknowledged external warning
+
+          // Redact SSN and acknowledge, then a newer real message arrives -> MUST keep pinned to msg-arrived-real!
+          modalHost
+            .querySelector<HTMLButtonElement>('[data-testid^="inbox-redact-span-SSN_PATTERN"]')!
+            .click();
+          const ack = modalHost.querySelector<HTMLInputElement>(
+            '[data-testid="inbox-attach-ack-warnings"]',
+          )!;
+          ack.checked = true;
+          ack.dispatchEvent(new Event('change'));
+          modalCtrl.Update({ Thread: makeThread('thread-c13-e', [realMsg, laterMsg]) });
+          expect(modalCtrl.GetTargetMessageID()).toBe('msg-arrived-real');
+
+          modalHost
+            .querySelector<HTMLButtonElement>('[data-testid="inbox-attach-confirm-btn"]')!
+            .click();
+          await Promise.resolve();
+          await Promise.resolve();
+          expect(submissions).toHaveLength(1);
+          expect(submissions[0]!.MessageID).toBe('msg-arrived-real');
+          expect(submissions[0]!.RedactionSpans).toHaveLength(1);
+        } finally {
+          modalCtrl.Destroy();
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

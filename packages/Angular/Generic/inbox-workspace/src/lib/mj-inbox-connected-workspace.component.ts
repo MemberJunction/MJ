@@ -626,7 +626,7 @@ export class MJInboxConnectedWorkspaceComponent
       if (idx !== undefined) {
         const existing = merged[idx]!;
         const preserved = this.preserveChannelProvenance(existing, next);
-        if (existing.IsHydrated && !preserved.IsHydrated) {
+        if ((existing.IsHydrated || existing.Messages.length > 0) && !preserved.IsHydrated) {
           const hasInFlightOutbox = existing.Messages.some(
             (m) =>
               m.OutboxState === 'Queued' ||
@@ -634,6 +634,7 @@ export class MJInboxConnectedWorkspaceComponent
               m.OutboxState === 'Pending Approval',
           );
           const summaryUnchanged =
+            existing.IsHydrated &&
             !hasInFlightOutbox &&
             existing.LastActivityAt === preserved.LastActivityAt &&
             existing.MessageCount === preserved.MessageCount;
