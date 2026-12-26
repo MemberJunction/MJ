@@ -12117,4 +12117,96 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(filteredByChannel.Threads).toHaveLength(1);
     expect(filteredByChannel.Threads[0]!.ID).toBe(inactiveThreadId);
   });
+
+  it('Slice I5 1B.3: ListThreads emits per-thread SourceChannelKind (Email, Calendar, Slack, Teams) on ThreadSummaries for multi-source accounts', async () => {
+    const withGetAll = <T extends FakeRecord>(row: T): T => ({
+      ...row,
+      GetAll: () => {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(row)) {
+          if (typeof v !== 'function') out[k] = v;
+        }
+        return out;
+      },
+    });
+    const alice = makeUser(USER_ALICE_ID, [], { Name: 'Alice', Email: 'alice@example.org' });
+    const acctId = '50000000-0000-4000-8000-000000009601';
+    const cases: Array<{ ID: string; ProviderThreadID: string; Kind: 'Email' | 'Calendar' | 'Slack' | 'Teams' }> = [
+      { ID: '70000000-0000-4000-8000-000000009601', ProviderThreadID: 'thread-mail-1', Kind: 'Email' },
+      { ID: '70000000-0000-4000-8000-000000009602', ProviderThreadID: 'cal-evt-1', Kind: 'Calendar' },
+      { ID: '70000000-0000-4000-8000-000000009603', ProviderThreadID: 'slack-ch-triage', Kind: 'Slack' },
+      { ID: '70000000-0000-4000-8000-000000009604', ProviderThreadID: 'teams-chat-marketing', Kind: 'Teams' },
+    ];
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        {
+          ID: CH_LOCAL,
+          Name: 'LocalJsonMultiSource',
+          DisplayName: 'Local Multi-Source Fixture',
+          DriverClass: 'LocalJsonMultiSource',
+          Category: 'Custom',
+          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail' }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: acctId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Multi-Source Inbox',
+          AddressOrHandle: 'alice@example.org',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: User Connected Accounts': [],
+      'MJ: Inbox Threads': cases.map((c, idx) =>
+        withGetAll({
+          ID: c.ID,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: c.ProviderThreadID,
+          Subject: `Subject ${c.Kind}`,
+          Snippet: `Snippet ${c.Kind}`,
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsExternalAudience: false,
+          PromotionState: 'None',
+          MessageCount: 1,
+          LastMessageAt: new Date(`2026-12-25T1${idx}:00:00.000Z`),
+          Save: async () => true,
+        }),
+      ),
+      'MJ: Inbox Messages': cases.map((c, idx) =>
+        withGetAll({
+          ID: `80000000-0000-4000-8000-00000000960${idx + 1}`,
+          ThreadID: c.ID,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          Direction: 'Inbound',
+          SourceChannelKind: c.Kind,
+          SenderName: 'Sender',
+          SenderAddress: 'sender@example.org',
+          RecipientsJSON: '[]',
+          BodyPlainText: `Body ${c.Kind}`,
+          ReceivedAt: new Date(`2026-12-25T1${idx}:00:00.000Z`),
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        }),
+      ),
+      'MJ: Tagged Items': [],
+    };
+
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const listed = await svc.ListThreads(provider, alice, {});
+    const summaryById = new Map(listed.ThreadSummaries.map((s) => [s.ThreadID, s]));
+    for (const c of cases) {
+      expect(summaryById.get(c.ID)?.SourceChannelKind).toBe(c.Kind);
+    }
+  });
 });

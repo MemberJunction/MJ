@@ -347,7 +347,7 @@
 
   /* Left Navigation Rail */
   .mj-inbox-rail {
-    width: 236px;
+    width: 248px;
     flex-shrink: 0;
     background: var(--mj-inbox-bg-rail);
     border-right: 1px solid var(--mj-inbox-border-hairline);
@@ -748,6 +748,31 @@
     height: 5.5px;
     border-radius: var(--mj-radius-full);
     background: var(--mj-inbox-accent);
+    flex-shrink: 0;
+  }
+
+  .mj-inbox-chip-dot[data-source='email'] {
+    background: var(--mj-inbox-channel-outlook);
+  }
+
+  .mj-inbox-chip-dot[data-source='calendar'] {
+    background: var(--mj-inbox-channel-portal);
+  }
+
+  .mj-inbox-chip-dot[data-source='slack'] {
+    background: var(--mj-inbox-channel-slack);
+  }
+
+  .mj-inbox-chip-dot[data-source='teams'] {
+    background: var(--mj-inbox-channel-teams);
+  }
+
+  .mj-inbox-chip-dot[data-source='collab'] {
+    background: var(--mj-inbox-channel-collab);
+  }
+
+  .mj-inbox-chip-dot[data-source='community'] {
+    background: var(--mj-inbox-channel-community);
   }
 
   /* =========================================================================
@@ -1385,6 +1410,11 @@
     align-items: center;
     justify-content: space-between;
     gap: 12px;
+    min-width: 0;
+  }
+
+  .mj-inbox-card-row > div {
+    min-width: 0;
   }
 
   .mj-inbox-lock-badge {

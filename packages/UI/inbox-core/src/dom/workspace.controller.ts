@@ -85,6 +85,7 @@ import {
   ClearEl,
   CreateBtn,
   CreateEl,
+  FormatFriendlySidebarChannelName,
   InboxDomListenerBag,
   InboxIdsEqual,
   IsEditableDomTarget,
@@ -656,7 +657,7 @@ export class MJInboxWorkspaceController {
       SelectedThreadID: this.streamState.SelectedThreadID,
       UnreadOnly: this.streamState.UnreadOnly,
       Density: this.streamState.Density,
-      ActiveChannelLabel: activeChannel?.DisplayName ?? null,
+      ActiveChannelLabel: activeChannel ? FormatFriendlySidebarChannelName(activeChannel) : null,
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
       OnBeforeThreadSelect: (args) => this.callbacks.OnBeforeThreadSelect?.(args),
       OnAfterThreadSelect: (args) => {
@@ -1030,14 +1031,16 @@ export class MJInboxWorkspaceController {
     viewsWrap.appendChild(viewsList);
     scroll.appendChild(viewsWrap);
 
-    // First-Party Channels
-    const firstParty = this.data.ChannelTypes.filter((c) => c.Category === 'FirstParty' && c.IsActive);
-    if (firstParty.length > 0) {
-      scroll.appendChild(this.buildChannelSection(doc, 'Channels', firstParty));
+    // Connected Channels (First-Party & workspace multi-source channels)
+    const primaryChannels = this.data.ChannelTypes.filter(
+      (c) => c.Category !== 'OpenApp' && c.IsActive,
+    );
+    if (primaryChannels.length > 0) {
+      scroll.appendChild(this.buildChannelSection(doc, 'Channels', primaryChannels));
     }
 
     // Downstream OpenApp Plugins
-    const openApps = this.data.ChannelTypes.filter((c) => c.Category !== 'FirstParty' && c.IsActive);
+    const openApps = this.data.ChannelTypes.filter((c) => c.Category === 'OpenApp' && c.IsActive);
     if (openApps.length > 0) {
       scroll.appendChild(this.buildChannelSection(doc, 'OpenApp Plugins', openApps));
     }
@@ -1086,10 +1089,8 @@ export class MJInboxWorkspaceController {
       icon.setAttribute('aria-hidden', 'true');
       badge.appendChild(icon);
       const text = CreateEl(doc, 'span', 'mj-inbox-rail-item-text');
-      text.append(
-        CreateEl(doc, 'span', 'mj-inbox-rail-item-name', ch.DisplayName),
-        CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', ch.DriverClass),
-      );
+      const friendlyName = FormatFriendlySidebarChannelName(ch);
+      text.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-item-name', friendlyName));
       left.append(badge, text);
 
       const acct = this.data.Accounts.find((a) => InboxIdsEqual(a.ChannelTypeID, ch.ID));

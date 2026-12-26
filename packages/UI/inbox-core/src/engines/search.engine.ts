@@ -54,12 +54,13 @@ export function SearchInboxWorkspace(
         link.MatchedText.toLowerCase().includes(needle);
       if (matchesEntity) {
         seenEntities.add(entityKey);
+        const friendlyEntity = link.EntityName.replace(/^MJ(?:_[A-Za-z0-9_]+)?\s*:\s*/i, '').trim() || link.EntityName;
         results.push({
           Kind: 'EntityRecord',
           ID: `entity:${entityKey}`,
           Title: link.DisplayName,
-          Subtitle: `${link.EntityName} · Linked in "${thread.Subject}"`,
-          MetaLabel: 'MJ Record',
+          Subtitle: `${friendlyEntity} · Linked in "${thread.Subject}"`,
+          MetaLabel: friendlyEntity,
           EntityName: link.EntityName,
           RecordID: link.RecordID,
         });

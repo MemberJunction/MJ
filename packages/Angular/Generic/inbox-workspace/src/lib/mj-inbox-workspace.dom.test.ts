@@ -3132,6 +3132,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
                   ChannelDriverClass: 'LocalJsonMultiSource',
                   ChannelCategory: 'Custom',
                   ChannelShape: 'Mail',
+                  SourceChannelKind: 'Email',
                 },
               ]),
               TotalCount: 1,
@@ -3163,6 +3164,7 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
                   ThreadID: inactiveThreadId,
                   Direction: 'Inbound',
                   MessageKind: 'Original',
+                  SourceChannelKind: 'Email',
                   SenderName: 'Henri Dubois',
                   SenderAddress: 'henri@lakemail.example',
                   RecipientsJSON: '[]',
@@ -3246,12 +3248,13 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
 
     const adapter = new InboxRemoteDataAdapter(provider);
 
-    // 1. Adapter LoadWorkspaceData preserves server-supplied provenance even when active Accounts omits inactiveAcctId!
+    // 1. Adapter LoadWorkspaceData preserves server-supplied provenance AND resolves friendly individual source badge!
     const wsData = await adapter.LoadWorkspaceData();
     expect(wsData.Accounts).toHaveLength(0);
     expect(wsData.Threads).toHaveLength(1);
     expect(wsData.Threads[0]!.ChannelTypeID).toBe(chLocalId);
-    expect(wsData.Threads[0]!.ChannelDisplayName).toBe('Local Multi-Source Fixture');
+    expect(wsData.Threads[0]!.ChannelDisplayName).toBe('Email');
+    expect(wsData.Threads[0]!.SourceChannelKind).toBe('Email');
     expect(wsData.Threads[0]!.ChannelDriverClass).toBe('LocalJsonMultiSource');
 
     // 2. Adapter FetchThreadByID resolves inactive account provenance via IncludeInactive: true fallback
@@ -3259,7 +3262,8 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
     const fetched = await adapter.FetchThreadByID(inactiveThreadId, [], []);
     expect(fetched).not.toBeNull();
     expect(fetched!.ChannelTypeID).toBe(chLocalId);
-    expect(fetched!.ChannelDisplayName).toBe('Local Multi-Source Fixture');
+    expect(fetched!.ChannelDisplayName).toBe('Email');
+    expect(fetched!.SourceChannelKind).toBe('Email');
     expect(fetched!.ChannelDriverClass).toBe('LocalJsonMultiSource');
     const verifiedLink = fetched!.EntityLinks.find((l) => l.ID === 'lnk-part-verified');
     expect(verifiedLink?.DisplayName).toBe('Demo User');
@@ -3318,9 +3322,255 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       const thread = comp.WorkspaceData.Threads.find((t) => t.ID === inactiveThreadId);
       expect(thread).toBeDefined();
       expect(thread!.ChannelTypeID).toBe(chLocalId);
-      expect(thread!.ChannelDisplayName).toBe('Local Multi-Source Fixture');
+      expect(thread!.ChannelDisplayName).toBe('Email');
+      expect(thread!.SourceChannelKind).toBe('Email');
       expect(thread!.ChannelDriverClass).toBe('LocalJsonMultiSource');
       expect(thread!.IsHydrated).toBe(true);
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('Slice I5 1B.3: maps LocalJsonMultiSource threads to individual friendly source badges (Email, Calendar, Slack, Teams)', async () => {
+    const chLocalId = '875090e4-1967-4288-8771-2b341c1e7a20';
+    const acctId = 'a1f80410-9b2d-4c6e-8f11-000000000001';
+    const provider = createMockProvider(async (key) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: chLocalId,
+                  Name: 'LocalJsonMultiSource',
+                  DisplayName: 'Local Multi-Source Fixture',
+                  DriverClass: 'LocalJsonMultiSource',
+                  Category: 'Custom',
+                  AuthMode: 'LocalFixture',
+                  CapabilitiesJSON: JSON.stringify({ Shape: 'Mail' }),
+                  Icon: 'fa-solid fa-database',
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: acctId,
+                  ChannelTypeID: chLocalId,
+                  ChannelType: 'LocalJsonMultiSource',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'ICF Executive Inbox',
+                  AddressOrHandle: 'demo.user@morecheese.org',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                { ID: 't-email', AccountID: acctId, ProviderThreadID: 'thread-1', Subject: 'Email Thread', Snippet: 'hi', Status: 'Open', IsRead: false, IsStarred: false, NeedsReply: true, IsExternalAudience: true, PromotionState: 'None', MessageCount: 1 },
+                { ID: 't-cal', AccountID: acctId, ProviderThreadID: 'cal-evt-1', Subject: 'Calendar Invite', Snippet: 'meet', Status: 'Open', IsRead: false, IsStarred: false, NeedsReply: false, IsExternalAudience: true, PromotionState: 'None', MessageCount: 1 },
+                { ID: 't-slack', AccountID: acctId, ProviderThreadID: 'slack-ch-1', Subject: '#triage', Snippet: 'ping', Status: 'Open', IsRead: false, IsStarred: false, NeedsReply: false, IsExternalAudience: false, PromotionState: 'None', MessageCount: 1 },
+                { ID: 't-teams', AccountID: acctId, ProviderThreadID: 'teams-chat-1', Subject: 'Marketing Chat', Snippet: 'sync', Status: 'Open', IsRead: false, IsStarred: false, NeedsReply: false, IsExternalAudience: false, PromotionState: 'None', MessageCount: 1 },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([
+                { ThreadID: 't-email', SenderName: 'Henri', SenderAddress: 'h@x.org', Participants: [], HasSentMessage: false, MessagesPerHour: 1, MentionsCurrentUser: false, Tags: [], SourceChannelKind: 'Email' },
+                { ThreadID: 't-cal', SenderName: 'Henri', SenderAddress: 'h@x.org', Participants: [], HasSentMessage: false, MessagesPerHour: 1, MentionsCurrentUser: false, Tags: [], SourceChannelKind: 'Calendar' },
+                { ThreadID: 't-slack', SenderName: 'Wei-Lin', SenderAddress: 'w@mc.org', Participants: [], HasSentMessage: false, MessagesPerHour: 1, MentionsCurrentUser: false, Tags: [], SourceChannelKind: 'Slack' },
+                { ThreadID: 't-teams', SenderName: 'Noor', SenderAddress: 'n@mc.org', Participants: [], HasSentMessage: false, MessagesPerHour: 1, MentionsCurrentUser: false, Tags: [], SourceChannelKind: 'Teams' },
+              ]),
+              TotalCount: 4,
+            },
+          };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' } };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const adapter = new InboxRemoteDataAdapter(provider);
+    const data = await adapter.LoadWorkspaceData();
+    const byId = new Map(data.Threads.map((t) => [t.ID, t]));
+    expect(byId.get('t-email')?.ChannelDisplayName).toBe('Email');
+    expect(byId.get('t-cal')?.ChannelDisplayName).toBe('Calendar');
+    expect(byId.get('t-slack')?.ChannelDisplayName).toBe('Slack');
+    expect(byId.get('t-teams')?.ChannelDisplayName).toBe('Teams');
+    for (const thread of data.Threads) {
+      expect(thread.ChannelDisplayName).not.toContain('Local Multi-Source Fixture');
+      expect(thread.ChannelTypeID).toBe(chLocalId);
+    }
+  });
+
+  it('recovers cleanly to the first visible thread when InitialThreadID references a deleted or missing thread', async () => {
+    const chId = '875090e4-1967-4288-8771-2b341c1e7a20';
+    const acctId = 'a1f80410-9b2d-4c6e-8f11-000000000001';
+    const validThreadId = '11111111-1111-4111-8111-111111111111';
+    const staleThreadId = '99999999-9999-4999-8999-999999999999';
+    const provider = createMockProvider(async (key, input) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: chId,
+                  Name: 'LocalJsonMultiSource',
+                  DisplayName: 'Local Multi-Source Fixture',
+                  DriverClass: 'LocalJsonMultiSource',
+                  Category: 'Custom',
+                  AuthMode: 'LocalFixture',
+                  CapabilitiesJSON: JSON.stringify({ Shape: 'Mail' }),
+                  Icon: 'fa-solid fa-database',
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: acctId,
+                  ChannelTypeID: chId,
+                  ChannelType: 'LocalJsonMultiSource',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'ICF Executive Inbox',
+                  AddressOrHandle: 'demo.user@morecheese.org',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: validThreadId,
+                  AccountID: acctId,
+                  ProviderThreadID: 'thread-valid',
+                  Subject: 'Valid Lead Thread',
+                  Snippet: 'Hello world',
+                  Status: 'Open',
+                  IsRead: false,
+                  IsStarred: false,
+                  NeedsReply: true,
+                  IsExternalAudience: false,
+                  PromotionState: 'None',
+                  MessageCount: 1,
+                },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([
+                {
+                  ThreadID: validThreadId,
+                  SenderName: 'Henri Dubois',
+                  SenderAddress: 'henri@saintclair.fr',
+                  Participants: [],
+                  HasSentMessage: false,
+                  MessagesPerHour: 1,
+                  MentionsCurrentUser: false,
+                  Tags: [],
+                  SourceChannelKind: 'Email',
+                },
+              ]),
+              TotalCount: 1,
+            },
+          };
+        case 'Inbox.GetThread':
+          if (String(input?.['ThreadID'] ?? '').toLowerCase() === staleThreadId) {
+            return {
+              Success: true,
+              ResultCode: 'SUCCESS',
+              Output: { Found: false },
+            };
+          }
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: validThreadId,
+                AccountID: acctId,
+                Subject: 'Valid Lead Thread',
+                Status: 'Open',
+                IsRead: false,
+                IsStarred: false,
+                NeedsReply: true,
+                IsExternalAudience: false,
+                PromotionState: 'None',
+                MessageCount: 1,
+              }),
+              MessagesJSON: JSON.stringify([
+                {
+                  ID: 'm-valid-1',
+                  ThreadID: validThreadId,
+                  Direction: 'Inbound',
+                  MessageKind: 'Original',
+                  SourceChannelKind: 'Email',
+                  SenderName: 'Henri Dubois',
+                  SenderAddress: 'henri@saintclair.fr',
+                  RecipientsJSON: '[]',
+                  Subject: 'Valid Lead Thread',
+                  BodyPlainText: 'Recovered thread body content.',
+                  BodyHTML: null,
+                  AttachmentsJSON: null,
+                  SentAt: null,
+                  ReceivedAt: '2026-12-25T10:00:00.000Z',
+                  IsDraft: false,
+                  OutboxState: 'None',
+                  OutboxSendsAt: null,
+                },
+              ]),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' } };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider, InitialThreadID: staleThreadId },
+    });
+    try {
+      const comp = fixture.componentInstance;
+      const emittedSelections: Array<string | null> = [];
+      comp.ViewStateChanged.subscribe((e) => emittedSelections.push(e.SelectedThreadID));
+
+      await comp.Refresh();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      expect(emittedSelections).toContain(validThreadId);
+      const validThread = comp.WorkspaceData.Threads.find((t) => t.ID === validThreadId);
+      expect(validThread?.IsHydrated).toBe(true);
+      expect(validThread?.Messages[0]?.BodyPlainText).toBe('Recovered thread body content.');
+      expect(fixture.nativeElement.querySelectorAll('.mj-inbox-msg-card').length).toBe(1);
     } finally {
       fixture.destroy();
     }

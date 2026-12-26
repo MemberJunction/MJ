@@ -498,7 +498,11 @@ export class MJInboxConnectedWorkspaceComponent
           this.WorkspaceData.ChannelTypes,
           internalDomains,
         );
-        if (this.isDestroyed || this.hydrateSeqByThread.Get(threadID) !== seq || !fetched) return;
+        if (this.isDestroyed || this.hydrateSeqByThread.Get(threadID) !== seq) return;
+        if (!fetched) {
+          this.recoverFromMissingDeepLinkThread(threadID);
+          return;
+        }
         this.WorkspaceData = {
           ...this.WorkspaceData,
           Threads: this.mergeThreadLists(this.WorkspaceData.Threads, [fetched]),
@@ -516,11 +520,45 @@ export class MJInboxConnectedWorkspaceComponent
           ),
         };
         this.cdr.markForCheck();
+      } else {
+        this.recoverFromMissingDeepLinkThread(threadID);
       }
     } finally {
       if (this.hydrateSeqByThread.Get(threadID) === seq) {
         this.activeHydrations.Delete(threadID);
       }
+    }
+  }
+
+  private recoverFromMissingDeepLinkThread(missingThreadID: string): void {
+    if (!this.sameSelectedThread(this.getCurrentSelectedThreadID(), missingThreadID)) {
+      return;
+    }
+    const visible = SelectVisibleThreads(
+      this.WorkspaceData.Threads,
+      CreateInitialStreamState({
+        ActiveView: this.activeView,
+        ChannelTypeID: this.activeChannelID,
+      }),
+    );
+    const fallbackId = visible[0]?.ID ?? null;
+    this.initialThreadID = fallbackId;
+    this.activeSelectedThreadID = fallbackId;
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      InitialThreadID: fallbackId,
+    };
+    this.workspaceComp?.ApplyNavigationState({ SelectedThreadID: fallbackId });
+    this.cdr.markForCheck();
+    this.ViewStateChanged.emit({
+      View: this.activeView,
+      ChannelID: this.activeChannelID,
+      SelectedThreadID: fallbackId,
+    });
+    if (fallbackId) {
+      void this.ensureThreadHydratedAndSlotsLoaded(fallbackId, false);
+    } else {
+      void this.reloadSlotContributions(null);
     }
   }
 
@@ -618,6 +656,7 @@ export class MJInboxConnectedWorkspaceComponent
       ChannelDriverClass: existing.ChannelDriverClass,
       ChannelCategory: existing.ChannelCategory,
       ChannelShape: existing.ChannelShape,
+      SourceChannelKind: incoming.SourceChannelKind ?? existing.SourceChannelKind,
     };
   }
 

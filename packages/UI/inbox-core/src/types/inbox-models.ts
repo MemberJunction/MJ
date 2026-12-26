@@ -149,12 +149,26 @@ export interface InboxAttachmentModel {
   ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
 }
 
+/** Individual channel source kind for multi-source threads and messages. */
+export type InboxSourceChannelKind =
+  | 'Email'
+  | 'Calendar'
+  | 'Slack'
+  | 'Teams'
+  | 'Collaboration'
+  | 'Shared Mailbox'
+  | 'Community'
+  | 'Portal'
+  | 'Ticket'
+  | 'Other';
+
 /** Individual message inside a thread (`MJ: Inbox Messages`). */
 export interface InboxMessageModel {
   ID: string;
   ThreadID: string;
   MessageKind: 'Original' | 'Reply' | 'Reply All' | 'Forward' | 'Draft';
   Direction: 'Inbound' | 'Outbound';
+  SourceChannelKind?: InboxSourceChannelKind | null;
   SenderName: string;
   SenderAddress: string;
   Recipients: InboxParticipantModel[];
@@ -178,6 +192,7 @@ export interface InboxThreadModel {
   ChannelDriverClass: string;
   ChannelCategory: InboxChannelCategory;
   ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
+  SourceChannelKind?: InboxSourceChannelKind | null;
   Subject: string;
   Snippet: string;
   SenderName: string;

@@ -2653,16 +2653,20 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       Thread: {
         ...baseThread,
         ChannelDisplayName: 'Local Multi-Source Fixture',
-        ChannelDriverClass: '', // empty driver tag MUST NOT render an empty pill (F-5)
+        ChannelDriverClass: 'LocalJsonMultiSource',
+        SourceChannelKind: 'Email',
         Messages: [dualMessage, htmlOnlyMessage, plainOnlyMessage],
       },
     });
     ctrl.Mount(host);
 
     try {
-      // F-5: only the non-empty ChannelDisplayName mono tag renders; empty driver pill is omitted!
-      const monoTags = [...host.querySelectorAll('.mj-inbox-mono-tag')].map((el) => el.textContent);
-      expect(monoTags).toEqual(['Local Multi-Source Fixture']);
+      // F-5 & 1B.2/1B.3: thread header renders ONLY the friendly individual source badge (never raw driver class or "Local Multi-Source Fixture")
+      const headerProvenance = host.querySelector('.mj-inbox-reader-meta .mj-inbox-entity-strip')!;
+      expect(headerProvenance.textContent?.trim()).toBe('Email');
+      expect(host.querySelectorAll('.mj-inbox-mono-tag')).toHaveLength(0);
+      expect(headerProvenance.textContent).not.toContain('LocalJsonMultiSource');
+      expect(headerProvenance.textContent).not.toContain('Local Multi-Source Fixture');
 
       // F-2: dual-body card shows ONLY plain text by default (never duplicated with iframe)
       const dualCard = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-dual"]')!;
@@ -2698,6 +2702,228 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(plainOnlyCard.querySelector('[data-testid="inbox-msg-html-toggle-msg-plain-only"]')).toBeNull();
     } finally {
       ctrl.Destroy();
+    }
+  });
+
+  it('Slice I5 1B: strips raw developer jargon from end-user UI, renders friendly individual multi-source badges, formats human entity labels, hides cancelled undo sends, and keeps driver names inside Plugins Registry modal', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const base = createFixtureData();
+
+    const wsData: InboxWorkspaceData = {
+      ...base,
+      ChannelTypes: [
+        ...base.ChannelTypes,
+        {
+          ID: 'ch-collab',
+          Name: 'MJCollaboration',
+          DisplayName: 'MJ Collaboration',
+          DriverClass: 'MJCollaboration',
+          Category: 'FirstParty',
+          AuthMode: 'Native MJ Auth',
+          Icon: 'fa-solid fa-users',
+          IsActive: true,
+          Capabilities: {
+            Shape: 'Conversation',
+            SupportsRichHtml: true,
+            SupportsThreads: true,
+            SupportsAttachments: true,
+            ReadStateMode: 'Bidirectional',
+            CachePolicy: 'NoCache',
+            ExternalAudienceAware: false,
+          },
+        },
+        {
+          ID: 'ch-local',
+          Name: 'LocalJsonMultiSource',
+          DisplayName: 'Local Multi-Source Fixture',
+          DriverClass: 'LocalJsonMultiSource',
+          Category: 'Custom',
+          AuthMode: 'Local Fixture',
+          Icon: 'fa-solid fa-database',
+          IsActive: true,
+          Capabilities: {
+            Shape: 'Mail',
+            SupportsRichHtml: true,
+            SupportsThreads: true,
+            SupportsAttachments: true,
+            ReadStateMode: 'Bidirectional',
+            CachePolicy: 'NoCache',
+            ExternalAudienceAware: true,
+          },
+        },
+        {
+          ID: 'ch-forum',
+          Name: 'BizAppsCommunityForum',
+          DisplayName: 'Community Forum DMs (OpenApp)',
+          DriverClass: 'BizAppsCommunityForum',
+          Category: 'OpenApp',
+          AuthMode: 'Native MJ Auth',
+          Icon: 'fa-solid fa-comments',
+          IsActive: true,
+          Capabilities: {
+            Shape: 'Conversation',
+            SupportsRichHtml: true,
+            SupportsThreads: true,
+            SupportsAttachments: true,
+            ReadStateMode: 'Bidirectional',
+            CachePolicy: 'NoCache',
+            ExternalAudienceAware: true,
+          },
+        },
+      ],
+      Threads: [
+        {
+          ...base.Threads[0]!,
+          ID: 'thr-email',
+          ChannelTypeID: 'ch-local',
+          ChannelDisplayName: 'Local Multi-Source Fixture',
+          ChannelDriverClass: 'LocalJsonMultiSource',
+          SourceChannelKind: 'Email',
+          EntityLinks: [
+            {
+              ID: 'lnk-user',
+              ThreadID: 'thr-email',
+              MessageID: 'msg-1',
+              EntityID: 'ent-users',
+              EntityName: 'MJ: Users',
+              RecordID: 'usr-1',
+              DisplayName: 'Henri Dubois',
+              MatchedText: 'Henri Dubois',
+              State: 'Active',
+            },
+            {
+              ID: 'lnk-comp',
+              ThreadID: 'thr-email',
+              MessageID: 'msg-1',
+              EntityID: 'ent-companies',
+              EntityName: 'MJ: Companies',
+              RecordID: 'comp-1',
+              DisplayName: 'Fromagerie Saint-Clair',
+              MatchedText: 'Fromagerie Saint-Clair',
+              State: 'Active',
+            },
+          ],
+          Messages: [
+            {
+              ...base.Threads[0]!.Messages[0]!,
+              ID: 'msg-1',
+              BodyPlainText: 'Bonjour from Henri Dubois at Fromagerie Saint-Clair.',
+              OutboxState: 'None',
+            },
+            {
+              ...base.Threads[0]!.Messages[0]!,
+              ID: 'msg-cancelled-undo',
+              Direction: 'Outbound',
+              BodyPlainText: 'Cancelled message that must not render',
+              OutboxState: 'Cancelled',
+            },
+          ],
+        },
+        {
+          ...base.Threads[1]!,
+          ID: 'thr-slack',
+          ChannelTypeID: 'ch-local',
+          ChannelDisplayName: 'Local Multi-Source Fixture',
+          ChannelDriverClass: 'LocalJsonMultiSource',
+          SourceChannelKind: 'Slack',
+          Subject: '#member-inbox-triage',
+        },
+        {
+          ...base.Threads[1]!,
+          ID: 'thr-teams',
+          ChannelTypeID: 'ch-local',
+          ChannelDisplayName: 'Local Multi-Source Fixture',
+          ChannelDriverClass: 'LocalJsonMultiSource',
+          SourceChannelKind: 'Teams',
+          Subject: 'Marketing & Comms',
+        },
+        {
+          ...base.Threads[1]!,
+          ID: 'thr-cal',
+          ChannelTypeID: 'ch-local',
+          ChannelDisplayName: 'Local Multi-Source Fixture',
+          ChannelDriverClass: 'LocalJsonMultiSource',
+          SourceChannelKind: 'Calendar',
+          Subject: 'Sponsorship Amendment Review',
+        },
+      ],
+    };
+
+    const ctrl = new MJInboxWorkspaceController({ Data: wsData });
+    ctrl.Mount(host);
+
+    try {
+      // 1. Left sidebar hides ALL raw driver class names and developer fixture labels
+      const railText = host.querySelector('.mj-inbox-rail')?.textContent ?? '';
+      expect(railText).not.toContain('OutlookGraph');
+      expect(railText).not.toContain('MJCollaboration');
+      expect(railText).not.toContain('LocalJsonMultiSource');
+      expect(railText).not.toContain('BizAppsCommunityForum');
+      expect(railText).not.toContain('Local Multi-Source Fixture');
+      expect(railText).toContain('Email, Slack & Teams');
+      expect(railText).toContain('Community Forum DMs');
+
+      // 2. Thread rows display friendly individual source badges (Email, Slack, Teams, Calendar)
+      expect(host.querySelector('[data-testid="inbox-thread-row-thr-email"] .mj-inbox-chip')?.textContent).toBe('Email');
+      expect(host.querySelector('[data-testid="inbox-thread-row-thr-slack"] .mj-inbox-chip')?.textContent).toBe('Slack');
+      expect(host.querySelector('[data-testid="inbox-thread-row-thr-teams"] .mj-inbox-chip')?.textContent).toBe('Teams');
+      expect(host.querySelector('[data-testid="inbox-thread-row-thr-cal"] .mj-inbox-chip')?.textContent).toBe('Calendar');
+      const streamText = host.querySelector('[data-testid="inbox-thread-list"]')?.textContent ?? '';
+      expect(streamText).not.toContain('Local Multi-Source Fixture');
+
+      // 3. Thread detail header hides raw driver pills and formats entity chips cleanly without "MJ: " prefixes
+      const detailHeaderText = host.querySelector('.mj-inbox-reader-header')?.textContent ?? '';
+      expect(detailHeaderText).not.toContain('LocalJsonMultiSource');
+      expect(detailHeaderText).not.toContain('MJ: Users:');
+      expect(detailHeaderText).not.toContain('MJ: Companies:');
+      expect(host.querySelector('[data-testid="inbox-entity-pill-lnk-user"]')?.textContent).toBe('Henri Dubois');
+      expect(host.querySelector('[data-testid="inbox-entity-pill-lnk-comp"]')?.textContent).toBe(
+        'Fromagerie Saint-Clair',
+      );
+
+      // 4. Cancelled Server Undo Outbox messages are excluded from thread conversation cards
+      expect(host.querySelector('[data-testid="inbox-msg-msg-1"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="inbox-msg-msg-cancelled-undo"]')).toBeNull();
+
+      // 5. Hovercard strips "MJ: " prefix from eyebrow label
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-lnk-comp"]')!.click();
+      await flushMicrotasks();
+      const hovercardText = host.querySelector('[data-testid="inbox-entity-hovercard"]')?.textContent ?? '';
+      expect(hovercardText).toContain('Fromagerie Saint-Clair');
+      expect(hovercardText).toContain('Companies');
+      expect(hovercardText).not.toContain('MJ: Companies');
+
+      // 6. Attach-to-Record modal uses calm plain English, clean human targets, and friendly destination labels
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-action-attach"]')!.click();
+      const attachModal = host.querySelector<HTMLElement>('[data-testid="inbox-attach-modal"]')!;
+      expect(attachModal.textContent).toContain('Click highlighted spans to redact sensitive details before sharing.');
+      expect(attachModal.textContent).not.toContain('TextQuoteAnchor');
+      expect(attachModal.textContent).not.toContain('Promotion Sink (@RegisterClass)');
+      expect(attachModal.textContent).toContain('Share Destination');
+      const targetOpts = [...attachModal.querySelectorAll<HTMLOptionElement>('[data-testid="inbox-attach-target-select"] option')].map(
+        (o) => o.textContent,
+      );
+      expect(targetOpts).toContain('Henri Dubois');
+      expect(targetOpts).toContain('Fromagerie Saint-Clair');
+      expect(targetOpts.join(' ')).not.toContain('MJ: Users');
+      expect(targetOpts.join(' ')).not.toContain('MJ: Companies');
+      const sinkOpts = [...attachModal.querySelectorAll<HTMLOptionElement>('[data-testid="inbox-attach-sink-select"] option')].map(
+        (o) => o.textContent,
+      );
+      expect(sinkOpts).toEqual(['Shared Snapshot']);
+      expect(sinkOpts.join(' ')).not.toContain('CoreInboxSnapshot');
+      attachModal.querySelector<HTMLButtonElement>('[data-testid="inbox-attach-close"]')!.click();
+
+      // 7. Admin/Developer Plugins Registry modal STILL retains driver class names
+      ctrl.OpenChannelRegistry();
+      const registryModal = host.querySelector<HTMLElement>('[data-testid="inbox-channel-registry-modal"]')!;
+      expect(registryModal.textContent).toContain('OutlookGraph');
+      expect(registryModal.textContent).toContain('LocalJsonMultiSource');
+      expect(registryModal.textContent).toContain('BizAppsCommunityForum');
+    } finally {
+      ctrl.Destroy();
+      host.remove();
     }
   });
 });

@@ -1,7 +1,15 @@
 /**
  * Shared L1 Vanilla DOM helpers: safe element creation, tracked listener cleanup,
- * relative time formatting, initials, and sandboxed HTML iframe builder.
+ * relative time formatting, initials, friendly end-user display formatters,
+ * and sandboxed HTML iframe builder.
  */
+
+import type {
+  InboxChannelTypeModel,
+  InboxPromotionSinkModel,
+  InboxSourceChannelKind,
+  InboxThreadModel,
+} from '../types/inbox-models.js';
 
 /** Minimal tracked DOM listener entry for deterministic `Destroy()` cleanup. */
 interface TrackedListener {
@@ -181,4 +189,115 @@ export function IsEditableDomTarget(target: EventTarget | null): boolean {
     tag === 'SELECT' ||
     target.isContentEditable
   );
+}
+
+/**
+ * Format an entity metadata name for calm end-user chrome by stripping internal
+ * schema prefixes such as `MJ: ` or `MJ_BizApps_*: `.
+ */
+export function FormatFriendlyEntityName(entityName: string): string {
+  const cleaned = entityName.trim();
+  if (!cleaned) return 'Record';
+  const stripped = cleaned
+    .replace(/^MJ\s*:\s*/i, '')
+    .replace(/^MJ_[A-Za-z0-9_]+\s*:\s*/i, '')
+    .trim();
+  return stripped || cleaned;
+}
+
+/**
+ * Format a channel type display name for end-user sidebar navigation, hiding raw
+ * developer/fixture suffixes while preserving developer metadata inside the Plugins modal.
+ */
+export function FormatFriendlySidebarChannelName(
+  channel: Pick<InboxChannelTypeModel, 'DisplayName' | 'DriverClass'>,
+): string {
+  const raw = channel.DisplayName.trim();
+  if (
+    channel.DriverClass === 'LocalJsonMultiSource' &&
+    (!raw || /fixture/i.test(raw) || raw === 'LocalJsonMultiSource')
+  ) {
+    return 'Email, Slack & Teams';
+  }
+  const withoutOpenAppTag = raw.replace(/\s*\(\s*OpenApp\s*\)\s*$/i, '').trim();
+  return withoutOpenAppTag || raw || 'Channel';
+}
+
+const MULTI_SOURCE_BADGE_KINDS: ReadonlySet<InboxSourceChannelKind> = new Set([
+  'Email',
+  'Calendar',
+  'Slack',
+  'Teams',
+]);
+
+/**
+ * Resolve the friendly individual channel/source badge shown on thread list rows
+ * and thread detail headers. Multi-source JSON items always display their individual
+ * channel source (`Email`, `Calendar`, `Slack`, `Teams`) rather than the raw fixture driver name.
+ */
+export function FormatFriendlyThreadSourceLabel(
+  thread: Pick<InboxThreadModel, 'ChannelDisplayName' | 'ChannelDriverClass' | 'SourceChannelKind'>,
+): string {
+  const isMultiSource =
+    thread.ChannelDriverClass === 'LocalJsonMultiSource' ||
+    /local\s+multi-source\s+fixture/i.test(thread.ChannelDisplayName);
+  if (isMultiSource) {
+    if (thread.SourceChannelKind && MULTI_SOURCE_BADGE_KINDS.has(thread.SourceChannelKind)) {
+      return thread.SourceChannelKind;
+    }
+    return 'Email';
+  }
+  const cleaned = thread.ChannelDisplayName.trim().replace(/\s*\(\s*OpenApp\s*\)\s*$/i, '').trim();
+  return cleaned || thread.SourceChannelKind || 'Inbox';
+}
+
+/**
+ * Derive a semantic `data-source` key for subtle channel badge dot coloring.
+ */
+export function ResolveThreadSourceDotKind(
+  thread: Pick<InboxThreadModel, 'ChannelDisplayName' | 'ChannelDriverClass' | 'SourceChannelKind'>,
+): 'email' | 'calendar' | 'slack' | 'teams' | 'collab' | 'community' | 'default' {
+  const label = FormatFriendlyThreadSourceLabel(thread).toLowerCase();
+  if (thread.SourceChannelKind === 'Slack' || label.includes('slack')) return 'slack';
+  if (thread.SourceChannelKind === 'Teams' || label.includes('teams')) return 'teams';
+  if (thread.SourceChannelKind === 'Calendar' || label.includes('calendar')) return 'calendar';
+  if (
+    thread.SourceChannelKind === 'Collaboration' ||
+    thread.ChannelDriverClass === 'MJCollaboration' ||
+    label.includes('collaboration')
+  ) {
+    return 'collab';
+  }
+  if (
+    thread.ChannelDriverClass === 'BizAppsCommunityForum' ||
+    label.includes('community') ||
+    label.includes('forum')
+  ) {
+    return 'community';
+  }
+  if (
+    thread.SourceChannelKind === 'Email' ||
+    label.includes('email') ||
+    label.includes('outlook') ||
+    label.includes('mail')
+  ) {
+    return 'email';
+  }
+  return 'default';
+}
+
+/**
+ * Format a promotion sink option in calm end-user language without exposing
+ * internal `@RegisterClass` driver names.
+ */
+export function FormatFriendlyPromotionSinkLabel(
+  sink: Pick<InboxPromotionSinkModel, 'DisplayName' | 'DriverClass'>,
+): string {
+  if (
+    sink.DriverClass === 'CoreInboxSnapshot' ||
+    sink.DisplayName.trim().toLowerCase() === 'core inbox snapshot'
+  ) {
+    return 'Shared Snapshot';
+  }
+  return sink.DisplayName.trim() || 'Shared Snapshot';
 }

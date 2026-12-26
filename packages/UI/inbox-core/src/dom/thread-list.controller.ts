@@ -21,9 +21,11 @@ import {
   ClearEl,
   CreateBtn,
   CreateEl,
+  FormatFriendlyThreadSourceLabel,
   FormatShortTime,
   InboxDomListenerBag,
   InboxIdsEqual,
+  ResolveThreadSourceDotKind,
 } from './dom-helpers.js';
 
 /** Configuration passed into {@link MJInboxThreadListController}. */
@@ -229,7 +231,10 @@ export class MJInboxThreadListController {
     const meta = CreateEl(doc, 'div', 'mj-inbox-thread-meta');
 
     const chChip = CreateEl(doc, 'span', 'mj-inbox-chip');
-    chChip.append(CreateEl(doc, 'span', 'mj-inbox-chip-dot'), doc.createTextNode(thread.ChannelDisplayName));
+    const sourceLabel = FormatFriendlyThreadSourceLabel(thread);
+    const dot = CreateEl(doc, 'span', 'mj-inbox-chip-dot');
+    dot.dataset['source'] = ResolveThreadSourceDotKind(thread);
+    chChip.append(dot, doc.createTextNode(sourceLabel));
     meta.appendChild(chChip);
 
     if (thread.IsExternalAudience) {

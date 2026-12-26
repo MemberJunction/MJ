@@ -29,6 +29,8 @@ import {
   ClearEl,
   CreateBtn,
   CreateEl,
+  FormatFriendlyEntityName,
+  FormatFriendlyPromotionSinkLabel,
   InboxDomListenerBag,
 } from './dom-helpers.js';
 
@@ -205,7 +207,7 @@ export class MJInboxAttachModalController {
     const titleWrap = CreateEl(doc, 'div');
     titleWrap.append(
       CreateEl(doc, 'h2', 'mj-inbox-modal-title', 'Attach to Business Record'),
-      CreateEl(doc, 'p', 'mj-inbox-modal-sub', 'Owner-private by default · Explicit TextQuoteAnchor click-to-redact for team snapshots.'),
+      CreateEl(doc, 'p', 'mj-inbox-modal-sub', 'Owner-private by default · Click highlighted spans to redact sensitive details before sharing.'),
     );
     const closeBtn = CreateBtn(doc, 'mj-inbox-icon-btn', '×', 'inbox-attach-close');
     closeBtn.setAttribute('aria-label', 'Close attach dialog');
@@ -235,7 +237,7 @@ export class MJInboxAttachModalController {
       doc,
       'Shared Snapshot',
       'Shared Snapshot (Team-Visible)',
-      'Immutable, click-to-redact snapshot published via Promotion Sink.',
+      'Immutable, click-to-redact snapshot published to the selected share destination.',
       'inbox-attach-mode-shared',
     );
     modeGrid.append(privateCard, sharedCard);
@@ -243,7 +245,7 @@ export class MJInboxAttachModalController {
 
     // Optional provider-scoped record search input
     if (this.options.OnSearchTargets) {
-      const searchField = CreateEl(doc, 'label', 'mj-inbox-field', 'Search MJ Records');
+      const searchField = CreateEl(doc, 'label', 'mj-inbox-field', 'Search Records');
       const searchInput = doc.createElement('input');
       searchInput.type = 'search';
       searchInput.className = 'mj-inbox-input';
@@ -273,10 +275,10 @@ export class MJInboxAttachModalController {
       body.appendChild(searchField);
     }
 
-    // Target record + Promotion Sink selectors
+    // Target record + Share destination selectors
     const formGrid = CreateEl(doc, 'div', 'mj-inbox-form-grid');
 
-    const targetField = CreateEl(doc, 'label', 'mj-inbox-field', 'Target MJ Record');
+    const targetField = CreateEl(doc, 'label', 'mj-inbox-field', 'Target Record');
     const targetSelect = doc.createElement('select');
     targetSelect.className = 'mj-inbox-select';
     targetSelect.dataset['testid'] = 'inbox-attach-target-select';
@@ -287,14 +289,14 @@ export class MJInboxAttachModalController {
     });
     targetField.appendChild(targetSelect);
 
-    const sinkField = CreateEl(doc, 'label', 'mj-inbox-field', 'Promotion Sink (@RegisterClass)');
+    const sinkField = CreateEl(doc, 'label', 'mj-inbox-field', 'Share Destination');
     const sinkSelect = doc.createElement('select');
     sinkSelect.className = 'mj-inbox-select';
     sinkSelect.dataset['testid'] = 'inbox-attach-sink-select';
     for (const sink of this.options.Sinks) {
       const opt = doc.createElement('option');
       opt.value = sink.DriverClass;
-      opt.textContent = `${sink.DisplayName} (${sink.DriverClass})`;
+      opt.textContent = FormatFriendlyPromotionSinkLabel(sink);
       opt.selected = sink.DriverClass === this.selectedSinkDriver;
       sinkSelect.appendChild(opt);
     }
@@ -453,11 +455,22 @@ export class MJInboxAttachModalController {
     if (!targets.some((t) => `${t.EntityID}:${t.RecordID}` === this.selectedTargetKey)) {
       this.selectedTargetKey = `${targets[0]!.EntityID}:${targets[0]!.RecordID}`;
     }
+    const nameCounts = new Map<string, number>();
+    for (const target of targets) {
+      const normalized = target.DisplayName.trim().toLowerCase();
+      nameCounts.set(normalized, (nameCounts.get(normalized) ?? 0) + 1);
+    }
     for (const target of targets) {
       const opt = doc.createElement('option');
       const key = `${target.EntityID}:${target.RecordID}`;
+      const displayName = target.DisplayName.trim() || FormatFriendlyEntityName(target.EntityName);
+      const isAmbiguous = (nameCounts.get(displayName.toLowerCase()) ?? 0) > 1;
+      const friendlyEntity = FormatFriendlyEntityName(target.EntityName);
       opt.value = key;
-      opt.textContent = `${target.EntityName}: ${target.DisplayName}`;
+      opt.textContent =
+        isAmbiguous && friendlyEntity.toLowerCase() !== displayName.toLowerCase()
+          ? `${displayName} (${friendlyEntity})`
+          : displayName;
       opt.selected = key === this.selectedTargetKey;
       select.appendChild(opt);
     }

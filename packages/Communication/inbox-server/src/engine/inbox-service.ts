@@ -300,6 +300,7 @@ export interface InboxThreadSummary {
   ChannelDriverClass?: string;
   ChannelCategory?: MJInboxChannelTypeEntity['Category'];
   ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
+  SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
 }
 
 /**
@@ -5738,6 +5739,7 @@ export class InboxService {
       MJInboxMessageEntity,
       | 'ThreadID'
       | 'Direction'
+      | 'SourceChannelKind'
       | 'SenderName'
       | 'SenderAddress'
       | 'RecipientsJSON'
@@ -5752,6 +5754,7 @@ export class InboxService {
     const allSummaryFields: Array<keyof SummaryMessageRow> = [
       'ThreadID',
       'Direction',
+      'SourceChannelKind',
       'SenderName',
       'SenderAddress',
       'RecipientsJSON',
@@ -5873,6 +5876,16 @@ export class InboxService {
       }
 
       const provenance = provenanceByAccount.Get(thread.AccountID);
+      const sourceChannelKind = ResolveSourceChannelKind({
+        ThreadMessages: msgs,
+        ThreadProviderID: thread.ProviderThreadID,
+        ChannelType: provenance
+          ? {
+              DriverClass: provenance.ChannelDriverClass,
+              Name: provenance.ChannelDisplayName,
+            }
+          : null,
+      });
       return {
         ThreadID: thread.ID,
         SenderName: (primary?.SenderName ?? '').trim() || (primary?.SenderAddress ?? '').trim(),
@@ -5882,6 +5895,7 @@ export class InboxService {
         MessagesPerHour: recentCount,
         MentionsCurrentUser: mentionsUser,
         Tags: tagsByThread.Get(thread.ID) ?? [],
+        SourceChannelKind: sourceChannelKind,
         ...(provenance
           ? {
               ChannelTypeID: provenance.ChannelTypeID,

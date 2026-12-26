@@ -36,9 +36,12 @@ import {
   CreateEl,
   CreateSandboxedHtmlFrame,
   ExtractInitials,
+  FormatFriendlyEntityName,
+  FormatFriendlyThreadSourceLabel,
   FormatShortTime,
   InboxDomListenerBag,
   InboxIdsEqual,
+  ResolveThreadSourceDotKind,
 } from './dom-helpers.js';
 
 /** Configuration passed into {@link MJInboxThreadDetailController}. */
@@ -200,26 +203,43 @@ export class MJInboxThreadDetailController {
 
     const meta = CreateEl(doc, 'div', 'mj-inbox-reader-meta');
     const provenance = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
-    const channelDisplayName = thread.ChannelDisplayName.trim();
-    if (channelDisplayName) {
-      provenance.appendChild(CreateEl(doc, 'span', 'mj-inbox-mono-tag', channelDisplayName));
-    }
-    const channelDriverClass = thread.ChannelDriverClass.trim();
-    if (channelDriverClass) {
-      provenance.appendChild(CreateEl(doc, 'span', 'mj-inbox-mono-tag', channelDriverClass));
+    const sourceLabel = FormatFriendlyThreadSourceLabel(thread);
+    if (sourceLabel) {
+      const sourceBadge = CreateEl(doc, 'span', 'mj-inbox-chip');
+      const sourceDot = CreateEl(doc, 'span', 'mj-inbox-chip-dot');
+      sourceDot.dataset['source'] = ResolveThreadSourceDotKind(thread);
+      sourceBadge.append(sourceDot, doc.createTextNode(sourceLabel));
+      provenance.appendChild(sourceBadge);
     }
     if (thread.PromotionState && thread.PromotionState !== 'None') {
       provenance.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-link', thread.PromotionState));
     }
 
     const entityStrip = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
-    for (const link of thread.EntityLinks.filter((l) => l.State !== 'Dismissed' && l.State !== 'Retracted')) {
+    const uniqueLinks = new Map<string, InboxEntityLinkModel>();
+    for (const link of thread.EntityLinks) {
+      if (link.State === 'Dismissed' || link.State === 'Retracted') continue;
+      const key = `${link.EntityName.trim().toLowerCase()}::${link.RecordID.trim().toLowerCase()}`;
+      const prev = uniqueLinks.get(key);
+      if (
+        !prev ||
+        (link.State === 'Confirmed' && prev.State !== 'Confirmed') ||
+        (link.State === prev.State && (link.Confidence ?? 0) > (prev.Confidence ?? 0))
+      ) {
+        uniqueLinks.set(key, link);
+      }
+    }
+    for (const link of uniqueLinks.values()) {
+      const friendlyEntity = FormatFriendlyEntityName(link.EntityName);
+      const pillLabel = link.DisplayName.trim() || friendlyEntity;
       const pill = CreateBtn(
         doc,
         'mj-inbox-entity-pill',
-        `${link.EntityName}: ${link.DisplayName}`,
+        pillLabel,
         `inbox-entity-pill-${link.ID}`,
       );
+      pill.title = `${pillLabel} (${friendlyEntity})`;
+      pill.setAttribute('aria-label', `${pillLabel} (${friendlyEntity})`);
       this.listeners.Add(pill, 'click', (evt) => {
         const rect = (evt.currentTarget as HTMLElement).getBoundingClientRect();
         void this.openHovercard(link, rect.left, rect.bottom);
@@ -292,19 +312,21 @@ export class MJInboxThreadDetailController {
     const surface = DecideSurface(thread, threshold);
     const isExpanded = this.expandedCollapsedThreads.has(thread.ID);
 
-    let messagesToRender = thread.Messages;
-    if (surface.ShouldCollapse && !isExpanded && thread.Messages.length > surface.VisibleTailCount) {
+    // Exclude sends cancelled during the Server Undo Outbox window so undone messages never appear sent.
+    const visibleMessages = thread.Messages.filter((m) => m.OutboxState !== 'Cancelled');
+    let messagesToRender = visibleMessages;
+    if (surface.ShouldCollapse && !isExpanded && visibleMessages.length > surface.VisibleTailCount) {
       const banner = CreateEl(doc, 'div', 'mj-inbox-collapsed-banner');
       banner.dataset['testid'] = 'inbox-collapsed-banner';
       banner.appendChild(CreateEl(doc, 'span', undefined, surface.Reason ?? 'Busy conversation collapsed.'));
-      const expandBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', `Show all ${thread.Messages.length}`, 'inbox-expand-collapsed');
+      const expandBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', `Show all ${visibleMessages.length}`, 'inbox-expand-collapsed');
       this.listeners.Add(expandBtn, 'click', () => {
         this.expandedCollapsedThreads.add(thread.ID);
         this.Render();
       });
       banner.appendChild(expandBtn);
       list.appendChild(banner);
-      messagesToRender = thread.Messages.slice(-surface.VisibleTailCount);
+      messagesToRender = visibleMessages.slice(-surface.VisibleTailCount);
     }
 
     for (const message of messagesToRender) {
@@ -551,7 +573,7 @@ export class MJInboxThreadDetailController {
     const top = CreateEl(doc, 'div', 'mj-inbox-hc-top');
     const titleWrap = CreateEl(doc, 'div');
     titleWrap.append(
-      CreateEl(doc, 'div', 'mj-inbox-rail-label', link.EntityName),
+      CreateEl(doc, 'div', 'mj-inbox-rail-label', FormatFriendlyEntityName(link.EntityName)),
       CreateEl(doc, 'strong', undefined, this.hovercardState.Data?.DisplayName ?? link.DisplayName),
     );
     const badge = CreateEl(

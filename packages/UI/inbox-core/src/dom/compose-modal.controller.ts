@@ -35,6 +35,7 @@ import {
   ClearEl,
   CreateBtn,
   CreateEl,
+  FormatFriendlyEntityName,
   InboxDomListenerBag,
   InboxIdsEqual,
 } from './dom-helpers.js';
@@ -632,7 +633,14 @@ export class MJInboxComposeModalController {
     list.dataset['testid'] =
       role === 'To' ? 'inbox-compose-suggestions' : `inbox-compose-suggestions-${roleLower}`;
     for (const candidate of matches) {
-      const meta = [candidate.Organization, candidate.EntityName].filter(Boolean).join(' · ');
+      const friendlyEntity = candidate.EntityName ? FormatFriendlyEntityName(candidate.EntityName) : '';
+      const org = candidate.Organization?.trim() ?? '';
+      const metaParts: string[] = [];
+      if (org) metaParts.push(org);
+      if (friendlyEntity && !org.toLowerCase().includes(friendlyEntity.toLowerCase())) {
+        metaParts.push(friendlyEntity);
+      }
+      const meta = metaParts.join(' · ');
       const testId =
         role === 'To'
           ? `inbox-compose-suggest-${candidate.ID}`

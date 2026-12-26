@@ -157,6 +157,7 @@ export type InboxThreadRow = Omit<
   >,
   'LastMessageAt' | 'SnoozedUntil' | '__mj_UpdatedAt'
 > & {
+  ProviderThreadID?: string | null;
   LastMessageAt?: WireDate;
   SnoozedUntil?: WireDate;
   __mj_UpdatedAt?: WireDate;
@@ -182,6 +183,7 @@ export interface InboxThreadSummaryRow {
   ChannelDriverClass?: string;
   ChannelCategory?: MJInboxChannelTypeEntity['Category'];
   ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
+  SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
 }
 
 /** JSON-serialized shape of `MJ: Inbox Messages` returned by `Inbox.GetThread`. */
@@ -208,6 +210,7 @@ export type InboxMessageRow = Omit<
   >,
   'SentAt' | 'ReceivedAt' | 'OutboxSendsAt' | '__mj_CreatedAt'
 > & {
+  SourceChannelKind?: MJInboxMessageEntity['SourceChannelKind'];
   SentAt?: WireDate;
   ReceivedAt?: WireDate;
   OutboxSendsAt?: WireDate;
@@ -1733,9 +1736,22 @@ export class InboxRemoteDataAdapter {
       internalDomains,
       thread,
     );
+    const resolvedSourceKind = resolveThreadSourceChannelKind(
+      thread.SourceChannelKind,
+      messages,
+      rawThread?.ProviderThreadID,
+      thread.ChannelDriverClass,
+    );
+    const resolvedChannelDisplayName = resolveFriendlyThreadChannelDisplayName(
+      thread.ChannelDisplayName,
+      thread.ChannelDriverClass,
+      resolvedSourceKind,
+    );
 
     return {
       ...thread,
+      ChannelDisplayName: resolvedChannelDisplayName,
+      SourceChannelKind: resolvedSourceKind,
       Subject: rawThread?.Subject ?? thread.Subject,
       Snippet: rawThread?.Snippet ?? thread.Snippet,
       LastActivityAt: rawThread?.LastMessageAt
@@ -2108,6 +2124,21 @@ export class InboxRemoteDataAdapter {
     const acct = accountById.Get(row.AccountID);
     const channelTypeID = acct?.ChannelTypeID || summary?.ChannelTypeID || '';
     const ch = channelTypeID ? channelById.Get(channelTypeID) : undefined;
+    const channelDriverClass =
+      ch?.DriverClass || acct?.DriverClass || summary?.ChannelDriverClass || '';
+    const sourceChannelKind = resolveThreadSourceChannelKind(
+      summary?.SourceChannelKind,
+      undefined,
+      row.ProviderThreadID,
+      channelDriverClass,
+    );
+    const rawChannelDisplayName =
+      ch?.DisplayName || acct?.ChannelTypeName || summary?.ChannelDisplayName || 'Inbox';
+    const channelDisplayName = resolveFriendlyThreadChannelDisplayName(
+      rawChannelDisplayName,
+      channelDriverClass,
+      sourceChannelKind,
+    );
     const participants: InboxParticipantModel[] = (summary?.Participants ?? []).map((p) => ({
       Name: p.Name || p.Address,
       Address: p.Address,
@@ -2119,14 +2150,13 @@ export class InboxRemoteDataAdapter {
       ID: row.ID,
       AccountID: row.AccountID,
       ChannelTypeID: channelTypeID,
-      ChannelDisplayName:
-        ch?.DisplayName || acct?.ChannelTypeName || summary?.ChannelDisplayName || 'Inbox',
-      ChannelDriverClass:
-        ch?.DriverClass || acct?.DriverClass || summary?.ChannelDriverClass || '',
+      ChannelDisplayName: channelDisplayName,
+      ChannelDriverClass: channelDriverClass,
       ChannelCategory:
         ch?.Category ??
         (summary?.ChannelCategory ? MapChannelCategory(summary.ChannelCategory) : 'Custom'),
       ChannelShape: ch?.Capabilities.Shape ?? summary?.ChannelShape ?? 'Mail',
+      SourceChannelKind: sourceChannelKind,
       Subject: row.Subject || '(No subject)',
       Snippet: row.Snippet ?? '',
       SenderName: summary?.SenderName || summary?.SenderAddress || '(Sender loading...)',
@@ -2169,6 +2199,7 @@ export class InboxRemoteDataAdapter {
       ThreadID: row.ThreadID,
       MessageKind: row.MessageKind,
       Direction: row.Direction,
+      SourceChannelKind: row.SourceChannelKind ?? null,
       SenderName: row.SenderName || row.SenderAddress || 'Unknown',
       SenderAddress: row.SenderAddress ?? '',
       Recipients: recipients,
@@ -2280,4 +2311,67 @@ function buildCurrentUserMentionTokens(
     }
   }
   return [...tokens];
+}
+
+function inferSourceKindFromProviderThreadId(
+  providerThreadId: string | null | undefined,
+): InboxThreadModel['SourceChannelKind'] {
+  if (!providerThreadId) return null;
+  if (providerThreadId.startsWith('slack-')) return 'Slack';
+  if (providerThreadId.startsWith('teams-')) return 'Teams';
+  if (providerThreadId.startsWith('cal-')) return 'Calendar';
+  return null;
+}
+
+function resolveThreadSourceChannelKind(
+  explicitKind: InboxThreadModel['SourceChannelKind'] | undefined,
+  messages: ReadonlyArray<InboxMessageModel> | undefined,
+  providerThreadId: string | null | undefined,
+  driverClass: string,
+): InboxThreadModel['SourceChannelKind'] {
+  if (messages && messages.length > 0) {
+    const nonDraft = [...messages]
+      .reverse()
+      .find((m) => m.MessageKind !== 'Draft' && m.SourceChannelKind);
+    if (nonDraft?.SourceChannelKind) {
+      return nonDraft.SourceChannelKind;
+    }
+    const anyMsg = [...messages].reverse().find((m) => m.SourceChannelKind);
+    if (anyMsg?.SourceChannelKind) {
+      return anyMsg.SourceChannelKind;
+    }
+  }
+  if (explicitKind) {
+    return explicitKind;
+  }
+  const fromPrefix = inferSourceKindFromProviderThreadId(providerThreadId);
+  if (fromPrefix) {
+    return fromPrefix;
+  }
+  if (driverClass === 'LocalJsonMultiSource') {
+    return 'Email';
+  }
+  return null;
+}
+
+function resolveFriendlyThreadChannelDisplayName(
+  rawDisplayName: string,
+  driverClass: string,
+  sourceChannelKind: InboxThreadModel['SourceChannelKind'],
+): string {
+  const isMultiSource =
+    driverClass === 'LocalJsonMultiSource' ||
+    /local\s+multi-source\s+fixture/i.test(rawDisplayName);
+  if (isMultiSource) {
+    if (
+      sourceChannelKind === 'Email' ||
+      sourceChannelKind === 'Calendar' ||
+      sourceChannelKind === 'Slack' ||
+      sourceChannelKind === 'Teams'
+    ) {
+      return sourceChannelKind;
+    }
+    return 'Email';
+  }
+  return rawDisplayName;
 }
