@@ -192,11 +192,8 @@ export class MJInboxConnectedWorkspaceComponent
         ? (UserInfoEngine.GetProviderInstance(provider, UserInfoEngine) as UserInfoEngine)
         : UserInfoEngine.Instance;
     } catch {
-      try {
-        return UserInfoEngine.Instance;
-      } catch {
-        return null;
-      }
+      // Never fall back to a different provider's user settings on failure.
+      return null;
     }
   }
 
@@ -205,22 +202,17 @@ export class MJInboxConnectedWorkspaceComponent
     const provider = this.resolveProvider();
     if (!engine) return;
     try {
-      const canRunViews = Boolean(
-        provider &&
-          'RunViews' in provider &&
-          typeof (provider as { RunViews?: unknown }).RunViews === 'function',
-      );
-      if (!engine.Loaded && canRunViews && provider && typeof engine.Config === 'function') {
+      const initial = this.LayoutPrefs;
+      if (!engine.Loaded && provider && 'RunViews' in provider && typeof provider.RunViews === 'function') {
         await engine.Config(false, provider.CurrentUser, provider);
       }
-      if (this.isDestroyed) return;
-      const raw = engine.GetSetting(INBOX_LAYOUT_SETTING_KEY);
-      if (raw && raw.trim()) {
-        const parsed: unknown = JSON.parse(raw);
-        if (parsed && typeof parsed === 'object') {
-          this.LayoutPrefs = NormalizeInboxLayoutPrefs(parsed as Partial<InboxWorkspaceLayoutPrefs>);
-          this.cdr.markForCheck();
-        }
+      // An interaction while settings loaded wins over a stale response.
+      if (this.isDestroyed || this.LayoutPrefs !== initial || provider !== this.resolveProvider()) return;
+      const raw = engine.GetSetting(INBOX_LAYOUT_SETTING_KEY, provider?.CurrentUser);
+      if (raw?.trim()) {
+        const parsed: Partial<InboxWorkspaceLayoutPrefs> | null = JSON.parse(raw);
+        this.LayoutPrefs = NormalizeInboxLayoutPrefs(parsed);
+        this.cdr.markForCheck();
       }
     } catch {
       // Fall back silently to default layout bounds if user settings are unavailable.
@@ -230,6 +222,7 @@ export class MJInboxConnectedWorkspaceComponent
   private saveLayoutPrefsToUserSettings(prefs: InboxWorkspaceLayoutPrefs): void {
     const normalized = NormalizeInboxLayoutPrefs(prefs);
     this.LayoutPrefs = normalized;
+    this.cdr.markForCheck();
     const engine = this.resolveUserInfoEngine();
     const provider = this.resolveProvider();
     if (!engine) return;

@@ -7,6 +7,7 @@ import {
   forwardRef,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   type CSSProperties,
 } from 'react';
@@ -48,6 +49,7 @@ export interface MJInboxWorkspaceHandle {
     ChannelTypeID?: string | null;
     SelectedThreadID?: string | null;
   }) => void;
+  GetLayoutPrefs: () => InboxWorkspaceLayoutPrefs | null;
   OpenComposeModal: () => void;
   OpenSearchModal: () => void;
   OpenGovernanceSettings: () => void;
@@ -62,6 +64,8 @@ export interface MJInboxWorkspaceProps extends CommonInboxReactProps {
   CurrentUserAddress?: string | null;
   EnableGlobalShortcuts?: boolean;
   LayoutPrefs?: Partial<InboxWorkspaceLayoutPrefs> | null;
+  /** Direct controlled-layout callback. Takes precedence over Callbacks.OnLayoutChange. */
+  OnLayoutChange?: InboxWorkspaceControllerCallbacks['OnLayoutChange'];
   OutboxSettlementRetryDelayMs?: number;
 }
 
@@ -70,13 +74,17 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
   function MJInboxWorkspace(props, ref) {
     const hostRef = useRef<HTMLDivElement | null>(null);
     const ctrlRef = useRef<MJInboxWorkspaceController | null>(null);
+    const callbacks = useMemo(() => ({
+      ...props.Callbacks,
+      OnLayoutChange: props.OnLayoutChange ?? props.Callbacks?.OnLayoutChange,
+    }), [props.Callbacks, props.OnLayoutChange]);
 
     useEffect(() => {
       const host = hostRef.current;
       if (!host) return;
       const ctrl = new MJInboxWorkspaceController({
         Data: props.Data,
-        Callbacks: props.Callbacks,
+        Callbacks: callbacks,
         CurrentUserAddress: props.CurrentUserAddress,
         EnableGlobalShortcuts: props.EnableGlobalShortcuts,
         LayoutPrefs: props.LayoutPrefs,
@@ -97,10 +105,8 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
     }, [props.Data]);
 
     useEffect(() => {
-      if (props.Callbacks) {
-        ctrlRef.current?.UpdateCallbacks(props.Callbacks);
-      }
-    }, [props.Callbacks]);
+      ctrlRef.current?.UpdateCallbacks(callbacks);
+    }, [callbacks]);
 
     useEffect(() => {
       ctrlRef.current?.UpdateCurrentUserAddress(props.CurrentUserAddress ?? null);
@@ -115,6 +121,7 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
     useImperativeHandle(
       ref,
       () => ({
+        GetLayoutPrefs: () => ctrlRef.current?.GetLayoutPrefs() ?? null,
         ApplyNavigationState: (state) => ctrlRef.current?.ApplyNavigationState(state),
         OpenComposeModal: () => ctrlRef.current?.OpenComposeModal(),
         OpenSearchModal: () => ctrlRef.current?.OpenSearchModal(),

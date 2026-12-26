@@ -3,6 +3,7 @@
  * Renders the middle stream pane: header, Unread/Density toggles, active filter bar, and thread rows.
  */
 
+import { CollectInboxRecordLinks, SelectInboxConnectedRecords } from '../engines/connected-records.engine.js';
 import {
   DecideSurface,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
@@ -21,6 +22,8 @@ import {
   ClearEl,
   CreateBtn,
   CreateEl,
+  ExtractInitials,
+  ResolveAvatarToneIndex,
   FormatFriendlyThreadSourceLabel,
   FormatShortTime,
   InboxDomListenerBag,
@@ -209,6 +212,10 @@ export class MJInboxThreadListController {
 
     const top = CreateEl(doc, 'div', 'mj-inbox-thread-top');
     const senderWrap = CreateEl(doc, 'span', 'mj-inbox-thread-sender-wrap');
+    const avatar = CreateEl(doc, 'span', 'mj-inbox-avatar', ExtractInitials(thread.SenderName));
+    avatar.dataset['tone'] = String(ResolveAvatarToneIndex(thread.SenderAddress || thread.SenderName));
+    avatar.setAttribute('aria-hidden', 'true');
+    senderWrap.appendChild(avatar);
     if (!thread.IsRead) {
       senderWrap.appendChild(CreateEl(doc, 'span', 'mj-inbox-unread-dot'));
     }
@@ -263,9 +270,7 @@ export class MJInboxThreadListController {
       meta.appendChild(CreateEl(doc, 'span', prioClass, thread.TriagePriority));
     }
 
-    const activeLinks = thread.EntityLinks.filter(
-      (l) => l.State !== 'Dismissed' && l.State !== 'Retracted',
-    );
+    const activeLinks = SelectInboxConnectedRecords(CollectInboxRecordLinks(thread));
     if (activeLinks.length > 0) {
       meta.appendChild(
         CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-link', `${activeLinks.length} linked`),

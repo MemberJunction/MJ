@@ -3,7 +3,7 @@
 
 @layer inbox {
   :root {
-    --mj-inbox-bg-canvas: var(--mj-bg-page);
+    --mj-inbox-bg-canvas: var(--mj-bg-canvas);
     --mj-inbox-bg-rail: var(--mj-bg-surface-card);
     --mj-inbox-bg-surface: var(--mj-bg-surface);
     --mj-inbox-bg-subtle: var(--mj-bg-surface-sunken);

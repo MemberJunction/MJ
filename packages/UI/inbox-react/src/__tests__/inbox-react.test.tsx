@@ -1,4 +1,4 @@
-import { render, fireEvent } from '@testing-library/react';
+import { render, fireEvent, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import {
   CreateFailClosedGovernancePolicy,
@@ -203,5 +203,27 @@ describe('@memberjunction/inbox-react (L1R wrappers over @memberjunction/inbox-c
       />,
     );
     expect(r7.getByTestId('inbox-utility-modal-governance').dataset['open']).toBe('true');
+  });
+
+  it('forwards layout updates and accepts controlled changes without echoing them', () => {
+    const data = makeData();
+    const change = vi.fn();
+    const { container, rerender } = render(
+      <MJInboxWorkspace Data={data} LayoutPrefs={{ NavMode: 'slim', InspectorWidth: 333, Density: 'compact' }}
+        OnLayoutChange={change} />,
+    );
+    const { getByTestId } = within(container);
+    fireEvent.click(getByTestId('inbox-view-mode-timeline'));
+    expect(container.querySelector('.mj-inbox-timeline')).toBeTruthy();
+    fireEvent.click(getByTestId('inbox-collapse-inspector'));
+    expect(change).toHaveBeenCalledTimes(2);
+    expect(change).toHaveBeenLastCalledWith(expect.objectContaining({
+      NavMode: 'slim', InspectorWidth: 333, InspectorCollapsed: true, ThreadViewMode: 'timeline', Density: 'compact',
+    }));
+    rerender(<MJInboxWorkspace Data={data} LayoutPrefs={{ InspectorCollapsed: false, ThreadViewMode: 'classic' }}
+      OnLayoutChange={change} />);
+    expect(container.querySelector('.mj-inbox-classic')).toBeTruthy();
+    expect(getByTestId('inbox-inspector').hidden).toBe(false);
+    expect(change).toHaveBeenCalledTimes(2);
   });
 });

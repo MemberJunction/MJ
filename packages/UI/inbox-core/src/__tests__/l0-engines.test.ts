@@ -9,6 +9,8 @@ import {
   BuildComposeSubmission,
   BuildReplySubmission,
   ClampUserGovernancePatch,
+  CollectInboxRecordLinks,
+  SelectInboxConnectedRecords,
   ComputePreviewAudienceHash,
   ComputeViewCounts,
   CreateFailClosedGovernancePolicy,
@@ -24,6 +26,7 @@ import {
   IsGovernanceFieldLocked,
   IsPlausibleRecipientAddress,
   ParseInboxViewKey,
+  NormalizeInboxLayoutPrefs,
   ParseRecipientInput,
   ResolveAdjacentThreadID,
   ResolveInboxKeyboardCommand,
@@ -853,5 +856,42 @@ describe('L0 Redaction, Pre-Flight, Rules, Search, Hovercard & Keyboard Engines'
         IsEditableTarget: false,
       }),
     ).toBe('Compose');
+  });
+});
+
+describe('Inbox layout preferences', () => {
+  it('normalizes both generations of saved settings, invalid sizes and partial legacy patches', () => {
+    const old = NormalizeInboxLayoutPrefs({ navCollapsed: true, navWidth: 222, listWidth: 326, density: 'compact' });
+    expect(old).toEqual({
+      NavCollapsed: true, NavMode: 'hidden', NavWidth: 222, ListWidth: 326, Density: 'compact',
+      ListCollapsed: false, InspectorCollapsed: false, InspectorWidth: 304, ThreadViewMode: 'classic',
+    });
+    const next = NormalizeInboxLayoutPrefs({ NavMode: 'slim', NavCollapsed: true, InspectorWidth: 500, ThreadViewMode: 'timeline' }, old);
+    expect(next).toMatchObject({ NavMode: 'slim', NavCollapsed: false, InspectorWidth: 420, ThreadViewMode: 'timeline', Density: 'compact' });
+    expect(NormalizeInboxLayoutPrefs({ InspectorWidth: -1 }).InspectorWidth).toBe(240);
+    expect(NormalizeInboxLayoutPrefs({ InspectorWidth: Number.NaN }).InspectorWidth).toBe(304);
+    expect(NormalizeInboxLayoutPrefs({ NavCollapsed: false }, old).NavMode).toBe('full');
+  });
+});
+
+describe('Connected record identity', () => {
+  it('folds UUID case, preserves case-sensitive keys, and keeps individual inline anchors', () => {
+    const thread = makeThread();
+    const link = thread.EntityLinks[0]!;
+    const uuid = 'f9fafe26-bfce-4c29-8927-29f50126c262';
+    thread.RecordLinks = [
+      { ...link, ID: 'second', RecordID: link.RecordID.toUpperCase() },
+      { ...link, ID: 'third', RecordID: uuid, State: 'Active' },
+      { ...link, ID: 'fourth', RecordID: uuid.toUpperCase() },
+      { ...link, ID: 'hidden', State: 'Retracted' },
+    ];
+    thread.Messages[0]!.EntityReferences = [
+      { ...link, ID: 'fifth' },
+      { ...link, ID: 'hidden', RecordID: 'old' },
+    ];
+    const links = CollectInboxRecordLinks(thread);
+    expect(links).toHaveLength(5);
+    expect(links.at(-1)?.MessageID).toBe('msg-1');
+    expect(SelectInboxConnectedRecords(links).map(item => item.ID)).toEqual(['link-1', 'second', 'fourth']);
   });
 });

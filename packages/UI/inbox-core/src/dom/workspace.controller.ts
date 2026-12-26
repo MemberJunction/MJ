@@ -1,6 +1,6 @@
 /**
  * L1 Vanilla DOM Controller #8: `MJInboxWorkspaceController`.
- * Single-source-of-truth full 3-pane Inbox workspace mounted identically by
+ * Single-source-of-truth four-pane Inbox workspace mounted identically by
  * `@memberjunction/inbox-react` (L1R) and `@memberjunction/ng-inbox` (L1A).
  *
  * Enforces:
@@ -53,12 +53,8 @@ import {
   RecordOpenRequestedEventArgs,
 } from '../events/inbox-events.js';
 import {
-  DEFAULT_INBOX_LIST_WIDTH_PX,
-  DEFAULT_INBOX_NAV_WIDTH_PX,
-  MAX_INBOX_LIST_WIDTH_PX,
-  MAX_INBOX_NAV_WIDTH_PX,
-  MIN_INBOX_LIST_WIDTH_PX,
-  MIN_INBOX_NAV_WIDTH_PX,
+  type InboxAccountModel,
+  type InboxNavMode,
   NormalizeInboxLayoutPrefs,
   type InboxAccountFoldersResult,
   type InboxAttachSubmission,
@@ -107,11 +103,13 @@ import {
   ClearEl,
   CreateBtn,
   CreateEl,
+  CreateInboxIconButton,
   FormatFriendlySidebarChannelName,
   InboxDomListenerBag,
   InboxIdsEqual,
   IsEditableDomTarget,
 } from './dom-helpers.js';
+import { InboxPaneSplitters } from './pane-splitter.js';
 import { MJInboxRulesController } from './rules.controller.js';
 import { MJInboxThreadDetailController } from './thread-detail.controller.js';
 import { MJInboxThreadListController } from './thread-list.controller.js';
@@ -124,9 +122,6 @@ const OUTBOX_SETTLEMENT_MAX_ATTEMPTS = 6; // covers ~12s of background InboxOutb
 
 /** Default delay between post-undo outbox settlement retries in milliseconds. */
 const DEFAULT_OUTBOX_SETTLEMENT_RETRY_DELAY_MS = 2_000; // matches InboxOutboxDispatcher 2s sweep cadence
-
-/** Keyboard resize step in pixels when adjusting pane splitters with ArrowLeft/ArrowRight. */
-const SPLITTER_KEYBOARD_STEP_PX = 16; // comfortable 16px increment for accessible splitter resizing
 
 /** Max unread threads triaged in a single 1-click "AI Triage Unread" batch. */
 const MAX_BATCH_TRIAGE_UNREAD = 10; // bounds interactive LLM latency and cost per explicit user click
@@ -237,7 +232,14 @@ export class MJInboxWorkspaceController {
   private readonly topbarListeners = new InboxDomListenerBag();
   private readonly railListeners = new InboxDomListenerBag();
   private readonly listStripListeners = new InboxDomListenerBag();
-  private readonly splitterListeners = new InboxDomListenerBag();
+  private readonly splitters = new InboxPaneSplitters(
+    () => this.layoutPrefs,
+    patch => {
+      this.layoutPrefs = NormalizeInboxLayoutPrefs(patch, this.layoutPrefs);
+      this.applyLayoutStyles();
+    },
+    () => this.emitLayoutChange(),
+  );
   private readonly slotListeners = new InboxDomListenerBag();
   private readonly stateListeners = new InboxDomListenerBag();
   private readonly globalListeners = new InboxDomListenerBag();
@@ -274,6 +276,8 @@ export class MJInboxWorkspaceController {
   private listHostEl: HTMLElement | null = null;
   private listCollapsedStripHostEl: HTMLElement | null = null;
   private listSplitterEl: HTMLElement | null = null;
+  private inspectorSplitterEl: HTMLElement | null = null;
+  private inspectorPaneEl: HTMLElement | null = null;
   private inlineThreadSlotEl: HTMLElement | null = null;
   private rightRailSlotEl: HTMLElement | null = null;
   private toastRegionEl: HTMLElement | null = null;
@@ -290,6 +294,7 @@ export class MJInboxWorkspaceController {
         ? options.OutboxSettlementRetryDelayMs
         : DEFAULT_OUTBOX_SETTLEMENT_RETRY_DELAY_MS;
     this.streamState = CreateInitialStreamState({
+      Density: this.layoutPrefs.Density,
       ActiveView: options.Data.InitialView ?? 'inbox',
       ChannelTypeID: options.Data.InitialChannelID ?? null,
       SelectedThreadID: options.Data.InitialThreadID ?? null,
@@ -379,12 +384,26 @@ export class MJInboxWorkspaceController {
   /** Apply persisted or updated multi-pane layout dimensions & collapsed states without firing `OnLayoutChange`. */
   public UpdateLayoutPrefs(prefs: Partial<InboxWorkspaceLayoutPrefs> | null | undefined): void {
     if (!prefs) return;
-    this.layoutPrefs = NormalizeInboxLayoutPrefs({ ...this.layoutPrefs, ...prefs });
-    this.applyLayoutStyles();
+    const previous = this.layoutPrefs;
+    const next = NormalizeInboxLayoutPrefs(prefs, previous);
+    this.layoutPrefs = next;
+    if (next.Density !== previous.Density) {
+      this.streamState = { ...this.streamState, Density: next.Density };
+      this.threadListCtrl?.Update({ Density: next.Density });
+    }
+    if (next.ThreadViewMode !== previous.ThreadViewMode || next.InspectorCollapsed !== previous.InspectorCollapsed) {
+      this.threadDetailCtrl?.Update({
+        ThreadViewMode: next.ThreadViewMode, InspectorCollapsed: next.InspectorCollapsed,
+      });
+    }
     if (this.container && this.rootEl) {
       const doc = this.container.ownerDocument;
-      this.renderLeftRail(doc);
-      this.renderCollapsedListStrip(doc);
+      if (next.NavMode !== previous.NavMode) {
+        this.renderTopbar(doc);
+        this.renderLeftRail(doc);
+      }
+      if (next.ListCollapsed !== previous.ListCollapsed) this.renderCollapsedListStrip(doc);
+      this.applyLayoutStyles();
     }
   }
 
@@ -474,7 +493,7 @@ export class MJInboxWorkspaceController {
     this.topbarListeners.Clear();
     this.railListeners.Clear();
     this.listStripListeners.Clear();
-    this.splitterListeners.Clear();
+    this.splitters.Destroy();
     this.slotListeners.Clear();
     this.stateListeners.Clear();
     this.globalListeners.Clear();
@@ -611,7 +630,7 @@ export class MJInboxWorkspaceController {
     this.onboardingHostEl.style.display = 'none';
     root.appendChild(this.onboardingHostEl);
 
-    // 3-pane workspace shell (persistent child controllers live here!)
+    // Four-pane workspace shell (persistent child controllers live here!)
     const workspace = CreateEl(doc, 'div', 'mj-inbox-workspace');
     this.workspaceEl = workspace;
 
@@ -619,7 +638,7 @@ export class MJInboxWorkspaceController {
     this.leftRailHostEl.style.display = 'contents';
     workspace.appendChild(this.leftRailHostEl);
 
-    this.navSplitterEl = this.createSplitterElement(doc, 'nav', 'Resize navigation rail');
+    this.navSplitterEl = this.splitters.Create(doc, 'nav');
     workspace.appendChild(this.navSplitterEl);
 
     this.listCollapsedStripHostEl = CreateEl(doc, 'div');
@@ -628,7 +647,7 @@ export class MJInboxWorkspaceController {
 
     const listHost = CreateEl(doc, 'div');
     listHost.style.display = 'flex';
-    listHost.style.flexShrink = '0';
+    listHost.className = 'mj-inbox-list-host';
     listHost.style.minHeight = '0';
     this.listHostEl = listHost;
     this.threadListCtrl = new MJInboxThreadListController({
@@ -642,7 +661,7 @@ export class MJInboxWorkspaceController {
     this.threadListCtrl.Mount(listHost);
     workspace.appendChild(listHost);
 
-    this.listSplitterEl = this.createSplitterElement(doc, 'list', 'Resize thread list');
+    this.listSplitterEl = this.splitters.Create(doc, 'list');
     workspace.appendChild(this.listSplitterEl);
 
     const readerPane = CreateEl(doc, 'main', 'mj-inbox-reader-pane');
@@ -650,8 +669,22 @@ export class MJInboxWorkspaceController {
     const readerScroll = CreateEl(doc, 'div', 'mj-inbox-reader-scroll');
     const readerInner = CreateEl(doc, 'div', 'mj-inbox-reader-inner');
 
+    const inspector = CreateEl(doc, 'aside', 'mj-inbox-inspector');
+    inspector.setAttribute('aria-label', 'Connected Records');
+    inspector.dataset['testid'] = 'inbox-inspector';
+    this.inspectorPaneEl = inspector;
+    const records = CreateEl(doc, 'div');
+    inspector.appendChild(records);
     const detailHost = CreateEl(doc, 'div');
     this.threadDetailCtrl = new MJInboxThreadDetailController({
+      InspectorHost: records,
+      InspectorCollapsed: this.layoutPrefs.InspectorCollapsed,
+      ThreadViewMode: this.layoutPrefs.ThreadViewMode,
+      OnThreadViewModeChange: ThreadViewMode => {
+        this.layoutPrefs = { ...this.layoutPrefs, ThreadViewMode };
+        this.emitLayoutChange();
+      },
+      OnInspectorToggle: InspectorCollapsed => this.changeLayout({ InspectorCollapsed }),
       Thread: null,
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
     });
@@ -671,17 +704,18 @@ export class MJInboxWorkspaceController {
       CurrentUserAddress: this.currentUserAddress,
     });
     this.composerCtrl.Mount(composerHost);
-    readerInner.appendChild(composerHost);
+    composerHost.className = 'mj-inbox-reply-dock';
 
     readerScroll.appendChild(readerInner);
-    readerPane.appendChild(readerScroll);
-    workspace.appendChild(readerPane);
+    readerPane.append(readerScroll, composerHost);
+    this.inspectorSplitterEl = this.splitters.Create(doc, 'inspector');
+    workspace.append(readerPane, this.inspectorSplitterEl, inspector);
 
     // Agent UI Slot #3: RightRailSlot (STRICTLY 0px / empty when 0 contributions!)
     this.rightRailSlotEl = CreateEl(doc, 'aside', 'mj-inbox-slot-right');
     this.rightRailSlotEl.setAttribute('aria-label', 'Right Rail Agent Slot');
     this.rightRailSlotEl.dataset['testid'] = 'inbox-slot-right-rail';
-    workspace.appendChild(this.rightRailSlotEl);
+    inspector.appendChild(this.rightRailSlotEl);
 
     root.appendChild(workspace);
 
@@ -815,15 +849,14 @@ export class MJInboxWorkspaceController {
         this.syncView(true);
       },
       OnToggleDensity: (next: InboxDensity) => {
-        this.streamState = { ...this.streamState, Density: next };
-        this.syncView(false);
+        this.changeLayout({ Density: next });
       },
       OnClearChannelFilter: () => {
         this.streamState = { ...this.streamState, ChannelTypeID: null };
         this.ensureValidSelection();
         this.syncView(true);
       },
-      OnCollapseList: () => this.toggleListCollapsed(true),
+      OnCollapseList: () => this.changeLayout({ ListCollapsed: true }),
       OnLoadMoreThreads: this.callbacks.OnLoadMoreThreads
         ? () => {
             void this.callbacks.OnLoadMoreThreads?.();
@@ -831,8 +864,14 @@ export class MJInboxWorkspaceController {
         : undefined,
     });
 
+    const selectedAccountAddress = selectedThread
+      ? (this.data.Accounts.find((a) => InboxIdsEqual(a.ID, selectedThread.AccountID))
+          ?.AddressOrHandle ?? null)
+      : null;
+
     this.threadDetailCtrl?.Update({
       Thread: selectedThread,
+      AccountAddress: selectedAccountAddress,
       BusyChatCollapseThreshold: this.streamState.BusyChatCollapseThreshold,
       HiddenUndoneMessageIDs: [...this.restoredUndoneMessageIds],
       OnExecuteThreadAction: (threadID, action) => this.executeThreadAction(threadID, action),
@@ -871,11 +910,6 @@ export class MJInboxWorkspaceController {
         ClearEl(this.inlineThreadSlotEl);
       }
     }
-
-    const selectedAccountAddress = selectedThread
-      ? (this.data.Accounts.find((a) => InboxIdsEqual(a.ID, selectedThread.AccountID))
-          ?.AddressOrHandle ?? null)
-      : null;
 
     this.composerCtrl?.Update({
       Thread: selectedThread,
@@ -1109,6 +1143,16 @@ export class MJInboxWorkspaceController {
     icon.setAttribute('aria-hidden', 'true');
     mark.appendChild(icon);
     brand.append(mark, CreateEl(doc, 'span', undefined, 'Inbox'));
+    if (this.layoutPrefs.NavMode === 'hidden') {
+      const restore = CreateEl(doc, 'div', 'mj-inbox-nav-restore');
+      restore.dataset['testid'] = 'inbox-nav-collapsed-strip';
+      const slim = CreateInboxIconButton(doc, 'fa-solid fa-bars', 'Restore slim rail', 'inbox-restore-slim-btn');
+      const full = CreateInboxIconButton(doc, 'fa-solid fa-angles-right', 'Expand navigation', 'inbox-expand-nav-btn');
+      this.topbarListeners.Add(slim, 'click', () => this.changeLayout({ NavMode: 'slim' }));
+      this.topbarListeners.Add(full, 'click', () => this.changeLayout({ NavMode: 'full' }));
+      restore.append(slim, full);
+      left.appendChild(restore);
+    }
     left.appendChild(brand);
 
     const searchBtn = CreateBtn(doc, 'mj-inbox-search-trigger', '', 'inbox-open-search-btn');
@@ -1220,19 +1264,9 @@ export class MJInboxWorkspaceController {
     this.railListeners.Clear();
     ClearEl(this.leftRailHostEl);
 
-    if (this.layoutPrefs.NavCollapsed) {
-      const strip = CreateEl(doc, 'aside', 'mj-inbox-collapsed-strip');
-      strip.setAttribute('aria-label', 'Collapsed navigation rail');
-      strip.dataset['testid'] = 'inbox-nav-collapsed-strip';
-      const expandBtn = CreateBtn(doc, 'mj-inbox-pane-collapse-btn', '', 'inbox-expand-nav-btn');
-      expandBtn.title = 'Expand navigation';
-      expandBtn.setAttribute('aria-label', 'Expand navigation');
-      const icon = CreateEl(doc, 'i', 'fa-solid fa-angles-right');
-      icon.setAttribute('aria-hidden', 'true');
-      expandBtn.appendChild(icon);
-      this.railListeners.Add(expandBtn, 'click', () => this.toggleNavCollapsed(false));
-      strip.append(expandBtn, CreateEl(doc, 'span', 'mj-inbox-collapsed-strip-label', 'Nav'));
-      this.leftRailHostEl.appendChild(strip);
+    if (this.layoutPrefs.NavMode === 'hidden') return;
+    if (this.layoutPrefs.NavMode === 'slim') {
+      this.leftRailHostEl.appendChild(this.buildSlimRail(doc));
       return;
     }
 
@@ -1242,58 +1276,21 @@ export class MJInboxWorkspaceController {
 
     const railHead = CreateEl(doc, 'div', 'mj-inbox-rail-head');
     railHead.appendChild(CreateEl(doc, 'span', 'mj-inbox-rail-label', 'Views'));
-    const collapseNavBtn = CreateBtn(doc, 'mj-inbox-pane-collapse-btn', '', 'inbox-collapse-nav-btn');
-    collapseNavBtn.title = 'Collapse navigation';
-    collapseNavBtn.setAttribute('aria-label', 'Collapse navigation');
-    const collapseIcon = CreateEl(doc, 'i', 'fa-solid fa-angles-left');
-    collapseIcon.setAttribute('aria-hidden', 'true');
-    collapseNavBtn.appendChild(collapseIcon);
-    this.railListeners.Add(collapseNavBtn, 'click', () => this.toggleNavCollapsed(true));
-    railHead.appendChild(collapseNavBtn);
+    railHead.append(
+      this.navModeButton(doc, 'slim', 'fa-solid fa-angles-left', 'Use slim navigation', 'inbox-slim-nav-btn'),
+      this.navModeButton(doc, 'hidden', 'fa-solid fa-xmark', 'Hide navigation', 'inbox-collapse-nav-btn'),
+    );
     rail.appendChild(railHead);
 
     const scroll = CreateEl(doc, 'div', 'mj-inbox-rail-scroll');
-    const counts = ComputeViewCounts(this.getActiveAccountThreads());
-    const countMap: Record<InboxViewKey, number> = {
-      inbox: counts.Inbox,
-      needsReply: counts.NeedsReply,
-      starred: counts.Starred,
-      snoozed: counts.Snoozed,
-      archive: counts.Archive,
-      sent: counts.Sent,
-    };
-
-    // Views section
-    const viewsWrap = CreateEl(doc, 'div');
-    const viewsList = CreateEl(doc, 'ul', 'mj-inbox-rail-list');
-    for (const viewKey of INBOX_VIEW_ORDER) {
-      const li = CreateEl(doc, 'li');
-      const btn = CreateBtn(doc, 'mj-inbox-rail-item', '', `inbox-view-${viewKey}`);
-      if (this.streamState.ActiveView === viewKey && !this.streamState.ChannelTypeID) {
-        btn.setAttribute('aria-current', 'page');
-      }
-      btn.append(
-        CreateEl(doc, 'span', 'mj-inbox-rail-item-name', INBOX_VIEW_LABELS[viewKey]),
-        CreateEl(doc, 'span', 'mj-inbox-rail-count', String(countMap[viewKey])),
-      );
-      this.railListeners.Add(btn, 'click', () => {
-        this.pendingSelectedThreadID = null;
-        this.streamState = { ...this.streamState, ActiveView: viewKey, ChannelTypeID: null };
-        this.ensureValidSelection();
-        this.syncView(true);
-      });
-      li.appendChild(btn);
-      viewsList.appendChild(li);
-    }
-    viewsWrap.appendChild(viewsList);
-    scroll.appendChild(viewsWrap);
+    scroll.appendChild(this.buildViews(doc));
 
     // Connected Channels (First-Party & workspace multi-source channels)
     const primaryChannels = this.data.ChannelTypes.filter(
       (c) => c.Category !== 'OpenApp' && c.IsActive,
     );
     if (primaryChannels.length > 0) {
-      scroll.appendChild(this.buildChannelSection(doc, 'Channels', primaryChannels));
+      scroll.appendChild(this.buildChannelSection(doc, 'Accounts & Channels', primaryChannels));
     }
 
     // Downstream OpenApp Plugins
@@ -1327,6 +1324,179 @@ export class MJInboxWorkspaceController {
     this.leftRailHostEl.appendChild(rail);
   }
 
+  private buildViews(doc: Document): HTMLElement {
+    const counts = ComputeViewCounts(this.getActiveAccountThreads());
+    const countMap: Record<InboxViewKey, number> = {
+      inbox: counts.Inbox,
+      needsReply: counts.NeedsReply,
+      starred: counts.Starred,
+      snoozed: counts.Snoozed,
+      archive: counts.Archive,
+      sent: counts.Sent,
+    };
+
+    // Views section
+    const viewsWrap = CreateEl(doc, 'div');
+    const viewsList = CreateEl(doc, 'ul', 'mj-inbox-rail-list');
+    for (const viewKey of INBOX_VIEW_ORDER) {
+      const li = CreateEl(doc, 'li');
+      const btn = CreateBtn(doc, 'mj-inbox-rail-item', '', `inbox-view-${viewKey}`);
+      if (this.streamState.ActiveView === viewKey && !this.streamState.ChannelTypeID) {
+        btn.setAttribute('aria-current', 'page');
+      }
+      btn.append(
+        CreateEl(doc, 'span', 'mj-inbox-rail-item-name', INBOX_VIEW_LABELS[viewKey]),
+        CreateEl(doc, 'span', 'mj-inbox-rail-count', String(countMap[viewKey])),
+      );
+      this.railListeners.Add(btn, 'click', () => {
+        this.pendingSelectedThreadID = null;
+        this.streamState = { ...this.streamState, ActiveView: viewKey, ChannelTypeID: null };
+        this.ensureValidSelection();
+        this.syncView(true);
+      });
+      li.appendChild(btn);
+      viewsList.appendChild(li);
+    }
+    viewsWrap.appendChild(viewsList);
+    return viewsWrap;
+
+  }
+
+  private navModeButton(doc: Document, mode: InboxNavMode, icon: string, label: string, testId: string): HTMLButtonElement {
+    const button = CreateInboxIconButton(doc, icon, label, testId);
+    this.railListeners.Add(button, 'click', () => this.changeLayout({ NavMode: mode }));
+    return button;
+  }
+
+  private buildSlimRail(doc: Document): HTMLElement {
+    const rail = CreateEl(doc, 'aside', 'mj-inbox-slim');
+    rail.dataset['testid'] = 'inbox-slim-rail';
+    rail.setAttribute('aria-label', 'Slim inbox navigation');
+    const icons = CreateEl(doc, 'div', 'mj-inbox-slim-icons');
+    rail.appendChild(icons);
+    const action = (name: string, icon: string, title: string, handler: () => void) => {
+      const button = CreateInboxIconButton(doc, 'fa-solid fa-' + icon, title, 'inbox-slim-' + name);
+      this.railListeners.Add(button, 'click', handler);
+      icons.appendChild(button);
+      return button;
+    };
+    const select = (view: InboxViewKey, unread: boolean) => {
+      this.pendingSelectedThreadID = null;
+      this.streamState = { ...this.streamState, ActiveView: view, ChannelTypeID: null, UnreadOnly: unread };
+      this.ensureValidSelection();
+      this.syncView(true);
+    };
+    const compose = action('compose', 'pen-to-square', 'Compose', () => this.OpenComposeModal());
+    compose.disabled = !this.data.Accounts.some(account => account.IsActive);
+    const all = action('all', 'inbox', 'All inbox messages', () => select('inbox', false));
+    const unread = action('unread', 'envelope', 'Unread', () => select('inbox', true));
+    const flagged = action('flagged', 'star', 'Flagged', () => select('starred', false));
+    const state = this.streamState;
+    all.setAttribute('aria-pressed', String(state.ActiveView === 'inbox' && !state.UnreadOnly && !state.ChannelTypeID));
+    unread.setAttribute('aria-pressed', String(state.UnreadOnly));
+    flagged.setAttribute('aria-pressed', String(state.ActiveView === 'starred'));
+    this.addSlimFlyouts(doc, rail, icons);
+    action('rules', 'sliders', 'Rules', () => this.OpenRulesModal());
+    action('settings', 'gear', 'Settings', () => this.OpenGovernanceSettings());
+    icons.append(
+      this.navModeButton(doc, 'full', 'fa-solid fa-angles-right', 'Expand navigation', 'inbox-expand-nav-btn'),
+      this.navModeButton(doc, 'hidden', 'fa-solid fa-angles-left', 'Hide navigation', 'inbox-hide-nav-btn'),
+    );
+    return rail;
+  }
+
+  private addSlimFlyouts(doc: Document, rail: HTMLElement, icons: HTMLElement): void {
+    const flyout = CreateEl(doc, 'div', 'mj-inbox-nav-flyout');
+    flyout.dataset['testid'] = 'inbox-nav-flyout';
+    flyout.hidden = true;
+    rail.appendChild(flyout);
+    let active: HTMLButtonElement | null = null;
+    let pinned = false;
+    const dismiss = () => {
+      active?.setAttribute('aria-expanded', 'false');
+      active = null;
+      pinned = false;
+      flyout.hidden = true;
+    };
+    const add = (key: string, icon: string, label: string, content: HTMLElement) => {
+      const button = CreateInboxIconButton(doc, 'fa-solid fa-' + icon, label, 'inbox-slim-' + key);
+      button.setAttribute('aria-expanded', 'false');
+      const show = () => {
+        dismiss();
+        active = button;
+        button.setAttribute('aria-expanded', 'true');
+        flyout.hidden = false;
+        flyout.replaceChildren(CreateEl(doc, 'strong', undefined, label), content);
+      };
+      this.railListeners.Add(button, 'mouseenter', () => { if (!pinned) show(); });
+      this.railListeners.Add(button, 'click', () => {
+        if (pinned && button === active) dismiss();
+        else {
+          show();
+          pinned = true;
+          content.querySelector('button')?.focus({ preventScroll: true });
+        }
+      });
+      icons.appendChild(button);
+    };
+    add('views', 'list', 'Views', this.buildViews(doc));
+    const channels = this.data.ChannelTypes.filter(channel => channel.IsActive);
+    add('channels', 'folder-open', 'Channels & Folders', this.buildChannelSection(doc, '', channels));
+    const accounts = CreateEl(doc, 'div', 'mj-inbox-account-list');
+    for (const account of this.data.Accounts) accounts.appendChild(this.buildAccountRow(doc, account, false));
+    const manage = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Manage accounts', 'inbox-open-accounts-btn');
+    this.railListeners.Add(manage, 'click', () => { dismiss(); this.OpenChannelRegistry(); });
+    accounts.appendChild(manage);
+    add('accounts', 'users', 'Accounts', accounts);
+    // Keep the Channels flyout anchored while its nested Outlook picker receives pointer events.
+    this.railListeners.Add(flyout, 'click', () => { pinned = true; });
+    this.railListeners.Add(rail, 'mouseleave', () => { if (!pinned) dismiss(); });
+    this.railListeners.Add(doc, 'pointerdown', event => {
+      if (event.target instanceof Element && event.target.closest('.mj-inbox-folder-flyout')) return;
+      if (event.target instanceof Node && !rail.contains(event.target)) dismiss();
+    });
+    this.railListeners.Add(rail, 'keydown', event => {
+      if ((event as KeyboardEvent).key === 'Escape') {
+        active?.focus();
+        dismiss();
+      }
+    });
+  }
+
+  private buildAccountRow(doc: Document, account: InboxAccountModel, showFolders: boolean): HTMLElement {
+    const row = CreateEl(doc, 'div', 'mj-inbox-account');
+    row.dataset['active'] = String(account.IsActive);
+    const name = CreateEl(doc, 'span', 'mj-inbox-account-name', account.DisplayLabel || account.AddressOrHandle);
+    name.title = account.AddressOrHandle;
+    if (account.AddressOrHandle && account.DisplayLabel && account.AddressOrHandle !== account.DisplayLabel) {
+      name.appendChild(CreateEl(doc, 'small', undefined, account.AddressOrHandle));
+    }
+    row.appendChild(name);
+    if (this.callbacks.OnUpdateAccountSyncPolicy) {
+      const button = CreateInboxIconButton(doc, account.IsActive ? 'fa-regular fa-eye' : 'fa-regular fa-eye-slash',
+        (account.IsActive ? 'Hide ' : 'Show ') + name.title, 'inbox-rail-toggle-' + account.ID);
+      button.setAttribute('aria-pressed', String(account.IsActive));
+      this.railListeners.Add(button, 'click', () => {
+        button.disabled = true;
+        void this.handleUpdateAccountSyncPolicy({ AccountID: account.ID, IsActive: !account.IsActive })
+          .finally(() => { button.disabled = false; });
+      });
+      row.appendChild(button);
+    }
+    if (showFolders && account.DriverClass === 'OutlookGraph') {
+      const folders = CreateEl(doc, 'div', 'mj-inbox-account-folders');
+      const names = account.IncludedFolders?.length ? account.IncludedFolders : ['Inbox'];
+      folders.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip', names.length === 1 ? names[0] : names.length + ' selected'));
+      if (this.callbacks.OnListAccountFolders && this.callbacks.OnUpdateAccountSyncPolicy) {
+        const trigger = CreateBtn(doc, 'mj-inbox-link-btn', 'Folders ▾', 'inbox-rail-folders-' + account.ID);
+        this.railListeners.Add(trigger, 'click', () => this.channelRegistryCtrl?.OpenFolders(account, trigger));
+        folders.appendChild(trigger);
+      }
+      row.appendChild(folders);
+    }
+    return row;
+  }
+
   private renderCollapsedListStrip(doc: Document): void {
     if (!this.listCollapsedStripHostEl) return;
     this.listStripListeners.Clear();
@@ -1346,7 +1516,7 @@ export class MJInboxWorkspaceController {
     const icon = CreateEl(doc, 'i', 'fa-solid fa-angles-right');
     icon.setAttribute('aria-hidden', 'true');
     expandBtn.appendChild(icon);
-    this.listStripListeners.Add(expandBtn, 'click', () => this.toggleListCollapsed(false));
+    this.listStripListeners.Add(expandBtn, 'click', () => this.changeLayout({ ListCollapsed: false }));
 
     const visibleCount = SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState).length;
     strip.append(
@@ -1357,96 +1527,13 @@ export class MJInboxWorkspaceController {
     this.listCollapsedStripHostEl.appendChild(strip);
   }
 
-  private createSplitterElement(
-    doc: Document,
-    which: 'nav' | 'list',
-    ariaLabel: string,
-  ): HTMLElement {
-    const splitter = CreateEl(doc, 'div', 'mj-inbox-splitter');
-    splitter.setAttribute('role', 'separator');
-    splitter.setAttribute('aria-orientation', 'vertical');
-    splitter.setAttribute('aria-label', ariaLabel);
-    splitter.tabIndex = 0;
-    splitter.dataset['testid'] = `inbox-splitter-${which}`;
-    splitter.title = 'Drag to resize · Double-click to reset width';
-
-    this.splitterListeners.Add(splitter, 'dblclick', () => {
-      if (which === 'nav') {
-        this.layoutPrefs = NormalizeInboxLayoutPrefs({ ...this.layoutPrefs, NavWidth: DEFAULT_INBOX_NAV_WIDTH_PX });
-      } else {
-        this.layoutPrefs = NormalizeInboxLayoutPrefs({ ...this.layoutPrefs, ListWidth: DEFAULT_INBOX_LIST_WIDTH_PX });
-      }
-      this.applyLayoutStyles();
-      this.emitLayoutChange();
-    });
-
-    this.splitterListeners.Add(splitter, 'keydown', (evt) => {
-      const ke = evt as KeyboardEvent;
-      if (ke.key !== 'ArrowLeft' && ke.key !== 'ArrowRight' && ke.key !== 'Home') return;
-      ke.preventDefault();
-      const delta = ke.key === 'ArrowRight' ? SPLITTER_KEYBOARD_STEP_PX : ke.key === 'ArrowLeft' ? -SPLITTER_KEYBOARD_STEP_PX : 0;
-      if (which === 'nav') {
-        const nextWidth = ke.key === 'Home' ? DEFAULT_INBOX_NAV_WIDTH_PX : this.layoutPrefs.NavWidth + delta;
-        this.layoutPrefs = NormalizeInboxLayoutPrefs({ ...this.layoutPrefs, NavWidth: nextWidth });
-      } else {
-        const nextWidth = ke.key === 'Home' ? DEFAULT_INBOX_LIST_WIDTH_PX : this.layoutPrefs.ListWidth + delta;
-        this.layoutPrefs = NormalizeInboxLayoutPrefs({ ...this.layoutPrefs, ListWidth: nextWidth });
-      }
-      this.applyLayoutStyles();
-      this.emitLayoutChange();
-    });
-
-    this.splitterListeners.Add(splitter, 'pointerdown', (evt) => {
-      const pe = evt as PointerEvent;
-      if (pe.button !== 0) return;
-      pe.preventDefault();
-      const startX = pe.clientX;
-      const startWidth = which === 'nav' ? this.layoutPrefs.NavWidth : this.layoutPrefs.ListWidth;
-      const win = doc.defaultView;
-      if (!win) return;
-
-      splitter.dataset['dragging'] = 'true';
-      if (this.rootEl) this.rootEl.dataset['resizing'] = 'true';
-
-      const onMove = (moveEvt: Event) => {
-        const me = moveEvt as PointerEvent;
-        const deltaX = me.clientX - startX;
-        const clamped =
-          which === 'nav'
-            ? Math.max(MIN_INBOX_NAV_WIDTH_PX, Math.min(MAX_INBOX_NAV_WIDTH_PX, Math.round(startWidth + deltaX)))
-            : Math.max(MIN_INBOX_LIST_WIDTH_PX, Math.min(MAX_INBOX_LIST_WIDTH_PX, Math.round(startWidth + deltaX)));
-        if (which === 'nav') {
-          this.layoutPrefs = { ...this.layoutPrefs, NavWidth: clamped };
-        } else {
-          this.layoutPrefs = { ...this.layoutPrefs, ListWidth: clamped };
-        }
-        this.applyLayoutStyles();
-      };
-
-      const onUp = () => {
-        win.removeEventListener('pointermove', onMove);
-        win.removeEventListener('pointerup', onUp);
-        win.removeEventListener('pointercancel', onUp);
-        delete splitter.dataset['dragging'];
-        if (this.rootEl) delete this.rootEl.dataset['resizing'];
-        this.emitLayoutChange();
-      };
-
-      win.addEventListener('pointermove', onMove);
-      win.addEventListener('pointerup', onUp);
-      win.addEventListener('pointercancel', onUp);
-    });
-
-    return splitter;
-  }
-
   private applyLayoutStyles(): void {
     const railEl = this.leftRailHostEl?.querySelector<HTMLElement>('.mj-inbox-rail');
     if (railEl) {
       railEl.style.width = `${this.layoutPrefs.NavWidth}px`;
     }
     if (this.navSplitterEl) {
-      this.navSplitterEl.style.display = this.layoutPrefs.NavCollapsed ? 'none' : '';
+      this.navSplitterEl.style.display = this.layoutPrefs.NavMode !== 'full' || this.layoutPrefs.ListCollapsed ? 'none' : '';
       this.navSplitterEl.setAttribute('aria-valuenow', String(this.layoutPrefs.NavWidth));
     }
     if (this.listHostEl) {
@@ -1457,25 +1544,18 @@ export class MJInboxWorkspaceController {
       this.listSplitterEl.style.display = this.layoutPrefs.ListCollapsed ? 'none' : '';
       this.listSplitterEl.setAttribute('aria-valuenow', String(this.layoutPrefs.ListWidth));
     }
+    if (this.inspectorPaneEl) {
+      this.inspectorPaneEl.hidden = this.layoutPrefs.InspectorCollapsed;
+      this.inspectorPaneEl.style.width = this.layoutPrefs.InspectorWidth + 'px';
+    }
+    if (this.inspectorSplitterEl) {
+      this.inspectorSplitterEl.style.display = this.layoutPrefs.InspectorCollapsed ? 'none' : '';
+      this.inspectorSplitterEl.setAttribute('aria-valuenow', String(this.layoutPrefs.InspectorWidth));
+    }
   }
 
-  private toggleNavCollapsed(collapsed: boolean): void {
-    if (this.layoutPrefs.NavCollapsed === collapsed) return;
-    this.layoutPrefs = { ...this.layoutPrefs, NavCollapsed: collapsed };
-    if (this.container) {
-      this.renderLeftRail(this.container.ownerDocument);
-    }
-    this.applyLayoutStyles();
-    this.emitLayoutChange();
-  }
-
-  private toggleListCollapsed(collapsed: boolean): void {
-    if (this.layoutPrefs.ListCollapsed === collapsed) return;
-    this.layoutPrefs = { ...this.layoutPrefs, ListCollapsed: collapsed };
-    if (this.container) {
-      this.renderCollapsedListStrip(this.container.ownerDocument);
-    }
-    this.applyLayoutStyles();
+  private changeLayout(patch: Partial<InboxWorkspaceLayoutPrefs>): void {
+    this.UpdateLayoutPrefs(patch);
     this.emitLayoutChange();
   }
 
@@ -1489,17 +1569,28 @@ export class MJInboxWorkspaceController {
     if (!this.callbacks.OnUpdateAccountSyncPolicy) {
       return { Success: false, AccountID: request.AccountID, ErrorMessage: 'Not supported.' };
     }
-    const res = await this.callbacks.OnUpdateAccountSyncPolicy(request);
+    let res: InboxUpdateAccountSyncPolicyResult;
+    try {
+      res = await this.callbacks.OnUpdateAccountSyncPolicy(request);
+    } catch (error) {
+      res = {
+        Success: false,
+        AccountID: request.AccountID,
+        ErrorMessage: error instanceof Error ? error.message : 'Unable to update account.',
+      };
+    }
+    if (this.isDestroyed) return res;
     if (res.Success) {
-      this.data.Accounts = this.data.Accounts.map((a) =>
-        InboxIdsEqual(a.ID, request.AccountID)
+      const accounts = this.data.Accounts.map(account =>
+        InboxIdsEqual(account.ID, request.AccountID)
           ? {
-              ...a,
-              ...(typeof res.IsActive === 'boolean' ? { IsActive: res.IsActive } : {}),
-              ...(Array.isArray(res.IncludedFolders) ? { IncludedFolders: res.IncludedFolders } : {}),
+              ...account,
+              IsActive: res.IsActive ?? request.IsActive ?? account.IsActive,
+              IncludedFolders: res.IncludedFolders ?? request.IncludedFolders ?? account.IncludedFolders,
             }
-          : a,
+          : account,
       );
+      this.data = { ...this.data, Accounts: accounts };
       this.ensureValidSelection();
       this.syncView(true);
       if (typeof request.IsActive === 'boolean') {
@@ -1578,7 +1669,7 @@ export class MJInboxWorkspaceController {
     channels: ReadonlyArray<InboxChannelTypeModel>,
   ): HTMLElement {
     const section = CreateEl(doc, 'div');
-    section.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', title));
+    if (title) section.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-label', title));
     const list = CreateEl(doc, 'ul', 'mj-inbox-rail-list');
     for (const ch of channels) {
       const li = CreateEl(doc, 'li');
@@ -1611,6 +1702,9 @@ export class MJInboxWorkspaceController {
         this.syncView(true);
       });
       li.appendChild(btn);
+      for (const account of this.data.Accounts) {
+        if (InboxIdsEqual(account.ChannelTypeID, ch.ID)) li.appendChild(this.buildAccountRow(doc, account, true));
+      }
       list.appendChild(li);
     }
     section.appendChild(list);
@@ -1755,11 +1849,19 @@ export class MJInboxWorkspaceController {
   }
 
   private markLinkStateLocally(linkID: string, nextState: InboxEntityLinkModel['State']): void {
-    this.data.Threads = this.data.Threads.map((t) => ({
-      ...t,
-      EntityLinks: t.EntityLinks.map((l) =>
-        InboxIdsEqual(l.ID, linkID) ? { ...l, State: nextState } : l,
-      ),
+    const update = (link: InboxEntityLinkModel): InboxEntityLinkModel =>
+      InboxIdsEqual(link.ID, linkID) ? { ...link, State: nextState } : link;
+    this.data.Threads = this.data.Threads.map(thread => ({
+      ...thread,
+      EntityLinks: thread.EntityLinks.map(update),
+      RecordLinks: thread.RecordLinks?.map(update),
+      EntityReferences: thread.EntityReferences?.map(update),
+      Messages: thread.Messages.map(message => ({
+        ...message,
+        EntityLinks: message.EntityLinks?.map(update),
+        RecordLinks: message.RecordLinks?.map(update),
+        EntityReferences: message.EntityReferences?.map(update),
+      })),
     }));
     this.syncView(false);
   }
@@ -2644,7 +2746,7 @@ export class MJInboxWorkspaceController {
   private executeKeyboardCommand(
     command: NonNullable<ReturnType<typeof ResolveInboxKeyboardCommand>>,
   ): void {
-    const visible = SelectVisibleThreads(this.data.Threads, this.streamState);
+    const visible = SelectVisibleThreads(this.getActiveAccountThreads(), this.streamState);
     const current =
       visible.find((t) => InboxIdsEqual(t.ID, this.streamState.SelectedThreadID)) ?? null;
 

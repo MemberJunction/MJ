@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   BuildRecordPreviewData,
   type RecordPreviewEntityDescriptor,
@@ -6,6 +6,7 @@ import {
 } from '@memberjunction/record-preview-core';
 import {
   CreateFailClosedGovernancePolicy,
+  NormalizeInboxLayoutPrefs,
   type InboxEntityLinkModel,
   type InboxHovercardModel,
   type InboxRecordPreviewSaveRequest,
@@ -13,7 +14,7 @@ import {
   type InboxSlotContributionModel,
   type InboxWorkspaceData,
 } from '@memberjunction/inbox-core';
-import type { InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-core/dom';
+import { InboxIdsEqual, type InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-core/dom';
 import { MJInboxWorkspace } from '@memberjunction/inbox-react';
 import type { ShowcaseEventRecord } from './DisplayStage.js';
 
@@ -170,8 +171,8 @@ function buildShowcaseInboxData(agentMode: InboxDemoAgentMode): InboxWorkspaceDa
         IsStarred: true,
         NeedsReply: true,
         IsExternalAudience: true,
-        HasSentMessage: false,
-        MessageCount: 1,
+        HasSentMessage: true,
+        MessageCount: 2,
         MessagesPerHour: 1,
         MentionsCurrentUser: true,
         Tags: ['Renewals'],
@@ -191,9 +192,22 @@ function buildShowcaseInboxData(agentMode: InboxDemoAgentMode): InboxWorkspaceDa
         ],
         Messages: [
           {
-            ID: 'showcase-msg-1',
+            ID: 'showcase-msg-intro',
             ThreadID: 'showcase-thread-1',
             MessageKind: 'Original',
+            Direction: 'Outbound',
+            SenderName: 'Alex',
+            SenderAddress: 'alex@bluecypress.io',
+            Recipients: [{ Name: 'Elena Vance', Address: 'elena@meridian-assoc.org', Role: 'To', IsExternal: true }],
+            Subject: 'Q1 Association Membership Renewal & Invoice',
+            BodyPlainText: 'Hi Elena, could you confirm the renewal amount before I send the Q1 invoice?',
+            SentOrReceivedAt: '2026-12-24T16:15:00.000Z',
+            IsExternalAudience: true,
+          },
+          {
+            ID: 'showcase-msg-1',
+            ThreadID: 'showcase-thread-1',
+            MessageKind: 'Reply',
             Direction: 'Inbound',
             SenderName: 'Elena Vance',
             SenderAddress: 'elena@meridian-assoc.org',
@@ -365,6 +379,9 @@ const SHOWCASE_ORG_ENTITY: RecordPreviewEntityDescriptor = {
 
 /** Live L5R showcase tab exercising `<MJInboxWorkspace />` in Light & Dark modes. */
 export function InboxShowcaseTab({ OnRecordEvent }: { OnRecordEvent?: (entry: ShowcaseEventRecord) => void } = {}) {
+  const [layout, setLayout] = useState(() => NormalizeInboxLayoutPrefs());
+  const recordDialog = useRef<HTMLDialogElement>(null);
+  const [accounts, setAccounts] = useState(() => buildShowcaseInboxData('none').Accounts);
   const [agentMode, setAgentMode] = useState<InboxDemoAgentMode>('none');
   const [orgRecord, setOrgRecord] = useState<Record<string, string | number | boolean | null>>({
     Name: 'Meridian Association',
@@ -379,19 +396,42 @@ export function InboxShowcaseTab({ OnRecordEvent }: { OnRecordEvent?: (entry: Sh
     const orgName = String(orgRecord['Name'] ?? 'Meridian Association');
     return {
       ...base,
+      Accounts: accounts,
       Threads: base.Threads.map((thread) => ({
         ...thread,
         EntityLinks: thread.EntityLinks.map((link) =>
-          link.RecordID === 'org-meridian' ? { ...link, DisplayName: orgName } : link,
+          InboxIdsEqual(link.RecordID, 'org-meridian') ? {
+            ...link, DisplayName: orgName,
+            Preview: BuildRecordPreviewData(SHOWCASE_ORG_ENTITY, link.RecordID, orgRecord),
+          } : link,
         ),
       })),
     };
-  }, [agentMode, orgRecord]);
+  }, [agentMode, accounts, orgRecord]);
 
   const callbacks = useMemo<InboxWorkspaceControllerCallbacks>(
     () => ({
+      OnListAccountFolders: async accountID => ({
+        Success: true,
+        IncludedFolders: accounts.find(account => InboxIdsEqual(account.ID, accountID))?.IncludedFolders ?? ['Inbox'],
+        Folders: ['Inbox', 'Archive', 'Board & Legal', 'Drafts', 'Sent'].map(Name => ({
+          ID: Name, Name, DisplayName: Name,
+        })),
+      }),
+      OnUpdateAccountSyncPolicy: async request => {
+        setAccounts(previous => previous.map(account =>
+          InboxIdsEqual(account.ID, request.AccountID)
+            ? {
+                ...account,
+                IsActive: request.IsActive ?? account.IsActive,
+                IncludedFolders: request.IncludedFolders ?? account.IncludedFolders,
+              }
+            : account,
+        ));
+        return { Success: true, ...request };
+      },
       OnResolveHovercard: async (link: InboxEntityLinkModel): Promise<InboxHovercardModel> => {
-        if (link.RecordID === 'org-meridian') {
+        if (InboxIdsEqual(link.RecordID, 'org-meridian')) {
           const preview = BuildRecordPreviewData(SHOWCASE_ORG_ENTITY, link.RecordID, orgRecord);
           return {
             Allowed: true,
@@ -418,6 +458,7 @@ export function InboxShowcaseTab({ OnRecordEvent }: { OnRecordEvent?: (entry: Sh
         };
       },
       OnRecordOpenRequested: (args) => {
+        if (InboxIdsEqual(args.RecordID, 'org-meridian')) recordDialog.current?.showModal();
         OnRecordEvent?.({
           ID: crypto.randomUUID(),
           Timestamp: new Date().toLocaleTimeString(),
@@ -435,7 +476,7 @@ export function InboxShowcaseTab({ OnRecordEvent }: { OnRecordEvent?: (entry: Sh
       OnSaveRecordPreview: async (
         request: InboxRecordPreviewSaveRequest,
       ): Promise<InboxRecordPreviewSaveResult> => {
-        if (request.Link.RecordID !== 'org-meridian') {
+        if (!InboxIdsEqual(request.Link.RecordID, 'org-meridian')) {
           return { Success: false, ErrorMessage: 'Record is read-only in showcase mode.' };
         }
         const nextRow: Record<string, string | number | boolean | null> = {
@@ -447,7 +488,7 @@ export function InboxShowcaseTab({ OnRecordEvent }: { OnRecordEvent?: (entry: Sh
         return { Success: true, Preview: preview };
       },
     }),
-    [orgRecord, OnRecordEvent],
+    [accounts, orgRecord, OnRecordEvent],
   );
 
   return (
@@ -490,10 +531,29 @@ export function InboxShowcaseTab({ OnRecordEvent }: { OnRecordEvent?: (entry: Sh
       <div style={{ flex: 1, minHeight: 0, display: 'flex' }}>
         <MJInboxWorkspace
           Data={workspaceData}
+          LayoutPrefs={layout}
+          OnLayoutChange={setLayout}
           Callbacks={callbacks}
           CurrentUserAddress="alex@bluecypress.io"
         />
       </div>
+      <dialog
+        ref={recordDialog}
+        aria-label="Organization details"
+        style={{
+          background: 'var(--mj-bg-surface-elevated)', color: 'var(--mj-text-primary)',
+          border: '1px solid var(--mj-border-default)', borderRadius: 'var(--mj-radius-lg)',
+          padding: 24, boxShadow: 'var(--mj-shadow-lg)',
+        }}
+      >
+        <strong>{orgRecord['Name']}</strong>
+        <dl>
+          {BuildRecordPreviewData(SHOWCASE_ORG_ENTITY, 'org-meridian', orgRecord).Fields.map(field => (
+            <div key={field.Label}><dt>{field.Label}</dt><dd>{field.Value}</dd></div>
+          ))}
+        </dl>
+        <form method="dialog"><button type="submit" className="showcase-segmented-btn">Close</button></form>
+      </dialog>
     </section>
   );
 }

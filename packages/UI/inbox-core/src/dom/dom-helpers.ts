@@ -305,13 +305,19 @@ export function FormatCleanQuotedText(rawQuoted: string): string {
     .trim();
 }
 
-/** Case-insensitive ID equality helper for L0/L1 (zero MJ runtime dependency). */
-export function InboxIdsEqual(
-  a: string | null | undefined,
-  b: string | null | undefined,
-): boolean {
-  if (!a || !b) return false;
-  return a.trim().toLowerCase() === b.trim().toLowerCase();
+export { InboxIdsEqual } from '../engines/inbox-ids.js';
+
+/** Compact accessible action with an icon from the host's existing icon set. */
+export function CreateInboxIconButton(
+  doc: Document, icon: string, label: string, testId: string,
+): HTMLButtonElement {
+  const btn = CreateBtn(doc, 'mj-inbox-icon-btn', '', testId);
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+  const glyph = CreateEl(doc, 'i', icon);
+  glyph.setAttribute('aria-hidden', 'true');
+  btn.appendChild(glyph);
+  return btn;
 }
 
 /** Determine whether the active DOM target is an editable form element. */

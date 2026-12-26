@@ -14,7 +14,6 @@ import {
   FormatPreviewTitle,
   IsPreviewFieldWide,
   IsPreviewStatusField,
-  IsUuidString,
   type RecordPreviewData,
   type RecordPreviewFieldItemCore,
 } from '@memberjunction/record-preview-core';
@@ -22,6 +21,8 @@ import type {
   InboxEntityLinkModel,
   InboxHovercardModel,
 } from '../types/inbox-models.js';
+
+import { NormalizeInboxRecordKey } from './inbox-ids.js';
 
 const MJ_PREFIX_PATTERN = /^MJ:\s+/i;
 
@@ -49,15 +50,9 @@ export function InboxEntityKeysEqual(a: string, b: string): boolean {
  * vs. PostgreSQL lowercase); non-UUID keys compare with exact case sensitivity.
  */
 export function InboxRecordKeysEqual(a: string, b: string): boolean {
-  const left = a.trim();
-  const right = b.trim();
-  if (!left || !right) {
-    return false;
-  }
-  if (IsUuidString(left) && IsUuidString(right)) {
-    return left.toLowerCase() === right.toLowerCase();
-  }
-  return left === right;
+  const left = NormalizeInboxRecordKey(a);
+  const right = NormalizeInboxRecordKey(b);
+  return Boolean(left && right) && left === right;
 }
 
 /**

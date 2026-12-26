@@ -1,3 +1,5 @@
+import { TestBed } from '@angular/core/testing';
+import { UserInfoEngine } from '@memberjunction/core-entities';
 import { createHmac } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { IMetadataProvider, RemoteOpResult, UserInfo } from '@memberjunction/core';
@@ -11,6 +13,7 @@ import {
   ValidateComposerDraft,
   type InboxEffectiveGovernanceState,
   type InboxParticipantModel,
+  type InboxWorkspaceLayoutPrefs,
   type InboxRuleModel,
 } from '@memberjunction/inbox-core';
 import { RenderComponentFixture } from '@memberjunction/ng-test-utils';
@@ -5676,6 +5679,55 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       expect(linksAfter.find((l) => l.ID === 'lnk-upper')?.DisplayName).toBe('Upper Co');
     } finally {
       fixture.destroy();
+    }
+  });
+});
+
+describe('Connected Inbox layout preferences', () => {
+  it('migrates legacy settings and restores all fields for the same UserInfoEngine principal', async () => {
+    const provider = createMockProvider(async () => ({ Success: true, ResultCode: 'SUCCESS', Output: { Success: true } }));
+    const engine = UserInfoEngine.GetProviderInstance(provider, UserInfoEngine) as UserInfoEngine;
+    const key = 'Inbox/LayoutState';
+    let stored = JSON.stringify({ navCollapsed: true, navWidth: 252, listWidth: 352, listCollapsed: false });
+    const read = vi.spyOn(engine, 'GetSetting').mockImplementation(name => name === key ? stored : undefined);
+    const save = vi.spyOn(engine, 'SetSettingDebounced').mockImplementation((name, value) => {
+      if (name === key) stored = value;
+    });
+    const mount = () => RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent], inputs: { Provider: provider },
+    });
+    const next: InboxWorkspaceLayoutPrefs = {
+      NavMode: 'slim', NavCollapsed: false, NavWidth: 226, ListCollapsed: true, ListWidth: 333,
+      InspectorWidth: 351, InspectorCollapsed: true, Density: 'compact', ThreadViewMode: 'timeline',
+    };
+    try {
+      const first = mount();
+      try {
+        first.detectChanges();
+        await flushMicrotasks();
+        expect(read).toHaveBeenCalledWith(key, provider.CurrentUser);
+        expect(first.componentInstance.LayoutPrefs).toMatchObject({
+          NavMode: 'hidden', NavWidth: 252, ListWidth: 352, ThreadViewMode: 'classic', InspectorCollapsed: false,
+        });
+        first.componentInstance.WorkspaceCallbacks.OnLayoutChange?.(next);
+        expect(save).toHaveBeenCalledWith(key, stored, provider.CurrentUser);
+        expect(JSON.parse(stored)).toEqual(next);
+      } finally {
+        first.destroy();
+      }
+      const second = TestBed.createComponent(MJInboxConnectedWorkspaceComponent);
+      second.componentRef.setInput('Provider', provider);
+      try {
+        second.detectChanges();
+        await flushMicrotasks();
+        expect(second.componentInstance.LayoutPrefs).toEqual(next);
+        expect(save).toHaveBeenCalledTimes(1);
+      } finally {
+        second.destroy();
+      }
+    } finally {
+      read.mockRestore();
+      save.mockRestore();
     }
   });
 });

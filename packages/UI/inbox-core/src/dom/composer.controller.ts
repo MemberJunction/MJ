@@ -1054,7 +1054,7 @@ export class MJInboxComposerController {
         doc,
         'span',
         undefined,
-        `External audience detected (${externalCount} external recipient${externalCount === 1 ? '' : 's'}). Confirm before sending.`,
+        externalCount === 1 ? 'External recipient' : `${externalCount} external recipients`,
       ),
     );
 
@@ -1122,9 +1122,6 @@ export class MJInboxComposerController {
       : validation.EffectiveAudienceHash
         ? 'Verified recipients'
         : 'Recipients checked on send';
-    if (validation.EffectiveAudienceHash) {
-      hint.title = `Audience verified (${validation.EffectiveAudienceHash.slice(0, 12)})`;
-    }
     hint.append(shieldIcon, doc.createTextNode(statusText));
 
     footer.append(leftGroup, hint);

@@ -144,6 +144,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
     return this.outboxSettlementRetryDelayMs;
   }
 
+  @Output() public readonly LayoutPrefsChange = new EventEmitter<InboxWorkspaceLayoutPrefs>();
   @Output() public readonly BeforeThreadSelect = new EventEmitter<BeforeThreadSelectEventArgs>();
   @Output() public readonly AfterThreadSelect = new EventEmitter<AfterThreadSelectEventArgs>();
   @Output() public readonly BeforeThreadAction = new EventEmitter<BeforeThreadActionEventArgs>();
@@ -216,6 +217,11 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
     const cb = this.callbacks;
     return {
       ...cb,
+      OnLayoutChange: prefs => {
+        this.layoutPrefs = prefs;
+        cb.OnLayoutChange?.(prefs);
+        this.LayoutPrefsChange.emit(prefs);
+      },
       OnBeforeThreadSelect: (e) => {
         cb.OnBeforeThreadSelect?.(e);
         this.BeforeThreadSelect.emit(e);

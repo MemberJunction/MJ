@@ -1,13 +1,16 @@
 /**
  * L1 Vanilla DOM Controller #2: `MJInboxThreadDetailController`.
- * Renders thread header, provenance, entity link strip, message cards (with strict sandboxed HTML
+ * Renders thread header, provenance, connected record inspector, message turns (with strict sandboxed HTML
  * + inline T0 entity buttons), busy-chat collapse toggle, and mounts MJ's universal L0/L1
  * `MJRecordPreviewPopoverController` (`@memberjunction/record-preview-core/dom`) via
  * {@link InboxRecordPreviewHost}.
  */
 
+import { CollectInboxRecordLinks, SelectInboxConnectedRecords } from '../engines/connected-records.engine.js';
+import { InboxConnectedRecords } from './connected-records.js';
 import {
   DecideSurface,
+  IsRealInboxMessage,
   DEFAULT_BUSY_CHAT_COLLAPSE_THRESHOLD,
   GetLatestRealInboxMessage,
 } from '../engines/stream-state.engine.js';
@@ -27,6 +30,7 @@ import type {
   InboxRecordPreviewSaveResult,
   InboxThreadActionKind,
   InboxThreadModel,
+  InboxThreadViewMode,
   InboxTriageThreadResult,
 } from '../types/inbox-models.js';
 import {
@@ -36,7 +40,7 @@ import {
   CreateSandboxedHtmlFrame,
   ExtractInitials,
   FormatCleanQuotedText,
-  FormatFriendlyEntityName,
+  CreateInboxIconButton,
   FormatFriendlyThreadSourceLabel,
   FormatShortTime,
   InboxDomListenerBag,
@@ -50,6 +54,12 @@ import { InboxRecordPreviewHost, type InboxLinkFeedbackExecutionResult } from '.
 /** Configuration passed into {@link MJInboxThreadDetailController}. */
 export interface InboxThreadDetailControllerOptions {
   Thread: InboxThreadModel | null;
+  AccountAddress?: string | null;
+  ThreadViewMode?: InboxThreadViewMode;
+  OnThreadViewModeChange?: (mode: InboxThreadViewMode) => void;
+  InspectorHost?: HTMLElement;
+  InspectorCollapsed?: boolean;
+  OnInspectorToggle?: (collapsed: boolean) => void;
   BusyChatCollapseThreshold?: number;
   OnBeforeThreadAction?: (args: BeforeThreadActionEventArgs) => void;
   OnAfterThreadAction?: (args: AfterThreadActionEventArgs) => void;
@@ -88,6 +98,9 @@ export interface InboxThreadDetailControllerOptions {
 export class MJInboxThreadDetailController {
   private container: HTMLElement | null = null;
   private contentHostEl: HTMLElement | null = null;
+  private readonly records = new InboxConnectedRecords();
+  private readonly expandedHistory = new Set<string>();
+  private links: InboxEntityLinkModel[] = [];
   private previewHost: InboxRecordPreviewHost | null = null;
   private options: InboxThreadDetailControllerOptions;
   private readonly listeners = new InboxDomListenerBag();
@@ -118,6 +131,7 @@ export class MJInboxThreadDetailController {
     container.appendChild(this.contentHostEl);
 
     this.previewHost = new InboxRecordPreviewHost({
+      OnSummary: (link, summary, allowed) => this.records.ShowSummary(link, summary, allowed),
       GetActiveThreadID: () => this.options.Thread?.ID ?? null,
       GetActiveLinks: () => this.options.Thread?.EntityLinks ?? [],
       GetHoverDelayMs: () => this.options.PreviewHoverDelayMs,
@@ -149,7 +163,7 @@ export class MJInboxThreadDetailController {
     const nextId = next.Thread !== undefined ? (next.Thread?.ID ?? null) : prevId;
     const sameThread = prevId === null && nextId === null ? true : InboxIdsEqual(prevId, nextId);
     this.options = { ...this.options, ...next };
-    if (!sameThread) {
+    if (!sameThread || next.InspectorCollapsed) {
       this.CloseHovercard();
     }
     this.Render();
@@ -202,10 +216,15 @@ export class MJInboxThreadDetailController {
     if (!this.container || !this.contentHostEl) return;
     this.listeners.Clear();
     this.previewHost?.ClearRegisteredTriggers();
+    this.records.Clear();
+    this.options.InspectorHost?.replaceChildren();
     ClearEl(this.contentHostEl);
 
     const doc = this.container.ownerDocument;
     const thread = this.options.Thread;
+    this.links = thread ? CollectInboxRecordLinks(thread) : [];
+    const records = SelectInboxConnectedRecords(this.links);
+    if (this.options.InspectorHost) this.renderInspector(doc, thread, records);
     if (!thread) {
       const empty = CreateEl(doc, 'div', 'mj-inbox-onboarding');
       empty.dataset['testid'] = 'inbox-detail-empty';
@@ -218,21 +237,26 @@ export class MJInboxThreadDetailController {
           'Choose a thread on the left or press c to compose a new message.',
         ),
       );
+      if (this.options.InspectorHost) empty.prepend(this.buildRecordsToggle(doc, 0));
       this.contentHostEl.appendChild(empty);
       return;
     }
 
-    const wrapper = CreateEl(doc, 'div');
+    const wrapper = CreateEl(doc, 'div', 'mj-inbox-detail');
+    wrapper.dataset['viewMode'] = this.options.ThreadViewMode ?? 'classic';
     wrapper.dataset['testid'] = 'inbox-thread-detail';
-    wrapper.appendChild(this.buildHeader(doc, thread));
+    wrapper.appendChild(this.buildHeader(doc, thread, records.length));
     wrapper.appendChild(this.buildMessagesSection(doc, thread));
     this.contentHostEl.appendChild(wrapper);
+    if (!this.options.InspectorHost) this.renderInspector(doc, thread, records);
 
-    this.previewHost?.ReconcileActiveTrigger(thread.EntityLinks);
+    this.previewHost?.ReconcileActiveTrigger(this.links);
   }
 
   public Destroy(): void {
     this.isDestroyed = true;
+    this.records.Clear();
+    this.options.InspectorHost?.replaceChildren();
     this.previewHost?.Destroy();
     this.previewHost = null;
     this.listeners.Clear();
@@ -271,36 +295,84 @@ export class MJInboxThreadDetailController {
     });
   }
 
-  private buildHeader(doc: Document, thread: InboxThreadModel): HTMLElement {
-    const header = CreateEl(doc, 'div', 'mj-inbox-reader-header');
+  private buildRecordsToggle(doc: Document, count: number): HTMLButtonElement {
+    const button = CreateBtn(doc, 'mj-inbox-btn-subtle mj-inbox-record-toggle', 'Records', 'inbox-toggle-inspector');
+    button.appendChild(CreateEl(doc, 'span', 'mj-inbox-pill', String(count)));
+    button.setAttribute('aria-expanded', String(!this.options.InspectorCollapsed));
+    this.listeners.Add(button, 'click', () => this.toggleInspector(!this.options.InspectorCollapsed));
+    return button;
+  }
 
-    const titleRow = CreateEl(doc, 'div', 'mj-inbox-reader-title-row');
-    titleRow.appendChild(CreateEl(doc, 'h2', 'mj-inbox-reader-subject', thread.Subject));
-
-    const actions = CreateEl(doc, 'div', 'mj-inbox-reader-actions');
-    actions.append(
-      this.makeActionBtn(doc, thread, thread.IsRead ? 'MarkUnread' : 'MarkRead', thread.IsRead ? 'Mark Unread' : 'Mark Read', 'inbox-action-read'),
-      this.makeActionBtn(doc, thread, thread.Status === 'Archived' ? 'Reopen' : 'Archive', thread.Status === 'Archived' ? 'Reopen' : 'Archive', 'inbox-action-archive'),
-      this.makeActionBtn(doc, thread, 'Snooze', 'Snooze', 'inbox-action-snooze'),
-      this.makeActionBtn(doc, thread, thread.IsStarred ? 'Unstar' : 'Star', thread.IsStarred ? 'Unstar' : 'Star', 'inbox-action-star'),
-    );
-
-    const hasAttachableMessage = GetLatestRealInboxMessage(thread) !== null;
-    const attachBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', 'Attach to Record', 'inbox-action-attach');
-    attachBtn.dataset['active'] = String(thread.PromotionState === 'Shared Snapshot');
-    attachBtn.disabled = !hasAttachableMessage;
-    if (!hasAttachableMessage) {
-      attachBtn.title = 'Send or receive a message before attaching this thread to a record.';
+  private toggleInspector(collapsed: boolean): void {
+    if (this.options.OnInspectorToggle) {
+      this.options.OnInspectorToggle(collapsed);
+    } else {
+      this.Update({ InspectorCollapsed: collapsed });
     }
-    this.listeners.Add(attachBtn, 'click', () => {
-      if (!hasAttachableMessage) return;
-      this.options.OnOpenAttachModal?.(thread);
-    });
-    actions.appendChild(attachBtn);
+  }
+
+  private buildAttach(doc: Document, thread: InboxThreadModel, empty: boolean): HTMLButtonElement {
+    const button = CreateBtn(doc, 'mj-inbox-btn-subtle', empty ? '+ Link Record' : '+ Link',
+      empty ? 'inbox-link-record-empty' : 'inbox-action-attach');
+    button.setAttribute('aria-label', empty ? 'Link Record' : 'Attach to Record');
+    button.disabled = !GetLatestRealInboxMessage(thread) || !this.options.OnOpenAttachModal;
+    button.title = button.disabled ? 'Send or receive a message before attaching a record.' : 'Attach to Record';
+    this.listeners.Add(button, 'click', () => this.options.OnOpenAttachModal?.(thread));
+    return button;
+  }
+
+  private renderInspector(doc: Document, thread: InboxThreadModel | null, links: InboxEntityLinkModel[]): void {
+    const host = this.options.InspectorHost ?? this.contentHostEl;
+    if (!host || !this.previewHost || (!thread && !this.options.InspectorHost)) return;
+    const section = CreateEl(doc, 'section', 'mj-inbox-records');
+    section.dataset['testid'] = 'inbox-connected-records';
+    section.hidden = Boolean(this.options.InspectorCollapsed);
+    const head = CreateEl(doc, 'header', 'mj-inbox-records-heading');
+    head.append(CreateEl(doc, 'h3', undefined, 'Connected Records'), CreateEl(doc, 'span', 'mj-inbox-pill', String(links.length)));
+    if (thread) head.appendChild(this.buildAttach(doc, thread, false));
+    const close = CreateInboxIconButton(doc, 'fa-solid fa-xmark', 'Close connected records', 'inbox-collapse-inspector');
+    this.listeners.Add(close, 'click', () => this.toggleInspector(true));
+    section.appendChild(head);
+    head.appendChild(close);
+    if (!links.length) {
+      const empty = CreateEl(doc, 'div', 'mj-inbox-record-empty');
+      empty.append(CreateEl(doc, 'i', 'fa-solid fa-link'), CreateEl(doc, 'span', undefined,
+        thread ? 'No records linked yet' : 'Select a thread to see connected records.'));
+      if (thread) empty.appendChild(this.buildAttach(doc, thread, true));
+      section.appendChild(empty);
+    }
+    for (const link of links) {
+      section.appendChild(this.records.BuildCard(doc, link, this.previewHost, this.listeners, this.options.OnRecordOpenRequested));
+    }
+    host.appendChild(section);
+  }
+
+  private buildViewToggle(doc: Document): HTMLElement {
+    const group = CreateEl(doc, 'div', 'mj-inbox-view-modes');
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', 'Reading view');
+    for (const mode of ['classic', 'timeline'] as const) {
+      const btn = CreateBtn(doc, 'mj-inbox-view-mode', mode === 'classic' ? 'Classic' : 'Timeline', `inbox-view-mode-${mode}`);
+      btn.setAttribute('aria-pressed', String((this.options.ThreadViewMode ?? 'classic') === mode));
+      this.listeners.Add(btn, 'click', () => {
+        if (mode === (this.options.ThreadViewMode ?? 'classic')) return;
+        this.Update({ ThreadViewMode: mode });
+        this.options.OnThreadViewModeChange?.(mode);
+        this.container?.querySelector<HTMLButtonElement>('.mj-inbox-view-mode[aria-pressed="true"]')?.focus({ preventScroll: true });
+      });
+      group.appendChild(btn);
+    }
+    return group;
+  }
+
+  private buildHeader(doc: Document, thread: InboxThreadModel, count: number): HTMLElement {
+    const header = CreateEl(doc, 'div', 'mj-inbox-reader-header');
+    const actions = CreateEl(doc, 'div', 'mj-inbox-reader-actions');
+    actions.appendChild(this.buildViewToggle(doc));
 
     if (this.options.OnTriageThread) {
       const isTriaging = this.triagingThreadIds.has(thread.ID.toLowerCase());
-      const triageBtn = CreateBtn(doc, 'mj-inbox-btn-subtle', '', 'inbox-action-ai-triage');
+      const triageBtn = CreateBtn(doc, 'mj-inbox-btn-subtle mj-inbox-triage-action', '', 'inbox-action-ai-triage');
       const sparkIcon = CreateEl(doc, 'i', 'fa-solid fa-wand-magic-sparkles');
       sparkIcon.setAttribute('aria-hidden', 'true');
       triageBtn.append(sparkIcon, doc.createTextNode(isTriaging ? 'Triaging...' : 'AI Triage'));
@@ -311,59 +383,39 @@ export class MJInboxThreadDetailController {
       });
       actions.appendChild(triageBtn);
     }
-    titleRow.appendChild(actions);
-
-    const meta = CreateEl(doc, 'div', 'mj-inbox-reader-meta');
-    const provenance = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
-    const sourceLabel = FormatFriendlyThreadSourceLabel(thread);
-    if (sourceLabel) {
-      const sourceBadge = CreateEl(doc, 'span', 'mj-inbox-chip');
-      const sourceDot = CreateEl(doc, 'span', 'mj-inbox-chip-dot');
-      sourceDot.dataset['source'] = ResolveThreadSourceDotKind(thread);
-      sourceBadge.append(sourceDot, doc.createTextNode(sourceLabel));
-      provenance.appendChild(sourceBadge);
-    }
-    if (thread.PromotionState && thread.PromotionState !== 'None') {
-      provenance.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-link', thread.PromotionState));
-    }
-
-    const entityStrip = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
-    const uniqueLinks = new Map<string, InboxEntityLinkModel>();
-    for (const link of thread.EntityLinks) {
-      if (link.State === 'Dismissed' || link.State === 'Retracted') continue;
-      const key = `${link.EntityName.trim().toLowerCase()}::${link.RecordID.trim().toLowerCase()}`;
-      const prev = uniqueLinks.get(key);
-      if (
-        !prev ||
-        (link.State === 'Confirmed' && prev.State !== 'Confirmed') ||
-        (link.State === prev.State && (link.Confidence ?? 0) > (prev.Confidence ?? 0))
-      ) {
-        uniqueLinks.set(key, link);
-      }
-    }
-    for (const link of uniqueLinks.values()) {
-      const friendlyEntity = FormatFriendlyEntityName(link.EntityName);
-      const pillLabel = link.DisplayName.trim() || friendlyEntity;
-      const pill = CreateBtn(
-        doc,
-        'mj-inbox-entity-pill',
-        pillLabel,
-        `inbox-entity-pill-${link.ID}`,
-      );
-      pill.title = `${pillLabel} (${friendlyEntity})`;
-      pill.setAttribute('aria-label', `${pillLabel} (${friendlyEntity})`);
-      this.previewHost?.BindTrigger(pill, link, 'pill', this.listeners);
-      entityStrip.appendChild(pill);
-    }
-
-    meta.append(provenance, entityStrip);
-    header.append(titleRow, meta);
+    actions.appendChild(this.buildRecordsToggle(doc, count));
+    const quick = CreateEl(doc, 'div', 'mj-inbox-quick-actions');
+    quick.append(
+      this.makeActionBtn(doc, thread, thread.IsRead ? 'MarkUnread' : 'MarkRead', thread.IsRead ? 'Mark Unread' : 'Mark Read', 'inbox-action-read'),
+      this.makeActionBtn(doc, thread, thread.Status === 'Archived' ? 'Reopen' : 'Archive', thread.Status === 'Archived' ? 'Reopen' : 'Archive', 'inbox-action-archive'),
+      this.makeActionBtn(doc, thread, 'Snooze', 'Snooze', 'inbox-action-snooze'),
+      this.makeActionBtn(doc, thread, thread.IsStarred ? 'Unstar' : 'Star', thread.IsStarred ? 'Unstar' : 'Star', 'inbox-action-star'),
+    );
+    actions.appendChild(quick);
+    header.append(actions, CreateEl(doc, 'h2', 'mj-inbox-reader-subject', thread.Subject), this.buildMetadata(doc, thread));
 
     // Strictly 0px when untriaged — only render triage strip once AI triage metadata exists.
     if (thread.TriagePriority || thread.TriageCategoryName || thread.TriageSummary) {
       header.appendChild(this.buildTriageStrip(doc, thread));
     }
     return header;
+  }
+
+  private buildMetadata(doc: Document, thread: InboxThreadModel): HTMLElement {
+    const meta = CreateEl(doc, 'div', 'mj-inbox-reader-meta');
+    const dot = CreateEl(doc, 'span', 'mj-inbox-chip-dot');
+    dot.dataset['source'] = ResolveThreadSourceDotKind(thread);
+    const count = thread.MessageCount;
+    const source = CreateEl(doc, 'span', 'mj-inbox-entity-strip');
+    source.append(dot, doc.createTextNode(FormatFriendlyThreadSourceLabel(thread)));
+    const values = [this.options.AccountAddress,
+      count + (count === 1 ? ' message' : ' messages')];
+    meta.append(source, CreateEl(doc, 'span', undefined, '· ' + values.filter(Boolean).join(' · ')));
+    if (thread.IsExternalAudience) meta.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip', 'External'));
+    if (thread.PromotionState && thread.PromotionState !== 'None') {
+      meta.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-link', thread.PromotionState));
+    }
+    return meta;
   }
 
   private buildTriageStrip(doc: Document, thread: InboxThreadModel): HTMLElement {
@@ -437,7 +489,13 @@ export class MJInboxThreadDetailController {
     label: string,
     testId: string,
   ): HTMLButtonElement {
-    const btn = CreateBtn(doc, 'mj-inbox-btn-subtle', label, testId);
+    const icons: Record<InboxThreadActionKind, string> = {
+      MarkRead: 'fa-regular fa-envelope-open', MarkUnread: 'fa-regular fa-envelope',
+      Archive: 'fa-solid fa-box-archive', Reopen: 'fa-solid fa-box-open',
+      Snooze: 'fa-regular fa-clock', Star: 'fa-regular fa-star', Unstar: 'fa-solid fa-star',
+    };
+    const btn = CreateInboxIconButton(doc, icons[action], label, testId);
+    btn.appendChild(CreateEl(doc, 'span', 'mj-inbox-sr-only', label));
     this.listeners.Add(btn, 'click', () => {
       void this.triggerThreadAction(thread.ID, action);
     });
@@ -466,7 +524,8 @@ export class MJInboxThreadDetailController {
   }
 
   private buildMessagesSection(doc: Document, thread: InboxThreadModel): HTMLElement {
-    const list = CreateEl(doc, 'div', 'mj-inbox-card-list');
+    const timeline = this.options.ThreadViewMode === 'timeline';
+    const list = CreateEl(doc, 'div', timeline ? 'mj-inbox-turns mj-inbox-timeline' : 'mj-inbox-turns mj-inbox-classic');
     if (thread.HydrationError) {
       const errBox = CreateEl(doc, 'div', 'mj-inbox-preflight');
       errBox.dataset['testid'] = 'inbox-hydration-error';
@@ -508,6 +567,21 @@ export class MJInboxThreadDetailController {
       messagesToRender = visibleMessages.slice(-surface.VisibleTailCount);
     }
 
+    // Group older mail, but never hide draft or outbox actions behind a history disclosure.
+    const earlier = messagesToRender.slice(0, -2);
+    const grouped = !timeline && !surface.ShouldCollapse && earlier.length >= 2 && earlier.every(IsRealInboxMessage);
+    if (grouped) {
+      const expanded = this.expandedHistory.has(thread.ID);
+      const history = CreateBtn(doc, 'mj-inbox-history', (expanded ? 'Hide ' : '') + earlier.length + ' earlier messages', 'inbox-earlier-messages');
+      history.setAttribute('aria-expanded', String(expanded));
+      this.listeners.Add(history, 'click', () => {
+        if (expanded) this.expandedHistory.delete(thread.ID);
+        else this.expandedHistory.add(thread.ID);
+        this.Render();
+      });
+      list.appendChild(history);
+      if (!expanded) messagesToRender = messagesToRender.slice(-2);
+    }
     const lastIndex = messagesToRender.length - 1;
     for (let i = 0; i < messagesToRender.length; i++) {
       const message = messagesToRender[i]!;
@@ -517,7 +591,7 @@ export class MJInboxThreadDetailController {
         Boolean(message.IsDraft) ||
         (message.OutboxState !== undefined && message.OutboxState !== 'None' && message.OutboxState !== 'Sent');
       const override = this.messageExpandedOverrides.get(message.ID.toLowerCase());
-      const isExpanded = override !== undefined ? override : forceExpanded;
+      const isExpanded = override ?? (forceExpanded || grouped || timeline);
       if (!isExpanded && messagesToRender.length > 1) {
         list.appendChild(this.buildCollapsedMessageBar(doc, message));
       } else {
@@ -698,6 +772,12 @@ export class MJInboxThreadDetailController {
       headRight.appendChild(collapseMsgBtn);
     }
     const time = CreateEl(doc, 'span', 'mj-inbox-thread-time', FormatShortTime(message.SentOrReceivedAt));
+    time.title = message.SentOrReceivedAt;
+    if (this.options.ThreadViewMode === 'timeline' && !Number.isNaN(Date.parse(message.SentOrReceivedAt))) {
+      time.textContent = new Date(message.SentOrReceivedAt).toLocaleString(undefined, {
+        month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit',
+      });
+    }
     headRight.appendChild(time);
     head.append(author, headRight);
     card.appendChild(head);
@@ -710,7 +790,7 @@ export class MJInboxThreadDetailController {
       card.appendChild(this.buildPendingStatusBanner(doc, message));
     }
 
-    const activeLinks = thread.EntityLinks.filter(
+    const activeLinks = this.links.filter(
       (l) =>
         l.State !== 'Dismissed' &&
         l.State !== 'Retracted' &&
@@ -985,6 +1065,9 @@ export class MJInboxThreadDetailController {
         snippet,
         `inbox-inline-link-${range.Link.ID}`,
       );
+      const icon = CreateEl(doc, 'i', 'fa-solid fa-link');
+      icon.setAttribute('aria-hidden', 'true');
+      btn.prepend(icon);
       this.previewHost?.BindTrigger(btn, range.Link, 'inline', this.listeners);
       container.appendChild(btn);
       cursor = range.End;

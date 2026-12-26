@@ -1099,8 +1099,9 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       // Exact same input element remains mounted and focused!
       expect(document.activeElement).toBe(subjectInput);
       expect(host.querySelector('[data-testid="inbox-compose-audience-hash"]')?.textContent).toContain(
-        'fresh-hash-1',
+        'Verified recipients',
       );
+      expect(host.textContent).not.toContain('fresh-hash-1');
       expect(ctrl.GetDraftSnapshot().ServerAudienceHash).toBe('fresh-hash-1234567890');
 
       // Case 4: Partial address containing '@' + clicking a suggestion commits the suggestion, NOT the partial address
@@ -5193,6 +5194,7 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(saveSpy).toHaveBeenCalledTimes(1);
       expect(saveSpy.mock.calls[0]![0].UpdatedFields).toEqual({ City: 'Milwaukee' });
       expect(popover.textContent).toContain('Milwaukee');
+      expect(host.querySelector('[data-testid="inbox-record-link-1"]')?.textContent).toContain('Milwaukee');
 
       // 3. Escape closes the universal popover cleanly without reopening when focus returns to trigger
       popover.querySelector<HTMLButtonElement>('[aria-label="Copy Record ID"]')!.focus();
@@ -5718,5 +5720,179 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       ctrl.Destroy();
       host.remove();
     }
+  });
+});
+
+describe('Canvas workspace layout and connected records', () => {
+  function element<T extends HTMLElement = HTMLButtonElement>(host: HTMLElement, id: string): T {
+    const match = host.querySelector<T>(`[data-testid="${id}"]`);
+    if (!match) throw new Error('Missing ' + id);
+    return match;
+  }
+
+  it('migrates legacy hidden navigation, switches slim flyouts, and retains the selected view through a full restore', async () => {
+    const host = document.createElement('div');
+    const changed = vi.fn();
+    const folders = vi.fn(async () => ({ Success: true, Folders: [], IncludedFolders: ['Inbox'] }));
+    const policy = vi.fn(async () => ({ Success: true, AccountID: 'acct-1', IsActive: false }));
+    const ctrl = new MJInboxWorkspaceController({
+      Data: createFixtureData(), LayoutPrefs: { NavCollapsed: true },
+      Callbacks: { OnLayoutChange: changed, OnListAccountFolders: folders, OnUpdateAccountSyncPolicy: policy },
+    });
+    ctrl.Mount(host);
+    try {
+      expect(ctrl.GetLayoutPrefs().NavMode).toBe('hidden');
+      expect(host.querySelector('.mj-inbox-rail')).toBeNull();
+      element(host, 'inbox-restore-slim-btn').click();
+      expect(ctrl.GetLayoutPrefs()).toMatchObject({ NavMode: 'slim', NavCollapsed: false });
+      expect(element(host, 'inbox-splitter-nav').style.display).toBe('none');
+      const flyout = element(host, 'inbox-nav-flyout');
+      element(host, 'inbox-slim-views').dispatchEvent(new MouseEvent('mouseenter'));
+      expect(flyout.hidden).toBe(false);
+      expect(element(flyout, 'inbox-view-starred')).toBeTruthy();
+      element(host, 'inbox-slim-channels').dispatchEvent(new MouseEvent('mouseenter'));
+      element(flyout, 'inbox-rail-folders-acct-1').click();
+      await flushMicrotasks();
+      expect(folders).toHaveBeenCalledWith('acct-1');
+      element(host, 'inbox-slim-rail').dispatchEvent(new MouseEvent('mouseleave'));
+      element(host, 'inbox-folder-panel-acct-1').dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
+      expect(flyout.hidden).toBe(false);
+      expect(element<HTMLInputElement>(host, 'inbox-folder-checkbox-acct-1-Inbox').checked).toBe(true);
+      element(host, 'inbox-cancel-folders-acct-1').click();
+      element(host, 'inbox-slim-accounts').click();
+      element(flyout, 'inbox-rail-toggle-acct-1').click();
+      await flushMicrotasks();
+      expect(policy).toHaveBeenCalledWith({ AccountID: 'acct-1', IsActive: false });
+      expect(host.querySelector('[data-testid="inbox-thread-row-thread-1"]')).toBeNull();
+      element(host, 'inbox-slim-flagged').click();
+      element(host, 'inbox-hide-nav-btn').click();
+      expect(ctrl.GetLayoutPrefs().NavCollapsed).toBe(true);
+      element(host, 'inbox-expand-nav-btn').click();
+      expect(ctrl.GetStreamState().ActiveView).toBe('starred');
+      expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ NavMode: 'full', NavCollapsed: false }));
+      ctrl.UpdateLayoutPrefs({ NavCollapsed: true });
+      expect(ctrl.GetLayoutPrefs().NavMode).toBe('hidden');
+    } finally { ctrl.Destroy(); }
+  });
+
+  it('switches the reading surface, preserves draft and HTML preferences, and groups earlier turns', () => {
+    const host = document.createElement('div');
+    const data = createFixtureData();
+    const thread = data.Threads[0]!;
+    const message = thread.Messages[0]!;
+    thread.Messages = ['early-a', 'early-b', 'previous'].map(ID => ({ ...message, ID, BodyHTML: null }));
+    thread.Messages.push(message);
+    const changed = vi.fn();
+    const ctrl = new MJInboxWorkspaceController({ Data: data, Callbacks: { OnLayoutChange: changed } });
+    ctrl.Mount(host);
+    try {
+      const draft = host.querySelector<HTMLTextAreaElement>('.mj-inbox-reply-dock textarea')!;
+      draft.value = 'Keep my reply';
+      draft.dispatchEvent(new Event('input', { bubbles: true }));
+      expect(host.querySelector('.mj-inbox-classic')).toBeTruthy();
+      expect(element(host, 'inbox-earlier-messages').textContent).toBe('2 earlier messages');
+      element(host, 'inbox-earlier-messages').click();
+      expect(host.querySelectorAll('.mj-inbox-msg-card')).toHaveLength(4);
+      element(host, 'inbox-msg-html-toggle-msg-1').click();
+      element(host, 'inbox-view-mode-timeline').click();
+      expect(host.querySelectorAll('.mj-inbox-timeline .mj-inbox-msg-card')).toHaveLength(4);
+      expect(host.querySelector('[data-testid="inbox-msg-msg-1"] iframe')).toBeNull();
+      expect(changed).toHaveBeenLastCalledWith(expect.objectContaining({ ThreadViewMode: 'timeline' }));
+      element(host, 'inbox-density-toggle').click();
+      element(host, 'inbox-view-mode-classic').click();
+      expect(ctrl.GetLayoutPrefs()).toMatchObject({ ThreadViewMode: 'classic', Density: 'compact' });
+      expect(host.querySelector<HTMLTextAreaElement>('.mj-inbox-reply-dock textarea')!.value).toBe('Keep my reply');
+    } finally { ctrl.Destroy(); }
+  });
+
+  it('deduplicates across sources, opens, copies and resolves the universal preview, and links from the empty state', async () => {
+    const host = document.createElement('div');
+    const data = createFixtureData();
+    const thread = data.Threads[0]!;
+    const link = thread.EntityLinks[0]!;
+    thread.RecordLinks = [{ ...link, ID: 'other', State: 'Active' }];
+    thread.Messages[0]!.EntityLinks = [{ ...link, ID: 'message-link', RecordID: 'rec-102' }];
+    thread.EntityReferences = [{ ...link, ID: 'foreign', ThreadID: 'another-thread' }];
+    const open = vi.fn();
+    const copy = vi.fn(async () => undefined);
+    const oldClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: copy }, configurable: true });
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      Callbacks: {
+        OnRecordOpenRequested: open,
+        OnResolveHovercard: async item => ({
+          ...item, Allowed: true, Fields: { City: 'Madison', Status: 'Active' },
+        }),
+      },
+    });
+    ctrl.Mount(host);
+    try {
+      expect(host.querySelectorAll('.mj-inbox-record')).toHaveLength(3);
+      expect(host.querySelector('.mj-inbox-reader-header')!.textContent).not.toContain(link.DisplayName);
+      expect(element(host, 'inbox-toggle-inspector').textContent).toContain('3');
+      element(host, 'inbox-record-open-link-1').click();
+      expect(open).toHaveBeenCalledWith(expect.objectContaining({ EntityID: link.EntityID, RecordID: link.RecordID }));
+      element(host, 'inbox-record-copy-link-1').click();
+      await flushMicrotasks();
+      expect(copy).toHaveBeenCalledWith(link.RecordID);
+      expect(element(host, 'inbox-record-copy-link-1').textContent).toBe('Copied');
+      const preview = element(host, 'inbox-record-preview-link-1');
+      preview.click();
+      preview.dispatchEvent(new MouseEvent('mouseleave'));
+      await flushMicrotasks();
+      expect(host.querySelector('[data-mj-ui-name="MJRecordPreviewPopoverController"]')?.textContent).toContain('Madison');
+      expect(element(host, 'inbox-record-link-1').textContent).toContain('Madison');
+      element(host, 'inbox-collapse-inspector').click();
+      expect(element(host, 'inbox-inspector').hidden).toBe(true);
+      element(host, 'inbox-toggle-inspector').click();
+      expect(element(host, 'inbox-inspector').hidden).toBe(false);
+      const empty = createFixtureData();
+      empty.Threads[0]!.EntityLinks = [];
+      ctrl.UpdateData(empty);
+      expect(host.querySelectorAll('.mj-inbox-record')).toHaveLength(0);
+      element(host, 'inbox-link-record-empty').click();
+      expect(element(host, 'inbox-attach-modal').dataset['open']).toBe('true');
+    } finally {
+      ctrl.Destroy();
+      if (oldClipboard) Object.defineProperty(navigator, 'clipboard', oldClipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
+  it('resizes all three panes, resets on double-click and releases iframe and selection locks on teardown', () => {
+    const host = document.createElement('div');
+    const changed = vi.fn();
+    const ctrl = new MJInboxWorkspaceController({ Data: createFixtureData(), Callbacks: { OnLayoutChange: changed } });
+    ctrl.Mount(host);
+    const before = document.body.style.userSelect;
+    try {
+      expect(host.querySelectorAll('[role="separator"]')).toHaveLength(3);
+      expect(host.querySelector('.mj-inbox-sandbox-frame')).toBeTruthy();
+      for (const [pane, field, direction] of [['nav', 'NavWidth', 1], ['list', 'ListWidth', 1], ['inspector', 'InspectorWidth', -1]] as const) {
+        const splitter = element(host, 'inbox-splitter-' + pane);
+        const initial = ctrl.GetLayoutPrefs()[field];
+        changed.mockClear();
+        splitter.dispatchEvent(new MouseEvent('pointerdown', { clientX: 100 }));
+        expect(document.body.style.userSelect).toBe('none');
+        expect(document.body.dataset['mjInboxResizing']).toBe('true');
+        expect(element(host, 'inbox-workspace-root').dataset['resizing']).toBe('true');
+        window.dispatchEvent(new MouseEvent('pointermove', { clientX: 130 }));
+        expect(ctrl.GetLayoutPrefs()[field]).toBe(initial + direction * 30);
+        expect(changed).not.toHaveBeenCalled();
+        window.dispatchEvent(new MouseEvent('pointerup'));
+        expect(changed).toHaveBeenCalledTimes(1);
+        expect(document.body.style.userSelect).toBe(before);
+        splitter.dispatchEvent(new MouseEvent('dblclick'));
+        expect(ctrl.GetLayoutPrefs()[field]).toBe(initial);
+      }
+      element(host, 'inbox-collapse-list-btn').click();
+      expect(element(host, 'inbox-splitter-nav').style.display).toBe('none');
+      expect(element(host, 'inbox-splitter-list').style.display).toBe('none');
+      element(host, 'inbox-expand-list-btn').click();
+      element(host, 'inbox-splitter-inspector').dispatchEvent(new MouseEvent('pointerdown'));
+    } finally { ctrl.Destroy(); }
+    expect(document.body.style.userSelect).toBe(before);
+    expect(document.body.dataset['mjInboxResizing']).toBeUndefined();
   });
 });

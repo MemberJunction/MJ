@@ -1,7 +1,7 @@
 /**
  * Cohesive L1 bridge mounting MJ's universal `MJRecordPreviewPopoverController`
  * (`@memberjunction/record-preview-core/dom`) + `RecordPreviewHoverIntentMachine`
- * onto Inbox entity pills and inline message links with stale-response guards,
+ * onto Connected Records actions and inline message links with stale-response guards,
  * RLS fail-closed behavior, keyboard focus management, Confirm/Dismiss feedback
  * footer actions, and inline Quick Edit.
  */
@@ -39,7 +39,7 @@ import { CreateEl, InboxDomListenerBag, InboxIdsEqual } from './dom-helpers.js';
 const DEFAULT_PREVIEW_HOVER_DELAY_MS = 220; // matches MJ universal record preview hover intent cadence
 const DEFAULT_PREVIEW_CLOSE_DELAY_MS = 180; // grace window for pointer travel from pill into popover card
 
-export type InboxPreviewTriggerKind = 'pill' | 'inline';
+export type InboxPreviewTriggerKind = 'pill' | 'inline' | 'preview';
 
 interface BoundPreviewTrigger {
   Button: HTMLButtonElement;
@@ -62,6 +62,7 @@ export interface InboxLinkFeedbackExecutionResult {
 
 /** Host hooks supplied by `MJInboxThreadDetailController` to {@link InboxRecordPreviewHost}. */
 export interface InboxRecordPreviewHostConfig {
+  OnSummary?: (link: InboxEntityLinkModel, summary: RecordPreviewData, allowed: boolean) => void;
   GetActiveThreadID: () => string | null;
   GetActiveLinks: () => ReadonlyArray<InboxEntityLinkModel>;
   GetHoverDelayMs: () => number | undefined;
@@ -150,6 +151,7 @@ export class InboxRecordPreviewHost {
     link: InboxEntityLinkModel,
     kind: InboxPreviewTriggerKind,
     listenerBag: InboxDomListenerBag,
+    exitBoundary: HTMLElement = trigger,
   ): void {
     const key = link.ID.toLowerCase();
     const existing = this.triggerButtonsByLinkId.get(key) ?? [];
@@ -163,7 +165,8 @@ export class InboxRecordPreviewHost {
     listenerBag.Add(trigger, 'mouseenter', () => {
       this.requestOpen(link, trigger, kind);
     });
-    listenerBag.Add(trigger, 'mouseleave', () => {
+    // Resolving live fields can move a card's footer under a stationary pointer.
+    listenerBag.Add(exitBoundary, 'mouseleave', () => {
       this.hoverIntent?.RequestClose(link.ID, this.config.GetCloseDelayMs());
     });
     listenerBag.Add(trigger, 'focus', () => {
@@ -211,13 +214,15 @@ export class InboxRecordPreviewHost {
       this.Close();
       return;
     }
-
     this.activeLink = liveLink;
     const refreshed = this.findLiveTrigger(liveLink.ID, this.activeTriggerKind);
     if (refreshed) {
       this.activeTrigger = refreshed.Button;
       this.activeTriggerKind = refreshed.Kind;
       this.activeAnchorRect = measureAnchorRect(refreshed.Button);
+      if (this.summary && !this.isLoading) {
+        this.config.OnSummary?.(this.activeLink, this.summary, this.isAllowed);
+      }
     }
     this.syncTriggerExpandedStates();
     this.syncPopover();
@@ -387,6 +392,7 @@ export class InboxRecordPreviewHost {
       const resolved = BuildResolvedInboxRecordPreview(liveLink, data);
       this.summary = resolved.Summary;
       this.isAllowed = resolved.Allowed;
+      this.config.OnSummary?.(liveLink, resolved.Summary, resolved.Allowed);
       this.errorMessage = resolved.ErrorMessage;
       this.isLoading = false;
     } catch (error) {
@@ -477,6 +483,7 @@ export class InboxRecordPreviewHost {
             ),
           }
         : ApplyQuickEditUpdatesToPreview(summary, updatedFields);
+      this.config.OnSummary?.(link, this.summary, true);
       this.isEditing = false;
       this.isSaving = false;
       this.editDrafts = {};
@@ -620,6 +627,8 @@ export class InboxRecordPreviewHost {
   }
 
   private syncPopover(): void {
+    // A status or summary can change the card height after the first paint.
+    if (this.activeTrigger?.isConnected) this.activeAnchorRect = measureAnchorRect(this.activeTrigger);
     this.isSyncingPopover = true;
     try {
       this.popoverController?.Update(this.buildPopoverOptions());

@@ -138,12 +138,21 @@ export interface InboxTriageThreadResult {
   ErrorMessage?: string | null;
 }
 
+export type InboxNavMode = 'full' | 'slim' | 'hidden';
+export type InboxThreadViewMode = 'classic' | 'timeline';
+
 /** Persisted multi-pane layout dimensions and collapse flags (stored via `UserInfoEngine`). */
 export interface InboxWorkspaceLayoutPrefs {
   NavWidth: number;
   ListWidth: number;
+  NavMode: InboxNavMode;
+  /** Legacy readers treat only the fully hidden rail as collapsed. */
   NavCollapsed: boolean;
   ListCollapsed: boolean;
+  InspectorCollapsed: boolean;
+  InspectorWidth: number;
+  Density: InboxDensity;
+  ThreadViewMode: InboxThreadViewMode;
 }
 
 /** Default left navigation rail width in pixels. */
@@ -159,17 +168,45 @@ export const MIN_INBOX_LIST_WIDTH_PX = 260; // keeps stream controls and sender 
 /** Maximum resizable thread list pane width in pixels. */
 export const MAX_INBOX_LIST_WIDTH_PX = 560; // leaves room for the reading pane on wide displays
 
-/** Create normalized default layout preferences with bounds clamping. */
+/** Fits record titles, status and actions alongside a laptop-sized reader. */
+export const DEFAULT_INBOX_INSPECTOR_WIDTH_PX = 304;
+/** Keep long record labels readable at the narrow end of a drag. */
+export const MIN_INBOX_INSPECTOR_WIDTH_PX = 240;
+/** Preserve room for the message surface on larger displays. */
+export const MAX_INBOX_INSPECTOR_WIDTH_PX = 420;
+
+type StoredLayout = Partial<InboxWorkspaceLayoutPrefs> & {
+  [K in keyof InboxWorkspaceLayoutPrefs as Uncapitalize<K>]?: InboxWorkspaceLayoutPrefs[K];
+};
+
+function paneWidth(raw: number | undefined, fallback: number, min: number, max: number): number {
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? Math.round(Math.max(min, Math.min(max, raw))) : fallback;
+}
+
+/** Normalize persisted settings and partial updates. An explicit legacy flag overrides the previous mode. */
 export function NormalizeInboxLayoutPrefs(
-  raw?: Partial<InboxWorkspaceLayoutPrefs> | null,
+  raw?: StoredLayout | null,
+  previous?: InboxWorkspaceLayoutPrefs,
 ): InboxWorkspaceLayoutPrefs {
-  const navRaw = typeof raw?.NavWidth === 'number' && Number.isFinite(raw.NavWidth) ? raw.NavWidth : DEFAULT_INBOX_NAV_WIDTH_PX;
-  const listRaw = typeof raw?.ListWidth === 'number' && Number.isFinite(raw.ListWidth) ? raw.ListWidth : DEFAULT_INBOX_LIST_WIDTH_PX;
+  const mode = raw?.NavMode ?? raw?.navMode;
+  const legacy = raw?.NavCollapsed ?? raw?.navCollapsed;
+  const navMode = mode === 'full' || mode === 'slim' || mode === 'hidden'
+    ? mode : typeof legacy === 'boolean' ? (legacy ? 'hidden' : 'full') : previous?.NavMode ?? 'full';
+  const list = raw?.ListCollapsed ?? raw?.listCollapsed;
+  const inspector = raw?.InspectorCollapsed ?? raw?.inspectorCollapsed;
+  const density = raw?.Density ?? raw?.density;
+  const view = raw?.ThreadViewMode ?? raw?.threadViewMode;
   return {
-    NavWidth: Math.round(Math.max(MIN_INBOX_NAV_WIDTH_PX, Math.min(MAX_INBOX_NAV_WIDTH_PX, navRaw))),
-    ListWidth: Math.round(Math.max(MIN_INBOX_LIST_WIDTH_PX, Math.min(MAX_INBOX_LIST_WIDTH_PX, listRaw))),
-    NavCollapsed: Boolean(raw?.NavCollapsed),
-    ListCollapsed: Boolean(raw?.ListCollapsed),
+    NavMode: navMode,
+    NavCollapsed: navMode === 'hidden',
+    NavWidth: paneWidth(raw?.NavWidth ?? raw?.navWidth, previous?.NavWidth ?? DEFAULT_INBOX_NAV_WIDTH_PX, MIN_INBOX_NAV_WIDTH_PX, MAX_INBOX_NAV_WIDTH_PX),
+    ListWidth: paneWidth(raw?.ListWidth ?? raw?.listWidth, previous?.ListWidth ?? DEFAULT_INBOX_LIST_WIDTH_PX, MIN_INBOX_LIST_WIDTH_PX, MAX_INBOX_LIST_WIDTH_PX),
+    InspectorWidth: paneWidth(raw?.InspectorWidth ?? raw?.inspectorWidth, previous?.InspectorWidth ?? DEFAULT_INBOX_INSPECTOR_WIDTH_PX, MIN_INBOX_INSPECTOR_WIDTH_PX, MAX_INBOX_INSPECTOR_WIDTH_PX),
+    ListCollapsed: typeof list === 'boolean' ? list : previous?.ListCollapsed ?? false,
+    InspectorCollapsed: typeof inspector === 'boolean' ? inspector : previous?.InspectorCollapsed ?? false,
+    Density: density === 'comfortable' || density === 'compact' ? density : previous?.Density ?? 'comfortable',
+    ThreadViewMode: view === 'timeline' || view === 'classic' ? view : previous?.ThreadViewMode ?? 'classic',
   };
 }
 
@@ -209,6 +246,8 @@ export interface InboxEntityLinkModel {
   EntityName: string;
   RecordID: string;
   DisplayName: string;
+  /** Optional summary already verified for the active principal by the host. */
+  Preview?: RecordPreviewData;
   MatchedText: string;
   StartOffset?: number | null;
   EndOffset?: number | null;
@@ -272,8 +311,15 @@ export type InboxSourceChannelKind =
   | 'Ticket'
   | 'Other';
 
+/** Optional host projections in addition to the canonical, principal-bound EntityLinks. */
+export interface InboxRecordSources {
+  RecordLinks?: readonly InboxEntityLinkModel[];
+  EntityReferences?: readonly InboxEntityLinkModel[];
+}
+
 /** Individual message inside a thread (`MJ: Inbox Messages`). */
-export interface InboxMessageModel {
+export interface InboxMessageModel extends InboxRecordSources {
+  EntityLinks?: readonly InboxEntityLinkModel[];
   ID: string;
   ThreadID: string;
   MessageKind: 'Original' | 'Reply' | 'Reply All' | 'Forward' | 'Draft';
@@ -296,7 +342,7 @@ export interface InboxMessageModel {
 }
 
 /** Thread item rendered in the stream and hydrated in the detail pane (`MJ: Inbox Threads`). */
-export interface InboxThreadModel {
+export interface InboxThreadModel extends InboxRecordSources {
   ID: string;
   AccountID: string;
   ChannelTypeID: string;

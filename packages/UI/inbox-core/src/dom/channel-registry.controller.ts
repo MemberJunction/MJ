@@ -18,6 +18,7 @@ import {
   CreateBtn,
   CreateEl,
   InboxDomListenerBag,
+  InboxIdsEqual,
 } from './dom-helpers.js';
 
 /** Configuration passed into {@link MJInboxChannelRegistryController}. */
@@ -52,6 +53,7 @@ export class MJInboxChannelRegistryController {
   private draftDriverClass = '';
   private draftAuthMode = 'NativeMJAuth';
   private registerError: string | null = null;
+  private folderAnchor: HTMLElement | null = null;
   private openFoldersAccountId: string | null = null;
   private loadingFoldersAccountId: string | null = null;
   private savingAccountIds = new Set<string>();
@@ -87,12 +89,26 @@ export class MJInboxChannelRegistryController {
   }
 
   public Open(tab: 'active' | 'register' = 'active'): void {
+    this.folderAnchor = null;
     this.activeTab = tab === 'register' && this.options.OnRegisterDownstreamPlugin ? 'register' : 'active';
     this.registerError = null;
     this.Update({ IsOpen: true });
   }
 
+  /** The navigation rail and registry share the same live Outlook folder picker and save path. */
+  public OpenFolders(account: InboxAccountModel, anchor: HTMLElement): void {
+    if (this.folderAnchor === anchor && InboxIdsEqual(this.openFoldersAccountId, account.ID)) {
+      this.Close();
+      return;
+    }
+    this.folderAnchor = anchor;
+    this.openFoldersAccountId = null;
+    void this.handleToggleFolders(account);
+  }
+
   public Close(): void {
+    this.folderAnchor = null;
+    this.openFoldersAccountId = null;
     this.options.IsOpen = false;
     this.Render();
     this.options.OnClose?.();
@@ -108,6 +124,14 @@ export class MJInboxChannelRegistryController {
     ClearEl(this.container);
 
     const doc = this.container.ownerDocument;
+    if (this.folderAnchor && this.openFoldersAccountId) {
+      const account = this.options.Accounts.find(item => InboxIdsEqual(item.ID, this.openFoldersAccountId));
+      if (account) {
+        this.renderFolderFlyout(doc, account, this.folderAnchor);
+        return;
+      }
+      this.folderAnchor = null;
+    }
     const backdrop = CreateEl(doc, 'div', 'mj-inbox-modal-backdrop');
     backdrop.dataset['open'] = String(this.options.IsOpen);
     backdrop.dataset['testid'] = 'inbox-channel-registry-modal';
@@ -293,6 +317,30 @@ export class MJInboxChannelRegistryController {
     return list;
   }
 
+  private renderFolderFlyout(doc: Document, account: InboxAccountModel, anchor: HTMLElement): void {
+    const panel = this.buildFolderPickerPanel(doc, account, this.savingAccountIds.has(account.ID.toLowerCase()));
+    panel.classList.add('mj-inbox-folder-flyout');
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', 'Outlook folders for ' + account.AddressOrHandle);
+    const parent = anchor.closest('.mj-inbox-nav-flyout, .mj-inbox-rail');
+    const bounds = anchor.getBoundingClientRect();
+    const edge = parent?.getBoundingClientRect().right ?? bounds.right;
+    this.container?.appendChild(panel);
+    const width = doc.documentElement.clientWidth;
+    const height = doc.documentElement.clientHeight;
+    panel.style.left = Math.max(8, Math.min(edge + 8, width - panel.offsetWidth - 8)) + 'px';
+    panel.style.top = Math.max(8, Math.min(bounds.top, height - panel.offsetHeight - 8)) + 'px';
+    this.listeners.Add(doc, 'pointerdown', event => {
+      if (event.target instanceof Node && !panel.contains(event.target) && !anchor.contains(event.target)) this.Close();
+    }, { capture: true });
+    this.listeners.Add(doc, 'keydown', event => {
+      if ((event as KeyboardEvent).key === 'Escape') {
+        this.Close();
+        anchor.focus();
+      }
+    });
+  }
+
   private buildFolderPickerPanel(
     doc: Document,
     acct: InboxAccountModel,
@@ -378,6 +426,7 @@ export class MJInboxChannelRegistryController {
     cancelBtn.disabled = isSaving;
     this.listeners.Add(cancelBtn, 'click', () => {
       this.openFoldersAccountId = null;
+      this.folderAnchor = null;
       this.Render();
     });
 
@@ -461,6 +510,7 @@ export class MJInboxChannelRegistryController {
       });
       if (res.Success) {
         this.openFoldersAccountId = null;
+        this.folderAnchor = null;
       } else {
         this.folderErrorByAccountId.set(acctKey, res.ErrorMessage ?? 'Failed to save folders.');
       }

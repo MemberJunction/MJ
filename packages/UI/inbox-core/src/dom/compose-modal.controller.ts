@@ -993,9 +993,9 @@ export class MJInboxComposeModalController {
       return 'Verifying audience...';
     }
     if (validation.EffectiveAudienceHash) {
-      return `AudienceHash: ${validation.EffectiveAudienceHash.slice(0, 12)}`;
+      return 'Verified recipients';
     }
-    return 'Audience: verified on send';
+    return 'Recipients checked on send';
   }
 
   private buildFooter(doc: Document): HTMLElement {
@@ -1021,7 +1021,7 @@ export class MJInboxComposeModalController {
     this.listeners.Add(cancelBtn, 'click', () => this.Close());
 
     actions.append(sendBtn, cancelBtn);
-    const hashTag = CreateEl(doc, 'span', 'mj-inbox-mono-tag', this.formatAudienceHashLabel(validation));
+    const hashTag = CreateEl(doc, 'span', 'mj-inbox-verified-hint', this.formatAudienceHashLabel(validation));
     hashTag.dataset['testid'] = 'inbox-compose-audience-hash';
     this.audienceHashEl = hashTag;
     footer.append(actions, hashTag);
