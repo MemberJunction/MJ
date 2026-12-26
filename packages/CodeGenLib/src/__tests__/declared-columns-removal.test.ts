@@ -522,6 +522,36 @@ describe('turning Computed on for a column the view calculates', () => {
         expect(theirs.Dropped).toEqual([]);
     });
 
+    it.each<[string, (s: Setup) => Promise<unknown>]>([
+        ['its replacement is refused', s => finish(s, new Error('in use'))],
+        ['the view of an IS-A child failed', s => { s.gen.Fail('Dogs'); return finish(s); }],
+    ])('keeps the mark of a stopped move when %s, so that a later removal still drops the column', async (_what, fail) => {
+        const s = await prepare(stopped(on()), { Table: petsTable });
+        await fail(s);
+        await s.gen.Sync(s.connection.Pool, s.world.Entities);
+        const last = writes(s).filter(w => w.Field === 'Label' && w.Kind !== 'combine stored').at(-1)?.Record;
+        // The table still has the earlier expression, so that is what a later run must find in the record.
+        if (last) expect([last.EnteringTable, last.Declaration?.Expressions?.[0].SQL]).toEqual([true, 'Secret']);
+
+        const gone = stopped(on());
+        gone[0].Info = { NewColumns: [] };
+        const next = await prepare(gone, { Table: petsTable });
+        await next.gen.Finish(next.connection.Pool, next.world.Entities);
+        expect([next.Dropped, cleared(next)]).toEqual([['Pets.Label'], ['Label']]);
+    });
+
+    it('keeps the mark when the table has the column but its record could not be saved', async () => {
+        const s = await prepare(on(), { Table: plainTable });
+        vi.spyOn(s.gen.DBProvider, 'ApplyComputedColumnChange').mockImplementation(async () => {
+            s.connection.Columns.Pets = [...plainTable, column('Label', true, 'UPPER([Name])')];
+            throw new Error('connection lost');
+        });
+        s.connection.Queries.length = 0;
+        expect(await s.gen.Finish(s.connection.Pool, s.world.Entities)).toBe(false);
+        await s.gen.Sync(s.connection.Pool, s.world.Entities);
+        expect(writes(s).filter(w => w.Field === 'Label').map(w => w.Record?.EnteringTable)).toEqual([true]);
+    });
+
     it('stops before any view when the table cannot hold the expression', async () => {
         const s = await prepare(on('(SELECT COUNT(*) FROM app.Other)'), { Table: plainTable });
         expect(s.ok).toBe(false);

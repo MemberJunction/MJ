@@ -961,6 +961,7 @@ describe('SQL @CHECK on a JSONType', () => {
     it('cache MISS: calls the model once per distinct rule, compile-checks, persists, and keys on JSONType|path|text|shape', async () => {
         const h = harness();
         const results = await h.Run({ GenerateNew: true });
+        expect(h.Errors).toEqual([]);
         expect(h.Translator.Calls).toEqual(['(Pct >= 0 AND Pct <= 100)', '(Rate IS NULL OR Rate >= 0)']);
         expect(results.map((r) => r.Key)).toEqual([
             keyFor('IConfig', 'IConfig.Pct', '(Pct >= 0 AND Pct <= 100)'),

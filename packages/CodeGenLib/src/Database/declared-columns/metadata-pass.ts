@@ -11,6 +11,7 @@ import {
     DROP_COMPUTED_ADVICE,
     ExpressionTypeSQL,
     IsMovingToTable,
+    LoadTableColumns,
     PlanComputedColumns,
     WasComputed,
     type ColumnChange,
@@ -155,19 +156,37 @@ function recordBeforeChange(context: DeclaredMetadataContext, row: FieldRow, rec
         : CombinedRecordSQL(row, asViewColumn(record, true), 'next', context.Schema, context.Dialect);
 }
 
-/**
- * Takes the mark off again when the table refused the column, so that a column of this name added
- * later by the table's author is not taken for CodeGen's. The caller reports the refusal itself.
- */
-async function unmarkRefused(context: DeclaredMetadataContext, prepared: PreparedChange, row: FieldRow): Promise<void> {
-    const { Entity: entity, Change: change, Record: record } = prepared;
-    const statement = UpdateFieldSQL({ EntityID: entity.ID, Name: String(row.Name) }, {}, context.Schema, context.Dialect,
-        { Record: { Kind: 'combine', Record: asViewColumn(record, false), Declaration: 'next' } });
+/** True unless the catalog shows that the entity's table has no such column. */
+export async function MayBeInTable(context: DeclaredMetadataContext, entity: EntityInfo, column: string): Promise<boolean> {
     try {
-        await context.Database.Execute(statement, `SQL text to record that the table does not have ${entity.Name}.${change.Column} yet`);
+        const columns = await LoadTableColumns(sql => context.Database.Query(sql), entity.SchemaName, entity.BaseTable, context.Run.Platform, context.Dialect);
+        return columns.length === 0 || columns.some(c => lower(c.Name) === lower(column));
     }
     catch (e) {
-        LogWarning(`The record of ${entity.Name}.${change.Column} still says CodeGen is adding it to the table: ${textOf(e)}`);
+        LogWarning(`Could not read whether the table of ${entity.Name} has "${column}": ${textOf(e)}`);
+        return true;
+    }
+}
+
+/**
+ * Makes the record say again what the table has after a refused change. A new column is not there, so
+ * its mark goes: a column of this name that the table's author adds later must not be taken for
+ * CodeGen's. A refused replacement leaves the column of a stopped run, so that one's record comes
+ * back, mark included. The caller reports the refusal itself.
+ */
+async function restoreRecord(context: DeclaredMetadataContext, prepared: PreparedChange, row: FieldRow): Promise<void> {
+    const { Entity: entity, Change: change, Record: next } = prepared;
+    const stored = StoredRecord(row);
+    const inTable = await MayBeInTable(context, entity, change.Column);
+    if (inTable && !stored?.EnteringTable) return;
+    const record = inTable && stored ? stored : asViewColumn(next, false);
+    const statement = UpdateFieldSQL({ EntityID: entity.ID, Name: String(row.Name) }, {}, context.Schema, context.Dialect,
+        { Record: { Kind: 'combine', Record: record, Declaration: 'next' } });
+    try {
+        await context.Database.Execute(statement, `SQL text to record that the table change of ${entity.Name}.${change.Column} was refused`);
+    }
+    catch (e) {
+        LogWarning(`The record of ${entity.Name}.${change.Column} still describes the table change that was refused: ${textOf(e)}`);
     }
 }
 
@@ -185,7 +204,7 @@ export async function ApplyPreparedChange(context: DeclaredMetadataContext, prep
             await context.Database.ApplyColumnChange(change);
         }
         catch (e) {
-            if (row && !WasComputed(StoredRecord(row))) await unmarkRefused(context, prepared, row);
+            if (row && !WasComputed(StoredRecord(row))) await restoreRecord(context, prepared, row);
             throw e;
         }
         await save(recordAfter, `SQL text to record the new declaration of ${entity.Name}.${change.Column}`);

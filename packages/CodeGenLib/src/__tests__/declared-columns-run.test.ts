@@ -495,7 +495,7 @@ describe('ApplyComputedColumns', () => {
         expect(messages(c.Run)).toEqual([expect.stringContaining('no.')]);
         const records = db.Executed.map(recordWrite).map(w => [w.Record?.EnteringTable, w.Record?.Declaration?.Computed]);
         expect(records).toEqual(saveFails ? [[true, undefined]] : [[true, undefined], [undefined, undefined]]);
-        expect(warnings).toEqual(saveFails ? [expect.stringContaining('still says CodeGen is adding it')] : []);
+        expect(warnings).toEqual(saveFails ? [expect.stringContaining('still describes the table change that was refused')] : []);
     });
 
     it('asks how an expression is stored only for a computed column that is declared or recorded', async () => {

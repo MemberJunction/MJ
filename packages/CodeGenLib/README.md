@@ -954,6 +954,9 @@ Computed columns (`Computed: true`):
 - `mj migrate convert` does not carry a computed column's change to PostgreSQL: without `--split` it skips the
   statement and reports OK while leaving it out; with `--split` it drops it with the CodeGen block. If you ship a
   migration for both engines, take that statement from a CodeGen run on PostgreSQL.
+- The statements that save a column's record in `EntityField.Configuration` differ per engine, and `mj migrate convert`
+  stops at them with a `.needs-hand` file. Replace them there with the ones that a CodeGen run on PostgreSQL logs for
+  the same fields. Then apply the file and run `mj migrate rebake --file <name>.sql --capture-only`.
 
 ## Force Regeneration
 

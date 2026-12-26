@@ -7,7 +7,7 @@ import { DeclaredColumnRun, RecordsOf, type EntityColumns } from './declared-col
 import { CombinedRecordStatements, EntitiesNeedingViewOrder, EntitiesWithChangedRecords, EntitiesWithFieldPlans, FieldPlanFor, FieldSyncStatements, LoadFieldRows, NewDeclaredFields, NewRecordSQL, OrderSchemas, type FieldSyncState } from './declared-columns/declared-column-pass';
 import { ComputedMoves, EntitiesWithComputedColumns, UnappliedComputedColumns, ViewsWithTableOf, type ComputedRemoval } from './declared-columns/computed-moves';
 import { DROP_COMPUTED_ADVICE, IsMovingToTable, LoadTableColumns } from './declared-columns/computed-columns';
-import { ApplyPreparedChange, PrepareTableChanges, type DeclaredMetadataContext, type PreparedChange } from './declared-columns/metadata-pass';
+import { ApplyPreparedChange, MayBeInTable, PrepareTableChanges, type DeclaredMetadataContext, type PreparedChange } from './declared-columns/metadata-pass';
 import { ClearRecordSQL } from './declared-columns/field-sync';
 import { ReadTableState } from './declared-columns/table-state';
 import { ColumnKindOf } from './declared-columns/view-columns';
@@ -5140,15 +5140,29 @@ export class SQLCodeGenBase {
         ManageMetadataBase.PendingDeclaredFields = pending;
     }
 
+    /**
+     * The columns whose move into the table did not finish in this pass, though the table has them or
+     * may have. Their stored records must stay: the mark there says that the column is CodeGen's.
+     */
+    private async unrecordedArrivals(pool: CodeGenConnection, run: DeclaredColumnRun): Promise<PreparedChange[]> {
+        const context = this.tableChangeContext(pool, run);
+        const found: PreparedChange[] = [];
+        for (const arrival of this.computedMoves.Arriving) {
+            if (await MayBeInTable(context, arrival.Entity, arrival.Change.Column)) found.push(arrival);
+        }
+        return found;
+    }
+
     /** Applies `Field` and `Fields`, and writes each record, for every entity whose view was written. */
     protected async SyncDeclaredFields(pool: CodeGenConnection, entities: EntityInfo[]): Promise<boolean> {
         const run = this.declaredColumns;
         ManageMetadataBase.PendingDeclaredFields = new Map();
         if (!run) return true;
         const rows = await this.loadDeclaredFieldRows(pool, run, entities);
+        const arrived = await this.unrecordedArrivals(pool, run);
         const state: FieldSyncState = {
             ViewWasWritten: e => this.ViewWasWritten(e),
-            Unfinished: e => this.computedMoves.StillInTable(e),
+            Unfinished: e => new Set([...this.computedMoves.StillInTable(e), ...arrived.filter(a => UUIDsEqual(a.Entity.ID, e.ID)).map(a => a.Change.Column.toLowerCase())]),
             Created: e => new Set([...FieldPlanFor(run, e.Name).Records.keys()].filter(field => this.createdDeclaredFields.has(ManageMetadataBase.DeclaredFieldKey(e.ID, field)))),
         };
         const result = FieldSyncStatements(run, EntitiesWithFieldPlans(run, entities), state, rows, mjCoreSchema, this._dbProvider.Dialect);

@@ -4,29 +4,274 @@
 -- CodeGen output
 -- =============================================================================
 /* SQL text to apply declared settings of MJ: Action Execution Logs.EntityActionID */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IncludeRelatedEntityNameFieldInBaseView] = 1, [AutoUpdateRelatedEntityInfo] = 0 WHERE [ID] = 'A06BAC2D-D59E-4D0E-BA24-DB99A3D7F4C5';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IncludeRelatedEntityNameFieldInBaseView] = 1, [AutoUpdateRelatedEntityInfo] = 0 WHERE [EntityID] = '3E248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'EntityActionID';
 
 /* SQL text to apply declared settings of MJ: Entity Action Filters.EntityActionID */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IncludeRelatedEntityNameFieldInBaseView] = 1, [AutoUpdateRelatedEntityInfo] = 0 WHERE [ID] = '5B5717F0-6F36-EF11-86D4-6045BDEE16E6';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IncludeRelatedEntityNameFieldInBaseView] = 1, [AutoUpdateRelatedEntityInfo] = 0 WHERE [EntityID] = '39248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'EntityActionID';
 
 /* SQL text to apply declared settings of MJ: Entity Action Invocations.EntityActionID */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IncludeRelatedEntityNameFieldInBaseView] = 1, [AutoUpdateRelatedEntityInfo] = 0 WHERE [ID] = '7C4C17F0-6F36-EF11-86D4-6045BDEE16E6';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IncludeRelatedEntityNameFieldInBaseView] = 1, [AutoUpdateRelatedEntityInfo] = 0 WHERE [EntityID] = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'EntityActionID';
 
 /* SQL text to apply declared settings of MJ: Entity Action Params.EntityActionID */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IncludeRelatedEntityNameFieldInBaseView] = 1, [AutoUpdateRelatedEntityInfo] = 0 WHERE [ID] = '9F5817F0-6F36-EF11-86D4-6045BDEE16E6';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IncludeRelatedEntityNameFieldInBaseView] = 1, [AutoUpdateRelatedEntityInfo] = 0 WHERE [EntityID] = '56248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'EntityActionID';
 
 /* SQL text to apply declared settings of MJ: Entity Field Permissions.EntityFieldID */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [RelatedEntityJoinFields] = '{"mode":"extend","fields":[{"field":"Entity","alias":"EntityFieldEntity"}]}', [AutoUpdateRelatedEntityInfo] = 0 WHERE [ID] = '818235F5-B2C5-464A-B000-0F75F01C907E';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [RelatedEntityJoinFields] = '{"mode":"extend","fields":[{"field":"Entity","alias":"EntityFieldEntity"}]}', [AutoUpdateRelatedEntityInfo] = 0 WHERE [EntityID] = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND [Name] = 'EntityFieldID';
 
-/* Update attributes on "MJ: Conversations" from additionalSchemaInfo */
-UPDATE [${flyway:defaultSchema}].[Entity]
-                              SET [__mj_UpdatedAt] = GETUTCDATE(), [SubtypeSelector] = '{"Path": "TypeID.ExtensionEntity", "UseForLoadedRecords": true, "AutoEnsureOnSave": true, "RequireResolvedSubtype": true, "Driver": {"Path": "TypeID.DriverClass", "BaseClass": "ConversationTypeDriver"}}'
-                              WHERE [ID] = '13248F34-2837-EF11-86D4-6045BDEE16E6';
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Agent), ''''), NULLIF(TRIM(Persona), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The agent''s name, then the persona''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Agent Personas","Field":"Agent"},{"Entity":"MJ: AI Agent Personas","Field":"AgentID"},{"Entity":"MJ: AI Agent Personas","Field":"Persona"},{"Entity":"MJ: AI Agent Personas","Field":"PersonaID"},{"Entity":"MJ: AI Agents","Field":"Name"},{"Entity":"MJ: AI Personas","Field":"Name"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Agent), ''''), NULLIF(TRIM(Persona), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The agent''s name, then the persona''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Agent Personas","Field":"Agent"},{"Entity":"MJ: AI Agent Personas","Field":"AgentID"},{"Entity":"MJ: AI Agent Personas","Field":"Persona"},{"Entity":"MJ: AI Agent Personas","Field":"PersonaID"},{"Entity":"MJ: AI Agents","Field":"Name"},{"Entity":"MJ: AI Personas","Field":"Name"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2' AND [Name] = 'RecordName';
 
-/* Update attributes on "MJ: Comments" from additionalSchemaInfo */
-UPDATE [${flyway:defaultSchema}].[Entity]
-                              SET [__mj_UpdatedAt] = GETUTCDATE(), [SubtypeSelector] = '{"Path": "CommentTypeID.ExtensionEntity", "UseForLoadedRecords": true, "AutoEnsureOnSave": true, "RequireResolvedSubtype": true, "Driver": {"Path": "CommentTypeID.DriverClass", "BaseClass": "CommentTypeDriver"}, "UIDriver": {"Path": "CommentTypeID.UIDriverClass"}}'
-                              WHERE [ID] = 'B46E1990-487D-45D6-B91E-A77D58ED0229';
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Agent), ''''), NULLIF(TRIM(Skill), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The agent''s name, then the skill''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Agent Skills","Field":"Agent"},{"Entity":"MJ: AI Agent Skills","Field":"AgentID"},{"Entity":"MJ: AI Agent Skills","Field":"Skill"},{"Entity":"MJ: AI Agent Skills","Field":"SkillID"},{"Entity":"MJ: AI Agents","Field":"Name"},{"Entity":"MJ: AI Skills","Field":"Name"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Agent), ''''), NULLIF(TRIM(Skill), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The agent''s name, then the skill''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Agent Skills","Field":"Agent"},{"Entity":"MJ: AI Agent Skills","Field":"AgentID"},{"Entity":"MJ: AI Agent Skills","Field":"Skill"},{"Entity":"MJ: AI Agent Skills","Field":"SkillID"},{"Entity":"MJ: AI Agents","Field":"Name"},{"Entity":"MJ: AI Skills","Field":"Name"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = '1F1EBDD5-84DA-4554-A029-87AFF327971D' AND [Name] = 'RecordName';
+
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Model), ''''), NULLIF(TRIM(Persona), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The model''s name, then the persona''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Model Personas","Field":"Model"},{"Entity":"MJ: AI Model Personas","Field":"ModelID"},{"Entity":"MJ: AI Model Personas","Field":"Persona"},{"Entity":"MJ: AI Model Personas","Field":"PersonaID"},{"Entity":"MJ: AI Models","Field":"Name"},{"Entity":"MJ: AI Personas","Field":"Name"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Model), ''''), NULLIF(TRIM(Persona), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The model''s name, then the persona''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Model Personas","Field":"Model"},{"Entity":"MJ: AI Model Personas","Field":"ModelID"},{"Entity":"MJ: AI Model Personas","Field":"Persona"},{"Entity":"MJ: AI Model Personas","Field":"PersonaID"},{"Entity":"MJ: AI Models","Field":"Name"},{"Entity":"MJ: AI Personas","Field":"Name"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = 'D5493024-2F38-47A5-A6F2-B468A64640AD' AND [Name] = 'RecordName';
+
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Skill), ''''), NULLIF(TRIM(Action), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The skill''s name, then the action''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Actions","Field":"Name"},{"Entity":"MJ: AI Skill Actions","Field":"Action"},{"Entity":"MJ: AI Skill Actions","Field":"ActionID"},{"Entity":"MJ: AI Skill Actions","Field":"Skill"},{"Entity":"MJ: AI Skill Actions","Field":"SkillID"},{"Entity":"MJ: AI Skills","Field":"Name"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Skill), ''''), NULLIF(TRIM(Action), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The skill''s name, then the action''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Actions","Field":"Name"},{"Entity":"MJ: AI Skill Actions","Field":"Action"},{"Entity":"MJ: AI Skill Actions","Field":"ActionID"},{"Entity":"MJ: AI Skill Actions","Field":"Skill"},{"Entity":"MJ: AI Skill Actions","Field":"SkillID"},{"Entity":"MJ: AI Skills","Field":"Name"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A' AND [Name] = 'RecordName';
+
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON('{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY('{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = '3E248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'EntityAction';
+
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Application), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The application''s name, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Application Roles","Field":"Application"},{"Entity":"MJ: Application Roles","Field":"ApplicationID"},{"Entity":"MJ: Application Roles","Field":"Role"},{"Entity":"MJ: Application Roles","Field":"RoleID"},{"Entity":"MJ: Applications","Field":"Name"},{"Entity":"MJ: Roles","Field":"Name"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Application), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The application''s name, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Application Roles","Field":"Application"},{"Entity":"MJ: Application Roles","Field":"ApplicationID"},{"Entity":"MJ: Application Roles","Field":"Role"},{"Entity":"MJ: Application Roles","Field":"RoleID"},{"Entity":"MJ: Applications","Field":"Name"},{"Entity":"MJ: Roles","Field":"Name"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = '6D3D08A7-12F2-42EA-BD15-128FBE4A4259' AND [Name] = 'RecordName';
+
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON('{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY('{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = '39248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'EntityAction';
+
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(EntityAction), ''''), NULLIF(TRIM(InvocationType), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The entity action''s name, then the invocation type''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Entity Action Invocation Types","Field":"Name"},{"Entity":"MJ: Entity Action Invocations","Field":"EntityAction"},{"Entity":"MJ: Entity Action Invocations","Field":"EntityActionID"},{"Entity":"MJ: Entity Action Invocations","Field":"InvocationType"},{"Entity":"MJ: Entity Action Invocations","Field":"InvocationTypeID"},{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(EntityAction), ''''), NULLIF(TRIM(InvocationType), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The entity action''s name, then the invocation type''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Entity Action Invocation Types","Field":"Name"},{"Entity":"MJ: Entity Action Invocations","Field":"EntityAction"},{"Entity":"MJ: Entity Action Invocations","Field":"EntityActionID"},{"Entity":"MJ: Entity Action Invocations","Field":"InvocationType"},{"Entity":"MJ: Entity Action Invocations","Field":"InvocationTypeID"},{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'RecordName';
+
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON('{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY('{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'EntityAction';
+
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON('{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY('{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = '56248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'EntityAction';
+
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Entity), ''''), NULLIF(TRIM(Action), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The entity''s name, then the action''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Actions","Field":"Name"},{"Entity":"MJ: Entities","Field":"Name"},{"Entity":"MJ: Entity Actions","Field":"Action"},{"Entity":"MJ: Entity Actions","Field":"ActionID"},{"Entity":"MJ: Entity Actions","Field":"Entity"},{"Entity":"MJ: Entity Actions","Field":"EntityID"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Entity), ''''), NULLIF(TRIM(Action), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The entity''s name, then the action''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Actions","Field":"Name"},{"Entity":"MJ: Entities","Field":"Name"},{"Entity":"MJ: Entity Actions","Field":"Action"},{"Entity":"MJ: Entity Actions","Field":"ActionID"},{"Entity":"MJ: Entity Actions","Field":"Entity"},{"Entity":"MJ: Entity Actions","Field":"EntityID"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = '34248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'RecordName';
+
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(CONCAT_WS(''.'', NULLIF(TRIM(EntityFieldEntity), ''''), NULLIF(TRIM(EntityField), '''')), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The field as Entity.Field, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Entity Field Permissions","Field":"EntityField"},{"Entity":"MJ: Entity Field Permissions","Field":"EntityFieldEntity"},{"Entity":"MJ: Entity Field Permissions","Field":"EntityFieldID"},{"Entity":"MJ: Entity Field Permissions","Field":"Role"},{"Entity":"MJ: Entity Field Permissions","Field":"RoleID"},{"Entity":"MJ: Entity Fields","Field":"Entity"},{"Entity":"MJ: Entity Fields","Field":"Name"},{"Entity":"MJ: Roles","Field":"Name"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(CONCAT_WS(''.'', NULLIF(TRIM(EntityFieldEntity), ''''), NULLIF(TRIM(EntityField), '''')), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The field as Entity.Field, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Entity Field Permissions","Field":"EntityField"},{"Entity":"MJ: Entity Field Permissions","Field":"EntityFieldEntity"},{"Entity":"MJ: Entity Field Permissions","Field":"EntityFieldID"},{"Entity":"MJ: Entity Field Permissions","Field":"Role"},{"Entity":"MJ: Entity Field Permissions","Field":"RoleID"},{"Entity":"MJ: Entity Fields","Field":"Entity"},{"Entity":"MJ: Entity Fields","Field":"Name"},{"Entity":"MJ: Roles","Field":"Name"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND [Name] = 'RecordName';
+
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' → '', NULLIF(TRIM(Task), ''''), NULLIF(TRIM(DependsOnTask), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The task''s name, then the name of the task it depends on."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Task Dependencies","Field":"DependsOnTask"},{"Entity":"MJ: Task Dependencies","Field":"DependsOnTaskID"},{"Entity":"MJ: Task Dependencies","Field":"Task"},{"Entity":"MJ: Task Dependencies","Field":"TaskID"},{"Entity":"MJ: Tasks","Field":"Name"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' → '', NULLIF(TRIM(Task), ''''), NULLIF(TRIM(DependsOnTask), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The task''s name, then the name of the task it depends on."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Task Dependencies","Field":"DependsOnTask"},{"Entity":"MJ: Task Dependencies","Field":"DependsOnTaskID"},{"Entity":"MJ: Task Dependencies","Field":"Task"},{"Entity":"MJ: Task Dependencies","Field":"TaskID"},{"Entity":"MJ: Tasks","Field":"Name"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524' AND [Name] = 'RecordName';
+
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Suite), ''''), NULLIF(TRIM(Test), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The suite''s name, then the test''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Test Suite Tests","Field":"Suite"},{"Entity":"MJ: Test Suite Tests","Field":"SuiteID"},{"Entity":"MJ: Test Suite Tests","Field":"Test"},{"Entity":"MJ: Test Suite Tests","Field":"TestID"},{"Entity":"MJ: Test Suites","Field":"Name"},{"Entity":"MJ: Tests","Field":"Name"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Suite), ''''), NULLIF(TRIM(Test), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The suite''s name, then the test''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Test Suite Tests","Field":"Suite"},{"Entity":"MJ: Test Suite Tests","Field":"SuiteID"},{"Entity":"MJ: Test Suite Tests","Field":"Test"},{"Entity":"MJ: Test Suite Tests","Field":"TestID"},{"Entity":"MJ: Test Suites","Field":"Name"},{"Entity":"MJ: Tests","Field":"Name"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = '0325A316-D1DC-4DC7-947B-358C96860725' AND [Name] = 'RecordName';
+
+/* SQL text to save declared column sources before the view changes */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_QUERY(k.Doc, '$.DeclaredColumn') AS Record,
+        CASE WHEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') LIKE N'[[]%' THEN JSON_QUERY(k.Doc, '$.DeclaredColumn.Sources') END AS Sources) r
+    CROSS APPLY (SELECT CASE WHEN r.Sources IS NOT NULL
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(JSON_MODIFY(r.Record, '$.Sources', JSON_QUERY(LEFT(r.Sources, LEN(r.Sources) - 1) + ISNULL((
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM OPENJSON(r.Sources)) THEN N',' ELSE N'' END + STRING_AGG(n.Source, N',')
+        FROM OPENJSON(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM([User]), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The user''s name, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Roles","Field":"Name"},{"Entity":"MJ: User Roles","Field":"Role"},{"Entity":"MJ: User Roles","Field":"RoleID"},{"Entity":"MJ: User Roles","Field":"User"},{"Entity":"MJ: User Roles","Field":"UserID"},{"Entity":"MJ: Users","Field":"Name"}]}', '$.Sources') WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows', Source nvarchar(max) '$' AS JSON) n
+        WHERE NOT EXISTS (SELECT 1 FROM OPENJSON(r.Sources) WITH (Entity nvarchar(4000) '$.Entity', Field nvarchar(4000) '$.Field', OtherRows nvarchar(5) '$.OtherRows') s
+            WHERE LOWER(s.Entity) = LOWER(n.Entity) AND LOWER(s.Field) = LOWER(n.Field)
+                AND ISNULL(s.OtherRows, N'false') = ISNULL(n.OtherRows, N'false'))), N'') + N']'))))
+        WHEN NOT EXISTS (SELECT 1 FROM OPENJSON(k.Doc) j WHERE j.[key] = N'DeclaredColumn')
+            THEN JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM([User]), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The user''s name, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Roles","Field":"Name"},{"Entity":"MJ: User Roles","Field":"Role"},{"Entity":"MJ: User Roles","Field":"RoleID"},{"Entity":"MJ: User Roles","Field":"User"},{"Entity":"MJ: User Roles","Field":"UserID"},{"Entity":"MJ: Users","Field":"Name"}]}'))
+        ELSE k.Doc END AS Doc) p) WHERE [EntityID] = 'F6238F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'RecordName';
 
 /* Base View SQL for MJ: AI Agent Personas */
 -----------------------------------------------------------------
@@ -170,14 +415,12 @@ END
 GO
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentPersona] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentPersona] FROM [cdp_Integration]
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentPersona] FROM [cdp_UI]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentPersona] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
 
 /* spCreate Permissions for MJ: AI Agent Personas */
 
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentPersona] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentPersona] FROM [cdp_Integration]
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentPersona] FROM [cdp_UI]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spCreateAIAgentPersona] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
 
 /* spUpdate SQL for MJ: AI Agent Personas */
@@ -240,7 +483,6 @@ GO
 
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentPersona] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentPersona] FROM [cdp_Integration]
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentPersona] FROM [cdp_UI]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentPersona] TO [cdp_UI], [cdp_Developer], [cdp_Integration]
 GO
 
@@ -275,7 +517,6 @@ GO
 
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentPersona] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentPersona] FROM [cdp_Integration]
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentPersona] FROM [cdp_UI]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spUpdateAIAgentPersona] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
 
 /* spDelete SQL for MJ: AI Agent Personas */
@@ -316,14 +557,12 @@ END
 GO
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentPersona] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentPersona] FROM [cdp_Integration]
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentPersona] FROM [cdp_UI]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentPersona] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
 
 /* spDelete Permissions for MJ: AI Agent Personas */
 
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentPersona] FROM [cdp_Developer]
 REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentPersona] FROM [cdp_Integration]
-REVOKE EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentPersona] FROM [cdp_UI]
 GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteAIAgentPersona] TO [cdp_UI], [cdp_Developer], [cdp_Integration];
 
 /* Base View SQL for MJ: AI Agent Skills */
@@ -5024,7 +5263,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
 
 /* SQL text to insert 16 new entity field(s) */
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '47da3ccb-0a35-4629-9d4b-550b624d8f58' OR (EntityID = '6D3D08A7-12F2-42EA-BD15-128FBE4A4259' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '409a72ea-8e01-43ca-8040-c5d23b60591d' OR (EntityID = '6D3D08A7-12F2-42EA-BD15-128FBE4A4259' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5058,7 +5297,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '47da3ccb-0a35-4629-9d4b-550b624d8f58',
+            '409a72ea-8e01-43ca-8040-c5d23b60591d',
             '6D3D08A7-12F2-42EA-BD15-128FBE4A4259', -- Entity: MJ: Application Roles
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '6D3D08A7-12F2-42EA-BD15-128FBE4A4259'),
             'RecordName',
@@ -5089,7 +5328,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8965985d-d211-4ab8-bc5a-9828d14ca930' OR (EntityID = '0325A316-D1DC-4DC7-947B-358C96860725' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '3cef0021-71dd-40cd-bd73-0499dc95810a' OR (EntityID = '0325A316-D1DC-4DC7-947B-358C96860725' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5123,7 +5362,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '8965985d-d211-4ab8-bc5a-9828d14ca930',
+            '3cef0021-71dd-40cd-bd73-0499dc95810a',
             '0325A316-D1DC-4DC7-947B-358C96860725', -- Entity: MJ: Test Suite Tests
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '0325A316-D1DC-4DC7-947B-358C96860725'),
             'RecordName',
@@ -5154,7 +5393,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd5a22c11-59c3-4e36-884d-c84a925e2c84' OR (EntityID = 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '26cea838-e5da-4c8e-abaa-c6c0740b696f' OR (EntityID = 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5188,7 +5427,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            'd5a22c11-59c3-4e36-884d-c84a925e2c84',
+            '26cea838-e5da-4c8e-abaa-c6c0740b696f',
             'DD6EE217-00EC-4DE8-A2E6-489A08D4E524', -- Entity: MJ: Task Dependencies
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524'),
             'RecordName',
@@ -5219,7 +5458,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cc430163-343d-4b86-9546-fceaba183f0e' OR (EntityID = '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'cea30494-e623-422d-aa2f-92df36455dcc' OR (EntityID = '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5253,7 +5492,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            'cc430163-343d-4b86-9546-fceaba183f0e',
+            'cea30494-e623-422d-aa2f-92df36455dcc',
             '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2', -- Entity: MJ: AI Agent Personas
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2'),
             'RecordName',
@@ -5284,7 +5523,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '822ac3d9-46dc-4df0-ad78-edae2db6b9f1' OR (EntityID = 'F6238F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '646d3f9b-b174-4453-98a6-8aeca30a1035' OR (EntityID = 'F6238F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5318,7 +5557,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '822ac3d9-46dc-4df0-ad78-edae2db6b9f1',
+            '646d3f9b-b174-4453-98a6-8aeca30a1035',
             'F6238F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: User Roles
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F6238F34-2837-EF11-86D4-6045BDEE16E6'),
             'RecordName',
@@ -5349,7 +5588,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2d9b32d1-21cb-4aeb-8668-8ba8368d0bbb' OR (EntityID = '34248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '072fbbf8-6211-4c55-a43e-1b12366c2c62' OR (EntityID = '34248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5383,7 +5622,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '2d9b32d1-21cb-4aeb-8668-8ba8368d0bbb',
+            '072fbbf8-6211-4c55-a43e-1b12366c2c62',
             '34248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Entity Actions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '34248F34-2837-EF11-86D4-6045BDEE16E6'),
             'RecordName',
@@ -5414,7 +5653,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '415568a1-d54b-467d-af2c-918636ba8d24' OR (EntityID = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '48299abd-b575-4c1c-8aeb-af70a7a2808a' OR (EntityID = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5448,7 +5687,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '415568a1-d54b-467d-af2c-918636ba8d24',
+            '48299abd-b575-4c1c-8aeb-af70a7a2808a',
             '35248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Entity Action Invocations
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '35248F34-2837-EF11-86D4-6045BDEE16E6'),
             'EntityAction',
@@ -5479,7 +5718,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '282a6b97-7955-455f-a449-86005bb3742e' OR (EntityID = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f61bbc6c-5e99-4807-990d-c40b25231bef' OR (EntityID = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5513,7 +5752,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '282a6b97-7955-455f-a449-86005bb3742e',
+            'f61bbc6c-5e99-4807-990d-c40b25231bef',
             '35248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Entity Action Invocations
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '35248F34-2837-EF11-86D4-6045BDEE16E6'),
             'RecordName',
@@ -5544,7 +5783,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '944991d2-d137-45ea-a256-e8a0f85b1614' OR (EntityID = '39248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'c3b39277-1c67-4408-a8f4-ab622faac9e3' OR (EntityID = '39248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5578,7 +5817,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '944991d2-d137-45ea-a256-e8a0f85b1614',
+            'c3b39277-1c67-4408-a8f4-ab622faac9e3',
             '39248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Entity Action Filters
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '39248F34-2837-EF11-86D4-6045BDEE16E6'),
             'EntityAction',
@@ -5609,7 +5848,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1c7413fa-2b29-4204-b62b-cb711dced886' OR (EntityID = '3E248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '7466ec72-abf2-4032-b49a-632e315da0ee' OR (EntityID = '3E248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5643,7 +5882,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '1c7413fa-2b29-4204-b62b-cb711dced886',
+            '7466ec72-abf2-4032-b49a-632e315da0ee',
             '3E248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Action Execution Logs
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '3E248F34-2837-EF11-86D4-6045BDEE16E6'),
             'EntityAction',
@@ -5674,7 +5913,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '70b11b3d-c267-48b2-8a2c-060b2a4478ae' OR (EntityID = '56248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '6810d378-c9ee-433c-af4d-ee339436bb56' OR (EntityID = '56248F34-2837-EF11-86D4-6045BDEE16E6' AND Name = 'EntityAction')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5708,7 +5947,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '70b11b3d-c267-48b2-8a2c-060b2a4478ae',
+            '6810d378-c9ee-433c-af4d-ee339436bb56',
             '56248F34-2837-EF11-86D4-6045BDEE16E6', -- Entity: MJ: Entity Action Params
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '56248F34-2837-EF11-86D4-6045BDEE16E6'),
             'EntityAction',
@@ -5739,7 +5978,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd52fd8ca-a7eb-4375-bcbd-6f8297961892' OR (EntityID = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND Name = 'EntityFieldEntity')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '12f02248-df8f-4995-9b08-e4ff14ac2ffc' OR (EntityID = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND Name = 'EntityFieldEntity')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5772,7 +6011,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            'd52fd8ca-a7eb-4375-bcbd-6f8297961892',
+            '12f02248-df8f-4995-9b08-e4ff14ac2ffc',
             'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D', -- Entity: MJ: Entity Field Permissions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D'),
             'EntityFieldEntity',
@@ -5802,7 +6041,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '70b96127-e437-4996-9762-dd697fdfb3cb' OR (EntityID = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'fd7a3426-14fd-4c27-ba9d-444d84684d11' OR (EntityID = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5836,7 +6075,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '70b96127-e437-4996-9762-dd697fdfb3cb',
+            'fd7a3426-14fd-4c27-ba9d-444d84684d11',
             'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D', -- Entity: MJ: Entity Field Permissions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D'),
             'RecordName',
@@ -5867,7 +6106,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'd62c4cbf-c618-424f-a099-c4fecc788d16' OR (EntityID = '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '2c247ea4-7e10-4df7-a5a5-c9b6197f7827' OR (EntityID = '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5901,7 +6140,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            'd62c4cbf-c618-424f-a099-c4fecc788d16',
+            '2c247ea4-7e10-4df7-a5a5-c9b6197f7827',
             '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A', -- Entity: MJ: AI Skill Actions
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A'),
             'RecordName',
@@ -5932,7 +6171,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = 'f07bec69-762e-4c32-9410-90782115f90c' OR (EntityID = '1F1EBDD5-84DA-4554-A029-87AFF327971D' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '8e1428d2-d50f-4c42-b8ef-3c4579270c97' OR (EntityID = '1F1EBDD5-84DA-4554-A029-87AFF327971D' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -5966,7 +6205,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            'f07bec69-762e-4c32-9410-90782115f90c',
+            '8e1428d2-d50f-4c42-b8ef-3c4579270c97',
             '1F1EBDD5-84DA-4554-A029-87AFF327971D', -- Entity: MJ: AI Agent Skills
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = '1F1EBDD5-84DA-4554-A029-87AFF327971D'),
             'RecordName',
@@ -5997,7 +6236,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
       END;
 
-      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '19eaa08a-b2af-43b5-bd8d-e5ee6e705020' OR (EntityID = 'D5493024-2F38-47A5-A6F2-B468A64640AD' AND Name = 'RecordName')) BEGIN
+      IF NOT EXISTS (SELECT 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE ID = '1de24719-f489-405b-936d-9e223e110f35' OR (EntityID = 'D5493024-2F38-47A5-A6F2-B468A64640AD' AND Name = 'RecordName')) BEGIN
          INSERT INTO [${flyway:defaultSchema}].[EntityField]
          (
             [ID],
@@ -6031,7 +6270,7 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
          )
          VALUES
          (
-            '19eaa08a-b2af-43b5-bd8d-e5ee6e705020',
+            '1de24719-f489-405b-936d-9e223e110f35',
             'D5493024-2F38-47A5-A6F2-B468A64640AD', -- Entity: MJ: AI Model Personas
             (SELECT COALESCE(MAX([Sequence]), 0) + 1 FROM [${flyway:defaultSchema}].[EntityField] WHERE [EntityID] = 'D5493024-2F38-47A5-A6F2-B468A64640AD'),
             'RecordName',
@@ -6063,38 +6302,94 @@ GRANT EXECUTE ON [${flyway:defaultSchema}].[spDeleteEntityActionParam] TO [cdp_D
       END;
 
 /* SQL text to apply declared column settings */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The agent''s name, then the persona''s name.', [AutoUpdateDescription] = 0 WHERE [ID] = 'CC430163-343D-4B86-9546-FCEABA183F0E';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The agent''s name, then the persona''s name.', [AutoUpdateDescription] = 0, [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Agent), ''''), NULLIF(TRIM(Persona), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The agent''s name, then the persona''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Agent Personas","Field":"Agent"},{"Entity":"MJ: AI Agent Personas","Field":"AgentID"},{"Entity":"MJ: AI Agent Personas","Field":"Persona"},{"Entity":"MJ: AI Agent Personas","Field":"PersonaID"},{"Entity":"MJ: AI Agents","Field":"Name"},{"Entity":"MJ: AI Personas","Field":"Name"}]}')) AS Doc) p) WHERE [EntityID] = '90C6B2D1-9AD8-40A8-9C2C-4DF9433D58C2' AND [Name] = 'RecordName';
 
 /* SQL text to apply declared column settings */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The agent''s name, then the skill''s name.', [AutoUpdateDescription] = 0 WHERE [ID] = 'F07BEC69-762E-4C32-9410-90782115F90C';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The agent''s name, then the skill''s name.', [AutoUpdateDescription] = 0, [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Agent), ''''), NULLIF(TRIM(Skill), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The agent''s name, then the skill''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Agent Skills","Field":"Agent"},{"Entity":"MJ: AI Agent Skills","Field":"AgentID"},{"Entity":"MJ: AI Agent Skills","Field":"Skill"},{"Entity":"MJ: AI Agent Skills","Field":"SkillID"},{"Entity":"MJ: AI Agents","Field":"Name"},{"Entity":"MJ: AI Skills","Field":"Name"}]}')) AS Doc) p) WHERE [EntityID] = '1F1EBDD5-84DA-4554-A029-87AFF327971D' AND [Name] = 'RecordName';
 
 /* SQL text to apply declared column settings */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The model''s name, then the persona''s name.', [AutoUpdateDescription] = 0 WHERE [ID] = '19EAA08A-B2AF-43B5-BD8D-E5EE6E705020';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The model''s name, then the persona''s name.', [AutoUpdateDescription] = 0, [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Model), ''''), NULLIF(TRIM(Persona), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The model''s name, then the persona''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: AI Model Personas","Field":"Model"},{"Entity":"MJ: AI Model Personas","Field":"ModelID"},{"Entity":"MJ: AI Model Personas","Field":"Persona"},{"Entity":"MJ: AI Model Personas","Field":"PersonaID"},{"Entity":"MJ: AI Models","Field":"Name"},{"Entity":"MJ: AI Personas","Field":"Name"}]}')) AS Doc) p) WHERE [EntityID] = 'D5493024-2F38-47A5-A6F2-B468A64640AD' AND [Name] = 'RecordName';
 
 /* SQL text to apply declared column settings */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The skill''s name, then the action''s name.', [AutoUpdateDescription] = 0 WHERE [ID] = 'D62C4CBF-C618-424F-A099-C4FECC788D16';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The skill''s name, then the action''s name.', [AutoUpdateDescription] = 0, [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Skill), ''''), NULLIF(TRIM(Action), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The skill''s name, then the action''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Actions","Field":"Name"},{"Entity":"MJ: AI Skill Actions","Field":"Action"},{"Entity":"MJ: AI Skill Actions","Field":"ActionID"},{"Entity":"MJ: AI Skill Actions","Field":"Skill"},{"Entity":"MJ: AI Skill Actions","Field":"SkillID"},{"Entity":"MJ: AI Skills","Field":"Name"}]}')) AS Doc) p) WHERE [EntityID] = '5E3EA927-BEFA-417E-8FD9-6C114C1C0A2A' AND [Name] = 'RecordName';
 
 /* SQL text to apply declared column settings */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The application''s name, then the role''s name.', [AutoUpdateDescription] = 0 WHERE [ID] = '47DA3CCB-0A35-4629-9D4B-550B624D8F58';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY('{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}')) AS Doc) p) WHERE [EntityID] = '3E248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'EntityAction';
 
 /* SQL text to apply declared column settings */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The entity action''s name, then the invocation type''s name.', [AutoUpdateDescription] = 0 WHERE [ID] = '282A6B97-7955-455F-A449-86005BB3742E';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The application''s name, then the role''s name.', [AutoUpdateDescription] = 0, [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Application), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The application''s name, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Application Roles","Field":"Application"},{"Entity":"MJ: Application Roles","Field":"ApplicationID"},{"Entity":"MJ: Application Roles","Field":"Role"},{"Entity":"MJ: Application Roles","Field":"RoleID"},{"Entity":"MJ: Applications","Field":"Name"},{"Entity":"MJ: Roles","Field":"Name"}]}')) AS Doc) p) WHERE [EntityID] = '6D3D08A7-12F2-42EA-BD15-128FBE4A4259' AND [Name] = 'RecordName';
 
 /* SQL text to apply declared column settings */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The entity''s name, then the action''s name.', [AutoUpdateDescription] = 0 WHERE [ID] = '2D9B32D1-21CB-4AEB-8668-8BA8368D0BBB';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY('{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}')) AS Doc) p) WHERE [EntityID] = '39248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'EntityAction';
 
 /* SQL text to apply declared column settings */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The field as Entity.Field, then the role''s name.', [AutoUpdateDescription] = 0 WHERE [ID] = '70B96127-E437-4996-9762-DD697FDFB3CB';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY('{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}')) AS Doc) p) WHERE [EntityID] = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'EntityAction';
 
 /* SQL text to apply declared column settings */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The task''s name, then the name of the task it depends on.', [AutoUpdateDescription] = 0 WHERE [ID] = 'D5A22C11-59C3-4E36-884D-C84A925E2C84';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The entity action''s name, then the invocation type''s name.', [AutoUpdateDescription] = 0, [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(EntityAction), ''''), NULLIF(TRIM(InvocationType), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The entity action''s name, then the invocation type''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Entity Action Invocation Types","Field":"Name"},{"Entity":"MJ: Entity Action Invocations","Field":"EntityAction"},{"Entity":"MJ: Entity Action Invocations","Field":"EntityActionID"},{"Entity":"MJ: Entity Action Invocations","Field":"InvocationType"},{"Entity":"MJ: Entity Action Invocations","Field":"InvocationTypeID"},{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}')) AS Doc) p) WHERE [EntityID] = '35248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'RecordName';
 
 /* SQL text to apply declared column settings */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The suite''s name, then the test''s name.', [AutoUpdateDescription] = 0 WHERE [ID] = '8965985D-D211-4AB8-BC5A-9828D14CA930';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY('{"Sources":[{"Entity":"MJ: Entity Actions","Field":"RecordName"}]}')) AS Doc) p) WHERE [EntityID] = '56248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'EntityAction';
 
 /* SQL text to apply declared column settings */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 0 WHERE [ID] = '4F4E17F0-6F36-EF11-86D4-6045BDEE16E6' AND [AutoUpdateIsNameField] = 1;
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The entity''s name, then the action''s name.', [AutoUpdateDescription] = 0, [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Entity), ''''), NULLIF(TRIM(Action), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The entity''s name, then the action''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Actions","Field":"Name"},{"Entity":"MJ: Entities","Field":"Name"},{"Entity":"MJ: Entity Actions","Field":"Action"},{"Entity":"MJ: Entity Actions","Field":"ActionID"},{"Entity":"MJ: Entity Actions","Field":"Entity"},{"Entity":"MJ: Entity Actions","Field":"EntityID"}]}')) AS Doc) p) WHERE [EntityID] = '34248F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'RecordName';
 
 /* SQL text to apply declared column settings */
-UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The user''s name, then the role''s name.', [AutoUpdateDescription] = 0 WHERE [ID] = '822AC3D9-46DC-4DF0-AD78-EDAE2DB6B9F1';
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The field as Entity.Field, then the role''s name.', [AutoUpdateDescription] = 0, [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(CONCAT_WS(''.'', NULLIF(TRIM(EntityFieldEntity), ''''), NULLIF(TRIM(EntityField), '''')), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The field as Entity.Field, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Entity Field Permissions","Field":"EntityField"},{"Entity":"MJ: Entity Field Permissions","Field":"EntityFieldEntity"},{"Entity":"MJ: Entity Field Permissions","Field":"EntityFieldID"},{"Entity":"MJ: Entity Field Permissions","Field":"Role"},{"Entity":"MJ: Entity Field Permissions","Field":"RoleID"},{"Entity":"MJ: Entity Fields","Field":"Entity"},{"Entity":"MJ: Entity Fields","Field":"Name"},{"Entity":"MJ: Roles","Field":"Name"}]}')) AS Doc) p) WHERE [EntityID] = 'F60EA8EF-C552-4DD6-A8E3-65FFAC57A88D' AND [Name] = 'RecordName';
 
+/* SQL text to apply declared column settings */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The task''s name, then the name of the task it depends on.', [AutoUpdateDescription] = 0, [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' → '', NULLIF(TRIM(Task), ''''), NULLIF(TRIM(DependsOnTask), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The task''s name, then the name of the task it depends on."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Task Dependencies","Field":"DependsOnTask"},{"Entity":"MJ: Task Dependencies","Field":"DependsOnTaskID"},{"Entity":"MJ: Task Dependencies","Field":"Task"},{"Entity":"MJ: Task Dependencies","Field":"TaskID"},{"Entity":"MJ: Tasks","Field":"Name"}]}')) AS Doc) p) WHERE [EntityID] = 'DD6EE217-00EC-4DE8-A2E6-489A08D4E524' AND [Name] = 'RecordName';
+
+/* SQL text to apply declared column settings */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The suite''s name, then the test''s name.', [AutoUpdateDescription] = 0, [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM(Suite), ''''), NULLIF(TRIM(Test), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The suite''s name, then the test''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Test Suite Tests","Field":"Suite"},{"Entity":"MJ: Test Suite Tests","Field":"SuiteID"},{"Entity":"MJ: Test Suite Tests","Field":"Test"},{"Entity":"MJ: Test Suite Tests","Field":"TestID"},{"Entity":"MJ: Test Suites","Field":"Name"},{"Entity":"MJ: Tests","Field":"Name"}]}')) AS Doc) p) WHERE [EntityID] = '0325A316-D1DC-4DC7-947B-358C96860725' AND [Name] = 'RecordName';
+
+/* SQL text to apply declared column settings */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 0 WHERE [EntityID] = 'F6238F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'User' AND [AutoUpdateIsNameField] = 1;
+
+/* SQL text to apply declared column settings */
+UPDATE [${flyway:defaultSchema}].[EntityField] SET [IsNameField] = 1, [AutoUpdateIsNameField] = 0, [Description] = 'The user''s name, then the role''s name.', [AutoUpdateDescription] = 0, [Configuration] = (SELECT CASE WHEN d.Doc IS NULL THEN [Configuration] WHEN EXISTS (SELECT 1 FROM OPENJSON(p.Doc)) THEN p.Doc END
+    FROM (SELECT CASE WHEN ISNULL(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), N'') = N'' THEN N'{}' WHEN ISJSON([Configuration]) = 1 AND LEFT(LTRIM(REPLACE(REPLACE(REPLACE([Configuration], NCHAR(9), N' '), NCHAR(10), N' '), NCHAR(13), N' ')), 1) = N'{' THEN [Configuration] END AS Doc) d
+    CROSS APPLY (SELECT d.Doc AS Doc) k
+    CROSS APPLY (SELECT JSON_MODIFY(k.Doc, '$.DeclaredColumn', JSON_QUERY(N'{"Declaration":{"Name":"RecordName","Expressions":[{"Platform":"sqlserver","SQL":"NULLIF(CONCAT_WS('' · '', NULLIF(TRIM([User]), ''''), NULLIF(TRIM(Role), '''')), '''')"}],"Field":{"IsNameField":true,"Description":"The user''s name, then the role''s name."}},"DeclaredIn":"Metadata","Sources":[{"Entity":"MJ: Roles","Field":"Name"},{"Entity":"MJ: User Roles","Field":"Role"},{"Entity":"MJ: User Roles","Field":"RoleID"},{"Entity":"MJ: User Roles","Field":"User"},{"Entity":"MJ: User Roles","Field":"UserID"},{"Entity":"MJ: Users","Field":"Name"}]}')) AS Doc) p) WHERE [EntityID] = 'F6238F34-2837-EF11-86D4-6045BDEE16E6' AND [Name] = 'RecordName';
