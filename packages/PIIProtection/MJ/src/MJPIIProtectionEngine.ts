@@ -63,6 +63,34 @@ const EPHEMERAL_ENCRYPTION_KEY_LABEL = 'ephemeral-process-aes-256-gcm';
 const CACHE_HMAC_SECRET_BYTES = 32; // 256-bit key length for server-keyed HMAC-SHA256 cache key hashing
 const CACHE_HMAC_DOMAIN_LABEL = 'mj:pii:feature-cache-hmac:v1';
 
+/** A malformed confidence threshold must never turn a positive detection into a clean result. */
+export class PIIInvalidScoreThresholdError extends RangeError {
+    public constructor() {
+        super('ScoreThreshold must be a finite number between 0 and 1.');
+        this.name = 'PIIInvalidScoreThresholdError';
+    }
+}
+
+/** Validates a user-supplied probability, leaving omitted thresholds to the selected profile. */
+export function ValidatePIIScoreThreshold(value: number | undefined): void {
+    if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0 || value > 1)) {
+        throw new PIIInvalidScoreThresholdError();
+    }
+}
+
+/** Detection options scoped to the caller and tenant for a single text or batch. */
+export interface MJPIIContextDetectOptions extends PIIDetectOptions {
+    ContextUser?: UserInfo;
+    Provider?: IMetadataProvider;
+    TenantKey?: string;
+}
+
+function hasPerTextOptions(
+    options: MJPIIContextDetectOptions | readonly MJPIIContextDetectOptions[]
+): options is readonly MJPIIContextDetectOptions[] {
+    return Array.isArray(options);
+}
+
 /** Extended redaction options supporting platform `RedactionModeID`, vault persistence, and MJ context. */
 export interface MJPIIContextRedactOptions extends PIIRedactOptions {
     /** Optional `MJ: Redaction Modes` ID (or name/driver class) overriding `Mode`. */
@@ -429,24 +457,35 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
      */
     public async Detect(
         text: string,
-        options?: PIIDetectOptions & { ContextUser?: UserInfo; Provider?: IMetadataProvider; TenantKey?: string }
+        options?: MJPIIContextDetectOptions
     ): Promise<PIIDetectResult> {
-        const scopedAllowList = await this.policyResolver.GetScopedAllowList(
-            options?.ContextUser,
-            options?.TenantKey,
-            options?.Provider
-        );
-        const mergedAllowList =
-            scopedAllowList.length > 0
-                ? [...scopedAllowList, ...(options?.AllowList ?? [])]
-                : options?.AllowList;
+        const [result] = await this.DetectBatch([text], options);
+        return result;
+    }
+
+    /** Validates the whole batch before any text reaches a model, including per-text options. */
+    public async DetectBatch(
+        texts: readonly string[],
+        options: MJPIIContextDetectOptions | readonly MJPIIContextDetectOptions[] = {}
+    ): Promise<PIIDetectResult[]> {
+        const policies = hasPerTextOptions(options) ? options : [options];
+        for (const policy of policies) {
+            ValidatePIIScoreThreshold(policy.ScoreThreshold);
+        }
+        const { ContextUser, Provider, TenantKey } = policies[0] ?? {};
+        // A Stage-2 call has a single principal. Keep different callers' data and allow-lists separate.
+        if (hasPerTextOptions(options) && (policies.length !== texts.length ||
+            policies.some(p => p.ContextUser !== ContextUser || p.Provider !== Provider || p.TenantKey !== TenantKey))) {
+            return Promise.all(texts.map((text, index) => this.Detect(text, policies[index])));
+        }
+        const scoped = await this.policyResolver.GetScopedAllowList(ContextUser, TenantKey, Provider);
+        const merge = (policy: MJPIIContextDetectOptions): PIIDetectOptions => ({
+            ...policy, AllowList: scoped.length ? [...scoped, ...(policy.AllowList ?? [])] : policy.AllowList,
+        });
+        const resolved = hasPerTextOptions(options) ? options.map(merge) : merge(options);
         return RunWithPIIDecisionContext(
-            { ContextUser: options?.ContextUser, Provider: options?.Provider },
-            () =>
-                this.defaultEngine.Detect(text, {
-                    ...options,
-                    AllowList: mergedAllowList,
-                })
+            { ContextUser, Provider },
+            () => this.defaultEngine.DetectBatch(texts, resolved)
         );
     }
 
@@ -460,49 +499,19 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         text: string,
         options: MJPIIContextRedactOptions = {}
     ): Promise<PIIRedactResult> {
-        const { Engine, EffectiveMode, OperatorConfig, EffectiveEntityOperators } = await this.prepareEngineAndMode(
-            options.RedactionModeID,
-            options.Mode,
-            options.OperatorConfig,
-            options.EntityOperators,
-            options.ContextUser,
-            options.Provider
-        );
+        return this.executeRedaction(options, (engine, resolved) => engine.Redact(text, resolved));
+    }
 
-        const persistVault = options.PersistVault === true;
-        const requiresVault = this.isReversibleMode(Engine, EffectiveMode, EffectiveEntityOperators) || Boolean(options.Vault);
-        if (persistVault && requiresVault) {
-            this.AssertDurableEncryptedVaultStorage('PersistVault=true');
-        }
-
-        const scopedAllowList = await this.policyResolver.GetScopedAllowList(
-            options.ContextUser,
-            options.TenantKey,
-            options.Provider
-        );
-        const mergedAllowList =
-            scopedAllowList.length > 0
-                ? [...scopedAllowList, ...(options.AllowList ?? [])]
-                : options.AllowList;
-
-        return this.executeWithVaultConcurrency(
-            Engine,
-            EffectiveMode,
-            { ...options, EntityOperators: EffectiveEntityOperators },
-            requiresVault,
-            persistVault,
-            (vault) =>
-                Engine.Redact(text, {
-                    ...options,
-                    Mode: EffectiveMode,
-                    OperatorConfig: OperatorConfig,
-                    EntityOperators: EffectiveEntityOperators,
-                    AllowList: mergedAllowList,
-                    Vault: vault,
-                    VaultOwnerUserID: options.VaultOwnerUserID ?? options.ContextUser?.ID,
-                    VaultTTLMs: options.VaultTTLMs ?? DEFAULT_VAULT_TTL_MS,
-                })
-        );
+    /** Redacts texts together so reversible tokens share a single authorized vault and save. */
+    public async RedactBatch(
+        texts: readonly string[],
+        options: MJPIIContextRedactOptions = {}
+    ): Promise<PIIRedactResult[]> {
+        const batch = await this.executeRedaction(options, async (engine, resolved) => {
+            const results = await engine.RedactBatch(texts, resolved);
+            return { Results: results, Vault: results[0]?.Vault };
+        });
+        return batch.Results;
     }
 
     /**
@@ -512,6 +521,15 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         data: T,
         options: MJPIIContextStructuredScrubOptions = {}
     ): Promise<StructuredScrubResult<T>> {
+        return this.executeRedaction(options, (engine, resolved) => engine.ScrubStructured(data, resolved));
+    }
+
+    /** Validate before resolving modes or loading a vault, even for an empty payload. */
+    private async executeRedaction<TResult extends { Vault?: PIIVault }>(
+        options: MJPIIContextStructuredScrubOptions,
+        operation: (engine: PIIProtectionEngine, resolved: StructuredScrubOptions) => Promise<TResult>
+    ): Promise<TResult> {
+        ValidatePIIScoreThreshold(options.ScoreThreshold);
         const { Engine, EffectiveMode, OperatorConfig, EffectiveEntityOperators } = await this.prepareEngineAndMode(
             options.RedactionModeID,
             options.Mode,
@@ -527,15 +545,8 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
             this.AssertDurableEncryptedVaultStorage('PersistVault=true');
         }
 
-        const scopedAllowList = await this.policyResolver.GetScopedAllowList(
-            options.ContextUser,
-            options.TenantKey,
-            options.Provider
-        );
-        const mergedAllowList =
-            scopedAllowList.length > 0
-                ? [...scopedAllowList, ...(options.AllowList ?? [])]
-                : options.AllowList;
+        const scoped = await this.policyResolver.GetScopedAllowList(options.ContextUser, options.TenantKey, options.Provider);
+        const mergedAllowList = scoped.length ? [...scoped, ...(options.AllowList ?? [])] : options.AllowList;
 
         return this.executeWithVaultConcurrency(
             Engine,
@@ -544,7 +555,7 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
             requiresVault,
             persistVault,
             (vault) =>
-                Engine.ScrubStructured(data, {
+                operation(Engine, {
                     ...options,
                     Mode: EffectiveMode,
                     OperatorConfig: OperatorConfig,

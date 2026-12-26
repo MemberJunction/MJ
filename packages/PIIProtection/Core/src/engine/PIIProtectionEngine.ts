@@ -404,7 +404,7 @@ export class PIIProtectionEngine {
             data,
             (texts, perItemOptions) => this.DetectBatch(texts, perItemOptions),
             this.operatorRegistry,
-            options
+            { ...options, Profile: options?.Profile ?? this.defaultProfile }
         );
     }
 

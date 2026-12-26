@@ -1350,10 +1350,10 @@ export class PipelineProcessor implements IRecordProcessor {
         }
         const customCols = child.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns');
         if (customCols && typeof customCols === 'object' && !Array.isArray(customCols)) {
-            for (const val of Object.values(customCols)) {
+            for (const [fieldName, val] of Object.entries(customCols)) {
                 if (
                     (typeof val !== 'string' || val.length > 0) &&
-                    ScrubPIIStage.IsPotentiallySensitiveExtensionValue(val)
+                    ScrubPIIStage.IsPotentiallySensitiveExtensionValue(val, fieldName)
                 ) {
                     return true;
                 }

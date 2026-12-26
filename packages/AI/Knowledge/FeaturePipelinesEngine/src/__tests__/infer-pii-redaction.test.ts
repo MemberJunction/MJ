@@ -7,9 +7,11 @@ import {
     type DataFeatureSpec,
     FeaturePipelineVersionService,
     FeatureValueCacheService,
+    LLM_FEATURE_PIPELINE_CAPABILITIES,
 } from '@memberjunction/feature-pipelines';
 import type { RecordProcessorContext, RecordRef } from '@memberjunction/record-set-processor-base';
 import {
+    AnchorVerbatimSpans,
     type IPIIDecisionModel,
     type IPIIRedactionOperator,
     type PIIOperatorApplyContext,
@@ -23,8 +25,9 @@ import {
     RedactionModeResolver,
     type RedactionModeRow,
 } from '@memberjunction/pii-protection-mj';
-import { BaseFeaturePipelineDriver, type FeaturePipelineComputeParams, type FeaturePipelineComputeResult } from '../drivers/BaseFeaturePipelineDriver';
-import { InferProcessor, type FeatureValueWriteParams } from '../processors/InferProcessor';
+import { BaseFeaturePipelineDriver, type FeaturePipelineComputeRequest, type FeaturePipelineComputeResult } from '../drivers/BaseFeaturePipelineDriver.js';
+import { InferProcessor, type FeatureValueWriteParams } from '../processors/InferProcessor.js';
+import { CacheEntry } from './helpers/cache-entry.js';
 import { AIEngine } from '@memberjunction/aiengine';
 import type { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from '@memberjunction/ai-core-plus';
 
@@ -69,6 +72,10 @@ const MODE_ROWS: RedactionModeRow[] = [
 ];
 
 class CapturingDriver extends BaseFeaturePipelineDriver {
+    public get Capabilities() {
+        return LLM_FEATURE_PIPELINE_CAPABILITIES;
+    }
+
     public CallCount = 0;
     public CapturedPromptData: Record<string, unknown> | null = null;
     public CapturedUserMessage: string | null = null;
@@ -79,7 +86,7 @@ class CapturingDriver extends BaseFeaturePipelineDriver {
         return [];
     }
 
-    public async ComputeOutputs(params: FeaturePipelineComputeParams): Promise<FeaturePipelineComputeResult> {
+    public async ComputeOutputs(params: FeaturePipelineComputeRequest): Promise<FeaturePipelineComputeResult> {
         this.CallCount++;
         this.CapturedPromptData = await params.Hooks.BuildPromptData(params.Record, params.Context);
         this.CapturedUserMessage = await params.Hooks.BuildUserMessage(params.Record, params.Context);
@@ -220,6 +227,56 @@ describe('InferProcessor PII Redaction Integration', () => {
         expect(storedArg.keyJSON).not.toContain('123-45-6789');
         expect(storedArg.keyDisplay).not.toContain('alice@example.org');
         expect(storedArg.keyDisplay).not.toContain('123-45-6789');
+    });
+
+    it.each([MODE_ROWS[0], MODE_ROWS[1]])('protects HIPAA scalar leaves in prompts and cache keys with $Name', async mode => {
+        const values = { DateOfBirth: new Date('1958-03-14'), MRN: 482913 };
+        const model: IPIIDecisionModel = {
+            Name: 'Clinical identifiers',
+            TrustTier: 'Local',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            ExtractSpans: async ({ Texts }) => Texts.map(text => AnchorVerbatimSpans(text, [
+                { EntityType: 'DATE_TIME', Value: values.DateOfBirth.toISOString(), Score: 0.99 },
+                { EntityType: 'MRN', Value: String(values.MRN), Score: 0.99 },
+            ])),
+        };
+        MJPIIProtectionEngine.Instance.Configure({ Stage2Model: model });
+        try {
+            const driver = new CapturingDriver();
+            driver.OutputForPromptData = data => ({ Summary: JSON.stringify(data.record) });
+            const spec: DataFeatureSpec = {
+                Name: 'Patient summary',
+                Description: 'Summarizes a patient record',
+                PromptID: promptID,
+                Context: { Fields: Object.keys(values), RecordAsUserMessage: true },
+                Caching: { Cacheable: true, KeyFields: Object.keys(values) },
+                Outputs: [{ Name: 'Summary', Ref: '$.Summary' }],
+                PIIProtection: { Profile: 'HIPAA_SafeHarbor', RehydrateOutputs: mode.IsReversible },
+            };
+            const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
+            vi.spyOn(FeatureValueCacheService.Instance, 'Lookup').mockResolvedValue(null);
+            const store = vi.spyOn(FeatureValueCacheService.Instance, 'Store')
+                .mockResolvedValue(CacheEntry({ ID: 'cache-patient' }));
+            const proc = new TestInferProcessor(promptID, spec, mode.ID, driver, resolver);
+            const result = await proc.ProcessRecord(makeRecord({ Record: { GetAll: () => values } }), makeContext());
+            expect(result.Status).toBe('Succeeded');
+            expect(store).toHaveBeenCalledOnce();
+            const { keyJSON, keyDisplay, outputsJSON } = store.mock.calls[0][0];
+            for (const text of [JSON.stringify(driver.CapturedPromptData), driver.CapturedUserMessage, keyJSON, keyDisplay, outputsJSON]) {
+                expect(text).not.toMatch(/1958|482913/);
+                // FeatureValueKey normalizes the JSON key to lowercase.
+                expect(text?.toUpperCase()).toContain(mode.IsReversible ? '[[PII:DATE_TIME_1]]' : '[REDACTED_DATE_TIME]');
+                expect(text?.toUpperCase()).toContain(mode.IsReversible ? '[[PII:MRN_1]]' : '[REDACTED_MRN]');
+            }
+            if (mode.IsReversible) {
+                expect(result.ResultPayload).toMatchObject({
+                    Summary: JSON.stringify({ DateOfBirth: values.DateOfBirth.toISOString(), MRN: String(values.MRN) }),
+                });
+            }
+        } finally {
+            MJPIIProtectionEngine.Instance.ClearStage2Model();
+        }
     });
 
     it('supports custom @RegisterClass(BasePIIRedactionMode, ...) plugins via RedactionModeID', async () => {

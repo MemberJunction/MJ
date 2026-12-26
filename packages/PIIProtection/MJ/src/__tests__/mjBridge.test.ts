@@ -33,6 +33,7 @@ import {
     MJPromptPIIDecisionModel,
     NormalizeAndValidatePIIEntityType,
     NormalizeAndValidatePIIEntityTypes,
+    PIIInvalidScoreThresholdError,
     PII_ALLOWED_ROUTES_PARAM_KEY,
     PII_SKIP_EGRESS_PARAM_KEY,
     PIIDataResidencyError,
@@ -1003,6 +1004,42 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
         MJPIIProtectionEngine.Instance.StopVaultExpirySweeper();
         MJPIIProtectionEngine.Instance.ResetVaultStorageToDefault();
         MJPIIProtectionEngine.Instance.ClearStage2Model();
+    });
+
+    it.each([70, -0.1, NaN, Infinity, -Infinity])('rejects invalid ScoreThreshold %s before doing PII work', async ScoreThreshold => {
+        const engine = MJPIIProtectionEngine.Instance;
+        const text = 'SSN 219-09-9999 jane@acme.com';
+        const options = { ScoreThreshold };
+        await expect(engine.Detect(text, options)).rejects.toBeInstanceOf(PIIInvalidScoreThresholdError);
+        await expect(engine.Redact(text, options)).rejects.toBeInstanceOf(PIIInvalidScoreThresholdError);
+        await expect(engine.ScrubStructured({}, options)).rejects.toBeInstanceOf(PIIInvalidScoreThresholdError);
+        await expect(engine.DetectBatch([text], options)).rejects.toBeInstanceOf(PIIInvalidScoreThresholdError);
+        await expect(engine.DetectBatch([text, text], [{}, options])).rejects.toBeInstanceOf(PIIInvalidScoreThresholdError);
+        await expect(engine.RedactBatch([text], options)).rejects.toBeInstanceOf(PIIInvalidScoreThresholdError);
+    });
+
+    it('allows boundary scores and preserves the shared reversible vault for batch redaction', async () => {
+        const engine = MJPIIProtectionEngine.Instance;
+        const texts = ['jane@acme.com', 'Contact jane@acme.com'];
+        expect(await engine.DetectBatch(texts, { ScoreThreshold: 1 })).toHaveLength(2);
+        const results = await engine.RedactBatch(texts, { ScoreThreshold: 0, Mode: 'pseudonymize', ContextUser: owner });
+        expect(results.map(r => r.RedactedText)).toEqual(['[[PII:EMAIL_ADDRESS_1]]', 'Contact [[PII:EMAIL_ADDRESS_1]]']);
+        expect(results[0].Vault).toBe(results[1].Vault);
+        const restored = await engine.RehydrateWithVaultID(results[1].RedactedText, results[0].Vault!.VaultID, owner);
+        expect(restored?.Text).toBe(texts[1]);
+    });
+
+    it('keeps per-text thresholds and scoped allow-lists separate when batching', async () => {
+        const engine = MJPIIProtectionEngine.Instance;
+        const text = 'jane@acme.com';
+        const policies = [{ ScoreThreshold: 0, AllowList: [text] }, { ScoreThreshold: 0 }];
+        const sameScope = await engine.DetectBatch([text, text], policies);
+        expect(sameScope.map(result => result.HasPII)).toEqual([false, true]);
+        const scoped = vi.spyOn(engine.PolicyResolver, 'GetScopedAllowList')
+            .mockImplementation(async (_user, tenant) => tenant === 'first' ? [text] : []);
+        const mixed = await engine.DetectBatch([text, text], [{ TenantKey: 'first' }, { TenantKey: 'second' }]);
+        expect(mixed.map(result => result.HasPII)).toEqual([false, true]);
+        expect(scoped).toHaveBeenCalledTimes(2);
     });
 
     it('defaults to ephemeral AES-256-GCM encrypted storage, fails closed on PersistVault=true, and sweeps expired vaults (F-8)', async () => {

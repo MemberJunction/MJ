@@ -11,6 +11,89 @@ import {
 } from '../index.js';
 
 describe('ScrubStructuredPayload', () => {
+    describe('semantic scalar leaves', () => {
+        const birthDate = new Date('1958-03-14');
+        const model: IPIIDecisionModel = {
+            Name: 'Clinical identifiers',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: async ({ Texts }) => Texts.map(text => AnchorVerbatimSpans(text, [
+                // A model may return just the calendar date from the ISO timestamp.
+                { EntityType: 'DATE_TIME', Value: '1958-03-14', Score: 0.99 },
+                { EntityType: 'MRN', Value: '482913', Score: 0.99 },
+                { EntityType: 'HEALTH_PLAN_ID', Value: '6205', Score: 0.99 },
+                { EntityType: 'FINANCIAL_ACCOUNT', Value: '8142', Score: 0.99 },
+            ], { RequireWordBoundaries: false })),
+        };
+        const record = { DateOfBirth: birthDate, MRN: 482913, HealthPlanID: 6205, FinancialAccount: 8142 };
+
+        it('redacts accepted dates and short identifiers, preserving rejected scalars by identity', async () => {
+            const engine = new PIIProtectionEngine({ Stage2Model: model });
+            const unmatched = new Date('2001-02-03');
+            const invalid = new Date(NaN);
+            const result = await engine.ScrubStructured({ ...record, dates: [unmatched, invalid], PatientMRN: 123 }, {
+                Profile: 'HIPAA_SafeHarbor',
+            });
+            expect(result.ScrubbedData).toMatchObject({
+                DateOfBirth: '[REDACTED_DATE_TIME]', MRN: '[REDACTED_MRN]',
+                HealthPlanID: '[REDACTED_HEALTH_PLAN_ID]', FinancialAccount: '[REDACTED_FINANCIAL_ACCOUNT]',
+                PatientMRN: 123,
+            });
+            expect(result.ScrubbedData.dates[0]).toBe(unmatched);
+            expect(result.ScrubbedData.dates[1]).toBe(invalid);
+            expect(result.RedactionCount).toBe(4);
+            expect(result.TouchedPaths).toEqual(Object.keys(record));
+            expect(record.DateOfBirth).toBe(birthDate);
+        });
+
+        it('rehydrates whole ISO timestamps and decimal identifiers from a shared vault', async () => {
+            const engine = new PIIProtectionEngine({ Stage2Model: model, DefaultProfile: 'HIPAA_SafeHarbor' });
+            const result = await engine.ScrubStructured(record, { Mode: 'pseudonymize' });
+            expect(Object.values(result.ScrubbedData)).toEqual([
+                '[[PII:DATE_TIME_1]]', '[[PII:MRN_1]]', '[[PII:HEALTH_PLAN_ID_1]]', '[[PII:FINANCIAL_ACCOUNT_1]]',
+            ]);
+            expect(engine.Rehydrate(Object.values(result.ScrubbedData).join(' '), result.Vault!).Text)
+                .toBe('1958-03-14T00:00:00.000Z 482913 6205 8142');
+        });
+
+        it('prepares only requested semantic types with field context, including root columns and arrays', () => {
+            const date = PrepareStructuredScrub(birthDate, { EntityTypes: ['DATE_TIME'] }, 'BirthDate');
+            expect(date.RootScalarKind).toBe('date');
+            expect(date.BatchTexts).toEqual([birthDate.toISOString()]);
+            expect(date.BatchOptions[0]).toMatchObject({ FieldHint: 'BirthDate', ContextWords: ['birth', 'date'] });
+            const mrn = PrepareStructuredScrub(482913, { Profile: 'HIPAA_SafeHarbor' }, 'PatientMRN');
+            expect(mrn.RootScalarKind).toBe('numeric');
+            expect(mrn.BatchTexts).toEqual(['482913']);
+            expect(mrn.BatchOptions[0]).toMatchObject({ FieldHint: 'PatientMRN', ContextWords: ['patient', 'mrn'] });
+            const ids = PrepareStructuredScrub([0, 482913n, -1, 2.5, Infinity], { EntityTypes: ['MRN'] }, 'MedicalRecordNumber');
+            expect(ids.BatchTexts).toEqual(['0', '482913']);
+            expect(ids.RootScalarKind).toBeUndefined();
+            expect(PrepareStructuredScrub(8142, { EntityTypes: ['FINANCIAL_ACCOUNT'] }, 'AccountNumber').BatchTexts).toEqual(['8142']);
+            expect(PrepareStructuredScrub(6205, { EntityTypes: ['HEALTH_PLAN_ID'], ContextWords: ['member'] }).BatchTexts).toEqual(['6205']);
+            expect(PrepareStructuredScrub(482913, { EntityTypes: ['MRN'], FieldHint: 'MRN' }).BatchTexts).toEqual(['482913']);
+        });
+
+        it('keeps StructuredPII, explicit exclusions, invalid dates, numeric opt-outs and metrics out of the model', async () => {
+            const engine = new PIIProtectionEngine();
+            const result = await engine.ScrubStructured(record, { Profile: 'StructuredPII' });
+            expect(result.ScrubbedData).toEqual(record);
+            expect(result.RedactionCount).toBe(0);
+            expect(PrepareStructuredScrub(birthDate).BatchTexts).toEqual([]);
+            expect(PrepareStructuredScrub(482913, {}, 'MRN').BatchTexts).toEqual([]);
+            const hipaa = { Profile: 'HIPAA_SafeHarbor' } as const;
+            expect(PrepareStructuredScrub(new Date(NaN), hipaa).BatchTexts).toEqual([]);
+            expect(PrepareStructuredScrub(birthDate, { ...hipaa, EntityTypes: ['MRN'] }).BatchTexts).toEqual([]);
+            expect(PrepareStructuredScrub(482913, { ...hipaa, EntityTypes: ['FINANCIAL_ACCOUNT'] }, 'MRN').BatchTexts).toEqual([]);
+            expect(PrepareStructuredScrub(482913, { ...hipaa, ScanNumericLeaves: false }, 'MRN').BatchTexts).toEqual([]);
+            expect(PrepareStructuredScrub(482913, { ...hipaa, UseFieldNameContextHints: false }, 'MRN').BatchTexts).toEqual([]);
+            for (const field of ['age', 'count', 'page', 'limit', 'status', 'displayOrder', 'sortOrder', 'version', 'total',
+                'memberCount', 'patientAge', 'accountTotal', 'recordLimit', 'claimStatus', 'planVersion']) {
+                expect(PrepareStructuredScrub(482913, { ...hipaa, ContextWords: ['patient'] }, field).BatchTexts, field).toEqual([]);
+            }
+        });
+    });
+
     it('splits camelCase and snake_case identifiers into context words and matches path globs', () => {
         expect(SplitIdentifierToContextWords('patientSocialSecurityNo')).toEqual([
             'patient',

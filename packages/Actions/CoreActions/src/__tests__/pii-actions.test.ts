@@ -117,6 +117,25 @@ describe('PII Protection Core Actions', () => {
         expect(result.Message).not.toContain('alice@example.org');
     });
 
+    it.each([70, -0.1, 'not-a-number', NaN, Infinity, '0.7x', '  ', false])(
+        'Detect PII rejects invalid ScoreThreshold %s without reporting a clean result', async ScoreThreshold => {
+            const params = makeParams({ Text: 'SSN 219-09-9999 jane@acme.com', ScoreThreshold }, owner);
+            expect(await new DetectPIIAction().Run(params)).toMatchObject({
+                Success: false, ResultCode: 'INVALID_SCORE_THRESHOLD',
+                Message: 'ScoreThreshold must be a finite number between 0 and 1.',
+            });
+            expect(getOutput(params, 'HasPII')).toBeUndefined();
+        }
+    );
+
+    it.each([0, 1, '0.70', '', null])('Detect PII accepts a valid or omitted ScoreThreshold %s', async ScoreThreshold => {
+        const params = makeParams({ Text: 'jane@acme.com', ScoreThreshold }, owner);
+        expect(await new DetectPIIAction().Run(params)).toMatchObject({ Success: true, ResultCode: 'SUCCESS' });
+        if (ScoreThreshold !== 1) {
+            expect(getOutput(params, 'HasPII')).toBe(true);
+        }
+    });
+
     it('Redact Text supports both Mode strings and platform RedactionModeID resolution', async () => {
         const action = new RedactTextAction();
         expect(action.SupportsAudience).toBe(true);
@@ -688,8 +707,21 @@ describe('PII Protection Core Actions', () => {
                 'MJ: Action Params': Array<{
                     fields: { Name: string; Type: string; DefaultValue?: string | null };
                 }>;
+                'MJ: Action Result Codes': Array<{
+                    fields: { ActionID: string; ResultCode: string; IsSuccess: boolean; Description: string };
+                    primaryKey: { ID: string };
+                }>;
             };
         }>;
+
+        const detect = rawActions.find(action => action.fields.Name === 'Detect PII');
+        expect(detect?.relatedEntities['MJ: Action Result Codes']).toContainEqual({
+            fields: {
+                ActionID: '@parent:ID', ResultCode: 'INVALID_SCORE_THRESHOLD', IsSuccess: false,
+                Description: 'ScoreThreshold must be a finite number between 0 and 1.',
+            },
+            primaryKey: { ID: '5673AE48-5799-4B9A-9094-09158576A15B' },
+        });
 
         // Verify metadata omits DefaultValue on ScoreThreshold and EnableStage2 across all 3 actions
         for (const actionName of ['Detect PII', 'Redact Text', 'Scrub Structured Data']) {

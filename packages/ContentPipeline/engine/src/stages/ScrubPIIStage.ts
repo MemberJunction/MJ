@@ -65,6 +65,7 @@ import {
 import {
     ApplyPreparedStructuredScrub,
     GetProfileDefinition,
+    HasNumericIdentifierContext,
     type IPIIRedactionOperator,
     IsExactUUID,
     IsValidPIIPolicyProfile,
@@ -267,8 +268,6 @@ interface EffectiveScrubPolicy {
 /** One scannable `Pipeline.customColumns` entry prepared via L0 structured leaf/nested-key traversal. */
 interface CustomColumnSnapshotEntry {
     Key: string;
-    OriginalValue: unknown;
-    IsNumericScalar: boolean;
     Plan: PreparedStructuredScrub<unknown>;
 }
 
@@ -277,7 +276,7 @@ interface RecordTextSnapshot {
     Text: string | null;
     Title: string | null;
     Decorator: string | null;
-    /** Scannable string, numeric/bigint, and nested object/array entries from `Pipeline.customColumns`. */
+    /** Scannable scalars and nested object/array entries from `Pipeline.customColumns`. */
     CustomColumnEntries: CustomColumnSnapshotEntry[];
     /** True when `Pipeline.customColumns` explicitly supplies `Description` (taking precedence over hydrated `Pipeline.description`). */
     HasCustomDescription: boolean;
@@ -665,9 +664,11 @@ export class ScrubPIIStage extends BasePipelineStage {
                 const entityTypesSet = new Set<PIIEntityType>();
                 const totalFindings = this.collectFindingsSummary(allDetectResults, entityTypesSet);
                 const hasTruncatedCustom = this.hasTruncatedCustomColumn(metadataFields, detection);
-                this.checkMetadataStage2Degraded(allDetectResults, policy, record, context);
-                this.preserveExistingQuarantinedChildClears(record);
+                const degraded = this.checkMetadataStage2Degraded(allDetectResults, policy, record, context);
+                this.preserveExistingQuarantinedChildClears(record, policy.DetectOptions);
                 if (totalFindings > 0 || hasTruncatedCustom) {
+                    this.writeExtensions(record, totalFindings, [...entityTypesSet], 'Quarantine', policy.RedactionModeID,
+                        true, existingMetadata.VaultID ?? null, degraded);
                     record.MarkComplete();
                     record.SetExtension('Pipeline', 'childSkipped', true);
                     record.SetExtension(
@@ -680,7 +681,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 }
                 return;
             }
-            this.preserveExistingQuarantinedChildClears(record);
+            this.preserveExistingQuarantinedChildClears(record, policy.DetectOptions);
             return;
         }
 
@@ -779,8 +780,8 @@ export class ScrubPIIStage extends BasePipelineStage {
         );
     }
 
-    private preserveExistingQuarantinedChildClears(record: WorkingRecord): void {
-        const stripped = this.clearUnscrubbedMetadataPreservingDate(record);
+    private preserveExistingQuarantinedChildClears(record: WorkingRecord, options: PIIDetectOptions): void {
+        const stripped = this.clearUnscrubbedMetadataPreservingDate(record, options);
         const existingClears = record.GetExtension<string[]>('Pipeline', 'clearColumns') ?? [];
         record.SetExtension(
             'Pipeline',
@@ -905,20 +906,11 @@ export class ScrubPIIStage extends BasePipelineStage {
             record.Restore('Date', null, 0, 'Hydrate');
             record.SetExtension('Pipeline', 'checksum', undefined);
             record.SetExtension('Pipeline', 'request', undefined);
-            this.writeExtensions(
-                record,
-                totalFindings,
-                entityTypes,
-                'Quarantine',
-                policy.RedactionModeID,
-                true,
-                vaultID,
-                stage2Degraded,
-                false
-            );
         }
+        this.writeExtensions(record, totalFindings, entityTypes, 'Quarantine', policy.RedactionModeID,
+            true, vaultID, stage2Degraded);
 
-        const stripped = ScrubPIIStage.StripUnscrubbedTextExtensions(record);
+        const stripped = ScrubPIIStage.StripUnscrubbedTextExtensions(record, policy.DetectOptions);
         const existingCols = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
         record.SetExtension('Pipeline', 'columns', {
             ...existingCols,
@@ -1460,13 +1452,13 @@ export class ScrubPIIStage extends BasePipelineStage {
     }
 
     /** Clears proposed raw text fields & custom text columns while preserving an incoming `Date` proposal. */
-    private clearUnscrubbedMetadataPreservingDate(record: WorkingRecord): string[] {
+    private clearUnscrubbedMetadataPreservingDate(record: WorkingRecord, options?: PIIDetectOptions): string[] {
         const proposedDate = record.ChangedFields.includes('Date') ? record.GetField('Date') : undefined;
         record.ClearChanged();
         if (proposedDate) {
             record.Propose('Date', proposedDate.Value, proposedDate.Confidence, proposedDate.SetBy);
         }
-        return ScrubPIIStage.StripUnscrubbedTextExtensions(record);
+        return ScrubPIIStage.StripUnscrubbedTextExtensions(record, options);
     }
 
     private async runInternal(record: WorkingRecord, context: StageContext): Promise<StageOutcome> {
@@ -1828,7 +1820,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         await this.markOrDeferQuarantinedChunksForDeletion(record, context);
         ScrubPIIStage.ClearUnsafeChangedFields(record);
         record.MarkComplete();
-        const strippedTextColumns = ScrubPIIStage.StripUnscrubbedTextExtensions(record);
+        const strippedTextColumns = ScrubPIIStage.StripUnscrubbedTextExtensions(record, policy.DetectOptions);
         record.SetExtension('Pipeline', 'mediaBlocks', undefined);
         record.SetExtension('Pipeline', 'embedContent', undefined);
         const sanitizedColumns = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
@@ -3022,10 +3014,8 @@ export class ScrubPIIStage extends BasePipelineStage {
 
     /**
      * Applies resolved PII redaction/pseudonymization operators across `Pipeline.customColumns`
-     * (strings, numeric/bigint scalars, and nested objects/arrays). When PII is detected inside
-     * a top-level numeric/bigint column whose schema is not a string column, nulls nullable numeric
-     * columns or fails closed with `FatalStageError` on non-nullable numeric columns so raw PII is
-     * never committed.
+     * including nested structures. A date or numeric scalar can only become a token in a text
+     * column. Keep the conservative null fallback when schema metadata is unavailable.
      */
     private scrubCustomColumns(
         record: WorkingRecord,
@@ -3048,24 +3038,19 @@ export class ScrubPIIStage extends BasePipelineStage {
             if (!colHasFindings && !colPlan.HasTruncation) {
                 continue;
             }
-            if (entry.IsNumericScalar && colHasFindings) {
+            if (colPlan.RootScalarKind && colHasFindings) {
                 const fieldInfo = this.resolveCustomColumnFieldInfo(record, entry.Key, context);
-                if (fieldInfo?.TSType === EntityFieldTSType.String) {
-                    const applied = ApplyPreparedStructuredScrub(colPlan, colResults, opRegistry, {
-                        Mode: operator.Name,
-                        Vault: vault,
-                    });
-                    scrubbedCustomColumns.set(entry.Key, applied.ScrubbedData);
-                } else if (fieldInfo?.TSType === EntityFieldTSType.Number && fieldInfo.AllowsNull === false) {
+                if (fieldInfo?.AllowsNull === false &&
+                    (fieldInfo.TSType === EntityFieldTSType.Number || fieldInfo.TSType === EntityFieldTSType.Date)) {
+                    const kind = fieldInfo.TSType === EntityFieldTSType.Date ? 'date' : 'numeric';
                     throw new FatalStageError(
-                        `ScrubPIIStage: custom column '${entry.Key}' is a non-nullable numeric column containing detected PII and cannot hold a redacted string or null; refusing to commit raw PII.`
+                        `ScrubPIIStage: custom column '${entry.Key}' is a non-nullable ${kind} column containing detected PII and cannot hold a redacted string or null.`
                     );
-                } else {
-                    // Numeric column (nullable or unknown schema metadata): cannot safely hold a redacted
-                    // string, so clear to null rather than risking a DB error or committing raw PII.
-                    scrubbedCustomColumns.set(entry.Key, null);
                 }
-                continue;
+                if (fieldInfo?.TSType !== EntityFieldTSType.String) {
+                    scrubbedCustomColumns.set(entry.Key, null);
+                    continue;
+                }
             }
             const applied = ApplyPreparedStructuredScrub(colPlan, colResults, opRegistry, {
                 Mode: operator.Name,
@@ -3266,9 +3251,12 @@ export class ScrubPIIStage extends BasePipelineStage {
      * quarantine, early stop, or failure (and checked when routing discovered metadata children).
      *
      * Keeps only provably non-PII scalars (`null`, `undefined`, `boolean`, exact RFC-4122 UUIDs,
-     * and small safe integer metrics below `MIN_SCANNABLE_NUMERIC_LEAF` such as `PageCount`).
+     * and small safe integer metrics such as `PageCount`). Before policy resolution, consider
+     * all contextual identifier types so an MRN-only child reaches the scrubber.
      */
-    public static IsPotentiallySensitiveExtensionValue(value: unknown): boolean {
+    public static IsPotentiallySensitiveExtensionValue(
+        value: unknown, fieldName = '', entityTypes?: readonly PIIEntityType[]
+    ): boolean {
         if (value === null || value === undefined || typeof value === 'boolean') {
             return false;
         }
@@ -3276,7 +3264,8 @@ export class ScrubPIIStage extends BasePipelineStage {
             return !IsExactUUID(value);
         }
         if (typeof value === 'number') {
-            return !(Number.isSafeInteger(value) && Math.abs(value) < MIN_SCANNABLE_NUMERIC_LEAF);
+            return !Number.isSafeInteger(value) || Math.abs(value) >= MIN_SCANNABLE_NUMERIC_LEAF ||
+                (value >= 0 && HasNumericIdentifierContext(fieldName, entityTypes));
         }
         return true;
     }
@@ -3289,14 +3278,15 @@ export class ScrubPIIStage extends BasePipelineStage {
      * previously persisted raw values in `Pipeline.clearColumns`, and so `PipelineProcessor` can
      * reuse the exact same sanitization when an earlier stage in a `ScrubPII` chain stops early.
      */
-    public static StripUnscrubbedTextExtensions(record: WorkingRecord): string[] {
+    public static StripUnscrubbedTextExtensions(record: WorkingRecord, options?: PIIDetectOptions): string[] {
         const removedColumns: string[] = [];
+        const entityTypes = options && (options.EntityTypes ?? GetProfileDefinition(options.Profile ?? 'StructuredPII').EntityTypes);
 
         const customCols = record.GetExtension<Record<string, unknown>>('Pipeline', 'customColumns');
         if (customCols && typeof customCols === 'object' && !Array.isArray(customCols)) {
             const keptCustom: Record<string, unknown> = {};
             for (const [key, value] of Object.entries(customCols)) {
-                if (ScrubPIIStage.IsPotentiallySensitiveExtensionValue(value)) {
+                if (ScrubPIIStage.IsPotentiallySensitiveExtensionValue(value, key, entityTypes)) {
                     removedColumns.push(key);
                 } else {
                     keptCustom[key] = value;
@@ -3312,7 +3302,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 for (const [key, value] of Object.entries(cols)) {
                     if (
                         !SAFE_FRAMEWORK_PIPELINE_COLUMNS.has(key) &&
-                        ScrubPIIStage.IsPotentiallySensitiveExtensionValue(value)
+                        ScrubPIIStage.IsPotentiallySensitiveExtensionValue(value, key, entityTypes)
                     ) {
                         removedColumns.push(key);
                     } else {
@@ -3579,12 +3569,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                     key
                 );
                 if (plan.BatchTexts.length > 0 || plan.HasTruncation) {
-                    customColumnEntries.push({
-                        Key: key,
-                        OriginalValue: value,
-                        IsNumericScalar: typeof value === 'number' || typeof value === 'bigint',
-                        Plan: plan,
-                    });
+                    customColumnEntries.push({ Key: key, Plan: plan });
                 }
             }
         }

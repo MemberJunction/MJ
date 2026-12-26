@@ -222,11 +222,10 @@ export interface StructuredScrubOptions extends PIIRedactOptions {
     /** Derive context words from camelCase/snake_case field names (default: `true`). */
     UseFieldNameContextHints?: boolean;
     /**
-     * Scan non-negative integer `number` and `bigint` leaves (7+ digits, e.g., numeric SSNs, cards, NPIs, ABA routing)
-     * via their decimal string form and replace the leaf only when a PII span is accepted (default: `true`).
-     * Unmatched numbers keep their original JS type. Object property keys are also scanned and rewritten with
-     * collision-safe names when sensitive; other non-string values (`boolean`, `Date`, `RegExp`, floats, small numbers)
-     * are not scanned automatically — use `ForceRedactPaths` when needed.
+     * Scan non-negative integer `number` and `bigint` leaves (default: `true`). Seven or more digits
+     * qualify automatically. Shorter values need context for an enabled semantic identifier.
+     * Independently, DATE_TIME enables ISO scanning of valid Date leaves. Only accepted findings
+     * replace these scalars. Unmatched values retain their original JS types.
      */
     ScanNumericLeaves?: boolean;
     /** Maximum object nesting depth before emitting `'[MaxDepthExceeded]'` (default: `24`). */

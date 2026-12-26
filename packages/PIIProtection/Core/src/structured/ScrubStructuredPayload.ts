@@ -12,6 +12,7 @@
  */
 
 import { IsExactUUID } from '../normalizer/ImmunityMask.js';
+import { GetProfileDefinition } from '../profiles.js';
 import type {
     PIIDetectOptions,
     PIIDetectResult,
@@ -33,8 +34,8 @@ export const DEFAULT_MAX_STRUCTURED_DEPTH = 24; // Bounds recursive object trave
  */
 export const DEFAULT_MAX_STRUCTURED_REPEAT_EXPANSIONS = 2_000; // Bounds dense shared-object DAGs and wildcard-globbed cliques without truncating ordinary trees
 
-/** Minimum 7-digit integer threshold for numeric PII IDs (SSN/CC/NPI/ABA/DL/MRN). */
-export const MIN_SCANNABLE_NUMERIC_LEAF = 1_000_000; // Minimum 7-digit integer threshold for numeric PII IDs (SSN/CC/NPI/ABA/DL/MRN)
+/** Unconditional numeric scan floor. Shorter identifiers need semantic context. */
+export const MIN_SCANNABLE_NUMERIC_LEAF = 1_000_000; // Seven digits cover structured IDs including SSNs missing leading zeros.
 
 /** BigInt equivalent of the 7-digit minimum numeric PII ID threshold. */
 export const MIN_SCANNABLE_BIGINT_LEAF = 1_000_000n; // BigInt equivalent of 7-digit minimum numeric PII ID threshold
@@ -70,11 +71,20 @@ const TELEPHONY_FK_PREFIX_WORDS: ReadonlySet<string> = new Set([
     'cell',
 ]);
 
+const NUMERIC_ID_HINTS: ReadonlyMap<PIIEntityType, ReadonlySet<string>> = new Map([
+    ['MRN', new Set(['mrn', 'medical', 'record', 'patient', 'chart', 'medicalrecordnumber', 'patientmrn'])],
+    ['HEALTH_PLAN_ID', new Set(['health', 'plan', 'member', 'policy', 'subscriber', 'beneficiary', 'claim', 'healthplanid'])],
+    ['FINANCIAL_ACCOUNT', new Set(['financial', 'fin', 'account', 'acct', 'iban', 'routing', 'accountnumber', 'financialaccount'])],
+]);
+const METRIC_WORDS = new Set(['age', 'count', 'page', 'limit', 'status', 'order', 'version', 'total']);
+
 /** Batched detection callback invoked once per `ScrubStructuredPayload` execution. */
 export type StructuredDetectBatchFn = (
     texts: readonly string[],
     options: readonly PIIDetectOptions[]
 ) => Promise<PIIDetectResult[]>;
+
+type NonStringScalarKind = 'date' | 'numeric';
 
 interface CollectedLeaf {
     /** Containing object/array (`null` for a root primitive leaf). */
@@ -83,6 +93,7 @@ interface CollectedLeaf {
     LeafKey: string;
     FieldName: string;
     Value: string;
+    ScalarKind?: NonStringScalarKind;
     DerivedContextWords: string[];
 }
 
@@ -736,7 +747,7 @@ function cloneUntouchedValue(
         return { Value: value, HitMaxDepth: false, HitMaxNodes: false };
     }
     if (value instanceof Date) {
-        return { Value: new Date(value.getTime()), HitMaxDepth: false, HitMaxNodes: false };
+        return { Value: ctx.ScanDates ? value : new Date(value.getTime()), HitMaxDepth: false, HitMaxNodes: false };
     }
     if (value instanceof RegExp) {
         return { Value: new RegExp(value.source, value.flags), HitMaxDepth: false, HitMaxNodes: false };
@@ -942,18 +953,45 @@ function deriveEffectiveFieldContextWords(fieldName: string, useHints: boolean):
     return expandIdentifierTokens(rawWords);
 }
 
-/** Converts an eligible integer `number` or `bigint` leaf to its decimal string representation for scanning. */
-function extractRawNumericDigits(value: unknown, scanNumericLeaves: boolean): string | null {
-    if (!scanNumericLeaves) {
+/**
+ * Matches short integer identifiers by whole words. Before policy resolution (e.g. discovery
+ * and failure cleanup), callers can omit entity types to consider all supported identifiers.
+ */
+export function HasNumericIdentifierContext(
+    fieldName: string,
+    entityTypes?: readonly PIIEntityType[],
+    contextWords: readonly string[] = [],
+    useFieldHints = true
+): boolean {
+    const words = SplitIdentifierToContextWords(fieldName);
+    // A general patient/member hint must never promote fields like PatientAge or MemberCount.
+    if (words.some(word => METRIC_WORDS.has(word))) {
+        return false;
+    }
+    for (const [type, hints] of NUMERIC_ID_HINTS) {
+        if (entityTypes && !entityTypes.includes(type)) {
+            continue;
+        }
+        if ((useFieldHints && words.some(word => hints.has(word))) || contextWords.some(word => hints.has(word.toLowerCase()))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/** Keeps the seven-digit structured scan independent of optional semantic ID detection. */
+function extractRawNumericDigits(value: number | bigint, fieldName: string, ctx: CollectContext): string | null {
+    if (ctx.Options.ScanNumericLeaves === false || value < 0 || (typeof value === 'number' && !Number.isSafeInteger(value))) {
         return null;
     }
-    if (typeof value === 'number' && Number.isSafeInteger(value) && value >= MIN_SCANNABLE_NUMERIC_LEAF) {
+    const structured = typeof value === 'number' ? value >= MIN_SCANNABLE_NUMERIC_LEAF : value >= MIN_SCANNABLE_BIGINT_LEAF;
+    if (structured) {
         return String(value);
     }
-    if (typeof value === 'bigint' && value >= MIN_SCANNABLE_BIGINT_LEAF) {
-        return value.toString();
-    }
-    return null;
+    const isIdentifier = ctx.ScanShortIDs && HasNumericIdentifierContext(
+        fieldName, ctx.EntityTypes, ctx.Options.ContextWords, ctx.Options.UseFieldNameContextHints
+    );
+    return isIdentifier ? String(value) : null;
 }
 
 /** Left-pads 7-8 digit numeric leaves to 9 digits when field-name words match SSN, ITIN, or ABA routing context. */
@@ -971,6 +1009,9 @@ function maybePadNineDigitNumericLeaf(digits: string, derivedWords: readonly str
 interface CollectContext {
     MaxDepth: number;
     Options: StructuredScrubOptions;
+    EntityTypes: readonly PIIEntityType[];
+    ScanShortIDs: boolean;
+    ScanDates: boolean;
     Budget: NodeVisitBudget;
     Leaves: CollectedLeaf[];
     CollectedKeysByOwner: WeakMap<object, Set<string>>;
@@ -989,6 +1030,7 @@ function recordLeafIfNew(
     fieldName: string,
     leafValue: string,
     ctx: CollectContext,
+    scalarKind?: NonStringScalarKind,
     precomputedDerivedWords?: string[]
 ): void {
     if (owner !== null) {
@@ -1010,6 +1052,7 @@ function recordLeafIfNew(
         LeafKey: leafKey,
         FieldName: fieldName,
         Value: leafValue,
+        ScalarKind: scalarKind,
         DerivedContextWords: derivedWords,
     });
 }
@@ -1055,7 +1098,7 @@ function recordObjectKeyIfNew(
     ctx.ObjectKeys.push({ Owner: owner, Key: key, ScanIndex: scanIndex });
 }
 
-/** Pass 1: collects eligible string/numeric leaves and object property names with cycle, depth, memoization, and node-budget safety. */
+/** Pass 1 collects eligible scalar leaves and keys with cycle, depth, memoization, and node-budget safety. */
 function collectLeaves(
     value: unknown,
     owner: object | null,
@@ -1086,14 +1129,21 @@ function collectLeaves(
         }
         return { HitMaxDepth: false, HitMaxNodes: false };
     }
-    const rawDigits = extractRawNumericDigits(value, ctx.Options.ScanNumericLeaves ?? true);
-    if (rawDigits !== null) {
-        const derivedWords = deriveEffectiveFieldContextWords(fieldName, ctx.Options.UseFieldNameContextHints ?? true);
-        const scannableDigits = maybePadNineDigitNumericLeaf(rawDigits, derivedWords);
-        recordLeafIfNew(owner, leafKey, fieldName, scannableDigits, ctx, derivedWords);
+    if (value instanceof Date) {
+        if (ctx.ScanDates && !Number.isNaN(value.getTime())) {
+            recordLeafIfNew(owner, leafKey, fieldName, value.toISOString(), ctx, 'date');
+        }
         return { HitMaxDepth: false, HitMaxNodes: false };
     }
-    if (typeof value !== 'object' || value instanceof Date || value instanceof RegExp) {
+    if (typeof value === 'number' || typeof value === 'bigint') {
+        const rawDigits = extractRawNumericDigits(value, fieldName, ctx);
+        if (rawDigits !== null) {
+            const words = deriveEffectiveFieldContextWords(fieldName, ctx.Options.UseFieldNameContextHints ?? true);
+            recordLeafIfNew(owner, leafKey, fieldName, maybePadNineDigitNumericLeaf(rawDigits, words), ctx, 'numeric', words);
+        }
+        return { HitMaxDepth: false, HitMaxNodes: false };
+    }
+    if (typeof value !== 'object' || value instanceof RegExp) {
         return { HitMaxDepth: false, HitMaxNodes: false };
     }
     if (ancestors.has(value)) {
@@ -1183,6 +1233,7 @@ function collectLeaves(
 
 interface RebuildContext {
     MaxDepth: number;
+    ScanDates: boolean;
     Options: StructuredScrubOptions;
     Registry: PIIRedactionOperatorRegistry;
     VaultState: StructuredVaultState;
@@ -1353,7 +1404,8 @@ function rebuildClonedValue(
     if (typeof value === 'boolean') {
         return { Value: value, HitMaxDepth: false, HitMaxNodes: false };
     }
-    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') {
+    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint' ||
+        (ctx.ScanDates && value instanceof Date)) {
         const replacement = lookupScrubbedLeaf(owner, leafKey, ctx);
         if (replacement !== undefined) {
             ctx.TouchedPaths.add(scrubbedPath);
@@ -1520,6 +1572,8 @@ function storeScrubbedObjectKey(
  * before applying transformations via {@link ApplyPreparedStructuredScrub}.
  */
 export interface PreparedStructuredScrub<T> {
+    /** Origin of a collected non-string root scalar. Nested leaves do not change the root column type. */
+    readonly RootScalarKind?: NonStringScalarKind;
     /** Batched leaf strings and nested object keys to pass to `DetectBatch()`. */
     readonly BatchTexts: readonly string[];
     /** Per-entry detection options with derived `FieldHint` and `ContextWords`. */
@@ -1587,7 +1641,7 @@ function buildPreparedBatchInputs(
 /**
  * Pass 1 of structured PII scrubbing: traverses `data` safely (with optional `rootFieldName`
  * supplying column/field context for root primitives and root arrays), collects scannable
- * string/numeric/bigint leaves and nested object keys, and returns the exact batch inputs
+ * string, numeric, bigint and date leaves and nested object keys, and returns the exact batch inputs
  * to feed into `DetectBatch()`.
  */
 export function PrepareStructuredScrub<T>(
@@ -1597,9 +1651,13 @@ export function PrepareStructuredScrub<T>(
 ): PreparedStructuredScrub<T> {
     const maxDepth = options.MaxDepth ?? DEFAULT_MAX_STRUCTURED_DEPTH;
     const resolvedBudgets = resolveNodeBudgets(options.MaxNodes);
+    const entityTypes = options.EntityTypes ?? GetProfileDefinition(options.Profile ?? 'StructuredPII').EntityTypes;
     const collectCtx: CollectContext = {
         MaxDepth: maxDepth,
         Options: options,
+        EntityTypes: entityTypes,
+        ScanShortIDs: entityTypes.some(type => NUMERIC_ID_HINTS.has(type)),
+        ScanDates: entityTypes.includes('DATE_TIME'),
         Budget: createNodeBudget(resolvedBudgets),
         Leaves: [],
         CollectedKeysByOwner: new WeakMap<object, Set<string>>(),
@@ -1610,6 +1668,8 @@ export function PrepareStructuredScrub<T>(
         ScannedMemo: createNodeMemoStore<ScannedMemoEntry>(),
         TruncatedKeys: new Set<string>(),
     };
+    // Keep the same array identity key in both passes when the caller supplies a root hint.
+    const effectiveRootField = rootFieldName || (collectCtx.ScanShortIDs || collectCtx.ScanDates ? options.FieldHint ?? '' : '');
     const outcome = collectLeaves(
         data,
         null,
@@ -1617,13 +1677,14 @@ export function PrepareStructuredScrub<T>(
         '',
         '',
         [],
-        rootFieldName,
+        effectiveRootField,
         0,
         new WeakSet<object>(),
         collectCtx
     );
     const { BatchTexts, BatchOptions } = buildPreparedBatchInputs(collectCtx, options);
     const prepared: PreparedStructuredScrub<T> = {
+        RootScalarKind: collectCtx.Leaves[0]?.Owner === null ? collectCtx.Leaves[0].ScalarKind : undefined,
         BatchTexts,
         BatchOptions,
         HasTruncation: outcome.HitMaxDepth || outcome.HitMaxNodes,
@@ -1632,7 +1693,7 @@ export function PrepareStructuredScrub<T>(
     PREPARED_SCRUB_INTERNALS.set(prepared as PreparedStructuredScrub<unknown>, {
         MaxDepth: maxDepth,
         ResolvedBudgets: resolvedBudgets,
-        RootFieldName: rootFieldName,
+        RootFieldName: effectiveRootField,
         BaseOptions: options,
         CollectCtx: collectCtx,
     });
@@ -1691,7 +1752,12 @@ export function ApplyPreparedStructuredScrub<T>(
                 stage2Degraded = true;
             }
             if (res.Spans.length > 0) {
-                const applied = applySpansToLeaf(leaf.Value, res.Spans, options, registry, vaultState, entityCounts);
+                // Dates are atomic. Even a calendar-only match must vault the full ISO timestamp
+                // and leave no time or timezone suffix outside the replacement token.
+                const spans = leaf.ScalarKind === 'date'
+                    ? [{ ...res.Spans[0], Start: 0, End: leaf.Value.length }]
+                    : res.Spans;
+                const applied = applySpansToLeaf(leaf.Value, spans, options, registry, vaultState, entityCounts);
                 const rootVal = storeScrubbedLeaf(leaf, applied.Scrubbed, scrubbedByOwner);
                 if (rootVal !== undefined) {
                     scrubbedRootValue = rootVal;
@@ -1725,6 +1791,7 @@ export function ApplyPreparedStructuredScrub<T>(
 
     const rebuildCtx: RebuildContext = {
         MaxDepth: maxDepth,
+        ScanDates: collectCtx.ScanDates,
         Options: options,
         Registry: registry,
         VaultState: vaultState,

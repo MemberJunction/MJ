@@ -1,6 +1,7 @@
 import { type ActionResultSimple, type RunActionParams } from '@memberjunction/actions-base';
 import { BaseAction } from '@memberjunction/actions';
 import { RegisterClass } from '@memberjunction/global';
+import { PIIInvalidScoreThresholdError, ValidatePIIScoreThreshold } from '@memberjunction/pii-protection-mj';
 import { BasePIIAction } from './base-pii.action.js';
 
 /**
@@ -45,7 +46,7 @@ export class DetectPIIAction extends BasePIIAction {
             const result = await this.GetEngine().Detect(text, {
                 Profile: Profile,
                 EntityTypes: EntityTypes,
-                ScoreThreshold: this.GetNumberParam(params, 'ScoreThreshold'),
+                ScoreThreshold: this.parseScoreThreshold(params),
                 EnableStage2: EnableStage2,
                 AllowList: this.GetStringArrayParam(params, 'AllowList'),
                 ContextWords: this.GetStringArrayParam(params, 'ContextWords'),
@@ -82,7 +83,24 @@ export class DetectPIIAction extends BasePIIAction {
                 }),
             };
         } catch (error) {
+            if (error instanceof PIIInvalidScoreThresholdError) {
+                return { Success: false, ResultCode: 'INVALID_SCORE_THRESHOLD', Message: error.message };
+            }
             return this.HandlePIIActionError(error);
         }
+    }
+
+    /** GetNumberParam discards malformed input, which would silently select the profile default. */
+    private parseScoreThreshold(params: RunActionParams): number | undefined {
+        const raw = this.GetRawParam(params, 'ScoreThreshold');
+        if (raw === undefined || raw === null || raw === '') {
+            return undefined;
+        }
+        if (typeof raw !== 'number' && (typeof raw !== 'string' || !raw.trim())) {
+            throw new PIIInvalidScoreThresholdError();
+        }
+        const threshold = Number(raw);
+        ValidatePIIScoreThreshold(threshold);
+        return threshold;
     }
 }

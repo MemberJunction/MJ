@@ -16,6 +16,7 @@ import {
 } from '@memberjunction/content-pipeline-base';
 import type { RecordProcessorContext, RecordRef } from '@memberjunction/record-set-processor-base';
 import {
+    AnchorVerbatimSpans,
     type IPIIDecisionModel,
     type IPIIRedactionOperator,
     type PIIOperatorApplyContext,
@@ -432,6 +433,144 @@ describe('ScrubPIIStage', () => {
 
     afterEach(() => {
         MJPIIProtectionEngine.Instance.ResetVaultStorageToDefault();
+    });
+
+    describe('HIPAA scalar columns', () => {
+        const model: IPIIDecisionModel = {
+            Name: 'Clinical identifiers',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: async ({ Texts }) => Texts.map(text => AnchorVerbatimSpans(text, [
+                { EntityType: 'DATE_TIME', Value: '1958-03-14T00:00:00.000Z', Score: 0.99 },
+                { EntityType: 'MRN', Value: '482913', Score: 0.99 },
+            ])),
+        };
+        const columns = { BirthDate: new Date('1958-03-14'), MRN: 482913, PageCount: 5 };
+        const newRecord = () => {
+            const record = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'https://x.test/chart', 'chart-1'));
+            record.SetExtension('Pipeline', 'customColumns', { ...columns });
+            return record;
+        };
+        const context = (action: string, birthType = 'datetime', nullable = true, mrnType = 'int') =>
+            makeContext({ PIIAction: action, PIIProfile: 'HIPAA_SafeHarbor' }, true, {
+                EntityByName: () => new EntityInfo({
+                    Name: 'MJ: Content Items',
+                    Fields: [
+                        { Name: 'BirthDate', Type: birthType, AllowsNull: nullable },
+                        { Name: 'MRN', Type: mrnType, AllowsNull: true },
+                    ],
+                }),
+            });
+        let stage: ScrubPIIStage;
+        beforeEach(() => {
+            stage = new ScrubPIIStage();
+            stage.EngineOverride = new PIIProtectionEngine({ Stage2Model: model });
+        });
+
+        describe.each(['Run', 'ScrubDiscoveredMetadataChild', 'ScrubRootMetadata'] as const)('%s', method => {
+            it('nulls nullable date and number columns and preserves unrelated metrics', async () => {
+                const record = newRecord();
+                const ctx = context('Redact');
+                if (method === 'Run') {
+                    await stage.Prepare([record], ctx);
+                }
+                await stage[method](record, ctx);
+                expect(record.GetExtension('Pipeline', 'customColumns')).toEqual({ BirthDate: null, MRN: null, PageCount: 5 });
+            });
+
+            it('writes replacements into text targets only', async () => {
+                const record = newRecord();
+                await stage[method](record, context('Redact', 'nvarchar', false, 'varchar'));
+                expect(record.GetExtension('Pipeline', 'customColumns')).toEqual({
+                    BirthDate: '[REDACTED_DATE_TIME]', MRN: '[REDACTED_MRN]', PageCount: 5,
+                });
+            });
+
+            it('fails closed and strips raw metadata for a non-nullable date', async () => {
+                const record = newRecord();
+                await expect(stage[method](record, context('Redact', 'date', false))).rejects.toBeInstanceOf(FatalStageError);
+                expect(record.GetExtension('Pipeline', 'customColumns')).toEqual({ PageCount: 5 });
+            });
+
+            it('counts both findings and skips the quarantined item without committing raw scalars', async () => {
+                const record = newRecord();
+                const outcome = await stage[method](record, context('Quarantine'));
+                if (method === 'Run') {
+                    expect(outcome).toMatchObject({ Status: 'Skipped' });
+                } else if (method === 'ScrubDiscoveredMetadataChild') {
+                    expect(record.GetExtension('Pipeline', 'childSkipped')).toBe(true);
+                }
+                expect(record.IsComplete).toBe(true);
+                expect(record.GetExtension(SCRUB_PII_STAGE, 'quarantined')).toBe(true);
+                expect(record.GetExtension(SCRUB_PII_STAGE, 'findingsCount')).toBe(2);
+                expect(record.GetExtension('Pipeline', 'customColumns')).toEqual({ PageCount: 5 });
+                expect(record.GetExtension('Pipeline', 'clearColumns')).toEqual(expect.arrayContaining(['BirthDate', 'MRN']));
+                expect(record.GetExtension('Pipeline', 'columns')).toMatchObject({ TaggingStatus: 'Skipped' });
+            });
+        });
+
+        it('routes a metadata-only child with just a short MRN through quarantine before CommitChild', async () => {
+            const { provider } = makeInMemoryPipelineProvider({ storedItem: { ID: 'chart-1' } });
+            const child = newRecord();
+            child.SetExtension('Pipeline', 'customColumns', { MRN: 482913 });
+            const previousExtract = customExtractBehaviour;
+            const hydrator = new WorkingRecordHydrator(provider, TEST_USER);
+            const committer = new WorkingRecordCommitter(provider, TEST_USER);
+            vi.spyOn(hydrator, 'Hydrate').mockResolvedValue(makeRecord('container', '', ''));
+            vi.spyOn(committer, 'Commit').mockResolvedValue({ RecordID: 'container', ColumnsWritten: [], Created: false });
+            const commitChild = vi.spyOn(committer, 'CommitChild')
+                .mockResolvedValue({ RecordID: 'chart-1', ColumnsWritten: ['MRN'], Created: false });
+            customExtractBehaviour = async parent => {
+                parent.AddChild(child);
+                return Outcome.Complete();
+            };
+            MJPIIProtectionEngine.Instance.Configure({ Stage2Model: model });
+            try {
+                const processor = new PipelineProcessor({
+                    Stages: ['ScrubTestConfigurableExtract'],
+                    IsTest: false,
+                    Configuration: { PIIAction: 'Quarantine', PIIProfile: 'HIPAA_SafeHarbor' },
+                }, { Hydrator: () => hydrator, Committer: () => committer });
+                const result = await processor.ProcessRecord(
+                    { RecordID: 'container', EntityID: 'content-item' }, { Provider: provider, ContextUser: TEST_USER }
+                );
+                expect(result.Status).toBe('Succeeded');
+                expect(commitChild).toHaveBeenCalledWith(child, expect.objectContaining({ ContentSourceID: 'src-1' }),
+                    'ExtractionStatus', 'Skipped');
+                expect(child.GetExtension('Pipeline', 'customColumns')).toEqual({});
+                expect(child.GetExtension('Pipeline', 'clearColumns')).toContain('MRN');
+                expect(child.GetExtension(SCRUB_PII_STAGE, 'findingsCount')).toBe(1);
+            } finally {
+                MJPIIProtectionEngine.Instance.ClearStage2Model();
+                customExtractBehaviour = previousExtract;
+            }
+        });
+
+        it('keeps the persisted quarantine on discovery, clean-body re-extraction with PII metadata, and rediscovery', async () => {
+            const storedItem = { ID: 'chart-1', ...columns, ExtractionStatus: 'Pending' };
+            const { provider, attributes } = makeInMemoryPipelineProvider({ storedItem, extraItemFields: Object.keys(columns) });
+            const ctx = makeContext({ PIIAction: 'Quarantine', PIIProfile: 'HIPAA_SafeHarbor' }, false, provider);
+            const committer = new WorkingRecordCommitter(provider, TEST_USER);
+            for (const step of ['discover', 'extract', 'rediscover']) {
+                const record = newRecord();
+                if (step === 'extract') {
+                    record.Restore('Text', 'Clean report', 6, 'Extract');
+                    expect((await stage.Run(record, ctx)).Status).toBe('Skipped');
+                } else {
+                    await stage.ScrubDiscoveredMetadataChild(record, ctx);
+                    expect(record.GetExtension('Pipeline', 'childSkipped')).toBe(true);
+                }
+                if (step === 'extract') {
+                    await committer.Commit(record, 'ExtractionStatus', 'Skipped', false);
+                } else {
+                    await committer.CommitChild(record, {}, 'ExtractionStatus', 'Skipped');
+                }
+                expect(storedItem).toMatchObject({ BirthDate: null, MRN: null, PageCount: 5, ExtractionStatus: 'Skipped' });
+                expect(attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.Value).toBe('true');
+                expect(attributes.get(SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE)?.Value).toBe('2');
+            }
+        });
     });
 
     it('registers under BasePipelineStage "ScrubPII" with IsolatesRetryState=false and proper Declaration (F-2)', () => {
