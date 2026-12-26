@@ -4,7 +4,6 @@ import {
     ActivityIndicator,
     Image,
     KeyboardAvoidingView,
-    Modal,
     Platform,
     Pressable,
     ScrollView,
@@ -14,6 +13,7 @@ import {
     View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { LockAwareModal } from '@/auth/LockAwareModal';
 import { useAuth0Auth } from '@/auth/useAuth0Auth';
 import { useMsalAuth } from '@/auth/useMsalAuth';
 import { Icons } from '@/components/Icon';
@@ -214,7 +214,7 @@ function DevTokenSheet({ open, onClose }: { open: boolean; onClose: () => void }
     };
 
     return (
-        <Modal visible={open} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
+        <LockAwareModal visible={open} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
             <SafeAreaView style={styles.sheet} edges={['top', 'bottom']}>
                 <KeyboardAvoidingView
                     style={{ flex: 1 }}
@@ -262,7 +262,7 @@ function DevTokenSheet({ open, onClose }: { open: boolean; onClose: () => void }
                     </ScrollView>
                 </KeyboardAvoidingView>
             </SafeAreaView>
-        </Modal>
+        </LockAwareModal>
     );
 }
 

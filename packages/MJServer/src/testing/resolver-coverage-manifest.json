@@ -4,8 +4,8 @@
     "packages/MJServer/src/resolvers",
     "packages/MJServer/src/generic"
   ],
-  "resolverFileCount": 84,
-  "operationCount": 383,
+  "resolverFileCount": 85,
+  "operationCount": 385,
   "debtBaseline": {
     "description": "Transitional shrink-only baseline for legacy uncovered GraphQL operations. All new operations MUST ship with happy-path and auth-negative coverage; do not add operations or raise ceilings.",
     "maxMissingHappyPath": 375,
@@ -394,6 +394,32 @@
     ]
   },
   "operations": {
+    "CreateScopedAttachmentUploadToken": {
+      "resolverFile": "AttachmentUploadResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Mutation",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
+    },
+    "FinalizeScopedAttachmentUpload": {
+      "resolverFile": "AttachmentUploadResolver.ts",
+      "sourceDir": "resolvers",
+      "kind": "Mutation",
+      "happyPathCovered": true,
+      "happyPathTestIds": [
+        "IT-MJ-0351"
+      ],
+      "authNegativeCovered": true,
+      "authNegativeTestIds": [
+        "IT-MJ-0351"
+      ]
+    },
     "cacheInvalidation": {
       "resolverFile": "CacheInvalidationResolver.ts",
       "sourceDir": "generic",

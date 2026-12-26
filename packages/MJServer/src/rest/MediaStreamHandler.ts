@@ -66,8 +66,7 @@ export function CreateMediaStreamRouter(options?: MediaStreamRouterOptions): Rou
   router.post(
     '/upload-stage',
     ...uploadLimiter,
-    rejectUnauthenticatedUploadsBeforeBody,
-    express.raw({ type: () => true, limit: '100mb' }),
+    authenticateAndParseUploadBody,
     async (req: Request, res: Response) => {
       await handleUploadStageRequest(req, res);
     }
@@ -94,19 +93,61 @@ function extractUploadToken(req: Request): string {
 }
 
 /**
- * Verifies the signed upload token BEFORE `express.raw` buffers the body. Without this gate an
- * unauthenticated POST gets its full payload (up to 100 MB) read into process memory before the
- * 401 — a cheap memory-pressure lever. The handler re-verifies after parsing; this middleware
- * only decides whether the body is worth reading at all.
+ * Verifies the signed upload token and enforces its optional `maxBytes` claim BEFORE and DURING
+ * body parsing. Rejects unauthenticated requests (401) and oversized `Content-Length` headers (413)
+ * immediately without reading body bytes, and binds `express.raw({ limit })` to the token's cap
+ * so chunked transfers without `Content-Length` are also aborted before buffering excess bytes.
  */
-function rejectUnauthenticatedUploadsBeforeBody(req: Request, res: Response, next: express.NextFunction): void {
+function authenticateAndParseUploadBody(req: Request, res: Response, next: express.NextFunction): void {
   const token = extractUploadToken(req);
-  if (!token || !MediaAccessKeyManager.Instance.VerifyUpload(token).Valid) {
+  const verified = MediaAccessKeyManager.Instance.VerifyUpload(token);
+  if (!verified.Valid || !verified.UserId) {
     res.setHeader('Cache-Control', 'private, no-store');
     res.status(401).json({ Success: false, ErrorMessage: 'Authorization header with a valid Bearer upload token required.' });
     return;
   }
-  next();
+
+  const routeMaxBytes = UploadTokenManager.Instance.MaxFileSizeBytes;
+  const effectiveMaxBytes =
+    verified.MaxBytes !== undefined ? Math.min(verified.MaxBytes, routeMaxBytes) : routeMaxBytes;
+
+  const rawContentLength = req.headers['content-length'];
+  if (typeof rawContentLength === 'string' && rawContentLength.trim().length > 0) {
+    const declaredLength = Number(rawContentLength);
+    if (Number.isFinite(declaredLength) && declaredLength > effectiveMaxBytes) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.status(413).json({
+        Success: false,
+        ErrorMessage: `Upload payload exceeds the allowed limit of ${effectiveMaxBytes} bytes.`,
+      });
+      return;
+    }
+  }
+
+  const rawParser = express.raw({ type: () => true, limit: effectiveMaxBytes });
+  rawParser(req, res, (err?: unknown) => {
+    if (err) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      const status =
+        typeof err === 'object' && err !== null && typeof Reflect.get(err, 'status') === 'number'
+          ? (Reflect.get(err, 'status') as number)
+          : 400;
+      const errType = typeof err === 'object' && err !== null ? Reflect.get(err, 'type') : undefined;
+      if (status === 413 || errType === 'entity.too.large') {
+        res.status(413).json({
+          Success: false,
+          ErrorMessage: `Upload payload exceeds the allowed limit of ${effectiveMaxBytes} bytes.`,
+        });
+        return;
+      }
+      res.status(status).json({
+        Success: false,
+        ErrorMessage: err instanceof Error ? err.message : 'Invalid upload payload.',
+      });
+      return;
+    }
+    next();
+  });
 }
 
 /**
@@ -143,10 +184,17 @@ async function handleUploadStageRequest(req: Request, res: Response): Promise<vo
 
   const userId = uploadVerify.UserId;
 
-  // 2. Validate binary body
+  // 2. Validate binary body (including defense-in-depth check against token maxBytes)
   const buffer = req.body as Buffer;
   if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) {
     res.status(400).json({ Success: false, ErrorMessage: 'Empty or invalid file payload.' });
+    return;
+  }
+  if (uploadVerify.MaxBytes !== undefined && buffer.length > uploadVerify.MaxBytes) {
+    res.status(413).json({
+      Success: false,
+      ErrorMessage: `Upload payload exceeds the allowed limit of ${uploadVerify.MaxBytes} bytes.`,
+    });
     return;
   }
 
