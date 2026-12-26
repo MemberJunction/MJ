@@ -19,6 +19,7 @@ import {
   InboxSaveGovernancePolicyOperation,
   InboxSaveRuleOperation,
   InboxSearchOperation,
+  InboxSendDraftOperation,
   InboxSendMessageOperation,
   InboxSetStarredOperation,
   InboxSubmitLinkFeedbackOperation,
@@ -71,6 +72,7 @@ import {
   type InboxRuleModel,
   type InboxRuleSaveResult,
   type InboxSearchResultItem,
+  type InboxSendDraftSubmission,
   type InboxSendResultModel,
   type InboxSlotContributionModel,
   type InboxThreadActionKind,
@@ -1114,14 +1116,21 @@ export class InboxRemoteDataAdapter {
   public async SendMessage(payload: InboxComposeSubmission): Promise<InboxSendResultModel> {
     const recipients = [...payload.To, ...payload.CC, ...payload.BCC];
     const expectedHash = payload.ExpectedAudienceHash?.trim() || undefined;
-    const attachmentsJson = this.serializeOutboundAttachments(payload.Attachments);
+    const attachmentsResult = this.serializeOutboundAttachments(payload.Attachments);
+    if (attachmentsResult.Ok === false) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: attachmentsResult.ErrorMessage,
+      };
+    }
     const res = await new InboxSendMessageOperation().Execute(
       {
         AccountID: payload.AccountID,
         Subject: payload.Subject,
         BodyPlainText: payload.BodyPlainText,
         RecipientsJSON: JSON.stringify(recipients),
-        AttachmentsJSON: attachmentsJson,
+        AttachmentsJSON: attachmentsResult.Json,
         ExpectedAudienceHash: expectedHash,
         ExternalAcknowledged: payload.ExternalAcknowledged,
       },
@@ -1149,7 +1158,14 @@ export class InboxRemoteDataAdapter {
   /** Queue a Reply / Reply All / Forward through `Inbox.ReplyToThread` with attachments & server AudienceHash only. */
   public async ReplyToThread(payload: InboxReplySubmission): Promise<InboxSendResultModel> {
     const expectedHash = payload.ExpectedAudienceHash?.trim() || undefined;
-    const attachmentsJson = this.serializeOutboundAttachments(payload.Attachments);
+    const attachmentsResult = this.serializeOutboundAttachments(payload.Attachments);
+    if (attachmentsResult.Ok === false) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: attachmentsResult.ErrorMessage,
+      };
+    }
     const res = await new InboxReplyToThreadOperation().Execute(
       {
         ThreadID: payload.ThreadID,
@@ -1157,7 +1173,7 @@ export class InboxRemoteDataAdapter {
         Subject: payload.Subject,
         BodyPlainText: payload.BodyPlainText,
         RecipientsJSON: JSON.stringify(payload.Recipients),
-        AttachmentsJSON: attachmentsJson,
+        AttachmentsJSON: attachmentsResult.Json,
         ExpectedAudienceHash: expectedHash,
         ExternalAcknowledged: payload.ExternalAcknowledged,
       },
@@ -1174,6 +1190,55 @@ export class InboxRemoteDataAdapter {
       Success: res.Output.Success,
       ThreadID: res.Output.ThreadID,
       MessageID: res.Output.MessageID,
+      OutboxState: MapOutboxState(res.Output.OutboxState),
+      OutboxSendsAt: res.Output.OutboxSendsAt,
+      AudienceHash: res.Output.AudienceHash,
+      ApprovalRequestID: res.Output.ApprovalRequestID,
+      ErrorMessage: res.Output.ErrorMessage,
+    };
+  }
+
+  /**
+   * Re-send an existing persisted draft or cancelled message in place via `Inbox.SendDraft`,
+   * retaining server-stored `MetadataJSON.outboundAttachments` by ID while supporting removal and new uploads.
+   */
+  public async SendDraft(payload: InboxSendDraftSubmission): Promise<InboxSendResultModel> {
+    const expectedHash = payload.ExpectedAudienceHash?.trim() || undefined;
+    const attachmentsResult = this.serializeDraftAttachments(
+      payload.Attachments,
+      payload.MessageID,
+    );
+    if (attachmentsResult.Ok === false) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: attachmentsResult.ErrorMessage,
+      };
+    }
+    const res = await new InboxSendDraftOperation().Execute(
+      {
+        MessageID: payload.MessageID,
+        Subject: payload.Subject,
+        BodyPlainText: payload.BodyPlainText,
+        MessageKind: payload.MessageKind,
+        RecipientsJSON: JSON.stringify(payload.Recipients),
+        AttachmentsJSON: attachmentsResult.Json,
+        ExpectedAudienceHash: expectedHash,
+        ExternalAcknowledged: payload.ExternalAcknowledged,
+      },
+      { provider: this.provider },
+    );
+    if (!res.Success || !res.Output) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: res.ErrorMessage ?? 'Draft send failed.',
+      };
+    }
+    return {
+      Success: res.Output.Success,
+      ThreadID: res.Output.ThreadID ?? payload.ThreadID ?? undefined,
+      MessageID: res.Output.MessageID ?? payload.MessageID,
       OutboxState: MapOutboxState(res.Output.OutboxState),
       OutboxSendsAt: res.Output.OutboxSendsAt,
       AudienceHash: res.Output.AudienceHash,
@@ -1892,16 +1957,56 @@ export class InboxRemoteDataAdapter {
 
   private serializeOutboundAttachments(
     attachments: ReadonlyArray<InboxAttachmentModel> | undefined,
-  ): string | undefined {
-    if (!attachments || attachments.length === 0) return undefined;
-    const payload = attachments
-      .filter((a) => Boolean(a.ContentBase64))
-      .map((a) => ({
-        FileName: a.FileName,
-        ContentType: a.ContentType,
-        ContentBase64: a.ContentBase64!,
-      }));
-    return payload.length > 0 ? JSON.stringify(payload) : undefined;
+  ): { Ok: true; Json: string | undefined } | { Ok: false; ErrorMessage: string } {
+    if (!attachments || attachments.length === 0) return { Ok: true, Json: undefined };
+    const missing = attachments.filter((a) => !a.ContentBase64 || !a.ContentBase64.trim());
+    if (missing.length > 0) {
+      const names = missing.map((a) => `"${a.FileName}"`).join(', ');
+      return {
+        Ok: false,
+        ErrorMessage: `Attachment ${names} is missing file content and cannot be sent. Re-attach the file or resend the original draft.`,
+      };
+    }
+    const payload = attachments.map((a) => ({
+      FileName: a.FileName,
+      ContentType: a.ContentType,
+      ContentBase64: a.ContentBase64!,
+    }));
+    return { Ok: true, Json: JSON.stringify(payload) };
+  }
+
+  private serializeDraftAttachments(
+    attachments: ReadonlyArray<InboxAttachmentModel> | undefined,
+    draftMessageID: string,
+  ): { Ok: true; Json: string } | { Ok: false; ErrorMessage: string } {
+    if (!attachments || attachments.length === 0) {
+      return { Ok: true, Json: '[]' };
+    }
+    const entries: Array<
+      | { RetainedAttachmentID: string }
+      | { ID: string; FileName: string; ContentType: string; ContentBase64: string }
+    > = [];
+    for (const att of attachments) {
+      if (att.ContentBase64 && att.ContentBase64.trim()) {
+        entries.push({
+          ID: att.ID,
+          FileName: att.FileName,
+          ContentType: att.ContentType,
+          ContentBase64: att.ContentBase64,
+        });
+      } else if (
+        att.StoredOnDraftMessageID &&
+        UUIDsEqual(att.StoredOnDraftMessageID, draftMessageID)
+      ) {
+        entries.push({ RetainedAttachmentID: att.ID });
+      } else {
+        return {
+          Ok: false,
+          ErrorMessage: `Attachment "${att.FileName}" has no file content loaded and cannot be carried over to this draft.`,
+        };
+      }
+    }
+    return { Ok: true, Json: JSON.stringify(entries) };
   }
 
   private async loadPromotionSinks(): Promise<InboxPromotionSinkModel[]> {
@@ -2213,6 +2318,10 @@ export class InboxRemoteDataAdapter {
     const recipients = safeParseArray<InboxParticipantModel>(row.RecipientsJSON);
     const hasExternalRecipient = recipients.some((r) => Boolean(r.IsExternal));
 
+    const mappedOutboxState = MapOutboxState(row.OutboxState);
+    const hasServerStoredDraftAttachments =
+      Boolean(row.IsDraft) || mappedOutboxState === 'Cancelled' || mappedOutboxState === 'Failed';
+
     return {
       ID: row.ID,
       ThreadID: row.ThreadID,
@@ -2227,7 +2336,7 @@ export class InboxRemoteDataAdapter {
       BodyHTML: row.BodyHTML ?? null,
       SentOrReceivedAt: toIsoString(row.ReceivedAt ?? row.SentAt ?? row.__mj_CreatedAt),
       IsExternalAudience: hasExternalRecipient || threadIsExternalAudience,
-      OutboxState: MapOutboxState(row.OutboxState),
+      OutboxState: mappedOutboxState,
       OutboxSendsAt: toIsoString(row.OutboxSendsAt) || null,
       OutboxError: row.OutboxError ?? null,
       IsDraft: Boolean(row.IsDraft),
@@ -2238,6 +2347,7 @@ export class InboxRemoteDataAdapter {
           FileName: a.FileName!,
           ContentType: a.ContentType ?? 'application/octet-stream',
           SizeBytes: typeof a.SizeBytes === 'number' ? a.SizeBytes : 0,
+          ...(hasServerStoredDraftAttachments ? { StoredOnDraftMessageID: row.ID } : {}),
           ScanStatus: a.ScanStatus,
         })),
     };

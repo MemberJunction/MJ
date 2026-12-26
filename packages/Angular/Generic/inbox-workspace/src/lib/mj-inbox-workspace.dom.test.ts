@@ -3868,4 +3868,493 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       fixture.destroy();
     }
   });
+
+  it('Cycle 5 F-1 (L3A): editing & re-sending a cancelled message with a server-stored attachment calls Inbox.SendDraft with RetainedAttachmentID without discarding, and SendMessage/ReplyToThread fail visibly on contentless attachments', async () => {
+    const chId = '875090e4-1967-4288-8771-2b341c1e7a20';
+    const acctId = 'a1f80410-9b2d-4c6e-8f11-00000000c501';
+    const threadId = '22222222-2222-4222-8222-22222222c501';
+    const cancelledMsgId = '33333333-3333-4333-8333-33333333c501';
+
+    const sendDraftCalls: Array<Record<string, unknown>> = [];
+    const sendMessageCalls: Array<Record<string, unknown>> = [];
+    const discardCalls: Array<Record<string, unknown>> = [];
+    let isRequeued = false;
+
+    const provider = createMockProvider(async (key, input) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: chId,
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook Mail',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'First Party',
+                  AuthMode: 'OAuth Delegated',
+                  CapabilitiesJSON: JSON.stringify({ Shape: 'Mail' }),
+                  Icon: 'fa-solid fa-envelope',
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: acctId,
+                  ChannelTypeID: chId,
+                  ChannelType: 'Outlook',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Work Outlook',
+                  AddressOrHandle: 'test@acme.internal',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: threadId,
+                  AccountID: acctId,
+                  Subject: 'Contract With Attachment',
+                  Snippet: 'Attached contract.pdf',
+                  Status: 'Open',
+                  IsRead: true,
+                  IsStarred: false,
+                  NeedsReply: false,
+                  IsExternalAudience: false,
+                  PromotionState: 'None',
+                  MessageCount: 1,
+                },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([
+                {
+                  ThreadID: threadId,
+                  SenderName: 'Test User',
+                  SenderAddress: 'test@acme.internal',
+                  Participants: [
+                    { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false },
+                  ],
+                  HasSentMessage: false,
+                  MessagesPerHour: 1,
+                  MentionsCurrentUser: false,
+                  Tags: [],
+                  SourceChannelKind: 'Email',
+                },
+              ]),
+              TotalCount: 1,
+            },
+          };
+        case 'Inbox.GetThread':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: threadId,
+                AccountID: acctId,
+                Subject: 'Contract With Attachment',
+                Status: 'Open',
+                IsRead: true,
+                IsStarred: false,
+                NeedsReply: false,
+                IsExternalAudience: false,
+                PromotionState: 'None',
+                MessageCount: 1,
+              }),
+              MessagesJSON: JSON.stringify([
+                {
+                  ID: cancelledMsgId,
+                  ThreadID: threadId,
+                  Direction: 'Outbound',
+                  MessageKind: 'Original',
+                  SourceChannelKind: 'Email',
+                  SenderName: 'Test User',
+                  SenderAddress: 'test@acme.internal',
+                  RecipientsJSON: JSON.stringify([
+                    { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false },
+                  ]),
+                  Subject: 'Contract With Attachment',
+                  BodyPlainText: 'Please review contract.pdf',
+                  BodyHTML: null,
+                  AttachmentsJSON: JSON.stringify([
+                    {
+                      ID: 'att-stored-pdf',
+                      FileName: 'contract.pdf',
+                      ContentType: 'application/pdf',
+                      SizeBytes: 12000,
+                      ScanStatus: 'Not Scanned',
+                    },
+                    {
+                      ID: 'att-remove-csv',
+                      FileName: 'old-notes.csv',
+                      ContentType: 'text/csv',
+                      SizeBytes: 2048,
+                      ScanStatus: 'Not Scanned',
+                    },
+                  ]),
+                  SentAt: null,
+                  ReceivedAt: '2026-12-25T10:00:00.000Z',
+                  IsDraft: !isRequeued,
+                  OutboxState: isRequeued ? 'Queued Undo' : 'Cancelled',
+                  OutboxSendsAt: isRequeued ? new Date(Date.now() + 10_000).toISOString() : null,
+                  OutboxError: isRequeued ? null : 'Approval rejected',
+                },
+              ]),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+            },
+          };
+        case 'Inbox.SendDraft':
+          sendDraftCalls.push(input);
+          isRequeued = true;
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              ThreadID: threadId,
+              MessageID: cancelledMsgId,
+              OutboxState: 'Queued Undo',
+              OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+            },
+          };
+        case 'Inbox.SendMessage':
+          sendMessageCalls.push(input);
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true, OutboxState: 'Queued Undo' } };
+        case 'Inbox.DiscardDraft':
+          discardCalls.push(input);
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' } };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    // 1. Adapter guard: SendMessage / ReplyToThread MUST fail visibly when an attachment has no ContentBase64!
+    const adapter = new InboxRemoteDataAdapter(provider);
+    const badSend = await adapter.SendMessage({
+      AccountID: acctId,
+      To: [{ Name: 'Jordan', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false }],
+      CC: [],
+      BCC: [],
+      Subject: 'Test',
+      BodyPlainText: 'Body',
+      Attachments: [{ ID: 'a-missing', FileName: 'contract.pdf', ContentType: 'application/pdf', SizeBytes: 12000 }],
+      ExternalAcknowledged: false,
+    });
+    expect(badSend.Success).toBe(false);
+    expect(badSend.ErrorMessage).toContain('contract.pdf');
+    expect(sendMessageCalls).toHaveLength(0);
+
+    // 2. Full L3A component: click Edit -> remove old-notes.csv -> keep contract.pdf -> Send -> calls Inbox.SendDraft with RetainedAttachmentID only, NEVER SendMessage or DiscardDraft!
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    try {
+      await fixture.componentInstance.Refresh();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      (
+        fixture.nativeElement.querySelector(
+          `[data-testid="inbox-msg-edit-${cancelledMsgId}"]`,
+        ) as HTMLButtonElement
+      ).click();
+      await flushMicrotasks();
+
+      expect(
+        fixture.nativeElement.querySelector('[data-testid="inbox-compose-attachments"]')?.textContent,
+      ).toContain('contract.pdf');
+
+      // Remove old-notes.csv, keep contract.pdf
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="inbox-compose-remove-att-att-remove-csv"]',
+        ) as HTMLButtonElement
+      ).click();
+
+      const bodyIn = fixture.nativeElement.querySelector(
+        '[data-testid="inbox-compose-body"]',
+      ) as HTMLTextAreaElement;
+      bodyIn.value = 'Updated body keeping contract.pdf';
+      bodyIn.dispatchEvent(new Event('input'));
+
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="inbox-compose-send-btn"]',
+        ) as HTMLButtonElement
+      ).click();
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      expect(sendDraftCalls).toHaveLength(1);
+      expect(sendDraftCalls[0]!['MessageID']).toBe(cancelledMsgId);
+      expect(sendDraftCalls[0]!['BodyPlainText']).toBe('Updated body keeping contract.pdf');
+      expect(JSON.parse(String(sendDraftCalls[0]!['AttachmentsJSON']))).toEqual([
+        { RetainedAttachmentID: 'att-stored-pdf' },
+      ]);
+      expect(sendMessageCalls).toHaveLength(0);
+      expect(discardCalls).toHaveLength(0);
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('Cycle 5 F-2 (L3A): queued reply shows Queued status label, re-hydrates automatically when Undo window ends without Undo, and displays Not sent card + error toast without reload', async () => {
+    const chId = '875090e4-1967-4288-8771-2b341c1e7a20';
+    const acctId = 'a1f80410-9b2d-4c6e-8f11-00000000c502';
+    const threadId = '22222222-2222-4222-8222-22222222c502';
+    const replyMsgId = '44444444-4444-4444-8444-44444444c502';
+
+    let replyQueued = false;
+    let getThreadCallsAfterQueue = 0;
+
+    const provider = createMockProvider(async (key, _input) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: chId,
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook Mail',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'First Party',
+                  AuthMode: 'OAuth Delegated',
+                  CapabilitiesJSON: JSON.stringify({ Shape: 'Mail' }),
+                  Icon: 'fa-solid fa-envelope',
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: acctId,
+                  ChannelTypeID: chId,
+                  ChannelType: 'Outlook',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Work Outlook',
+                  AddressOrHandle: 'test@acme.internal',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: threadId,
+                  AccountID: acctId,
+                  Subject: 'Live Outbox Settlement Thread',
+                  Snippet: 'Can we ship today?',
+                  LastMessageAt: '2026-12-25T10:00:00.000Z',
+                  Status: 'Open',
+                  IsRead: false,
+                  IsStarred: false,
+                  NeedsReply: true,
+                  IsExternalAudience: false,
+                  PromotionState: 'None',
+                  MessageCount: replyQueued ? 2 : 1,
+                },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([
+                {
+                  ThreadID: threadId,
+                  SenderName: 'Jordan Lee',
+                  SenderAddress: 'jordan@acme.internal',
+                  Participants: [
+                    { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false },
+                  ],
+                  HasSentMessage: false,
+                  MessagesPerHour: 1,
+                  MentionsCurrentUser: false,
+                  Tags: [],
+                  SourceChannelKind: 'Email',
+                },
+              ]),
+              TotalCount: 1,
+            },
+          };
+        case 'Inbox.GetThread': {
+          if (replyQueued) {
+            getThreadCallsAfterQueue++;
+          }
+          // Call 1 (immediate refresh after queue) + Call 2 (1st post-undo poll): still Queued Undo.
+          // Call 3 (2nd post-undo poll): background dispatcher has cancelled with OutboxError (thread LastMessageAt & MessageCount unchanged!).
+          const serverCancelledNow = getThreadCallsAfterQueue >= 3;
+          const msgs: Array<Record<string, unknown>> = [
+            {
+              ID: 'm-in-c5-2',
+              ThreadID: threadId,
+              Direction: 'Inbound',
+              MessageKind: 'Original',
+              SourceChannelKind: 'Email',
+              SenderName: 'Jordan Lee',
+              SenderAddress: 'jordan@acme.internal',
+              RecipientsJSON: JSON.stringify([
+                { Name: 'Test User', Address: 'test@acme.internal', Role: 'To', IsExternal: false },
+              ]),
+              Subject: 'Live Outbox Settlement Thread',
+              BodyPlainText: 'Can we ship today?',
+              BodyHTML: null,
+              AttachmentsJSON: null,
+              SentAt: null,
+              ReceivedAt: '2026-12-25T10:00:00.000Z',
+              IsDraft: false,
+              OutboxState: 'None',
+              OutboxSendsAt: null,
+              OutboxError: null,
+            },
+          ];
+          if (replyQueued) {
+            msgs.push({
+              ID: replyMsgId,
+              ThreadID: threadId,
+              Direction: 'Outbound',
+              MessageKind: 'Reply',
+              SourceChannelKind: 'Email',
+              SenderName: 'Test User',
+              SenderAddress: 'test@acme.internal',
+              RecipientsJSON: JSON.stringify([
+                { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false },
+              ]),
+              Subject: 'Re: Live Outbox Settlement Thread',
+              BodyPlainText: 'Yes — shipping at 3pm.',
+              BodyHTML: null,
+              AttachmentsJSON: null,
+              SentAt: null,
+              ReceivedAt: '2026-12-25T10:05:00.000Z',
+              IsDraft: serverCancelledNow,
+              OutboxState: serverCancelledNow ? 'Cancelled' : 'Queued Undo',
+              OutboxSendsAt: serverCancelledNow ? null : new Date(Date.now() + 40).toISOString(),
+              OutboxError: serverCancelledNow
+                ? 'Dispatch blocked: account send grant revoked.'
+                : null,
+            });
+          }
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: threadId,
+                AccountID: acctId,
+                Subject: 'Live Outbox Settlement Thread',
+                LastMessageAt: '2026-12-25T10:00:00.000Z',
+                Status: 'Open',
+                IsRead: false,
+                IsStarred: false,
+                NeedsReply: true,
+                IsExternalAudience: false,
+                PromotionState: 'None',
+                MessageCount: msgs.length,
+              }),
+              MessagesJSON: JSON.stringify(msgs),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+            },
+          };
+        }
+        case 'Inbox.ReplyToThread':
+          replyQueued = true;
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              ThreadID: threadId,
+              MessageID: replyMsgId,
+              OutboxState: 'Queued Undo',
+              OutboxSendsAt: new Date(Date.now() + 45).toISOString(),
+            },
+          };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' } };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider, OutboxSettlementRetryDelayMs: 25 },
+    });
+    try {
+      await fixture.componentInstance.Refresh();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const ta = fixture.nativeElement.querySelector(
+        '[data-testid="inbox-composer-textarea"]',
+      ) as HTMLTextAreaElement;
+      ta.value = 'Yes — shipping at 3pm.';
+      ta.dispatchEvent(new Event('input'));
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="inbox-composer-send-btn"]',
+        ) as HTMLButtonElement
+      ).click();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      // Immediately after queueing, card shows Queued status label (NEVER looks like a sent message!)
+      expect(
+        fixture.nativeElement.querySelector(`[data-testid="inbox-msg-status-badge-${replyMsgId}"]`)
+          ?.textContent,
+      ).toBe('Queued');
+
+      // Wait for the undo window to expire without clicking Undo -> bounded re-hydration detects Cancelled + OutboxError without reload!
+      await vi.waitFor(
+        () => {
+          fixture.detectChanges();
+          const card = fixture.nativeElement.querySelector(
+            `[data-testid="inbox-msg-${replyMsgId}"]`,
+          ) as HTMLElement | null;
+          expect(card).not.toBeNull();
+          expect(card?.textContent).toContain('Not sent');
+          expect(card?.textContent).toContain('Dispatch blocked: account send grant revoked.');
+          expect(
+            fixture.nativeElement.querySelector('[data-testid="inbox-toast-region"]')?.textContent,
+          ).toContain('Dispatch blocked: account send grant revoked.');
+        },
+        { timeout: 2000 },
+      );
+    } finally {
+      fixture.destroy();
+    }
+  });
 });

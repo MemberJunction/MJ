@@ -369,26 +369,47 @@ export class MJInboxThreadDetailController {
     const isCancelled = message.OutboxState === 'Cancelled';
     const isFailed = message.OutboxState === 'Failed';
     const isNotSent = isCancelled || isFailed;
+    const isPersistedDraft =
+      Boolean(message.IsDraft) && (!message.OutboxState || message.OutboxState === 'None');
+    const isQueued = message.OutboxState === 'Queued';
+    const isSending = message.OutboxState === 'Sending';
+    const isPendingApproval = message.OutboxState === 'Pending Approval';
 
-    const card = CreateEl(
-      doc,
-      'article',
-      isNotSent ? 'mj-inbox-msg-card mj-inbox-msg-card-not-sent' : 'mj-inbox-msg-card',
-    );
+    const cardClass = isNotSent
+      ? 'mj-inbox-msg-card mj-inbox-msg-card-not-sent'
+      : isPersistedDraft
+        ? 'mj-inbox-msg-card mj-inbox-msg-card-draft'
+        : isPendingApproval
+          ? 'mj-inbox-msg-card mj-inbox-msg-card-approval'
+          : isQueued || isSending
+            ? 'mj-inbox-msg-card mj-inbox-msg-card-pending'
+            : 'mj-inbox-msg-card';
+
+    const card = CreateEl(doc, 'article', cardClass);
     card.dataset['messageId'] = message.ID;
     card.dataset['testid'] = `inbox-msg-${message.ID}`;
     if (message.OutboxState && message.OutboxState !== 'None') {
       card.dataset['outboxState'] = message.OutboxState;
     }
+    if (isPersistedDraft) {
+      card.dataset['draft'] = 'true';
+    }
+
+    const displaySenderName =
+      isPersistedDraft && (!message.SenderName || message.SenderName === 'Unknown')
+        ? 'Draft'
+        : message.SenderName;
+    const displaySenderSub =
+      isPersistedDraft && !message.SenderAddress ? 'Unsent draft' : message.SenderAddress;
 
     const head = CreateEl(doc, 'div', 'mj-inbox-msg-head');
     const author = CreateEl(doc, 'div', 'mj-inbox-msg-author');
-    author.appendChild(CreateEl(doc, 'div', 'mj-inbox-avatar', ExtractInitials(message.SenderName)));
+    author.appendChild(CreateEl(doc, 'div', 'mj-inbox-avatar', ExtractInitials(displaySenderName)));
 
     const authorInfo = CreateEl(doc, 'div');
     authorInfo.append(
-      CreateEl(doc, 'div', 'mj-inbox-thread-sender', message.SenderName),
-      CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', message.SenderAddress),
+      CreateEl(doc, 'div', 'mj-inbox-thread-sender', displaySenderName),
+      CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', displaySenderSub),
     );
     author.appendChild(authorInfo);
 
@@ -401,6 +422,22 @@ export class MJInboxThreadDetailController {
       const notSentBadge = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-not-sent', 'Not sent');
       notSentBadge.dataset['testid'] = `inbox-msg-not-sent-badge-${message.ID}`;
       headRight.appendChild(notSentBadge);
+    } else if (isPersistedDraft) {
+      const draftBadge = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-draft', 'Draft — not sent');
+      draftBadge.dataset['testid'] = `inbox-msg-draft-badge-${message.ID}`;
+      headRight.appendChild(draftBadge);
+    } else if (isPendingApproval) {
+      const approvalBadge = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-approval', 'Pending Approval');
+      approvalBadge.dataset['testid'] = `inbox-msg-status-badge-${message.ID}`;
+      headRight.appendChild(approvalBadge);
+    } else if (isQueued) {
+      const queuedBadge = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-pending', 'Queued');
+      queuedBadge.dataset['testid'] = `inbox-msg-status-badge-${message.ID}`;
+      headRight.appendChild(queuedBadge);
+    } else if (isSending) {
+      const sendingBadge = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-pending', 'Sending');
+      sendingBadge.dataset['testid'] = `inbox-msg-status-badge-${message.ID}`;
+      headRight.appendChild(sendingBadge);
     }
     if (hasHtml && hasPlain) {
       const toggleHtmlBtn = CreateBtn(
@@ -427,6 +464,10 @@ export class MJInboxThreadDetailController {
 
     if (isNotSent) {
       card.appendChild(this.buildNotSentBanner(doc, thread, message, isCancelled));
+    } else if (isPersistedDraft) {
+      card.appendChild(this.buildDraftBanner(doc, thread, message));
+    } else if (isQueued || isSending || isPendingApproval) {
+      card.appendChild(this.buildPendingStatusBanner(doc, message));
     }
 
     const activeLinks = thread.EntityLinks.filter(
@@ -501,37 +542,90 @@ export class MJInboxThreadDetailController {
     banner.appendChild(body);
 
     if (isCancelled) {
-      const msgKey = message.ID.toLowerCase();
-      const isDiscarding = this.discardingMessageIds.has(msgKey);
-      const actions = CreateEl(doc, 'div', 'mj-inbox-not-sent-actions');
-
-      const editBtn = CreateBtn(
-        doc,
-        'mj-inbox-btn-secondary',
-        'Edit',
-        `inbox-msg-edit-${message.ID}`,
-      );
-      editBtn.disabled = isDiscarding;
-      this.listeners.Add(editBtn, 'click', () => {
-        this.options.OnEditCancelledMessage?.(thread, message);
-      });
-
-      const discardBtn = CreateBtn(
-        doc,
-        'mj-inbox-btn-subtle',
-        isDiscarding ? 'Discarding...' : 'Discard',
-        `inbox-msg-discard-${message.ID}`,
-      );
-      discardBtn.disabled = isDiscarding;
-      this.listeners.Add(discardBtn, 'click', () => {
-        void this.handleDiscardCancelledMessage(thread, message);
-      });
-
-      actions.append(editBtn, discardBtn);
-      banner.appendChild(actions);
+      banner.appendChild(this.buildUnsentDraftActions(doc, thread, message));
     }
 
     return banner;
+  }
+
+  private buildDraftBanner(
+    doc: Document,
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+  ): HTMLElement {
+    const banner = CreateEl(doc, 'div', 'mj-inbox-draft-banner');
+    banner.setAttribute('role', 'status');
+    banner.dataset['testid'] = `inbox-msg-draft-${message.ID}`;
+
+    const body = CreateEl(doc, 'div', 'mj-inbox-not-sent-body');
+    body.append(
+      CreateEl(doc, 'strong', undefined, 'Draft — not sent'),
+      CreateEl(doc, 'span', undefined, 'Saved for human review — edit before sending or discard.'),
+    );
+    banner.append(body, this.buildUnsentDraftActions(doc, thread, message));
+    return banner;
+  }
+
+  private buildPendingStatusBanner(
+    doc: Document,
+    message: InboxMessageModel,
+  ): HTMLElement {
+    const isApproval = message.OutboxState === 'Pending Approval';
+    const isSending = message.OutboxState === 'Sending';
+    const banner = CreateEl(
+      doc,
+      'div',
+      isApproval ? 'mj-inbox-approval-banner' : 'mj-inbox-pending-banner',
+    );
+    banner.setAttribute('role', 'status');
+    banner.dataset['testid'] = `inbox-msg-status-${message.ID}`;
+
+    const title = isApproval ? 'Pending Approval' : isSending ? 'Sending' : 'Queued';
+    const detail = isApproval
+      ? message.OutboxError?.trim() || 'Waiting for human approval before sending.'
+      : isSending
+        ? 'Dispatching through your connected account...'
+        : 'Scheduled to send after the Undo window — not sent yet.';
+
+    const body = CreateEl(doc, 'div', 'mj-inbox-not-sent-body');
+    body.append(CreateEl(doc, 'strong', undefined, title), CreateEl(doc, 'span', undefined, detail));
+    banner.appendChild(body);
+    return banner;
+  }
+
+  private buildUnsentDraftActions(
+    doc: Document,
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+  ): HTMLElement {
+    const msgKey = message.ID.toLowerCase();
+    const isDiscarding = this.discardingMessageIds.has(msgKey);
+    const actions = CreateEl(doc, 'div', 'mj-inbox-not-sent-actions');
+
+    const editBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-secondary',
+      'Edit',
+      `inbox-msg-edit-${message.ID}`,
+    );
+    editBtn.disabled = isDiscarding;
+    this.listeners.Add(editBtn, 'click', () => {
+      this.options.OnEditCancelledMessage?.(thread, message);
+    });
+
+    const discardBtn = CreateBtn(
+      doc,
+      'mj-inbox-btn-subtle',
+      isDiscarding ? 'Discarding...' : 'Discard',
+      `inbox-msg-discard-${message.ID}`,
+    );
+    discardBtn.disabled = isDiscarding;
+    this.listeners.Add(discardBtn, 'click', () => {
+      void this.handleDiscardCancelledMessage(thread, message);
+    });
+
+    actions.append(editBtn, discardBtn);
+    return actions;
   }
 
   private async handleDiscardCancelledMessage(

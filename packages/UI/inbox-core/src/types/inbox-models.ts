@@ -146,6 +146,12 @@ export interface InboxAttachmentModel {
   ContentType: string;
   SizeBytes: number;
   ContentBase64?: string;
+  /**
+   * When an attachment's bytes are stored server-side on an existing draft/cancelled message
+   * (`MetadataJSON.outboundAttachments`), holds that draft's `MessageID` so `Inbox.SendDraft`
+   * can retain it by ID without requiring client-side base64 bytes.
+   */
+  StoredOnDraftMessageID?: string | null;
   ScanStatus?: 'Clean' | 'Pending' | 'Blocked' | 'Not Scanned';
 }
 
@@ -443,6 +449,21 @@ export interface InboxReplySubmission {
   Subject: string;
   BodyPlainText: string;
   Attachments?: InboxAttachmentModel[];
+  /** Server-issued HMAC AudienceHash (never client-computed). */
+  ExpectedAudienceHash?: string | null;
+  ExternalAcknowledged: boolean;
+}
+
+/** Re-send submission payload for an existing draft or cancelled message via `Inbox.SendDraft`. */
+export interface InboxSendDraftSubmission {
+  MessageID: string;
+  AccountID: string;
+  ThreadID?: string | null;
+  MessageKind: 'Original' | 'Reply' | 'Reply All' | 'Forward';
+  Recipients: InboxParticipantModel[];
+  Subject: string;
+  BodyPlainText: string;
+  Attachments: InboxAttachmentModel[];
   /** Server-issued HMAC AudienceHash (never client-computed). */
   ExpectedAudienceHash?: string | null;
   ExternalAcknowledged: boolean;

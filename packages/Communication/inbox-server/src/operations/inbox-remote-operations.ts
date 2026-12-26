@@ -392,11 +392,40 @@ export class InboxSendDraftServerOperation extends InboxSendDraftOperation {
     } catch {
       return { Success: false, OutboxState: 'None', ErrorMessage: 'RecipientsJSON is not valid JSON.' };
     }
+    let parsedAttachments: unknown;
+    if (input.AttachmentsJSON !== undefined) {
+      if (!input.AttachmentsJSON.trim()) {
+        return { Success: false, OutboxState: 'None', ErrorMessage: 'AttachmentsJSON must be a JSON array when provided.' };
+      }
+      try {
+        parsedAttachments = parseJsonValue(input.AttachmentsJSON);
+      } catch {
+        return { Success: false, OutboxState: 'None', ErrorMessage: 'AttachmentsJSON is not valid JSON.' };
+      }
+    }
+    let messageKind: MJInboxMessageEntity['MessageKind'] | undefined;
+    if (input.MessageKind !== undefined) {
+      if (
+        input.MessageKind !== 'Original' &&
+        input.MessageKind !== 'Reply' &&
+        input.MessageKind !== 'Reply All' &&
+        input.MessageKind !== 'Forward'
+      ) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          ErrorMessage: `Unsupported MessageKind '${input.MessageKind}' for Inbox.SendDraft.`,
+        };
+      }
+      messageKind = input.MessageKind;
+    }
     return await getSharedInboxService().SendDraft(provider, user, input.MessageID, {
       Subject: input.Subject,
       BodyPlainText: input.BodyPlainText,
       BodyHTML: input.BodyHTML,
       Recipients: parsedRecipients,
+      Attachments: parsedAttachments,
+      MessageKind: messageKind,
       ExpectedAudienceHash: input.ExpectedAudienceHash,
       ExternalAcknowledged: input.ExternalAcknowledged,
       CalendarResponse: calendarRes.Response ?? undefined,

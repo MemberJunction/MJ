@@ -9,6 +9,7 @@
 
 import {
   BuildReplySubmission,
+  BuildSendDraftSubmission,
   CreateThreadReplyDraft,
   ParseRecipientInput,
   ValidateComposerDraft,
@@ -28,6 +29,7 @@ import type {
   InboxEffectiveGovernanceState,
   InboxParticipantModel,
   InboxReplySubmission,
+  InboxSendDraftSubmission,
   InboxSendResultModel,
   InboxThreadModel,
 } from '../types/inbox-models.js';
@@ -45,8 +47,10 @@ export interface InboxRestoreDraftOptions {
   Force?: boolean;
   /** Optional status notice shown in the composer after restoring. */
   Notice?: string | null;
-  /** Optional cancelled message ID this restored draft originated from. */
+  /** Optional cancelled or persisted draft message ID this restored draft originated from. */
   SourceDraftMessageID?: string | null;
+  /** Original account ID of {@link SourceDraftMessageID}. */
+  SourceDraftAccountID?: string | null;
   /** Optional freshly updated thread model used to compute the canonical reply source key. */
   CurrentThread?: InboxThreadModel | null;
 }
@@ -61,14 +65,18 @@ export interface InboxComposerControllerOptions {
   OnBeforeReplySend?: (args: BeforeReplySendEventArgs) => void;
   OnAfterReplySend?: (args: AfterReplySendEventArgs) => void;
   OnSendReply?: (payload: InboxReplySubmission) => Promise<InboxSendResultModel>;
+  /** Re-send an existing persisted draft or cancelled message in place (`Inbox.SendDraft`), preserving stored attachments. */
+  OnSendDraft?: (payload: InboxSendDraftSubmission) => Promise<InboxSendResultModel>;
   OnPreviewAudience?: (request: InboxAudiencePreviewRequest) => Promise<InboxAudiencePreviewResult>;
   OnBeforeDraftReply?: (args: BeforeDraftReplyEventArgs) => void;
   OnAfterDraftReply?: (args: AfterDraftReplyEventArgs) => void;
   OnDraftReply?: (request: InboxDraftRequestModel) => Promise<InboxDraftResultModel>;
   /** Internal workspace hook invoked synchronously when a reply is queued so Undo can restore the exact draft. */
   OnReplyQueuedDraft?: (draft: InboxComposerDraftState, result: InboxSendResultModel) => void;
-  /** Internal workspace hook invoked when a restored cancelled draft is successfully re-sent. */
+  /** Internal workspace hook invoked when a restored cancelled draft is superseded by a newly created message. */
   OnSupersededDraftSent?: (sourceDraftMessageID: string) => void;
+  /** Internal workspace hook invoked when an existing draft row was re-queued in place via `OnSendDraft`. */
+  OnDraftResentInPlace?: (draftMessageID: string, result: InboxSendResultModel) => void;
 }
 
 interface SavedForwardModeState {
@@ -256,7 +264,16 @@ export class MJInboxComposerController {
     );
 
     const memory = this.captureCurrentModeIntoMemory(activeKey);
-    const nextDraft = this.buildDraftForMode(this.options.Thread, mode, memory);
+    const preservedAttachments = this.draft?.Attachments ? this.draft.Attachments.map((a) => ({ ...a })) : [];
+    const preservedSourceId =
+      this.draft?.SourceDraftMessageID ?? this.sourceDraftMessageIdByThread.get(activeKey) ?? null;
+    const preservedSourceAccountId = this.draft?.SourceDraftAccountID ?? null;
+    const nextDraft: InboxComposerDraftState = {
+      ...this.buildDraftForMode(this.options.Thread, mode, memory),
+      Attachments: preservedAttachments,
+      ...(preservedSourceId ? { SourceDraftMessageID: preservedSourceId } : {}),
+      ...(preservedSourceAccountId ? { SourceDraftAccountID: preservedSourceAccountId } : {}),
+    };
     this.draft = nextDraft;
     this.statusNotice = null;
     this.staleRecipientsByThread.delete(activeKey);
@@ -297,6 +314,33 @@ export class MJInboxComposerController {
     textarea?.focus();
   }
 
+  /** Clear any tracked source draft reference after that draft row was explicitly discarded. */
+  public ClearSourceDraftReference(messageID: string): void {
+    const targetLower = messageID.trim().toLowerCase();
+    for (const [threadKey, srcId] of this.sourceDraftMessageIdByThread.entries()) {
+      if (srcId.trim().toLowerCase() === targetLower) {
+        this.sourceDraftMessageIdByThread.delete(threadKey);
+      }
+    }
+    for (const [threadKey, storedDraft] of this.draftsByThread.entries()) {
+      if (storedDraft.SourceDraftMessageID && InboxIdsEqual(storedDraft.SourceDraftMessageID, messageID)) {
+        this.draftsByThread.set(threadKey, {
+          ...storedDraft,
+          SourceDraftMessageID: null,
+          SourceDraftAccountID: null,
+        });
+      }
+    }
+    if (this.draft?.SourceDraftMessageID && InboxIdsEqual(this.draft.SourceDraftMessageID, messageID)) {
+      this.draft = {
+        ...this.draft,
+        SourceDraftMessageID: null,
+        SourceDraftAccountID: null,
+      };
+      this.Render();
+    }
+  }
+
   /**
    * Restore a captured draft (body, To/CC/BCC, mode, attachments) into the target thread's composer.
    * Refuses to overwrite newer text the user has typed since unless `Force` is explicitly true.
@@ -312,13 +356,24 @@ export class MJInboxComposerController {
     }
     const isActive = this.isThreadActive(draft.ThreadID);
     const existingDraft = isActive ? this.draft : (this.draftsByThread.get(targetKey) ?? null);
-    if (!options?.Force && this.hasUserAuthoredDraftContent(targetKey, existingDraft)) {
+    const sourceThread = options?.CurrentThread ?? (isActive ? this.options.Thread : null);
+    if (!options?.Force && this.hasUserAuthoredDraftContent(targetKey, existingDraft, sourceThread)) {
       return 'skipped-dirty';
     }
 
     const restoredDraft = cloneComposerDraft(draft);
     restoredDraft.ExternalAcknowledged = false;
     restoredDraft.IsDraftingAI = false;
+    const resolvedSourceDraftId =
+      options?.SourceDraftMessageID !== undefined
+        ? options.SourceDraftMessageID
+        : (draft.SourceDraftMessageID ?? null);
+    const resolvedSourceAccountId =
+      options?.SourceDraftAccountID !== undefined
+        ? options.SourceDraftAccountID
+        : (draft.SourceDraftAccountID ?? draft.AccountID);
+    restoredDraft.SourceDraftMessageID = resolvedSourceDraftId;
+    restoredDraft.SourceDraftAccountID = resolvedSourceAccountId;
 
     this.draftRequestSeqByThread.set(
       targetKey,
@@ -327,11 +382,12 @@ export class MJInboxComposerController {
     this.staleRecipientsByThread.delete(targetKey);
     this.draftsByThread.set(targetKey, restoredDraft);
     this.saveRestoredDraftModeMemory(targetKey, restoredDraft);
-    if (options?.SourceDraftMessageID) {
-      this.sourceDraftMessageIdByThread.set(targetKey, options.SourceDraftMessageID);
+    if (resolvedSourceDraftId) {
+      this.sourceDraftMessageIdByThread.set(targetKey, resolvedSourceDraftId);
+    } else {
+      this.sourceDraftMessageIdByThread.delete(targetKey);
     }
 
-    const sourceThread = options?.CurrentThread ?? (isActive ? this.options.Thread : null);
     if (sourceThread) {
       this.draftSourceKeyByThread.set(
         targetKey,
@@ -440,6 +496,12 @@ export class MJInboxComposerController {
     this.listeners.Add(textarea, 'input', () => {
       if (!this.draft) return;
       this.draft = { ...this.draft, BodyPlainText: textarea.value };
+      if (this.draft.Mode !== 'forward' && this.lastThreadId) {
+        const mem = this.modeMemoryByThread.get(this.lastThreadId.toLowerCase());
+        if (mem) {
+          mem.ReplyBody = textarea.value;
+        }
+      }
       this.saveActiveDraft();
       this.updateSendButtonState();
     });
@@ -483,10 +545,35 @@ export class MJInboxComposerController {
     return Boolean(this.lastThreadId && this.sendingThreadKeys.has(this.lastThreadId.toLowerCase()));
   }
 
+  private getDefaultForwardBody(
+    threadId: string | null | undefined,
+    referenceThread?: InboxThreadModel | null,
+  ): string {
+    const resolvedThread =
+      referenceThread && (!threadId || InboxIdsEqual(referenceThread.ID, threadId))
+        ? referenceThread
+        : this.options.Thread && (!threadId || InboxIdsEqual(this.options.Thread.ID, threadId))
+          ? this.options.Thread
+          : null;
+    if (!resolvedThread) return '';
+    return CreateThreadReplyDraft(
+      resolvedThread,
+      'forward',
+      this.options.CurrentUserAddress,
+      this.options.AccountAddress,
+    ).BodyPlainText.trim();
+  }
+
   private hasUserAuthoredDraftContent(
     threadKey: string,
     existingDraft: InboxComposerDraftState | null,
+    referenceThread?: InboxThreadModel | null,
   ): boolean {
+    const defaultForwardBody = this.getDefaultForwardBody(
+      existingDraft?.ThreadID ?? referenceThread?.ID ?? threadKey,
+      referenceThread,
+    );
+
     if (existingDraft) {
       if (existingDraft.Attachments.length > 0) {
         return true;
@@ -500,19 +587,8 @@ export class MJInboxComposerController {
           return true;
         }
         const trimmed = existingDraft.BodyPlainText.trim();
-        if (trimmed.length > 0) {
-          const defaultForwardBody =
-            this.options.Thread && InboxIdsEqual(this.options.Thread.ID, existingDraft.ThreadID)
-              ? CreateThreadReplyDraft(
-                  this.options.Thread,
-                  'forward',
-                  this.options.CurrentUserAddress,
-                  this.options.AccountAddress,
-                ).BodyPlainText.trim()
-              : '';
-          if (trimmed !== defaultForwardBody) {
-            return true;
-          }
+        if (trimmed.length > 0 && trimmed !== defaultForwardBody) {
+          return true;
         }
       } else if (existingDraft.BodyPlainText.trim().length > 0) {
         return true;
@@ -521,17 +597,28 @@ export class MJInboxComposerController {
 
     const memory = this.modeMemoryByThread.get(threadKey);
     if (memory) {
-      if (memory.ReplyBody.trim().length > 0) {
+      // When the active draft is in reply / replyAll mode, its visible BodyPlainText is authoritative;
+      // ignore any stale memory.ReplyBody (e.g. after clearing the visible reply box).
+      const activeIsReplyMode =
+        existingDraft !== null && (existingDraft.Mode === 'reply' || existingDraft.Mode === 'replyAll');
+      if (!activeIsReplyMode && memory.ReplyBody.trim().length > 0) {
         return true;
       }
-      if (
-        memory.ForwardState &&
-        (memory.ForwardState.To.length > 0 ||
+
+      // When the active draft is in forward mode, existingDraft itself is authoritative.
+      // Otherwise count saved ForwardState only if it has recipients or differs from the default forward quote.
+      const activeIsForwardMode = existingDraft !== null && existingDraft.Mode === 'forward';
+      if (!activeIsForwardMode && memory.ForwardState) {
+        const hasForwardRecipients =
+          memory.ForwardState.To.length > 0 ||
           memory.ForwardState.CC.length > 0 ||
-          memory.ForwardState.BCC.length > 0 ||
-          memory.ForwardState.BodyPlainText.trim().length > 0)
-      ) {
-        return true;
+          memory.ForwardState.BCC.length > 0;
+        const savedForwardBody = memory.ForwardState.BodyPlainText.trim();
+        const hasUserEditedForwardBody =
+          savedForwardBody.length > 0 && savedForwardBody !== defaultForwardBody;
+        if (hasForwardRecipients || hasUserEditedForwardBody) {
+          return true;
+        }
       }
     }
     return false;
@@ -572,14 +659,22 @@ export class MJInboxComposerController {
     };
     if (this.draft) {
       if (this.draft.Mode === 'forward') {
-        existing.ForwardState = {
-          BodyPlainText: this.draft.BodyPlainText,
-          To: [...this.draft.To],
-          CC: [...this.draft.CC],
-          BCC: [...this.draft.BCC],
-          ExternalAcknowledged: this.draft.ExternalAcknowledged,
-          ServerAudienceHash: this.draft.ServerAudienceHash,
-        };
+        const defaultForwardBody = this.getDefaultForwardBody(this.draft.ThreadID, this.options.Thread);
+        const hasRecipients =
+          this.draft.To.length > 0 || this.draft.CC.length > 0 || this.draft.BCC.length > 0;
+        const trimmedBody = this.draft.BodyPlainText.trim();
+        const hasUserEditedBody = trimmedBody.length > 0 && trimmedBody !== defaultForwardBody;
+        existing.ForwardState =
+          hasRecipients || hasUserEditedBody
+            ? {
+                BodyPlainText: this.draft.BodyPlainText,
+                To: [...this.draft.To],
+                CC: [...this.draft.CC],
+                BCC: [...this.draft.BCC],
+                ExternalAcknowledged: this.draft.ExternalAcknowledged,
+                ServerAudienceHash: this.draft.ServerAudienceHash,
+              }
+            : null;
       } else {
         existing.ReplyBody = this.draft.BodyPlainText;
       }
@@ -1184,6 +1279,22 @@ export class MJInboxComposerController {
       return;
     }
 
+    const sourceDraftMessageId =
+      this.sourceDraftMessageIdByThread.get(targetKey) ?? capturedDraft.SourceDraftMessageID ?? null;
+    const canUseSendDraft = Boolean(sourceDraftMessageId && this.options.OnSendDraft);
+
+    if (!canUseSendDraft) {
+      const missingContent = capturedDraft.Attachments.filter(
+        (a) => !a.ContentBase64 || !a.ContentBase64.trim(),
+      );
+      if (missingContent.length > 0) {
+        const names = missingContent.map((a) => `"${a.FileName}"`).join(', ');
+        this.statusNotice = `Cannot send attachment ${names} because its file content is stored on the server draft. Remove and re-attach it before sending.`;
+        this.Render();
+        return;
+      }
+    }
+
     this.sendingThreadKeys.add(targetKey);
     this.Render();
 
@@ -1224,18 +1335,26 @@ export class MJInboxComposerController {
 
     let result: InboxSendResultModel;
     try {
-      result = this.options.OnSendReply
-        ? await this.options.OnSendReply(payload)
-        : {
-            Success: true,
-            ThreadID: payload.ThreadID,
-            MessageID: `outbox-${Date.now()}`,
-            OutboxState: 'Queued',
-            OutboxSendsAt: new Date(
-              Date.now() + this.options.Governance.EffectivePolicy.UndoWindowSeconds * 1000,
-            ).toISOString(),
-            AudienceHash: payload.ExpectedAudienceHash ?? undefined,
-          };
+      if (canUseSendDraft && sourceDraftMessageId && this.options.OnSendDraft) {
+        const sendDraftPayload = BuildSendDraftSubmission(
+          { ...capturedDraft, SourceDraftMessageID: sourceDraftMessageId },
+          validation,
+        );
+        result = await this.options.OnSendDraft(sendDraftPayload);
+      } else {
+        result = this.options.OnSendReply
+          ? await this.options.OnSendReply(payload)
+          : {
+              Success: true,
+              ThreadID: payload.ThreadID,
+              MessageID: `outbox-${Date.now()}`,
+              OutboxState: 'Queued',
+              OutboxSendsAt: new Date(
+                Date.now() + this.options.Governance.EffectivePolicy.UndoWindowSeconds * 1000,
+              ).toISOString(),
+              AudienceHash: payload.ExpectedAudienceHash ?? undefined,
+            };
+      }
     } catch (err) {
       result = {
         Success: false,
@@ -1246,7 +1365,14 @@ export class MJInboxComposerController {
 
     this.sendingThreadKeys.delete(targetKey);
     if (this.isDestroyed) return;
-    this.applySendCompletion(targetThreadId, targetKey, capturedDraft, result);
+    this.applySendCompletion(
+      targetThreadId,
+      targetKey,
+      capturedDraft,
+      result,
+      canUseSendDraft,
+      sourceDraftMessageId,
+    );
     this.options.OnAfterReplySend?.(new AfterReplySendEventArgs(payload, result));
   }
 
@@ -1255,11 +1381,14 @@ export class MJInboxComposerController {
     targetKey: string,
     capturedDraft: InboxComposerDraftState,
     result: InboxSendResultModel,
+    usedSendDraft: boolean,
+    sourceDraftMessageId: string | null,
   ): void {
     const stillActive = this.isThreadActive(targetThreadId);
 
     if (result.Success) {
-      const supersededDraftId = this.sourceDraftMessageIdByThread.get(targetKey) ?? null;
+      const supersededDraftId =
+        sourceDraftMessageId ?? this.sourceDraftMessageIdByThread.get(targetKey) ?? null;
       this.sourceDraftMessageIdByThread.delete(targetKey);
       this.draftRequestSeqByThread.set(
         targetKey,
@@ -1270,10 +1399,20 @@ export class MJInboxComposerController {
       this.staleRecipientsByThread.delete(targetKey);
       this.modeMemoryByThread.delete(targetKey);
       if (result.OutboxState === 'Queued') {
-        this.options.OnReplyQueuedDraft?.(cloneComposerDraft(capturedDraft), result);
+        const queuedDraft = cloneComposerDraft(capturedDraft);
+        queuedDraft.SourceDraftMessageID = result.MessageID ?? supersededDraftId;
+        queuedDraft.SourceDraftAccountID = capturedDraft.AccountID;
+        this.options.OnReplyQueuedDraft?.(queuedDraft, result);
       }
-      if (supersededDraftId) {
-        this.options.OnSupersededDraftSent?.(supersededDraftId);
+      if (usedSendDraft && supersededDraftId) {
+        this.options.OnDraftResentInPlace?.(supersededDraftId, result);
+      } else if (supersededDraftId) {
+        const allAttachmentsCarriedOver = capturedDraft.Attachments.every(
+          (a) => Boolean(a.ContentBase64 && a.ContentBase64.trim()),
+        );
+        if (allAttachmentsCarriedOver) {
+          this.options.OnSupersededDraftSent?.(supersededDraftId);
+        }
       }
       if (stillActive && this.options.Thread) {
         this.draft = CreateThreadReplyDraft(

@@ -74,6 +74,7 @@ import type {
   InboxRuleModel,
   InboxRuleSaveResult,
   InboxSearchResultItem,
+  InboxSendDraftSubmission,
   InboxSendResultModel,
   InboxSlotContributionModel,
   InboxThreadActionKind,
@@ -102,6 +103,12 @@ import { MJInboxThreadListController } from './thread-list.controller.js';
 /** Default toast dismissal lifetime in milliseconds when not tracking an Undo Outbox ticket. */
 const DEFAULT_TOAST_TTL_MS = 4500; // gives users calm time to read feedback before auto-clearing
 
+/** Bounded re-hydration attempts after a queued message's Undo window elapses without Undo. */
+const OUTBOX_SETTLEMENT_MAX_ATTEMPTS = 6; // covers ~12s of background InboxOutboxDispatcher sweeps without unbounded polling
+
+/** Default delay between post-undo outbox settlement retries in milliseconds. */
+const DEFAULT_OUTBOX_SETTLEMENT_RETRY_DELAY_MS = 2_000; // matches InboxOutboxDispatcher 2s sweep cadence
+
 /** Host callbacks accepted by {@link MJInboxWorkspaceController}. */
 export interface InboxWorkspaceControllerCallbacks {
   OnBeforeThreadSelect?: (args: BeforeThreadSelectEventArgs) => void;
@@ -115,6 +122,8 @@ export interface InboxWorkspaceControllerCallbacks {
   OnBeforeReplySend?: (args: BeforeReplySendEventArgs) => void;
   OnAfterReplySend?: (args: AfterReplySendEventArgs) => void;
   OnSendReply?: (payload: InboxReplySubmission) => Promise<InboxSendResultModel>;
+  /** Re-send an existing persisted draft or cancelled message in place (`Inbox.SendDraft`), preserving stored attachments. */
+  OnSendDraft?: (payload: InboxSendDraftSubmission) => Promise<InboxSendResultModel>;
   OnPreviewAudience?: (request: InboxAudiencePreviewRequest) => Promise<InboxAudiencePreviewResult>;
   OnBeforeDraftReply?: (args: BeforeDraftReplyEventArgs) => void;
   OnAfterDraftReply?: (args: AfterDraftReplyEventArgs) => void;
@@ -122,6 +131,14 @@ export interface InboxWorkspaceControllerCallbacks {
   OnBeforeCancelUndoOutbox?: (args: BeforeCancelUndoOutboxEventArgs) => void;
   OnAfterCancelUndoOutbox?: (args: AfterCancelUndoOutboxEventArgs) => void;
   OnCancelUndoOutbox?: (messageID: string) => Promise<boolean> | boolean;
+  /**
+   * Invoked when a queued message's Server Undo Outbox window elapses without an Undo,
+   * and retried up to a bounded limit while the message remains in `'Queued'` or `'Sending'`.
+   * Hosts should force re-hydration of `ticket.ThreadID` and may return the refreshed message.
+   */
+  OnOutboxWindowElapsed?: (
+    ticket: InboxOutboxTicketModel,
+  ) => Promise<InboxMessageModel | null | void> | InboxMessageModel | null | void;
   /** Permanently discard an owner-only draft or cancelled outbound message (`Inbox.DiscardDraft`). */
   OnDiscardDraft?: (messageID: string) => Promise<boolean> | boolean;
   OnBeforeAttach?: (args: BeforeAttachToRecordEventArgs) => void;
@@ -162,6 +179,8 @@ export interface InboxWorkspaceControllerOptions {
   Callbacks?: InboxWorkspaceControllerCallbacks;
   CurrentUserAddress?: string | null;
   EnableGlobalShortcuts?: boolean;
+  /** Optional retry interval (ms) between post-undo outbox settlement checks (defaults to 2000ms). */
+  OutboxSettlementRetryDelayMs?: number;
 }
 
 /** Complete L1 Vanilla DOM Inbox Workspace controller. */
@@ -171,6 +190,8 @@ export class MJInboxWorkspaceController {
   private callbacks: InboxWorkspaceControllerCallbacks;
   private currentUserAddress: string | null;
   private enableGlobalShortcuts: boolean;
+  private readonly outboxSettlementRetryDelayMs: number;
+  private isDestroyed = false;
   private streamState: InboxStreamFilterState;
   private pendingSelectedThreadID: string | null = null;
   private lastEmittedStateKey = '';
@@ -183,6 +204,12 @@ export class MJInboxWorkspaceController {
   private readonly stateListeners = new InboxDomListenerBag();
   private readonly globalListeners = new InboxDomListenerBag();
   private readonly toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly outboxSettlementTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly pendingOutboxSettlements = new Map<
+    string,
+    { Ticket: InboxOutboxTicketModel; Attempts: number }
+  >();
+  private readonly notifiedOutboxFailureIds = new Set<string>();
   private readonly cancellingOutboxIds = new Set<string>();
   private readonly pendingUndoDraftsByMessageId = new Map<string, InboxComposerDraftState>();
   private readonly restoredUndoneMessageIds = new Set<string>();
@@ -214,6 +241,11 @@ export class MJInboxWorkspaceController {
     this.callbacks = options.Callbacks ?? {};
     this.currentUserAddress = options.CurrentUserAddress ?? null;
     this.enableGlobalShortcuts = options.EnableGlobalShortcuts ?? true;
+    this.outboxSettlementRetryDelayMs =
+      typeof options.OutboxSettlementRetryDelayMs === 'number' &&
+      options.OutboxSettlementRetryDelayMs >= 0
+        ? options.OutboxSettlementRetryDelayMs
+        : DEFAULT_OUTBOX_SETTLEMENT_RETRY_DELAY_MS;
     this.streamState = CreateInitialStreamState({
       ActiveView: options.Data.InitialView ?? 'inbox',
       ChannelTypeID: options.Data.InitialChannelID ?? null,
@@ -225,6 +257,7 @@ export class MJInboxWorkspaceController {
   }
 
   public Mount(container: HTMLElement): void {
+    this.isDestroyed = false;
     this.container = container;
     this.bindGlobalShortcuts();
     this.buildShellOnce();
@@ -286,6 +319,7 @@ export class MJInboxWorkspaceController {
     }
 
     const nextKey = `${this.streamState.ActiveView}|${this.streamState.ChannelTypeID ?? ''}|${this.streamState.SelectedThreadID ?? ''}`;
+    this.reconcilePendingOutboxSettlementsFromData();
     this.syncView(prevKey !== nextKey);
   }
 
@@ -375,6 +409,7 @@ export class MJInboxWorkspaceController {
   }
 
   public Destroy(): void {
+    this.isDestroyed = true;
     this.teardownChildren();
     this.topbarListeners.Clear();
     this.railListeners.Clear();
@@ -385,6 +420,12 @@ export class MJInboxWorkspaceController {
       clearTimeout(timer);
     }
     this.toastTimers.clear();
+    for (const timer of this.outboxSettlementTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.outboxSettlementTimers.clear();
+    this.pendingOutboxSettlements.clear();
+    this.notifiedOutboxFailureIds.clear();
     this.cancellingOutboxIds.clear();
     this.pendingUndoDraftsByMessageId.clear();
     this.restoredUndoneMessageIds.clear();
@@ -753,6 +794,9 @@ export class MJInboxWorkspaceController {
       OnSupersededDraftSent: (sourceDraftMessageID) => {
         void this.cleanupSupersededDraft(sourceDraftMessageID);
       },
+      OnDraftResentInPlace: (draftMessageID, result) => {
+        this.handleDraftResentInPlace(draftMessageID, result);
+      },
       OnBeforeReplySend: this.callbacks.OnBeforeReplySend,
       OnAfterReplySend: (args) => {
         const queuedDraft =
@@ -771,6 +815,7 @@ export class MJInboxWorkspaceController {
         }
       },
       OnSendReply: this.callbacks.OnSendReply,
+      OnSendDraft: this.callbacks.OnSendDraft,
       OnPreviewAudience: this.callbacks.OnPreviewAudience,
       OnBeforeDraftReply: this.callbacks.OnBeforeDraftReply,
       OnAfterDraftReply: this.callbacks.OnAfterDraftReply,
@@ -798,6 +843,9 @@ export class MJInboxWorkspaceController {
       OnSupersededDraftSent: (sourceDraftMessageID) => {
         void this.cleanupSupersededDraft(sourceDraftMessageID);
       },
+      OnDraftResentInPlace: (draftMessageID, result) => {
+        this.handleDraftResentInPlace(draftMessageID, result);
+      },
       OnBeforeSendMessage: this.callbacks.OnBeforeSendMessage,
       OnAfterSendMessage: (args) => {
         const queuedDraft =
@@ -816,6 +864,7 @@ export class MJInboxWorkspaceController {
         }
       },
       OnSendMessage: this.callbacks.OnSendMessage,
+      OnSendDraft: this.callbacks.OnSendDraft,
       OnPreviewAudience: this.callbacks.OnPreviewAudience,
       OnSearchRecipients: this.callbacks.OnSearchRecipients,
     });
@@ -1343,13 +1392,6 @@ export class MJInboxWorkspaceController {
       : nowMs + windowSecs * 1000;
     const remainingMs = sendsAtMs - nowMs;
 
-    // If the server's undo deadline has already elapsed, do not offer a dead Undo action.
-    if (remainingMs <= 0) {
-      this.pushToast(`Sent "${subject}".`, 'info');
-      return;
-    }
-
-    const displaySecs = Math.max(1, Math.ceil(remainingMs / 1000));
     const ticket: InboxOutboxTicketModel = {
       MessageID: result.MessageID ?? `outbox-${nowMs}`,
       ThreadID: result.ThreadID ?? capturedDraft?.ThreadID ?? null,
@@ -1359,9 +1401,23 @@ export class MJInboxWorkspaceController {
       SendsAtMs: sendsAtMs,
       UndoWindowSeconds: windowSecs,
     };
+
+    // If the server's undo deadline has already elapsed, check settlement instead of offering a dead Undo action.
+    if (remainingMs <= 0) {
+      if (this.callbacks.OnOutboxWindowElapsed) {
+        this.startOutboxSettlementCheck(ticket);
+      } else {
+        this.pushToast(`Queued "${subject}" — finalizing delivery...`, 'info');
+      }
+      return;
+    }
+
+    const displaySecs = Math.max(1, Math.ceil(remainingMs / 1000));
     if (capturedDraft) {
       this.pendingUndoDraftsByMessageId.set(ticket.MessageID.toLowerCase(), capturedDraft);
     }
+    this.notifiedOutboxFailureIds.delete(ticket.MessageID.toLowerCase());
+    this.clearOutboxSettlement(ticket.MessageID);
     this.activeOutboxTicket = ticket;
     this.pushToast(`Queued "${subject}" (${displaySecs}s Server Undo)`, 'info', ticket);
   }
@@ -1379,6 +1435,7 @@ export class MJInboxWorkspaceController {
       if (this.activeOutboxTicket?.MessageID === outboxTicket.MessageID) {
         this.activeOutboxTicket = null;
       }
+      this.startOutboxSettlementCheck(outboxTicket);
       return;
     }
 
@@ -1402,8 +1459,155 @@ export class MJInboxWorkspaceController {
         this.pendingUndoDraftsByMessageId.delete(outboxTicket.MessageID.toLowerCase());
       }
       this.renderToasts();
+      if (outboxTicket && !this.isDestroyed) {
+        this.startOutboxSettlementCheck(outboxTicket);
+      }
     }, ttlMs);
     this.toastTimers.set(toast.ID, timer);
+  }
+
+  private startOutboxSettlementCheck(ticket: InboxOutboxTicketModel): void {
+    if (this.isDestroyed || !this.callbacks.OnOutboxWindowElapsed) {
+      return;
+    }
+    const msgKey = ticket.MessageID.toLowerCase();
+    this.clearOutboxSettlement(ticket.MessageID);
+    this.pendingOutboxSettlements.set(msgKey, { Ticket: ticket, Attempts: 0 });
+    void this.runOutboxSettlementAttempt(msgKey);
+  }
+
+  private clearOutboxSettlement(messageID: string): void {
+    const msgKey = messageID.toLowerCase();
+    const existingTimer = this.outboxSettlementTimers.get(msgKey);
+    if (existingTimer !== undefined) {
+      clearTimeout(existingTimer);
+      this.outboxSettlementTimers.delete(msgKey);
+    }
+    this.pendingOutboxSettlements.delete(msgKey);
+  }
+
+  private async runOutboxSettlementAttempt(msgKey: string): Promise<void> {
+    if (this.isDestroyed) return;
+    const entry = this.pendingOutboxSettlements.get(msgKey);
+    if (!entry) return;
+
+    entry.Attempts += 1;
+    let refreshedMessage: InboxMessageModel | null = null;
+    try {
+      const result = await this.callbacks.OnOutboxWindowElapsed?.(entry.Ticket);
+      if (result) {
+        refreshedMessage = result;
+      }
+    } catch {
+      // Transient re-hydration failure; fall through to bounded retry.
+    }
+
+    if (this.isDestroyed || !this.pendingOutboxSettlements.has(msgKey)) {
+      return;
+    }
+
+    if (refreshedMessage) {
+      this.upsertLocalMessage(refreshedMessage);
+    }
+
+    const latest =
+      refreshedMessage ?? this.findLocalMessage(entry.Ticket.ThreadID ?? null, entry.Ticket.MessageID);
+    const settled = this.isOutboxStateSettled(latest?.OutboxState);
+
+    if (latest && settled) {
+      this.completeOutboxSettlement(msgKey, entry.Ticket, latest);
+      return;
+    }
+
+    if (entry.Attempts >= OUTBOX_SETTLEMENT_MAX_ATTEMPTS) {
+      this.clearOutboxSettlement(entry.Ticket.MessageID);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      this.outboxSettlementTimers.delete(msgKey);
+      void this.runOutboxSettlementAttempt(msgKey);
+    }, this.outboxSettlementRetryDelayMs);
+    this.outboxSettlementTimers.set(msgKey, timer);
+  }
+
+  private reconcilePendingOutboxSettlementsFromData(): void {
+    if (this.pendingOutboxSettlements.size === 0) return;
+    for (const [msgKey, entry] of [...this.pendingOutboxSettlements.entries()]) {
+      const local = this.findLocalMessage(entry.Ticket.ThreadID ?? null, entry.Ticket.MessageID);
+      if (local && this.isOutboxStateSettled(local.OutboxState)) {
+        this.completeOutboxSettlement(msgKey, entry.Ticket, local);
+      }
+    }
+  }
+
+  private isOutboxStateSettled(state: InboxMessageModel['OutboxState'] | undefined): boolean {
+    return Boolean(state && state !== 'Queued' && state !== 'Sending');
+  }
+
+  private completeOutboxSettlement(
+    msgKey: string,
+    ticket: InboxOutboxTicketModel,
+    message: InboxMessageModel,
+  ): void {
+    this.clearOutboxSettlement(ticket.MessageID);
+    if (message.OutboxState === 'Cancelled' || message.OutboxState === 'Failed') {
+      this.restoredUndoneMessageIds.delete(msgKey);
+      this.syncView(false);
+      if (!this.notifiedOutboxFailureIds.has(msgKey)) {
+        this.notifiedOutboxFailureIds.add(msgKey);
+        const reason = message.OutboxError?.trim();
+        this.pushToast(
+          reason
+            ? `Message not sent: ${reason}`
+            : `Message "${ticket.Subject}" could not be sent.`,
+          'error',
+        );
+      }
+      return;
+    }
+    if (message.OutboxState === 'Pending Approval') {
+      this.syncView(false);
+      this.pushToast(`"${ticket.Subject}" is awaiting human approval.`, 'warning');
+      return;
+    }
+    this.syncView(false);
+  }
+
+  private findLocalMessage(
+    threadID: string | null,
+    messageID: string,
+  ): InboxMessageModel | null {
+    for (const t of this.data.Threads) {
+      if (threadID && !InboxIdsEqual(t.ID, threadID)) continue;
+      const found = t.Messages.find((m) => InboxIdsEqual(m.ID, messageID));
+      if (found) return found;
+    }
+    if (threadID) {
+      for (const t of this.data.Threads) {
+        const found = t.Messages.find((m) => InboxIdsEqual(m.ID, messageID));
+        if (found) return found;
+      }
+    }
+    return null;
+  }
+
+  private upsertLocalMessage(message: InboxMessageModel): void {
+    let updated = false;
+    this.data.Threads = this.data.Threads.map((t) => {
+      if (!InboxIdsEqual(t.ID, message.ThreadID)) return t;
+      const exists = t.Messages.some((m) => InboxIdsEqual(m.ID, message.ID));
+      updated = true;
+      return {
+        ...t,
+        Messages: exists
+          ? t.Messages.map((m) => (InboxIdsEqual(m.ID, message.ID) ? message : m))
+          : [...t.Messages, message],
+      };
+    });
+    if (updated) {
+      this.syncView(false);
+    }
   }
 
   private clearToastTimer(toastID: string): void {
@@ -1477,6 +1681,7 @@ export class MJInboxWorkspaceController {
     this.callbacks.OnAfterCancelUndoOutbox?.(new AfterCancelUndoOutboxEventArgs(messageID, ok));
 
     this.clearToastTimer(toastID);
+    this.clearOutboxSettlement(messageID);
     this.toasts = this.toasts.filter((t) => !InboxIdsEqual(t.ID, toastID));
     if (this.activeOutboxTicket?.MessageID === messageID) {
       this.activeOutboxTicket = null;
@@ -1509,6 +1714,7 @@ export class MJInboxWorkspaceController {
       const outcome =
         this.composeModalCtrl?.RestoreDraftAndOpen(captured, {
           SourceDraftMessageID: messageID,
+          SourceDraftAccountID: captured.AccountID,
         }) ?? 'skipped-dirty';
       if (outcome === 'restored') {
         this.restoredUndoneMessageIds.add(msgKey);
@@ -1537,6 +1743,7 @@ export class MJInboxWorkspaceController {
         {
           Notice: 'Send cancelled — draft restored.',
           SourceDraftMessageID: messageID,
+          SourceDraftAccountID: captured.AccountID,
           CurrentThread: updatedThread,
         },
       ) ?? 'skipped-dirty';
@@ -1653,19 +1860,26 @@ export class MJInboxWorkspaceController {
         (m) => InboxIdsEqual(m.ID, message.ID) || m.OutboxState === 'Cancelled' || Boolean(m.IsDraft),
       );
     const hasServerError = Boolean(message.OutboxError && message.OutboxError.trim().length > 0);
+    const isPersistedDraft =
+      Boolean(message.IsDraft) && (!message.OutboxState || message.OutboxState === 'None');
+    const shouldKeepCardVisible = hasServerError || isPersistedDraft;
 
     if (isStandaloneCompose) {
       const draft = this.buildDraftFromCancelledMessage(thread, message, 'compose');
       const res =
         this.composeModalCtrl?.RestoreDraftAndOpen(draft, {
           SourceDraftMessageID: message.ID,
+          SourceDraftAccountID: thread.AccountID,
         }) ?? 'skipped-dirty';
       if (res === 'restored') {
-        if (!hasServerError) {
+        if (!shouldKeepCardVisible) {
           this.restoredUndoneMessageIds.add(message.ID.toLowerCase());
           this.syncView(false);
         }
-        this.pushToast('Loaded unsent message into Compose.', 'info');
+        this.pushToast(
+          isPersistedDraft ? 'Loaded draft into Compose.' : 'Loaded unsent message into Compose.',
+          'info',
+        );
       } else {
         this.pushToast('Compose already has an unsent draft — clear or close it first.', 'warning');
       }
@@ -1681,16 +1895,21 @@ export class MJInboxWorkspaceController {
     const draft = this.buildDraftFromCancelledMessage(thread, message, mode);
     const res =
       this.composerCtrl?.RestoreDraft(draft, {
-        Notice: 'Loaded unsent message for editing.',
+        Notice: isPersistedDraft ? 'Loaded draft for editing.' : 'Loaded unsent message for editing.',
         SourceDraftMessageID: message.ID,
+        SourceDraftAccountID: thread.AccountID,
+        CurrentThread: thread,
       }) ?? 'skipped-dirty';
     if (res === 'restored') {
-      if (!hasServerError) {
+      if (!shouldKeepCardVisible) {
         this.restoredUndoneMessageIds.add(message.ID.toLowerCase());
         this.syncView(false);
       }
       this.composerCtrl?.FocusEditor();
-      this.pushToast('Loaded unsent message into composer.', 'info');
+      this.pushToast(
+        isPersistedDraft ? 'Loaded draft into composer.' : 'Loaded unsent message into composer.',
+        'info',
+      );
     } else {
       this.pushToast('Composer already has unsent text — clear it first to load this message.', 'warning');
     }
@@ -1711,6 +1930,9 @@ export class MJInboxWorkspaceController {
       const msgKey = message.ID.toLowerCase();
       this.restoredUndoneMessageIds.delete(msgKey);
       this.pendingUndoDraftsByMessageId.delete(msgKey);
+      this.clearOutboxSettlement(message.ID);
+      this.composerCtrl?.ClearSourceDraftReference(message.ID);
+      this.composeModalCtrl?.ClearSourceDraftReference(message.ID);
       this.removeLocalMessage(thread.ID, message.ID);
       this.syncView(false);
       this.pushToast('Discarded unsent message.', 'info');
@@ -1718,6 +1940,33 @@ export class MJInboxWorkspaceController {
       this.pushToast('Could not discard unsent message. Please try again.', 'error');
     }
     return ok;
+  }
+
+  private handleDraftResentInPlace(
+    draftMessageID: string,
+    result: InboxSendResultModel,
+  ): void {
+    const msgKey = draftMessageID.toLowerCase();
+    this.restoredUndoneMessageIds.delete(msgKey);
+    this.notifiedOutboxFailureIds.delete(msgKey);
+    this.data.Threads = this.data.Threads.map((t) => {
+      if (!t.Messages.some((m) => InboxIdsEqual(m.ID, draftMessageID))) return t;
+      return {
+        ...t,
+        Messages: t.Messages.map((m) =>
+          InboxIdsEqual(m.ID, draftMessageID)
+            ? {
+                ...m,
+                IsDraft: false,
+                OutboxState: result.OutboxState,
+                OutboxSendsAt: result.OutboxSendsAt ?? null,
+                OutboxError: null,
+              }
+            : m,
+        ),
+      };
+    });
+    this.syncView(false);
   }
 
   private async cleanupSupersededDraft(sourceDraftMessageID: string): Promise<void> {
@@ -1776,10 +2025,15 @@ export class MJInboxWorkspaceController {
       BCC: hasExplicitRecipients ? bcc : [],
       Subject: message.Subject || fallbackReply?.Subject || thread.Subject,
       BodyPlainText: message.BodyPlainText,
-      Attachments: (message.Attachments ?? []).map((a) => ({ ...a })),
+      Attachments: (message.Attachments ?? []).map((a) => ({
+        ...a,
+        ...(!a.ContentBase64 ? { StoredOnDraftMessageID: a.StoredOnDraftMessageID ?? message.ID } : {}),
+      })),
       ExternalAcknowledged: false,
       IsDraftingAI: false,
       ServerAudienceHash: null,
+      SourceDraftMessageID: message.ID,
+      SourceDraftAccountID: thread.AccountID,
     };
   }
 

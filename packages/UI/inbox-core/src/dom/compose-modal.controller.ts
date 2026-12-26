@@ -10,8 +10,10 @@
 
 import {
   BuildComposeSubmission,
+  BuildSendDraftSubmission,
   CreateNewComposeDraft,
   FilterRecipientCandidates,
+  FindUnbackedAttachments,
   IsPlausibleRecipientAddress,
   ParseRecipientInput,
   ValidateComposerDraft,
@@ -29,6 +31,7 @@ import type {
   InboxComposeSubmission,
   InboxEffectiveGovernanceState,
   InboxRecipientCandidate,
+  InboxSendDraftSubmission,
   InboxSendResultModel,
 } from '../types/inbox-models.js';
 import {
@@ -55,12 +58,16 @@ export interface InboxComposeModalControllerOptions {
   OnBeforeSendMessage?: (args: BeforeSendMessageEventArgs) => void;
   OnAfterSendMessage?: (args: AfterSendMessageEventArgs) => void;
   OnSendMessage?: (payload: InboxComposeSubmission) => Promise<InboxSendResultModel>;
+  /** Re-send an existing persisted draft or cancelled message in place (`Inbox.SendDraft`), preserving stored attachments. */
+  OnSendDraft?: (payload: InboxSendDraftSubmission) => Promise<InboxSendResultModel>;
   OnPreviewAudience?: (request: InboxAudiencePreviewRequest) => Promise<InboxAudiencePreviewResult>;
   OnSearchRecipients?: (query: string) => Promise<InboxRecipientCandidate[]>;
   /** Internal workspace hook invoked synchronously when a Compose message is queued so Undo can restore it. */
   OnComposeQueuedDraft?: (draft: InboxComposerDraftState, result: InboxSendResultModel) => void;
-  /** Internal workspace hook invoked when a restored cancelled Compose draft is successfully re-sent. */
+  /** Internal workspace hook invoked when a restored cancelled Compose draft is superseded by a new message. */
   OnSupersededDraftSent?: (sourceDraftMessageID: string) => void;
+  /** Internal workspace hook invoked when an existing Compose draft was re-queued in place via `OnSendDraft`. */
+  OnDraftResentInPlace?: (draftMessageID: string, result: InboxSendResultModel) => void;
 }
 
 /** Standalone L1 Vanilla DOM New Message Compose Modal controller. */
@@ -111,6 +118,7 @@ export class MJInboxComposeModalController {
   private isPreviewingAudience = false;
   private errorMessage: string | null = null;
   private sourceDraftMessageId: string | null = null;
+  private sourceDraftAccountId: string | null = null;
   private isDestroyed = false;
 
   private get isSending(): boolean {
@@ -169,13 +177,33 @@ export class MJInboxComposeModalController {
     this.Update({ IsOpen: true });
   }
 
+  /** Clear any tracked source draft reference after that draft row was explicitly discarded. */
+  public ClearSourceDraftReference(messageID: string): void {
+    if (this.sourceDraftMessageId && InboxIdsEqual(this.sourceDraftMessageId, messageID)) {
+      this.sourceDraftMessageId = null;
+      this.sourceDraftAccountId = null;
+      this.draft = {
+        ...this.draft,
+        SourceDraftMessageID: null,
+        SourceDraftAccountID: null,
+      };
+      if (this.options.IsOpen) {
+        this.Render();
+      }
+    }
+  }
+
   /**
    * Reopen the Compose modal populated with a captured draft (account, To/CC/BCC, subject, body, attachments).
    * Refuses to overwrite newer content if the modal is already open with user-authored input unless `Force` is true.
    */
   public RestoreDraftAndOpen(
     draft: InboxComposerDraftState,
-    options?: { Force?: boolean; SourceDraftMessageID?: string | null },
+    options?: {
+      Force?: boolean;
+      SourceDraftMessageID?: string | null;
+      SourceDraftAccountID?: string | null;
+    },
   ): 'restored' | 'skipped-dirty' {
     if (this.isSending) {
       return 'skipped-dirty';
@@ -194,6 +222,14 @@ export class MJInboxComposeModalController {
       BCC: this.searchSeq.BCC + 1,
     };
 
+    const resolvedSourceDraftId =
+      options?.SourceDraftMessageID !== undefined
+        ? options.SourceDraftMessageID
+        : (draft.SourceDraftMessageID ?? null);
+    const resolvedSourceAccountId =
+      options?.SourceDraftAccountID !== undefined
+        ? options.SourceDraftAccountID
+        : (draft.SourceDraftAccountID ?? draft.AccountID);
     const resolvedAccountId =
       draft.AccountID && this.options.Accounts.some((a) => InboxIdsEqual(a.ID, draft.AccountID))
         ? draft.AccountID
@@ -211,8 +247,11 @@ export class MJInboxComposeModalController {
       ExternalAcknowledged: false,
       IsDraftingAI: false,
       ServerAudienceHash: draft.ServerAudienceHash ?? null,
+      SourceDraftMessageID: resolvedSourceDraftId,
+      SourceDraftAccountID: resolvedSourceAccountId,
     };
-    this.sourceDraftMessageId = options?.SourceDraftMessageID ?? null;
+    this.sourceDraftMessageId = resolvedSourceDraftId;
+    this.sourceDraftAccountId = resolvedSourceAccountId;
     this.queries = { To: '', CC: '', BCC: '' };
     this.remoteSuggestions = { To: [], CC: [], BCC: [] };
     this.errorMessage = null;
@@ -230,6 +269,7 @@ export class MJInboxComposeModalController {
   public Close(): void {
     const abandonedSourceId = this.sourceDraftMessageId;
     this.sourceDraftMessageId = null;
+    this.sourceDraftAccountId = null;
     this.previewSeq++;
     this.sendSessionSeq++;
     this.sendingSessionSeq = null;
@@ -312,6 +352,7 @@ export class MJInboxComposeModalController {
     };
     this.draft = CreateNewComposeDraft(this.options.Accounts[0]?.ID ?? '');
     this.sourceDraftMessageId = null;
+    this.sourceDraftAccountId = null;
     this.queries = { To: '', CC: '', BCC: '' };
     this.remoteSuggestions = { To: [], CC: [], BCC: [] };
     this.errorMessage = null;
@@ -384,6 +425,13 @@ export class MJInboxComposeModalController {
         ServerAudienceHash: null,
         ExternalAcknowledged: false,
       };
+      const unbacked = FindUnbackedAttachments(this.draft);
+      if (unbacked.length > 0) {
+        this.errorMessage = ValidateComposerDraft(this.draft, this.options.Governance).BlockingReason;
+      } else {
+        this.errorMessage = null;
+      }
+      this.renderErrorInPlace(doc);
       this.syncAudienceAreaInPlace();
       void this.refreshAudiencePreview();
     });
@@ -499,6 +547,9 @@ export class MJInboxComposeModalController {
             ...this.draft,
             Attachments: this.draft.Attachments.filter((a) => !InboxIdsEqual(a.ID, att.ID)),
           };
+          if (FindUnbackedAttachments(this.draft).length === 0) {
+            this.errorMessage = null;
+          }
           this.Render();
         });
         list.appendChild(chip);
@@ -1098,6 +1149,24 @@ export class MJInboxComposeModalController {
       return;
     }
 
+    const supersededDraftId = this.sourceDraftMessageId ?? this.draft.SourceDraftMessageID ?? null;
+    const sameAccount =
+      !this.sourceDraftAccountId || InboxIdsEqual(this.draft.AccountID, this.sourceDraftAccountId);
+    const canUseSendDraft = Boolean(supersededDraftId && sameAccount && this.options.OnSendDraft);
+    if (!canUseSendDraft) {
+      const missingContent = this.draft.Attachments.filter(
+        (a) => !a.ContentBase64 || !a.ContentBase64.trim(),
+      );
+      if (missingContent.length > 0) {
+        const names = missingContent.map((a) => `"${a.FileName}"`).join(', ');
+        this.showValidationBlockingError(
+          `Cannot send attachment ${names} because its file content is stored on the server draft. Remove and re-attach it before sending.`,
+          commitResult.CommittedAny,
+        );
+        return;
+      }
+    }
+
     // Lock the send session and disable Send BEFORE awaiting any pre-send audience preview.
     this.sendingSessionSeq = sessionSeq;
     this.errorMessage = null;
@@ -1126,21 +1195,40 @@ export class MJInboxComposeModalController {
         CC: this.draft.CC.map((r) => ({ ...r })),
         BCC: this.draft.BCC.map((r) => ({ ...r })),
         Attachments: this.draft.Attachments.map((a) => ({ ...a })),
+        SourceDraftMessageID: supersededDraftId,
+        SourceDraftAccountID: this.draft.AccountID,
       };
-      const supersededDraftId = this.sourceDraftMessageId;
       const payload = BuildComposeSubmission(this.draft, validation);
       const before = new BeforeSendMessageEventArgs(payload);
       this.options.OnBeforeSendMessage?.(before);
       if (before.Cancel) return;
 
-      const result = await this.dispatchComposeSubmission(payload);
+      const result =
+        canUseSendDraft && supersededDraftId && this.options.OnSendDraft
+          ? await this.dispatchDraftSubmission(
+              BuildSendDraftSubmission(
+                { ...capturedDraft, SourceDraftMessageID: supersededDraftId },
+                validation,
+              ),
+            )
+          : await this.dispatchComposeSubmission(payload);
       this.clearSendingIfSession(sessionSeq);
       if (this.isDestroyed) return;
       if (result.Success && result.OutboxState === 'Queued') {
+        capturedDraft.SourceDraftMessageID = result.MessageID ?? supersededDraftId;
         this.options.OnComposeQueuedDraft?.(capturedDraft, result);
       }
       if (result.Success && supersededDraftId) {
-        this.options.OnSupersededDraftSent?.(supersededDraftId);
+        if (canUseSendDraft) {
+          this.options.OnDraftResentInPlace?.(supersededDraftId, result);
+        } else {
+          const allAttachmentsCarriedOver = capturedDraft.Attachments.every(
+            (a) => Boolean(a.ContentBase64 && a.ContentBase64.trim()),
+          );
+          if (allAttachmentsCarriedOver) {
+            this.options.OnSupersededDraftSent?.(supersededDraftId);
+          }
+        }
       }
       this.options.OnAfterSendMessage?.(new AfterSendMessageEventArgs(payload, result));
       if (sessionSeq !== this.sendSessionSeq) return;
@@ -1150,6 +1238,20 @@ export class MJInboxComposeModalController {
       if (wasCleared && !this.isDestroyed && sessionSeq === this.sendSessionSeq && this.options.IsOpen) {
         this.Render();
       }
+    }
+  }
+
+  private async dispatchDraftSubmission(
+    payload: InboxSendDraftSubmission,
+  ): Promise<InboxSendResultModel> {
+    try {
+      return await this.options.OnSendDraft!(payload);
+    } catch (err) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: err instanceof Error ? err.message : String(err),
+      };
     }
   }
 

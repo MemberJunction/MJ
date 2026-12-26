@@ -57,6 +57,7 @@ export interface MJInboxWorkspaceProps extends CommonInboxReactProps {
   Callbacks?: InboxWorkspaceControllerCallbacks;
   CurrentUserAddress?: string | null;
   EnableGlobalShortcuts?: boolean;
+  OutboxSettlementRetryDelayMs?: number;
 }
 
 /** Thin L1R React 19 wrapper mounting {@link MJInboxWorkspaceController}. */
@@ -73,6 +74,7 @@ export const MJInboxWorkspace = forwardRef<MJInboxWorkspaceHandle, MJInboxWorksp
         Callbacks: props.Callbacks,
         CurrentUserAddress: props.CurrentUserAddress,
         EnableGlobalShortcuts: props.EnableGlobalShortcuts,
+        OutboxSettlementRetryDelayMs: props.OutboxSettlementRetryDelayMs,
       });
       ctrl.Mount(host);
       ctrlRef.current = ctrl;

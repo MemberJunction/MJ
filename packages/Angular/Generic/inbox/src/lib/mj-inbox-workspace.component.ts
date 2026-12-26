@@ -86,6 +86,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
   private callbacks: InboxWorkspaceControllerCallbacks = {};
   private currentUserAddress: string | null = null;
   private enableGlobalShortcuts = true;
+  private outboxSettlementRetryDelayMs?: number;
 
   @Input()
   public set Data(value: InboxWorkspaceData | null | undefined) {
@@ -122,6 +123,14 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
     return this.enableGlobalShortcuts;
   }
 
+  @Input()
+  public set OutboxSettlementRetryDelayMs(value: number | undefined) {
+    this.outboxSettlementRetryDelayMs = value;
+  }
+  public get OutboxSettlementRetryDelayMs(): number | undefined {
+    return this.outboxSettlementRetryDelayMs;
+  }
+
   @Output() public readonly BeforeThreadSelect = new EventEmitter<BeforeThreadSelectEventArgs>();
   @Output() public readonly AfterThreadSelect = new EventEmitter<AfterThreadSelectEventArgs>();
   @Output() public readonly BeforeThreadAction = new EventEmitter<BeforeThreadActionEventArgs>();
@@ -155,6 +164,7 @@ export class MJInboxWorkspaceComponent implements AfterViewInit, OnDestroy {
       Callbacks: this.buildMergedCallbacks(),
       CurrentUserAddress: this.currentUserAddress,
       EnableGlobalShortcuts: this.enableGlobalShortcuts,
+      OutboxSettlementRetryDelayMs: this.outboxSettlementRetryDelayMs,
     });
     this.controller.Mount(host);
   }

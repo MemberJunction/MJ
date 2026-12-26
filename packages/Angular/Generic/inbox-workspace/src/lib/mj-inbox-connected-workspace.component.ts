@@ -56,6 +56,7 @@ import {
       [Data]="WorkspaceData"
       [Callbacks]="WorkspaceCallbacks"
       [CurrentUserAddress]="CurrentUserEmail"
+      [OutboxSettlementRetryDelayMs]="OutboxSettlementRetryDelayMs"
       (RecordOpenRequested)="RecordOpenRequested.emit($event)"
       (OpenConnectedAccountsRequested)="OpenConnectedAccountsRequested.emit($event)"
       (ViewStateChanged)="OnWorkspaceViewStateChanged($event)"
@@ -114,6 +115,7 @@ export class MJInboxConnectedWorkspaceComponent
 
   public WorkspaceCallbacks: InboxWorkspaceControllerCallbacks = {};
   public LoadError: string | null = null;
+  @Input() public OutboxSettlementRetryDelayMs?: number;
 
   public get CurrentUserEmail(): string | null {
     try {
@@ -446,7 +448,21 @@ export class MJInboxConnectedWorkspaceComponent
     if (!provider || this.isDestroyed) return;
 
     const existing = this.WorkspaceData.Threads.find((t) => UUIDsEqual(t.ID, threadID));
-    if (existing && existing.IsHydrated && !existing.HydrationError && !forceRehydrate) {
+    const hasElapsedOrSendingOutbox = Boolean(
+      existing?.Messages.some(
+        (m) =>
+          m.OutboxState === 'Sending' ||
+          (m.OutboxState === 'Queued' &&
+            (!m.OutboxSendsAt || Date.parse(m.OutboxSendsAt) <= Date.now())),
+      ),
+    );
+    if (
+      existing &&
+      existing.IsHydrated &&
+      !existing.HydrationError &&
+      !forceRehydrate &&
+      !hasElapsedOrSendingOutbox
+    ) {
       return;
     }
 
@@ -606,7 +622,14 @@ export class MJInboxConnectedWorkspaceComponent
         const existing = merged[idx]!;
         const preserved = this.preserveChannelProvenance(existing, next);
         if (existing.IsHydrated && !preserved.IsHydrated) {
+          const hasInFlightOutbox = existing.Messages.some(
+            (m) =>
+              m.OutboxState === 'Queued' ||
+              m.OutboxState === 'Sending' ||
+              m.OutboxState === 'Pending Approval',
+          );
           const summaryUnchanged =
+            !hasInFlightOutbox &&
             existing.LastActivityAt === preserved.LastActivityAt &&
             existing.MessageCount === preserved.MessageCount;
           merged[idx] = summaryUnchanged
@@ -734,6 +757,16 @@ export class MJInboxConnectedWorkspaceComponent
     this.cdr.markForCheck();
   }
 
+  private findThreadIDForMessage(messageID: string): string | null {
+    const targetIds = new UUIDSet([messageID]);
+    for (const thread of this.WorkspaceData.Threads) {
+      if (thread.Messages.some((m) => targetIds.Has(m.ID))) {
+        return thread.ID;
+      }
+    }
+    return null;
+  }
+
   private removeMessageFromWorkspaceData(messageID: string): void {
     const targetIds = new UUIDSet([messageID]);
     this.WorkspaceData = {
@@ -808,6 +841,21 @@ export class MJInboxConnectedWorkspaceComponent
         }
         return res;
       },
+      OnSendDraft: async (payload) => {
+        const res = await getAdapter().SendDraft(payload);
+        if (res.Success) {
+          const affectedThreadId =
+            res.ThreadID ??
+            payload.ThreadID ??
+            this.findThreadIDForMessage(payload.MessageID) ??
+            null;
+          if (res.MessageID && affectedThreadId) {
+            this.outboxThreadByMessageId.Set(res.MessageID, affectedThreadId);
+          }
+          void this.refreshAfterOutboundMutation(affectedThreadId);
+        }
+        return res;
+      },
       OnCancelUndoOutbox: async (messageID) => {
         const ok = await getAdapter().CancelUndoOutbox(messageID);
         if (ok) {
@@ -819,6 +867,29 @@ export class MJInboxConnectedWorkspaceComponent
           void this.refreshAfterOutboundMutation(affectedThreadId);
         }
         return ok;
+      },
+      OnOutboxWindowElapsed: async (ticket) => {
+        const threadID =
+          ticket.ThreadID ??
+          this.outboxThreadByMessageId.Get(ticket.MessageID) ??
+          this.findThreadIDForMessage(ticket.MessageID) ??
+          this.getCurrentSelectedThreadID();
+        if (!threadID) {
+          return null;
+        }
+        await this.hydrateOrFetchThreadByID(threadID, true);
+        if (this.isDestroyed) return null;
+        const refreshedThread = this.WorkspaceData.Threads.find((t) => UUIDsEqual(t.ID, threadID));
+        const refreshedMsg =
+          refreshedThread?.Messages.find((m) => UUIDsEqual(m.ID, ticket.MessageID)) ?? null;
+        if (
+          refreshedMsg &&
+          refreshedMsg.OutboxState !== 'Queued' &&
+          refreshedMsg.OutboxState !== 'Sending'
+        ) {
+          this.outboxThreadByMessageId.Delete(ticket.MessageID);
+        }
+        return refreshedMsg;
       },
       OnDiscardDraft: async (messageID) => {
         const ok = await getAdapter().DiscardDraft(messageID);

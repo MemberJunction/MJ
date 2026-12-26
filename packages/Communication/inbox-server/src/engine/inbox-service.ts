@@ -1456,6 +1456,8 @@ export class InboxService {
       // Preserve intended Reply / Reply All / Forward kind on drafts instead of collapsing to 'Draft' (N-7).
       msg.MessageKind = finalKind;
       msg.SourceChannelKind = sourceChannelKind;
+      msg.SenderName = user.Name;
+      msg.SenderAddress = account?.AddressOrHandle ?? user.Email;
       msg.AuthoredBy = 'Agent Draft Unedited';
       msg.RecipientsJSON = JSON.stringify(canonicalRecipients);
       msg.Subject = TruncateToEntityFieldMaxLength(
@@ -2551,6 +2553,8 @@ export class InboxService {
       ExpectedAudienceHash?: string;
       ExternalAcknowledged?: boolean;
       Recipients?: unknown;
+      Attachments?: unknown;
+      MessageKind?: MJInboxMessageEntity['MessageKind'];
       CalendarResponse?: InboxCalendarRsvpResponse | null;
     },
   ): Promise<InboxSendOutcome> {
@@ -2559,6 +2563,19 @@ export class InboxService {
         Success: false,
         OutboxState: 'None',
         ErrorMessage: 'Caller lacks update permission on MJ: Inbox Messages.',
+      };
+    }
+    if (
+      options?.MessageKind !== undefined &&
+      options.MessageKind !== 'Original' &&
+      options.MessageKind !== 'Reply' &&
+      options.MessageKind !== 'Reply All' &&
+      options.MessageKind !== 'Forward'
+    ) {
+      return {
+        Success: false,
+        OutboxState: 'None',
+        ErrorMessage: `Unsupported MessageKind '${options.MessageKind}' for SendDraft.`,
       };
     }
     const baseWriteFields = [
@@ -2579,6 +2596,8 @@ export class InboxService {
     if (options?.Subject !== undefined) baseWriteFields.push('Subject');
     if (options?.BodyPlainText !== undefined) baseWriteFields.push('BodyPlainText');
     if (options?.BodyHTML !== undefined) baseWriteFields.push('BodyHTML');
+    if (options?.Attachments !== undefined) baseWriteFields.push('AttachmentsJSON');
+    if (options?.MessageKind !== undefined) baseWriteFields.push('MessageKind');
     const initialFlsErr = this.checkDeniedUpdateFields(provider, user, 'MJ: Inbox Messages', baseWriteFields);
     if (initialFlsErr) {
       return { Success: false, OutboxState: 'None', ErrorMessage: initialFlsErr };
@@ -2649,6 +2668,21 @@ export class InboxService {
         resolvedPolicy.EffectivePolicy.InternalDomains,
       );
 
+      const effectiveMessageKind: MJInboxMessageEntity['MessageKind'] =
+        options?.MessageKind ?? msg.MessageKind;
+      const resolvedDraftAttachments = resolveDraftOutboundAttachments(
+        msg.MetadataJSON,
+        options?.Attachments,
+      );
+      if (resolvedDraftAttachments.Ok === false) {
+        return {
+          Success: false,
+          OutboxState: 'None',
+          ErrorMessage: resolvedDraftAttachments.ErrorMessage,
+        };
+      }
+      const effectiveAttachments = resolvedDraftAttachments.Attachments;
+
       const storedRecipients = parseRecipientsStrict(msg.RecipientsJSON);
       const explicitOptionsRecipients =
         options?.Recipients !== undefined && options?.Recipients !== null ? options.Recipients : null;
@@ -2669,7 +2703,7 @@ export class InboxService {
           typeof driver.ResolveConversationReplyAudience === 'function'
             ? await driver.ResolveConversationReplyAudience(channelCtx, {
                 ThreadProviderID: normalizedDraftThreadTarget,
-                MessageKind: msg.MessageKind,
+                MessageKind: effectiveMessageKind,
                 RequestedRecipients: explicitValidatedForConversation,
                 ComposeTarget: draftComposeTarget,
               })
@@ -2687,11 +2721,11 @@ export class InboxService {
       if (
         !liveConversationAudience?.Authoritative &&
         (rawRecipients === null || (Array.isArray(rawRecipients) && rawRecipients.length === 0)) &&
-        (msg.MessageKind === 'Reply' || msg.MessageKind === 'Reply All')
+        (effectiveMessageKind === 'Reply' || effectiveMessageKind === 'Reply All')
       ) {
         rawRecipients = BuildCanonicalReplyAudience(
           draftThreadMessages,
-          msg.MessageKind,
+          effectiveMessageKind,
           account.AddressOrHandle ?? user.Email,
           [],
           resolvedPolicy.EffectivePolicy.InternalDomains,
@@ -2717,10 +2751,11 @@ export class InboxService {
         if (typeof driver.ValidateOutboundDispatch === 'function') {
           draftValidation = await driver.ValidateOutboundDispatch(channelCtx, {
             ThreadProviderID: normalizedDraftThreadTarget,
-            MessageKind: msg.MessageKind,
+            MessageKind: effectiveMessageKind,
             Recipients: classified,
             ComposeTarget: draftComposeTarget,
             CalendarResponse: effectiveCalendarResponse,
+            Attachments: effectiveAttachments.length > 0 ? effectiveAttachments : undefined,
           });
         }
       } catch (err) {
@@ -2785,7 +2820,7 @@ export class InboxService {
       const resolvedDraftReplySource = resolveBoundReplySource(
         draftThreadMessages,
         msg.ID,
-        msg.MessageKind,
+        effectiveMessageKind,
         this.hmacSecret,
       );
       if (resolvedDraftReplySource.Valid === false) {
@@ -2806,6 +2841,9 @@ export class InboxService {
         msg,
         isSharedAccount,
         (record) => {
+          if (effectiveMessageKind !== record.MessageKind) {
+            record.MessageKind = effectiveMessageKind;
+          }
           if (options?.Subject !== undefined || normalizedSubject !== (record.Subject ?? '')) {
             record.Subject = normalizedSubject;
           }
@@ -2816,6 +2854,20 @@ export class InboxService {
             record.BodyHTML = options.BodyHTML;
           } else if (shouldClearBodyHtml) {
             record.BodyHTML = null;
+          }
+          if (resolvedDraftAttachments.Modified) {
+            record.AttachmentsJSON =
+              effectiveAttachments.length > 0
+                ? JSON.stringify(
+                    effectiveAttachments.map((att) => ({
+                      ID: att.ID,
+                      FileName: att.FileName,
+                      ContentType: att.ContentType,
+                      SizeBytes: att.SizeBytes,
+                      ScanStatus: 'Not Scanned',
+                    })),
+                  )
+                : null;
           }
           record.CanonicalDigest = ComputeCanonicalDigest(normalizedBody, this.hmacSecret);
           record.RecipientsJSON = JSON.stringify(classified);
@@ -2830,9 +2882,15 @@ export class InboxService {
           record.OutboxSendsAt = sendsAt;
           record.OutboxError = null;
           record.GovernanceDecisionJSON = JSON.stringify(decision);
-          record.MetadataJSON = MergeInboxMetadataJson(record.MetadataJSON, {
+          const baseMetadata = resolvedDraftAttachments.Modified
+            ? stripOutboundAttachmentsFromMetadata(record.MetadataJSON)
+            : record.MetadataJSON;
+          record.MetadataJSON = MergeInboxMetadataJson(baseMetadata, {
             boundThreadProviderId: normalizedDraftThreadTarget,
             boundReplySource: resolvedDraftReplySource.BoundSource,
+            ...(resolvedDraftAttachments.Modified && effectiveAttachments.length > 0
+              ? { outboundAttachments: effectiveAttachments }
+              : {}),
             ...(options?.CalendarResponse !== undefined && effectiveCalendarResponse
               ? { calendarResponse: effectiveCalendarResponse }
               : {}),
@@ -4647,6 +4705,8 @@ export class InboxService {
           ThreadProviderID: thread.ProviderThreadID,
           ChannelType: channelType,
         });
+        draft.SenderName = user.Name;
+        draft.SenderAddress = account?.AddressOrHandle ?? user.Email;
         draft.AuthoredBy = 'Agent Draft Unedited';
         draft.RecipientsJSON = JSON.stringify(canonicalAudience);
         draft.Subject = TruncateToEntityFieldMaxLength(
@@ -7683,6 +7743,92 @@ function stripOutboundAttachmentsFromMetadata(metadataJson: string | null | unde
   const obj = parseJsonObject(metadataJson);
   delete obj.outboundAttachments;
   return JSON.stringify(obj);
+}
+
+/**
+ * Resolve the final outbound attachment list for {@link InboxService.SendDraft}:
+ * - When `rawAttachmentsOption === undefined`: preserves all existing stored `outboundAttachments` intact.
+ * - When provided (array): supports retaining existing stored attachments via `{ RetainedAttachmentID }`
+ *   and adding new validated inline attachments `{ FileName, ContentType, ContentBase64 }`.
+ *   Passing `[]` clears all attachments. Fails closed on unknown retained IDs or missing content.
+ */
+function resolveDraftOutboundAttachments(
+  storedMetadataJson: string | null | undefined,
+  rawAttachmentsOption: unknown,
+):
+  | { Ok: true; Attachments: InboxOutboundAttachment[]; Modified: boolean }
+  | { Ok: false; ErrorMessage: string } {
+  const existingParsed = parseOutboundAttachmentsStrict(storedMetadataJson);
+  if (existingParsed.Valid === false) {
+    return {
+      Ok: false,
+      ErrorMessage: `Stored outboundAttachments metadata is malformed (${existingParsed.ErrorMessage}).`,
+    };
+  }
+  if (rawAttachmentsOption === undefined) {
+    return { Ok: true, Attachments: existingParsed.Attachments, Modified: false };
+  }
+  if (!Array.isArray(rawAttachmentsOption)) {
+    return { Ok: false, ErrorMessage: 'Attachments must be a JSON array when provided.' };
+  }
+
+  const storedById = new Map<string, InboxOutboundAttachment>();
+  for (const att of existingParsed.Attachments) {
+    storedById.set(att.ID.trim().toLowerCase(), att);
+  }
+
+  const resolved: InboxOutboundAttachment[] = [];
+  const retainedSeen = new Set<string>();
+  let totalBytes = 0;
+
+  for (let i = 0; i < rawAttachmentsOption.length; i++) {
+    const item = rawAttachmentsOption[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      return { Ok: false, ErrorMessage: `Attachment[${i}] must be an object.` };
+    }
+    const rec = item as Record<string, unknown>;
+    const retainedId =
+      typeof rec.RetainedAttachmentID === 'string' ? rec.RetainedAttachmentID.trim() : '';
+    if (retainedId) {
+      const key = retainedId.toLowerCase();
+      const stored = storedById.get(key);
+      if (!stored) {
+        return {
+          Ok: false,
+          ErrorMessage: `Stored attachment '${retainedId}' was not found on this draft message.`,
+        };
+      }
+      if (retainedSeen.has(key)) {
+        continue;
+      }
+      retainedSeen.add(key);
+      totalBytes += stored.SizeBytes;
+      if (totalBytes > MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES) {
+        return {
+          Ok: false,
+          ErrorMessage: `Total attachment size (${totalBytes} bytes) exceeds the ${MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES} byte limit.`,
+        };
+      }
+      resolved.push(stored);
+      continue;
+    }
+
+    const validatedSingle = ValidateAndNormalizeAttachments([rec]);
+    if (validatedSingle.Ok === false) {
+      return { Ok: false, ErrorMessage: validatedSingle.ErrorMessage };
+    }
+    const added = validatedSingle.Attachments[0]!;
+    totalBytes += added.SizeBytes;
+    if (totalBytes > MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES) {
+      return {
+        Ok: false,
+        ErrorMessage: `Total attachment size (${totalBytes} bytes) exceeds the ${MAX_OUTBOUND_TOTAL_ATTACHMENT_BYTES} byte limit.`,
+      };
+    }
+    resolved.push(added);
+  }
+
+  return { Ok: true, Attachments: resolved, Modified: true };
 }
 
 function countAppliedRedactions(redactionsJson: string | null | undefined): number {

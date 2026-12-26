@@ -11,6 +11,7 @@ import type {
   InboxParticipantModel,
   InboxRecipientCandidate,
   InboxReplySubmission,
+  InboxSendDraftSubmission,
   InboxThreadModel,
 } from '../types/inbox-models.js';
 
@@ -31,6 +32,10 @@ export interface InboxComposerDraftState {
   ExternalAcknowledged: boolean;
   IsDraftingAI: boolean;
   ServerAudienceHash: string | null;
+  /** Existing server draft or cancelled message ID when editing an unsent message in place. */
+  SourceDraftMessageID?: string | null;
+  /** Original account ID of {@link SourceDraftMessageID} (detects cross-account switches in Compose). */
+  SourceDraftAccountID?: string | null;
 }
 
 /** Computed readiness and external-audience guardrail check for a composer draft. */
@@ -310,6 +315,42 @@ export function CreateNewComposeDraft(defaultAccountID: string): InboxComposerDr
   };
 }
 
+function idsMatchCaseInsensitive(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  return a.trim().toLowerCase() === b.trim().toLowerCase();
+}
+
+/** Check whether an attachment has sendable content (inline base64 or retained on the same draft row & account). */
+export function HasBackedAttachmentContent(
+  attachment: InboxAttachmentModel,
+  draft: InboxComposerDraftState,
+): boolean {
+  if (attachment.ContentBase64 && attachment.ContentBase64.trim().length > 0) {
+    return true;
+  }
+  if (
+    attachment.StoredOnDraftMessageID &&
+    draft.SourceDraftMessageID &&
+    idsMatchCaseInsensitive(attachment.StoredOnDraftMessageID, draft.SourceDraftMessageID)
+  ) {
+    if (
+      draft.Mode === 'compose' &&
+      draft.SourceDraftAccountID &&
+      draft.AccountID &&
+      !idsMatchCaseInsensitive(draft.AccountID, draft.SourceDraftAccountID)
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+/** Return any attachments in a draft that lack sendable content under the current draft context. */
+export function FindUnbackedAttachments(draft: InboxComposerDraftState): InboxAttachmentModel[] {
+  return draft.Attachments.filter((att) => !HasBackedAttachmentContent(att, draft));
+}
+
 /** Evaluate send readiness, external-audience guardrail, and AI drafting eligibility. */
 export function ValidateComposerDraft(
   draft: InboxComposerDraftState,
@@ -331,6 +372,8 @@ export function ValidateComposerDraft(
     ? null
     : `AI drafting disabled by ${governance.LockedByTier.AllowAgentDrafting ?? 'Governance'} policy.`;
 
+  const unbackedAttachment = FindUnbackedAttachments(draft)[0] ?? null;
+
   let blockingReason: string | null = null;
   if (!draft.AccountID.trim()) {
     blockingReason = 'Select a connected account before sending.';
@@ -344,6 +387,19 @@ export function ValidateComposerDraft(
     blockingReason = 'Enter a subject before sending.';
   } else if (!draft.BodyPlainText.trim()) {
     blockingReason = 'Write a message before sending.';
+  } else if (unbackedAttachment) {
+    const isCrossAccountStored =
+      draft.Mode === 'compose' &&
+      Boolean(
+        unbackedAttachment.StoredOnDraftMessageID &&
+          draft.SourceDraftMessageID &&
+          idsMatchCaseInsensitive(unbackedAttachment.StoredOnDraftMessageID, draft.SourceDraftMessageID) &&
+          draft.SourceDraftAccountID &&
+          !idsMatchCaseInsensitive(draft.AccountID, draft.SourceDraftAccountID),
+      );
+    blockingReason = isCrossAccountStored
+      ? `Attachment "${unbackedAttachment.FileName}" is stored on the original account's draft. Remove and re-attach it to send from a different account, or switch back to the original account.`
+      : `Attachment "${unbackedAttachment.FileName}" has no file content loaded — remove and re-attach it before sending.`;
   } else if (requiresExternalAck && !draft.ExternalAcknowledged) {
     blockingReason = 'Acknowledge external recipients before sending.';
   }
@@ -393,6 +449,33 @@ export function BuildReplySubmission(
     Subject: draft.Subject.trim(),
     BodyPlainText: draft.BodyPlainText.trim(),
     ...(draft.Attachments.length > 0 ? { Attachments: [...draft.Attachments] } : {}),
+    ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
+    ExternalAcknowledged: draft.ExternalAcknowledged,
+  };
+}
+
+/** Convert a validated edited draft / cancelled message into an `Inbox.SendDraft` submission payload. */
+export function BuildSendDraftSubmission(
+  draft: InboxComposerDraftState,
+  validation: InboxComposerValidation,
+): InboxSendDraftSubmission {
+  const messageKind: InboxSendDraftSubmission['MessageKind'] =
+    draft.Mode === 'compose'
+      ? 'Original'
+      : draft.Mode === 'replyAll'
+        ? 'Reply All'
+        : draft.Mode === 'forward'
+          ? 'Forward'
+          : 'Reply';
+  return {
+    MessageID: draft.SourceDraftMessageID ?? '',
+    AccountID: draft.AccountID,
+    ...(draft.ThreadID ? { ThreadID: draft.ThreadID } : {}),
+    MessageKind: messageKind,
+    Recipients: [...draft.To, ...draft.CC, ...draft.BCC],
+    Subject: draft.Subject.trim(),
+    BodyPlainText: draft.BodyPlainText.trim(),
+    Attachments: [...draft.Attachments],
     ...(validation.EffectiveAudienceHash ? { ExpectedAudienceHash: validation.EffectiveAudienceHash } : {}),
     ExternalAcknowledged: draft.ExternalAcknowledged,
   };

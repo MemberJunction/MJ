@@ -12209,4 +12209,192 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
       expect(summaryById.get(c.ID)?.SourceChannelKind).toBe(c.Kind);
     }
   });
+
+  it('Cycle 5 F-1 + F-3: SendDraft retains, selectively removes, adds, or clears stored outboundAttachments and fails closed on unknown IDs; DraftReply stamps sender', async () => {
+    const alice = makeUser(USER_ALICE_ID, [], { Name: 'Alice Mercer', Email: 'alice@example.org' });
+    const acctId = '50000000-0000-4000-8000-00000000c501';
+    const threadId = '70000000-0000-4000-8000-00000000c501';
+    const draftMsgId = '80000000-0000-4000-8000-00000000c501';
+
+    const pdfBase64 = Buffer.from('%PDF-1.4 contract bytes').toString('base64');
+    const csvBase64 = Buffer.from('col1,col2\n1,2\n').toString('base64');
+    const txtBase64 = Buffer.from('new amendment text').toString('base64');
+
+    const storedAttachments = [
+      {
+        ID: 'att-keep-1',
+        FileName: 'contract.pdf',
+        ContentType: 'application/pdf',
+        SizeBytes: Buffer.from(pdfBase64, 'base64').byteLength,
+        ContentBase64: pdfBase64,
+      },
+      {
+        ID: 'att-drop-2',
+        FileName: 'draft-notes.csv',
+        ContentType: 'text/csv',
+        SizeBytes: Buffer.from(csvBase64, 'base64').byteLength,
+        ContentBase64: csvBase64,
+      },
+    ];
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        {
+          ID: CH_LOCAL,
+          Name: 'LocalJsonMultiSource',
+          DisplayName: 'Local Multi-Source Fixture',
+          DriverClass: 'LocalJsonMultiSource',
+          Category: 'Custom',
+          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail', SupportsAttachments: true }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: acctId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Work',
+          AddressOrHandle: 'alice@example.org',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        {
+          ID: threadId,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'thread-c5-1',
+          Subject: 'Contract Package',
+          IsExternalAudience: false,
+          Status: 'Open',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: draftMsgId,
+          ThreadID: threadId,
+          AccountID: acctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'pending-out-c5-1',
+          Direction: 'Outbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Alice Mercer',
+          SenderAddress: 'alice@example.org',
+          RecipientsJSON: JSON.stringify([{ Name: 'Bob', Address: 'bob@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Contract Package',
+          BodyPlainText: 'Please review the attached files.',
+          AttachmentsJSON: JSON.stringify(
+            storedAttachments.map((a) => ({
+              ID: a.ID,
+              FileName: a.FileName,
+              ContentType: a.ContentType,
+              SizeBytes: a.SizeBytes,
+              ScanStatus: 'Not Scanned',
+            })),
+          ),
+          MetadataJSON: JSON.stringify({ outboundAttachments: storedAttachments }),
+          IsDraft: true,
+          OutboxState: 'Cancelled',
+          OutboxError: 'Approval rejected',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        makePolicy({ UndoWindowSeconds: 10, AllowAgentDrafting: true }) as unknown as FakeRecord,
+      ],
+    };
+
+    const provider = createStrictInMemoryProvider({ tables, enforceWriteRls: true });
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+
+    const op = new InboxSendDraftServerOperation();
+
+    // 1. Unknown RetainedAttachmentID fails closed without mutating the draft!
+    const badRetain = await op.ExecuteServer(
+      {
+        MessageID: draftMsgId,
+        Subject: 'Updated Subject',
+        BodyPlainText: 'Updated body',
+        AttachmentsJSON: JSON.stringify([{ RetainedAttachmentID: 'att-does-not-exist' }]),
+      },
+      { provider, user: alice },
+    );
+    expect(badRetain.Output?.Success).toBe(false);
+    expect(badRetain.Output?.ErrorMessage).toContain('att-does-not-exist');
+    expect(tables['MJ: Inbox Messages'][0]!.OutboxState).toBe('Cancelled');
+
+    // 2. Retain att-keep-1, drop att-drop-2, and add a new attachment via Inbox.SendDraft!
+    const sendRes = await op.ExecuteServer(
+      {
+        MessageID: draftMsgId,
+        Subject: 'Contract Package v2',
+        BodyPlainText: 'Updated body with amendment.',
+        AttachmentsJSON: JSON.stringify([
+          { RetainedAttachmentID: 'att-keep-1' },
+          { FileName: 'amendment.txt', ContentType: 'text/plain', ContentBase64: txtBase64 },
+        ]),
+      },
+      { provider, user: alice },
+    );
+    expect(sendRes.Output?.Success, sendRes.Output?.ErrorMessage).toBe(true);
+    expect(sendRes.Output?.OutboxState).toBe('Queued Undo');
+    const updatedRow = tables['MJ: Inbox Messages'][0]!;
+    expect(updatedRow.Subject).toBe('Contract Package v2');
+    expect(updatedRow.BodyPlainText).toBe('Updated body with amendment.');
+    const updatedMeta = JSON.parse(String(updatedRow.MetadataJSON)) as {
+      outboundAttachments: Array<{ ID: string; FileName: string; ContentBase64: string }>;
+    };
+    expect(updatedMeta.outboundAttachments).toHaveLength(2);
+    expect(updatedMeta.outboundAttachments[0]!.FileName).toBe('contract.pdf');
+    expect(updatedMeta.outboundAttachments[0]!.ContentBase64).toBe(pdfBase64);
+    expect(updatedMeta.outboundAttachments[1]!.FileName).toBe('amendment.txt');
+    expect(updatedMeta.outboundAttachments[1]!.ContentBase64).toBe(txtBase64);
+    const updatedAttSummary = JSON.parse(String(updatedRow.AttachmentsJSON)) as Array<{ FileName: string }>;
+    expect(updatedAttSummary.map((a) => a.FileName)).toEqual(['contract.pdf', 'amendment.txt']);
+
+    // 3. Cancel and resend with AttachmentsJSON: '[]' clears all attachments cleanly!
+    updatedRow.OutboxState = 'Cancelled';
+    updatedRow.IsDraft = true;
+    const clearRes = await op.ExecuteServer(
+      {
+        MessageID: draftMsgId,
+        Subject: 'No attachments',
+        BodyPlainText: 'Removed all attachments.',
+        AttachmentsJSON: '[]',
+      },
+      { provider, user: alice },
+    );
+    expect(clearRes.Output?.Success, clearRes.Output?.ErrorMessage).toBe(true);
+    const clearedRow = tables['MJ: Inbox Messages'][0]!;
+    expect(clearedRow.AttachmentsJSON).toBeNull();
+    const clearedMeta = JSON.parse(String(clearedRow.MetadataJSON)) as Record<string, unknown>;
+    expect(clearedMeta.outboundAttachments).toBeUndefined();
+
+    // 4. DraftReply with PersistDraft=true stamps SenderName and SenderAddress on persisted draft (F-3)
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    vi.spyOn(svc.AIService, 'GenerateDraftReply').mockResolvedValue({
+      Success: true,
+      Subject: 'Re: Contract Package',
+      BodyPlainText: 'Draft reply generated for human review.',
+      Cautions: [],
+      PromptRunID: 'pr-c5-1',
+    });
+    const draftRes = await svc.DraftReply(provider, alice, {
+      ThreadID: threadId,
+      MessageKind: 'Reply',
+      PersistDraft: true,
+    });
+    expect(draftRes.Success, draftRes.ErrorMessage).toBe(true);
+    const persistedDraft = tables['MJ: Inbox Messages'].find((m) => m.ID === draftRes.DraftMessageID)!;
+    expect(persistedDraft.IsDraft).toBe(true);
+    expect(persistedDraft.OutboxState).toBe('None');
+    expect(persistedDraft.SenderName).toBe('Alice Mercer');
+    expect(persistedDraft.SenderAddress).toBe('alice@example.org');
+  });
 });

@@ -3356,4 +3356,512 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       host.remove();
     }
   });
+
+  it('Cycle 5 F-1 (L1): editing & re-sending a cancelled message with a server-stored attachment uses OnSendDraft without discarding, and fails visibly without OnSendDraft or on account switch', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData({
+      Accounts: [
+        {
+          ID: 'acct-1',
+          ChannelTypeID: 'ch-outlook',
+          ChannelTypeName: 'Outlook',
+          DriverClass: 'OutlookGraph',
+          Category: 'FirstParty',
+          DisplayLabel: 'Work Outlook',
+          AddressOrHandle: 'amith@acme.internal',
+          AccountScope: 'Personal',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+        {
+          ID: 'acct-2',
+          ChannelTypeID: 'ch-outlook',
+          ChannelTypeName: 'Outlook',
+          DriverClass: 'OutlookGraph',
+          Category: 'FirstParty',
+          DisplayLabel: 'Shared Support',
+          AddressOrHandle: 'support@acme.internal',
+          AccountScope: 'OrgShared',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+      Threads: [
+        {
+          ID: 'thread-compose-cancelled',
+          AccountID: 'acct-1',
+          ChannelTypeID: 'ch-outlook',
+          ChannelDisplayName: 'Outlook Mail',
+          ChannelDriverClass: 'OutlookGraph',
+          ChannelCategory: 'FirstParty',
+          ChannelShape: 'Mail',
+          Subject: 'Signed Contract',
+          Snippet: 'Please find contract attached.',
+          SenderName: 'Amith',
+          SenderAddress: 'amith@acme.internal',
+          Participants: [
+            { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false },
+          ],
+          LastActivityAt: '2026-12-25T10:00:00.000Z',
+          Status: 'Open',
+          IsRead: true,
+          IsStarred: false,
+          NeedsReply: false,
+          IsExternalAudience: false,
+          HasSentMessage: false,
+          MessageCount: 1,
+          MessagesPerHour: 1,
+          MentionsCurrentUser: false,
+          Tags: [],
+          PromotionState: 'None',
+          EntityLinks: [],
+          Messages: [
+            {
+              ID: 'msg-cancelled-att-1',
+              ThreadID: 'thread-compose-cancelled',
+              MessageKind: 'Original',
+              Direction: 'Outbound',
+              SenderName: 'Amith',
+              SenderAddress: 'amith@acme.internal',
+              Recipients: [
+                { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false },
+              ],
+              Subject: 'Signed Contract',
+              BodyPlainText: 'Please find contract attached.',
+              SentOrReceivedAt: '2026-12-25T10:00:00.000Z',
+              IsExternalAudience: false,
+              OutboxState: 'Cancelled',
+              OutboxError: 'Approval rejected',
+              IsDraft: true,
+              Attachments: [
+                {
+                  ID: 'att-contract-1',
+                  FileName: 'contract.pdf',
+                  ContentType: 'application/pdf',
+                  SizeBytes: 24576,
+                  // Intentionally NO ContentBase64 (server holds bytes in MetadataJSON.outboundAttachments)
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    // Part 1: Host WITHOUT OnSendDraft -> MUST NOT call OnSendMessage or OnDiscardDraft; MUST show visible error!
+    const sendMsgNoDraftSpy = vi.fn(async () => ({
+      Success: true,
+      MessageID: 'bad-new-msg',
+      OutboxState: 'Queued' as const,
+    }));
+    const discardNoDraftSpy = vi.fn(async () => true);
+    const ctrlNoDraft = new MJInboxWorkspaceController({
+      Data: data,
+      Callbacks: {
+        OnSendMessage: sendMsgNoDraftSpy,
+        OnDiscardDraft: discardNoDraftSpy,
+      },
+    });
+    ctrlNoDraft.Mount(host);
+    try {
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-edit-msg-cancelled-att-1"]')!.click();
+      expect(host.querySelector('[data-testid="inbox-compose-attachments"]')?.textContent).toContain('contract.pdf');
+
+      // Switching From Account away from acct-1 blocks visibly with error message!
+      const acctSelect = host.querySelector<HTMLSelectElement>('[data-testid="inbox-compose-account-select"]')!;
+      acctSelect.value = 'acct-2';
+      acctSelect.dispatchEvent(new Event('change'));
+      expect(host.querySelector('[data-testid="inbox-compose-error"]')?.textContent).toContain('contract.pdf');
+      expect(host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.disabled).toBe(true);
+
+      // Switch back to acct-1 and click Send -> still blocked because host has no OnSendDraft!
+      acctSelect.value = 'acct-1';
+      acctSelect.dispatchEvent(new Event('change'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+      await flushMicrotasks();
+      expect(sendMsgNoDraftSpy).not.toHaveBeenCalled();
+      expect(discardNoDraftSpy).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="inbox-compose-error"]')?.textContent).toContain('contract.pdf');
+    } finally {
+      ctrlNoDraft.Destroy();
+    }
+
+    // Part 2: Host WITH OnSendDraft -> re-sends existing row via OnSendDraft with StoredOnDraftMessageID intact, NEVER calls OnSendMessage or OnDiscardDraft!
+    const sendMsgSpy = vi.fn(async () => ({ Success: true, OutboxState: 'Queued' as const }));
+    const discardSpy = vi.fn(async () => true);
+    const sendDraftSpy = vi.fn(async () => ({
+      Success: true,
+      ThreadID: 'thread-compose-cancelled',
+      MessageID: 'msg-cancelled-att-1',
+      OutboxState: 'Queued' as const,
+      OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+    }));
+    const ctrlWithDraft = new MJInboxWorkspaceController({
+      Data: data,
+      Callbacks: {
+        OnSendMessage: sendMsgSpy,
+        OnSendDraft: sendDraftSpy,
+        OnDiscardDraft: discardSpy,
+      },
+    });
+    ctrlWithDraft.Mount(host);
+    try {
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-edit-msg-cancelled-att-1"]')!.click();
+      const subj = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+      subj.value = 'Signed Contract (Revised)';
+      subj.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(sendDraftSpy).toHaveBeenCalledTimes(1);
+      const sentPayload = sendDraftSpy.mock.calls[0]![0];
+      expect(sentPayload.MessageID).toBe('msg-cancelled-att-1');
+      expect(sentPayload.Subject).toBe('Signed Contract (Revised)');
+      expect(sentPayload.Attachments).toHaveLength(1);
+      expect(sentPayload.Attachments[0]!.ID).toBe('att-contract-1');
+      expect(sentPayload.Attachments[0]!.StoredOnDraftMessageID).toBe('msg-cancelled-att-1');
+      expect(sendMsgSpy).not.toHaveBeenCalled();
+      expect(discardSpy).not.toHaveBeenCalled();
+    } finally {
+      ctrlWithDraft.Destroy();
+      host.remove();
+    }
+  });
+
+  it('Cycle 5 F-2 (L1): Queued, Sending, and Pending Approval show visible status labels; elapsed undo window triggers bounded OnOutboxWindowElapsed and shows Not sent card + error toast', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    const detail = new MJInboxThreadDetailController({
+      Thread: {
+        ...data.Threads[0]!,
+        Messages: [
+          ...data.Threads[0]!.Messages,
+          {
+            ID: 'msg-queued-label',
+            ThreadID: 'thread-1',
+            MessageKind: 'Reply',
+            Direction: 'Outbound',
+            SenderName: 'Amith',
+            SenderAddress: 'amith@acme.internal',
+            Recipients: [],
+            Subject: 'Re: Renewal Contract Q1',
+            BodyPlainText: 'Queued body',
+            SentOrReceivedAt: '2026-12-25T10:05:00.000Z',
+            IsExternalAudience: false,
+            OutboxState: 'Queued',
+          },
+          {
+            ID: 'msg-sending-label',
+            ThreadID: 'thread-1',
+            MessageKind: 'Reply',
+            Direction: 'Outbound',
+            SenderName: 'Amith',
+            SenderAddress: 'amith@acme.internal',
+            Recipients: [],
+            Subject: 'Re: Renewal Contract Q1',
+            BodyPlainText: 'Sending body',
+            SentOrReceivedAt: '2026-12-25T10:06:00.000Z',
+            IsExternalAudience: false,
+            OutboxState: 'Sending',
+          },
+          {
+            ID: 'msg-approval-label',
+            ThreadID: 'thread-1',
+            MessageKind: 'Reply',
+            Direction: 'Outbound',
+            SenderName: 'Amith',
+            SenderAddress: 'amith@acme.internal',
+            Recipients: [],
+            Subject: 'Re: Renewal Contract Q1',
+            BodyPlainText: 'Approval body',
+            SentOrReceivedAt: '2026-12-25T10:07:00.000Z',
+            IsExternalAudience: true,
+            OutboxState: 'Pending Approval',
+          },
+        ],
+      },
+    });
+    detail.Mount(host);
+    try {
+      expect(host.querySelector('[data-testid="inbox-msg-status-badge-msg-queued-label"]')?.textContent).toBe('Queued');
+      expect(host.querySelector('[data-testid="inbox-msg-status-msg-queued-label"]')?.textContent).toContain('not sent yet');
+      expect(host.querySelector('[data-testid="inbox-msg-status-badge-msg-sending-label"]')?.textContent).toBe('Sending');
+      expect(host.querySelector('[data-testid="inbox-msg-status-badge-msg-approval-label"]')?.textContent).toBe('Pending Approval');
+    } finally {
+      detail.Destroy();
+    }
+
+    // Full workspace: undo window ends without Undo -> bounded retry -> Cancelled + OutboxError shows card & error toast
+    let pollCount = 0;
+    const onElapsedSpy = vi.fn(async () => {
+      pollCount++;
+      if (pollCount === 1) {
+        return {
+          ID: 'msg-settled-1',
+          ThreadID: 'thread-2',
+          MessageKind: 'Reply' as const,
+          Direction: 'Outbound' as const,
+          SenderName: 'Amith',
+          SenderAddress: 'amith@acme.internal',
+          Recipients: [{ Name: 'Alex Rivera', Address: 'alex@acme.internal', Role: 'To' as const, IsExternal: false }],
+          Subject: 'Re: Internal Team Sync',
+          BodyPlainText: 'See you Friday.',
+          SentOrReceivedAt: '2026-12-25T10:20:00.000Z',
+          IsExternalAudience: false,
+          OutboxState: 'Queued' as const,
+        };
+      }
+      return {
+        ID: 'msg-settled-1',
+        ThreadID: 'thread-2',
+        MessageKind: 'Reply' as const,
+        Direction: 'Outbound' as const,
+        SenderName: 'Amith',
+        SenderAddress: 'amith@acme.internal',
+        Recipients: [{ Name: 'Alex Rivera', Address: 'alex@acme.internal', Role: 'To' as const, IsExternal: false }],
+        Subject: 'Re: Internal Team Sync',
+        BodyPlainText: 'See you Friday.',
+        SentOrReceivedAt: '2026-12-25T10:20:00.000Z',
+        IsExternalAudience: false,
+        OutboxState: 'Cancelled' as const,
+        OutboxError: 'Dispatch blocked: channel policy denied.',
+        IsDraft: true,
+      };
+    });
+
+    const ws = new MJInboxWorkspaceController({
+      Data: createFixtureData({ InitialThreadID: 'thread-2' }),
+      OutboxSettlementRetryDelayMs: 15,
+      Callbacks: {
+        OnSendReply: async () => ({
+          Success: true,
+          ThreadID: 'thread-2',
+          MessageID: 'msg-settled-1',
+          OutboxState: 'Queued',
+          OutboxSendsAt: new Date(Date.now() + 25).toISOString(),
+        }),
+        OnOutboxWindowElapsed: onElapsedSpy,
+      },
+    });
+    ws.Mount(host);
+    try {
+      const ta = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      ta.value = 'See you Friday.';
+      ta.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      await vi.waitFor(
+        () => {
+          expect(onElapsedSpy).toHaveBeenCalledTimes(2);
+          const card = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-settled-1"]');
+          expect(card?.textContent).toContain('Not sent');
+          expect(card?.textContent).toContain('Dispatch blocked: channel policy denied.');
+          expect(host.querySelector('[data-testid="inbox-toast-region"]')?.textContent).toContain(
+            'Dispatch blocked: channel policy denied.',
+          );
+        },
+        { timeout: 1500 },
+      );
+    } finally {
+      ws.Destroy();
+      host.remove();
+    }
+  });
+
+  it('Cycle 5 F-3 (L1): persisted drafts (IsDraft=true, OutboxState=None) render Draft — not sent card with Edit and Discard, never like a sent message', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    const persistedDraftMsg = {
+      ID: 'msg-agent-draft-1',
+      ThreadID: 'thread-1',
+      MessageKind: 'Reply' as const,
+      Direction: 'Outbound' as const,
+      SenderName: 'Unknown',
+      SenderAddress: '',
+      Recipients: [
+        { Name: 'Elena Vance', Address: 'elena@memberorg.org', Role: 'To' as const, IsExternal: true },
+      ],
+      Subject: 'Re: Renewal Contract Q1',
+      BodyPlainText: 'Proposed agent draft reply awaiting human review.',
+      SentOrReceivedAt: '2026-12-25T10:30:00.000Z',
+      IsExternalAudience: true,
+      OutboxState: 'None' as const,
+      IsDraft: true,
+    };
+
+    const sendDraftSpy = vi.fn(async () => ({
+      Success: true,
+      ThreadID: 'thread-1',
+      MessageID: 'msg-agent-draft-1',
+      OutboxState: 'Queued' as const,
+      OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+    }));
+    const discardSpy = vi.fn(async () => true);
+
+    const ws = new MJInboxWorkspaceController({
+      Data: {
+        ...data,
+        Threads: data.Threads.map((t) =>
+          t.ID === 'thread-1' ? { ...t, Messages: [...t.Messages, persistedDraftMsg] } : t,
+        ),
+      },
+      Callbacks: {
+        OnSendDraft: sendDraftSpy,
+        OnDiscardDraft: discardSpy,
+      },
+    });
+    ws.Mount(host);
+    try {
+      const card = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-agent-draft-1"]')!;
+      expect(card).not.toBeNull();
+      expect(card.className).toContain('mj-inbox-msg-card-draft');
+      expect(card.dataset['draft']).toBe('true');
+      expect(card.querySelector('[data-testid="inbox-msg-draft-badge-msg-agent-draft-1"]')?.textContent).toBe(
+        'Draft — not sent',
+      );
+      expect(card.querySelector('[data-testid="inbox-msg-draft-msg-agent-draft-1"]')?.textContent).toContain(
+        'Draft — not sent',
+      );
+      expect(card.textContent).not.toContain('Unknown');
+      expect(card.textContent).toContain('Proposed agent draft reply awaiting human review.');
+      expect(card.querySelector('[data-testid="inbox-msg-edit-msg-agent-draft-1"]')).not.toBeNull();
+      expect(card.querySelector('[data-testid="inbox-msg-discard-msg-agent-draft-1"]')).not.toBeNull();
+
+      // Edit loads into composer, and Send uses OnSendDraft (never DiscardDraft!)
+      card.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-edit-msg-agent-draft-1"]')!.click();
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toBe(
+        'Proposed agent draft reply awaiting human review.',
+      );
+      const ack = host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+      ack.checked = true;
+      ack.dispatchEvent(new Event('change'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(sendDraftSpy).toHaveBeenCalledTimes(1);
+      expect(sendDraftSpy.mock.calls[0]![0].MessageID).toBe('msg-agent-draft-1');
+      expect(discardSpy).not.toHaveBeenCalled();
+    } finally {
+      ws.Destroy();
+      host.remove();
+    }
+  });
+
+  it('Cycle 5 F-4 (L1): Forward-then-Reply without typing allows Edit and Undo; clearing a reply before Edit succeeds; real user-edited Forward draft is still protected', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    const cancelledMsg = {
+      ID: 'msg-f4-cancelled-1',
+      ThreadID: 'thread-2',
+      MessageKind: 'Reply' as const,
+      Direction: 'Outbound' as const,
+      SenderName: 'Amith',
+      SenderAddress: 'amith@acme.internal',
+      Recipients: [
+        { Name: 'Alex Rivera', Address: 'alex@acme.internal', Role: 'To' as const, IsExternal: false },
+      ],
+      Subject: 'Re: Internal Team Sync',
+      BodyPlainText: 'Unsent reply to load after mode switch.',
+      SentOrReceivedAt: '2026-12-25T10:15:00.000Z',
+      IsExternalAudience: false,
+      OutboxState: 'Cancelled' as const,
+      OutboxError: 'Transient policy block.',
+      IsDraft: true,
+    };
+
+    const ws = new MJInboxWorkspaceController({
+      Data: {
+        ...data,
+        InitialThreadID: 'thread-2',
+        Threads: data.Threads.map((t) =>
+          t.ID === 'thread-2' ? { ...t, Messages: [...t.Messages, cancelledMsg] } : t,
+        ),
+      },
+      Callbacks: {
+        OnSendReply: async () => ({
+          Success: true,
+          ThreadID: 'thread-2',
+          MessageID: 'msg-f4-undo-1',
+          OutboxState: 'Queued',
+          OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+        }),
+        OnCancelUndoOutbox: async () => true,
+      },
+    });
+    ws.Mount(host);
+    try {
+      // 1. Switch to Forward (auto-populates default forward header) then back to Reply without typing -> Edit MUST work!
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.click();
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toContain(
+        'Forwarded message',
+      );
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-reply"]')!.click();
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toBe('');
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-edit-msg-f4-cancelled-1"]')!.click();
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toBe(
+        'Unsent reply to load after mode switch.',
+      );
+
+      // 2. Type text in Reply -> switch to Forward -> switch back to Reply -> clear textarea -> Edit MUST work (stale memory.ReplyBody ignored)!
+      const ta1 = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      ta1.value = 'Temporary reply text';
+      ta1.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-reply"]')!.click();
+      const ta2 = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      expect(ta2.value).toBe('Temporary reply text');
+      ta2.value = '';
+      ta2.dispatchEvent(new Event('input'));
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-edit-msg-f4-cancelled-1"]')!.click();
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toBe(
+        'Unsent reply to load after mode switch.',
+      );
+
+      // 3. Control: genuinely adding a recipient in Forward STILL protects against clobbering on Edit!
+      const taClear = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      taClear.value = '';
+      taClear.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.click();
+      const fwdTo = host.querySelector<HTMLInputElement>('[data-testid="inbox-forward-to-input"]')!;
+      fwdTo.value = 'boss@acme.internal';
+      fwdTo.dispatchEvent(new Event('change'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-reply"]')!.click();
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-edit-msg-f4-cancelled-1"]')!.click();
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toBe('');
+      expect(host.querySelector('[data-testid="inbox-toast-region"]')?.textContent).toContain('unsent text');
+
+      // Clear the Forward recipient so we can test Undo after Forward->Reply cleanly
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.click();
+      const fwdToClear = host.querySelector<HTMLInputElement>('[data-testid="inbox-forward-to-input"]')!;
+      fwdToClear.value = '';
+      fwdToClear.dispatchEvent(new Event('change'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-reply"]')!.click();
+
+      // 4. Queue a reply -> Forward -> Reply without typing -> Undo MUST restore cleanly!
+      const ta3 = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      ta3.value = 'Reply to undo after touching Forward';
+      ta3.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-reply"]')!.click();
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]')!.click();
+      await flushMicrotasks();
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toBe(
+        'Reply to undo after touching Forward',
+      );
+    } finally {
+      ws.Destroy();
+      host.remove();
+    }
+  });
 });

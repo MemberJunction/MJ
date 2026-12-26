@@ -890,6 +890,22 @@
     background: color-mix(in srgb, var(--mj-inbox-danger-soft) 35%, var(--mj-inbox-bg-surface));
   }
 
+  .mj-inbox-msg-card-draft {
+    border-color: var(--mj-inbox-accent-border);
+    border-style: dashed;
+    background: color-mix(in srgb, var(--mj-inbox-accent-soft) 45%, var(--mj-inbox-bg-surface));
+  }
+
+  .mj-inbox-msg-card-pending {
+    border-color: var(--mj-inbox-info-border);
+    background: color-mix(in srgb, var(--mj-inbox-info-soft) 35%, var(--mj-inbox-bg-surface));
+  }
+
+  .mj-inbox-msg-card-approval {
+    border-color: var(--mj-inbox-warning-border);
+    background: color-mix(in srgb, var(--mj-inbox-warning-soft) 35%, var(--mj-inbox-bg-surface));
+  }
+
   .mj-inbox-chip-not-sent {
     background: var(--mj-inbox-danger-soft);
     border-color: var(--mj-inbox-danger-border);
@@ -897,19 +913,64 @@
     font-weight: 600;
   }
 
-  .mj-inbox-not-sent-banner {
+  .mj-inbox-chip-draft {
+    background: var(--mj-inbox-accent-soft);
+    border-color: var(--mj-inbox-accent-border);
+    color: var(--mj-inbox-accent);
+    font-weight: 600;
+  }
+
+  .mj-inbox-chip-pending {
+    background: var(--mj-inbox-info-soft);
+    border-color: var(--mj-inbox-info-border);
+    color: var(--mj-inbox-info);
+    font-weight: 600;
+  }
+
+  .mj-inbox-chip-approval {
+    background: var(--mj-inbox-warning-soft);
+    border-color: var(--mj-inbox-warning-border);
+    color: var(--mj-inbox-warning);
+    font-weight: 600;
+  }
+
+  .mj-inbox-not-sent-banner,
+  .mj-inbox-draft-banner,
+  .mj-inbox-pending-banner,
+  .mj-inbox-approval-banner {
     margin-bottom: 12px;
     padding: 10px 12px;
     border-radius: var(--mj-inbox-radius-md);
-    border: 1px solid var(--mj-inbox-danger-border);
-    background: var(--mj-inbox-danger-soft);
-    color: var(--mj-inbox-danger);
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 12px;
     flex-wrap: wrap;
     font-size: 12.5px;
+  }
+
+  .mj-inbox-not-sent-banner {
+    border: 1px solid var(--mj-inbox-danger-border);
+    background: var(--mj-inbox-danger-soft);
+    color: var(--mj-inbox-danger);
+  }
+
+  .mj-inbox-draft-banner {
+    border: 1px solid var(--mj-inbox-accent-border);
+    background: var(--mj-inbox-accent-soft);
+    color: var(--mj-inbox-accent);
+  }
+
+  .mj-inbox-pending-banner {
+    border: 1px solid var(--mj-inbox-info-border);
+    background: var(--mj-inbox-info-soft);
+    color: var(--mj-inbox-info);
+  }
+
+  .mj-inbox-approval-banner {
+    border: 1px solid var(--mj-inbox-warning-border);
+    background: var(--mj-inbox-warning-soft);
+    color: var(--mj-inbox-warning);
   }
 
   .mj-inbox-not-sent-body {
