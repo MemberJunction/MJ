@@ -141,6 +141,19 @@ describe('seedLegacyHierarchyConfiguration (#5976)', () => {
       expect(executed.some(s => s.trim().startsWith('UPDATE'))).toBe(false);
    });
 
+   it('reads the routine catalog without identifier quoting, which would break its column names on PostgreSQL', async () => {
+      class Quoting extends HierarchySeed {
+         protected override qsql(sql: string): string {
+            return `quoted:${sql}`;
+         }
+      }
+      const executed: string[] = [];
+
+      await new Quoting().seed(pool([candidate({})], [], executed), ['sys']);
+
+      expect(executed.find(sql => sql.includes('INFORMATION_SCHEMA'))).toMatch(/^SELECT ROUTINE_SCHEMA/);
+   });
+
    it('returns false when a query fails', async () => {
       const failing = { query: async () => { throw new Error('Invalid column name Configuration'); } } as unknown as CodeGenConnection;
 

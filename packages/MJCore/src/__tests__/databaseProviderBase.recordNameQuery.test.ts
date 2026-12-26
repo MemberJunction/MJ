@@ -91,7 +91,25 @@ interface SentQuery {
     Parameters: unknown[] | undefined;
 }
 
-/** A SQL Server-shaped provider over the test entities, whose database answers every query with one row. */
+/**
+ * The rows the test database answers a lookup with: one per requested key, named Apollo. The
+ * key columns come from the view the SQL reads and the values from the bound parameters.
+ */
+function answerRows(sql: string, parameters: unknown[] | undefined): Record<string, unknown>[] {
+    const params = parameters ?? [];
+    if (sql.includes('[vwOrderLines]')) {
+        const rows: Record<string, unknown>[] = [];
+        for (let i = 0; i + 1 < params.length; i += 2) {
+            rows.push({ OrderID: params[i], LineNumber: params[i + 1], Description: 'Apollo' });
+        }
+        return rows;
+    }
+    const keyColumn = sql.includes('[vwTickets]') ? 'TicketNumber' : 'ID';
+    const nameColumn = sql.includes('[vwTickets]') ? 'Title' : 'Name';
+    return params.map((value) => ({ [keyColumn]: value, [nameColumn]: 'Apollo' }));
+}
+
+/** A SQL Server-shaped provider over the test entities, whose database answers every requested key with a row. */
 class RecordNameQueryProvider extends DatabaseProviderBase {
     public Sent: SentQuery[] = [];
 
@@ -109,7 +127,7 @@ class RecordNameQueryProvider extends DatabaseProviderBase {
 
     async ExecuteSQL<T>(sql: string, parameters?: unknown[]): Promise<Array<T>> {
         this.Sent.push({ SQL: sql, Parameters: parameters });
-        return [{ Name: 'Apollo' }] as T[];
+        return answerRows(sql, parameters) as T[];
     }
 
     public override BuildParameterPlaceholder(index: number): string { return `@p${index}`; }
@@ -160,27 +178,35 @@ describe('DatabaseProviderBase record-name query', () => {
 
     describe('key values', () => {
         it('binds a string key value as a parameter and keeps it out of the SQL text', async () => {
+            const name = await provider.GetEntityRecordName('Projects', key(['ID', PROJECT_ID_VALUE]), admin);
+
+            expect(name).toBe('Apollo');
+            expect(onlyQuery().SQL).toBe('SELECT [ID], [Name] FROM [dbo].[vwProjects] WHERE [ID] IN (@p0)');
+            expect(onlyQuery().Parameters).toEqual([PROJECT_ID_VALUE]);
+        });
+
+        it('refuses a value that is not a UUID for a uniqueidentifier key, so it never reaches the database', async () => {
             const value = `${PROJECT_ID_VALUE}'; SELECT 1 --`;
 
             const name = await provider.GetEntityRecordName('Projects', key(['ID', value]), admin);
 
-            expect(name).toBe('Apollo');
-            expect(onlyQuery().SQL).toBe('SELECT [Name] FROM [dbo].[vwProjects] WHERE [ID]=@p0');
-            expect(onlyQuery().Parameters).toEqual([value]);
+            expect(name).toBe('');
+            expect(provider.Sent).toHaveLength(0);
         });
 
         it('binds a numeric key value as a parameter', async () => {
             await provider.GetEntityRecordName('Tickets', key(['TicketNumber', '42']), admin);
 
-            expect(onlyQuery().SQL).toBe('SELECT [Title] FROM [dbo].[vwTickets] WHERE [TicketNumber]=@p0');
+            expect(onlyQuery().SQL).toBe('SELECT [TicketNumber], [Title] FROM [dbo].[vwTickets] WHERE [TicketNumber] IN (@p0)');
             expect(onlyQuery().Parameters).toEqual(['42']);
         });
 
-        it('binds each column of a composite key, in the order the key gives them', async () => {
-            await provider.GetEntityRecordName('Order Lines', key(['LineNumber', 2], ['OrderID', ORDER_ID_VALUE]), admin);
+        it('binds each column of a composite key, in primary-key order whatever order the key gives them', async () => {
+            const name = await provider.GetEntityRecordName('Order Lines', key(['LineNumber', 2], ['OrderID', ORDER_ID_VALUE]), admin);
 
-            expect(onlyQuery().SQL).toBe('SELECT [Description] FROM [dbo].[vwOrderLines] WHERE [LineNumber]=@p0 AND [OrderID]=@p1');
-            expect(onlyQuery().Parameters).toEqual([2, ORDER_ID_VALUE]);
+            expect(name).toBe('Apollo');
+            expect(onlyQuery().SQL).toBe('SELECT [OrderID], [LineNumber], [Description] FROM [dbo].[vwOrderLines] WHERE (([OrderID] = @p0 AND [LineNumber] = @p1))');
+            expect(onlyQuery().Parameters).toEqual([ORDER_ID_VALUE, 2]);
         });
     });
 
@@ -209,7 +235,7 @@ describe('DatabaseProviderBase record-name query', () => {
         it('matches a primary key name in any case and writes the column name from metadata', async () => {
             await provider.GetEntityRecordName('Projects', key(['id', PROJECT_ID_VALUE]), admin);
 
-            expect(onlyQuery().SQL).toBe('SELECT [Name] FROM [dbo].[vwProjects] WHERE [ID]=@p0');
+            expect(onlyQuery().SQL).toBe('SELECT [ID], [Name] FROM [dbo].[vwProjects] WHERE [ID] IN (@p0)');
             expect(onlyQuery().Parameters).toEqual([PROJECT_ID_VALUE]);
         });
 
@@ -231,7 +257,7 @@ describe('DatabaseProviderBase record-name query', () => {
 
             await provider.GetEntityRecordName('Projects', key(['ID', PROJECT_ID_VALUE]), member);
 
-            expect(onlyQuery().SQL).toBe(`SELECT [Name] FROM [dbo].[vwProjects] WHERE [ID]=@p0 AND (${rowFilter})`);
+            expect(onlyQuery().SQL).toBe(`SELECT [ID], [Name] FROM [dbo].[vwProjects] WHERE ([ID] IN (@p0)) AND (${rowFilter})`);
             expect(onlyQuery().Parameters).toEqual([PROJECT_ID_VALUE]);
         });
 
@@ -243,7 +269,7 @@ describe('DatabaseProviderBase record-name query', () => {
 
             await provider.GetEntityRecordName('Projects', key(['ID', PROJECT_ID_VALUE]), keyUser);
 
-            expect(onlyQuery().SQL).toBe(`SELECT [Name] FROM [dbo].[vwProjects] WHERE [ID]=@p0 AND (${rowFilter})`);
+            expect(onlyQuery().SQL).toBe(`SELECT [ID], [Name] FROM [dbo].[vwProjects] WHERE ([ID] IN (@p0)) AND (${rowFilter})`);
         });
 
         it('applies the row filter to each item of a batch lookup', async () => {
@@ -251,13 +277,13 @@ describe('DatabaseProviderBase record-name query', () => {
 
             await provider.GetEntityRecordNames([{ EntityName: 'Projects', CompositeKey: key(['ID', PROJECT_ID_VALUE]) }], member);
 
-            expect(onlyQuery().SQL).toBe(`SELECT [Name] FROM [dbo].[vwProjects] WHERE [ID]=@p0 AND (${rowFilter})`);
+            expect(onlyQuery().SQL).toBe(`SELECT [ID], [Name] FROM [dbo].[vwProjects] WHERE ([ID] IN (@p0)) AND (${rowFilter})`);
         });
 
         it('adds no row filter when no user is given, as for a trusted server-side caller', async () => {
             await provider.GetEntityRecordName('Projects', key(['ID', PROJECT_ID_VALUE]));
 
-            expect(onlyQuery().SQL).toBe('SELECT [Name] FROM [dbo].[vwProjects] WHERE [ID]=@p0');
+            expect(onlyQuery().SQL).toBe('SELECT [ID], [Name] FROM [dbo].[vwProjects] WHERE [ID] IN (@p0)');
             expect(onlyQuery().Parameters).toEqual([PROJECT_ID_VALUE]);
         });
 

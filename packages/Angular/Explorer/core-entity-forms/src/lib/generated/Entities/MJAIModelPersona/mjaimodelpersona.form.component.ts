@@ -17,6 +17,7 @@ export class MJAIModelPersonaFormComponent extends BaseFormComponent {
         this.initSections([
             { sectionKey: 'modelConfiguration', sectionName: 'Model Configuration', isExpanded: true },
             { sectionKey: 'personaSettings', sectionName: 'Persona Settings', isExpanded: true },
+            { sectionKey: 'details', sectionName: 'Details', isExpanded: true },
             { sectionKey: 'systemMetadata', sectionName: 'System Metadata', isExpanded: false }
         ]);
     }

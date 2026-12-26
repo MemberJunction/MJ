@@ -3,19 +3,30 @@ import { logError, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSp
 import * as fs from 'fs';
 import path from 'path';
 
+import { DeclaredColumnRun, RecordsOf, type EntityColumns } from './declared-columns/declared-column-run';
+import { CombinedRecordStatements, EntitiesNeedingViewOrder, EntitiesWithChangedRecords, EntitiesWithFieldPlans, FieldPlanFor, FieldSyncStatements, LoadFieldRows, NewDeclaredFields, NewRecordSQL, OrderSchemas, type FieldSyncState } from './declared-columns/declared-column-pass';
+import { ComputedMoves, EntitiesWithComputedColumns, UnappliedComputedColumns, ViewsWithTableOf, type ComputedRemoval } from './declared-columns/computed-moves';
+import { DROP_COMPUTED_ADVICE, IsMovingToTable, LoadTableColumns } from './declared-columns/computed-columns';
+import { ApplyPreparedChange, MayBeInTable, PrepareTableChanges, type DeclaredMetadataContext, type PreparedChange } from './declared-columns/metadata-pass';
+import { ClearRecordSQL } from './declared-columns/field-sync';
+import { ReadTableState } from './declared-columns/table-state';
+import { ColumnKindOf } from './declared-columns/view-columns';
+import type { ViewColumn } from './declared-columns/column-sql';
+import type { FieldRow } from './declared-columns/field-settings';
 import { SQLUtilityBase } from './sql';
-import { DescribeSQLPassFailure, SQLObjectKeyFromDescription, type SQLPassFailure } from './sqlPassFailures';
-import { CodeGenDatabaseProvider, CRUDType, BaseViewGenerationContext, CascadeDeleteContext, CodeGenConnection, PhasedExecutionResult, OrderAlternateBaseViewsTopologically, ISAParentJoinAlias } from './codeGenDatabaseProvider';
+import { DescribeSQLPassFailure, NeverWritesView, SQLObjectKeyFromDescription, type SQLPassFailure } from './sqlPassFailures';
+import { CodeGenDatabaseProvider, CRUDType, BaseViewGenerationContext, CascadeDeleteContext, CodeGenConnection, PhasedExecutionResult, OrderAlternateBaseViewsTopologically, ISAParentJoinAlias, ExcludedBaseViewFieldNames, OwnTableFields } from './codeGenDatabaseProvider';
 import { ValidateISAHierarchyRules, LogISAValidationIssues } from './isa-validation';
 
 import { AutoIndexForeignKeys, AutoIndexSoftPrimaryKeys, configInfo, CustomSqlScripts, dbDatabase, mjCoreSchema, MAX_INDEX_NAME_LENGTH } from '../Config/config';
-import { EntityInCustomBaseViewRefreshScope, ShouldEmitCascadeForRelatedEntity } from './schema-filters';
+import { ComputeSchemasToExcludeForIncludeList } from './schema-scope';
+import { EntitiesNotInExcludedSchemas, EntityInCustomBaseViewRefreshScope, SchemaNameInList, ShouldEmitCascadeForRelatedEntity } from './schema-filters';
 import { ManageMetadataBase, ViewRegenEntry } from './manage-metadata';
 
 import { UserCache } from '@memberjunction/generic-database-provider';
 import { CombineFiles, LogIf, SortBySequenceAndCreatedAt } from '../Misc/util';
 import { MJEntityEntity } from '@memberjunction/core-entities';
-import { MJGlobal, UUIDsEqual, NormalizeUUID } from '@memberjunction/global';
+import { MJGlobal, UUIDsEqual, NormalizeUUID, IndexByUUID } from '@memberjunction/global';
 import { SQLLogging } from '../Misc/sql_logging';
 import { TempBatchFile } from '../Misc/temp_batch_file';
 import { writeFileIfChanged as writeFileIfChangedShared } from '../Misc/file-write';
@@ -28,19 +39,6 @@ export const SPType = {
   } as const;
 
 export type SPType = typeof SPType[keyof typeof SPType];
-
-/**
- * Entities whose SchemaName is not in excludeSchemas (case-insensitive).
- * This is the CodeGen run's in-scope set: SQL objects and GRANTs are
- * generated and executed only for these. excludeSchemas means "not this run".
- */
-export function EntitiesNotInExcludedSchemas<T extends { SchemaName: string }>(
-    entities: T[],
-    excludeSchemas: string[],
-): T[] {
-    const exclude = new Set(excludeSchemas.map((s) => s.toLowerCase()));
-    return entities.filter((e) => !exclude.has(e.SchemaName.toLowerCase()));
-}
 
 /** @deprecated Use {@link EntitiesNotInExcludedSchemas}. */
 export function entitiesNotInExcludedSchemas<T extends { SchemaName: string }>(
@@ -59,6 +57,8 @@ export interface PrecomputedEntityPhasedSQL {
     CrudDeleteSQL: string;
     FtsSQL: string;
     ViewPermSQL: string;
+    /** Zero-row probe of a view body holding declared SQL, or null. */
+    ViewProbeSQL?: string | null;
 }
 
 /** Parsed index name and ordered key columns extracted from generated `CREATE INDEX` DDL. */
@@ -313,10 +313,12 @@ export interface InheritedParentColumn {
  * parent's field order. Joins every ancestor's base table directly and skips:
  * - primary keys and `__mj_*` system columns (which belong to the child's own table),
  * - non-computed virtual fields (view-only joins / hierarchy columns that don't exist on the parent's base table),
- * - virtual/computed mirrors on an intermediate parent that already exist on a higher ancestor (#5899).
+ * - virtual/computed mirrors on an intermediate parent that already exist on a higher ancestor (#5899),
+ * - the lower-case names `goneFrom` gives for a parent: computed columns leaving its table, or already gone.
  */
 export function InheritedParentColumns(
-    entity: Pick<EntityInfo, 'IsChildType' | 'ParentChain'>
+    entity: Pick<EntityInfo, 'IsChildType' | 'ParentChain'>,
+    goneFrom?: (parent: EntityInfo) => ReadonlySet<string>
 ): InheritedParentColumn[] {
     if (!entity.IsChildType) return [];
     const chain = entity.ParentChain;
@@ -330,11 +332,12 @@ export function InheritedParentColumns(
         const ancestorFieldNames = new Set(
             chain.slice(i + 1).flatMap(a => a.Fields.map(f => f.Name.toLowerCase()))
         );
+        const gone = goneFrom?.(parent);
         for (const field of parent.Fields) {
             if (field.IsPrimaryKey || field.Name.startsWith('__mj_')) continue;
             const key = field.Name.toLowerCase();
             if (field.IsVirtual && (!field.IsComputed || ancestorFieldNames.has(key))) continue;
-            if (seen.has(key)) continue;
+            if (seen.has(key) || gone?.has(key)) continue;
             seen.add(key);
             columns.push({ Alias: alias, Parent: parent, Field: field });
         }
@@ -697,6 +700,33 @@ export class SQLCodeGenBase {
      */
     protected layeredEntitiesWithInlineRefresh: Set<string> = new Set();
 
+    /** The declared columns of the current SQL pass, or null when nothing is declared or recorded. */
+    protected declaredColumns: DeclaredColumnRun | null = null;
+
+    /** Entities whose base view failed in this pass, and so still has its previous columns. */
+    protected viewFailedEntityNames: Set<string> = new Set();
+
+    /** The computed columns that are leaving or entering their tables in this pass. */
+    protected computedMoves: ComputedMoves = new ComputedMoves();
+
+    /** Keys of the declared fields this run creates. See `EntityFieldPlan.Created`. */
+    protected createdDeclaredFields: ReadonlySet<string> = new Set();
+
+    /**
+     * Entities in scope whose views this pass does not write, because they are not in the API. Their
+     * removed columns must still be finished.
+     */
+    protected entitiesWithoutViews: EntityInfo[] = [];
+
+    /** True when entity SQL failed and nothing says for which entity, so no view is known to be written. */
+    protected viewOutcomeUnknown = false;
+
+    /** True when a custom or layered view could not be refreshed, so it can still have its previous columns. */
+    protected customViewRefreshFailed = false;
+
+    /** The select expression of each self-referencing name join that calculates a declared name. */
+    protected selfLinkSelects: Map<EntityFieldInfo, string> = new Map();
+
     /**
      * Records each failed batch the provider collected while executing SQL files (see
      * `CodeGenDatabaseProvider.SQLObjectFailures`), tied to the entity whose base view or CRUD
@@ -718,6 +748,9 @@ export class SQLCodeGenBase {
             for (const name of names) {
                 if (name) ownerByObject.set(`${e.SchemaName}.${name}`.toLowerCase(), e.Name);
             }
+            for (const view of e.AlternateBaseViews) {
+                ownerByObject.set(`${view.SchemaName ?? e.SchemaName}.${view.ViewName}`.toLowerCase(), e.Name);
+            }
         }
         for (const f of failures) {
             const key = SQLObjectKeyFromDescription(f.Object);
@@ -735,17 +768,26 @@ export class SQLCodeGenBase {
      * the SQL pass: one per failed object when the provider collected them, tied to its entity, or
      * one step-level entry when the provider gave no detail. Object failures left on the provider
      * by earlier steps (a failed before-sql script) are cleared first, so they are not reported
-     * here or tied to an entity.
+     * here or tied to an entity. When a file failed as a whole, or a failed batch that could have
+     * written a view names no entity, any view can be the one that failed.
      */
     protected async ExecuteEntitySQLFiles(files: string[], entities: EntityInfo[]): Promise<boolean> {
         const step = 'Executing entity SQL files';
         const utility = this.SQLUtilityObject;
         this._dbProvider.ClearSQLObjectFailures();
         const success = await utility.executeSQLFiles(files, configInfo?.verboseOutput ?? false);
-        if (!success && this.RecordSQLObjectFailures(step, entities) === 0) {
+        if (success) return true;
+        const before = this.sqlPassFailures.length;
+        const detailed = new Set(this._dbProvider.SQLObjectFailures.map(f => f.File));
+        const wholesale = utility.FailedSQLFiles.filter(file => !detailed.has(file));
+        if (this.RecordSQLObjectFailures(step, entities) === 0) {
             this.RecordSQLPassStepFailure(step, 'One or more entity SQL files had failed batches');
         }
-        return success;
+        else if (wholesale.length > 0) {
+            this.RecordSQLPassStepFailure(step, `${wholesale.length} entity SQL file(s) failed as a whole: ${wholesale.map(f => path.basename(f)).join(', ')}`);
+        }
+        this.viewOutcomeUnknown ||= this.sqlPassFailures.slice(before).some(f => f.EntityName === null && !NeverWritesView(f.Message));
+        return false;
     }
 
     public async ManageSQLScriptsAndExecution(pool: CodeGenConnection, entities: EntityInfo[], directory: string, currentUser: UserInfo): Promise<boolean> {
@@ -757,6 +799,9 @@ export class SQLCodeGenBase {
             this.driftedRoutines = new Set();
             this.layeredEntitiesWithLoggedInnerView = new Set();
             this.sqlPassFailures = [];
+            this.viewFailedEntityNames = new Set();
+            this.viewOutcomeUnknown = false;
+            this.customViewRefreshFailed = false;
             this.layeredEntitiesWithInlineRefresh = new Set();
             // Build list of entities qualified for forced regeneration if entityWhereClause is provided
             if (configInfo.forceRegeneration?.enabled && configInfo.forceRegeneration?.entityWhereClause) {
@@ -811,9 +856,17 @@ export class SQLCodeGenBase {
             await this.loadExistingBaseViews(pool, includedEntities);
             await this.loadExistingIndexes(pool, includedEntities);
 
+            // Declared columns are all validated before any view is written.
+            const outsideAPI = EntitiesNotInExcludedSchemas(entities.filter(e => !e.IncludeInAPI), configInfo.excludeSchemas);
+            if (!await this.PrepareDeclaredColumns(pool, includedEntities, outsideAPI)) {
+                return false;
+            }
+
             // Initialize temp batch files for each schema
             // These will be populated as SQL is generated and will be used for actual execution
-            const schemas = Array.from(new Set(baselineEntities.map(e => e.SchemaName))).sort();
+            const sortedSchemas = Array.from(new Set(baselineEntities.map(e => e.SchemaName))).sort();
+            const viewDependencies = this.declaredColumns?.Dependencies() ?? [];
+            const schemas = viewDependencies.length > 0 ? OrderSchemas(sortedSchemas, includedEntities, viewDependencies) : sortedSchemas;
             TempBatchFile.initialize(directory, schemas);
 
             // STEP 1.5 - Check for cascade delete dependencies that require regeneration
@@ -849,10 +902,14 @@ export class SQLCodeGenBase {
             const perEntitySkipExecution = !useProviderPhasedExecution;
 
             // First, separate entities that need cascade delete regeneration from others
-            const entitiesWithoutCascadeRegeneration = includedEntities.filter(e => !this.entitiesNeedingDeleteSPRegeneration.has(e.ID));
+            // Views that join or read a declared column are written last, in dependency order.
+            const viewOrdered = EntitiesNeedingViewOrder(includedEntities, viewDependencies);
+            const viewOrderedIDs = new Set(viewOrdered.map(e => e.ID));
+            const entitiesWithoutCascadeRegeneration = includedEntities.filter(e => !this.entitiesNeedingDeleteSPRegeneration.has(e.ID) && !viewOrderedIDs.has(e.ID));
+            const includedByID = IndexByUUID(includedEntities);
             const entitiesForCascadeRegeneration = this.orderedEntitiesForDeleteSPRegeneration
-                .map(id => includedEntities.find(e => UUIDsEqual(e.ID, id)))
-                .filter(e => e !== undefined) as EntityInfo[];
+                .map(id => includedByID.Get(id))
+                .filter((e): e is EntityInfo => e !== undefined && !viewOrderedIDs.has(e.ID));
 
             // Track per-batch success without short-circuiting. Historically,
             // any single batch failure here returned `false` immediately, which
@@ -879,6 +936,7 @@ export class SQLCodeGenBase {
             const allBatchEntities: EntityInfo[] = [
                 ...entitiesWithoutCascadeRegeneration,
                 ...entitiesForCascadeRegeneration,
+                ...viewOrdered,
             ];
             const globalWillRegenerate = new Set(
                 allBatchEntities
@@ -940,6 +998,22 @@ export class SQLCodeGenBase {
                     entityGenSuccess = false;
                 }
                 genResult.Files.push(...cascadeGenResult.Files);
+            }
+
+            if (viewOrdered.length > 0) {
+                const orderedResult = await this.GenerateAndExecuteEntitySQLToSeparateFiles({
+                    pool,
+                    entities: viewOrdered,
+                    directory,
+                    onlyPermissions: false,
+                    skipExecution: perEntitySkipExecution,
+                    writeFiles: true,
+                    batchSize: 1,
+                    enableSQLLoggingForNewOrModifiedEntities: true,
+                    willRegenerate: globalWillRegenerate
+                });
+                entityGenSuccess = orderedResult.Success && entityGenSuccess;
+                genResult.Files.push(...orderedResult.Files);
             }
 
             // STEP 2(c) used to generate+apply GRANT files for excludeSchemas entities
@@ -1024,6 +1098,7 @@ export class SQLCodeGenBase {
             StartSpinner('Refreshing custom base views...');
             if (! await this.RefreshCustomBaseViewsLive(pool, includedEntities)) {
                 FailSpinner('Failed to refresh one or more custom base views');
+                this.customViewRefreshFailed = true;
                 this.RecordSQLPassStepFailure('Refreshing custom base views', 'One or more custom base views failed to refresh');
                 overallSuccess = false;
             }
@@ -1034,6 +1109,13 @@ export class SQLCodeGenBase {
             // Invalidate preloaded base view caches so late-phase regeneration reads fresh DB state
             this.existingBaseViewDefinitions = null;
             this.existingBaseViewColumnsPG = null;
+
+            // STEP 2(g) - no view takes the moving columns from their tables now, so computed ones leave
+            // or enter them, and the records that protect removed columns go. All must be done before
+            // STEP 3, whose prune keeps the field of every column that still has a record.
+            if (!await this.FinishColumnMoves(pool, directory, includedEntities)) {
+                overallSuccess = false;
+            }
 
             const manageMD = MJGlobal.Instance.ClassFactory.CreateInstance<ManageMetadataBase>(ManageMetadataBase)!;
             // STEP 3 - re-run the process to manage entity fields since the Step 1 and 2 above might have resulted in differences in base view columns compared to what we had at first
@@ -1066,8 +1148,11 @@ export class SQLCodeGenBase {
                     ...ManageMetadataBase.modifiedEntityList,
                     ...driftEntities,
                     ...this.layeredEntitiesWithLoggedInnerView,
+                    ...(this.declaredColumns ? EntitiesWithFieldPlans(this.declaredColumns, includedEntities).map(e => e.Name) : []),
                 ])];
             StartSpinner('Managing entity fields metadata...');
+            // An entity whose view failed, or may have, keeps its old view, so none of its field rows are pruned.
+            ManageMetadataBase.FieldPruneExcludedEntityNames = this.EntitiesKeptFromFieldPrune(includedEntities);
             if (! await manageMD.manageEntityFields(pool, configInfo.excludeSchemas, true, true, currentUser, false, false, pass2EntityFilter)) {
                 FailSpinner('Failed to manage entity fields');
                 this.RecordSQLPassStepFailure('Managing entity fields', 'Entity field sync after SQL generation failed');
@@ -1134,6 +1219,11 @@ export class SQLCodeGenBase {
                 } else {
                     SucceedSpinner('No valid entities to regenerate');
                 }
+            }
+
+            // STEP 3.6 - finish the fields of declared columns and of the names that copy them.
+            if (!await this.SyncDeclaredFields(pool, includedEntities)) {
+                overallSuccess = false;
             }
 
             // STEP 4- Apply permissions for THIS run's schemas only. Excluded-schema
@@ -1581,6 +1671,7 @@ export class SQLCodeGenBase {
         }
         catch (err) {
             logError(err as string);
+            this.viewOutcomeUnknown = true;
             this.RecordSQLPassStepFailure('Generating entity SQL', `Entity SQL generation threw: ${err instanceof Error ? err.message : String(err)}`);
             return {Success: false, Files: files};
         }
@@ -1716,6 +1807,9 @@ export class SQLCodeGenBase {
                     phasedSQL
                 );
                 if (!phaseResult.success) {
+                    if (phaseResult.phase === 'view-probe' || phaseResult.phase === 'view') {
+                        this.viewFailedEntityNames.add(options.entity.Name);
+                    }
                     const where = phaseResult.phase ?? 'unknown';
                     logError(
                         `Phased execution for ${options.entity.SchemaName}.${options.entity.Name} failed in phase "${where}": ${
@@ -1798,6 +1892,7 @@ export class SQLCodeGenBase {
                 crudDeleteSQL: precomputed.CrudDeleteSQL,
                 ftsSQL: precomputed.FtsSQL,
                 viewPermSQL: precomputed.ViewPermSQL,
+                viewProbeSQL: precomputed.ViewProbeSQL,
                 willRegenerate,
                 OnDependentViewUnrestored: onDependentViewUnrestored,
             });
@@ -1824,7 +1919,7 @@ export class SQLCodeGenBase {
 
             const viewPieces = generatesView
                 ? await this.GenerateBaseViewPieces(pool, entity)
-                : { viewSQL: '', viewPermSQL: '' };
+                : { viewSQL: '', viewPermSQL: '', viewProbeSQL: null };
 
             const crudCreateSQL =
                 entity.AllowCreateAPI && entity.spCreateGenerated && !entity.VirtualEntity
@@ -1870,6 +1965,7 @@ export class SQLCodeGenBase {
                 crudDeleteSQL,
                 ftsSQL,
                 viewPermSQL: viewPieces.viewPermSQL,
+                viewProbeSQL: viewPieces.viewProbeSQL,
                 willRegenerate,
                 OnDependentViewUnrestored: onDependentViewUnrestored,
             });
@@ -2050,9 +2146,11 @@ export class SQLCodeGenBase {
             return true;
         }
 
-        // The base view exposes exactly the entity's fields; compare the two sets.
-        const expectedCols = entity.Fields.map(f => f.Name.toLowerCase());
-        const changed = expectedCols.length !== dbCols.size || expectedCols.some(c => !dbCols.has(c));
+        // The base view exposes exactly the entity's fields; compare the two sets. An IS-A child gets
+        // the field of a parent's new computed column only from its view, so that column counts too.
+        const inherited = InheritedParentColumns(entity, p => this.computedMoves.GoneFromViews(p)).map(c => c.Field);
+        const expectedCols = new Set([...entity.Fields, ...inherited].map(f => f.Name.toLowerCase()));
+        const changed = expectedCols.size !== dbCols.size || [...expectedCols].some(c => !dbCols.has(c));
         if (changed) {
             logStatus(`  Base view columns changed for ${entity.Name} — logging view SQL`);
         }
@@ -2066,13 +2164,14 @@ export class SQLCodeGenBase {
      */
     protected extractViewSelectBody(viewSQL: string): string {
         // Find the AS keyword that precedes the SELECT — match "AS" on its own line or followed by whitespace+SELECT
-        const asMatch = viewSQL.match(/\bAS\s*\r?\n\s*SELECT\b/i);
-        if (!asMatch || asMatch.index === undefined) {
+        // The newline is checked on the captured whitespace: asking the pattern for it rescans long blank runs.
+        const asMatch = Array.from(viewSQL.matchAll(/\bAS(\s+)SELECT\b/gi)).find(match => match[1].includes('\n'));
+        if (!asMatch) {
             return viewSQL.trim(); // fallback: compare the whole thing
         }
 
         // Start from the SELECT keyword
-        let body = viewSQL.substring(asMatch.index + asMatch[0].indexOf('SELECT'));
+        let body = viewSQL.substring(asMatch.index + asMatch[0].length - 'SELECT'.length);
 
         // Trim trailing GO and anything after it (permissions, etc.)
         const batchSep = this._dbProvider.BatchSeparator;
@@ -2119,8 +2218,10 @@ export class SQLCodeGenBase {
                   description.toLowerCase().includes('spdelete')))
             );
 
-            // Check if entity has RelatedEntityJoinFields configured (requires view regeneration for metadata-only changes)
-            const hasRelatedEntityJoinFields = description.toLowerCase().includes('base view') &&
+            // A metadata-only change to RelatedEntityJoinFields must still reach the log. Where view text
+            // is compared, forceLog already carries it; elsewhere such a view is logged on every run.
+            const hasRelatedEntityJoinFields = !this._dbProvider.ComparesViewText &&
+                description.toLowerCase().includes('base view') &&
                 entity.Fields.some(f => f.RelatedEntityJoinFieldsConfig !== null);
 
             // Determine if we should log based on entity state and force regeneration settings
@@ -2128,7 +2229,7 @@ export class SQLCodeGenBase {
                 // Always log new or modified entities
                 shouldLog = true;
             } else if (hasRelatedEntityJoinFields) {
-                // Always regenerate base views for entities with RelatedEntityJoinFields configuration
+                // Always log base views for entities with RelatedEntityJoinFields configuration
                 shouldLog = true;
             } else if (isCascadeDependencyRegeneration) {
                 // Always log cascade dependency regenerations
@@ -2386,6 +2487,7 @@ export class SQLCodeGenBase {
             let precomputedTVFSQL = '';
             let precomputedViewSQL = '';
             let precomputedViewPermSQL = '';
+            let precomputedViewProbeSQL: string | null = null;
             let precomputedCrudCreateSQL = '';
             let precomputedCrudUpdateSQL = '';
             let precomputedCrudDeleteSQL = '';
@@ -2465,6 +2567,7 @@ export class SQLCodeGenBase {
                 const viewPieces = await this.GenerateBaseViewPieces(options.pool, options.entity);
                 precomputedViewSQL = viewPieces.viewSQL;
                 precomputedViewPermSQL = viewPieces.viewPermSQL;
+                precomputedViewProbeSQL = viewPieces.viewProbeSQL ?? null;
                 const viewBaseSQL = viewPieces.viewSQL + viewPieces.viewPermSQL;
                 const s = this.GenerateSingleEntitySQLFileHeader(options.entity, options.entity.GeneratedViewName) + viewBaseSQL;
 
@@ -2688,6 +2791,7 @@ export class SQLCodeGenBase {
                 CrudDeleteSQL: options.entity.spDeleteGenerated ? precomputedCrudDeleteSQL : '',
                 FtsSQL: precomputedFtsSQL,
                 ViewPermSQL: precomputedViewPermSQL,
+                ViewProbeSQL: precomputedViewProbeSQL,
             };
 
             return {sql: sRet, permissionsSQL: permissionsSQL, files: files, phasedSQL};
@@ -3542,7 +3646,7 @@ export class SQLCodeGenBase {
      * Returns a string starting with ',\n' if there are parent fields, or '' if none.
      */
     protected generateParentEntityFieldSelects(entity: EntityInfo): string {
-        const fieldExpressions = InheritedParentColumns(entity).map(c =>
+        const fieldExpressions = InheritedParentColumns(entity, p => this.computedMoves.GoneFromViews(p)).map(c =>
             `    ${c.Alias}.${this._dbProvider.Dialect.QuoteIdentifier(c.Field.Name)}`
         );
         if (fieldExpressions.length === 0) return '';
@@ -3606,7 +3710,7 @@ export class SQLCodeGenBase {
     async GenerateBaseViewPieces(
         pool: CodeGenConnection,
         entity: EntityInfo
-    ): Promise<{ viewSQL: string; viewPermSQL: string }> {
+    ): Promise<{ viewSQL: string; viewPermSQL: string; viewProbeSQL?: string | null }> {
         const classNameFirstChar: string = entity.BaseTableCodeName.charAt(0).toLowerCase();
         let relatedFieldsString: string = await this.GenerateBaseViewRelatedFieldsString(pool, entity.Fields);
         const relatedFieldsJoinString: string = this.generateBaseViewJoins(entity, entity.Fields);
@@ -3626,6 +3730,10 @@ export class SQLCodeGenBase {
         const embeddedGeo = this.generateEmbeddedGeoSelect(entity, classNameFirstChar);
         if (embeddedGeo.select) {
             relatedFieldsString += (relatedFieldsString ? ',\n' : '') + embeddedGeo.select;
+        }
+        const declaredSelect = this.GenerateDeclaredColumnSelects(entity, classNameFirstChar);
+        if (declaredSelect) {
+            relatedFieldsString += (relatedFieldsString ? ',\n' : '') + declaredSelect;
         }
         // GRANTs target the PUBLIC view (BaseView), not the one this method generates. For a
         // LAYERED entity those are different objects, and the outer one may not exist yet: the
@@ -3663,6 +3771,9 @@ export class SQLCodeGenBase {
             parentJoins: parentJoinsString,
             rootFieldsSelect: rootFields,
             rootJoins: rootJoins,
+            EmbedsDeclaredSQL: this.EmbedsDeclaredSQL(entity),
+            WithheldTableColumns: this.computedMoves.Withheld(entity),
+            DroppedTableColumns: this.computedMoves.Dropped(entity),
         };
         let viewSQL = this._dbProvider.generateBaseView(context);
         if (!entity.HasLayeredBaseView && this._dbProvider.NeedsViewRefresh) {
@@ -3675,6 +3786,7 @@ export class SQLCodeGenBase {
         return {
             viewSQL,
             viewPermSQL: permissions,
+            viewProbeSQL: context.EmbedsDeclaredSQL ? this._dbProvider.GenerateDeclaredViewProbeSQL(context) : null,
         };
     }
 
@@ -4349,6 +4461,8 @@ export class SQLCodeGenBase {
             if (config.mode !== 'override' && ef.IncludeRelatedEntityNameFieldInBaseView) {
                 const { nameField, nameFieldIsVirtual, nameFieldIsComputed } = this.getIsNameFieldForSingleEntity(ef.RelatedEntity);
 
+                const selfLink = this.SelfLinkToDeclaredName(ef, nameField, nameFieldIsComputed);
+
                 // Self-FK + view-only NameField + dialect that can't handle self-join → skip.
                 // A view-only column (IsVirtual=1, IsComputed=0) can only be read from the
                 // view, so the join must target the view; but PG's strict `CREATE OR REPLACE
@@ -4360,13 +4474,14 @@ export class SQLCodeGenBase {
                 // physically in the base table — the join target is the base table (not the
                 // view) — so the self-reference issue doesn't apply and we DON'T skip.
                 const isSelfFK = ef.RelatedEntityID && ef.EntityID && ef.RelatedEntityID.toLowerCase() === ef.EntityID.toLowerCase();
-                if (nameField !== '' && nameFieldIsVirtual && !nameFieldIsComputed && isSelfFK && !this._dbProvider.canSelfJoinViewForVirtualNameField()) {
+                if (selfLink === null && nameField !== '' && nameFieldIsVirtual && !nameFieldIsComputed && isSelfFK && !this._dbProvider.canSelfJoinViewForVirtualNameField()) {
                     const owningEntity = md.Entities.find(e => UUIDsEqual(e.ID, ef.EntityID));
                     logStatus(`  Skipping self-referential view-only NameField join for ${owningEntity?.Name ?? ef.EntityID}.${ef.Name} (dialect: ${this._dbProvider.PlatformKey})`);
                     continue;
                 }
 
-                if (nameField !== '') {
+                // 'skip' drops the name only; the join fields configured below are still added.
+                if (nameField !== '' && selfLink !== 'skip') {
                     // only add to the output, if we found a name field for the related entity.
                     ef._RelatedEntityTableAlias = ef.RelatedEntityClassName + '_' + ef.Name;
 
@@ -4390,11 +4505,13 @@ export class SQLCodeGenBase {
                         ef._RelatedEntityJoinFieldMappings.push({
                             sourceField: nameField,
                             alias: safeAlias,
-                            isVirtual: nameFieldIsVirtual,
+                            // A self-link calculates the name from the base table, so it is not view-only.
+                            isVirtual: nameFieldIsVirtual && selfLink === null,
                             isComputed: nameFieldIsComputed
                         });
                         allGeneratedAliases.push(safeAlias);
-                        if (nameFieldIsVirtual) anyFieldIsVirtual = true;
+                        if (selfLink) this.selfLinkSelects.set(ef, selfLink);
+                        if (nameFieldIsVirtual && selfLink === null) anyFieldIsVirtual = true;
                         if (nameFieldIsComputed) anyFieldIsComputed = true;
 
                         // check to see if the database already knows about the RelatedEntityNameFieldMap or not
@@ -4419,8 +4536,8 @@ export class SQLCodeGenBase {
                     const fieldName = fieldConfig.field;
                     const alias = fieldConfig.alias || this.generateDefaultAlias(ef.Name, fieldName);
 
-                    // Validate field exists on related entity
-                    if (!this.validateFieldExists(ef.RelatedEntity, fieldName)) {
+                    // Validate field exists on related entity, or is about to as a declared column
+                    if (!this.validateFieldExists(ef.RelatedEntity, fieldName) && !this.declaredColumns?.ViewColumnNames(ef.RelatedEntity).has(fieldName.toLowerCase())) {
                         logError(`RelatedEntityJoinFields: Field '${fieldName}' not found on entity '${ef.RelatedEntity}' (FK: ${ef.Name})`);
                         continue;
                     }
@@ -4434,8 +4551,10 @@ export class SQLCodeGenBase {
                     // Get field metadata from related entity to check if virtual / computed
                     const relatedEntity = md.EntityByName(ef.RelatedEntity);
                     const relatedField = relatedEntity?.Fields.find(f => f.Name.toLowerCase() === fieldName.toLowerCase());
-                    const isVirtual = relatedField?.IsVirtual || false;
-                    const isComputed = relatedField?.IsComputed || false;
+                    // A declared view column is only in the view, whatever its field says or lacks so far.
+                    const declaredInView = this.declaredColumns?.ViewColumnNames(ef.RelatedEntity).has(fieldName.toLowerCase()) === true;
+                    const isVirtual = declaredInView || relatedField?.IsVirtual || false;
+                    const isComputed = !declaredInView && (relatedField?.IsComputed || false);
 
                     ef._RelatedEntityJoinFieldMappings.push({
                         sourceField: fieldName,
@@ -4453,11 +4572,13 @@ export class SQLCodeGenBase {
             if (ef._RelatedEntityJoinFieldMappings.length > 0) {
                 ef._RelatedEntityTableAlias = ef.RelatedEntityClassName + '_' + ef.Name;
                 ef._RelatedEntityNameFieldIsVirtual = anyFieldIsVirtual;
-                ef._RelatedEntityNameFieldIsComputed = anyFieldIsComputed;
+                // The join target is one table or view for every mapping, and only the view has a view-only column.
+                ef._RelatedEntityNameFieldIsComputed = anyFieldIsComputed && !ef._RelatedEntityJoinFieldMappings.some(m => m.isVirtual && !m.isComputed);
 
+                this.RecordJoinedColumns(ef);
                 for (const mapping of ef._RelatedEntityJoinFieldMappings) {
                     const qi = this._dbProvider.Dialect.QuoteIdentifier.bind(this._dbProvider.Dialect);
-                    sOutput += `${fieldCount === 0 ? '' : ','}\n    ${ef._RelatedEntityTableAlias}.${qi(mapping.sourceField)} AS ${qi(mapping.alias)}`;
+                    sOutput += `${fieldCount === 0 ? '' : ','}\n    ${this.JoinedColumnSQL(ef, mapping)} AS ${qi(mapping.alias)}`;
                     fieldCount++;
                 }
             }
@@ -4470,10 +4591,598 @@ export class SQLCodeGenBase {
       return this.GenerateBaseViewRelatedFieldsString(pool, entityFields);
     }
 
+    /** The SQL a joined column selects: the joined table's column, or a self-link's calculation. */
+    protected JoinedColumnSQL(ef: EntityFieldInfo, mapping: { sourceField: string; alias: string }): string {
+        const selfLink = this.selfLinkSelects.get(ef);
+        if (selfLink && mapping.sourceField === this.declaredSelfNameField(ef)) return selfLink;
+        return `${ef._RelatedEntityTableAlias}.${this._dbProvider.Dialect.QuoteIdentifier(mapping.sourceField)}`;
+    }
+
+    private declaredSelfNameField(ef: EntityFieldInfo): string | undefined {
+        const owner = new Metadata().Entities.find(e => UUIDsEqual(e.ID, ef.EntityID)); // global-provider-ok: codegen runs offline against a single provider
+        return owner ? this.declaredColumns?.NameFieldOverride(owner)?.NameField : undefined;
+    }
+
+    /**
+     * For a foreign key to the entity itself whose name is a declared view column, the expression
+     * that calculates the name from the joined base table (design §4). Returns null when the usual
+     * rules apply, and 'skip' when there is nothing to lose and no name can be selected.
+     */
+    protected SelfLinkToDeclaredName(ef: EntityFieldInfo, nameField: string, nameFieldIsComputed: boolean): string | null | 'skip' {
+        this.selfLinkSelects.delete(ef);
+        const run = this.declaredColumns;
+        if (!run || nameFieldIsComputed || !UUIDsEqual(ef.RelatedEntityID, ef.EntityID)) return null;
+        const owner = new Metadata().Entities.find(e => UUIDsEqual(e.ID, ef.EntityID)); // global-provider-ok: codegen runs offline against a single provider
+        const column = owner ? run.For(owner.Name)?.Columns.find(c => c.Column.Name === nameField && !c.Column.Computed) : undefined;
+        if (!owner || !column) return null;
+
+        const alias = `${ef.RelatedEntityClassName}_${ef.Name}`;
+        const errorsBefore = run.Errors.length;
+        const composed = run.Compose(owner, column, this.TableViewColumns(owner, alias));
+        if (composed?.OwnTableOnly) {
+            const key = `${alias}.${this._dbProvider.Dialect.QuoteIdentifier(ef.RelatedEntityFieldName)}`;
+            return `CASE WHEN ${key} IS NULL THEN NULL ELSE ${composed.SQL} END`;
+        }
+        // Whatever stopped the calculation is not an error of the declaration itself.
+        run.Errors.splice(errorsBefore);
+        const existing = owner.Fields.find(f => f.IsVirtual && f.Name.toLowerCase() === (ef.RelatedEntityNameFieldMap ?? '').toLowerCase());
+        if (existing) {
+            run.AddError(owner.Name, nameField, `the view's "${existing.Name}" column, the name behind ${ef.Name}, would be removed: ` +
+                `the declared name reads other records, and a view cannot join itself. Turn off IncludeRelatedEntityNameFieldInBaseView on ${ef.Name} in "Fields" to accept the loss.`);
+        }
+        else {
+            logStatus(`  No name column for ${owner.Name}.${ef.Name}: its declared name reads other records, and a view cannot join itself.`);
+        }
+        return 'skip';
+    }
+
+    /** Tells the run which view columns copy a column of a joined entity. */
+    protected RecordJoinedColumns(ef: EntityFieldInfo): void {
+        const run = this.declaredColumns;
+        const owner = run ? new Metadata().Entities.find(e => UUIDsEqual(e.ID, ef.EntityID)) : undefined; // global-provider-ok: codegen runs offline against a single provider
+        if (!run || !owner) return;
+        const joinsView = ef._RelatedEntityNameFieldIsVirtual && !ef._RelatedEntityNameFieldIsComputed;
+        for (const mapping of ef._RelatedEntityJoinFieldMappings) {
+            run.AddJoinedColumn({ EntityName: owner.Name, Alias: mapping.alias, RelatedEntityName: ef.RelatedEntity, SourceField: mapping.sourceField, JoinsView: joinsView });
+        }
+    }
+
+    /** The entity's own physical columns, selected from `alias`. */
+    protected TableViewColumns(entity: EntityInfo, alias: string): Map<string, ViewColumn> {
+        const excluded = ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? []);
+        const gone = this.computedMoves.GoneFromViews(entity);
+        const columns = OwnTableFields(entity).filter(f => !excluded.has(f.Name.toLowerCase()) && !gone.has(f.Name.toLowerCase()));
+        return new Map(columns.map(f => [f.Name.toLowerCase(), {
+            Name: f.Name,
+            SQL: `${alias}.${this._dbProvider.Dialect.QuoteIdentifier(f.Name)}`,
+            Kind: ColumnKindOf(f.Type),
+            Sources: [{ Entity: entity.Name, Field: f.Name }],
+        }]));
+    }
+
+    /** Every column the entity's base view selects that a declared expression may use. */
+    protected DeclaredViewColumns(entity: EntityInfo, alias: string): Map<string, ViewColumn> {
+        const qi = this._dbProvider.Dialect.QuoteIdentifier.bind(this._dbProvider.Dialect);
+        const columns = this.TableViewColumns(entity, alias);
+        for (const parent of InheritedParentColumns(entity, p => this.computedMoves.GoneFromViews(p))) {
+            columns.set(parent.Field.Name.toLowerCase(), {
+                Name: parent.Field.Name,
+                SQL: `${parent.Alias}.${qi(parent.Field.Name)}`,
+                Kind: ColumnKindOf(parent.Field.Type),
+                Sources: [{ Entity: entity.Name, Field: parent.Field.Name }],
+            });
+        }
+        const joined = entity.Fields.filter(f => f.RelatedEntityID && (f.IncludeRelatedEntityNameFieldInBaseView || f.RelatedEntityJoinFieldsConfig));
+        for (const ef of joined) {
+            for (const mapping of ef._RelatedEntityJoinFieldMappings ?? []) {
+                const related = new Metadata().Entities.find(e => UUIDsEqual(e.ID, ef.RelatedEntityID)); // global-provider-ok: codegen runs offline against a single provider
+                const source = related?.Fields.find(f => f.Name.toLowerCase() === mapping.sourceField.toLowerCase());
+                const sql = this.JoinedColumnSQL(ef, mapping);
+                columns.set(mapping.alias.toLowerCase(), {
+                    Name: mapping.alias,
+                    SQL: this.selfLinkSelects.has(ef) ? `(${sql})` : sql,
+                    Kind: ColumnKindOf(source?.Type),
+                    Sources: [
+                        { Entity: entity.Name, Field: mapping.alias },
+                        { Entity: entity.Name, Field: ef.Name },
+                        { Entity: related?.Name ?? ef.RelatedEntity, Field: source?.Name ?? mapping.sourceField },
+                    ],
+                });
+            }
+        }
+        return columns;
+    }
+
+    /** The select items of the entity's declared view columns. Failures are kept on the run. */
+    protected GenerateDeclaredColumnSelects(entity: EntityInfo, alias: string): string {
+        const run = this.declaredColumns;
+        const declared = run?.For(entity.Name)?.Columns.filter(c => !c.Column.Computed) ?? [];
+        if (!run || declared.length === 0) return '';
+        const columns = this.DeclaredViewColumns(entity, alias);
+        const selects: string[] = [];
+        for (const column of declared) {
+            const name = column.Column.Name;
+            if (columns.has(name.toLowerCase())) {
+                run.AddError(entity.Name, name, 'its name matches a column the view already has.');
+                continue;
+            }
+            const composed = run.Compose(entity, column, columns);
+            if (composed) selects.push(`    ${composed.SQL} AS ${this._dbProvider.Dialect.QuoteIdentifier(name)}`);
+        }
+        return selects.join(',\n');
+    }
+
+    /** True when the view holds declared SQL, joins a column that does, or loses a declared column. */
+    protected EmbedsDeclaredSQL(entity: EntityInfo): boolean {
+        const run = this.declaredColumns;
+        if (!run) return false;
+        if ((run.For(entity.Name)?.Removed.length ?? 0) > 0 || this.computedMoves.Affects(entity)) return true;
+        return run.ViewColumnNames(entity.Name).size > 0 || run.CopiesOfDeclared().some(c => c.EntityName === entity.Name);
+    }
+
+    /**
+     * Resolves and validates every declared column before any view is written, then saves the source
+     * lists that must be in place first. Returns false, having changed no view, when a declaration
+     * cannot work. `withoutViews` are the entities in scope whose views this pass does not write.
+     */
+    protected async PrepareDeclaredColumns(pool: CodeGenConnection, entities: EntityInfo[], withoutViews: EntityInfo[]): Promise<boolean> {
+        this.entitiesWithoutViews = withoutViews;
+        this.declaredColumns = null;
+        this.computedMoves = new ComputedMoves();
+        this.selfLinkSelects = new Map();
+        const run = await this.createDeclaredColumnRun(pool, configInfo.excludeSchemas);
+        if (!run) {
+            this.RecordSQLPassStepFailure('Declared columns', 'The Configuration of one or more entities could not be read');
+            return false;
+        }
+        if (run.IsEmpty) return true;
+        this.declaredColumns = run;
+        const problems = await this.PrepareComputedColumns(pool, run, entities);
+
+        // Generating every view records which columns copy which, and composes each expression.
+        for (const entity of entities.filter(e => !e.VirtualEntity && !e.ExternalDataSourceID && e.PrimaryKeys.length > 0)) {
+            if (entity.BaseViewGenerated || entity.HasLayeredBaseView) await this.GenerateBaseViewPieces(pool, entity);
+            this.ComposeComputedSources(run, entity);
+        }
+        problems.push(...run.Errors.map(e => e.message));
+        if (problems.length === 0) {
+            try {
+                EntitiesNeedingViewOrder(entities, run.Dependencies());
+            }
+            catch (e) {
+                problems.push(e instanceof Error ? e.message : String(e));
+            }
+        }
+        if (problems.length > 0) {
+            for (const problem of problems) {
+                logError(problem);
+                this.RecordSQLPassStepFailure('Declared columns', problem);
+            }
+            return false;
+        }
+        this.ReportDeclaredWarnings(run, entities);
+        await this.SaveCombinedRecords(pool, run, entities);
+        // The log must hold these views even when this database has them already: another one may not.
+        ManageMetadataBase.AddNewEntitiesToModifiedList(entities.filter(e => (run.For(e.Name)?.Removed.length ?? 0) > 0 || this.computedMoves.Affects(e)).map(e => e.Name));
+        return true;
+    }
+
+    /**
+     * Reads the tables behind computed columns, and finds those that are leaving or entering. Returns
+     * what stops the pass before any view is written: a column whose table change was refused, or
+     * something other than a view this pass writes that depends on a column to drop.
+     */
+    protected async PrepareComputedColumns(pool: CodeGenConnection, run: DeclaredColumnRun, entities: EntityInfo[]): Promise<string[]> {
+        const problems: string[] = [];
+        const context = this.tableChangeContext(pool, run);
+        for (const declared of EntitiesWithComputedColumns(run, entities)) {
+            const table = await ReadTableState(context, declared);
+            this.computedMoves.Add(declared, table);
+            if (declared.Columns.some(c => IsMovingToTable(c.Column, RecordsOf(declared.Entity), table.Columns))) await this.prepareArrivals(pool, run, declared);
+            problems.push(...UnappliedComputedColumns(declared, table).map(e => e.message));
+        }
+        for (const { Entity: entity, Removed } of EntitiesWithComputedColumns(run, this.entitiesWithoutViews)) {
+            // A column that stays declared waits here: no view would calculate it once the table lost it.
+            const removing: EntityColumns = { Entity: entity, Columns: [], Removed, Fields: [] };
+            this.computedMoves.Add(removing, await ReadTableState(context, removing));
+        }
+        const written = entities.filter(e => run.WritesView(e.Name)).map(e => ({ Schema: e.SchemaName, Name: e.GeneratedViewName }));
+        for (const removal of this.computedMoves.Leaving) {
+            const { Entity: entity, Column } = removal;
+            const blocker = await this._dbProvider.FindComputedColumnBlocker(pool, { Schema: entity.SchemaName, Table: entity.BaseTable, Column }, written);
+            if (blocker === null) continue;
+            const problem = `Computed column "${Column}" on ${entity.Name} cannot be removed from its table: ${blocker} depends on it. Take the column out of that first, or drop it and create it again afterwards.`;
+            if (!this.entitiesWithoutViews.includes(entity)) {
+                problems.push(problem);
+                continue;
+            }
+            // Often the view from when the entity was in the API. That is no reason to stop the others.
+            LogWarning(`   > ${problem}`);
+            removal.Stage = 'Kept';
+        }
+        return problems;
+    }
+
+    /** Has the views calculate each column that is to enter the table of `declared`, until the table has it. */
+    private async prepareArrivals(pool: CodeGenConnection, run: DeclaredColumnRun, declared: EntityColumns): Promise<void> {
+        const changes = await PrepareTableChanges(this.tableChangeContext(pool, run), declared);
+        for (const change of changes.filter(c => c.AfterViews)) {
+            this.computedMoves.AddArrival(change);
+            run.SetComputed(change.Entity.Name, change.Change.Column, false);
+        }
+    }
+
+    private tableChangeContext(pool: CodeGenConnection, run: DeclaredColumnRun): DeclaredMetadataContext {
+        return {
+            Run: run,
+            Schema: mjCoreSchema,
+            Dialect: this._dbProvider.Dialect,
+            Database: {
+                Query: async sql => (await pool.query(sql)).recordset as FieldRow[],
+                Execute: async (sql, description) => { await SQLLogging.LogSQLAndExecute(pool, sql, description); },
+                ApplyColumnChange: change => this._dbProvider.ApplyComputedColumnChange(pool, change),
+                StoredExpression: expression => this._dbProvider.StoredExpression(pool, expression),
+            },
+        };
+    }
+
+    private async loadColumnsOf(pool: CodeGenConnection, schema: string, tableOrView: string) {
+        const query = async (sql: string): Promise<FieldRow[]> => (await pool.query(sql)).recordset as FieldRow[];
+        return LoadTableColumns(query, schema, tableOrView, this._dbProvider.PlatformKey, this._dbProvider.Dialect);
+    }
+
+    /**
+     * The last steps of a removal and of a move into the table (design §4): the tables change, the
+     * views are written in their normal form, and the removed columns' protection ends.
+     */
+    protected async FinishColumnMoves(pool: CodeGenConnection, directory: string, entities: EntityInfo[]): Promise<boolean> {
+        const run = this.declaredColumns;
+        if (!run) return true;
+        const rewrite = new Set<EntityInfo>();
+        const dropped = await this.DropLeavingColumns(pool, entities, rewrite);
+        const added = await this.AddArrivingColumns(pool, run, entities, rewrite);
+        const written = await this.WriteViewsAgain(pool, directory, entities.filter(e => rewrite.has(e)));
+        const cleared = await this.ClearRemovedRecords(pool, run, [...entities, ...this.entitiesWithoutViews]);
+        return dropped && added && written && cleared;
+    }
+
+    /** False when the view of `entity` failed in this pass, or may have: it can still have its previous columns. */
+    protected ViewWasWritten(entity: EntityInfo): boolean {
+        if (this.viewOutcomeUnknown || (this.customViewRefreshFailed && !entity.BaseViewGenerated)) return false;
+        return !this.FailedViewEntityNames().has(entity.Name);
+    }
+
+    /** The entities whose fields the prune must leave alone: their views can still have the columns. */
+    protected EntitiesKeptFromFieldPrune(entities: EntityInfo[]): string[] {
+        return [...entities, ...this.entitiesWithoutViews].filter(e => !this.ViewWasWritten(e)).map(e => e.Name);
+    }
+
+    /**
+     * Drops each column that is leaving, once every view over its table was written without it, and
+     * adds those views to `rewrite`. A column that has to stay is put back in the views, unless they
+     * already calculate it because only `Computed` was turned off. A view that failed is left alone:
+     * it still has its previous columns.
+     */
+    protected async DropLeavingColumns(pool: CodeGenConnection, entities: EntityInfo[], rewrite: Set<EntityInfo>): Promise<boolean> {
+        let success = true;
+        for (const removal of this.computedMoves.Leaving) {
+            const views = ViewsWithTableOf(removal.Entity, entities);
+            const dropped = await this.dropLeavingColumn(pool, removal, views);
+            success = dropped && success;
+            if (!dropped && removal.TurnedOff) continue;
+            removal.Stage = dropped ? 'Dropped' : 'Kept';
+            // Not ViewWasWritten: a view that only may have failed can also have lost the column, so it is written again.
+            for (const entity of views.filter(e => !this.FailedViewEntityNames().has(e.Name))) rewrite.add(entity);
+        }
+        return success;
+    }
+
+    /**
+     * Puts each column that is entering in its table, once every view over that table was written to
+     * leave it out, and adds those views to `rewrite`, with those that join the entity to show the
+     * column: they can join its table now. When it cannot, the view goes on calculating the column,
+     * its record says so, and the next run tries again.
+     */
+    protected async AddArrivingColumns(pool: CodeGenConnection, run: DeclaredColumnRun, entities: EntityInfo[], rewrite: Set<EntityInfo>): Promise<boolean> {
+        let success = true;
+        for (const arrival of this.computedMoves.Arriving) {
+            const views = ViewsWithTableOf(arrival.Entity, entities);
+            if (!await this.addArrivingColumn(pool, run, arrival, views)) {
+                success = false;
+                continue;
+            }
+            this.markArrived(run, arrival);
+            for (const entity of [...views, ...this.viewsJoiningColumn(arrival, entities)]) rewrite.add(entity);
+        }
+        return success;
+    }
+
+    /** Those of `entities` whose views, as this pass wrote them, show the column through a foreign key. */
+    private viewsJoiningColumn(arrival: PreparedChange, entities: EntityInfo[]): EntityInfo[] {
+        const column = arrival.Change.Column.toLowerCase();
+        const id = NormalizeUUID(arrival.Entity.ID);
+        return entities.filter(e => this.ViewWasWritten(e) && e.Fields.some(f => f.RelatedEntityID && NormalizeUUID(f.RelatedEntityID) === id
+            && f._RelatedEntityJoinFieldMappings?.some(m => m.sourceField.toLowerCase() === column)));
+    }
+
+    private async addArrivingColumn(pool: CodeGenConnection, run: DeclaredColumnRun, arrival: PreparedChange, views: EntityInfo[]): Promise<boolean> {
+        const { Entity: entity, Change: { Column } } = arrival;
+        if (!this.viewsAllowMove(views, `Computed column "${Column}" on ${entity.Name} is not in its table yet`)) return false;
+        try {
+            const context = this.tableChangeContext(pool, run);
+            const rows = await LoadFieldRows(context.Database.Query, [entity], mjCoreSchema, this._dbProvider.Dialect);
+            const row = rows.get(NormalizeUUID(entity.ID))?.find(r => String(r.Name).toLowerCase() === Column.toLowerCase());
+            await ApplyPreparedChange(context, arrival, row);
+            return true;
+        }
+        catch (e) {
+            const message = `Declared column "${Column}" on ${entity.Name}: ${e instanceof Error ? e.message : String(e)} ${DROP_COMPUTED_ADVICE}`;
+            logError(message);
+            this.RecordSQLPassStepFailure('Declared columns', message);
+            return false;
+        }
+    }
+
+    /** From here on the views select the column from the table, as they will once STEP 3 has updated its field. */
+    private markArrived(run: DeclaredColumnRun, arrival: PreparedChange): void {
+        const { Entity: entity, Change: { Column } } = arrival;
+        this.computedMoves.Arrived(arrival);
+        run.SetComputed(entity.Name, Column, true);
+        for (const field of entity.Fields.filter(f => f.Name.toLowerCase() === Column.toLowerCase())) field.IsComputed = true;
+        this.ComposeComputedSources(run, entity);
+    }
+
+    /** False, with a warning that starts with `state`, when one of `views` can still have its previous columns. */
+    private viewsAllowMove(views: EntityInfo[], state: string): boolean {
+        const failed = views.filter(e => !this.ViewWasWritten(e)).map(e => e.Name);
+        if (failed.length === 0) return true;
+        LogWarning(`   > ${state}, because these views were not written: ${failed.join(', ')}. The next run tries again.`);
+        return false;
+    }
+
+    /** Writes the views of `entities` once more, now that their tables have changed. */
+    protected async WriteViewsAgain(pool: CodeGenConnection, directory: string, entities: EntityInfo[]): Promise<boolean> {
+        const composable = await this.composableViews(pool, entities);
+        const success = composable.length === entities.length;
+        if (composable.length === 0) return success;
+        const result = await this.GenerateAndExecuteEntitySQLToSeparateFiles({
+            pool,
+            entities: composable,
+            directory,
+            onlyPermissions: false,
+            skipExecution: false,
+            writeFiles: true,
+            batchSize: 1,
+            enableSQLLoggingForNewOrModifiedEntities: true,
+        });
+        return result.Success && success;
+    }
+
+    /**
+     * The entities whose declared columns still work with the columns their tables have now. Writing
+     * the view of any other would leave the column out without an error, so it is reported instead.
+     */
+    private async composableViews(pool: CodeGenConnection, entities: EntityInfo[]): Promise<EntityInfo[]> {
+        const errors = this.declaredColumns?.Errors ?? [];
+        const composable: EntityInfo[] = [];
+        for (const entity of entities) {
+            const before = errors.length;
+            if (entity.BaseViewGenerated || entity.HasLayeredBaseView) await this.GenerateBaseViewPieces(pool, entity);
+            const problems = errors.splice(before);
+            if (problems.length === 0) composable.push(entity);
+            for (const { message } of problems) {
+                logError(message);
+                this.RecordSQLPassStepFailure('Declared columns', message);
+            }
+        }
+        return composable;
+    }
+
+    private async dropLeavingColumn(pool: CodeGenConnection, removal: ComputedRemoval, views: EntityInfo[]): Promise<boolean> {
+        const { Entity: entity, Column } = removal;
+        if (!this.viewsAllowMove(views, `Computed column "${Column}" on ${entity.Name} stays in its table`)) return false;
+        try {
+            await this._dbProvider.ApplyComputedColumnChange(pool, { Schema: entity.SchemaName, Table: entity.BaseTable, Column, Drop: true });
+            return true;
+        }
+        catch (e) {
+            const message = `Computed column "${Column}" on ${entity.Name} stays in its table: ${e instanceof Error ? e.message : String(e)}`;
+            logError(message);
+            this.RecordSQLPassStepFailure('Declared columns', message);
+            return false;
+        }
+    }
+
+    /**
+     * Clears the record of every removed column that no view and no table has any more. Until then
+     * the record is what hides the column, and what tells the next run to finish.
+     */
+    protected async ClearRemovedRecords(pool: CodeGenConnection, run: DeclaredColumnRun, entities: EntityInfo[]): Promise<boolean> {
+        const finished = new Map<EntityInfo, Set<string>>();
+        for (const entity of entities) {
+            const names = await this.finishedRemovals(pool, run, entity);
+            if (names.length > 0) finished.set(entity, new Set(names));
+        }
+        const query = async (sql: string): Promise<FieldRow[]> => (await pool.query(sql)).recordset as FieldRow[];
+        const rows = await LoadFieldRows(query, [...finished.keys()], mjCoreSchema, this._dbProvider.Dialect);
+        let success = true;
+        for (const [entity, names] of finished) {
+            for (const row of (rows.get(NormalizeUUID(entity.ID)) ?? []).filter(r => names.has(String(r.Name).toLowerCase()))) {
+                try {
+                    const statement = ClearRecordSQL(row, mjCoreSchema, this._dbProvider.Dialect);
+                    if (statement !== null) await SQLLogging.LogSQLAndExecute(pool, statement, `SQL text to clear the record of removed column ${entity.Name}.${row.Name}`);
+                }
+                catch (e) {
+                    const message = `${entity.Name}.${row.Name}: the record of the removed column was not cleared: ${e instanceof Error ? e.message : String(e)}`;
+                    logError(message);
+                    this.RecordSQLPassStepFailure('Declared columns', message);
+                    success = false;
+                }
+            }
+        }
+        return success;
+    }
+
+    /** Lower-case names of the entity's removed columns that are gone from its view and its table. */
+    private async finishedRemovals(pool: CodeGenConnection, run: DeclaredColumnRun, entity: EntityInfo): Promise<string[]> {
+        const inTable = this.computedMoves.StillInTable(entity);
+        const names = (run.For(entity.Name)?.Removed ?? []).filter(n => !inTable.has(n.toLowerCase()));
+        if (names.length === 0 || !this.ViewWasWritten(entity)) return [];
+        if (run.WritesView(entity.Name) && !this.entitiesWithoutViews.includes(entity)) return names.map(n => n.toLowerCase());
+        // This pass does not write the view, so what it has now decides.
+        const inView = new Set((await this.loadColumnsOf(pool, entity.SchemaName, entity.BaseView)).map(c => c.Name.toLowerCase()));
+        for (const name of names.filter(n => inView.has(n.toLowerCase()))) {
+            LogWarning(`   > Removed column "${name}" on ${entity.Name} stays hidden, because CodeGen does not write the view ${entity.BaseView}, which still has it. Take it out of that view.`);
+        }
+        return names.map(n => n.toLowerCase()).filter(n => !inView.has(n));
+    }
+
+    /**
+     * The SQL of one entity, for a caller that captures it outside a CodeGen run (the PostgreSQL
+     * migration bake). Declarations and records are loaded first, as a full run does, so the
+     * captured view has the entity's declared columns. Throws when a declaration cannot be applied.
+     */
+    public async CaptureEntitySQL(options: Parameters<SQLCodeGenBase['GenerateSingleEntitySQLToSeparateFiles']>[0]) {
+        const run = await this.createDeclaredColumnRun(options.pool, this.CaptureExcludedSchemas(options.entity));
+        if (!run) throw new Error('The Configuration of one or more entities could not be read');
+        this.declaredColumns = run.IsEmpty ? null : run;
+        this.computedMoves = new ComputedMoves();
+        this.selfLinkSelects = new Map();
+        const captured = await this.GenerateSingleEntitySQLToSeparateFiles(options);
+        if (run.Errors.length > 0) throw new Error(run.Errors.map(e => e.message).join('\n'));
+        return captured;
+    }
+
+    /**
+     * The schemas a capture leaves alone: those a run would, except the captured entity's own, whose
+     * view the capture does write. `includeSchemas` is resolved here because no run has done it, and
+     * without touching the configuration, which the caller reads too.
+     */
+    protected CaptureExcludedSchemas(entity: EntityInfo): string[] {
+        const excluded = configInfo.excludeSchemas;
+        const included = configInfo.includeSchemas ?? [];
+        const all = new Metadata().Entities.map(e => e.SchemaName); // global-provider-ok: codegen runs offline against a single provider
+        const outside = included.length > 0 ? ComputeSchemasToExcludeForIncludeList(all, included, excluded) : [];
+        return [...excluded, ...outside].filter(schema => !SchemaNameInList(schema, [entity.SchemaName]));
+    }
+
+    /** The declared columns as the database and the file state them now, or null if unreadable. */
+    protected async createDeclaredColumnRun(pool: CodeGenConnection, excludeSchemas: readonly string[]): Promise<DeclaredColumnRun | null> {
+        const manageMD = MJGlobal.Instance.ClassFactory.CreateInstance<ManageMetadataBase>(ManageMetadataBase)!;
+        if (!await manageMD.LoadEntityDeclarations(pool, excludeSchemas)) return null;
+        const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
+        return new DeclaredColumnRun({
+            Entities: md.Entities,
+            ExcludeSchemas: excludeSchemas,
+            File: ManageMetadataBase.GetFileSchemaInfo(),
+            Platform: this._dbProvider.PlatformKey,
+            RetractRemovedFileColumns: configInfo.retractRemovedSoftKeys === true,
+        });
+    }
+
+    /** Entities with a failed view, or a failed object in the SQL files that names them. */
+    protected FailedViewEntityNames(): Set<string> {
+        const fromFiles = this.sqlPassFailures.map(f => f.EntityName).filter((n): n is string => n !== null);
+        return new Set([...this.viewFailedEntityNames, ...fromFiles]);
+    }
+
+    /** A computed column is already in the table; its sources are composed from the table's columns. */
+    protected ComposeComputedSources(run: DeclaredColumnRun, entity: EntityInfo): void {
+        for (const column of run.For(entity.Name)?.Columns.filter(c => c.Column.Computed) ?? []) {
+            const columns = this.TableViewColumns(entity, entity.BaseTableCodeName.charAt(0).toLowerCase());
+            columns.delete(column.Column.Name.toLowerCase());
+            run.Compose(entity, column, columns);
+        }
+    }
+
+    protected ReportDeclaredWarnings(run: DeclaredColumnRun, entities: EntityInfo[]): void {
+        for (const warning of run.Warnings) LogWarning(`   > ${warning}`);
+        for (const entity of entities) {
+            const named = run.For(entity.Name)?.Columns.some(c => c.Column.Field?.IsNameField);
+            if (named && entity.Permissions.some(p => p.ReadRLSFilterID)) {
+                LogWarning(`   > ${entity.Name} has row filters and a declared name. Users with a row filter on it will not see that name, ` +
+                    `or any column on other entities that copies it, even for records they can read.`);
+            }
+        }
+    }
+
+    private async loadDeclaredFieldRows(pool: CodeGenConnection, run: DeclaredColumnRun, entities: EntityInfo[]): Promise<Map<string, FieldRow[]>> {
+        const query = async (sql: string): Promise<FieldRow[]> => (await pool.query(sql)).recordset as FieldRow[];
+        return LoadFieldRows(query, EntitiesWithFieldPlans(run, entities), mjCoreSchema, this._dbProvider.Dialect);
+    }
+
+    protected async SaveCombinedRecords(pool: CodeGenConnection, run: DeclaredColumnRun, entities: EntityInfo[]): Promise<void> {
+        const rows = await this.loadDeclaredFieldRows(pool, run, entities);
+        const planned = EntitiesWithFieldPlans(run, entities);
+        const created = NewDeclaredFields(run, planned, rows);
+        // What is pending now are the fields of the computed columns this run already put in their tables.
+        this.createdDeclaredFields = new Set([
+            ...ManageMetadataBase.PendingDeclaredFields.keys(), ...created.map(f => ManageMetadataBase.DeclaredFieldKey(f.Entity.ID, f.Name)),
+        ]);
+        const statements = [
+            ...CombinedRecordStatements(run, planned, rows, mjCoreSchema, this._dbProvider.Dialect),
+            ...created.map(f => NewRecordSQL(f.Entity, f.Name, f.Configuration, mjCoreSchema, this._dbProvider.Dialect)),
+        ];
+        for (const statement of statements) {
+            await SQLLogging.LogSQLAndExecute(pool, statement, 'SQL text to save declared column sources before the view changes');
+        }
+        ManageMetadataBase.AddNewEntitiesToModifiedList(EntitiesWithChangedRecords(run, planned, rows).map(e => e.Name));
+        const pending = new Map<string, { ID?: string; Configuration: string }>();
+        for (const entity of planned) {
+            const plan = FieldPlanFor(run, entity.Name);
+            for (const [field, record] of plan.Records) {
+                pending.set(ManageMetadataBase.DeclaredFieldKey(entity.ID, field), {
+                    ID: plan.Settings.get(field)?.ID,
+                    Configuration: JSON.stringify({ ...(plan.Settings.get(field)?.Configuration ?? {}), DeclaredColumn: record }),
+                });
+            }
+        }
+        ManageMetadataBase.PendingDeclaredFields = pending;
+    }
+
+    /**
+     * The columns whose move into the table did not finish in this pass, though the table has them or
+     * may have. Their stored records must stay: the mark there says that the column is CodeGen's.
+     */
+    private async unrecordedArrivals(pool: CodeGenConnection, run: DeclaredColumnRun): Promise<PreparedChange[]> {
+        const context = this.tableChangeContext(pool, run);
+        const found: PreparedChange[] = [];
+        for (const arrival of this.computedMoves.Arriving) {
+            if (await MayBeInTable(context, arrival.Entity, arrival.Change.Column)) found.push(arrival);
+        }
+        return found;
+    }
+
+    /** Applies `Field` and `Fields`, and writes each record, for every entity whose view was written. */
+    protected async SyncDeclaredFields(pool: CodeGenConnection, entities: EntityInfo[]): Promise<boolean> {
+        const run = this.declaredColumns;
+        ManageMetadataBase.PendingDeclaredFields = new Map();
+        if (!run) return true;
+        const rows = await this.loadDeclaredFieldRows(pool, run, entities);
+        const arrived = await this.unrecordedArrivals(pool, run);
+        const state: FieldSyncState = {
+            ViewWasWritten: e => this.ViewWasWritten(e),
+            Unfinished: e => new Set([...this.computedMoves.StillInTable(e), ...arrived.filter(a => UUIDsEqual(a.Entity.ID, e.ID)).map(a => a.Change.Column.toLowerCase())]),
+            Created: e => new Set([...FieldPlanFor(run, e.Name).Records.keys()].filter(field => this.createdDeclaredFields.has(ManageMetadataBase.DeclaredFieldKey(e.ID, field)))),
+        };
+        const result = FieldSyncStatements(run, EntitiesWithFieldPlans(run, entities), state, rows, mjCoreSchema, this._dbProvider.Dialect);
+        for (const statement of result.Statements) {
+            await SQLLogging.LogSQLAndExecute(pool, statement, 'SQL text to apply declared column settings');
+        }
+        for (const failure of result.Failures) {
+            logError(failure);
+            this.RecordSQLPassStepFailure('Declared columns', failure);
+        }
+        return result.Failures.length === 0;
+    }
+
     protected getIsNameFieldForSingleEntity(entityName: string): {nameField: string, nameFieldIsVirtual: boolean, nameFieldIsComputed: boolean} {
         const md: Metadata = new Metadata(); // use the full metadata entity list, not the filtered version that we receive // global-provider-ok: codegen runs offline against a single provider
         const e: EntityInfo = md.EntityByName(entityName)!;
         if (e) {
+            // A declaration decides the name before the field row that will say so exists.
+            const declaredName = this.declaredColumns?.NameFieldOverride(e);
+            if (declaredName) return {nameField: declaredName.NameField, nameFieldIsVirtual: declaredName.IsVirtual, nameFieldIsComputed: declaredName.IsComputed};
             const ef: EntityFieldInfo = e.NameField!;
             if (e.NameField)
                 return {nameField: ef.Name, nameFieldIsVirtual: ef.IsVirtual, nameFieldIsComputed: ef.IsComputed === true};

@@ -1,3 +1,4 @@
+import type { ColumnChange, ColumnTarget, ExpressionToStore, ViewName } from '../../declared-columns/computed-columns';
 import { EntityInfo, EntityFieldInfo, CodeNameFromString, ResolveStartupMode, IsDatestampsOnlyReturnMode } from '@memberjunction/core';
 import {
     BuildBoundedConstraintName,
@@ -8,7 +9,8 @@ import {
     FullTextSearchResult,
     MaterializedColumnSpec,
     DataSourceResult,
-    ExcludedBaseViewFieldNames,
+    OmittedTableColumns,
+    CodeGenConnection,
 } from '../../codeGenDatabaseProvider';
 import { SQLServerDialect, DatabasePlatform, SQLDialect } from '@memberjunction/sql-dialect';
 import { EscapeSQLString, ordinalCompare, RegisterClass } from '@memberjunction/global';
@@ -18,11 +20,13 @@ import { MSSQLConnection, GetSqlConfig } from '../../../Config/db-connection';
 import { logError, logStatus, LogWarning, StartSpinner, SucceedSpinner } from '../../../Misc/status_logging';
 import { SQLServerDataProvider, SQLServerProviderConfigData, setupSQLServerClient } from '@memberjunction/sqlserver-dataprovider';
 import { UserCache, GetServerPrincipal } from '@memberjunction/generic-database-provider';
+import { SQLServerColumnBlockerSQL, SQLServerColumnChangeSQL, SQLServerStoredExpressionSQL } from './computedColumnChange';
 import { SQLServerCodeGenConnection } from './SQLServerCodeGenConnection';
 import { ClassifySQLServerDefaultValue } from './sqlServerDefaultValues';
 import { DescribeSQLBatchObject, NormalizeSQLServerRoutineDefinition, SplitSQLServerBatches } from './sqlServerScriptText';
 import * as fs from 'fs';
 import * as path from 'path';
+import { randomUUID } from 'crypto';
 
 const ssDialect = new SQLServerDialect();
 
@@ -139,6 +143,10 @@ WHERE (${tableFilter})
         return 'sqlserver';
     }
 
+    public override get ComparesViewText(): boolean {
+        return true;
+    }
+
     /**
      * SQL Server implementation of {@link CodeGenDatabaseProvider.SetupDataSource}.
      *
@@ -203,6 +211,22 @@ WHERE (${tableFilter})
         }
     }
 
+    // ─── DECLARED COMPUTED COLUMNS ───────────────────────────────────────
+
+    override ComputedColumnChangeSQL(change: ColumnChange): string {
+        return SQLServerColumnChangeSQL(change);
+    }
+
+    override ComputedColumnBlockerSQL(target: ColumnTarget, writtenViews: readonly ViewName[]): string {
+        return SQLServerColumnBlockerSQL(target, writtenViews);
+    }
+
+    override async StoredExpression(pool: CodeGenConnection, expression: ExpressionToStore): Promise<string | null> {
+        const { recordset } = await pool.query(SQLServerStoredExpressionSQL(expression, `__mj_expression_${randomUUID()}`));
+        const stored = recordset[0].Expression;
+        return typeof stored === 'string' ? stored : null;
+    }
+
     // ─── BASE VIEWS ──────────────────────────────────────────────────────
 
     /**
@@ -217,13 +241,21 @@ WHERE (${tableFilter})
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
         const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
-        // `alias.*` unless this entity has a configured base-view column exclusion, in which case the
-        // base-table columns are enumerated instead. See baseTableSelectList / ExcludedBaseViewFieldNames.
-        const baseTableSelect = this.baseTableSelectList(
-            entity,
-            alias,
-            ExcludedBaseViewFieldNames(entity.Name, configInfo?.baseViewExcludedFields ?? [])
-        );
+        // `alias.*` unless the view leaves out a column of the base table, in which case the others
+        // are enumerated instead. See baseTableSelectList / OmittedTableColumns.
+        const baseTableSelect = this.baseTableSelectList(entity, alias, OmittedTableColumns(context, configInfo?.baseViewExcludedFields ?? []));
+
+        // Declared SQL can parse and still be rejected. CREATE OR ALTER keeps the previous view, its
+        // columns and its permissions when that happens. The GO makes it first in its batch.
+        const createStatement = context.EmbedsDeclaredSQL
+            ? `GO
+
+CREATE OR ALTER VIEW [${entity.SchemaName}].[${viewName}]`
+            : `IF OBJECT_ID('[${entity.SchemaName}].[${viewName}]', 'V') IS NOT NULL
+    DROP VIEW [${entity.SchemaName}].[${viewName}];
+GO
+
+CREATE VIEW [${entity.SchemaName}].[${viewName}]`;
 
         return `
 ------------------------------------------------------------
@@ -232,11 +264,7 @@ WHERE (${tableFilter})
 -----               BASE TABLE:  ${entity.BaseTable}
 -----               PRIMARY KEY: ${entity.PrimaryKeys.map(pk => pk.Name).join(', ')}
 ------------------------------------------------------------
-IF OBJECT_ID('[${entity.SchemaName}].[${viewName}]', 'V') IS NOT NULL
-    DROP VIEW [${entity.SchemaName}].[${viewName}];
-GO
-
-CREATE VIEW [${entity.SchemaName}].[${viewName}]
+${createStatement}
 AS
 SELECT
     ${baseTableSelect}${context.parentFieldsSelect}${context.relatedFieldsSelect.length > 0 ? ',' : ''}${context.relatedFieldsSelect}${context.rootFieldsSelect}

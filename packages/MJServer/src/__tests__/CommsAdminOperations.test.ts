@@ -1507,7 +1507,9 @@ describe('CommsAdminOperations', () => {
         FirstPrimaryKey: { Name: 'ID', Type: 'uniqueidentifier' },
         PrimaryKeys: [{ Name: 'ID', Type: 'uniqueidentifier' }],
         FieldLevelSecurityApplies: true,
+        EffectiveReadFieldSecurityApplies: true,
         GetDeniedReadFields: () => new Set(['email']),
+        GetEffectiveDeniedReadFields: () => new Set(['email']),
         Fields: [],
       };
       const provider = makeProvider();

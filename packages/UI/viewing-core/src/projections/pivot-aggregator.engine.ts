@@ -170,7 +170,7 @@ export class PivotAggregatorEngine {
     user?: UserInfo | null,
   ): PivotTableProjection {
     const schema = entityInfo ? EntitySchemaAdapter.FromEntity(entityInfo, { User: user }) : null;
-    const denied = entityInfo && user ? entityInfo.GetDeniedReadFields(user) : undefined;
+    const denied = entityInfo && user ? entityInfo.GetEffectiveDeniedReadFields(user) : undefined;
     const displayRecords: DisplayRecord[] = records.map((r) => ToDisplayRecord(r as Record<string, unknown>));
     const displayProjection = DisplayPivotAggregatorEngine.Build(displayRecords, config, schema, denied);
     return hydrateProjection(displayProjection);

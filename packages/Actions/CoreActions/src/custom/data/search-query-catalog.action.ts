@@ -103,8 +103,8 @@ export class SearchQueryCatalogAction extends BaseAction {
                 ? provider.EntityByName('MJ: Queries')
                 : undefined;
             const deniedQueryFields = new Set<string>(
-                queriesEntityInfo && typeof queriesEntityInfo.GetDeniedReadFields === 'function'
-                    ? Array.from(queriesEntityInfo.GetDeniedReadFields(params.ContextUser)).map((f) => f.trim().toLowerCase())
+                queriesEntityInfo && typeof queriesEntityInfo.GetEffectiveDeniedReadFields === 'function'
+                    ? Array.from(queriesEntityInfo.GetEffectiveDeniedReadFields(params.ContextUser)).map((f) => f.trim().toLowerCase())
                     : []
             );
 

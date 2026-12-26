@@ -48,7 +48,7 @@ interface ValidatedCreateInput {
  * - Authenticated `ContextUser` and target entity `CanRead` + `MJ: User Views` `CanCreate`
  * - `UI: Own Rows by UserID` ownership pinning (`UserID = contextUser.ID`)
  * - Owner-only `CustomWhereClause` authorization
- * - FLS `GetDeniedReadFields(user)` + agent policy field scrubbing/rejection
+ * - FLS `GetEffectiveDeniedReadFields(user)` + agent policy field scrubbing/rejection
  * - Read-only agent policy ceiling (refuses `.Save()` and returns `DraftViewSpec`)
  * - Mandatory dry-run `RunView` (`MaxRows: 1`) BEFORE `.Save()` returning `INVALID_FILTER` on failure
  */

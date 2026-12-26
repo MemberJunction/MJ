@@ -155,7 +155,7 @@ export class ChartSeriesEngine {
     user?: UserInfo | null,
   ): ChartProjection {
     const schema = entityInfo ? EntitySchemaAdapter.FromEntity(entityInfo, { User: user }) : null;
-    const denied = entityInfo && user ? entityInfo.GetDeniedReadFields(user) : undefined;
+    const denied = entityInfo && user ? entityInfo.GetEffectiveDeniedReadFields(user) : undefined;
     const displayRecords: DisplayRecord[] = [];
     const originByDisplay = new WeakMap<DisplayRecord, ViewingRecord>();
     for (const rec of records) {

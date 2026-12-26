@@ -1321,8 +1321,9 @@ export class FormBuilderResourceComponent
             // Retrospective fix #7: order by NameField (then created-at) so
             // the "Top 1" is deterministic — different users see the same
             // record bound to the preview.
-            const orderBy = entityInfo.NameField?.Name
-                ? `${entityInfo.NameField.Name} ASC`
+            const nameField = entityInfo.ReadableNameField(user);
+            const orderBy = nameField
+                ? `${nameField.Name} ASC`
                 : `__mj_CreatedAt DESC`;
             const rv = RunView.FromMetadataProvider(provider);
             const result = await rv.RunView<BaseEntity>({
@@ -1433,21 +1434,21 @@ export class FormBuilderResourceComponent
         const user = this.CurrentUser;
         if (!provider || !user) return;
         const entity = provider.EntityByName(this.TargetEntityName);
-        const nameField = entity?.NameField?.Name;
-        if (!nameField) {
+        if (!entity) {
             this.PreviewSearchResults = [];
             return;
         }
+        // The server refuses to filter or sort by a name the user may not read.
+        const nameField = entity.ReadableNameField(user)?.Name;
         const trimmed = term.trim();
-        const filter = trimmed.length === 0
-            ? '' // no filter — engine returns top N ordered by name field
-            : `${nameField} LIKE '%${trimmed.replace(/'/g, "''")}%'`;
+        const filter = nameField && trimmed.length > 0 ? `${nameField} LIKE '%${trimmed.replace(/'/g, "''")}%'` : '';
         try {
             const rv = RunView.FromMetadataProvider(provider);
             const result = await rv.RunView<BaseEntity>({
                 EntityName: this.TargetEntityName,
                 ExtraFilter: filter,
-                OrderBy: `${nameField} ASC`,
+                ...(!nameField && trimmed.length > 0 ? { UserSearchString: trimmed } : {}),
+                OrderBy: nameField ? `${nameField} ASC` : '__mj_CreatedAt DESC',
                 MaxRows: 8,
                 ResultType: 'entity_object',
             }, user);

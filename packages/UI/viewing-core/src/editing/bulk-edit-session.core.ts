@@ -830,8 +830,8 @@ export class BulkEditSessionCore {
   }
 
   private buildReadableFields(): BulkEditStudioReadableField[] {
-    const denied = this.currentUser && typeof this.entity.GetDeniedReadFields === 'function'
-      ? this.entity.GetDeniedReadFields(this.currentUser)
+    const denied = this.currentUser && typeof this.entity.GetEffectiveDeniedReadFields === 'function'
+      ? this.entity.GetEffectiveDeniedReadFields(this.currentUser)
       : new Set<string>();
     const out: BulkEditStudioReadableField[] = [];
     for (const field of this.entity.Fields) {
@@ -851,8 +851,8 @@ export class BulkEditSessionCore {
     for (const ent of entities) {
       if (out.length >= MAX_LOOKUP_ENTITIES_CATALOG) break;
       if (this.currentUser && !ent.GetUserPermisions(this.currentUser).CanRead) continue;
-      const denied = this.currentUser && typeof ent.GetDeniedReadFields === 'function'
-        ? ent.GetDeniedReadFields(this.currentUser)
+      const denied = this.currentUser && typeof ent.GetEffectiveDeniedReadFields === 'function'
+        ? ent.GetEffectiveDeniedReadFields(this.currentUser)
         : new Set<string>();
       const fields = ent.Fields
         .filter((f) => !denied.has(f.Name.toLowerCase()))
@@ -913,8 +913,8 @@ export class BulkEditSessionCore {
     const firstRow = this.selectedRows[0];
     if (!firstRow) return;
 
-    const denied = this.currentUser && typeof this.entity.GetDeniedReadFields === 'function'
-      ? this.entity.GetDeniedReadFields(this.currentUser)
+    const denied = this.currentUser && typeof this.entity.GetEffectiveDeniedReadFields === 'function'
+      ? this.entity.GetEffectiveDeniedReadFields(this.currentUser)
       : new Set<string>();
     const safeRow: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(firstRow)) {
@@ -955,8 +955,8 @@ export class BulkEditSessionCore {
   }
 
   private resolveRowDisplayName(row: Readonly<Record<string, unknown>>, fallbackKey: string): string {
-    const denied = this.currentUser && typeof this.entity.GetDeniedReadFields === 'function'
-      ? this.entity.GetDeniedReadFields(this.currentUser)
+    const denied = this.currentUser && typeof this.entity.GetEffectiveDeniedReadFields === 'function'
+      ? this.entity.GetEffectiveDeniedReadFields(this.currentUser)
       : new Set<string>();
     const readSafe = (fieldName: string): string | null => {
       if (denied.has(fieldName.toLowerCase())) return null;

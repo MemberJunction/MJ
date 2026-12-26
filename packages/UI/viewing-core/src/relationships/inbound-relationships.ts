@@ -122,8 +122,8 @@ export function IsEntityRestrictedForClientSubquery(
         Reason: `Many-to-many join entity "${entity.Name}" is governed by row-level security and cannot be queried via a client subquery.`,
       };
     }
-    const deniedFields = typeof entity.GetDeniedReadFields === 'function'
-      ? entity.GetDeniedReadFields(user)
+    const deniedFields = typeof entity.GetEffectiveDeniedReadFields === 'function'
+      ? entity.GetEffectiveDeniedReadFields(user)
       : null;
     if (deniedFields && deniedFields.size > 0) {
       return {

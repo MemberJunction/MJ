@@ -7,7 +7,7 @@ import type { SearchResultItem } from './search.types';
  * under whoever ran the indexing job, and are served to every reader. A reader who may not read a
  * field must not see its value in `RawMetadata`, a metadata key, the `Snippet`, or a title or record
  * name that was taken from it. The functions here project one result through the reader's denied
- * set (lowercased field names, as `EntityInfo.GetDeniedReadFields` returns them).
+ * set (lowercased field names, as `EntityInfo.GetEffectiveDeniedReadFields` returns them).
  *
  * The projection is deliberately conservative where it cannot be precise. A snippet is a rendering
  * of some metadata values, and which ones is not recorded, so a snippet that contains the value of

@@ -2062,8 +2062,8 @@ export class GridRowDetailComposerComponent extends BaseAngularComponent impleme
       );
       const deniedNestedFields = new Set(
         Array.from(
-          entityInfo && provider.CurrentUser && typeof entityInfo.GetDeniedReadFields === 'function'
-            ? entityInfo.GetDeniedReadFields(provider.CurrentUser)
+          entityInfo && provider.CurrentUser && typeof entityInfo.GetEffectiveDeniedReadFields === 'function'
+            ? entityInfo.GetEffectiveDeniedReadFields(provider.CurrentUser)
             : [],
         ).map((f) => f.trim().toLowerCase()),
       );

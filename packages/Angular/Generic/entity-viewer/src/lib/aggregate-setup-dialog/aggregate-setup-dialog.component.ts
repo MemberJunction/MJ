@@ -62,6 +62,9 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
    */
   @Input() Entity: EntityInfo | null = null;
 
+  /** Lowercased names of the fields hidden from the user, which are not offered. */
+  @Input() DeniedFields: ReadonlySet<string> = new Set<string>();
+
   /**
    * Existing aggregate to edit (null for new)
    */
@@ -260,12 +263,16 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
     return parsed ? { func: parsed.Func, column: parsed.Column } : null;
   }
 
+  private get readableFields(): EntityFieldInfo[] {
+    return (this.Entity?.Fields ?? []).filter(f => !this.DeniedFields.has(f.Name.trim().toLowerCase()));
+  }
+
   /**
    * Get numeric fields for SUM/AVG operations
    */
   get NumericFields(): EntityFieldInfo[] {
     if (!this.Entity) return [];
-    return this.Entity.Fields.filter(f => {
+    return this.readableFields.filter(f => {
       const sqlType = f.Type.toLowerCase();
       return sqlType.includes('int') ||
              sqlType.includes('decimal') ||
@@ -281,7 +288,7 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
    */
   get DateFields(): EntityFieldInfo[] {
     if (!this.Entity) return [];
-    return this.Entity.Fields.filter(f => {
+    return this.readableFields.filter(f => {
       const sqlType = f.Type.toLowerCase();
       return sqlType.includes('date') || sqlType.includes('time');
     });
@@ -292,7 +299,7 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
    */
   get StringFields(): EntityFieldInfo[] {
     if (!this.Entity) return [];
-    return this.Entity.Fields.filter(f => {
+    return this.readableFields.filter(f => {
       const sqlType = f.Type.toLowerCase();
       return (sqlType.includes('char') || sqlType.includes('text')) && !f.IsBinaryFieldType;
     });
@@ -303,7 +310,7 @@ export class AggregateSetupDialogComponent implements OnInit, OnChanges {
    */
   get AllFields(): EntityFieldInfo[] {
     if (!this.Entity) return [];
-    return this.Entity.Fields.filter(f => !f.IsBinaryFieldType);
+    return this.readableFields.filter(f => !f.IsBinaryFieldType);
   }
 
   /**

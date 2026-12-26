@@ -248,6 +248,14 @@ export class CustomPersonPreviewPopoverComponent extends MjRecordPreviewPopoverC
 }
 ```
 
+## Record-Name Display in Forms
+
+Forms need no special code for a record name built from a declared column:
+
+- The declared column is an ordinary view column that the entity marks as its name field, so `EntityInfo.NameField` points to it.
+- `BaseEntity.GetRecordName()`, `MjFormToolbarComponent.RecordDisplayName`, `MjRecordFormContainerComponent` and `<mj-record-preview-popover>` read `EntityInfo.NameField` (guarded by `EntityInfo.IsFieldReadableByUser` / `BaseEntity.IsFieldReadableByActiveUser`) and fall back to the primary key when the name field is unreadable or empty.
+- Foreign-key controls (`<mj-form-field>`, `<mj-record-link>`) read the host record's `RelatedEntityNameFieldMap` column when present, and otherwise ask `Metadata.GetEntityRecordName()`. A record the user may not read has no name and offers no retry; a lookup that failed offers Retry.
+
 ## Duplicate check at entry
 
 While a user fills in a **new, unsaved** record, every form built on `BaseFormComponent` asks the server

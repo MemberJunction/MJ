@@ -34,7 +34,7 @@ vi.mock('@memberjunction/global', async (importOriginal) => {
     RequiresSubclass: () => (_target: unknown) => {},
     // Same story for OptionalKeyedSpecialization (baseEntity marks EntityField with it, B47).
     OptionalKeyedSpecialization: () => (_target: unknown) => {},
-    MJGlobal: { Instance: { ClassFactory: { GetRegistration: vi.fn() } } },
+    MJGlobal: { Instance: { ClassFactory: { GetRegistration: vi.fn() }, GetGlobalObjectStore: () => ({}) } },
     // Real BaseSingleton persists instances in a process-wide global object store
     // (GetGlobalObjectStore()) — shared across every test file in the same vitest worker.
     // A Map scoped to this mock module keeps each test file's singletons isolated.
@@ -221,6 +221,7 @@ describe('EntityDocumentConfiguration', () => {
   /* ---- getDisplayFields ---- */
   describe('getDisplayFields', () => {
     const entityInfo = {
+      GetRecordNameDerivedFieldNames: () => new Set<string>(),
       Fields: [
         makeField({ Name: 'ID', IsPrimaryKey: true }),
         makeField({ Name: 'Name' }),

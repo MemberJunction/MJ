@@ -213,10 +213,12 @@ An IS-A child entity (for example `Members` as a child of `People`) carries a mi
 field, read from the same database row. A rule on the parent's field therefore has to hold on the
 child too, or a role denied `People.Phone` could read it by querying `Members`.
 
-- **Field security applies to a child when it applies to the child or to any ancestor.** Every
-  runtime check asks `EntityInfo.FieldLevelSecurityApplies`, which is true when the entity's own
-  flag is on or any IS-A ancestor's is. The child's own flag usually stays off; you do not need to
-  turn it on for inherited rules to work.
+- **Field security applies to a child when it applies to the child or to any ancestor.** Write
+  checks ask `EntityInfo.FieldLevelSecurityApplies`, which is true when the entity's own flag is on
+  or any IS-A ancestor's is. Output/read filtering must ask
+  `EntityInfo.EffectiveReadFieldSecurityApplies` (and `GetEffectiveDeniedReadFields(user)`) so
+  hidden declared columns are covered too (§1.7). The child's own flag usually stays off; you do
+  not need to turn it on for inherited rules to work.
 - **Only mirrored fields inherit.** A child field inherits a parent denial only when it mirrors a
   parent field of the same name. A field the child defines itself answers to the child's own rules,
   even if its name happens to resemble a denied parent field.
@@ -227,6 +229,40 @@ child too, or a role denied `People.Phone` could read it by querying `Members`.
   parent.
 
 The database tier does not follow this inheritance; see §4.2.
+
+### 1.7 Declared columns follow what they read
+
+A declared column is a view or computed column written as an expression (under
+`Configuration.AdditionalSchemaInfo.NewColumns`). CodeGen records what it reads on the field,
+`Configuration.DeclaredColumn.Sources`, and on every foreign-key name column that copies it. No
+rules are configured on the column itself: it is hidden from a user when any source is closed to
+them, whether or not the declaring entity has field security on.
+
+| A source is closed to a user when it is | |
+|---|---|
+| A field of the own record | the field is denied |
+| Other records of the own entity (a subquery on its table, or a field of the entity the author lists in `Sources`) | the field is denied, or the user can read only some of the entity's records |
+| A related entity | the user has no read permission, can read only some of its records (row filter or server-side record check), or an impersonation session may not read it |
+| A field of a related entity | the field is denied |
+
+- Sources are followed through any number of links.
+- A column is hidden from **everyone** when its record is missing or unreadable, a source names an
+  entity or field that no longer exists, or the chain of records loops.
+- IS-A children inherit: a child's copy of a parent column is hidden whenever the parent's is.
+- Ordinary foreign-key names keep their own rules.
+- Enforcement asks `EntityInfo.EffectiveReadFieldSecurityApplies` and
+  `EntityInfo.GetEffectiveDeniedReadFields(user)`, which include both field-security denials and
+  hidden declared columns. **Output filtering must use these**, not `FieldLevelSecurityApplies` /
+  `GetDeniedReadFields`, which cover field security only.
+- A record the user may not read has no name (no error, no retry). A lookup that failed is reported
+  as failed, and forms and links offer Retry.
+
+**Who may write the records.** `Configuration.AdditionalSchemaInfo` carries SQL, so only a metadata
+push may add, change or remove it through `MJ: Entities`. Only CodeGen writes
+`Configuration.DeclaredColumn`; `MJ: Entity Fields` refuses every save that changes it.
+
+**Known limit.** A running server uses its loaded metadata until it refreshes. After CodeGen or a
+migration changes a declared column under a live server, refresh metadata or restart.
 
 ## 2. What is enforced (API tier)
 
@@ -1119,8 +1155,12 @@ rules come from §2; this is the checklist form.
    returns `null`.
 7. **Keep "denied" and "unknown" indistinguishable.** Never write an error, log line or response
    that confirms a restricted column exists.
-8. **Check `FieldLevelSecurityApplies`, not `EnableFieldLevelSecurity`,** at runtime, so IS-A
-   inheritance is honoured. The raw flag is for configuration code only.
+8. **Check `EffectiveReadFieldSecurityApplies` for output/read filtering, and
+   `FieldLevelSecurityApplies` for write checks** — never raw `EnableFieldLevelSecurity` — at
+   runtime. Output/read filtering uses `EffectiveReadFieldSecurityApplies` and
+   `GetEffectiveDeniedReadFields(user)` so hidden declared columns (§1.7) and IS-A inheritance are
+   both enforced; write checks keep the narrow `FieldLevelSecurityApplies` (with
+   `GetDeniedUpdateFields` / `GetDeniedCreateFields`). The raw flag is for configuration code only.
 
 ### 6.2 Checklist by kind of feature
 

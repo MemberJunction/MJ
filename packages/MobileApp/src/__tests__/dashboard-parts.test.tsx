@@ -178,7 +178,7 @@ const dealsEntity = {
     FirstPrimaryKey: { Name: 'ID', Type: 'uniqueidentifier' },
     NameField: { Name: 'Name' },
     GetUserPermisions: () => ({ CanRead: true }),
-    GetDeniedReadFields: () => new Set(['SecretMargin']),
+    GetEffectiveDeniedReadFields: () => new Set(['SecretMargin']),
 };
 
 describe('dashboard part-state helpers', () => {
@@ -340,7 +340,7 @@ describe('LoadDashboardViewPart (viewing-core + permission boundaries)', () => {
 
         // When no view sort is set and titleField is FLS-denied, OrderBy is omitted
         mockState.runViewCalls = [];
-        mockState.entities = [{ ...dealsEntity, GetDeniedReadFields: () => new Set(['Name', 'SecretMargin']) }];
+        mockState.entities = [{ ...dealsEntity, GetEffectiveDeniedReadFields: () => new Set(['Name', 'SecretMargin']) }];
         mockState.viewEntity = {
             ID: 'view-nosort',
             Name: 'Unsorted Deals',

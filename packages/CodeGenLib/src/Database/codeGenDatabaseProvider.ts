@@ -1,3 +1,5 @@
+import { SQLLogging } from '../Misc/sql_logging';
+import type { ColumnChange, ColumnTarget, ExpressionToStore, ViewName } from './declared-columns/computed-columns';
 import { CodeNameFromString, EntityInfo, EntityFieldInfo, EntityPermissionInfo, EntityAlternateBaseViewInfo, IMetadataProvider, ResolveTrackUserAuditColumns, UserInfo } from '@memberjunction/core';
 import { MJGlobal } from '@memberjunction/global';
 import { DatabasePlatform, SQLDialect } from '@memberjunction/sql-dialect';
@@ -395,6 +397,35 @@ export interface BaseViewGenerationContext {
     rootFieldsSelect: string;
     /** Root ID JOIN clauses (for recursive FKs) */
     rootJoins: string;
+    /**
+     * True when the SELECT holds a declared column's SQL, joins one, or drops one the view had. A
+     * statement the database rejects must then leave the previous view in place.
+     */
+    EmbedsDeclaredSQL?: boolean;
+    /** Lower-case names of columns that are about to leave the base table, or enter it, so the view must not select them from it. */
+    WithheldTableColumns?: ReadonlySet<string>;
+    /** Lower-case names of columns already gone from the base table, which the entity's metadata may still have. */
+    DroppedTableColumns?: ReadonlySet<string>;
+}
+
+/**
+ * The lower-case names of base-table columns the view leaves out: the configured ones, and those
+ * leaving or entering the table. Empty when there are none, so the view can select everything the table has.
+ */
+export function OmittedTableColumns(context: BaseViewGenerationContext, configuredEntries: readonly string[]): ReadonlySet<string> {
+    const omitted = new Set([...ExcludedBaseViewFieldNames(context.entity.Name, configuredEntries), ...(context.WithheldTableColumns ?? [])]);
+    if (omitted.size > 0) for (const name of context.DroppedTableColumns ?? []) omitted.add(name);
+    return omitted;
+}
+
+/**
+ * The fields that are columns of the entity's own base table. MJ marks a computed column virtual
+ * although it is in the table. An IS-A child has the same marks on its copy of a parent's computed
+ * column, which is in the parent's table.
+ */
+export function OwnTableFields(entity: EntityInfo): EntityFieldInfo[] {
+    const inherited = new Set((entity.ParentChain ?? []).flatMap(p => p.Fields.map(f => f.Name.trim().toLowerCase())));
+    return entity.Fields.filter(f => !f.IsVirtual || (f.IsComputed && !inherited.has(f.Name.trim().toLowerCase())));
 }
 
 /**
@@ -516,6 +547,15 @@ export abstract class CodeGenDatabaseProvider {
     abstract get PlatformKey(): DatabasePlatform;
 
     /**
+     * Whether a changed base view is detected by comparing its SQL text with the stored definition.
+     * Where the engine rewrites definitions, only the column names can be compared, so a change of
+     * what a column reads goes unseen.
+     */
+    public get ComparesViewText(): boolean {
+        return false;
+    }
+
+    /**
      * Set up the per-platform data source for a CodeGen run: open a
      * connection pool, configure the metadata provider, build the
      * {@link CodeGenConnection}, and resolve the audit user.
@@ -596,6 +636,62 @@ export abstract class CodeGenDatabaseProvider {
      * so the provider only needs to assemble the platform-specific SQL.
      */
     abstract generateBaseView(context: BaseViewGenerationContext): string;  // case-violation-ok-legacy-back-compat: abstract member — there is nothing for a stub to delegate to
+
+    /**
+     * A zero-row probe of the base view body in `context`, run right before the view DDL when the
+     * body embeds declared SQL, or null when this provider does not probe. A provider that executes
+     * each view during generation (PostgreSQL) probes; SQL Server runs its batch files later and
+     * relies on `CREATE OR ALTER VIEW` to keep the previous view.
+     */
+    public GenerateDeclaredViewProbeSQL(_context: BaseViewGenerationContext): string | null {
+        return null;
+    }
+
+    // ─── DECLARED COMPUTED COLUMNS ───────────────────────────────────────
+
+    /**
+     * One statement that adds, replaces or drops a declared computed column together with whatever
+     * must happen to the views that read its table, all or nothing. It looks those up when it runs,
+     * so the same text works on a database with other views.
+     */
+    public ComputedColumnChangeSQL(_change: ColumnChange): string {
+        throw new Error(`ComputedColumnChangeSQL is not implemented for platform '${this.PlatformKey}'`);
+    }
+
+    /** The query behind {@link FindComputedColumnBlocker}: one row, `Blocker`, NULL when there is none. */
+    public ComputedColumnBlockerSQL(_target: ColumnTarget, _writtenViews: readonly ViewName[]): string {
+        throw new Error(`ComputedColumnBlockerSQL is not implemented for platform '${this.PlatformKey}'`);
+    }
+
+    /**
+     * Runs {@link ComputedColumnChangeSQL} and writes the same text to the run's SQL log. Throws,
+     * with nothing changed and nothing logged, when the database refuses it.
+     */
+    public async ApplyComputedColumnChange(pool: CodeGenConnection, change: ColumnChange): Promise<void> {
+        const sql = this.ComputedColumnChangeSQL(change);
+        await pool.query(sql);
+        await SQLLogging.AppendToSQLLogFile(sql, `SQL text for declared computed column ${change.Schema}.${change.Table}.${change.Column}`, false, true, this.BatchSeparator);
+    }
+
+    /**
+     * The first thing, other than `writtenViews`, that would stop the column from being removed or
+     * be lost with it, described for an error message; null when there is none. `writtenViews` are
+     * the views the caller writes again without the column before it drops it.
+     */
+    public async FindComputedColumnBlocker(pool: CodeGenConnection, target: ColumnTarget, writtenViews: readonly ViewName[]): Promise<string | null> {
+        const { recordset } = await pool.query(this.ComputedColumnBlockerSQL(target, writtenViews));
+        const blocker = recordset[0].Blocker;
+        return typeof blocker === 'string' ? blocker : null;
+    }
+
+    /**
+     * The expression as this database would store it for a computed column of the table, written as
+     * `TableColumn.Expression` is, or null when the database refuses it. Changes nothing. Databases
+     * rewrite an expression when they store it, so only their own form can be compared with the catalog.
+     */
+    public async StoredExpression(_pool: CodeGenConnection, _expression: ExpressionToStore): Promise<string | null> {
+        throw new Error(`StoredExpression is not implemented for platform '${this.PlatformKey}'`);
+    }
 
     // ─── MATERIALIZATION ─────────────────────────────────────────────────
 
@@ -728,16 +824,16 @@ export abstract class CodeGenDatabaseProvider {
      * keeps the output byte-identical for every entity nobody has named — which, with the default
      * empty config, is all of them.
      *
-     * The enumerated list is BASE-TABLE columns only, in `Sequence` order. Virtual fields are the
-     * view's own joined columns and are appended by the caller from
+     * The enumerated list is BASE-TABLE columns only ({@link OwnTableFields}), computed ones
+     * included, in `Sequence` order. The view's own joined columns are appended by the caller from
      * {@link BaseViewGenerationContext}; including them here would project them twice.
      */
     protected baseTableSelectList(entity: EntityInfo, alias: string, excludedFieldNames: ReadonlySet<string>): string {
         if (excludedFieldNames.size === 0) {
             return `${alias}.*`;
         }
-        const columns = entity.Fields
-            .filter((f) => !f.IsVirtual && !excludedFieldNames.has(f.Name.trim().toLowerCase()))
+        const columns = OwnTableFields(entity)
+            .filter((f) => !excludedFieldNames.has(f.Name.trim().toLowerCase()))
             .sort((a, b) => a.Sequence - b.Sequence);
         // An exclusion that would leave nothing to select is a misconfiguration, not an instruction:
         // a zero-column view will not create. Fall back to the star and let the run continue.
@@ -2390,6 +2486,8 @@ export abstract class CodeGenDatabaseProvider {
          *  so it cannot be created against a missing or stale view. */
         ftsSQL: string;
         viewPermSQL: string;
+        /** Probe from {@link GenerateDeclaredViewProbeSQL}; a failure leaves the existing view in place. */
+        viewProbeSQL?: string | null;
         willRegenerate?: Set<string>;
         OnDependentViewUnrestored?: (schema: string, viewName: string) => void;
     }): Promise<PhasedExecutionResult>;
@@ -2676,7 +2774,7 @@ export interface PhasedExecutionResult {
     /** Which phase failed. Null when `success` is true. `fulltext-generate`
      *  is the caller-side failure to GENERATE the full-text DDL, as distinct
      *  from `fulltext`, the provider's failure to EXECUTE it. */
-    phase: 'tvf' | 'view' | 'functions' | 'fulltext-generate' | 'fulltext' | 'permissions' | null;
+    phase: 'tvf' | 'view-probe' | 'view' | 'functions' | 'fulltext-generate' | 'fulltext' | 'permissions' | null;
     /** Underlying error when `success` is false. */
     error?: Error;
 }

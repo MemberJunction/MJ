@@ -36,7 +36,7 @@ vi.mock('../Misc/status_logging', async (importOriginal) => {
 import { EntityInfo } from '@memberjunction/core';
 import { SQLServerCodeGenProvider } from '../Database/providers/sqlserver/SQLServerCodeGenProvider';
 import { SQLCodeGenBase } from '../Database/sql_codegen';
-import { SQLObjectKeyFromDescription, SQLPassFailureSummary, type SQLPassFailure } from '../Database/sqlPassFailures';
+import { NeverWritesView, SQLObjectKeyFromDescription, SQLPassFailureSummary, type SQLPassFailure } from '../Database/sqlPassFailures';
 import type { CodeGenConnection, CodeGenQueryResult } from '../Database/codeGenDatabaseProvider';
 
 function tempDir(): string {
@@ -120,6 +120,9 @@ class TestableSQLCodeGen extends SQLCodeGenBase {
     public ExecuteFiles(files: string[], entities: EntityInfo[]): Promise<boolean> {
         return this.ExecuteEntitySQLFiles(files, entities);
     }
+    public get ViewOutcomeUnknown(): boolean {
+        return this.viewOutcomeUnknown;
+    }
     public SeedFailures(failures: SQLPassFailure[]): void {
         this.sqlPassFailures = [...failures];
     }
@@ -177,6 +180,17 @@ describe('SQLCodeGenBase ties each generated object name to its entity', () => {
 
         gen.RecordObjectFailures('Executing entity SQL files', [layered]);
 
+        expect(gen.SQLPassFailures.map((f) => f.EntityName)).toEqual(['Contracts']);
+        vi.restoreAllMocks();
+    });
+
+    it('attributes an alternate base view to its entity', () => {
+        const gen = new TestableSQLCodeGen();
+        gen.DBProvider = new SQLServerCodeGenProvider();
+        const e = entity('Contracts', 'Contract', { EntityAlternateBaseViews: [{ ID: 'v', Name: 'Active', ViewName: 'vwContractsActive', SchemaName: null }] });
+        expect(e.AlternateBaseViews).toHaveLength(1);
+        vi.spyOn(gen.DBProvider, 'SQLObjectFailures', 'get').mockReturnValue([{ File: 'f.sql', Object: "EXEC sp_refreshview '[app].[vwContractsActive]'", Message: 'failed' }]);
+        gen.RecordObjectFailures('Executing entity SQL files', [e]);
         expect(gen.SQLPassFailures.map((f) => f.EntityName)).toEqual(['Contracts']);
         vi.restoreAllMocks();
     });
@@ -265,6 +279,43 @@ describe('SQLCodeGenBase.ExecuteEntitySQLFiles', () => {
 
         expect(await gen.ExecuteFiles([sqlFile('ok.sql', ['SELECT 1'])], [contracts])).toBe(true);
         expect(gen.SQLPassFailures).toEqual([]);
+        expect(gen.ViewOutcomeUnknown).toBe(false);
+    });
+
+    /** Runs the files on a database that rejects every batch containing `fails`. */
+    async function execute(files: string[], fails: string): Promise<TestableSQLCodeGen> {
+        batchQuery.mockImplementation(async (sql: string) => { if (sql.includes(fails)) throw new Error('rejected'); });
+        const gen = new TestableSQLCodeGen();
+        expect(await gen.ExecuteFiles(files, [contracts])).toBe(false);
+        return gen;
+    }
+
+    it('a failure with detail does not hide a file that failed as a whole', async () => {
+        const gen = await execute([sqlFile('a.sql', ['CREATE VIEW [app].[vwContracts] AS SELECT fails']), path.join(tempDir(), 'gone.sql')], 'fails');
+        expect(gen.SQLPassFailures.map(f => [f.EntityName, f.Message])).toEqual([
+            ['Contracts', 'CREATE VIEW [app].[vwContracts]: rejected'],
+            [null, '1 entity SQL file(s) failed as a whole: gone.sql'],
+        ]);
+        expect(gen.ViewOutcomeUnknown).toBe(true);
+    });
+
+    it.each([
+        ['the view of an entity', 'CREATE VIEW [app].[vwContracts] AS SELECT fails', false],
+        ['a view of no known entity', 'CREATE VIEW [app].[vwElsewhere] AS SELECT fails', true],
+        ['a statement that could do anything', 'EXEC app.rebuild_fails', true],
+        ['a trigger of no known entity', 'CREATE TRIGGER [app].[trgUpdateContract] ON app.Contract AFTER UPDATE AS SELECT fails', false],
+        ['a routine of no known entity', 'CREATE PROCEDURE [app].[spOther] AS SELECT fails', false],
+    ])('when %s fails, says whether any view may have (%s)', async (_what, batch, unknown) => {
+        expect((await execute([sqlFile('a.sql', [batch])], 'fails')).ViewOutcomeUnknown).toBe(unknown);
+    });
+});
+
+describe('NeverWritesView', () => {
+    it.each(['CREATE OR ALTER PROCEDURE app.x', 'CREATE FUNCTION [app].[f]', 'DROP TRIGGER app.t', 'CREATE INDEX IX_x', 'GRANT ON [app].[vwContracts]: no such object'])('is true for %s', text => {
+        expect(NeverWritesView(text)).toBe(true);
+    });
+    it.each(['CREATE VIEW [app].[vwContracts]', 'CREATE OR ALTER VIEW app.x', 'DROP VIEW app.x', "EXEC sp_refreshview 'app.x'", 'IF OBJECT_ID', ''])('is false for %j', text => {
+        expect(NeverWritesView(text)).toBe(false);
     });
 });
 

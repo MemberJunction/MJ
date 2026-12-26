@@ -93,6 +93,7 @@ function createMockEntity(opts: {
     return true;
   });
   entity.GetDeniedReadFields = vi.fn().mockReturnValue(deniedRead);
+  entity.GetEffectiveDeniedReadFields = vi.fn().mockReturnValue(deniedRead);
   entity.GetDeniedUpdateFields = vi.fn().mockReturnValue(deniedUpdate);
   return entity;
 }

@@ -488,7 +488,7 @@ function findMatchingUserView(
 
 /**
  * In-realm {@link ViewingHostTransport} backed by {@link UserViewEngine}, {@link ViewerQueryPlanner},
- * host Entity `CanRead`, `UserCanView`, and `GetDeniedReadFields(user)` FLS projection.
+ * host Entity `CanRead`, `UserCanView`, and `GetEffectiveDeniedReadFields(user)` FLS projection (hidden declared columns included).
  */
 export function CreateInRealmViewingTransport(
   md: ViewingMetadataSource,
@@ -525,7 +525,7 @@ export function CreateInRealmViewingTransport(
       if (!view) {
         return null;
       }
-      const denied = entity && currentUser ? entity.GetDeniedReadFields(currentUser) : undefined;
+      const denied = entity && currentUser ? entity.GetEffectiveDeniedReadFields(currentUser) : undefined;
       return SerializeUserViewEntity(view, denied);
     },
 
@@ -538,7 +538,7 @@ export function CreateInRealmViewingTransport(
       if (currentUser && !entity.GetUserPermisions(currentUser).CanRead) {
         return [];
       }
-      const denied = currentUser ? entity.GetDeniedReadFields(currentUser) : undefined;
+      const denied = currentUser ? entity.GetEffectiveDeniedReadFields(currentUser) : undefined;
       const accessible = UserViewEngine.Instance.GetAccessibleViewsForEntity(entity.ID);
       return accessible.map((v) => SerializeUserViewEntity(v, denied));
     },
@@ -601,7 +601,7 @@ export function CreateInRealmViewingTransport(
         ? scored.slice(0, params.maxResults)
         : scored;
       return limited.map(({ view, entity }) => {
-        const denied = entity && currentUser ? entity.GetDeniedReadFields(currentUser) : undefined;
+        const denied = entity && currentUser ? entity.GetEffectiveDeniedReadFields(currentUser) : undefined;
         return SerializeUserViewEntity(view, denied);
       });
     },
@@ -671,7 +671,7 @@ export function CreateInRealmViewingTransport(
         };
       }
 
-      const denied = currentUser ? entityInfo.GetDeniedReadFields(currentUser) : new Set<string>();
+      const denied = currentUser ? entityInfo.GetEffectiveDeniedReadFields(currentUser) : new Set<string>();
       const requestedFields = Array.isArray(params.fields)
         ? params.fields.filter((f) => !denied.has(f.trim().toLowerCase()))
         : undefined;

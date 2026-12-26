@@ -248,7 +248,7 @@ export default class MigrateRebake extends Command {
       captureEntity: async (name: string) => {
         const entity = ds.provider.EntityByName(name);
         if (!entity) throw new Error(`migrate rebake: entity not found in working-DB metadata: ${name}`);
-        const r = await sqlGen.generateSingleEntitySQLToSeparateFiles({
+        const r = await sqlGen.CaptureEntitySQL({
           pool: ds.connection,
           entity,
           directory: os.tmpdir(),

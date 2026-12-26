@@ -857,6 +857,10 @@ describeIfPG('PostgreSQL RLS view regeneration & live integrity — integration'
                 CREATE VIEW "${aclSchema}"."vwWidgetChild" AS
                 SELECT "ID", "Name" FROM "${aclSchema}"."vwWidgets";
                 ALTER VIEW "${aclSchema}"."vwWidgetChild" OWNER TO "${ownerRole}";
+                COMMENT ON VIEW "${aclSchema}"."vwWidgetChild" IS 'The child''s';
+                REVOKE ALL ON TABLE "${aclSchema}"."vwWidgets" FROM PUBLIC, "${defPrivRole}";
+                GRANT SELECT ON TABLE "${aclSchema}"."vwWidgets" TO "${readerRole}" WITH GRANT OPTION;
+                COMMENT ON VIEW "${aclSchema}"."vwWidgets" IS 'The target''s';
                 REVOKE ALL ON TABLE "${aclSchema}"."vwWidgetChild" FROM PUBLIC, "${defPrivRole}";
                 GRANT SELECT ON TABLE "${aclSchema}"."vwWidgetChild" TO "${readerRole}" WITH GRANT OPTION;
             `);
@@ -934,6 +938,12 @@ describeIfPG('PostgreSQL RLS view regeneration & live integrity — integration'
             // Confirm 42P16 drop-and-recreate path actually executed.
             expect(afterTarget.oid).not.toBe(beforeTarget.oid);
             expect(afterTarget.owner).toBe(ownerRole);
+            expect(beforeTarget.acl).toEqual([`${readerRole}:SELECT:true`]);
+            expect(afterTarget.acl).toEqual(beforeTarget.acl);
+            const comments = await client.query<{ c: string }>(
+                `SELECT obj_description(to_regclass(x), 'pg_class') AS c FROM unnest(ARRAY['"${aclSchema}"."vwWidgets"', '"${aclSchema}"."vwWidgetChild"']) WITH ORDINALITY AS t(x, i) ORDER BY i`
+            );
+            expect(comments.rows.map((r) => r.c)).toEqual(["The target's", "The child's"]);
 
             expect(afterChild.owner).toBe(beforeChild.owner);
             expect(afterChild.acl).toEqual(beforeChild.acl);

@@ -182,4 +182,129 @@ describe('MjRecordLinkDirective & MjRecordLinkComponent (DOM)', () => {
         expect(record.Get('CurrentOrganizationName')).toBe('Acme Renamed via Quick Edit');
         expect(fieldBtn.textContent?.trim()).toBe('Acme Renamed via Quick Edit');
     });
+
+    it('offers no retry when the lookup answers with no name, as it does for a refusal', async () => {
+        const lookup = vi.fn().mockResolvedValue('');
+        const provider = { ...MOCK_PROVIDER, Entities: MOCK_ENTITIES, GetEntityRecordName: lookup } as unknown as IMetadataProvider;
+        const fixture = renderComponentFixture(MjRecordLinkComponent, {
+            declarations: [MjRecordLinkDirective, MjRecordLinkComponent],
+            imports: [CommonModule],
+            providers: [{ provide: MjRecordPreviewPopoverService, useValue: { RequestOpen: vi.fn(), RequestClose: vi.fn(), CloseImmediately: vi.fn() } }],
+            inputs: { EntityName: 'MJ_BizApps_Common: Organizations', RecordID: 'org-9', Provider: provider }
+        });
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        fixture.detectChanges();
+
+        expect(lookup).toHaveBeenCalledTimes(1);
+        expect(query(fixture, '.mj-record-link__label')?.textContent).toBe('org-9');
+        expect(query(fixture, '.mj-record-link__retry-btn')).toBeNull();
+    });
+
+    it('shows the key with a retry when the name lookup fails, and the name once the retry answers', async () => {
+        const lookup = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue('Acme International');
+        const provider = { ...MOCK_PROVIDER, Entities: MOCK_ENTITIES, GetEntityRecordName: lookup } as unknown as IMetadataProvider;
+        const fixture = renderComponentFixture(MjRecordLinkComponent, {
+            declarations: [MjRecordLinkDirective, MjRecordLinkComponent],
+            imports: [CommonModule],
+            providers: [{ provide: MjRecordPreviewPopoverService, useValue: { RequestOpen: vi.fn(), RequestClose: vi.fn(), CloseImmediately: vi.fn() } }],
+            inputs: { EntityName: 'MJ_BizApps_Common: Organizations', RecordID: 'org-9', Provider: provider }
+        });
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        fixture.detectChanges();
+
+        expect(query(fixture, '.mj-record-link__label')?.textContent).toBe('org-9');
+        const retry = query(fixture, 'button.mj-record-link__retry-btn') as HTMLButtonElement;
+        expect(retry.getAttribute('aria-label')).toBe('The name could not be loaded. Retry');
+        retry.click();
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        fixture.detectChanges();
+
+        expect(lookup).toHaveBeenCalledTimes(2);
+        expect(query(fixture, '.mj-record-link__label')?.textContent).toBe('Acme International');
+        expect(query(fixture, '.mj-record-link__retry-btn')).toBeNull();
+    });
+
+    it('clears the failed state and Retry button when switching to a record that already has a display name', async () => {
+        const lookup = vi.fn().mockRejectedValueOnce(new Error('offline'));
+        const provider = { ...MOCK_PROVIDER, Entities: MOCK_ENTITIES, GetEntityRecordName: lookup } as unknown as IMetadataProvider;
+        const fixture = renderComponentFixture(MjRecordLinkComponent, {
+            declarations: [MjRecordLinkDirective, MjRecordLinkComponent],
+            imports: [CommonModule],
+            providers: [{ provide: MjRecordPreviewPopoverService, useValue: { RequestOpen: vi.fn(), RequestClose: vi.fn(), CloseImmediately: vi.fn() } }],
+            inputs: { EntityName: 'MJ_BizApps_Common: Organizations', RecordID: 'org-fail', Provider: provider }
+        });
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        fixture.detectChanges();
+
+        expect(query(fixture, '.mj-record-link__label')?.textContent).toBe('org-fail');
+        expect(query(fixture, 'button.mj-record-link__retry-btn')).not.toBeNull();
+
+        // Switch via a record whose companion name field supplies target.DisplayName (DisplayName input stays null).
+        const recordState: Record<string, unknown> = {
+            ID: 'c-2',
+            CurrentOrganizationID: 'org-ok',
+            CurrentOrganizationName: 'Beta Corp'
+        };
+        const recordWithName = {
+            EntityInfo: MOCK_ENTITIES[1],
+            ProviderToUse: provider,
+            Get: (f: string) => recordState[f],
+            Set: (f: string, v: unknown) => {
+                recordState[f] = v;
+            }
+        } as unknown as BaseEntity;
+        fixture.componentRef.setInput('EntityName', null);
+        fixture.componentRef.setInput('RecordID', null);
+        fixture.componentRef.setInput('Record', recordWithName);
+        fixture.componentRef.setInput('FieldName', 'CurrentOrganizationID');
+        fixture.detectChanges();
+
+        expect(query(fixture, '.mj-record-link__label')?.textContent).toBe('Beta Corp');
+        expect(fixture.componentInstance.NameLookupFailed).toBe(false);
+        expect(query(fixture, 'button.mj-record-link__retry-btn')).toBeNull();
+        expect(lookup).toHaveBeenCalledTimes(1);
+    });
+
+    it('ignores a late failure from a prior target after switching to a record with a display name', async () => {
+        let rejectFirst!: (err: Error) => void;
+        const firstPromise = new Promise<string>((_resolve, reject) => {
+            rejectFirst = reject;
+        });
+        const lookup = vi.fn().mockReturnValueOnce(firstPromise);
+        const provider = { ...MOCK_PROVIDER, Entities: MOCK_ENTITIES, GetEntityRecordName: lookup } as unknown as IMetadataProvider;
+        const fixture = renderComponentFixture(MjRecordLinkComponent, {
+            declarations: [MjRecordLinkDirective, MjRecordLinkComponent],
+            imports: [CommonModule],
+            providers: [{ provide: MjRecordPreviewPopoverService, useValue: { RequestOpen: vi.fn(), RequestClose: vi.fn(), CloseImmediately: vi.fn() } }],
+            inputs: { EntityName: 'MJ_BizApps_Common: Organizations', RecordID: 'org-slow', Provider: provider }
+        });
+        fixture.detectChanges();
+
+        const recordState: Record<string, unknown> = {
+            ID: 'c-3',
+            CurrentOrganizationID: 'org-fast',
+            CurrentOrganizationName: 'Gamma LLC'
+        };
+        const recordWithName = {
+            EntityInfo: MOCK_ENTITIES[1],
+            ProviderToUse: provider,
+            Get: (f: string) => recordState[f],
+            Set: (f: string, v: unknown) => {
+                recordState[f] = v;
+            }
+        } as unknown as BaseEntity;
+        fixture.componentRef.setInput('EntityName', null);
+        fixture.componentRef.setInput('RecordID', null);
+        fixture.componentRef.setInput('Record', recordWithName);
+        fixture.componentRef.setInput('FieldName', 'CurrentOrganizationID');
+        fixture.detectChanges();
+
+        rejectFirst(new Error('late timeout'));
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+        fixture.detectChanges();
+
+        expect(query(fixture, '.mj-record-link__label')?.textContent).toBe('Gamma LLC');
+        expect(fixture.componentInstance.NameLookupFailed).toBe(false);
+        expect(query(fixture, 'button.mj-record-link__retry-btn')).toBeNull();
+    });
 });

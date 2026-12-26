@@ -39,6 +39,8 @@ const SAVED_ROWS = [{ ID: 'row-1', Salary: 250000 }];
 interface EntityShape {
   EnableFieldLevelSecurity: boolean;
   parentHasFieldLevelSecurity?: boolean;
+  /** A declared column on the entity can be withheld from some reader. */
+  hasDeclaredColumns?: boolean;
   rowFilter: string;
   canRead: boolean;
 }
@@ -52,6 +54,9 @@ function makeEntity(shape: EntityShape) {
     ParentChain: shape.parentHasFieldLevelSecurity ? [{ Name: 'People', EnableFieldLevelSecurity: true }] : [],
     // Mirrors EntityInfo.FieldLevelSecurityApplies: the entity's own flag OR any IS-A ancestor's.
     FieldLevelSecurityApplies: shape.EnableFieldLevelSecurity || !!shape.parentHasFieldLevelSecurity,
+    // Mirrors EntityInfo.EffectiveReadFieldSecurityApplies: field security, or a withheld declared column.
+    EffectiveReadFieldSecurityApplies:
+      shape.EnableFieldLevelSecurity || !!shape.parentHasFieldLevelSecurity || !!shape.hasDeclaredColumns,
     GetEffectiveRowFilterWhereClause: () => shape.rowFilter,
     GetUserPermisions: () => ({ CanRead: shape.canRead }),
   };
@@ -94,6 +99,12 @@ describe('DataContextItem saved DataJSON', () => {
   it('ignores saved rows when an IS-A ancestor of the source entity has field-level security', async () => {
     const item = await loadSavedItem('view', { ...OPEN, parentHasFieldLevelSecurity: true });
     expect(item.DataLoaded).toBe(false);
+  });
+
+  it('ignores saved rows when a declared column on the source entity can be withheld from a reader', async () => {
+    const item = await loadSavedItem('full_entity', { ...OPEN, hasDeclaredColumns: true });
+    expect(item.DataLoaded).toBe(false);
+    expect(item.Data).toBeUndefined();
   });
 
   it('ignores saved rows when the reader has a row-level security filter on the source entity', async () => {

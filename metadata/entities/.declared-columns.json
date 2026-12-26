@@ -1,0 +1,342 @@
+[
+  {
+    "_comments": [
+      "Declared columns and field settings of MJ: Application Roles. Keep all of its Configuration in this one record."
+    ],
+    "fields": {
+      "Name": "MJ: Application Roles",
+      "Configuration": {
+        "AdditionalSchemaInfo": {
+          "NewColumns": [
+            {
+              "Name": "RecordName",
+              "Expressions": [
+                {
+                  "Platform": "sqlserver",
+                  "SQL": "NULLIF(CONCAT_WS(' · ', NULLIF(TRIM(Application), ''), NULLIF(TRIM(Role), '')), '')"
+                }
+              ],
+              "Field": {
+                "IsNameField": true,
+                "Description": "The application's name, then the role's name."
+              }
+            }
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Application Roles"
+    }
+  },
+  {
+    "_comments": [
+      "Declared columns and field settings of MJ: AI Agent Skills. Keep all of its Configuration in this one record."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Skills",
+      "Configuration": {
+        "AdditionalSchemaInfo": {
+          "NewColumns": [
+            {
+              "Name": "RecordName",
+              "Expressions": [
+                {
+                  "Platform": "sqlserver",
+                  "SQL": "NULLIF(CONCAT_WS(' · ', NULLIF(TRIM(Agent), ''), NULLIF(TRIM(Skill), '')), '')"
+                }
+              ],
+              "Field": {
+                "IsNameField": true,
+                "Description": "The agent's name, then the skill's name."
+              }
+            }
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Skills"
+    }
+  },
+  {
+    "_comments": [
+      "Declared columns and field settings of MJ: AI Agent Personas. Keep all of its Configuration in this one record."
+    ],
+    "fields": {
+      "Name": "MJ: AI Agent Personas",
+      "Configuration": {
+        "AdditionalSchemaInfo": {
+          "NewColumns": [
+            {
+              "Name": "RecordName",
+              "Expressions": [
+                {
+                  "Platform": "sqlserver",
+                  "SQL": "NULLIF(CONCAT_WS(' · ', NULLIF(TRIM(Agent), ''), NULLIF(TRIM(Persona), '')), '')"
+                }
+              ],
+              "Field": {
+                "IsNameField": true,
+                "Description": "The agent's name, then the persona's name."
+              }
+            }
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Agent Personas"
+    }
+  },
+  {
+    "_comments": [
+      "Declared columns and field settings of MJ: AI Model Personas. Keep all of its Configuration in this one record."
+    ],
+    "fields": {
+      "Name": "MJ: AI Model Personas",
+      "Configuration": {
+        "AdditionalSchemaInfo": {
+          "NewColumns": [
+            {
+              "Name": "RecordName",
+              "Expressions": [
+                {
+                  "Platform": "sqlserver",
+                  "SQL": "NULLIF(CONCAT_WS(' · ', NULLIF(TRIM(Model), ''), NULLIF(TRIM(Persona), '')), '')"
+                }
+              ],
+              "Field": {
+                "IsNameField": true,
+                "Description": "The model's name, then the persona's name."
+              }
+            }
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Model Personas"
+    }
+  },
+  {
+    "_comments": [
+      "Declared columns and field settings of MJ: AI Skill Actions. Keep all of its Configuration in this one record."
+    ],
+    "fields": {
+      "Name": "MJ: AI Skill Actions",
+      "Configuration": {
+        "AdditionalSchemaInfo": {
+          "NewColumns": [
+            {
+              "Name": "RecordName",
+              "Expressions": [
+                {
+                  "Platform": "sqlserver",
+                  "SQL": "NULLIF(CONCAT_WS(' · ', NULLIF(TRIM(Skill), ''), NULLIF(TRIM(Action), '')), '')"
+                }
+              ],
+              "Field": {
+                "IsNameField": true,
+                "Description": "The skill's name, then the action's name."
+              }
+            }
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: AI Skill Actions"
+    }
+  },
+  {
+    "_comments": [
+      "Declared columns and field settings of MJ: Test Suite Tests. Keep all of its Configuration in this one record."
+    ],
+    "fields": {
+      "Name": "MJ: Test Suite Tests",
+      "Configuration": {
+        "AdditionalSchemaInfo": {
+          "NewColumns": [
+            {
+              "Name": "RecordName",
+              "Expressions": [
+                {
+                  "Platform": "sqlserver",
+                  "SQL": "NULLIF(CONCAT_WS(' · ', NULLIF(TRIM(Suite), ''), NULLIF(TRIM(Test), '')), '')"
+                }
+              ],
+              "Field": {
+                "IsNameField": true,
+                "Description": "The suite's name, then the test's name."
+              }
+            }
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Test Suite Tests"
+    }
+  },
+  {
+    "_comments": [
+      "Declared columns and field settings of MJ: Entity Actions. Keep all of its Configuration in this one record."
+    ],
+    "fields": {
+      "Name": "MJ: Entity Actions",
+      "Configuration": {
+        "AdditionalSchemaInfo": {
+          "NewColumns": [
+            {
+              "Name": "RecordName",
+              "Expressions": [
+                {
+                  "Platform": "sqlserver",
+                  "SQL": "NULLIF(CONCAT_WS(' · ', NULLIF(TRIM(Entity), ''), NULLIF(TRIM(Action), '')), '')"
+                }
+              ],
+              "Field": {
+                "IsNameField": true,
+                "Description": "The entity's name, then the action's name."
+              }
+            }
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Entity Actions"
+    }
+  },
+  {
+    "_comments": [
+      "Declared columns and field settings of MJ: Entity Field Permissions. Keep all of its Configuration in this one record."
+    ],
+    "fields": {
+      "Name": "MJ: Entity Field Permissions",
+      "Configuration": {
+        "AdditionalSchemaInfo": {
+          "NewColumns": [
+            {
+              "Name": "RecordName",
+              "Expressions": [
+                {
+                  "Platform": "sqlserver",
+                  "SQL": "NULLIF(CONCAT_WS(' · ', NULLIF(CONCAT_WS('.', NULLIF(TRIM(EntityFieldEntity), ''), NULLIF(TRIM(EntityField), '')), ''), NULLIF(TRIM(Role), '')), '')"
+                }
+              ],
+              "Field": {
+                "IsNameField": true,
+                "Description": "The field as Entity.Field, then the role's name."
+              }
+            }
+          ],
+          "Fields": [
+            {
+              "Name": "EntityFieldID",
+              "Field": {
+                "RelatedEntityJoinFields": {
+                  "mode": "extend",
+                  "fields": [
+                    {
+                      "field": "Entity",
+                      "alias": "EntityFieldEntity"
+                    }
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Entity Field Permissions"
+    }
+  },
+  {
+    "_comments": [
+      "Declared columns and field settings of MJ: Entity Action Invocations. Keep all of its Configuration in this one record."
+    ],
+    "fields": {
+      "Name": "MJ: Entity Action Invocations",
+      "Configuration": {
+        "AdditionalSchemaInfo": {
+          "NewColumns": [
+            {
+              "Name": "RecordName",
+              "Expressions": [
+                {
+                  "Platform": "sqlserver",
+                  "SQL": "NULLIF(CONCAT_WS(' · ', NULLIF(TRIM(EntityAction), ''), NULLIF(TRIM(InvocationType), '')), '')"
+                }
+              ],
+              "Field": {
+                "IsNameField": true,
+                "Description": "The entity action's name, then the invocation type's name."
+              }
+            }
+          ],
+          "Fields": [
+            {
+              "Name": "EntityActionID",
+              "Field": {
+                "IncludeRelatedEntityNameFieldInBaseView": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Entity Action Invocations"
+    }
+  },
+  {
+    "_comments": [
+      "Declared columns and field settings of MJ: Entity Action Filters. Keep all of its Configuration in this one record."
+    ],
+    "fields": {
+      "Name": "MJ: Entity Action Filters",
+      "Configuration": {
+        "AdditionalSchemaInfo": {
+          "Fields": [
+            {
+              "Name": "EntityActionID",
+              "Field": {
+                "IncludeRelatedEntityNameFieldInBaseView": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Entity Action Filters"
+    }
+  },
+  {
+    "_comments": [
+      "Declared columns and field settings of MJ: Entity Action Params. Keep all of its Configuration in this one record."
+    ],
+    "fields": {
+      "Name": "MJ: Entity Action Params",
+      "Configuration": {
+        "AdditionalSchemaInfo": {
+          "Fields": [
+            {
+              "Name": "EntityActionID",
+              "Field": {
+                "IncludeRelatedEntityNameFieldInBaseView": true
+              }
+            }
+          ]
+        }
+      }
+    },
+    "primaryKey": {
+      "ID": "@lookup:MJ: Entities.Name=MJ: Entity Action Params"
+    }
+  }
+]

@@ -1453,6 +1453,9 @@ mj test estate-certify --ref=HEAD --apps=core-mj,bizapps-common --dag-config=./e
 # Verify publish targets against an untampered, passed estate certification receipt and immutable release-manifest.json
 mj test estate-certify verify-publish --manifest=./release-manifest.json --receipt=./release-cert-receipt.json --targets=./publish-targets.json
 
+# Check publish targets against a passed certification receipt and its release manifest (exits 1 if they differ)
+mj test estate-certify verify-publish --manifest=./release-manifest.json --receipt=./release-cert-receipt.json --targets=./publish-targets.json
+
 # Print per-criterion rubric breakdown for a test run
 mj test report <run-id>
 

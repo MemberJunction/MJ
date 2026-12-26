@@ -30,6 +30,8 @@ function buildEntityWithFLS(deniedFieldsForUser: Map<string, Set<string>>): Enti
         Name: 'Employees',
         DisplayNameOrName: 'Employees',
         FieldLevelSecurityApplies: true,
+        EffectiveReadFieldSecurityApplies: true,
+        IsReadRestrictable: (f: { HasFieldPermissions: boolean }) => f.HasFieldPermissions,
         FirstPrimaryKey: { Name: 'ID', NeedsQuotes: true, TSType: 'string' },
         PrimaryKeys: [{ Name: 'ID', NeedsQuotes: true, TSType: 'string' }],
         Fields: [
@@ -41,6 +43,7 @@ function buildEntityWithFLS(deniedFieldsForUser: Map<string, Set<string>>): Enti
         GetUserPermisions: vi.fn().mockReturnValue({ CanRead: true }),
         CanUserComment: vi.fn().mockReturnValue(true),
         GetDeniedReadFields: vi.fn((user: UserInfo) => deniedFieldsForUser.get(user.ID) ?? new Set<string>()),
+        GetEffectiveDeniedReadFields: vi.fn((user: UserInfo) => deniedFieldsForUser.get(user.ID) ?? new Set<string>()),
         IsFieldReadableByUser: vi.fn((fieldName: string, user: UserInfo) => {
             const denied = deniedFieldsForUser.get(user.ID);
             return !denied || !denied.has(fieldName.toLowerCase());

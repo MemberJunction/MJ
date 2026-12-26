@@ -1551,10 +1551,15 @@ jobs:
           fi
           echo "D5 sensitive transcript/notetaker permission gate PASSED (0 unfiltered non-System grants)."
 
-      - name: Run live PostgreSQL RLS view-regeneration & catalog integrity tests
+      - name: Run live PostgreSQL RLS view-regeneration, catalog integrity & declared-column tests
         env:
           MJ_TEST_PG_URL: postgres://postgres:testpass@localhost:5432/test
-        run: pnpm --filter @memberjunction/codegen-lib exec vitest run src/__tests__/integration/pg-rls-view-regen.integration.test.ts
+        run: >-
+          pnpm --filter @memberjunction/codegen-lib exec vitest run
+          src/__tests__/integration/pg-rls-view-regen.integration.test.ts
+          src/__tests__/declared-columns-change.integration.test.ts
+          src/__tests__/declared-columns-replay.integration.test.ts
+          src/__tests__/declared-columns-stored-expression.integration.test.ts
 
       - name: Sync push — seed the optional integration metadata + RLS fixtures
         run: |
@@ -2369,6 +2374,15 @@ jobs:
           node scripts/codegen-idempotency-check.mjs --stage warm-twice --no-ai --skip-first-run
           # --skip-warm: warm-twice just ran above; omitting it re-runs warm-twice from scratch (~3 min).
           node scripts/codegen-idempotency-check.mjs --stage single-column --no-ai --skip-warm
+
+      - name: Run live SQL Server declared-column tests
+        env:
+          MJ_TEST_MSSQL_URL: Server=localhost,1433;Database=test;User Id=sa;Password=VeryStr0ngP@ssw0rd;Encrypt=true;TrustServerCertificate=true
+        run: >-
+          pnpm --filter @memberjunction/codegen-lib exec vitest run
+          src/__tests__/declared-columns-change-sqlserver.integration.test.ts
+          src/__tests__/declared-columns-replay.integration.test.ts
+          src/__tests__/declared-columns-stored-expression.integration.test.ts
 
       - name: Diff committed generated artifacts
         id: drift

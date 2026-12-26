@@ -2618,7 +2618,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
         }
         for (const config of entityConfigs) {
             const entityInfo = config.EntityName ? provider.EntityByName(config.EntityName) : undefined;
-            if (!entityInfo?.FieldLevelSecurityApplies) {
+            if (!entityInfo?.EffectiveReadFieldSecurityApplies) {
                 continue;
             }
             const key = `${this.constructor.name}|${entityInfo.Name}`.toLowerCase();
@@ -2626,7 +2626,7 @@ export abstract class BaseEngine<T> extends BaseSingleton<T> implements IStartup
                 continue;
             }
             BaseEngine._fieldSecurityWarned.add(key);
-            LogStatus(`${this.constructor.name}: '${entityInfo.Name}' has field-level security. Engine data is loaded as the system user and holds every column; project it for the acting user before it reaches a person.`);
+            LogStatus(`${this.constructor.name}: '${entityInfo.Name}' has field-level security or a hidden-capable declared column. Engine data is loaded as the system user and holds every column; project it for the acting user before it reaches a person.`);
         }
     }
 

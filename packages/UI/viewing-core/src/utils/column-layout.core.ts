@@ -112,7 +112,7 @@ export class ColumnLayoutCore {
     user: UserInfo | null | undefined,
     nameOf: (item: T) => string
   ): T[] {
-    const denied = entity && user ? entity.GetDeniedReadFields(user) : new Set<string>();
+    const denied = entity && user ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
     return this.FilterToExistingFields(items, entity, nameOf).filter(
       (item) => !denied.has((nameOf(item) ?? '').trim().toLowerCase())
     );

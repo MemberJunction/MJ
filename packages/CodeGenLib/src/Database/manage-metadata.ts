@@ -1,3 +1,7 @@
+import { SQLLiteral } from './declared-columns/field-update-sql';
+import { GetDialect } from '@memberjunction/sql-dialect';
+import { IsFieldSettingsEntry, MergeSchemaDeclarations, type DeclaringEntity } from './declared-columns/schema-declarations';
+import { ParseEntityDeclarations, type EntityConfigurationRow } from './declared-columns/entity-declarations';
 import { SQLDialect, SQLServerDialect, PostgreSQLDialect } from '@memberjunction/sql-dialect';
 import { CodeGenConnection, CodeGenTransaction, CodeGenQueryResult, CodeGenQueryRow, CodeGenDatabaseProvider, EXCLUDED_USER_AUDIT_ENTITIES, IsExcludedFromUserAuditColumns, MaterializedColumnSpec, SetBaseViewExclusionsPermitted, BaseViewExclusionsPermitted } from './codeGenDatabaseProvider';
 import { ExcludeTableEntry, IsTableExcludedByConfig } from './exclude-tables';
@@ -17,7 +21,7 @@ import { MJApplicationEntity, MJEntityFieldSchema, MJQueryParameterEntity } from
 import { logError, LogMessage, logStatus, LogWarning, StartSpinner, UpdateSpinner, SucceedSpinner } from "../Misc/status_logging";
 import { SQLUtilityBase } from "./sql";
 import { ApplyIncludeSchemaScope, FindUnmatchedIncludeSchemas } from "./schema-scope";
-import { EntityInCustomBaseViewRefreshScope } from "./schema-filters";
+import { EntitiesNotInExcludedSchemas, EntityInCustomBaseViewRefreshScope } from "./schema-filters";
 import { BuildHealSchemaRoutineParams, GetAuthoredExcludeSchemas, SnapshotAuthoredExcludeSchemas } from "./heal-schema-params";
 import { JSON_VALIDATOR_CATEGORY_NAME, JSONCheckStore, JSONCheckTranslator, JSONFieldRow, JSONValidatorResult, ResolveJSONCheckValidators } from "./json-check-validators";
 import { AdvancedGeneration, EntityDescriptionResult, EntityDisplayNameResult, EntityNameResult, SmartFieldIdentificationResult, FormLayoutResult, VirtualEntityDecorationResult, IsPlausibleEntityName } from "../Misc/advanced_generation";
@@ -36,7 +40,7 @@ import {
 } from "./search-guardrails";
 import { MapExternalNativeTypeToMJ } from "../Misc/externalTypeMapping";
 import { SQLParser } from "@memberjunction/sql-parser";
-import { createDisplayName, EscapeSQLString, generatePluralName, IndexByUUID, MJGlobal, NormalizeUUID, RegisterClass, ResolveSingleEntityResourceTarget, SafeJSONParse, stripTrailingChars, UUIDMap, UUIDsEqual } from "@memberjunction/global";
+import { createDisplayName, EscapeSQLString, generatePluralName, IndexByUUID, MJGlobal, NormalizeUUID, RegisterClass, ResolveSingleEntityResourceTarget, SafeJSONParse, stripTrailingChars, UUIDMap, UUIDSet, UUIDsEqual } from "@memberjunction/global";
 import { v4 as uuidv4, v5 as uuidv5 } from 'uuid';
 
 import * as fs from 'fs';
@@ -44,6 +48,10 @@ import path from 'path';
 import { CanonicalJSONStringify, DeepEqualJSON } from "../Misc/util";
 import { TrimTrailingStatementTerminators } from "../Misc/sql_text";
 import { SQLLogging } from "../Misc/sql_logging";
+import { DeclaredColumnRun } from './declared-columns/declared-column-run';
+import { ViewsWithTableOf } from './declared-columns/computed-moves';
+import { ApplyComputedColumns, ApplyFieldSettings, type DeclaredMetadataContext } from './declared-columns/metadata-pass';
+import type { FieldRow } from './declared-columns/field-settings';
 import { ConfigEntityIndex, DedupeRelatedEntities, DesiredOrganicKey, OrganicKeyNeedsUpdate, OrganicKeyRelatedRowKey, OrganicKeyRelatedRowNeedsUpdate, OrganicKeyRelatedRowValues, OrganicKeyRowKey, OrganicKeyRowValues } from "./organic-key-sync";
 import { AIEngine } from "@memberjunction/aiengine";
 import { ComputeFieldMetadataUpdate, FieldLockContext } from "./field-metadata-lock";
@@ -497,7 +505,7 @@ type SchemaInfoRecord = {
 /**
  * Reason why an entity requires late-phase view regeneration.
  */
-export type ViewRegenReason = 'Geocoding';
+export type ViewRegenReason = 'Geocoding' | 'InheritedComputedColumn';
 
 /**
  * Entry in the late-phase view regeneration list.
@@ -1040,18 +1048,82 @@ export class ManageMetadataBase {
    public static InvalidateSoftPKFKConfigCache(): void {
       ManageMetadataBase._softPKFKConfigCache = null;
       ManageMetadataBase._softPKFKConfigPath = '';
+      ManageMetadataBase._mergedSchemaInfo = null;
    }
+
+   /** Records and IDs for the declared columns whose field rows this run is about to insert. */
+   public static PendingDeclaredFields: ReadonlyMap<string, { ID?: string; Configuration: string }> = new Map();
+
+   public static DeclaredFieldKey(entityID: string, fieldName: string): string {
+      return `${NormalizeUUID(entityID)}.${fieldName.toLowerCase()}`;
+   }
+
+   private static _entityDeclarations: DeclaringEntity[] = [];
+   private static _mergedSchemaInfo: { File: Record<string, unknown> | null; Merged: Record<string, unknown> | null } | null = null;
+
+   /** The `Configuration.AdditionalSchemaInfo` of every entity, as loaded by {@link LoadEntityDeclarations}. */
+   public static get EntityDeclarations(): ReadonlyArray<DeclaringEntity> {
+      return ManageMetadataBase._entityDeclarations;
+   }
+
+   /** Replaces the entity declarations that {@link GetSoftPKFKConfig} merges over the file. */
+   public static SetEntityDeclarations(entities: DeclaringEntity[]): void {
+      ManageMetadataBase._entityDeclarations = entities;
+      ManageMetadataBase._mergedSchemaInfo = null;
+   }
+
+   /**
+    * Reads every entity's `Configuration.AdditionalSchemaInfo`, so each reader of
+    * additionalSchemaInfo sees both places.
+    * @returns false when the `Configuration` of an entity outside `excludeSchemas` cannot be read
+    */
+   public async LoadEntityDeclarations(pool: CodeGenConnection, excludeSchemas: readonly string[]): Promise<boolean> {
+      const columns = ['Name', 'SchemaName', 'BaseTable', 'Configuration'].map(c => this.qi(c)).join(', ');
+      const sql = `SELECT ${columns} FROM ${this.qs(MjCoreSchema(), 'Entity')} WHERE ${this.qi('Configuration')} IS NOT NULL`;
+      const result = await this.runQuery(pool, sql);
+      const loaded = ParseEntityDeclarations((result.recordset ?? []) as EntityConfigurationRow[]);
+      ManageMetadataBase.SetEntityDeclarations(loaded.Entities);
+      const failed = EntitiesNotInExcludedSchemas(loaded.Unreadable, excludeSchemas);
+      for (const { Name } of failed) {
+         logError(`   Entity ${Name}: Configuration is not valid JSON, so its declarations cannot be read. Fix the value and push it again.`);
+      }
+      ManageMetadataBase._unreadableDeclarations = loaded.Unreadable.map(e => e.Name);
+      return failed.length === 0;
+   }
+
+   /** Entities in any schema whose Configuration the last load could not read. */
+   private static _unreadableDeclarations: string[] = [];
 
    /** @deprecated Use {@link InvalidateSoftPKFKConfigCache}. */
    public static invalidateSoftPKFKConfigCache(): void {
       return this.InvalidateSoftPKFKConfigCache();
    }
    /**
-    * Loads and caches the soft PK/FK configuration from the additionalSchemaInfo file.
+    * The schema declarations in force: the additionalSchemaInfo file merged with every entity's
+    * `Configuration.AdditionalSchemaInfo`. Null when neither declares anything.
+    */
+   public static GetSoftPKFKConfig(): Record<string, unknown> | null {
+      const file = ManageMetadataBase.GetFileSchemaInfo();
+      const path = ResolveAdditionalSchemaInfoPath();
+      // A file that is there but cannot be read is a failure, not an empty file.
+      if (file === null && path && fs.existsSync(path)) {
+         return null;
+      }
+      const cached = ManageMetadataBase._mergedSchemaInfo;
+      if (cached && cached.File === file) {
+         return cached.Merged;
+      }
+      const merged = MergeSchemaDeclarations(file, ManageMetadataBase._entityDeclarations, message => logStatus(`         ${message}`));
+      ManageMetadataBase._mergedSchemaInfo = { File: file, Merged: merged };
+      return merged;
+   }
+
+   /**
+    * Loads and caches the additionalSchemaInfo file alone.
     * Cached per process to avoid repeated I/O within a CodeGen run; the in-process (RSU) path calls
     * {@link invalidateSoftPKFKConfigCache} at the start of each run so a rewritten file is picked up.
     */
-   public static GetSoftPKFKConfig(): Record<string, unknown> | null {
+   public static GetFileSchemaInfo(): Record<string, unknown> | null {
       // Return cached config if path hasn't changed. The path resolves against the mj.config
       // file's directory (or the RSU env override), never the process cwd (#5858).
       const configPath = ResolveAdditionalSchemaInfoPath() ?? '';
@@ -1325,8 +1397,9 @@ export class ManageMetadataBase {
       tableConfig: Record<string, unknown>,
       results: Map<string, SoftFieldValueListConfig[]>
    ): void {
-      const fields = tableConfig.Fields;
-      if (!Array.isArray(fields) || fields.length === 0) return;
+      // `Fields` also holds field settings (`{ Name, Field }`), which are not value lists.
+      const fields = Array.isArray(tableConfig.Fields) ? tableConfig.Fields.filter(f => !IsFieldSettingsEntry(f)) : [];
+      if (fields.length === 0) return;
 
       const key = `${schemaName}.${tableName}`;
       const fieldConfigs: SoftFieldValueListConfig[] = fields.map((f: Record<string, unknown>) => ({
@@ -1962,7 +2035,12 @@ export class ManageMetadataBase {
    protected async retractRemovedConfigDeclarations(pool: CodeGenConnection, organicKeysBefore: OrganicKeyStateRow[] | null): Promise<boolean> {
       const config = ManageMetadataBase.GetSoftPKFKConfig();
       if (!config) {
-         return true; // no file, or an unreadable one: never retract on that signal
+         return true;
+      }
+      // What an unreadable Configuration declares is unknown, so nothing is retracted on that signal.
+      if (ManageMetadataBase._unreadableDeclarations.length > 0) {
+         logStatus(`   Not looking for declarations removed from additionalSchemaInfo: the Configuration of ${ManageMetadataBase._unreadableDeclarations.join(', ')} cannot be read`);
+         return true;
       }
       try {
          const plan = await this.buildConfigRetractionPlan(pool, config, organicKeysBefore);
@@ -3331,6 +3409,64 @@ export class ManageMetadataBase {
     * @param pool - the ConnectionPool object to use for querying and updating the database
     * @returns
     */
+   /** What the metadata phase needs for declared columns and field settings, or null when none exist. */
+   protected async createDeclaredMetadataContext(pool: CodeGenConnection): Promise<DeclaredMetadataContext | null> {
+      const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
+      // Entities created earlier in this run are not in the cached metadata yet.
+      if (ManageMetadataBase.newEntityList.length > 0) {
+         await md.Refresh();
+      }
+      const run = new DeclaredColumnRun({
+         Entities: md.Entities,
+         ExcludeSchemas: configInfo.excludeSchemas ?? [],
+         File: ManageMetadataBase.GetFileSchemaInfo(),
+         Platform: this.dbProvider.PlatformKey,
+         RetractRemovedFileColumns: configInfo.retractRemovedSoftKeys === true,
+      });
+      if (run.IsEmpty) {
+         return null;
+      }
+      return {
+         Run: run,
+         Schema: MjCoreSchema(),
+         Dialect: this.dbProvider.Dialect,
+         Database: {
+            Query: async sql => (await pool.query(sql)).recordset as FieldRow[],
+            Execute: async (sql, description) => { await SQLLogging.LogSQLAndExecute(pool, sql, description); },
+            ApplyColumnChange: change => this.dbProvider.ApplyComputedColumnChange(pool, change),
+            StoredExpression: expression => this.dbProvider.StoredExpression(pool, expression),
+         },
+      };
+   }
+
+   /**
+    * Puts the declared computed columns in their tables, and logs every problem. Returns false when a
+    * declaration cannot work, so nothing was changed. When only the change of a table failed, the
+    * others are in place and the pass must go on: their fields still need records.
+    */
+   protected async applyDeclaredComputedColumns(context: DeclaredMetadataContext): Promise<boolean> {
+      const computed = await ApplyComputedColumns(context);
+      for (const error of context.Run.Errors) logError(error.message);
+      if (computed === null) return false;
+      // A new column's field row is inserted with its record.
+      ManageMetadataBase.PendingDeclaredFields = new Map(computed.Records.map(({ Entity, Field, Record }) => [
+         ManageMetadataBase.DeclaredFieldKey(Entity.ID, Field),
+         { Configuration: JSON.stringify({ DeclaredColumn: Record }) },
+      ]));
+      // An IS-A child's view selects the column from the same table.
+      const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
+      for (const { Entity } of computed.Records) {
+         const views = EntitiesNotInExcludedSchemas(ViewsWithTableOf(Entity, md.Entities), configInfo.excludeSchemas ?? []).map(e => e.Name);
+         ManageMetadataBase.AddNewEntitiesToModifiedList(views);
+         // Where views do not follow their table, the parent gets the field only once its own view is written.
+         if (this.dbProvider.NeedsViewRefresh) continue;
+         for (const child of views.filter(name => name !== Entity.Name)) {
+            ManageMetadataBase.AddEntityRequiringViewRegen(child, 'InheritedComputedColumn');
+         }
+      }
+      return true;
+   }
+
    public async ManageMetadata(pool: CodeGenConnection, currentUser: UserInfo): Promise<boolean> {
       const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
       // Auto-exclude platform-specific system schemas.
@@ -3388,6 +3524,11 @@ export class ManageMetadataBase {
       let start = new Date();
       
       // Very early FK check - before any operations
+
+      // Entity declarations are read before anything that consults additionalSchemaInfo.
+      if (! await this.LoadEntityDeclarations(pool, excludeSchemas)) {
+         bSuccess = false;
+      }
 
       // Load SchemaInfo records early so that EntityNamePrefix/Suffix rules from the
       // database are available when createNewEntities() names new entities.
@@ -3449,6 +3590,14 @@ export class ManageMetadataBase {
       }
 
       start = new Date();
+      // Computed columns go into the tables first, so the field pass below reads them.
+      const declared = await this.createDeclaredMetadataContext(pool);
+      if (declared && !await this.applyDeclaredComputedColumns(declared)) {
+         return false;
+      }
+      if (declared && declared.Run.Errors.length > 0) {
+         bSuccess = false;
+      }
       logStatus('   Managing entity fields...');
       // note that we skip Advanced Generation here because we do it again later when the manageSQLScriptsAndExecution occurs in SQLCodeGen class
       // Also skip deleting unneeded fields on this first pass — base views haven't been regenerated yet,
@@ -3459,6 +3608,10 @@ export class ManageMetadataBase {
          bSuccess = false;
       }
       logStatus(`    > Managed entity fields in ${(new Date().getTime() - start.getTime()) / 1000} seconds`);
+      // `Fields` settings shape the views the SQL pass is about to write.
+      if (declared) {
+         ManageMetadataBase.addNewEntitiesToModifiedList(await ApplyFieldSettings(declared));
+      }
       start = new Date();
       logStatus('   Managing entity relationships...');
       if (! await this.manageEntityRelationships(pool, excludeSchemas, md)) {
@@ -3678,7 +3831,8 @@ export class ManageMetadataBase {
          const functionSQL = `SELECT ROUTINE_SCHEMA AS "RoutineSchema", ROUTINE_NAME AS "RoutineName"
                               FROM INFORMATION_SCHEMA.ROUTINES
                               WHERE ROUTINE_TYPE = 'FUNCTION' AND LOWER(ROUTINE_NAME) LIKE '%root%id'`;
-         const functions = (await this.runQuery(pool, functionSQL)).recordset as Array<{ RoutineSchema: string; RoutineName: string }>;
+         // Sent as written: the PostgreSQL auto-quoter would make the catalog's column names case-sensitive.
+         const functions = (await pool.query(functionSQL)).recordset as Array<{ RoutineSchema: string; RoutineName: string }>;
 
          const seeds = this.planLegacyHierarchySeeds(candidates, rootFields, functions);
          for (const seed of seeds) {
@@ -5972,7 +6126,7 @@ export class ManageMetadataBase {
       // CRITICAL: Refresh metadata to pick up soft PK/FK flags
       // Without this, downstream SQL and TypeScript generation will fail
       // because entity.Fields and entity.PrimaryKeys won't reflect the updated flags
-      if (ResolveAdditionalSchemaInfoPath()) {
+      if (ManageMetadataBase.GetSoftPKFKConfig()) {
          logStatus('      Refreshing metadata after applying soft PK/FK configuration...');
          const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
          await md.Refresh();
@@ -6130,7 +6284,8 @@ export class ManageMetadataBase {
    protected async applySoftPKFKConfig(pool: CodeGenConnection, excludeSchemas: string[] = []): Promise<boolean> {
       // Check if additionalSchemaInfo is configured (mj.config.cjs or the RSU env override)
       const configPath = ResolveAdditionalSchemaInfoPath();
-      if (!configPath) {
+      const declaredInMetadata = ManageMetadataBase.EntityDeclarations.length > 0;
+      if (!configPath && !declaredInMetadata) {
          // No additional schema info configured - this is fine, it's optional
          return true;
       }
@@ -6140,13 +6295,13 @@ export class ManageMetadataBase {
       // somewhere unexpected is visible (#5858). RSU itself fails the run when CodeGen creates no
       // entity for a table it added, which is what catches a real mismatch. An unreadable file
       // (below) is still a failure.
-      if (!fs.existsSync(configPath)) {
-         LogWarning(`         additionalSchemaInfo is configured but no file exists yet at ${configPath}; no soft keys applied`);
-         return true;
+      if (configPath && !fs.existsSync(configPath)) {
+         LogWarning(`         additionalSchemaInfo is configured but no file exists yet at ${configPath}`);
+         if (!declaredInMetadata) return true;
       }
 
       try {
-         logStatus(`         Found ${configPath}, applying soft PK/FK configuration...`);
+         logStatus(`         Applying soft PK/FK configuration...`);
          const config = ManageMetadataBase.getSoftPKFKConfig();
          if (!config) {
             logError(`         additionalSchemaInfo file could not be parsed: ${configPath}`);
@@ -7495,7 +7650,15 @@ export class ManageMetadataBase {
                                     ? 'NULL'
                                     : (parsedDefaultValue.trim().toLowerCase() === 'null' ? 'NULL' : `'${escapedParsedDefault}'`);
 
-      const conflictCheck = `SELECT 1 FROM ${this.qs(MjCoreSchema(), 'EntityField')} WHERE ID = '${newEntityFieldUUID}' OR (EntityID = '${n.EntityID}' AND Name = '${n.FieldName}')`;
+      // A declared column's record is part of its insert, so it is never without one.
+      const declared = ManageMetadataBase.PendingDeclaredFields.get(ManageMetadataBase.DeclaredFieldKey(n.EntityID, n.FieldName));
+      const fieldID = declared?.ID ?? newEntityFieldUUID;
+      const declaredColumnName = declared ? `,\n            ${this.qi('Configuration')}` : '';
+      const declaredColumnValue = declared
+         ? `,\n            ${SQLLiteral(declared.Configuration, GetDialect(this.dbProvider.PlatformKey))}`
+         : '';
+
+      const conflictCheck = `SELECT 1 FROM ${this.qs(MjCoreSchema(), 'EntityField')} WHERE ID = '${EscapeSQLString(fieldID)}' OR (EntityID = '${n.EntityID}' AND Name = '${n.FieldName}')`;
       const guard = this.dbProvider.wrapInsertWithConflictGuard(conflictCheck);
 
       // Sequence is an apply-time expression, never a literal: see applyTimeEntityFieldSequenceSQL.
@@ -7533,11 +7696,11 @@ export class ManageMetadataBase {
             ${this.qi('IsUnique')},
             ${this.qi('RelatedEntityDisplayType')},
             ${this.qi('__mj_CreatedAt')},
-            ${this.qi('__mj_UpdatedAt')}
+            ${this.qi('__mj_UpdatedAt')}${declaredColumnName}
          )
          VALUES
          (
-            '${newEntityFieldUUID}',
+            '${EscapeSQLString(fieldID)}',
             '${n.EntityID}', -- Entity: ${n.EntityName}
             ${sequenceExpr},
             '${n.FieldName}',
@@ -7563,7 +7726,7 @@ export class ManageMetadataBase {
             ${this.boolLit(n.IsUnique)},
             '${n.RelationshipDefaultDisplayType}',
             ${this.utcNow()},
-            ${this.utcNow()}
+            ${this.utcNow()}${declaredColumnValue}
          )
       ${guard.suffix}`
    }
@@ -8322,8 +8485,32 @@ WHERE LOWER(TABLE_SCHEMA) = ${schemaLit}
     * @returns `success`, plus the distinct names of the entities rows were deleted from, so the
     *   caller can bring them into scope for the Sequence renumber that follows.
     */
-   protected async deleteUnneededEntityFields(pool: CodeGenConnection, excludeSchemas: string[], entityIDs?: string[]): Promise<{ success: boolean; prunedEntityNames: string[] }> {
+   /** Entities whose base view failed this run. Their field rows are not pruned. */
+   public static FieldPruneExcludedEntityNames: string[] = [];
+
+   /**
+    * Takes {@link FieldPruneExcludedEntityNames} out of a prune scope. An unscoped prune becomes a
+    * scoped one over every other entity.
+    */
+   protected applyFieldPruneExclusions(entityIDs: string[] | undefined): string[] | undefined {
+      const excludedNames = ManageMetadataBase.FieldPruneExcludedEntityNames;
+      if (excludedNames.length === 0) {
+         return entityIDs;
+      }
+      const md = new Metadata(); // global-provider-ok: codegen runs offline against a single provider
+      const excluded = new Set(excludedNames.map(n => n.toLowerCase()));
+      const excludedIDs = new UUIDSet(md.Entities.filter(e => excluded.has(e.Name.toLowerCase())).map(e => e.ID));
+      logStatus(`      Orphan-field prune skips ${excludedNames.length} entit${excludedNames.length === 1 ? 'y' : 'ies'} whose view was not certainly written this run: ${excludedNames.join(', ')}`);
+      return (entityIDs ?? md.Entities.map(e => e.ID)).filter(id => !excludedIDs.Has(id));
+   }
+
+   protected async deleteUnneededEntityFields(pool: CodeGenConnection, excludeSchemas: string[], requestedEntityIDs?: string[]): Promise<{ success: boolean; prunedEntityNames: string[] }> {
       try   {
+         const entityIDs = this.applyFieldPruneExclusions(requestedEntityIDs);
+         // An empty scope means "everything" to the routine, so nothing left to prune ends here.
+         if (entityIDs !== undefined && entityIDs.length === 0 && ManageMetadataBase.FieldPruneExcludedEntityNames.length > 0) {
+            return { success: true, prunedEntityNames: [] };
+         }
          // One SP call regardless of scope: pass the entire entity ID list as a comma-delimited
          // string (mirrors the @ExcludedSchemaNames pattern). The SP fans the list out into
          // a table variable via STRING_SPLIT and filters once. Avoids both per-entity

@@ -225,6 +225,8 @@ describe('ConversationEngine — ConversationType, CommentType & FieldSuggestion
 
         const mockEntityInfo = {
             FieldLevelSecurityApplies: true,
+            EffectiveReadFieldSecurityApplies: true,
+            get GetEffectiveDeniedReadFields() { return this.GetDeniedReadFields; },
             GetDeniedReadFields: () => new Set(['secretsalary']),
         } as unknown as EntityInfo;
 

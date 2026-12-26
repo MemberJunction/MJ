@@ -1,6 +1,7 @@
 import { NormalizeUUID, ScanSQLForScreening, SQLScreeningDialect, SQLScreeningToken } from '@memberjunction/global';
 import { AutoQuoteLeavesWordBare, GetDialect, IdentifierMatches } from '@memberjunction/sql-dialect';
 import { CurrentFieldSecurityGeneration, EntityInfo, FieldSecurityError, FieldSecurityUserRolesKey } from './entityInfo';
+import { ImpersonationEntityPolicy } from './impersonationEntityPolicy';
 import { UserInfo } from './securityInfo';
 import { DeclaredQueryRelation, GetDeclaredQueryRelation } from './dataHooks';
 
@@ -153,6 +154,8 @@ interface CatalogDenialSummary {
     Length: number;
     Generation: number;
     RolesKey: string;
+    APIKeyRowFilters: UserInfo['APIKeyRowFilters'];
+    Impersonated: boolean;
     HasAnyDenial: boolean;
     ProfileKey?: string;
 }
@@ -394,10 +397,13 @@ export class FieldSecuritySQLGate {
         return [...found];
     }
 
-    /** True when `user` is denied at least one field on at least one of `entities`. */
+    /**
+     * True when `user` is denied at least one field on at least one of `entities`, counting a
+     * declared column hidden from them ({@link EntityInfo.GetEffectiveDeniedReadFields}).
+     */
     public static UserCarriesDenials(entities: Iterable<EntityInfo | null | undefined>, user: UserInfo): boolean {
         for (const entity of entities) {
-            if (entity?.FieldLevelSecurityApplies && entity.GetDeniedReadFields(user).size > 0) {
+            if (entity?.EffectiveReadFieldSecurityApplies && entity.GetEffectiveDeniedReadFields(user).size > 0) {
                 return true;
             }
         }
@@ -410,8 +416,8 @@ export class FieldSecuritySQLGate {
      * Memoized per (catalog, user): after the first call it costs a few comparisons. The memo is
      * discarded when the catalog array changes length, when the field-security generation moves
      * (an entity rebuilt, a flag assigned, a cache invalidated; see
-     * `CurrentFieldSecurityGeneration`) or when the user's roles change, which are everything the
-     * answer depends on. A catalog swapped for a new array starts a new memo.
+     * `CurrentFieldSecurityGeneration`) or when the user's roles, API-key row filters or impersonation
+     * change, which are everything the answer depends on. A catalog swapped for a new array starts a new memo.
      */
     public static CatalogHasDenialsForUser(catalog: readonly EntityInfo[] | null | undefined, user: UserInfo): boolean {
         return FieldSecuritySQLGate.catalogDenialSummary(catalog, user).HasAnyDenial;
@@ -436,15 +442,19 @@ export class FieldSecuritySQLGate {
         const entities = catalog ?? [];
         const generation = CurrentFieldSecurityGeneration();
         const rolesKey = FieldSecurityUserRolesKey(user);
+        const impersonated = ImpersonationEntityPolicy.Instance.IsImpersonated(user);
         let byUser = catalogDenialCache.get(entities);
         const existing = byUser?.get(user);
-        if (existing && existing.Length === entities.length && existing.Generation === generation && existing.RolesKey === rolesKey) {
+        if (existing && existing.Length === entities.length && existing.Generation === generation && existing.RolesKey === rolesKey
+            && existing.APIKeyRowFilters === user.APIKeyRowFilters && existing.Impersonated === impersonated) {
             return existing;
         }
         const summary: CatalogDenialSummary = {
             Length: entities.length,
             Generation: generation,
             RolesKey: rolesKey,
+            APIKeyRowFilters: user.APIKeyRowFilters,
+            Impersonated: impersonated,
             HasAnyDenial: FieldSecuritySQLGate.UserCarriesDenials(entities, user),
         };
         if (!byUser) {
@@ -459,8 +469,8 @@ export class FieldSecuritySQLGate {
     private static buildDenialProfileKey(catalog: readonly EntityInfo[], user: UserInfo): string {
         const entries: string[] = [];
         for (const entity of catalog) {
-            if (!entity?.FieldLevelSecurityApplies) continue;
-            const denied = entity.GetDeniedReadFields(user);
+            if (!entity?.EffectiveReadFieldSecurityApplies) continue;
+            const denied = entity.GetEffectiveDeniedReadFields(user);
             if (denied.size > 0) {
                 entries.push(`${NormalizeUUID(entity.ID)}:${[...denied].sort().join(',')}`);
             }
@@ -614,7 +624,7 @@ export class FieldSecuritySQLGate {
         }
         FieldSecuritySQLGate.bindRelations(analysis, FieldSecuritySQLGate.relationIndex(context.Catalog));
         for (const entity of analysis.Restricted) {
-            const denied = entity.GetDeniedReadFields(context.User);
+            const denied = entity.GetEffectiveDeniedReadFields(context.User);
             for (const field of entity.Fields) {
                 if (denied.has(field.Name.trim().toLowerCase())) analysis.Denied.push({ Name: field.Name, Entity: entity });
             }
@@ -624,7 +634,7 @@ export class FieldSecuritySQLGate {
 
     /** Adds `entity` to the restricted set when the user is denied a field on it. */
     private static addIfRestricted(analysis: SQLReadAnalysis, entity: EntityInfo): boolean {
-        if (!entity.FieldLevelSecurityApplies || entity.GetDeniedReadFields(analysis.Context.User).size === 0) {
+        if (!entity.EffectiveReadFieldSecurityApplies || entity.GetEffectiveDeniedReadFields(analysis.Context.User).size === 0) {
             return false;
         }
         analysis.Restricted.add(entity);

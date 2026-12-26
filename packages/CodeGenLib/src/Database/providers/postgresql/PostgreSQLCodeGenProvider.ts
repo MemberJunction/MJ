@@ -1,3 +1,4 @@
+import type { ColumnChange, ColumnTarget, ExpressionToStore, ViewName } from '../../declared-columns/computed-columns';
 import { EntityInfo, EntityFieldInfo, EntityPermissionInfo, IsDatestampsOnlyReturnMode, IsValidSQLIdentifier, ResolveStartupMode, SetProvider, StartupManager } from '@memberjunction/core';
 import { EscapeSQLString, RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import {
@@ -10,12 +11,14 @@ import {
     MaterializedColumnSpec,
     PhasedExecutionResult,
     DataSourceResult,
-    ExcludedBaseViewFieldNames,
+    OmittedTableColumns,
     OrderAlternateBaseViewsTopologically,
 } from '../../codeGenDatabaseProvider';
 import { configInfo, MjCoreSchema } from '../../../Config/config';
 import { logError, logStatus, LogWarning, StartSpinner, SucceedSpinner } from '../../../Misc/status_logging';
 import { BuildMetadataSupportObjectsSQL } from './metadataSupportObjects';
+import { SQLLogging } from '../../../Misc/sql_logging';
+import type { CodeGenConnection } from '../../codeGenDatabaseProvider';
 import { PostgreSQLDialect, DatabasePlatform, SQLDialect, AutoQuotePostgreSQLIdentifiers, restarLayeredOuterView, buildCreateOrReplaceLayeredOuterViewSQL, LayeredOuterRestarError } from '@memberjunction/sql-dialect';
 import {
     shouldIncludeFieldInParams,
@@ -32,6 +35,7 @@ import { PGConnection, GetPgConfig } from '../../../Config/pg-connection';
 import { PostgreSQLCodeGenConnection } from './PostgreSQLCodeGenConnection';
 import * as fs from 'fs';
 import path from 'path';
+import { PostgreSQLColumnBlockerSQL, PostgreSQLColumnChangeSQL, PostgreSQLStoredExpression } from './computedColumnChange';
 import { ExecuteWithFallback } from './viewFallback';
 import type { PGQueryable } from './viewDependencyCapture';
 
@@ -269,6 +273,40 @@ WHERE con.contype = 'f'
 
     // ─── BASE VIEWS ──────────────────────────────────────────────────────
 
+    override ComputedColumnChangeSQL(change: ColumnChange): string {
+        return PostgreSQLColumnChangeSQL(change);
+    }
+
+    override ComputedColumnBlockerSQL(target: ColumnTarget, writtenViews: readonly ViewName[]): string {
+        return PostgreSQLColumnBlockerSQL(target, writtenViews);
+    }
+
+    override async StoredExpression(pool: CodeGenConnection, expression: ExpressionToStore): Promise<string | null> {
+        const transaction = await pool.beginTransaction();
+        try {
+            return await PostgreSQLStoredExpression(transaction, expression);
+        }
+        finally {
+            await transaction.rollback();
+        }
+    }
+
+    override GenerateDeclaredViewProbeSQL(context: BaseViewGenerationContext): string | null {
+        const alias = context.entity.BaseTableCodeName.charAt(0).toLowerCase();
+        const limit = pgDialect.LimitClause(0);
+        return `SELECT ${limit.prefix}* FROM (${this.buildBaseViewSelectSQL(context, alias)}) AS probe ${limit.suffix}`;
+    }
+
+    /** The SELECT body of the base view: select list, FROM with joins, and the soft-delete filter. */
+    private buildBaseViewSelectSQL(context: BaseViewGenerationContext, alias: string): string {
+        const { entity } = context;
+        return `SELECT
+    ${this.buildBaseViewSelectParts(context, alias)}
+FROM
+    ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} AS ${alias}${this.buildBaseViewFromParts(context, entity, alias)}
+${this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins))}`;
+    }
+
     /**
      * Generates a PostgreSQL view-regeneration block for an entity's base view.
      *
@@ -289,8 +327,8 @@ WHERE con.contype = 'f'
      *     functions (spCreate/spUpdate/spDelete returning `SETOF vwFoo`) and dependent
      *     views are CASCADE-dropped — they are regenerated later in the same codegen
      *     output stream, so by the end of the run all dependents are restored to the new
-     *     shape. GRANTs on the view itself are also lost on the CASCADE; codegen always
-     *     re-emits permissions immediately after the view, so they come back too.
+     *     shape. The GRANTs and comment of the view itself are captured first and put back,
+     *     because codegen re-emits only the permissions of the roles it knows.
      *
      * The runtime-apply path also calls this, so the live DB applies the same DO block.
      * `executeWithFallback` (the runtime helper) becomes a no-op for these statements
@@ -318,10 +356,6 @@ WHERE con.contype = 'f'
         // column added by a custom layer comes back on create/update like any other.
         const viewName = entity.GeneratedViewName;
         const alias = entity.BaseTableCodeName.charAt(0).toLowerCase();
-        const whereClause = this.buildSoftDeleteWhereClause(entity, alias, Boolean(context.parentJoins));
-
-        const selectParts = this.buildBaseViewSelectParts(context, alias);
-        const fromParts = this.buildBaseViewFromParts(context, entity, alias);
         const quotedView = pgDialect.QuoteSchema(entity.SchemaName, viewName);
         const schemaLit = entity.SchemaName.replace(/'/g, "''");
         const viewNameLit = viewName.replace(/'/g, "''");
@@ -331,11 +365,7 @@ WHERE con.contype = 'f'
         // the DO block via dollar-quoted literal).
         const createOrReplaceSQL = `CREATE OR REPLACE VIEW ${quotedView}
 AS
-SELECT
-    ${selectParts}
-FROM
-    ${pgDialect.QuoteSchema(entity.SchemaName, entity.BaseTable)} AS ${alias}${fromParts}
-${whereClause}`;
+${this.buildBaseViewSelectSQL(context, alias)}`;
 
         // Helper SQL fragment to restore captured reloptions and enforce
         // (security_invoker = true, security_barrier = true) whenever the view
@@ -401,6 +431,8 @@ DECLARE
   v_target_reloptions TEXT[];
   v_target_owner_oid OID;
   v_target_owner_name TEXT;
+  v_target_grants TEXT[];
+  v_target_comment TEXT;
   v_needs_rls_opts BOOLEAN := FALSE;
   v_current_user_oid OID;
   v_revoke_grantee OID;
@@ -408,8 +440,16 @@ DECLARE
   v_grant_stmt TEXT;
   rec RECORD;
 BEGIN
-  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner)
-    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name
+  SELECT c.reloptions, c.relowner, pg_catalog.pg_get_userbyid(c.relowner), pg_catalog.obj_description(c.oid, 'pg_class'),
+      ARRAY(
+        SELECT 'GRANT ' || g.privilege_type || ' ON ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) ||
+          ' TO ' || (CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_catalog.pg_get_userbyid(g.grantee)) END) ||
+          (CASE WHEN g.is_grantable THEN ' WITH GRANT OPTION' ELSE '' END)
+        FROM pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+        WHERE g.grantee <> c.relowner
+        ORDER BY g.grantee, g.privilege_type
+      )
+    INTO v_target_reloptions, v_target_owner_oid, v_target_owner_name, v_target_comment, v_target_grants
   FROM pg_catalog.pg_class c
   JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
   WHERE n.nspname = '${schemaLit}'
@@ -438,6 +478,7 @@ EXCEPTION WHEN invalid_table_definition THEN
     definition  TEXT,
     grants_sql  TEXT[],
     reloptions  TEXT[],
+    comment     TEXT,
     depth       INT
   ) ON COMMIT DROP;
 
@@ -517,7 +558,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   --   - PUBLIC is grantee oid 0; pg_get_userbyid(0) returns 'unknown
   --     (OID=0)' so handle the PUBLIC case explicitly and use it as the
   --     literal 'PUBLIC' rather than quote_ident on the synthetic name.
-  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, depth)
+  INSERT INTO _vw_regen_deps (schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment, depth)
   SELECT
       dn.nspname,
       dc.relname,
@@ -537,6 +578,7 @@ EXCEPTION WHEN invalid_table_definition THEN
         WHERE g.grantee <> dc.relowner
       ), ARRAY[]::TEXT[]),
       dc.reloptions,
+      pg_catalog.obj_description(dc.oid, 'pg_class'),
       o.depth
   FROM _vw_regen_dep_oids o
   JOIN pg_class dc ON dc.oid = o.view_oid
@@ -641,6 +683,30 @@ EXCEPTION WHEN invalid_table_definition THEN
     EXECUTE format('ALTER VIEW %I.%I OWNER TO %I', '${schemaLit}', '${viewNameLit}', v_target_owner_name);
   END IF;${reassertTargetOptionsSQL}
 
+  -- Give the target back the grants and comment that the drop removed, without what default
+  -- privileges added. CodeGen's own GRANTs, which follow the block, cover only the roles it knows.
+  FOR v_revoke_grantee IN
+    SELECT DISTINCT g.grantee
+    FROM pg_catalog.pg_class c
+    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+    CROSS JOIN LATERAL pg_catalog.aclexplode(coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))) g
+    WHERE n.nspname = '${schemaLit}'
+      AND c.relname = '${viewNameLit}'
+      AND g.grantee <> c.relowner
+  LOOP
+    IF v_revoke_grantee = 0 THEN
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM PUBLIC', '${schemaLit}', '${viewNameLit}');
+    ELSE
+      EXECUTE format('REVOKE ALL ON TABLE %I.%I FROM %I', '${schemaLit}', '${viewNameLit}', pg_catalog.pg_get_userbyid(v_revoke_grantee));
+    END IF;
+  END LOOP;
+  FOREACH v_grant_stmt IN ARRAY COALESCE(v_target_grants, ARRAY[]::TEXT[]) LOOP
+    EXECUTE v_grant_stmt;
+  END LOOP;
+  IF v_target_comment IS NOT NULL THEN
+    EXECUTE format('COMMENT ON VIEW %I.%I IS %L', '${schemaLit}', '${viewNameLit}', v_target_comment);
+  END IF;
+
   -- Replay captured dependents. Best-effort: log + continue on failure.
   -- IMPORTANT: CREATE VIEW, reloptions, and each REVOKE/GRANT run in SEPARATE
   -- inner BEGIN blocks. PL/pgSQL's BEGIN ... EXCEPTION creates an implicit
@@ -648,7 +714,7 @@ EXCEPTION WHEN invalid_table_definition THEN
   -- Ownership restoration runs unwrapped so failed ownership handover rolls
   -- back loudly. Exact ACL replay revokes all non-owner grantees added by
   -- default privileges (including PUBLIC) before replaying captured grants.
-  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions FROM _vw_regen_deps ORDER BY depth, view_name LOOP
+  FOR rec IN SELECT schema_name, view_name, relkind, relispop, owner_oid, owner_name, definition, grants_sql, reloptions, comment FROM _vw_regen_deps ORDER BY depth, view_name LOOP
     BEGIN
       IF rec.relkind = 'm' THEN
         -- When the matview belongs to another role, create it WITH NO DATA first,
@@ -726,6 +792,10 @@ EXCEPTION WHEN invalid_table_definition THEN
           RAISE NOTICE 'Best-effort grant restore skipped dependent %.% (%): %', rec.schema_name, rec.view_name, v_grant_stmt, SQLERRM;
         END;
       END LOOP;
+    END IF;
+
+    IF rec.comment IS NOT NULL AND to_regclass(format('%I.%I', rec.schema_name, rec.view_name)) IS NOT NULL THEN
+      EXECUTE format('COMMENT ON %s %I.%I IS %L', CASE WHEN rec.relkind = 'm' THEN 'MATERIALIZED VIEW' ELSE 'VIEW' END, rec.schema_name, rec.view_name, rec.comment);
     END IF;
   END LOOP;
 
@@ -3344,6 +3414,7 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
         crudDeleteSQL: string;
         ftsSQL: string;
         viewPermSQL: string;
+        viewProbeSQL?: string | null;
         willRegenerate?: Set<string>;
         OnDependentViewUnrestored?: (schema: string, viewName: string) => void;
     }): Promise<PhasedExecutionResult> {
@@ -3365,6 +3436,16 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
                         phase: 'tvf',
                         error: e instanceof Error ? e : new Error(String(e)),
                     };
+                }
+            }
+
+            // A view holding declared SQL is first run as a zero-row probe; when it fails the
+            // view is not touched.
+            if (opts.viewProbeSQL) {
+                try {
+                    await client.query(opts.viewProbeSQL);
+                } catch (e) {
+                    return { success: false, phase: 'view-probe', error: e instanceof Error ? e : new Error(String(e)) };
                 }
             }
 
@@ -3517,13 +3598,9 @@ ORDER BY n.nspname, t.relname, i.relname, k.ord;`;
     private buildBaseViewSelectParts(context: BaseViewGenerationContext, alias: string): string {
         // parentFieldsSelect and rootFieldsSelect have leading commas (e.g. ",\n    Field AS Alias").
         // relatedFieldsSelect does NOT have a leading comma for the first field (starts with "\n    Field...").
-        // `alias.*` unless this entity has a configured base-view column exclusion, in which case the
-        // base-table columns are enumerated instead. See baseTableSelectList / ExcludedBaseViewFieldNames.
-        let select = this.baseTableSelectList(
-            context.entity,
-            alias,
-            ExcludedBaseViewFieldNames(context.entity.Name, configInfo?.baseViewExcludedFields ?? [])
-        );
+        // `alias.*` unless the view leaves out a column of the base table, in which case the others
+        // are enumerated instead. See baseTableSelectList / OmittedTableColumns.
+        let select = this.baseTableSelectList(context.entity, alias, OmittedTableColumns(context, configInfo?.baseViewExcludedFields ?? []));
         if (context.parentFieldsSelect) select += context.parentFieldsSelect;
         if (context.relatedFieldsSelect) select += `,${context.relatedFieldsSelect}`;
         if (context.rootFieldsSelect) select += context.rootFieldsSelect;

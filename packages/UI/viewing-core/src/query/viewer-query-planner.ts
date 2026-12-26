@@ -87,7 +87,7 @@ export interface ViewerQueryPlannerInput {
   ServerSideFiltering?: boolean;
   /** Whether binary columns are included in `Fields` (defaults to `false`). */
   IncludeBinaryFields?: boolean;
-  /** Explicit denied-read field names merged with `EntityInfo.GetDeniedReadFields(User)`. */
+  /** Explicit denied-read field names merged with `EntityInfo.GetEffectiveDeniedReadFields(User)`. */
   DeniedReadFields?: ReadonlySet<string>;
 }
 
@@ -143,7 +143,7 @@ export interface ViewerQueryPlan {
  * Responsibilities:
  * - Two-path target routing (`ViewHasProperties` / `CustomWhereClause` / `SmartFilterEnabled` vs dynamic drafts)
  * - Passing `Filter` strictly as a `CompositeFilterDescriptor` object (never `JSON.stringify`, never `GenerateWhereClauseFromFilterState`)
- * - FLS-aware `Fields` narrowing (`GetDeniedReadFields` omission)
+ * - FLS-aware `Fields` narrowing (`GetEffectiveDeniedReadFields` omission, hidden declared columns included)
  * - PK-only `AfterKey` keyset seek vs `StartRow` offset fallback
  * - `CountFingerprint` memoization with `SkipTotalRowCount: true`
  * - Parallel `BuildAggregateParams` propagation
@@ -543,7 +543,7 @@ export class ViewerQueryPlanner {
 
     const denied = new Set<string>();
     if (input.User) {
-      for (const f of entity.GetDeniedReadFields(input.User)) {
+      for (const f of entity.GetEffectiveDeniedReadFields(input.User)) {
         denied.add(f.trim().toLowerCase());
       }
     }

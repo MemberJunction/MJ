@@ -6782,10 +6782,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     /** The field-security check other predicates get: a property with a value may not filter a field the user cannot read. */
     private assertViewPropertyFieldsReadable(declared: UserViewProperty[], values: ViewPropertyValues, entityInfo: EntityInfo, user: UserInfo): void {
-        if (!entityInfo.FieldLevelSecurityApplies) {
+        if (!entityInfo.EffectiveReadFieldSecurityApplies) {
             return;
         }
-        const denied = entityInfo.GetDeniedReadFields(user);
+        const denied = entityInfo.GetEffectiveDeniedReadFields(user);
         for (const property of declared) {
             if (values[property.Name] !== null && denied.has(property.Target.Field.trim().toLowerCase())) {
                 throw new FieldSecurityError(property.Target.Field, entityInfo.Name);
@@ -7012,7 +7012,8 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
 
     /**
      * Returns the SELECT list for a single-record load: `*` normally, or an explicit list of
-     * the columns this user is allowed to read when field security denies them any. With
+     * the columns this user is allowed to read when field security or a withheld declared
+     * column denies them any (`GetEffectiveDeniedReadFields`). With
      * `tableAlias`, every column (or the `*`) is qualified with it.
      *
      * Deliberately NOT routed through RunView, which is the other way to get this behavior.
@@ -7023,10 +7024,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      */
     protected buildFieldSecuritySelectList(entityInfo: EntityInfo, user: UserInfo | undefined, tableAlias?: string): string {
         const prefix = tableAlias ? `${tableAlias}.` : '';
-        if (!user || !entityInfo.FieldLevelSecurityApplies) {
+        if (!user || !entityInfo.EffectiveReadFieldSecurityApplies) {
             return `${prefix}*`; // the overwhelmingly common case — one boolean, unchanged SQL
         }
-        const denied = entityInfo.GetDeniedReadFields(user);
+        const denied = entityInfo.GetEffectiveDeniedReadFields(user);
         if (denied.size === 0) {
             return `${prefix}*`;
         }
@@ -7157,7 +7158,7 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
         // field (the per-request precompute contract).
         const user = contextUser ?? this.CurrentUser;
         const deniedSearchFields: Set<string> = deniedFields
-            ?? (entityInfo.FieldLevelSecurityApplies && user ? entityInfo.GetDeniedReadFields(user) : new Set<string>());
+            ?? (user && entityInfo.EffectiveReadFieldSecurityApplies ? entityInfo.GetEffectiveDeniedReadFields(user) : new Set<string>());
 
         // The full-text index spans its indexed columns as one unit — a denied FTS-indexed
         // column cannot be excluded from the index function. When (and only when) a denied
@@ -13478,10 +13479,10 @@ export abstract class GenericDatabaseProvider extends DatabaseProviderBase imple
      * when there is no caller, or for MJ_Metadata, which every principal loads to learn the schema.
      */
     private datasetItemDeniedFields(datasetName: string, entity: EntityInfo | undefined, contextUser: UserInfo | undefined): Set<string> {
-        if (!entity || !contextUser || datasetName === GenericDatabaseProvider._mjMetadataDatasetName || !entity.FieldLevelSecurityApplies) {
+        if (!entity || !contextUser || datasetName === GenericDatabaseProvider._mjMetadataDatasetName || !entity.EffectiveReadFieldSecurityApplies) {
             return new Set<string>();
         }
-        return entity.GetDeniedReadFields(contextUser);
+        return entity.GetEffectiveDeniedReadFields(contextUser);
     }
 
     /**

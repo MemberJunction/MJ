@@ -454,8 +454,8 @@ export abstract class BaseSavedQueryAction extends BaseAction {
     protected CollectCatalogDeniedFields(provider: IMetadataProvider, contextUser: UserInfo): Set<string> {
         const denied = new Set<string>();
         const queriesEntity = provider.EntityByName('MJ: Queries');
-        if (queriesEntity && typeof queriesEntity.GetDeniedReadFields === 'function') {
-            for (const name of queriesEntity.GetDeniedReadFields(contextUser)) {
+        if (queriesEntity && typeof queriesEntity.GetEffectiveDeniedReadFields === 'function') {
+            for (const name of queriesEntity.GetEffectiveDeniedReadFields(contextUser)) {
                 denied.add(name.trim().toLowerCase());
             }
         }

@@ -5,8 +5,7 @@ import {
     LogError,
     LogStatus,
     RunView,
-    UserInfo,
-    WellKnownUserSource
+    UserInfo
 } from '@memberjunction/core';
 import { AIPromptParams } from '@memberjunction/ai-core-plus';
 import { AIEngineBase } from '@memberjunction/ai-engine-base';
@@ -96,7 +95,7 @@ export function GetRegisteredRestrictedFieldLLMClassifier(): RestrictedFieldLLMC
 }
 
 /**
- * Result of inspecting a comment message against the linked entity's Field-Level Security rules.
+ * Result of inspecting a comment message against the linked entity's read restrictions.
  */
 export interface RestrictedFieldInspectionResult {
     /**
@@ -106,7 +105,7 @@ export interface RestrictedFieldInspectionResult {
     Allowed: boolean;
     /** Human-readable refusal reason when `Allowed === false`. */
     Reason: string | null;
-    /** Canonical `EntityFieldInfo.Name` values of all FLS-governed fields referenced by the comment. */
+    /** Canonical `EntityFieldInfo.Name` values of all restricted fields referenced by the comment. */
     DetectedFields: string[];
     /** Subset of `DetectedFields` that the authoring user is denied Read access to. */
     AuthorDeniedFields: string[];
@@ -114,14 +113,15 @@ export interface RestrictedFieldInspectionResult {
 
 /**
  * Inspects a comment (`messageText`) posted on an anchored conversation to detect whether it
- * references any FLS-governed fields on `entityInfo`, and stamps any newly detected field names
+ * references any restricted fields on `entityInfo` (`EntityInfo.IsReadRestrictable`: fields with field
+ * permissions, declared columns and copies of them), and stamps any newly detected field names
  * into `conversation.AnchorMetadataObject.restrictedFields`.
  *
  * Two-stage detection:
  * 1. **Stage 1 (Deterministic, 0ms)**: Checks direct field anchors (`AnchorType === 'Field'`),
- *    restricted field names/labels (`Name`, camelCase words, `DisplayName`), and actual restricted
- *    field values loaded from the linked record.
- * 2. **Stage 2 (Semantic LLM Classifier)**: If `entityInfo` has remaining unmatched FLS fields and
+ *    names/labels (`Name`, camelCase words, `DisplayName`) of fields with field permissions, and actual
+ *    restricted field values loaded from the linked record.
+ * 2. **Stage 2 (Semantic LLM Classifier)**: If `entityInfo` has remaining unmatched restricted fields and
  *    `messageText` is non-empty, invokes either the registered `RestrictedFieldLLMClassifierCallback`
  *    or a lightweight `AIEngine` language model to detect semantic/paraphrased references
  *    (for example `"making six figures"` → `Salary`).
@@ -138,7 +138,7 @@ export async function InspectAndStampRestrictedFieldsForComment(params: {
     const { Provider, ContextUser, Conversation, EntityInfo: entityInfo, MessageText } = params;
 
     // fls-guard: inspect and stamp restrictedFields on anchored conversation comments
-    if (!entityInfo.FieldLevelSecurityApplies) {
+    if (!entityInfo.EffectiveReadFieldSecurityApplies) {
         return {
             Allowed: true,
             Reason: null,
@@ -147,7 +147,7 @@ export async function InspectAndStampRestrictedFieldsForComment(params: {
         };
     }
 
-    const restrictedFields = entityInfo.Fields.filter((f) => f.HasFieldPermissions);
+    const restrictedFields = entityInfo.Fields.filter((f) => entityInfo.IsReadRestrictable(f));
     if (restrictedFields.length === 0) {
         return {
             Allowed: true,
@@ -162,7 +162,7 @@ export async function InspectAndStampRestrictedFieldsForComment(params: {
     // comment text against hidden system-loaded values would create a yes/no guessing oracle.
     // Only fields the author CAN read are eligible for record-value matching (to stamp restrictedFields
     // so downstream readers who lack access to that field do not see the thread).
-    const deniedLower = entityInfo.GetDeniedReadFields(ContextUser);
+    const deniedLower = entityInfo.GetEffectiveDeniedReadFields(ContextUser);
     const authorReadableRestrictedFields = restrictedFields.filter(
         (f) => !deniedLower.has(f.Name.trim().toLowerCase())
     );
@@ -183,8 +183,10 @@ export async function InspectAndStampRestrictedFieldsForComment(params: {
         if (rawRecordValues) {
             readableRecordValues = {};
             for (const f of authorReadableRestrictedFields) {
-                if (Object.prototype.hasOwnProperty.call(rawRecordValues, f.Name)) {
-                    readableRecordValues[f.Name] = rawRecordValues[f.Name];
+                // An explicit field list returns a column under its CodeName when that differs from its Name.
+                const key = [f.Name, f.CodeName].find((k) => Object.prototype.hasOwnProperty.call(rawRecordValues, k));
+                if (key !== undefined) {
+                    readableRecordValues[f.Name] = rawRecordValues[key];
                 }
             }
         }
@@ -200,7 +202,7 @@ export async function InspectAndStampRestrictedFieldsForComment(params: {
     );
     const detectedSet = new Set<string>(deterministicMatches);
 
-    // Stage 2: Semantic LLM classification for any remaining FLS-governed fields
+    // Stage 2: Semantic LLM classification for any remaining restricted fields
     const text = (MessageText ?? '').trim();
     const unmatchedFields = restrictedFields.filter((f) => !detectedSet.has(f.Name));
     if (!params.SkipLLMStage && text.length > 0 && unmatchedFields.length > 0) {
@@ -281,6 +283,11 @@ export async function InspectAndStampRestrictedFieldsForComment(params: {
     };
 }
 
+/**
+ * The linked record's values for `restrictedFields`, all of which `contextUser` may read. Null when
+ * there is no record to read. Throws when the read fails, so the comment is refused instead of being
+ * saved without the check.
+ */
 async function loadLinkedRecordRestrictedFieldValues(
     provider: IMetadataProvider,
     contextUser: UserInfo,
@@ -296,34 +303,22 @@ async function loadLinkedRecordRestrictedFieldValues(
         return null;
     }
 
-    try {
-        const systemUser = (await WellKnownUserSource.Instance.GetSystemUser(provider)) ?? contextUser;
-        const rv = RunView.FromMetadataProvider(provider);
-        const fieldNames = [
-            ...entityInfo.PrimaryKeys.map((pk) => pk.Name),
-            ...restrictedFields.map((f) => f.Name)
-        ];
-        const result = await rv.RunView<AnchoredRecordValues>(
-            {
-                EntityName: entityInfo.Name,
-                ExtraFilter: pkFilter,
-                Fields: fieldNames,
-                MaxRows: 1,
-                ResultType: 'simple'
-            },
-            systemUser
-        );
-        if (result.Success && result.Results && result.Results.length > 0) {
-            return result.Results[0];
-        }
-    } catch (error) {
-        LogError(
-            `loadLinkedRecordRestrictedFieldValues failed on ${entityInfo.Name} (${linkedRecordId}): ${
-                error instanceof Error ? error.message : String(error)
-            }`
-        );
+    // As the author, who may read every requested field. The system user may not: its roles can lack
+    // read permission on the entity, or on something a declared column is built from.
+    const result = await RunView.FromMetadataProvider(provider).RunView<AnchoredRecordValues>(
+        {
+            EntityName: entityInfo.Name,
+            ExtraFilter: pkFilter,
+            Fields: [...entityInfo.PrimaryKeys.map((pk) => pk.Name), ...restrictedFields.map((f) => f.Name)],
+            MaxRows: 1,
+            ResultType: 'simple'
+        },
+        contextUser
+    );
+    if (!result.Success) {
+        throw new Error(`could not read the restricted fields of ${entityInfo.Name} (${linkedRecordId}): ${result.ErrorMessage}`);
     }
-    return null;
+    return result.Results?.[0] ?? null;
 }
 
 async function runSemanticRestrictedFieldClassifier(

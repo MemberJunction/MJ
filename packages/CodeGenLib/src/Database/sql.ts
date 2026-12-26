@@ -507,13 +507,21 @@ public async recompileAllBaseViews(ds: CodeGenConnection, excludeSchemas: string
    return failures.length === 0;
  }
  
+ private failedSQLFiles: readonly string[] = [];
+
+ /** The files that failed in the last {@link ExecuteSQLFiles}, as they were given to it. */
+ public get FailedSQLFiles(): readonly string[] {
+    return this.failedSQLFiles;
+ }
+
  /**
   * Executes every file, in order, even after one fails, so a single run surfaces every broken
   * object instead of stopping at the first (each provider logs its own failures). Returns false
-  * when any file failed.
+  * when any file failed, and names those in {@link FailedSQLFiles}.
   */
  public async ExecuteSQLFiles(filePaths: string[], outputMessages: boolean): Promise<boolean> {
     const failedFiles: string[] = [];
+    this.failedSQLFiles = failedFiles;
     for (const filePath of filePaths) {
        const startTime = Date.now();
        const ok = await this.ExecuteSQLFile(filePath);

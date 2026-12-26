@@ -101,8 +101,8 @@ function buildWritableFieldSchema(entityInfo: EntityInfo, user: UserInfo): Array
 }
 
 function buildReadableFieldSchema(entityInfo: EntityInfo, user: UserInfo): Array<Record<string, unknown>> {
-    const deniedRead = typeof entityInfo.GetDeniedReadFields === 'function'
-        ? entityInfo.GetDeniedReadFields(user)
+    const deniedRead = typeof entityInfo.GetEffectiveDeniedReadFields === 'function'
+        ? entityInfo.GetEffectiveDeniedReadFields(user)
         : new Set<string>();
     const out: Array<Record<string, unknown>> = [];
     for (const field of entityInfo.Fields) {

@@ -989,6 +989,12 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     /** Debounce timer for {@link scheduleMetadataMemberRefresh}, and for {@link scheduleMetadataRefreshRetry}. */
     private _metadataMemberRefreshTimer: ReturnType<typeof setTimeout> | null = null;
 
+    /** Set by {@link StopBackgroundMetadataRefreshes}: no timer-driven metadata refresh is armed or started after it. */
+    private _backgroundMetadataRefreshesStopped = false;
+
+    /** Timer-driven metadata refreshes that have started and not yet settled, so teardown can wait for them. */
+    private readonly _backgroundMetadataRefreshes = new Set<Promise<void>>();
+
     /**
      * Records which entities compose this provider's metadata, from the loaded MJ_Metadata
      * dataset result, and registers this instance with the static event fan-out so writes to any
@@ -1481,12 +1487,54 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             }
             clearTimeout(this._metadataMemberRefreshTimer);
         }
+        if (this._backgroundMetadataRefreshesStopped) {
+            return;
+        }
         this._metadataMemberRefreshTimer = setTimeout(() => {
             this._metadataMemberRefreshTimer = null;
-            this.RefreshAfterMetadataMemberChange().catch((e: unknown) => {
-                LogError(`Metadata refresh after a member-entity change failed: ${e instanceof Error ? e.message : String(e)}`);
-            });
+            this.runBackgroundMetadataRefresh(
+                () => this.RefreshAfterMetadataMemberChange(),
+                'Metadata refresh after a member-entity change failed'
+            );
         }, this.MetadataMemberRefreshDelayMs);
+    }
+
+    /**
+     * Starts a timer-driven metadata refresh and tracks it until it settles, so
+     * {@link StopBackgroundMetadataRefreshes} can wait for it. Does nothing once refreshes are
+     * stopped: the provider is being torn down and its connection is about to close.
+     */
+    private runBackgroundMetadataRefresh(work: () => Promise<boolean>, failureMessage: string): void {
+        if (this._backgroundMetadataRefreshesStopped) {
+            return;
+        }
+        const refresh: Promise<void> = work()
+            .then(() => undefined)
+            .catch((e: unknown) => {
+                LogError(`${failureMessage}: ${e instanceof Error ? e.message : String(e)}`);
+            })
+            .finally(() => {
+                this._backgroundMetadataRefreshes.delete(refresh);
+            });
+        this._backgroundMetadataRefreshes.add(refresh);
+    }
+
+    /**
+     * Stops every timer-driven metadata refresh before the provider's connection closes: cancels
+     * the pending member-change, retry and peer-notice timers, refuses new ones, and waits for any
+     * refresh already running to settle. Without this, a write made just before teardown (the
+     * metadata rows `mj sync push` saves) arms a refresh that fires after the caller has closed
+     * the pool, and every read it makes fails with "Connection pool is closed". Database providers
+     * call it from `Dispose()`; the provider is not used for metadata refreshes afterwards.
+     */
+    protected async StopBackgroundMetadataRefreshes(): Promise<void> {
+        this._backgroundMetadataRefreshesStopped = true;
+        this.CancelPendingMetadataMemberRefresh();
+        if (this._peerMetadataNoticeTimer) {
+            clearTimeout(this._peerMetadataNoticeTimer);
+            this._peerMetadataNoticeTimer = null;
+        }
+        await Promise.all([...this._backgroundMetadataRefreshes]);
     }
 
     // ── Metadata change notices from other servers ─────────────────────
@@ -1557,6 +1605,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (!this.IsMetadataChangeNotice(event)) {
             return false;
         }
+        if (this._backgroundMetadataRefreshesStopped) {
+            return true; // a notice, but this provider is being torn down and runs no more checks
+        }
         const now = Date.now();
         this._peerMetadataNoticeFirstAt ??= now;
         if (now - this._peerMetadataNoticeFirstAt >= ProviderBase.PeerMetadataNoticeMaxDeferralMs) {
@@ -1604,9 +1655,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
     private runPeerMetadataCheck(): void {
         this._peerMetadataNoticeRetries = 0;
         this._peerMetadataNoticeFirstAt = null;
-        this.RefreshIfNeeded(undefined, true).catch((e: unknown) => {
-            LogError(`Metadata check after another server's change failed: ${e instanceof Error ? e.message : String(e)}`);
-        });
+        this.runBackgroundMetadataRefresh(
+            () => this.RefreshIfNeeded(undefined, true),
+            "Metadata check after another server's change failed"
+        );
     }
 
     /**
@@ -1616,6 +1668,9 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * next notice, or the periodic poll, picks the change up.
      */
     private handlePeerMetadataNoticeRetry(): void {
+        if (this._backgroundMetadataRefreshesStopped) {
+            return;
+        }
         this._peerMetadataNoticeRetries++;
         if (this._peerMetadataNoticeRetries > ProviderBase.MaxMetadataMemberRefreshWaits) {
             LogError(`Metadata check after another server's change was dropped: this provider has been inside a transaction for ${this._peerMetadataNoticeRetries} windows. The next notice or the periodic check will pick the change up.`);
@@ -1774,7 +1829,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * process alive.
      */
     private scheduleMetadataRefreshRetry(reason: string): void {
-        if (this._metadataMemberRefreshTimer) {
+        if (this._metadataMemberRefreshTimer || this._backgroundMetadataRefreshesStopped) {
             return;
         }
         const delays = ProviderBase.MetadataRefreshRetryDelaysMs;
@@ -1783,9 +1838,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         LogStatus(`[Metadata] Refresh postponed (${reason}); trying again in ${Math.round(delay / 1000)} s`);
         const timer = setTimeout(() => {
             this._metadataMemberRefreshTimer = null;
-            this.RefreshAfterMetadataMemberChange().catch((e: unknown) => {
-                LogError(`Metadata refresh retry failed: ${e instanceof Error ? e.message : String(e)}`);
-            });
+            this.runBackgroundMetadataRefresh(
+                () => this.RefreshAfterMetadataMemberChange(),
+                'Metadata refresh retry failed'
+            );
         }, delay);
         if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
             (timer as { unref(): void }).unref();
@@ -1941,6 +1997,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @param contextUser - The acting user; field- and row-level security are applied for them
      * @param forceRefresh - Bypass any cache. This provider has none, so it always looks up.
      * @returns The display name of the record, or an empty string if not found or not readable
+     * @throws When the lookup itself failed
      */
     public async GetEntityRecordName(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo, forceRefresh: boolean = false): Promise<string> {
         return this.InternalGetEntityRecordName(entityName, compositeKey, contextUser);
@@ -1963,7 +2020,8 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * @param entityName - The name of the entity
      * @param compositeKey - The primary key value(s) for the record
      * @param contextUser - Optional user context for permissions
-     * @returns The display name of the record or null if not found
+     * @returns The display name of the record, or an empty value if not found or not readable
+     * @throws When the lookup itself failed
      */
     protected abstract InternalGetEntityRecordName(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo): Promise<string>;
 
@@ -4392,7 +4450,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
      * The cache key and the SELECT list are built at different moments of a request. Read
      * independently, a metadata refresh landing between the two would key a slot for one
      * permission class and fill it with another's columns. Sharing one answer per request rules
-     * that out. Empty when field security does not apply.
+     * that out. Empty when neither field security nor a hidden declared column applies (see {@link EntityInfo.GetEffectiveDeniedReadFields}).
      *
      * @param params - The request; the memo is keyed on this object
      * @param entity - The entity being read
@@ -4406,7 +4464,7 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
         if (memo && memo.User === user && UUIDsEqual(memo.EntityID, entity.ID)) {
             return memo.Denied;
         }
-        const denied = entity.FieldLevelSecurityApplies ? entity.GetDeniedReadFields(user) : new Set<string>();
+        const denied = entity.EffectiveReadFieldSecurityApplies ? entity.GetEffectiveDeniedReadFields(user) : new Set<string>();
         this._requestDeniedReadFields.set(params, { User: user, EntityID: entity.ID, Denied: denied });
         return denied;
     }
@@ -4614,10 +4672,10 @@ export abstract class ProviderBase implements IMetadataProvider, IRunViewProvide
             return rows;
         }
         const entity = this.ResolveRunViewEntitySync(params);
-        if (!entity?.FieldLevelSecurityApplies) {
+        if (!entity?.EffectiveReadFieldSecurityApplies) {
             return rows;
         }
-        const denied = entity.GetDeniedReadFields(contextUser);
+        const denied = entity.GetEffectiveDeniedReadFields(contextUser);
         if (denied.size === 0) {
             return rows;
         }

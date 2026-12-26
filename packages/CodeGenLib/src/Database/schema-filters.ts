@@ -18,6 +18,19 @@ export function schemaNameInList(schema: string, list: string[] | undefined | nu
 }
 
 /**
+ * Entities whose SchemaName is not in excludeSchemas (case-insensitive).
+ * This is the CodeGen run's in-scope set: SQL objects and GRANTs are
+ * generated and executed only for these. excludeSchemas means "not this run".
+ */
+export function EntitiesNotInExcludedSchemas<T extends { SchemaName: string }>(
+    entities: readonly T[],
+    excludeSchemas: readonly string[],
+): T[] {
+    const exclude = new Set(excludeSchemas.map((s) => s.toLowerCase()));
+    return entities.filter((e) => !exclude.has(e.SchemaName.toLowerCase()));
+}
+
+/**
  * Cascade SQL for a related entity whose FK points at `parentSchema`.
  * Default is intra-schema only. `allowCrossSchemaCascadeDeletes` restores the
  * historical walk across every schema in metadata — that is a dangerous

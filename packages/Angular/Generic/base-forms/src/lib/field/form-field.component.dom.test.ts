@@ -1044,6 +1044,15 @@ describe('MjFormFieldComponent — field-level security', () => {
     expect(f.componentInstance.IsFieldReadableByUser).toBe(true);
   });
 
+  it('hides a declared column withheld from the user, with field security off', () => {
+    const record = makeWidget();
+    Object.defineProperty(record.EntityInfo, 'HasDeclaredColumns', { get: () => true, configurable: true });
+    vi.spyOn(record.EntityInfo, 'GetDeclaredColumnWithheldFields').mockReturnValue(new Set(['description']));
+    const f = render({ Record: record, FieldName: 'Description', Type: 'textbox', Provider: { CurrentUser: userWithRoles([INTERN_ROLE_ID]) } });
+    expect(f.componentInstance.IsFieldReadableByUser).toBe(false);
+    expect(query(f, '.mj-forms-field')).toBeNull();
+  });
+
   it('never calls Get() for a denied field — rendering one would throw', () => {
     // The whole point of gating in the template rather than catching downstream: a single
     // denied field must not be able to take out the form it sits in.

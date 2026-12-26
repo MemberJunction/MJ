@@ -677,6 +677,13 @@ export class EntityRecordNameInput  {
 }
 
 /**
+ * Status value on {@link EntityRecordNameResult} indicating that the lookup itself failed
+ * (a thrown query or transport error), as distinct from a missing, withheld, or invalid-key
+ * lookup.
+ */
+export const ENTITY_RECORD_NAME_ERROR_STATUS = 'Error' as const;
+
+/**
  * Result of an entity record name lookup operation.
  * Contains the display name and status information for the requested record.
  */
@@ -686,6 +693,25 @@ export class EntityRecordNameResult  {
     CompositeKey: CompositeKey
     EntityName: string;
     RecordName?: string;
+
+    /**
+     * Status value on {@link EntityRecordNameResult} when the lookup itself failed (a thrown query
+     * or transport error), as distinct from a missing, withheld, or invalid-key lookup.
+     */
+    public static readonly ErrorStatus = ENTITY_RECORD_NAME_ERROR_STATUS;
+
+    /**
+     * True when `result` represents a failed record-name lookup (`Success === false` and
+     * `Status === 'Error'`) rather than a found, missing, withheld, or invalid-key outcome.
+     */
+    public static IsLookupFailure(result: Pick<EntityRecordNameResult, 'Success' | 'Status'> | null | undefined): boolean {
+        return result != null && result.Success === false && result.Status === EntityRecordNameResult.ErrorStatus;
+    }
+
+    /** The error a single-record lookup throws when it failed. The cause is logged where it happened, not repeated here. */
+    public static LookupFailureError(entityName: string): Error {
+        return new Error(`The name of this '${entityName}' record could not be looked up. Try again.`);
+    }
  }
 
 /**
@@ -1256,6 +1282,7 @@ export interface IMetadataProvider {
      * @param contextUser - the acting user; field- and row-level security are applied for them
      * @param forceRefresh - if true, bypasses cache and fetches fresh from database
      * @returns the name of the record
+     * @throws when the lookup itself failed, so a caller can offer a retry instead of showing the record as unnamed
      */
     GetEntityRecordName(entityName: string, compositeKey: CompositeKey, contextUser?: UserInfo, forceRefresh?: boolean): Promise<string>
 

@@ -142,12 +142,13 @@ const DISPLAY_STATE_FIELD_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Computes the lowercased set of read-denied field names from role-level FLS (`EntityInfo.GetDeniedReadFields`).
+ * Computes the lowercased set of read-denied field names: role-level FLS plus hidden
+ * declared columns (`EntityInfo.GetEffectiveDeniedReadFields`).
  */
 export function CollectDeniedReadFieldNames(entityInfo: EntityInfo, contextUser: UserInfo): Set<string> {
     const denied = new Set<string>();
-    if (typeof entityInfo.GetDeniedReadFields === 'function') {
-        for (const name of entityInfo.GetDeniedReadFields(contextUser)) {
+    if (typeof entityInfo.GetEffectiveDeniedReadFields === 'function') {
+        for (const name of entityInfo.GetEffectiveDeniedReadFields(contextUser)) {
             const trimmed = name.trim().toLowerCase();
             if (trimmed.length > 0) {
                 denied.add(trimmed);

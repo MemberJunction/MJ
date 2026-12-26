@@ -37,7 +37,8 @@ vi.mock('@memberjunction/core', async (importOriginal) => {
 
 import { EntityInfo } from '@memberjunction/core';
 import { AngularClientGeneratorBase } from '../Angular/angular-codegen';
-import { SQLCodeGenBase, EntitiesNotInExcludedSchemas } from '../Database/sql_codegen';
+import { SQLCodeGenBase } from '../Database/sql_codegen';
+import { EntitiesNotInExcludedSchemas } from '../Database/schema-filters';
 import { ManageMetadataBase } from '../Database/manage-metadata';
 import { FindUnmatchedIncludeSchemas } from '../Database/schema-scope';
 import type { CodeGenConnection } from '../Database/codeGenDatabaseProvider';

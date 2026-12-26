@@ -178,7 +178,7 @@ describe('ExcelAddin operations, add-in on', () => {
         const viewId = '6F1D4A6E-0C5E-4B53-9E0B-6F2C1D8E9A10';
         const firstNameField = new EntityFieldInfo({ Name: 'FirstName', Type: 'nvarchar', DisplayName: 'First Name', DefaultInView: true, Sequence: 1 });
         const statusField = new EntityFieldInfo({ Name: 'Status', Type: 'nvarchar', DisplayName: 'Status', DefaultInView: true, Sequence: 2 });
-        const entity = Object.create(EntityInfo.prototype) as EntityInfo;
+        const entity = new EntityInfo({ ID: entityId, Name: 'MJ: Members' });
         Object.assign(entity, {
             ID: entityId,
             Name: 'MJ: Members',
@@ -265,6 +265,53 @@ describe('ExcelAddin operations, add-in on', () => {
         );
         expect(sqli.Success).toBe(false);
         expect(sqli.ErrorMessage).toMatch(/unsafe sql filter/i);
+    });
+
+    it('refuses an =MJ.VIEW filter on a declared column withheld from the caller', async () => {
+        // Members has no field security of its own: only its effective denied set names RecordName.
+        const entityId = '9C4D5E6F-3A4B-4C5D-8E0F-2A3B4C5D6E7F';
+        const viewId = '7A2E5B7F-1D6F-4C64-8F1C-7A3D2E9F0B21';
+        const statusField = new EntityFieldInfo({ Name: 'Status', Type: 'nvarchar', DisplayName: 'Status', DefaultInView: true, Sequence: 1 });
+        const recordNameField = new EntityFieldInfo({ Name: 'RecordName', Type: 'nvarchar', DisplayName: 'Record Name', IsVirtual: true, Sequence: 2 });
+        const entity = new EntityInfo({ ID: entityId, Name: 'MJ: Entity Actions', IncludeInAPI: true });
+        Object.assign(entity, { GetUserPermisions: () => ({ CanRead: true }), GetDeclaredColumnWithheldFields: () => new Set(['recordname']) });
+        Object.defineProperty(entity, 'Fields', { get: () => [statusField, recordNameField] });
+        Object.defineProperty(entity, 'HasDeclaredColumns', { get: () => true });
+        expect(entity.FieldLevelSecurityApplies).toBe(false);
+
+        const viewObj = {
+            ID: viewId,
+            Name: 'Entity Actions',
+            EntityID: entityId,
+            Load: vi.fn(async () => true),
+            UserCanView: true,
+            Columns: [],
+            ViewEntityInfo: entity,
+        } as unknown as MJUserViewEntityExtended;
+        const runViewCalls: Array<{ EntityName?: string; ViewID?: string; ExtraFilter?: string }> = [];
+        const viewProvider = {
+            Entities: [entity],
+            GetEntityObject: vi.fn(async () => viewObj),
+            RunView: vi.fn(async (params: { EntityName?: string; ViewID?: string; ExtraFilter?: string }) => {
+                runViewCalls.push(params);
+                if (params.EntityName === 'MJ: User Views') {
+                    return { Success: true, Results: [{ ID: viewId, Name: 'Entity Actions', EntityID: entityId, UserID: user.ID, IsShared: true }] };
+                }
+                return { Success: true, Results: [{ Status: 'Active' }], TotalRowCount: 1 };
+            }),
+        } as unknown as IMetadataProvider;
+        const viewContext: RemoteOpServerContext = { provider: viewProvider, user, emitProgress: vi.fn() };
+        const evaluate = (filter: string) =>
+            new ExcelAddinEvaluateCustomFunctionServerOperation().ExecuteServer(
+                { Kind: 'View', Target: 'MJ: Entity Actions', ViewNameOrId: 'Entity Actions', Filter: filter },
+                viewContext,
+            );
+
+        expect((await evaluate("Status='Active'")).Success).toBe(true);
+        const refused = await evaluate("RecordName='Secret Action Name'");
+        expect(refused.Success).toBe(false);
+        expect(refused.ErrorMessage).toMatch(/permission to filter on field "RecordName"/);
+        expect(runViewCalls.some(c => (c.ExtraFilter ?? '').includes('RecordName'))).toBe(false);
     });
 });
 

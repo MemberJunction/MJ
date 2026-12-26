@@ -36,6 +36,8 @@ function fakeProvider(entities: EntityShape[], platform?: DatabasePlatform): IMe
             GetUserPermisions: () => ({ CanRead: e.canRead ?? true }),
             GetEffectiveRowFilterWhereClause: () => e.rowFilter ?? '',
             GetDeniedReadFields: () => new Set(e.deniedFields ?? []),
+            EffectiveReadFieldSecurityApplies: true,
+            GetEffectiveDeniedReadFields: () => new Set(e.deniedFields ?? []),
         })),
     } as unknown as IMetadataProvider;
 }

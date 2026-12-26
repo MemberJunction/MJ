@@ -22,7 +22,7 @@ import {
 } from '@angular/core';
 import { Subject } from 'rxjs';
 import { takeUntil } from 'rxjs/operators';
-import { CompositeKey, EntityInfo, GetLocalTimeZone, Metadata, PropertyResolutionContext, PropertyValue, RunView } from '@memberjunction/core';
+import { CompositeKey, EntityInfo, GetLocalTimeZone, Metadata, PropertyResolutionContext, PropertyValue, RunView, type UserInfo } from '@memberjunction/core';
 import { MJGlobal, UUIDsEqual, UUIDSet, EscapeHTML } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import { DashboardEngine, MJDashboardEntity, MJDashboardPartTypeEntity, MJDashboardCategoryEntity } from '@memberjunction/core-entities';
@@ -4211,14 +4211,15 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         this.cdr.markForCheck();
 
         try {
-            const fields = this.selectBoundPickerFields(entityInfo);
+            const nameField = entityInfo?.ReadableNameField(provider.CurrentUser) ?? null;
+            const fields = this.selectBoundPickerFields(entityInfo, provider.CurrentUser);
             const rv = RunView.FromMetadataProvider(provider);
             const trimmed = rawQuery.trim();
             const result = await rv.RunView<Record<string, unknown>>({
                 EntityName: entityName,
                 ...(fields.length > 0 ? { Fields: fields } : {}),
                 ...(trimmed ? { UserSearchString: trimmed } : {}),
-                ...(entityInfo?.NameField ? { OrderBy: `${entityInfo.NameField.Name} ASC` } : {}),
+                ...(nameField ? { OrderBy: `${nameField.Name} ASC` } : {}),
                 MaxRows: BOUND_PICKER_MAX_RESULTS,
                 ResultType: 'simple',
             }, provider.CurrentUser);
@@ -4243,17 +4244,18 @@ export class DashboardViewerComponent extends BaseAngularComponent implements On
         }
     }
 
-    private selectBoundPickerFields(entityInfo: EntityInfo | null): string[] {
+    private selectBoundPickerFields(entityInfo: EntityInfo | null, user: UserInfo): string[] {
         if (!entityInfo) return [];
         const selected = new Set<string>();
         for (const pk of entityInfo.PrimaryKeys ?? []) {
             selected.add(pk.Name);
         }
-        if (entityInfo.NameField?.Name) {
-            selected.add(entityInfo.NameField.Name);
+        const nameField = entityInfo.ReadableNameField(user);
+        if (nameField) {
+            selected.add(nameField.Name);
         }
         const secondaryCandidates = (entityInfo.Fields ?? []).filter(
-            f => !f.IsPrimaryKey && !f.IsBinaryFieldType && f.DefaultInView && !f.Name.startsWith('__mj_'),
+            f => entityInfo.IsFieldReadableByUser(f.Name, user) && !f.IsPrimaryKey && !f.IsBinaryFieldType && f.DefaultInView && !f.Name.startsWith('__mj_'),
         );
         for (const f of secondaryCandidates.slice(0, 2)) {
             selected.add(f.Name);

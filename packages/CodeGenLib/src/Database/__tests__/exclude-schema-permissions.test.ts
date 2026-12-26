@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EntitiesNotInExcludedSchemas } from '../sql_codegen';
+import { EntitiesNotInExcludedSchemas } from '../schema-filters';
 
 describe('excludeSchemas permission scope', () => {
     const entities = [

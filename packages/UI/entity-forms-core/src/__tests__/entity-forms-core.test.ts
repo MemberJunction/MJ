@@ -147,6 +147,9 @@ function makeMockEntityInfo(): EntityInfo {
     Description: 'Customer accounts',
     Icon: 'fa-solid fa-building',
     EnableFieldLevelSecurity: true,
+    EffectiveReadFieldSecurityApplies: true,
+    IsReadRestrictable: (f: EntityFieldInfo) => f.HasFieldPermissions,
+    IsFieldReadableByUser: (name: string) => name !== 'TaxID',
     AllowCreateAPI: true,
     AllowUpdateAPI: true,
     AllowDeleteAPI: true,
@@ -222,6 +225,22 @@ function makeMockRecord(entityInfo: EntityInfo, initial: Record<string, unknown>
 }
 
 describe('@memberjunction/entity-forms-core', () => {
+  it('leaves out a declared column hidden from the user, with field security off on the entity', () => {
+    const entityInfo = {
+      ...makeMockEntityInfo(),
+      EnableFieldLevelSecurity: false,
+      IsReadRestrictable: (f: EntityFieldInfo) => f.Name === 'OwnerName',
+      IsFieldReadableByUser: (name: string, u: UserInfo) => name !== 'OwnerName' || u.ID === 'allowed',
+    } as unknown as EntityInfo;
+    const ownerName = entityInfo.Fields.find((f) => f.Name === 'OwnerName')!;
+    const canRead = (user: UserInfo | null) => MJFormSchemaAdapter.CanUserReadField(ownerName, entityInfo, user);
+
+    expect(canRead({ ID: 'u-1' } as unknown as UserInfo)).toBe(false);
+    expect(canRead(null)).toBe(false);
+    expect(canRead({ ID: 'allowed' } as unknown as UserInfo)).toBe(true);
+    expect(MJFormSchemaAdapter.CanUserReadField(entityInfo.NameField!, entityInfo, null)).toBe(true);
+  });
+
   it('adapts EntityInfo to IFormLayoutSchema with FLS filtering, editor inference, and system grouping', () => {
     const entityInfo = makeMockEntityInfo();
     const user = { ID: 'u-1', Name: 'Test User' } as unknown as UserInfo;

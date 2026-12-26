@@ -133,7 +133,7 @@ export class KanbanGroupingEngine {
   ): EntityFieldInfo[] {
     if (!entity?.Fields) return [];
     const schema = EntitySchemaAdapter.FromEntity(entity, { User: user });
-    const denied = user ? entity.GetDeniedReadFields(user) : undefined;
+    const denied = user ? entity.GetEffectiveDeniedReadFields(user) : undefined;
     const matched = DisplayKanbanGroupingEngine.ResolveGroupableFields(schema, denied);
     const matchedNames = new Set(matched.map((f) => f.Name.toLowerCase()));
     return entity.Fields
@@ -151,7 +151,7 @@ export class KanbanGroupingEngine {
     user?: UserInfo | null,
   ): KanbanBoardProjection {
     const schema = entityInfo ? EntitySchemaAdapter.FromEntity(entityInfo, { User: user }) : null;
-    const denied = entityInfo && user ? entityInfo.GetDeniedReadFields(user) : undefined;
+    const denied = entityInfo && user ? entityInfo.GetEffectiveDeniedReadFields(user) : undefined;
     const { DisplayRecords, OriginByDisplay } = buildDisplayRecordLookup(records);
     const result = DisplayKanbanGroupingEngine.Group(DisplayRecords, config, schema, denied);
     return {

@@ -252,7 +252,7 @@ export class AngularGridDashboardDetailDriver extends BaseGridDashboardDetailDri
 
   private collectDeniedFieldNames(entityInfo: EntityInfo, user?: UserInfo): Set<string> {
     const denied = new Set<string>();
-    if (!user || !entityInfo.FieldLevelSecurityApplies) {
+    if (!user || !entityInfo.EffectiveReadFieldSecurityApplies) {
       return denied;
     }
     for (const field of entityInfo.Fields ?? []) {

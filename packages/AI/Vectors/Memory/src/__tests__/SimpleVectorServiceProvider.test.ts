@@ -30,6 +30,7 @@ vi.mock('@memberjunction/core', () => ({
                 GetUserPermisions: (user: { ID: string }) => ({ CanRead: !erdAccess.noRead.has(user.ID) }),
                 GetEffectiveRowFilterWhereClause: (user: { ID: string }) => erdAccess.rowFilters.get(user.ID) ?? '',
                 GetDeniedReadFields: (user: { ID: string }) => new Set(erdAccess.deniedFields.get(user.ID) ?? []),
+                GetEffectiveDeniedReadFields: (user: { ID: string }) => new Set(erdAccess.deniedFields.get(user.ID) ?? []),
             };
         }
     },

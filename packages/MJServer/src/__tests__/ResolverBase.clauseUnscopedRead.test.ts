@@ -38,6 +38,8 @@ function fakeProvider(captured: Captured, scopes: Record<string, ReadScope> = {}
         GetUserPermisions: () => ({ CanRead: true }),
         GetEffectiveRowFilterWhereClause: () => scopes[name]?.RowFilter ?? '',
         GetDeniedReadFields: () => new Set(scopes[name]?.DeniedFields ?? []),
+        EffectiveReadFieldSecurityApplies: true,
+        GetEffectiveDeniedReadFields: () => new Set(scopes[name]?.DeniedFields ?? []),
     });
     return {
         Entities: [entity('E1', 'Accounts', 'vwAccounts'), entity('E2', 'Orders', 'vwOrders')],

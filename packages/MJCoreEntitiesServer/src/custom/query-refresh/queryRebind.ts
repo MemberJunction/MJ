@@ -57,12 +57,15 @@ async function findDefinerRightsDrift(context: QueryRefreshContext, reports: rea
         .map(c => ({ QueryID: c.Report.QueryID, QueryName: c.Report.QueryName, Fields: c.Fields.map(f => f.Name) }));
 }
 
-/** The IDs of fields that have field permissions, or that belong to an entity field-level security applies to. */
+/**
+ * The IDs of fields whose reading can be restricted (`EntityInfo.IsReadRestrictable`), and of every
+ * field of an entity field-level security applies to, where a field with no permissions is denied.
+ */
 function restrictedFieldIDs(entities: readonly EntityInfo[]): Set<string> {
     const ids = new Set<string>();
     for (const entity of entities) {
         for (const field of entity.Fields) {
-            if (field.HasFieldPermissions || entity.FieldLevelSecurityApplies) ids.add(NormalizeUUID(field.ID));
+            if (entity.FieldLevelSecurityApplies || entity.IsReadRestrictable(field)) ids.add(NormalizeUUID(field.ID));
         }
     }
     return ids;

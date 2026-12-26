@@ -1,0 +1,24 @@
+{
+  "fields": {
+    "TypeID": "@lookup:MJ: Test Types.Name=Integration Test",
+    "Name": "IT250 - Declared Virtual Columns",
+    "Description": "Deterministic (no LLM) coverage for declared virtual columns on a live database: MJ: Application Roles.RecordName has its declared value and the record-name API returns it; a user denied Name on the source entities by field security, and separately a user with a row filter on them, cannot read, filter, sort or search by a declared column through RunView and gets no record name, after an allowed user has warmed the cache; the EntityAction name column of MJ: Entity Action Invocations, which copies a declared name, is hidden the same way; and outside a metadata push a save that changes AdditionalSchemaInfo or DeclaredColumn is refused while another Configuration key saves. Creates and removes its own roles, permissions, filter and rows, and restores field security and Configuration values.",
+    "InputDefinition": {},
+    "ExpectedOutcomes": {
+      "summary": "Declared names are computed, hidden from users closed to any source on every read path, and writable only by their owners."
+    },
+    "Configuration": {
+      "tier": "deterministic",
+      "transport": "server",
+      "checks": [
+        {
+          "type": "declared-columns"
+        }
+      ]
+    },
+    "Status": "Active"
+  },
+  "primaryKey": {
+    "ID": "66EBFA3D-BF8A-4C7D-AC46-A7E92B527001"
+  }
+}

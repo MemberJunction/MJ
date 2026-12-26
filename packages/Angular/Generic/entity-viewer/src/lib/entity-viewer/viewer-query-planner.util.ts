@@ -291,7 +291,7 @@ export function PlanEntityViewerQuery(
   let dataParams: RunViewParams = plan.DataParams;
   if (requiredFields === null) {
     const denied = new Set<string>(
-      Array.from(User ? entity.GetDeniedReadFields(User) : []).map((f) => f.toLowerCase())
+      Array.from(User ? entity.GetEffectiveDeniedReadFields(User) : []).map((f) => f.toLowerCase())
     );
     const fullFields = entity.Fields
       .filter((f) => (IncludeBinaryFields || !f.IsBinaryFieldType) && !denied.has(f.Name.toLowerCase()))
