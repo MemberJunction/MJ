@@ -261,13 +261,22 @@ export class MJInboxConnectedWorkspaceComponent
 
     this.activeView = nextView;
     this.activeChannelID = nextChannel;
-    if (state.SelectedThreadID !== undefined && state.SelectedThreadID !== null) {
-      this.activeSelectedThreadID = state.SelectedThreadID;
+    if (state.SelectedThreadID !== undefined) {
+      this.initialThreadID = state.SelectedThreadID;
+      if (state.SelectedThreadID !== null) {
+        this.activeSelectedThreadID = state.SelectedThreadID;
+      }
+    }
+
+    if (!this.isLoaded) {
+      this.initialView = nextView;
+      this.initialChannelID = nextChannel;
+      return;
     }
 
     this.workspaceComp?.ApplyNavigationState(state);
 
-    if (viewOrChannelChanged && this.isLoaded) {
+    if (viewOrChannelChanged) {
       void this.loadThreadsForActiveView(false);
     }
 
@@ -557,13 +566,14 @@ export class MJInboxConnectedWorkspaceComponent
       const idx = indexById.Get(next.ID);
       if (idx !== undefined) {
         const existing = merged[idx]!;
-        if (existing.IsHydrated && !next.IsHydrated) {
+        const preserved = this.preserveChannelProvenance(existing, next);
+        if (existing.IsHydrated && !preserved.IsHydrated) {
           const summaryUnchanged =
-            existing.LastActivityAt === next.LastActivityAt &&
-            existing.MessageCount === next.MessageCount;
+            existing.LastActivityAt === preserved.LastActivityAt &&
+            existing.MessageCount === preserved.MessageCount;
           merged[idx] = summaryUnchanged
             ? {
-                ...next,
+                ...preserved,
                 Messages: existing.Messages,
                 EntityLinks: existing.EntityLinks,
                 AudienceHash: existing.AudienceHash,
@@ -571,7 +581,7 @@ export class MJInboxConnectedWorkspaceComponent
                 HydrationError: null,
               }
             : {
-                ...next,
+                ...preserved,
                 Messages: existing.Messages,
                 EntityLinks: existing.EntityLinks,
                 AudienceHash: null,
@@ -579,7 +589,7 @@ export class MJInboxConnectedWorkspaceComponent
                 HydrationError: null,
               };
         } else {
-          merged[idx] = next;
+          merged[idx] = preserved;
         }
       } else {
         indexById.Set(next.ID, merged.length);
@@ -587,6 +597,28 @@ export class MJInboxConnectedWorkspaceComponent
       }
     }
     return merged;
+  }
+
+  private preserveChannelProvenance(
+    existing: InboxThreadModel,
+    incoming: InboxThreadModel,
+  ): InboxThreadModel {
+    if (!UUIDsEqual(existing.AccountID, incoming.AccountID)) {
+      return incoming;
+    }
+    const incomingMissingProvenance = !incoming.ChannelTypeID && !incoming.ChannelDriverClass;
+    const existingHasProvenance = Boolean(existing.ChannelTypeID || existing.ChannelDriverClass);
+    if (!incomingMissingProvenance || !existingHasProvenance) {
+      return incoming;
+    }
+    return {
+      ...incoming,
+      ChannelTypeID: existing.ChannelTypeID,
+      ChannelDisplayName: existing.ChannelDisplayName,
+      ChannelDriverClass: existing.ChannelDriverClass,
+      ChannelCategory: existing.ChannelCategory,
+      ChannelShape: existing.ChannelShape,
+    };
   }
 
   private applyLocalThreadActionToWorkspaceData(

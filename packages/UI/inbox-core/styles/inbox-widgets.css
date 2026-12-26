@@ -23,15 +23,12 @@
     box-sizing: border-box;
   }
 
-  .mj-inbox-root button,
-  .mj-inbox-root input,
-  .mj-inbox-root select,
-  .mj-inbox-root textarea {
+  :where(.mj-inbox-root) :where(button, input, select, textarea) {
     font: inherit;
     color: inherit;
   }
 
-  .mj-inbox-root button {
+  :where(.mj-inbox-root) :where(button) {
     cursor: pointer;
   }
 
@@ -891,6 +888,13 @@
     flex-shrink: 0;
   }
 
+  .mj-inbox-msg-head-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
   .mj-inbox-msg-body {
     font-size: 13.8px;
     line-height: 1.65;
@@ -902,11 +906,12 @@
 
   .mj-inbox-sandbox-frame {
     width: 100%;
-    min-height: 120px;
+    min-height: 240px;
     border: 1px solid var(--mj-inbox-border-hairline);
     border-radius: var(--mj-inbox-radius-md);
     background: var(--mj-inbox-bg-surface);
     color-scheme: light;
+    display: block;
   }
 
   [data-theme='dark'] .mj-inbox-sandbox-frame {
@@ -1136,7 +1141,7 @@
 
   .mj-inbox-hc-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 8px;
     margin: 10px 0;
     padding: 9px 0;
@@ -1231,7 +1236,7 @@
 
   .mj-inbox-form-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
   }
 
@@ -1239,6 +1244,7 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+    min-width: 0;
     font-size: 11.5px;
     font-weight: 600;
     color: var(--mj-inbox-text-secondary);
@@ -1246,6 +1252,8 @@
 
   .mj-inbox-input,
   .mj-inbox-select {
+    width: 100%;
+    min-width: 0;
     height: 34px;
     border-radius: var(--mj-inbox-radius-md);
     border: 1px solid var(--mj-inbox-border-subtle);
@@ -1285,11 +1293,12 @@
   /* Attach-to-Record & Click-to-Redact */
   .mj-inbox-mode-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
   }
 
   .mj-inbox-mode-card {
+    min-width: 0;
     border: 1.5px solid var(--mj-inbox-border-hairline);
     border-radius: var(--mj-inbox-radius-md);
     padding: 12px;
@@ -1298,6 +1307,13 @@
     display: flex;
     flex-direction: column;
     gap: 4px;
+  }
+
+  .mj-inbox-mode-card .mj-inbox-rail-item-sub {
+    white-space: normal;
+    overflow: visible;
+    text-overflow: clip;
+    line-height: 1.4;
   }
 
   .mj-inbox-mode-card[aria-pressed='true'] {

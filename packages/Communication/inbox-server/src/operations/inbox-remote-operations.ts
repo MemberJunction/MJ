@@ -91,6 +91,10 @@ import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 import type { InboxUISlotName } from '../registries/base-agent-extension.js';
 import type { InboxCalendarRsvpResponse, InboxComposeTarget } from '../registries/base-channel-provider.js';
 import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
+import { TruncateToEntityFieldMaxLength } from '../registries/base-channel-provider.js';
+
+/** Fallback MaxLength for InboxEntityLink.TargetDisplayName (NVARCHAR(255)). */
+const DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH = 255; // Matches InboxEntityLink.TargetDisplayName NVARCHAR(255) schema column
 
 let cachedSharedInboxService: InboxService | null = null;
 
@@ -588,6 +592,15 @@ export class InboxSubmitLinkFeedbackServerOperation extends InboxSubmitLinkFeedb
       link.State = 'Corrected';
       link.TargetEntityID = targetEntityId;
       link.TargetRecordID = targetRecordId;
+      link.TargetDisplayName = access.ResolvedName
+        ? TruncateToEntityFieldMaxLength(
+            provider,
+            'MJ: Inbox Entity Links',
+            'TargetDisplayName',
+            access.ResolvedName,
+            DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH,
+          )
+        : null;
     }
     const saved = await RunInInboxServerWriteScope(user.ID, ['MJ: Inbox Entity Links'], () => link.Save());
     return saved ? { Success: true } : { Success: false, ErrorMessage: link.LatestResult?.CompleteMessage };

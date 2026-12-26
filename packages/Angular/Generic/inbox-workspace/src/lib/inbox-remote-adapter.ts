@@ -177,6 +177,11 @@ export interface InboxThreadSummaryRow {
   MessagesPerHour: number;
   MentionsCurrentUser: boolean;
   Tags: string[];
+  ChannelTypeID?: string;
+  ChannelDisplayName?: string;
+  ChannelDriverClass?: string;
+  ChannelCategory?: MJInboxChannelTypeEntity['Category'];
+  ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
 }
 
 /** JSON-serialized shape of `MJ: Inbox Messages` returned by `Inbox.GetThread`. */
@@ -230,6 +235,7 @@ export interface ReanchoredInboxLinkRow {
   MessageID: string | null;
   TargetEntityID: string;
   TargetRecordID: string;
+  TargetDisplayName?: string | null;
   State: MJInboxEntityLinkEntity['State'];
   Confidence: number;
   MatchedText: string | null;
@@ -928,9 +934,35 @@ export class InboxRemoteDataAdapter {
     if (!rawThread || !rawThread.ID) {
       return null;
     }
-    const { accountById, channelById } = this.indexAccountsAndChannels(accounts, channelTypes);
+    let { accountById, channelById } = this.indexAccountsAndChannels(accounts, channelTypes);
+    let effectiveAccounts: ReadonlyArray<InboxAccountModel> = accounts;
+    if (!accountById.Get(rawThread.AccountID)) {
+      const allChannelsRes = await new InboxListChannelsOperation().Execute(
+        { IncludeInactive: true },
+        { provider: this.provider },
+      );
+      if (allChannelsRes.Success && allChannelsRes.Output) {
+        const allChannelTypes = safeParseArray<InboxChannelTypeRow>(
+          allChannelsRes.Output.ChannelTypesJSON,
+        ).map((row) => this.mapChannelType(row));
+        const allChById = new UUIDMap<InboxChannelTypeModel>();
+        for (const ch of channelTypes) allChById.Set(ch.ID, ch);
+        for (const ch of allChannelTypes) allChById.Set(ch.ID, ch);
+
+        const allAccounts = safeParseArray<InboxAccountRow>(
+          allChannelsRes.Output.AccountsJSON,
+        ).map((row) => this.mapAccount(row, allChById));
+        const allAcctById = new UUIDMap<InboxAccountModel>();
+        for (const acct of accounts) allAcctById.Set(acct.ID, acct);
+        for (const acct of allAccounts) allAcctById.Set(acct.ID, acct);
+
+        accountById = allAcctById;
+        channelById = allChById;
+        effectiveAccounts = [...allAcctById.Values()];
+      }
+    }
     const baseThread = this.mapThreadRow(rawThread, accountById, channelById, undefined);
-    return this.applyGetThreadPayload(baseThread, res.Output, accounts, internalDomains);
+    return this.applyGetThreadPayload(baseThread, res.Output, effectiveAccounts, internalDomains);
   }
 
   /**
@@ -2074,7 +2106,8 @@ export class InboxRemoteDataAdapter {
     summary: InboxThreadSummaryRow | undefined,
   ): InboxThreadModel {
     const acct = accountById.Get(row.AccountID);
-    const ch = acct ? channelById.Get(acct.ChannelTypeID) : undefined;
+    const channelTypeID = acct?.ChannelTypeID || summary?.ChannelTypeID || '';
+    const ch = channelTypeID ? channelById.Get(channelTypeID) : undefined;
     const participants: InboxParticipantModel[] = (summary?.Participants ?? []).map((p) => ({
       Name: p.Name || p.Address,
       Address: p.Address,
@@ -2085,11 +2118,15 @@ export class InboxRemoteDataAdapter {
     return {
       ID: row.ID,
       AccountID: row.AccountID,
-      ChannelTypeID: acct?.ChannelTypeID ?? '',
-      ChannelDisplayName: ch?.DisplayName ?? acct?.ChannelTypeName ?? 'Inbox',
-      ChannelDriverClass: ch?.DriverClass ?? acct?.DriverClass ?? '',
-      ChannelCategory: ch?.Category ?? 'Custom',
-      ChannelShape: ch?.Capabilities.Shape ?? 'Mail',
+      ChannelTypeID: channelTypeID,
+      ChannelDisplayName:
+        ch?.DisplayName || acct?.ChannelTypeName || summary?.ChannelDisplayName || 'Inbox',
+      ChannelDriverClass:
+        ch?.DriverClass || acct?.DriverClass || summary?.ChannelDriverClass || '',
+      ChannelCategory:
+        ch?.Category ??
+        (summary?.ChannelCategory ? MapChannelCategory(summary.ChannelCategory) : 'Custom'),
+      ChannelShape: ch?.Capabilities.Shape ?? summary?.ChannelShape ?? 'Mail',
       Subject: row.Subject || '(No subject)',
       Snippet: row.Snippet ?? '',
       SenderName: summary?.SenderName || summary?.SenderAddress || '(Sender loading...)',
@@ -2176,10 +2213,16 @@ export class InboxRemoteDataAdapter {
           ? parsedAnchor.EndOffset
           : null;
 
+    const reanchoredName =
+      reanchored && reanchored.TargetDisplayName !== undefined
+        ? (reanchored.TargetDisplayName ?? '').trim()
+        : undefined;
+    const rowName = (row.TargetDisplayName ?? '').trim();
+    const verifiedName = reanchoredName !== undefined ? reanchoredName : rowName;
     const displayName =
-      (row.TargetDisplayName && row.TargetDisplayName.trim()) ||
+      verifiedName ||
       matchedText ||
-      (row.TargetEntity && row.TargetEntity.trim()) ||
+      (row.TargetRecordID && row.TargetRecordID.trim()) ||
       'Linked Record';
 
     return {

@@ -1,5 +1,10 @@
 import { MJGlobal, RegisterClass, RequiresSubclass, UUIDsEqual } from '@memberjunction/global';
-import { CompositeKey, RunView, type IMetadataProvider } from '@memberjunction/core';
+import {
+  CompositeKey,
+  ProjectEntityValuesForUser,
+  RunView,
+  type IMetadataProvider,
+} from '@memberjunction/core';
 import { CreateTextQuoteAnchor, type InboxRecipient, type TextQuoteAnchor } from '../crypto/inbox-crypto.js';
 import type { InboxPrincipalContext } from './base-agent-extension.js';
 
@@ -147,7 +152,18 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
         continue;
       }
       const pkName = entityInfo.FirstPrimaryKey.Name; // first-pk-ok: T0 candidate lookup resolves single-column entity PKs
-      const fieldsToSelect = collectTargetFields(pkName, target);
+      const deniedReadFields = entityInfo.FieldLevelSecurityApplies
+        ? entityInfo.GetDeniedReadFields(principal.ContextUser)
+        : new Set<string>();
+      if (deniedReadFields.has(target.DisplayField.toLowerCase())) {
+        // Fail closed when the caller cannot read the configured DisplayField under FLS.
+        continue;
+      }
+      const effectiveTarget: DeterministicEntityTarget =
+        target.CodeField && deniedReadFields.has(target.CodeField.toLowerCase())
+          ? { EntityName: target.EntityName, DisplayField: target.DisplayField }
+          : target;
+      const fieldsToSelect = collectTargetFields(pkName, effectiveTarget);
       let afterKey: CompositeKey | undefined;
       let keepPaging = true;
 
@@ -167,9 +183,12 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
           break;
         }
 
-        for (const row of res.Results) {
-          const recordId = String(row[pkName] ?? '');
-          const displayName = String(row[target.DisplayField] ?? '').trim();
+        for (const rawRow of res.Results) {
+          const row = entityInfo.FieldLevelSecurityApplies
+            ? (ProjectEntityValuesForUser(provider, entityInfo, rawRow, principal.ContextUser) ?? rawRow)
+            : rawRow;
+          const recordId = String(rawRow[pkName] ?? '');
+          const displayName = String(row[effectiveTarget.DisplayField] ?? '').trim();
           if (!recordId || !displayName || displayName.length < DEFAULT_MIN_CODE_LENGTH) {
             continue;
           }
@@ -178,7 +197,9 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
             continue;
           }
 
-          const codeValue = target.CodeField ? String(row[target.CodeField] ?? '').trim() : '';
+          const codeValue = effectiveTarget.CodeField
+            ? String(row[effectiveTarget.CodeField] ?? '').trim()
+            : '';
           const matched = findMatchOffset(canonicalText, displayName, codeValue);
           const participantMatch = participants.some(
             (p) =>
@@ -229,7 +250,14 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
     principal: InboxPrincipalContext,
     targetEntityId: string,
     targetRecordId: string,
-  ): Promise<{ Allowed: boolean; EntityName?: string; DisplayName?: string; Fields?: Record<string, unknown>; Reason?: string }> {
+  ): Promise<{
+    Allowed: boolean;
+    EntityName?: string;
+    DisplayName?: string;
+    ResolvedName?: string | null;
+    Fields?: Record<string, unknown>;
+    Reason?: string;
+  }> {
     if (principal.IsSystem !== false) {
       return { Allowed: false, Reason: 'VerifyLiveRecordAccess requires a non-System principal context.' };
     }
@@ -267,18 +295,38 @@ export class DeterministicT0Resolver extends BaseInboxEntityResolver {
       return { Allowed: false, EntityName: entityInfo.Name, Reason: 'Record not accessible under caller RLS.' };
     }
 
-    const row = res.Results[0];
+    const rawRow = res.Results[0];
+    const row = entityInfo.FieldLevelSecurityApplies
+      ? (ProjectEntityValuesForUser(provider, entityInfo, rawRow, principal.ContextUser) ?? rawRow)
+      : rawRow;
+    const deniedReadFields = entityInfo.FieldLevelSecurityApplies
+      ? entityInfo.GetDeniedReadFields(principal.ContextUser)
+      : new Set<string>();
     const nameFieldName = entityInfo.NameField?.Name ?? null;
-    const displayName = nameFieldName ? String(row[nameFieldName] ?? targetRecordId) : targetRecordId;
+    const canReadNameField =
+      Boolean(nameFieldName) &&
+      !deniedReadFields.has(nameFieldName!.toLowerCase()) &&
+      nameFieldName! in row;
+    const rawName = canReadNameField ? row[nameFieldName!] : undefined;
+    const resolvedName =
+      rawName !== null && rawName !== undefined && String(rawName).trim()
+        ? String(rawName).trim()
+        : null;
+    const displayName = resolvedName ?? targetRecordId;
     const allowlistedFields = entityInfo.Fields
-      .filter((f) => f.IncludeInUserSearchAPI || f.IsNameField)
+      .filter(
+        (f) =>
+          (f.IncludeInUserSearchAPI || f.IsNameField) &&
+          !deniedReadFields.has(f.Name.toLowerCase()),
+      )
       .map((f) => f.Name);
 
     return {
       Allowed: true,
       EntityName: entityInfo.Name,
       DisplayName: displayName,
-      Fields: projectHovercardFields(row, allowlistedFields, nameFieldName),
+      ResolvedName: resolvedName,
+      Fields: projectHovercardFields(row, allowlistedFields, canReadNameField ? nameFieldName : null),
     };
   }
 }

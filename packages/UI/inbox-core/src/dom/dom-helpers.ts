@@ -108,6 +108,26 @@ export function ExtractInitials(name: string): string {
 }
 
 const SAFE_CSS_COLOR_RE = /^[#a-zA-Z0-9(),.\s%-]+$/;
+const MIN_SANDBOX_FRAME_HEIGHT_PX = 240; // ensures short emails and signatures remain visible without inner clipping
+const MAX_SANDBOX_FRAME_HEIGHT_PX = 560; // bounds tall HTML newsletters while keeping reader scroll usable
+const SANDBOX_LINE_HEIGHT_PX = 22; // matches 13.5px * 1.55 line-height inside sandboxed email body
+const SANDBOX_FRAME_VERTICAL_PADDING_PX = 56; // accounts for body margins and paragraph spacing inside iframe
+const SANDBOX_CHARS_PER_LINE = 74; // approximate readable line width inside reader pane
+
+function estimateSandboxedHtmlHeightPx(rawHtml: string): number {
+  const withBreaks = rawHtml
+    .replace(/<\s*br\s*\/?>/gi, '\n')
+    .replace(/<\/\s*(p|div|li|tr|h[1-6]|blockquote)\s*>/gi, '\n\n')
+    .replace(/<[^>]+>/g, ' ');
+  const lines = withBreaks.split(/\r?\n/);
+  let visualLines = 0;
+  for (const line of lines) {
+    const trimmed = line.replace(/\s+/g, ' ').trim();
+    visualLines += trimmed.length === 0 ? 1 : Math.ceil(trimmed.length / SANDBOX_CHARS_PER_LINE);
+  }
+  const estimated = visualLines * SANDBOX_LINE_HEIGHT_PX + SANDBOX_FRAME_VERTICAL_PADDING_PX;
+  return Math.max(MIN_SANDBOX_FRAME_HEIGHT_PX, Math.min(MAX_SANDBOX_FRAME_HEIGHT_PX, estimated));
+}
 
 function readSafeThemeCssVar(doc: Document, varName: string, fallback: string): string {
   const win = doc.defaultView;
@@ -129,6 +149,7 @@ export function CreateSandboxedHtmlFrame(doc: Document, rawHtml: string, title: 
   frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.title = title;
+  frame.style.height = `${estimateSandboxedHtmlHeightPx(rawHtml)}px`;
   const isDark = doc.documentElement.getAttribute('data-theme') === 'dark';
   const textColor = readSafeThemeCssVar(doc, '--mj-inbox-text-primary', 'CanvasText');
   const bgColor = readSafeThemeCssVar(doc, '--mj-inbox-bg-surface', 'transparent');

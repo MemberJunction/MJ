@@ -300,8 +300,12 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     });
     ctrl.Mount(host);
 
-    const iframe = host.querySelector('iframe');
-    expect(iframe?.getAttribute('sandbox')).toBe('allow-popups allow-popups-to-escape-sandbox');
+    // Dual-body message renders ONLY entity-linked plain text by default (0 iframes until toggled)
+    expect(host.querySelector('iframe')).toBeNull();
+    expect(host.querySelector('.mj-inbox-msg-body')).not.toBeNull();
+    const htmlToggle = host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-1"]')!;
+    expect(htmlToggle).not.toBeNull();
+    expect(htmlToggle.textContent).toBe('View HTML');
 
     // Retracted link MUST NOT appear in strip or body
     expect(host.querySelector('[data-testid="inbox-entity-pill-link-retracted"]')).toBeNull();
@@ -319,6 +323,16 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     expect(hc.textContent).toContain('RLS Verified');
     hc.querySelector<HTMLButtonElement>('[data-testid="inbox-hc-open"]')!.click();
     expect(openRecordSpy).toHaveBeenCalledTimes(1);
+
+    // Toggling to HTML renders ONLY the sandboxed iframe and removes the plain-text body
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-1"]')!.click();
+    const iframe = host.querySelector('iframe');
+    expect(iframe?.getAttribute('sandbox')).toBe('allow-popups allow-popups-to-escape-sandbox');
+    expect(host.querySelector('.mj-inbox-msg-body')).toBeNull();
+    // Toggling back restores plain text and removes iframe
+    host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-1"]')!.click();
+    expect(host.querySelector('iframe')).toBeNull();
+    expect(host.querySelector('.mj-inbox-msg-body')).not.toBeNull();
 
     // HydrationError renders alert + Retry button (F-15)
     ctrl.Update({
@@ -2609,6 +2623,81 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
     } finally {
       ctrl.Destroy();
       host.remove();
+    }
+  });
+
+  it('Slice I5 F-2: renders strictly one body per message when both BodyHTML and BodyPlainText exist, toggles cleanly with usable iframe height, and omits empty driver pill (F-5)', () => {
+    const host = document.createElement('div');
+    const data = createFixtureData();
+    const baseThread = data.Threads[0]!;
+    const dualMessage = {
+      ...baseThread.Messages[0]!,
+      ID: 'msg-dual',
+      BodyPlainText: 'Bonjour Member Services,\n\nLine two.\n\nMerci,\nHenri Dubois',
+      BodyHTML: '<p>Bonjour Member Services,</p><p>Line two.</p><p>Merci,<br/>Henri Dubois</p>',
+    };
+    const htmlOnlyMessage = {
+      ...baseThread.Messages[0]!,
+      ID: 'msg-html-only',
+      BodyPlainText: '',
+      BodyHTML: '<p>HTML only notice</p>',
+    };
+    const plainOnlyMessage = {
+      ...baseThread.Messages[0]!,
+      ID: 'msg-plain-only',
+      BodyPlainText: 'Plain text only body',
+      BodyHTML: null,
+    };
+
+    const ctrl = new MJInboxThreadDetailController({
+      Thread: {
+        ...baseThread,
+        ChannelDisplayName: 'Local Multi-Source Fixture',
+        ChannelDriverClass: '', // empty driver tag MUST NOT render an empty pill (F-5)
+        Messages: [dualMessage, htmlOnlyMessage, plainOnlyMessage],
+      },
+    });
+    ctrl.Mount(host);
+
+    try {
+      // F-5: only the non-empty ChannelDisplayName mono tag renders; empty driver pill is omitted!
+      const monoTags = [...host.querySelectorAll('.mj-inbox-mono-tag')].map((el) => el.textContent);
+      expect(monoTags).toEqual(['Local Multi-Source Fixture']);
+
+      // F-2: dual-body card shows ONLY plain text by default (never duplicated with iframe)
+      const dualCard = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-dual"]')!;
+      expect(dualCard.querySelectorAll('.mj-inbox-msg-body')).toHaveLength(1);
+      expect(dualCard.querySelectorAll('iframe')).toHaveLength(0);
+      const toggleBtn = dualCard.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-dual"]')!;
+      expect(toggleBtn).not.toBeNull();
+      expect(toggleBtn.textContent).toBe('View HTML');
+
+      // Toggling shows ONLY the sandboxed iframe with a usable height >= 240px and no plain-text duplicate
+      toggleBtn.click();
+      const dualCardHtml = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-dual"]')!;
+      expect(dualCardHtml.querySelectorAll('.mj-inbox-msg-body')).toHaveLength(0);
+      const htmlFrames = dualCardHtml.querySelectorAll('iframe');
+      expect(htmlFrames).toHaveLength(1);
+      expect(htmlFrames[0]!.getAttribute('sandbox')).toBe('allow-popups allow-popups-to-escape-sandbox');
+      expect(Number.parseInt(htmlFrames[0]!.style.height, 10)).toBeGreaterThanOrEqual(240);
+      expect(
+        dualCardHtml.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-html-toggle-msg-dual"]')!
+          .textContent,
+      ).toBe('View Plain Text');
+
+      // HTML-only message renders ONLY the sandboxed iframe with NO toggle button
+      const htmlOnlyCard = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-html-only"]')!;
+      expect(htmlOnlyCard.querySelectorAll('iframe')).toHaveLength(1);
+      expect(htmlOnlyCard.querySelectorAll('.mj-inbox-msg-body')).toHaveLength(0);
+      expect(htmlOnlyCard.querySelector('[data-testid="inbox-msg-html-toggle-msg-html-only"]')).toBeNull();
+
+      // Plain-text-only message renders ONLY the plain-text body with NO toggle button
+      const plainOnlyCard = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-plain-only"]')!;
+      expect(plainOnlyCard.querySelectorAll('.mj-inbox-msg-body')).toHaveLength(1);
+      expect(plainOnlyCard.querySelectorAll('iframe')).toHaveLength(0);
+      expect(plainOnlyCard.querySelector('[data-testid="inbox-msg-html-toggle-msg-plain-only"]')).toBeNull();
+    } finally {
+      ctrl.Destroy();
     }
   });
 });

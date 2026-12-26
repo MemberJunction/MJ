@@ -126,6 +126,9 @@ const DEFAULT_TAG_NAME_MAX_LENGTH = 255; // Matches Tag.Name / Tag.DisplayName N
 /** Fallback MaxLength for InboxMessage.Subject / InboxThread.Subject (NVARCHAR(500)). */
 const DEFAULT_INBOX_SUBJECT_MAX_LENGTH = 500; // Matches InboxThread.Subject / InboxMessage.Subject NVARCHAR(500) schema column
 
+/** Fallback MaxLength for InboxEntityLink.TargetDisplayName (NVARCHAR(255)). */
+const DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH = 255; // Matches InboxEntityLink.TargetDisplayName NVARCHAR(255) schema column
+
 /** Maximum preview character length embedded in `MJ: AI Agent Requests.Request` for outgoing and forwarded/replied bodies. */
 const APPROVAL_BODY_PREVIEW_MAX_LENGTH = 500; // Concise human-review preview in approval request JSON
 
@@ -271,6 +274,7 @@ export interface ReanchoredInboxLink {
   MessageID: string | null;
   TargetEntityID: string;
   TargetRecordID: string;
+  TargetDisplayName?: string | null;
   LinkKind: MJInboxEntityLinkEntity['LinkKind'];
   State: MJInboxEntityLinkEntity['State'];
   Confidence: number;
@@ -279,7 +283,8 @@ export interface ReanchoredInboxLink {
 }
 
 /**
- * Server-derived thread list summary computed from readable messages and native tags.
+ * Server-derived thread list summary computed from readable messages, native tags,
+ * and caller-accessible account/channel provenance (including inactive accounts).
  */
 export interface InboxThreadSummary {
   ThreadID: string;
@@ -290,6 +295,11 @@ export interface InboxThreadSummary {
   MessagesPerHour: number;
   MentionsCurrentUser: boolean;
   Tags: string[];
+  ChannelTypeID?: string;
+  ChannelDisplayName?: string;
+  ChannelDriverClass?: string;
+  ChannelCategory?: MJInboxChannelTypeEntity['Category'];
+  ChannelShape?: 'Mail' | 'Conversation' | 'Ticket';
 }
 
 /**
@@ -1239,6 +1249,7 @@ export class InboxService {
       ? this.getDeniedReadFields(provider, user, 'MJ: Inbox Entity Links')
       : new Set<string>();
     const canReadLinkAnchor = canReadLinks && !deniedLinkFields.has('textquoteanchorjson');
+    const canReadLinkDisplayName = canReadLinks && !deniedLinkFields.has('targetdisplayname');
     const canExposeAnchorQuote = canReadBody && canReadLinkAnchor;
 
     const rv = RunView.FromMetadataProvider(provider);
@@ -1272,13 +1283,14 @@ export class InboxService {
       rawMessagesById.set(m.ID.toLowerCase(), m);
     }
 
-    const accessibleLinks = await this.filterAccessibleLinks(
+    const verifiedLinks = await this.verifyAndFilterLinksForCaller(
       provider,
       user,
       linkRes.Success ? linkRes.Results : [],
+      canReadLinkDisplayName,
     );
 
-    const reanchoredLinks = accessibleLinks.map((link): ReanchoredInboxLink => {
+    const reanchoredLinks = verifiedLinks.map(({ Link: link, VerifiedDisplayName }): ReanchoredInboxLink => {
       let anchorResult: ReanchorResult | null = null;
       const parsedAnchor =
         canExposeAnchorQuote && link.TextQuoteAnchorJSON
@@ -1295,6 +1307,7 @@ export class InboxService {
         MessageID: link.MessageID ?? null,
         TargetEntityID: link.TargetEntityID,
         TargetRecordID: link.TargetRecordID,
+        TargetDisplayName: VerifiedDisplayName,
         LinkKind: link.LinkKind,
         State: link.State,
         Confidence: link.Confidence,
@@ -1303,13 +1316,16 @@ export class InboxService {
       };
     });
 
-    const links = canExposeAnchorQuote
-      ? accessibleLinks
-      : await Promise.all(
-          accessibleLinks.map((link) =>
-            this.redactEntityLinkAnchorForCaller(provider, user, link, canReadLinkAnchor),
-          ),
-        );
+    const links = await Promise.all(
+      verifiedLinks.map(({ Link: link, VerifiedDisplayName }) =>
+        this.projectEntityLinkForCaller(provider, user, link, {
+          CanExposeAnchorQuote: canExposeAnchorQuote,
+          CanReadLinkAnchor: canReadLinkAnchor,
+          CanReadLinkDisplayName: canReadLinkDisplayName,
+          VerifiedDisplayName: VerifiedDisplayName,
+        }),
+      ),
+    );
 
     const canonicalReply = BuildCanonicalReplyAudience(
       rawMessages,
@@ -3482,6 +3498,15 @@ export class InboxService {
     link.ResolvedForUserID = user.ID;
     link.TargetEntityID = input.TargetEntityID;
     link.TargetRecordID = input.TargetRecordID;
+    link.TargetDisplayName = access.ResolvedName
+      ? TruncateToEntityFieldMaxLength(
+          provider,
+          'MJ: Inbox Entity Links',
+          'TargetDisplayName',
+          access.ResolvedName,
+          DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH,
+        )
+      : null;
     link.ResolverID = resolver.ID;
     link.LinkKind = input.Mode;
     link.Confidence = 1;
@@ -3621,7 +3646,15 @@ export class InboxService {
     user: UserInfo,
     targetEntityId: string,
     targetRecordId: string,
-  ): Promise<{ Allowed: boolean; EntityName?: string; RecordID?: string; DisplayName?: string; Fields?: Record<string, unknown>; Reason?: string }> {
+  ): Promise<{
+    Allowed: boolean;
+    EntityName?: string;
+    RecordID?: string;
+    DisplayName?: string;
+    ResolvedName?: string | null;
+    Fields?: Record<string, unknown>;
+    Reason?: string;
+  }> {
     const resolver = new DeterministicT0Resolver();
     const res = await resolver.VerifyLiveRecordAccess(provider, CreatePrincipalContext(user), targetEntityId, targetRecordId);
     return { ...res, RecordID: targetRecordId };
@@ -4445,6 +4478,15 @@ export class InboxService {
             link.ResolvedForUserID = user.ID;
             link.TargetEntityID = candidate.TargetEntityID;
             link.TargetRecordID = candidate.TargetRecordID;
+            link.TargetDisplayName = candidate.TargetDisplayName.trim()
+              ? TruncateToEntityFieldMaxLength(
+                  provider,
+                  'MJ: Inbox Entity Links',
+                  'TargetDisplayName',
+                  candidate.TargetDisplayName.trim(),
+                  DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH,
+                )
+              : null;
             link.ResolverID = resolverMeta.ID;
             link.LinkKind = 'Inline T0';
             link.TextQuoteAnchorJSON = candidate.Anchor ? JSON.stringify(candidate.Anchor) : null;
@@ -5319,21 +5361,42 @@ export class InboxService {
     return userRoles.some((rid) => allowedRoles.Has(rid));
   }
 
-  private async filterAccessibleLinks(
+  private async verifyAndFilterLinksForCaller(
     provider: IMetadataProvider,
     user: UserInfo,
     links: ReadonlyArray<MJInboxEntityLinkEntity>,
-  ): Promise<MJInboxEntityLinkEntity[]> {
-    const out: MJInboxEntityLinkEntity[] = [];
+    canReadLinkDisplayName: boolean,
+  ): Promise<Array<{ Link: MJInboxEntityLinkEntity; VerifiedDisplayName: string | null }>> {
+    const accessCache = new Map<
+      string,
+      Awaited<ReturnType<InboxService['ResolveEntityHovercard']>>
+    >();
+    const out: Array<{ Link: MJInboxEntityLinkEntity; VerifiedDisplayName: string | null }> = [];
     for (const link of links) {
-      if (link.LinkKind === 'Shared Snapshot') {
-        const access = await this.ResolveEntityHovercard(provider, user, link.TargetEntityID, link.TargetRecordID);
-        if (access.Allowed) {
-          out.push(link);
-        }
-      } else if (UUIDsEqual(link.ResolvedForUserID, user.ID)) {
-        out.push(link);
+      const isSnapshot = link.LinkKind === 'Shared Snapshot';
+      if (!isSnapshot && !UUIDsEqual(link.ResolvedForUserID, user.ID)) {
+        continue;
       }
+      const cacheKey = `${link.TargetEntityID.toLowerCase()}:${link.TargetRecordID.toLowerCase()}`;
+      let access = accessCache.get(cacheKey);
+      if (!access) {
+        access = await this.ResolveEntityHovercard(provider, user, link.TargetEntityID, link.TargetRecordID);
+        accessCache.set(cacheKey, access);
+      }
+      if (isSnapshot && !access.Allowed) {
+        continue;
+      }
+      const verifiedDisplayName =
+        canReadLinkDisplayName && access.Allowed && access.ResolvedName
+          ? TruncateToEntityFieldMaxLength(
+              provider,
+              'MJ: Inbox Entity Links',
+              'TargetDisplayName',
+              access.ResolvedName,
+              DEFAULT_LINK_DISPLAY_NAME_MAX_LENGTH,
+            )
+          : null;
+      out.push({ Link: link, VerifiedDisplayName: verifiedDisplayName });
     }
     return out;
   }
@@ -5565,7 +5628,7 @@ export class InboxService {
       {
         EntityName: 'MJ: Inbox Accounts',
         Fields: ['ID'],
-        ExtraFilter: `ChannelTypeID = '${EscapeSQLString(channelTypeId)}' AND IsActive = 1`,
+        ExtraFilter: `ChannelTypeID = '${EscapeSQLString(channelTypeId)}'`,
         ResultType: 'simple',
       },
       user,
@@ -5582,7 +5645,7 @@ export class InboxService {
           EntityName: 'MJ: Inbox Accounts',
           Fields: ['ID'],
           ExtraFilter:
-            `ChannelTypeID = '${EscapeSQLString(channelTypeId)}' AND IsActive = 1 AND ` +
+            `ChannelTypeID = '${EscapeSQLString(channelTypeId)}' AND ` +
             `ID IN (${authorizedSharedIds.map((id) => `'${EscapeSQLString(id)}'`).join(', ')})`,
           ResultType: 'simple',
         },
@@ -5746,11 +5809,19 @@ export class InboxService {
       }
     }
 
-    const tagsByThread = await this.loadTagsForThreads(
-      provider,
-      user,
-      threads.map((t) => t.ID),
-    );
+    const [tagsByThread, provenanceByAccount] = await Promise.all([
+      this.loadTagsForThreads(
+        provider,
+        user,
+        threads.map((t) => t.ID),
+      ),
+      this.loadAccountChannelProvenanceMap(
+        provider,
+        user,
+        threads.map((t) => t.AccountID),
+        sharedSet,
+      ),
+    ]);
 
     const nowMs = Date.now();
     const userTokens = buildUserMentionTokens(user);
@@ -5801,6 +5872,7 @@ export class InboxService {
         }
       }
 
+      const provenance = provenanceByAccount.Get(thread.AccountID);
       return {
         ThreadID: thread.ID,
         SenderName: (primary?.SenderName ?? '').trim() || (primary?.SenderAddress ?? '').trim(),
@@ -5810,8 +5882,126 @@ export class InboxService {
         MessagesPerHour: recentCount,
         MentionsCurrentUser: mentionsUser,
         Tags: tagsByThread.Get(thread.ID) ?? [],
+        ...(provenance
+          ? {
+              ChannelTypeID: provenance.ChannelTypeID,
+              ChannelDisplayName: provenance.ChannelDisplayName,
+              ChannelDriverClass: provenance.ChannelDriverClass,
+              ChannelCategory: provenance.ChannelCategory,
+              ChannelShape: provenance.ChannelShape,
+            }
+          : {}),
       };
     });
+  }
+
+  private async loadAccountChannelProvenanceMap(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    accountIds: ReadonlyArray<string>,
+    sharedSet: UUIDSet,
+  ): Promise<
+    UUIDMap<{
+      ChannelTypeID: string;
+      ChannelDisplayName: string;
+      ChannelDriverClass: string;
+      ChannelCategory: MJInboxChannelTypeEntity['Category'];
+      ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
+    }>
+  > {
+    const out = new UUIDMap<{
+      ChannelTypeID: string;
+      ChannelDisplayName: string;
+      ChannelDriverClass: string;
+      ChannelCategory: MJInboxChannelTypeEntity['Category'];
+      ChannelShape: 'Mail' | 'Conversation' | 'Ticket';
+    }>();
+    const ownAccountIds = new UUIDSet();
+    const sharedAccountIds = new UUIDSet();
+    for (const id of accountIds) {
+      if (!id) continue;
+      if (sharedSet.Has(id)) {
+        sharedAccountIds.Add(id);
+      } else {
+        ownAccountIds.Add(id);
+      }
+    }
+
+    type AccountProvenanceRow = Pick<MJInboxAccountEntity, 'ID' | 'ChannelTypeID' | 'ChannelType'>;
+    type ChannelProvenanceRow = Pick<
+      MJInboxChannelTypeEntity,
+      'ID' | 'Name' | 'DisplayName' | 'DriverClass' | 'Category' | 'CapabilitiesJSON'
+    >;
+
+    const rv = RunView.FromMetadataProvider(provider);
+    const loadedAccounts: AccountProvenanceRow[] = [];
+    if (ownAccountIds.Size > 0) {
+      const ownIds = [...ownAccountIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const res = await rv.RunView<AccountProvenanceRow>(
+        {
+          EntityName: 'MJ: Inbox Accounts',
+          Fields: ['ID', 'ChannelTypeID', 'ChannelType'],
+          ExtraFilter: `ID IN (${ownIds})`,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (res.Success) loadedAccounts.push(...res.Results);
+    }
+    if (sharedAccountIds.Size > 0) {
+      const systemUser = await this.resolveSystemUser(provider, user);
+      const sharedIds = [...sharedAccountIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const res = await rv.RunView<AccountProvenanceRow>(
+        {
+          EntityName: 'MJ: Inbox Accounts',
+          Fields: ['ID', 'ChannelTypeID', 'ChannelType'],
+          ExtraFilter: `ID IN (${sharedIds})`,
+          ResultType: 'simple',
+        },
+        systemUser,
+      );
+      if (res.Success) loadedAccounts.push(...res.Results);
+    }
+    if (loadedAccounts.length === 0) {
+      return out;
+    }
+
+    const channelTypeIds = new UUIDSet();
+    for (const acct of loadedAccounts) {
+      if (acct.ChannelTypeID) channelTypeIds.Add(acct.ChannelTypeID);
+    }
+    const channelById = new UUIDMap<ChannelProvenanceRow>();
+    if (channelTypeIds.Size > 0) {
+      const chIds = [...channelTypeIds].map((id) => `'${EscapeSQLString(id)}'`).join(', ');
+      const chRes = await rv.RunView<ChannelProvenanceRow>(
+        {
+          EntityName: 'MJ: Inbox Channel Types',
+          Fields: ['ID', 'Name', 'DisplayName', 'DriverClass', 'Category', 'CapabilitiesJSON'],
+          ExtraFilter: `ID IN (${chIds})`,
+          ResultType: 'simple',
+        },
+        user,
+      );
+      if (chRes.Success) {
+        for (const ch of chRes.Results) {
+          if (ch.ID) channelById.Set(ch.ID, ch);
+        }
+      }
+    }
+
+    for (const acct of loadedAccounts) {
+      if (!acct.ID || !acct.ChannelTypeID) continue;
+      const ch = channelById.Get(acct.ChannelTypeID);
+      const shape = parseChannelShapeFromCapabilities(ch?.CapabilitiesJSON);
+      out.Set(acct.ID, {
+        ChannelTypeID: acct.ChannelTypeID,
+        ChannelDisplayName: (ch?.DisplayName || ch?.Name || acct.ChannelType || '').trim(),
+        ChannelDriverClass: (ch?.DriverClass || '').trim(),
+        ChannelCategory: ch?.Category ?? 'Custom',
+        ChannelShape: shape,
+      });
+    }
+    return out;
   }
 
   private async loadTagsForThreads(
@@ -6019,23 +6209,35 @@ export class InboxService {
     return scoped;
   }
 
-  private async redactEntityLinkAnchorForCaller(
+  private async projectEntityLinkForCaller(
     provider: IMetadataProvider,
     user: UserInfo,
     link: MJInboxEntityLinkEntity,
-    canReadLinkAnchor: boolean,
+    options: {
+      CanExposeAnchorQuote: boolean;
+      CanReadLinkAnchor: boolean;
+      CanReadLinkDisplayName: boolean;
+      VerifiedDisplayName: string | null;
+    },
   ): Promise<MJInboxEntityLinkEntity> {
     const entityInfo = provider.EntityByName('MJ: Inbox Entity Links');
-    // fls-guard: immediately projected for the caller via ProjectEntityValuesForUser below and anchor stripped
+    // fls-guard: immediately projected for the caller via ProjectEntityValuesForUser below and anchor/display-name re-verified
     const raw = link.GetAll();
     const projected = entityInfo
       ? (ProjectEntityValuesForUser(provider, entityInfo, raw, user) ?? { ...raw })
       : { ...raw };
     const sanitized: Record<string, unknown> = { ...projected };
-    if (canReadLinkAnchor) {
-      sanitized['TextQuoteAnchorJSON'] = null;
+    if (!options.CanExposeAnchorQuote) {
+      if (options.CanReadLinkAnchor) {
+        sanitized['TextQuoteAnchorJSON'] = null;
+      } else {
+        delete sanitized['TextQuoteAnchorJSON'];
+      }
+    }
+    if (options.CanReadLinkDisplayName) {
+      sanitized['TargetDisplayName'] = options.VerifiedDisplayName;
     } else {
-      delete sanitized['TextQuoteAnchorJSON'];
+      delete sanitized['TargetDisplayName'];
     }
     const scoped = await provider.GetEntityObject<MJInboxEntityLinkEntity>('MJ: Inbox Entity Links', user);
     await scoped.LoadFromData(sanitized);
@@ -7547,4 +7749,24 @@ function buildUserMentionTokens(user: UserInfo): string[] {
     }
   }
   return [...tokens];
+}
+
+function parseChannelShapeFromCapabilities(
+  capabilitiesJson: string | null | undefined,
+): 'Mail' | 'Conversation' | 'Ticket' {
+  if (!capabilitiesJson || !capabilitiesJson.trim()) {
+    return 'Mail';
+  }
+  try {
+    const parsed: unknown = JSON.parse(capabilitiesJson);
+    if (parsed && typeof parsed === 'object' && 'Shape' in parsed) {
+      const shape = (parsed as { Shape?: unknown }).Shape;
+      if (shape === 'Conversation' || shape === 'Ticket') {
+        return shape;
+      }
+    }
+  } catch {
+    // Malformed capabilities JSON falls back safely to 'Mail'.
+  }
+  return 'Mail';
 }

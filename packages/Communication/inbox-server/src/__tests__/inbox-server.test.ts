@@ -11648,4 +11648,473 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(withDeptAndRole.EffectivePolicy.ReadDwellMs).toBe(3600);
     expect(withDeptAndRole.EffectivePolicy.BusyChatCollapseThreshold).toBe(18);
   });
+
+  it('Slice I5 F-4: persists TargetDisplayName on participant-only T0 & Attach links, fills null legacy rows via live RLS/FLS, and scrubs restricted names when caller is FLS-denied the Name field', async () => {
+    const withGetAll = <T extends FakeRecord>(row: T): T => ({
+      ...row,
+      GetAll: () => {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(row)) {
+          if (typeof v !== 'function') out[k] = v;
+        }
+        return out;
+      },
+    });
+    const alice = makeUser(USER_ALICE_ID, ['role-standard'], { Name: 'Alice Standard', Email: 'alice@example.org' });
+    const restrictedCaller = makeUser(USER_BOB_ID, ['role-restricted'], { Name: 'Bob Restricted', Email: 'bob@example.org' });
+    const threadId = '70000000-0000-4000-8000-000000009401';
+    const msgId = '80000000-0000-4000-8000-000000009401';
+    const legacyNullLinkId = '90000000-0000-4000-8000-000000009401';
+    const secretCachedLinkId = '90000000-0000-4000-8000-000000009402';
+    const longCompanyName = `${'Fromagerie '.repeat(30)}Saint-Clair`; // > 255 chars to verify MaxLength truncation
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        {
+          ID: CH_OUTLOOK,
+          Name: 'OutlookGraph',
+          DisplayName: 'Microsoft Outlook',
+          DriverClass: 'OutlookGraph',
+          Category: 'First Party',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: ACCOUNT_ID,
+          ChannelTypeID: CH_OUTLOOK,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Outlook',
+          AddressOrHandle: 'alice@example.org',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        withGetAll({
+          ID: threadId,
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'prov-f4-1',
+          Subject: 'Renewal Receipt',
+          Snippet: 'Please confirm receipt.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsExternalAudience: true,
+          PromotionState: 'None',
+          MessageCount: 1,
+          LastMessageAt: new Date('2026-12-25T10:00:00.000Z'),
+          Save: async () => true,
+        }),
+      ],
+      'MJ: Inbox Messages': [
+        withGetAll({
+          ID: msgId,
+          ThreadID: threadId,
+          AccountID: ACCOUNT_ID,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-msg-f4-1',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SenderName: 'Henri Dubois',
+          SenderAddress: 'henri@saint-clair.example',
+          RecipientsJSON: JSON.stringify([{ Name: 'Alice Standard', Address: 'alice@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Renewal Receipt',
+          BodyPlainText: 'Please confirm receipt of our annual order.',
+          ReceivedAt: new Date('2026-12-25T10:00:00.000Z'),
+          IsRead: false,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        }),
+      ],
+      'MJ: Inbox Entity Resolvers': [
+        {
+          ID: RESOLVER_T0_ID,
+          Name: 'DeterministicT0',
+          DriverClass: 'DeterministicT0',
+          Priority: 100,
+          IsEnabled: true,
+          ConfigurationJSON: JSON.stringify({
+            Targets: [{ EntityName: 'Members', DisplayField: 'Name', CodeField: 'Email' }],
+          }),
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Entity Links': [
+        // Existing legacy participant-only row with TargetDisplayName: null and TextQuoteAnchorJSON: null
+        withGetAll({
+          ID: legacyNullLinkId,
+          ThreadID: threadId,
+          MessageID: msgId,
+          ResolvedForUserID: USER_ALICE_ID,
+          TargetEntityID: ENTITY_MEMBERS_ID,
+          TargetRecordID: 'rec-henri',
+          TargetDisplayName: null,
+          LinkKind: 'Inline T0',
+          ResolverID: RESOLVER_T0_ID,
+          TextQuoteAnchorJSON: null,
+          Confidence: 0.95,
+          State: 'Active',
+          Save: async () => true,
+        }),
+      ],
+      'MJ: Inbox Governance Policies': [],
+      'MJ: Inbox Rules': [],
+      'MJ: Inbox Agent Extensions': [],
+      'MJ: Tagged Items': [],
+      Members: [
+        withGetAll({ ID: 'rec-henri', Name: 'Henri Dubois', Email: 'henri@saint-clair.example', Save: async () => true }),
+        withGetAll({ ID: 'rec-long', Name: longCompanyName, Email: 'long@saint-clair.example', Save: async () => true }),
+      ],
+    };
+
+    // 1. Standard caller: GetThread fills null legacy participant-only row from live RLS/FLS verification
+    const provider = createStrictInMemoryProvider({
+      tables,
+      entities: [
+        {
+          ID: ENTITY_MEMBERS_ID,
+          Name: 'Members',
+          FirstPrimaryKey: { Name: 'ID' },
+          PrimaryKeys: [{ Name: 'ID' }],
+          NameField: { Name: 'Name' },
+          Fields: [
+            { Name: 'ID' },
+            { Name: 'Name', IsNameField: true, IncludeInUserSearchAPI: true },
+            { Name: 'Email', IncludeInUserSearchAPI: true },
+          ],
+          CheckPermissions: () => true,
+        },
+        {
+          ID: 'ent-inbox-links-f4',
+          Name: 'MJ: Inbox Entity Links',
+          FirstPrimaryKey: { Name: 'ID' },
+          PrimaryKeys: [{ Name: 'ID' }],
+          Fields: [
+            { Name: 'ID' },
+            { Name: 'ThreadID' },
+            { Name: 'MessageID' },
+            { Name: 'ResolvedForUserID' },
+            { Name: 'TargetEntityID' },
+            { Name: 'TargetRecordID' },
+            { Name: 'TargetDisplayName', MaxLength: 255 },
+            { Name: 'LinkKind' },
+            { Name: 'TextQuoteAnchorJSON' },
+            { Name: 'Confidence' },
+            { Name: 'State' },
+          ],
+          CheckPermissions: () => true,
+        },
+      ],
+    });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    const threadRes = await svc.GetThread(provider, alice, threadId);
+    expect(threadRes.Links).toHaveLength(1);
+    expect(threadRes.Links[0]!.TargetDisplayName).toBe('Henri Dubois');
+    expect(threadRes.ReanchoredLinks[0]!.TargetDisplayName).toBe('Henri Dubois');
+
+    // 2. AttachToRecord sets TargetDisplayName from live-verified name truncated to column MaxLength (255)
+    const attachRes = await svc.AttachToRecord(provider, alice, {
+      ThreadID: threadId,
+      MessageID: msgId,
+      TargetEntityID: ENTITY_MEMBERS_ID,
+      TargetRecordID: 'rec-long',
+      Mode: 'Private Link',
+    });
+    expect(attachRes.Success, attachRes.ErrorMessage).toBe(true);
+    const attachedRow = tables['MJ: Inbox Entity Links'].find((l) => l.ID === attachRes.LinkID);
+    expect(attachedRow?.TargetDisplayName).toBe(longCompanyName.slice(0, 255));
+
+    // 3. Ingestion path sets TargetDisplayName on participant-only T0 link (Anchor === null)
+    const ingestThreadId = '70000000-0000-4000-8000-000000009402';
+    const ingestMsgId = '80000000-0000-4000-8000-000000009402';
+    tables['MJ: Inbox Threads'].push(
+      withGetAll({
+        ID: ingestThreadId,
+        AccountID: ACCOUNT_ID,
+        OwnerUserID: USER_ALICE_ID,
+        ProviderThreadID: 'prov-f4-2',
+        Subject: 'Participant Only Thread',
+        Snippet: 'Body without member name.',
+        Status: 'Open',
+        DeletionState: 'Active',
+        IsExternalAudience: true,
+        PromotionState: 'None',
+        MessageCount: 1,
+        LastMessageAt: new Date('2026-12-25T10:05:00.000Z'),
+        Save: async () => true,
+      }),
+    );
+    tables['MJ: Inbox Messages'].push(
+      withGetAll({
+        ID: ingestMsgId,
+        ThreadID: ingestThreadId,
+        AccountID: ACCOUNT_ID,
+        OwnerUserID: USER_ALICE_ID,
+        ProviderMessageID: 'prov-msg-f4-2',
+        Direction: 'Inbound',
+        MessageKind: 'Original',
+        SenderName: 'External Sender',
+        SenderAddress: 'henri@saint-clair.example',
+        RecipientsJSON: JSON.stringify([{ Name: 'Henri Dubois', Address: 'henri@saint-clair.example', Role: 'To', IsExternal: true }]),
+        Subject: 'Participant Only Thread',
+        BodyPlainText: 'Body without any entity name text.',
+        ReceivedAt: new Date('2026-12-25T10:05:00.000Z'),
+        IsRead: false,
+        IsDraft: false,
+        OutboxState: 'None',
+        Save: async () => true,
+      }),
+    );
+    await (svc as unknown as {
+      runIngestionPipeline: (
+        p: IMetadataProvider,
+        u: UserInfo,
+        a: MJInboxAccountEntity,
+        c: MJInboxChannelTypeEntity,
+        ids: string[],
+      ) => Promise<{ Errors: string[] }>;
+    }).runIngestionPipeline(
+      provider,
+      alice,
+      tables['MJ: Inbox Accounts'][0] as unknown as MJInboxAccountEntity,
+      tables['MJ: Inbox Channel Types'][0] as unknown as MJInboxChannelTypeEntity,
+      [ingestMsgId],
+    );
+    const participantLink = tables['MJ: Inbox Entity Links'].find(
+      (l) => l.ThreadID === ingestThreadId && l.TargetRecordID === 'rec-henri',
+    );
+    expect(participantLink).toBeDefined();
+    expect(participantLink?.TextQuoteAnchorJSON).toBeNull();
+    expect(participantLink?.TargetDisplayName).toBe('Henri Dubois');
+
+    // 4. Caller FLS-denied the target entity's Name field MUST NEVER see a cached or live TargetDisplayName!
+    const bobThreadId = '70000000-0000-4000-8000-000000009403';
+    const bobMsgId = '80000000-0000-4000-8000-000000009403';
+    const bobAccountId = '50000000-0000-4000-8000-000000009403';
+    const flsTables: Record<string, FakeRecord[]> = {
+      ...tables,
+      'MJ: Inbox Accounts': [
+        ...tables['MJ: Inbox Accounts'],
+        {
+          ID: bobAccountId,
+          ChannelTypeID: CH_OUTLOOK,
+          OwnerUserID: USER_BOB_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Bob Outlook',
+          AddressOrHandle: 'bob@example.org',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        withGetAll({
+          ID: bobThreadId,
+          AccountID: bobAccountId,
+          OwnerUserID: USER_BOB_ID,
+          ProviderThreadID: 'prov-f4-bob',
+          Subject: 'Confidential Account',
+          Snippet: 'Review account.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsExternalAudience: false,
+          PromotionState: 'None',
+          MessageCount: 1,
+          LastMessageAt: new Date('2026-12-25T10:10:00.000Z'),
+          Save: async () => true,
+        }),
+      ],
+      'MJ: Inbox Messages': [
+        withGetAll({
+          ID: bobMsgId,
+          ThreadID: bobThreadId,
+          AccountID: bobAccountId,
+          OwnerUserID: USER_BOB_ID,
+          ProviderMessageID: 'prov-msg-f4-bob',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SenderName: 'System',
+          SenderAddress: 'sys@example.org',
+          RecipientsJSON: JSON.stringify([{ Name: 'Bob Restricted', Address: 'bob@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Confidential Account',
+          BodyPlainText: 'Review account.',
+          ReceivedAt: new Date('2026-12-25T10:10:00.000Z'),
+          IsRead: false,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        }),
+      ],
+      'MJ: Inbox Entity Links': [
+        withGetAll({
+          ID: secretCachedLinkId,
+          ThreadID: bobThreadId,
+          MessageID: bobMsgId,
+          ResolvedForUserID: USER_BOB_ID,
+          TargetEntityID: ENTITY_MEMBERS_ID,
+          TargetRecordID: 'rec-henri',
+          TargetDisplayName: 'RESTRICTED_EXEC_NAME_SECRET',
+          LinkKind: 'Private Link',
+          ResolverID: RESOLVER_T0_ID,
+          TextQuoteAnchorJSON: null,
+          Confidence: 1,
+          State: 'Confirmed',
+          Save: async () => true,
+        }),
+      ],
+    };
+
+    const restrictedProvider = createStrictInMemoryProvider({
+      tables: flsTables,
+      entities: [
+        {
+          ID: ENTITY_MEMBERS_ID,
+          Name: 'Members',
+          FirstPrimaryKey: { Name: 'ID' },
+          PrimaryKeys: [{ Name: 'ID' }],
+          NameField: { Name: 'Name' },
+          FieldLevelSecurityApplies: true,
+          GetDeniedReadFields: () => new Set(['name']),
+          Fields: [
+            { Name: 'ID' },
+            { Name: 'Name', IsNameField: true, IncludeInUserSearchAPI: true },
+            { Name: 'Email', IncludeInUserSearchAPI: true },
+          ],
+          CheckPermissions: () => true,
+        },
+      ],
+    });
+
+    const hovercardRestricted = await svc.ResolveEntityHovercard(
+      restrictedProvider,
+      restrictedCaller,
+      ENTITY_MEMBERS_ID,
+      'rec-henri',
+    );
+    expect(hovercardRestricted.Allowed).toBe(true);
+    expect(hovercardRestricted.ResolvedName).toBeNull();
+    expect(hovercardRestricted.DisplayName).toBe('rec-henri');
+    expect(hovercardRestricted.Fields?.Name).toBeUndefined();
+
+    const bobThreadRes = await svc.GetThread(restrictedProvider, restrictedCaller, bobThreadId);
+    expect(bobThreadRes.Links).toHaveLength(1);
+    expect(bobThreadRes.Links[0]!.TargetDisplayName).toBeNull();
+    expect(bobThreadRes.ReanchoredLinks[0]!.TargetDisplayName).toBeNull();
+    expect(JSON.stringify(bobThreadRes.Links.map((l) => l.GetAll()))).not.toContain('RESTRICTED_EXEC_NAME_SECRET');
+    expect(JSON.stringify(bobThreadRes.Links.map((l) => l.GetAll()))).not.toContain('Henri Dubois');
+
+    const restrictedAttach = await svc.AttachToRecord(restrictedProvider, restrictedCaller, {
+      ThreadID: bobThreadId,
+      MessageID: bobMsgId,
+      TargetEntityID: ENTITY_MEMBERS_ID,
+      TargetRecordID: 'rec-henri',
+      Mode: 'Private Link',
+    });
+    expect(restrictedAttach.Success, restrictedAttach.ErrorMessage).toBe(true);
+    const restrictedAttachedRow = flsTables['MJ: Inbox Entity Links'].find((l) => l.ID === restrictedAttach.LinkID);
+    expect(restrictedAttachedRow?.TargetDisplayName).toBeNull();
+  });
+
+  it('Slice I5 F-5: ListThreads includes server-verified channel provenance even for inactive accounts omitted by ListChannels(IncludeInactive=false)', async () => {
+    const withGetAll = <T extends FakeRecord>(row: T): T => ({
+      ...row,
+      GetAll: () => {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(row)) {
+          if (typeof v !== 'function') out[k] = v;
+        }
+        return out;
+      },
+    });
+    const alice = makeUser(USER_ALICE_ID, [], { Name: 'Alice', Email: 'alice@example.org' });
+    const inactiveAcctId = '50000000-0000-4000-8000-000000009501';
+    const inactiveThreadId = '70000000-0000-4000-8000-000000009501';
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        {
+          ID: CH_OUTLOOK,
+          Name: 'OutlookGraph',
+          DisplayName: 'Microsoft Outlook',
+          DriverClass: 'OutlookGraph',
+          Category: 'First Party',
+          CapabilitiesJSON: JSON.stringify({ Shape: 'Mail' }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: inactiveAcctId,
+          ChannelTypeID: CH_OUTLOOK,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Archived Outlook',
+          AddressOrHandle: 'old@example.org',
+          IsActive: false,
+          Save: async () => true,
+        },
+      ],
+      'MJ: User Connected Accounts': [],
+      'MJ: Inbox Threads': [
+        withGetAll({
+          ID: inactiveThreadId,
+          AccountID: inactiveAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'prov-inactive-1',
+          Subject: 'Legacy Thread From Inactive Account',
+          Snippet: 'Still visible in inbox.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsExternalAudience: false,
+          PromotionState: 'None',
+          MessageCount: 1,
+          LastMessageAt: new Date('2026-12-25T11:00:00.000Z'),
+          Save: async () => true,
+        }),
+      ],
+      'MJ: Inbox Messages': [
+        withGetAll({
+          ID: '80000000-0000-4000-8000-000000009501',
+          ThreadID: inactiveThreadId,
+          AccountID: inactiveAcctId,
+          OwnerUserID: USER_ALICE_ID,
+          Direction: 'Inbound',
+          SenderName: 'Legacy Sender',
+          SenderAddress: 'legacy@example.org',
+          RecipientsJSON: '[]',
+          BodyPlainText: 'Still visible in inbox.',
+          ReceivedAt: new Date('2026-12-25T11:00:00.000Z'),
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        }),
+      ],
+      'MJ: Tagged Items': [],
+    };
+
+    const provider = createStrictInMemoryProvider({ tables });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+
+    // ListChannels(IncludeInactive = false) omits the inactive account
+    const channels = await svc.ListChannels(provider, alice, false);
+    expect(channels.Accounts).toHaveLength(0);
+
+    // ListThreads STILL returns full channel provenance on ThreadSummaries AND matches ChannelTypeID filter!
+    const listed = await svc.ListThreads(provider, alice, {});
+    expect(listed.Threads).toHaveLength(1);
+    expect(listed.ThreadSummaries).toHaveLength(1);
+    expect(listed.ThreadSummaries[0]!.ChannelTypeID).toBe(CH_OUTLOOK);
+    expect(listed.ThreadSummaries[0]!.ChannelDisplayName).toBe('Microsoft Outlook');
+    expect(listed.ThreadSummaries[0]!.ChannelDriverClass).toBe('OutlookGraph');
+    expect(listed.ThreadSummaries[0]!.ChannelCategory).toBe('First Party');
+    expect(listed.ThreadSummaries[0]!.ChannelShape).toBe('Mail');
+
+    const filteredByChannel = await svc.ListThreads(provider, alice, { ChannelTypeID: CH_OUTLOOK });
+    expect(filteredByChannel.Threads).toHaveLength(1);
+    expect(filteredByChannel.Threads[0]!.ID).toBe(inactiveThreadId);
+  });
 });

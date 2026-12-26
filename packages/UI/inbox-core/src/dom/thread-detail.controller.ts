@@ -70,6 +70,7 @@ export class MJInboxThreadDetailController {
   private isDestroyed = false;
   private expandedCollapsedThreads = new Set<string>();
   private openQuotedMessageIds = new Set<string>();
+  private htmlViewMessageIds = new Set<string>();
   private hovercardEl: HTMLElement | null = null;
   private themeObserver: MutationObserver | null = null;
 
@@ -162,8 +163,10 @@ export class MJInboxThreadDetailController {
     }
     this.themeObserver = new MutationObserver(() => {
       if (this.isDestroyed || !this.container) return;
-      const hasHtmlFrame = this.options.Thread?.Messages.some((m) => Boolean(m.BodyHTML?.trim()));
-      if (hasHtmlFrame) {
+      const hasVisibleHtmlFrame = this.options.Thread?.Messages.some((m) =>
+        this.shouldRenderHtmlBody(m),
+      );
+      if (hasVisibleHtmlFrame) {
         this.Render();
       }
     });
@@ -197,10 +200,14 @@ export class MJInboxThreadDetailController {
 
     const meta = CreateEl(doc, 'div', 'mj-inbox-reader-meta');
     const provenance = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
-    provenance.append(
-      CreateEl(doc, 'span', 'mj-inbox-mono-tag', thread.ChannelDisplayName),
-      CreateEl(doc, 'span', 'mj-inbox-mono-tag', thread.ChannelDriverClass),
-    );
+    const channelDisplayName = thread.ChannelDisplayName.trim();
+    if (channelDisplayName) {
+      provenance.appendChild(CreateEl(doc, 'span', 'mj-inbox-mono-tag', channelDisplayName));
+    }
+    const channelDriverClass = thread.ChannelDriverClass.trim();
+    if (channelDriverClass) {
+      provenance.appendChild(CreateEl(doc, 'span', 'mj-inbox-mono-tag', channelDriverClass));
+    }
     if (thread.PromotionState && thread.PromotionState !== 'None') {
       provenance.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-link', thread.PromotionState));
     }
@@ -326,8 +333,32 @@ export class MJInboxThreadDetailController {
     );
     author.appendChild(authorInfo);
 
+    const hasHtml = Boolean(message.BodyHTML && message.BodyHTML.trim());
+    const hasPlain = Boolean(message.BodyPlainText && message.BodyPlainText.trim());
+    const showHtml = this.shouldRenderHtmlBody(message);
+
+    const headRight = CreateEl(doc, 'div', 'mj-inbox-msg-head-right');
+    if (hasHtml && hasPlain) {
+      const toggleHtmlBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle',
+        showHtml ? 'View Plain Text' : 'View HTML',
+        `inbox-msg-html-toggle-${message.ID}`,
+      );
+      toggleHtmlBtn.setAttribute('aria-pressed', String(showHtml));
+      this.listeners.Add(toggleHtmlBtn, 'click', () => {
+        if (this.htmlViewMessageIds.has(message.ID)) {
+          this.htmlViewMessageIds.delete(message.ID);
+        } else {
+          this.htmlViewMessageIds.add(message.ID);
+        }
+        this.Render();
+      });
+      headRight.appendChild(toggleHtmlBtn);
+    }
     const time = CreateEl(doc, 'span', 'mj-inbox-thread-time', FormatShortTime(message.SentOrReceivedAt));
-    head.append(author, time);
+    headRight.appendChild(time);
+    head.append(author, headRight);
     card.appendChild(head);
 
     const activeLinks = thread.EntityLinks.filter(
@@ -337,13 +368,15 @@ export class MJInboxThreadDetailController {
         (!l.MessageID || InboxIdsEqual(l.MessageID, message.ID)),
     );
 
-    if (message.BodyHTML && message.BodyHTML.trim()) {
+    // Render strictly ONE primary body per message: entity-linked plain text by default,
+    // or the sandboxed HTML original when toggled (or when no plain-text body exists).
+    if (showHtml && message.BodyHTML) {
       card.appendChild(CreateSandboxedHtmlFrame(doc, message.BodyHTML, `Message from ${message.SenderName}`));
+    } else {
+      const body = CreateEl(doc, 'div', 'mj-inbox-msg-body');
+      this.appendBodyWithEntityLinks(doc, body, message.BodyPlainText, activeLinks);
+      card.appendChild(body);
     }
-
-    const body = CreateEl(doc, 'div', 'mj-inbox-msg-body');
-    this.appendBodyWithEntityLinks(doc, body, message.BodyPlainText, activeLinks);
-    card.appendChild(body);
 
     if (message.QuotedText && message.QuotedText.trim()) {
       const isOpen = this.openQuotedMessageIds.has(message.ID);
@@ -373,6 +406,13 @@ export class MJInboxThreadDetailController {
     }
 
     return card;
+  }
+
+  private shouldRenderHtmlBody(message: InboxMessageModel): boolean {
+    const hasHtml = Boolean(message.BodyHTML && message.BodyHTML.trim());
+    if (!hasHtml) return false;
+    const hasPlain = Boolean(message.BodyPlainText && message.BodyPlainText.trim());
+    return !hasPlain || this.htmlViewMessageIds.has(message.ID);
   }
 
   private appendBodyWithEntityLinks(

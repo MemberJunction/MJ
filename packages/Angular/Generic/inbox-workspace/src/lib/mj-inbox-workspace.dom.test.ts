@@ -3036,4 +3036,293 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       fixture.destroy();
     }
   });
+
+  it('Slice I5 F-4 & F-5: resolves channel provenance for inactive accounts omitted by ListChannels, prevents pre-load ApplyNavigationState provenance clobber, and maps re-verified/FLS-denied TargetDisplayName without entity-name duplication', async () => {
+    const chLocalId = '875090e4-1967-4288-8771-2b341c1e7a20';
+    const inactiveAcctId = 'a1f80410-9b2d-4c6e-8f11-000000000099';
+    const inactiveThreadId = '820378f8-2b4d-4428-a72c-edcc00000099';
+
+    let releaseListChannels!: (val: RemoteOpResult<unknown>) => void;
+    let deferFirstListChannels = false;
+
+    const provider = createMockProvider(async (key, input) => {
+      switch (key) {
+        case 'Inbox.ListChannels': {
+          const includeInactive = Boolean(input['IncludeInactive']);
+          const activeResult: RemoteOpResult<unknown> = {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: chLocalId,
+                  Name: 'LocalJsonMultiSource',
+                  DisplayName: 'Local Multi-Source Fixture',
+                  DriverClass: 'LocalJsonMultiSource',
+                  Category: 'Custom',
+                  AuthMode: 'LocalFixture',
+                  CapabilitiesJSON: JSON.stringify({ Shape: 'Mail' }),
+                  Icon: 'fa-solid fa-envelope',
+                  IsActive: true,
+                },
+              ]),
+              // Active accounts list omits inactiveAcctId!
+              AccountsJSON: JSON.stringify(
+                includeInactive
+                  ? [
+                      {
+                        ID: inactiveAcctId,
+                        ChannelTypeID: chLocalId,
+                        ChannelType: 'LocalJsonMultiSource',
+                        AccountScope: 'Org Shared',
+                        DisplayLabel: 'Archived Shared Inbox',
+                        AddressOrHandle: 'members@morecheese.org',
+                        HealthStatus: 'Healthy',
+                        IsActive: false,
+                      },
+                    ]
+                  : [],
+              ),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+          if (deferFirstListChannels && !includeInactive) {
+            deferFirstListChannels = false;
+            return new Promise<RemoteOpResult<unknown>>((resolve) => {
+              releaseListChannels = resolve;
+            });
+          }
+          return activeResult;
+        }
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: inactiveThreadId,
+                  AccountID: inactiveAcctId,
+                  Subject: 'Fromagerie Saint-Clair — Renewal #R-904',
+                  Snippet: 'Bonjour Member Services',
+                  LastMessageAt: '2026-12-25T14:48:00.000Z',
+                  MessageCount: 1,
+                  IsRead: false,
+                  IsStarred: false,
+                  NeedsReply: true,
+                  IsExternalAudience: true,
+                  PromotionState: 'None',
+                  Status: 'Open',
+                },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([
+                {
+                  ThreadID: inactiveThreadId,
+                  SenderName: 'Henri Dubois',
+                  SenderAddress: 'henri@lakemail.example',
+                  Participants: [
+                    { Name: 'Henri Dubois', Address: 'henri@lakemail.example', Role: 'To', IsExternal: true },
+                  ],
+                  HasSentMessage: false,
+                  MessagesPerHour: 1,
+                  MentionsCurrentUser: false,
+                  Tags: [],
+                  ChannelTypeID: chLocalId,
+                  ChannelDisplayName: 'Local Multi-Source Fixture',
+                  ChannelDriverClass: 'LocalJsonMultiSource',
+                  ChannelCategory: 'Custom',
+                  ChannelShape: 'Mail',
+                },
+              ]),
+              TotalCount: 1,
+            },
+          };
+        case 'Inbox.GetThread':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: inactiveThreadId,
+                AccountID: inactiveAcctId,
+                Subject: 'Fromagerie Saint-Clair — Renewal #R-904',
+                Snippet: 'Bonjour Member Services',
+                LastMessageAt: '2026-12-25T14:48:00.000Z',
+                MessageCount: 1,
+                IsRead: false,
+                IsStarred: false,
+                NeedsReply: true,
+                IsExternalAudience: true,
+                PromotionState: 'None',
+                Status: 'Open',
+              }),
+              MessagesJSON: JSON.stringify([
+                {
+                  ID: 'msg-f5-1',
+                  ThreadID: inactiveThreadId,
+                  Direction: 'Inbound',
+                  MessageKind: 'Original',
+                  SenderName: 'Henri Dubois',
+                  SenderAddress: 'henri@lakemail.example',
+                  RecipientsJSON: '[]',
+                  Subject: 'Fromagerie Saint-Clair — Renewal #R-904',
+                  BodyPlainText: 'Bonjour Member Services',
+                  ReceivedAt: '2026-12-25T14:48:00.000Z',
+                  IsDraft: false,
+                  OutboxState: 'None',
+                },
+              ]),
+              LinksJSON: JSON.stringify([
+                // Participant-only link (null anchor) whose name was re-verified on server
+                {
+                  ID: 'lnk-part-verified',
+                  ThreadID: inactiveThreadId,
+                  MessageID: 'msg-f5-1',
+                  TargetEntityID: 'ent-users',
+                  TargetEntity: 'MJ: Users',
+                  TargetRecordID: 'user-demo-1',
+                  TargetDisplayName: 'Demo User',
+                  TextQuoteAnchorJSON: null,
+                  Confidence: 0.95,
+                  State: 'Active',
+                },
+                // Participant-only link whose target Name field is FLS-denied (Reanchored TargetDisplayName: null)
+                {
+                  ID: 'lnk-part-fls-denied',
+                  ThreadID: inactiveThreadId,
+                  MessageID: 'msg-f5-1',
+                  TargetEntityID: 'ent-users',
+                  TargetEntity: 'MJ: Users',
+                  TargetRecordID: 'user-secret-2',
+                  TargetDisplayName: 'STALE_SECRET_SHOULD_NOT_SHOW',
+                  TextQuoteAnchorJSON: null,
+                  Confidence: 0.95,
+                  State: 'Active',
+                },
+              ]),
+              ReanchoredLinksJSON: JSON.stringify([
+                {
+                  LinkID: 'lnk-part-verified',
+                  MessageID: 'msg-f5-1',
+                  TargetEntityID: 'ent-users',
+                  TargetRecordID: 'user-demo-1',
+                  TargetDisplayName: 'Demo User',
+                  State: 'Active',
+                  Confidence: 0.95,
+                  MatchedText: null,
+                  Anchor: null,
+                },
+                {
+                  LinkID: 'lnk-part-fls-denied',
+                  MessageID: 'msg-f5-1',
+                  TargetEntityID: 'ent-users',
+                  TargetRecordID: 'user-secret-2',
+                  TargetDisplayName: null,
+                  State: 'Active',
+                  Confidence: 0.95,
+                  MatchedText: null,
+                  Anchor: null,
+                },
+              ]),
+              TagsJSON: '[]',
+              AudienceHash: 'hash-f5-1',
+            },
+          };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' },
+          };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const adapter = new InboxRemoteDataAdapter(provider);
+
+    // 1. Adapter LoadWorkspaceData preserves server-supplied provenance even when active Accounts omits inactiveAcctId!
+    const wsData = await adapter.LoadWorkspaceData();
+    expect(wsData.Accounts).toHaveLength(0);
+    expect(wsData.Threads).toHaveLength(1);
+    expect(wsData.Threads[0]!.ChannelTypeID).toBe(chLocalId);
+    expect(wsData.Threads[0]!.ChannelDisplayName).toBe('Local Multi-Source Fixture');
+    expect(wsData.Threads[0]!.ChannelDriverClass).toBe('LocalJsonMultiSource');
+
+    // 2. Adapter FetchThreadByID resolves inactive account provenance via IncludeInactive: true fallback
+    //    AND maps participant-only verified & FLS-denied TargetDisplayName cleanly without "MJ: Users: MJ: Users"!
+    const fetched = await adapter.FetchThreadByID(inactiveThreadId, [], []);
+    expect(fetched).not.toBeNull();
+    expect(fetched!.ChannelTypeID).toBe(chLocalId);
+    expect(fetched!.ChannelDisplayName).toBe('Local Multi-Source Fixture');
+    expect(fetched!.ChannelDriverClass).toBe('LocalJsonMultiSource');
+    const verifiedLink = fetched!.EntityLinks.find((l) => l.ID === 'lnk-part-verified');
+    expect(verifiedLink?.DisplayName).toBe('Demo User');
+    const deniedLink = fetched!.EntityLinks.find((l) => l.ID === 'lnk-part-fls-denied');
+    expect(deniedLink?.DisplayName).toBe('user-secret-2');
+    expect(deniedLink?.DisplayName).not.toContain('STALE_SECRET');
+    expect(deniedLink?.DisplayName).not.toBe('MJ: Users');
+
+    // 3. Connected workspace ApplyNavigationState arriving BEFORE initial Refresh completes MUST NOT clobber provenance!
+    deferFirstListChannels = true;
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    const comp = fixture.componentInstance;
+    try {
+      const refreshPromise = comp.Refresh();
+      // Deep-link navigation arrives while Refresh() is still awaiting LoadWorkspaceData()
+      comp.ApplyNavigationState({ SelectedThreadID: inactiveThreadId });
+      releaseListChannels({
+        Success: true,
+        ResultCode: 'SUCCESS',
+        Output: {
+          ChannelTypesJSON: JSON.stringify([
+            {
+              ID: chLocalId,
+              Name: 'LocalJsonMultiSource',
+              DisplayName: 'Local Multi-Source Fixture',
+              DriverClass: 'LocalJsonMultiSource',
+              Category: 'Custom',
+              AuthMode: 'LocalFixture',
+              CapabilitiesJSON: JSON.stringify({ Shape: 'Mail' }),
+              Icon: 'fa-solid fa-envelope',
+              IsActive: true,
+            },
+          ]),
+          AccountsJSON: JSON.stringify([
+            {
+              ID: inactiveAcctId,
+              ChannelTypeID: chLocalId,
+              ChannelType: 'LocalJsonMultiSource',
+              AccountScope: 'Org Shared',
+              DisplayLabel: 'ICF Member Services Shared Inbox',
+              AddressOrHandle: 'members@morecheese.org',
+              HealthStatus: 'Healthy',
+              IsActive: true,
+            },
+          ]),
+          ConnectedAccountsJSON: '[]',
+        },
+      });
+      await refreshPromise;
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const thread = comp.WorkspaceData.Threads.find((t) => t.ID === inactiveThreadId);
+      expect(thread).toBeDefined();
+      expect(thread!.ChannelTypeID).toBe(chLocalId);
+      expect(thread!.ChannelDisplayName).toBe('Local Multi-Source Fixture');
+      expect(thread!.ChannelDriverClass).toBe('LocalJsonMultiSource');
+      expect(thread!.IsHydrated).toBe(true);
+    } finally {
+      fixture.destroy();
+    }
+  });
 });
