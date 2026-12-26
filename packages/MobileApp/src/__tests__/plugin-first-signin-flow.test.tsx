@@ -136,6 +136,11 @@ vi.mock('expo-constants', () => ({
     },
 }));
 
+vi.mock('expo-clipboard', () => ({
+    getStringAsync: async () => '',
+    setStringAsync: async () => true,
+}));
+
 vi.mock('expo-linking', () => ({
     createURL: (path: string) => `morecheese://${path.replace(/^\/+/, '')}`,
     getInitialURL: vi.fn(async () => null),

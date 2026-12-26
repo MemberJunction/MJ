@@ -13,6 +13,7 @@ import {
     View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import * as Clipboard from 'expo-clipboard';
 import {
     GetAppleSignInHandler,
     GetOidcSignInHandler,
@@ -29,6 +30,7 @@ import { useAuth0Auth } from '@/auth/useAuth0Auth';
 import { useMsalAuth } from '@/auth/useMsalAuth';
 import { Icons } from '@/components/Icon';
 import { Env } from '@/config/env';
+import { BuildMobileApiBaseUrl } from '@/brand/runtime-brand-hydration';
 import { useMJ } from '@/providers/mj-provider';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
 import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
@@ -379,9 +381,11 @@ export default function LoginScreen() {
                     {showDeveloperOptions ? (
                         <Pressable
                             testID="login-dev-options-button"
+                            style={styles.devBtn}
                             onPress={() => setDevSheet(true)}
                             hitSlop={6}
                         >
+                            <Icons.Settings size={14} color={Colors.ink2} strokeWidth={2} />
                             <Text style={styles.devLink}>Developer options</Text>
                         </Pressable>
                     ) : null}
@@ -423,16 +427,108 @@ export default function LoginScreen() {
     );
 }
 
+/** A local-dev user returned by `GET /auth/dev-users` when `MJ_DEV_AUTH_ENABLED=true`. */
+interface LocalDevUserOption {
+    // case-violation-ok-legacy-back-compat: server /auth/dev-users JSON wire contract
+    readonly id: string;
+    // case-violation-ok-legacy-back-compat: server /auth/dev-users JSON wire contract
+    readonly email: string;
+    // case-violation-ok-legacy-back-compat: server /auth/dev-users JSON wire contract
+    readonly name?: string;
+    // case-violation-ok-legacy-back-compat: server /auth/dev-users JSON wire contract
+    readonly type?: string;
+    // case-violation-ok-legacy-back-compat: server /auth/dev-users JSON wire contract
+    readonly roles?: readonly string[];
+}
+
 /**
- * Developer-only modal sheet (`__DEV__` only) for pasting a raw JWT during local API testing.
+ * Developer-only modal sheet (`__DEV__` only) supporting 1-tap local-dev login
+ * (`GET /auth/dev-users` + `POST /auth/dev-login` when enabled on a local MJAPI)
+ * as well as pasting a raw JWT manually.
  */
 function DevTokenSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
-    const { setDevToken, status } = useMJ();
+    const { setDevToken, status, activeServerUrl } = useMJ();
     const [token, setToken] = useState('');
     const [submitting, setSubmitting] = useState(false);
     const [submitError, setSubmitError] = useState<string | null>(null);
+    const [devUsers, setDevUsers] = useState<LocalDevUserOption[]>([]);
+    const [loadingUsers, setLoadingUsers] = useState(false);
+    const [userQuery, setUserQuery] = useState('');
+    const [signingInEmail, setSigningInEmail] = useState<string | null>(null);
+
+    const apiBase = useMemo(() => BuildMobileApiBaseUrl(activeServerUrl), [activeServerUrl]);
+
+    useEffect(() => {
+        if (!open || !apiBase) return;
+        let cancelled = false;
+        setLoadingUsers(true);
+        void fetch(`${apiBase}/auth/dev-users`)
+            .then(async (res) => {
+                if (!res.ok) return null;
+                return (await res.json()) as { success?: boolean; users?: LocalDevUserOption[] };
+            })
+            .then((payload) => {
+                if (cancelled || !payload?.success || !Array.isArray(payload.users)) return;
+                // Surface Owner/Administrator accounts first for quick local testing.
+                const sorted = [...payload.users].sort((a, b) => {
+                    const rank = (u: LocalDevUserOption) => {
+                        const t = (u.type ?? '').trim().toLowerCase();
+                        if (t === 'owner') return 0;
+                        if ((u.roles ?? []).some((r) => /admin|developer/i.test(r))) return 1;
+                        return 2;
+                    };
+                    const diff = rank(a) - rank(b);
+                    return diff !== 0 ? diff : (a.name ?? a.email).localeCompare(b.name ?? b.email);
+                });
+                setDevUsers(sorted);
+            })
+            .catch(() => {
+                // Local dev auth endpoint unavailable — fall back gracefully to manual JWT paste.
+            })
+            .finally(() => {
+                if (!cancelled) setLoadingUsers(false);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [open, apiBase]);
+
+    const filteredUsers = useMemo(() => {
+        const q = userQuery.trim().toLowerCase();
+        const list = q
+            ? devUsers.filter(
+                  (u) =>
+                      u.email.toLowerCase().includes(q) ||
+                      (u.name ?? '').toLowerCase().includes(q),
+              )
+            : devUsers;
+        return list.slice(0, 8);
+    }, [devUsers, userQuery]);
+
+    const handleDevUserLogin = async (email: string) => {
+        if (!apiBase || submitting || signingInEmail) return;
+        setSubmitError(null);
+        setSigningInEmail(email);
+        try {
+            const res = await fetch(`${apiBase}/auth/dev-login`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ email }),
+            });
+            const data = (await res.json()) as { success?: boolean; token?: string; error?: string };
+            if (!res.ok || !data.success || !data.token) {
+                throw new Error(data.error ?? `Local dev login failed (${res.status})`);
+            }
+            await setDevToken(data.token);
+            onClose();
+        } catch (e) {
+            setSubmitError(e instanceof Error ? e.message : String(e));
+        } finally {
+            setSigningInEmail(null);
+        }
+    };
 
     const handleSubmit = async () => {
         const t = token.trim();
@@ -450,21 +546,101 @@ function DevTokenSheet({ open, onClose }: { open: boolean; onClose: () => void }
         }
     };
 
+    const handlePasteClipboard = async () => {
+        try {
+            const clip = await Clipboard.getStringAsync();
+            if (clip && clip.trim()) {
+                setToken(clip.trim());
+                setSubmitError(null);
+            }
+        } catch {
+            // Clipboard read is best-effort
+        }
+    };
+
     return (
         <LockAwareModal visible={open} animationType="slide" presentationStyle="pageSheet" onRequestClose={onClose}>
             <SafeAreaView style={styles.sheet} edges={['top', 'bottom']}>
                 <KeyboardAvoidingView style={{ flex: 1 }} behavior="padding">
                     <View style={styles.sheetHeader}>
-                        <Text style={styles.sheetTitle}>Developer · Paste JWT</Text>
+                        <Text style={styles.sheetTitle}>Developer · Local Sign-In</Text>
                         <Pressable hitSlop={8} onPress={onClose}>
-                            <Icons.ChevronLeft size={22} color={Colors.ink} strokeWidth={2.2} />
+                            <Icons.X size={20} color={Colors.ink} strokeWidth={2.2} />
                         </Pressable>
                     </View>
-                    <ScrollView contentContainerStyle={styles.sheetBody}>
+                    <ScrollView contentContainerStyle={styles.sheetBody} keyboardShouldPersistTaps="handled">
+                        {loadingUsers ? (
+                            <View style={styles.devUsersLoading}>
+                                <ActivityIndicator size="small" color={Colors.brand} />
+                                <Text style={styles.copy}>Checking local dev auth on {apiBase}…</Text>
+                            </View>
+                        ) : devUsers.length > 0 ? (
+                            <View style={styles.devUsersSection}>
+                                <Text style={styles.sheetSectionLabel}>1-TAP LOCAL DEV LOGIN</Text>
+                                <TextInput
+                                    value={userQuery}
+                                    onChangeText={setUserQuery}
+                                    placeholder="Filter users by name or email…"
+                                    placeholderTextColor={Colors.ink3}
+                                    autoCapitalize="none"
+                                    autoCorrect={false}
+                                    style={styles.serverInput}
+                                />
+                                <View style={styles.devUsersCard}>
+                                    {filteredUsers.map((u, idx) => {
+                                        const isSigningThis = signingInEmail === u.email;
+                                        return (
+                                            <Pressable
+                                                key={u.id}
+                                                disabled={signingInEmail !== null || submitting}
+                                                onPress={() => void handleDevUserLogin(u.email)}
+                                                style={[
+                                                    styles.devUserRow,
+                                                    idx > 0 && styles.devUserRowDivider,
+                                                ]}
+                                            >
+                                                <View style={styles.devUserAvatar}>
+                                                    <Text style={styles.devUserAvatarText}>
+                                                        {(u.name || u.email).trim().charAt(0).toUpperCase()}
+                                                    </Text>
+                                                </View>
+                                                <View style={{ flex: 1 }}>
+                                                    <Text style={styles.devUserName} numberOfLines={1}>
+                                                        {u.name || u.email}
+                                                    </Text>
+                                                    <Text style={styles.devUserEmail} numberOfLines={1}>
+                                                        {u.email}
+                                                    </Text>
+                                                </View>
+                                                {isSigningThis ? (
+                                                    <ActivityIndicator size="small" color={Colors.brand} />
+                                                ) : (
+                                                    <Icons.ChevronRight size={15} color={Colors.ink3} />
+                                                )}
+                                            </Pressable>
+                                        );
+                                    })}
+                                </View>
+                            </View>
+                        ) : null}
+
+                        <Text style={styles.sheetSectionLabel}>OR PASTE A JWT MANUALLY</Text>
                         <Text style={styles.copy}>
-                            Paste a JWT to bypass the OAuth flow for local API testing. Token is stored in
+                            Paste a local dev JWT to bypass OAuth during local API testing. The token is stored in
                             expo-secure-store.
                         </Text>
+                        <View style={styles.sheetQuickRow}>
+                            <Pressable style={styles.sheetQuickBtn} onPress={() => void handlePasteClipboard()}>
+                                <Icons.Copy size={14} color={Colors.brand} strokeWidth={2.1} />
+                                <Text style={styles.sheetQuickBtnText}>Paste from clipboard</Text>
+                            </Pressable>
+                            {token.trim().length > 0 ? (
+                                <Pressable style={styles.sheetQuickBtn} onPress={() => setToken('')}>
+                                    <Icons.X size={14} color={Colors.ink3} strokeWidth={2.1} />
+                                    <Text style={[styles.sheetQuickBtnText, { color: Colors.ink3 }]}>Clear</Text>
+                                </Pressable>
+                            ) : null}
+                        </View>
                         <TextInput
                             value={token}
                             onChangeText={setToken}
@@ -564,7 +740,7 @@ const createStyles = (Colors: MobileColorPalette) =>
 
         primary: {
             height: 52,
-            backgroundColor: Colors.ink,
+            backgroundColor: Colors.brand,
             borderRadius: Radius.lg,
             flexDirection: 'row',
             alignItems: 'center',
@@ -574,20 +750,20 @@ const createStyles = (Colors: MobileColorPalette) =>
             ...Shadow.cardLarge,
         },
         primaryIcon: {
-            width: 22,
-            height: 22,
-            borderRadius: 11,
-            backgroundColor: Colors.brand,
+            width: 24,
+            height: 24,
+            borderRadius: 12,
+            backgroundColor: 'rgba(255,255,255,0.2)',
             alignItems: 'center',
             justifyContent: 'center',
         },
-        primaryIconText: { color: Colors.inverse, fontSize: 11, fontWeight: '700' },
+        primaryIconText: { color: Colors.inverse, fontSize: 11.5, fontWeight: '700' },
         primaryText: { color: Colors.inverse, fontSize: 15.5, fontWeight: Type.semibold },
 
         appleBtn: {
             height: 48,
             borderRadius: Radius.lg,
-            backgroundColor: Colors.ink,
+            backgroundColor: Colors.brand,
             alignItems: 'center',
             justifyContent: 'center',
         },
@@ -643,14 +819,77 @@ const createStyles = (Colors: MobileColorPalette) =>
         },
         retryNoticeBtnText: { fontSize: 12.5, fontWeight: Type.semibold, color: Colors.brand },
 
-        devLink: {
-            textAlign: 'center',
+        devBtn: {
+            alignSelf: 'center',
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
             marginTop: 22,
+            paddingHorizontal: 14,
+            paddingVertical: 8,
+            borderRadius: Radius.pill,
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        devLink: {
             fontSize: 12.5,
             fontWeight: Type.semibold,
-            color: Colors.ink3,
+            color: Colors.ink2,
             letterSpacing: 0.2,
         },
+        sheetQuickRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+        sheetQuickBtn: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 6,
+            paddingHorizontal: 12,
+            paddingVertical: 8,
+            borderRadius: Radius.md,
+            backgroundColor: Colors.surface,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+        },
+        sheetQuickBtnText: { fontSize: 12.5, fontWeight: Type.semibold, color: Colors.brand },
+        sheetSectionLabel: {
+            fontSize: 11,
+            fontWeight: Type.bold,
+            color: Colors.ink3,
+            letterSpacing: 1.2,
+            marginTop: 4,
+        },
+        devUsersLoading: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8 },
+        devUsersSection: { gap: 10, marginBottom: 8 },
+        devUsersCard: {
+            backgroundColor: Colors.surface,
+            borderRadius: Radius.lg,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: Colors.line2,
+            overflow: 'hidden',
+            ...Shadow.card,
+        },
+        devUserRow: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 11,
+            paddingHorizontal: 13,
+            paddingVertical: 11,
+        },
+        devUserRowDivider: {
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderTopColor: Colors.line2,
+        },
+        devUserAvatar: {
+            width: 32,
+            height: 32,
+            borderRadius: 16,
+            backgroundColor: Colors.brandSoft,
+            alignItems: 'center',
+            justifyContent: 'center',
+        },
+        devUserAvatarText: { fontSize: 13, fontWeight: Type.bold, color: Colors.brand },
+        devUserName: { fontSize: 14, fontWeight: Type.semibold, color: Colors.ink },
+        devUserEmail: { fontSize: 12, color: Colors.ink3, marginTop: 1 },
 
         footerRow: {
             marginTop: 32,

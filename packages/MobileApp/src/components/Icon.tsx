@@ -90,6 +90,7 @@ export const Icons = {
     FileText: (p: IconProps) => (<D {...p}><Path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z" /><Path d="M14 2v6h6M16 13H8M16 17H8M10 9H8" /></D>),
     X: (p: IconProps) => (<D {...p}><Path d="M18 6L6 18M6 6l12 12" /></D>),
     Sparkle: (p: IconProps) => (<D {...p}><Path d="M12 2l1.8 5.5L19 9l-5.2 1.5L12 16l-1.8-5.5L5 9l5.2-1.5z" /><Path d="M19 16l.9 2.7L22 19l-2.1.3L19 22l-.9-2.7L16 19l2.1-.3z" /></D>),
+    ArrowUp: (p: IconProps) => (<D {...p}><Path d="M12 19V5" /><Polyline points="5 12 12 5 19 12" /></D>),
     ArrowUpCircle: (p: IconProps) => (<D {...p}><Circle cx={12} cy={12} r={10} /><Polyline points="16 12 12 8 8 12" /><Path d="M12 16V8" /></D>),
     /** Pause — two vertical bars for pausing live capture. */
     Pause: (p: IconProps) => (<D {...p}><Rect x={6} y={4} width={4} height={16} rx={1} /><Rect x={14} y={4} width={4} height={16} rx={1} /></D>),

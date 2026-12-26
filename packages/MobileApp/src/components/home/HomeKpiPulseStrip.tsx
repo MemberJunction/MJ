@@ -54,7 +54,9 @@ export function HomeKpiPulseStrip({ Items, OnSelectRoute }: HomeKpiPulseStripPro
                             <Text style={styles.label} numberOfLines={1}>
                                 {item.Label}
                             </Text>
-                            <Glyph size={14} color={accent} strokeWidth={2.2} />
+                            <View style={styles.iconBadge}>
+                                <Glyph size={14} color={accent} strokeWidth={2.2} />
+                            </View>
                         </View>
                         <Text style={[styles.value, { color: accent }]}>{item.FormattedValue}</Text>
                         {item.DeltaHint ? (
@@ -97,16 +99,24 @@ const createStyles = (Colors: MobileColorPalette) =>
             justifyContent: 'space-between',
             gap: 6,
         },
+        iconBadge: {
+            width: 26,
+            height: 26,
+            borderRadius: 8,
+            backgroundColor: Colors.surface2,
+            alignItems: 'center',
+            justifyContent: 'center',
+        },
         label: {
-            fontSize: 11.5,
+            fontSize: 12,
             fontWeight: Type.semibold,
             color: Colors.ink3,
             flex: 1,
         },
         value: {
-            fontSize: 22,
+            fontSize: 24,
             fontWeight: Type.bold,
-            letterSpacing: -0.5,
+            letterSpacing: -0.6,
         },
         hint: {
             fontSize: 11,

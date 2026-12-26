@@ -202,8 +202,8 @@ export function MobileShellTabBar({ Plan, State: state, Navigation: navigation }
                         onPress={() => handlePressTab(item)}
                         style={styles.item}
                     >
-                        <View style={styles.iconWrap}>
-                            <IconComponent size={22} color={tint} strokeWidth={focused ? 2.4 : 1.9} />
+                        <View style={[styles.iconWrap, focused && styles.iconWrapActive]}>
+                            <IconComponent size={21} color={tint} strokeWidth={focused ? 2.3 : 1.9} />
                             {badgeHook ? (
                                 <PluginTabBadge
                                     UseBadgeCount={badgeHook}
@@ -213,7 +213,7 @@ export function MobileShellTabBar({ Plan, State: state, Navigation: navigation }
                         </View>
                         <Text
                             numberOfLines={1}
-                            style={[styles.label, { color: tint }]}
+                            style={[styles.label, focused && styles.labelActive, { color: tint }]}
                         >
                             {item.Label}
                         </Text>
@@ -247,13 +247,17 @@ const createStyles = (Colors: MobileColorPalette) =>
             position: 'relative',
             alignItems: 'center',
             justifyContent: 'center',
-            width: 30,
-            height: 26,
+            width: 48,
+            height: 28,
+            borderRadius: 14,
+        },
+        iconWrapActive: {
+            backgroundColor: Colors.brandSoft,
         },
         badge: {
             position: 'absolute',
-            top: -4,
-            right: -10,
+            top: -3,
+            right: 2,
             minWidth: 16,
             height: 16,
             paddingHorizontal: 4,
@@ -271,6 +275,9 @@ const createStyles = (Colors: MobileColorPalette) =>
         label: {
             fontSize: 11,
             fontWeight: Type.medium,
-            marginTop: 1,
+            marginTop: 2,
+        },
+        labelActive: {
+            fontWeight: Type.semibold,
         },
     });

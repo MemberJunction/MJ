@@ -183,7 +183,7 @@ function HomeScreenContent() {
                     header. Typing and talking are the app's whole point. */}
                 <View style={styles.actions}>
                     <Pressable
-                        style={[styles.action, styles.actionPrimary]}
+                        style={({ pressed }) => [styles.action, styles.actionPrimary, pressed && styles.pressed]}
                         accessibilityRole="button"
                         onPress={() => router.push('/new-conversation')}
                     >
@@ -192,7 +192,7 @@ function HomeScreenContent() {
                     </Pressable>
                     <Pressable
                         testID="home-talk-button"
-                        style={[styles.action, styles.actionSecondary]}
+                        style={({ pressed }) => [styles.action, styles.actionSecondary, pressed && styles.pressed]}
                         accessibilityRole="button"
                         accessibilityLabel="Start a voice conversation"
                         onPress={() => router.push('/voice-mode')}
@@ -238,10 +238,14 @@ function HomeScreenContent() {
                         ActionLabel="All chats"
                         OnAction={() => router.push('/conversations')}
                     >
-                        {recent.map((c) => (
+                        {recent.map((c, idx) => (
                             <Pressable
                                 key={c.Id}
-                                style={styles.row}
+                                style={({ pressed }) => [
+                                    styles.row,
+                                    idx > 0 && styles.rowDivider,
+                                    pressed && styles.rowPressed,
+                                ]}
                                 accessibilityRole="button"
                                 accessibilityLabel={c.Title}
                                 onPress={() => router.push({ pathname: '/chat/[id]', params: { id: c.Id } })}
@@ -292,6 +296,7 @@ function HomeScreenContent() {
                             Tint={Colors.brand}
                             Title="Inbox"
                             Body="Multi-channel triage with 1-tap archive & snooze"
+                            First
                             OnPress={() => router.push('/inbox')}
                         />
                     ) : null}
@@ -300,6 +305,7 @@ function HomeScreenContent() {
                         Tint={Colors.brand}
                         Title="Notetaker"
                         Body="Capture meeting notes, bookmarks & action items"
+                        First={!isInboxEnabled}
                         OnPress={() => router.push('/notetaker')}
                     />
                     {/* Data Explorer is not a tab — four keeps the bar comfortable — so it gets a
@@ -358,19 +364,26 @@ function Tile({
     Tint,
     Title,
     Body,
+    First,
     OnPress,
 }: {
     Icon: keyof typeof Icons;
     Tint: string;
     Title: string;
     Body: string;
+    First?: boolean;
     OnPress: () => void;
 }) {
     const { Colors } = UseTheme();
     const styles = UseThemedStyles(createStyles);
     const Glyph = Icons[Icon];
     return (
-        <Pressable style={styles.row} accessibilityRole="button" accessibilityLabel={Title} onPress={OnPress}>
+        <Pressable
+            style={({ pressed }) => [styles.row, !First && styles.rowDivider, pressed && styles.rowPressed]}
+            accessibilityRole="button"
+            accessibilityLabel={Title}
+            onPress={OnPress}
+        >
             <View style={[styles.tileIcon, { backgroundColor: Tint }]}>
                 <Glyph size={17} color={Colors.inverse} strokeWidth={2.1} />
             </View>
@@ -408,15 +421,19 @@ const createStyles = (Colors: MobileColorPalette) => StyleSheet.create({
     sectionHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 2, marginBottom: 9 },
     sectionTitle: { fontSize: 11.5, fontWeight: '700', letterSpacing: 1.3, color: Colors.ink3, textTransform: 'uppercase' },
     sectionAction: { fontSize: 13, fontWeight: Type.medium, color: Colors.brand },
+    pressed: { opacity: 0.85 },
     card: {
         backgroundColor: Colors.surface,
         borderRadius: Radius.lg,
         borderWidth: StyleSheet.hairlineWidth,
         borderColor: Colors.line2,
         overflow: 'hidden',
+        ...Shadow.card,
     },
 
-    row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 13, paddingVertical: 12 },
+    row: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 14, paddingVertical: 13 },
+    rowDivider: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: Colors.line2 },
+    rowPressed: { backgroundColor: Colors.surface2 },
     rowAvatar: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center' },
     rowAvatarText: { color: Colors.inverse, fontSize: 13.5, fontWeight: '700' },
     rowBody: { flex: 1, gap: 2 },

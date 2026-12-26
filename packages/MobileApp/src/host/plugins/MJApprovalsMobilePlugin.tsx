@@ -22,7 +22,7 @@ import {
     type MobilePluginSessionContext,
 } from '@/host/BaseMobileModulePlugin';
 import { UseTheme, UseThemedStyles } from '@/theme/ThemeContext';
-import { Radius, Type, type MobileColorPalette } from '@/theme/tokens';
+import { Radius, Shadow, Type, type MobileColorPalette } from '@/theme/tokens';
 
 /** Module key used in `BrandManifest.capabilities.enabledModules`. */
 export const MJ_APPROVALS_MODULE_KEY = 'MJApprovals';
@@ -275,6 +275,7 @@ const createStyles = (Colors: MobileColorPalette) =>
             borderWidth: StyleSheet.hairlineWidth,
             borderColor: Colors.line2,
             overflow: 'hidden',
+            ...Shadow.card,
         },
         header: {
             flexDirection: 'row',

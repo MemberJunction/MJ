@@ -661,6 +661,17 @@ const STUB_MANIFEST = Object.freeze([
     rationale:
       'Authoring and scaffold form helpers inside interactive-components are unused by the MobileApp runtime.',
   }),
+  createManifestEntry({
+    id: 'artifacts-core-dist',
+    stubFile: 'empty-module.cjs',
+    ownerPackage: '@memberjunction/artifacts-core',
+    category: 'desktop-only',
+    matchKind: 'path',
+    group: 'transitive-server',
+    patterns: [/\/packages\/UI\/artifacts-core\/dist\//],
+    rationale:
+      'Desktop/server headless artifact engines (sheets, slides, PPTX, docs, office) unused on Hermes; catches workspace dist paths.',
+  }),
 ]);
 
 // Derived pattern lists preserved for backwards compatibility with existing tests/consumers.
