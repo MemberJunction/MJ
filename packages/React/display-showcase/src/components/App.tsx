@@ -42,6 +42,7 @@ import { EntityFormDrawer, type FormNavigationEntry } from './EntityFormDrawer.j
 import { HeaderBar, type ConnectionStatus, type ShowcaseTheme } from './HeaderBar.js';
 import { ModalityTabs, type HierarchyRenderMode } from './ModalityTabs.js';
 import { PropertySheet } from './PropertySheet.js';
+import { RecordPreviewShowcasePanel } from './RecordPreviewShowcasePanel.js';
 import { StateBanner } from './StateBanner.js';
 
 const DEFAULT_MAX_ROWS = 100; // Sensible initial live preview limit before user increases it
@@ -199,7 +200,9 @@ export function App(props: AppProps) {
   );
 
   useEffect(() => {
-    if ((props.AutoConnect ?? true) && !autoConnectedRef.current) {
+    const parameter = new URLSearchParams(window.location.search).get('autoconnect')?.toLowerCase();
+    const autoConnect = props.AutoConnect ?? (parameter !== '0' && parameter !== 'false');
+    if (autoConnect && !autoConnectedRef.current) {
       autoConnectedRef.current = true;
       void handleConnect(initialSettings);
     }
@@ -346,7 +349,7 @@ export function App(props: AppProps) {
         <StateBanner
           Tone="neutral"
           Title="Connect to live MJAPI to inspect all 13 React display modalities"
-          Description="This showcase uses zero hardcoded mock fallbacks. Connect to a running MJAPI server to browse live Entities and Queries."
+          Description="Connect to a running MJAPI server to browse live Entities and Queries."
           CodeHint={`Default endpoint: ${settings.BaseUrl}/graphql`}
           Actions={
             <button
@@ -513,7 +516,9 @@ export function App(props: AppProps) {
       {showBindingRequestDemo ? (
         <BindingRequestShowcasePanel />
       ) : (
-      <div className="showcase-workspace">
+        <>
+          <RecordPreviewShowcasePanel OnRecordEvent={handleRecordEvent} />
+          <div className="showcase-workspace">
         <DataSourceSidebar
           SourceKind={sourceKind}
           Entities={entities}
@@ -576,8 +581,8 @@ export function App(props: AppProps) {
             OnClearEvents={() => setEvents([])}
           />
         ) : null}
-      </div>
-
+          </div>
+        </>
       )}
 
       {provider && formStack.length > 0 ? (

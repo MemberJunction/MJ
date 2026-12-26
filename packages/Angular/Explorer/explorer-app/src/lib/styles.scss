@@ -23,6 +23,7 @@
 // without requiring consuming apps like MJExplorer to declare @memberjunction/ui-primitives-core directly)
 @import './styles/ui-primitives/tokens';
 @import './styles/ui-primitives/primitives';
+@import './styles/record-preview/styles';
 
 // Global reset
 [hidden] { display: none !important; }
