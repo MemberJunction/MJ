@@ -138,29 +138,6 @@ function mapEntityToCatalogItem(entity: EntityInfo): EntityCatalogItem {
   };
 }
 
-function mapQueryToCatalogItem(query: QueryInfo): QueryCatalogItem {
-  const parameters: QueryCatalogParam[] = (query.Parameters ?? [])
-    .filter((p) => !p.IsServerSet)
-    .map((p) => ({
-      Name: p.Name ?? '',
-      Type: p.Type ?? 'string',
-      IsRequired: Boolean(p.IsRequired),
-      DefaultValue: p.DefaultValue ?? '',
-      Description: p.Description ?? '',
-      SampleValue: p.SampleValue ?? '',
-    }));
-
-  return {
-    ID: query.ID,
-    Name: query.Name,
-    Category: query.Category ?? 'Uncategorized',
-    Description: query.Description ?? '',
-    Status: query.Status ?? 'Unknown',
-    ParameterCount: parameters.length,
-    Parameters: parameters,
-  };
-}
-
 function mapQueryEntityToCatalogItem(query: MJQueryEntityExtended): QueryCatalogItem {
   const parameters: QueryCatalogParam[] = (query.QueryParameters ?? [])
     .filter((p) => !p.IsServerSet)
@@ -198,20 +175,12 @@ async function buildUserFacingCatalogs(provider: GraphQLDataProvider): Promise<{
     .map(mapEntityToCatalogItem)
     .sort((a, b) => a.DisplayName.localeCompare(b.DisplayName));
 
-  let queries: QueryCatalogItem[];
-  if (provider.Queries.length > 0) {
-    queries = provider.Queries
-      .filter((query) => !user || query.UserHasRunPermissions(user))
-      .map(mapQueryToCatalogItem)
-      .sort((a, b) => a.Name.localeCompare(b.Name));
-  } else {
-    const qe = QueryEngine.GetProviderInstance(provider, QueryEngine) as QueryEngine;
-    await qe.Config(false, user, provider);
-    queries = qe.Queries
-      .filter((query) => !user || query.UserCanRun(user).canRun)
-      .map(mapQueryEntityToCatalogItem)
-      .sort((a, b) => a.Name.localeCompare(b.Name));
-  }
+  const qe = QueryEngine.GetProviderInstance(provider, QueryEngine) as QueryEngine;
+  await qe.Config(false, user, provider);
+  const queries: QueryCatalogItem[] = qe.Queries
+    .filter((query) => !user || query.UserCanRun(user).canRun)
+    .map(mapQueryEntityToCatalogItem)
+    .sort((a, b) => a.Name.localeCompare(b.Name));
 
   return { Entities: entities, Queries: queries };
 }

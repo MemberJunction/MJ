@@ -71,6 +71,7 @@ export class MJInboxThreadDetailController {
   private expandedCollapsedThreads = new Set<string>();
   private openQuotedMessageIds = new Set<string>();
   private hovercardEl: HTMLElement | null = null;
+  private themeObserver: MutationObserver | null = null;
 
   constructor(options: InboxThreadDetailControllerOptions) {
     this.options = { ...options };
@@ -79,6 +80,7 @@ export class MJInboxThreadDetailController {
   public Mount(container: HTMLElement): void {
     this.isDestroyed = false;
     this.container = container;
+    this.attachThemeObserver(container.ownerDocument);
     this.Render();
   }
 
@@ -140,10 +142,35 @@ export class MJInboxThreadDetailController {
     this.listeners.Clear();
     this.hovercardListeners.Clear();
     this.hovercardEl = null;
+    if (this.themeObserver) {
+      this.themeObserver.disconnect();
+      this.themeObserver = null;
+    }
     if (this.container) {
       ClearEl(this.container);
       this.container = null;
     }
+  }
+
+  private attachThemeObserver(doc: Document): void {
+    if (this.themeObserver) {
+      this.themeObserver.disconnect();
+      this.themeObserver = null;
+    }
+    if (typeof MutationObserver === 'undefined' || !doc.documentElement) {
+      return;
+    }
+    this.themeObserver = new MutationObserver(() => {
+      if (this.isDestroyed || !this.container) return;
+      const hasHtmlFrame = this.options.Thread?.Messages.some((m) => Boolean(m.BodyHTML?.trim()));
+      if (hasHtmlFrame) {
+        this.Render();
+      }
+    });
+    this.themeObserver.observe(doc.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
   }
 
   private buildHeader(doc: Document, thread: InboxThreadModel): HTMLElement {

@@ -100,9 +100,21 @@ async function createRealPlatformProvider() {
         const password = process.env.PG_PASSWORD || process.env.DB_PASSWORD;
         assert.ok(database, 'PG_DATABASE or DB_DATABASE must be configured');
 
-        const { Pool } = require('../../PostgreSQLDataProvider/node_modules/pg');
-        const pool = new Pool({ host, port, database, user, password });
-        const cfg = new PostgreSQLProviderConfigData(pool, coreSchema, 0, undefined, undefined, false);
+        const cfg = new PostgreSQLProviderConfigData(
+            {
+                Host: host,
+                Port: port,
+                Database: database,
+                User: user,
+                Password: password,
+                MJCoreSchemaName: coreSchema,
+            },
+            coreSchema,
+            60,
+            undefined,
+            undefined,
+            true,
+        );
         cfg.RLSEnforcementRolloutConfig = { Mode: 'sensitive' };
         const provider = new PostgreSQLDataProvider();
         const ok = await provider.Config(cfg);
@@ -113,8 +125,6 @@ async function createRealPlatformProvider() {
             async close() {
                 if (typeof provider.Dispose === 'function') {
                     await provider.Dispose();
-                } else {
-                    await pool.end();
                 }
             },
         };

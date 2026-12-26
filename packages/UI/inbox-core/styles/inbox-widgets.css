@@ -334,6 +334,10 @@
     gap: 11px;
   }
 
+  .mj-inbox-slot-right .mj-inbox-form-grid {
+    grid-template-columns: 1fr;
+  }
+
   /* =========================================================================
      Main 3-Pane Workspace
      ========================================================================= */
@@ -902,6 +906,11 @@
     border: 1px solid var(--mj-inbox-border-hairline);
     border-radius: var(--mj-inbox-radius-md);
     background: var(--mj-inbox-bg-surface);
+    color-scheme: light;
+  }
+
+  [data-theme='dark'] .mj-inbox-sandbox-frame {
+    color-scheme: dark;
   }
 
   .mj-inbox-inline-entity-btn {
@@ -1373,17 +1382,17 @@
     white-space: nowrap;
   }
 
-  /* Toasts & 10-Second Server Undo Outbox */
+  /* Toasts & 10-Second Server Undo Outbox (offset above bottom-right host chat overlay) */
   .mj-inbox-toast-region {
     position: fixed;
-    right: 18px;
-    bottom: 18px;
+    right: 24px;
+    bottom: 88px;
     z-index: var(--mj-z-notification-toast);
     display: flex;
     flex-direction: column;
     gap: 8px;
     max-width: 390px;
-    width: calc(100vw - 36px);
+    width: calc(100vw - 48px);
     pointer-events: none;
   }
 

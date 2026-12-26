@@ -107,6 +107,21 @@ export function ExtractInitials(name: string): string {
   return `${first}${last}`.toUpperCase();
 }
 
+const SAFE_CSS_COLOR_RE = /^[#a-zA-Z0-9(),.\s%-]+$/;
+
+function readSafeThemeCssVar(doc: Document, varName: string, fallback: string): string {
+  const win = doc.defaultView;
+  if (!win || typeof win.getComputedStyle !== 'function') {
+    return fallback;
+  }
+  const target = doc.querySelector<HTMLElement>('[data-testid="inbox-workspace-root"]') ?? doc.documentElement;
+  const raw = win.getComputedStyle(target).getPropertyValue(varName).trim();
+  if (raw && SAFE_CSS_COLOR_RE.test(raw)) {
+    return raw;
+  }
+  return fallback;
+}
+
 /** Build a strict sandboxed `<iframe sandbox="allow-popups allow-popups-to-escape-sandbox">` for rich HTML email bodies. */
 export function CreateSandboxedHtmlFrame(doc: Document, rawHtml: string, title: string): HTMLIFrameElement {
   const frame = doc.createElement('iframe');
@@ -114,8 +129,13 @@ export function CreateSandboxedHtmlFrame(doc: Document, rawHtml: string, title: 
   frame.setAttribute('sandbox', 'allow-popups allow-popups-to-escape-sandbox');
   frame.setAttribute('referrerpolicy', 'no-referrer');
   frame.title = title;
+  const isDark = doc.documentElement.getAttribute('data-theme') === 'dark';
+  const textColor = readSafeThemeCssVar(doc, '--mj-inbox-text-primary', 'CanvasText');
+  const bgColor = readSafeThemeCssVar(doc, '--mj-inbox-bg-surface', 'transparent');
+  const linkColor = readSafeThemeCssVar(doc, '--mj-inbox-accent', 'LinkText');
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data: blob:;">`;
-  frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8">${cspMeta}<style>body{margin:12px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:13.5px;line-height:1.55;}</style></head><body>${rawHtml}</body></html>`;
+  const colorSchemeMeta = `<meta name="color-scheme" content="${isDark ? 'dark' : 'light'}">`;
+  frame.srcdoc = `<!DOCTYPE html><html><head><meta charset="utf-8">${colorSchemeMeta}${cspMeta}<style>body{margin:12px;font-family:-apple-system,BlinkMacSystemFont,sans-serif;font-size:13.5px;line-height:1.55;color:${textColor};background:${bgColor};}a{color:${linkColor};}</style></head><body>${rawHtml}</body></html>`;
   return frame;
 }
 
