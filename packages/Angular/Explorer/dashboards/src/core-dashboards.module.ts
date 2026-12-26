@@ -447,7 +447,7 @@ export * from './DashboardEditor/dashboard-user-state-storage';
 // The @RegisterClass decorator fires on import, registering it with ClassFactory.
 export { HomeApplication } from './Home/home-application';
 
-/** Retains all compiled Angular Core Home default widgets from tree-shaking. */
+/** Retains all built-in compiled Angular Core Home widgets (default and opt-in catalog parts) from tree-shaking. */
 export function LoadHomeDefaultWidgets(): void {
   LoadHomeQuickAccessWidget();
   LoadHomePinnedShortcutsWidget();

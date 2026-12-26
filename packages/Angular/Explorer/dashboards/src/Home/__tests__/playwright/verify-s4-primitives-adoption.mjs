@@ -385,8 +385,28 @@ Metadata.Provider = createBrowserMetadataProvider();
 installInMemoryEngineStubs();
 seedNotifications();
 
+const defaultHomeConfig = BuildDefaultHomeCardGridConfig();
 const ROLE_CARD_GRID_CONFIG: CardGridLayoutConfig = {
-    ...BuildDefaultHomeCardGridConfig(),
+    ...defaultHomeConfig,
+    globalLayout: {
+        ...defaultHomeConfig.globalLayout!,
+        placements: [
+            ...(defaultHomeConfig.globalLayout?.placements ?? []),
+            {
+                placementId: 'home-notifications-summary',
+                widgetRef: { compiledWidgetClassName: 'HomeNotificationsSummaryWidget' },
+                title: 'Notifications & Activity',
+                icon: 'fa-solid fa-bell',
+                colSpan: 12,
+                rowSpan: 1,
+                order: 3,
+                locked: false,
+                frameless: true,
+                selfHeaded: true,
+                surface: 'home',
+            },
+        ],
+    },
 };
 
 @Component({

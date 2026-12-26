@@ -117,9 +117,9 @@ The **Home** application (`metadata/applications/.home-application.json`, `Class
 
 ![In-place Edit Dashboard directly inside the Home App on CEO — Executive Association Pulse showing + Add Part, Properties, Cancel, Save, and card drag/resize controls right beneath the Home greeting](images/home-dashboards/home-inplace-edit.png)
 2. **Three Built-In Compiled Home Widgets (`metadata/applications/.home-application.json`)**:
-   - **`HomePinnedShortcutsWidget`** (`Pinned`, `fa-solid fa-thumbtack`) — renders the user's pinned shortcuts grouped by optional folder/group name, including dashboards, views, queries, records, app pages, and one-click **Action Pins** (`action-pin-config-dialog` / `action-pin-runner-dialog`).
-   - **`HomeQuickAccessWidget`** (`My applications`, `fa-solid fa-table-cells-large`) — launches every application the user has access to (`UserInfoEngine.UserHasApplicationAccess`), with configurable `maxApps` and `showRecents` props.
-   - **`HomeNotificationsSummaryWidget`** (`Notifications & Activity`, `fa-solid fa-bell`) — surfaces unread notifications (`All` / `Unread` filter, inline mark-read, `View all →`).
+   - **`HomePinnedShortcutsWidget`** (`Pinned`, `fa-solid fa-thumbtack`) — *(shown in default Home layout)* renders the user's pinned shortcuts grouped by optional folder/group name, including dashboards, views, queries, records, app pages, and one-click **Action Pins** (`action-pin-config-dialog` / `action-pin-runner-dialog`).
+   - **`HomeQuickAccessWidget`** (`My applications`, `fa-solid fa-table-cells-large`) — *(shown in default Home layout)* launches every application the user has access to (`UserInfoEngine.UserHasApplicationAccess`), with configurable `maxApps` and `showRecents` props.
+   - **`HomeNotificationsSummaryWidget`** (`Notifications & Activity`, `fa-solid fa-bell`) — *(opt-in via Customize → + Add Part)* surfaces unread notifications (`All` / `Unread` filter, inline mark-read, `View all →`). Not placed on the default Home screen out of the box to keep first-load Home clean; users can add it from the Part Gallery anytime.
 3. **One-Click Pin to Home (`HomeAppPinService`)**:
    - Users can pin **any page, view, query, dashboard, record, report, or Action** to Home from the **user avatar menu** (shell-wide *Pin current page to Home*), from any **tab context menu** (*Pin to Home*), or from **Dashboard / View actions**.
    - `HomeAppPinService` (`@memberjunction/ng-shared`) persists pins in `MJ: User Settings` under `HomeApp.PinnedItems` via `UserInfoEngine.Instance` (debounced, zero `localStorage`), with automatic duplicate detection, grouping, drag reordering, and lightweight SVG-`foreignObject` thumbnail capture (`html-to-image`, guarded by a 3,000-node DOM budget and 4-second timeout so heavy grids never jank the UI).
@@ -1093,7 +1093,7 @@ To illustrate how MemberJunction's Home App and Metadata Dashboards work togethe
 | `coord-open-quotes` | `View` | `Orders — Open Quotes & Drafts, Summer 2026` (`MJ_BizApps_Orders: Order Headers`) | Rendered in **Kanban** ViewType right on Home; drag cards between stages or click to open the slide-in inspector. |
 | `coord-entity-launcher` | `Component` (Compiled) | `DataExplorerEntitiesWidget` (`Data Explorer` app) | One-click search & launch into `MoreCheese: Member Profiles`, `MJ_BizApps_Common: People`, `Organizations`, and `Tasks`. |
 | `coord-new-non-english` | `View` | `New Members — Last 12 Months, Non-English Speakers` (`MoreCheese: Member Profiles`) | Drives the translated-onboarding outreach list with inline spreadsheet editing. |
-| `home-notifications-summary` | `Component` (Compiled) | `HomeNotificationsSummaryWidget` | Unread mentions, task assignments, and anchored record-comment alerts. |
+| `user-widget-notifications-summary` | `Component` (Compiled) | `HomeNotificationsSummaryWidget` | Opt-in Notifications & Activity card added from the Part Gallery for unread mentions, task assignments, and anchored record-comment alerts. |
 
 #### Concrete Personal Overlay Blueprint (`MJ: Dashboard User States.UserState.cardGridLayout`)
 
@@ -1106,12 +1106,6 @@ To illustrate how MemberJunction's Home App and Metadata Dashboards work togethe
         "home-quick-access": {
           "placementId": "home-quick-access",
           "hidden": true
-        },
-        "home-notifications-summary": {
-          "placementId": "home-notifications-summary",
-          "colSpan": 5,
-          "heightPx": 384,
-          "order": 5
         }
       },
       "addedPlacements": [
@@ -1158,6 +1152,18 @@ To illustrate how MemberJunction's Home App and Metadata Dashboards work togethe
             "type": "View",
             "viewId": "00000000-0000-4000-8000-000000000602"
           }
+        },
+        {
+          "placementId": "user-widget-notifications-summary",
+          "widgetRef": { "compiledWidgetClassName": "HomeNotificationsSummaryWidget" },
+          "title": "Notifications & Activity",
+          "icon": "fa-solid fa-bell",
+          "colSpan": 5,
+          "rowSpan": 1,
+          "heightPx": 384,
+          "order": 5,
+          "locked": false,
+          "surface": "home"
         }
       ]
     },
@@ -1167,7 +1173,7 @@ To illustrate how MemberJunction's Home App and Metadata Dashboards work togethe
         "name": "Daily Triage",
         "createdAt": "2026-12-01T14:00:00.000Z",
         "autoSaved": false,
-        "summary": "3 added, 1 hidden, 1 resized",
+        "summary": "4 added, 1 hidden",
         "overlay": { "placements": {} }
       }
     ],
