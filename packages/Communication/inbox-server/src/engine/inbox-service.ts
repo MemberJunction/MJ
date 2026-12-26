@@ -4467,41 +4467,48 @@ export class InboxService {
           categoryLockedByOrgRule = ruleOutcome.CategoryLocked;
           priorityLockedByOrgRule = ruleOutcome.PriorityLocked;
           tagsToAdd = ruleOutcome.TagsToAdd;
+          const rulePatch: InboxThreadIngestionPatch = {};
           let threadDirty = false;
           if (ruleOutcome.CategoryName) {
             const cat = await this.FindCategoryByName(provider, user, ruleOutcome.CategoryName, isOrgShared);
             if (cat) {
-              thread.TriageCategoryID = cat.ID;
+              rulePatch.TriageCategoryID = cat.ID;
               threadDirty = true;
             }
           }
           if (ruleOutcome.Priority) {
-            thread.TriagePriority = ruleOutcome.Priority;
+            rulePatch.TriagePriority = ruleOutcome.Priority;
             threadDirty = true;
           }
           if (ruleOutcome.Archive) {
-            thread.Status = 'Archived';
-            thread.IsArchived = true;
-            thread.SnoozedUntil = null;
+            rulePatch.Status = 'Archived';
+            rulePatch.IsArchived = true;
+            rulePatch.SnoozedUntil = null;
             threadDirty = true;
           }
           if (ruleOutcome.MarkRead) {
-            thread.IsRead = true;
-            thread.UnreadCount = 0;
+            rulePatch.IsRead = true;
+            rulePatch.UnreadCount = 0;
             threadDirty = true;
           }
           if (ruleOutcome.MarkNeedsReply !== null) {
-            thread.NeedsReply = ruleOutcome.MarkNeedsReply;
+            rulePatch.NeedsReply = ruleOutcome.MarkNeedsReply;
             threadDirty = true;
           }
           if (ruleOutcome.SnoozeUntil) {
-            thread.Status = 'Snoozed';
-            thread.IsArchived = false;
-            thread.SnoozedUntil = ruleOutcome.SnoozeUntil;
+            rulePatch.Status = 'Snoozed';
+            rulePatch.IsArchived = false;
+            rulePatch.SnoozedUntil = ruleOutcome.SnoozeUntil;
             threadDirty = true;
           }
           if (threadDirty) {
-            const savedRuleUpdate = await this.saveThreadForIngestion(provider, user, thread, threadIsSharedNonOwner);
+            const savedRuleUpdate = await this.saveThreadForIngestion(
+              provider,
+              user,
+              thread,
+              threadIsSharedNonOwner,
+              rulePatch,
+            );
             if (!savedRuleUpdate.Success) {
               recordFailure(
                 `failed to save rule updates on message '${msg.ID}' thread '${thread.ID}'`,
@@ -4588,25 +4595,45 @@ export class InboxService {
           OrgOnly: isOrgShared,
         });
         if (!triage.Skipped && !triage.ErrorMessage) {
-          if (triage.CategoryID && !categoryLockedByOrgRule) thread.TriageCategoryID = triage.CategoryID;
-          if (triage.Priority && !priorityLockedByOrgRule) thread.TriagePriority = triage.Priority;
+          const triagePatch: InboxThreadIngestionPatch = {};
+          let triageDirty = false;
+          if (triage.CategoryID && !categoryLockedByOrgRule) {
+            triagePatch.TriageCategoryID = triage.CategoryID;
+            triageDirty = true;
+          }
+          if (triage.Priority && !priorityLockedByOrgRule) {
+            triagePatch.TriagePriority = triage.Priority;
+            triageDirty = true;
+          }
           if (triage.Summary) {
-            thread.TriageSummary = TruncateToEntityFieldMaxLength(
+            triagePatch.TriageSummary = TruncateToEntityFieldMaxLength(
               provider,
               'MJ: Inbox Threads',
               'TriageSummary',
               triage.Summary,
               DEFAULT_TRIAGE_SUMMARY_MAX_LENGTH,
             );
+            triageDirty = true;
           }
-          if (triage.NeedsReply !== undefined) thread.NeedsReply = triage.NeedsReply;
+          if (triage.NeedsReply !== undefined) {
+            triagePatch.NeedsReply = triage.NeedsReply;
+            triageDirty = true;
+          }
           suggestedTags = triage.SuggestedTags;
-          const savedTriageUpdate = await this.saveThreadForIngestion(provider, user, thread, threadIsSharedNonOwner);
-          if (!savedTriageUpdate.Success) {
-            recordFailure(
-              `failed to save AI triage on message '${msg.ID}' thread '${thread.ID}'`,
-              savedTriageUpdate.ErrorMessage ?? 'unknown error',
+          if (triageDirty) {
+            const savedTriageUpdate = await this.saveThreadForIngestion(
+              provider,
+              user,
+              thread,
+              threadIsSharedNonOwner,
+              triagePatch,
             );
+            if (!savedTriageUpdate.Success) {
+              recordFailure(
+                `failed to save AI triage on message '${msg.ID}' thread '${thread.ID}'`,
+                savedTriageUpdate.ErrorMessage ?? 'unknown error',
+              );
+            }
           }
         }
       } catch (err) {
@@ -4745,14 +4772,16 @@ export class InboxService {
         const access = await this.LoadAccessibleThread(provider, user, threadId);
         if (!access) throw new Error('Thread not found.');
         const thread = access.Thread;
-        thread.Status = 'Snoozed';
-        thread.IsArchived = false;
-        thread.SnoozedUntil = snoozeValidation.Date;
         const saved = await this.saveThreadForIngestion(
           provider,
           user,
           thread,
-          Boolean(thread.OwnerUserID && !UUIDsEqual(thread.OwnerUserID, user.ID)),
+          isSharedNonOwnerThread(thread, user.ID, access.IsSharedGrant),
+          {
+            Status: 'Snoozed',
+            IsArchived: false,
+            SnoozedUntil: snoozeValidation.Date,
+          },
         );
         if (!saved.Success) {
           throw new Error(saved.ErrorMessage ?? 'Failed to snooze thread.');
@@ -5372,21 +5401,9 @@ export class InboxService {
     user: UserInfo,
     thread: MJInboxThreadEntity,
     isSharedNonOwner: boolean,
+    patch: InboxThreadIngestionPatch,
   ): Promise<{ Success: boolean; ErrorMessage?: string }> {
     if (isSharedNonOwner) {
-      const snapshot = {
-        TriageCategoryID: thread.TriageCategoryID,
-        TriagePriority: thread.TriagePriority,
-        TriageSummary: thread.TriageSummary,
-        Status: thread.Status,
-        IsArchived: thread.IsArchived,
-        IsRead: thread.IsRead,
-        UnreadCount: thread.UnreadCount,
-        NeedsReply: thread.NeedsReply,
-        SnoozedUntil: thread.SnoozedUntil,
-        ProviderThreadID: thread.ProviderThreadID,
-        IsExternalAudience: thread.IsExternalAudience,
-      };
       const outcome = await RunInInboxServerWriteScope(undefined, ['MJ: Inbox Threads'], () =>
         StampRecordAsSystem<MJInboxThreadEntity>({
           EntityName: 'MJ: Inbox Threads',
@@ -5394,24 +5411,17 @@ export class InboxService {
           Provider: provider,
           Caller: user,
           Apply: (record) => {
-            record.TriageCategoryID = snapshot.TriageCategoryID;
-            record.TriagePriority = snapshot.TriagePriority;
-            record.TriageSummary = snapshot.TriageSummary;
-            record.Status = snapshot.Status;
-            record.IsArchived = snapshot.IsArchived;
-            record.IsRead = snapshot.IsRead;
-            record.UnreadCount = snapshot.UnreadCount;
-            record.NeedsReply = snapshot.NeedsReply;
-            record.SnoozedUntil = snapshot.SnoozedUntil;
-            record.ProviderThreadID = snapshot.ProviderThreadID;
-            record.IsExternalAudience = snapshot.IsExternalAudience;
+            applyThreadIngestionPatch(record, patch);
           },
         }),
       );
-      return outcome === 'Stamped'
-        ? { Success: true }
-        : { Success: false, ErrorMessage: `StampRecordAsSystem returned '${outcome}'.` };
+      if (outcome !== 'Stamped') {
+        return { Success: false, ErrorMessage: `StampRecordAsSystem returned '${outcome}'.` };
+      }
+      applyThreadIngestionPatch(thread, patch);
+      return { Success: true };
     }
+    applyThreadIngestionPatch(thread, patch);
     const saved = await RunInInboxServerWriteScope(
       thread.ContextCurrentUser?.ID ?? user.ID,
       ['MJ: Inbox Threads'],
@@ -8041,6 +8051,33 @@ function applyDispatchFieldsToThread(
     changed = true;
   }
   return changed;
+}
+
+interface InboxThreadIngestionPatch {
+  TriageCategoryID?: MJInboxThreadEntity['TriageCategoryID'];
+  TriagePriority?: MJInboxThreadEntity['TriagePriority'];
+  TriageSummary?: MJInboxThreadEntity['TriageSummary'];
+  Status?: MJInboxThreadEntity['Status'];
+  IsArchived?: MJInboxThreadEntity['IsArchived'];
+  IsRead?: MJInboxThreadEntity['IsRead'];
+  UnreadCount?: MJInboxThreadEntity['UnreadCount'];
+  NeedsReply?: MJInboxThreadEntity['NeedsReply'];
+  SnoozedUntil?: MJInboxThreadEntity['SnoozedUntil'];
+}
+
+function applyThreadIngestionPatch(
+  target: MJInboxThreadEntity,
+  patch: InboxThreadIngestionPatch,
+): void {
+  if (patch.TriageCategoryID !== undefined) target.TriageCategoryID = patch.TriageCategoryID;
+  if (patch.TriagePriority !== undefined) target.TriagePriority = patch.TriagePriority;
+  if (patch.TriageSummary !== undefined) target.TriageSummary = patch.TriageSummary;
+  if (patch.Status !== undefined) target.Status = patch.Status;
+  if (patch.IsArchived !== undefined) target.IsArchived = patch.IsArchived;
+  if (patch.IsRead !== undefined) target.IsRead = patch.IsRead;
+  if (patch.UnreadCount !== undefined) target.UnreadCount = patch.UnreadCount;
+  if (patch.NeedsReply !== undefined) target.NeedsReply = patch.NeedsReply;
+  if (patch.SnoozedUntil !== undefined) target.SnoozedUntil = patch.SnoozedUntil;
 }
 
 function getEffectiveMessageTimestampMs(msg: {

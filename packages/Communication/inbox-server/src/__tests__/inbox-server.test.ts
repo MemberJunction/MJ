@@ -13169,4 +13169,592 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(persistedOwned.IsExternalAudience).toBe(true);
     expect(new Date(persistedOwned.LastMessageAt as Date).getTime()).toBe(tDispatch.getTime());
   });
+
+  it('Slice I5 Cycle 8 F-1: Org Shared grantee ingestion (AI triage, rules, extension SnoozeThread) applies targeted patches via StampRecordAsSystem without reverting concurrent teammate or dispatch updates, while owned threads keep normal save', async () => {
+    const prevSecret = process.env[INBOX_HMAC_SECRET_ENV];
+    process.env[INBOX_HMAC_SECRET_ENV] = TEST_SECRET;
+    try {
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Name: 'Alice Owner', Email: 'alice@example.org' });
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob Grantee', Email: 'bob@example.org' });
+
+    const sharedAccountId = '50000000-0000-4000-8000-00000000c801';
+    const personalAccountId = '50000000-0000-4000-8000-00000000c802';
+
+    const triageThreadId = '70000000-0000-4000-8000-00000000c801';
+    const triageMsgId = '80000000-0000-4000-8000-00000000c801';
+    const partialTriageThreadId = '70000000-0000-4000-8000-00000000c802';
+    const partialTriageMsgId = '80000000-0000-4000-8000-00000000c802';
+    const rulesThreadId = '70000000-0000-4000-8000-00000000c803';
+    const rulesMsgId = '80000000-0000-4000-8000-00000000c803';
+    const snoozeThreadId = '70000000-0000-4000-8000-00000000c804';
+    const snoozeMsgId = '80000000-0000-4000-8000-00000000c804';
+    const ownedThreadId = '70000000-0000-4000-8000-00000000c805';
+    const ownedMsgId = '80000000-0000-4000-8000-00000000c805';
+
+    const catBillingId = '90000000-0000-4000-8000-00000000c801';
+    const catUrgentId = '90000000-0000-4000-8000-00000000c802';
+    const futureSnoozeDate = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    const futureSnoozeIso = futureSnoozeDate.toISOString();
+    const tInitial = new Date('2026-12-26T10:00:00.000Z');
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        {
+          ID: CH_LOCAL,
+          Name: 'LocalJsonMultiSource',
+          DriverClass: 'LocalJsonMultiSource',
+          DisplayName: 'Local Fixture',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: sharedAccountId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Shared Sales Desk',
+          AddressOrHandle: 'sales@example.org',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_BOB_ID] }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+        {
+          ID: personalAccountId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Personal',
+          AddressOrHandle: 'alice@example.org',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        makePolicy({
+          EnableAITriage: true,
+          UndoWindowSeconds: 10,
+          ConfigJSON: JSON.stringify({ InternalDomains: ['example.org'] }),
+        }) as unknown as FakeRecord,
+      ],
+      'MJ: Inbox Categories': [
+        { ID: catBillingId, Name: 'Billing', OwnerUserID: null, IsActive: true, Save: async () => true },
+        { ID: catUrgentId, Name: 'Escalation', OwnerUserID: null, IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Rules': [
+        {
+          ID: 'rule-c8-escalation',
+          Name: 'Org Escalation Rule',
+          Scope: 'Org Default',
+          Priority: 10,
+          ConditionsJSON: JSON.stringify({ SubjectContains: 'RULE_RACE_TRIGGER' }),
+          ActionsJSON: JSON.stringify({ CategoryName: 'Escalation', Priority: 'Urgent' }),
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Entity Resolvers': [],
+      'MJ: Inbox Agent Extensions': [
+        {
+          ID: 'ext-c8-snooze',
+          Name: 'Snooze Helper',
+          DriverClass: 'TestBriefingExtension',
+          IsEnabled: true,
+          Priority: 10,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        {
+          ID: triageThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'local-thr-c8-triage',
+          Subject: 'Triage Race Subject',
+          Snippet: 'Needs review from billing.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsArchived: false,
+          IsRead: false,
+          UnreadCount: 1,
+          NeedsReply: false,
+          SnoozedUntil: null,
+          IsExternalAudience: false,
+          PromotionState: 'None',
+          TriageCategoryID: null,
+          TriagePriority: 'Normal',
+          TriageSummary: null,
+          MessageCount: 1,
+          LastMessageAt: tInitial,
+          Save: async () => true,
+        },
+        {
+          ID: partialTriageThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'local-thr-c8-partial',
+          Subject: 'Partial Triage Race Subject',
+          Snippet: 'Partial triage update check.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsArchived: false,
+          IsRead: false,
+          UnreadCount: 1,
+          NeedsReply: false,
+          SnoozedUntil: null,
+          IsExternalAudience: false,
+          PromotionState: 'None',
+          TriageCategoryID: null,
+          TriagePriority: 'Normal',
+          TriageSummary: null,
+          MessageCount: 1,
+          LastMessageAt: tInitial,
+          Save: async () => true,
+        },
+        {
+          ID: rulesThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'local-thr-c8-rules',
+          Subject: 'RULE_RACE_TRIGGER billing alert',
+          Snippet: 'Rule fires while teammate archives.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsArchived: false,
+          IsRead: false,
+          UnreadCount: 1,
+          NeedsReply: false,
+          SnoozedUntil: null,
+          IsExternalAudience: false,
+          PromotionState: 'None',
+          TriageCategoryID: null,
+          TriagePriority: 'Normal',
+          TriageSummary: null,
+          MessageCount: 1,
+          LastMessageAt: tInitial,
+          Save: async () => true,
+        },
+        {
+          ID: snoozeThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'local-thr-c8-snooze',
+          Subject: 'Snooze Extension Race Subject',
+          Snippet: 'Extension snoozes shared thread.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsArchived: false,
+          IsRead: false,
+          UnreadCount: 1,
+          NeedsReply: true,
+          SnoozedUntil: null,
+          IsExternalAudience: false,
+          PromotionState: 'None',
+          TriageCategoryID: null,
+          TriagePriority: 'Normal',
+          TriageSummary: null,
+          MessageCount: 1,
+          LastMessageAt: tInitial,
+          Save: async () => true,
+        },
+        {
+          ID: ownedThreadId,
+          AccountID: personalAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'local-thr-c8-owned',
+          Subject: 'RULE_RACE_TRIGGER personal owned',
+          Snippet: 'Owned personal thread ingestion.',
+          Status: 'Open',
+          DeletionState: 'Active',
+          IsArchived: false,
+          IsRead: false,
+          UnreadCount: 1,
+          NeedsReply: false,
+          SnoozedUntil: null,
+          IsExternalAudience: false,
+          PromotionState: 'None',
+          TriageCategoryID: null,
+          TriagePriority: 'Normal',
+          TriageSummary: null,
+          MessageCount: 1,
+          LastMessageAt: tInitial,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: triageMsgId,
+          ThreadID: triageThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-msg-c8-triage',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Partner',
+          SenderAddress: 'partner@external.example',
+          RecipientsJSON: JSON.stringify([
+            { Name: 'Sales Desk', Address: 'sales@example.org', Role: 'To', IsExternal: false },
+          ]),
+          Subject: 'Triage Race Subject',
+          BodyPlainText: 'Please review renewal invoice #904.',
+          ReceivedAt: tInitial,
+          IsRead: false,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+        {
+          ID: partialTriageMsgId,
+          ThreadID: partialTriageThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-msg-c8-partial',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Partner',
+          SenderAddress: 'partner@external.example',
+          RecipientsJSON: JSON.stringify([
+            { Name: 'Sales Desk', Address: 'sales@example.org', Role: 'To', IsExternal: false },
+          ]),
+          Subject: 'Partial Triage Race Subject',
+          BodyPlainText: 'Quick status note.',
+          ReceivedAt: tInitial,
+          IsRead: false,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+        {
+          ID: rulesMsgId,
+          ThreadID: rulesThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-msg-c8-rules',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Partner',
+          SenderAddress: 'partner@external.example',
+          RecipientsJSON: JSON.stringify([
+            { Name: 'Sales Desk', Address: 'sales@example.org', Role: 'To', IsExternal: false },
+          ]),
+          Subject: 'RULE_RACE_TRIGGER billing alert',
+          BodyPlainText: 'Urgent billing escalation.',
+          ReceivedAt: tInitial,
+          IsRead: false,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+        {
+          ID: snoozeMsgId,
+          ThreadID: snoozeThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-msg-c8-snooze',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Partner',
+          SenderAddress: 'partner@external.example',
+          RecipientsJSON: JSON.stringify([
+            { Name: 'Sales Desk', Address: 'sales@example.org', Role: 'To', IsExternal: false },
+          ]),
+          Subject: 'Snooze Extension Race Subject',
+          BodyPlainText: 'Follow up in two hours.',
+          ReceivedAt: tInitial,
+          IsRead: false,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+        {
+          ID: ownedMsgId,
+          ThreadID: ownedThreadId,
+          AccountID: personalAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-msg-c8-owned',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Partner',
+          SenderAddress: 'partner@external.example',
+          RecipientsJSON: JSON.stringify([
+            { Name: 'Alice', Address: 'alice@example.org', Role: 'To', IsExternal: false },
+          ]),
+          Subject: 'RULE_RACE_TRIGGER personal owned',
+          BodyPlainText: 'Personal escalation.',
+          ReceivedAt: tInitial,
+          IsRead: false,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Tags': [],
+      'MJ: Tagged Items': [],
+    };
+
+    const ownedThreadSaveActors: string[] = [];
+    const provider = createStrictInMemoryProvider({
+      tables,
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+      onSave: (entityName, rec, actor) => {
+        if (entityName === 'MJ: Inbox Threads' && rec.ID === ownedThreadId) {
+          ownedThreadSaveActors.push(actor?.ID ?? 'none');
+        }
+      },
+    });
+
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const runPipeline = (
+      user: UserInfo,
+      account: FakeRecord,
+      messageIds: string[],
+    ): Promise<{ Errors: string[] }> =>
+      (
+        svc as unknown as {
+          runIngestionPipeline: (
+            p: IMetadataProvider,
+            u: UserInfo,
+            a: MJInboxAccountEntity,
+            c: MJInboxChannelTypeEntity,
+            ids: string[],
+          ) => Promise<{ Errors: string[] }>;
+        }
+      ).runIngestionPipeline(
+        provider,
+        user,
+        account as unknown as MJInboxAccountEntity,
+        tables['MJ: Inbox Channel Types'][0] as unknown as MJInboxChannelTypeEntity,
+        messageIds,
+      );
+
+    // 1. AI Triage race on Org Shared thread: while TriageMessage awaits, Alice archives & marks read,
+    //    and a concurrent dispatch reconciles ProviderThreadID and IsExternalAudience.
+    let triageCallbackRan = false;
+    let partialTriageCallbackRan = false;
+    let midTriageSnapshot: {
+      Status: unknown;
+      IsArchived: unknown;
+      IsRead: unknown;
+      UnreadCount: unknown;
+      ProviderThreadID: unknown;
+      IsExternalAudience: unknown;
+    } | null = null;
+    vi.spyOn(svc.AIService, 'TriageMessage').mockImplementation(async (_p, _u, _pol, input) => {
+      if (input.Subject === 'Triage Race Subject') {
+        triageCallbackRan = true;
+        const archiveRes = await new InboxArchiveOrSnoozeServerOperation().ExecuteServer(
+          { ThreadID: triageThreadId, Operation: 'Archive' },
+          { provider, user: alice },
+        );
+        expect(archiveRes.Output.Success, archiveRes.Output.ErrorMessage).toBe(true);
+        const markReadRes = await new InboxMarkReadServerOperation().ExecuteServer(
+          { ThreadID: triageThreadId, IsRead: true },
+          { provider, user: alice },
+        );
+        expect(markReadRes.Output.Success, markReadRes.Output.ErrorMessage).toBe(true);
+        // Simulate concurrent dispatch reconciling ProviderThreadID and IsExternalAudience.
+        const liveRow = tables['MJ: Inbox Threads'].find((t) => t.ID === triageThreadId)!;
+        liveRow.ProviderThreadID = 'prov-thr-c8-reconciled';
+        liveRow.IsExternalAudience = true;
+        midTriageSnapshot = {
+          Status: liveRow.Status,
+          IsArchived: liveRow.IsArchived,
+          IsRead: liveRow.IsRead,
+          UnreadCount: liveRow.UnreadCount,
+          ProviderThreadID: liveRow.ProviderThreadID,
+          IsExternalAudience: liveRow.IsExternalAudience,
+        };
+        return {
+          Skipped: false,
+          CategoryID: catBillingId,
+          Priority: 'High',
+          Summary: 'Billing renewal #904 needs review.',
+          NeedsReply: true,
+          SuggestedTags: [],
+        };
+      }
+      if (input.Subject === 'Partial Triage Race Subject') {
+        partialTriageCallbackRan = true;
+        // Teammate concurrently sets category, priority, and archives while triage runs;
+        // triage returns ONLY Summary, so it must not overwrite any unset triage field!
+        const liveRow = tables['MJ: Inbox Threads'].find((t) => t.ID === partialTriageThreadId)!;
+        liveRow.TriageCategoryID = catBillingId;
+        liveRow.TriagePriority = 'Urgent';
+        liveRow.NeedsReply = true;
+        liveRow.Status = 'Archived';
+        liveRow.IsArchived = true;
+        return {
+          Skipped: false,
+          Summary: 'Summary-only triage result.',
+          SuggestedTags: [],
+        };
+      }
+      if (input.Subject === 'RULE_RACE_TRIGGER personal owned') {
+        return {
+          Skipped: false,
+          Summary: 'Personal thread summary.',
+          NeedsReply: true,
+          SuggestedTags: [],
+        };
+      }
+      return { Skipped: true, SkipReason: 'not under triage test', SuggestedTags: [] };
+    });
+
+    // 2. Rules race: while FindCategoryByName resolves for the matched Org Default rule on rulesThreadId,
+    //    Alice archives & marks read, and a concurrent dispatch reconciles ProviderThreadID/IsExternalAudience.
+    const origFindCategory = svc.FindCategoryByName.bind(svc);
+    let rulesRaceInjected = false;
+    vi.spyOn(svc, 'FindCategoryByName').mockImplementation(async (p, u, name, orgOnly) => {
+      const cat = await origFindCategory(p, u, name, orgOnly);
+      if (name === 'Escalation' && orgOnly && !rulesRaceInjected) {
+        rulesRaceInjected = true;
+        const archiveRes = await new InboxArchiveOrSnoozeServerOperation().ExecuteServer(
+          { ThreadID: rulesThreadId, Operation: 'Archive' },
+          { provider, user: alice },
+        );
+        expect(archiveRes.Output.Success, archiveRes.Output.ErrorMessage).toBe(true);
+        const markReadRes = await new InboxMarkReadServerOperation().ExecuteServer(
+          { ThreadID: rulesThreadId, IsRead: true },
+          { provider, user: alice },
+        );
+        expect(markReadRes.Output.Success, markReadRes.Output.ErrorMessage).toBe(true);
+        const liveRow = tables['MJ: Inbox Threads'].find((t) => t.ID === rulesThreadId)!;
+        liveRow.ProviderThreadID = 'prov-thr-c8-rules-reconciled';
+        liveRow.IsExternalAudience = true;
+      }
+      return cat;
+    });
+
+    // 3. Extension SnoozeThread race: before tools.SnoozeThread writes, simulate concurrent read/triage/dispatch
+    //    updates after LoadAccessibleThread so we verify SnoozeThread writes ONLY Status, IsArchived, SnoozedUntil!
+    let snoozeExtensionRan = false;
+    const origLoadAccessibleThread = svc.LoadAccessibleThread.bind(svc);
+    let snoozeLoadRaceInjected = false;
+    vi.spyOn(svc, 'LoadAccessibleThread').mockImplementation(async (p, u, threadId) => {
+      const access = await origLoadAccessibleThread(p, u, threadId);
+      if (snoozeExtensionRan && threadId === snoozeThreadId && !snoozeLoadRaceInjected) {
+        snoozeLoadRaceInjected = true;
+        // Mutate the live table row right after SnoozeThread loads its stale snapshot!
+        const liveRow = tables['MJ: Inbox Threads'].find((t) => t.ID === snoozeThreadId)!;
+        liveRow.IsRead = true;
+        liveRow.UnreadCount = 0;
+        liveRow.NeedsReply = false;
+        liveRow.TriagePriority = 'Low';
+        liveRow.TriageSummary = 'Updated concurrently before snooze save';
+        liveRow.ProviderThreadID = 'prov-thr-c8-snooze-reconciled';
+        liveRow.IsExternalAudience = true;
+      }
+      return access;
+    });
+
+    vi.spyOn(svc.AgentExtensionRegistry, 'DispatchEvent').mockImplementation(async (_p, _d, event, tools) => {
+      if (event.EventName === 'MessageArrived' && event.ThreadID === snoozeThreadId) {
+        snoozeExtensionRan = true;
+        await tools.SnoozeThread(snoozeThreadId, futureSnoozeIso);
+      } else if (event.EventName === 'MessageArrived' && event.ThreadID === ownedThreadId) {
+        await tools.SnoozeThread(ownedThreadId, futureSnoozeIso);
+      }
+    });
+
+    // Execute Bob's (grantee) ingestion pipeline across all 4 shared threads.
+    const sharedOutcome = await runPipeline(bob, tables['MJ: Inbox Accounts'][0], [
+      triageMsgId,
+      partialTriageMsgId,
+      rulesMsgId,
+      snoozeMsgId,
+    ]);
+    expect(sharedOutcome.Errors).toEqual([]);
+    expect(triageCallbackRan).toBe(true);
+    expect(partialTriageCallbackRan).toBe(true);
+    expect(rulesRaceInjected).toBe(true);
+    expect(snoozeExtensionRan).toBe(true);
+    expect(snoozeLoadRaceInjected).toBe(true);
+    expect(midTriageSnapshot).toEqual({
+      Status: 'Archived',
+      IsArchived: true,
+      IsRead: true,
+      UnreadCount: 0,
+      ProviderThreadID: 'prov-thr-c8-reconciled',
+      IsExternalAudience: true,
+    });
+
+    // Verify (1) Full triage save preserved Alice's Archive + MarkRead + dispatch ProviderThreadID/IsExternalAudience AND persisted triage fields.
+    const persistedTriage = tables['MJ: Inbox Threads'].find((t) => t.ID === triageThreadId)!;
+    expect(persistedTriage.Status).toBe('Archived');
+    expect(persistedTriage.IsArchived).toBe(true);
+    expect(persistedTriage.IsRead).toBe(true);
+    expect(persistedTriage.UnreadCount).toBe(0);
+    expect(persistedTriage.ProviderThreadID).toBe('prov-thr-c8-reconciled');
+    expect(persistedTriage.IsExternalAudience).toBe(true);
+    expect(persistedTriage.TriageCategoryID).toBe(catBillingId);
+    expect(persistedTriage.TriagePriority).toBe('High');
+    expect(persistedTriage.TriageSummary).toBe('Billing renewal #904 needs review.');
+    expect(persistedTriage.NeedsReply).toBe(true);
+
+    // Verify (1b) Partial triage save wrote ONLY TriageSummary and preserved concurrent TriageCategoryID/TriagePriority/NeedsReply/Archive.
+    const persistedPartial = tables['MJ: Inbox Threads'].find((t) => t.ID === partialTriageThreadId)!;
+    expect(persistedPartial.Status).toBe('Archived');
+    expect(persistedPartial.IsArchived).toBe(true);
+    expect(persistedPartial.TriageCategoryID).toBe(catBillingId);
+    expect(persistedPartial.TriagePriority).toBe('Urgent');
+    expect(persistedPartial.NeedsReply).toBe(true);
+    expect(persistedPartial.TriageSummary).toBe('Summary-only triage result.');
+
+    // Verify (2) Rules save wrote ONLY TriageCategoryID & TriagePriority and preserved Alice's Archive/MarkRead + dispatch fields.
+    const persistedRules = tables['MJ: Inbox Threads'].find((t) => t.ID === rulesThreadId)!;
+    expect(persistedRules.Status).toBe('Archived');
+    expect(persistedRules.IsArchived).toBe(true);
+    expect(persistedRules.IsRead).toBe(true);
+    expect(persistedRules.UnreadCount).toBe(0);
+    expect(persistedRules.ProviderThreadID).toBe('prov-thr-c8-rules-reconciled');
+    expect(persistedRules.IsExternalAudience).toBe(true);
+    expect(persistedRules.TriageCategoryID).toBe(catUrgentId);
+    expect(persistedRules.TriagePriority).toBe('Urgent');
+
+    // Verify (3) Extension SnoozeThread wrote ONLY Status, IsArchived, SnoozedUntil and preserved concurrent read/triage/dispatch fields.
+    const persistedSnooze = tables['MJ: Inbox Threads'].find((t) => t.ID === snoozeThreadId)!;
+    expect(persistedSnooze.Status).toBe('Snoozed');
+    expect(persistedSnooze.IsArchived).toBe(false);
+    expect(new Date(persistedSnooze.SnoozedUntil as Date).getTime()).toBe(futureSnoozeDate.getTime());
+    expect(persistedSnooze.IsRead).toBe(true);
+    expect(persistedSnooze.UnreadCount).toBe(0);
+    expect(persistedSnooze.NeedsReply).toBe(false);
+    expect(persistedSnooze.TriagePriority).toBe('Low');
+    expect(persistedSnooze.TriageSummary).toBe('Updated concurrently before snooze save');
+    expect(persistedSnooze.ProviderThreadID).toBe('prov-thr-c8-snooze-reconciled');
+    expect(persistedSnooze.IsExternalAudience).toBe(true);
+
+    // Verify (4) Owned personal thread keeps normal save as Alice (never SYSTEM_USER_ID) across rules, triage, and SnoozeThread.
+    const ownedOutcome = await runPipeline(alice, tables['MJ: Inbox Accounts'][1], [ownedMsgId]);
+    expect(ownedOutcome.Errors).toEqual([]);
+    expect(ownedThreadSaveActors.length).toBeGreaterThanOrEqual(3);
+    for (const actorId of ownedThreadSaveActors) {
+      expect(UUIDsEqual(actorId, USER_ALICE_ID)).toBe(true);
+    }
+    const persistedOwned = tables['MJ: Inbox Threads'].find((t) => t.ID === ownedThreadId)!;
+    expect(persistedOwned.TriageCategoryID).toBe(catUrgentId);
+    expect(persistedOwned.TriagePriority).toBe('Urgent');
+    expect(persistedOwned.TriageSummary).toBe('Personal thread summary.');
+    expect(persistedOwned.NeedsReply).toBe(true);
+    expect(persistedOwned.Status).toBe('Snoozed');
+    expect(persistedOwned.IsArchived).toBe(false);
+    expect(new Date(persistedOwned.SnoozedUntil as Date).getTime()).toBe(futureSnoozeDate.getTime());
+    } finally {
+      if (prevSecret === undefined) delete process.env[INBOX_HMAC_SECRET_ENV];
+      else process.env[INBOX_HMAC_SECRET_ENV] = prevSecret;
+    }
+  });
 });
