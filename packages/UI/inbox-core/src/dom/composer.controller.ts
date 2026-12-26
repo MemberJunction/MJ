@@ -39,6 +39,18 @@ import {
   InboxIdsEqual,
 } from './dom-helpers.js';
 
+/** Options controlling draft restoration into {@link MJInboxComposerController}. */
+export interface InboxRestoreDraftOptions {
+  /** When true, overwrite even if the user has typed newer draft content. Defaults to false. */
+  Force?: boolean;
+  /** Optional status notice shown in the composer after restoring. */
+  Notice?: string | null;
+  /** Optional cancelled message ID this restored draft originated from. */
+  SourceDraftMessageID?: string | null;
+  /** Optional freshly updated thread model used to compute the canonical reply source key. */
+  CurrentThread?: InboxThreadModel | null;
+}
+
 /** Configuration passed into {@link MJInboxComposerController}. */
 export interface InboxComposerControllerOptions {
   Thread: InboxThreadModel | null;
@@ -53,6 +65,10 @@ export interface InboxComposerControllerOptions {
   OnBeforeDraftReply?: (args: BeforeDraftReplyEventArgs) => void;
   OnAfterDraftReply?: (args: AfterDraftReplyEventArgs) => void;
   OnDraftReply?: (request: InboxDraftRequestModel) => Promise<InboxDraftResultModel>;
+  /** Internal workspace hook invoked synchronously when a reply is queued so Undo can restore the exact draft. */
+  OnReplyQueuedDraft?: (draft: InboxComposerDraftState, result: InboxSendResultModel) => void;
+  /** Internal workspace hook invoked when a restored cancelled draft is successfully re-sent. */
+  OnSupersededDraftSent?: (sourceDraftMessageID: string) => void;
 }
 
 interface SavedForwardModeState {
@@ -98,7 +114,7 @@ function computeThreadReplySourceKey(
   accountAddress?: string | null,
 ): string {
   const nonDraftMessages = thread.Messages.filter(
-    (m) => m.MessageKind !== 'Draft' && m.OutboxState !== 'Cancelled',
+    (m) => m.MessageKind !== 'Draft' && !m.IsDraft && m.OutboxState !== 'Cancelled',
   );
   const latestInbound = [...nonDraftMessages].reverse().find((m) => m.Direction === 'Inbound');
   const latestAny =
@@ -133,6 +149,7 @@ export class MJInboxComposerController {
   private readonly draftSourceKeyByThread = new Map<string, string>();
   private readonly staleRecipientsByThread = new Map<string, string>();
   private readonly modeMemoryByThread = new Map<string, ThreadModeMemory>();
+  private readonly sourceDraftMessageIdByThread = new Map<string, string>();
   private draft: InboxComposerDraftState | null = null;
   private lastThreadId: string | null = null;
   private statusNotice: string | null = null;
@@ -280,6 +297,97 @@ export class MJInboxComposerController {
     textarea?.focus();
   }
 
+  /**
+   * Restore a captured draft (body, To/CC/BCC, mode, attachments) into the target thread's composer.
+   * Refuses to overwrite newer text the user has typed since unless `Force` is explicitly true.
+   */
+  public RestoreDraft(
+    draft: InboxComposerDraftState,
+    options?: InboxRestoreDraftOptions,
+  ): 'restored' | 'skipped-dirty' {
+    if (!draft.ThreadID) return 'skipped-dirty';
+    const targetKey = draft.ThreadID.toLowerCase();
+    if (this.sendingThreadKeys.has(targetKey)) {
+      return 'skipped-dirty';
+    }
+    const isActive = this.isThreadActive(draft.ThreadID);
+    const existingDraft = isActive ? this.draft : (this.draftsByThread.get(targetKey) ?? null);
+    if (!options?.Force && this.hasUserAuthoredDraftContent(targetKey, existingDraft)) {
+      return 'skipped-dirty';
+    }
+
+    const restoredDraft = cloneComposerDraft(draft);
+    restoredDraft.ExternalAcknowledged = false;
+    restoredDraft.IsDraftingAI = false;
+
+    this.draftRequestSeqByThread.set(
+      targetKey,
+      (this.draftRequestSeqByThread.get(targetKey) ?? 0) + 1,
+    );
+    this.staleRecipientsByThread.delete(targetKey);
+    this.draftsByThread.set(targetKey, restoredDraft);
+    this.saveRestoredDraftModeMemory(targetKey, restoredDraft);
+    if (options?.SourceDraftMessageID) {
+      this.sourceDraftMessageIdByThread.set(targetKey, options.SourceDraftMessageID);
+    }
+
+    const sourceThread = options?.CurrentThread ?? (isActive ? this.options.Thread : null);
+    if (sourceThread) {
+      this.draftSourceKeyByThread.set(
+        targetKey,
+        computeThreadReplySourceKey(
+          sourceThread,
+          this.options.CurrentUserAddress,
+          this.options.AccountAddress,
+        ),
+      );
+    } else {
+      this.draftSourceKeyByThread.delete(targetKey);
+    }
+
+    if (isActive) {
+      this.draft = restoredDraft;
+      this.statusNotice =
+        options?.Notice !== undefined ? options.Notice : 'Send cancelled — draft restored.';
+      this.previewSeq++;
+      this.isPreviewingAudience = false;
+      this.Render();
+      if (
+        restoredDraft.To.length + restoredDraft.CC.length + restoredDraft.BCC.length > 0 &&
+        !restoredDraft.ServerAudienceHash
+      ) {
+        void this.refreshAudiencePreview();
+      }
+    }
+
+    return 'restored';
+  }
+
+  private saveRestoredDraftModeMemory(
+    threadKey: string,
+    restoredDraft: InboxComposerDraftState,
+  ): void {
+    this.modeMemoryByThread.set(
+      threadKey,
+      restoredDraft.Mode === 'forward'
+        ? {
+            ReplyBody: '',
+            ForwardState: {
+              BodyPlainText: restoredDraft.BodyPlainText,
+              To: restoredDraft.To.map((r) => ({ ...r })),
+              CC: restoredDraft.CC.map((r) => ({ ...r })),
+              BCC: restoredDraft.BCC.map((r) => ({ ...r })),
+              ExternalAcknowledged: false,
+              ServerAudienceHash: restoredDraft.ServerAudienceHash,
+            },
+          }
+        : {
+            ReplyBody: restoredDraft.BodyPlainText,
+            ForwardState: null,
+          },
+    );
+  }
+
   public GetDraftSnapshot(): InboxComposerDraftState | null {
     return this.draft ? { ...this.draft } : null;
   }
@@ -337,6 +445,10 @@ export class MJInboxComposerController {
     });
     card.appendChild(textarea);
 
+    if (draft.Attachments.length > 0) {
+      card.appendChild(this.buildAttachmentsBar(doc, draft));
+    }
+
     if (this.statusNotice) {
       const notice = CreateEl(doc, 'div', 'mj-inbox-composer-bar', this.statusNotice);
       notice.dataset['testid'] = 'inbox-composer-status';
@@ -369,6 +481,88 @@ export class MJInboxComposerController {
 
   private isActiveThreadSending(): boolean {
     return Boolean(this.lastThreadId && this.sendingThreadKeys.has(this.lastThreadId.toLowerCase()));
+  }
+
+  private hasUserAuthoredDraftContent(
+    threadKey: string,
+    existingDraft: InboxComposerDraftState | null,
+  ): boolean {
+    if (existingDraft) {
+      if (existingDraft.Attachments.length > 0) {
+        return true;
+      }
+      if (existingDraft.Mode === 'forward') {
+        if (
+          existingDraft.To.length > 0 ||
+          existingDraft.CC.length > 0 ||
+          existingDraft.BCC.length > 0
+        ) {
+          return true;
+        }
+        const trimmed = existingDraft.BodyPlainText.trim();
+        if (trimmed.length > 0) {
+          const defaultForwardBody =
+            this.options.Thread && InboxIdsEqual(this.options.Thread.ID, existingDraft.ThreadID)
+              ? CreateThreadReplyDraft(
+                  this.options.Thread,
+                  'forward',
+                  this.options.CurrentUserAddress,
+                  this.options.AccountAddress,
+                ).BodyPlainText.trim()
+              : '';
+          if (trimmed !== defaultForwardBody) {
+            return true;
+          }
+        }
+      } else if (existingDraft.BodyPlainText.trim().length > 0) {
+        return true;
+      }
+    }
+
+    const memory = this.modeMemoryByThread.get(threadKey);
+    if (memory) {
+      if (memory.ReplyBody.trim().length > 0) {
+        return true;
+      }
+      if (
+        memory.ForwardState &&
+        (memory.ForwardState.To.length > 0 ||
+          memory.ForwardState.CC.length > 0 ||
+          memory.ForwardState.BCC.length > 0 ||
+          memory.ForwardState.BodyPlainText.trim().length > 0)
+      ) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private buildAttachmentsBar(doc: Document, draft: InboxComposerDraftState): HTMLElement {
+    const bar = CreateEl(doc, 'div', 'mj-inbox-composer-bar');
+    bar.dataset['testid'] = 'inbox-composer-attachments';
+    const row = CreateEl(doc, 'div', 'mj-inbox-entity-strip');
+    for (const att of draft.Attachments) {
+      const kb = Math.max(1, Math.round(att.SizeBytes / 1024));
+      const chip = CreateBtn(
+        doc,
+        'mj-inbox-chip mj-inbox-chip-link',
+        `${att.FileName} (${kb} KB) ×`,
+        `inbox-composer-remove-att-${att.ID}`,
+      );
+      chip.setAttribute('aria-label', `Remove attachment ${att.FileName}`);
+      this.listeners.Add(chip, 'click', () => {
+        if (!this.draft) return;
+        this.draft = {
+          ...this.draft,
+          Attachments: this.draft.Attachments.filter((a) => !InboxIdsEqual(a.ID, att.ID)),
+        };
+        this.saveActiveDraft();
+        this.Render();
+      });
+      row.appendChild(chip);
+    }
+    bar.appendChild(row);
+    return bar;
   }
 
   private captureCurrentModeIntoMemory(threadKey: string): ThreadModeMemory {
@@ -704,9 +898,18 @@ export class MJInboxComposerController {
       modeTabs.appendChild(btn);
     }
 
-    const recipientsLabel =
-      [...draft.To, ...draft.CC].map((r) => r.Address).filter(Boolean).join(', ') ||
-      'No recipients yet';
+    const primaryRecipients = [...draft.To, ...draft.CC]
+      .map((r) => r.Address)
+      .filter(Boolean)
+      .join(', ');
+    const bccRecipients = draft.BCC.map((r) => r.Address).filter(Boolean).join(', ');
+    const recipientsLabel = primaryRecipients
+      ? bccRecipients
+        ? `${primaryRecipients} (BCC: ${bccRecipients})`
+        : primaryRecipients
+      : bccRecipients
+        ? `BCC: ${bccRecipients}`
+        : 'No recipients yet';
     const dest = CreateEl(doc, 'span', undefined, `To: ${recipientsLabel}`);
     bar.append(modeTabs, dest);
     return bar;
@@ -1056,6 +1259,8 @@ export class MJInboxComposerController {
     const stillActive = this.isThreadActive(targetThreadId);
 
     if (result.Success) {
+      const supersededDraftId = this.sourceDraftMessageIdByThread.get(targetKey) ?? null;
+      this.sourceDraftMessageIdByThread.delete(targetKey);
       this.draftRequestSeqByThread.set(
         targetKey,
         (this.draftRequestSeqByThread.get(targetKey) ?? 0) + 1,
@@ -1064,6 +1269,12 @@ export class MJInboxComposerController {
       this.draftSourceKeyByThread.delete(targetKey);
       this.staleRecipientsByThread.delete(targetKey);
       this.modeMemoryByThread.delete(targetKey);
+      if (result.OutboxState === 'Queued') {
+        this.options.OnReplyQueuedDraft?.(cloneComposerDraft(capturedDraft), result);
+      }
+      if (supersededDraftId) {
+        this.options.OnSupersededDraftSent?.(supersededDraftId);
+      }
       if (stillActive && this.options.Thread) {
         this.draft = CreateThreadReplyDraft(
           this.options.Thread,
@@ -1114,4 +1325,14 @@ export class MJInboxComposerController {
       this.Render();
     }
   }
+}
+
+function cloneComposerDraft(draft: InboxComposerDraftState): InboxComposerDraftState {
+  return {
+    ...draft,
+    To: draft.To.map((r) => ({ ...r })),
+    CC: draft.CC.map((r) => ({ ...r })),
+    BCC: draft.BCC.map((r) => ({ ...r })),
+    Attachments: draft.Attachments.map((a) => ({ ...a })),
+  };
 }

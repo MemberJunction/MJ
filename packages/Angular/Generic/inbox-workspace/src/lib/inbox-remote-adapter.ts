@@ -3,6 +3,7 @@ import {
   InboxArchiveOrSnoozeOperation,
   InboxAttachToRecordOperation,
   InboxCancelUndoOutboxOperation,
+  InboxDiscardDraftOperation,
   InboxDraftReplyOperation,
   InboxGetAgentSlotContributionsOperation,
   InboxGetEffectiveGovernancePolicyOperation,
@@ -206,6 +207,7 @@ export type InboxMessageRow = Omit<
     | 'IsDraft'
     | 'OutboxState'
     | 'OutboxSendsAt'
+    | 'OutboxError'
     | '__mj_CreatedAt'
   >,
   'SentAt' | 'ReceivedAt' | 'OutboxSendsAt' | '__mj_CreatedAt'
@@ -1189,6 +1191,15 @@ export class InboxRemoteDataAdapter {
     return Boolean(res.Success && res.Output?.Success);
   }
 
+  /** Permanently discard an owner-only draft or cancelled outbound message. */
+  public async DiscardDraft(messageID: string): Promise<boolean> {
+    const res = await new InboxDiscardDraftOperation().Execute(
+      { MessageID: messageID },
+      { provider: this.provider },
+    );
+    return Boolean(res.Success && res.Output?.Success);
+  }
+
   /** Invoke user-requested `Inbox.DraftReply`. */
   public async DraftReply(request: InboxDraftRequestModel): Promise<InboxDraftResultModel> {
     const res = await new InboxDraftReplyOperation().Execute(
@@ -1803,7 +1814,9 @@ export class InboxRemoteDataAdapter {
       };
     }
 
-    const nonDrafts = messages.filter((m) => m.MessageKind !== 'Draft');
+    const nonDrafts = messages.filter(
+      (m) => m.MessageKind !== 'Draft' && !m.IsDraft && m.OutboxState !== 'Cancelled',
+    );
     const latestInbound = [...nonDrafts].reverse().find((m) => m.Direction === 'Inbound');
     const primaryMsg = latestInbound ?? nonDrafts[nonDrafts.length - 1] ?? messages[messages.length - 1]!;
 
@@ -1826,7 +1839,13 @@ export class InboxRemoteDataAdapter {
     let recentCount = 0;
 
     for (const msg of nonDrafts) {
-      if (msg.Direction === 'Outbound') hasSent = true;
+      if (
+        msg.Direction === 'Outbound' &&
+        msg.OutboxState !== 'Failed' &&
+        msg.OutboxState !== 'Pending Approval'
+      ) {
+        hasSent = true;
+      }
       const msgTs = Date.parse(msg.SentOrReceivedAt);
       if (!Number.isNaN(msgTs) && nowMs - msgTs <= ONE_HOUR_MS) {
         recentCount++;
@@ -2210,6 +2229,8 @@ export class InboxRemoteDataAdapter {
       IsExternalAudience: hasExternalRecipient || threadIsExternalAudience,
       OutboxState: MapOutboxState(row.OutboxState),
       OutboxSendsAt: toIsoString(row.OutboxSendsAt) || null,
+      OutboxError: row.OutboxError ?? null,
+      IsDraft: Boolean(row.IsDraft),
       Attachments: rawAttachments
         .filter((a) => Boolean(a.FileName))
         .map((a, idx) => ({

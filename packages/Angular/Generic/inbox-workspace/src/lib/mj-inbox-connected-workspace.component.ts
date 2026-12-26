@@ -10,7 +10,7 @@ import {
   ViewChild,
   inject,
 } from '@angular/core';
-import { UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
   CreateFailClosedGovernancePolicy,
@@ -734,6 +734,23 @@ export class MJInboxConnectedWorkspaceComponent
     this.cdr.markForCheck();
   }
 
+  private removeMessageFromWorkspaceData(messageID: string): void {
+    const targetIds = new UUIDSet([messageID]);
+    this.WorkspaceData = {
+      ...this.WorkspaceData,
+      Threads: this.WorkspaceData.Threads.map((t) => {
+        const nextMessages = t.Messages.filter((m) => !targetIds.Has(m.ID));
+        if (nextMessages.length === t.Messages.length) return t;
+        return {
+          ...t,
+          Messages: nextMessages,
+          MessageCount: Math.max(0, t.MessageCount - (t.Messages.length - nextMessages.length)),
+        };
+      }),
+    };
+    this.cdr.markForCheck();
+  }
+
   private async refreshAfterOutboundMutation(affectedThreadID: string | null): Promise<void> {
     try {
       await this.loadThreadsForActiveView(false, true);
@@ -800,6 +817,13 @@ export class MJInboxConnectedWorkspaceComponent
             null;
           this.outboxThreadByMessageId.Delete(messageID);
           void this.refreshAfterOutboundMutation(affectedThreadId);
+        }
+        return ok;
+      },
+      OnDiscardDraft: async (messageID) => {
+        const ok = await getAdapter().DiscardDraft(messageID);
+        if (ok) {
+          this.removeMessageFromWorkspaceData(messageID);
         }
         return ok;
       },

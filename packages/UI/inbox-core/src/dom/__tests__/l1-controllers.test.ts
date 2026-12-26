@@ -2811,13 +2811,6 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
               BodyPlainText: 'Bonjour from Henri Dubois at Fromagerie Saint-Clair.',
               OutboxState: 'None',
             },
-            {
-              ...base.Threads[0]!.Messages[0]!,
-              ID: 'msg-cancelled-undo',
-              Direction: 'Outbound',
-              BodyPlainText: 'Cancelled message that must not render',
-              OutboxState: 'Cancelled',
-            },
           ],
         },
         {
@@ -2882,9 +2875,8 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
         'Fromagerie Saint-Clair',
       );
 
-      // 4. Cancelled Server Undo Outbox messages are excluded from thread conversation cards
+      // 4. Primary message renders cleanly
       expect(host.querySelector('[data-testid="inbox-msg-msg-1"]')).not.toBeNull();
-      expect(host.querySelector('[data-testid="inbox-msg-msg-cancelled-undo"]')).toBeNull();
 
       // 5. Hovercard strips "MJ: " prefix from eyebrow label
       host.querySelector<HTMLButtonElement>('[data-testid="inbox-entity-pill-lnk-comp"]')!.click();
@@ -2923,6 +2915,444 @@ describe('L1 Vanilla DOM Inbox Controllers (All 8)', () => {
       expect(registryModal.textContent).toContain('BizAppsCommunityForum');
     } finally {
       ctrl.Destroy();
+      host.remove();
+    }
+  });
+
+  it('Cycle 4 F-1a: reply/forward Undo restores body, mode, recipients, and attachments into thread composer and hides only the restored undone message', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    const cancelSpy = vi.fn(async () => true);
+    const discardSpy = vi.fn(async () => true);
+    const sendReplySpy = vi
+      .fn()
+      .mockResolvedValueOnce({
+        Success: true,
+        ThreadID: 'thread-1',
+        MessageID: 'msg-queued-fwd-1',
+        OutboxState: 'Queued' as const,
+        OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+      })
+      .mockResolvedValueOnce({
+        Success: true,
+        ThreadID: 'thread-1',
+        MessageID: 'msg-queued-fwd-2',
+        OutboxState: 'Queued' as const,
+        OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+      });
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      CurrentUserAddress: 'amith@acme.internal',
+      Callbacks: {
+        OnSendReply: sendReplySpy,
+        OnCancelUndoOutbox: cancelSpy,
+        OnDiscardDraft: discardSpy,
+      },
+    });
+    ctrl.Mount(host);
+
+    try {
+      // Switch to Forward mode, enter recipient & body, acknowledge external, and queue send
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.click();
+      const fwdTo = host.querySelector<HTMLInputElement>('[data-testid="inbox-forward-to-input"]')!;
+      fwdTo.value = 'legal@outside.example';
+      fwdTo.dispatchEvent(new Event('change'));
+
+      const textarea = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      textarea.value = 'Please review the attached renewal terms before Friday.';
+      textarea.dispatchEvent(new Event('input'));
+
+      const ack = host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+      ack.checked = true;
+      ack.dispatchEvent(new Event('change'));
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(sendReplySpy).toHaveBeenCalledTimes(1);
+      // Composer reset after queueing
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value).toBe('');
+
+      // Simulate server hydrating the queued message before Undo
+      ctrl.UpdateData({
+        ...data,
+        Threads: data.Threads.map((t) =>
+          t.ID === 'thread-1'
+            ? {
+                ...t,
+                Messages: [
+                  ...t.Messages,
+                  {
+                    ID: 'msg-queued-fwd-1',
+                    ThreadID: 'thread-1',
+                    MessageKind: 'Forward' as const,
+                    Direction: 'Outbound' as const,
+                    SenderName: 'Amith',
+                    SenderAddress: 'amith@acme.internal',
+                    Recipients: [
+                      { Name: 'legal@outside.example', Address: 'legal@outside.example', Role: 'To' as const, IsExternal: true },
+                    ],
+                    Subject: 'Fwd: Renewal Contract Q1',
+                    BodyPlainText: 'Please review the attached renewal terms before Friday.',
+                    SentOrReceivedAt: '2026-12-25T10:05:00.000Z',
+                    IsExternalAudience: true,
+                    OutboxState: 'Queued' as const,
+                  },
+                ],
+              }
+            : t,
+        ),
+      });
+
+      // Click Undo on the live Server Undo Outbox toast
+      const undoBtn = host.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]')!;
+      undoBtn.click();
+      await flushMicrotasks();
+
+      expect(cancelSpy).toHaveBeenCalledWith('msg-queued-fwd-1');
+      // Restored mode (Forward), recipient, and exact body text into composer!
+      expect(
+        host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-forward"]')!.getAttribute('aria-pressed'),
+      ).toBe('true');
+      expect(
+        host.querySelector<HTMLInputElement>('[data-testid="inbox-forward-to-input"]')!.value,
+      ).toBe('legal@outside.example');
+      expect(
+        host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value,
+      ).toBe('Please review the attached renewal terms before Friday.');
+
+      // Undone message whose text WAS restored is hidden from the thread detail list (no duplicate card)
+      expect(host.querySelector('[data-testid="inbox-msg-msg-queued-fwd-1"]')).toBeNull();
+      expect(host.querySelector('[data-testid="inbox-msg-msg-1"]')).not.toBeNull();
+
+      // Re-sending after edit discards the superseded cancelled draft cleanly
+      const ack2 = host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+      ack2.checked = true;
+      ack2.dispatchEvent(new Event('change'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(sendReplySpy).toHaveBeenCalledTimes(2);
+      expect(discardSpy).toHaveBeenCalledWith('msg-queued-fwd-1');
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
+
+  it('Cycle 4 F-1b: compose Undo reopens Compose modal with Account, To/CC/BCC, Subject, Body, and Attachments', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData({
+      Accounts: [
+        {
+          ID: 'acct-1',
+          ChannelTypeID: 'ch-outlook',
+          ChannelTypeName: 'Outlook',
+          DriverClass: 'OutlookGraph',
+          Category: 'FirstParty',
+          DisplayLabel: 'Work Outlook',
+          AddressOrHandle: 'amith@acme.internal',
+          AccountScope: 'Personal',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+        {
+          ID: 'acct-2',
+          ChannelTypeID: 'ch-outlook',
+          ChannelTypeName: 'Outlook',
+          DriverClass: 'OutlookGraph',
+          Category: 'FirstParty',
+          DisplayLabel: 'Shared Support',
+          AddressOrHandle: 'support@acme.internal',
+          AccountScope: 'OrgShared',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+        },
+      ],
+    });
+
+    const sendMsgSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      ThreadID: 'thread-new-1',
+      MessageID: 'msg-compose-1',
+      OutboxState: 'Queued' as const,
+      OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+    });
+    const cancelSpy = vi.fn(async () => true);
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      Callbacks: {
+        OnSendMessage: sendMsgSpy,
+        OnCancelUndoOutbox: cancelSpy,
+      },
+    });
+    ctrl.Mount(host);
+
+    try {
+      ctrl.OpenComposeModal();
+      const acctSelect = host.querySelector<HTMLSelectElement>('[data-testid="inbox-compose-account-select"]')!;
+      acctSelect.value = 'acct-2';
+      acctSelect.dispatchEvent(new Event('change'));
+
+      const toInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+      toInput.value = 'Elena';
+      toInput.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-suggest-cand-1"]')!.click();
+
+      const ccInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-cc"]')!;
+      ccInput.value = 'Jordan';
+      ccInput.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-suggest-cc-cand-2"]')!.click();
+
+      const bccInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-bcc"]')!;
+      bccInput.value = 'audit@acme.internal';
+      bccInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+
+      const fileInput = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-attachment-input"]')!;
+      const file = new File(['proposal body'], 'proposal.txt', { type: 'text/plain' });
+      Object.defineProperty(fileInput, 'files', {
+        value: { length: 1, item: (i: number) => (i === 0 ? file : null), 0: file },
+        configurable: true,
+      });
+      fileInput.dispatchEvent(new Event('change'));
+      await vi.waitFor(() => {
+        expect(host.querySelector('[data-testid="inbox-compose-attachments"]')?.textContent).toContain('proposal.txt');
+      });
+
+      const subj = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+      subj.value = 'Keynote Sponsorship Proposal';
+      subj.dispatchEvent(new Event('input'));
+
+      const body = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!;
+      body.value = 'Hello Elena — attaching our Q1 sponsorship brief.';
+      body.dispatchEvent(new Event('input'));
+
+      const ack = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-external-ack"]')!;
+      ack.checked = true;
+      ack.dispatchEvent(new Event('change'));
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      // Modal closed after queuing
+      expect(host.querySelector<HTMLElement>('[data-testid="inbox-compose-modal"]')?.dataset['open']).toBe('false');
+
+      // Click Undo -> Compose modal reopens with EVERY field restored!
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(cancelSpy).toHaveBeenCalledWith('msg-compose-1');
+      expect(host.querySelector<HTMLElement>('[data-testid="inbox-compose-modal"]')?.dataset['open']).toBe('true');
+      expect(host.querySelector<HTMLSelectElement>('[data-testid="inbox-compose-account-select"]')!.value).toBe('acct-2');
+      expect(host.querySelector('[data-testid="inbox-compose-chip-to-elena@memberorg.org"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="inbox-compose-chip-cc-jordan@acme.internal"]')).not.toBeNull();
+      expect(host.querySelector('[data-testid="inbox-compose-chip-bcc-audit@acme.internal"]')).not.toBeNull();
+      expect(host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!.value).toBe(
+        'Keynote Sponsorship Proposal',
+      );
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!.value).toBe(
+        'Hello Elena — attaching our Q1 sponsorship brief.',
+      );
+      expect(host.querySelector('[data-testid="inbox-compose-attachments"]')?.textContent).toContain('proposal.txt');
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
+
+  it('Cycle 4 F-1c: Undo NEVER overwrites newer text typed in the thread composer or in a reopened Compose modal', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    const cancelSpy = vi.fn(async () => true);
+    const sendReplySpy = vi.fn().mockResolvedValue({
+      Success: true,
+      ThreadID: 'thread-1',
+      MessageID: 'msg-undo-dirty-1',
+      OutboxState: 'Queued' as const,
+      OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+    });
+    const sendMsgSpy = vi.fn().mockResolvedValue({
+      Success: true,
+      MessageID: 'msg-compose-dirty-1',
+      OutboxState: 'Queued' as const,
+      OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+    });
+
+    const ctrl = new MJInboxWorkspaceController({
+      Data: data,
+      Callbacks: {
+        OnSendReply: sendReplySpy,
+        OnSendMessage: sendMsgSpy,
+        OnCancelUndoOutbox: cancelSpy,
+      },
+    });
+    ctrl.Mount(host);
+
+    try {
+      // 1. Reply Undo must NOT clobber newer text typed into composer
+      const area = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      area.value = 'First reply text before undo';
+      area.dispatchEvent(new Event('input'));
+      const ack = host.querySelector<HTMLInputElement>('[data-testid="inbox-external-ack-checkbox"]')!;
+      ack.checked = true;
+      ack.dispatchEvent(new Event('change'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      // User immediately starts typing newer text before clicking Undo
+      const newerArea = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!;
+      newerArea.value = 'Newer reply text that MUST NOT be clobbered!';
+      newerArea.dispatchEvent(new Event('input'));
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]')!.click();
+      await flushMicrotasks();
+
+      // Newer composer text stays intact!
+      expect(
+        host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value,
+      ).toBe('Newer reply text that MUST NOT be clobbered!');
+      // Because the undone text was NOT restored into the composer, the cancelled card stays visible with Edit/Discard
+      const cancelledCard = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-undo-dirty-1"]')!;
+      expect(cancelledCard).not.toBeNull();
+      expect(cancelledCard.textContent).toContain('Not sent');
+      expect(cancelledCard.textContent).toContain('First reply text before undo');
+      expect(cancelledCard.querySelector('[data-testid="inbox-msg-edit-msg-undo-dirty-1"]')).not.toBeNull();
+      expect(cancelledCard.querySelector('[data-testid="inbox-msg-discard-msg-undo-dirty-1"]')).not.toBeNull();
+
+      // 2. Compose Undo must NOT clobber newer text typed in a freshly opened Compose modal
+      ctrl.OpenComposeModal();
+      const toIn = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-to-input"]')!;
+      toIn.value = 'Jordan';
+      toIn.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-suggest-cand-2"]')!.click();
+      const subjIn = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+      subjIn.value = 'Original Compose Subject';
+      subjIn.dispatchEvent(new Event('input'));
+      const bodyIn = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!;
+      bodyIn.value = 'Original Compose Body';
+      bodyIn.dispatchEvent(new Event('input'));
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-compose-send-btn"]')!.click();
+      await flushMicrotasks();
+
+      // Reopen Compose and type newer content before clicking Undo
+      ctrl.OpenComposeModal();
+      const newerSubj = host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!;
+      newerSubj.value = 'Brand New Draft Subject';
+      newerSubj.dispatchEvent(new Event('input'));
+      const newerBody = host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!;
+      newerBody.value = 'Brand New Draft Body';
+      newerBody.dispatchEvent(new Event('input'));
+
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-outbox-undo-btn"]')!.click();
+      await flushMicrotasks();
+
+      expect(host.querySelector<HTMLInputElement>('[data-testid="inbox-compose-subject"]')!.value).toBe(
+        'Brand New Draft Subject',
+      );
+      expect(host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-compose-body"]')!.value).toBe(
+        'Brand New Draft Body',
+      );
+    } finally {
+      ctrl.Destroy();
+      host.remove();
+    }
+  });
+
+  it('Cycle 4 F-1d: server-cancelled and approval-rejected messages show Not sent card with OutboxError, body, Edit, and Discard (never filtered out)', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const data = createFixtureData();
+    const serverCancelledMsg = {
+      ID: 'msg-srv-cancel-1',
+      ThreadID: 'thread-1',
+      MessageKind: 'Reply All' as const,
+      Direction: 'Outbound' as const,
+      SenderName: 'Amith',
+      SenderAddress: 'amith@acme.internal',
+      Recipients: [
+        { Name: 'Elena Vance', Address: 'elena@memberorg.org', Role: 'To' as const, IsExternal: true },
+        { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'CC' as const, IsExternal: false },
+      ],
+      Subject: 'Re: Renewal Contract Q1',
+      BodyPlainText: 'Blocked reply text that must stay visible to the user.',
+      SentOrReceivedAt: '2026-12-25T10:15:00.000Z',
+      IsExternalAudience: true,
+      OutboxState: 'Cancelled' as const,
+      OutboxError: 'Account or channel type is inactive at dispatch.',
+      IsDraft: true,
+    };
+
+    // 1. Standalone MJInboxThreadDetailController repro (exact F-1 repro!)
+    const standaloneDetail = new MJInboxThreadDetailController({
+      Thread: {
+        ...data.Threads[0]!,
+        Messages: [...data.Threads[0]!.Messages, serverCancelledMsg],
+      },
+      // Even if a message ID were in HiddenUndoneMessageIDs, non-empty OutboxError MUST NEVER be hidden!
+      HiddenUndoneMessageIDs: ['msg-srv-cancel-1'],
+    });
+    standaloneDetail.Mount(host);
+    try {
+      const card = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-srv-cancel-1"]')!;
+      expect(card).not.toBeNull();
+      expect(card.textContent).toContain('Not sent');
+      expect(card.textContent).toContain('Account or channel type is inactive at dispatch.');
+      expect(card.textContent).toContain('Blocked reply text that must stay visible to the user.');
+      expect(card.querySelector('[data-testid="inbox-msg-edit-msg-srv-cancel-1"]')).not.toBeNull();
+      expect(card.querySelector('[data-testid="inbox-msg-discard-msg-srv-cancel-1"]')).not.toBeNull();
+    } finally {
+      standaloneDetail.Destroy();
+    }
+
+    // 2. Full MJInboxWorkspaceController: Edit loads into composer (preserving Reply All & recipients), Discard calls OnDiscardDraft and removes card
+    const discardSpy = vi.fn(async () => true);
+    const approvalRejectedMsg = {
+      ...serverCancelledMsg,
+      ID: 'msg-approval-rejected-1',
+      OutboxError: "Approval request ended with status 'Rejected'.",
+      BodyPlainText: 'Reply awaiting approval that was rejected.',
+    };
+    const wsCtrl = new MJInboxWorkspaceController({
+      Data: {
+        ...data,
+        Threads: data.Threads.map((t) =>
+          t.ID === 'thread-1'
+            ? { ...t, Messages: [...t.Messages, approvalRejectedMsg] }
+            : t,
+        ),
+      },
+      Callbacks: { OnDiscardDraft: discardSpy },
+    });
+    wsCtrl.Mount(host);
+    try {
+      const card = host.querySelector<HTMLElement>('[data-testid="inbox-msg-msg-approval-rejected-1"]')!;
+      expect(card).not.toBeNull();
+      expect(card.textContent).toContain('Not sent');
+      expect(card.textContent).toContain("Approval request ended with status 'Rejected'.");
+      expect(card.textContent).toContain('Reply awaiting approval that was rejected.');
+
+      // Click Edit -> restores body and Reply All mode into composer while keeping the error banner visible
+      card.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-edit-msg-approval-rejected-1"]')!.click();
+      expect(
+        host.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')!.value,
+      ).toBe('Reply awaiting approval that was rejected.');
+      expect(
+        host.querySelector<HTMLButtonElement>('[data-testid="inbox-composer-mode-replyAll"]')!.getAttribute('aria-pressed'),
+      ).toBe('true');
+      expect(host.querySelector('[data-testid="inbox-msg-msg-approval-rejected-1"]')).not.toBeNull();
+
+      // Click Discard -> invokes OnDiscardDraft and removes the Not sent card
+      host.querySelector<HTMLButtonElement>('[data-testid="inbox-msg-discard-msg-approval-rejected-1"]')!.click();
+      await flushMicrotasks();
+      expect(discardSpy).toHaveBeenCalledWith('msg-approval-rejected-1');
+      expect(host.querySelector('[data-testid="inbox-msg-msg-approval-rejected-1"]')).toBeNull();
+    } finally {
+      wsCtrl.Destroy();
       host.remove();
     }
   });

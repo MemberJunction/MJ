@@ -55,6 +55,15 @@ export interface InboxThreadDetailControllerOptions {
   OnExecuteThreadAction?: (threadID: string, action: InboxThreadActionKind) => Promise<void> | void;
   OnRetryHydrateThread?: (threadID: string) => Promise<void> | void;
   OnOpenAttachModal?: (thread: InboxThreadModel) => void;
+  /** Message IDs whose text was restored into a composer/compose modal via Undo and should stay hidden. */
+  HiddenUndoneMessageIDs?: ReadonlyArray<string>;
+  /** Invoked when the user clicks Edit on a Cancelled ('Not sent') message card. */
+  OnEditCancelledMessage?: (thread: InboxThreadModel, message: InboxMessageModel) => void;
+  /** Invoked when the user clicks Discard on a Cancelled ('Not sent') message card. */
+  OnDiscardCancelledMessage?: (
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+  ) => Promise<boolean> | boolean;
   OnResolveHovercard?: (link: InboxEntityLinkModel) => Promise<InboxHovercardModel>;
   OnBeforeLinkFeedback?: (args: BeforeLinkFeedbackEventArgs) => void;
   OnAfterLinkFeedback?: (args: AfterLinkFeedbackEventArgs) => void;
@@ -74,6 +83,7 @@ export class MJInboxThreadDetailController {
   private expandedCollapsedThreads = new Set<string>();
   private openQuotedMessageIds = new Set<string>();
   private htmlViewMessageIds = new Set<string>();
+  private readonly discardingMessageIds = new Set<string>();
   private hovercardEl: HTMLElement | null = null;
   private themeObserver: MutationObserver | null = null;
 
@@ -145,6 +155,7 @@ export class MJInboxThreadDetailController {
     this.hovercardState = CreateClosedHovercardState();
     this.listeners.Clear();
     this.hovercardListeners.Clear();
+    this.discardingMessageIds.clear();
     this.hovercardEl = null;
     if (this.themeObserver) {
       this.themeObserver.disconnect();
@@ -312,8 +323,9 @@ export class MJInboxThreadDetailController {
     const surface = DecideSurface(thread, threshold);
     const isExpanded = this.expandedCollapsedThreads.has(thread.ID);
 
-    // Exclude sends cancelled during the Server Undo Outbox window so undone messages never appear sent.
-    const visibleMessages = thread.Messages.filter((m) => m.OutboxState !== 'Cancelled');
+    // Hide ONLY user-undone messages whose text has been restored; always show server-cancelled
+    // (OutboxError) or unrestored cancelled messages so users never lose text or miss blocked sends.
+    const visibleMessages = thread.Messages.filter((m) => !this.isHiddenRestoredUndoMessage(m));
     let messagesToRender = visibleMessages;
     if (surface.ShouldCollapse && !isExpanded && visibleMessages.length > surface.VisibleTailCount) {
       const banner = CreateEl(doc, 'div', 'mj-inbox-collapsed-banner');
@@ -335,14 +347,39 @@ export class MJInboxThreadDetailController {
     return list;
   }
 
+  private isHiddenRestoredUndoMessage(message: InboxMessageModel): boolean {
+    if (message.OutboxState !== 'Cancelled') {
+      return false;
+    }
+    if (message.OutboxError && message.OutboxError.trim().length > 0) {
+      return false;
+    }
+    const hiddenIds = this.options.HiddenUndoneMessageIDs;
+    if (!hiddenIds || hiddenIds.length === 0) {
+      return false;
+    }
+    return hiddenIds.some((id) => InboxIdsEqual(id, message.ID));
+  }
+
   private buildMessageCard(
     doc: Document,
     thread: InboxThreadModel,
     message: InboxMessageModel,
   ): HTMLElement {
-    const card = CreateEl(doc, 'article', 'mj-inbox-msg-card');
+    const isCancelled = message.OutboxState === 'Cancelled';
+    const isFailed = message.OutboxState === 'Failed';
+    const isNotSent = isCancelled || isFailed;
+
+    const card = CreateEl(
+      doc,
+      'article',
+      isNotSent ? 'mj-inbox-msg-card mj-inbox-msg-card-not-sent' : 'mj-inbox-msg-card',
+    );
     card.dataset['messageId'] = message.ID;
     card.dataset['testid'] = `inbox-msg-${message.ID}`;
+    if (message.OutboxState && message.OutboxState !== 'None') {
+      card.dataset['outboxState'] = message.OutboxState;
+    }
 
     const head = CreateEl(doc, 'div', 'mj-inbox-msg-head');
     const author = CreateEl(doc, 'div', 'mj-inbox-msg-author');
@@ -360,6 +397,11 @@ export class MJInboxThreadDetailController {
     const showHtml = this.shouldRenderHtmlBody(message);
 
     const headRight = CreateEl(doc, 'div', 'mj-inbox-msg-head-right');
+    if (isNotSent) {
+      const notSentBadge = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-not-sent', 'Not sent');
+      notSentBadge.dataset['testid'] = `inbox-msg-not-sent-badge-${message.ID}`;
+      headRight.appendChild(notSentBadge);
+    }
     if (hasHtml && hasPlain) {
       const toggleHtmlBtn = CreateBtn(
         doc,
@@ -382,6 +424,10 @@ export class MJInboxThreadDetailController {
     headRight.appendChild(time);
     head.append(author, headRight);
     card.appendChild(head);
+
+    if (isNotSent) {
+      card.appendChild(this.buildNotSentBanner(doc, thread, message, isCancelled));
+    }
 
     const activeLinks = thread.EntityLinks.filter(
       (l) =>
@@ -428,6 +474,84 @@ export class MJInboxThreadDetailController {
     }
 
     return card;
+  }
+
+  private buildNotSentBanner(
+    doc: Document,
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+    isCancelled: boolean,
+  ): HTMLElement {
+    const banner = CreateEl(doc, 'div', 'mj-inbox-not-sent-banner');
+    banner.setAttribute('role', 'status');
+    banner.dataset['testid'] = `inbox-msg-not-sent-${message.ID}`;
+
+    const reasonText =
+      message.OutboxError && message.OutboxError.trim().length > 0
+        ? message.OutboxError.trim()
+        : isCancelled
+          ? 'Cancelled before dispatch — saved as draft.'
+          : 'Message delivery failed.';
+
+    const body = CreateEl(doc, 'div', 'mj-inbox-not-sent-body');
+    body.append(
+      CreateEl(doc, 'strong', undefined, 'Not sent'),
+      CreateEl(doc, 'span', undefined, reasonText),
+    );
+    banner.appendChild(body);
+
+    if (isCancelled) {
+      const msgKey = message.ID.toLowerCase();
+      const isDiscarding = this.discardingMessageIds.has(msgKey);
+      const actions = CreateEl(doc, 'div', 'mj-inbox-not-sent-actions');
+
+      const editBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-secondary',
+        'Edit',
+        `inbox-msg-edit-${message.ID}`,
+      );
+      editBtn.disabled = isDiscarding;
+      this.listeners.Add(editBtn, 'click', () => {
+        this.options.OnEditCancelledMessage?.(thread, message);
+      });
+
+      const discardBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle',
+        isDiscarding ? 'Discarding...' : 'Discard',
+        `inbox-msg-discard-${message.ID}`,
+      );
+      discardBtn.disabled = isDiscarding;
+      this.listeners.Add(discardBtn, 'click', () => {
+        void this.handleDiscardCancelledMessage(thread, message);
+      });
+
+      actions.append(editBtn, discardBtn);
+      banner.appendChild(actions);
+    }
+
+    return banner;
+  }
+
+  private async handleDiscardCancelledMessage(
+    thread: InboxThreadModel,
+    message: InboxMessageModel,
+  ): Promise<void> {
+    const msgKey = message.ID.toLowerCase();
+    if (this.discardingMessageIds.has(msgKey)) return;
+    if (!this.options.OnDiscardCancelledMessage) return;
+
+    this.discardingMessageIds.add(msgKey);
+    this.Render();
+    try {
+      await this.options.OnDiscardCancelledMessage(thread, message);
+    } finally {
+      this.discardingMessageIds.delete(msgKey);
+      if (!this.isDestroyed && this.container) {
+        this.Render();
+      }
+    }
   }
 
   private shouldRenderHtmlBody(message: InboxMessageModel): boolean {

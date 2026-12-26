@@ -885,6 +885,48 @@
     box-shadow: var(--mj-inbox-shadow-sm);
   }
 
+  .mj-inbox-msg-card-not-sent {
+    border-color: var(--mj-inbox-danger-border);
+    background: color-mix(in srgb, var(--mj-inbox-danger-soft) 35%, var(--mj-inbox-bg-surface));
+  }
+
+  .mj-inbox-chip-not-sent {
+    background: var(--mj-inbox-danger-soft);
+    border-color: var(--mj-inbox-danger-border);
+    color: var(--mj-inbox-danger);
+    font-weight: 600;
+  }
+
+  .mj-inbox-not-sent-banner {
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    border-radius: var(--mj-inbox-radius-md);
+    border: 1px solid var(--mj-inbox-danger-border);
+    background: var(--mj-inbox-danger-soft);
+    color: var(--mj-inbox-danger);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    font-size: 12.5px;
+  }
+
+  .mj-inbox-not-sent-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    flex: 1;
+  }
+
+  .mj-inbox-not-sent-actions {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
   .mj-inbox-msg-head {
     display: flex;
     align-items: center;

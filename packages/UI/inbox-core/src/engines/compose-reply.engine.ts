@@ -174,7 +174,7 @@ export function CreateThreadReplyDraft(
   let ccList: InboxParticipantModel[] = [];
 
   const nonDraftMessages = thread.Messages.filter(
-    (m) => m.MessageKind !== 'Draft' && m.OutboxState !== 'Cancelled',
+    (m) => m.MessageKind !== 'Draft' && !m.IsDraft && m.OutboxState !== 'Cancelled',
   );
   const latestInbound = [...nonDraftMessages].reverse().find((m) => m.Direction === 'Inbound');
   const latestAny = nonDraftMessages[nonDraftMessages.length - 1] ?? thread.Messages[thread.Messages.length - 1];

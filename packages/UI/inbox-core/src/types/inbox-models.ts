@@ -180,6 +180,8 @@ export interface InboxMessageModel {
   IsExternalAudience: boolean;
   OutboxState?: InboxOutboxState;
   OutboxSendsAt?: string | null;
+  OutboxError?: string | null;
+  IsDraft?: boolean;
   Attachments?: InboxAttachmentModel[];
 }
 

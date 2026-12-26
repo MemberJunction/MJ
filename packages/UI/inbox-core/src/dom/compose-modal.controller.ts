@@ -51,12 +51,16 @@ export interface InboxComposeModalControllerOptions {
   Accounts: InboxAccountModel[];
   RecipientCandidates: InboxRecipientCandidate[];
   Governance: InboxEffectiveGovernanceState;
-  OnClose?: () => void;
+  OnClose?: (abandonedSourceDraftMessageID?: string | null) => void;
   OnBeforeSendMessage?: (args: BeforeSendMessageEventArgs) => void;
   OnAfterSendMessage?: (args: AfterSendMessageEventArgs) => void;
   OnSendMessage?: (payload: InboxComposeSubmission) => Promise<InboxSendResultModel>;
   OnPreviewAudience?: (request: InboxAudiencePreviewRequest) => Promise<InboxAudiencePreviewResult>;
   OnSearchRecipients?: (query: string) => Promise<InboxRecipientCandidate[]>;
+  /** Internal workspace hook invoked synchronously when a Compose message is queued so Undo can restore it. */
+  OnComposeQueuedDraft?: (draft: InboxComposerDraftState, result: InboxSendResultModel) => void;
+  /** Internal workspace hook invoked when a restored cancelled Compose draft is successfully re-sent. */
+  OnSupersededDraftSent?: (sourceDraftMessageID: string) => void;
 }
 
 /** Standalone L1 Vanilla DOM New Message Compose Modal controller. */
@@ -106,6 +110,7 @@ export class MJInboxComposeModalController {
   private sendingSessionSeq: number | null = null;
   private isPreviewingAudience = false;
   private errorMessage: string | null = null;
+  private sourceDraftMessageId: string | null = null;
   private isDestroyed = false;
 
   private get isSending(): boolean {
@@ -164,14 +169,74 @@ export class MJInboxComposeModalController {
     this.Update({ IsOpen: true });
   }
 
+  /**
+   * Reopen the Compose modal populated with a captured draft (account, To/CC/BCC, subject, body, attachments).
+   * Refuses to overwrite newer content if the modal is already open with user-authored input unless `Force` is true.
+   */
+  public RestoreDraftAndOpen(
+    draft: InboxComposerDraftState,
+    options?: { Force?: boolean; SourceDraftMessageID?: string | null },
+  ): 'restored' | 'skipped-dirty' {
+    if (this.isSending) {
+      return 'skipped-dirty';
+    }
+    if (!options?.Force && this.hasUserAuthoredDraftContent()) {
+      return 'skipped-dirty';
+    }
+
+    this.previewSeq++;
+    this.sendSessionSeq++;
+    this.sendingSessionSeq = null;
+    this.isPreviewingAudience = false;
+    this.searchSeq = {
+      To: this.searchSeq.To + 1,
+      CC: this.searchSeq.CC + 1,
+      BCC: this.searchSeq.BCC + 1,
+    };
+
+    const resolvedAccountId =
+      draft.AccountID && this.options.Accounts.some((a) => InboxIdsEqual(a.ID, draft.AccountID))
+        ? draft.AccountID
+        : draft.AccountID || this.options.Accounts[0]?.ID || '';
+    this.draft = {
+      Mode: 'compose',
+      AccountID: resolvedAccountId,
+      ThreadID: null,
+      To: draft.To.map((r) => ({ ...r, Role: 'To' })),
+      CC: draft.CC.map((r) => ({ ...r, Role: 'CC' })),
+      BCC: draft.BCC.map((r) => ({ ...r, Role: 'BCC' })),
+      Subject: draft.Subject,
+      BodyPlainText: draft.BodyPlainText,
+      Attachments: draft.Attachments.map((a) => ({ ...a })),
+      ExternalAcknowledged: false,
+      IsDraftingAI: false,
+      ServerAudienceHash: draft.ServerAudienceHash ?? null,
+    };
+    this.sourceDraftMessageId = options?.SourceDraftMessageID ?? null;
+    this.queries = { To: '', CC: '', BCC: '' };
+    this.remoteSuggestions = { To: [], CC: [], BCC: [] };
+    this.errorMessage = null;
+    this.options.IsOpen = true;
+    this.Render();
+    if (
+      this.draft.To.length + this.draft.CC.length + this.draft.BCC.length > 0 &&
+      !this.draft.ServerAudienceHash
+    ) {
+      void this.refreshAudiencePreview();
+    }
+    return 'restored';
+  }
+
   public Close(): void {
+    const abandonedSourceId = this.sourceDraftMessageId;
+    this.sourceDraftMessageId = null;
     this.previewSeq++;
     this.sendSessionSeq++;
     this.sendingSessionSeq = null;
     this.isPreviewingAudience = false;
     this.options.IsOpen = false;
     this.Render();
-    this.options.OnClose?.();
+    this.options.OnClose?.(abandonedSourceId);
   }
 
   public GetIsOpen(): boolean {
@@ -246,10 +311,28 @@ export class MJInboxComposeModalController {
       BCC: this.searchSeq.BCC + 1,
     };
     this.draft = CreateNewComposeDraft(this.options.Accounts[0]?.ID ?? '');
+    this.sourceDraftMessageId = null;
     this.queries = { To: '', CC: '', BCC: '' };
     this.remoteSuggestions = { To: [], CC: [], BCC: [] };
     this.errorMessage = null;
     this.isPreviewingAudience = false;
+  }
+
+  private hasUserAuthoredDraftContent(): boolean {
+    if (!this.options.IsOpen) {
+      return false;
+    }
+    return (
+      this.draft.Subject.trim().length > 0 ||
+      this.draft.BodyPlainText.trim().length > 0 ||
+      this.draft.To.length > 0 ||
+      this.draft.CC.length > 0 ||
+      this.draft.BCC.length > 0 ||
+      this.draft.Attachments.length > 0 ||
+      this.queries.To.trim().length > 0 ||
+      this.queries.CC.trim().length > 0 ||
+      this.queries.BCC.trim().length > 0
+    );
   }
 
   private clearSendingIfSession(sessionSeq: number): boolean {
@@ -1037,6 +1120,14 @@ export class MJInboxComposeModalController {
         }
       }
 
+      const capturedDraft: InboxComposerDraftState = {
+        ...this.draft,
+        To: this.draft.To.map((r) => ({ ...r })),
+        CC: this.draft.CC.map((r) => ({ ...r })),
+        BCC: this.draft.BCC.map((r) => ({ ...r })),
+        Attachments: this.draft.Attachments.map((a) => ({ ...a })),
+      };
+      const supersededDraftId = this.sourceDraftMessageId;
       const payload = BuildComposeSubmission(this.draft, validation);
       const before = new BeforeSendMessageEventArgs(payload);
       this.options.OnBeforeSendMessage?.(before);
@@ -1045,6 +1136,12 @@ export class MJInboxComposeModalController {
       const result = await this.dispatchComposeSubmission(payload);
       this.clearSendingIfSession(sessionSeq);
       if (this.isDestroyed) return;
+      if (result.Success && result.OutboxState === 'Queued') {
+        this.options.OnComposeQueuedDraft?.(capturedDraft, result);
+      }
+      if (result.Success && supersededDraftId) {
+        this.options.OnSupersededDraftSent?.(supersededDraftId);
+      }
       this.options.OnAfterSendMessage?.(new AfterSendMessageEventArgs(payload, result));
       if (sessionSeq !== this.sendSessionSeq) return;
       this.applyComposeSendResult(result);

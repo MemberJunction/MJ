@@ -1875,13 +1875,16 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       'Queueing...',
     );
 
-    // Clicking Undo MUST confirm cancellation immediately even while refreshes hang forever
+    // Clicking Undo MUST confirm cancellation and restore the draft immediately even while refreshes hang forever
     undoBtn!.click();
     await flushMicrotasks();
     fixture.detectChanges();
     expect(el.querySelector('[data-testid="inbox-toast-region"]')?.textContent).toContain(
-      'Send cancelled before dispatch.',
+      'Send cancelled — draft restored to composer.',
     );
+    expect(
+      el.querySelector<HTMLTextAreaElement>('[data-testid="inbox-composer-textarea"]')?.value,
+    ).toBe('Urgent reply needing immediate Undo!');
 
     fixture.destroy();
   });
@@ -3571,6 +3574,296 @@ describe('@memberjunction/ng-inbox-workspace (L3A Strict Entity & Server Contrac
       expect(validThread?.IsHydrated).toBe(true);
       expect(validThread?.Messages[0]?.BodyPlainText).toBe('Recovered thread body content.');
       expect(fixture.nativeElement.querySelectorAll('.mj-inbox-msg-card').length).toBe(1);
+    } finally {
+      fixture.destroy();
+    }
+  });
+
+  it('Cycle 4 F-1 (L3A): maps OutboxError & IsDraft from Inbox.GetThread, surfaces server-cancelled Not sent card, wires Inbox.DiscardDraft, and preserves Undo-restored draft across server refresh', async () => {
+    const chId = '875090e4-1967-4288-8771-2b341c1e7a20';
+    const acctId = 'a1f80410-9b2d-4c6e-8f11-000000000001';
+    const threadId = '22222222-2222-4222-8222-222222222222';
+    const serverBlockedMsgId = '33333333-3333-4333-8333-333333333333';
+    const queuedUndoMsgId = '44444444-4444-4444-8444-444444444444';
+
+    const discardedIds: string[] = [];
+    let undoCancelledOnServer = false;
+    let queuedReplyBody = '';
+
+    const provider = createMockProvider(async (key, input) => {
+      switch (key) {
+        case 'Inbox.ListChannels':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ChannelTypesJSON: JSON.stringify([
+                {
+                  ID: chId,
+                  Name: 'Outlook',
+                  DisplayName: 'Outlook Mail',
+                  DriverClass: 'OutlookGraph',
+                  Category: 'First Party',
+                  AuthMode: 'OAuth Delegated',
+                  CapabilitiesJSON: JSON.stringify({ Shape: 'Mail' }),
+                  Icon: 'fa-solid fa-envelope',
+                  IsActive: true,
+                },
+              ]),
+              AccountsJSON: JSON.stringify([
+                {
+                  ID: acctId,
+                  ChannelTypeID: chId,
+                  ChannelType: 'Outlook',
+                  AccountScope: 'Personal',
+                  DisplayLabel: 'Work Outlook',
+                  AddressOrHandle: 'test@acme.internal',
+                  HealthStatus: 'Healthy',
+                  IsActive: true,
+                },
+              ]),
+              ConnectedAccountsJSON: '[]',
+            },
+          };
+        case 'Inbox.ListThreads':
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              ThreadsJSON: JSON.stringify([
+                {
+                  ID: threadId,
+                  AccountID: acctId,
+                  Subject: 'Outbox Error & Undo Thread',
+                  Snippet: 'Please send update',
+                  Status: 'Open',
+                  IsRead: false,
+                  IsStarred: false,
+                  NeedsReply: true,
+                  IsExternalAudience: false,
+                  PromotionState: 'None',
+                  MessageCount: 2,
+                },
+              ]),
+              ThreadSummariesJSON: JSON.stringify([
+                {
+                  ThreadID: threadId,
+                  SenderName: 'Jordan Lee',
+                  SenderAddress: 'jordan@acme.internal',
+                  Participants: [
+                    { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false },
+                  ],
+                  HasSentMessage: false,
+                  MessagesPerHour: 1,
+                  MentionsCurrentUser: false,
+                  Tags: [],
+                  SourceChannelKind: 'Email',
+                },
+              ]),
+              TotalCount: 1,
+            },
+          };
+        case 'Inbox.GetThread': {
+          const msgs: Array<Record<string, unknown>> = [
+            {
+              ID: 'm-in-1',
+              ThreadID: threadId,
+              Direction: 'Inbound',
+              MessageKind: 'Original',
+              SourceChannelKind: 'Email',
+              SenderName: 'Jordan Lee',
+              SenderAddress: 'jordan@acme.internal',
+              RecipientsJSON: JSON.stringify([
+                { Name: 'Test User', Address: 'test@acme.internal', Role: 'To', IsExternal: false },
+              ]),
+              Subject: 'Outbox Error & Undo Thread',
+              BodyPlainText: 'Can you confirm the Q1 budget?',
+              BodyHTML: null,
+              AttachmentsJSON: null,
+              SentAt: null,
+              ReceivedAt: '2026-12-25T10:00:00.000Z',
+              IsDraft: false,
+              OutboxState: 'None',
+              OutboxSendsAt: null,
+              OutboxError: null,
+            },
+          ];
+          if (!discardedIds.includes(serverBlockedMsgId)) {
+            msgs.push({
+              ID: serverBlockedMsgId,
+              ThreadID: threadId,
+              Direction: 'Outbound',
+              MessageKind: 'Reply',
+              SourceChannelKind: 'Email',
+              SenderName: 'Test User',
+              SenderAddress: 'test@acme.internal',
+              RecipientsJSON: JSON.stringify([
+                { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false },
+              ]),
+              Subject: 'Re: Outbox Error & Undo Thread',
+              BodyPlainText: 'Server-blocked budget confirmation.',
+              BodyHTML: null,
+              AttachmentsJSON: null,
+              SentAt: null,
+              ReceivedAt: '2026-12-25T10:05:00.000Z',
+              IsDraft: true,
+              OutboxState: 'Cancelled',
+              OutboxSendsAt: null,
+              OutboxError: 'Caller lost send grant on account before dispatch.',
+            });
+          }
+          if (queuedReplyBody) {
+            msgs.push({
+              ID: queuedUndoMsgId,
+              ThreadID: threadId,
+              Direction: 'Outbound',
+              MessageKind: 'Reply',
+              SourceChannelKind: 'Email',
+              SenderName: 'Test User',
+              SenderAddress: 'test@acme.internal',
+              RecipientsJSON: JSON.stringify([
+                { Name: 'Jordan Lee', Address: 'jordan@acme.internal', Role: 'To', IsExternal: false },
+              ]),
+              Subject: 'Re: Outbox Error & Undo Thread',
+              BodyPlainText: queuedReplyBody,
+              BodyHTML: null,
+              AttachmentsJSON: null,
+              SentAt: null,
+              ReceivedAt: '2026-12-25T10:10:00.000Z',
+              IsDraft: undoCancelledOnServer,
+              OutboxState: undoCancelledOnServer ? 'Cancelled' : 'Queued Undo',
+              OutboxSendsAt: undoCancelledOnServer ? null : new Date(Date.now() + 10_000).toISOString(),
+              OutboxError: null,
+            });
+          }
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Found: true,
+              ThreadJSON: JSON.stringify({
+                ID: threadId,
+                AccountID: acctId,
+                Subject: 'Outbox Error & Undo Thread',
+                Status: 'Open',
+                IsRead: false,
+                IsStarred: false,
+                NeedsReply: true,
+                IsExternalAudience: false,
+                PromotionState: 'None',
+                MessageCount: msgs.length,
+              }),
+              MessagesJSON: JSON.stringify(msgs),
+              LinksJSON: '[]',
+              ReanchoredLinksJSON: '[]',
+              TagsJSON: '[]',
+            },
+          };
+        }
+        case 'Inbox.ReplyToThread':
+          queuedReplyBody = String(input['BodyPlainText'] ?? '');
+          undoCancelledOnServer = false;
+          return {
+            Success: true,
+            ResultCode: 'SUCCESS',
+            Output: {
+              Success: true,
+              ThreadID: threadId,
+              MessageID: queuedUndoMsgId,
+              OutboxState: 'Queued Undo',
+              OutboxSendsAt: new Date(Date.now() + 10_000).toISOString(),
+            },
+          };
+        case 'Inbox.CancelUndoOutbox':
+          undoCancelledOnServer = true;
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+        case 'Inbox.DiscardDraft':
+          discardedIds.push(String(input['MessageID'] ?? ''));
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+        case 'Inbox.ListRules':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { RulesJSON: '[]' } };
+        case 'Inbox.GetEffectiveGovernancePolicy':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { EffectivePolicyJSON: '{}', LockedByTierJSON: '{}', AppliedPolicyIDsJSON: '[]' } };
+        case 'Inbox.GetAgentSlotContributions':
+          return { Success: true, ResultCode: 'SUCCESS', Output: { ContributionsJSON: '{}' } };
+        default:
+          return { Success: true, ResultCode: 'SUCCESS', Output: { Success: true } };
+      }
+    });
+
+    const fixture = RenderComponentFixture(MJInboxConnectedWorkspaceComponent, {
+      imports: [MJInboxConnectedWorkspaceComponent],
+      inputs: { Provider: provider },
+    });
+    try {
+      const comp = fixture.componentInstance;
+      await comp.Refresh();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      const hydrated = comp.WorkspaceData.Threads.find((t) => t.ID === threadId)!;
+      expect(hydrated.HasSentMessage).toBe(false);
+      const mappedCancelled = hydrated.Messages.find((m) => m.ID === serverBlockedMsgId)!;
+      expect(mappedCancelled.OutboxError).toBe('Caller lost send grant on account before dispatch.');
+      expect(mappedCancelled.IsDraft).toBe(true);
+
+      // Server-cancelled card renders with reason, body, Edit & Discard
+      const blockedCard = fixture.nativeElement.querySelector(
+        `[data-testid="inbox-msg-${serverBlockedMsgId}"]`,
+      ) as HTMLElement;
+      expect(blockedCard).not.toBeNull();
+      expect(blockedCard.textContent).toContain('Not sent');
+      expect(blockedCard.textContent).toContain('Caller lost send grant on account before dispatch.');
+      expect(blockedCard.textContent).toContain('Server-blocked budget confirmation.');
+
+      // Clicking Discard invokes Inbox.DiscardDraft and removes the card
+      (
+        blockedCard.querySelector(
+          `[data-testid="inbox-msg-discard-${serverBlockedMsgId}"]`,
+        ) as HTMLButtonElement
+      ).click();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+      expect(discardedIds).toContain(serverBlockedMsgId);
+      expect(
+        fixture.nativeElement.querySelector(`[data-testid="inbox-msg-${serverBlockedMsgId}"]`),
+      ).toBeNull();
+
+      // Queue a reply -> click Undo -> draft text restored AND undone server row stays hidden after refresh!
+      const area = fixture.nativeElement.querySelector(
+        '[data-testid="inbox-composer-textarea"]',
+      ) as HTMLTextAreaElement;
+      area.value = 'Approved Q1 budget — please proceed.';
+      area.dispatchEvent(new Event('input'));
+      (
+        fixture.nativeElement.querySelector(
+          '[data-testid="inbox-composer-send-btn"]',
+        ) as HTMLButtonElement
+      ).click();
+      await flushMicrotasks();
+      await flushMicrotasks();
+
+      const undoBtn = fixture.nativeElement.querySelector(
+        '[data-testid="inbox-outbox-undo-btn"]',
+      ) as HTMLButtonElement;
+      expect(undoBtn).not.toBeNull();
+      undoBtn.click();
+      await flushMicrotasks();
+      await flushMicrotasks();
+      fixture.detectChanges();
+
+      expect(
+        (
+          fixture.nativeElement.querySelector(
+            '[data-testid="inbox-composer-textarea"]',
+          ) as HTMLTextAreaElement
+        ).value,
+      ).toBe('Approved Q1 budget — please proceed.');
+      expect(
+        fixture.nativeElement.querySelector(`[data-testid="inbox-msg-${queuedUndoMsgId}"]`),
+      ).toBeNull();
     } finally {
       fixture.destroy();
     }
