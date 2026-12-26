@@ -4,9 +4,9 @@ import {
     HtmlEditorContentChangeEvent,
     HtmlEditorPathChangeEvent,
     HtmlEditorUndoStateChangeEvent,
-} from '../../types.js';
-import { HtmlEditorPasteImageEvent } from '../dom-types.js';
-import { MJHtmlEditorController, type MJHtmlEditorControllerOptions } from '../html-editor.controller.js';
+} from '../types.js';
+import { HtmlEditorPasteImageEvent } from './dom-types.js';
+import { MJHtmlEditorController, type MJHtmlEditorControllerOptions } from './html-editor.controller.js';
 
 function selectFirstBlock(surface: HTMLElement): void {
     const range = document.createRange();

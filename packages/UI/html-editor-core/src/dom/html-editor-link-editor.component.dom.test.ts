@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { HtmlEditorLinkEditorPopover, type HtmlEditorLinkEditorOptions } from '../link-editor-popover.js';
+import { HtmlEditorLinkEditorPopover, type HtmlEditorLinkEditorOptions } from './link-editor-popover.js';
 
 /**
  * DOM spec for the L1 inline link editor popover (`HtmlEditorLinkEditorPopover`).

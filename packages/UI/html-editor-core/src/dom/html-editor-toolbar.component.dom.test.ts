@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { NormalizeHref } from '../../toolbar-config.js';
-import { HtmlEditorEngine } from '../engine/editor.js';
-import { HtmlEditorToolbarView } from '../toolbar-view.js';
+import { NormalizeHref } from '../toolbar-config.js';
+import { HtmlEditorEngine } from './engine/editor.js';
+import { HtmlEditorToolbarView } from './toolbar-view.js';
 
 /** Mount an engine over a standalone DOM root, selected as described. */
 function engineWith(html: string, select: 'all' | 'caret-end' = 'all'): { engine: HtmlEditorEngine; root: HTMLElement } {
