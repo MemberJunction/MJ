@@ -16,7 +16,7 @@
                     <mj-stat-badge
                         Icon="fa-solid fa-triangle-exclamation"
                         [Count]="AdminNeedsSetupCount"
-                        Label="missing credentials"
+                        Label="needs setup"
                         Variant="warning">
                     </mj-stat-badge>
                 }
@@ -129,15 +129,6 @@
                 </button>
             </div>
         }
-        @if (SuccessMessage) {
-            <div class="ca-alert ca-alert--success" role="status">
-                <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
-                <span>{{ SuccessMessage }}</span>
-                <button type="button" class="ca-alert__dismiss" aria-label="Dismiss" (click)="DismissBanner()">
-                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
-                </button>
-            </div>
-        }
 
         @if (IsLoading && AccountTypes.length === 0 && ConnectedAccounts.length === 0) {
             <div class="ca-loading">
@@ -213,7 +204,19 @@
                                         <p class="ca-card__description">{{ card.Type.Description }}</p>
                                     }
 
-                                    @if (card.ReadinessStatus === 'needs-setup' && card.Type.SetupHint) {
+                                    @if (card.Type.EnabledForOrg && card.Type.PolicyAllowed === false) {
+                                        <div class="ca-setup-hint ca-setup-hint--policy" role="status">
+                                            <div class="ca-setup-hint__title">
+                                                <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+                                                <span>Blocked by Organization Policy</span>
+                                            </div>
+                                            <div class="ca-setup-hint__row">
+                                                <span>{{ card.Type.PolicyBlockedReason || 'Organization policy currently prevents users from connecting this provider.' }}</span>
+                                            </div>
+                                        </div>
+                                    }
+
+                                    @if (card.Type.EnabledForOrg && !card.Type.Configured && card.Type.SetupHint) {
                                         <div class="ca-setup-hint">
                                             <div class="ca-setup-hint__title">
                                                 <i class="fa-solid fa-key" aria-hidden="true"></i>
@@ -347,6 +350,9 @@
                                 }
                                 @if (item.IsOrgDisabled) {
                                     <span class="ca-pill ca-pill--muted">Disabled for Org</span>
+                                }
+                                @if (item.IsPolicyBlocked) {
+                                    <span class="ca-pill ca-pill--warn">Blocked by Org Policy</span>
                                 }
                             </div>
 
