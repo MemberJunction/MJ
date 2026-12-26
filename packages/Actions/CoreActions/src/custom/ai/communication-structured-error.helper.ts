@@ -1,4 +1,4 @@
-import type { InvokeUICommand } from '@memberjunction/ai-core-plus';
+import type { BindingRequestStateHint, InvokeUICommand, RequestBindingCommand } from '@memberjunction/ai-core-plus';
 import {
     type CommunicationErrorCode,
     type CommunicationStructuredError,
@@ -255,4 +255,91 @@ export function ResolveActionResultCodeForStructuredError(
         default:
             return 'PROVIDER_ERROR';
     }
+}
+
+
+/**
+ * Builds a structured `request:binding` {@link RequestBindingCommand} from a
+ * {@link CommunicationStructuredError} whenever the error can be self-remediated by the user
+ * (unbound agent, missing OAuth scopes, expired/revoked token, or unconnected account).
+ *
+ * Returns `null` for organization/governance policy blocks (`CommunicationProviderPolicy`,
+ * `ConnectedAccountAccess`, or non-binding `CHANNEL_POLICY_BLOCKED`) that a user cannot
+ * self-approve via an inline binding card.
+ */
+export function BuildRequestBindingCommandForStructuredError(
+    structuredError: CommunicationStructuredError,
+    options?: {
+        PrincipalId?: string;
+        PrincipalName?: string;
+        ConnectedAccountId?: string;
+        OnSuccessPrompt?: string;
+    }
+): RequestBindingCommand | null {
+    const isBindingDenial = structuredError.PolicyField === 'ConnectedAccountBinding';
+    const isOAuthRemediable =
+        structuredError.Code === 'INSUFFICIENT_PROVIDER_SCOPES' ||
+        structuredError.Code === 'TOKEN_EXPIRED_REAUTH_REQUIRED' ||
+        structuredError.Code === 'ACCOUNT_NOT_CONNECTED' ||
+        structuredError.RemediationKind === 'oauth_incremental_consent' ||
+        structuredError.RemediationKind === 'reauthenticate_account' ||
+        structuredError.RemediationKind === 'connect_account';
+
+    if (!isBindingDenial && !isOAuthRemediable) {
+        return null;
+    }
+
+    const accountTypeCode =
+        structuredError.AccountTypeCode?.trim() ||
+        MapCommunicationProviderToAccountTypeCode(structuredError.ProviderSlug) ||
+        null;
+    if (!accountTypeCode) {
+        return null;
+    }
+
+    const displayName = ResolveProviderDisplayLabel(structuredError.ProviderSlug ?? accountTypeCode);
+    let stateHint: BindingRequestStateHint = 'ready_to_bind';
+    if (isBindingDenial) {
+        stateHint = 'ready_to_bind';
+    } else if (
+        structuredError.Code === 'INSUFFICIENT_PROVIDER_SCOPES' ||
+        structuredError.RemediationKind === 'oauth_incremental_consent'
+    ) {
+        stateHint = 'expand_scopes';
+    } else if (
+        structuredError.Code === 'TOKEN_EXPIRED_REAUTH_REQUIRED' ||
+        structuredError.RemediationKind === 'reauthenticate_account'
+    ) {
+        stateHint = 'reconnect_required';
+    } else if (
+        structuredError.Code === 'ACCOUNT_NOT_CONNECTED' ||
+        structuredError.RemediationKind === 'connect_account'
+    ) {
+        stateHint = 'connect_and_bind';
+    }
+
+    const principalLabel = options?.PrincipalName?.trim();
+    const label = principalLabel
+        ? `Allow ${principalLabel} to access ${displayName}`
+        : `Connect ${displayName}`;
+
+    const requiredScopes = [...(structuredError.MissingScopes ?? [])];
+
+    const cmd: RequestBindingCommand = {
+        type: 'request:binding',
+        label,
+        provider: accountTypeCode,
+        requiredScopes,
+        reason: structuredError.UserActionMessage ?? structuredError.Message,
+        principalType: 'agent',
+        ...(options?.PrincipalId ? { principalId: options.PrincipalId } : {}),
+        ...(principalLabel ? { principalName: principalLabel } : {}),
+        ...(options?.ConnectedAccountId ? { connectedAccountId: options.ConnectedAccountId } : {}),
+        detectedStateHint: stateHint,
+        ...(options?.OnSuccessPrompt?.trim()
+            ? { onSuccessPrompt: options.OnSuccessPrompt.trim() }
+            : {}),
+        origin: 'tool_error',
+    };
+    return cmd;
 }

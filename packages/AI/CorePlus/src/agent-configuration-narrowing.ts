@@ -75,9 +75,12 @@ export const AGENT_FINAL_VALIDATION_MODE_RANK: Readonly<Record<MJAIAgentEntity['
 };
 
 /** Prompt-param boolean feature gates that cannot flip `false -> true` down `BaseAgentID` without `allowWidenFromBase: true`. */
-export const NARROW_ONLY_PROMPT_PARAM_GATES: ReadonlyArray<'enableHandoff' | 'enableTaskGraphs'> = [
+export const NARROW_ONLY_PROMPT_PARAM_GATES: ReadonlyArray<
+    'enableHandoff' | 'enableTaskGraphs' | 'enableBindingRequests'
+> = [
     'enableHandoff',
     'enableTaskGraphs',
+    'enableBindingRequests',
 ];
 
 // ============================================================================

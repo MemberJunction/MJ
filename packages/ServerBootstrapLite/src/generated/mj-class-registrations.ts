@@ -1359,7 +1359,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (76 classes)
+// @memberjunction/ai-agents (77 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1434,6 +1434,7 @@ import {
     TasksStepHandler,
     TeamsChatSurface,
     TextToolLibrary,
+    RequestBindingCommandHandler,
     WhileStepHandler,
     WhiteboardChannelServer,
     WhiteboardToolLibrary,
@@ -3212,6 +3213,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     TasksStepHandler,
     TeamsChatSurface,
     TextToolLibrary,
+    RequestBindingCommandHandler,
     WhileStepHandler,
     WhiteboardChannelServer,
     WhiteboardToolLibrary,

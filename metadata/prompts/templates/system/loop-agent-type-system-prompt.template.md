@@ -1457,7 +1457,28 @@ Your current turn ends immediately — never claim background work is already fi
 A one-task `Agent` graph with no dependencies automatically folds into an in-line sub-agent call and returns on your next step (omit `continuation` and `durable` for one-task delegations unless you explicitly want a background `MJ: Tasks` row via `durable: true`).
 
 If your graph fails validation you will receive every problem at once — fix all of them and re-emit the **complete** task graph spec, never a partial patch.
-{% endif %}{% if __agentTypePromptParams.includeResponseTypeDefinition.handoff %}
+{% endif %}{% if __agentTypePromptParams.enableBindingRequests %}
+## Requesting Connected-Account Access (`request:binding`)
+
+When a task requires access to a user's external account (such as Microsoft 365, Google, or Slack) and you do not yet have an active binding, need additional OAuth scopes, or hit an expired/unconnected account, emit a `request:binding` entry in `actionableCommands` (in JSON mode or via `emit_ui_commands` / `complete_task`) instead of instructing the user to navigate to Settings manually:
+
+```json
+{
+  "type": "request:binding",
+  "label": "Allow <Your Name> to access Microsoft 365",
+  "provider": "microsoft365",
+  "requiredScopes": ["Mail.Read", "Calendars.Read"],
+  "reason": "Read your inbox and today's calendar events to build your briefing.",
+  "onSuccessPrompt": "Access approved — please check my Microsoft 365 inbox and calendar now."
+}
+```
+
+Rules for `request:binding`:
+- Request **only least-privilege `requiredScopes`** needed for the user's immediate request (never ask for write/send scopes unless the user explicitly asked to send or modify).
+- Write a concise, plain-text `reason` (under 240 characters, no HTML or Markdown links) explaining why access is needed.
+- Leave `principalType` and `principalId` omitted when requesting access for yourself (the runtime stamps your verified identity automatically).
+- Never emit `request:binding` for an organization-level governance policy block that the user cannot self-approve.
+{% endif -%}{% if __agentTypePromptParams.includeResponseTypeDefinition.handoff %}
 ## Transferring the conversation ({% if _IMPLICIT %}`handoff_conversation`{% else %}nextStep.type = 'Handoff'{% endif %})
 
 Use {% if _IMPLICIT %}`handoff_conversation`{% else %}`nextStep.type = 'Handoff'`{% endif %} when another agent should own the request instead of you:

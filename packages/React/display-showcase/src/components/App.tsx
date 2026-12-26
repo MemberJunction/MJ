@@ -34,6 +34,7 @@ import {
   ResolveInitialConnectionSettings,
   type MJAPIConnectionSettings,
 } from '../lib/mjapi-config.js';
+import { BindingRequestShowcasePanel } from './BindingRequestShowcasePanel.js';
 import { ConnectionBar } from './ConnectionBar.js';
 import { DataSourceSidebar } from './DataSourceSidebar.js';
 import { DisplayStage, type ShowcaseEventRecord } from './DisplayStage.js';
@@ -93,7 +94,19 @@ export function App(props: AppProps) {
     CreateDefaultDisplayConfiguration(),
   );
 
-  const [theme, setTheme] = useState<ShowcaseTheme>('light');
+  const [theme, setTheme] = useState<ShowcaseTheme>(() => {
+    if (typeof window !== 'undefined') {
+      const t = new URLSearchParams(window.location.search).get('theme');
+      if (t === 'dark' || t === 'light') return t;
+    }
+    return 'light';
+  });
+  const [showBindingRequestDemo, setShowBindingRequestDemo] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      return new URLSearchParams(window.location.search).get('demo') === 'binding-request';
+    }
+    return false;
+  });
   const [showConnectionBar, setShowConnectionBar] = useState<boolean>(true);
   const [showPropertySheet, setShowPropertySheet] = useState<boolean>(true);
   const [events, setEvents] = useState<ShowcaseEventRecord[]>([]);
@@ -480,6 +493,8 @@ export function App(props: AppProps) {
         Theme={theme}
         ShowConnectionBar={showConnectionBar}
         ShowPropertySheet={showPropertySheet}
+        ShowBindingRequestDemo={showBindingRequestDemo}
+        OnToggleBindingRequestDemo={() => setShowBindingRequestDemo((v) => !v)}
         OnToggleConnectionBar={() => setShowConnectionBar((prev) => !prev)}
         OnToggleTheme={() => setTheme((prev) => (prev === 'light' ? 'dark' : 'light'))}
         OnTogglePropertySheet={() => setShowPropertySheet((prev) => !prev)}
@@ -495,6 +510,9 @@ export function App(props: AppProps) {
         />
       ) : null}
 
+      {showBindingRequestDemo ? (
+        <BindingRequestShowcasePanel />
+      ) : (
       <div className="showcase-workspace">
         <DataSourceSidebar
           SourceKind={sourceKind}
@@ -559,6 +577,8 @@ export function App(props: AppProps) {
           />
         ) : null}
       </div>
+
+      )}
 
       {provider && formStack.length > 0 ? (
         <EntityFormDrawer
