@@ -91,7 +91,9 @@ import {
 import { TemplateEngineServer } from '@memberjunction/templates';
 import { EntityDocumentCache, EntityDocumentTemplateParser } from '@memberjunction/entity-documents';
 import { FeaturePipelineHumanValueGuard } from './FeaturePipelineHumanValueGuard';
+import { FeaturePipelinePIIScrubber } from './FeaturePipelinePIIScrubber';
 import { EscalationTargetUnresolvableError, FeaturePipelineUnresolvableError } from './FeaturePipelineErrors';
+import type { RedactionModeResolver } from '@memberjunction/pii-protection-mj';
 import {
     BaseFeaturePipelineDriver,
     type FeaturePipelineComputeHooks,
@@ -294,6 +296,12 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     /** Injectable RNG (`[0, 1)`) for deterministic shadow sampling in tests. */
     public ChallengerRng: () => number = () => Math.random();
 
+    /** Optional injectable `RedactionModeResolver` override for unit tests without live DB access. */
+    public PIIModeResolver?: RedactionModeResolver;
+
+    /** Lazily created per-processor PII scrubber when `redactionModeID` is configured. */
+    private piiScrubber?: FeaturePipelinePIIScrubber;
+
     /** Maximum number of concurrent in-flight shadow challenger tasks per processor. */
     public MaxInFlightShadow = 64;
 
@@ -328,6 +336,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         protected readonly inputMapping: Record<string, string> | undefined,
         protected readonly spec: DataFeatureSpec | undefined,
         protected readonly outputMappingText: string | null,
+        protected readonly redactionModeID: string | null = null,
     ) {}
 
     /**
@@ -348,16 +357,17 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         // unparseable mapping JSON (SafeJSONParse answers null) falls back to the default mapping, as an absent one does
         const inputMapping = (rp.InputMapping ? SafeJSONParse<Record<string, string>>(rp.InputMapping) : null) || undefined;
         const spec = InferProcessor.parseSpec(rp, provider);
+        const redactionModeID = rp.RedactionModeID || null;
         let processor: InferProcessor;
         if (spec?.ProcessorExtensionKey) {
-            const custom = MJGlobal.Instance.ClassFactory.CreateInstance<InferProcessor>(InferProcessor, spec.ProcessorExtensionKey, rp.PromptID, inputMapping, spec, rp.OutputMapping || null);
+            const custom = MJGlobal.Instance.ClassFactory.CreateInstance<InferProcessor>(InferProcessor, spec.ProcessorExtensionKey, rp.PromptID, inputMapping, spec, rp.OutputMapping || null, redactionModeID);
             if (custom && custom.constructor !== InferProcessor) {
                 processor = custom;
             } else {
                 throw new Error(`Record Process '${rp.Name}': ProcessorExtensionKey '${spec.ProcessorExtensionKey}' not found in ClassFactory`);
             }
         } else {
-            processor = new InferProcessor(rp.PromptID, inputMapping, spec, rp.OutputMapping || null);
+            processor = new InferProcessor(rp.PromptID, inputMapping, spec, rp.OutputMapping || null, redactionModeID);
         }
         processor.RederivationConfig = RederivationSlice.ConfigOf(rp.Configuration);
 
@@ -669,6 +679,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         } finally {
             this.championPromptDataByRecord.delete(record.RecordID);
             this.championUserMessageByRecord.delete(record.RecordID);
+            this.piiScrubber?.ClearRecordVault(record.RecordID);
         }
     }
 
@@ -693,7 +704,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                 options?.keyInfo ??
                 (await FeatureValueCacheService.Instance.ComputeCacheKey({
                     keyFields: this.spec?.Caching?.KeyFields,
-                    recordData: this.recordToPlain(record),
+                    recordData: await this.recordDataForCacheKey(record, context),
                 }));
 
             // BypassCache treats every key as a miss (an evaluation measures the model, not the cache)
@@ -761,7 +772,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         const sample = group.records[0];
         group.keyInfo ??= await FeatureValueCacheService.Instance.ComputeCacheKey({
             keyFields: this.spec?.Context?.Fields,
-            recordData: this.recordToPlain(sample),
+            recordData: await this.recordDataForCacheKey(sample, context),
         });
         const fieldValues = this.buildFieldValuesLookup(context);
         const reserved = this.reserveRederivationCall(sample.RecordID);
@@ -907,20 +918,28 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             }
         }
 
+        // Optionally rehydrate string outputs for materialization when mode is reversible and RehydrateOutputs is true
+        // (while keeping FeatureValueCache keys/outputs and LLM prompt inputs scrubbed)
+        const scrubber = this.getPiiScrubber();
+        const materializedPayload = scrubber
+            ? await scrubber.RehydrateOutputPayload(record.RecordID, payload, context.ContextUser, context.Provider)
+            : payload;
+        const materializedAnnotations = materializedPayload === payload ? annotations : this.RecordedAnnotations(materializedPayload);
+
         // Feature Values (upserted on their key)
         return this.WithFeatureValues({
             Status: 'Succeeded',
-            ResultPayload: payload,
+            ResultPayload: materializedPayload,
             AIPromptRunID: aiPromptRunID,
             PromptVersionHash: promptVersionHash,
             FeatureValueCacheID: featureValueCacheID,
-            ...(annotations.OutputConfidence ? { Confidence: annotations.OutputConfidence } : {}),
+            ...(materializedAnnotations.OutputConfidence ? { Confidence: materializedAnnotations.OutputConfidence } : {}),
             ...(warnings.length > 0 ? { Warnings: warnings } : {}),
         }, {
             Record: record,
             Context: context,
-            Payload: payload,
-            ...annotations,
+            Payload: materializedPayload,
+            ...materializedAnnotations,
             PromptID: prompt.ID,
             ConstraintHash: constraintHash,
             AIPromptRunID: aiPromptRunID,
@@ -974,7 +993,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         // Phase 1: Compute distinct cache keys across the batch
         const keyGroupMap = new Map<string, CacheKeyGroup>();
         for (const record of records) {
-            const recordData = this.recordToPlain(record);
+            const recordData = await this.recordDataForCacheKey(record, context);
             const keyInfo = await FeatureValueCacheService.Instance.ComputeCacheKey({
                 keyFields: this.spec.Caching.KeyFields,
                 recordData,
@@ -1118,6 +1137,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         this.pendingFeatureValues.clear();
         this.championPromptDataByRecord.clear();
         this.championUserMessageByRecord.clear();
+        this.piiScrubber?.ClearAllVaults();
     }
 
     /**
@@ -1141,6 +1161,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         const fingerprint = Canonicalize({
             PromptID: prompt.ID, PromptText: this.promptVersionHashBasis(prompt, this.spec, resolved), Parameters: parameters, AIModelID: primary?.ModelID || null,
             EscalationTargetPinHash: escalationTargetPinHash,
+            ...(this.redactionModeID ? { RedactionModeID: this.redactionModeID } : {}),
         });
         if (this.resolvedPin?.Fingerprint === fingerprint) {
             return this.resolvedPin.Pin;
@@ -1150,7 +1171,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             PromptVersionHash: this.computePromptVersionHash(prompt, this.spec, resolved),
             AIModelID: primary?.ModelID || null,
             ParametersHash: await FeaturePipelinePin.ComputeParametersHash(parameters),
-            SpecHash: this.spec ? await FeaturePipelinePin.ComputeSpecHash(this.spec, this.outputMappingText, escalationTargetPinHash) : 'no-spec',
+            SpecHash: this.spec ? await FeaturePipelinePin.ComputeSpecHash(this.spec, this.outputMappingText, escalationTargetPinHash, this.redactionModeID) : 'no-spec',
         };
         this.resolvedPin = { Fingerprint: fingerprint, Pin: pin };
         return pin;
@@ -2276,11 +2297,40 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         }
     }
 
+    /** Returns the lazily-initialized PII scrubber when `redactionModeID` is configured, else `null` (zero overhead). */
+    private getPiiScrubber(): FeaturePipelinePIIScrubber | null {
+        if (!this.redactionModeID) {
+            return null;
+        }
+        if (!this.piiScrubber) {
+            this.piiScrubber = new FeaturePipelinePIIScrubber(
+                this.redactionModeID,
+                this.spec?.PIIProtection,
+                this.PIIModeResolver
+            );
+        }
+        return this.piiScrubber;
+    }
+
+    /** Returns plain record data for cache-key computation, scrubbed first when `redactionModeID` is active. */
+    private async recordDataForCacheKey(record: RecordRef, context: RecordProcessorContext): Promise<Record<string, unknown>> {
+        const plain = this.recordToPlain(record);
+        const scrubber = this.getPiiScrubber();
+        if (!scrubber) {
+            return plain;
+        }
+        return scrubber.ScrubRecordForCacheKey(record.RecordID, plain, context.ContextUser, context.Provider);
+    }
+
     /** The driver's callbacks into this processor's overridable steps, so extensions keep working. */
     private buildComputeHooks(): FeaturePipelineComputeHooks {
         return {
             BuildPromptData: async (record, ctx) => {
-                const data = await this.buildPromptData(record, ctx);
+                const rawData = await this.buildPromptData(record, ctx);
+                const scrubber = this.getPiiScrubber();
+                const data = scrubber
+                    ? await scrubber.ScrubPromptData(record.RecordID, rawData, ctx.ContextUser, ctx.Provider)
+                    : rawData;
                 if (record.RecordID && this.capturesChampionInputs) {
                     this.championPromptDataByRecord.set(record.RecordID, data);
                 }
@@ -2292,8 +2342,12 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                 this.noteCallCost(record, result);
                 return this.afterPromptExecute(result, record, ctx);
             },
-            BuildUserMessage: async (record) => {
-                const msg = await this.BuildUserMessage(record);
+            BuildUserMessage: async (record, ctx) => {
+                const rawMsg = await this.BuildUserMessage(record);
+                const scrubber = this.getPiiScrubber();
+                const msg = scrubber
+                    ? await scrubber.ScrubUserMessage(record.RecordID, rawMsg, ctx.ContextUser, ctx.Provider)
+                    : rawMsg;
                 if (record.RecordID && this.capturesChampionInputs) {
                     this.championUserMessageByRecord.set(record.RecordID, msg);
                 }

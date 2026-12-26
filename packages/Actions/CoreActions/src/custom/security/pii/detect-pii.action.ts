@@ -1,0 +1,75 @@
+import { type ActionResultSimple, type RunActionParams } from '@memberjunction/actions-base';
+import { BaseAction } from '@memberjunction/actions';
+import { RegisterClass } from '@memberjunction/global';
+import { BasePIIAction } from './base-pii.action.js';
+
+/**
+ * Core Action: "Detect PII"
+ *
+ * Scans text for structured PII, credentials, or semantic PHI/NER spans and returns
+ * sanitized finding metadata (offsets, entity types, scores, recognizer names — ZERO raw PII strings).
+ */
+@RegisterClass(BaseAction, 'Detect PII')
+export class DetectPIIAction extends BasePIIAction {
+    /** Returns only offsets, types, scores, and counts (never raw PII text). */
+    public override get SupportsAudience(): boolean {
+        return true;
+    }
+
+    protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+        try {
+            const text = this.GetStringParam(params, 'Text');
+            if (text === undefined) {
+                return {
+                    Success: false,
+                    ResultCode: 'MISSING_TEXT',
+                    Message: "Parameter 'Text' is required.",
+                };
+            }
+
+            const { Profile, Error: profileError } = this.ParseProfileParam(params);
+            if (profileError) {
+                return profileError;
+            }
+
+            const result = await this.GetEngine().Detect(text, {
+                Profile: Profile,
+                EntityTypes: this.ParseEntityTypesParam(params),
+                ScoreThreshold: this.GetNumberParam(params, 'ScoreThreshold'),
+                EnableStage2: this.ParseStage2ModeParam(params),
+                AllowList: this.GetStringArrayParam(params, 'AllowList'),
+                ContextWords: this.GetStringArrayParam(params, 'ContextWords'),
+                IncludeRawValue: false,
+                ContextUser: params.ContextUser,
+            });
+
+            const safeFindings = result.Spans.map((span) => ({
+                Start: span.Start,
+                End: span.End,
+                EntityType: span.EntityType,
+                Score: span.Score,
+                RecognizerName: span.Trace?.RecognizerName ?? 'Unknown',
+            }));
+
+            this.AddOutputParam(params, 'HasPII', result.HasPII);
+            this.AddOutputParam(params, 'Findings', safeFindings);
+            this.AddOutputParam(params, 'EntityCounts', result.EntityCounts);
+            this.AddOutputParam(params, 'HighestRiskScore', result.HighestRiskScore);
+            this.AddOutputParam(params, 'Stage2Used', result.Stage2Used);
+
+            return {
+                Success: true,
+                ResultCode: 'SUCCESS',
+                Message: JSON.stringify({
+                    HasPII: result.HasPII,
+                    FindingsCount: safeFindings.length,
+                    EntityCounts: result.EntityCounts,
+                    HighestRiskScore: result.HighestRiskScore,
+                    Stage2Used: result.Stage2Used,
+                }),
+            };
+        } catch (error) {
+            return this.HandlePIIActionError(error);
+        }
+    }
+}

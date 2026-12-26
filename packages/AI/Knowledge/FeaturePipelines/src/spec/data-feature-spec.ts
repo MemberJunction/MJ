@@ -5,6 +5,7 @@
  */
 
 import type { MJFeaturePipelineVersionEntity } from '@memberjunction/core-entities';
+import type { PIIEntityType, PIIPolicyProfile } from '@memberjunction/pii-protection';
 import type { ValueConstraint, ResolvedConstraint } from './value-constraint.js';
 import { OutputTargets, type OutputTarget } from './output-target.js';
 import { ConfidenceFloor, type LowConfidencePolicy } from './confidence-floor.js';
@@ -78,6 +79,23 @@ export interface DataFeatureSpec {
 
   /** Unattended version-change handling (default: both on). */
   Unattended?: DataFeatureUnattended;
+
+  /**
+   * Optional PII cleansing overrides paired with `MJ: Record Processes.RedactionModeID`.
+   * Scrubs record context before FeatureValueCache keys and LLM/Decision drivers receive inputs.
+   */
+  PIIProtection?: DataFeaturePIIProtection;
+}
+
+/** Optional per-pipeline PII protection settings complementing `MJ: Record Processes.RedactionModeID`. */
+export interface DataFeaturePIIProtection {
+  Profile?: PIIPolicyProfile;
+  EntityTypes?: PIIEntityType[];
+  ScoreThreshold?: number;
+  EnableStage2?: boolean;
+  AllowList?: string[];
+  /** When true AND the selected `MJ: Redaction Modes` row is reversible, rehydrates string output values before materialization. */
+  RehydrateOutputs?: boolean;
 }
 
 /** How version changes complete without a person. Outside the spec hash: changing it is not a new version. */
@@ -100,6 +118,15 @@ export interface DataFeatureActivation {
 
 /** Every Activation.Metric value; typed by the entity union, so a CHECK change that drops one is a compile error. */
 const ACTIVATION_METRICS: ReadonlyArray<DataFeatureActivation['Metric']> = ['accuracy'];
+
+/** Allowed PII policy profiles (mirrors `@memberjunction/pii-protection`'s `PIIPolicyProfile` union with zero runtime import). */
+const VALID_PII_PROFILES: ReadonlyArray<PIIPolicyProfile> = [
+  'StructuredPII',
+  'CredentialsOnly',
+  'EnterpriseNER',
+  'HIPAA_SafeHarbor',
+  'PCIDSS',
+];
 
 /** The pipeline type a spec without `PipelineType` runs as. */
 export const LLM_PIPELINE_TYPE = 'LLM';
@@ -207,6 +234,7 @@ export function ValidateSpec(
   issues.push(...validateEscalation(spec));
   issues.push(...validateActivation(spec));
   issues.push(...validateUnattended(spec));
+  issues.push(...validatePIIProtection(spec));
 
   if (!spec.Outputs || spec.Outputs.length === 0) {
     issues.push({
@@ -671,6 +699,79 @@ function validateUnattended(spec: DataFeatureSpec): SpecValidationIssue[] {
   }
   if (u.AutoBackfill !== undefined && typeof u.AutoBackfill !== 'boolean') {
     issues.push({ Path: 'Unattended.AutoBackfill', Message: 'Unattended.AutoBackfill must be true or false.', FixRecommendation: 'Use false to opt out of the steward\'s backfill, or remove the field.', Severity: 'error' });
+  }
+  return issues;
+}
+
+/** PIIProtection, when present, must be a plain object with valid profile, threshold, and flag types. */
+function validatePIIProtection(spec: DataFeatureSpec): SpecValidationIssue[] {
+  const pii = spec.PIIProtection;
+  if (pii === undefined || pii === null) {
+    return [];
+  }
+  if (typeof pii !== 'object' || Array.isArray(pii)) {
+    return [{
+      Path: 'PIIProtection',
+      Message: 'DataFeatureSpec PIIProtection, when present, must be an object.',
+      FixRecommendation: 'Configure PIIProtection as an object (e.g., { "Profile": "StructuredPII" }) or remove it.',
+      Severity: 'error',
+    }];
+  }
+  const issues: SpecValidationIssue[] = [];
+  if (pii.Profile !== undefined && !VALID_PII_PROFILES.includes(pii.Profile)) {
+    issues.push({
+      Path: 'PIIProtection.Profile',
+      Message: `PIIProtection.Profile must be one of ${VALID_PII_PROFILES.join(', ')}.`,
+      FixRecommendation: "Use 'StructuredPII', 'CredentialsOnly', 'EnterpriseNER', 'HIPAA_SafeHarbor', or 'PCIDSS'.",
+      Severity: 'error',
+    });
+  }
+  if (pii.EntityTypes !== undefined) {
+    if (!Array.isArray(pii.EntityTypes) || pii.EntityTypes.some((e) => typeof e !== 'string' || e.trim().length === 0)) {
+      issues.push({
+        Path: 'PIIProtection.EntityTypes',
+        Message: 'PIIProtection.EntityTypes must be an array of non-empty entity type names.',
+        FixRecommendation: 'Provide an array of PIIEntityType strings (for example ["US_SSN", "EMAIL_ADDRESS"]).',
+        Severity: 'error',
+      });
+    }
+  }
+  if (pii.ScoreThreshold !== undefined) {
+    const threshold: unknown = pii.ScoreThreshold;
+    if (typeof threshold !== 'number' || !Number.isFinite(threshold) || threshold < 0 || threshold > 1) {
+      issues.push({
+        Path: 'PIIProtection.ScoreThreshold',
+        Message: 'PIIProtection.ScoreThreshold must be a finite number between 0 and 1.',
+        FixRecommendation: 'Set ScoreThreshold to a value in [0, 1] (for example 0.70) or omit it.',
+        Severity: 'error',
+      });
+    }
+  }
+  if (pii.EnableStage2 !== undefined && typeof pii.EnableStage2 !== 'boolean') {
+    issues.push({
+      Path: 'PIIProtection.EnableStage2',
+      Message: 'PIIProtection.EnableStage2 must be true or false.',
+      FixRecommendation: 'Set EnableStage2 to true or false, or omit it.',
+      Severity: 'error',
+    });
+  }
+  if (pii.AllowList !== undefined) {
+    if (!Array.isArray(pii.AllowList) || pii.AllowList.some((item) => typeof item !== 'string')) {
+      issues.push({
+        Path: 'PIIProtection.AllowList',
+        Message: 'PIIProtection.AllowList must be an array of strings.',
+        FixRecommendation: 'Provide literal safe terms as an array of strings, or omit AllowList.',
+        Severity: 'error',
+      });
+    }
+  }
+  if (pii.RehydrateOutputs !== undefined && typeof pii.RehydrateOutputs !== 'boolean') {
+    issues.push({
+      Path: 'PIIProtection.RehydrateOutputs',
+      Message: 'PIIProtection.RehydrateOutputs must be true or false.',
+      FixRecommendation: 'Set RehydrateOutputs to true or false, or omit it.',
+      Severity: 'error',
+    });
   }
   return issues;
 }

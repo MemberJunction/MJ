@@ -54,7 +54,7 @@ const ENTITIES = [
 const RECORD_PROCESS_ENTITY = new EntityInfo({
   ID: 'rp-entity',
   Name: 'MJ: Record Processes',
-  Fields: ['ID', 'Name', 'Description', 'EntityID', 'Status', 'WorkType', 'PromptID', 'Configuration', 'OutputMapping', 'WatermarkStrategy', 'SkipUnchanged'].map(
+  Fields: ['ID', 'Name', 'Description', 'EntityID', 'Status', 'WorkType', 'PromptID', 'RedactionModeID', 'Configuration', 'OutputMapping', 'WatermarkStrategy', 'SkipUnchanged'].map(
     (Name) => ({ Name, IsPrimaryKey: Name === 'ID', AllowUpdateAPI: Name !== 'ID' })
   ),
 });
@@ -1413,6 +1413,83 @@ describe('FeaturePipelineBuilderComponent (feature value only target)', () => {
     expect(builder.spec.Outputs).toHaveLength(1);
     expect(builder.spec.Outputs[0].Name).toBe('FinalScore');
     expect(builder.spec.Outputs[0].Ref).toBe('$.customRef');
+  });
+});
+
+describe('FeaturePipelineBuilderComponent PII Redaction Mode Picker', () => {
+  const REDACTION_MODES = [
+    {
+      ID: 'FA7F2EAE-0713-40DD-9EA8-AEC33A80A6B5',
+      Name: 'Redact',
+      Description: 'Irreversible bracketed markers',
+      DriverClass: 'RedactPIIRedactionMode',
+      IsReversible: false,
+      IconClass: 'fa-solid fa-eraser',
+      DisplayOrder: 10,
+      Status: 'Active',
+    },
+    {
+      ID: 'F82594DD-C7BE-42DC-B62A-F6434DC5DC23',
+      Name: 'Pseudonymize',
+      Description: 'Reversible vault placeholders',
+      DriverClass: 'PseudonymizePIIRedactionMode',
+      IsReversible: true,
+      IconClass: 'fa-solid fa-user-secret',
+      DisplayOrder: 50,
+      Status: 'Active',
+    },
+  ];
+
+  const renderWithRedactionModes = async (record: MJRecordProcessEntity) => {
+    const provider = providerWithRunView(async (params) => {
+      if (params.EntityName === 'MJ: Redaction Modes') {
+        return runViewResult(REDACTION_MODES);
+      }
+      return runViewResult([]);
+    });
+    const fixture = renderComponentFixture(FeaturePipelineBuilderComponent, {
+      inputs: { Record: record, Provider: provider, EntityID: record.EntityID },
+    });
+    await fixture.componentInstance.ngOnInit();
+    fixture.detectChanges();
+    return fixture;
+  };
+
+  it('loads active MJ: Redaction Modes, binds Record.RedactionModeID, shows reversible toggle only when IsReversible=true, and clears back to null', async () => {
+    const rec = makeRecord();
+    const f = await renderWithRedactionModes(rec);
+    const modeSelect = query(f, '.fpb-redaction-mode-select') as HTMLSelectElement;
+    expect(modeSelect).not.toBeNull();
+
+    const optionLabels = Array.from(modeSelect.options).map((o) => o.textContent?.trim());
+    expect(optionLabels).toEqual(['None (Off)', 'Redact', 'Pseudonymize (Reversible)']);
+    expect(query(f, '.fpb-rehydrate-toggle')).toBeNull();
+
+    // Select irreversible Redact mode -> sets RedactionModeID, hides reversible toggle
+    f.componentInstance.OnRedactionModeChange(eventWithValue(REDACTION_MODES[0].ID));
+    f.detectChanges();
+    expect(rec.RedactionModeID).toBe(REDACTION_MODES[0].ID);
+    expect(f.componentInstance.SelectedRedactionMode?.Name).toBe('Redact');
+    expect(query(f, '.fpb-pii-profile-select')).not.toBeNull();
+    expect(query(f, '.fpb-rehydrate-toggle')).toBeNull();
+
+    // Switch to reversible Pseudonymize mode -> reveals Rehydrate Outputs toggle
+    f.componentInstance.OnRedactionModeChange(eventWithValue(REDACTION_MODES[1].ID));
+    f.detectChanges();
+    expect(rec.RedactionModeID).toBe(REDACTION_MODES[1].ID);
+    expect(query(f, '.fpb-rehydrate-toggle')).not.toBeNull();
+
+    f.componentInstance.OnPIIProfileChange(eventWithValue('HIPAA_SafeHarbor'));
+    f.componentInstance.OnPIIRehydrateOutputsToggle(checkboxEvent(true));
+    f.detectChanges();
+    expect(savedSpec(rec)?.PIIProtection).toEqual({ Profile: 'HIPAA_SafeHarbor', RehydrateOutputs: true });
+
+    // Clear back to None (Off) -> sets RedactionModeID=null and removes PIIProtection from spec
+    f.componentInstance.OnRedactionModeChange(eventWithValue(''));
+    f.detectChanges();
+    expect(rec.RedactionModeID).toBeNull();
+    expect(savedSpec(rec)?.PIIProtection).toBeUndefined();
+    expect(query(f, '.fpb-pii-profile-select')).toBeNull();
   });
 });
 

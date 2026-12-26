@@ -1,0 +1,211 @@
+/**
+ * Shared thin base class for MemberJunction PII Protection Core Actions.
+ *
+ * Delegates all detection, redaction, vaulting, and `MJ: Redaction Modes` plugin resolution
+ * to `@memberjunction/pii-protection-mj` and `@memberjunction/pii-protection`.
+ */
+
+import { ActionParam, type ActionResultSimple, type RunActionParams } from '@memberjunction/actions-base';
+import { BaseAction } from '@memberjunction/actions';
+import {
+    IsValidPIIPolicyProfile,
+    type PIIEntityType,
+    type PIIOperatorConfig,
+    type PIIPolicyProfile,
+    PIIStage2FailedClosedError,
+    type PIIStage2Mode,
+} from '@memberjunction/pii-protection';
+import {
+    MJPIIProtectionEngine,
+    PIIVaultAccessDeniedError,
+    PIIVaultExpiredError,
+} from '@memberjunction/pii-protection-mj';
+
+const VALID_STAGE2_MODES: ReadonlySet<string> = new Set(['Off', 'AmbiguousOnly', 'Always']);
+
+/**
+ * Abstract base action for PII Protection actions (`Detect PII`, `Redact Text`,
+ * `Rehydrate Redacted Text`, `Scrub Structured Data`).
+ */
+export abstract class BasePIIAction extends BaseAction {
+    protected GetEngine(): MJPIIProtectionEngine {
+        return MJPIIProtectionEngine.Instance;
+    }
+
+    protected GetRawParam(params: RunActionParams, name: string): unknown {
+        const lower = name.toLowerCase();
+        const found = params.Params.find((p) => p.Name.trim().toLowerCase() === lower);
+        return found?.Value;
+    }
+
+    protected GetStringParam(params: RunActionParams, name: string): string | undefined {
+        const raw = this.GetRawParam(params, name);
+        if (raw === undefined || raw === null) {
+            return undefined;
+        }
+        const str = String(raw);
+        return str.length > 0 ? str : undefined;
+    }
+
+    protected GetTrimmedStringParam(params: RunActionParams, name: string): string | undefined {
+        const str = this.GetStringParam(params, name);
+        const trimmed = str?.trim();
+        return trimmed && trimmed.length > 0 ? trimmed : undefined;
+    }
+
+    protected GetNumberParam(params: RunActionParams, name: string): number | undefined {
+        const raw = this.GetRawParam(params, name);
+        if (raw === undefined || raw === null || raw === '') {
+            return undefined;
+        }
+        const num = Number(raw);
+        return Number.isFinite(num) ? num : undefined;
+    }
+
+    protected GetBooleanParam(params: RunActionParams, name: string, defaultValue: boolean): boolean {
+        const raw = this.GetRawParam(params, name);
+        if (raw === undefined || raw === null) {
+            return defaultValue;
+        }
+        if (typeof raw === 'boolean') {
+            return raw;
+        }
+        const normalized = String(raw).trim().toLowerCase();
+        if (normalized === 'true' || normalized === '1' || normalized === 'yes') {
+            return true;
+        }
+        if (normalized === 'false' || normalized === '0' || normalized === 'no') {
+            return false;
+        }
+        return defaultValue;
+    }
+
+    protected GetStringArrayParam(params: RunActionParams, name: string): string[] | undefined {
+        const raw = this.GetRawParam(params, name);
+        if (raw === undefined || raw === null) {
+            return undefined;
+        }
+        if (Array.isArray(raw)) {
+            return raw.map((item) => String(item).trim()).filter((s) => s.length > 0);
+        }
+        if (typeof raw === 'string') {
+            const trimmed = raw.trim();
+            if (trimmed.length === 0) {
+                return undefined;
+            }
+            if (trimmed.startsWith('[')) {
+                try {
+                    const parsed = JSON.parse(trimmed) as unknown;
+                    if (Array.isArray(parsed)) {
+                        return parsed.map((item) => String(item).trim()).filter((s) => s.length > 0);
+                    }
+                } catch {
+                    // Fall through to comma-separated parsing
+                }
+            }
+            return trimmed.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+        }
+        return undefined;
+    }
+
+    protected GetObjectParam<T>(params: RunActionParams, name: string): T | undefined {
+        const raw = this.GetRawParam(params, name);
+        if (raw === undefined || raw === null) {
+            return undefined;
+        }
+        if (typeof raw === 'string') {
+            const trimmed = raw.trim();
+            if (trimmed.length === 0) {
+                return undefined;
+            }
+            try {
+                return JSON.parse(trimmed) as T;
+            } catch {
+                return undefined;
+            }
+        }
+        return raw as T;
+    }
+
+    protected ParseProfileParam(params: RunActionParams): { Profile?: PIIPolicyProfile; Error?: ActionResultSimple } {
+        const raw = this.GetTrimmedStringParam(params, 'Profile');
+        if (!raw) {
+            return {};
+        }
+        if (!IsValidPIIPolicyProfile(raw)) {
+            return {
+                Error: {
+                    Success: false,
+                    ResultCode: 'INVALID_PROFILE',
+                    Message: `Invalid PII policy profile '${raw}'. Expected one of: StructuredPII, CredentialsOnly, EnterpriseNER, HIPAA_SafeHarbor, PCIDSS.`,
+                },
+            };
+        }
+        return { Profile: raw };
+    }
+
+    protected ParseStage2ModeParam(params: RunActionParams): PIIStage2Mode | undefined {
+        const raw = this.GetTrimmedStringParam(params, 'EnableStage2');
+        if (!raw) {
+            return undefined;
+        }
+        if (VALID_STAGE2_MODES.has(raw)) {
+            return raw as PIIStage2Mode;
+        }
+        return undefined;
+    }
+
+    protected ParseEntityTypesParam(params: RunActionParams, paramName: string = 'EntityTypes'): PIIEntityType[] | undefined {
+        const list = this.GetStringArrayParam(params, paramName);
+        return list && list.length > 0 ? (list as PIIEntityType[]) : undefined;
+    }
+
+    protected ParseEntityOperatorsParam(params: RunActionParams): Partial<Record<PIIEntityType, PIIOperatorConfig>> | undefined {
+        return this.GetObjectParam<Partial<Record<PIIEntityType, PIIOperatorConfig>>>(params, 'EntityOperators');
+    }
+
+    protected AddOutputParam(params: RunActionParams, name: string, value: unknown): void {
+        const out = new ActionParam();
+        out.Name = name;
+        out.Type = 'Output';
+        out.Value = value;
+        params.Params.push(out);
+    }
+
+    protected HandlePIIActionError(error: unknown, fallbackCode: string = 'OPERATION_FAILED'): ActionResultSimple {
+        if (error instanceof PIIStage2FailedClosedError) {
+            return {
+                Success: false,
+                ResultCode: 'STAGE2_FAILED_CLOSED',
+                Message: error.message,
+            };
+        }
+        if (error instanceof PIIVaultAccessDeniedError) {
+            return {
+                Success: false,
+                ResultCode: 'VAULT_ACCESS_DENIED',
+                Message: error.message,
+            };
+        }
+        if (error instanceof PIIVaultExpiredError) {
+            return {
+                Success: false,
+                ResultCode: 'VAULT_EXPIRED',
+                Message: error.message,
+            };
+        }
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.startsWith('Unknown PII redaction operator') || message.startsWith('Active MJ: Redaction Modes record')) {
+            return {
+                Success: false,
+                ResultCode: 'INVALID_MODE',
+                Message: message,
+            };
+        }
+        return {
+            Success: false,
+            ResultCode: fallbackCode,
+            Message: message,
+        };
+    }
+}
