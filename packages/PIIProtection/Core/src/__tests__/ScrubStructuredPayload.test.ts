@@ -1110,4 +1110,145 @@ describe('ScrubStructuredPayload', () => {
             note: '[REDACTED_US_EIN] W9\n',
         });
     });
+
+    it('scrubs PII-bearing object keys with collision-safe names, reversible vault tokens, scrubbed TouchedPaths, and original-path Allow/Force matching (Cycle 2 F-1)', async () => {
+        const engine = new PIIProtectionEngine();
+
+        // 1. Multiple PII keys colliding under irreversible redact mode get collision-safe names
+        const contactsPayload = {
+            contacts: {
+                'alice@example.com': 'VIP',
+                'bob@example.org': 'Lead',
+            },
+        };
+        const contactsRes = await engine.ScrubStructured(contactsPayload, { Mode: 'redact' });
+        expect(contactsRes.RedactionCount).toBe(2);
+        expect(contactsRes.EntityCounts.EMAIL_ADDRESS).toBe(2);
+        expect(contactsRes.ScrubbedData).toEqual({
+            contacts: {
+                '[REDACTED_EMAIL_ADDRESS]': 'VIP',
+                '[REDACTED_EMAIL_ADDRESS]_2': 'Lead',
+            },
+        });
+        expect(contactsRes.TouchedPaths).toEqual([
+            'contacts.[REDACTED_EMAIL_ADDRESS]',
+            'contacts.[REDACTED_EMAIL_ADDRESS]_2',
+        ]);
+        expect(JSON.stringify(contactsRes.ScrubbedData)).not.toContain('alice@example.com');
+        expect(JSON.stringify(contactsRes.ScrubbedData)).not.toContain('bob@example.org');
+        expect(JSON.stringify(contactsRes.TouchedPaths)).not.toContain('alice@example.com');
+        expect(JSON.stringify(contactsRes.TouchedPaths)).not.toContain('bob@example.org');
+
+        // 2. Collision with an already-existing literal placeholder sibling key preserves both entries
+        const literalCollision = await engine.ScrubStructured(
+            {
+                'alice@example.com': 'VIP',
+                '[REDACTED_EMAIL_ADDRESS]': 'existing',
+            },
+            { Mode: 'redact' }
+        );
+        expect(literalCollision.ScrubbedData).toEqual({
+            '[REDACTED_EMAIL_ADDRESS]_2': 'VIP',
+            '[REDACTED_EMAIL_ADDRESS]': 'existing',
+        });
+        expect(literalCollision.RedactionCount).toBe(1);
+
+        // 3. PII key containing nested PII value builds TouchedPaths purely from scrubbed keys
+        const nestedRes = await engine.ScrubStructured(
+            { 'alice@example.com': { ssn: '536-90-4399' } },
+            { Mode: 'redact' }
+        );
+        expect(nestedRes.RedactionCount).toBe(2);
+        expect(nestedRes.EntityCounts).toEqual({ EMAIL_ADDRESS: 1, US_SSN: 1 });
+        expect(nestedRes.ScrubbedData).toEqual({
+            '[REDACTED_EMAIL_ADDRESS]': { ssn: '[REDACTED_US_SSN]' },
+        });
+        expect(nestedRes.TouchedPaths).toEqual([
+            '[REDACTED_EMAIL_ADDRESS]',
+            '[REDACTED_EMAIL_ADDRESS].ssn',
+        ]);
+        expect(JSON.stringify(nestedRes.TouchedPaths)).not.toContain('alice@example.com');
+        expect(JSON.stringify(nestedRes.TouchedPaths)).not.toContain('536-90-4399');
+
+        // 4. Reversible pseudonymize mode vaults keys, coreferences with values, and reserves existing token keys
+        const pseudoRes = await engine.ScrubStructured(
+            {
+                '[[PII:EMAIL_ADDRESS_1]]': 'already-token',
+                'alice@example.com': { primaryEmail: 'alice@example.com', ssn: '536-90-4399' },
+                'bob@example.org': 'Lead',
+            },
+            { Mode: 'pseudonymize' }
+        );
+        expect(pseudoRes.Vault).toBeDefined();
+        expect(pseudoRes.RedactionCount).toBe(4);
+        const scrubbedKeys = Object.keys(pseudoRes.ScrubbedData as Record<string, unknown>);
+        expect(scrubbedKeys).toEqual([
+            '[[PII:EMAIL_ADDRESS_1]]',
+            '[[PII:EMAIL_ADDRESS_2]]',
+            '[[PII:EMAIL_ADDRESS_3]]',
+        ]);
+        const aliceEntry = (pseudoRes.ScrubbedData as Record<string, Record<string, string>>)['[[PII:EMAIL_ADDRESS_2]]'];
+        expect(aliceEntry.primaryEmail).toBe('[[PII:EMAIL_ADDRESS_2]]');
+        expect(aliceEntry.ssn).toBe('[[PII:US_SSN_1]]');
+        expect(engine.Rehydrate('[[PII:EMAIL_ADDRESS_2]]', pseudoRes.Vault!).Text).toBe('alice@example.com');
+        expect(engine.Rehydrate('[[PII:EMAIL_ADDRESS_3]]', pseudoRes.Vault!).Text).toBe('bob@example.org');
+        expect(JSON.stringify(pseudoRes.TouchedPaths)).not.toContain('alice@example.com');
+        expect(JSON.stringify(pseudoRes.TouchedPaths)).not.toContain('bob@example.org');
+
+        // 5. AllowPaths and ForceRedactPaths still match on ORIGINAL paths while reporting scrubbed paths
+        const pathMatchRes = await engine.ScrubStructured(
+            {
+                'alice@example.com': {
+                    keep: 'bob@example.org',
+                    secret: 'raw-note',
+                },
+                allowedMap: {
+                    'keep@example.org': 'allowed-val',
+                },
+            },
+            {
+                AllowPaths: ['alice@example.com.keep', 'allowedMap.*'],
+                ForceRedactPaths: ['alice@example.com.secret'],
+            }
+        );
+        expect(pathMatchRes.ScrubbedData).toEqual({
+            '[REDACTED_EMAIL_ADDRESS]': {
+                keep: 'bob@example.org',
+                secret: '[REDACTED_CUSTOM:FORCED_REDACTION]',
+            },
+            allowedMap: {
+                'keep@example.org': 'allowed-val',
+            },
+        });
+        expect(pathMatchRes.TouchedPaths).toEqual([
+            '[REDACTED_EMAIL_ADDRESS]',
+            '[REDACTED_EMAIL_ADDRESS].secret',
+        ]);
+
+        // 6. UUID object keys remain untouched when SkipUUIDValues is true
+        const uuidKey = '550e8400-e29b-41d4-a716-446655440000';
+        const uuidRes = await engine.ScrubStructured({ [uuidKey]: 'ok' }, { SkipUUIDValues: true });
+        expect(uuidRes.ScrubbedData).toEqual({ [uuidKey]: 'ok' });
+        expect(uuidRes.RedactionCount).toBe(0);
+
+        // 7. Stage-2 NER keys (person names) are scrubbed in the same batched pass
+        const stage2Model: IPIIDecisionModel = {
+            Name: 'KeyNerMock',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            ExtractSpans: async (req) =>
+                req.Texts.map((t) =>
+                    AnchorVerbatimSpans(t, [{ EntityType: 'PERSON', Value: 'Jane Doe', Score: 0.94 }])
+                ),
+        };
+        const nerEngine = new PIIProtectionEngine({ Stage2Model: stage2Model });
+        const nerRes = await nerEngine.ScrubStructured(
+            { contacts: { 'Jane Doe': 'VIP' } },
+            { Profile: 'EnterpriseNER', Mode: 'redact' }
+        );
+        expect(nerRes.ScrubbedData).toEqual({ contacts: { '[REDACTED_PERSON]': 'VIP' } });
+        expect(nerRes.TouchedPaths).toEqual(['contacts.[REDACTED_PERSON]']);
+        expect(nerRes.RedactionCount).toBe(1);
+    });
 });

@@ -48,6 +48,7 @@ import {
     SCRUB_PII_ACTION_ATTRIBUTE,
     SCRUB_PII_ENTITY_TYPES_ATTRIBUTE,
     SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE,
+    SCRUB_PII_MEDIA_NOT_SCANNED_ATTRIBUTE,
     SCRUB_PII_PRIOR_VAULT_UNRECOVERABLE_ATTRIBUTE,
     SCRUB_PII_QUARANTINED_ATTRIBUTE,
     SCRUB_PII_STAGE,
@@ -437,9 +438,10 @@ describe('ScrubPIIStage', () => {
         const resolved = BasePipelineStage.Resolve(SCRUB_PII_STAGE);
         expect(resolved).toBeInstanceOf(ScrubPIIStage);
         expect(resolved!.IsolatesRetryState).toBe(false);
-        expect(resolved!.Declaration.Reads).toEqual(['Text', 'Title', 'Decorator']);
+        expect(resolved!.Declaration.Reads).toEqual(['Text', 'Title', 'Decorator', 'Modality']);
         expect(resolved!.Declaration.Writes).toEqual(['Text', 'Title', 'Decorator']);
         expect(resolved!.Declaration.WritesExtensions).toContain('ScrubPII.vaultId');
+        expect(resolved!.Declaration.WritesExtensions).toContain('ScrubPII.mediaNotScanned');
     });
 
     it('mode Off passes through with Outcome.Complete without modifying text (F-1)', async () => {
@@ -5634,6 +5636,255 @@ describe('ScrubPIIStage', () => {
         } finally {
             khConfigSpy.mockRestore();
             khSourceSpy.mockRestore();
+        }
+    });
+
+    it('marks textless image and audio items as MediaNotScanned, logs warnings, and quarantines under Quarantine or fail-closed profiles unless PIIAllowUnscannedMedia=true (Cycle 2 F-2)', async () => {
+        const makeMediaContext = (
+            config: Record<string, unknown>,
+            warnings: string[]
+        ): StageContext => ({
+            ...makeContext(config, false),
+            Log: {
+                Info: () => undefined,
+                Warning: (msg: string) => warnings.push(msg),
+                Error: () => undefined,
+            },
+        });
+
+        const makeTextlessImage = (id: string, title?: string): WorkingRecord => {
+            const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', `https://x.test/${id}.png`, id));
+            rec.Restore('Modality', 'image', 7, 'Extract.Signature');
+            rec.SetExtension('Pipeline', 'contentSourceID', 'src-media');
+            rec.SetExtension('Pipeline', 'fileID', `file-${id}`);
+            rec.SetExtension('Pipeline', 'mimeType', 'image/png');
+            if (title) {
+                rec.Restore('Title', title, 4, 'Upload');
+            }
+            return rec;
+        };
+
+        const makeTextlessAudio = (id: string, title?: string): WorkingRecord => {
+            const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', `https://x.test/${id}.mp3`, id));
+            rec.Restore('Modality', 'audio', 7, 'Extract.Signature');
+            rec.SetExtension('Pipeline', 'contentSourceID', 'src-media');
+            rec.SetExtension('Pipeline', 'fileID', `file-${id}`);
+            rec.SetExtension('Pipeline', 'embedContent', [
+                { type: 'audio_url', content: 'data:audio/mpeg;base64,SUQz', mimeType: 'audio/mpeg' },
+            ]);
+            if (title) {
+                rec.Restore('Title', title, 4, 'Upload');
+            }
+            return rec;
+        };
+
+        // 1. Passport image under Quarantine -> quarantined/skipped (NEVER reported clean!)
+        {
+            const persisted: Array<{ ItemID: string; Meta: Record<string, unknown> }> = [];
+            const warnings: string[] = [];
+            const stage = new ScrubPIIStage();
+            stage.AttributePersister = async (itemID, meta) => {
+                persisted.push({ ItemID: itemID, Meta: meta as unknown as Record<string, unknown> });
+            };
+            const rec = makeTextlessImage('img-passport', 'passport.png');
+            const out = await stage.Run(rec, makeMediaContext({ PIIAction: 'Quarantine' }, warnings));
+            expect(out.Status).toBe('Skipped');
+            expect(rec.GetExtension(SCRUB_PII_STAGE, 'quarantined')).toBe(true);
+            expect(rec.GetExtension(SCRUB_PII_STAGE, 'mediaNotScanned')).toBe(true);
+            expect(warnings.some((w) => w.includes('textless media'))).toBe(true);
+            expect(persisted).toHaveLength(1);
+            expect(persisted[0].Meta).toMatchObject({
+                Action: 'Quarantine',
+                FindingsCount: 0,
+                Quarantined: true,
+                MediaNotScanned: true,
+            });
+            const cols = rec.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
+            expect(cols?.['TaggingStatus']).toBe('Skipped');
+            expect(cols?.['SegmentationStatus']).toBe('Skipped');
+            expect(cols?.['EmbeddingStatus']).toBe('Skipped');
+        }
+
+        // 2. Audio voicemail under Quarantine -> quarantined/skipped & inline embedContent cleared
+        {
+            const persisted: Array<Record<string, unknown>> = [];
+            const warnings: string[] = [];
+            const stage = new ScrubPIIStage();
+            stage.AttributePersister = async (_itemID, meta) => {
+                persisted.push(meta as unknown as Record<string, unknown>);
+            };
+            const rec = makeTextlessAudio('aud-voicemail', 'voicemail.mp3');
+            const out = await stage.Run(rec, makeMediaContext({ PIIAction: 'Quarantine' }, warnings));
+            expect(out.Status).toBe('Skipped');
+            expect(rec.GetExtension(SCRUB_PII_STAGE, 'quarantined')).toBe(true);
+            expect(rec.GetExtension(SCRUB_PII_STAGE, 'mediaNotScanned')).toBe(true);
+            expect(rec.GetExtension('Pipeline', 'embedContent')).toBeUndefined();
+            expect(warnings.some((w) => w.includes('modality=audio'))).toBe(true);
+            expect(persisted[0]).toMatchObject({
+                Action: 'Quarantine',
+                Quarantined: true,
+                MediaNotScanned: true,
+            });
+        }
+
+        // 3. Fail-closed profiles (HIPAA_SafeHarbor & PCIDSS) under Redact/Pseudonymize quarantine textless image & audio even without Stage-2 model
+        MJPIIProtectionEngine.Instance.ClearStage2Model();
+        for (const [profile, makeRec] of [
+            ['HIPAA_SafeHarbor', () => makeTextlessImage('img-hipaa', 'xray.png')],
+            ['PCIDSS', () => makeTextlessAudio('aud-pci', 'card-call.mp3')],
+        ] as const) {
+            const persisted: Array<Record<string, unknown>> = [];
+            const warnings: string[] = [];
+            const stage = new ScrubPIIStage();
+            stage.AttributePersister = async (_id, meta) => {
+                persisted.push(meta as unknown as Record<string, unknown>);
+            };
+            const rec = makeRec();
+            const out = await stage.Run(
+                rec,
+                makeMediaContext({ PIIAction: 'Redact', PIIProfile: profile }, warnings)
+            );
+            expect(out.Status).toBe('Skipped');
+            expect(rec.GetExtension(SCRUB_PII_STAGE, 'quarantined')).toBe(true);
+            expect(rec.GetExtension(SCRUB_PII_STAGE, 'mediaNotScanned')).toBe(true);
+            expect(persisted[0]).toMatchObject({
+                Action: 'Redact',
+                Quarantined: true,
+                MediaNotScanned: true,
+            });
+            expect(warnings.length).toBeGreaterThan(0);
+        }
+
+        // 4. Non-fail-closed Redact / TagOnly still persists MediaNotScanned=true, logs warning, and scrubs metadata PII
+        {
+            const persisted: Array<Record<string, unknown>> = [];
+            const warnings: string[] = [];
+            const stage = new ScrubPIIStage();
+            stage.AttributePersister = async (_id, meta) => {
+                persisted.push(meta as unknown as Record<string, unknown>);
+            };
+            const rec = makeTextlessImage('img-redact', 'alice@example.org scan.png');
+            const out = await stage.Run(
+                rec,
+                makeMediaContext({ PIIAction: 'Redact', PIIProfile: 'StructuredPII' }, warnings)
+            );
+            expect(out.Status).toBe('Complete');
+            expect(out.Message).toContain('media not scanned');
+            expect(rec.Get('Title')).toBe('[REDACTED_EMAIL_ADDRESS] scan.png');
+            expect(rec.GetExtension(SCRUB_PII_STAGE, 'mediaNotScanned')).toBe(true);
+            expect(persisted[0]).toMatchObject({
+                Action: 'Redact',
+                FindingsCount: 1,
+                Quarantined: false,
+                MediaNotScanned: true,
+            });
+            expect(warnings.some((w) => w.includes(SCRUB_PII_MEDIA_NOT_SCANNED_ATTRIBUTE))).toBe(true);
+        }
+
+        // 5. Explicit opt-in PIIAllowUnscannedMedia=true allows textless image & audio through Quarantine/PCIDSS while still persisting MediaNotScanned=true
+        {
+            const persisted: Array<Record<string, unknown>> = [];
+            const warnings: string[] = [];
+            const stage = new ScrubPIIStage();
+            stage.AttributePersister = async (_id, meta) => {
+                persisted.push(meta as unknown as Record<string, unknown>);
+            };
+            const rec = makeTextlessAudio('aud-optin', 'clean-meeting.mp3');
+            const out = await stage.Run(
+                rec,
+                makeMediaContext({ PIIAction: 'Quarantine', PIIAllowUnscannedMedia: true }, warnings)
+            );
+            expect(out.Status).toBe('Complete');
+            expect(out.Message).toContain('PIIAllowUnscannedMedia');
+            expect(rec.GetExtension(SCRUB_PII_STAGE, 'quarantined')).toBe(false);
+            expect(rec.GetExtension(SCRUB_PII_STAGE, 'mediaNotScanned')).toBe(true);
+            expect(persisted[0]).toMatchObject({
+                Action: 'Quarantine',
+                Quarantined: false,
+                MediaNotScanned: true,
+            });
+            expect(warnings.length).toBeGreaterThan(0);
+        }
+
+        // 6. Contrast: uploaded document with FileID AND extracted body Text is scanned normally (MediaNotScanned=false)
+        {
+            const persisted: Array<Record<string, unknown>> = [];
+            const warnings: string[] = [];
+            const stage = new ScrubPIIStage();
+            stage.AttributePersister = async (_id, meta) => {
+                persisted.push(meta as unknown as Record<string, unknown>);
+            };
+            const rec = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'upload://file-doc-1', 'doc-1'));
+            rec.Restore('Text', 'Completely clean quarterly summary.', 7, 'Extract');
+            rec.SetExtension('Pipeline', 'fileID', 'file-doc-1');
+            rec.SetExtension('Pipeline', 'contentSourceID', 'src-media');
+            const out = await stage.Run(rec, makeMediaContext({ PIIAction: 'Quarantine' }, warnings));
+            expect(out.Status).toBe('Complete');
+            expect(rec.GetExtension(SCRUB_PII_STAGE, 'mediaNotScanned')).toBe(false);
+            expect(persisted[0]).toMatchObject({
+                Action: 'Quarantine',
+                Quarantined: false,
+                MediaNotScanned: false,
+            });
+            expect(warnings).toHaveLength(0);
+        }
+
+        // 7. End-to-end PipelineProcessor (['Extract', 'ScrubPII']) persists ScrubPII:MediaNotScanned='true'
+        //    and Skipped downstream statuses so TagStage/EmbedStage never load the unscanned media bytes
+        {
+            const storedItem: Record<string, unknown> = {
+                ID: 'item-media-e2e',
+                URL: 'upload://file-passport-e2e',
+                Name: 'passport.png',
+                Text: null,
+                Decorator: null,
+                Description: null,
+                Checksum: null,
+                FileID: 'file-passport-e2e',
+                Modality: null,
+                ContentSourceID: 'src-media-e2e',
+                FieldConfidence: null,
+                ExtractionStatus: 'Pending',
+                TaggingStatus: 'Pending',
+                SegmentationStatus: 'Pending',
+                EmbeddingStatus: 'Pending',
+            };
+            const env = makeInMemoryPipelineProvider({
+                storedItem,
+                extraItemFields: ['Decorator', 'Description', 'FileID', 'Modality'],
+                sourceRow: { ID: 'src-media-e2e', ContentTypeID: 'ct-media-e2e', RedactionModeID: null },
+                typeRow: { ID: 'ct-media-e2e', RedactionModeID: null },
+            });
+
+            customExtractBehaviour = async (record) => {
+                record.Propose('Modality', 'image', 7, 'Extract.Signature');
+                record.SetExtension('Pipeline', 'columns', { FileID: 'file-passport-e2e' });
+                return Outcome.Complete('routed to multi-modal handling');
+            };
+
+            const processor = new PipelineProcessor(
+                {
+                    Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE],
+                    IsTest: false,
+                    Configuration: { PIIAction: 'Quarantine' },
+                },
+                {
+                    Hydrator: (p, u) => new WorkingRecordHydrator(p, u),
+                    Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                }
+            );
+            const res = await processor.ProcessRecord(
+                { RecordID: 'item-media-e2e', EntityID: 'content-item-entity' },
+                { Provider: env.provider, ContextUser: TEST_USER }
+            );
+            expect(res.Status).toBe('Skipped');
+            expect(storedItem['ExtractionStatus']).toBe('Skipped');
+            expect(storedItem['TaggingStatus']).toBe('Skipped');
+            expect(storedItem['SegmentationStatus']).toBe('Skipped');
+            expect(storedItem['EmbeddingStatus']).toBe('Skipped');
+            expect(env.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('true');
+            expect(env.attributes.get(SCRUB_PII_MEDIA_NOT_SCANNED_ATTRIBUTE)?.['Value']).toBe('true');
+            expect(env.attributes.get(SCRUB_PII_ACTION_ATTRIBUTE)?.['Value']).toBe('Quarantine');
         }
     });
 });

@@ -13,7 +13,7 @@
  *   persistence (`IsDurable = true`).
  */
 
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { CompositeKey, EntitySaveOptions, type IMetadataProvider, IsUniqueViolation, LogError, LogStatus, Metadata, RunView, type UserInfo } from '@memberjunction/core';
 import type { MJUserSettingEntity } from '@memberjunction/core-entities';
 import { EncryptionEngine } from '@memberjunction/encryption';
@@ -154,6 +154,25 @@ export const DEFAULT_VAULT_ADMIN_ROLES: readonly string[] = ['Administrator', 'P
 /** Setting key prefix used when persisting encrypted vaults in `MJ: User Settings`. */
 export const USER_SETTING_VAULT_KEY_PREFIX = 'mj.pii.vault.';
 
+const USER_SETTING_VAULT_ROW_ID_NAMESPACE = 'mj:pii-vault:user-setting-row:v1';
+
+/**
+ * Derives a deterministic RFC-4122 UUID primary key for a `(UserID, VaultID)` row in
+ * `MJ: User Settings`. Because `UserSetting.ID` is a database `PRIMARY KEY` on both
+ * SQL Server and PostgreSQL, concurrent create-only (`ExpectedVersion: 0`) inserts for
+ * the same `(UserID, VaultID)` collide atomically on the PK constraint without needing
+ * an extra unique constraint on `(UserID, Setting)`.
+ */
+export function DeriveUserSettingVaultRowID(userID: string, vaultID: string): string {
+    const digest = createHash('sha256')
+        .update(`${USER_SETTING_VAULT_ROW_ID_NAMESPACE}\0${NormalizeUUID(userID)}\0${NormalizeUUID(vaultID)}`, 'utf8')
+        .digest();
+    digest[6] = (digest[6] & 0x0f) | 0x50;
+    digest[8] = (digest[8] & 0x3f) | 0x80;
+    const hex = digest.subarray(0, 16).toString('hex');
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
 /** Default page size used by `UserSettingsEncryptedVaultStore.SweepExpired` for narrow keyset scans. */
 export const DEFAULT_VAULT_SWEEP_PAGE_SIZE = 250; // Bounded keyset page size avoiding full-table entity hydration during periodic sweeps
 
@@ -279,12 +298,13 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
             );
         }
         const settingKey = `${USER_SETTING_VAULT_KEY_PREFIX}${NormalizeUUID(envelope.VaultID)}`;
+        const deterministicRowID = DeriveUserSettingVaultRowID(userID, envelope.VaultID);
         const rv = RunView.FromMetadataProvider(effectiveProvider);
         const existing = await rv.RunView<MJUserSettingEntity>(
             {
                 EntityName: 'MJ: User Settings',
                 ExtraFilter: `UserID = '${EscapeSQLString(userID)}' AND Setting = '${EscapeSQLString(settingKey)}'`,
-                MaxRows: 1,
+                OrderBy: 'ID ASC',
                 ResultType: 'entity_object',
                 BypassCache: true,
             },
@@ -296,7 +316,7 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
                 `Failed querying MJ: User Settings for PII vault '${envelope.VaultID}': ${existing.ErrorMessage ?? 'unknown error'}`
             );
         }
-        const existingRow = existing.Results.length > 0 ? existing.Results[0] : undefined;
+        const existingRow = this.selectCanonicalRow(existing.Results, deterministicRowID);
         const existingEnvelope = existingRow?.Value ? this.parseEnvelope(existingRow.Value) : undefined;
         const currentVersion = existingRow ? (existingEnvelope?.Version ?? 1) : 0;
 
@@ -309,16 +329,18 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
             ...envelope,
             Version: nextVersion,
         };
+        const serializedEnvelope = JSON.stringify(storedEnvelope);
 
         const settingEntity =
             existingRow ??
             (await effectiveProvider.GetEntityObject<MJUserSettingEntity>('MJ: User Settings', contextUser));
         if (!existingRow) {
             settingEntity.NewRecord();
+            settingEntity.ID = deterministicRowID;
             settingEntity.UserID = userID;
             settingEntity.Setting = settingKey;
         }
-        settingEntity.Value = JSON.stringify(storedEnvelope);
+        settingEntity.Value = serializedEnvelope;
 
         let saved: boolean;
         if (existingRow) {
@@ -344,7 +366,85 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
                 }`
             );
         }
+
+        if (!existingRow) {
+            await this.verifyUniqueCreateOrResolveConflict(
+                rv,
+                userID,
+                settingKey,
+                envelope.VaultID,
+                deterministicRowID,
+                settingEntity,
+                serializedEnvelope,
+                options?.ExpectedVersion ?? 0,
+                contextUser
+            );
+        }
         await this.fallbackCache.Put(storedEnvelope);
+    }
+
+    /**
+     * Defense-in-depth post-insert check for backing stores that ignore caller-supplied primary keys
+     * or permit duplicate `(UserID, Setting)` rows: deterministically selects one canonical winner,
+     * removes the losing duplicate row, and throws `PIIVaultConflictError` for the loser so the
+     * engine reloads the winning vault and merges its tokens cleanly.
+     */
+    private async verifyUniqueCreateOrResolveConflict(
+        rv: RunView,
+        userID: string,
+        settingKey: string,
+        vaultID: string,
+        deterministicRowID: string,
+        insertedEntity: MJUserSettingEntity,
+        serializedEnvelope: string,
+        expectedVersion: number,
+        contextUser?: UserInfo
+    ): Promise<void> {
+        const postCheck = await rv.RunView<MJUserSettingEntity>(
+            {
+                EntityName: 'MJ: User Settings',
+                ExtraFilter: `UserID = '${EscapeSQLString(userID)}' AND Setting = '${EscapeSQLString(settingKey)}'`,
+                OrderBy: 'ID ASC',
+                ResultType: 'entity_object',
+                BypassCache: true,
+            },
+            contextUser
+        );
+        if (!postCheck.Success) {
+            throw new PIIVaultStorageError(
+                vaultID,
+                `Failed verifying created MJ: User Settings row for PII vault '${vaultID}': ${postCheck.ErrorMessage ?? 'unknown error'}`
+            );
+        }
+        if (postCheck.Results.length <= 1) {
+            return;
+        }
+
+        const winner = this.selectCanonicalRow(postCheck.Results, deterministicRowID);
+        if (!winner) {
+            return;
+        }
+        const insertedID = insertedEntity.ID;
+        const sameID = Boolean(insertedID && winner.ID && UUIDsEqual(insertedID, winner.ID));
+        const distinctIDs = Boolean(insertedID && winner.ID && !UUIDsEqual(insertedID, winner.ID));
+        const isLoser = distinctIDs || (sameID && winner.Value !== serializedEnvelope);
+        if (!isLoser) {
+            return;
+        }
+
+        const loserRow =
+            (distinctIDs
+                ? postCheck.Results.find((r) => r.ID && UUIDsEqual(r.ID, insertedID))
+                : postCheck.Results.find((r) => r !== winner && r.Value === serializedEnvelope)) ?? insertedEntity;
+        try {
+            if (typeof loserRow.Delete === 'function') {
+                await loserRow.Delete();
+            }
+        } catch {
+            // Best-effort cleanup of duplicate losing row before surfacing conflict to caller
+        }
+        const winnerVersion = winner.Value ? (this.parseEnvelope(winner.Value)?.Version ?? 1) : 1;
+        throw new PIIVaultConflictError(vaultID, expectedVersion, winnerVersion);
     }
 
     public async Get(
@@ -363,12 +463,12 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
         // Prefer the caller's own User Settings row first so a forged row under another user's ID
         // cannot shadow the legitimate owner's row; fall back to any matching Setting for vault admins.
         if (contextUser?.ID) {
-            const ownRes = await rv.RunView<{ Value: string | null }>(
+            const ownRes = await rv.RunView<{ ID?: string; Value: string | null; __mj_CreatedAt?: Date | string | null }>(
                 {
                     EntityName: 'MJ: User Settings',
-                    Fields: ['Value'],
+                    Fields: ['ID', 'Value', '__mj_CreatedAt'],
                     ExtraFilter: `UserID = '${EscapeSQLString(contextUser.ID)}' AND Setting = '${EscapeSQLString(settingKey)}'`,
-                    MaxRows: 1,
+                    OrderBy: 'ID ASC',
                     ResultType: 'simple',
                     BypassCache: true,
                 },
@@ -380,17 +480,26 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
                     `Failed querying MJ: User Settings for PII vault '${vaultID}': ${ownRes.ErrorMessage ?? 'unknown error'}`
                 );
             }
-            if (ownRes.Results.length > 0 && ownRes.Results[0].Value) {
-                return this.parseEnvelope(ownRes.Results[0].Value);
+            const ownWinner = this.selectCanonicalRow(
+                ownRes.Results,
+                DeriveUserSettingVaultRowID(contextUser.ID, vaultID)
+            );
+            if (ownWinner?.Value) {
+                return this.parseEnvelope(ownWinner.Value);
             }
         }
 
-        const res = await rv.RunView<{ Value: string | null }>(
+        const res = await rv.RunView<{
+            ID?: string;
+            UserID?: string;
+            Value: string | null;
+            __mj_CreatedAt?: Date | string | null;
+        }>(
             {
                 EntityName: 'MJ: User Settings',
-                Fields: ['Value'],
+                Fields: ['ID', 'UserID', 'Value', '__mj_CreatedAt'],
                 ExtraFilter: `Setting = '${EscapeSQLString(settingKey)}'`,
-                MaxRows: 1,
+                OrderBy: 'ID ASC',
                 ResultType: 'simple',
                 BypassCache: true,
             },
@@ -402,10 +511,11 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
                 `Failed querying MJ: User Settings for PII vault '${vaultID}': ${res.ErrorMessage ?? 'unknown error'}`
             );
         }
-        if (res.Results.length === 0 || !res.Results[0].Value) {
+        const fallbackWinner = this.selectCanonicalRow(res.Results, undefined, vaultID);
+        if (!fallbackWinner?.Value) {
             return undefined;
         }
-        return this.parseEnvelope(res.Results[0].Value);
+        return this.parseEnvelope(fallbackWinner.Value);
     }
 
     public async Delete(
@@ -556,6 +666,81 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
 
     public async Clear(): Promise<void> {
         await this.fallbackCache.Clear();
+    }
+
+    private selectCanonicalRow<
+        TRow extends {
+            ID?: string | null;
+            UserID?: string | null;
+            Value?: string | null;
+            __mj_CreatedAt?: Date | string | null;
+        },
+    >(rows: readonly TRow[], deterministicRowID?: string, vaultIDForRowMatch?: string): TRow | undefined {
+        if (!rows || rows.length === 0) {
+            return undefined;
+        }
+        if (rows.length === 1) {
+            return rows[0];
+        }
+        const sorted = [...rows].sort((a, b) => this.compareSettingRows(a, b, deterministicRowID, vaultIDForRowMatch));
+        return sorted[0];
+    }
+
+    private compareSettingRows<
+        TRow extends {
+            ID?: string | null;
+            UserID?: string | null;
+            Value?: string | null;
+            __mj_CreatedAt?: Date | string | null;
+        },
+    >(a: TRow, b: TRow, deterministicRowID?: string, vaultIDForRowMatch?: string): number {
+        const verA = a.Value ? (this.parseEnvelope(a.Value)?.Version ?? 1) : 0;
+        const verB = b.Value ? (this.parseEnvelope(b.Value)?.Version ?? 1) : 0;
+        if (verA !== verB) {
+            return verB - verA;
+        }
+        const matchA = this.matchesDeterministicRowID(a, deterministicRowID, vaultIDForRowMatch) ? 1 : 0;
+        const matchB = this.matchesDeterministicRowID(b, deterministicRowID, vaultIDForRowMatch) ? 1 : 0;
+        if (matchA !== matchB) {
+            return matchB - matchA;
+        }
+        const tsA = this.parseTimestampMs(a.__mj_CreatedAt);
+        const tsB = this.parseTimestampMs(b.__mj_CreatedAt);
+        if (tsA !== null && tsB !== null && tsA !== tsB) {
+            return tsA - tsB;
+        }
+        const idA = a.ID ? NormalizeUUID(a.ID) : '';
+        const idB = b.ID ? NormalizeUUID(b.ID) : '';
+        return idA.localeCompare(idB);
+    }
+
+    private matchesDeterministicRowID(
+        row: { ID?: string | null; UserID?: string | null },
+        deterministicRowID?: string,
+        vaultIDForRowMatch?: string
+    ): boolean {
+        if (!row.ID) {
+            return false;
+        }
+        if (deterministicRowID) {
+            return UUIDsEqual(row.ID, deterministicRowID);
+        }
+        if (vaultIDForRowMatch && row.UserID) {
+            return UUIDsEqual(row.ID, DeriveUserSettingVaultRowID(row.UserID, vaultIDForRowMatch));
+        }
+        return false;
+    }
+
+    private parseTimestampMs(raw: Date | string | null | undefined): number | null {
+        if (raw instanceof Date) {
+            const ms = raw.getTime();
+            return Number.isFinite(ms) ? ms : null;
+        }
+        if (typeof raw === 'string' && raw.length > 0) {
+            const ms = Date.parse(raw);
+            return Number.isFinite(ms) ? ms : null;
+        }
+        return null;
     }
 
     private parseEnvelope(raw: string): EncryptedVaultEnvelope | undefined {

@@ -74,7 +74,7 @@ export class ScrubStructuredDataAction extends BasePIIAction {
                 ResultCode: 'SUCCESS',
                 Message: JSON.stringify({
                     RedactionCount: result.RedactionCount,
-                    TouchedPaths: result.TouchedPaths,
+                    TouchedPathCount: result.TouchedPaths.length,
                     VaultID: result.Vault?.VaultID ?? null,
                     EntityCounts: result.EntityCounts,
                     Stage2Degraded: result.Stage2Degraded,

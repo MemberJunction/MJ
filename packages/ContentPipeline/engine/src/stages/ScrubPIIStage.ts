@@ -64,6 +64,7 @@ import {
     type PIIEntityType,
     type PIIPolicyProfile,
     type PIIProtectionEngine,
+    PIIStage2FailedClosedError,
     type PIIStage2Mode,
     PIIVault,
     PolicyRequiresStage2Detection,
@@ -82,6 +83,7 @@ import {
     type ResolvedRedactionMode,
     RunWithPIIDecisionContext,
 } from '@memberjunction/pii-protection-mj';
+import { IsNonTextModality, MediaBlockTypeForMime } from '../ContentMediaLoader.js';
 import { ContentPipelineDeleteMarker } from '../ContentPipelineDeleteMarker.js';
 import { WhereEqual } from '../Filters.js';
 
@@ -97,6 +99,14 @@ export const SCRUB_PII_QUARANTINED_ATTRIBUTE = 'ScrubPII:Quarantined';
 export const SCRUB_PII_VAULT_ID_ATTRIBUTE = 'ScrubPII:VaultID';
 export const SCRUB_PII_STAGE2_DEGRADED_ATTRIBUTE = 'ScrubPII:Stage2Degraded';
 export const SCRUB_PII_PRIOR_VAULT_UNRECOVERABLE_ATTRIBUTE = 'ScrubPII:PriorVaultUnrecoverable';
+export const SCRUB_PII_MEDIA_NOT_SCANNED_ATTRIBUTE = 'ScrubPII:MediaNotScanned';
+
+const MEDIA_EMBED_BLOCK_TYPES: ReadonlySet<string> = new Set([
+    'image_url',
+    'audio_url',
+    'video_url',
+    'file_url',
+]);
 
 /** Default reversible vault TTL for content pipeline pseudonymization (24 hours) when `PIIVaultTTLMinutes` is unset. */
 export const DEFAULT_SCRUB_PII_VAULT_TTL_MS = 24 * 60 * 60 * 1000; // 24h default content-item vault lifetime when PIIVaultTTLMinutes is unset
@@ -201,6 +211,7 @@ export interface PersistedScrubPIIMetadata {
     VaultID: string | null;
     Stage2Degraded?: boolean;
     PriorVaultUnrecoverable?: boolean;
+    MediaNotScanned?: boolean;
 }
 
 /** Optional injectable persistence hook for unit tests verifying durable metadata without live DB. */
@@ -229,8 +240,12 @@ interface EffectiveScrubPolicy {
     VaultTTLMs: number;
     /** True when the effective profile, EntityTypes, or EnableStage2 requests Stage-2 semantic protection (F-3). */
     RequiresStage2: boolean;
+    /** True when the selected profile defaults to `FailClosed` (e.g., `HIPAA_SafeHarbor`, `PCIDSS`). */
+    IsFailClosedProfile: boolean;
     /** Explicit opt-in (`PIIAllowDegradedFallback: true`) allowing non-Quarantine runs to continue with a durable degraded marker when Stage 2 is unavailable. */
     AllowDegradedFallback: boolean;
+    /** Explicit opt-in (`PIIAllowUnscannedMedia: true`) allowing textless media under `Quarantine` or fail-closed profiles to proceed with a durable `MediaNotScanned` marker. */
+    AllowUnscannedMedia: boolean;
 }
 
 /** Snapshot of all scannable text sources extracted from a `WorkingRecord`. */
@@ -268,9 +283,18 @@ export class ScrubPIIStage extends BasePipelineStage {
 
     public override get Declaration(): StageDeclaration {
         return {
-            Reads: ['Text', 'Title', 'Decorator'],
+            Reads: ['Text', 'Title', 'Decorator', 'Modality'],
             Writes: ['Text', 'Title', 'Decorator'],
-            ReadsExtensions: ['Pipeline.contentSourceID', 'Pipeline.description', 'Pipeline.columns', 'Pipeline.customColumns'],
+            ReadsExtensions: [
+                'Pipeline.contentSourceID',
+                'Pipeline.description',
+                'Pipeline.columns',
+                'Pipeline.customColumns',
+                'Pipeline.fileID',
+                'Pipeline.mediaBlocks',
+                'Pipeline.embedContent',
+                'Pipeline.mimeType',
+            ],
             WritesExtensions: [
                 `${SCRUB_PII_STAGE}.findingsCount`,
                 `${SCRUB_PII_STAGE}.entityTypes`,
@@ -280,6 +304,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 `${SCRUB_PII_STAGE}.vaultId`,
                 `${SCRUB_PII_STAGE}.stage2Degraded`,
                 `${SCRUB_PII_STAGE}.priorVaultUnrecoverable`,
+                `${SCRUB_PII_STAGE}.mediaNotScanned`,
             ],
         };
     }
@@ -388,6 +413,10 @@ export class ScrubPIIStage extends BasePipelineStage {
             }
 
             const fields = this.collectRecordTextFields(record);
+            if (this.mustBlockUnscannedMedia(policy, this.isUnscannedTextlessMedia(record, fields))) {
+                // Defer blocked textless media items to Run() so fail-closed metadata checks never abort sibling batches.
+                continue;
+            }
             const engine = policy.Engine;
             let entries = pendingByEngine.get(engine);
             let texts = textsByEngine.get(engine);
@@ -1413,7 +1442,27 @@ export class ScrubPIIStage extends BasePipelineStage {
         }
 
         const fields = this.collectRecordTextFields(record);
-        const detection = await this.getDetectionResults(fields, policy, prepared, context);
+        const unscannedMedia = this.isUnscannedTextlessMedia(record, fields);
+        const blockUnscannedMedia = this.mustBlockUnscannedMedia(policy, unscannedMedia);
+
+        let detection: {
+            TextResult?: PIIDetectResult;
+            TitleResult?: PIIDetectResult;
+            DecoratorResult?: PIIDetectResult;
+            DescriptionResult?: PIIDetectResult;
+            CustomColumnResults?: ReadonlyMap<string, PIIDetectResult>;
+        };
+        let stage2FailedClosedOnBlockedMedia = false;
+        try {
+            detection = await this.getDetectionResults(fields, policy, prepared, context);
+        } catch (err) {
+            if (blockUnscannedMedia && err instanceof PIIStage2FailedClosedError) {
+                detection = {};
+                stage2FailedClosedOnBlockedMedia = true;
+            } else {
+                throw err;
+            }
+        }
 
         const allDetectResults: Array<PIIDetectResult | undefined> = [
             detection.TextResult,
@@ -1426,8 +1475,9 @@ export class ScrubPIIStage extends BasePipelineStage {
         const entityTypesSet = new Set<PIIEntityType>();
         const totalFindings = this.collectFindingsSummary(allDetectResults, entityTypesSet);
         const entityTypes = Array.from(entityTypesSet);
-        const stage2Degraded = allDetectResults.some((res) => Boolean(res?.Stage2Degraded));
-        if (stage2Degraded) {
+        const stage2Degraded =
+            stage2FailedClosedOnBlockedMedia || allDetectResults.some((res) => Boolean(res?.Stage2Degraded));
+        if (stage2Degraded && !blockUnscannedMedia) {
             if (policy.RequiresStage2 && (policy.Action === 'Quarantine' || !policy.AllowDegradedFallback)) {
                 throw new TransientStageError(
                     `ScrubPIIStage: Stage-2 PII detection degraded/unavailable for Content Item '${record.Identity.Key}' while '${policy.Action}' / semantic protection is active; failing closed for retry.`
@@ -1436,6 +1486,10 @@ export class ScrubPIIStage extends BasePipelineStage {
             context.Log.Warning(
                 `ScrubPIIStage: Stage-2 PII detection degraded for Content Item '${record.Identity.Key}'; continuing with Stage-1 results.`
             );
+        }
+
+        if (unscannedMedia) {
+            this.logUnscannedMediaWarning(record, policy, blockUnscannedMedia, context);
         }
 
         const hasPlaceholders = this.hasPlaceholderTokens(
@@ -1456,6 +1510,25 @@ export class ScrubPIIStage extends BasePipelineStage {
         const wasQuarantined = existingMetadata?.Quarantined === true;
         const preservedVaultID = hasPlaceholders && existingMetadata?.VaultID ? existingMetadata.VaultID : null;
 
+        if (blockUnscannedMedia) {
+            const skipReason =
+                totalFindings > 0
+                    ? `Content item quarantined: detected ${totalFindings} PII finding(s) in metadata and textless media cannot be scanned for PII`
+                    : `Content item quarantined: textless media cannot be scanned for PII under '${policy.Action}' policy (set PIIAllowUnscannedMedia=true to opt in)`;
+            return this.quarantineRecord(
+                record,
+                policy,
+                totalFindings,
+                entityTypes,
+                preservedVaultID,
+                stage2Degraded,
+                true,
+                hasPlaceholders,
+                skipReason,
+                context
+            );
+        }
+
         if (policy.Action === 'TagOnly') {
             this.writeExtensions(
                 record,
@@ -1466,7 +1539,8 @@ export class ScrubPIIStage extends BasePipelineStage {
                 false,
                 preservedVaultID,
                 stage2Degraded,
-                false
+                false,
+                unscannedMedia
             );
             if (wasQuarantined) {
                 record.SetExtension(SCRUB_PII_STAGE, 'releasedFromQuarantine', true);
@@ -1482,9 +1556,17 @@ export class ScrubPIIStage extends BasePipelineStage {
                     Quarantined: false,
                     VaultID: preservedVaultID,
                     Stage2Degraded: stage2Degraded,
+                    MediaNotScanned: unscannedMedia,
                 },
                 hasPlaceholders
             );
+            if (unscannedMedia) {
+                return Outcome.Complete(
+                    totalFindings > 0
+                        ? `Tagged ${totalFindings} PII finding(s) in metadata; media not scanned for PII`
+                        : 'Media not scanned for PII (no extracted text available)'
+                );
+            }
             return Outcome.Complete(
                 totalFindings > 0 ? `Tagged ${totalFindings} PII finding(s) without modifying content` : null
             );
@@ -1499,7 +1581,12 @@ export class ScrubPIIStage extends BasePipelineStage {
         );
 
         if (policy.Action === 'Quarantine') {
-            if (totalFindings === 0 && existingMetadata?.Quarantined === true && !hasAnyScannableText) {
+            if (
+                totalFindings === 0 &&
+                existingMetadata?.Quarantined === true &&
+                !hasAnyScannableText &&
+                !(unscannedMedia && policy.AllowUnscannedMedia)
+            ) {
                 // Re-running standalone ScrubPII over a previously quarantined & cleared item: preserve
                 // the durable quarantine audit attributes instead of overwriting them with clean/0 (F-3).
                 const preservedCount = existingMetadata.FindingsCount ?? 0;
@@ -1515,70 +1602,60 @@ export class ScrubPIIStage extends BasePipelineStage {
                     true,
                     keptVaultID,
                     stage2Degraded,
-                    existingMetadata.PriorVaultUnrecoverable ?? false
+                    existingMetadata.PriorVaultUnrecoverable ?? false,
+                    Boolean(existingMetadata.MediaNotScanned || unscannedMedia)
                 );
                 record.ClearChanged();
                 record.MarkComplete();
                 return Outcome.Skipped('Preserved existing PII quarantine disposition on previously cleared content item');
             }
-            const quarantined = totalFindings > 0;
+            if (totalFindings > 0) {
+                return this.quarantineRecord(
+                    record,
+                    policy,
+                    totalFindings,
+                    entityTypes,
+                    preservedVaultID,
+                    stage2Degraded,
+                    unscannedMedia,
+                    hasPlaceholders,
+                    `Content item quarantined after detecting ${totalFindings} PII finding(s)`,
+                    context
+                );
+            }
             this.writeExtensions(
                 record,
-                totalFindings,
-                entityTypes,
+                0,
+                [],
                 'Quarantine',
                 policy.RedactionModeID,
-                quarantined,
+                false,
                 preservedVaultID,
                 stage2Degraded,
-                false
+                false,
+                unscannedMedia
             );
             await this.persistOrDeferMetadataAttributes(
                 record,
                 context,
                 {
                     Action: 'Quarantine',
-                    FindingsCount: totalFindings,
-                    EntityTypes: entityTypes,
+                    FindingsCount: 0,
+                    EntityTypes: [],
                     RedactionModeID: policy.RedactionModeID,
-                    Quarantined: quarantined,
+                    Quarantined: false,
                     VaultID: preservedVaultID,
                     Stage2Degraded: stage2Degraded,
+                    MediaNotScanned: unscannedMedia,
                 },
                 hasPlaceholders
             );
-            if (quarantined) {
-                // Retire any existing live chunks of this item (or of an existing archive child matched by
-                // CommitChild) so raw PII cannot survive in ContentItemChunk or vector indexes once Segment
-                // is marked Skipped (F-2).
-                await this.markOrDeferQuarantinedChunksForDeletion(record, context);
-                // Prevent any un-scrubbed Text/Title/Decorator or customColumns proposed earlier in this chain
-                // from being committed while preserving non-text framework values (FileType, Modality,
-                // ContentType, ExtractorKey, FileID), mark the item complete, and explicitly clear raw Text,
-                // Name (Title's DB column on MJ: Content Items), Decorator, Description, Checksum, and any
-                // removed custom text columns while skipping downstream stages.
-                ScrubPIIStage.ClearUnsafeChangedFields(record);
-                record.MarkComplete();
-                const strippedTextColumns = ScrubPIIStage.StripUnscrubbedTextExtensions(record);
-                const sanitizedColumns = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
-                record.SetExtension('Pipeline', 'columns', {
-                    ...sanitizedColumns,
-                    TaggingStatus: 'Skipped',
-                    SegmentationStatus: 'Skipped',
-                    EmbeddingStatus: 'Skipped',
-                });
-                const existingClears = record.GetExtension<string[]>('Pipeline', 'clearColumns') ?? [];
-                record.SetExtension(
-                    'Pipeline',
-                    'clearColumns',
-                    Array.from(new Set([...existingClears, ...QUARANTINE_BASE_CLEAR_COLUMNS, ...strippedTextColumns]))
-                );
-                return Outcome.Skipped(`Content item quarantined after detecting ${totalFindings} PII finding(s)`);
-            }
             if (wasQuarantined) {
                 record.SetExtension(SCRUB_PII_STAGE, 'releasedFromQuarantine', true);
             }
-            return Outcome.Complete();
+            return Outcome.Complete(
+                unscannedMedia ? 'Media not scanned for PII (explicitly allowed via PIIAllowUnscannedMedia)' : null
+            );
         }
 
         if (totalFindings === 0) {
@@ -1599,12 +1676,13 @@ export class ScrubPIIStage extends BasePipelineStage {
                     keptQuarantined,
                     preservedVaultID,
                     stage2Degraded,
-                    existingMetadata.PriorVaultUnrecoverable ?? false
+                    existingMetadata.PriorVaultUnrecoverable ?? false,
+                    unscannedMedia
                 );
                 if (wasQuarantined) {
                     record.SetExtension(SCRUB_PII_STAGE, 'releasedFromQuarantine', true);
                 }
-                if (stage2Degraded || wasQuarantined) {
+                if (stage2Degraded || wasQuarantined || unscannedMedia !== Boolean(existingMetadata.MediaNotScanned)) {
                     await this.persistOrDeferMetadataAttributes(
                         record,
                         context,
@@ -1617,11 +1695,16 @@ export class ScrubPIIStage extends BasePipelineStage {
                             VaultID: preservedVaultID,
                             Stage2Degraded: stage2Degraded,
                             PriorVaultUnrecoverable: existingMetadata.PriorVaultUnrecoverable,
+                            MediaNotScanned: unscannedMedia,
                         },
                         hasPlaceholders
                     );
                 }
-                return Outcome.Complete('Preserved existing pseudonymized PII vault handle');
+                return Outcome.Complete(
+                    unscannedMedia
+                        ? 'Preserved existing pseudonymized PII vault handle; media not scanned for PII'
+                        : 'Preserved existing pseudonymized PII vault handle'
+                );
             }
             this.writeExtensions(
                 record,
@@ -1632,7 +1715,8 @@ export class ScrubPIIStage extends BasePipelineStage {
                 false,
                 null,
                 stage2Degraded,
-                false
+                false,
+                unscannedMedia
             );
             if (wasQuarantined) {
                 record.SetExtension(SCRUB_PII_STAGE, 'releasedFromQuarantine', true);
@@ -1648,10 +1732,13 @@ export class ScrubPIIStage extends BasePipelineStage {
                     Quarantined: false,
                     VaultID: null,
                     Stage2Degraded: stage2Degraded,
+                    MediaNotScanned: unscannedMedia,
                 },
                 hasPlaceholders
             );
-            return Outcome.Complete();
+            return Outcome.Complete(
+                unscannedMedia ? 'Media not scanned for PII (no extracted text available)' : null
+            );
         }
 
         return this.applyTransformation(
@@ -1665,8 +1752,71 @@ export class ScrubPIIStage extends BasePipelineStage {
             existingItemID,
             existingMetadata,
             hasPlaceholders,
-            stage2Degraded
+            stage2Degraded,
+            unscannedMedia
         );
+    }
+
+    /** Quarantines a record (retiring live chunks, clearing unsafe text & inline media, skipping downstream stages). */
+    private async quarantineRecord(
+        record: WorkingRecord,
+        policy: EffectiveScrubPolicy,
+        totalFindings: number,
+        entityTypes: PIIEntityType[],
+        preservedVaultID: string | null,
+        stage2Degraded: boolean,
+        mediaNotScanned: boolean,
+        hasPlaceholders: boolean,
+        skipReason: string,
+        context: StageContext
+    ): Promise<StageOutcome> {
+        this.writeExtensions(
+            record,
+            totalFindings,
+            entityTypes,
+            policy.Action,
+            policy.RedactionModeID,
+            true,
+            preservedVaultID,
+            stage2Degraded,
+            false,
+            mediaNotScanned
+        );
+        await this.persistOrDeferMetadataAttributes(
+            record,
+            context,
+            {
+                Action: policy.Action,
+                FindingsCount: totalFindings,
+                EntityTypes: entityTypes,
+                RedactionModeID: policy.RedactionModeID,
+                Quarantined: true,
+                VaultID: preservedVaultID,
+                Stage2Degraded: stage2Degraded,
+                MediaNotScanned: mediaNotScanned,
+            },
+            hasPlaceholders
+        );
+        await this.markOrDeferQuarantinedChunksForDeletion(record, context);
+        ScrubPIIStage.ClearUnsafeChangedFields(record);
+        record.MarkComplete();
+        const strippedTextColumns = ScrubPIIStage.StripUnscrubbedTextExtensions(record);
+        record.SetExtension('Pipeline', 'mediaBlocks', undefined);
+        record.SetExtension('Pipeline', 'embedContent', undefined);
+        const sanitizedColumns = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
+        record.SetExtension('Pipeline', 'columns', {
+            ...sanitizedColumns,
+            TaggingStatus: 'Skipped',
+            SegmentationStatus: 'Skipped',
+            EmbeddingStatus: 'Skipped',
+        });
+        const existingClears = record.GetExtension<string[]>('Pipeline', 'clearColumns') ?? [];
+        record.SetExtension(
+            'Pipeline',
+            'clearColumns',
+            Array.from(new Set([...existingClears, ...QUARANTINE_BASE_CLEAR_COLUMNS, ...strippedTextColumns]))
+        );
+        return Outcome.Skipped(skipReason);
     }
 
     private async applyTransformation(
@@ -1686,7 +1836,8 @@ export class ScrubPIIStage extends BasePipelineStage {
         existingItemID: string | null,
         existingMetadata: Partial<PersistedScrubPIIMetadata> | null,
         hasPlaceholders: boolean,
-        stage2Degraded: boolean
+        stage2Degraded: boolean,
+        unscannedMedia: boolean
     ): Promise<StageOutcome> {
         const operatorName = policy.ResolvedMode
             ? policy.ResolvedMode.OperatorName
@@ -1783,6 +1934,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             VaultID: vaultId,
             Stage2Degraded: stage2Degraded,
             PriorVaultUnrecoverable: priorVaultUnrecoverable,
+            MediaNotScanned: unscannedMedia,
         };
 
         await this.persistTransformationVaultAndMetadata(
@@ -1860,10 +2012,15 @@ export class ScrubPIIStage extends BasePipelineStage {
             false,
             vaultId,
             stage2Degraded,
-            priorVaultUnrecoverable
+            priorVaultUnrecoverable,
+            unscannedMedia
         );
 
-        return Outcome.Complete(`Scrubbed ${totalFindings} PII span(s) using ${operatorName}`);
+        return Outcome.Complete(
+            unscannedMedia
+                ? `Scrubbed ${totalFindings} PII span(s) in metadata using ${operatorName}; media not scanned for PII`
+                : `Scrubbed ${totalFindings} PII span(s) using ${operatorName}`
+        );
     }
 
     /**
@@ -2109,7 +2266,8 @@ export class ScrubPIIStage extends BasePipelineStage {
             existing.FindingsCount !== desired.FindingsCount ||
             Boolean(existing.Quarantined) !== Boolean(desired.Quarantined) ||
             Boolean(existing.Stage2Degraded) !== Boolean(desired.Stage2Degraded) ||
-            Boolean(existing.PriorVaultUnrecoverable) !== Boolean(desired.PriorVaultUnrecoverable)
+            Boolean(existing.PriorVaultUnrecoverable) !== Boolean(desired.PriorVaultUnrecoverable) ||
+            Boolean(existing.MediaNotScanned) !== Boolean(desired.MediaNotScanned)
         ) {
             return false;
         }
@@ -2265,7 +2423,9 @@ export class ScrubPIIStage extends BasePipelineStage {
         const entityTypes = this.parseConfiguredEntityTypes(cfg['PIIEntityTypes'], detectEngine);
         const enableStage2 = this.resolveStage2Mode(cfg['PIIEnableStage2'], profile, entityTypes);
         const requiresStage2 = this.policyRequiresStage2(profile, entityTypes, enableStage2);
+        const isFailClosedProfile = GetProfileDefinition(profile).DefaultStage2FailureMode === 'FailClosed';
         const allowDegradedFallback = cfg['PIIAllowDegradedFallback'] === true;
+        const allowUnscannedMedia = cfg['PIIAllowUnscannedMedia'] === true;
         const vaultTTLMinutes =
             typeof cfg['PIIVaultTTLMinutes'] === 'number' && Number.isFinite(cfg['PIIVaultTTLMinutes']) && cfg['PIIVaultTTLMinutes'] > 0
                 ? cfg['PIIVaultTTLMinutes']
@@ -2281,16 +2441,22 @@ export class ScrubPIIStage extends BasePipelineStage {
             Signal: context.Signal,
         };
 
+        const policyFlags = {
+            Engine: detectEngine,
+            DetectOptions: detectOptions,
+            VaultTTLMs: vaultTTLMs,
+            RequiresStage2: requiresStage2,
+            IsFailClosedProfile: isFailClosedProfile,
+            AllowDegradedFallback: allowDegradedFallback,
+            AllowUnscannedMedia: allowUnscannedMedia,
+        };
+
         if (explicitAction === 'Off') {
             return {
                 Action: 'Off',
                 RedactionModeID: null,
                 ResolvedMode: null,
-                Engine: detectEngine,
-                DetectOptions: detectOptions,
-                VaultTTLMs: vaultTTLMs,
-                RequiresStage2: requiresStage2,
-                AllowDegradedFallback: allowDegradedFallback,
+                ...policyFlags,
             };
         }
 
@@ -2299,11 +2465,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 Action: explicitAction,
                 RedactionModeID: effectiveModeID,
                 ResolvedMode: null,
-                Engine: detectEngine,
-                DetectOptions: detectOptions,
-                VaultTTLMs: vaultTTLMs,
-                RequiresStage2: requiresStage2,
-                AllowDegradedFallback: allowDegradedFallback,
+                ...policyFlags,
             };
         }
 
@@ -2321,11 +2483,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 Action: derivedAction,
                 RedactionModeID: resolvedMode.Row.ID,
                 ResolvedMode: resolvedMode,
-                Engine: detectEngine,
-                DetectOptions: detectOptions,
-                VaultTTLMs: vaultTTLMs,
-                RequiresStage2: requiresStage2,
-                AllowDegradedFallback: allowDegradedFallback,
+                ...policyFlags,
             };
         }
 
@@ -2334,11 +2492,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 Action: explicitAction,
                 RedactionModeID: null,
                 ResolvedMode: null,
-                Engine: detectEngine,
-                DetectOptions: detectOptions,
-                VaultTTLMs: vaultTTLMs,
-                RequiresStage2: requiresStage2,
-                AllowDegradedFallback: allowDegradedFallback,
+                ...policyFlags,
             };
         }
 
@@ -2346,11 +2500,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             Action: 'Off',
             RedactionModeID: null,
             ResolvedMode: null,
-            Engine: detectEngine,
-            DetectOptions: detectOptions,
-            VaultTTLMs: vaultTTLMs,
-            RequiresStage2: requiresStage2,
-            AllowDegradedFallback: allowDegradedFallback,
+            ...policyFlags,
         };
     }
 
@@ -2564,6 +2714,9 @@ export class ScrubPIIStage extends BasePipelineStage {
         const priorUnrecRaw = byLower.get(SCRUB_PII_PRIOR_VAULT_UNRECOVERABLE_ATTRIBUTE.toLowerCase());
         const priorVaultUnrecoverable =
             priorUnrecRaw === 'true' ? true : priorUnrecRaw === 'false' ? false : undefined;
+        const mediaNotScannedRaw = byLower.get(SCRUB_PII_MEDIA_NOT_SCANNED_ATTRIBUTE.toLowerCase());
+        const mediaNotScanned =
+            mediaNotScannedRaw === 'true' ? true : mediaNotScannedRaw === 'false' ? false : undefined;
 
         if (
             vaultID === null &&
@@ -2571,7 +2724,8 @@ export class ScrubPIIStage extends BasePipelineStage {
             !Number.isFinite(findingsParsed) &&
             entityTypes === undefined &&
             modeID === null &&
-            quarantined === undefined
+            quarantined === undefined &&
+            mediaNotScanned === undefined
         ) {
             return null;
         }
@@ -2585,6 +2739,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             VaultID: vaultID,
             Stage2Degraded: stage2Degraded,
             PriorVaultUnrecoverable: priorVaultUnrecoverable,
+            MediaNotScanned: mediaNotScanned,
         };
     }
 
@@ -2670,6 +2825,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             [SCRUB_PII_VAULT_ID_ATTRIBUTE, metadata.VaultID],
             [SCRUB_PII_STAGE2_DEGRADED_ATTRIBUTE, metadata.Stage2Degraded ? 'true' : null],
             [SCRUB_PII_PRIOR_VAULT_UNRECOVERABLE_ATTRIBUTE, metadata.PriorVaultUnrecoverable ? 'true' : null],
+            [SCRUB_PII_MEDIA_NOT_SCANNED_ATTRIBUTE, metadata.MediaNotScanned ? 'true' : null],
         ]);
 
         const rv = RunView.FromMetadataProvider(context.Provider);
@@ -2987,7 +3143,8 @@ export class ScrubPIIStage extends BasePipelineStage {
         quarantined: boolean,
         vaultId: string | null,
         stage2Degraded: boolean = false,
-        priorVaultUnrecoverable: boolean = false
+        priorVaultUnrecoverable: boolean = false,
+        mediaNotScanned: boolean = false
     ): void {
         record.SetExtension(SCRUB_PII_STAGE, 'findingsCount', findingsCount);
         record.SetExtension(SCRUB_PII_STAGE, 'entityTypes', entityTypes);
@@ -2997,6 +3154,98 @@ export class ScrubPIIStage extends BasePipelineStage {
         record.SetExtension(SCRUB_PII_STAGE, 'vaultId', vaultId);
         record.SetExtension(SCRUB_PII_STAGE, 'stage2Degraded', stage2Degraded);
         record.SetExtension(SCRUB_PII_STAGE, 'priorVaultUnrecoverable', priorVaultUnrecoverable);
+        record.SetExtension(SCRUB_PII_STAGE, 'mediaNotScanned', mediaNotScanned);
+    }
+
+    /** True when the record carries a binary/non-text media payload (`FileID`, media blocks, non-text `Modality`, or media MIME). */
+    private hasMediaPayload(record: WorkingRecord): boolean {
+        const fileID = record.GetExtension<string>('Pipeline', 'fileID');
+        if (typeof fileID === 'string' && fileID.trim().length > 0) {
+            return true;
+        }
+        const cols = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
+        if (cols && typeof cols['FileID'] === 'string' && cols['FileID'].trim().length > 0) {
+            return true;
+        }
+        const durableCopy = record.GetExtension<{ FileID?: unknown }>('Extract', 'durableCopy');
+        if (durableCopy && typeof durableCopy.FileID === 'string' && durableCopy.FileID.trim().length > 0) {
+            return true;
+        }
+        const mediaBlocks = record.GetExtension<unknown>('Pipeline', 'mediaBlocks');
+        if (Array.isArray(mediaBlocks) && mediaBlocks.length > 0) {
+            return true;
+        }
+        const embedContent = record.GetExtension<unknown>('Pipeline', 'embedContent');
+        if (
+            Array.isArray(embedContent) &&
+            embedContent.some(
+                (block) =>
+                    typeof block === 'object' &&
+                    block !== null &&
+                    MEDIA_EMBED_BLOCK_TYPES.has(String((block as { type?: unknown }).type ?? ''))
+            )
+        ) {
+            return true;
+        }
+        const modality = record.Get('Modality');
+        if (typeof modality === 'string' && IsNonTextModality(modality)) {
+            return true;
+        }
+        const mimeType = record.GetExtension<string>('Pipeline', 'mimeType');
+        return typeof mimeType === 'string' && MediaBlockTypeForMime(mimeType) !== null;
+    }
+
+    /** True when the item has a media payload but no extracted body text to scan for PII. */
+    private isUnscannedTextlessMedia(record: WorkingRecord, fields: RecordTextSnapshot): boolean {
+        const hasBodyText = typeof fields.Text === 'string' && fields.Text.trim().length > 0;
+        return !hasBodyText && this.hasMediaPayload(record);
+    }
+
+    /** True when unscanned textless media must fail closed (Quarantine or fail-closed profile without explicit opt-in). */
+    private mustBlockUnscannedMedia(policy: EffectiveScrubPolicy, unscannedMedia: boolean): boolean {
+        return (
+            unscannedMedia &&
+            !policy.AllowUnscannedMedia &&
+            (policy.Action === 'Quarantine' || policy.IsFailClosedProfile)
+        );
+    }
+
+    /** Non-PII summary of which media indicator triggered the unscanned-media check (for warnings). */
+    private describeMediaIndicator(record: WorkingRecord): string {
+        const modality = record.Get('Modality');
+        if (typeof modality === 'string' && IsNonTextModality(modality)) {
+            return `modality=${modality}`;
+        }
+        const mimeType = record.GetExtension<string>('Pipeline', 'mimeType');
+        if (typeof mimeType === 'string' && mimeType.trim().length > 0) {
+            return `mimeType=${mimeType.trim()}`;
+        }
+        if (
+            record.GetExtension<string>('Pipeline', 'fileID') ||
+            record.GetExtension<Record<string, unknown>>('Pipeline', 'columns')?.['FileID'] ||
+            record.GetExtension<{ FileID?: unknown }>('Extract', 'durableCopy')?.FileID
+        ) {
+            return 'FileID';
+        }
+        return 'inline media blocks';
+    }
+
+    private logUnscannedMediaWarning(
+        record: WorkingRecord,
+        policy: EffectiveScrubPolicy,
+        blocking: boolean,
+        context: StageContext
+    ): void {
+        const indicator = this.describeMediaIndicator(record);
+        if (blocking) {
+            context.Log.Warning(
+                `ScrubPIIStage: Content Item '${record.Identity.Key}' has textless media (${indicator}) that cannot be scanned for PII under '${policy.Action}' policy; quarantining item (set PIIAllowUnscannedMedia=true to explicitly allow unscanned media).`
+            );
+            return;
+        }
+        context.Log.Warning(
+            `ScrubPIIStage: Content Item '${record.Identity.Key}' has textless media (${indicator}) that was NOT scanned for PII; persisting ${SCRUB_PII_MEDIA_NOT_SCANNED_ATTRIBUTE}=true.`
+        );
     }
 
     /**

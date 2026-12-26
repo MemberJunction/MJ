@@ -18,6 +18,7 @@ import {
 import {
     BasePIIDetectorProvider,
     ClassifyVendorTrustTier,
+    DeriveUserSettingVaultRowID,
     EncryptedPIIVaultStorage,
     type EncryptedVaultEnvelope,
     type EncryptedVaultPutOptions,
@@ -1998,5 +1999,239 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
         expect(deleteFetchCalls[0]?.ExtraFilter).toContain('00000001-0000-4000-8000-000000000001');
         expect(deleteFetchCalls[0]?.ExtraFilter).not.toContain('00000002-0000-4000-8000-000000000002');
         expect(deleteFetchCalls[1]?.ExtraFilter).toContain('00000005-0000-4000-8000-000000000005');
+    });
+
+    it('derives a deterministic PK on UserSetting and resolves concurrent create-only races on both PK-only and duplicate-allowing backing stores (Cycle 2 F-3)', async () => {
+        const vaultID = 'DDDDDDDD-4444-4444-8444-444444444444';
+        const derivedUpper = DeriveUserSettingVaultRowID(owner.ID.toUpperCase(), vaultID.toUpperCase());
+        const derivedLower = DeriveUserSettingVaultRowID(owner.ID.toLowerCase(), vaultID.toLowerCase());
+        expect(derivedUpper).toBe(derivedLower);
+        expect(derivedUpper).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+        expect(derivedUpper).not.toBe(
+            DeriveUserSettingVaultRowID('22222222-2222-4222-8222-222222222222', vaultID)
+        );
+        expect(derivedUpper).not.toBe(DeriveUserSettingVaultRowID(owner.ID, 'EEEEEEEE-5555-4555-8555-555555555555'));
+
+        const sharedCipher = createAes256GcmTestCipher();
+
+        // Helper building a realistic MJ: User Settings table mock with NO unique constraint on (UserID, Setting).
+        // `mode: 'pk-only'` enforces ONLY PK uniqueness on ID (matching SQL Server/PostgreSQL UserSetting schema).
+        // `mode: 'allow-duplicates'` ALSO ignores caller-supplied IDs and allows duplicate (UserID, Setting) inserts.
+        const createUserSettingTableProvider = (mode: 'pk-only' | 'allow-duplicates') => {
+            interface StoredSettingRow {
+                ID: string;
+                UserID: string;
+                Setting: string;
+                Value: string;
+                __mj_CreatedAt: Date;
+                _rev: number;
+            }
+            const rows: StoredSettingRow[] = [];
+            let initialEmptyReads = 0;
+            let releaseReadBarrier!: () => void;
+            const bothSawEmpty = new Promise<void>((resolve) => {
+                releaseReadBarrier = resolve;
+            });
+            let insertedCount = 0;
+            let releaseInsertBarrier!: () => void;
+            const bothInserted = new Promise<void>((resolve) => {
+                releaseInsertBarrier = resolve;
+            });
+            let randomSeq = 1;
+
+            const makeEntityProxy = (backing: StoredSettingRow | null) => {
+                let loadedRev = backing?._rev ?? 0;
+                const draft: { ID: string; UserID: string; Setting: string; Value: string } = backing
+                    ? { ID: backing.ID, UserID: backing.UserID, Setting: backing.Setting, Value: backing.Value }
+                    : { ID: '', UserID: '', Setting: '', Value: '' };
+                const entity = {
+                    get ID() {
+                        return draft.ID;
+                    },
+                    set ID(v: string) {
+                        draft.ID = v;
+                    },
+                    get UserID() {
+                        return draft.UserID;
+                    },
+                    set UserID(v: string) {
+                        draft.UserID = v;
+                    },
+                    get Setting() {
+                        return draft.Setting;
+                    },
+                    set Setting(v: string) {
+                        draft.Setting = v;
+                    },
+                    get Value() {
+                        return draft.Value;
+                    },
+                    set Value(v: string) {
+                        draft.Value = v;
+                    },
+                    LatestResult: {
+                        CompleteMessage: '',
+                        ConcurrencyConflict: undefined as { ConflictingFields: string[] } | undefined,
+                        ConstraintViolation: null as { Kind: 'unique' } | null,
+                    },
+                    NewRecord: () => {
+                        draft.ID = `00000000-0000-4000-8000-${String(randomSeq++).padStart(12, '0')}`;
+                    },
+                    Save: async (opts?: EntitySaveOptions) => {
+                        if (backing) {
+                            const live = rows.find((r) => r.ID.toLowerCase() === backing.ID.toLowerCase());
+                            if (!live) {
+                                return false;
+                            }
+                            if (opts?.ConcurrencyCheck === 'enforce' && live._rev !== loadedRev) {
+                                entity.LatestResult.ConcurrencyConflict = { ConflictingFields: ['Value'] };
+                                entity.LatestResult.CompleteMessage = 'Concurrency conflict';
+                                return false;
+                            }
+                            live.Value = draft.Value;
+                            live._rev++;
+                            loadedRev = live._rev;
+                            return true;
+                        }
+                        const assignedID =
+                            mode === 'allow-duplicates'
+                                ? `99999999-0000-4000-8000-${String(randomSeq++).padStart(12, '0')}`
+                                : draft.ID;
+                        draft.ID = assignedID;
+                        if (mode === 'pk-only' && rows.some((r) => r.ID.toLowerCase() === assignedID.toLowerCase())) {
+                            entity.LatestResult.ConstraintViolation = { Kind: 'unique' };
+                            entity.LatestResult.CompleteMessage = 'Violation of PRIMARY KEY constraint PK_UserSetting';
+                            return false;
+                        }
+                        rows.push({
+                            ID: assignedID,
+                            UserID: draft.UserID,
+                            Setting: draft.Setting,
+                            Value: draft.Value,
+                            __mj_CreatedAt: new Date(1_750_000_000_000),
+                            _rev: 1,
+                        });
+                        if (mode === 'allow-duplicates' && insertedCount < 2) {
+                            insertedCount++;
+                            if (insertedCount === 2) {
+                                releaseInsertBarrier();
+                            } else {
+                                await bothInserted;
+                            }
+                        }
+                        return true;
+                    },
+                    Delete: async () => {
+                        const idx = rows.findIndex((r) => r.ID.toLowerCase() === draft.ID.toLowerCase());
+                        if (idx >= 0) {
+                            rows.splice(idx, 1);
+                            return true;
+                        }
+                        return false;
+                    },
+                };
+                return entity;
+            };
+
+            const provider = {
+                RunView: async (params: {
+                    EntityName: string;
+                    ExtraFilter?: string;
+                    ResultType?: string;
+                }) => {
+                    if (params.EntityName !== 'MJ: User Settings') {
+                        return { Success: true, Results: [] };
+                    }
+                    const settingMatch = /Setting\s*=\s*'([^']+)'/i.exec(params.ExtraFilter ?? '');
+                    const userMatch = /UserID\s*=\s*'([^']+)'/i.exec(params.ExtraFilter ?? '');
+                    const matched = rows.filter(
+                        (r) =>
+                            (!settingMatch || r.Setting.toLowerCase() === settingMatch[1].toLowerCase()) &&
+                            (!userMatch || r.UserID.toLowerCase() === userMatch[1].toLowerCase())
+                    );
+                    if (matched.length === 0 && params.ResultType === 'entity_object' && initialEmptyReads < 2) {
+                        initialEmptyReads++;
+                        if (initialEmptyReads === 2) {
+                            releaseReadBarrier();
+                        } else {
+                            await bothSawEmpty;
+                        }
+                    }
+                    if (params.ResultType === 'entity_object') {
+                        return { Success: true, Results: matched.map((r) => makeEntityProxy(r)) };
+                    }
+                    return {
+                        Success: true,
+                        Results: matched.map((r) => ({
+                            ID: r.ID,
+                            UserID: r.UserID,
+                            Value: r.Value,
+                            __mj_CreatedAt: r.__mj_CreatedAt,
+                        })),
+                    };
+                },
+                GetEntityObject: async () => makeEntityProxy(null),
+            } as unknown as IMetadataProvider;
+
+            return { provider, rows };
+        };
+
+        class FirstCreateReplicaA extends MJPIIProtectionEngine {}
+        class FirstCreateReplicaB extends MJPIIProtectionEngine {}
+
+        for (const mode of ['pk-only', 'allow-duplicates'] as const) {
+            const { provider, rows } = createUserSettingTableProvider(mode);
+            const replicaA = new FirstCreateReplicaA();
+            const replicaB = new FirstCreateReplicaB();
+            const makeStorage = () =>
+                new EncryptedPIIVaultStorage({
+                    EncryptionKeyID: '85B814C8-A01B-4AE3-A252-DC9D54C914C7',
+                    Cipher: sharedCipher,
+                    BackingStore: new UserSettingsEncryptedVaultStore(),
+                });
+            replicaA.Configure({ VaultStorage: makeStorage() });
+            replicaB.Configure({ VaultStorage: makeStorage() });
+
+            // Both replicas race to create the SAME caller-supplied VaultID with PersistVault=true!
+            const [resA, resB] = await Promise.all([
+                replicaA.Redact('Mail alice@corp.org', {
+                    Mode: 'pseudonymize',
+                    VaultID: vaultID,
+                    PersistVault: true,
+                    ContextUser: owner,
+                    Provider: provider,
+                }),
+                replicaB.Redact('Mail bob@corp.org', {
+                    Mode: 'pseudonymize',
+                    VaultID: vaultID,
+                    PersistVault: true,
+                    ContextUser: owner,
+                    Provider: provider,
+                }),
+            ]);
+
+            // Exactly ONE row must survive at Version 2 — zero duplicate rows and zero lost tokens!
+            expect(rows).toHaveLength(1);
+            if (mode === 'pk-only') {
+                expect(rows[0].ID).toBe(derivedLower);
+            }
+            const storedEnv = JSON.parse(rows[0].Value) as EncryptedVaultEnvelope;
+            expect(storedEnv.Version).toBe(2);
+            expect(resA.RedactedText).not.toBe(resB.RedactedText);
+            expect(new Set([resA.RedactedText, resB.RedactedText])).toEqual(
+                new Set(['Mail [[PII:EMAIL_ADDRESS_1]]', 'Mail [[PII:EMAIL_ADDRESS_2]]'])
+            );
+
+            // Both replicas rehydrate every token cleanly to the exact original owner
+            expect(
+                (await replicaA.RehydrateWithVaultID(resA.RedactedText, vaultID, owner, { Provider: provider }))?.Text
+            ).toBe('Mail alice@corp.org');
+            expect(
+                (await replicaB.RehydrateWithVaultID(resB.RedactedText, vaultID, owner, { Provider: provider }))?.Text
+            ).toBe('Mail bob@corp.org');
+            expect(
+                (await replicaA.RehydrateWithVaultID(resB.RedactedText, vaultID, owner, { Provider: provider }))?.Text
+            ).toBe('Mail bob@corp.org');
+        }
     });
 });

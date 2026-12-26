@@ -24,6 +24,7 @@ export const SCRUB_PII_OPTION_KEYS: readonly string[] = [
     'PIIEntityTypes',
     'PIIEnableStage2',
     'PIIAllowDegradedFallback',
+    'PIIAllowUnscannedMedia',
     'PIIVaultTTLMinutes',
     'PIIScoreThreshold',
     'PIIAllowList',

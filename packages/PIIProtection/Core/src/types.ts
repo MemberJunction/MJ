@@ -224,8 +224,9 @@ export interface StructuredScrubOptions extends PIIRedactOptions {
     /**
      * Scan non-negative integer `number` and `bigint` leaves (7+ digits, e.g., numeric SSNs, cards, NPIs, ABA routing)
      * via their decimal string form and replace the leaf only when a PII span is accepted (default: `true`).
-     * Unmatched numbers keep their original JS type. Object property keys and other non-string values (`boolean`,
-     * `Date`, `RegExp`, floats, small numbers) are not scanned automatically; use `ForceRedactPaths` when needed.
+     * Unmatched numbers keep their original JS type. Object property keys are also scanned and rewritten with
+     * collision-safe names when sensitive; other non-string values (`boolean`, `Date`, `RegExp`, floats, small numbers)
+     * are not scanned automatically — use `ForceRedactPaths` when needed.
      */
     ScanNumericLeaves?: boolean;
     /** Maximum object nesting depth before emitting `'[MaxDepthExceeded]'` (default: `24`). */

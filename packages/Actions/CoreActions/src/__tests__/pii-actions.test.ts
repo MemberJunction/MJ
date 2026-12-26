@@ -1224,4 +1224,93 @@ describe('PII Protection Core Actions', () => {
         expect(res.ResultCode).not.toBe('VAULT_NOT_FOUND');
         expect(res.Message).toContain('Simulated DB connection lost');
     });
+
+    it('scrubs PII-bearing object keys in Scrub Structured Data and never leaks raw keys into ScrubbedData, TouchedPaths, or Message (Cycle 2 F-1)', async () => {
+        const scrubAction = new ScrubStructuredDataAction();
+        const rehydrateAction = new RehydrateRedactedTextAction();
+
+        // 1. Exact F-1 repro: email-keyed map with non-PII values
+        const mapParams = makeParams(
+            {
+                Data: { contacts: { 'alice@example.com': 'VIP', 'bob@example.org': 'Lead' } },
+                Mode: 'redact',
+            },
+            owner
+        );
+        const mapRes = await scrubAction.Run(mapParams);
+        expect(mapRes.Success).toBe(true);
+        expect(mapRes.ResultCode).toBe('SUCCESS');
+        expect(getOutput(mapParams, 'RedactionCount')).toBe(2);
+        expect(getOutput(mapParams, 'EntityCounts')).toEqual({ EMAIL_ADDRESS: 2 });
+        const scrubbedMap = getOutput(mapParams, 'ScrubbedData') as { contacts: Record<string, string> };
+        expect(scrubbedMap).toEqual({
+            contacts: {
+                '[REDACTED_EMAIL_ADDRESS]': 'VIP',
+                '[REDACTED_EMAIL_ADDRESS]_2': 'Lead',
+            },
+        });
+        const mapTouchedPaths = getOutput(mapParams, 'TouchedPaths') as string[];
+        expect(mapTouchedPaths).toEqual([
+            'contacts.[REDACTED_EMAIL_ADDRESS]',
+            'contacts.[REDACTED_EMAIL_ADDRESS]_2',
+        ]);
+        const mapMessageObj = JSON.parse(mapRes.Message!) as Record<string, unknown>;
+        expect(mapMessageObj['TouchedPaths']).toBeUndefined();
+        expect(mapMessageObj['TouchedPathCount']).toBe(2);
+        expect(JSON.stringify(scrubbedMap)).not.toContain('alice@example.com');
+        expect(JSON.stringify(scrubbedMap)).not.toContain('bob@example.org');
+        expect(JSON.stringify(mapTouchedPaths)).not.toContain('alice@example.com');
+        expect(JSON.stringify(mapTouchedPaths)).not.toContain('bob@example.org');
+        expect(mapRes.Message).not.toContain('alice@example.com');
+        expect(mapRes.Message).not.toContain('bob@example.org');
+
+        // 2. Exact F-1 repro: PII object key containing PII child leaf
+        const nestedParams = makeParams(
+            {
+                Data: { 'alice@example.com': { ssn: '536-90-4399' } },
+                Mode: 'redact',
+            },
+            owner
+        );
+        const nestedRes = await scrubAction.Run(nestedParams);
+        expect(nestedRes.Success).toBe(true);
+        expect(getOutput(nestedParams, 'RedactionCount')).toBe(2);
+        expect(getOutput(nestedParams, 'ScrubbedData')).toEqual({
+            '[REDACTED_EMAIL_ADDRESS]': { ssn: '[REDACTED_US_SSN]' },
+        });
+        const nestedTouched = getOutput(nestedParams, 'TouchedPaths') as string[];
+        expect(nestedTouched).toEqual(['[REDACTED_EMAIL_ADDRESS]', '[REDACTED_EMAIL_ADDRESS].ssn']);
+        const nestedMsg = JSON.parse(nestedRes.Message!) as Record<string, unknown>;
+        expect(nestedMsg['TouchedPaths']).toBeUndefined();
+        expect(nestedMsg['TouchedPathCount']).toBe(2);
+        expect(nestedRes.Message).not.toContain('alice@example.com');
+        expect(nestedRes.Message).not.toContain('536-90-4399');
+
+        // 3. Reversible pseudonymize mode vaults keys and allows authorized owner rehydration
+        const pseudoParams = makeParams(
+            {
+                Data: { 'alice@example.com': { ssn: '536-90-4399' } },
+                Mode: 'pseudonymize',
+            },
+            owner
+        );
+        const pseudoRes = await scrubAction.Run(pseudoParams);
+        expect(pseudoRes.Success).toBe(true);
+        const vaultID = String(getOutput(pseudoParams, 'VaultID'));
+        expect(vaultID).toBeTruthy();
+        const pseudoScrubbed = getOutput(pseudoParams, 'ScrubbedData') as Record<string, Record<string, string>>;
+        expect(Object.keys(pseudoScrubbed)).toEqual(['[[PII:EMAIL_ADDRESS_1]]']);
+        expect(pseudoScrubbed['[[PII:EMAIL_ADDRESS_1]]'].ssn).toBe('[[PII:US_SSN_1]]');
+        expect(pseudoRes.Message).not.toContain('alice@example.com');
+
+        const rehydrateParams = makeParams(
+            { Text: JSON.stringify(pseudoScrubbed), VaultID: vaultID },
+            owner
+        );
+        const rehydrateRes = await rehydrateAction.Run(rehydrateParams);
+        expect(rehydrateRes.Success).toBe(true);
+        expect(JSON.parse(String(getOutput(rehydrateParams, 'RehydratedText')))).toEqual({
+            'alice@example.com': { ssn: '536-90-4399' },
+        });
+    });
 });
