@@ -1066,6 +1066,8 @@ mj migrate --schema __my_app --tag v1.0.0 --skip-cache-clear
 
 Request timeout defaults to 30 minutes per batch; override with `MJ_MIGRATION_REQUEST_TIMEOUT` (ms) or `dbRequestTimeout` in `mj.config.cjs`.
 
+When a pending migration creates a tour version that the database already has with another ID, `mj migrate` first gives the existing row the ID from the migration and moves the tour and its runs to it.
+
 #### mj migrate create
 
 Scaffold a timestamped migration file for SQL Server or PostgreSQL.

@@ -310,7 +310,7 @@ Users never have to remember which app or tour explains a concept — natural-la
 When a builder clicks **Publish** in `TourStudioDashboard` (or invokes the `Tours.PublishTour` action):
 1. Validates the tour pathway via `ValidateTourGraph` (rejects cycles, duplicate `StepKey`s, and dangling `FromStepID`/`ToStepID` references).
 2. Validates step `Configuration` JSON against each `TourStepType.ConfigSchema`.
-3. Computes a deterministic SHA-256 hash over the canonicalized tour + steps + paths projection. If identical to the latest `MJ: Tour Versions` row, reuses it idempotently; otherwise inserts `VersionNumber = max + 1`, sets `Tour.CurrentVersionID`, and flips `Tour.Status = 'Active'`.
+3. Computes a deterministic SHA-256 hash over the canonicalized tour + steps + paths projection. If identical to the latest `MJ: Tour Versions` row, reuses it idempotently; otherwise inserts `VersionNumber = max + 1`, sets `Tour.CurrentVersionID`, and flips `Tour.Status = 'Active'`. The version `ID` is computed from the tour ID and the version number (`ComputeTourVersionID`), so every database gives the same version the same `ID` and a release migration finds the versions that `mj sync push` already made.
 4. **First-Run Auto-Snapshot for Metadata-Synced Tours**: If a freshly synced active tour has `CurrentVersionID = NULL` and no `MJ: Tour Versions` row yet, `Tours.RecordEvents` automatically snapshots v1 via `TourPublisherService` on the first run so every `MJ: Tour Runs.TourVersionID` pins a real immutable version UUID.
 
 ### Upgrade-Safe Customer Customization (`MJ: Tour Overrides`)

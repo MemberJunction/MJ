@@ -19665,6 +19665,9 @@ importers:
       '@memberjunction/tours-runtime':
         specifier: 6.3.0-edge.7
         version: link:../Runtime
+      uuid:
+        specifier: ^13.0.1
+        version: 13.0.1
     devDependencies:
       typescript:
         specifier: ^5.9.3

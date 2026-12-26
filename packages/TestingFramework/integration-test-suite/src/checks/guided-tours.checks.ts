@@ -28,6 +28,7 @@ import {
 import { EscapeSQLString, UUIDsEqual } from '@memberjunction/global';
 import { UserCache } from '@memberjunction/generic-database-provider';
 import {
+    ComputeTourVersionID,
     LoadToursServer,
     TourPublisherService,
     ToursClaimGuestRunsServerOperation,
@@ -359,6 +360,10 @@ export const GuidedToursChecks: NamedCheck[] = [
             Assert(pub1.Success && Boolean(pub1.TourVersionId), `v1 publish failed: ${pub1.ErrorMessage ?? 'unknown'}`);
             AssertEqual(pub1.VersionNumber, 1, 'First snapshot should be VersionNumber 1.');
             AssertEqual(pub1.UnchangedSnapshot, false, 'First snapshot should not be marked unchanged.');
+            Assert(
+                UUIDsEqual(pub1.TourVersionId ?? '', ComputeTourVersionID(tour.ID, 1)),
+                'v1 must have the ID that every database gives to version 1 of this tour.',
+            );
             state.Version1Id = pub1.TourVersionId;
 
             // Identical re-publish must be idempotent

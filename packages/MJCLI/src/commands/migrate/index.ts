@@ -9,6 +9,7 @@ import { VerifyDatabaseConnection } from '../../lib/db-preflight';
 import { CheckCLILoginRLSExemption } from '../../lib/rls-login-guard';
 import { ReadAppliedMigrationState, type AppliedMigrationState } from '../../lib/db-version';
 import { DecideOutOfOrder, FindOutOfOrderPending, ReadExplicitOutOfOrder, ShouldProbeOutOfOrder } from '../../lib/out-of-order';
+import { AlignTourVersionIDs } from '../../lib/tour-version-ids';
 import { executeOpenAppMetadataRefresh, isOpenAppSchema } from '@memberjunction/open-app-engine';
 import { ClearSharedCacheAfterWrite, MigrationChangedDatabase, SKIP_CACHE_CLEAR_ENV } from '../../lib/shared-cache';
 import { FindAppManifestSchema } from '../../lib/app-manifest-schema';
@@ -89,6 +90,7 @@ export default class Migrate extends Command {
         await this.preflightPostgres(config, schema, sourceDir, flags.verbose);
       }
       await this.applyOutOfOrderPolicy(config, skywayConfig, schema, sourceDir);
+      await this.alignTourVersionIDs(config, schema, sourceDir);
       await this.executeMigration(config, flags, skywayConfig);
     } finally {
       if (fetched) await fetched.Cleanup();
@@ -207,6 +209,24 @@ export default class Migrate extends Command {
   private logOutOfOrderFiles(files: readonly MigrationStatus[]): void {
     for (const file of files) {
       this.log(`  ${file.Version} — ${file.Script}`);
+    }
+  }
+
+  /**
+   * Gives tour versions the ID that the pending migrations use for them, so that a migration updates
+   * a version that this database already has. When this fails, the run proceeds and Skyway reports
+   * any problem itself.
+   *
+   * SIDE EFFECTS: reads and changes the database through a separate provider.
+   */
+  private async alignTourVersionIDs(config: MJConfig, schema: string | undefined, sourceDir: string | undefined): Promise<void> {
+    const probe = await GetSkywayConfig(config, undefined, schema, sourceDir);
+    try {
+      const changed = await AlignTourVersionIDs(probe, config.coreSchema ?? '__mj');
+      if (changed > 0) this.log(`Gave ${changed} tour version(s) the ID that the pending migrations use.`);
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.warn(`Could not give the tour versions the IDs of the pending migrations: ${message}`);
     }
   }
 
