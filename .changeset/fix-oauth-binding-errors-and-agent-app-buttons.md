@@ -1,6 +1,7 @@
 ---
 "@memberjunction/core": minor
 "@memberjunction/core-actions": minor
+"@memberjunction/ai-agents": minor
 "@memberjunction/ai-core-plus": minor
 "@memberjunction/ng-dashboards": minor
 ---
