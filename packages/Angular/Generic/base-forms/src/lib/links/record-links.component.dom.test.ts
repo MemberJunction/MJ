@@ -544,9 +544,18 @@ describe('MjRecordLinksComponent', () => {
         const navEvents = capture(pop.Navigate);
         const titleLink = query(fixture, '.mj-record-preview-title-link') as HTMLButtonElement;
         expect(titleLink).not.toBeNull();
+        const primaryClick = vi.spyOn(pop, 'OnTitleClick');
+        const middleClick = vi.spyOn(pop, 'OnTitleAuxClick');
+        const copyClick = vi.spyOn(pop, 'OnCopyRecordID');
         titleLink.click();
+        expect(primaryClick).toHaveBeenCalledOnce();
         expect(navEvents).toHaveLength(1);
         expect(navEvents[0]).toMatchObject({ Kind: 'record', OpenInNewTab: false });
+        titleLink.dispatchEvent(new MouseEvent('auxclick', { button: 1 }));
+        expect(middleClick).toHaveBeenCalledOnce();
+        expect(navEvents[1]).toMatchObject({ Kind: 'record', OpenInNewTab: true });
+        (query(fixture, '.mj-record-preview-copy-id') as HTMLButtonElement).click();
+        expect(copyClick).toHaveBeenCalledOnce();
 
         // Enter Edit mode -> contextual footer bar appears
         pop.OnStartEdit(new MouseEvent('click'));
@@ -561,6 +570,24 @@ describe('MjRecordLinksComponent', () => {
         expect(mockProvider.GetEntityObject).not.toHaveBeenCalled();
         expect(pop.IsEditing).toBe(true);
         sub.unsubscribe();
+
+        // Native L1 events round-trip through the Angular adapter without replacing the editor.
+        const email = query(fixture, '[aria-label="Edit Email"]');
+        if (!(email instanceof HTMLInputElement)) throw new Error('Expected a mounted email input');
+        email.focus();
+        email.value = 'new@example.com';
+        email.dispatchEvent(new Event('input', { bubbles: true }));
+        fixture.detectChanges();
+        expect(pop.EditDrafts.Email).toBe(email.value);
+        expect(document.activeElement).toBe(email);
+
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+        expect(pop.IsEditing).toBe(false);
+        expect(pop.Visible).toBe(true);
+        expect(query(fixture, '.mj-record-preview-footer')).toBeNull();
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+        expect(pop.Visible).toBe(false);
+        expect(query(fixture, '.mj-record-preview-popover')).toBeNull();
     });
 
     it('resolves custom MjRecordPreviewPopoverComponent subclasses registered in ClassFactory (entity-specific, wildcard, and global)', () => {
