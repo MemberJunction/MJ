@@ -102,4 +102,30 @@ describe('L1R <BulkEditStudio /> React wrapper', () => {
     const results = await axe.run(container, { rules: JSDOM_DISABLED_AXE_RULES });
     expect(results.violations).toEqual([]);
   });
+
+  it('forwards searchable field combobox selection and template refresh/save callbacks cleanly', () => {
+    const onRulesChange = vi.fn();
+    const onRefresh = vi.fn();
+    const onSave = vi.fn();
+    const { container, getByText } = render(
+      createElement(BulkEditStudio, {
+        State: { ...makeState(), CanSaveTemplate: true },
+        OnRulesChange: onRulesChange,
+        OnTemplatesRefreshRequested: onRefresh,
+        OnSaveTemplateRequested: onSave,
+      }),
+    );
+
+    const trigger = container.querySelector('[data-testid="bulk-edit-field-trigger-1"]') as HTMLButtonElement;
+    fireEvent.click(trigger);
+    const search = container.querySelector('.mj-bes-field-search') as HTMLInputElement;
+    fireEvent.input(search, { target: { value: 'last' } });
+    fireEvent.keyDown(search, { key: 'Enter' });
+    expect(onRulesChange).toHaveBeenCalledWith(
+      expect.arrayContaining([expect.objectContaining({ TargetField: 'LastName' })]),
+    );
+
+    fireEvent.click(getByText(/Load Template/));
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
 });

@@ -4,7 +4,8 @@
  */
 
 import { useCallback, useState } from 'react';
-import { Image, Linking, Modal, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { LockAwareModal } from '@/auth/LockAwareModal';
 import type { MobileClientVersionPolicy } from '@/brand/runtime-brand-hydration';
 import { Icons } from '@/components/Icon';
 import { ResolveAppVersion } from '@/config/app-version';
@@ -99,7 +100,7 @@ export function HardUpdateModal({
     }
 
     return (
-        <Modal
+        <LockAwareModal
             visible={Visible}
             animationType="fade"
             transparent={false}
@@ -163,7 +164,7 @@ export function HardUpdateModal({
                     {linkError ? <Text style={styles.errorText}>{linkError}</Text> : null}
                 </View>
             </View>
-        </Modal>
+        </LockAwareModal>
     );
 }
 

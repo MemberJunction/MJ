@@ -132,6 +132,109 @@ function resolveAllowedSourceKinds(
     return allowed;
 }
 
+function firstNonEmptyString(...candidates: readonly unknown[]): string {
+    for (const candidate of candidates) {
+        if (typeof candidate === 'string') {
+            const trimmed = candidate.trim();
+            if (trimmed.length > 0) return trimmed;
+        }
+    }
+    return '';
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+    return value && typeof value === 'object' && !Array.isArray(value)
+        ? (value as Record<string, unknown>)
+        : null;
+}
+
+/**
+ * Normalizes minor LLM key-name variations (e.g. Flash-Lite emitting `Formula`, `Transform`, `Value`,
+ * `Mode`, or lowercase `expression` on `formula`-kind rules) into canonical {@link FieldRule} objects
+ * BEFORE running strict capability and `EntityFieldRules.Validate` checks.
+ */
+function normalizeRawAiRule(raw: unknown): FieldRule | null {
+    const obj = asRecord(raw);
+    if (!obj) return null;
+
+    const targetField = firstNonEmptyString(obj['TargetField'], obj['targetField'], obj['Field'], obj['field']);
+    if (!targetField) return null;
+
+    const rawSource = asRecord(obj['Source']) ?? asRecord(obj['source']) ?? obj;
+    const rawKind = firstNonEmptyString(
+        rawSource['Kind'],
+        rawSource['kind'],
+        rawSource['Mode'],
+        rawSource['mode'],
+        obj['Mode'],
+        obj['mode'],
+    ).toLowerCase();
+    if (!rawKind) return null;
+
+    const condition = firstNonEmptyString(obj['Condition'], obj['condition']);
+    const withCond = (source: FieldRule['Source']): FieldRule => ({
+        TargetField: targetField,
+        Source: source,
+        ...(condition ? { Condition: condition } : {}),
+    });
+
+    switch (rawKind) {
+        case 'static': {
+            const value =
+                rawSource['Value'] !== undefined
+                    ? rawSource['Value']
+                    : rawSource['value'] !== undefined
+                      ? rawSource['value']
+                      : obj['Value'] !== undefined
+                        ? obj['Value']
+                        : (obj['value'] ?? null);
+            return withCond({ Kind: 'static', Value: value });
+        }
+        case 'formula': {
+            const expression = firstNonEmptyString(
+                rawSource['Expression'],
+                rawSource['expression'],
+                rawSource['Formula'],
+                rawSource['formula'],
+                rawSource['Transform'],
+                rawSource['transform'],
+                rawSource['Value'],
+                rawSource['value'],
+                obj['Expression'],
+                obj['expression'],
+                obj['Formula'],
+                obj['formula'],
+                obj['Transform'],
+                obj['transform'],
+                obj['Value'],
+                obj['value'],
+            );
+            return withCond({ Kind: 'formula', Expression: expression });
+        }
+        case 'field': {
+            const field = firstNonEmptyString(
+                rawSource['Field'],
+                rawSource['field'],
+                rawSource['SourceField'],
+                rawSource['sourceField'],
+                obj['SourceField'],
+                obj['sourceField'],
+            );
+            return withCond({ Kind: 'field', Field: field });
+        }
+        case 'lookup': {
+            const lookup = (rawSource['Lookup'] ?? rawSource['lookup']) as Extract<FieldRule['Source'], { Kind: 'lookup' }>['Lookup'];
+            return withCond({ Kind: 'lookup', Lookup: lookup });
+        }
+        case 'prompt': {
+            const prompt = (rawSource['Prompt'] ?? rawSource['prompt']) as Extract<FieldRule['Source'], { Kind: 'prompt' }>['Prompt'];
+            return withCond({ Kind: 'prompt', Prompt: prompt });
+        }
+        default:
+            return withCond({ Kind: rawKind } as FieldRule['Source']);
+    }
+}
+
 function parseJsonResponse(raw: string): RawAiSuggestResponse {
     const trimmed = raw.trim();
     const fenceMatch = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
@@ -260,7 +363,7 @@ export class BulkEditSuggestRulesServerOperation extends BulkEditSuggestRulesOpe
         user: UserInfo,
     ): BulkEditSuggestRulesOutput {
         const allowedSet = new Set(allowedKinds);
-        const rawRules = Array.isArray(parsed.rules) ? (parsed.rules as FieldRule[]) : [];
+        const rawRules = Array.isArray(parsed.rules) ? parsed.rules : [];
         const rawExplanations = Array.isArray(parsed.ruleExplanations)
             ? parsed.ruleExplanations.map((e) => String(e))
             : [];
@@ -271,8 +374,9 @@ export class BulkEditSuggestRulesServerOperation extends BulkEditSuggestRulesOpe
         const validRules: FieldRule[] = [];
         const validExplanations: string[] = [];
 
-        rawRules.forEach((rule, index) => {
-            if (!rule || typeof rule !== 'object' || !rule.Source || typeof rule.TargetField !== 'string') {
+        rawRules.forEach((rawRule, index) => {
+            const rule = normalizeRawAiRule(rawRule);
+            if (!rule) {
                 warnings.push(`Dropped malformed AI rule #${index + 1}.`);
                 return;
             }

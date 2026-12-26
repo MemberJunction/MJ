@@ -1,14 +1,13 @@
 /**
- * Stub for `@google/genai` inside the React Native Hermes bundle (ADR-3).
+ * Stub for `@google/genai` inside the React Native Hermes bundle (ADR-2 / ADR-3).
  *
- * MobileApp explicitly declines WebSocket/PCM16 voice providers including Gemini Live
- * (`src/voice/rn-realtime-driver.ts`), so bundling the 1 MB `@google/genai` SDK is
- * dead weight until LiveKit server-bridged voice replaces direct browser drivers.
+ * MobileApp uses server-bridged LiveKit realtime transport for all voice providers
+ * (including Gemini Live), so bundling the 1 MB browser `@google/genai` SDK is unnecessary.
  */
 class GoogleGenAI {
   constructor() {
     throw new Error(
-      'Direct @google/genai WebSocket transport is not bundled in MobileApp. Use a WebRTC or server-bridged realtime provider.',
+      'Direct @google/genai WebSocket transport is not bundled in MobileApp. Use LiveKit server-bridged realtime voice.',
     );
   }
 }

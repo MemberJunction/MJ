@@ -10,7 +10,7 @@
  * field-rules engine in `@memberjunction/global` — the same one the integration field-mapping engine uses.
  * @module @memberjunction/record-set-processor
  */
-import { BaseEntity, CompositeKey, EntityFieldRules, type EntityFieldRulesResult, type UserInfo } from '@memberjunction/core';
+import { BaseEntity, CompositeKey, EntityFieldRules, type EntityFieldRulesResult, type EntityInfo, type UserInfo } from '@memberjunction/core';
 import { UUIDsEqual, type FieldRuleSet, type PromptResolver } from '@memberjunction/global';
 import { AIEngine } from '@memberjunction/aiengine';
 import { AIPromptRunner } from '@memberjunction/ai-prompts';
@@ -53,18 +53,24 @@ export class FieldRulesProcessor implements IRecordProcessor {
             if (typeof obj === 'string') {
                 return { Status: 'Failed', ErrorMessage: obj, DurationMs: Date.now() - started };
             }
+            const recordDisplayName = this.resolveRecordDisplayName(obj, context.ContextUser);
             const rules = new EntityFieldRules(context.ContextUser, this.buildPromptResolver(context), this.buildEntityDocumentResolver(context), context.Provider);
             // A dry-run context previews too, whatever this processor was built with
             const result = await rules.ApplyToEntity(obj, this.options.RuleSet, { DryRun: this.options.DryRun === true || context.DryRun === true });
-            return this.toRecordResult(result, started);
+            return this.toRecordResult(result, started, recordDisplayName);
         } catch (err) {
             return { Status: 'Failed', ErrorMessage: err instanceof Error ? err.message : String(err), DurationMs: Date.now() - started };
         }
     }
 
     /** Maps the entity-level apply result onto the record-level outcome. */
-    private toRecordResult(result: EntityFieldRulesResult, started: number): RecordResult {
-        const ResultPayload: FieldRulesResultPayload = { DryRun: result.DryRun, Changes: result.Changes, ChangedFields: result.AppliedFields };
+    private toRecordResult(result: EntityFieldRulesResult, started: number, recordDisplayName?: string): RecordResult {
+        const ResultPayload: FieldRulesResultPayload = {
+            DryRun: result.DryRun,
+            Changes: result.Changes,
+            ChangedFields: result.AppliedFields,
+            ...(recordDisplayName ? { RecordDisplayName: recordDisplayName } : {}),
+        };
         const DurationMs = Date.now() - started;
         if (result.Errors.length > 0) {
             return { Status: 'Failed', ResultPayload, ErrorMessage: result.Errors.join('; '), DurationMs };
@@ -79,6 +85,56 @@ export class FieldRulesProcessor implements IRecordProcessor {
             return { Status: 'Failed', ResultPayload, ErrorMessage: result.SaveError ?? 'save failed', DurationMs };
         }
         return { Status: 'Succeeded', ResultPayload, DurationMs };
+    }
+
+    /** Resolves an FLS-safe human display name for the loaded record (supports multi-field IsNameField such as FirstName + LastName). */
+    private resolveRecordDisplayName(obj: BaseEntity, contextUser: UserInfo): string | undefined {
+        const entityInfo: EntityInfo | undefined = obj.EntityInfo;
+        const denied = entityInfo && typeof entityInfo.GetDeniedReadFields === 'function'
+            ? entityInfo.GetDeniedReadFields(contextUser)
+            : new Set<string>();
+        const readSafeField = (fieldName: string): string | null => {
+            if (denied.has(fieldName.toLowerCase())) return null;
+            if (typeof obj.IsFieldReadableByActiveUser === 'function' && !obj.IsFieldReadableByActiveUser(fieldName)) {
+                return null;
+            }
+            const raw = typeof obj.Get === 'function'
+                ? obj.Get(fieldName)
+                // fls-guard: single FLS-verified display-name field read after GetDeniedReadFields check
+                : obj.GetAll()[fieldName];
+            if (raw === null || raw === undefined) return null;
+            const text = String(raw).trim();
+            return text.length > 0 ? text : null;
+        };
+
+        const nameFields = (entityInfo?.Fields ?? [])
+            .filter((f) => f.IsNameField)
+            .sort((a, b) => (a.Sequence ?? Number.MAX_SAFE_INTEGER) - (b.Sequence ?? Number.MAX_SAFE_INTEGER));
+        const hasLiteralName = nameFields.some((f) => f.Name.trim().toLowerCase() === 'name');
+        if (nameFields.length > 1 && !hasLiteralName) {
+            const parts = nameFields.map((f) => readSafeField(f.Name)).filter((v): v is string => Boolean(v));
+            if (parts.length > 0) return parts.join(' ');
+        }
+
+        if (typeof obj.GetRecordName === 'function') {
+            const recName = obj.GetRecordName();
+            if (recName !== null && recName !== undefined) {
+                const trimmed = String(recName).trim();
+                if (trimmed.length > 0) return trimmed;
+            }
+        }
+        if (entityInfo?.NameField) {
+            const val = readSafeField(entityInfo.NameField.Name);
+            if (val) return val;
+        }
+        const firstField = entityInfo?.Fields?.find((f) => f.Name.toLowerCase() === 'firstname');
+        const lastField = entityInfo?.Fields?.find((f) => f.Name.toLowerCase() === 'lastname');
+        if (firstField || lastField) {
+            const parts = [firstField ? readSafeField(firstField.Name) : null, lastField ? readSafeField(lastField.Name) : null]
+                .filter((v): v is string => Boolean(v));
+            if (parts.length > 0) return parts.join(' ');
+        }
+        return undefined;
     }
 
     /** Loads the BaseEntity for a record, or returns an error string. */

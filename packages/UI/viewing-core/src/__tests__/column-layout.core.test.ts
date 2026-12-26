@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { EntityFieldInfo, EntityInfo } from '@memberjunction/core';
+import { ColumnLayoutEngine } from '@memberjunction/display-core';
+import { EntitySchemaAdapter } from '../schema/entity-schema.adapter.js';
 import { ColumnLayoutCore } from '../utils/column-layout.core.js';
 
 function makeField(init: Partial<EntityFieldInfo> & { Name: string }): EntityFieldInfo {
@@ -137,5 +139,39 @@ describe('ColumnLayoutCore', () => {
       const names = ColumnLayoutCore.GetDefaultFieldsFallback(entity).map((f) => f.Name);
       expect(names).toEqual(['ShortLabel', 'MediumLabel']);
     });
+  });
+});
+
+describe('EntitySchemaAdapter + ColumnLayoutEngine integration', () => {
+  it('keeps DisplayName (IsNameField) as sole title role when an entity also has a job Title field', () => {
+    const entity = new EntityInfo({ ID: 'e-people', Name: 'MJ_BizApps_Common: People' });
+    Object.defineProperty(entity, 'Fields', {
+      value: [
+        makeField({ Name: 'Title', Type: 'nvarchar', Length: 400, Sequence: 8, DefaultInView: true }),
+        makeField({ Name: 'Status', Type: 'nvarchar', Length: 100, Sequence: 16, DefaultInView: true }),
+        makeField({ Name: 'DisplayName', Type: 'nvarchar', Length: 500, Sequence: 20, IsNameField: true, DefaultInView: true }),
+        makeField({ Name: 'PrimaryEmail', Type: 'nvarchar', Length: 1000, Sequence: 40, ExtendedType: 'Email', DefaultInView: true }),
+        makeField({ Name: 'PrimaryPhone', Type: 'nvarchar', Length: 1000, Sequence: 41, ExtendedType: 'Tel', DefaultInView: true }),
+        makeField({ Name: 'CurrentOrganizationName', Type: 'nvarchar', Length: 510, Sequence: 43, DefaultInView: true }),
+      ],
+      configurable: true,
+    });
+
+    const schema = EntitySchemaAdapter.FromEntity(entity);
+    const displayNameField = schema.Fields.find((f) => f.Name === 'DisplayName');
+    const titleField = schema.Fields.find((f) => f.Name === 'Title');
+    expect(displayNameField?.SemanticRole).toBe('title');
+    expect(titleField?.SemanticRole).toBeUndefined();
+
+    const visible = ColumnLayoutEngine.ResolveDefaultVisibleFields(schema.Fields);
+    const sorted = ColumnLayoutEngine.SortFieldsByImportance(visible);
+    expect(sorted.map((f) => f.Name)).toEqual([
+      'DisplayName',
+      'Title',
+      'CurrentOrganizationName',
+      'PrimaryEmail',
+      'PrimaryPhone',
+      'Status',
+    ]);
   });
 });

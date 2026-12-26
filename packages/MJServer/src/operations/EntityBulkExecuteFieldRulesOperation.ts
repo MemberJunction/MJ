@@ -58,10 +58,13 @@ import {
 } from '@memberjunction/record-set-processor-base';
 import {
     BulkEditAuthPolicy,
+    DEFAULT_BULK_EDIT_PREVIEW_LIMIT,
     ENTITY_BULK_EXECUTE_FIELD_RULES_KEY,
     EntityBulkExecuteFieldRulesOperation,
+    MAX_BULK_EDIT_PREVIEW_LIMIT,
     MAX_BULK_EDIT_RECORDS,
     MAX_REMOTE_BULK_UPDATE_RECORDS,
+    MIN_BULK_EDIT_PREVIEW_LIMIT,
     type BulkExecuteFieldRulesDiffRow,
     type BulkExecuteFieldRulesInput,
     type BulkExecuteFieldRulesOutput,
@@ -219,16 +222,69 @@ function verifyAndConsumePreviewToken(token: string | undefined, binding: Previe
  * and/or the target field values, this invalidates a PreviewToken across all load-balanced nodes
  * after the first apply or after any concurrent edit, with zero shared state required.
  */
+/** Resolves an FLS-safe human display name from a loaded entity record (supports multi-field IsNameField such as FirstName + LastName). */
+function resolveEntityDisplayName(
+    obj: BaseEntity,
+    allFields: Readonly<Record<string, unknown>>,
+    entityInfo: EntityInfo,
+    user: UserInfo,
+): string | undefined {
+    const denied = typeof entityInfo.GetDeniedReadFields === 'function'
+        ? entityInfo.GetDeniedReadFields(user)
+        : new Set<string>();
+    const readSafe = (fieldName: string): string | null => {
+        if (denied.has(fieldName.toLowerCase())) return null;
+        if (typeof obj.IsFieldReadableByActiveUser === 'function' && !obj.IsFieldReadableByActiveUser(fieldName)) {
+            return null;
+        }
+        const raw = allFields[fieldName];
+        if (raw === null || raw === undefined) return null;
+        const text = String(raw).trim();
+        return text.length > 0 ? text : null;
+    };
+
+    const nameFields = (entityInfo.Fields ?? [])
+        .filter((f) => f.IsNameField)
+        .sort((a, b) => (a.Sequence ?? Number.MAX_SAFE_INTEGER) - (b.Sequence ?? Number.MAX_SAFE_INTEGER));
+    const hasLiteralName = nameFields.some((f) => f.Name.trim().toLowerCase() === 'name');
+    if (nameFields.length > 1 && !hasLiteralName) {
+        const parts = nameFields.map((f) => readSafe(f.Name)).filter((v): v is string => Boolean(v));
+        if (parts.length > 0) return parts.join(' ');
+    }
+
+    if (typeof obj.GetRecordName === 'function') {
+        const recName = obj.GetRecordName();
+        if (recName !== null && recName !== undefined) {
+            const trimmed = String(recName).trim();
+            if (trimmed.length > 0) return trimmed;
+        }
+    }
+    if (entityInfo.NameField) {
+        const val = readSafe(entityInfo.NameField.Name);
+        if (val) return val;
+    }
+
+    const firstField = (entityInfo.Fields ?? []).find((f) => f.Name.toLowerCase() === 'firstname');
+    const lastField = (entityInfo.Fields ?? []).find((f) => f.Name.toLowerCase() === 'lastname');
+    if (firstField || lastField) {
+        const parts = [firstField ? readSafe(firstField.Name) : null, lastField ? readSafe(lastField.Name) : null]
+            .filter((v): v is string => Boolean(v));
+        if (parts.length > 0) return parts.join(' ');
+    }
+    return undefined;
+}
+
 async function computeLiveRecordsStateHash(
     entityInfo: EntityInfo,
     recordKeys: readonly string[],
     ruleSet: FieldRuleSet,
     provider: IMetadataProvider,
     user: UserInfo,
-): Promise<string> {
+): Promise<{ StateHash: string; DisplayNames: Map<string, string> }> {
     const targetFields = Array.from(new Set(ruleSet.Rules.map((r) => r.TargetField))).sort();
     const sortedKeys = [...recordKeys].sort();
     const snapshots: Array<Record<string, unknown>> = [];
+    const displayNames = new Map<string, string>();
 
     for (const rawKey of sortedKeys) {
         const obj = await provider.GetEntityObject<BaseEntity>(entityInfo.Name, user);
@@ -237,8 +293,12 @@ async function computeLiveRecordsStateHash(
             snapshots.push({ Key: rawKey, Loaded: false });
             continue;
         }
-        // fls-guard: hashed server-side into SHA-256 state fingerprint only; never returned on the wire
+        // fls-guard: hashed server-side into SHA-256 state fingerprint and FLS-filtered name extraction only
         const all = obj.GetAll();
+        const displayName = resolveEntityDisplayName(obj, all, entityInfo, user);
+        if (displayName) {
+            displayNames.set(rawKey, displayName);
+        }
         const updatedAt = all['__mj_UpdatedAt'];
         const targetValues: Record<string, unknown> = {};
         for (const f of targetFields) {
@@ -252,7 +312,17 @@ async function computeLiveRecordsStateHash(
         });
     }
 
-    return canonicalSha256(snapshots);
+    return { StateHash: canonicalSha256(snapshots), DisplayNames: displayNames };
+}
+
+function resolvePreviewLimit(requested?: number): number {
+    if (typeof requested !== 'number' || !Number.isFinite(requested)) {
+        return DEFAULT_BULK_EDIT_PREVIEW_LIMIT;
+    }
+    return Math.min(
+        MAX_BULK_EDIT_PREVIEW_LIMIT,
+        Math.max(MIN_BULK_EDIT_PREVIEW_LIMIT, Math.floor(requested)),
+    );
 }
 
 function resolveBatchSize(requested?: number): number {
@@ -336,6 +406,7 @@ class CollectingProcessRunTracker implements IProcessRunTracker {
 
 function mapOutcomesToDiffs(
     outcomes: readonly { Record: RecordRef; Result: RecordResult }[],
+    displayNamesByKey: ReadonlyMap<string, string>,
 ): { Diffs: BulkExecuteFieldRulesDiffRow[]; ChangedRecordCount: number; FailedRecordKeys: string[] } {
     const diffs: BulkExecuteFieldRulesDiffRow[] = [];
     const failedKeys: string[] = [];
@@ -343,6 +414,11 @@ function mapOutcomesToDiffs(
 
     for (const { Record: rec, Result: res } of outcomes) {
         const payload = res.ResultPayload as FieldRulesResultPayload | undefined;
+        const resolvedDisplayName =
+            payload?.RecordDisplayName?.trim() ||
+            displayNamesByKey.get(rec.RecordID) ||
+            rec.RecordID;
+
         if (res.Status === 'Failed') {
             failedKeys.push(rec.RecordID);
         }
@@ -351,7 +427,7 @@ function mapOutcomesToDiffs(
             if (res.Status === 'Failed') {
                 diffs.push({
                     RecordKey: rec.RecordID,
-                    RecordDisplayName: rec.RecordID,
+                    RecordDisplayName: resolvedDisplayName,
                     FieldName: '*',
                     OldValue: null,
                     NewValue: null,
@@ -374,7 +450,7 @@ function mapOutcomesToDiffs(
             if (status === 'ready') recordHasChange = true;
             diffs.push({
                 RecordKey: rec.RecordID,
-                RecordDisplayName: rec.RecordID,
+                RecordDisplayName: resolvedDisplayName,
                 FieldName: ch.Field,
                 OldValue: ch.OldValue,
                 NewValue: ch.NewValue,
@@ -469,16 +545,16 @@ export class EntityBulkExecuteFieldRulesServerOperation extends EntityBulkExecut
 
         // Compute live record state hash only when previewing or verifying a required preview token (F-2 + F-4)
         const needsStateHash = input.Mode === 'preview' || (input.Mode === 'apply' && requiresPreview);
-        const stateHash = needsStateHash
+        const stateSnapshot = needsStateHash
             ? await computeLiveRecordsStateHash(entityInfo, dedupedKeys, input.RuleSet, provider, user)
-            : '';
+            : { StateHash: '', DisplayNames: new Map<string, string>() };
         const tokenBinding: PreviewTokenBinding = {
             UserId: user.ID,
             EntityName: entityInfo.Name,
             TemplateId: validatedTemplateId ?? '',
             RuleSet: input.RuleSet,
             RecordKeys: dedupedKeys,
-            StateHash: stateHash,
+            StateHash: stateSnapshot.StateHash,
         };
 
         if (input.Mode === 'apply' && requiresPreview) {
@@ -498,6 +574,7 @@ export class EntityBulkExecuteFieldRulesServerOperation extends EntityBulkExecut
             input,
             validatedTemplateId,
             tokenBinding,
+            stateSnapshot.DisplayNames,
             provider,
             user,
             context,
@@ -534,12 +611,16 @@ export class EntityBulkExecuteFieldRulesServerOperation extends EntityBulkExecut
         input: BulkExecuteFieldRulesInput,
         validatedTemplateId: string | undefined,
         tokenBinding: PreviewTokenBinding,
+        displayNamesByKey: ReadonlyMap<string, string>,
         provider: IMetadataProvider,
         user: UserInfo,
         context: RemoteOpServerContext,
     ): Promise<BulkExecuteFieldRulesOutput> {
         const isPreview = input.Mode === 'preview';
-        const recordRefs: RecordRef[] = dedupedKeys.map((key) => ({ EntityID: entityInfo.ID, RecordID: key }));
+        const effectivePreviewLimit = isPreview ? resolvePreviewLimit(input.PreviewLimit) : dedupedKeys.length;
+        const keysToProcess = isPreview ? dedupedKeys.slice(0, effectivePreviewLimit) : dedupedKeys;
+        const previewSampled = isPreview && keysToProcess.length < dedupedKeys.length;
+        const recordRefs: RecordRef[] = keysToProcess.map((key) => ({ EntityID: entityInfo.ID, RecordID: key }));
         const source = new ArraySource(recordRefs, entityInfo.ID, 'Array');
         const processor = new FieldRulesProcessor({ RuleSet: input.RuleSet, DryRun: isPreview });
         const tracker = buildTracker(provider);
@@ -564,9 +645,9 @@ export class EntityBulkExecuteFieldRulesServerOperation extends EntityBulkExecut
                     Handle: context.handle,
                     Status: 'Running',
                     Processed: p.Processed,
-                    Total: p.Total ?? dedupedKeys.length,
+                    Total: p.Total ?? keysToProcess.length,
                     Message: isPreview
-                        ? `Previewed ${p.Processed} of ${dedupedKeys.length} ${entityInfo.Name} record(s)…`
+                        ? `Previewed ${p.Processed} of ${keysToProcess.length} ${entityInfo.Name} record(s)…`
                         : `Updated ${p.Success} of ${dedupedKeys.length} ${entityInfo.Name} record(s)…`,
                     Payload: {
                         EntityName: entityInfo.Name,
@@ -579,7 +660,10 @@ export class EntityBulkExecuteFieldRulesServerOperation extends EntityBulkExecut
             },
         });
 
-        const { Diffs, ChangedRecordCount, FailedRecordKeys } = mapOutcomesToDiffs(tracker.RecordedOutcomes);
+        const { Diffs, ChangedRecordCount, FailedRecordKeys } = mapOutcomesToDiffs(
+            tracker.RecordedOutcomes,
+            displayNamesByKey,
+        );
         const aiEst = estimateAiUsage(input.RuleSet, dedupedKeys.length);
 
         let previewToken: string | undefined;
@@ -598,6 +682,12 @@ export class EntityBulkExecuteFieldRulesServerOperation extends EntityBulkExecut
             PreviewToken: previewToken,
             PreviewExpiresAt: previewExpiresAt,
             TotalAttempted: dedupedKeys.length,
+            ...(isPreview
+                ? {
+                      PreviewSampled: previewSampled,
+                      PreviewedRecordCount: keysToProcess.length,
+                  }
+                : {}),
             ChangedRecordCount: ChangedRecordCount,
             UpdatedCount: isPreview ? 0 : runResult.Success,
             SkippedCount: runResult.Skipped,
