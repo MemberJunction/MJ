@@ -2,6 +2,7 @@
 "@memberjunction/core": minor
 "@memberjunction/core-entities": minor
 "@memberjunction/server": minor
+"@memberjunction/pii-protection": minor
 "@memberjunction/pii-protection-mj": minor
 "@memberjunction/core-actions": minor
 "@memberjunction/feature-pipelines": minor

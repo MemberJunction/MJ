@@ -30,6 +30,7 @@ import {
     type PIIRehydrateOptions,
     type PIIRehydrateResult,
     PIIVault,
+    type PIIVaultSnapshot,
     type StructuredScrubOptions,
     type StructuredScrubResult,
 } from '@memberjunction/pii-protection';
@@ -457,7 +458,7 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
                 ? [...scopedAllowList, ...(options.AllowList ?? [])]
                 : options.AllowList;
 
-        const vault = await this.resolveOrCreateVault(
+        const { Vault: vault, LoadedFromDurable: loadedFromDurable } = await this.resolveOrCreateVault(
             Engine,
             EffectiveMode,
             options.EntityOperators,
@@ -484,8 +485,14 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
                 })
         );
 
-        if (result.Vault && (persistVault || options.VaultID || result.Vault.Size > 0)) {
-            await this.saveVaultSnapshot(result.Vault, persistVault, options.ContextUser, options.Provider);
+        const effectivePersistToDurable = persistVault || loadedFromDurable;
+        if (result.Vault && (effectivePersistToDurable || options.VaultID || result.Vault.Size > 0)) {
+            await this.saveVaultSnapshot(
+                result.Vault,
+                effectivePersistToDurable,
+                options.ContextUser,
+                options.Provider
+            );
         }
 
         return result;
@@ -522,7 +529,7 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
                 ? [...scopedAllowList, ...(options.AllowList ?? [])]
                 : options.AllowList;
 
-        const vault = await this.resolveOrCreateVault(
+        const { Vault: vault, LoadedFromDurable: loadedFromDurable } = await this.resolveOrCreateVault(
             Engine,
             EffectiveMode,
             options.EntityOperators,
@@ -549,8 +556,14 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
                 })
         );
 
-        if (result.Vault && (persistVault || options.VaultID || result.Vault.Size > 0)) {
-            await this.saveVaultSnapshot(result.Vault, persistVault, options.ContextUser, options.Provider);
+        const effectivePersistToDurable = persistVault || loadedFromDurable;
+        if (result.Vault && (effectivePersistToDurable || options.VaultID || result.Vault.Size > 0)) {
+            await this.saveVaultSnapshot(
+                result.Vault,
+                effectivePersistToDurable,
+                options.ContextUser,
+                options.Provider
+            );
         }
 
         return result;
@@ -694,25 +707,31 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         ownerUserID: string | undefined,
         conversationID: string | undefined,
         ttlMs: number | undefined
-    ): Promise<PIIVault | undefined> {
+    ): Promise<{ Vault: PIIVault | undefined; LoadedFromDurable: boolean }> {
         if (providedVault) {
-            return providedVault;
+            return { Vault: providedVault, LoadedFromDurable: false };
         }
         if (!this.isReversibleMode(engine, mode, entityOperators)) {
-            return undefined;
+            return { Vault: undefined, LoadedFromDurable: false };
         }
         if (vaultID) {
-            const existing = await this.loadAuthorizedVaultSnapshot(vaultID, contextUser, provider);
+            const existing = await this.loadAuthorizedVaultSnapshotWithSource(vaultID, contextUser, provider);
             if (existing) {
-                return PIIVault.FromSnapshot(existing);
+                return {
+                    Vault: PIIVault.FromSnapshot(existing.Snapshot),
+                    LoadedFromDurable: existing.LoadedFromDurable,
+                };
             }
         }
-        return new PIIVault({
-            VaultID: vaultID,
-            OwnerUserID: ownerUserID ?? contextUser?.ID,
-            ConversationID: conversationID,
-            TTLMs: ttlMs ?? DEFAULT_VAULT_TTL_MS,
-        });
+        return {
+            Vault: new PIIVault({
+                VaultID: vaultID,
+                OwnerUserID: ownerUserID ?? contextUser?.ID,
+                ConversationID: conversationID,
+                TTLMs: ttlMs ?? DEFAULT_VAULT_TTL_MS,
+            }),
+            LoadedFromDurable: false,
+        };
     }
 
     private async saveVaultSnapshot(
@@ -722,9 +741,9 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         provider: IMetadataProvider | undefined
     ): Promise<void> {
         const snapshot = vault.ExportSnapshot();
-        // When PersistVault is false/omitted and durable storage (e.g. UserSettingsEncryptedVaultStore)
-        // is installed, keep the vault strictly in the ephemeral AES-256-GCM in-memory store so nothing
-        // is written to MJ: User Settings unless the caller explicitly requested PersistVault=true.
+        // When PersistVault is false/omitted AND the vault was not loaded from durable storage,
+        // keep new or already-ephemeral vaults strictly in the ephemeral AES-256-GCM in-memory store
+        // so nothing is written to MJ: User Settings unless PersistVault=true or continuing a durable vault.
         const targetStorage: IPIIVaultStorage =
             !persistToDurable && this.HasDurableEncryptedVaultStorage
                 ? this.ephemeralVaultStorage
@@ -737,7 +756,8 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         }
 
         if (persistToDurable && this.vaultStorage !== this.ephemeralVaultStorage) {
-            // Remove any prior ephemeral copy when promoting a vault to durable storage
+            // Remove any prior ephemeral copy when promoting or updating a durable vault so a stale
+            // in-process copy can never diverge from durable storage.
             await this.ephemeralVaultStorage.DeleteForUser(snapshot.VaultID, contextUser, provider);
         }
 
@@ -766,9 +786,72 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
         contextUser: UserInfo | undefined,
         provider: IMetadataProvider | undefined,
         vaultAdminRoles?: readonly string[]
-    ) {
-        // When a separate durable store is configured, check the ephemeral encrypted store first so
-        // in-process PersistVault=false vaults resolve cleanly alongside durable PersistVault=true vaults.
+    ): Promise<PIIVaultSnapshot | undefined> {
+        const loaded = await this.loadAuthorizedVaultSnapshotWithSource(
+            vaultID,
+            contextUser,
+            provider,
+            vaultAdminRoles
+        );
+        return loaded?.Snapshot;
+    }
+
+    private async loadAuthorizedVaultSnapshotWithSource(
+        vaultID: string,
+        contextUser: UserInfo | undefined,
+        provider: IMetadataProvider | undefined,
+        vaultAdminRoles?: readonly string[]
+    ): Promise<{ Snapshot: PIIVaultSnapshot; LoadedFromDurable: boolean } | undefined> {
+        // Always check the configured primary/durable storage FIRST so a stale in-process ephemeral copy
+        // can NEVER shadow a newer durable vault (or mask durable expiry / access denial — F-3).
+        if (this.vaultStorage instanceof EncryptedPIIVaultStorage) {
+            const primarySnapshot = await this.vaultStorage.LoadForUser(vaultID, contextUser, provider, {
+                ThrowOnExpired: true,
+            });
+            if (primarySnapshot) {
+                return {
+                    Snapshot: primarySnapshot,
+                    LoadedFromDurable: this.vaultStorage.IsDurable,
+                };
+            }
+        } else {
+            const snapshot = await this.vaultStorage.Load(vaultID);
+            if (!snapshot) {
+                if (this.vaultStorage instanceof MJPIIInMemoryVaultStorage && this.vaultStorage.WasExpired(vaultID)) {
+                    await this.vaultStorage.Delete(vaultID);
+                    throw new PIIVaultExpiredError(vaultID);
+                }
+            } else {
+                if (snapshot.ExpiresAt !== undefined && Date.now() >= snapshot.ExpiresAt) {
+                    await this.vaultStorage.Delete(vaultID);
+                    throw new PIIVaultExpiredError(vaultID);
+                }
+                if (snapshot.OwnerUserID) {
+                    if (!contextUser || !contextUser.ID) {
+                        throw new PIIVaultAccessDeniedError(
+                            vaultID,
+                            'ContextUser is required to access an owned PII vault.'
+                        );
+                    }
+                    const isOwner = UUIDsEqual(snapshot.OwnerUserID, contextUser.ID);
+                    const adminSet = new Set(
+                        (vaultAdminRoles ?? ['Administrator', 'PII Vault Admin']).map((r) => r.trim().toLowerCase())
+                    );
+                    const isAdmin = (contextUser.UserRoles ?? []).some(
+                        (ur) => ur.Role && adminSet.has(ur.Role.trim().toLowerCase())
+                    );
+                    if (!isOwner && !isAdmin) {
+                        throw new PIIVaultAccessDeniedError(
+                            vaultID,
+                            `Access denied for PII vault '${vaultID}': caller is not the vault owner or an authorized admin.`
+                        );
+                    }
+                }
+                return { Snapshot: snapshot, LoadedFromDurable: false };
+            }
+        }
+
+        // Fall back to the in-process ephemeral encrypted store only when primary/durable storage has no copy.
         if (this.vaultStorage !== this.ephemeralVaultStorage) {
             const ephemeralSnapshot = await this.ephemeralVaultStorage.LoadForUser(
                 vaultID,
@@ -777,42 +860,10 @@ export class MJPIIProtectionEngine extends BaseSingleton<MJPIIProtectionEngine> 
                 { ThrowOnExpired: true }
             );
             if (ephemeralSnapshot) {
-                return ephemeralSnapshot;
+                return { Snapshot: ephemeralSnapshot, LoadedFromDurable: false };
             }
         }
-        if (this.vaultStorage instanceof EncryptedPIIVaultStorage) {
-            return this.vaultStorage.LoadForUser(vaultID, contextUser, provider, { ThrowOnExpired: true });
-        }
-        const snapshot = await this.vaultStorage.Load(vaultID);
-        if (!snapshot) {
-            if (this.vaultStorage instanceof MJPIIInMemoryVaultStorage && this.vaultStorage.WasExpired(vaultID)) {
-                await this.vaultStorage.Delete(vaultID);
-                throw new PIIVaultExpiredError(vaultID);
-            }
-            return undefined;
-        }
-        if (snapshot.ExpiresAt !== undefined && Date.now() >= snapshot.ExpiresAt) {
-            await this.vaultStorage.Delete(vaultID);
-            throw new PIIVaultExpiredError(vaultID);
-        }
-        if (snapshot.OwnerUserID) {
-            if (!contextUser || !contextUser.ID) {
-                throw new PIIVaultAccessDeniedError(vaultID, 'ContextUser is required to access an owned PII vault.');
-            }
-            const isOwner = UUIDsEqual(snapshot.OwnerUserID, contextUser.ID);
-            const adminSet = new Set(
-                (vaultAdminRoles ?? ['Administrator', 'PII Vault Admin']).map((r) => r.trim().toLowerCase())
-            );
-            const isAdmin = (contextUser.UserRoles ?? []).some(
-                (ur) => ur.Role && adminSet.has(ur.Role.trim().toLowerCase())
-            );
-            if (!isOwner && !isAdmin) {
-                throw new PIIVaultAccessDeniedError(
-                    vaultID,
-                    `Access denied for PII vault '${vaultID}': caller is not the vault owner or an authorized admin.`
-                );
-            }
-        }
-        return snapshot;
+
+        return undefined;
     }
 }

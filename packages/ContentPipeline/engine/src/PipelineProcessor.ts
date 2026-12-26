@@ -30,6 +30,7 @@ import { ChildCommitDefaults, CommitResult, WorkingRecordCommitter } from './Wor
 import { WorkingRecordHydrator } from './WorkingRecordHydrator.js';
 import { ContentPipelineDeleteMarker } from './ContentPipelineDeleteMarker.js';
 import { ContentSourceConfigurationResolver } from './ContentSourceConfigurationResolver.js';
+import { MergeExtractAndRunPIIOptions, ResolveExtractProcessPIIOptions } from './ExtractPIIOptionsResolver.js';
 import { DISCOVER_STAGE, IsSyncMode } from './stages/DiscoverStage.js';
 import { SCRUB_PII_STAGE, ScrubPIIStage } from './stages/ScrubPIIStage.js';
 import { WhereAnyOf, WhereEqual } from './Filters.js';
@@ -111,6 +112,8 @@ export class PipelineProcessor implements IRecordProcessor {
     private readonly runScopeToken: object = {};
     /** Shallow per-run Configuration clone bound to `runScopeToken` so two runs never collide even if they pass the same config object. */
     private readonly runConfiguration: Record<string, unknown>;
+    /** Per-run memoized `ScrubPII` options loaded from `Content Pipeline — Extract` for inline-text child scrubbing (F-6). */
+    private extractPIIOptionsPromise?: Promise<Record<string, unknown>>;
 
     /** Present only when the last stage has a `Finalize`; Record Set Processing checks for it. */
     public ProcessBatch?: (records: RecordRef[], context: RecordProcessorContext) => Promise<Map<string, RecordResult>>;
@@ -821,9 +824,10 @@ export class PipelineProcessor implements IRecordProcessor {
             }
         }
         const scrubStage = (BasePipelineStage.Resolve(SCRUB_PII_STAGE) as ScrubPIIStage | null) ?? new ScrubPIIStage();
+        const effectivePIIConfig = await this.resolveInlineChildPIIConfiguration(context);
         const budget = this.startBudget(context.Signal);
         try {
-            const stageCtx = this.buildContext(scrubStage, context, parentKey, budget.Signal);
+            const stageCtx = this.buildContext(scrubStage, context, parentKey, budget.Signal, effectivePIIConfig);
             await scrubStage.Prepare(pending, stageCtx);
             for (const child of pending) {
                 const outcome = await scrubStage.Run(child, stageCtx);
@@ -846,6 +850,32 @@ export class PipelineProcessor implements IRecordProcessor {
         } finally {
             budget.Dispose();
         }
+    }
+
+    /**
+     * Resolves the effective `ScrubPII` configuration for inline-text children by merging the active
+     * `Content Pipeline — Extract` process's PII options with `this.runConfiguration` once per run (F-6).
+     * Never caches a rejected lookup so transient DB errors retry cleanly.
+     */
+    private async resolveInlineChildPIIConfiguration(
+        context: RecordProcessorContext,
+    ): Promise<Record<string, unknown>> {
+        if (this.stages.some((s) => s.Name === SCRUB_PII_STAGE)) {
+            return this.runConfiguration;
+        }
+        if (!this.extractPIIOptionsPromise) {
+            const pending = ResolveExtractProcessPIIOptions(context.Provider, context.ContextUser);
+            this.extractPIIOptionsPromise = pending;
+            pending.catch(() => {
+                if (this.extractPIIOptionsPromise === pending) {
+                    this.extractPIIOptionsPromise = undefined;
+                }
+            });
+        }
+        const extractPIIOptions = await this.extractPIIOptionsPromise;
+        return MergeExtractAndRunPIIOptions(this.runConfiguration, extractPIIOptions, (msg) =>
+            LogStatus(`WARNING: ${msg}`),
+        );
     }
 
     /** Link a hierarchical child chunk (`Pipeline.parentSequence`) to its already-saved parent chunk ID. */
@@ -1195,7 +1225,13 @@ export class PipelineProcessor implements IRecordProcessor {
     private _access: AccessResolver | null = null;
 
     /** Build the per-record context a stage sees. */
-    private buildContext(stage: BasePipelineStage, context: RecordProcessorContext, key: string, signal: AbortSignal): StageContext {
+    private buildContext(
+        stage: BasePipelineStage,
+        context: RecordProcessorContext,
+        key: string,
+        signal: AbortSignal,
+        configurationOverride?: Record<string, unknown>,
+    ): StageContext {
         const logger: StageLogger = {
             Info: (message) => LogStatus(`[${stage.Name}] ${message}`),
             Warning: (message) => LogStatus(`[${stage.Name}] WARNING: ${message}`),
@@ -1204,7 +1240,7 @@ export class PipelineProcessor implements IRecordProcessor {
         return {
             ContextUser: context.ContextUser,
             Provider: context.Provider,
-            Configuration: this.runConfiguration,
+            Configuration: configurationOverride ?? this.runConfiguration,
             IsTest: this.config.IsTest,
             Signal: signal,
             ReportProgress: (message: string) => {

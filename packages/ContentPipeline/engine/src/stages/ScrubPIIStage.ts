@@ -176,6 +176,7 @@ interface EffectiveScrubPolicy {
 interface PreparedRecordFindings {
     TextResult?: PIIDetectResult;
     TitleResult?: PIIDetectResult;
+    DescriptionResult?: PIIDetectResult;
     Policy: EffectiveScrubPolicy;
 }
 
@@ -192,7 +193,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         return {
             Reads: ['Text', 'Title'],
             Writes: ['Text', 'Title'],
-            ReadsExtensions: ['Pipeline.contentSourceID'],
+            ReadsExtensions: ['Pipeline.contentSourceID', 'Pipeline.description', 'Pipeline.columns'],
             WritesExtensions: [
                 `${SCRUB_PII_STAGE}.findingsCount`,
                 `${SCRUB_PII_STAGE}.entityTypes`,
@@ -247,6 +248,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 Policy: EffectiveScrubPolicy;
                 TextIndex?: number;
                 TitleIndex?: number;
+                DescriptionIndex?: number;
             }>
         >();
         const textsByEngine = new Map<PIIProtectionEngine, string[]>();
@@ -261,6 +263,7 @@ export class ScrubPIIStage extends BasePipelineStage {
 
             const textVal = this.readStringField(record, 'Text');
             const titleVal = this.readStringField(record, 'Title');
+            const descriptionVal = this.readDescriptionField(record);
             const engine = policy.Engine;
             let entries = pendingByEngine.get(engine);
             let texts = textsByEngine.get(engine);
@@ -274,7 +277,13 @@ export class ScrubPIIStage extends BasePipelineStage {
                 optionsByEngine.set(engine, opts);
             }
 
-            const entry: { Record: WorkingRecord; Policy: EffectiveScrubPolicy; TextIndex?: number; TitleIndex?: number } = {
+            const entry: {
+                Record: WorkingRecord;
+                Policy: EffectiveScrubPolicy;
+                TextIndex?: number;
+                TitleIndex?: number;
+                DescriptionIndex?: number;
+            } = {
                 Record: record,
                 Policy: policy,
             };
@@ -286,6 +295,11 @@ export class ScrubPIIStage extends BasePipelineStage {
             if (titleVal && titleVal.length > 0) {
                 entry.TitleIndex = texts.length;
                 texts.push(titleVal);
+                opts.push(policy.DetectOptions);
+            }
+            if (descriptionVal && descriptionVal.length > 0) {
+                entry.DescriptionIndex = texts.length;
+                texts.push(descriptionVal);
                 opts.push(policy.DetectOptions);
             }
             entries.push(entry);
@@ -307,6 +321,8 @@ export class ScrubPIIStage extends BasePipelineStage {
                     Policy: entry.Policy,
                     TextResult: entry.TextIndex !== undefined ? batchResults[entry.TextIndex] : undefined,
                     TitleResult: entry.TitleIndex !== undefined ? batchResults[entry.TitleIndex] : undefined,
+                    DescriptionResult:
+                        entry.DescriptionIndex !== undefined ? batchResults[entry.DescriptionIndex] : undefined,
                 };
                 entry.Record.SetExtension(SCRUB_PII_STAGE, PREPARED_EXTENSION_KEY, prepared);
             }
@@ -342,18 +358,27 @@ export class ScrubPIIStage extends BasePipelineStage {
 
         const textVal = this.readStringField(record, 'Text');
         const titleVal = this.readStringField(record, 'Title');
-        const { TextResult, TitleResult } = await this.getDetectionResults(
+        const descriptionVal = this.readDescriptionField(record);
+        const { TextResult, TitleResult, DescriptionResult } = await this.getDetectionResults(
             textVal,
             titleVal,
+            descriptionVal,
             policy,
             prepared,
             context
         );
 
         const entityTypesSet = new Set<PIIEntityType>();
-        const totalFindings = this.collectFindingsSummary(TextResult, TitleResult, entityTypesSet);
+        const totalFindings = this.collectFindingsSummary(
+            TextResult,
+            TitleResult,
+            DescriptionResult,
+            entityTypesSet
+        );
         const entityTypes = Array.from(entityTypesSet);
-        const stage2Degraded = Boolean(TextResult?.Stage2Degraded || TitleResult?.Stage2Degraded);
+        const stage2Degraded = Boolean(
+            TextResult?.Stage2Degraded || TitleResult?.Stage2Degraded || DescriptionResult?.Stage2Degraded
+        );
         if (stage2Degraded) {
             if (policy.RequiresStage2 && (policy.Action === 'Quarantine' || !policy.AllowDegradedFallback)) {
                 throw new TransientStageError(
@@ -365,7 +390,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             );
         }
 
-        const hasPlaceholders = this.hasPlaceholderTokens(textVal, titleVal);
+        const hasPlaceholders = this.hasPlaceholderTokens(textVal, titleVal, descriptionVal);
         const existingMetadata = record.Identity.RecordID
             ? await this.loadExistingMetadataAttributes(record.Identity.RecordID, context)
             : null;
@@ -440,7 +465,9 @@ export class ScrubPIIStage extends BasePipelineStage {
                 // separately scheduled Tag/Segment/Embed processes expose PII (F-2).
                 record.ClearChanged();
                 record.MarkComplete();
-                const existingColumns = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
+                const existingColumns = { ...(record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {}) };
+                delete existingColumns['Description'];
+                record.SetExtension('Pipeline', 'description', null);
                 record.SetExtension('Pipeline', 'columns', {
                     ...existingColumns,
                     TaggingStatus: 'Skipped',
@@ -451,7 +478,7 @@ export class ScrubPIIStage extends BasePipelineStage {
                 record.SetExtension(
                     'Pipeline',
                     'clearColumns',
-                    Array.from(new Set([...existingClears, 'Text', 'Name', 'Checksum']))
+                    Array.from(new Set([...existingClears, 'Text', 'Name', 'Description', 'Checksum']))
                 );
                 return Outcome.Skipped(`Content item quarantined after detecting ${totalFindings} PII finding(s)`);
             }
@@ -529,8 +556,10 @@ export class ScrubPIIStage extends BasePipelineStage {
             record,
             textVal,
             titleVal,
+            descriptionVal,
             TextResult,
             TitleResult,
+            DescriptionResult,
             policy,
             totalFindings,
             entityTypes,
@@ -545,8 +574,10 @@ export class ScrubPIIStage extends BasePipelineStage {
         record: WorkingRecord,
         textVal: string | null,
         titleVal: string | null,
+        descriptionVal: string | null,
         textResult: PIIDetectResult | undefined,
         titleResult: PIIDetectResult | undefined,
+        descriptionResult: PIIDetectResult | undefined,
         policy: EffectiveScrubPolicy,
         totalFindings: number,
         entityTypes: PIIEntityType[],
@@ -568,7 +599,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         const isReversible = Boolean(policy.ResolvedMode ? policy.ResolvedMode.IsReversible : operator.IsReversible);
 
         if (isReversible && !context.IsTest) {
-            // Fail closed before mutating ContentItem Text/Title if no durable encrypted vault store
+            // Fail closed before mutating ContentItem Text/Title/Description if no durable encrypted vault store
             // is configured (F-8): otherwise [[PII:...]] tokens would be saved with an unrecoverable handle.
             MJPIIProtectionEngine.Instance.AssertDurableEncryptedVaultStorage('ScrubPIIStage reversible mode');
         }
@@ -592,6 +623,7 @@ export class ScrubPIIStage extends BasePipelineStage {
             priorVaultUnrecoverable = loaded.PriorVaultUnrecoverable;
             if (textVal) vault.ReserveTokens(textVal);
             if (titleVal) vault.ReserveTokens(titleVal);
+            if (descriptionVal) vault.ReserveTokens(descriptionVal);
         }
 
         let scrubbedText: string | null = null;
@@ -602,6 +634,17 @@ export class ScrubPIIStage extends BasePipelineStage {
         let scrubbedTitle: string | null = null;
         if (titleVal && titleResult && titleResult.Spans.length > 0) {
             scrubbedTitle = this.applyOperatorInstanceToSpans(titleVal, titleResult, operator, operatorName, vault);
+        }
+
+        let scrubbedDescription: string | null = null;
+        if (descriptionVal && descriptionResult && descriptionResult.Spans.length > 0) {
+            scrubbedDescription = this.applyOperatorInstanceToSpans(
+                descriptionVal,
+                descriptionResult,
+                operator,
+                operatorName,
+                vault
+            );
         }
 
         let vaultId: string | null = null;
@@ -655,6 +698,17 @@ export class ScrubPIIStage extends BasePipelineStage {
         }
         if (scrubbedTitle !== null) {
             this.proposeScrubbedField(record, 'Title', scrubbedTitle);
+            if (scrubbedText === null && record.GetExtension<string>('Pipeline', 'request') !== 'Reprocess') {
+                record.SetExtension('Pipeline', 'request', 'MetadataChanged');
+            }
+        }
+        if (scrubbedDescription !== null) {
+            record.SetExtension('Pipeline', 'description', scrubbedDescription);
+            const existingColumns = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
+            record.SetExtension('Pipeline', 'columns', {
+                ...existingColumns,
+                Description: scrubbedDescription,
+            });
             if (scrubbedText === null && record.GetExtension<string>('Pipeline', 'request') !== 'Reprocess') {
                 record.SetExtension('Pipeline', 'request', 'MetadataChanged');
             }
@@ -800,17 +854,28 @@ export class ScrubPIIStage extends BasePipelineStage {
     private async getDetectionResults(
         textVal: string | null,
         titleVal: string | null,
+        descriptionVal: string | null,
         policy: EffectiveScrubPolicy,
         prepared: PreparedRecordFindings | undefined,
         context: StageContext
-    ): Promise<{ TextResult?: PIIDetectResult; TitleResult?: PIIDetectResult }> {
-        if (prepared && (prepared.TextResult !== undefined || prepared.TitleResult !== undefined)) {
-            return { TextResult: prepared.TextResult, TitleResult: prepared.TitleResult };
+    ): Promise<{ TextResult?: PIIDetectResult; TitleResult?: PIIDetectResult; DescriptionResult?: PIIDetectResult }> {
+        if (
+            prepared &&
+            (prepared.TextResult !== undefined ||
+                prepared.TitleResult !== undefined ||
+                prepared.DescriptionResult !== undefined)
+        ) {
+            return {
+                TextResult: prepared.TextResult,
+                TitleResult: prepared.TitleResult,
+                DescriptionResult: prepared.DescriptionResult,
+            };
         }
         const texts: string[] = [];
         const opts: PIIDetectOptions[] = [];
         let textIdx = -1;
         let titleIdx = -1;
+        let descriptionIdx = -1;
         if (textVal && textVal.length > 0) {
             textIdx = texts.length;
             texts.push(textVal);
@@ -819,6 +884,11 @@ export class ScrubPIIStage extends BasePipelineStage {
         if (titleVal && titleVal.length > 0) {
             titleIdx = texts.length;
             texts.push(titleVal);
+            opts.push(policy.DetectOptions);
+        }
+        if (descriptionVal && descriptionVal.length > 0) {
+            descriptionIdx = texts.length;
+            texts.push(descriptionVal);
             opts.push(policy.DetectOptions);
         }
         if (texts.length === 0) {
@@ -831,6 +901,7 @@ export class ScrubPIIStage extends BasePipelineStage {
         return {
             TextResult: textIdx >= 0 ? batch[textIdx] : undefined,
             TitleResult: titleIdx >= 0 ? batch[titleIdx] : undefined,
+            DescriptionResult: descriptionIdx >= 0 ? batch[descriptionIdx] : undefined,
         };
     }
 
@@ -1341,10 +1412,11 @@ export class ScrubPIIStage extends BasePipelineStage {
     private collectFindingsSummary(
         textResult: PIIDetectResult | undefined,
         titleResult: PIIDetectResult | undefined,
+        descriptionResult: PIIDetectResult | undefined,
         entityTypesSet: Set<PIIEntityType>
     ): number {
         let count = 0;
-        for (const res of [textResult, titleResult]) {
+        for (const res of [textResult, titleResult, descriptionResult]) {
             if (!res) continue;
             count += res.Spans.length;
             for (const span of res.Spans) {
@@ -1488,6 +1560,16 @@ export class ScrubPIIStage extends BasePipelineStage {
     private readStringField(record: WorkingRecord, field: 'Text' | 'Title'): string | null {
         const val = record.Get(field);
         return typeof val === 'string' ? val : null;
+    }
+
+    private readDescriptionField(record: WorkingRecord): string | null {
+        const extDesc = record.GetExtension<unknown>('Pipeline', 'description');
+        if (typeof extDesc === 'string' && extDesc.length > 0) {
+            return extDesc;
+        }
+        const cols = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
+        const colDesc = cols?.['Description'];
+        return typeof colDesc === 'string' && colDesc.length > 0 ? colDesc : null;
     }
 
     private readNonEmptyString(value: unknown): string | null {

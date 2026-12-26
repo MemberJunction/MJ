@@ -2296,4 +2296,33 @@ describe('ScrubPIIStage', () => {
         await runScenario('Complete');
         await runScenario('Skipped');
     });
+
+    it('scrubs Pipeline.description alongside Text and Title and clears Description on Quarantine (F-5)', async () => {
+        const stage = new ScrubPIIStage();
+        stage.AttributeLoader = async () => null;
+        stage.AttributePersister = async () => undefined;
+
+        // 1. Redact path: Description scrubbed into Pipeline.description and Pipeline.columns.Description
+        const recRedact = makeRecord('r-desc-redact', 'Clean Title', 'Clean body');
+        recRedact.SetExtension('Pipeline', 'description', 'Summary for alice@example.org (SSN 123-45-6789)');
+        const outRedact = await stage.Run(recRedact, makeContext({ PIIAction: 'Redact' }));
+        expect(outRedact.Status).toBe('Complete');
+        expect(recRedact.GetExtension('Pipeline', 'description')).toBe(
+            'Summary for [REDACTED_EMAIL_ADDRESS] (SSN [REDACTED_US_SSN])'
+        );
+        expect(recRedact.GetExtension<Record<string, unknown>>('Pipeline', 'columns')?.['Description']).toBe(
+            'Summary for [REDACTED_EMAIL_ADDRESS] (SSN [REDACTED_US_SSN])'
+        );
+        expect(recRedact.GetExtension(SCRUB_PII_STAGE, 'findingsCount')).toBe(2);
+
+        // 2. Quarantine path triggered by PII in Description only -> clears Description and adds it to clearColumns
+        const recQuar = makeRecord('r-desc-quar', 'Clean Title', 'Clean body');
+        recQuar.SetExtension('Pipeline', 'description', 'Contains SSN 123-45-6789');
+        const outQuar = await stage.Run(recQuar, makeContext({ PIIAction: 'Quarantine' }));
+        expect(outQuar.Status).toBe('Skipped');
+        expect(recQuar.GetExtension('Pipeline', 'description')).toBeNull();
+        expect(recQuar.GetExtension<string[]>('Pipeline', 'clearColumns')).toEqual(
+            expect.arrayContaining(['Text', 'Name', 'Description', 'Checksum'])
+        );
+    });
 });

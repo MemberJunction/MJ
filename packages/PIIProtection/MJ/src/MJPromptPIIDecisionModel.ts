@@ -61,6 +61,15 @@ export const DEFAULT_EXTRACT_CHUNK_CHARS = 2_000; // Fits safely inside small/fa
 /** Default overlap between adjacent extraction chunks in characters. */
 export const DEFAULT_EXTRACT_OVERLAP_CHARS = 200; // Prevents entity splits across chunk boundaries
 
+/** Default maximum concurrent chunk extraction calls per Stage-2 batch. */
+export const DEFAULT_EXTRACT_CONCURRENCY = 4; // Bounds parallel Stage-2 chunk LLM calls so long documents finish fast without saturating provider rate limits
+
+/** Default maximum concurrent verification calls per Stage-2 batch. */
+export const DEFAULT_VERIFY_CONCURRENCY = 4; // Bounds parallel Stage-2 candidate verification calls per batch
+
+/** Default per-call timeout ceiling in milliseconds for individual Stage-2 model invocations. */
+export const DEFAULT_STAGE2_PER_CALL_TIMEOUT_MS = 15_000; // Bounds each individual Stage-2 LLM call while allowing multi-chunk batches to complete across waves
+
 const LOCAL_DRIVER_TOKENS: readonly string[] = [
     'llamacppllm',
     'ollamallm',
@@ -297,6 +306,12 @@ export interface MJPromptPIIDecisionModelOptions {
     ExtractChunkChars?: number;
     /** Optional override for extraction chunk overlap in characters (default 200). */
     ExtractOverlapChars?: number;
+    /** Optional override for max concurrent extraction chunk LLM calls (default 4). */
+    ExtractConcurrency?: number;
+    /** Optional override for max concurrent verification LLM calls (default 4). */
+    VerifyConcurrency?: number;
+    /** Optional per-call timeout ceiling in milliseconds applied to each individual LLM call (default 15,000 ms). */
+    PerCallTimeoutMs?: number;
 }
 
 const SKYFALL_SYSTEM_PROMPT =
@@ -443,6 +458,9 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
     private readonly verifyBatchSize: number;
     private readonly extractChunkChars: number;
     private readonly extractOverlapChars: number;
+    private readonly extractConcurrency: number;
+    private readonly verifyConcurrency: number;
+    private readonly perCallTimeoutMs: number;
 
     constructor(options: MJPromptPIIDecisionModelOptions = {}) {
         this.logprobLLM = options.LogprobLLM;
@@ -473,6 +491,44 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
             0,
             Math.min(options.ExtractOverlapChars ?? DEFAULT_EXTRACT_OVERLAP_CHARS, Math.floor(this.extractChunkChars / 2))
         );
+        this.extractConcurrency = Math.max(1, Math.floor(options.ExtractConcurrency ?? DEFAULT_EXTRACT_CONCURRENCY));
+        this.verifyConcurrency = Math.max(1, Math.floor(options.VerifyConcurrency ?? DEFAULT_VERIFY_CONCURRENCY));
+        this.perCallTimeoutMs =
+            options.PerCallTimeoutMs !== undefined && Number.isFinite(options.PerCallTimeoutMs) && options.PerCallTimeoutMs > 0
+                ? options.PerCallTimeoutMs
+                : DEFAULT_STAGE2_PER_CALL_TIMEOUT_MS;
+    }
+
+    /**
+     * Scales the outer batch deadline from `perCallTimeoutMs` according to the number of bounded-concurrency
+     * waves required for the requested verification candidates and chunked extraction texts, while each
+     * individual LLM call remains bounded by `perCallTimeoutMs`.
+     */
+    public EstimateBatchTimeoutMs(
+        perCallTimeoutMs: number,
+        verifyCandidateCount: number,
+        extractTexts: readonly string[]
+    ): number {
+        if (!Number.isFinite(perCallTimeoutMs) || perCallTimeoutMs <= 0) {
+            return 0;
+        }
+        let totalExtractChunks = 0;
+        for (const text of extractTexts) {
+            if (text.trim().length > 0) {
+                totalExtractChunks += this.chunkText(text).length;
+            }
+        }
+        const extractWaves =
+            totalExtractChunks > 0 ? Math.ceil(totalExtractChunks / this.extractConcurrency) : 0;
+        const verifyCalls =
+            verifyCandidateCount > 0
+                ? this.logprobLLM
+                    ? verifyCandidateCount
+                    : Math.ceil(verifyCandidateCount / this.verifyBatchSize)
+                : 0;
+        const verifyWaves = verifyCalls > 0 ? Math.ceil(verifyCalls / this.verifyConcurrency) : 0;
+        const totalWaves = Math.max(1, extractWaves, verifyWaves);
+        return perCallTimeoutMs * totalWaves;
     }
 
     /**
@@ -573,15 +629,52 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
             const { Prompt: prompt, AllowedRoutes: allowedRoutes } =
                 await this.resolveAuthorizedManagedPrompt(this.extractPromptName);
 
-            const results: PIISpan[][] = [];
-            for (const text of request.Texts) {
-                if (signal?.aborted) {
-                    throw new Error('PII Stage-2 extraction aborted.');
+            const perCallTimeoutMs = this.resolveEffectivePerCallTimeoutMs(request.PerCallTimeoutMs);
+            const chunkItemsByDoc: VerbatimExtractedItem[][][] = request.Texts.map(() => []);
+            const chunkTasks: Array<(batchSignal: AbortSignal) => Promise<void>> = [];
+
+            for (let docIdx = 0; docIdx < request.Texts.length; docIdx++) {
+                const text = request.Texts[docIdx];
+                if (text.trim().length === 0) {
+                    continue;
                 }
-                const docSpans = await this.extractSingleDocument(text, request, prompt, allowedRoutes, signal);
-                results.push(docSpans);
+                const chunks = this.chunkText(text);
+                chunkItemsByDoc[docIdx] = new Array<VerbatimExtractedItem[]>(chunks.length);
+                for (let chunkIdx = 0; chunkIdx < chunks.length; chunkIdx++) {
+                    const chunkText = chunks[chunkIdx];
+                    chunkTasks.push(async (batchSignal: AbortSignal) => {
+                        chunkItemsByDoc[docIdx][chunkIdx] = await this.extractSingleChunk(
+                            chunkText,
+                            request,
+                            prompt,
+                            allowedRoutes,
+                            perCallTimeoutMs,
+                            batchSignal
+                        );
+                    });
+                }
             }
-            return results;
+
+            if (chunkTasks.length > 0) {
+                await this.runWithBoundedConcurrency(chunkTasks, this.extractConcurrency, signal);
+            }
+
+            return request.Texts.map((text, docIdx) => {
+                if (text.trim().length === 0) {
+                    return [];
+                }
+                const flatItems: VerbatimExtractedItem[] = [];
+                for (const chunkItems of chunkItemsByDoc[docIdx]) {
+                    if (chunkItems) {
+                        flatItems.push(...chunkItems);
+                    }
+                }
+                return AnchorVerbatimSpans(text, flatItems, {
+                    CaseInsensitiveFallback: true,
+                    RequireWordBoundaries: true,
+                    DefaultRecognizerName: this.Name,
+                });
+            });
         });
     }
 
@@ -750,10 +843,9 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         signal?: AbortSignal
     ): Promise<PIICandidateVerdict[]> {
         const llm = this.logprobLLM!;
-        const verdicts: PIICandidateVerdict[] = [];
-
-        for (const candidate of candidates) {
-            if (signal?.aborted) {
+        const verdicts: PIICandidateVerdict[] = new Array(candidates.length);
+        const tasks = candidates.map((candidate, idx) => async (batchSignal: AbortSignal) => {
+            if (batchSignal.aborted) {
                 throw new Error('PII Stage-2 logprob verification aborted.');
             }
             const safeSnippet = SanitizeStage2Snippet(candidate.SanitizedSnippet);
@@ -761,29 +853,35 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
                 ? ` Field name hint: ${SanitizeStage2Snippet(candidate.FieldHint)}.`
                 : '';
 
-            const chatParams = new ChatParams();
-            chatParams.model = this.logprobModelName;
-            chatParams.maxOutputTokens = 1;
-            chatParams.temperature = 0;
-            chatParams.includeLogProbs = true;
-            chatParams.topLogProbs = DEFAULT_SKYFALL_TOP_LOGPROBS;
-            chatParams.cancellationToken = signal;
-            chatParams.messages = [
-                { role: ChatMessageRole.system, content: SKYFALL_SYSTEM_PROMPT },
-                {
-                    role: ChatMessageRole.user,
-                    content: `EntityType: ${candidate.EntityType}.${fieldContext}\nSnippet: ${safeSnippet}\nAnswer yes or no:`,
-                },
-            ];
-
-            const chatResult = await llm.ChatCompletion(chatParams);
+            const chatResult = await this.runWithPerCallTimeout(
+                this.perCallTimeoutMs,
+                batchSignal,
+                async (callSignal) => {
+                    const chatParams = new ChatParams();
+                    chatParams.model = this.logprobModelName;
+                    chatParams.maxOutputTokens = 1;
+                    chatParams.temperature = 0;
+                    chatParams.includeLogProbs = true;
+                    chatParams.topLogProbs = DEFAULT_SKYFALL_TOP_LOGPROBS;
+                    chatParams.cancellationToken = callSignal;
+                    chatParams.messages = [
+                        { role: ChatMessageRole.system, content: SKYFALL_SYSTEM_PROMPT },
+                        {
+                            role: ChatMessageRole.user,
+                            content: `EntityType: ${candidate.EntityType}.${fieldContext}\nSnippet: ${safeSnippet}\nAnswer yes or no:`,
+                        },
+                    ];
+                    return llm.ChatCompletion(chatParams);
+                }
+            );
             if (!chatResult.success) {
                 throw new Error(chatResult.errorMessage || 'Skyfall logprob verification failed.');
             }
 
-            verdicts.push(this.scoreLogprobChoice(candidate.CandidateIndex, chatResult));
-        }
+            verdicts[idx] = this.scoreLogprobChoice(candidate.CandidateIndex, chatResult);
+        });
 
+        await this.runWithBoundedConcurrency(tasks, this.verifyConcurrency, signal);
         return verdicts;
     }
 
@@ -827,12 +925,16 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         const { Prompt: prompt, AllowedRoutes: allowedRoutes } =
             await this.resolveAuthorizedManagedPrompt(this.verifyPromptName);
 
-        const verdicts: PIICandidateVerdict[] = [];
+        const batches: PIICandidateForVerification[][] = [];
         for (let offset = 0; offset < candidates.length; offset += this.verifyBatchSize) {
-            if (signal?.aborted) {
+            batches.push(candidates.slice(offset, offset + this.verifyBatchSize));
+        }
+
+        const batchVerdicts: PIICandidateVerdict[][] = new Array(batches.length);
+        const tasks = batches.map((chunk, batchIdx) => async (batchSignal: AbortSignal) => {
+            if (batchSignal.aborted) {
                 throw new Error('PII Stage-2 prompt verification aborted.');
             }
-            const chunk = candidates.slice(offset, offset + this.verifyBatchSize);
             const sanitizedBatch = chunk.map((c) => ({
                 i: c.CandidateIndex,
                 entityType: c.EntityType,
@@ -841,13 +943,25 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
                 ...(c.FieldHint ? { fieldHint: SanitizeStage2Snippet(c.FieldHint) } : {}),
             }));
 
-            const promptParams = this.buildManagedPromptParams(prompt, { candidates: sanitizedBatch }, allowedRoutes, signal);
-            const runResult = await this.promptAdapter.ExecutePrompt<unknown>(promptParams);
+            const runResult = await this.runWithPerCallTimeout(
+                this.perCallTimeoutMs,
+                batchSignal,
+                async (callSignal) => {
+                    const promptParams = this.buildManagedPromptParams(
+                        prompt,
+                        { candidates: sanitizedBatch },
+                        allowedRoutes,
+                        callSignal
+                    );
+                    return this.promptAdapter.ExecutePrompt<unknown>(promptParams);
+                }
+            );
             if (!runResult.success) {
                 throw new Error(runResult.errorMessage || `Prompt '${this.verifyPromptName}' failed.`);
             }
 
             const parsedItems = this.parseVerifyItems(runResult.result ?? runResult.rawResult);
+            const verdicts: PIICandidateVerdict[] = [];
             for (const item of parsedItems) {
                 const idx = item.CandidateIndex ?? item.i;
                 if (typeof idx !== 'number') {
@@ -872,71 +986,180 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
                     Reason: item.Reason ?? item.r,
                 });
             }
-        }
+            batchVerdicts[batchIdx] = verdicts;
+        });
 
-        return verdicts;
+        await this.runWithBoundedConcurrency(tasks, this.verifyConcurrency, signal);
+        return batchVerdicts.flat();
     }
 
-    private async extractSingleDocument(
-        text: string,
+    private async extractSingleChunk(
+        chunkText: string,
         request: PIIBatchExtractRequest,
         prompt: MJAIPromptEntityExtended,
         allowedRoutes: readonly ResolvedPromptModelRoute[],
-        signal?: AbortSignal
-    ): Promise<PIISpan[]> {
-        if (text.trim().length === 0) {
-            return [];
+        perCallTimeoutMs: number,
+        batchSignal: AbortSignal
+    ): Promise<VerbatimExtractedItem[]> {
+        if (batchSignal.aborted) {
+            throw new Error('PII Stage-2 extraction aborted.');
         }
-        const chunks = this.chunkText(text);
+        const runResult = await this.runWithPerCallTimeout(
+            perCallTimeoutMs,
+            batchSignal,
+            async (callSignal) => {
+                const promptParams = this.buildManagedPromptParams(
+                    prompt,
+                    {
+                        text: chunkText,
+                        entityTypes: [...request.EntityTypes],
+                        language: request.Language ?? 'en',
+                        allowList: request.AllowList ? [...request.AllowList] : [],
+                        contextWords: request.ContextWords ? [...request.ContextWords] : [],
+                    },
+                    allowedRoutes,
+                    callSignal
+                );
+                return this.promptAdapter.ExecutePrompt<unknown>(promptParams);
+            }
+        );
+        if (!runResult.success) {
+            throw new Error(runResult.errorMessage || `Prompt '${this.extractPromptName}' failed.`);
+        }
+
+        const rawItems = this.parseExtractItems(runResult.result ?? runResult.rawResult);
         const extractedItems: VerbatimExtractedItem[] = [];
-
-        for (const chunkText of chunks) {
-            if (signal?.aborted) {
-                throw new Error('PII Stage-2 extraction aborted.');
+        for (const raw of rawItems) {
+            const entityType = raw.EntityType as PIIEntityType;
+            const value = raw.Value!;
+            if (!request.EntityTypes.includes(entityType)) {
+                continue;
             }
-            const promptParams = this.buildManagedPromptParams(
-                prompt,
-                {
-                    text: chunkText,
-                    entityTypes: [...request.EntityTypes],
-                    language: request.Language ?? 'en',
-                    allowList: request.AllowList ? [...request.AllowList] : [],
-                    contextWords: request.ContextWords ? [...request.ContextWords] : [],
-                },
-                allowedRoutes,
-                signal
-            );
+            extractedItems.push({
+                EntityType: entityType,
+                Value: value,
+                Score: raw.Score,
+                RecognizerName: this.Name,
+            });
+        }
+        return extractedItems;
+    }
 
-            const runResult = await this.promptAdapter.ExecutePrompt<unknown>(promptParams);
-            if (!runResult.success) {
-                throw new Error(runResult.errorMessage || `Prompt '${this.extractPromptName}' failed.`);
+    private resolveEffectivePerCallTimeoutMs(requestPerCallTimeoutMs?: number): number {
+        if (
+            requestPerCallTimeoutMs !== undefined &&
+            Number.isFinite(requestPerCallTimeoutMs) &&
+            requestPerCallTimeoutMs >= 0
+        ) {
+            return requestPerCallTimeoutMs;
+        }
+        return this.perCallTimeoutMs;
+    }
+
+    private async runWithBoundedConcurrency(
+        tasks: readonly ((batchSignal: AbortSignal) => Promise<void>)[],
+        concurrency: number,
+        parentSignal?: AbortSignal
+    ): Promise<void> {
+        if (tasks.length === 0) {
+            return;
+        }
+        if (parentSignal?.aborted) {
+            throw new Error('PII Stage-2 operation aborted.');
+        }
+
+        const batchController = new AbortController();
+        const onParentAbort = (): void => {
+            batchController.abort(parentSignal?.reason ?? new Error('PII Stage-2 operation aborted.'));
+        };
+        if (parentSignal) {
+            parentSignal.addEventListener('abort', onParentAbort, { once: true });
+        }
+
+        let nextIndex = 0;
+        let firstError: unknown;
+        let hasError = false;
+        const workerCount = Math.min(Math.max(1, concurrency), tasks.length);
+
+        const runWorker = async (): Promise<void> => {
+            while (!hasError && !batchController.signal.aborted) {
+                const idx = nextIndex++;
+                if (idx >= tasks.length) {
+                    return;
+                }
+                try {
+                    await tasks[idx](batchController.signal);
+                } catch (err) {
+                    if (!hasError) {
+                        hasError = true;
+                        firstError = err;
+                        batchController.abort(err);
+                    }
+                    return;
+                }
             }
+        };
 
-            const rawItems = this.parseExtractItems(runResult.result ?? runResult.rawResult);
-            for (const raw of rawItems) {
-                const entityType = (raw.EntityType ?? raw.e)?.trim() as PIIEntityType | undefined;
-                const value = (raw.Value ?? raw.v)?.trim();
-                const score = raw.Score ?? raw.s;
-                if (!entityType || !value) {
-                    continue;
-                }
-                if (!request.EntityTypes.includes(entityType)) {
-                    continue;
-                }
-                extractedItems.push({
-                    EntityType: entityType,
-                    Value: value,
-                    Score: typeof score === 'number' ? score : undefined,
-                    RecognizerName: this.Name,
-                });
+        try {
+            await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
+        } finally {
+            if (parentSignal) {
+                parentSignal.removeEventListener('abort', onParentAbort);
             }
         }
 
-        return AnchorVerbatimSpans(text, extractedItems, {
-            CaseInsensitiveFallback: true,
-            RequireWordBoundaries: true,
-            DefaultRecognizerName: this.Name,
-        });
+        if (hasError) {
+            throw firstError;
+        }
+        if (parentSignal?.aborted) {
+            throw new Error('PII Stage-2 operation aborted.');
+        }
+    }
+
+    private async runWithPerCallTimeout<T>(
+        timeoutMs: number,
+        parentSignal: AbortSignal | undefined,
+        fn: (callSignal: AbortSignal) => Promise<T>
+    ): Promise<T> {
+        if (parentSignal?.aborted) {
+            throw new Error('PII Stage-2 call aborted.');
+        }
+        const callController = new AbortController();
+        let onParentAbort: (() => void) | undefined;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+            const racers: Array<Promise<T>> = [fn(callController.signal)];
+            if (Number.isFinite(timeoutMs) && timeoutMs >= 0) {
+                racers.push(
+                    new Promise<never>((_resolve, reject) => {
+                        timer = setTimeout(() => {
+                            const err = new Error(`Stage-2 model call timed out after ${timeoutMs} ms`);
+                            callController.abort(err);
+                            reject(err);
+                        }, timeoutMs);
+                    })
+                );
+            }
+            if (parentSignal) {
+                racers.push(
+                    new Promise<never>((_resolve, reject) => {
+                        onParentAbort = (): void => {
+                            callController.abort(parentSignal.reason ?? new Error('PII Stage-2 call aborted.'));
+                            reject(new Error('PII Stage-2 call aborted.'));
+                        };
+                        parentSignal.addEventListener('abort', onParentAbort, { once: true });
+                    })
+                );
+            }
+            return await Promise.race(racers);
+        } finally {
+            if (timer !== undefined) {
+                clearTimeout(timer);
+            }
+            if (parentSignal && onParentAbort) {
+                parentSignal.removeEventListener('abort', onParentAbort);
+            }
+        }
     }
 
     private buildManagedPromptParams(
@@ -954,6 +1177,8 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         }
         promptParams.cancellationToken = signal;
         promptParams.data = data;
+        // Never persist raw input text, candidate snippets, or extracted PII spans into MJ: AI Prompt Runs (F-2).
+        promptParams.OmitResultAndMessagesInRunLog = true;
         promptParams.additionalParameters = {
             [PII_SKIP_EGRESS_PARAM_KEY]: true,
             ...(allowedRoutes.length > 0 ? { [PII_ALLOWED_ROUTES_PARAM_KEY]: allowedRoutes } : {}),
@@ -989,7 +1214,7 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         if (Array.isArray(parsed)) {
             return parsed as CompactVerifyItem[];
         }
-        if (parsed && typeof parsed === 'object') {
+        if (parsed !== null && typeof parsed === 'object') {
             const obj = parsed as Record<string, unknown>;
             if (Array.isArray(obj['verdicts'])) {
                 return obj['verdicts'] as CompactVerifyItem[];
@@ -998,27 +1223,72 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
                 return obj['results'] as CompactVerifyItem[];
             }
         }
-        return [];
+        throw new Error(
+            `Stage-2 verification prompt '${this.verifyPromptName}' returned an unparseable or unrecognized payload (expected a JSON array or { verdicts | results } wrapper).`
+        );
     }
 
+    /**
+     * Strictly parses Stage-2 extraction output (F-1): accepts ONLY a parsed JSON array or a
+     * recognized wrapper object (`spans` | `entities` | `items`) whose value is an array, and
+     * validates every element. Throws on refusals, empty strings, truncated JSON, unknown
+     * wrapper objects, or malformed items so L0 applies FailClosed or marks Stage2Degraded.
+     * A literal `[]` (or recognized empty wrapper) stays valid.
+     */
     private parseExtractItems(raw: unknown): CompactExtractItem[] {
         const parsed = this.tryParseJsonPayload(raw);
+        let items: unknown[] | null = null;
         if (Array.isArray(parsed)) {
-            return parsed as CompactExtractItem[];
-        }
-        if (parsed && typeof parsed === 'object') {
+            items = parsed;
+        } else if (parsed !== null && typeof parsed === 'object') {
             const obj = parsed as Record<string, unknown>;
             if (Array.isArray(obj['spans'])) {
-                return obj['spans'] as CompactExtractItem[];
-            }
-            if (Array.isArray(obj['entities'])) {
-                return obj['entities'] as CompactExtractItem[];
-            }
-            if (Array.isArray(obj['items'])) {
-                return obj['items'] as CompactExtractItem[];
+                items = obj['spans'];
+            } else if (Array.isArray(obj['entities'])) {
+                items = obj['entities'];
+            } else if (Array.isArray(obj['items'])) {
+                items = obj['items'];
             }
         }
-        return [];
+        if (items === null) {
+            throw new Error(
+                `Stage-2 extraction prompt '${this.extractPromptName}' returned an unparseable or unrecognized payload (expected a JSON array or { spans | entities | items } wrapper).`
+            );
+        }
+        return items.map((item, idx) => this.validateExtractItem(item, idx));
+    }
+
+    private validateExtractItem(item: unknown, index: number): CompactExtractItem {
+        if (item === null || typeof item !== 'object' || Array.isArray(item)) {
+            throw new Error(
+                `Stage-2 extraction prompt '${this.extractPromptName}' returned a non-object item at index ${index}.`
+            );
+        }
+        const record = item as Record<string, unknown>;
+        const rawType = record['EntityType'] !== undefined ? record['EntityType'] : record['e'];
+        const rawValue = record['Value'] !== undefined ? record['Value'] : record['v'];
+        const rawScore = record['Score'] !== undefined ? record['Score'] : record['s'];
+
+        if (typeof rawType !== 'string' || rawType.trim().length === 0) {
+            throw new Error(
+                `Stage-2 extraction prompt '${this.extractPromptName}' returned a malformed item at index ${index}: missing non-empty entity type.`
+            );
+        }
+        if (typeof rawValue !== 'string' || rawValue.trim().length === 0) {
+            throw new Error(
+                `Stage-2 extraction prompt '${this.extractPromptName}' returned a malformed item at index ${index}: missing non-empty verbatim value.`
+            );
+        }
+        if (rawScore !== undefined && (typeof rawScore !== 'number' || !Number.isFinite(rawScore))) {
+            throw new Error(
+                `Stage-2 extraction prompt '${this.extractPromptName}' returned a malformed item at index ${index}: score must be a finite number.`
+            );
+        }
+        return {
+            EntityType: rawType.trim(),
+            Value: rawValue.trim(),
+            ...(rawScore !== undefined ? { Score: rawScore } : {}),
+        };
     }
 
     private tryParseJsonPayload(raw: unknown): unknown {
@@ -1032,7 +1302,7 @@ export class MJPromptPIIDecisionModel implements IPIIDecisionModel {
         try {
             return JSON.parse(trimmed);
         } catch {
-            const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+            const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
             if (fenced && fenced[1]) {
                 try {
                     return JSON.parse(fenced[1].trim());

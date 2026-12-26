@@ -7,7 +7,7 @@
  * @module @memberjunction/content-pipeline
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, createHmac } from 'node:crypto';
 import { CompositeKey, EntityInfo, IMetadataProvider, LogError, Metadata, RunView, UserInfo } from '@memberjunction/core';
 import {
     IsGraphBuildingEnabled,
@@ -32,15 +32,18 @@ import { MJPIIProtectionEngine } from '@memberjunction/pii-protection-mj';
 import { RecordProcessExecutor } from '@memberjunction/record-set-processor';
 import { ContentPipelineDeleteMarker } from './ContentPipelineDeleteMarker.js';
 import { ContentSourceConfigurationResolver } from './ContentSourceConfigurationResolver.js';
+import {
+    CONTENT_PIPELINE_EXTRACT_PROCESS_ID,
+    ResolveExtractProcessPIIOptions,
+} from './ExtractPIIOptionsResolver.js';
 import { WhereAnyOf, WhereEqual } from './Filters.js';
 import { IsCallerOwnedUploadURL, IsRecordTextItemURL, IsUploadItemURL, RECORD_TEXT_URL_PREFIX, RecordTextItemURL, UPLOAD_URL_PREFIX, UploadItemURL } from './UploadLocator.js';
 import { ResolveSourceDriver } from './stages/DiscoverStage.js';
 import { SCRUB_PII_STAGE, ScrubPIIStage } from './stages/ScrubPIIStage.js';
 
+export { CONTENT_PIPELINE_EXTRACT_PROCESS_ID } from './ExtractPIIOptionsResolver.js';
 export { IsCallerOwnedUploadURL, IsRecordTextItemURL, IsUploadItemURL, RECORD_TEXT_URL_PREFIX, RecordTextItemURL, UPLOAD_URL_PREFIX, UploadItemURL } from './UploadLocator.js';
 
-/** Shipped Record Process ID for `Content Pipeline — Extract`. */
-export const CONTENT_PIPELINE_EXTRACT_PROCESS_ID = '95A91363-74BB-4532-A109-4E6F45EEC100';
 /** Shipped Record Process ID for `Content Pipeline — Tag`. */
 export const CONTENT_PIPELINE_TAG_PROCESS_ID = '60BE8612-B278-4C06-A06C-CF9365D9C1B2';
 /** Shipped Record Process ID for `Content Pipeline — Segment`. */
@@ -197,6 +200,7 @@ interface ContentSourceSummary {
 interface ScrubbedTextPayload {
     Text: string | null;
     Name: string;
+    Description: string | null;
     Quarantined: boolean;
     VaultID: string | null;
     Working: WorkingRecord | null;
@@ -311,25 +315,40 @@ export class ContentUploadIngestor {
         }
         const source = await this.loadAndValidatePushOnlySource(request.ContentSourceID, provider, contextUser);
         const url = this.recordTextURL(request.Origin, provider);
-        const effectiveRedactionModeID = await this.resolveEffectiveRedactionModeID(source, provider, contextUser);
+        const piiStageConfig = await this.resolveTextIngestPIIConfig(source, provider, contextUser);
         const scrubbed = await this.scrubTextPayloadIfConfigured(
             source,
-            effectiveRedactionModeID,
+            piiStageConfig,
             url,
             request,
             provider,
             contextUser,
         );
         const checksum =
-            scrubbed.Text !== null ? createHash('sha256').update(scrubbed.Text, 'utf8').digest('hex') : null;
+            scrubbed.Text === null
+                ? null
+                : scrubbed.VaultID
+                  ? createHmac('sha256', MJPIIProtectionEngine.Instance.GetCacheKeyHmacSecret())
+                        .update(request.Text, 'utf8')
+                        .digest('hex')
+                  : createHash('sha256').update(scrubbed.Text, 'utf8').digest('hex');
         const existing = await this.queryContentItemByURL(source.ID, url, provider, contextUser);
         const entityRecordDocumentID = await this.findOrCreateEntityRecordDocument(source, request.Origin, provider, contextUser);
         if (!scrubbed.Quarantined && existing && checksum !== null && existing.Checksum === checksum) {
-            if (scrubbed.VaultID) {
-                // Clean up the newly minted vault since the persisted item and its existing vault remain unchanged.
-                await MJPIIProtectionEngine.Instance.VaultStorage.Delete(scrubbed.VaultID).catch(() => undefined);
+            const metadataChanged =
+                existing.Name !== scrubbed.Name || (existing.Description ?? null) !== scrubbed.Description;
+            await this.refreshTextItemTitle(
+                existing,
+                { ...request, Name: scrubbed.Name, Description: scrubbed.Description },
+                provider,
+                contextUser,
+            );
+            // Under reversible pseudonymization, different raw PII values in Name/Description produce
+            // identical placeholder strings (e.g. [[PII:EMAIL_ADDRESS_2]]), so always update the
+            // item's ScrubPII:VaultID to the fresh vault matching the latest payload.
+            if (scrubbed.Working && (metadataChanged || scrubbed.VaultID)) {
+                await this.runPostCommitHooksForTextItem(scrubbed.Working, existing.ID, provider, contextUser);
             }
-            await this.refreshTextItemTitle(existing, { ...request, Name: scrubbed.Name }, provider, contextUser);
             return { ContentItemID: existing.ID, Unchanged: true, ReplacedContentItemID: null, EntityRecordDocumentID: entityRecordDocumentID };
         }
         if (existing) {
@@ -337,7 +356,6 @@ export class ContentUploadIngestor {
         }
         const item = await this.createTextContentItem(
             source,
-            request,
             url,
             scrubbed,
             checksum,
@@ -474,30 +492,68 @@ export class ContentUploadIngestor {
     }
 
     /**
-     * Runs `ScrubPIIStage` in-memory over `request.Text` and `request.Name` before anything is persisted
-     * or segmented whenever the source/type cascade specifies a `RedactionModeID`. Fails closed on any
-     * mode-resolution, durable-vault, or Stage-2 failure.
+     * Resolves the effective `ScrubPIIStage` configuration for text pushes by combining the shared
+     * `Content Pipeline — Extract` process PII options (`PIIAction`, `PIIProfile`, `PIIEntityTypes`,
+     * `RedactionModeID`, etc. — highest precedence, F-6) with the `ContentSource ?? ContentType`
+     * `RedactionModeID` cascade when no explicit action/mode is configured on the Extract process.
+     */
+    private async resolveTextIngestPIIConfig(
+        source: ContentSourceSummary,
+        provider: IMetadataProvider,
+        contextUser: UserInfo,
+    ): Promise<Record<string, unknown> | null> {
+        const extractPIIOptions = await ResolveExtractProcessPIIOptions(provider, contextUser);
+        const hasExplicitExtractPolicy =
+            extractPIIOptions['PIIAction'] !== undefined || extractPIIOptions['RedactionModeID'] !== undefined;
+        if (hasExplicitExtractPolicy) {
+            return extractPIIOptions;
+        }
+        const effectiveRedactionModeID = await this.resolveEffectiveRedactionModeID(source, provider, contextUser);
+        if (!effectiveRedactionModeID) {
+            return null;
+        }
+        return {
+            ...extractPIIOptions,
+            RedactionModeID: effectiveRedactionModeID,
+        };
+    }
+
+    /**
+     * Runs `ScrubPIIStage` in-memory over `request.Text`, `request.Name`, and `request.Description`
+     * before anything is persisted or segmented whenever the Extract process PII options or the
+     * source/type cascade specify a PII policy. Fails closed on any mode-resolution, durable-vault,
+     * or Stage-2 failure (F-5, F-6).
      */
     private async scrubTextPayloadIfConfigured(
         source: ContentSourceSummary,
-        effectiveRedactionModeID: string | null,
+        piiStageConfig: Record<string, unknown> | null,
         url: string,
         request: ContentTextIngestRequest,
         provider: IMetadataProvider,
         contextUser: UserInfo,
     ): Promise<ScrubbedTextPayload> {
-        if (!effectiveRedactionModeID) {
-            return { Text: request.Text, Name: request.Name, Quarantined: false, VaultID: null, Working: null };
+        if (!piiStageConfig) {
+            return {
+                Text: request.Text,
+                Name: request.Name,
+                Description: request.Description ?? null,
+                Quarantined: false,
+                VaultID: null,
+                Working: null,
+            };
         }
         const working = new WorkingRecord(new WorkingRecordIdentity('Content Item', url));
         working.Restore('Title', request.Name, ConfidenceScale.CallerTitle, 'Upload');
         working.Restore('Text', request.Text, ConfidenceScale.ExtractorText, 'Upload');
         working.SetExtension('Pipeline', 'contentSourceID', source.ID);
+        if (typeof request.Description === 'string' && request.Description.length > 0) {
+            working.SetExtension('Pipeline', 'description', request.Description);
+        }
 
         const stageContext: StageContext = {
             ContextUser: contextUser,
             Provider: provider,
-            Configuration: { RedactionModeID: effectiveRedactionModeID },
+            Configuration: piiStageConfig,
             IsTest: false,
             Signal: new AbortController().signal,
             ReportProgress: () => undefined,
@@ -518,9 +574,15 @@ export class ContentUploadIngestor {
         const quarantined =
             outcome.Status === 'Skipped' || working.GetExtension<boolean>(SCRUB_PII_STAGE, 'quarantined') === true;
         const vaultID = working.GetExtension<string | null>(SCRUB_PII_STAGE, 'vaultId') ?? null;
+        const scrubbedDescription = working.GetExtension<string | null>('Pipeline', 'description');
         return {
             Text: quarantined ? null : String(working.Get('Text') ?? ''),
             Name: quarantined ? '' : String(working.Get('Title') ?? ''),
+            Description: quarantined
+                ? null
+                : scrubbedDescription !== undefined
+                  ? scrubbedDescription
+                  : (request.Description ?? null),
             Quarantined: quarantined,
             VaultID: vaultID,
             Working: working,
@@ -558,7 +620,6 @@ export class ContentUploadIngestor {
     /** A Content Item whose text is already extracted, so the run starts at Segment. */
     private async createTextContentItem(
         source: ContentSourceSummary,
-        request: ContentTextIngestRequest,
         url: string,
         scrubbed: ScrubbedTextPayload,
         checksum: string | null,
@@ -574,7 +635,7 @@ export class ContentUploadIngestor {
         item.ContentFileTypeID = source.ContentFileTypeID;
         item.URL = url;
         item.Name = scrubbed.Name;
-        item.Description = request.Description ?? null;
+        item.Description = scrubbed.Description;
         item.Text = scrubbed.Text;
         item.Checksum = checksum;
         item.FieldConfidence = this.callerTitleFieldConfidence();

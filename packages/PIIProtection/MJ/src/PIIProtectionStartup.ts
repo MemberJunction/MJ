@@ -74,8 +74,10 @@ export interface PIIStage2StartupOptions {
      * under the default trust tiers unless explicitly attested.
      */
     AttestedBAAVendors?: readonly string[];
-    /** Optional Stage-2 timeout ceiling in ms (overrides `MJ_PII_STAGE2_TIMEOUT_MS`, default 15,000 ms). */
+    /** Optional Stage-2 per-call timeout ceiling in ms (overrides `MJ_PII_STAGE2_TIMEOUT_MS`, default 15,000 ms). */
     Stage2TimeoutMs?: number;
+    /** Optional max concurrent Stage-2 chunk extraction calls (overrides `MJ_PII_STAGE2_EXTRACT_CONCURRENCY`, default 4). */
+    ExtractConcurrency?: number;
     /** Optional managed prompt name override for candidate verification. */
     VerifyPromptName?: string;
     /** Optional managed prompt name override for unstructured span extraction. */
@@ -173,6 +175,7 @@ export class PIIProtectionStartup extends BaseSingleton<PIIProtectionStartup> im
 
         const { AllowedTrustTiers, MaxTrustTier } = this.resolveStage2TrustTiers(options);
         const attestedBAAVendors = this.resolveAttestedBAAVendors(options);
+        const extractConcurrency = this.resolveExtractConcurrency(options?.ExtractConcurrency);
         const stage2Model = new MJPromptPIIDecisionModel({
             AllowedTrustTiers: AllowedTrustTiers,
             MaxTrustTier: MaxTrustTier,
@@ -182,6 +185,8 @@ export class PIIProtectionStartup extends BaseSingleton<PIIProtectionStartup> im
             PromptAdapter: options?.PromptAdapter,
             VerifyPromptName: options?.VerifyPromptName ?? (process.env.MJ_PII_STAGE2_VERIFY_PROMPT_NAME?.trim() || undefined),
             ExtractPromptName: options?.ExtractPromptName ?? (process.env.MJ_PII_STAGE2_EXTRACT_PROMPT_NAME?.trim() || undefined),
+            PerCallTimeoutMs: stage2TimeoutMs,
+            ...(extractConcurrency !== undefined ? { ExtractConcurrency: extractConcurrency } : {}),
         });
 
         piiEngine.Configure({
@@ -358,6 +363,20 @@ export class PIIProtectionStartup extends BaseSingleton<PIIProtectionStartup> im
             }
         }
         return DEFAULT_MANAGED_PROMPT_STAGE2_TIMEOUT_MS;
+    }
+
+    private resolveExtractConcurrency(overrideConcurrency?: number): number | undefined {
+        if (overrideConcurrency !== undefined && Number.isFinite(overrideConcurrency) && overrideConcurrency >= 1) {
+            return Math.floor(overrideConcurrency);
+        }
+        const envRaw = process.env.MJ_PII_STAGE2_EXTRACT_CONCURRENCY?.trim();
+        if (envRaw && envRaw.length > 0) {
+            const parsed = Number(envRaw);
+            if (Number.isFinite(parsed) && parsed >= 1) {
+                return Math.floor(parsed);
+            }
+        }
+        return undefined;
     }
 
     private resolveSweepIntervalMs(overrideMs?: number): number {

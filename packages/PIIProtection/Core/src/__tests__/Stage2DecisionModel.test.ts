@@ -797,4 +797,44 @@ describe('PIIProtectionEngine Stage-2 Orchestration & Safety Invariants', () => 
         expect(structRes.RedactedText).toBe(overlapText);
         expect(structRes.RedactionCount).toBe(0);
     });
+
+    it('honors EstimateBatchTimeoutMs scaling and forwards PerCallTimeoutMs to multi-call ExtractSpans models (F-4)', async () => {
+        let observedPerCallTimeout: number | undefined;
+        let observedScaleArgs: { perCall: number; verifyCount: number; textCount: number } | undefined;
+
+        const chunkedModel: IPIIDecisionModel = {
+            Name: 'ScaledMultiChunkModel',
+            SupportsCandidateVerification: false,
+            SupportsSpanExtraction: true,
+            TrustTier: 'Local',
+            EstimateBatchTimeoutMs: (perCallTimeoutMs, verifyCandidateCount, extractTexts) => {
+                observedScaleArgs = {
+                    perCall: perCallTimeoutMs,
+                    verifyCount: verifyCandidateCount,
+                    textCount: extractTexts.length,
+                };
+                return perCallTimeoutMs * 4;
+            },
+            ExtractSpans: async (req) => {
+                observedPerCallTimeout = req.PerCallTimeoutMs;
+                // Wait longer than the per-call limit (80 ms) but within the scaled batch ceiling (320 ms)
+                await new Promise((resolve) => setTimeout(resolve, 130));
+                return req.Texts.map((t) =>
+                    AnchorVerbatimSpans(t, [{ EntityType: 'PERSON', Value: 'Jane Doe', Score: 0.95 }])
+                );
+            },
+        };
+
+        const engine = new PIIProtectionEngine({
+            Stage2Model: chunkedModel,
+            Stage2TimeoutMs: 80,
+        });
+
+        const res = await engine.Redact('Patient Jane Doe', { Profile: 'HIPAA_SafeHarbor' });
+        expect(observedScaleArgs).toEqual({ perCall: 80, verifyCount: 0, textCount: 1 });
+        expect(observedPerCallTimeout).toBe(80);
+        expect(res.Stage2Used).toBe(true);
+        expect(res.Stage2Degraded).toBe(false);
+        expect(res.RedactedText).toBe('Patient [REDACTED_PERSON]');
+    });
 });

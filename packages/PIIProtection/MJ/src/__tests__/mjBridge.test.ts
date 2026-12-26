@@ -7,7 +7,9 @@ import type { AIPromptParams, AIPromptRunResult, MJAIPromptEntityExtended } from
 import { ClassRequiresSubclass, RegisterClass } from '@memberjunction/global';
 import {
     type IPIIDecisionModel,
+    PIIProtectionEngine,
     type PIISpan,
+    PIIStage2FailedClosedError,
     PIIVault,
 } from '@memberjunction/pii-protection';
 import {
@@ -561,6 +563,264 @@ describe('MJPromptPIIDecisionModel', () => {
         expect(extracted[0][0].EntityType).toBe('PERSON');
         expect('Patient Jane Doe arrived for consultation.'.slice(extracted[0][0].Start, extracted[0][0].End)).toBe('Jane Doe');
     });
+
+    it('rejects unparseable, refused, truncated, empty, unknown-wrapper, and malformed extraction replies while allowing literal [] (F-1)', async () => {
+        const samplePHI = 'Patient Jane Doe, MRN A99812, diagnosed with lupus, lives in Boston.';
+
+        const buildModelForReply = (reply: { result?: unknown; rawResult?: string }): MJPromptPIIDecisionModel =>
+            new MJPromptPIIDecisionModel({
+                AllowedTrustTiers: ['Local', 'VPC_Private', 'BAA_Cloud'],
+                AttestedBAAVendors: ['Google'],
+                PromptAdapter: {
+                    FindPromptByName: async (name) => ({ ID: `p-${name}`, Name: name } as unknown as MJAIPromptEntityExtended),
+                    ResolvePromptRoutes: async () => [
+                        { ModelID: 'm-gem', ModelName: 'Gemini 3.1 Flash-Lite', VendorName: 'Google', DriverClass: 'GeminiLLM' },
+                    ],
+                    ExecutePrompt: async <T = unknown>(): Promise<AIPromptRunResult<T>> =>
+                        ({
+                            success: true,
+                            result: reply.result as T,
+                            rawResult: reply.rawResult,
+                        }) as unknown as AIPromptRunResult<T>,
+                },
+            });
+
+        const invalidReplies: Array<{ label: string; reply: { result?: unknown; rawResult?: string } }> = [
+            {
+                label: 'refusal sentence',
+                reply: { result: "I'm sorry, I cannot analyze patient medical records." },
+            },
+            {
+                label: 'refusal with example fenced []',
+                reply: { result: 'I cannot comply with that request. Example output:\n```json\n[]\n```' },
+            },
+            {
+                label: 'truncated JSON',
+                reply: { result: '[{"e":"PERSON","v":"Jane Doe"' },
+            },
+            {
+                label: 'unknown wrapper object (string)',
+                reply: { result: '{"findings":[{"e":"PERSON","v":"Jane Doe","s":0.95}]}' },
+            },
+            {
+                label: 'unknown wrapper object (parsed)',
+                reply: { result: { findings: [{ e: 'PERSON', v: 'Jane Doe', s: 0.95 }] } },
+            },
+            {
+                label: 'empty string',
+                reply: { result: '', rawResult: '' },
+            },
+            {
+                label: 'null payload',
+                reply: { result: null },
+            },
+            {
+                label: 'malformed array item missing value',
+                reply: { result: [{ e: 'PERSON', v: '' }] },
+            },
+            {
+                label: 'malformed array item with wrong keys',
+                reply: { result: [{ type: 'PERSON', text: 'Jane Doe' }] },
+            },
+            {
+                label: 'malformed array item non-object',
+                reply: { result: [null] },
+            },
+            {
+                label: 'malformed array item non-numeric score',
+                reply: { result: [{ e: 'PERSON', v: 'Jane Doe', s: 'high' }] },
+            },
+        ];
+
+        for (const testCase of invalidReplies) {
+            const hipaaEngine = new PIIProtectionEngine({ Stage2Model: buildModelForReply(testCase.reply) });
+            await expect(
+                hipaaEngine.Redact(samplePHI, { Profile: 'HIPAA_SafeHarbor' }),
+                `HIPAA_SafeHarbor must fail closed for ${testCase.label}`
+            ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+
+            const nerEngine = new PIIProtectionEngine({ Stage2Model: buildModelForReply(testCase.reply) });
+            const nerResult = await nerEngine.Redact(samplePHI, { Profile: 'EnterpriseNER' });
+            expect(nerResult.Stage2Degraded, `EnterpriseNER must set Stage2Degraded=true for ${testCase.label}`).toBe(true);
+            expect(nerResult.Stage2Used, `EnterpriseNER must set Stage2Used=false for ${testCase.label}`).toBe(false);
+        }
+
+        // Literal [] and recognized empty wrappers MUST remain valid clean replies
+        const validEmptyReplies: Array<{ result?: unknown; rawResult?: string }> = [
+            { result: [] },
+            { result: '[]' },
+            { result: '```json\n[]\n```' },
+            { result: { spans: [] } },
+            { result: { entities: [] } },
+            { result: { items: [] } },
+        ];
+        for (const reply of validEmptyReplies) {
+            const hipaaEngine = new PIIProtectionEngine({ Stage2Model: buildModelForReply(reply) });
+            const res = await hipaaEngine.Redact('The quick brown fox jumps over the lazy dog.', {
+                Profile: 'HIPAA_SafeHarbor',
+            });
+            expect(res.Stage2Used).toBe(true);
+            expect(res.Stage2Degraded).toBe(false);
+            expect(res.RedactionCount).toBe(0);
+        }
+    });
+
+    it('sets OmitResultAndMessagesInRunLog=true on both verify and extract managed prompt params so raw PII is never logged to MJ: AI Prompt Runs (F-2)', async () => {
+        const captured: Array<{ PromptName: string; OmitResultAndMessagesInRunLog: boolean | undefined }> = [];
+        const adapter: IPromptExecutionAdapter = {
+            FindPromptByName: async (name) => ({ ID: `p-${name}`, Name: name } as unknown as MJAIPromptEntityExtended),
+            ResolvePromptRoutes: async () => [
+                { ModelID: 'm-local', ModelName: 'gemma-4-e2b', VendorName: 'LlamaCpp', DriverClass: 'LlamaCppLLM' },
+            ],
+            ExecutePrompt: async <T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>> => {
+                captured.push({
+                    PromptName: params.prompt.Name,
+                    OmitResultAndMessagesInRunLog: params.OmitResultAndMessagesInRunLog,
+                });
+                if (params.prompt.Name.includes('Verify')) {
+                    return { success: true, result: [{ i: 0, v: 1, c: 0.91 }] as unknown as T } as unknown as AIPromptRunResult<T>;
+                }
+                return {
+                    success: true,
+                    result: [{ e: 'PERSON', v: 'Jane Doe', s: 0.95 }] as unknown as T,
+                } as unknown as AIPromptRunResult<T>;
+            },
+        };
+
+        const model = new MJPromptPIIDecisionModel({
+            MaxTrustTier: 'Local',
+            PromptAdapter: adapter,
+        });
+
+        await model.VerifyCandidates([
+            { CandidateIndex: 0, EntityType: 'US_SSN', Stage1Score: 0.5, SanitizedSnippet: 'ID [[TARGET]]123456789[[/TARGET]]' },
+        ]);
+        await model.ExtractSpans({
+            Texts: ['Patient Jane Doe'],
+            EntityTypes: ['PERSON'],
+            ScoreThreshold: 0.7,
+        });
+
+        expect(captured).toHaveLength(2);
+        expect(captured[0].PromptName).toContain('Verify');
+        expect(captured[0].OmitResultAndMessagesInRunLog).toBe(true);
+        expect(captured[1].PromptName).toContain('Extract');
+        expect(captured[1].OmitResultAndMessagesInRunLog).toBe(true);
+    });
+
+    it('scales batch deadline across multi-chunk long documents with bounded concurrency while enforcing per-call timeouts (F-4)', async () => {
+        // Build a ~60 KB document with PHI near both the beginning and the very end (~34 chunks at default 2,000 chars)
+        const filler = 'Standard clinical intake note with routine vital signs and no personal identifiers. '.repeat(710);
+        const longDoc = `Patient Jane Doe admitted in Seattle. ${filler} Follow-up scheduled for Dr. Marcus Vance in Boston.`;
+        expect(longDoc.length).toBeGreaterThan(58_000);
+
+        let activeCalls = 0;
+        let peakConcurrentCalls = 0;
+        let totalCalls = 0;
+        const perCallLimitMs = 150;
+        const perCallDelayMs = 35;
+
+        const multiChunkAdapter: IPromptExecutionAdapter = {
+            FindPromptByName: async (name) => ({ ID: `p-${name}`, Name: name } as unknown as MJAIPromptEntityExtended),
+            ResolvePromptRoutes: async () => [
+                { ModelID: 'm-local', ModelName: 'gemma-4-e2b', VendorName: 'LlamaCpp', DriverClass: 'LlamaCppLLM' },
+            ],
+            ExecutePrompt: async <T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>> => {
+                activeCalls++;
+                totalCalls++;
+                peakConcurrentCalls = Math.max(peakConcurrentCalls, activeCalls);
+                try {
+                    await new Promise((resolve) => setTimeout(resolve, perCallDelayMs));
+                    const chunkText = String((params.data as { text?: string } | undefined)?.text ?? '');
+                    const items: Array<{ e: string; v: string; s: number }> = [];
+                    if (chunkText.includes('Jane Doe')) {
+                        items.push({ e: 'PERSON', v: 'Jane Doe', s: 0.95 });
+                    }
+                    if (chunkText.includes('Seattle')) {
+                        items.push({ e: 'LOCATION', v: 'Seattle', s: 0.91 });
+                    }
+                    if (chunkText.includes('Marcus Vance')) {
+                        items.push({ e: 'PERSON', v: 'Marcus Vance', s: 0.94 });
+                    }
+                    if (chunkText.includes('Boston')) {
+                        items.push({ e: 'LOCATION', v: 'Boston', s: 0.91 });
+                    }
+                    return { success: true, result: items as unknown as T } as unknown as AIPromptRunResult<T>;
+                } finally {
+                    activeCalls--;
+                }
+            },
+        };
+
+        const engine = new PIIProtectionEngine({
+            Stage2Model: new MJPromptPIIDecisionModel({
+                MaxTrustTier: 'Local',
+                ExtractConcurrency: 4,
+                PerCallTimeoutMs: perCallLimitMs,
+                PromptAdapter: multiChunkAdapter,
+            }),
+            Stage2TimeoutMs: perCallLimitMs,
+        });
+
+        const startedAt = Date.now();
+        const res = await engine.Redact(longDoc, { Profile: 'HIPAA_SafeHarbor' });
+        const elapsedMs = Date.now() - startedAt;
+
+        // 34 chunks / concurrency 4 = 9 waves * 35 ms >= 280 ms, strictly exceeding the 150 ms per-call limit!
+        expect(totalCalls).toBeGreaterThanOrEqual(30);
+        expect(elapsedMs).toBeGreaterThan(perCallLimitMs);
+        expect(peakConcurrentCalls).toBeGreaterThan(1);
+        expect(peakConcurrentCalls).toBeLessThanOrEqual(4);
+        expect(res.Stage2Used).toBe(true);
+        expect(res.Stage2Degraded).toBe(false);
+        expect(res.RedactedText).not.toContain('Jane Doe');
+        expect(res.RedactedText).not.toContain('Marcus Vance');
+        expect(res.RedactedText).not.toContain('Seattle');
+        expect(res.RedactedText).not.toContain('Boston');
+
+        // A single hung chunk exceeding the per-call limit MUST still fail closed promptly (not wait for all waves!)
+        let hungCallIndex = 0;
+        const hungChunkAdapter: IPromptExecutionAdapter = {
+            FindPromptByName: async (name) => ({ ID: `p-${name}`, Name: name } as unknown as MJAIPromptEntityExtended),
+            ResolvePromptRoutes: async () => [
+                { ModelID: 'm-local', ModelName: 'gemma-4-e2b', VendorName: 'LlamaCpp', DriverClass: 'LlamaCppLLM' },
+            ],
+            ExecutePrompt: async <T = unknown>(params: AIPromptParams): Promise<AIPromptRunResult<T>> => {
+                const idx = hungCallIndex++;
+                if (idx === 1) {
+                    await new Promise<void>((resolve, reject) => {
+                        const timer = setTimeout(resolve, 2_000);
+                        params.cancellationToken?.addEventListener(
+                            'abort',
+                            () => {
+                                clearTimeout(timer);
+                                reject(new Error('aborted'));
+                            },
+                            { once: true }
+                        );
+                    });
+                }
+                return { success: true, result: [] as unknown as T } as unknown as AIPromptRunResult<T>;
+            },
+        };
+
+        const hungEngine = new PIIProtectionEngine({
+            Stage2Model: new MJPromptPIIDecisionModel({
+                MaxTrustTier: 'Local',
+                ExtractConcurrency: 2,
+                PerCallTimeoutMs: 80,
+                PromptAdapter: hungChunkAdapter,
+            }),
+            Stage2TimeoutMs: 80,
+        });
+
+        const hungStart = Date.now();
+        await expect(hungEngine.Redact(longDoc, { Profile: 'HIPAA_SafeHarbor' })).rejects.toBeInstanceOf(
+            PIIStage2FailedClosedError
+        );
+        // Should abort shortly after the 80ms per-call timeout, well before 17 waves * 80ms = 1360ms
+        expect(Date.now() - hungStart).toBeLessThan(600);
+    });
 });
 
 describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', () => {
@@ -687,6 +947,122 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
             owner
         );
         expect(restoredDurable?.Text).toBe('Email bob@example.org');
+    });
+
+    it('persists continuations of durable vaults back to durable storage regardless of PersistVault and prevents stale ephemeral shadowing across restarts/replicas (F-3)', async () => {
+        const durableMap = new Map<
+            string,
+            { VaultID: string; OwnerUserID?: string; CreatedAt: number; ExpiresAt?: number; Ciphertext: string }
+        >();
+        const sharedCipher = createAes256GcmTestCipher();
+        const sharedDurableStore = {
+            IsDurable: true,
+            Put: async (env: { VaultID: string; OwnerUserID?: string; CreatedAt: number; ExpiresAt?: number; Ciphertext: string }) => {
+                durableMap.set(env.VaultID, { ...env });
+            },
+            Get: async (id: string) => {
+                const found = durableMap.get(id);
+                return found ? { ...found } : undefined;
+            },
+            Delete: async (id: string) => durableMap.delete(id),
+            SweepExpired: async () => 0,
+            Clear: async () => durableMap.clear(),
+        };
+        const makeDurableStorage = () =>
+            new EncryptedPIIVaultStorage({
+                EncryptionKeyID: '85B814C8-A01B-4AE3-A252-DC9D54C914C7',
+                Cipher: sharedCipher,
+                BackingStore: sharedDurableStore,
+            });
+
+        const replicaA = new MJPIIProtectionEngine();
+        replicaA.Configure({ VaultStorage: makeDurableStorage() });
+
+        // 1. Redact alice@ with PersistVault=true -> creates durable vault V with [[PII:EMAIL_ADDRESS_1]]
+        const aliceRes = await replicaA.Redact('Mail alice@example.org', {
+            Mode: 'pseudonymize',
+            PersistVault: true,
+            ContextUser: owner,
+        });
+        const vaultID = aliceRes.Vault!.VaultID;
+        expect(aliceRes.RedactedText).toBe('Mail [[PII:EMAIL_ADDRESS_1]]');
+
+        // 2. Continue vault V on replicaA WITHOUT PersistVault (omitted) AND via ScrubStructured with PersistVault=false:
+        //    both MUST save back to durable storage so tokens survive a restart / replica hop!
+        const bobRes = await replicaA.Redact('Mail bob@example.org', {
+            Mode: 'pseudonymize',
+            VaultID: vaultID,
+            ContextUser: owner,
+        });
+        expect(bobRes.RedactedText).toBe('Mail [[PII:EMAIL_ADDRESS_2]]');
+
+        const daveRes = await replicaA.ScrubStructured(
+            { email: 'dave@example.org' },
+            { Mode: 'pseudonymize', VaultID: vaultID, PersistVault: false, ContextUser: owner }
+        );
+        expect((daveRes.ScrubbedData as { email: string }).email).toBe('[[PII:EMAIL_ADDRESS_3]]');
+
+        // 3. Simulate restart / second replica (fresh MJPIIProtectionEngine with empty ephemeral store)
+        const replicaB = new MJPIIProtectionEngine();
+        replicaB.Configure({ VaultStorage: makeDurableStorage() });
+
+        // 4. Redact carol@ on replicaB with VaultID=V -> MUST mint [[PII:EMAIL_ADDRESS_4]], NEVER collide with _2/_3!
+        const carolRes = await replicaB.Redact('Mail carol@example.org', {
+            Mode: 'pseudonymize',
+            VaultID: vaultID,
+            PersistVault: true,
+            ContextUser: owner,
+        });
+        expect(carolRes.RedactedText).toBe('Mail [[PII:EMAIL_ADDRESS_4]]');
+
+        // 5. Rehydrating every message on replicaB restores the exact original person (ZERO cross-person corruption!)
+        expect((await replicaB.RehydrateWithVaultID(aliceRes.RedactedText, vaultID, owner))?.Text).toBe(
+            'Mail alice@example.org'
+        );
+        expect((await replicaB.RehydrateWithVaultID(bobRes.RedactedText, vaultID, owner))?.Text).toBe(
+            'Mail bob@example.org'
+        );
+        expect(
+            (await replicaB.RehydrateWithVaultID((daveRes.ScrubbedData as { email: string }).email, vaultID, owner))?.Text
+        ).toBe('dave@example.org');
+        expect((await replicaB.RehydrateWithVaultID(carolRes.RedactedText, vaultID, owner))?.Text).toBe(
+            'Mail carol@example.org'
+        );
+
+        // 6. Stale-ephemeral shadowing test: replicaA holds an ephemeral copy of V2 with only alice@,
+        //    while replicaB writes a newer durable copy of V2 containing both alice@ and bob@.
+        //    replicaA MUST read the newer durable copy instead of its stale ephemeral copy!
+        const ephemStart = await replicaA.Redact('Mail alice@example.org', {
+            Mode: 'pseudonymize',
+            PersistVault: false,
+            ContextUser: owner,
+        });
+        const v2 = ephemStart.Vault!.VaultID;
+        expect(durableMap.has(v2)).toBe(false);
+
+        const newerVault = PIIVault.FromSnapshot(ephemStart.Vault!.ExportSnapshot());
+        const bobV2Token = newerVault.GetOrCreateToken('EMAIL_ADDRESS', 'bob@example.org');
+        expect(bobV2Token).toBe('[[PII:EMAIL_ADDRESS_2]]');
+        await makeDurableStorage().SaveForUser(newerVault.ExportSnapshot(), owner);
+
+        // replicaA still has the stale ephemeral copy in memory, yet loadAuthorizedVaultSnapshot MUST prefer durable!
+        const restoredFromDurable = await replicaA.RehydrateWithVaultID(
+            `Pair: [[PII:EMAIL_ADDRESS_1]] & ${bobV2Token}`,
+            v2,
+            owner
+        );
+        expect(restoredFromDurable?.Text).toBe('Pair: alice@example.org & bob@example.org');
+
+        // Continuing V2 on replicaA MUST allocate _3 (from durable) and save back to durable + clear stale ephemeral
+        const erinRes = await replicaA.Redact('Mail erin@example.org', {
+            Mode: 'pseudonymize',
+            VaultID: v2,
+            ContextUser: owner,
+        });
+        expect(erinRes.RedactedText).toBe('Mail [[PII:EMAIL_ADDRESS_3]]');
+        expect((await replicaB.RehydrateWithVaultID(erinRes.RedactedText, v2, owner))?.Text).toBe(
+            'Mail erin@example.org'
+        );
     });
 
     it('PIIProtectionStartup wires durable EncryptedPIIVaultStorage when key is accessible and fails closed when unavailable (F-8)', async () => {

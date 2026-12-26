@@ -1,3 +1,4 @@
+import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CompositeKey } from '@memberjunction/core';
 import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
@@ -11,7 +12,10 @@ import {
     WorkingRecord,
     WorkingRecordIdentity,
 } from '@memberjunction/content-pipeline-base';
+import { type IPIIDecisionModel, AnchorVerbatimSpans } from '@memberjunction/pii-protection';
 import {
+    EncryptedPIIVaultStorage,
+    type IPIIVaultCipher,
     MJPIIProtectionEngine,
     RedactionModeResolver,
     type RedactionModeRow,
@@ -2055,6 +2059,482 @@ describe('ContentUploadIngestor', () => {
             );
             expect(failed.Status).toBe('Failed');
             expect(committedChildren).toHaveLength(0);
+        });
+
+        it('scrubs Description on both create and unchanged-text refresh paths in IngestText, sharing the same vault and nulling Description on Quarantine (F-5)', async () => {
+            const redactModeID = 'FA7F2EAE-0713-40DD-9EA8-AEC33A80A6B5';
+            const pseudoModeID = '71C8431B-8AC9-4AC3-A106-308B135D29A3';
+            const modeRows: RedactionModeRow[] = [
+                {
+                    ID: redactModeID,
+                    Name: 'Redact',
+                    DriverClass: 'RedactPIIRedactionMode',
+                    IsReversible: false,
+                    DefaultConfig: '{"Template":"[REDACTED_{TYPE}]"}',
+                    Status: 'Active',
+                },
+                {
+                    ID: pseudoModeID,
+                    Name: 'Pseudonymize',
+                    DriverClass: 'PseudonymizePIIRedactionMode',
+                    IsReversible: true,
+                    DefaultConfig: '{}',
+                    Status: 'Active',
+                },
+            ];
+
+            const key = randomBytes(32);
+            const testCipher: IPIIVaultCipher = {
+                async Encrypt(plaintext: string): Promise<string> {
+                    const iv = randomBytes(12);
+                    const cipher = createCipheriv('aes-256-gcm', key, iv);
+                    const enc = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+                    return `$ENC$test$AES-256-GCM$${iv.toString('base64')}$${enc.toString('base64')}$${cipher.getAuthTag().toString('base64')}`;
+                },
+                async Decrypt(ciphertext: string): Promise<string> {
+                    const parts = ciphertext.split('$');
+                    const decipher = createDecipheriv('aes-256-gcm', key, Buffer.from(parts[4], 'base64'));
+                    decipher.setAuthTag(Buffer.from(parts[6], 'base64'));
+                    return Buffer.concat([decipher.update(Buffer.from(parts[5], 'base64')), decipher.final()]).toString('utf8');
+                },
+            };
+            const vaultMap = new Map<string, { VaultID: string; OwnerUserID?: string; CreatedAt: number; ExpiresAt?: number; Ciphertext: string }>();
+            MJPIIProtectionEngine.Instance.Configure({
+                ModeResolver: new RedactionModeResolver({ Loader: async () => modeRows }),
+                VaultStorage: new EncryptedPIIVaultStorage({
+                    EncryptionKeyID: 'test-key-f5',
+                    Cipher: testCipher,
+                    BackingStore: {
+                        IsDurable: true,
+                        Put: async (env) => {
+                            vaultMap.set(env.VaultID, { ...env });
+                        },
+                        Get: async (id) => vaultMap.get(id),
+                        Delete: async (id) => vaultMap.delete(id),
+                        SweepExpired: async () => 0,
+                        Clear: async () => vaultMap.clear(),
+                    },
+                }),
+            });
+
+            try {
+                const env = createFakeEnvironment();
+                const savedAttributes = new Map<string, Map<string, string>>();
+                const baseGetEntity = (env.provider as { GetEntityObject: (name: string) => Promise<unknown> }).GetEntityObject;
+                (env.provider as { GetEntityObject: (name: string) => Promise<unknown> }).GetEntityObject = vi.fn(
+                    async (entityName: string) => {
+                        if (entityName === 'MJ: Content Item Attributes') {
+                            const row: Record<string, unknown> = {};
+                            return new Proxy(
+                                {
+                                    NewRecord: () => undefined,
+                                    Save: async () => {
+                                        const cid = String(row['ContentItemID'] ?? '');
+                                        let m = savedAttributes.get(cid);
+                                        if (!m) {
+                                            m = new Map();
+                                            savedAttributes.set(cid, m);
+                                        }
+                                        m.set(String(row['Name']), String(row['Value']));
+                                        return true;
+                                    },
+                                    Delete: async () => true,
+                                },
+                                {
+                                    get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : row[prop]),
+                                    set: (_t, prop: string, val: unknown) => {
+                                        row[prop] = val;
+                                        return true;
+                                    },
+                                },
+                            );
+                        }
+                        return baseGetEntity(entityName);
+                    },
+                );
+
+                // 1. Create + refresh path under Redact -> Description scrubbed on BOTH create and refresh!
+                let activeSourceModeID: string | null = redactModeID;
+                vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceByID').mockImplementation((id: string) => {
+                    if (id === 'SRC-UPLOAD-1') {
+                        return {
+                            ID: 'SRC-UPLOAD-1',
+                            ContentTypeID: 'CT-DOC',
+                            ContentSourceTypeID: 'CST-UPLOAD',
+                            ContentFileTypeID: 'CFT-PDF',
+                            EntityDocumentID: 'ED-SPACE-ITEM',
+                            VectorIndexID: 'VIDX-SOURCE',
+                            RedactionModeID: activeSourceModeID,
+                        } as never;
+                    }
+                    return undefined;
+                });
+
+                const created = await ContentUploadIngestor.IngestText({
+                    ContentSourceID: 'SRC-UPLOAD-1',
+                    Origin: origin,
+                    Name: 'Note for alice@example.org',
+                    Description: 'Summary covering SSN 123-45-6789 for alice@example.org',
+                    Text: 'Clean document body with no PII.',
+                    ContextUser: env.contextUser,
+                    Provider: env.provider,
+                });
+                expect(created.Unchanged).toBe(false);
+                const createdItem = env.items.find((i) => i.ID === created.ContentItemID)!;
+                expect(createdItem.Description).toBe(
+                    'Summary covering SSN [REDACTED_US_SSN] for [REDACTED_EMAIL_ADDRESS]',
+                );
+                expect(createdItem.Description).not.toContain('123-45-6789');
+                expect(createdItem.Description).not.toContain('alice@example.org');
+
+                // Unchanged text + updated Description containing new PII -> refreshTextItemTitle MUST scrub Description!
+                const refreshed = await ContentUploadIngestor.IngestText({
+                    ContentSourceID: 'SRC-UPLOAD-1',
+                    Origin: origin,
+                    Name: 'Renamed note for bob@example.org',
+                    Description: 'Updated summary emailing carol@example.org',
+                    Text: 'Clean document body with no PII.',
+                    ContextUser: env.contextUser,
+                    Provider: env.provider,
+                });
+                expect(refreshed.Unchanged).toBe(true);
+                expect(createdItem.Name).toBe('Renamed note for [REDACTED_EMAIL_ADDRESS]');
+                expect(createdItem.Description).toBe('Updated summary emailing [REDACTED_EMAIL_ADDRESS]');
+                expect(createdItem.Description).not.toContain('carol@example.org');
+
+                // 2. Pseudonymize mode -> Text, Name, and Description share ONE vault (coreference preserved on create & refresh)
+                activeSourceModeID = pseudoModeID;
+                const pseudoOrigin = { EntityName: 'MJ: Collaboration Space Items', RecordID: 'REC-PSEUDO-F5' };
+                const pseudoCreated = await ContentUploadIngestor.IngestText({
+                    ContentSourceID: 'SRC-UPLOAD-1',
+                    Origin: pseudoOrigin,
+                    Name: 'Profile for alice@example.org',
+                    Description: 'Summary for alice@example.org and bob@example.org',
+                    Text: 'Primary contact is alice@example.org.',
+                    ContextUser: env.contextUser,
+                    Provider: env.provider,
+                });
+                const pseudoItem = env.items.find((i) => i.ID === pseudoCreated.ContentItemID)!;
+                const pseudoVaultID = savedAttributes.get(pseudoItem.ID)?.get('ScrubPII:VaultID');
+                expect(pseudoVaultID).toBeTruthy();
+                expect(pseudoItem.Text).toBe('Primary contact is [[PII:EMAIL_ADDRESS_1]].');
+                expect(pseudoItem.Description).toBe(
+                    'Summary for [[PII:EMAIL_ADDRESS_1]] and [[PII:EMAIL_ADDRESS_2]]',
+                );
+                const restoredDesc = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+                    pseudoItem.Description!,
+                    pseudoVaultID!,
+                    env.contextUser,
+                );
+                expect(restoredDesc?.Text).toBe('Summary for alice@example.org and bob@example.org');
+
+                // Refresh with unchanged Text and new email in Description -> persists updated vault & rehydrates cleanly
+                const pseudoRefreshed = await ContentUploadIngestor.IngestText({
+                    ContentSourceID: 'SRC-UPLOAD-1',
+                    Origin: pseudoOrigin,
+                    Name: 'Profile for alice@example.org',
+                    Description: 'Summary for alice@example.org and dave@example.org',
+                    Text: 'Primary contact is alice@example.org.',
+                    ContextUser: env.contextUser,
+                    Provider: env.provider,
+                });
+                expect(pseudoRefreshed.Unchanged).toBe(true);
+                const refreshedVaultID = savedAttributes.get(pseudoItem.ID)?.get('ScrubPII:VaultID');
+                expect(refreshedVaultID).toBeTruthy();
+                expect(pseudoItem.Description).toBe(
+                    'Summary for [[PII:EMAIL_ADDRESS_1]] and [[PII:EMAIL_ADDRESS_2]]',
+                );
+                const restoredRefreshedDesc = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+                    pseudoItem.Description!,
+                    refreshedVaultID!,
+                    env.contextUser,
+                );
+                expect(restoredRefreshedDesc?.Text).toBe('Summary for alice@example.org and dave@example.org');
+
+                // 3. Quarantine mode (via Extract process config) -> blanks Text, Name, AND sets Description to null!
+                activeSourceModeID = null;
+                const baseRunView = (env.provider as { RunView: (p: CapturedRunViewParams) => Promise<unknown> }).RunView;
+                (env.provider as { RunView: (p: CapturedRunViewParams) => Promise<unknown> }).RunView = vi.fn(
+                    async (params: CapturedRunViewParams) => {
+                        if (params.EntityName === 'MJ: Record Processes') {
+                            return {
+                                Success: true,
+                                Results: [
+                                    {
+                                        ID: CONTENT_PIPELINE_EXTRACT_PROCESS_ID,
+                                        Status: 'Active',
+                                        Configuration: JSON.stringify({
+                                            Stages: ['Extract', 'ScrubPII'],
+                                            Options: { PIIAction: 'Quarantine' },
+                                        }),
+                                        RedactionModeID: null,
+                                    },
+                                ],
+                            };
+                        }
+                        return baseRunView(params);
+                    },
+                );
+
+                const quarOrigin = { EntityName: 'MJ: Collaboration Space Items', RecordID: 'REC-QUAR-F5' };
+                const quarRes = await ContentUploadIngestor.IngestText({
+                    ContentSourceID: 'SRC-UPLOAD-1',
+                    Origin: quarOrigin,
+                    Name: 'Clean Title',
+                    Description: 'Leaked SSN 123-45-6789 in description only',
+                    Text: 'Completely clean body text.',
+                    ContextUser: env.contextUser,
+                    Provider: env.provider,
+                });
+                const quarItem = env.items.find((i) => i.ID === quarRes.ContentItemID)!;
+                expect(quarItem.Text).toBeNull();
+                expect(quarItem.Name).toBe('');
+                expect(quarItem.Description).toBeNull();
+                expect(quarItem.ExtractionStatus).toBe('Skipped');
+                expect(quarItem.SegmentationStatus).toBe('Skipped');
+            } finally {
+                MJPIIProtectionEngine.Instance.ResetVaultStorageToDefault();
+            }
+        });
+
+        it('applies explicit PIIAction, PIIProfile, and PIIEntityTypes configured on Content Pipeline — Extract to BOTH IngestText and inline-text Discover children (F-6)', async () => {
+            const hipaaStage2Model: IPIIDecisionModel = {
+                Name: 'TestHipaaModelF6',
+                SupportsCandidateVerification: true,
+                SupportsSpanExtraction: true,
+                TrustTier: 'Local',
+                VerifyCandidates: async (cands) =>
+                    cands.map((c) => ({ CandidateIndex: c.CandidateIndex, IsPII: true, Confidence: 0.95 })),
+                ExtractSpans: async (req) =>
+                    req.Texts.map((t) =>
+                        AnchorVerbatimSpans(t, [
+                            { EntityType: 'PERSON', Value: 'Jane Doe', Score: 0.95 },
+                            { EntityType: 'LOCATION', Value: 'Boston', Score: 0.92 },
+                        ]),
+                    ),
+            };
+            MJPIIProtectionEngine.Instance.Configure({ Stage2Model: hipaaStage2Model });
+
+            try {
+                // --- Path A: ContentUploadIngestor.IngestText with Source/Type RedactionModeID = null ---
+                const env = createFakeEnvironment();
+                const baseGetEntity = (env.provider as { GetEntityObject: (name: string) => Promise<unknown> }).GetEntityObject;
+                (env.provider as { GetEntityObject: (name: string) => Promise<unknown> }).GetEntityObject = vi.fn(
+                    async (entityName: string) => {
+                        if (entityName === 'MJ: Content Item Attributes') {
+                            return { NewRecord: () => undefined, Save: async () => true, Delete: async () => true };
+                        }
+                        return baseGetEntity(entityName);
+                    },
+                );
+                let extractOptions: Record<string, unknown> = {
+                    PIIAction: 'Quarantine',
+                    PIIProfile: 'HIPAA_SafeHarbor',
+                };
+                let failExtractProcessLookup = false;
+                const baseRunView = (env.provider as { RunView: (p: CapturedRunViewParams) => Promise<unknown> }).RunView;
+                (env.provider as { RunView: (p: CapturedRunViewParams) => Promise<unknown> }).RunView = vi.fn(
+                    async (params: CapturedRunViewParams) => {
+                        if (params.EntityName === 'MJ: Record Processes') {
+                            if (failExtractProcessLookup) {
+                                return { Success: false, Results: [], ErrorMessage: 'Simulated Record Processes timeout' };
+                            }
+                            return {
+                                Success: true,
+                                Results: [
+                                    {
+                                        ID: CONTENT_PIPELINE_EXTRACT_PROCESS_ID,
+                                        Status: 'Active',
+                                        Configuration: JSON.stringify({
+                                            Stages: ['Extract', 'ScrubPII'],
+                                            Options: extractOptions,
+                                        }),
+                                        RedactionModeID: null,
+                                    },
+                                ],
+                            };
+                        }
+                        return baseRunView(params);
+                    },
+                );
+
+                // 1. Extract process has PIIAction='Quarantine', PIIProfile='HIPAA_SafeHarbor' -> IngestText quarantines PHI even with null Source/Type RedactionModeID!
+                const quarPush = await ContentUploadIngestor.IngestText({
+                    ContentSourceID: 'SRC-UPLOAD-1',
+                    Origin: { EntityName: 'MJ: Collaboration Space Items', RecordID: 'REC-F6-QUAR' },
+                    Name: 'Intake',
+                    Description: 'Visit in Boston',
+                    Text: 'Patient Jane Doe arrived for consultation.',
+                    ContextUser: env.contextUser,
+                    Provider: env.provider,
+                });
+                const quarItem = env.items.find((i) => i.ID === quarPush.ContentItemID)!;
+                expect(quarItem.Text).toBeNull();
+                expect(quarItem.Name).toBe('');
+                expect(quarItem.Description).toBeNull();
+                expect(quarItem.ExtractionStatus).toBe('Skipped');
+
+                // 2. Extract process has PIIAction='Redact', PIIProfile='HIPAA_SafeHarbor', PIIEntityTypes=['PERSON'] -> honors PIIEntityTypes too!
+                extractOptions = {
+                    PIIAction: 'Redact',
+                    PIIProfile: 'HIPAA_SafeHarbor',
+                    PIIEntityTypes: ['PERSON'],
+                };
+                const redactPush = await ContentUploadIngestor.IngestText({
+                    ContentSourceID: 'SRC-UPLOAD-1',
+                    Origin: { EntityName: 'MJ: Collaboration Space Items', RecordID: 'REC-F6-REDACT' },
+                    Name: 'Chart for Jane Doe',
+                    Text: 'Patient Jane Doe lives in Boston.',
+                    ContextUser: env.contextUser,
+                    Provider: env.provider,
+                });
+                const redactItem = env.items.find((i) => i.ID === redactPush.ContentItemID)!;
+                expect(redactItem.Text).toBe('Patient [REDACTED_PERSON] lives in Boston.');
+                expect(redactItem.Name).toBe('Chart for [REDACTED_PERSON]');
+
+                // 3. DB failure reading Extract process configuration MUST fail closed without saving raw PII!
+                const itemsBeforeError = env.items.length;
+                failExtractProcessLookup = true;
+                await expect(
+                    ContentUploadIngestor.IngestText({
+                        ContentSourceID: 'SRC-UPLOAD-1',
+                        Origin: { EntityName: 'MJ: Collaboration Space Items', RecordID: 'REC-F6-ERR' },
+                        Name: 'Err',
+                        Text: 'Patient Jane Doe',
+                        ContextUser: env.contextUser,
+                        Provider: env.provider,
+                    }),
+                ).rejects.toThrow(/Content Pipeline — Extract/);
+                expect(env.items).toHaveLength(itemsBeforeError);
+
+                // --- Path B: PipelineProcessor.scrubUnscrubbedInlineTextChildren during Discover (empty Discover Options) ---
+                @RegisterClass(BasePipelineStage, 'InlineDiscoverTestF6')
+                class InlineDiscoverTestF6 extends BasePipelineStage {
+                    public readonly Name = 'InlineDiscoverTestF6';
+                    public readonly Entity = 'Content Source' as const;
+                    public readonly StatusField: string | null = null;
+
+                    public async Run(record: WorkingRecord): Promise<StageOutcome> {
+                        const child = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'entity:Patients/99'));
+                        child.Propose('Title', 'Chart for Jane Doe', 7, 'Discover.Entity');
+                        child.Propose('Text', 'Patient Jane Doe lives in Boston.', 7, 'Discover.Entity');
+                        child.SetExtension('Pipeline', 'description', 'Summary for Jane Doe');
+                        child.MarkComplete();
+                        record.AddChild(child);
+                        return Outcome.Complete();
+                    }
+                }
+                void InlineDiscoverTestF6;
+
+                let discoverExtractOptions: Record<string, unknown> = {
+                    PIIAction: 'Quarantine',
+                    PIIProfile: 'HIPAA_SafeHarbor',
+                };
+                let failDiscoverProcessLookup = false;
+                const committedChildren: Array<{
+                    Title: unknown;
+                    Text: unknown;
+                    Description: unknown;
+                    Status: string;
+                    ClearColumns: string[] | undefined;
+                }> = [];
+
+                const discoverProvider = {
+                    EntityByName: () => undefined,
+                    GetEntityObject: async () => ({ NewRecord: () => undefined, Save: async () => true, Delete: async () => true }),
+                    RunView: async (params: { EntityName: string }) => {
+                        if (params.EntityName === 'MJ: Record Processes') {
+                            if (failDiscoverProcessLookup) {
+                                return { Success: false, Results: [], ErrorMessage: 'Simulated Extract process DB error' };
+                            }
+                            return {
+                                Success: true,
+                                Results: [
+                                    {
+                                        ID: CONTENT_PIPELINE_EXTRACT_PROCESS_ID,
+                                        Status: 'Active',
+                                        Configuration: JSON.stringify({
+                                            Stages: ['Extract', 'ScrubPII'],
+                                            Options: discoverExtractOptions,
+                                        }),
+                                        RedactionModeID: null,
+                                    },
+                                ],
+                            };
+                        }
+                        if (params.EntityName === 'MJ: Content Sources') {
+                            return { Success: true, Results: [{ ID: 'SRC-DISC-F6', ContentTypeID: 'CT-1', RedactionModeID: null }] };
+                        }
+                        if (params.EntityName === 'MJ: Content Types') {
+                            return { Success: true, Results: [{ ID: 'CT-1', RedactionModeID: null }] };
+                        }
+                        return { Success: true, Results: [] };
+                    },
+                };
+
+                const runDiscover = async (discoverConfig: Record<string, unknown> = {}) => {
+                    committedChildren.length = 0;
+                    const processor = new PipelineProcessor(
+                        { Stages: ['InlineDiscoverTestF6'], IsTest: false, Configuration: discoverConfig },
+                        {
+                            Hydrator: () =>
+                                ({
+                                    Hydrate: async () =>
+                                        new WorkingRecord(new WorkingRecordIdentity('Content Source', '', 'SRC-DISC-F6')),
+                                }) as unknown as WorkingRecordHydrator,
+                            Committer: () =>
+                                ({
+                                    Commit: async () => ({ RecordID: 'SRC-DISC-F6', ColumnsWritten: [], Created: false }),
+                                    CommitChild: async (child: WorkingRecord, _d: unknown, _sf: string, status: string) => {
+                                        committedChildren.push({
+                                            Title: child.Get('Title'),
+                                            Text: child.Get('Text'),
+                                            Description: child.GetExtension('Pipeline', 'description'),
+                                            Status: status,
+                                            ClearColumns: child.GetExtension<string[]>('Pipeline', 'clearColumns'),
+                                        });
+                                        return { RecordID: 'child-f6-1', ColumnsWritten: ['Text', 'Name'], Created: true };
+                                    },
+                                }) as unknown as WorkingRecordCommitter,
+                        },
+                    );
+                    return processor.ProcessRecord(
+                        { EntityID: 'E-SOURCE', RecordID: 'SRC-DISC-F6' } as never,
+                        { ContextUser: { ID: 'USER-1' } as never, Provider: discoverProvider as never },
+                    );
+                };
+
+                // B1. Discover with empty options inherits Extract's PIIAction='Quarantine' + PIIProfile='HIPAA_SafeHarbor'
+                const discQuar = await runDiscover({});
+                expect(discQuar.Status).toBe('Succeeded');
+                expect(committedChildren).toHaveLength(1);
+                expect(committedChildren[0].Status).toBe('Skipped');
+                expect(committedChildren[0].Description).toBeNull();
+                expect(committedChildren[0].ClearColumns).toEqual(
+                    expect.arrayContaining(['Text', 'Name', 'Description', 'Checksum']),
+                );
+
+                // B2. Discover with empty options inherits Extract's PIIAction='Redact' + PIIProfile='HIPAA_SafeHarbor'
+                discoverExtractOptions = {
+                    PIIAction: 'Redact',
+                    PIIProfile: 'HIPAA_SafeHarbor',
+                };
+                const discRedact = await runDiscover({});
+                expect(discRedact.Status).toBe('Succeeded');
+                expect(committedChildren).toHaveLength(1);
+                expect(committedChildren[0].Status).toBe('Complete');
+                expect(committedChildren[0].Text).toBe('Patient [REDACTED_PERSON] lives in [REDACTED_LOCATION].');
+                expect(committedChildren[0].Title).toBe('Chart for [REDACTED_PERSON]');
+                expect(committedChildren[0].Description).toBe('Summary for [REDACTED_PERSON]');
+
+                // B3. Failure querying Extract process config fails closed without calling CommitChild with raw PII
+                failDiscoverProcessLookup = true;
+                const discFail = await runDiscover({});
+                expect(discFail.Status).toBe('Failed');
+                expect(committedChildren).toHaveLength(0);
+            } finally {
+                MJPIIProtectionEngine.Instance.ClearStage2Model();
+            }
         });
     });
 
