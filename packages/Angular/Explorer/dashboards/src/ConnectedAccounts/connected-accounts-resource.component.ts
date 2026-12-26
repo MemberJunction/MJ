@@ -94,6 +94,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
 
     private readonly cdr = inject(ChangeDetectorRef);
     private cleanupOAuthPopup: (() => void) | null = null;
+    private loadSequence = 0;
 
     public IsLoading = false;
     public ErrorMessage: string | null = null;
@@ -255,13 +256,19 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
         super.ngOnDestroy();
     }
 
-    public async LoadData(): Promise<void> {
-        this.IsLoading = true;
-        this.ErrorMessage = null;
-        this.cdr.markForCheck();
+    public async LoadData(background = false): Promise<void> {
+        const seq = ++this.loadSequence;
+        if (!background) {
+            this.IsLoading = true;
+            this.ErrorMessage = null;
+            this.cdr.markForCheck();
+        }
 
         try {
             const loaded = await LoadConnectedAccountsDashboardData(this.ProviderToUse);
+            if (seq !== this.loadSequence) {
+                return;
+            }
             this.AccountTypes = loaded.AccountTypes;
             this.ConnectedAccounts = loaded.ConnectedAccounts;
             this.AccountBindings = loaded.AccountBindings;
@@ -284,10 +291,14 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
             this.recomputeViewModels();
             this.publishAgentContext();
         } catch (error) {
-            this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            if (seq === this.loadSequence) {
+                this.ErrorMessage = error instanceof Error ? error.message : String(error);
+            }
         } finally {
-            this.IsLoading = false;
-            this.cdr.markForCheck();
+            if (seq === this.loadSequence) {
+                this.IsLoading = false;
+                this.cdr.markForCheck();
+            }
         }
     }
 
@@ -573,7 +584,7 @@ export class ConnectedAccountsResourceComponent extends BaseResourceComponent im
     }
 
     public async OnDrawerBindingsCommitted(): Promise<void> {
-        await this.LoadData();
+        await this.LoadData(true);
     }
 
     public DismissBanner(): void {

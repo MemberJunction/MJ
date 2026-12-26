@@ -67,6 +67,11 @@ export interface TargetBindingState {
    * `string[]` = Explicit custom allowlist (`[]` = zero permitted scopes, fail-closed).
    */
   AllowedScopes: readonly string[] | null;
+  /**
+   * `true` when persisted `AllowedScopesJSON` failed strict backend validation and is currently
+   * denied fail-closed by the backend until explicitly reset or edited by the user.
+   */
+  HasInvalidScopes?: boolean;
 }
 
 /** Current draft or committed binding state for one connected account in the Agent panel. */
@@ -80,6 +85,11 @@ export interface AgentAccountBindingRow {
    * `string[]` = Explicit custom allowlist (`[]` = zero permitted scopes, fail-closed).
    */
   AllowedScopes: readonly string[] | null;
+  /**
+   * `true` when persisted `AllowedScopesJSON` failed strict backend validation and is currently
+   * denied fail-closed by the backend until explicitly reset or edited by the user.
+   */
+  HasInvalidScopes?: boolean;
 }
 
 /** Granular persistence action produced by diffing committed vs draft binding state. */
@@ -87,7 +97,7 @@ export type BindingChangeAction = 'bind' | 'unbind' | 'update';
 
 /** Single record-level change emitted inside one debounced batch commit. */
 export interface BindingChangeOperation {
-  /** Stable key matching the entry in the draft map (e.g. `agent:<id>`, `application:<id>`, `account:<id>`). */
+  /** Stable scoped key matching the entry in the draft map (`<accountId>|<kind>:<targetId>`). */
   Key: string;
   Action: BindingChangeAction;
   Kind: BindingTargetKind;
@@ -96,6 +106,12 @@ export interface BindingChangeOperation {
   BindingId: string | null;
   IsEnabled: boolean;
   AllowedScopes: readonly string[] | null;
+  /**
+   * `true` when `AllowedScopes` (or invalid-scope repair) changed in this operation.
+   * Persistence handlers MUST only write `AllowedScopesJSON` when `ScopesChanged` is `true`
+   * so Pause/Resume updates never silently overwrite or widen existing scope JSON.
+   */
+  ScopesChanged: boolean;
   /** Count of user-visible edits collapsed into this record operation (e.g. 3 scope toggles = 3). */
   DeltaCount: number;
 }
@@ -131,9 +147,9 @@ export interface BatchCommitResult {
   UpdatedBindingIds?: ReadonlyMap<string, string | null>;
 }
 
-/** Scope summary computed from `AllowedScopes` + `AvailableScopes`. */
+/** Scope summary computed from `AllowedScopes` + `AvailableScopes` + `HasInvalidScopes`. */
 export interface ScopeSelectionSummary {
-  Mode: 'all' | 'custom' | 'none';
+  Mode: 'all' | 'custom' | 'none' | 'invalid';
   SelectedCount: number;
   TotalCount: number;
   BadgeText: string;

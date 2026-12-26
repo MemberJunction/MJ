@@ -1,12 +1,23 @@
 /**
- * Inline SVG icons, provider emblems, and safe HTML/URL/icon sanitizers for L1 DOM controllers.
+ * Inline SVG icons, provider emblems, and strict HTML/URL/icon sanitizers for L1 DOM controllers.
+ * URL and IconClass sanitization rules mirror backend `ValidateConnectedAccountLogoUrl` and
+ * `ValidateConnectedAccountIconClass` in `connectedAccountAccess.ts`.
  */
 
 import type { ConnectedAccountDescriptor } from '../types.js';
 
-const SAFE_ICON_CLASS_REGEX = /^[a-z0-9\s_-]+$/i;
-const SAFE_HTTP_URL_REGEX = /^https?:\/\/[^\s"'<>]+$/i;
-const SAFE_RELATIVE_ASSET_REGEX = /^\/(?!\/)[^\s"'<>]+$/;
+/** Matches backend `UserConnectedAccountType.IconClass nvarchar(100)`. */
+const MAX_ICON_CLASS_LENGTH = 100; // Matches database nvarchar(100) limit in connectedAccountAccess.ts
+/** Matches backend `UserConnectedAccountType.LogoURL nvarchar(500)`. */
+const MAX_LOGO_URL_LENGTH = 500; // Matches database nvarchar(500) limit in connectedAccountAccess.ts
+
+/** Strict Font Awesome class sequence matching backend `VALID_ICON_CLASS_REGEX`. */
+const VALID_ICON_CLASS_REGEX =
+  /^(?:fa-(?:solid|regular|light|thin|duotone|brands)|fas|far|fal|fab|fad)(?:\s+fa-[a-z0-9-]+){1,4}$/i;
+/** Strict public HTTPS URL pattern rejecting credentials (`@`), whitespace, quotes, angle brackets, and backslashes. */
+const SAFE_HTTPS_URL_REGEX = /^https:\/\/[^/?#@\s"'<>\\]+(?::443)?(?:\/[^\s"'<>\\]*)?$/i;
+/** Strict same-origin relative path pattern rejecting protocol-relative `//`, `/\`, backslashes, and whitespace. */
+const SAFE_RELATIVE_ASSET_REGEX = /^\/(?![/\\])[^\s"'<>\\]+$/;
 
 /** Escapes special HTML characters for safe interpolation into DOM templates. */
 export function EscapeHtml(value: string): string {
@@ -31,25 +42,42 @@ export function ExtractInitials(name: string): string {
   return clean.slice(0, 2).toUpperCase();
 }
 
-/** Returns a sanitized logo URL when safe (`https://`, `http://`, or relative `/path`), else `null`. */
+/**
+ * Returns a sanitized logo URL when strictly `https://` (no credentials/backslashes)
+ * or a safe same-origin relative path `/...` (rejecting `//`, `/\`, `..`), else `null`.
+ */
 export function SanitizeLogoUrl(url: string | null | undefined): string | null {
   if (!url) {
     return null;
   }
   const trimmed = url.trim();
-  if (SAFE_HTTP_URL_REGEX.test(trimmed) || SAFE_RELATIVE_ASSET_REGEX.test(trimmed)) {
+  if (!trimmed || trimmed.length > MAX_LOGO_URL_LENGTH || trimmed.includes('..') || trimmed.includes('\\')) {
+    return null;
+  }
+  if (SAFE_HTTPS_URL_REGEX.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed);
+      if (parsed.protocol === 'https:' && !parsed.username && !parsed.password) {
+        return trimmed;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  if (SAFE_RELATIVE_ASSET_REGEX.test(trimmed)) {
     return trimmed;
   }
   return null;
 }
 
-/** Returns a sanitized Font Awesome class string when valid, else `null`. */
+/** Returns a sanitized Font Awesome class string matching strict backend rules, else `null`. */
 export function SanitizeIconClass(iconClass: string | null | undefined): string | null {
   if (!iconClass) {
     return null;
   }
   const trimmed = iconClass.trim();
-  if (!trimmed || !SAFE_ICON_CLASS_REGEX.test(trimmed) || !trimmed.includes('fa-')) {
+  if (!trimmed || trimmed.length > MAX_ICON_CLASS_LENGTH || !VALID_ICON_CLASS_REGEX.test(trimmed)) {
     return null;
   }
   return trimmed;
@@ -111,7 +139,7 @@ export function RenderProviderEmblemHtml(
   }
   const safeUrl = SanitizeLogoUrl(account.LogoUrl);
   if (safeUrl) {
-    return `<div class="${sizeClass}" aria-hidden="true"><img src="${EscapeHtml(safeUrl)}" alt="" /></div>`;
+    return `<div class="${sizeClass}" aria-hidden="true"><img src="${EscapeHtml(safeUrl)}" alt="" referrerpolicy="no-referrer" /></div>`;
   }
   const builtIn = ResolveBuiltInProviderSvg(account.ProviderCode, account.ProviderName);
   if (builtIn) {

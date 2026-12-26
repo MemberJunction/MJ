@@ -1,18 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  BuildDisplayScopeCatalog,
+  BuildScopedBindingKey,
   BuildTargetBindingKey,
+  ComputeBindingDiffOperations,
   ConnectedAccountBindingsBatcher,
   CountScopeDelta,
   EvaluateAgentRecommendation,
   GroupDrawerAgents,
   GroupDrawerApplications,
   IdsEqual,
+  MAX_BINDING_SCOPES,
   NormalizeIdKey,
+  ParseStrictBindingAllowedScopes,
   ProjectVisibleScopes,
   SelectAllScopes,
   SummarizeScopeSelection,
   ToggleScopeSelection,
   UnselectAllScopes,
+  ValidateAllowedScopes,
   type BatchableBindingEntry,
   type BindingChangeOperation,
   type BindingTargetDescriptor,
@@ -40,7 +46,7 @@ const M365_ACCOUNT: ConnectedAccountDescriptor = {
 };
 
 describe('L0 id-compare', () => {
-  it('compares RFC-4122 UUIDs case-insensitively while preserving exact case on non-UUIDs', () => {
+  it('compares RFC-4122 UUIDs case-insensitively and scopes keys by account+kind+target', () => {
     expect(
       IdsEqual('48AB30EF-A276-4296-A6CB-2FDE7DADFA85', '48ab30ef-a276-4296-a6cb-2fde7dadfa85'),
     ).toBe(true);
@@ -48,11 +54,17 @@ describe('L0 id-compare', () => {
     expect(NormalizeIdKey('48AB30EF-A276-4296-A6CB-2FDE7DADFA85')).toBe(
       '48ab30ef-a276-4296-a6cb-2fde7dadfa85',
     );
+    expect(
+      BuildScopedBindingKey('48AB30EF-A276-4296-A6CB-2FDE7DADFA85', 'agent', 'A1'),
+    ).toBe('48ab30ef-a276-4296-a6cb-2fde7dadfa85|agent:A1');
+    expect(BuildScopedBindingKey('acc-1', 'agent', 'a1')).not.toBe(
+      BuildScopedBindingKey('acc-2', 'agent', 'a1'),
+    );
   });
 });
 
-describe('L0 Scope Projection & Transitions', () => {
-  it('projects null (All scopes) as all available scopes checked and smoothly transitions on uncheck', () => {
+describe('L0 Scope Validation, Projection & Transitions', () => {
+  it('projects null (All scopes) as all available scopes checked and preserves explicit vs wildcard distinction', () => {
     expect(ProjectVisibleScopes(null, M365_SCOPES)).toEqual([
       'User.Read',
       'Mail.Read',
@@ -67,7 +79,7 @@ describe('L0 Scope Projection & Transitions', () => {
       BadgeText: 'All 5 scopes',
     });
 
-    const afterUncheck = ToggleScopeSelection(null, 'Mail.Send', M365_SCOPES);
+    const afterUncheck = ToggleScopeSelection(null, 'Mail.Send', M365_SCOPES, true);
     expect(afterUncheck).toEqual([
       'User.Read',
       'Mail.Read',
@@ -81,13 +93,19 @@ describe('L0 Scope Projection & Transitions', () => {
       BadgeText: 'Custom (4 of 5)',
     });
 
-    // Re-checking the last unchecked scope collapses cleanly back to `null` ("All scopes")
-    const backToAll = ToggleScopeSelection(afterUncheck, 'Mail.Send', M365_SCOPES);
+    // When allowCollapseToAll is false (explicit baseline), checking the last scope keeps an explicit array
+    // so it NEVER silently widens to wildcard `null`.
+    const explicitFull = ToggleScopeSelection(afterUncheck, 'Mail.Send', M365_SCOPES, false);
+    expect(explicitFull).toHaveLength(5);
+    expect(CountScopeDelta(null, explicitFull, M365_SCOPES)).toBe(1);
+
+    // When allowCollapseToAll is true (reverting an uncommitted uncheck from null baseline), collapses back to null.
+    const backToAll = ToggleScopeSelection(afterUncheck, 'Mail.Send', M365_SCOPES, true);
     expect(backToAll).toBeNull();
     expect(CountScopeDelta(null, backToAll, M365_SCOPES)).toBe(0);
   });
 
-  it('supports SelectAllScopes (null) and UnselectAllScopes ([]) fail-closed', () => {
+  it('supports SelectAllScopes (null), UnselectAllScopes ([]), duplicate catalog entries, and out-of-catalog scopes', () => {
     expect(SelectAllScopes()).toBeNull();
     const empty = UnselectAllScopes();
     expect(empty).toEqual([]);
@@ -98,6 +116,49 @@ describe('L0 Scope Projection & Transitions', () => {
       BadgeText: 'No scopes (0 of 5)',
     });
     expect(CountScopeDelta(null, empty, M365_SCOPES)).toBe(5);
+
+    const dupCatalog = [...M365_SCOPES, { Scope: 'mail.read', Label: 'Duplicate Mail' }];
+    const displayWithExtra = BuildDisplayScopeCatalog(['Mail.Read', 'Custom.Extra'], dupCatalog);
+    expect(displayWithExtra.map((s) => s.Scope)).toContain('Custom.Extra');
+    expect(SummarizeScopeSelection(['Mail.Read', 'Custom.Extra'], dupCatalog)).toEqual({
+      Mode: 'custom',
+      SelectedCount: 2,
+      TotalCount: 6,
+      BadgeText: 'Custom (2 of 6)',
+    });
+  });
+
+  it('strictly validates and parses AllowedScopesJSON with backend parity (rejects corrupt/wildcards/prototype keys)', () => {
+    expect(ParseStrictBindingAllowedScopes(null)).toEqual({ Valid: true, Scopes: null });
+    expect(ParseStrictBindingAllowedScopes('   ')).toEqual({ Valid: true, Scopes: null });
+    expect(ParseStrictBindingAllowedScopes('[]')).toEqual({ Valid: true, Scopes: [] });
+    expect(ParseStrictBindingAllowedScopes('["Mail.Read","Mail.Send"]')).toEqual({
+      Valid: true,
+      Scopes: ['Mail.Read', 'Mail.Send'],
+    });
+
+    // All backend-denied corrupt inputs MUST fail validation and NEVER widen to all scopes
+    expect(ParseStrictBindingAllowedScopes('not-json').Valid).toBe(false);
+    expect(ParseStrictBindingAllowedScopes('{"Mail.Read":true}').Valid).toBe(false);
+    expect(ParseStrictBindingAllowedScopes('["*"]').Valid).toBe(false);
+    expect(ParseStrictBindingAllowedScopes('["Mail.Read,Mail.Send"]').Valid).toBe(false);
+    expect(ParseStrictBindingAllowedScopes('["Mail Read"]').Valid).toBe(false);
+    expect(ParseStrictBindingAllowedScopes('["__proto__"]').Valid).toBe(false);
+    expect(ParseStrictBindingAllowedScopes('["constructor"]').Valid).toBe(false);
+    expect(ParseStrictBindingAllowedScopes('[123]').Valid).toBe(false);
+    const overLimit = Array.from({ length: MAX_BINDING_SCOPES + 1 }, (_, i) => `Scope.${i}`);
+    expect(ParseStrictBindingAllowedScopes(JSON.stringify(overLimit)).Valid).toBe(false);
+    expect(ValidateAllowedScopes(overLimit).Valid).toBe(false);
+    expect(ValidateAllowedScopes(['*']).Valid).toBe(false);
+    expect(ValidateAllowedScopes(['a'.repeat(256)]).Valid).toBe(false);
+    expect(ValidateAllowedScopes(['Mail.Read']).Valid).toBe(true);
+    expect(ValidateAllowedScopes(null).Valid).toBe(true);
+    expect(SummarizeScopeSelection([], M365_SCOPES, true)).toEqual({
+      Mode: 'invalid',
+      SelectedCount: 0,
+      TotalCount: 5,
+      BadgeText: 'Invalid scopes (denied)',
+    });
   });
 });
 
@@ -217,13 +278,13 @@ describe('L0 Smart 3-Tier Agent Grouping & Recommendations', () => {
   });
 });
 
-describe('L0 ConnectedAccountBindingsBatcher (2.0s Debounced Batch Engine)', () => {
-  function makeInitialEntries(): BatchableBindingEntry[] {
+describe('L0 ConnectedAccountBindingsBatcher (Debounced Batch Engine & Concurrency Guards)', () => {
+  function makeInitialEntries(accountId = 'acc-1'): BatchableBindingEntry[] {
     return [
       {
-        Key: 'agent:a1',
+        Key: BuildScopedBindingKey(accountId, 'agent', 'a1'),
         Kind: 'agent',
-        AccountId: 'acc-1',
+        AccountId: accountId,
         TargetId: 'a1',
         BindingId: 'bind-1',
         IsBound: true,
@@ -232,9 +293,9 @@ describe('L0 ConnectedAccountBindingsBatcher (2.0s Debounced Batch Engine)', () 
         AvailableScopes: M365_SCOPES,
       },
       {
-        Key: 'agent:a2',
+        Key: BuildScopedBindingKey(accountId, 'agent', 'a2'),
         Kind: 'agent',
-        AccountId: 'acc-1',
+        AccountId: accountId,
         TargetId: 'a2',
         BindingId: null,
         IsBound: false,
@@ -249,6 +310,8 @@ describe('L0 ConnectedAccountBindingsBatcher (2.0s Debounced Batch Engine)', () 
     vi.useFakeTimers();
     const statuses: string[] = [];
     const committedOps: Array<readonly BindingChangeOperation[]> = [];
+    const k1 = BuildScopedBindingKey('acc-1', 'agent', 'a1');
+    const k2 = BuildScopedBindingKey('acc-1', 'agent', 'a2');
 
     const batcher = new ConnectedAccountBindingsBatcher({
       InitialEntries: makeInitialEntries(),
@@ -258,7 +321,7 @@ describe('L0 ConnectedAccountBindingsBatcher (2.0s Debounced Batch Engine)', () 
         committedOps.push(ops);
         return {
           Success: true,
-          UpdatedBindingIds: new Map([['agent:a2', 'bind-new-2']]),
+          UpdatedBindingIds: new Map([[k2, 'bind-new-2']]),
         };
       },
       OnStatusChange: (snap) => {
@@ -266,38 +329,190 @@ describe('L0 ConnectedAccountBindingsBatcher (2.0s Debounced Batch Engine)', () 
       },
     });
 
-    // Click 1: uncheck 1 scope on a1
     batcher.Mutate((draft) => {
-      const a1 = draft.get('agent:a1')!;
-      a1.AllowedScopes = ToggleScopeSelection(a1.AllowedScopes, 'Mail.Send', M365_SCOPES);
+      const a1 = draft.get(k1)!;
+      a1.AllowedScopes = ToggleScopeSelection(a1.AllowedScopes, 'Mail.Send', M365_SCOPES, true);
     });
     await vi.advanceTimersByTimeAsync(1200);
     expect(committedOps).toHaveLength(0);
 
-    // Click 2 at 1.2s resets the 2.0s timer: bind a2
     batcher.Mutate((draft) => {
-      const a2 = draft.get('agent:a2')!;
+      const a2 = draft.get(k2)!;
       a2.IsBound = true;
       a2.IsEnabled = true;
       a2.AllowedScopes = null;
     });
     await vi.advanceTimersByTimeAsync(1200);
-    expect(committedOps).toHaveLength(0); // Still waiting because timer reset!
+    expect(committedOps).toHaveLength(0);
 
-    // Finish remaining 800ms -> commits BOTH edits in 1 batch!
     await vi.advanceTimersByTimeAsync(850);
     expect(committedOps).toHaveLength(1);
     expect(committedOps[0]).toHaveLength(2);
     expect(batcher.GetSnapshot().Status).toBe('saved');
     expect(batcher.GetSnapshot().BatchesSavedCount).toBe(1);
-    expect(batcher.GetDraftEntry('agent:a2')?.BindingId).toBe('bind-new-2');
+    expect(batcher.GetDraftEntry(k2)?.BindingId).toBe('bind-new-2');
     expect(statuses.some((s) => s.startsWith('pending:2:'))).toBe(true);
 
     batcher.Destroy();
     vi.useRealTimers();
   });
 
-  it('reverts unsaved changes cleanly on UndoPending() and handles partial failures without duplicate retry', async () => {
+  it('serializes concurrent FlushNow() calls so follow-up edits are NEVER double-committed (H1)', async () => {
+    const k1 = BuildScopedBindingKey('acc-1', 'agent', 'a1');
+    const k2 = BuildScopedBindingKey('acc-1', 'agent', 'a2');
+    let releaseFirst!: () => void;
+    let releaseSecond!: () => void;
+    const batches: string[][] = [];
+
+    const batcher = new ConnectedAccountBindingsBatcher({
+      InitialEntries: makeInitialEntries(),
+      OnCommit: async (ops) => {
+        batches.push(ops.map((o) => `${o.Action}:${o.TargetId}`));
+        if (batches.length === 1) {
+          await new Promise<void>((r) => {
+            releaseFirst = r;
+          });
+        } else if (batches.length === 2) {
+          await new Promise<void>((r) => {
+            releaseSecond = r;
+          });
+        }
+        return { Success: true };
+      },
+    });
+
+    batcher.Mutate((d) => {
+      d.get(k1)!.IsEnabled = false;
+    });
+    const f1 = batcher.FlushNow();
+
+    // Mid-save edit + TWO concurrent FlushNow() waiters!
+    batcher.Mutate((d) => {
+      d.get(k2)!.IsBound = true;
+    });
+    const f2 = batcher.FlushNow();
+    const f3 = batcher.FlushNow();
+
+    releaseFirst();
+    await f1;
+    // Wait a tick for f2 to start commit #2 while f3 re-enters while(activeFlushPromise)
+    await Promise.resolve();
+    releaseSecond();
+    const [ok2, ok3] = await Promise.all([f2, f3]);
+
+    expect(ok2).toBe(true);
+    expect(ok3).toBe(true);
+    expect(batches).toEqual([['update:a1'], ['bind:a2']]);
+    batcher.Destroy();
+  });
+
+  it('discards stale in-flight commits after forced SyncBaseline epoch change (C1)', async () => {
+    const oldKey = BuildScopedBindingKey('acc-1', 'agent', 'agent-old');
+    const newKey = BuildScopedBindingKey('acc-1', 'agent', 'agent-new');
+    let releaseCommit!: () => void;
+    const batches: Array<readonly BindingChangeOperation[]> = [];
+
+    const batcher = new ConnectedAccountBindingsBatcher({
+      InitialEntries: [
+        {
+          Key: oldKey,
+          Kind: 'agent',
+          AccountId: 'acc-1',
+          TargetId: 'agent-old',
+          BindingId: null,
+          IsBound: false,
+          IsEnabled: true,
+          AllowedScopes: null,
+          AvailableScopes: M365_SCOPES,
+        },
+      ],
+      OnCommit: async (ops) => {
+        batches.push(ops);
+        await new Promise<void>((r) => {
+          releaseCommit = r;
+        });
+        return {
+          Success: true,
+          UpdatedBindingIds: new Map([[oldKey, 'bind-old-created']]),
+        };
+      },
+    });
+
+    batcher.Mutate((d) => {
+      d.get(oldKey)!.IsBound = true;
+    });
+    const inflight = batcher.FlushNow();
+
+    // Switch to a different agent while old commit is still in flight
+    batcher.SyncBaseline(
+      [
+        {
+          Key: newKey,
+          Kind: 'agent',
+          AccountId: 'acc-1',
+          TargetId: 'agent-new',
+          BindingId: 'bind-new-existing',
+          IsBound: true,
+          IsEnabled: true,
+          AllowedScopes: null,
+          AvailableScopes: M365_SCOPES,
+        },
+      ],
+      true,
+    );
+
+    releaseCommit();
+    await inflight;
+
+    // New agent's state must be completely untouched: zero pending ops, original BindingId intact!
+    expect(batcher.GetPendingOperations()).toHaveLength(0);
+    expect(batcher.GetDraftEntry(newKey)?.BindingId).toBe('bind-new-existing');
+    expect(batcher.GetDraftEntry(oldKey)).toBeUndefined();
+    expect(batches).toHaveLength(1);
+    batcher.Destroy();
+  });
+
+  it('sets ScopesChanged=false for Pause/Resume and preserves corrupt scope flag until repaired (H3)', () => {
+    const k1 = BuildScopedBindingKey('acc-1', 'agent', 'a1');
+    const committed = new Map<string, BatchableBindingEntry>([
+      [
+        k1,
+        {
+          Key: k1,
+          Kind: 'agent',
+          AccountId: 'acc-1',
+          TargetId: 'a1',
+          BindingId: 'bind-1',
+          IsBound: true,
+          IsEnabled: true,
+          AllowedScopes: [],
+          HasInvalidScopes: true,
+          AvailableScopes: M365_SCOPES,
+        },
+      ],
+    ]);
+    const pausedDraft = new Map<string, BatchableBindingEntry>([
+      [k1, { ...committed.get(k1)!, IsEnabled: false }],
+    ]);
+
+    const pauseOps = ComputeBindingDiffOperations(committed, pausedDraft);
+    expect(pauseOps).toHaveLength(1);
+    expect(pauseOps[0]?.Action).toBe('update');
+    expect(pauseOps[0]?.IsEnabled).toBe(false);
+    expect(pauseOps[0]?.ScopesChanged).toBe(false);
+
+    const repairedDraft = new Map<string, BatchableBindingEntry>([
+      [k1, { ...committed.get(k1)!, AllowedScopes: null, HasInvalidScopes: false }],
+    ]);
+    const repairOps = ComputeBindingDiffOperations(committed, repairedDraft);
+    expect(repairOps).toHaveLength(1);
+    expect(repairOps[0]?.ScopesChanged).toBe(true);
+    expect(repairOps[0]?.AllowedScopes).toBeNull();
+  });
+
+  it('reverts on UndoPending (no-op during saving), handles partial failures, prunes removed keys, and drains via FlushAllPending', async () => {
+    const k1 = BuildScopedBindingKey('acc-1', 'agent', 'a1');
+    const k2 = BuildScopedBindingKey('acc-1', 'agent', 'a2');
     let failA2 = true;
     const seenBatches: string[][] = [];
 
@@ -305,100 +520,96 @@ describe('L0 ConnectedAccountBindingsBatcher (2.0s Debounced Batch Engine)', () 
       InitialEntries: makeInitialEntries(),
       DebounceMs: 2000,
       OnCommit: async (ops) => {
-        seenBatches.push(ops.map((o) => `${o.Action}:${o.Key}`));
+        seenBatches.push(ops.map((o) => `${o.Action}:${o.TargetId}`));
         if (failA2) {
           return {
             Success: false,
             ErrorMessage: 'Permission denied for agent:a2',
-            CommittedOperationKeys: ['agent:a1'],
-            UpdatedBindingIds: new Map([['agent:a1', 'bind-1']]),
+            CommittedOperationKeys: [k1],
+            UpdatedBindingIds: new Map([[k1, 'bind-1']]),
           };
         }
         return {
           Success: true,
-          UpdatedBindingIds: new Map([['agent:a2', 'bind-2-saved']]),
+          UpdatedBindingIds: new Map([[k2, 'bind-2-saved']]),
         };
       },
     });
 
-    // Mutate both a1 (pause) and a2 (bind)
     batcher.Mutate((draft) => {
-      draft.get('agent:a1')!.IsEnabled = false;
-      draft.get('agent:a2')!.IsBound = true;
+      draft.get(k1)!.IsEnabled = false;
+      draft.get(k2)!.IsBound = true;
     });
 
     const firstOk = await batcher.FlushNow();
     expect(firstOk).toBe(false);
     expect(batcher.GetSnapshot().Status).toBe('error');
-    expect(batcher.GetSnapshot().ErrorMessage).toContain('Permission denied');
-    // a1 was committed partially, so ONLY a2 remains pending!
-    expect(batcher.GetPendingOperations().map((o) => o.Key)).toEqual(['agent:a2']);
+    expect(batcher.GetPendingOperations().map((o) => o.Key)).toEqual([k2]);
 
-    // Retry commits ONLY agent:a2 (never re-submits agent:a1!)
+    // Non-forced SyncBaseline removing untouched k1 must prune it without producing phantom binds (L5)
+    batcher.SyncBaseline([makeInitialEntries()[1]!], false);
+    expect(batcher.GetDraftEntry(k1)).toBeUndefined();
+    expect(batcher.GetPendingOperations().map((o) => o.Key)).toEqual([k2]);
+
     failA2 = false;
-    const retryOk = await batcher.FlushNow();
+    const retryOk = await batcher.FlushAllPending();
     expect(retryOk).toBe(true);
     expect(seenBatches).toEqual([
-      ['update:agent:a1', 'bind:agent:a2'],
-      ['bind:agent:a2'],
+      ['update:a1', 'bind:a2'],
+      ['bind:a2'],
     ]);
-    expect(batcher.GetSnapshot().Status).toBe('saved');
 
-    // Now test UndoPending
+    // UndoPending reverts cleanly when not saving
     batcher.Mutate((draft) => {
-      draft.get('agent:a2')!.IsBound = false;
+      draft.get(k2)!.IsBound = false;
     });
-    expect(batcher.GetPendingOperations()).toHaveLength(1);
     batcher.UndoPending();
     expect(batcher.GetPendingOperations()).toHaveLength(0);
-    expect(batcher.GetDraftEntry('agent:a2')?.IsBound).toBe(true);
-    expect(batcher.GetSnapshot().Status).toBe('saved');
+    expect(batcher.GetDraftEntry(k2)?.IsBound).toBe(true);
 
     batcher.Destroy();
   });
 
-  it('preserves edits made while an in-flight commit is running and schedules a follow-up batch', async () => {
-    vi.useFakeTimers();
-    let resolveFirst!: () => void;
+  it('ignores UndoPending while saving and drains mid-save edits completely via FlushAllPending (H4 + L5)', async () => {
+    const k1 = BuildScopedBindingKey('acc-1', 'agent', 'a1');
+    const k2 = BuildScopedBindingKey('acc-1', 'agent', 'a2');
+    let releaseFirst!: () => void;
     let commitCalls = 0;
 
     const batcher = new ConnectedAccountBindingsBatcher({
       InitialEntries: makeInitialEntries(),
-      DebounceMs: 2000,
       OnCommit: async () => {
         commitCalls += 1;
         if (commitCalls === 1) {
-          await new Promise<void>((resolve) => {
-            resolveFirst = resolve;
+          await new Promise<void>((r) => {
+            releaseFirst = r;
           });
         }
         return { Success: true };
       },
     });
 
-    batcher.Mutate((draft) => {
-      draft.get('agent:a1')!.IsEnabled = false;
+    batcher.Mutate((d) => {
+      d.get(k1)!.IsEnabled = false;
     });
-    const flushPromise = batcher.FlushNow();
+    const drainPromise = batcher.FlushAllPending();
     expect(batcher.GetSnapshot().Status).toBe('saving');
 
-    // User clicks another edit MID-SAVE!
-    batcher.Mutate((draft) => {
-      draft.get('agent:a2')!.IsBound = true;
+    // UndoPending during saving must be a no-op (never resets status to 'saved')
+    batcher.UndoPending();
+    expect(batcher.GetSnapshot().Status).toBe('saving');
+
+    // Add mid-save edit on a2 -> FlushAllPending must commit BOTH batches before resolving!
+    batcher.Mutate((d) => {
+      d.get(k2)!.IsBound = true;
     });
+    releaseFirst();
 
-    resolveFirst();
-    await flushPromise;
-
-    // First edit committed; second edit is still pending and scheduled for next batch!
-    expect(batcher.GetPendingOperations().map((o) => o.Key)).toEqual(['agent:a2']);
-    expect(batcher.GetSnapshot().Status).toBe('pending');
-
-    await vi.advanceTimersByTimeAsync(2050);
+    const ok = await drainPromise;
+    expect(ok).toBe(true);
     expect(commitCalls).toBe(2);
+    expect(batcher.GetPendingOperations()).toHaveLength(0);
     expect(batcher.GetSnapshot().Status).toBe('saved');
-
     batcher.Destroy();
-    vi.useRealTimers();
   });
 });

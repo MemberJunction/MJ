@@ -2,10 +2,10 @@
  * L1 Single-Source-of-Truth DOM Controller: `MJAgentConnectedAccountsController`.
  *
  * Renders the redesigned `Connected Accounts for <AgentName>` view with:
- * - Header card with live 2.0s debounced save status pill (zero inline green banner!)
+ * - Header card with zero-churn live 2.0s debounced save status pill (zero inline green banner!)
  * - Top 2.5px debounce progress bar + `Bind All (N)` / `Unbind All` actions
- * - Per-account cards with provider emblem, status pill, Bind/Unbind button
- * - 3-column responsive scope grid with `Select all` / `Unselect all`
+ * - Per-account cards with full Active / Paused / Not bound states (Pause / Resume / Unbind / Bind)
+ * - 3-column responsive scope grid with `Select all` / `Unselect all` & invalid-scopes repair
  */
 
 import {
@@ -14,8 +14,10 @@ import {
   type BatchableBindingEntry,
   type BatcherTimerAdapter,
 } from '../batcher.js';
-import { BuildTargetBindingKey, IdsEqual } from '../id-compare.js';
+import { BuildScopedBindingKey, IdsEqual } from '../id-compare.js';
 import {
+  BuildDisplayScopeCatalog,
+  ProjectVisibleScopes,
   SelectAllScopes,
   SummarizeScopeSelection,
   ToggleScopeSelection,
@@ -30,10 +32,11 @@ import type {
 import { EscapeHtml, ICON_PLUG_SVG, RenderProviderEmblemHtml } from './icons.js';
 import {
   ComputeProgressBarPercent,
-  RenderAgentSavePillHtml,
-  RenderScopeGridHtml,
+  RenderInvalidScopesNoticeHtml,
   RenderPreservingScrollAndFocus,
+  RenderScopeGridHtml,
   RenderScopeSummaryBadgeHtml,
+  UpdateAgentSavePillDom,
 } from './render-helpers.js';
 
 /** Configuration passed to {@link MJAgentConnectedAccountsController}. */
@@ -62,6 +65,7 @@ export interface MJAgentConnectedAccountsState {
   AgentId: string;
   AgentName: string;
   BoundCount: number;
+  ActiveBoundCount: number;
   TotalCount: number;
   Batcher: BatcherStatusSnapshot;
 }
@@ -82,6 +86,7 @@ export class MJAgentConnectedAccountsController {
   private headingTextEl!: HTMLSpanElement;
   private subtitleEl!: HTMLParagraphElement;
   private savePillHostEl!: HTMLDivElement;
+  private liveAnnouncerEl!: HTMLSpanElement;
   private bindAllBtnEl!: HTMLButtonElement;
   private unbindAllBtnEl!: HTMLButtonElement;
   private errorHostEl!: HTMLDivElement;
@@ -103,10 +108,28 @@ export class MJAgentConnectedAccountsController {
       return;
     }
     const prevAgentId = this.lastAgentId;
+    const prevCommitHandler = this.options.OnCommitBatch;
+    if (nextOptions.DebounceMs !== undefined) {
+      this.batcher.SetDebounceMs(nextOptions.DebounceMs);
+    }
+
     this.options = { ...this.options, ...nextOptions };
     const agentChanged = !IdsEqual(prevAgentId, this.options.AgentId);
 
     if (agentChanged) {
+      const extraOps = this.batcher.GetPendingOperationsBeyondInFlight();
+      const inFlight = this.batcher.GetActiveFlushPromise();
+      if (extraOps.length > 0 && prevAgentId) {
+        if (inFlight) {
+          void inFlight.then((ok) => {
+            if (ok) {
+              void prevCommitHandler(extraOps);
+            }
+          });
+        } else {
+          void prevCommitHandler(extraOps);
+        }
+      }
       this.lastAgentId = this.options.AgentId;
       this.batcher.SyncBaseline(this.buildBatchEntries(this.options), true);
     } else {
@@ -115,9 +138,9 @@ export class MJAgentConnectedAccountsController {
     this.renderAll();
   }
 
-  /** Immediately commits all pending edits in one batched request. */
+  /** Immediately commits all pending edits (draining any edits made mid-save). */
   public async FlushNow(): Promise<boolean> {
-    return this.batcher.FlushNow();
+    return this.batcher.FlushAllPending();
   }
 
   /** Reverts all unsaved edits back to the last committed baseline. */
@@ -129,15 +152,20 @@ export class MJAgentConnectedAccountsController {
   /** Returns the current panel state & batcher snapshot. */
   public GetState(): MJAgentConnectedAccountsState {
     let boundCount = 0;
+    let activeBoundCount = 0;
     for (const [, entry] of this.batcher.GetDraftMap()) {
-      if (entry.IsBound && entry.IsEnabled) {
+      if (entry.IsBound) {
         boundCount += 1;
+        if (entry.IsEnabled) {
+          activeBoundCount += 1;
+        }
       }
     }
     return {
       AgentId: this.options.AgentId,
       AgentName: this.options.AgentName,
       BoundCount: boundCount,
+      ActiveBoundCount: activeBoundCount,
       TotalCount: this.options.Rows.length,
       Batcher: this.batcher.GetSnapshot(),
     };
@@ -173,18 +201,23 @@ export class MJAgentConnectedAccountsController {
     });
   }
 
+  private scopedKeyFor(accountId: string, agentId = this.options.AgentId): string {
+    return BuildScopedBindingKey(accountId, 'agent', agentId);
+  }
+
   private buildBatchEntries(
     options: MJAgentConnectedAccountsOptions,
   ): BatchableBindingEntry[] {
     return options.Rows.map((row) => ({
-      Key: BuildTargetBindingKey('account', row.Account.AccountId),
+      Key: this.scopedKeyFor(row.Account.AccountId, options.AgentId),
       Kind: 'agent',
       AccountId: row.Account.AccountId,
       TargetId: options.AgentId,
       BindingId: row.BindingId,
-      IsBound: row.IsBound && row.IsEnabled,
-      IsEnabled: true,
+      IsBound: row.IsBound,
+      IsEnabled: row.IsBound ? row.IsEnabled : true,
       AllowedScopes: row.AllowedScopes,
+      HasInvalidScopes: Boolean(row.HasInvalidScopes),
       AvailableScopes: row.Account.AvailableScopes,
     }));
   }
@@ -195,6 +228,19 @@ export class MJAgentConnectedAccountsController {
     this.rootEl = document.createElement('div');
     this.rootEl.className = 'mj-ca-agent-panel';
 
+    const toolbarEl = this.buildToolbarEl();
+
+    this.errorHostEl = document.createElement('div');
+    this.listEl = document.createElement('div');
+    this.listEl.className = 'mj-ca-agent-list';
+    this.listEl.addEventListener('click', (ev) => this.handleListClick(ev));
+    this.listEl.addEventListener('change', (ev) => this.handleListChange(ev));
+
+    this.rootEl.append(toolbarEl, this.errorHostEl, this.listEl);
+    this.container.appendChild(this.rootEl);
+  }
+
+  private buildToolbarEl(): HTMLDivElement {
     const toolbarEl = document.createElement('div');
     toolbarEl.className = 'mj-ca-agent-toolbar';
 
@@ -224,7 +270,6 @@ export class MJAgentConnectedAccountsController {
     toolbarRight.className = 'mj-ca-agent-toolbar-right';
 
     this.savePillHostEl = document.createElement('div');
-    this.savePillHostEl.setAttribute('aria-live', 'polite');
     this.savePillHostEl.addEventListener('click', (ev) => {
       const btn = (ev.target as HTMLElement).closest<HTMLElement>('[data-mj-ca-action]');
       if (!btn) {
@@ -236,6 +281,11 @@ export class MJAgentConnectedAccountsController {
         this.UndoPending();
       }
     });
+
+    this.liveAnnouncerEl = document.createElement('span');
+    this.liveAnnouncerEl.className = 'mj-ca-sr-only';
+    this.liveAnnouncerEl.setAttribute('aria-live', 'polite');
+    this.liveAnnouncerEl.setAttribute('aria-atomic', 'true');
 
     const bulkActions = document.createElement('div');
     bulkActions.className = 'mj-ca-agent-bulk-actions';
@@ -252,17 +302,9 @@ export class MJAgentConnectedAccountsController {
     this.unbindAllBtnEl.addEventListener('click', () => this.unbindAllAccounts());
 
     bulkActions.append(this.bindAllBtnEl, this.unbindAllBtnEl);
-    toolbarRight.append(this.savePillHostEl, bulkActions);
+    toolbarRight.append(this.savePillHostEl, this.liveAnnouncerEl, bulkActions);
     toolbarEl.append(progressTrack, toolbarLeft, toolbarRight);
-
-    this.errorHostEl = document.createElement('div');
-    this.listEl = document.createElement('div');
-    this.listEl.className = 'mj-ca-agent-list';
-    this.listEl.addEventListener('click', (ev) => this.handleListClick(ev));
-    this.listEl.addEventListener('change', (ev) => this.handleListChange(ev));
-
-    this.rootEl.append(toolbarEl, this.errorHostEl, this.listEl);
-    this.container.appendChild(this.rootEl);
+    return toolbarEl;
   }
 
   private renderAll(): void {
@@ -279,13 +321,18 @@ export class MJAgentConnectedAccountsController {
   private renderToolbarCounts(): void {
     const total = this.options.Rows.length;
     let boundCount = 0;
+    let activeBoundCount = 0;
     for (const [, entry] of this.batcher.GetDraftMap()) {
       if (entry.IsBound) {
         boundCount += 1;
+        if (entry.IsEnabled) {
+          activeBoundCount += 1;
+        }
       }
     }
     this.bindAllBtnEl.textContent = `Bind All (${total})`;
-    this.bindAllBtnEl.disabled = Boolean(this.options.IsLoading) || total === 0 || boundCount === total;
+    this.bindAllBtnEl.disabled =
+      Boolean(this.options.IsLoading) || total === 0 || activeBoundCount === total;
     this.unbindAllBtnEl.disabled = Boolean(this.options.IsLoading) || boundCount === 0;
   }
 
@@ -304,7 +351,7 @@ export class MJAgentConnectedAccountsController {
   private renderSavePill(snapshot: BatcherStatusSnapshot): void {
     const pct = ComputeProgressBarPercent(snapshot);
     this.progressFillEl.style.width = `${pct}%`;
-    this.savePillHostEl.innerHTML = RenderAgentSavePillHtml(snapshot);
+    UpdateAgentSavePillDom(this.savePillHostEl, this.liveAnnouncerEl, snapshot);
   }
 
   private renderList(): void {
@@ -320,7 +367,7 @@ export class MJAgentConnectedAccountsController {
 
     if (this.options.Rows.length === 0) {
       const manageBtnHtml = this.options.OnOpenConnectedAccounts
-        ? `<button type="button" class="mj-ca-btn mj-ca-btn--primary mj-ca-btn--sm" data-mj-ca-action="open-accounts">Manage My Connected Accounts</button>`
+        ? '<button type="button" class="mj-ca-btn mj-ca-btn--primary mj-ca-btn--sm" data-mj-ca-action="open-accounts">Manage My Connected Accounts</button>'
         : '';
       this.listEl.innerHTML = `
         <div class="mj-ca-state-box">
@@ -341,29 +388,34 @@ export class MJAgentConnectedAccountsController {
   }
 
   private renderAccountCardHtml(row: AgentAccountBindingRow, agentLabel: string): string {
-    const key = BuildTargetBindingKey('account', row.Account.AccountId);
+    const key = this.scopedKeyFor(row.Account.AccountId);
     const entry = this.batcher.GetDraftEntry(key);
-    const isBound = entry ? entry.IsBound : row.IsBound && row.IsEnabled;
+    const isBound = entry ? entry.IsBound : row.IsBound;
+    const isEnabled = entry ? entry.IsEnabled : row.IsEnabled;
+    const isPaused = isBound && !isEnabled;
     const allowedScopes = entry ? entry.AllowedScopes : row.AllowedScopes;
+    const hasInvalidScopes = entry ? Boolean(entry.HasInvalidScopes) : Boolean(row.HasInvalidScopes);
     const availableScopes = row.Account.AvailableScopes;
 
-    const scopesHtml =
-      isBound && availableScopes.length > 0
-        ? this.renderAccountScopesHtml(key, allowedScopes, availableScopes)
-        : '';
-
-    const controlsHtml = isBound
-      ? `
-        <span class="mj-ca-pill mj-ca-pill--success"><span class="mj-ca-status-dot" aria-hidden="true"></span>Bound</span>
-        <button type="button" class="mj-ca-btn mj-ca-btn--outline mj-ca-btn--sm" data-mj-ca-action="unbind" data-mj-ca-key="${EscapeHtml(key)}">Unbind</button>
-      `
-      : `
-        <span class="mj-ca-pill mj-ca-pill--muted">Not bound</span>
-        <button type="button" class="mj-ca-btn mj-ca-btn--primary mj-ca-btn--sm" data-mj-ca-action="bind" data-mj-ca-key="${EscapeHtml(key)}">Bind to ${EscapeHtml(agentLabel)}</button>
-      `;
+    const cardStateClass = isBound ? (isPaused ? 'is-paused' : 'is-bound') : '';
+    const controlsHtml = this.renderCardControlsHtml(
+      key,
+      isBound,
+      isPaused,
+      hasInvalidScopes,
+      agentLabel,
+    );
+    const scopesHtml = this.renderCardScopesHtml(
+      key,
+      isBound,
+      isPaused,
+      allowedScopes,
+      availableScopes,
+      hasInvalidScopes,
+    );
 
     return `
-      <article class="mj-ca-agent-card ${isBound ? 'is-bound' : ''}" data-mj-ca-account-key="${EscapeHtml(key)}">
+      <article class="mj-ca-agent-card ${cardStateClass}" data-mj-ca-card-key="${EscapeHtml(key)}" data-mj-ca-account-key="${EscapeHtml(key)}">
         <div class="mj-ca-agent-card-head">
           <div class="mj-ca-agent-card-info">
             ${RenderProviderEmblemHtml(row.Account, true)}
@@ -382,12 +434,77 @@ export class MJAgentConnectedAccountsController {
     `;
   }
 
-  private renderAccountScopesHtml(
+  private renderCardControlsHtml(
     key: string,
+    isBound: boolean,
+    isPaused: boolean,
+    hasInvalidScopes: boolean,
+    agentLabel: string,
+  ): string {
+    if (!isBound) {
+      return `
+        <span class="mj-ca-pill mj-ca-pill--muted">Not bound</span>
+        <button type="button" class="mj-ca-btn mj-ca-btn--primary mj-ca-btn--sm" data-mj-ca-action="bind" data-mj-ca-key="${EscapeHtml(key)}">Bind to ${EscapeHtml(agentLabel)}</button>
+      `;
+    }
+    const statusPill = hasInvalidScopes
+      ? '<span class="mj-ca-pill mj-ca-pill--error"><span class="mj-ca-status-dot" aria-hidden="true"></span>Denied</span>'
+      : isPaused
+        ? '<span class="mj-ca-pill mj-ca-pill--warning"><span class="mj-ca-status-dot" aria-hidden="true"></span>Paused</span>'
+        : '<span class="mj-ca-pill mj-ca-pill--success"><span class="mj-ca-status-dot" aria-hidden="true"></span>Bound</span>';
+
+    return `
+      ${statusPill}
+      <button type="button" class="mj-ca-btn mj-ca-btn--ghost mj-ca-btn--sm" data-mj-ca-action="toggle-pause" data-mj-ca-key="${EscapeHtml(key)}">${isPaused ? 'Resume' : 'Pause'}</button>
+      <button type="button" class="mj-ca-btn mj-ca-btn--outline mj-ca-btn--sm" data-mj-ca-action="unbind" data-mj-ca-key="${EscapeHtml(key)}">Unbind</button>
+    `;
+  }
+
+  private renderCardScopesHtml(
+    key: string,
+    isBound: boolean,
+    isPaused: boolean,
     allowedScopes: readonly string[] | null,
     availableScopes: readonly AgentAccountBindingRow['Account']['AvailableScopes'][number][],
+    hasInvalidScopes: boolean,
   ): string {
-    const summary = SummarizeScopeSelection(allowedScopes, availableScopes);
+    if (!isBound) {
+      return '';
+    }
+    if (isPaused) {
+      if (hasInvalidScopes) {
+        return '<div class="mj-ca-agent-scope-strip"><span class="mj-ca-paused-note">Access is paused — stored scopes are invalid and must be reset after resuming.</span></div>';
+      }
+      if (availableScopes.length > 0) {
+        const visibleCount = ProjectVisibleScopes(allowedScopes, availableScopes).length;
+        return `<div class="mj-ca-agent-scope-strip"><span class="mj-ca-paused-note">Access is paused — resume to restore ${visibleCount} of ${availableScopes.length} scopes.</span></div>`;
+      }
+      return '<div class="mj-ca-agent-scope-strip"><span class="mj-ca-paused-note">Access is paused — click Resume to restore access.</span></div>';
+    }
+
+    const displayCatalog = BuildDisplayScopeCatalog(
+      hasInvalidScopes ? null : allowedScopes,
+      availableScopes,
+    );
+    const hasRestrictedWithoutCatalog =
+      displayCatalog.length === 0 && (hasInvalidScopes || allowedScopes !== null);
+    if (displayCatalog.length === 0 && !hasRestrictedWithoutCatalog) {
+      return '';
+    }
+
+    const summary = SummarizeScopeSelection(allowedScopes, availableScopes, hasInvalidScopes);
+    const invalidBanner = hasInvalidScopes ? RenderInvalidScopesNoticeHtml(key) : '';
+    if (displayCatalog.length === 0) {
+      return `
+        <div class="mj-ca-agent-scope-strip">
+          ${invalidBanner || `<div class="mj-ca-agent-scope-head">
+            <span class="mj-ca-paused-note">Custom scope restriction active on an account with no listed scopes — access is denied.</span>
+            <button type="button" class="mj-ca-btn mj-ca-btn--link" data-mj-ca-action="select-all-scopes" data-mj-ca-key="${EscapeHtml(key)}">Allow all scopes</button>
+          </div>`}
+        </div>
+      `;
+    }
+
     const allSelected = summary.Mode === 'all';
     const noneSelected = summary.Mode === 'none';
 
@@ -404,18 +521,20 @@ export class MJAgentConnectedAccountsController {
             <button type="button" class="mj-ca-btn mj-ca-btn--link-muted" data-mj-ca-action="unselect-all-scopes" data-mj-ca-key="${EscapeHtml(key)}" ${noneSelected ? 'disabled' : ''}>Unselect all</button>
           </div>
         </div>
-        ${RenderScopeGridHtml({ ItemKey: key, AllowedScopes: allowedScopes, AvailableScopes: availableScopes, WideGrid: true })}
+        ${invalidBanner}
+        ${RenderScopeGridHtml({ ItemKey: key, AllowedScopes: allowedScopes, AvailableScopes: availableScopes, WideGrid: true, HasInvalidScopes: hasInvalidScopes })}
       </div>
     `;
   }
 
   private bindAllAccounts(): void {
     this.mutateAndRender((draft) => {
-      for (const [, entry] of draft) {
+      for (const [key, entry] of draft) {
         if (!entry.IsBound) {
-          entry.IsBound = true;
+          this.applySingleBind(draft, key);
+        } else if (!entry.IsEnabled) {
+          // Resume paused bindings without touching their existing scope configuration.
           entry.IsEnabled = true;
-          entry.AllowedScopes = SelectAllScopes();
         }
       }
     });
@@ -425,8 +544,26 @@ export class MJAgentConnectedAccountsController {
     this.mutateAndRender((draft) => {
       for (const [, entry] of draft) {
         entry.IsBound = false;
+        entry.IsEnabled = true;
       }
     });
+  }
+
+  private applySingleBind(draft: Map<string, BatchableBindingEntry>, key: string): void {
+    const entry = draft.get(key);
+    if (!entry) {
+      return;
+    }
+    const committed = this.batcher.GetCommittedEntry(key);
+    entry.IsBound = true;
+    entry.IsEnabled = true;
+    if (committed?.IsBound) {
+      entry.AllowedScopes = committed.AllowedScopes === null ? null : [...committed.AllowedScopes];
+      entry.HasInvalidScopes = Boolean(committed.HasInvalidScopes);
+    } else {
+      entry.AllowedScopes = SelectAllScopes();
+      entry.HasInvalidScopes = false;
+    }
   }
 
   private handleListClick(ev: MouseEvent): void {
@@ -445,19 +582,20 @@ export class MJAgentConnectedAccountsController {
     }
 
     if (action === 'bind') {
-      this.mutateAndRender((draft) => {
-        const entry = draft.get(key);
-        if (entry) {
-          entry.IsBound = true;
-          entry.IsEnabled = true;
-          entry.AllowedScopes = SelectAllScopes();
-        }
-      });
+      this.mutateAndRender((draft) => this.applySingleBind(draft, key));
     } else if (action === 'unbind') {
       this.mutateAndRender((draft) => {
         const entry = draft.get(key);
         if (entry) {
           entry.IsBound = false;
+          entry.IsEnabled = true;
+        }
+      });
+    } else if (action === 'toggle-pause') {
+      this.mutateAndRender((draft) => {
+        const entry = draft.get(key);
+        if (entry && entry.IsBound) {
+          entry.IsEnabled = !entry.IsEnabled;
         }
       });
     } else if (action === 'select-all-scopes') {
@@ -465,6 +603,7 @@ export class MJAgentConnectedAccountsController {
         const entry = draft.get(key);
         if (entry && entry.IsBound) {
           entry.AllowedScopes = SelectAllScopes();
+          entry.HasInvalidScopes = false;
         }
       });
     } else if (action === 'unselect-all-scopes') {
@@ -472,6 +611,7 @@ export class MJAgentConnectedAccountsController {
         const entry = draft.get(key);
         if (entry && entry.IsBound) {
           entry.AllowedScopes = UnselectAllScopes();
+          entry.HasInvalidScopes = false;
         }
       });
     }
@@ -492,11 +632,17 @@ export class MJAgentConnectedAccountsController {
     this.mutateAndRender((draft) => {
       const entry = draft.get(key);
       if (entry && entry.IsBound) {
+        const committed = this.batcher.GetCommittedEntry(key);
+        const allowCollapseToAll =
+          !committed || (!committed.HasInvalidScopes && committed.AllowedScopes === null);
+        const baseScopes = entry.HasInvalidScopes ? [] : entry.AllowedScopes;
         entry.AllowedScopes = ToggleScopeSelection(
-          entry.AllowedScopes,
+          baseScopes,
           scope,
           entry.AvailableScopes,
+          allowCollapseToAll,
         );
+        entry.HasInvalidScopes = false;
       }
     });
   }

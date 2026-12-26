@@ -1,7 +1,8 @@
 import { BaseEngineRegistry, type IMetadataProvider, LogWarning, ResolveMJAPIURL, RunView } from '@memberjunction/core';
-import type {
-    BatchCommitResult,
-    BindingChangeOperation,
+import {
+    ValidateAllowedScopes,
+    type BatchCommitResult,
+    type BindingChangeOperation,
 } from '@memberjunction/connected-accounts-core';
 import {
     DEFAULT_SURFACE_DAILY_COST_CAP_USD,
@@ -18,7 +19,15 @@ import {
     USER_WORK_SURFACE_PREFERENCE_ENTITY_NAME,
     WORK_SURFACE_TYPE_ENTITY_NAME,
 } from '@memberjunction/core-entities';
-import { EscapeSQLString, TrimTrailingSlashes, UUIDMap, UUIDsEqual } from '@memberjunction/global';
+import {
+    EscapeSQLString,
+    GroupByUUID,
+    IndexByUUID,
+    TrimTrailingSlashes,
+    UUIDMap,
+    UUIDSet,
+    UUIDsEqual,
+} from '@memberjunction/global';
 import { GraphQLDataProvider } from '@memberjunction/graphql-dataprovider';
 import {
     BuildBindingTargetOptions,
@@ -733,82 +742,173 @@ function collectCachedAgentCapabilities(): {
     return { AgentActionsByAgentId: actionsMap, AgentSkillsByAgentId: skillsMap };
 }
 
+/** Extended commit result carrying newly created and deleted entities for immediate cache reconciliation. */
+export interface ConnectedAccountBindingBatchCommitResult extends BatchCommitResult {
+    CreatedBindings?: readonly MJUserConnectedAccountBindingEntity[];
+    DeletedBindingIds?: readonly string[];
+}
+
+interface SingleBindingCommitOutcome {
+    Key: string;
+    BindingId: string | null;
+    CreatedBinding?: MJUserConnectedAccountBindingEntity;
+    DeletedBindingId?: string;
+}
+
 function serializeAllowedScopesForOp(scopes: readonly string[] | null): string | null {
     return scopes === null
         ? SerializeBindingAllowedScopes([], true)
         : SerializeBindingAllowedScopes(scopes, false);
 }
 
-function resolveExistingBindingForOp(
-    existingBindings: readonly MJUserConnectedAccountBindingEntity[],
-    op: BindingChangeOperation,
-    targetEntityId: string | null,
-    targetEntityName: string
-): MJUserConnectedAccountBindingEntity | null {
+async function resolveExistingBindingForOp(params: {
+    Metadata: IMetadataProvider;
+    BindingsById: UUIDMap<MJUserConnectedAccountBindingEntity>;
+    BindingsByAccount: UUIDMap<MJUserConnectedAccountBindingEntity[]>;
+    Operation: BindingChangeOperation;
+    TargetEntityId: string | null;
+    TargetEntityName: string;
+}): Promise<MJUserConnectedAccountBindingEntity | null> {
+    const {
+        Metadata: md,
+        BindingsById,
+        BindingsByAccount,
+        Operation: op,
+        TargetEntityId,
+        TargetEntityName,
+    } = params;
+    const currentUser = md.CurrentUser;
     if (op.BindingId) {
-        const byId = existingBindings.find((b) => UUIDsEqual(b.ID, op.BindingId));
-        if (byId) {
-            return byId;
+        const cachedById = BindingsById.Get(op.BindingId);
+        if (cachedById) {
+            return cachedById;
         }
     }
-    return FindBindingForTarget(
-        existingBindings,
+    const accountBindings = BindingsByAccount.Get(op.AccountId) ?? [];
+    const cachedByTarget = FindBindingForTarget(
+        accountBindings,
         op.AccountId,
-        targetEntityId,
-        targetEntityName,
+        TargetEntityId,
+        TargetEntityName,
         op.TargetId
     );
-}
-
-function revertBindingSafely(binding: MJUserConnectedAccountBindingEntity): void {
-    if (typeof binding.Revert === 'function') {
-        binding.Revert();
+    if (cachedByTarget) {
+        return cachedByTarget;
     }
+
+    // Cache miss: if we have a concrete BindingId, load it directly from the database so we never
+    // report a false-positive unbind or create a duplicate row on a stale host list.
+    if (op.BindingId && currentUser?.ID) {
+        const loaded = await md.GetEntityObject<MJUserConnectedAccountBindingEntity>(
+            USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
+            currentUser
+        );
+        const ok = await loaded.Load(op.BindingId);
+        if (
+            ok &&
+            UUIDsEqual(loaded.UserConnectedAccountID, op.AccountId) &&
+            UUIDsEqual(loaded.UserID, currentUser.ID)
+        ) {
+            return loaded;
+        }
+    }
+
+    // For unbind without a known BindingId, verify directly in the DB before treating as already absent.
+    if (op.Action === 'unbind' && currentUser?.ID) {
+        const rv = RunView.FromMetadataProvider(md);
+        const entityFilter = TargetEntityId
+            ? ` AND TargetEntityID='${EscapeSQLString(TargetEntityId)}'`
+            : '';
+        const lookup = await rv.RunView<MJUserConnectedAccountBindingEntity>({
+            EntityName: USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
+            ExtraFilter: `UserConnectedAccountID='${EscapeSQLString(op.AccountId)}' AND UserID='${EscapeSQLString(currentUser.ID)}' AND TargetRecordID='${EscapeSQLString(op.TargetId)}'${entityFilter}`,
+            MaxRows: 1,
+            ResultType: 'entity_object',
+        });
+        if (!lookup.Success) {
+            throw new Error(lookup.ErrorMessage || 'Failed to verify existing binding before removal.');
+        }
+        return lookup.Results[0] ?? null;
+    }
+    return null;
 }
 
 async function commitSingleBindingOperation(params: {
     Metadata: IMetadataProvider;
-    ExistingBindings: readonly MJUserConnectedAccountBindingEntity[];
+    BindingsById: UUIDMap<MJUserConnectedAccountBindingEntity>;
+    BindingsByAccount: UUIDMap<MJUserConnectedAccountBindingEntity[]>;
     Operation: BindingChangeOperation;
     AiAgentsEntityId: string | null;
     ApplicationsEntityId: string | null;
-}): Promise<{ Key: string; BindingId: string | null }> {
-    const { Metadata: md, ExistingBindings, Operation: op, AiAgentsEntityId, ApplicationsEntityId } = params;
+}): Promise<SingleBindingCommitOutcome> {
+    const {
+        Metadata: md,
+        BindingsById,
+        BindingsByAccount,
+        Operation: op,
+        AiAgentsEntityId,
+        ApplicationsEntityId,
+    } = params;
     const currentUser = md.CurrentUser;
     if (!currentUser?.ID) {
         throw new Error('No authenticated user session.');
     }
+
+    if (op.Action === 'bind' || (op.Action === 'update' && op.ScopesChanged)) {
+        const validation = ValidateAllowedScopes(op.AllowedScopes);
+        if (!validation.Valid) {
+            throw new Error(validation.ErrorMessage || 'Invalid OAuth scope configuration.');
+        }
+    }
+
     const targetEntityName = op.Kind === 'agent' ? 'MJ: AI Agents' : 'MJ: Applications';
     const targetEntityId = op.Kind === 'agent' ? AiAgentsEntityId : ApplicationsEntityId;
-    const existing = resolveExistingBindingForOp(ExistingBindings, op, targetEntityId, targetEntityName);
+    const existing = await resolveExistingBindingForOp({
+        Metadata: md,
+        BindingsById,
+        BindingsByAccount,
+        Operation: op,
+        TargetEntityId: targetEntityId,
+        TargetEntityName: targetEntityName,
+    });
 
     if (op.Action === 'unbind') {
         if (!existing) {
+            if (op.BindingId) {
+                throw new Error('Could not locate existing binding to remove. Please refresh and retry.');
+            }
             return { Key: op.Key, BindingId: null };
         }
+        const deletedId = existing.ID;
         const deleted = await existing.Delete();
         if (!deleted) {
             throw new Error(existing.LatestResult?.CompleteMessage || 'Failed to remove binding.');
         }
-        return { Key: op.Key, BindingId: null };
+        return { Key: op.Key, BindingId: null, DeletedBindingId: deletedId };
     }
 
     if (existing) {
         existing.IsEnabled = op.IsEnabled;
-        existing.AllowedScopesJSON = serializeAllowedScopesForOp(op.AllowedScopes);
+        if (op.ScopesChanged) {
+            existing.AllowedScopesJSON = serializeAllowedScopesForOp(op.AllowedScopes);
+        }
         let saved = false;
         try {
             saved = await existing.Save();
         } catch (error) {
-            revertBindingSafely(existing);
+            existing.Revert();
             throw error;
         }
         if (!saved) {
             const msg = existing.LatestResult?.CompleteMessage || 'Failed to update binding.';
-            revertBindingSafely(existing);
+            existing.Revert();
             throw new Error(msg);
         }
         return { Key: op.Key, BindingId: existing.ID };
+    }
+
+    if (op.Action === 'update' && op.BindingId) {
+        throw new Error('Could not locate existing binding to update. Please refresh and retry.');
     }
 
     if (!targetEntityId) {
@@ -828,30 +928,53 @@ async function commitSingleBindingOperation(params: {
     if (!saved) {
         throw new Error(binding.LatestResult?.CompleteMessage || 'Failed to save binding.');
     }
-    return { Key: op.Key, BindingId: binding.ID };
+    return { Key: op.Key, BindingId: binding.ID, CreatedBinding: binding };
+}
+
+/**
+ * Synchronously merges newly created and deleted binding entities into a host's local binding list
+ * so rapid consecutive batch commits always operate against up-to-date entities.
+ */
+export function MergeCommittedBindingsIntoList(
+    current: readonly MJUserConnectedAccountBindingEntity[],
+    result: ConnectedAccountBindingBatchCommitResult
+): MJUserConnectedAccountBindingEntity[] {
+    const deletedSet = new UUIDSet(result.DeletedBindingIds ?? []);
+    const next = current.filter((b) => !deletedSet.Has(b.ID));
+    const existingIds = new UUIDSet(next.map((b) => b.ID));
+    for (const created of result.CreatedBindings ?? []) {
+        if (!existingIds.Has(created.ID)) {
+            existingIds.Add(created.ID);
+            next.push(created);
+        }
+    }
+    return next;
 }
 
 /**
  * Commits a debounced batch of connected account binding operations via `BaseEntity.Save()` /
- * `BaseEntity.Delete()` with per-record partial-failure reconciliation so retrying never
- * duplicates already-committed rows.
+ * `BaseEntity.Delete()` with per-record partial-failure reconciliation, strict scope validation,
+ * and DB fallback loading so retrying or back-to-back batches never duplicate rows or silently skip revocations.
  */
 export async function CommitConnectedAccountBindingBatch(
     md: IMetadataProvider,
     existingBindings: readonly MJUserConnectedAccountBindingEntity[],
     operations: readonly BindingChangeOperation[]
-): Promise<BatchCommitResult> {
+): Promise<ConnectedAccountBindingBatchCommitResult> {
     if (operations.length === 0) {
         return { Success: true };
     }
     const aiAgentsEntityId = md.EntityByName('MJ: AI Agents')?.ID ?? null;
     const applicationsEntityId = md.EntityByName('MJ: Applications')?.ID ?? null;
+    const bindingsById = IndexByUUID(existingBindings, (b) => b.ID);
+    const bindingsByAccount = GroupByUUID(existingBindings, (b) => b.UserConnectedAccountID);
 
     const settled = await Promise.allSettled(
         operations.map((op) =>
             commitSingleBindingOperation({
                 Metadata: md,
-                ExistingBindings: existingBindings,
+                BindingsById: bindingsById,
+                BindingsByAccount: bindingsByAccount,
                 Operation: op,
                 AiAgentsEntityId: aiAgentsEntityId,
                 ApplicationsEntityId: applicationsEntityId,
@@ -861,12 +984,20 @@ export async function CommitConnectedAccountBindingBatch(
 
     const committedKeys: string[] = [];
     const updatedBindingIds = new Map<string, string | null>();
+    const createdBindings: MJUserConnectedAccountBindingEntity[] = [];
+    const deletedBindingIds: string[] = [];
     const errors: string[] = [];
 
     for (const outcome of settled) {
         if (outcome.status === 'fulfilled') {
             committedKeys.push(outcome.value.Key);
             updatedBindingIds.set(outcome.value.Key, outcome.value.BindingId);
+            if (outcome.value.CreatedBinding) {
+                createdBindings.push(outcome.value.CreatedBinding);
+            }
+            if (outcome.value.DeletedBindingId) {
+                deletedBindingIds.push(outcome.value.DeletedBindingId);
+            }
         } else {
             const msg =
                 outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason);
@@ -879,6 +1010,8 @@ export async function CommitConnectedAccountBindingBatch(
             Success: true,
             CommittedOperationKeys: committedKeys,
             UpdatedBindingIds: updatedBindingIds,
+            CreatedBindings: createdBindings,
+            DeletedBindingIds: deletedBindingIds,
         };
     }
 
@@ -891,5 +1024,7 @@ export async function CommitConnectedAccountBindingBatch(
         ErrorMessage: summary,
         CommittedOperationKeys: committedKeys,
         UpdatedBindingIds: updatedBindingIds,
+        CreatedBindings: createdBindings,
+        DeletedBindingIds: deletedBindingIds,
     };
 }

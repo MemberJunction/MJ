@@ -25,7 +25,10 @@ import {
     type MJAccessBindingsDrawerState,
 } from '@memberjunction/connected-accounts-core/dom';
 import { MJNotificationService } from '@memberjunction/ng-notifications';
-import { CommitConnectedAccountBindingBatch } from './connected-accounts-api';
+import {
+    CommitConnectedAccountBindingBatch,
+    MergeCommittedBindingsIntoList,
+} from './connected-accounts-api';
 import {
     type ConnectedAccountBindingTargetOption,
     type ConnectedAccountTypeCatalogItem,
@@ -66,7 +69,8 @@ export class ConnectedAccountBindingsDrawerComponent implements AfterViewInit, O
     private visible = false;
     private account: MJUserConnectedAccountEntity | null = null;
     private accountType: ConnectedAccountTypeCatalogItem | null = null;
-    private accountBindings: readonly MJUserConnectedAccountBindingEntity[] = [];
+    /** Local live binding list reconciled synchronously on each batch commit so rapid sequential batches never see stale rows. */
+    private liveBindings: MJUserConnectedAccountBindingEntity[] = [];
     private agentTargets: readonly ConnectedAccountBindingTargetOption[] = [];
     private applicationTargets: readonly ConnectedAccountBindingTargetOption[] = [];
     private provider: IMetadataProvider | null = null;
@@ -114,10 +118,10 @@ export class ConnectedAccountBindingsDrawerComponent implements AfterViewInit, O
 
     @Input()
     public get AccountBindings(): readonly MJUserConnectedAccountBindingEntity[] {
-        return this.accountBindings;
+        return this.liveBindings;
     }
     public set AccountBindings(value: readonly MJUserConnectedAccountBindingEntity[]) {
-        this.accountBindings = value;
+        this.liveBindings = [...value];
         this.syncController();
     }
 
@@ -163,6 +167,9 @@ export class ConnectedAccountBindingsDrawerComponent implements AfterViewInit, O
     }
     public set DebounceMs(value: number) {
         this.debounceMs = value;
+        if (this.viewReady && this.controller) {
+            this.controller.Update({ DebounceMs: value });
+        }
     }
 
     /** Optional commit override for standalone hosts or deterministic unit tests. */
@@ -244,7 +251,7 @@ export class ConnectedAccountBindingsDrawerComponent implements AfterViewInit, O
         const bindings = this.account
             ? MapAccountBindingsToTargetStates(
                   this.account.ID,
-                  this.accountBindings,
+                  this.liveBindings,
                   this.agentTargets,
                   this.applicationTargets
               )
@@ -256,6 +263,7 @@ export class ConnectedAccountBindingsDrawerComponent implements AfterViewInit, O
             Applications: this.applicationTargets.map(MapTargetOptionToDescriptor),
             Bindings: bindings,
             CurrentUserId: this.currentUserId ?? md.CurrentUser?.ID ?? null,
+            DebounceMs: this.debounceMs,
         };
     }
 
@@ -265,15 +273,30 @@ export class ConnectedAccountBindingsDrawerComponent implements AfterViewInit, O
         const providerName = this.accountType?.Name || this.account?.Type || 'Account';
         const changeCount = operations.reduce((sum, op) => sum + op.DeltaCount, 0);
 
-        const rawResult = this.customCommitBatch
-            ? await this.customCommitBatch(operations)
-            : await CommitConnectedAccountBindingBatch(
-                  this.resolveProvider(),
-                  this.accountBindings,
-                  operations
-              );
-        const result: BatchCommitResult = rawResult ?? { Success: true };
+        if (this.customCommitBatch) {
+            const rawResult = await this.customCommitBatch(operations);
+            const result: BatchCommitResult = rawResult ?? { Success: true };
+            this.notifyAndEmitCommit(result, operations, changeCount, providerName);
+            return result;
+        }
 
+        const commitResult = await CommitConnectedAccountBindingBatch(
+            this.resolveProvider(),
+            this.liveBindings,
+            operations
+        );
+        // Immediately reconcile local entity cache so subsequent batches never read stale rows.
+        this.liveBindings = MergeCommittedBindingsIntoList(this.liveBindings, commitResult);
+        this.notifyAndEmitCommit(commitResult, operations, changeCount, providerName);
+        return commitResult;
+    }
+
+    private notifyAndEmitCommit(
+        result: BatchCommitResult,
+        operations: readonly BindingChangeOperation[],
+        changeCount: number,
+        providerName: string
+    ): void {
         if (result.Success) {
             const noun = changeCount === 1 ? 'binding change' : 'binding changes';
             MJNotificationService.Instance.CreateSimpleNotification(
@@ -282,17 +305,16 @@ export class ConnectedAccountBindingsDrawerComponent implements AfterViewInit, O
                 ConnectedAccountBindingsDrawerComponent.SUCCESS_TOAST_DURATION_MS
             );
             this.BindingsCommitted.emit(operations);
-        } else {
-            MJNotificationService.Instance.CreateSimpleNotification(
-                result.ErrorMessage || `Failed to save binding changes for ${providerName}.`,
-                'error',
-                ConnectedAccountBindingsDrawerComponent.ERROR_TOAST_DURATION_MS
-            );
-            if (result.CommittedOperationKeys && result.CommittedOperationKeys.length > 0) {
-                this.BindingsCommitted.emit(operations);
-            }
+            return;
         }
-        return result;
+        MJNotificationService.Instance.CreateSimpleNotification(
+            result.ErrorMessage || `Failed to save binding changes for ${providerName}.`,
+            'error',
+            ConnectedAccountBindingsDrawerComponent.ERROR_TOAST_DURATION_MS
+        );
+        if (result.CommittedOperationKeys && result.CommittedOperationKeys.length > 0) {
+            this.BindingsCommitted.emit(operations);
+        }
     }
 
     private resolveProvider(): IMetadataProvider {

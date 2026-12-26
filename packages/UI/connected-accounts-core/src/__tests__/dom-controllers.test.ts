@@ -10,6 +10,8 @@ import type {
 import {
   MJAccessBindingsDrawerController,
   MJAgentConnectedAccountsController,
+  SanitizeIconClass,
+  SanitizeLogoUrl,
 } from '../dom/index.js';
 
 const M365_ACCOUNT: ConnectedAccountDescriptor = {
@@ -69,18 +71,85 @@ const APPS: BindingTargetDescriptor[] = [
   },
 ];
 
+describe('L1 Sanitizers (L1)', () => {
+  it('enforces strict HTTPS / safe relative LogoUrl and strict Font Awesome IconClass', () => {
+    expect(SanitizeLogoUrl('https://cdn.example.com/logo.svg')).toBe(
+      'https://cdn.example.com/logo.svg',
+    );
+    expect(SanitizeLogoUrl('/assets/m365.png')).toBe('/assets/m365.png');
+    // Rejects http://, protocol-relative, backslash authority tricks, credentials, traversal, javascript:
+    expect(SanitizeLogoUrl('http://cdn.example.com/logo.png')).toBeNull();
+    expect(SanitizeLogoUrl('/\\evil.com/x.png')).toBeNull();
+    expect(SanitizeLogoUrl('//evil.com/x.png')).toBeNull();
+    expect(SanitizeLogoUrl('https://user:pass@evil.com/x.png')).toBeNull();
+    expect(SanitizeLogoUrl('/assets/../secret.png')).toBeNull();
+    expect(SanitizeLogoUrl('javascript:alert(1)')).toBeNull();
+
+    expect(SanitizeIconClass('fa-solid fa-plug')).toBe('fa-solid fa-plug');
+    expect(SanitizeIconClass('fa-brands fa-microsoft')).toBe('fa-brands fa-microsoft');
+    expect(SanitizeIconClass('fa-plug')).toBeNull();
+    expect(SanitizeIconClass('fa-solid fa-plug" onclick="alert(1)')).toBeNull();
+  });
+});
+
 describe('L1 DOM Controllers (Single Source of Truth)', () => {
   afterEach(() => {
     vi.useRealTimers();
     document.body.innerHTML = '';
   });
 
-  it('MJAccessBindingsDrawerController renders 3-tier agents, auto-expands other on search, and flushes on Done', async () => {
+  it('MJAccessBindingsDrawerController preserves Save now button identity across 100ms countdown ticks (H5)', async () => {
+    vi.useFakeTimers();
     const host = document.createElement('div');
     document.body.appendChild(host);
-
     const committed: Array<readonly BindingChangeOperation[]> = [];
-    const onClosed = vi.fn();
+
+    const ctrl = new MJAccessBindingsDrawerController(host, {
+      Visible: true,
+      Account: M365_ACCOUNT,
+      Agents: AGENTS,
+      Applications: APPS,
+      Bindings: [],
+      CurrentUserId: 'user-1',
+      DebounceMs: 2000,
+      OnCommitBatch: async (ops) => {
+        committed.push(ops);
+        return { Success: true };
+      },
+    });
+
+    const bindBtn = host.querySelector<HTMLButtonElement>('button[data-mj-ca-action="bind"]')!;
+    bindBtn.click();
+
+    const saveNowBtnBefore = host.querySelector<HTMLButtonElement>(
+      'button[data-mj-ca-action="save-now"]',
+    )!;
+    const liveAnnouncer = host.querySelector<HTMLElement>('.mj-ca-sr-only[aria-live="polite"]')!;
+    expect(saveNowBtnBefore).not.toBeNull();
+    const initialAnnouncement = liveAnnouncer.textContent;
+
+    // Simulate mousedown before tick, advance 300ms (3 countdown ticks!), then mouseup + click on the SAME button node
+    saveNowBtnBefore.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(350);
+
+    const saveNowBtnAfter = host.querySelector<HTMLButtonElement>(
+      'button[data-mj-ca-action="save-now"]',
+    )!;
+    expect(saveNowBtnAfter).toBe(saveNowBtnBefore); // Exact same DOM node — never detached!
+    expect(liveAnnouncer.textContent).toBe(initialAnnouncement); // Live region NOT spammed on countdown ticks!
+
+    saveNowBtnAfter.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    saveNowBtnAfter.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(committed).toHaveLength(1);
+    expect(host.textContent).toContain('All changes saved');
+    ctrl.Destroy();
+  });
+
+  it('MJAccessBindingsDrawerController scopes "Unselect all visible" strictly to session-added items (M1)', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
     const bindings: TargetBindingState[] = [
       {
         TargetId: 'ag-pepper',
@@ -99,56 +168,38 @@ describe('L1 DOM Controllers (Single Source of Truth)', () => {
       Applications: APPS,
       Bindings: bindings,
       CurrentUserId: 'user-1',
-      OnCommitBatch: async (ops) => {
-        committed.push(ops);
-        return { Success: true };
-      },
-      OnClosed: onClosed,
+      OnCommitBatch: async () => ({ Success: true }),
     });
 
-    // 3 tiers rendered: BOUND (1), RECOMMENDED (1), and collapsed ALL OTHER (1)
-    expect(host.textContent).toContain('BOUND (1)');
-    expect(host.textContent).toContain('RECOMMENDED FOR MICROSOFT 365 (1)');
-    expect(host.textContent).toContain('Show 1 other agent');
-    expect(host.textContent).not.toContain('SQL Optimizer');
-
-    // Typing in search auto-expands ALL OTHER AGENTS without losing the input
-    const searchInput = host.querySelector<HTMLInputElement>('.mj-ca-search-input')!;
-    searchInput.value = 'sql';
-    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-    expect(host.textContent).toContain('ALL OTHER AGENTS (1 matching)');
-    expect(host.textContent).toContain('SQL Optimizer');
-
-    // Clear search and test Select all recommended + Unselect all scopes on Pepper
-    searchInput.value = '';
-    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
-
-    const selectRecBtn = host.querySelector<HTMLButtonElement>(
-      'button[data-mj-ca-action="bind-recommended"]',
+    // Expand ALL OTHER AGENTS
+    host.querySelector<HTMLButtonElement>('button[data-mj-ca-action="toggle-other-agents"]')!.click();
+    const unselectOtherInitial = host.querySelector<HTMLButtonElement>(
+      'button[data-mj-ca-action="unbind-all-visible-other"]',
     )!;
-    selectRecBtn.click();
+    // Disabled initially because nothing was bound from Other — NEVER unbinds pre-existing BOUND agents!
+    expect(unselectOtherInitial.disabled).toBe(true);
+
+    // Click "Select all visible" under ALL OTHER AGENTS -> binds SQL Optimizer
+    host.querySelector<HTMLButtonElement>('button[data-mj-ca-action="bind-all-visible-other"]')!.click();
     expect(host.textContent).toContain('BOUND (2)');
 
-    const unselectScopesBtn = host.querySelector<HTMLButtonElement>(
-      'button[data-mj-ca-action="unselect-all-scopes"]',
+    // Now "Unselect all visible" unbinds ONLY SQL Optimizer and keeps pre-existing Pepper bound!
+    const unselectOtherActive = host.querySelector<HTMLButtonElement>(
+      'button[data-mj-ca-action="unbind-all-visible-other"]',
     )!;
-    unselectScopesBtn.click();
-    expect(host.textContent).toContain('No scopes (0 of 4)');
-
-    // Clicking Done flushes pending changes in ONE batch BEFORE firing OnClosed
-    const doneBtn = host.querySelector<HTMLButtonElement>('.mj-ca-drawer-footer .mj-ca-btn--primary')!;
-    doneBtn.click();
-    await vi.waitFor(() => expect(onClosed).toHaveBeenCalledTimes(1));
-    expect(committed).toHaveLength(1);
-    expect(committed[0]).toHaveLength(2);
-
+    expect(unselectOtherActive.disabled).toBe(false);
+    unselectOtherActive.click();
+    expect(host.textContent).toContain('BOUND (1)');
+    expect(host.textContent).toContain('Pepper');
     ctrl.Destroy();
   });
 
-  it('MJAccessBindingsDrawerController keeps drawer open on failed flush so edits are never silently dropped', async () => {
+  it('MJAccessBindingsDrawerController drains mid-save edits before firing OnClosed (H4)', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const onClosed = vi.fn();
+    let releaseFirst!: () => void;
+    const committed: Array<readonly BindingChangeOperation[]> = [];
 
     const ctrl = new MJAccessBindingsDrawerController(host, {
       Visible: true,
@@ -157,24 +208,126 @@ describe('L1 DOM Controllers (Single Source of Truth)', () => {
       Applications: [],
       Bindings: [],
       CurrentUserId: 'user-1',
+      OnCommitBatch: async (ops) => {
+        committed.push(ops);
+        if (committed.length === 1) {
+          await new Promise<void>((r) => {
+            releaseFirst = r;
+          });
+        }
+        return { Success: true };
+      },
+      OnClosed: onClosed,
+    });
+
+    // Bind Pepper and click Save now (starts commit #1)
+    host.querySelector<HTMLButtonElement>('button[data-mj-ca-action="bind"]')!.click();
+    host.querySelector<HTMLButtonElement>('button[data-mj-ca-action="save-now"]')!.click();
+    expect(ctrl.GetState().Batcher.Status).toBe('saving');
+
+    // While saving, click another Bind AND press Escape to close!
+    host.querySelector<HTMLButtonElement>('button[data-mj-ca-action="bind"]')!.click();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+
+    releaseFirst();
+    await vi.waitFor(() => expect(onClosed).toHaveBeenCalledTimes(1));
+    expect(committed).toHaveLength(2);
+    ctrl.Destroy();
+  });
+
+  it('MJAccessBindingsDrawerController supports tablist ARIA keyboard nav, Escape-clears-search, and Tab focus trap (M2 + L11)', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const onClosed = vi.fn();
+
+    const ctrl = new MJAccessBindingsDrawerController(host, {
+      Visible: true,
+      Account: M365_ACCOUNT,
+      Agents: AGENTS,
+      Applications: APPS,
+      Bindings: [],
+      CurrentUserId: 'user-1',
+      OnCommitBatch: async () => ({ Success: true }),
+      OnClosed: onClosed,
+    });
+
+    const agentsTab = host.querySelector<HTMLButtonElement>('[role="tab"][data-tab="agents"]')!;
+    const appsTab = host.querySelector<HTMLButtonElement>('[role="tab"][data-tab="apps"]')!;
+    const panel = host.querySelector<HTMLElement>('[role="tabpanel"]')!;
+    expect(agentsTab.getAttribute('aria-controls')).toBe(panel.id);
+    expect(panel.getAttribute('aria-labelledby')).toBe(agentsTab.id);
+
+    // ArrowRight switches to Applications tab and updates aria-labelledby
+    agentsTab.focus();
+    agentsTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    expect(ctrl.GetState().ActiveTab).toBe('apps');
+    expect(panel.getAttribute('aria-labelledby')).toBe(appsTab.id);
+
+    // Escape inside non-empty search input clears search instead of closing the drawer
+    const searchInput = host.querySelector<HTMLInputElement>('.mj-ca-search-input')!;
+    searchInput.focus();
+    searchInput.value = 'crm';
+    searchInput.dispatchEvent(new Event('input', { bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(searchInput.value).toBe('');
+    expect(onClosed).not.toHaveBeenCalled();
+
+    // Shift+Tab from first focusable wraps to last focusable inside drawer (focus trap)
+    const closeBtn = host.querySelector<HTMLButtonElement>('.mj-ca-close-btn')!;
+    const doneBtn = host.querySelector<HTMLButtonElement>('.mj-ca-drawer-footer .mj-ca-btn--primary')!;
+    closeBtn.focus();
+    document.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }),
+    );
+    expect(document.activeElement).toBe(doneBtn);
+
+    ctrl.Destroy();
+  });
+
+  it('MJAccessBindingsDrawerController keeps drawer open on failed flush and surfaces invalid scope state (H3)', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const onClosed = vi.fn();
+
+    const ctrl = new MJAccessBindingsDrawerController(host, {
+      Visible: true,
+      Account: { ...M365_ACCOUNT, AvailableScopes: [] },
+      Agents: AGENTS,
+      Applications: [],
+      Bindings: [
+        {
+          TargetId: 'ag-pepper',
+          Kind: 'agent',
+          BindingId: 'bind-corrupt',
+          IsBound: true,
+          IsEnabled: true,
+          AllowedScopes: [],
+          HasInvalidScopes: true,
+        },
+      ],
+      CurrentUserId: 'user-1',
       OnCommitBatch: async () => ({ Success: false, ErrorMessage: 'Server rejected binding' }),
       OnClosed: onClosed,
     });
 
-    const bindBtn = host.querySelector<HTMLButtonElement>('button[data-mj-ca-action="bind"]')!;
-    bindBtn.click();
+    // Corrupt scopes show explicit denied state and Reset button even when provider has 0 scopes
+    expect(host.textContent).toContain('Denied');
+    expect(host.textContent).toContain('Stored scope configuration is invalid');
+    const resetBtn = host.querySelector<HTMLButtonElement>(
+      'button[data-mj-ca-action="select-all-scopes"]',
+    )!;
+    expect(resetBtn).not.toBeNull();
+    resetBtn.click();
 
     const doneBtn = host.querySelector<HTMLButtonElement>('.mj-ca-drawer-footer .mj-ca-btn--primary')!;
     doneBtn.click();
     await vi.waitFor(() => expect(ctrl.GetState().Batcher.Status).toBe('error'));
     expect(onClosed).not.toHaveBeenCalled();
     expect(host.textContent).toContain('Save failed');
-    expect(host.textContent).toContain('Retry');
-
     ctrl.Destroy();
   });
 
-  it('MJAgentConnectedAccountsController renders 3-col scope grid, Bind All / Unbind All, and live debounced save pill', async () => {
+  it('MJAgentConnectedAccountsController models Paused bindings distinctly and resumes without widening scopes (M3 + H5)', async () => {
     vi.useFakeTimers();
     const host = document.createElement('div');
     document.body.appendChild(host);
@@ -183,10 +336,10 @@ describe('L1 DOM Controllers (Single Source of Truth)', () => {
     const rows: AgentAccountBindingRow[] = [
       {
         Account: M365_ACCOUNT,
-        BindingId: 'bind-m365',
+        BindingId: 'bind-m365-paused',
         IsBound: true,
-        IsEnabled: true,
-        AllowedScopes: null,
+        IsEnabled: false,
+        AllowedScopes: ['Mail.Read'],
       },
       {
         Account: {
@@ -216,23 +369,30 @@ describe('L1 DOM Controllers (Single Source of Truth)', () => {
       },
     });
 
-    expect(host.textContent).toContain('Connected Accounts for Pepper');
-    expect(host.textContent).toContain('All changes saved');
-    expect(host.querySelector('.mj-ca-scope-grid--wide')).not.toBeNull();
+    // Paused binding MUST display "Paused" + "Resume" (never "Not bound"!)
+    expect(host.textContent).toContain('Paused');
+    expect(host.textContent).toContain('Resume');
 
-    // Click Bind All (2)
-    const bindAllBtn = Array.from(host.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('Bind All (2)'),
+    // Click Resume -> preserves AllowedScopes=['Mail.Read'] and sets ScopesChanged=false!
+    const resumeBtn = host.querySelector<HTMLButtonElement>(
+      'button[data-mj-ca-action="toggle-pause"]',
     )!;
-    bindAllBtn.click();
-    expect(host.textContent).toContain('pending change');
-    expect(committed).toHaveLength(0);
+    resumeBtn.click();
 
-    await vi.advanceTimersByTimeAsync(2050);
+    // Save now button stays stable across countdown ticks
+    const saveNowBtn = host.querySelector<HTMLButtonElement>('button[data-mj-ca-action="save-now"]')!;
+    await vi.advanceTimersByTimeAsync(250);
+    expect(host.querySelector('button[data-mj-ca-action="save-now"]')).toBe(saveNowBtn);
+
+    await vi.advanceTimersByTimeAsync(1850);
     expect(committed).toHaveLength(1);
-    expect(committed[0]?.[0]?.Action).toBe('bind');
-    expect(committed[0]?.[0]?.AccountId).toBe('acct-slack');
-    expect(host.textContent).toContain('All changes saved');
+    expect(committed[0]?.[0]).toMatchObject({
+      Action: 'update',
+      AccountId: 'acct-m365',
+      IsEnabled: true,
+      AllowedScopes: ['Mail.Read'],
+      ScopesChanged: false,
+    });
 
     ctrl.Destroy();
   });

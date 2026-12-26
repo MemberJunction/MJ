@@ -3,11 +3,12 @@
  *
  * Renders the redesigned 540px Access & Bindings slide-in drawer with:
  * - Sticky provider header + live bound summary
- * - Accessible AI Agents / Applications segmented tabs + filter search bar
+ * - Accessible AI Agents / Applications segmented tabs (`aria-controls` / `aria-labelledby`) + filter search bar
  * - Smart 3-tier Agent grouping (BOUND -> RECOMMENDED FOR <PROVIDER> -> ALL OTHER AGENTS)
  * - 2-tier Application grouping (BOUND -> AVAILABLE APPLICATIONS)
- * - Per-binding collapsible scope picker with `Select all` / `Unselect all`
- * - Sticky footer powered by `ConnectedAccountBindingsBatcher` (2.0s debounced batch commit)
+ * - Per-binding collapsible scope picker with `Select all` / `Unselect all` & invalid-scopes repair
+ * - Sticky footer powered by `ConnectedAccountBindingsBatcher` (zero-churn 2.0s debounced batch commit)
+ * - Modal focus trap (`Tab`/`Shift+Tab`), smart `Escape`, and drain-on-close (`FlushAllPending`)
  */
 
 import {
@@ -16,7 +17,7 @@ import {
   type BatchableBindingEntry,
   type BatcherTimerAdapter,
 } from '../batcher.js';
-import { BuildTargetBindingKey, IdsEqual } from '../id-compare.js';
+import { BuildScopedBindingKey, BuildTargetBindingKey, IdsEqual } from '../id-compare.js';
 import { GroupDrawerAgents, GroupDrawerApplications } from '../recommendations.js';
 import {
   ProjectVisibleScopes,
@@ -29,6 +30,7 @@ import type {
   BatcherStatusSnapshot,
   BindingChangeOperation,
   BindingTargetDescriptor,
+  BindingTargetKind,
   BindingsDrawerTab,
   ConnectedAccountDescriptor,
   DrawerTargetItemView,
@@ -48,8 +50,8 @@ import {
 import {
   ComputeProgressBarPercent,
   RenderCollapsibleScopePickerHtml,
-  RenderDrawerSaveStatusHtml,
   RenderPreservingScrollAndFocus,
+  UpdateDrawerSaveStatusDom,
 } from './render-helpers.js';
 
 /** Configuration passed to {@link MJAccessBindingsDrawerController}. */
@@ -86,13 +88,28 @@ export interface MJAccessBindingsDrawerState {
 
 let drawerInstanceSeq = 0;
 
+const FOCUSABLE_SELECTOR =
+  'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])';
+
+function parseDrawerTab(raw: string | undefined): BindingsDrawerTab | null {
+  return raw === 'agents' || raw === 'apps' ? raw : null;
+}
+
+function parseTargetKind(raw: string | undefined): BindingTargetKind {
+  return raw === 'application' ? 'application' : 'agent';
+}
+
 /**
  * Pure L1 framework-agnostic DOM controller for the Connected Account Access & Bindings drawer.
  * Mounted directly by Angular (`ConnectedAccountBindingsDrawerComponent`) and React (`<MJAccessBindingsDrawer />`).
  */
 export class MJAccessBindingsDrawerController {
   private readonly container: HTMLElement;
+  private readonly idPrefix: string;
   private readonly titleId: string;
+  private readonly agentsTabId: string;
+  private readonly appsTabId: string;
+  private readonly tabPanelId: string;
   private options: MJAccessBindingsDrawerOptions;
   private batcher: ConnectedAccountBindingsBatcher;
 
@@ -100,6 +117,8 @@ export class MJAccessBindingsDrawerController {
   private searchQuery = '';
   private otherAgentsExpanded = false;
   private expandedKeys = new Set<string>();
+  private sessionBoundOtherKeys = new Set<string>();
+  private sessionBoundAppKeys = new Set<string>();
   private lastAccountId: string | null = null;
   private previouslyFocusedEl: HTMLElement | null = null;
   private closingInProgress = false;
@@ -118,13 +137,18 @@ export class MJAccessBindingsDrawerController {
   private bodyEl!: HTMLDivElement;
   private progressFillEl!: HTMLDivElement;
   private footerStatusEl!: HTMLDivElement;
+  private liveAnnouncerEl!: HTMLSpanElement;
   private doneBtnEl!: HTMLButtonElement;
 
   private readonly boundKeydownHandler: (ev: KeyboardEvent) => void;
 
   constructor(container: HTMLElement, options: MJAccessBindingsDrawerOptions) {
     this.container = container;
-    this.titleId = `mj-ca-drawer-title-${++drawerInstanceSeq}`;
+    this.idPrefix = `mj-ca-drawer-${++drawerInstanceSeq}`;
+    this.titleId = `${this.idPrefix}-title`;
+    this.agentsTabId = `${this.idPrefix}-tab-agents`;
+    this.appsTabId = `${this.idPrefix}-tab-apps`;
+    this.tabPanelId = `${this.idPrefix}-tabpanel`;
     this.options = options;
     this.lastAccountId = options.Account?.AccountId ?? null;
 
@@ -145,25 +169,40 @@ export class MJAccessBindingsDrawerController {
     }
     const prevVisible = this.options.Visible;
     const prevAccountId = this.lastAccountId;
+    const prevCommitHandler = this.options.OnCommitBatch;
+
+    if (nextOptions.DebounceMs !== undefined) {
+      this.batcher.SetDebounceMs(nextOptions.DebounceMs);
+    }
+
     this.options = { ...this.options, ...nextOptions };
 
     const nextAccountId = this.options.Account?.AccountId ?? null;
     const accountChanged = !IdsEqual(prevAccountId, nextAccountId);
     const becameOpen = !prevVisible && this.options.Visible;
+    const becameClosedExternally = prevVisible && !this.options.Visible && !this.closingInProgress;
 
     this.rootEl.classList.toggle('mj-ca-drawer-root--contained', Boolean(this.options.Contained));
 
     if (accountChanged) {
-      this.lastAccountId = nextAccountId;
-      this.activeTab = 'agents';
-      this.searchQuery = '';
-      this.otherAgentsExpanded = false;
-      this.searchInputEl.value = '';
-      this.searchClearEl.hidden = true;
-      this.expandedKeys.clear();
-      this.batcher.SyncBaseline(this.buildBatchEntries(this.options), true);
-      this.initializeDefaultExpansion();
+      const extraOps = this.batcher.GetPendingOperationsBeyondInFlight();
+      const inFlight = this.batcher.GetActiveFlushPromise();
+      if (extraOps.length > 0 && prevAccountId) {
+        if (inFlight) {
+          void inFlight.then((ok) => {
+            if (ok) {
+              void prevCommitHandler(extraOps);
+            }
+          });
+        } else {
+          void prevCommitHandler(extraOps);
+        }
+      }
+      this.resetDrawerSessionForNewAccount(nextAccountId);
     } else {
+      if (becameClosedExternally && this.batcher.GetPendingOperations().length > 0) {
+        void this.batcher.FlushAllPending();
+      }
       this.batcher.SyncBaseline(this.buildBatchEntries(this.options), false);
       if (becameOpen && this.expandedKeys.size === 0) {
         this.initializeDefaultExpansion();
@@ -171,22 +210,22 @@ export class MJAccessBindingsDrawerController {
     }
 
     if (!this.options.Visible && prevVisible) {
-      this.searchQuery = '';
-      this.searchInputEl.value = '';
-      this.searchClearEl.hidden = true;
+      this.clearSearchInput();
     }
 
     this.renderAll();
     this.syncVisibility(prevVisible, this.options.Visible);
   }
 
-  /** Immediately commits any pending edits in one batched request. */
+  /** Immediately commits all pending edits (draining any edits made mid-save). */
   public async FlushNow(): Promise<boolean> {
-    return this.batcher.FlushNow();
+    return this.batcher.FlushAllPending();
   }
 
   /** Reverts all unsaved edits back to the last committed baseline. */
   public UndoPending(): void {
+    this.sessionBoundOtherKeys.clear();
+    this.sessionBoundAppKeys.clear();
     this.batcher.UndoPending();
     this.renderAll();
   }
@@ -213,6 +252,24 @@ export class MJAccessBindingsDrawerController {
     this.container.innerHTML = '';
   }
 
+  private resetDrawerSessionForNewAccount(nextAccountId: string | null): void {
+    this.lastAccountId = nextAccountId;
+    this.activeTab = 'agents';
+    this.otherAgentsExpanded = false;
+    this.clearSearchInput();
+    this.expandedKeys.clear();
+    this.sessionBoundOtherKeys.clear();
+    this.sessionBoundAppKeys.clear();
+    this.batcher.SyncBaseline(this.buildBatchEntries(this.options), true);
+    this.initializeDefaultExpansion();
+  }
+
+  private clearSearchInput(): void {
+    this.searchQuery = '';
+    this.searchInputEl.value = '';
+    this.searchClearEl.hidden = true;
+  }
+
   private createBatcher(options: MJAccessBindingsDrawerOptions): ConnectedAccountBindingsBatcher {
     return new ConnectedAccountBindingsBatcher({
       InitialEntries: this.buildBatchEntries(options),
@@ -224,6 +281,8 @@ export class MJAccessBindingsDrawerController {
         this.options.OnStatusChange?.(snapshot);
       },
       OnAfterCommit: (info) => {
+        this.sessionBoundOtherKeys.clear();
+        this.sessionBoundAppKeys.clear();
         this.renderHeader();
         this.renderBody();
         this.options.OnAfterCommit?.(info);
@@ -242,10 +301,11 @@ export class MJAccessBindingsDrawerController {
     const entries: BatchableBindingEntry[] = [];
     const appendTargets = (targets: readonly BindingTargetDescriptor[]): void => {
       for (const target of targets) {
-        const key = BuildTargetBindingKey(target.Kind, target.Id);
-        const existing = existingMap.get(key);
+        const targetLookupKey = BuildTargetBindingKey(target.Kind, target.Id);
+        const scopedKey = BuildScopedBindingKey(accountId, target.Kind, target.Id);
+        const existing = existingMap.get(targetLookupKey);
         entries.push({
-          Key: key,
+          Key: scopedKey,
           Kind: target.Kind,
           AccountId: accountId,
           TargetId: target.Id,
@@ -253,6 +313,7 @@ export class MJAccessBindingsDrawerController {
           IsBound: existing?.IsBound ?? false,
           IsEnabled: existing ? existing.IsEnabled : true,
           AllowedScopes: existing ? existing.AllowedScopes : null,
+          HasInvalidScopes: Boolean(existing?.HasInvalidScopes),
           AvailableScopes: availableScopes,
         });
       }
@@ -261,6 +322,10 @@ export class MJAccessBindingsDrawerController {
     appendTargets(options.Agents);
     appendTargets(options.Applications);
     return entries;
+  }
+
+  private scopedKeyFor(kind: BindingTargetKind, targetId: string): string {
+    return BuildScopedBindingKey(this.options.Account?.AccountId ?? '', kind, targetId);
   }
 
   private buildShell(): void {
@@ -296,7 +361,9 @@ export class MJAccessBindingsDrawerController {
 
     this.bodyEl = document.createElement('div');
     this.bodyEl.className = 'mj-ca-drawer-body mj-ca-scroller';
+    this.bodyEl.id = this.tabPanelId;
     this.bodyEl.setAttribute('role', 'tabpanel');
+    this.bodyEl.setAttribute('aria-labelledby', this.agentsTabId);
     this.bodyEl.addEventListener('click', (ev) => this.handleBodyClick(ev));
     this.bodyEl.addEventListener('change', (ev) => this.handleBodyChange(ev));
 
@@ -311,39 +378,51 @@ export class MJAccessBindingsDrawerController {
     const controlsEl = document.createElement('div');
     controlsEl.className = 'mj-ca-drawer-controls';
 
+    const tabList = this.buildTabList();
+    const searchBox = this.buildSearchBox();
+    controlsEl.append(tabList, searchBox);
+    return controlsEl;
+  }
+
+  private buildTabList(): HTMLDivElement {
     const tabList = document.createElement('div');
     tabList.className = 'mj-ca-seg-tabs';
     tabList.setAttribute('role', 'tablist');
     tabList.setAttribute('aria-label', 'Binding target category');
 
-    this.tabAgentsEl = document.createElement('button');
-    this.tabAgentsEl.type = 'button';
-    this.tabAgentsEl.className = 'mj-ca-seg-tab';
-    this.tabAgentsEl.setAttribute('role', 'tab');
-    this.tabAgentsEl.dataset['tab'] = 'agents';
-    this.tabAgentsCountEl = document.createElement('span');
-    this.tabAgentsCountEl.className = 'mj-ca-seg-tab-count mj-ca-tabular';
-    this.tabAgentsEl.append(document.createTextNode('AI Agents '), this.tabAgentsCountEl);
+    this.tabAgentsEl = this.createTabButton(this.agentsTabId, 'agents', 'AI Agents');
+    this.tabAgentsCountEl = this.tabAgentsEl.querySelector<HTMLSpanElement>('.mj-ca-seg-tab-count')!;
 
-    this.tabAppsEl = document.createElement('button');
-    this.tabAppsEl.type = 'button';
-    this.tabAppsEl.className = 'mj-ca-seg-tab';
-    this.tabAppsEl.setAttribute('role', 'tab');
-    this.tabAppsEl.dataset['tab'] = 'apps';
-    this.tabAppsCountEl = document.createElement('span');
-    this.tabAppsCountEl.className = 'mj-ca-seg-tab-count mj-ca-tabular';
-    this.tabAppsEl.append(document.createTextNode('Applications '), this.tabAppsCountEl);
+    this.tabAppsEl = this.createTabButton(this.appsTabId, 'apps', 'Applications');
+    this.tabAppsCountEl = this.tabAppsEl.querySelector<HTMLSpanElement>('.mj-ca-seg-tab-count')!;
 
     tabList.append(this.tabAgentsEl, this.tabAppsEl);
     tabList.addEventListener('click', (ev) => {
       const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>('[role="tab"]');
-      const nextTab = btn?.dataset['tab'] as BindingsDrawerTab | undefined;
+      const nextTab = parseDrawerTab(btn?.dataset['tab']);
       if (nextTab && nextTab !== this.activeTab) {
         this.selectTab(nextTab);
       }
     });
     tabList.addEventListener('keydown', (ev) => this.handleTablistKeydown(ev));
+    return tabList;
+  }
 
+  private createTabButton(id: string, tab: BindingsDrawerTab, label: string): HTMLButtonElement {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.id = id;
+    btn.className = 'mj-ca-seg-tab';
+    btn.setAttribute('role', 'tab');
+    btn.setAttribute('aria-controls', this.tabPanelId);
+    btn.dataset['tab'] = tab;
+    const countEl = document.createElement('span');
+    countEl.className = 'mj-ca-seg-tab-count mj-ca-tabular';
+    btn.append(document.createTextNode(`${label} `), countEl);
+    return btn;
+  }
+
+  private buildSearchBox(): HTMLDivElement {
     const searchBox = document.createElement('div');
     searchBox.className = 'mj-ca-search-box';
     const searchIcon = document.createElement('span');
@@ -370,16 +449,13 @@ export class MJAccessBindingsDrawerController {
     this.searchClearEl.hidden = true;
     this.searchClearEl.innerHTML = ICON_CLOSE_SM_SVG;
     this.searchClearEl.addEventListener('click', () => {
-      this.searchQuery = '';
-      this.searchInputEl.value = '';
-      this.searchClearEl.hidden = true;
+      this.clearSearchInput();
       this.renderBody();
       this.searchInputEl.focus();
     });
 
     searchBox.append(searchIcon, this.searchInputEl, this.searchClearEl);
-    controlsEl.append(tabList, searchBox);
-    return controlsEl;
+    return searchBox;
   }
 
   private buildFooterSection(): HTMLDivElement {
@@ -395,7 +471,6 @@ export class MJAccessBindingsDrawerController {
 
     this.footerStatusEl = document.createElement('div');
     this.footerStatusEl.className = 'mj-ca-save-cluster';
-    this.footerStatusEl.setAttribute('aria-live', 'polite');
     this.footerStatusEl.addEventListener('click', (ev) => {
       const btn = (ev.target as HTMLElement).closest<HTMLElement>('[data-mj-ca-action]');
       if (!btn) {
@@ -409,6 +484,11 @@ export class MJAccessBindingsDrawerController {
       }
     });
 
+    this.liveAnnouncerEl = document.createElement('span');
+    this.liveAnnouncerEl.className = 'mj-ca-sr-only';
+    this.liveAnnouncerEl.setAttribute('aria-live', 'polite');
+    this.liveAnnouncerEl.setAttribute('aria-atomic', 'true');
+
     const footerRight = document.createElement('div');
     footerRight.className = 'mj-ca-footer-right';
     this.doneBtnEl = document.createElement('button');
@@ -420,7 +500,7 @@ export class MJAccessBindingsDrawerController {
     });
     footerRight.appendChild(this.doneBtnEl);
 
-    footerEl.append(progressTrack, this.footerStatusEl, footerRight);
+    footerEl.append(progressTrack, this.footerStatusEl, this.liveAnnouncerEl, footerRight);
     return footerEl;
   }
 
@@ -435,7 +515,7 @@ export class MJAccessBindingsDrawerController {
     });
     const firstActiveAgent = agents.Bound.find((item) => item.Binding.IsEnabled);
     if (firstActiveAgent) {
-      this.expandedKeys.add(BuildTargetBindingKey('agent', firstActiveAgent.Target.Id));
+      this.expandedKeys.add(this.scopedKeyFor('agent', firstActiveAgent.Target.Id));
     }
 
     const apps = GroupDrawerApplications({
@@ -445,7 +525,7 @@ export class MJAccessBindingsDrawerController {
     });
     const firstActiveApp = apps.Bound.find((item) => item.Binding.IsEnabled);
     if (firstActiveApp) {
-      this.expandedKeys.add(BuildTargetBindingKey('application', firstActiveApp.Target.Id));
+      this.expandedKeys.add(this.scopedKeyFor('application', firstActiveApp.Target.Id));
     }
   }
 
@@ -487,9 +567,51 @@ export class MJAccessBindingsDrawerController {
   }
 
   private handleDocumentKeydown(ev: KeyboardEvent): void {
-    if (ev.key === 'Escape' && this.options.Visible && !this.destroyed) {
+    if (!this.options.Visible || this.destroyed || ev.defaultPrevented) {
+      return;
+    }
+    if (ev.key === 'Tab') {
+      this.handleModalTabTrap(ev);
+      return;
+    }
+    if (ev.key === 'Escape') {
+      if (document.activeElement === this.searchInputEl && this.searchQuery.length > 0) {
+        ev.preventDefault();
+        this.clearSearchInput();
+        this.renderBody();
+        return;
+      }
       ev.preventDefault();
       void this.requestClose();
+    }
+  }
+
+  private handleModalTabTrap(ev: KeyboardEvent): void {
+    const focusables = Array.from(
+      this.drawerEl.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR),
+    ).filter((el) => !el.hidden && el.tabIndex >= 0);
+
+    if (focusables.length === 0) {
+      ev.preventDefault();
+      this.drawerEl.focus({ preventScroll: true });
+      return;
+    }
+
+    const first = focusables[0]!;
+    const last = focusables[focusables.length - 1]!;
+    const active = document.activeElement;
+
+    if (!this.drawerEl.contains(active)) {
+      ev.preventDefault();
+      (ev.shiftKey ? last : first).focus({ preventScroll: true });
+      return;
+    }
+    if (ev.shiftKey && (active === first || active === this.drawerEl)) {
+      ev.preventDefault();
+      last.focus({ preventScroll: true });
+    } else if (!ev.shiftKey && active === last) {
+      ev.preventDefault();
+      first.focus({ preventScroll: true });
     }
   }
 
@@ -499,13 +621,10 @@ export class MJAccessBindingsDrawerController {
     }
     this.closingInProgress = true;
     try {
-      const pending = this.batcher.GetPendingOperations();
-      if (pending.length > 0) {
-        const ok = await this.batcher.FlushNow();
-        if (!ok) {
-          // Keep drawer open so user sees the error and never silently loses edits.
-          return;
-        }
+      const ok = await this.batcher.FlushAllPending();
+      if (!ok) {
+        // Keep drawer open so user sees the error and never silently loses edits.
+        return;
       }
       this.options.OnClosed?.();
     } finally {
@@ -515,14 +634,15 @@ export class MJAccessBindingsDrawerController {
 
   private getDraftTargetBindingsMap(): Map<string, TargetBindingState> {
     const map = new Map<string, TargetBindingState>();
-    for (const [key, entry] of this.batcher.GetDraftMap()) {
-      map.set(key, {
+    for (const [, entry] of this.batcher.GetDraftMap()) {
+      map.set(BuildTargetBindingKey(entry.Kind, entry.TargetId), {
         TargetId: entry.TargetId,
         Kind: entry.Kind,
         BindingId: entry.BindingId,
         IsBound: entry.IsBound,
         IsEnabled: entry.IsEnabled,
         AllowedScopes: entry.AllowedScopes,
+        HasInvalidScopes: entry.HasInvalidScopes,
       });
     }
     return map;
@@ -555,9 +675,7 @@ export class MJAccessBindingsDrawerController {
       }
     }
 
-    const agentWord = boundAgents === 1 ? 'agent' : 'agents';
-    const appWord = boundApps === 1 ? 'app' : 'apps';
-    const summaryText = `${boundAgents} ${agentWord} · ${boundApps} ${appWord} bound`;
+    const summaryText = `${boundAgents} ${boundAgents === 1 ? 'agent' : 'agents'} · ${boundApps} ${boundApps === 1 ? 'app' : 'apps'} bound`;
 
     this.headerEl.innerHTML = `
       <div class="mj-ca-drawer-header-left">
@@ -583,6 +701,7 @@ export class MJAccessBindingsDrawerController {
     this.tabAgentsEl.tabIndex = agentsSelected ? 0 : -1;
     this.tabAppsEl.setAttribute('aria-selected', String(!agentsSelected));
     this.tabAppsEl.tabIndex = agentsSelected ? -1 : 0;
+    this.bodyEl.setAttribute('aria-labelledby', agentsSelected ? this.agentsTabId : this.appsTabId);
 
     this.tabAgentsCountEl.textContent = String(this.options.Agents.length);
     this.tabAppsCountEl.textContent = String(this.options.Applications.length);
@@ -590,13 +709,16 @@ export class MJAccessBindingsDrawerController {
 
   private renderBody(): void {
     const bindingsMap = this.getDraftTargetBindingsMap();
-    RenderPreservingScrollAndFocus(this.bodyEl, () => {
-      if (this.activeTab === 'agents') {
-        this.bodyEl.innerHTML = this.renderAgentsTabHtml(bindingsMap);
-      } else {
-        this.bodyEl.innerHTML = this.renderAppsTabHtml(bindingsMap);
-      }
-    });
+    RenderPreservingScrollAndFocus(
+      this.bodyEl,
+      () => {
+        this.bodyEl.innerHTML =
+          this.activeTab === 'agents'
+            ? this.renderAgentsTabHtml(bindingsMap)
+            : this.renderAppsTabHtml(bindingsMap);
+      },
+      this.drawerEl,
+    );
   }
 
   private renderAgentsTabHtml(bindingsMap: Map<string, TargetBindingState>): string {
@@ -607,9 +729,6 @@ export class MJAccessBindingsDrawerController {
       CurrentUserId: this.options.CurrentUserId ?? null,
       SearchQuery: this.searchQuery,
     });
-    const providerUpper = (this.options.Account?.ProviderName || 'THIS ACCOUNT').toUpperCase();
-    const showOtherExpanded = grouped.HasSearchQuery || this.otherAgentsExpanded;
-
     const boundSection = this.renderBoundSectionHtml({
       AriaLabel: 'Bound Agents',
       Kind: 'agent',
@@ -619,71 +738,97 @@ export class MJAccessBindingsDrawerController {
         ? 'No bound agents match your filter.'
         : `No AI agents bound yet — ${this.options.Account?.ProviderName || 'this account'} access is denied fail-closed until you bind one below.`,
     });
+    const recommendedSection = this.renderRecommendedAgentsSectionHtml(grouped.Recommended, grouped.HasSearchQuery);
+    const otherSection = this.renderOtherAgentsSectionHtml(grouped.Bound, grouped.Other, grouped.HasSearchQuery);
+    return `${boundSection}${recommendedSection}${otherSection}`;
+  }
 
-    const recommendedSection =
-      grouped.Recommended.length > 0 || !grouped.HasSearchQuery
-        ? `
-          <section class="mj-ca-tier" aria-label="Recommended for ${EscapeHtml(this.options.Account?.ProviderName || 'Account')}">
-            <div class="mj-ca-tier-header">
-              <h3 class="mj-ca-tier-title mj-ca-tier-title--recommended">
-                ${ICON_SPARKLE_SVG}
-                RECOMMENDED FOR ${EscapeHtml(providerUpper)} (${grouped.Recommended.length})
-              </h3>
-              ${
-                grouped.Recommended.length > 0
-                  ? `<div class="mj-ca-tier-actions">
-                      <button type="button" class="mj-ca-btn mj-ca-btn--link" data-mj-ca-action="bind-recommended">
-                        Select all (${grouped.Recommended.length})
-                      </button>
-                    </div>`
-                  : ''
-              }
-            </div>
-            ${
-              grouped.Recommended.length > 0
-                ? `<div class="mj-ca-binding-list">${grouped.Recommended.map((item) => this.renderItemCardHtml(item)).join('')}</div>`
-                : `<div class="mj-ca-empty-note">All recommended agents for ${EscapeHtml(this.options.Account?.ProviderName || 'this account')} are already bound above.</div>`
-            }
-          </section>
-        `
+  private renderRecommendedAgentsSectionHtml(
+    items: readonly DrawerTargetItemView[],
+    hasSearchQuery: boolean,
+  ): string {
+    if (items.length === 0 && hasSearchQuery) {
+      return '';
+    }
+    const providerName = this.options.Account?.ProviderName || 'this account';
+    const providerUpper = (this.options.Account?.ProviderName || 'THIS ACCOUNT').toUpperCase();
+    const selectAllBtn =
+      items.length > 0
+        ? `<div class="mj-ca-tier-actions">
+            <button type="button" class="mj-ca-btn mj-ca-btn--link" data-mj-ca-action="bind-recommended">
+              Select all (${items.length})
+            </button>
+          </div>`
         : '';
+    const content =
+      items.length > 0
+        ? `<div class="mj-ca-binding-list">${items.map((item) => this.renderItemCardHtml(item)).join('')}</div>`
+        : `<div class="mj-ca-empty-note">All recommended agents for ${EscapeHtml(providerName)} are already bound above.</div>`;
 
-    const otherSection = `
-      <section class="mj-ca-tier" aria-label="All Other Agents">
-        ${
-          !showOtherExpanded
-            ? `<button type="button" class="mj-ca-collapse-bar" data-mj-ca-action="toggle-other-agents">
-                <span class="mj-ca-collapse-left">
-                  ${ICON_CHEVRON_RIGHT_SVG}
-                  Show ${grouped.Other.length} other ${grouped.Other.length === 1 ? 'agent' : 'agents'}
-                </span>
-                <span class="mj-ca-collapse-hint">Collapsed by default · Auto-expands on search</span>
-              </button>`
-            : `<div class="mj-ca-tier-header">
-                <button type="button" class="mj-ca-tier-title mj-ca-tier-toggle" data-mj-ca-action="toggle-other-agents" title="Collapse other agents">
-                  ${ICON_CHEVRON_DOWN_SVG}
-                  ALL OTHER AGENTS (${grouped.Other.length}${grouped.HasSearchQuery ? ' matching' : ''})
-                </button>
-                <div class="mj-ca-tier-actions">
-                  <button type="button" class="mj-ca-btn mj-ca-btn--link" data-mj-ca-action="bind-all-visible-other" ${grouped.Other.length === 0 ? 'disabled' : ''}>
-                    Select all visible
-                  </button>
-                  <span class="mj-ca-tier-divider" aria-hidden="true"></span>
-                  <button type="button" class="mj-ca-btn mj-ca-btn--link-muted" data-mj-ca-action="unbind-all-visible-other">
-                    Unselect all visible
-                  </button>
-                </div>
-              </div>
-              ${
-                grouped.Other.length > 0
-                  ? `<div class="mj-ca-binding-list">${grouped.Other.map((item) => this.renderItemCardHtml(item)).join('')}</div>`
-                  : `<div class="mj-ca-empty-note">No other agents match “${EscapeHtml(this.searchQuery.trim())}”.</div>`
-              }`
-        }
+    return `
+      <section class="mj-ca-tier" aria-label="Recommended for ${EscapeHtml(providerName)}">
+        <div class="mj-ca-tier-header">
+          <h3 class="mj-ca-tier-title mj-ca-tier-title--recommended">
+            ${ICON_SPARKLE_SVG}
+            RECOMMENDED FOR ${EscapeHtml(providerUpper)} (${items.length})
+          </h3>
+          ${selectAllBtn}
+        </div>
+        ${content}
       </section>
     `;
+  }
 
-    return `${boundSection}${recommendedSection}${otherSection}`;
+  private renderOtherAgentsSectionHtml(
+    visibleBound: readonly DrawerTargetItemView[],
+    visibleOther: readonly DrawerTargetItemView[],
+    hasSearchQuery: boolean,
+  ): string {
+    const showExpanded = hasSearchQuery || this.otherAgentsExpanded;
+    if (!showExpanded) {
+      const noun = visibleOther.length === 1 ? 'agent' : 'agents';
+      return `
+        <section class="mj-ca-tier" aria-label="All Other Agents">
+          <button type="button" class="mj-ca-collapse-bar" data-mj-ca-action="toggle-other-agents">
+            <span class="mj-ca-collapse-left">
+              ${ICON_CHEVRON_RIGHT_SVG}
+              Show ${visibleOther.length} other ${noun}
+            </span>
+            <span class="mj-ca-collapse-hint">Collapsed by default · Auto-expands on search</span>
+          </button>
+        </section>
+      `;
+    }
+
+    const sessionAddedVisibleCount = visibleBound.filter((item) =>
+      this.sessionBoundOtherKeys.has(this.scopedKeyFor(item.Target.Kind, item.Target.Id)),
+    ).length;
+
+    const listHtml =
+      visibleOther.length > 0
+        ? `<div class="mj-ca-binding-list">${visibleOther.map((item) => this.renderItemCardHtml(item)).join('')}</div>`
+        : `<div class="mj-ca-empty-note">No other agents match “${EscapeHtml(this.searchQuery.trim())}”.</div>`;
+
+    return `
+      <section class="mj-ca-tier" aria-label="All Other Agents">
+        <div class="mj-ca-tier-header">
+          <button type="button" class="mj-ca-tier-title mj-ca-tier-toggle" data-mj-ca-action="toggle-other-agents" title="Collapse other agents">
+            ${ICON_CHEVRON_DOWN_SVG}
+            ALL OTHER AGENTS (${visibleOther.length}${hasSearchQuery ? ' matching' : ''})
+          </button>
+          <div class="mj-ca-tier-actions">
+            <button type="button" class="mj-ca-btn mj-ca-btn--link" data-mj-ca-action="bind-all-visible-other" ${visibleOther.length === 0 ? 'disabled' : ''}>
+              Select all visible
+            </button>
+            <span class="mj-ca-tier-divider" aria-hidden="true"></span>
+            <button type="button" class="mj-ca-btn mj-ca-btn--link-muted" data-mj-ca-action="unbind-all-visible-other" ${sessionAddedVisibleCount === 0 ? 'disabled' : ''}>
+              Unselect all visible
+            </button>
+          </div>
+        </div>
+        ${listHtml}
+      </section>
+    `;
   }
 
   private renderAppsTabHtml(bindingsMap: Map<string, TargetBindingState>): string {
@@ -692,7 +837,6 @@ export class MJAccessBindingsDrawerController {
       BindingsByKey: bindingsMap,
       SearchQuery: this.searchQuery,
     });
-
     const boundSection = this.renderBoundSectionHtml({
       AriaLabel: 'Bound Applications',
       Kind: 'application',
@@ -700,6 +844,9 @@ export class MJAccessBindingsDrawerController {
       AllPaused: grouped.AllBoundPaused,
       EmptyMessage: `No applications bound${grouped.HasSearchQuery ? ' matching your filter' : ''}.`,
     });
+    const sessionAddedAppsCount = grouped.Bound.filter((item) =>
+      this.sessionBoundAppKeys.has(this.scopedKeyFor(item.Target.Kind, item.Target.Id)),
+    ).length;
 
     const availableSection = `
       <section class="mj-ca-tier" aria-label="Available Applications">
@@ -710,7 +857,7 @@ export class MJAccessBindingsDrawerController {
               Select all visible
             </button>
             <span class="mj-ca-tier-divider" aria-hidden="true"></span>
-            <button type="button" class="mj-ca-btn mj-ca-btn--link-muted" data-mj-ca-action="unbind-all-visible-apps" ${grouped.Bound.length === 0 ? 'disabled' : ''}>
+            <button type="button" class="mj-ca-btn mj-ca-btn--link-muted" data-mj-ca-action="unbind-all-visible-apps" ${sessionAddedAppsCount === 0 ? 'disabled' : ''}>
               Unselect all visible
             </button>
           </div>
@@ -728,12 +875,24 @@ export class MJAccessBindingsDrawerController {
 
   private renderBoundSectionHtml(params: {
     AriaLabel: string;
-    Kind: 'agent' | 'application';
+    Kind: BindingTargetKind;
     Items: readonly DrawerTargetItemView[];
     AllPaused: boolean;
     EmptyMessage: string;
   }): string {
     const { AriaLabel, Kind, Items, AllPaused, EmptyMessage } = params;
+    const actionsHtml =
+      Items.length > 0
+        ? `<div class="mj-ca-tier-actions">
+            <button type="button" class="mj-ca-btn mj-ca-btn--link-muted" data-mj-ca-action="pause-all-bound" data-mj-ca-kind="${Kind}">
+              ${AllPaused ? 'Resume all' : 'Pause all'}
+            </button>
+            <span class="mj-ca-tier-divider" aria-hidden="true"></span>
+            <button type="button" class="mj-ca-btn mj-ca-btn--ghost-danger mj-ca-btn--xs" data-mj-ca-action="unbind-all-bound" data-mj-ca-kind="${Kind}">
+              Unbind all
+            </button>
+          </div>`
+        : '';
     return `
       <section class="mj-ca-tier" aria-label="${EscapeHtml(AriaLabel)}">
         <div class="mj-ca-tier-header">
@@ -741,19 +900,7 @@ export class MJAccessBindingsDrawerController {
             <span class="mj-ca-status-dot" aria-hidden="true"></span>
             BOUND (${Items.length})
           </h3>
-          ${
-            Items.length > 0
-              ? `<div class="mj-ca-tier-actions">
-                  <button type="button" class="mj-ca-btn mj-ca-btn--link-muted" data-mj-ca-action="pause-all-bound" data-mj-ca-kind="${Kind}">
-                    ${AllPaused ? 'Resume all' : 'Pause all'}
-                  </button>
-                  <span class="mj-ca-tier-divider" aria-hidden="true"></span>
-                  <button type="button" class="mj-ca-btn mj-ca-btn--ghost-danger mj-ca-btn--xs" data-mj-ca-action="unbind-all-bound" data-mj-ca-kind="${Kind}">
-                    Unbind all
-                  </button>
-                </div>`
-              : ''
-          }
+          ${actionsHtml}
         </div>
         ${
           Items.length > 0
@@ -766,62 +913,14 @@ export class MJAccessBindingsDrawerController {
 
   private renderItemCardHtml(item: DrawerTargetItemView): string {
     const { Target, Binding, Reasons } = item;
-    const itemKey = BuildTargetBindingKey(Target.Kind, Target.Id);
-    const availableScopes = this.options.Account?.AvailableScopes ?? [];
+    const itemKey = this.scopedKeyFor(Target.Kind, Target.Id);
     const isPaused = Binding.IsBound && !Binding.IsEnabled;
     const cardStateClass = Binding.IsBound ? (isPaused ? 'is-paused' : 'is-bound') : '';
-
-    const badgeText =
-      Target.BadgeLabel ||
-      (Target.Kind === 'agent' ? (Target.IsPersonal ? 'My Agent' : 'Shared') : 'Application');
-    const badgeTone =
-      Target.IsPersonal || badgeText === 'My Agent'
-        ? 'mj-ca-pill--violet'
-        : badgeText === 'System App'
-          ? 'mj-ca-pill--info'
-          : 'mj-ca-pill--muted';
-
-    const statePill = Binding.IsBound
-      ? isPaused
-        ? '<span class="mj-ca-pill mj-ca-pill--warning"><span class="mj-ca-status-dot" aria-hidden="true"></span>Paused</span>'
-        : '<span class="mj-ca-pill mj-ca-pill--success"><span class="mj-ca-status-dot" aria-hidden="true"></span>Active</span>'
-      : '';
-
-    const reasonsHtml =
-      !Binding.IsBound && Reasons.length > 0
-        ? `<div class="mj-ca-reasons">${Reasons.map(
-            (r) =>
-              `<span class="mj-ca-reason-chip ${r.Kind === 'personal' ? 'mj-ca-reason-chip--personal' : 'mj-ca-reason-chip--match'}">${EscapeHtml(r.Label)}</span>`,
-          ).join('')}</div>`
-        : '';
-
-    const controlsHtml = Binding.IsBound
-      ? `
-        <button type="button" class="mj-ca-btn mj-ca-btn--ghost mj-ca-btn--xs" data-mj-ca-action="toggle-pause" data-mj-ca-key="${EscapeHtml(itemKey)}">
-          ${isPaused ? 'Resume' : 'Pause'}
-        </button>
-        <button type="button" class="mj-ca-btn mj-ca-btn--outline mj-ca-btn--xs" data-mj-ca-action="unbind" data-mj-ca-key="${EscapeHtml(itemKey)}">
-          Unbind
-        </button>
-      `
-      : `
-        <button type="button" class="mj-ca-btn mj-ca-btn--primary mj-ca-btn--xs" data-mj-ca-action="bind" data-mj-ca-key="${EscapeHtml(itemKey)}">
-          Bind
-        </button>
-      `;
-
-    let scopesHtml = '';
-    if (Binding.IsBound && !isPaused) {
-      scopesHtml = RenderCollapsibleScopePickerHtml({
-        ItemKey: itemKey,
-        AllowedScopes: Binding.AllowedScopes,
-        AvailableScopes: availableScopes,
-        Expanded: this.expandedKeys.has(itemKey),
-      });
-    } else if (Binding.IsBound && isPaused && availableScopes.length > 0) {
-      const visibleCount = ProjectVisibleScopes(Binding.AllowedScopes, availableScopes).length;
-      scopesHtml = `<div class="mj-ca-scope-bar"><span class="mj-ca-paused-note">Access is paused — resume to restore ${visibleCount} of ${availableScopes.length} scopes.</span></div>`;
-    }
+    const badge = this.resolveTargetBadge(Target);
+    const statePill = this.renderCardStatePill(Binding, isPaused);
+    const reasonsHtml = this.renderReasonsHtml(Binding.IsBound, Reasons);
+    const controlsHtml = this.renderCardControlsHtml(itemKey, Binding.IsBound, isPaused);
+    const scopesHtml = this.renderCardScopesHtml(itemKey, Binding, isPaused);
 
     return `
       <article class="mj-ca-card ${cardStateClass}" data-mj-ca-card-key="${EscapeHtml(itemKey)}">
@@ -831,7 +930,7 @@ export class MJAccessBindingsDrawerController {
             <div class="mj-ca-card-text">
               <div class="mj-ca-card-name-row">
                 <span class="mj-ca-card-name">${EscapeHtml(Target.Name)}</span>
-                <span class="mj-ca-pill ${badgeTone}">${EscapeHtml(badgeText)}</span>
+                <span class="mj-ca-pill ${badge.Tone}">${EscapeHtml(badge.Text)}</span>
                 ${statePill}
               </div>
               ${Target.Subtitle ? `<div class="mj-ca-card-sub">${EscapeHtml(Target.Subtitle)}</div>` : ''}
@@ -845,10 +944,87 @@ export class MJAccessBindingsDrawerController {
     `;
   }
 
+  private resolveTargetBadge(target: BindingTargetDescriptor): { Text: string; Tone: string } {
+    const text =
+      target.BadgeLabel ||
+      (target.Kind === 'agent' ? (target.IsPersonal ? 'My Agent' : 'Shared') : 'Application');
+    const tone =
+      target.IsPersonal || text === 'My Agent'
+        ? 'mj-ca-pill--violet'
+        : text === 'System App'
+          ? 'mj-ca-pill--info'
+          : 'mj-ca-pill--muted';
+    return { Text: text, Tone: tone };
+  }
+
+  private renderCardStatePill(binding: TargetBindingState, isPaused: boolean): string {
+    if (!binding.IsBound) {
+      return '';
+    }
+    if (binding.HasInvalidScopes) {
+      return '<span class="mj-ca-pill mj-ca-pill--error"><span class="mj-ca-status-dot" aria-hidden="true"></span>Denied</span>';
+    }
+    return isPaused
+      ? '<span class="mj-ca-pill mj-ca-pill--warning"><span class="mj-ca-status-dot" aria-hidden="true"></span>Paused</span>'
+      : '<span class="mj-ca-pill mj-ca-pill--success"><span class="mj-ca-status-dot" aria-hidden="true"></span>Active</span>';
+  }
+
+  private renderReasonsHtml(isBound: boolean, reasons: DrawerTargetItemView['Reasons']): string {
+    if (isBound || reasons.length === 0) {
+      return '';
+    }
+    const chips = reasons
+      .map(
+        (r) =>
+          `<span class="mj-ca-reason-chip ${r.Kind === 'personal' ? 'mj-ca-reason-chip--personal' : 'mj-ca-reason-chip--match'}">${EscapeHtml(r.Label)}</span>`,
+      )
+      .join('');
+    return `<div class="mj-ca-reasons">${chips}</div>`;
+  }
+
+  private renderCardControlsHtml(itemKey: string, isBound: boolean, isPaused: boolean): string {
+    if (!isBound) {
+      return `<button type="button" class="mj-ca-btn mj-ca-btn--primary mj-ca-btn--xs" data-mj-ca-action="bind" data-mj-ca-key="${EscapeHtml(itemKey)}">Bind</button>`;
+    }
+    return `
+      <button type="button" class="mj-ca-btn mj-ca-btn--ghost mj-ca-btn--xs" data-mj-ca-action="toggle-pause" data-mj-ca-key="${EscapeHtml(itemKey)}">
+        ${isPaused ? 'Resume' : 'Pause'}
+      </button>
+      <button type="button" class="mj-ca-btn mj-ca-btn--outline mj-ca-btn--xs" data-mj-ca-action="unbind" data-mj-ca-key="${EscapeHtml(itemKey)}">
+        Unbind
+      </button>
+    `;
+  }
+
+  private renderCardScopesHtml(
+    itemKey: string,
+    binding: TargetBindingState,
+    isPaused: boolean,
+  ): string {
+    const availableScopes = this.options.Account?.AvailableScopes ?? [];
+    if (binding.IsBound && !isPaused) {
+      return RenderCollapsibleScopePickerHtml({
+        ItemKey: itemKey,
+        AllowedScopes: binding.AllowedScopes,
+        AvailableScopes: availableScopes,
+        Expanded: this.expandedKeys.has(itemKey),
+        HasInvalidScopes: Boolean(binding.HasInvalidScopes),
+      });
+    }
+    if (binding.IsBound && isPaused && availableScopes.length > 0) {
+      if (binding.HasInvalidScopes) {
+        return '<div class="mj-ca-scope-bar"><span class="mj-ca-paused-note">Access is paused — stored scopes are invalid and must be reset after resuming.</span></div>';
+      }
+      const visibleCount = ProjectVisibleScopes(binding.AllowedScopes, availableScopes).length;
+      return `<div class="mj-ca-scope-bar"><span class="mj-ca-paused-note">Access is paused — resume to restore ${visibleCount} of ${availableScopes.length} scopes.</span></div>`;
+    }
+    return '';
+  }
+
   private renderFooter(snapshot: BatcherStatusSnapshot): void {
     const pct = ComputeProgressBarPercent(snapshot);
     this.progressFillEl.style.width = `${pct}%`;
-    this.footerStatusEl.innerHTML = RenderDrawerSaveStatusHtml(snapshot);
+    UpdateDrawerSaveStatusDom(this.footerStatusEl, this.liveAnnouncerEl, snapshot);
     this.doneBtnEl.disabled = snapshot.Status === 'saving';
   }
 
@@ -860,7 +1036,7 @@ export class MJAccessBindingsDrawerController {
 
     const action = btn.dataset['mjCaAction'];
     const key = btn.dataset['mjCaKey'] ?? '';
-    const kind = (btn.dataset['mjCaKind'] as 'agent' | 'application' | undefined) ?? 'agent';
+    const kind = parseTargetKind(btn.dataset['mjCaKind']);
 
     if (action === 'toggle-expand' && key) {
       if (this.expandedKeys.has(key)) {
@@ -884,23 +1060,17 @@ export class MJAccessBindingsDrawerController {
   private applyBodyMutation(
     action: string | undefined,
     key: string,
-    kind: 'agent' | 'application',
+    kind: BindingTargetKind,
   ): void {
     if (action === 'bind' && key) {
       this.expandedKeys.add(key);
-      this.mutateAndRender((draft) => {
-        const entry = draft.get(key);
-        if (entry) {
-          entry.IsBound = true;
-          entry.IsEnabled = true;
-          entry.AllowedScopes = SelectAllScopes();
-        }
-      });
+      this.mutateAndRender((draft) => this.applySingleBind(draft, key));
       return;
     }
-
     if (action === 'unbind' && key) {
       this.expandedKeys.delete(key);
+      this.sessionBoundOtherKeys.delete(key);
+      this.sessionBoundAppKeys.delete(key);
       this.mutateAndRender((draft) => {
         const entry = draft.get(key);
         if (entry) {
@@ -910,7 +1080,6 @@ export class MJAccessBindingsDrawerController {
       });
       return;
     }
-
     if (action === 'toggle-pause' && key) {
       this.mutateAndRender((draft) => {
         const entry = draft.get(key);
@@ -920,125 +1089,157 @@ export class MJAccessBindingsDrawerController {
       });
       return;
     }
-
     if (action === 'select-all-scopes' && key) {
       this.mutateAndRender((draft) => {
         const entry = draft.get(key);
         if (entry && entry.IsBound) {
           entry.AllowedScopes = SelectAllScopes();
+          entry.HasInvalidScopes = false;
         }
       });
       return;
     }
-
     if (action === 'unselect-all-scopes' && key) {
       this.mutateAndRender((draft) => {
         const entry = draft.get(key);
         if (entry && entry.IsBound) {
           entry.AllowedScopes = UnselectAllScopes();
+          entry.HasInvalidScopes = false;
         }
       });
       return;
     }
-
     this.applyBulkMutation(action, kind);
   }
 
-  private applyBulkMutation(action: string | undefined, kind: 'agent' | 'application'): void {
-    const bindingsMap = this.getDraftTargetBindingsMap();
-
-    if (action === 'pause-all-bound' || action === 'unbind-all-bound') {
-      const visibleBound =
-        kind === 'agent'
-          ? GroupDrawerAgents({
-              Agents: this.options.Agents,
-              BindingsByKey: bindingsMap,
-              Account: this.options.Account,
-              CurrentUserId: this.options.CurrentUserId ?? null,
-              SearchQuery: this.searchQuery,
-            }).Bound
-          : GroupDrawerApplications({
-              Applications: this.options.Applications,
-              BindingsByKey: bindingsMap,
-              SearchQuery: this.searchQuery,
-            }).Bound;
-
-      if (visibleBound.length === 0) {
-        return;
-      }
-
-      if (action === 'pause-all-bound') {
-        const allPaused = visibleBound.every((item) => !item.Binding.IsEnabled);
-        this.mutateAndRender((draft) => {
-          for (const item of visibleBound) {
-            const entry = draft.get(BuildTargetBindingKey(item.Target.Kind, item.Target.Id));
-            if (entry) {
-              entry.IsEnabled = allPaused;
-            }
-          }
-        });
-      } else {
-        this.mutateAndRender((draft) => {
-          for (const item of visibleBound) {
-            const k = BuildTargetBindingKey(item.Target.Kind, item.Target.Id);
-            this.expandedKeys.delete(k);
-            const entry = draft.get(k);
-            if (entry) {
-              entry.IsBound = false;
-              entry.IsEnabled = true;
-            }
-          }
-        });
-      }
+  private applySingleBind(draft: Map<string, BatchableBindingEntry>, key: string): void {
+    const entry = draft.get(key);
+    if (!entry) {
       return;
     }
-
-    if (action === 'bind-recommended' || action === 'bind-all-visible-other' || action === 'unbind-all-visible-other') {
-      const grouped = GroupDrawerAgents({
-        Agents: this.options.Agents,
-        BindingsByKey: bindingsMap,
-        Account: this.options.Account,
-        CurrentUserId: this.options.CurrentUserId ?? null,
-        SearchQuery: this.searchQuery,
-      });
-
-      if (action === 'bind-recommended') {
-        this.bindItems(grouped.Recommended);
-      } else if (action === 'bind-all-visible-other') {
-        this.bindItems(grouped.Other);
-      } else {
-        const boundOther = grouped.Bound.filter((item) => !item.IsRecommended);
-        this.unbindItems(boundOther);
-      }
-      return;
-    }
-
-    if (action === 'bind-all-visible-apps' || action === 'unbind-all-visible-apps') {
-      const grouped = GroupDrawerApplications({
-        Applications: this.options.Applications,
-        BindingsByKey: bindingsMap,
-        SearchQuery: this.searchQuery,
-      });
-      if (action === 'bind-all-visible-apps') {
-        this.bindItems(grouped.Available);
-      } else {
-        this.unbindItems(grouped.Bound);
-      }
+    const committed = this.batcher.GetCommittedEntry(key);
+    entry.IsBound = true;
+    entry.IsEnabled = true;
+    // If re-binding an entry that was already bound in the committed baseline before flush,
+    // restore its committed scope configuration instead of silently widening custom scopes to null.
+    if (committed?.IsBound) {
+      entry.AllowedScopes = committed.AllowedScopes === null ? null : [...committed.AllowedScopes];
+      entry.HasInvalidScopes = Boolean(committed.HasInvalidScopes);
+    } else {
+      entry.AllowedScopes = SelectAllScopes();
+      entry.HasInvalidScopes = false;
     }
   }
 
-  private bindItems(items: readonly DrawerTargetItemView[]): void {
+  private applyBulkMutation(action: string | undefined, kind: BindingTargetKind): void {
+    const bindingsMap = this.getDraftTargetBindingsMap();
+    if (action === 'pause-all-bound' || action === 'unbind-all-bound') {
+      this.applyBoundBulkAction(action, kind, bindingsMap);
+      return;
+    }
+    if (
+      action === 'bind-recommended' ||
+      action === 'bind-all-visible-other' ||
+      action === 'unbind-all-visible-other'
+    ) {
+      this.applyAgentTierBulkAction(action, bindingsMap);
+      return;
+    }
+    if (action === 'bind-all-visible-apps' || action === 'unbind-all-visible-apps') {
+      this.applyAppTierBulkAction(action, bindingsMap);
+    }
+  }
+
+  private applyBoundBulkAction(
+    action: 'pause-all-bound' | 'unbind-all-bound',
+    kind: BindingTargetKind,
+    bindingsMap: Map<string, TargetBindingState>,
+  ): void {
+    const visibleBound =
+      kind === 'agent'
+        ? GroupDrawerAgents({
+            Agents: this.options.Agents,
+            BindingsByKey: bindingsMap,
+            Account: this.options.Account,
+            CurrentUserId: this.options.CurrentUserId ?? null,
+            SearchQuery: this.searchQuery,
+          }).Bound
+        : GroupDrawerApplications({
+            Applications: this.options.Applications,
+            BindingsByKey: bindingsMap,
+            SearchQuery: this.searchQuery,
+          }).Bound;
+
+    if (visibleBound.length === 0) {
+      return;
+    }
+
+    if (action === 'pause-all-bound') {
+      const allPaused = visibleBound.every((item) => !item.Binding.IsEnabled);
+      this.mutateAndRender((draft) => {
+        for (const item of visibleBound) {
+          const entry = draft.get(this.scopedKeyFor(item.Target.Kind, item.Target.Id));
+          if (entry) {
+            entry.IsEnabled = allPaused;
+          }
+        }
+      });
+    } else {
+      this.unbindItems(visibleBound);
+    }
+  }
+
+  private applyAgentTierBulkAction(
+    action: 'bind-recommended' | 'bind-all-visible-other' | 'unbind-all-visible-other',
+    bindingsMap: Map<string, TargetBindingState>,
+  ): void {
+    const grouped = GroupDrawerAgents({
+      Agents: this.options.Agents,
+      BindingsByKey: bindingsMap,
+      Account: this.options.Account,
+      CurrentUserId: this.options.CurrentUserId ?? null,
+      SearchQuery: this.searchQuery,
+    });
+    if (action === 'bind-recommended') {
+      this.bindItems(grouped.Recommended);
+    } else if (action === 'bind-all-visible-other') {
+      this.bindItems(grouped.Other, this.sessionBoundOtherKeys);
+    } else {
+      const addedFromOther = grouped.Bound.filter((item) =>
+        this.sessionBoundOtherKeys.has(this.scopedKeyFor(item.Target.Kind, item.Target.Id)),
+      );
+      this.unbindItems(addedFromOther);
+    }
+  }
+
+  private applyAppTierBulkAction(
+    action: 'bind-all-visible-apps' | 'unbind-all-visible-apps',
+    bindingsMap: Map<string, TargetBindingState>,
+  ): void {
+    const grouped = GroupDrawerApplications({
+      Applications: this.options.Applications,
+      BindingsByKey: bindingsMap,
+      SearchQuery: this.searchQuery,
+    });
+    if (action === 'bind-all-visible-apps') {
+      this.bindItems(grouped.Available, this.sessionBoundAppKeys);
+    } else {
+      const addedFromAvailable = grouped.Bound.filter((item) =>
+        this.sessionBoundAppKeys.has(this.scopedKeyFor(item.Target.Kind, item.Target.Id)),
+      );
+      this.unbindItems(addedFromAvailable);
+    }
+  }
+
+  private bindItems(items: readonly DrawerTargetItemView[], trackIn?: Set<string>): void {
     if (items.length === 0) {
       return;
     }
     this.mutateAndRender((draft) => {
       for (const item of items) {
-        const entry = draft.get(BuildTargetBindingKey(item.Target.Kind, item.Target.Id));
-        if (entry) {
-          entry.IsBound = true;
-          entry.IsEnabled = true;
-          entry.AllowedScopes = SelectAllScopes();
-        }
+        const k = this.scopedKeyFor(item.Target.Kind, item.Target.Id);
+        this.applySingleBind(draft, k);
+        trackIn?.add(k);
       }
     });
   }
@@ -1049,8 +1250,10 @@ export class MJAccessBindingsDrawerController {
     }
     this.mutateAndRender((draft) => {
       for (const item of items) {
-        const k = BuildTargetBindingKey(item.Target.Kind, item.Target.Id);
+        const k = this.scopedKeyFor(item.Target.Kind, item.Target.Id);
         this.expandedKeys.delete(k);
+        this.sessionBoundOtherKeys.delete(k);
+        this.sessionBoundAppKeys.delete(k);
         const entry = draft.get(k);
         if (entry) {
           entry.IsBound = false;
@@ -1076,7 +1279,17 @@ export class MJAccessBindingsDrawerController {
     this.mutateAndRender((draft) => {
       const entry = draft.get(key);
       if (entry && entry.IsBound) {
-        entry.AllowedScopes = ToggleScopeSelection(entry.AllowedScopes, scope, availableScopes);
+        const committed = this.batcher.GetCommittedEntry(key);
+        const allowCollapseToAll =
+          !committed || (!committed.HasInvalidScopes && committed.AllowedScopes === null);
+        const baseScopes = entry.HasInvalidScopes ? [] : entry.AllowedScopes;
+        entry.AllowedScopes = ToggleScopeSelection(
+          baseScopes,
+          scope,
+          availableScopes,
+          allowCollapseToAll,
+        );
+        entry.HasInvalidScopes = false;
       }
     });
   }

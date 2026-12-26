@@ -101,6 +101,7 @@ export const MJAgentConnectedAccountsPanel = forwardRef<
       Rows: props.Rows,
       IsLoading: props.IsLoading,
       ErrorMessage: props.ErrorMessage,
+      DebounceMs: props.DebounceMs,
       OnOpenConnectedAccounts: props.OnOpenConnectedAccounts
         ? () => propsRef.current.OnOpenConnectedAccounts?.()
         : undefined,
@@ -111,6 +112,7 @@ export const MJAgentConnectedAccountsPanel = forwardRef<
     props.Rows,
     props.IsLoading,
     props.ErrorMessage,
+    props.DebounceMs,
     props.OnOpenConnectedAccounts,
   ]);
 

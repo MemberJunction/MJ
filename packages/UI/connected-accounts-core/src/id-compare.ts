@@ -31,7 +31,15 @@ export function NormalizeIdKey(id: string): string {
   return UUID_PATTERN.test(clean) ? clean.toLowerCase() : clean;
 }
 
-/** Returns a canonical compound key for `(kind, targetId)` or `(accountId, targetId)` pairs. */
+/** Returns a canonical compound key for single-account `(kind, targetId)` lookup maps. */
 export function BuildTargetBindingKey(kind: string, id: string): string {
   return `${kind}:${NormalizeIdKey(id)}`;
+}
+
+/**
+ * Returns a globally scoped compound key `(accountId, kind, targetId)` so batcher entries
+ * never collide across account switches or agent switches.
+ */
+export function BuildScopedBindingKey(accountId: string, kind: string, targetId: string): string {
+  return `${NormalizeIdKey(accountId)}|${kind}:${NormalizeIdKey(targetId)}`;
 }

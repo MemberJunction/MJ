@@ -106,6 +106,7 @@ export const MJAccessBindingsDrawer = forwardRef<
       Applications: props.Applications,
       Bindings: props.Bindings,
       CurrentUserId: props.CurrentUserId,
+      DebounceMs: props.DebounceMs,
       Contained: props.Contained,
     });
   }, [
@@ -115,6 +116,7 @@ export const MJAccessBindingsDrawer = forwardRef<
     props.Applications,
     props.Bindings,
     props.CurrentUserId,
+    props.DebounceMs,
     props.Contained,
   ]);
 

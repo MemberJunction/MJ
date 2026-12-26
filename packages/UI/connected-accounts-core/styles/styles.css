@@ -323,7 +323,7 @@
   max-width: calc(100vw - 32px);
   background: var(--mj-bg-surface);
   border-left: 1px solid var(--mj-border-default);
-  box-shadow: -14px 0 42px rgba(0, 0, 0, 0.32), -1px 0 0 var(--mj-border-subtle);
+  box-shadow: var(--mj-shadow-lg, var(--mj-shadow-md)), -1px 0 0 var(--mj-border-subtle);
   z-index: calc(var(--mj-z-drawer, 1000) + 1);
   display: flex;
   flex-direction: column;
@@ -1274,6 +1274,47 @@
   border: 1px solid var(--mj-status-error-border);
   color: var(--mj-status-error-text);
   font-size: 13px;
+}
+
+.mj-ca-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.mj-ca-pill--error {
+  color: var(--mj-status-error-text);
+  background: var(--mj-status-error-bg);
+  border-color: var(--mj-status-error-border);
+}
+
+.mj-ca-invalid-scopes-note {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--mj-status-error-bg);
+  border: 1px solid var(--mj-status-error-border);
+  color: var(--mj-status-error-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.mj-ca-invalid-scopes-note span {
+  flex: 1 1 200px;
+}
+
+.mj-ca-agent-card.is-paused {
+  border-color: color-mix(in srgb, var(--mj-status-warning) 44%, var(--mj-border-default));
 }
 
 @media (max-width: 640px) {
