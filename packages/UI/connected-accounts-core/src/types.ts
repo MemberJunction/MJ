@@ -57,6 +57,8 @@ export interface ConnectedAccountDescriptor {
 
 /** Current draft or committed binding state for one target in the Access & Bindings drawer. */
 export interface TargetBindingState {
+  /** Optional owning connected account ID; when supplied, rows for a different account are ignored during switches. */
+  AccountId?: string | null;
   TargetId: string;
   Kind: BindingTargetKind;
   BindingId: string | null;
@@ -76,6 +78,8 @@ export interface TargetBindingState {
 
 /** Current draft or committed binding state for one connected account in the Agent panel. */
 export interface AgentAccountBindingRow {
+  /** Optional owning agent ID; when supplied, rows belonging to a different agent are ignored during switches. */
+  AgentId?: string | null;
   Account: ConnectedAccountDescriptor;
   BindingId: string | null;
   IsBound: boolean;

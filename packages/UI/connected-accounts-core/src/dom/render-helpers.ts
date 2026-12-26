@@ -310,6 +310,33 @@ export function RenderAgentSavePillHtml(snapshot: BatcherStatusSnapshot): string
   `;
 }
 
+function replaceStatusDomPreservingFocus(
+  container: HTMLElement,
+  nextHtml: string,
+  fallbackFocusEl?: HTMLElement | null,
+): void {
+  const active = document.activeElement;
+  const hadFocusInside = active instanceof HTMLElement && container.contains(active);
+  const capturedAction = hadFocusInside ? active.dataset['mjCaAction'] : undefined;
+
+  container.innerHTML = nextHtml;
+
+  if (!hadFocusInside) {
+    return;
+  }
+  let nextTarget: HTMLElement | null = null;
+  if (capturedAction) {
+    nextTarget = findMatchingActionElement(container, capturedAction, undefined, undefined);
+  }
+  if (!nextTarget) {
+    nextTarget = container.querySelector<HTMLElement>('button:not([disabled])');
+  }
+  if (!nextTarget && fallbackFocusEl && fallbackFocusEl.isConnected) {
+    nextTarget = fallbackFocusEl;
+  }
+  nextTarget?.focus({ preventScroll: true });
+}
+
 /**
  * Updates the drawer save-status DOM in place without rebuilding action buttons on every
  * 100ms countdown tick — preserving mouse clicks, keyboard focus, and concise screen-reader announcements.
@@ -318,18 +345,27 @@ export function UpdateDrawerSaveStatusDom(
   container: HTMLElement,
   liveAnnouncer: HTMLElement,
   snapshot: BatcherStatusSnapshot,
+  fallbackFocusEl?: HTMLElement | null,
 ): void {
   const prevStatus = container.dataset['mjCaRenderedStatus'];
   if (prevStatus !== snapshot.Status) {
     container.dataset['mjCaRenderedStatus'] = snapshot.Status;
-    container.innerHTML = RenderDrawerSaveStatusHtml(snapshot);
+    replaceStatusDomPreservingFocus(
+      container,
+      RenderDrawerSaveStatusHtml(snapshot),
+      fallbackFocusEl,
+    );
     liveAnnouncer.textContent = formatStatusAnnouncement(snapshot);
     return;
   }
 
   const textEl = container.querySelector<HTMLElement>('[data-mj-ca-role="status-text"]');
   if (!textEl) {
-    container.innerHTML = RenderDrawerSaveStatusHtml(snapshot);
+    replaceStatusDomPreservingFocus(
+      container,
+      RenderDrawerSaveStatusHtml(snapshot),
+      fallbackFocusEl,
+    );
     return;
   }
 
@@ -359,18 +395,19 @@ export function UpdateAgentSavePillDom(
   container: HTMLElement,
   liveAnnouncer: HTMLElement,
   snapshot: BatcherStatusSnapshot,
+  fallbackFocusEl?: HTMLElement | null,
 ): void {
   const prevStatus = container.dataset['mjCaRenderedStatus'];
   if (prevStatus !== snapshot.Status) {
     container.dataset['mjCaRenderedStatus'] = snapshot.Status;
-    container.innerHTML = RenderAgentSavePillHtml(snapshot);
+    replaceStatusDomPreservingFocus(container, RenderAgentSavePillHtml(snapshot), fallbackFocusEl);
     liveAnnouncer.textContent = formatStatusAnnouncement(snapshot);
     return;
   }
 
   const textEl = container.querySelector<HTMLElement>('[data-mj-ca-role="status-text"]');
   if (!textEl) {
-    container.innerHTML = RenderAgentSavePillHtml(snapshot);
+    replaceStatusDomPreservingFocus(container, RenderAgentSavePillHtml(snapshot), fallbackFocusEl);
     return;
   }
 

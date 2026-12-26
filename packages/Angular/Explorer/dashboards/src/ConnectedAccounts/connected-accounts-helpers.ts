@@ -1105,6 +1105,7 @@ export function MapAccountBindingsToTargetStates(
             }
             const parsed = ParseStrictBindingAllowedScopes(match.AllowedScopesJSON);
             states.push({
+                AccountId: accountId,
                 TargetId: target.RecordID,
                 Kind: kind,
                 BindingId: match.ID,

@@ -233,6 +233,13 @@ export class ConnectedAccountBindingsDrawerComponent implements AfterViewInit, O
             DebounceMs: this.debounceMs,
             OnCommitBatch: (ops) => this.handleCommitBatch(ops),
             OnClosed: () => this.Closed.emit(),
+            OnOrphanedCommitError: (info) => {
+                MJNotificationService.Instance.CreateSimpleNotification(
+                    info.ErrorMessage || 'Failed to save previous binding changes.',
+                    'error',
+                    ConnectedAccountBindingsDrawerComponent.ERROR_TOAST_DURATION_MS
+                );
+            },
         });
     }
 

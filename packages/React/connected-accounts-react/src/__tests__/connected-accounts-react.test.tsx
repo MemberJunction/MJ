@@ -65,6 +65,7 @@ describe('@memberjunction/connected-accounts-react (L1R)', () => {
 
     const initialBindings: TargetBindingState[] = [
       {
+        AccountId: 'acct-m365',
         TargetId: 'agent-pepper',
         Kind: 'agent',
         BindingId: 'bind-pepper',
@@ -118,11 +119,12 @@ describe('@memberjunction/connected-accounts-react (L1R)', () => {
     unmount();
   });
 
-  it('mounts MJAgentConnectedAccountsPanel via L1 controller and supports Bind All / Undo / FlushNow', async () => {
+  it('mounts MJAgentConnectedAccountsPanel via L1 controller, supports Bind/Flush, and ignores stale rows on AgentId switch', async () => {
     const onCommit = vi.fn(async () => ({ Success: true }));
     const panelRef = createRef<MJAgentConnectedAccountsPanelHandle>();
-    const rows: AgentAccountBindingRow[] = [
+    const rowsForPepper: AgentAccountBindingRow[] = [
       {
+        AgentId: 'agent-pepper',
         Account: M365_ACCOUNT,
         BindingId: null,
         IsBound: false,
@@ -131,12 +133,12 @@ describe('@memberjunction/connected-accounts-react (L1R)', () => {
       },
     ];
 
-    const { container, unmount } = render(
+    const { container, rerender, unmount } = render(
       <MJAgentConnectedAccountsPanel
         ref={panelRef}
         AgentId="agent-pepper"
         AgentName="Pepper"
-        Rows={rows}
+        Rows={rowsForPepper}
         DebounceMs={2000}
         OnCommitBatch={onCommit}
       />,
@@ -148,12 +150,24 @@ describe('@memberjunction/connected-accounts-react (L1R)', () => {
     fireEvent.click(bindBtn!);
     expect(panelRef.current?.GetState()?.Batcher.PendingOperationCount).toBe(1);
 
+    // Rerender switching to agent-two while still passing agent-pepper's stale rows:
+    // pending edit on agent-pepper flushes cleanly, and stale rows are dropped for agent-two!
     await act(async () => {
-      const ok = await panelRef.current?.FlushNow();
-      expect(ok).toBe(true);
+      rerender(
+        <MJAgentConnectedAccountsPanel
+          ref={panelRef}
+          AgentId="agent-two"
+          AgentName="Agent Two"
+          Rows={rowsForPepper}
+          DebounceMs={2000}
+          OnCommitBatch={onCommit}
+        />,
+      );
+      await Promise.resolve();
     });
     expect(onCommit).toHaveBeenCalledTimes(1);
-    expect(panelRef.current?.GetState()?.Batcher.Status).toBe('saved');
+    expect(panelRef.current?.GetState()?.AgentId).toBe('agent-two');
+    expect(panelRef.current?.GetState()?.TotalCount).toBe(0);
 
     unmount();
   });

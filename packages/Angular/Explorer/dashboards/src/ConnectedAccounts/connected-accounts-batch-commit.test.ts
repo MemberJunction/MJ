@@ -199,4 +199,42 @@ describe('CommitConnectedAccountBindingBatch & MergeCommittedBindingsIntoList (H
         );
         expect(merged.map((b) => b.ID)).toEqual(['bind-fail', 'bind-created-2']);
     });
+
+    it('rejects BindingId belonging to a different TargetRecordID or AccountId on both cached and DB-loaded paths (M4)', async () => {
+        const otherAgentBinding = makeFakeBinding({
+            ID: 'bind-of-agent-other',
+            UserConnectedAccountID: 'acct-1',
+            TargetRecordID: 'agent-other',
+        });
+        const provider = createProvider(() => otherAgentBinding);
+
+        const mismatchedOp: BindingChangeOperation = {
+            Key: 'acct-1|agent:agent-1',
+            Action: 'unbind',
+            Kind: 'agent',
+            AccountId: 'acct-1',
+            TargetId: 'agent-1',
+            BindingId: 'bind-of-agent-other',
+            IsEnabled: false,
+            AllowedScopes: null,
+            ScopesChanged: false,
+            DeltaCount: 1,
+        };
+
+        // Cached path: must reject and NEVER delete agent-other's binding
+        const cachedRes = await CommitConnectedAccountBindingBatch(
+            provider,
+            [otherAgentBinding as unknown as MJUserConnectedAccountBindingEntity],
+            [mismatchedOp]
+        );
+        expect(cachedRes.Success).toBe(false);
+        expect(cachedRes.ErrorMessage).toContain('does not match the target');
+        expect(otherAgentBinding.Delete).not.toHaveBeenCalled();
+
+        // DB Load path (cache miss): must ALSO reject and NEVER delete agent-other's binding
+        const loadedRes = await CommitConnectedAccountBindingBatch(provider, [], [mismatchedOp]);
+        expect(loadedRes.Success).toBe(false);
+        expect(loadedRes.ErrorMessage).toContain('does not match the target');
+        expect(otherAgentBinding.Delete).not.toHaveBeenCalled();
+    });
 });

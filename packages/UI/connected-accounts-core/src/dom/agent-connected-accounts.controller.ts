@@ -11,8 +11,10 @@
 import {
   ConnectedAccountBindingsBatcher,
   DEFAULT_BINDINGS_DEBOUNCE_MS,
+  DispatchOrphanedBatchCommit,
   type BatchableBindingEntry,
   type BatcherTimerAdapter,
+  type OrphanedCommitErrorInfo,
 } from '../batcher.js';
 import { BuildScopedBindingKey, IdsEqual } from '../id-compare.js';
 import {
@@ -58,6 +60,7 @@ export interface MJAgentConnectedAccountsOptions {
     OperationCount: number;
     Operations: readonly BindingChangeOperation[];
   }) => void;
+  OnOrphanedCommitError?: (info: OrphanedCommitErrorInfo) => void;
 }
 
 /** Public view state snapshot exposed for testing and host inspection. */
@@ -109,6 +112,7 @@ export class MJAgentConnectedAccountsController {
     }
     const prevAgentId = this.lastAgentId;
     const prevCommitHandler = this.options.OnCommitBatch;
+    const prevOrphanErrorHandler = this.options.OnOrphanedCommitError;
     if (nextOptions.DebounceMs !== undefined) {
       this.batcher.SetDebounceMs(nextOptions.DebounceMs);
     }
@@ -117,18 +121,17 @@ export class MJAgentConnectedAccountsController {
     const agentChanged = !IdsEqual(prevAgentId, this.options.AgentId);
 
     if (agentChanged) {
+      const allPending = this.batcher.GetPendingOperations();
       const extraOps = this.batcher.GetPendingOperationsBeyondInFlight();
       const inFlight = this.batcher.GetActiveFlushPromise();
-      if (extraOps.length > 0 && prevAgentId) {
-        if (inFlight) {
-          void inFlight.then((ok) => {
-            if (ok) {
-              void prevCommitHandler(extraOps);
-            }
-          });
-        } else {
-          void prevCommitHandler(extraOps);
-        }
+      if (prevAgentId && (inFlight || extraOps.length > 0)) {
+        void DispatchOrphanedBatchCommit({
+          CommitFn: prevCommitHandler,
+          InFlightPromise: inFlight,
+          AllPendingOperations: allPending,
+          ExtraOperations: extraOps,
+          OnError: this.options.OnOrphanedCommitError ?? prevOrphanErrorHandler,
+        });
       }
       this.lastAgentId = this.options.AgentId;
       this.batcher.SyncBaseline(this.buildBatchEntries(this.options), true);
@@ -166,7 +169,7 @@ export class MJAgentConnectedAccountsController {
       AgentName: this.options.AgentName,
       BoundCount: boundCount,
       ActiveBoundCount: activeBoundCount,
-      TotalCount: this.options.Rows.length,
+      TotalCount: this.getRowsForAgent().length,
       Batcher: this.batcher.GetSnapshot(),
     };
   }
@@ -205,10 +208,22 @@ export class MJAgentConnectedAccountsController {
     return BuildScopedBindingKey(accountId, 'agent', agentId);
   }
 
+  /** Returns rows valid for the current `AgentId`, dropping any rows tagged for a different agent. */
+  private getRowsForAgent(
+    options: MJAgentConnectedAccountsOptions = this.options,
+  ): AgentAccountBindingRow[] {
+    if (!options.AgentId) {
+      return [...options.Rows];
+    }
+    return options.Rows.filter(
+      (row) => !row.AgentId || IdsEqual(row.AgentId, options.AgentId),
+    );
+  }
+
   private buildBatchEntries(
     options: MJAgentConnectedAccountsOptions,
   ): BatchableBindingEntry[] {
-    return options.Rows.map((row) => ({
+    return this.getRowsForAgent(options).map((row) => ({
       Key: this.scopedKeyFor(row.Account.AccountId, options.AgentId),
       Kind: 'agent',
       AccountId: row.Account.AccountId,
@@ -227,6 +242,7 @@ export class MJAgentConnectedAccountsController {
 
     this.rootEl = document.createElement('div');
     this.rootEl.className = 'mj-ca-agent-panel';
+    this.rootEl.tabIndex = -1;
 
     const toolbarEl = this.buildToolbarEl();
 
@@ -319,7 +335,8 @@ export class MJAgentConnectedAccountsController {
   }
 
   private renderToolbarCounts(): void {
-    const total = this.options.Rows.length;
+    const validRows = this.getRowsForAgent();
+    const total = validRows.length;
     let boundCount = 0;
     let activeBoundCount = 0;
     for (const [, entry] of this.batcher.GetDraftMap()) {
@@ -351,7 +368,7 @@ export class MJAgentConnectedAccountsController {
   private renderSavePill(snapshot: BatcherStatusSnapshot): void {
     const pct = ComputeProgressBarPercent(snapshot);
     this.progressFillEl.style.width = `${pct}%`;
-    UpdateAgentSavePillDom(this.savePillHostEl, this.liveAnnouncerEl, snapshot);
+    UpdateAgentSavePillDom(this.savePillHostEl, this.liveAnnouncerEl, snapshot, this.rootEl);
   }
 
   private renderList(): void {
@@ -365,7 +382,8 @@ export class MJAgentConnectedAccountsController {
       return;
     }
 
-    if (this.options.Rows.length === 0) {
+    const validRows = this.getRowsForAgent();
+    if (validRows.length === 0) {
       const manageBtnHtml = this.options.OnOpenConnectedAccounts
         ? '<button type="button" class="mj-ca-btn mj-ca-btn--primary mj-ca-btn--sm" data-mj-ca-action="open-accounts">Manage My Connected Accounts</button>'
         : '';
@@ -380,11 +398,15 @@ export class MJAgentConnectedAccountsController {
     }
 
     const agentLabel = this.options.AgentName?.trim() || 'Agent';
-    RenderPreservingScrollAndFocus(this.listEl, () => {
-      this.listEl.innerHTML = this.options.Rows.map((row) =>
-        this.renderAccountCardHtml(row, agentLabel),
-      ).join('');
-    });
+    RenderPreservingScrollAndFocus(
+      this.listEl,
+      () => {
+        this.listEl.innerHTML = validRows
+          .map((row) => this.renderAccountCardHtml(row, agentLabel))
+          .join('');
+      },
+      this.rootEl,
+    );
   }
 
   private renderAccountCardHtml(row: AgentAccountBindingRow, agentLabel: string): string {

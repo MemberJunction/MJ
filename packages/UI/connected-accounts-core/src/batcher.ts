@@ -207,6 +207,73 @@ export function ComputeBindingDiffOperations(
   return operations;
 }
 
+/** Error payload emitted when background edits from a previous account/agent fail to commit after switching. */
+export interface OrphanedCommitErrorInfo {
+  ErrorMessage: string;
+  Operations: readonly BindingChangeOperation[];
+}
+
+/**
+ * Safely flushes pending operations belonging to a previous account/agent after a host-driven switch.
+ * - Never chains `extraOps` onto a failed in-flight commit.
+ * - Catches all async rejections (zero unhandled promise rejections).
+ * - Reports any failure via `onError` with the affected operations.
+ */
+export function DispatchOrphanedBatchCommit(params: {
+  CommitFn: (
+    operations: readonly BindingChangeOperation[],
+  ) => Promise<BatchCommitResult | void>;
+  InFlightPromise: Promise<boolean> | null;
+  AllPendingOperations: readonly BindingChangeOperation[];
+  ExtraOperations: readonly BindingChangeOperation[];
+  OnError?: (info: OrphanedCommitErrorInfo) => void;
+}): Promise<void> {
+  const { CommitFn, InFlightPromise, AllPendingOperations, ExtraOperations, OnError } = params;
+  const runFollowUp = async (ops: readonly BindingChangeOperation[]): Promise<void> => {
+    if (ops.length === 0) {
+      return;
+    }
+    try {
+      const raw = await CommitFn(ops);
+      const res: BatchCommitResult = raw ?? { Success: true };
+      if (!res.Success) {
+        OnError?.({
+          ErrorMessage: res.ErrorMessage?.trim() || 'Failed to save previous binding changes.',
+          Operations: ops,
+        });
+      }
+    } catch (error) {
+      OnError?.({
+        ErrorMessage: error instanceof Error ? error.message : String(error),
+        Operations: ops,
+      });
+    }
+  };
+
+  if (InFlightPromise) {
+    return InFlightPromise.then(
+      async (priorOk) => {
+        if (!priorOk) {
+          OnError?.({
+            ErrorMessage: 'Previous binding changes could not be saved before switching.',
+            Operations: AllPendingOperations,
+          });
+          return;
+        }
+        await runFollowUp(ExtraOperations);
+      },
+      (error) => {
+        OnError?.({
+          ErrorMessage: error instanceof Error ? error.message : String(error),
+          Operations: AllPendingOperations,
+        });
+      },
+    );
+  }
+
+  return runFollowUp(ExtraOperations);
+}
+
 /**
  * Framework-agnostic 2.0s debounced batch-save state machine shared by the
  * Access & Bindings drawer and the Agent Connected Accounts panel.
@@ -232,6 +299,7 @@ export class ConnectedAccountBindingsBatcher {
   private debounceHandle: ReturnType<typeof setTimeout> | null = null;
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private activeFlushPromise: Promise<boolean> | null = null;
+  private activeFlushEpoch: number | null = null;
   private destroyed = false;
 
   constructor(options: ConnectedAccountBindingsBatcherOptions) {
@@ -267,9 +335,14 @@ export class ConnectedAccountBindingsBatcher {
     return this.draft;
   }
 
-  /** Returns `true` while an asynchronous commit is currently in flight. */
+  /** Returns `true` while a commit for the CURRENT baseline epoch is actively in flight. */
   public IsSaving(): boolean {
-    return this.activeFlushPromise !== null;
+    return this.activeFlushPromise !== null && this.activeFlushEpoch === this.baselineEpoch;
+  }
+
+  /** Returns `true` when `UndoPending()` can safely revert unsaved edits for the current epoch. */
+  public CanUndo(): boolean {
+    return !this.IsSaving();
   }
 
   /** Returns the currently active commit promise when a save is in flight, else `null`. */
@@ -327,8 +400,11 @@ export class ConnectedAccountBindingsBatcher {
    */
   public async FlushNow(): Promise<boolean> {
     while (this.activeFlushPromise) {
+      const waitedEpoch = this.activeFlushEpoch;
       const priorOk = await this.activeFlushPromise;
-      if (!priorOk) {
+      // Only abort early if the failed commit belongs to the CURRENT epoch; a stale-epoch
+      // failure/rejection from a previous account/agent must never block the new entity's flush.
+      if (!priorOk && waitedEpoch === this.baselineEpoch) {
         return false;
       }
     }
@@ -343,13 +419,16 @@ export class ConnectedAccountBindingsBatcher {
       return true;
     }
 
-    const commitPromise = this.executeCommit(opsToCommit);
+    const commitEpoch = this.baselineEpoch;
+    const commitPromise = this.executeCommit(opsToCommit, commitEpoch);
     this.activeFlushPromise = commitPromise;
+    this.activeFlushEpoch = commitEpoch;
     try {
       return await commitPromise;
     } finally {
       if (this.activeFlushPromise === commitPromise) {
         this.activeFlushPromise = null;
+        this.activeFlushEpoch = null;
       }
     }
   }
@@ -360,7 +439,7 @@ export class ConnectedAccountBindingsBatcher {
    */
   public async FlushAllPending(): Promise<boolean> {
     for (let round = 0; round < MAX_FLUSH_DRAIN_ROUNDS; round += 1) {
-      if (!this.activeFlushPromise && this.GetPendingOperations().length === 0) {
+      if (!this.IsSaving() && this.GetPendingOperations().length === 0) {
         return true;
       }
       const ok = await this.FlushNow();
@@ -368,15 +447,22 @@ export class ConnectedAccountBindingsBatcher {
         return false;
       }
     }
-    return this.GetPendingOperations().length === 0 && !this.activeFlushPromise;
+    if (this.GetPendingOperations().length > 0 || this.IsSaving()) {
+      this.status = 'error';
+      this.remainingMs = 0;
+      this.errorMessage = 'Could not finish saving all pending changes. Please retry.';
+      this.emitStatus();
+      return false;
+    }
+    return true;
   }
 
   /**
    * Reverts all unsaved draft changes back to the last committed snapshot and clears errors.
-   * No-op while a commit is actively in flight to avoid corrupting saving state.
+   * No-op only when a commit for the CURRENT epoch is actively in flight.
    */
   public UndoPending(): BatcherStatusSnapshot {
-    if (this.status === 'saving' || this.activeFlushPromise !== null) {
+    if (!this.CanUndo()) {
       return this.GetSnapshot();
     }
     this.clearTimers();
@@ -413,7 +499,7 @@ export class ConnectedAccountBindingsBatcher {
 
     if (
       this.status === 'saved' &&
-      this.activeFlushPromise === null &&
+      !this.IsSaving() &&
       this.GetPendingOperations().length === 0
     ) {
       this.clearTimers();
@@ -426,10 +512,25 @@ export class ConnectedAccountBindingsBatcher {
       return;
     }
 
-    const dirtyKeys = new Set(this.GetPendingOperations().map((op) => op.Key));
+    const previousCommitted = this.committed;
+    const pendingOpsBeforeSync = this.GetPendingOperations();
+    const dirtyKeys = new Set(pendingOpsBeforeSync.map((op) => op.Key));
+    const pendingUnbindKeys = new Set(
+      pendingOpsBeforeSync.filter((op) => op.Action === 'unbind').map((op) => op.Key),
+    );
     const protectedKeys = new Set<string>([...dirtyKeys, ...this.inFlightKeys]);
 
     this.committed = nextCommitted;
+    // Preserve committed entries for pending unbinds if a refreshed target list omits them transiently.
+    for (const unbindKey of pendingUnbindKeys) {
+      if (!this.committed.has(unbindKey)) {
+        const prevEntry = previousCommitted.get(unbindKey);
+        if (prevEntry) {
+          this.committed.set(unbindKey, cloneEntry(prevEntry));
+        }
+      }
+    }
+
     for (const [key, entry] of nextCommitted) {
       if (!protectedKeys.has(key)) {
         this.draft.set(key, cloneEntry(entry));
@@ -437,14 +538,35 @@ export class ConnectedAccountBindingsBatcher {
         const currentDraft = this.draft.get(key);
         if (currentDraft) {
           currentDraft.AvailableScopes = entry.AvailableScopes;
+          // Propagate newly discovered server BindingId into protected draft entries.
+          if (currentDraft.BindingId === null && entry.BindingId !== null) {
+            currentDraft.BindingId = entry.BindingId;
+          }
         }
       }
     }
 
     // Prune non-dirty keys that were removed from baseline so they never turn into phantom binds.
     for (const existingKey of Array.from(this.draft.keys())) {
-      if (!nextCommitted.has(existingKey) && !protectedKeys.has(existingKey)) {
+      if (!this.committed.has(existingKey) && !protectedKeys.has(existingKey)) {
         this.draft.delete(existingKey);
+      }
+    }
+
+    // Recalculate status when refreshed baseline resolves all remaining pending edits.
+    if (!this.IsSaving()) {
+      const remaining = this.GetPendingOperations();
+      if (remaining.length === 0) {
+        this.clearTimers();
+        this.status = 'saved';
+        this.remainingMs = 0;
+        this.errorMessage = null;
+        this.emitStatus();
+        return;
+      }
+      if (this.status !== 'error') {
+        this.reconcilePendingTimer();
+        return;
       }
     }
 
@@ -457,8 +579,10 @@ export class ConnectedAccountBindingsBatcher {
     this.clearTimers();
   }
 
-  private async executeCommit(opsToCommit: readonly BindingChangeOperation[]): Promise<boolean> {
-    const commitEpoch = this.baselineEpoch;
+  private async executeCommit(
+    opsToCommit: readonly BindingChangeOperation[],
+    commitEpoch: number,
+  ): Promise<boolean> {
     const draftSnapshotAtCommit = cloneEntryMap(this.draft);
     const totalChangeCount = opsToCommit.reduce((sum, op) => sum + op.DeltaCount, 0);
     this.inFlightKeys = new Set(opsToCommit.map((op) => op.Key));
@@ -471,11 +595,12 @@ export class ConnectedAccountBindingsBatcher {
 
     try {
       const rawResult = await this.onCommit(opsToCommit);
-      if (commitEpoch !== this.baselineEpoch) {
-        // Account or agent switched while this commit was in flight; discard stale completion.
-        return true;
-      }
       const result: BatchCommitResult = rawResult ?? { Success: true };
+      if (commitEpoch !== this.baselineEpoch) {
+        // Account or agent switched while this commit was in flight; do not mutate the new
+        // baseline, and return the real success flag so chained callers never treat failures as ok.
+        return Boolean(result.Success);
+      }
 
       if (result.Success) {
         this.applyCommittedKeys(

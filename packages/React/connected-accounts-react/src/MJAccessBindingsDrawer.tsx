@@ -10,6 +10,7 @@ import type {
   BindingChangeOperation,
   BindingTargetDescriptor,
   ConnectedAccountDescriptor,
+  OrphanedCommitErrorInfo,
   TargetBindingState,
 } from '@memberjunction/connected-accounts-core';
 import {
@@ -38,6 +39,7 @@ export interface MJAccessBindingsDrawerProps {
     OperationCount: number;
     Operations: readonly BindingChangeOperation[];
   }) => void;
+  OnOrphanedCommitError?: (info: OrphanedCommitErrorInfo) => void;
 }
 
 /** Imperative ref handle exposed by {@link MJAccessBindingsDrawer}. */
@@ -85,6 +87,7 @@ export const MJAccessBindingsDrawer = forwardRef<
       OnClosed: () => propsRef.current.OnClosed?.(),
       OnStatusChange: (snapshot) => propsRef.current.OnStatusChange?.(snapshot),
       OnAfterCommit: (info) => propsRef.current.OnAfterCommit?.(info),
+      OnOrphanedCommitError: (info) => propsRef.current.OnOrphanedCommitError?.(info),
     });
     controllerRef.current = controller;
     return () => {

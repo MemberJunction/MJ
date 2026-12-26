@@ -612,4 +612,119 @@ describe('L0 ConnectedAccountBindingsBatcher (Debounced Batch Engine & Concurren
     expect(batcher.GetSnapshot().Status).toBe('saved');
     batcher.Destroy();
   });
+
+  it('commits new entity edits even when previous epoch commit rejects (M1) and allows Undo on new epoch (L3)', async () => {
+    vi.useFakeTimers();
+    const oldKey = BuildScopedBindingKey('acc-old', 'agent', 'a1');
+    const newKey = BuildScopedBindingKey('acc-new', 'agent', 'a1');
+    let rejectOld!: (err: Error) => void;
+    const calls: string[][] = [];
+
+    const batcher = new ConnectedAccountBindingsBatcher({
+      InitialEntries: [
+        {
+          Key: oldKey,
+          Kind: 'agent',
+          AccountId: 'acc-old',
+          TargetId: 'a1',
+          BindingId: null,
+          IsBound: false,
+          IsEnabled: true,
+          AllowedScopes: null,
+          AvailableScopes: M365_SCOPES,
+        },
+      ],
+      DebounceMs: 2000,
+      OnCommit: async (ops) => {
+        calls.push(ops.map((o) => `${o.AccountId}:${o.Action}:${o.TargetId}`));
+        if (ops[0]?.AccountId === 'acc-old') {
+          await new Promise<void>((_, reject) => {
+            rejectOld = reject;
+          });
+        }
+        return { Success: true };
+      },
+    });
+
+    batcher.Mutate((d) => {
+      d.get(oldKey)!.IsBound = true;
+    });
+    const oldFlush = batcher.FlushNow();
+
+    // Switch to acc-new while acc-old commit is still in flight
+    batcher.SyncBaseline(
+      [
+        {
+          Key: newKey,
+          Kind: 'agent',
+          AccountId: 'acc-new',
+          TargetId: 'a1',
+          BindingId: null,
+          IsBound: false,
+          IsEnabled: true,
+          AllowedScopes: null,
+          AvailableScopes: M365_SCOPES,
+        },
+      ],
+      true,
+    );
+
+    // L3: UndoPending on new epoch works immediately even while old epoch commit is in flight
+    batcher.Mutate((d) => {
+      d.get(newKey)!.IsBound = true;
+    });
+    expect(batcher.CanUndo()).toBe(true);
+    batcher.UndoPending();
+    expect(batcher.GetPendingOperations()).toHaveLength(0);
+
+    // Edit on acc-new, trigger debounce, then reject stale acc-old commit
+    batcher.Mutate((d) => {
+      d.get(newKey)!.IsBound = true;
+    });
+    await vi.advanceTimersByTimeAsync(2050);
+    rejectOld(new Error('old network failure'));
+    const oldOk = await oldFlush;
+    expect(oldOk).toBe(false);
+
+    // Flush microtasks so acc-new commit finishes cleanly (NEVER stuck at Saving in 0.0s!)
+    await vi.waitFor(() => expect(batcher.GetSnapshot().Status).toBe('saved'));
+    expect(calls).toEqual([['acc-old:bind:a1'], ['acc-new:bind:a1']]);
+    expect(batcher.GetPendingOperations()).toHaveLength(0);
+
+    batcher.Destroy();
+    vi.useRealTimers();
+  });
+
+  it('recalculates error->saved and syncs server BindingId on non-forced SyncBaseline (L2) and preserves pending unbind (L4)', async () => {
+    const k1 = BuildScopedBindingKey('acc-1', 'agent', 'a1');
+    const batcher = new ConnectedAccountBindingsBatcher({
+      InitialEntries: makeInitialEntries(),
+      OnCommit: async () => ({ Success: false, ErrorMessage: 'Temporary error' }),
+    });
+
+    // Trigger error on a1 pause
+    batcher.Mutate((d) => {
+      d.get(k1)!.IsEnabled = false;
+    });
+    await batcher.FlushNow();
+    expect(batcher.GetSnapshot().Status).toBe('error');
+
+    // Server refresh matches the paused state -> error must clear to 'saved' with 0 pending ops (L2)
+    const syncedEntries = makeInitialEntries();
+    syncedEntries[0]!.IsEnabled = false;
+    batcher.SyncBaseline(syncedEntries, false);
+    expect(batcher.GetSnapshot().Status).toBe('saved');
+    expect(batcher.GetPendingOperations()).toHaveLength(0);
+
+    // Pending unbind survives even if refreshed baseline temporarily omits that target (L4)
+    batcher.Mutate((d) => {
+      d.get(k1)!.IsBound = false;
+    });
+    batcher.SyncBaseline([syncedEntries[1]!], false);
+    expect(batcher.GetPendingOperations().map((o) => `${o.Action}:${o.TargetId}`)).toEqual([
+      'unbind:a1',
+    ]);
+
+    batcher.Destroy();
+  });
 });

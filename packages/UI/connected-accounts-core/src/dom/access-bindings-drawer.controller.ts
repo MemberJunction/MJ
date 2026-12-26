@@ -14,8 +14,10 @@
 import {
   ConnectedAccountBindingsBatcher,
   DEFAULT_BINDINGS_DEBOUNCE_MS,
+  DispatchOrphanedBatchCommit,
   type BatchableBindingEntry,
   type BatcherTimerAdapter,
+  type OrphanedCommitErrorInfo,
 } from '../batcher.js';
 import { BuildScopedBindingKey, BuildTargetBindingKey, IdsEqual } from '../id-compare.js';
 import { GroupDrawerAgents, GroupDrawerApplications } from '../recommendations.js';
@@ -75,6 +77,7 @@ export interface MJAccessBindingsDrawerOptions {
     OperationCount: number;
     Operations: readonly BindingChangeOperation[];
   }) => void;
+  OnOrphanedCommitError?: (info: OrphanedCommitErrorInfo) => void;
 }
 
 /** Public view state snapshot exposed for testing and host inspection. */
@@ -170,6 +173,7 @@ export class MJAccessBindingsDrawerController {
     const prevVisible = this.options.Visible;
     const prevAccountId = this.lastAccountId;
     const prevCommitHandler = this.options.OnCommitBatch;
+    const prevOrphanErrorHandler = this.options.OnOrphanedCommitError;
 
     if (nextOptions.DebounceMs !== undefined) {
       this.batcher.SetDebounceMs(nextOptions.DebounceMs);
@@ -185,18 +189,17 @@ export class MJAccessBindingsDrawerController {
     this.rootEl.classList.toggle('mj-ca-drawer-root--contained', Boolean(this.options.Contained));
 
     if (accountChanged) {
+      const allPending = this.batcher.GetPendingOperations();
       const extraOps = this.batcher.GetPendingOperationsBeyondInFlight();
       const inFlight = this.batcher.GetActiveFlushPromise();
-      if (extraOps.length > 0 && prevAccountId) {
-        if (inFlight) {
-          void inFlight.then((ok) => {
-            if (ok) {
-              void prevCommitHandler(extraOps);
-            }
-          });
-        } else {
-          void prevCommitHandler(extraOps);
-        }
+      if (prevAccountId && (inFlight || extraOps.length > 0)) {
+        void DispatchOrphanedBatchCommit({
+          CommitFn: prevCommitHandler,
+          InFlightPromise: inFlight,
+          AllPendingOperations: allPending,
+          ExtraOperations: extraOps,
+          OnError: this.options.OnOrphanedCommitError ?? prevOrphanErrorHandler,
+        });
       }
       this.resetDrawerSessionForNewAccount(nextAccountId);
     } else {
@@ -224,6 +227,9 @@ export class MJAccessBindingsDrawerController {
 
   /** Reverts all unsaved edits back to the last committed baseline. */
   public UndoPending(): void {
+    if (!this.batcher.CanUndo()) {
+      return;
+    }
     this.sessionBoundOtherKeys.clear();
     this.sessionBoundAppKeys.clear();
     this.batcher.UndoPending();
@@ -295,6 +301,10 @@ export class MJAccessBindingsDrawerController {
     const availableScopes = options.Account?.AvailableScopes ?? [];
     const existingMap = new Map<string, TargetBindingState>();
     for (const b of options.Bindings) {
+      // Ignore stale binding rows explicitly tagged for a different account.
+      if (b.AccountId && accountId && !IdsEqual(b.AccountId, accountId)) {
+        continue;
+      }
       existingMap.set(BuildTargetBindingKey(b.Kind, b.TargetId), b);
     }
 
@@ -568,6 +578,10 @@ export class MJAccessBindingsDrawerController {
 
   private handleDocumentKeydown(ev: KeyboardEvent): void {
     if (!this.options.Visible || this.destroyed || ev.defaultPrevented) {
+      return;
+    }
+    // In embedded/contained mode, only intercept Tab/Escape when focus is inside the drawer host.
+    if (this.options.Contained && !this.rootEl.contains(document.activeElement)) {
       return;
     }
     if (ev.key === 'Tab') {
@@ -1024,8 +1038,12 @@ export class MJAccessBindingsDrawerController {
   private renderFooter(snapshot: BatcherStatusSnapshot): void {
     const pct = ComputeProgressBarPercent(snapshot);
     this.progressFillEl.style.width = `${pct}%`;
-    UpdateDrawerSaveStatusDom(this.footerStatusEl, this.liveAnnouncerEl, snapshot);
-    this.doneBtnEl.disabled = snapshot.Status === 'saving';
+    UpdateDrawerSaveStatusDom(this.footerStatusEl, this.liveAnnouncerEl, snapshot, this.drawerEl);
+    const shouldDisableDone = snapshot.Status === 'saving';
+    if (shouldDisableDone && document.activeElement === this.doneBtnEl) {
+      this.drawerEl.focus({ preventScroll: true });
+    }
+    this.doneBtnEl.disabled = shouldDisableDone;
   }
 
   private handleBodyClick(ev: MouseEvent): void {

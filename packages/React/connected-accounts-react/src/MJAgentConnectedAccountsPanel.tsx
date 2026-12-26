@@ -9,6 +9,7 @@ import type {
   BatchCommitResult,
   BatcherStatusSnapshot,
   BindingChangeOperation,
+  OrphanedCommitErrorInfo,
 } from '@memberjunction/connected-accounts-core';
 import {
   MJAgentConnectedAccountsController,
@@ -34,6 +35,7 @@ export interface MJAgentConnectedAccountsPanelProps {
     OperationCount: number;
     Operations: readonly BindingChangeOperation[];
   }) => void;
+  OnOrphanedCommitError?: (info: OrphanedCommitErrorInfo) => void;
 }
 
 /** Imperative ref handle exposed by {@link MJAgentConnectedAccountsPanel}. */
@@ -81,6 +83,7 @@ export const MJAgentConnectedAccountsPanel = forwardRef<
         : undefined,
       OnStatusChange: (snapshot) => propsRef.current.OnStatusChange?.(snapshot),
       OnAfterCommit: (info) => propsRef.current.OnAfterCommit?.(info),
+      OnOrphanedCommitError: (info) => propsRef.current.OnOrphanedCommitError?.(info),
     });
     controllerRef.current = controller;
     return () => {

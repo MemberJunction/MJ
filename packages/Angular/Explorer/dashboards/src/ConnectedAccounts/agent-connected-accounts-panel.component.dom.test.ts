@@ -187,5 +187,15 @@ describe('AgentConnectedAccountsPanelComponent (DOM — L4A over L1)', () => {
         expect(failOk).toBe(false);
         expect(mockCreateSimpleNotification).toHaveBeenCalledWith('Binding save rejected.', 'error', 6000);
         expect(fixture.componentInstance.GetControllerState()?.Batcher.Status).toBe('error');
+
+        // M2 + M3: Switching AgentID + AgentName while pending save fails keeps current agent in error state
+        // without showing the new agent's name over the old agent's rows!
+        fixture.componentInstance.AgentID = PEPPER_AGENT_ID;
+        fixture.componentInstance.AgentName = 'Pepper';
+        await vi.waitFor(() =>
+            expect(fixture.componentInstance.GetControllerState()?.Batcher.Status).toBe('error')
+        );
+        expect(fixture.componentInstance.GetControllerState()?.AgentId).toBe(SECOND_AGENT_ID);
+        expect(Text(fixture, '.mj-ca-agent-heading')).toContain('Connected Accounts for Second Agent');
     });
 });

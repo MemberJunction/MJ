@@ -761,6 +761,28 @@ function serializeAllowedScopesForOp(scopes: readonly string[] | null): string |
         : SerializeBindingAllowedScopes(scopes, false);
 }
 
+function bindingMatchesOperationTarget(
+    binding: MJUserConnectedAccountBindingEntity,
+    op: BindingChangeOperation,
+    targetEntityId: string | null,
+    targetEntityName: string,
+    currentUserId: string | undefined
+): boolean {
+    if (!UUIDsEqual(binding.UserConnectedAccountID, op.AccountId)) {
+        return false;
+    }
+    if (!UUIDsEqual(binding.TargetRecordID, op.TargetId)) {
+        return false;
+    }
+    if (currentUserId && binding.UserID && !UUIDsEqual(binding.UserID, currentUserId)) {
+        return false;
+    }
+    const entityMatches =
+        (targetEntityId && UUIDsEqual(binding.TargetEntityID, targetEntityId)) ||
+        (binding.TargetEntity?.trim().toLowerCase() === targetEntityName.toLowerCase());
+    return Boolean(entityMatches);
+}
+
 async function resolveExistingBindingForOp(params: {
     Metadata: IMetadataProvider;
     BindingsById: UUIDMap<MJUserConnectedAccountBindingEntity>;
@@ -781,6 +803,17 @@ async function resolveExistingBindingForOp(params: {
     if (op.BindingId) {
         const cachedById = BindingsById.Get(op.BindingId);
         if (cachedById) {
+            if (
+                !bindingMatchesOperationTarget(
+                    cachedById,
+                    op,
+                    TargetEntityId,
+                    TargetEntityName,
+                    currentUser?.ID
+                )
+            ) {
+                throw new Error('Binding identifier does not match the target account or recipient.');
+            }
             return cachedById;
         }
     }
@@ -796,25 +829,33 @@ async function resolveExistingBindingForOp(params: {
         return cachedByTarget;
     }
 
-    // Cache miss: if we have a concrete BindingId, load it directly from the database so we never
-    // report a false-positive unbind or create a duplicate row on a stale host list.
+    // Cache miss: if we have a concrete BindingId, load it directly from the database and verify
+    // strict account + owner + target entity + target record match before mutating or deleting.
     if (op.BindingId && currentUser?.ID) {
         const loaded = await md.GetEntityObject<MJUserConnectedAccountBindingEntity>(
             USER_CONNECTED_ACCOUNT_BINDING_ENTITY_NAME,
             currentUser
         );
         const ok = await loaded.Load(op.BindingId);
-        if (
-            ok &&
-            UUIDsEqual(loaded.UserConnectedAccountID, op.AccountId) &&
-            UUIDsEqual(loaded.UserID, currentUser.ID)
-        ) {
+        if (ok) {
+            if (
+                !bindingMatchesOperationTarget(
+                    loaded,
+                    op,
+                    TargetEntityId,
+                    TargetEntityName,
+                    currentUser.ID
+                )
+            ) {
+                throw new Error('Binding identifier does not match the target account or recipient.');
+            }
             return loaded;
         }
     }
 
-    // For unbind without a known BindingId, verify directly in the DB before treating as already absent.
-    if (op.Action === 'unbind' && currentUser?.ID) {
+    // Verify directly in DB on unbind or null-BindingId bind so stale caches (e.g. another tab)
+    // never skip a revocation or insert a duplicate binding row.
+    if ((op.Action === 'unbind' || (op.Action === 'bind' && !op.BindingId)) && currentUser?.ID) {
         const rv = RunView.FromMetadataProvider(md);
         const entityFilter = TargetEntityId
             ? ` AND TargetEntityID='${EscapeSQLString(TargetEntityId)}'`
@@ -826,9 +867,15 @@ async function resolveExistingBindingForOp(params: {
             ResultType: 'entity_object',
         });
         if (!lookup.Success) {
-            throw new Error(lookup.ErrorMessage || 'Failed to verify existing binding before removal.');
+            if (op.Action === 'unbind') {
+                throw new Error(lookup.ErrorMessage || 'Failed to verify existing binding before removal.');
+            }
+            return null;
         }
-        return lookup.Results[0] ?? null;
+        const matched = lookup.Results.find((row) =>
+            bindingMatchesOperationTarget(row, op, TargetEntityId, TargetEntityName, currentUser.ID)
+        );
+        return matched ?? null;
     }
     return null;
 }

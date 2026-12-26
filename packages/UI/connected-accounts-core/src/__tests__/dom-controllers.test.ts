@@ -396,4 +396,83 @@ describe('L1 DOM Controllers (Single Source of Truth)', () => {
 
     ctrl.Destroy();
   });
+
+  it('handles failed in-flight commit on account switch without chaining follow-ups and invokes OnOrphanedCommitError (M2 + L1)', async () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    let releaseFirst!: () => void;
+    const calls: Array<readonly BindingChangeOperation[]> = [];
+    const orphanErrors: Array<{ ErrorMessage: string; Count: number }> = [];
+
+    const ctrl = new MJAccessBindingsDrawerController(host, {
+      Visible: true,
+      Account: M365_ACCOUNT,
+      Agents: AGENTS,
+      Applications: [],
+      Bindings: [],
+      CurrentUserId: 'user-1',
+      OnCommitBatch: async (ops) => {
+        calls.push(ops);
+        await new Promise<void>((r) => {
+          releaseFirst = r;
+        });
+        return { Success: false, ErrorMessage: 'Backend failed' };
+      },
+      OnOrphanedCommitError: (info) => {
+        orphanErrors.push({ ErrorMessage: info.ErrorMessage, Count: info.Operations.length });
+      },
+    });
+
+    // Bind Pepper, activate Save now via keyboard focus -> verify focus stays inside drawer (L1)
+    host.querySelector<HTMLButtonElement>('button[data-mj-ca-action="bind"]')!.click();
+    const saveNowBtn = host.querySelector<HTMLButtonElement>('button[data-mj-ca-action="save-now"]')!;
+    saveNowBtn.focus();
+    saveNowBtn.click();
+    expect(host.contains(document.activeElement)).toBe(true);
+
+    // Mid-save scope uncheck, then switch to another account
+    host.querySelector<HTMLInputElement>('input[data-mj-ca-scope="Mail.Send"]')!.click();
+    ctrl.Update({
+      Account: { ...M365_ACCOUNT, AccountId: 'acct-other', ProviderName: 'Google' },
+      Bindings: [],
+    });
+
+    releaseFirst();
+    await vi.waitFor(() => expect(orphanErrors).toHaveLength(1));
+    // Must NOT chain follow-up edits onto the failed in-flight commit!
+    expect(calls).toHaveLength(1);
+    expect(orphanErrors[0]?.Count).toBe(1);
+    ctrl.Destroy();
+  });
+
+  it('MJAgentConnectedAccountsController drops stale rows tagged for another AgentId (M4)', () => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+
+    const rowsForAgent1: AgentAccountBindingRow[] = [
+      {
+        AgentId: 'agent-1',
+        Account: M365_ACCOUNT,
+        BindingId: 'bind-of-agent-1',
+        IsBound: true,
+        IsEnabled: true,
+        AllowedScopes: null,
+      },
+    ];
+
+    const ctrl = new MJAgentConnectedAccountsController(host, {
+      AgentId: 'agent-1',
+      AgentName: 'Agent One',
+      Rows: rowsForAgent1,
+      OnCommitBatch: async () => ({ Success: true }),
+    });
+    expect(ctrl.GetState().BoundCount).toBe(1);
+
+    // Host switches AgentId to agent-2 while accidentally still passing agent-1's stale rows
+    ctrl.Update({ AgentId: 'agent-2', AgentName: 'Agent Two', Rows: rowsForAgent1 });
+    expect(ctrl.GetState().TotalCount).toBe(0);
+    expect(ctrl.GetState().BoundCount).toBe(0);
+    expect(host.querySelector('button[data-mj-ca-action="unbind"]')).toBeNull();
+    ctrl.Destroy();
+  });
 });

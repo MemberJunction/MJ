@@ -102,6 +102,8 @@ export class AgentConnectedAccountsPanelComponent implements AfterViewInit, OnDe
     private agentId: string | null = null;
     private pendingAgentId: string | null = null;
     private agentName = '';
+    private pendingAgentName: string | null = null;
+    private isSwitchingAgent = false;
     private provider: IMetadataProvider | null = null;
     private debounceMs = DEFAULT_BINDINGS_DEBOUNCE_MS;
 
@@ -131,9 +133,13 @@ export class AgentConnectedAccountsPanelComponent implements AfterViewInit, OnDe
 
     @Input()
     public get AgentName(): string {
-        return this.agentName;
+        return this.pendingAgentName ?? this.agentName;
     }
     public set AgentName(value: string) {
+        if (this.isSwitchingAgent) {
+            this.pendingAgentName = value;
+            return;
+        }
         if (this.agentName === value) {
             return;
         }
@@ -240,21 +246,44 @@ export class AgentConnectedAccountsPanelComponent implements AfterViewInit, OnDe
 
     private async switchAgentAsync(nextAgentId: string | null): Promise<void> {
         const switchSeq = ++this.switchSequence;
-        // Await any pending/in-flight save for the PREVIOUS agent before clearing rows & switching.
+        this.isSwitchingAgent = true;
+
+        // Await any pending/in-flight save for the PREVIOUS agent while locking the panel read-only
+        // so users cannot click the old agent's rows under the incoming agent's name.
         if (this.controller) {
             const state = this.controller.GetState();
             if (state.Batcher.PendingOperationCount > 0 || state.Batcher.Status === 'saving') {
-                await this.controller.FlushNow();
+                this.isLoading = true;
+                this.syncController();
+                const flushedOk = await this.controller.FlushNow();
+                if (switchSeq !== this.switchSequence) {
+                    return;
+                }
+                if (!flushedOk) {
+                    // Keep the previous agent active so the user sees the error and can Retry or Undo.
+                    this.isSwitchingAgent = false;
+                    this.pendingAgentId = null;
+                    this.pendingAgentName = null;
+                    this.isLoading = false;
+                    this.syncController();
+                    return;
+                }
             }
         }
         if (switchSeq !== this.switchSequence) {
             return;
         }
+        this.isSwitchingAgent = false;
         this.agentId = nextAgentId;
         this.pendingAgentId = null;
+        if (this.pendingAgentName !== null) {
+            this.agentName = this.pendingAgentName;
+            this.pendingAgentName = null;
+        }
         this.allBindings = [];
         this.panelRows = [];
         this.errorMessage = null;
+        this.isLoading = false;
         this.syncController();
         if (nextAgentId) {
             await this.LoadData(false);
@@ -333,6 +362,7 @@ export class AgentConnectedAccountsPanelComponent implements AfterViewInit, OnDe
                 : { Valid: true, Scopes: null };
 
             return {
+                AgentId: targetAgentId,
                 Account: MapAccountToDescriptor(account, typeRow),
                 BindingId: bindingForAgent?.ID ?? null,
                 IsBound: Boolean(bindingForAgent),
@@ -357,6 +387,13 @@ export class AgentConnectedAccountsPanelComponent implements AfterViewInit, OnDe
             DebounceMs: this.debounceMs,
             OnCommitBatch: (ops) => this.handleCommitBatch(ops),
             OnOpenConnectedAccounts: () => this.OpenConnectedAccountsRequested.emit(),
+            OnOrphanedCommitError: (info) => {
+                MJNotificationService.Instance.CreateSimpleNotification(
+                    info.ErrorMessage || 'Failed to save previous connected account changes.',
+                    'error',
+                    AgentConnectedAccountsPanelComponent.ERROR_TOAST_DURATION_MS
+                );
+            },
         });
     }
 
