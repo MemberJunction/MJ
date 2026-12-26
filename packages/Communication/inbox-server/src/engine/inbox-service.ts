@@ -5146,37 +5146,15 @@ export class InboxService {
       };
     }
     if (thread) {
-      let threadDirty = false;
-      if (
-        receipt.ProviderThreadID &&
-        (!thread.ProviderThreadID ||
-          thread.ProviderThreadID.startsWith('local-thr-') ||
-          thread.ProviderThreadID.startsWith('graph-sent-'))
-      ) {
-        thread.ProviderThreadID = receipt.ProviderThreadID;
-        threadDirty = true;
-      }
-      if (hasExternal && !thread.IsExternalAudience) {
-        thread.IsExternalAudience = true;
-        threadDirty = true;
-      }
-      if (!thread.LastMessageAt || new Date(thread.LastMessageAt).getTime() < sentAt.getTime()) {
-        thread.LastMessageAt = sentAt;
-        threadDirty = true;
-      }
-      if (threadDirty) {
-        const savedThread = await this.saveThreadForIngestion(
-          provider,
-          user,
-          thread,
-          Boolean(thread.OwnerUserID && !UUIDsEqual(thread.OwnerUserID, user.ID)),
-        );
-        if (!savedThread.Success) {
-          LogError(
-            `InboxService failed to reconcile thread '${thread.ID}' after dispatch: ${savedThread.ErrorMessage ?? 'unknown error'}`,
-          );
-        }
-      }
+      await this.reconcileThreadAfterDispatch(
+        provider,
+        user,
+        thread,
+        receipt.ProviderThreadID,
+        hasExternal,
+        sentAt,
+        isSharedGrant || account.AccountScope === 'Org Shared',
+      );
     }
     return { Dispatched: true, OutboxState: 'Sent', ProviderMessageID: receipt.ProviderMessageID };
   }
@@ -5293,6 +5271,54 @@ export class InboxService {
       AudienceHash: audienceHash,
       ApprovalRequestID: approvalResult.ApprovalRequestID,
     };
+  }
+
+  private async reconcileThreadAfterDispatch(
+    provider: IMetadataProvider,
+    user: UserInfo,
+    thread: MJInboxThreadEntity,
+    receiptProviderThreadId: string | null | undefined,
+    hasExternal: boolean,
+    sentAt: Date,
+    isSharedAccount: boolean,
+  ): Promise<void> {
+    const needsUpdate =
+      shouldReconcileProviderThreadId(thread.ProviderThreadID, receiptProviderThreadId) ||
+      (hasExternal && !thread.IsExternalAudience) ||
+      shouldAdvanceLastMessageAt(thread.LastMessageAt, sentAt);
+    if (!needsUpdate) {
+      return;
+    }
+
+    if (isSharedAccount || (thread.OwnerUserID && !UUIDsEqual(thread.OwnerUserID, user.ID))) {
+      const outcome = await RunInInboxServerWriteScope(undefined, ['MJ: Inbox Threads'], () =>
+        StampRecordAsSystem<MJInboxThreadEntity>({
+          EntityName: 'MJ: Inbox Threads',
+          Key: thread.PrimaryKey,
+          Provider: provider,
+          Caller: user,
+          Apply: (record) => {
+            applyDispatchFieldsToThread(record, receiptProviderThreadId, hasExternal, sentAt);
+          },
+        }),
+      );
+      if (outcome !== 'Stamped') {
+        LogError(`InboxService failed to reconcile shared thread '${thread.ID}' after dispatch: ${outcome}`);
+      }
+      return;
+    }
+
+    applyDispatchFieldsToThread(thread, receiptProviderThreadId, hasExternal, sentAt);
+    const saved = await RunInInboxServerWriteScope(
+      thread.ContextCurrentUser?.ID ?? user.ID,
+      ['MJ: Inbox Threads'],
+      () => thread.Save(),
+    );
+    if (!saved) {
+      LogError(
+        `InboxService failed to reconcile thread '${thread.ID}' after dispatch: ${thread.LatestResult?.CompleteMessage ?? 'unknown error'}`,
+      );
+    }
   }
 
   private async updateThreadAfterOutbound(
@@ -7973,6 +7999,48 @@ function parseTimestampMs(value: Date | string | null | undefined): number | nul
   if (value == null) return null;
   const ms = value instanceof Date ? value.getTime() : Date.parse(String(value));
   return Number.isFinite(ms) ? ms : null;
+}
+
+function shouldReconcileProviderThreadId(
+  currentProviderThreadId: string | null | undefined,
+  receiptProviderThreadId: string | null | undefined,
+): receiptProviderThreadId is string {
+  return Boolean(
+    receiptProviderThreadId &&
+      (!currentProviderThreadId ||
+        currentProviderThreadId.startsWith('local-thr-') ||
+        currentProviderThreadId.startsWith('graph-sent-')),
+  );
+}
+
+function shouldAdvanceLastMessageAt(
+  currentLastMessageAt: Date | string | null | undefined,
+  sentAt: Date,
+): boolean {
+  const existingMs = parseTimestampMs(currentLastMessageAt);
+  return existingMs === null || existingMs < sentAt.getTime();
+}
+
+function applyDispatchFieldsToThread(
+  target: MJInboxThreadEntity,
+  receiptProviderThreadId: string | null | undefined,
+  hasExternal: boolean,
+  sentAt: Date,
+): boolean {
+  let changed = false;
+  if (shouldReconcileProviderThreadId(target.ProviderThreadID, receiptProviderThreadId)) {
+    target.ProviderThreadID = receiptProviderThreadId;
+    changed = true;
+  }
+  if (hasExternal && !target.IsExternalAudience) {
+    target.IsExternalAudience = true;
+    changed = true;
+  }
+  if (shouldAdvanceLastMessageAt(target.LastMessageAt, sentAt)) {
+    target.LastMessageAt = sentAt;
+    changed = true;
+  }
+  return changed;
 }
 
 function getEffectiveMessageTimestampMs(msg: {

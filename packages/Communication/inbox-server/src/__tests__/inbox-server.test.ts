@@ -4753,7 +4753,7 @@ describe('Cycle 9 review fixes (F-1 through F-5)', () => {
       Params: [
         { Name: 'ThreadID', Value: threadId, Type: 'Input' },
         { Name: 'Operation', Value: 'Snooze', Type: 'Input' },
-        { Name: 'SnoozedUntil', Value: '2026-12-26T09:00:00.000Z', Type: 'Input' },
+        { Name: 'SnoozedUntil', Value: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(), Type: 'Input' },
       ],
       ContextUser: bob,
       Provider: provider,
@@ -12841,5 +12841,332 @@ describe('Cycle 19 MasterReviewer Fixes (F-1 Case-Sensitive Provider IDs & F-2 O
     expect(threadAfterProposedSent.Messages[threadAfterProposedSent.Messages.length - 1]!.ID).toBe(
       proposed.DraftMessageID,
     );
+  });
+
+  it('Slice I5 Cycle 7 F-1: Org Shared grantee dispatch preserves concurrent teammate archive/read changes and stamps LastMessageAt, ProviderThreadID, and IsExternalAudience via targeted StampRecordAsSystem', async () => {
+    const sysUser = makeUser(SYSTEM_USER_ID, [], { Type: 'Owner', Name: 'System' });
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUser').mockResolvedValue(sysUser);
+    vi.spyOn(WellKnownUserSource.Instance, 'GetSystemUserOr').mockResolvedValue(sysUser);
+
+    const alice = makeUser(USER_ALICE_ID, [ROLE_SALES_ID], { Name: 'Alice Owner', Email: 'alice@example.org' });
+    const bob = makeUser(USER_BOB_ID, [ROLE_SALES_ID], { Name: 'Bob Grantee', Email: 'bob@example.org' });
+    const sharedAccountId = '50000000-0000-4000-8000-00000000c701';
+    const personalAccountId = '50000000-0000-4000-8000-00000000c702';
+    const sharedThreadId = '70000000-0000-4000-8000-00000000c701';
+    const monotonicThreadId = '70000000-0000-4000-8000-00000000c702';
+    const ownedThreadId = '70000000-0000-4000-8000-00000000c703';
+    const tInitial = new Date('2026-12-25T10:00:00.000Z');
+    const tDispatch = new Date(Date.now() + 60_000);
+    const tEvenLater = new Date(tDispatch.getTime() + 120_000);
+
+    const tables: Record<string, FakeRecord[]> = {
+      'MJ: Inbox Channel Types': [
+        { ID: CH_LOCAL, Name: 'Local Multi-Source', DriverClass: 'LocalJsonMultiSource', IsActive: true, Save: async () => true },
+      ],
+      'MJ: Inbox Accounts': [
+        {
+          ID: sharedAccountId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Org Shared',
+          DisplayLabel: 'Member Services Shared',
+          AddressOrHandle: 'members@example.org',
+          SyncPolicyJSON: JSON.stringify({ AuthorizedUserIDs: [USER_BOB_ID] }),
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+        {
+          ID: personalAccountId,
+          ChannelTypeID: CH_LOCAL,
+          OwnerUserID: USER_ALICE_ID,
+          AccountScope: 'Personal',
+          DisplayLabel: 'Alice Personal',
+          AddressOrHandle: 'alice@example.org',
+          HealthStatus: 'Healthy',
+          IsActive: true,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Threads': [
+        {
+          ID: sharedThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'local-thr-shared-c7-1',
+          Subject: 'Org Shared Concurrent Archive Thread',
+          Status: 'Open',
+          IsArchived: false,
+          IsRead: false,
+          UnreadCount: 2,
+          NeedsReply: true,
+          SnoozedUntil: null,
+          IsExternalAudience: false,
+          MessageCount: 1,
+          LastMessageAt: tInitial,
+          TriagePriority: 'High',
+          TriageSummary: 'Initial summary',
+          Save: async () => true,
+        },
+        {
+          ID: monotonicThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'prov-thr-already-reconciled',
+          Subject: 'Org Shared Monotonic Timestamp Thread',
+          Status: 'Open',
+          IsArchived: false,
+          IsRead: false,
+          UnreadCount: 1,
+          NeedsReply: false,
+          SnoozedUntil: null,
+          IsExternalAudience: false,
+          MessageCount: 1,
+          LastMessageAt: tInitial,
+          Save: async () => true,
+        },
+        {
+          ID: ownedThreadId,
+          AccountID: personalAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderThreadID: 'local-thr-owned-c7-3',
+          Subject: 'Alice Owned Personal Thread',
+          Status: 'Open',
+          IsArchived: false,
+          IsRead: true,
+          UnreadCount: 0,
+          NeedsReply: false,
+          SnoozedUntil: null,
+          IsExternalAudience: false,
+          MessageCount: 1,
+          LastMessageAt: tInitial,
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Messages': [
+        {
+          ID: '80000000-0000-4000-8000-00000000c701',
+          ThreadID: sharedThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-c7-in-1',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'External Partner',
+          SenderAddress: 'partner@outside.io',
+          RecipientsJSON: JSON.stringify([{ Name: 'Member Services', Address: 'members@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Org Shared Concurrent Archive Thread',
+          BodyPlainText: 'Need confirmation on shared renewal.',
+          ReceivedAt: tInitial,
+          SentAt: tInitial,
+          __mj_CreatedAt: tInitial,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+        {
+          ID: '80000000-0000-4000-8000-00000000c702',
+          ThreadID: monotonicThreadId,
+          AccountID: sharedAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-c7-in-2',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'Teammate',
+          SenderAddress: 'colleague@example.org',
+          RecipientsJSON: JSON.stringify([{ Name: 'Member Services', Address: 'members@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Org Shared Monotonic Timestamp Thread',
+          BodyPlainText: 'Internal update.',
+          ReceivedAt: tInitial,
+          SentAt: tInitial,
+          __mj_CreatedAt: tInitial,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+        {
+          ID: '80000000-0000-4000-8000-00000000c703',
+          ThreadID: ownedThreadId,
+          AccountID: personalAccountId,
+          OwnerUserID: USER_ALICE_ID,
+          ProviderMessageID: 'prov-c7-in-3',
+          Direction: 'Inbound',
+          MessageKind: 'Original',
+          SourceChannelKind: 'Email',
+          SenderName: 'External Client',
+          SenderAddress: 'client@outside.io',
+          RecipientsJSON: JSON.stringify([{ Name: 'Alice Owner', Address: 'alice@example.org', Role: 'To', IsExternal: false }]),
+          Subject: 'Alice Owned Personal Thread',
+          BodyPlainText: 'Direct personal question.',
+          ReceivedAt: tInitial,
+          SentAt: tInitial,
+          __mj_CreatedAt: tInitial,
+          IsDraft: false,
+          OutboxState: 'None',
+          Save: async () => true,
+        },
+      ],
+      'MJ: Inbox Governance Policies': [
+        makePolicy({ UndoWindowSeconds: 10 }) as unknown as FakeRecord,
+      ],
+    };
+
+    const provider = createStrictInMemoryProvider({
+      tables,
+      enforceWriteRls: true,
+      enforceOwnerThreadReadRls: true,
+    });
+    const svc = new InboxService({ HmacSecret: TEST_SECRET });
+    const realDriver = svc.ChannelRegistry.ResolveDriver('LocalJsonMultiSource');
+
+    // 1. Bob (grantee, non-owner) queues a reply on Alice's Org Shared thread.
+    const bobThreadView = await svc.GetThread(provider, bob, sharedThreadId);
+    expect(bobThreadView.Thread).not.toBeNull();
+    const bobQueue = await svc.SendOrReply(provider, bob, {
+      ThreadID: sharedThreadId,
+      MessageKind: 'Reply',
+      BodyPlainText: 'Confirmed from Bob on shared mailbox.',
+      ExpectedAudienceHash: bobThreadView.AudienceHash!,
+      ExternalAcknowledged: true,
+    });
+    expect(bobQueue.Success, bobQueue.ErrorMessage).toBe(true);
+    expect(bobQueue.OutboxState).toBe('Queued Undo');
+
+    // Reset IsExternalAudience to false before dispatch to verify dispatch also stamps it cleanly.
+    const preDispatchSharedRow = tables['MJ: Inbox Threads'].find((t) => t.ID === sharedThreadId)!;
+    preDispatchSharedRow.IsExternalAudience = false;
+
+    // 2. While DispatchMessage is in progress, Alice (teammate/owner) archives AND marks the thread read!
+    let sharedCallbackRan = false;
+    let monotonicCallbackRan = false;
+    let ownedCallbackRan = false;
+    let archiveResult: { Success: boolean; ErrorMessage?: string } | undefined;
+    let markReadResult: { Success: boolean; ErrorMessage?: string } | undefined;
+    let midDispatchSnapshot: { IsArchived: unknown; Status: unknown; IsRead: unknown; UnreadCount: unknown } | null = null;
+    vi.spyOn(svc.ChannelRegistry, 'ResolveDriver').mockReturnValue(
+      Object.assign(Object.create(Object.getPrototypeOf(realDriver)), realDriver, {
+        ValidateOutboundDispatch: async () => ({ Valid: true }),
+        ApplyAction: async () => ({ Success: true }),
+        DispatchMessage: vi.fn(async (_ctx, req: { BodyPlainText?: string | null }) => {
+          if (req.BodyPlainText?.includes('Confirmed from Bob on shared mailbox')) {
+            sharedCallbackRan = true;
+            const archiveRes = await new InboxArchiveOrSnoozeServerOperation().ExecuteServer(
+              { ThreadID: sharedThreadId, Operation: 'Archive' },
+              { provider, user: alice },
+            );
+            archiveResult = archiveRes.Output;
+            const markReadRes = await new InboxMarkReadServerOperation().ExecuteServer(
+              { ThreadID: sharedThreadId, IsRead: true },
+              { provider, user: alice },
+            );
+            markReadResult = markReadRes.Output;
+            const midRow = tables['MJ: Inbox Threads'].find((t) => t.ID === sharedThreadId)!;
+            midDispatchSnapshot = {
+              IsArchived: midRow.IsArchived,
+              Status: midRow.Status,
+              IsRead: midRow.IsRead,
+              UnreadCount: midRow.UnreadCount,
+            };
+            return {
+              Success: true,
+              ProviderMessageID: 'prov-c7-sent-shared',
+              ProviderThreadID: 'prov-thr-shared-reconciled',
+              SentAt: tDispatch.toISOString(),
+            };
+          }
+          if (req.BodyPlainText?.includes('Internal reply on monotonic test thread')) {
+            monotonicCallbackRan = true;
+            // Simulate a concurrent newer message advancing LastMessageAt beyond tDispatch while DispatchMessage runs.
+            const liveMonotonicRow = tables['MJ: Inbox Threads'].find((t) => t.ID === monotonicThreadId)!;
+            liveMonotonicRow.LastMessageAt = tEvenLater;
+            liveMonotonicRow.IsArchived = true;
+            liveMonotonicRow.Status = 'Archived';
+            return {
+              Success: true,
+              ProviderMessageID: 'prov-c7-sent-monotonic',
+              ProviderThreadID: 'prov-thr-should-not-clobber',
+              SentAt: tDispatch.toISOString(),
+            };
+          }
+          ownedCallbackRan = true;
+          return {
+            Success: true,
+            ProviderMessageID: 'prov-c7-sent-owned',
+            ProviderThreadID: 'prov-thr-owned-reconciled',
+            SentAt: tDispatch.toISOString(),
+          };
+        }),
+      }) as ReturnType<InboxChannelRegistry['ResolveDriver']>,
+    );
+
+    const flushErrors: string[] = [];
+    const flushRes = await svc.FlushDueOutboxMessages(provider, bob, tDispatch, (e) => flushErrors.push(e));
+    expect(flushErrors).toEqual([]);
+    expect(flushRes).toBe(1);
+    expect(sharedCallbackRan).toBe(true);
+    expect(archiveResult?.Success, archiveResult?.ErrorMessage).toBe(true);
+    expect(markReadResult?.Success, markReadResult?.ErrorMessage).toBe(true);
+    expect(midDispatchSnapshot).toEqual({
+      IsArchived: true,
+      Status: 'Archived',
+      IsRead: true,
+      UnreadCount: 0,
+    });
+
+    // Assert BOTH teammate changes survive AND dispatch-owned fields are persisted!
+    const persistedShared = tables['MJ: Inbox Threads'].find((t) => t.ID === sharedThreadId)!;
+    expect(persistedShared.IsArchived).toBe(true);
+    expect(persistedShared.Status).toBe('Archived');
+    expect(persistedShared.IsRead).toBe(true);
+    expect(persistedShared.UnreadCount).toBe(0);
+    expect(persistedShared.NeedsReply).toBe(true);
+    expect(persistedShared.TriagePriority).toBe('High');
+    expect(persistedShared.TriageSummary).toBe('Initial summary');
+    expect(persistedShared.ProviderThreadID).toBe('prov-thr-shared-reconciled');
+    expect(persistedShared.IsExternalAudience).toBe(true);
+    expect(new Date(persistedShared.LastMessageAt as Date).getTime()).toBe(tDispatch.getTime());
+
+    // 3. Monotonic fresh-record check: concurrent newer LastMessageAt & already-reconciled ProviderThreadID are NOT clobbered.
+    const monoView = await svc.GetThread(provider, bob, monotonicThreadId);
+    const monoQueue = await svc.SendOrReply(provider, bob, {
+      ThreadID: monotonicThreadId,
+      MessageKind: 'Reply',
+      BodyPlainText: 'Internal reply on monotonic test thread.',
+      ExpectedAudienceHash: monoView.AudienceHash!,
+      ExternalAcknowledged: false,
+    });
+    expect(monoQueue.Success, monoQueue.ErrorMessage).toBe(true);
+    const monoFlush = await svc.FlushDueOutboxMessages(provider, bob, tDispatch);
+    expect(monoFlush).toBe(1);
+    expect(monotonicCallbackRan).toBe(true);
+
+    const persistedMono = tables['MJ: Inbox Threads'].find((t) => t.ID === monotonicThreadId)!;
+    expect(persistedMono.IsArchived).toBe(true);
+    expect(persistedMono.Status).toBe('Archived');
+    expect(persistedMono.ProviderThreadID).toBe('prov-thr-already-reconciled');
+    expect(new Date(persistedMono.LastMessageAt as Date).getTime()).toBe(tEvenLater.getTime());
+
+    // 4. Owned personal thread still reconciles ProviderThreadID, IsExternalAudience, and LastMessageAt via normal save.
+    const ownedView = await svc.GetThread(provider, alice, ownedThreadId);
+    const ownedQueue = await svc.SendOrReply(provider, alice, {
+      ThreadID: ownedThreadId,
+      MessageKind: 'Reply',
+      BodyPlainText: 'Reply on Alice personal thread.',
+      ExpectedAudienceHash: ownedView.AudienceHash!,
+      ExternalAcknowledged: true,
+    });
+    expect(ownedQueue.Success, ownedQueue.ErrorMessage).toBe(true);
+    const preOwnedRow = tables['MJ: Inbox Threads'].find((t) => t.ID === ownedThreadId)!;
+    preOwnedRow.IsExternalAudience = false;
+    const ownedFlush = await svc.FlushDueOutboxMessages(provider, alice, tDispatch);
+    expect(ownedFlush).toBe(1);
+    expect(ownedCallbackRan).toBe(true);
+
+    const persistedOwned = tables['MJ: Inbox Threads'].find((t) => t.ID === ownedThreadId)!;
+    expect(persistedOwned.ProviderThreadID).toBe('prov-thr-owned-reconciled');
+    expect(persistedOwned.IsExternalAudience).toBe(true);
+    expect(new Date(persistedOwned.LastMessageAt as Date).getTime()).toBe(tDispatch.getTime());
   });
 });
