@@ -14,7 +14,7 @@ const mockNavigationService = {
   SetAgentContext: vi.fn(),
   SetAgentClientTools: vi.fn(),
   UpdateTabQueryParams: vi.fn(),
-  OpenEntityRecord: vi.fn(async () => true),
+  OpenEntityRecord: vi.fn<(...args: unknown[]) => Promise<boolean>>(async () => true),
   SwitchToApp: vi.fn(async () => true),
   QueryParamChanged$: { pipe: () => ({ subscribe: () => ({ unsubscribe: vi.fn() }) }) },
   ObserveTabQueryParams: () => ({ pipe: () => ({ subscribe: () => ({ unsubscribe: vi.fn() }) }) }),
@@ -47,26 +47,32 @@ import {
   LoadInboxDashboardResource,
 } from '../Inbox/inbox-dashboard-resource.component';
 
-type InboxResourceTestHarness = InboxDashboardResourceComponent & {
+type InboxResourceTestHarness = Omit<
+  InboxDashboardResourceComponent,
+  'navigationService' | 'workspace' | 'OnQueryParamsChanged' | 'NotifyLoadComplete' | 'UpdateQueryParams' | 'GetQueryParams'
+> & {
   navigationService: typeof mockNavigationService;
   workspace: {
     ApplyNavigationState: ReturnType<typeof vi.fn>;
     Refresh: ReturnType<typeof vi.fn>;
   };
   OnQueryParamsChanged: (params: Record<string, string>, source: 'popstate' | 'deeplink') => void;
+  NotifyLoadComplete: () => void;
+  UpdateQueryParams: (params: Record<string, string | null>) => void;
+  GetQueryParams: () => Record<string, string>;
 };
 
 describe('InboxDashboardResourceComponent (L4A routing, NotifyLoadComplete & query-param round-trip)', () => {
   let comp: InboxResourceTestHarness;
   let initialQueryParams: Record<string, string>;
-  let notifyLoadCompleteSpy: ReturnType<typeof vi.fn>;
-  let updateQueryParamsSpy: ReturnType<typeof vi.fn>;
+  let notifyLoadCompleteSpy: ReturnType<typeof vi.spyOn>;
+  let updateQueryParamsSpy: ReturnType<typeof vi.spyOn>;
 
   beforeEach(() => {
     vi.clearAllMocks();
     LoadInboxDashboardResource();
     initialQueryParams = {};
-    comp = new InboxDashboardResourceComponent() as InboxResourceTestHarness;
+    comp = new InboxDashboardResourceComponent() as unknown as InboxResourceTestHarness;
     comp.navigationService = mockNavigationService;
     comp.workspace = {
       ApplyNavigationState: vi.fn(),
