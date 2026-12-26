@@ -39,9 +39,9 @@
 
 .mj-record-preview-entity-row {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
     min-width: 0;
 }
 
