@@ -15,18 +15,27 @@ import {
     MJContentItemChunkEntity,
     MJContentItemEntity,
     MJContentSourceEntity,
+    MJContentTypeEntity,
     MJEntityDocumentEntity,
     MJEntityRecordDocumentEntity,
 } from '@memberjunction/core-entities';
-import { ConfidenceScale, FieldConfidenceMap } from '@memberjunction/content-pipeline-base';
+import {
+    ConfidenceScale,
+    FieldConfidenceMap,
+    StageContext,
+    WorkingRecord,
+    WorkingRecordIdentity,
+} from '@memberjunction/content-pipeline-base';
 import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
 import { UUIDSet, UUIDsEqual } from '@memberjunction/global';
+import { MJPIIProtectionEngine } from '@memberjunction/pii-protection-mj';
 import { RecordProcessExecutor } from '@memberjunction/record-set-processor';
 import { ContentPipelineDeleteMarker } from './ContentPipelineDeleteMarker.js';
 import { ContentSourceConfigurationResolver } from './ContentSourceConfigurationResolver.js';
 import { WhereAnyOf, WhereEqual } from './Filters.js';
 import { IsCallerOwnedUploadURL, IsRecordTextItemURL, IsUploadItemURL, RECORD_TEXT_URL_PREFIX, RecordTextItemURL, UPLOAD_URL_PREFIX, UploadItemURL } from './UploadLocator.js';
 import { ResolveSourceDriver } from './stages/DiscoverStage.js';
+import { SCRUB_PII_STAGE, ScrubPIIStage } from './stages/ScrubPIIStage.js';
 
 export { IsCallerOwnedUploadURL, IsRecordTextItemURL, IsUploadItemURL, RECORD_TEXT_URL_PREFIX, RecordTextItemURL, UPLOAD_URL_PREFIX, UploadItemURL } from './UploadLocator.js';
 
@@ -182,6 +191,15 @@ interface ContentSourceSummary {
     VectorIndexID: string | null;
     GraphID?: string | null;
     Configuration?: string | null;
+    RedactionModeID?: string | null;
+}
+
+interface ScrubbedTextPayload {
+    Text: string | null;
+    Name: string;
+    Quarantined: boolean;
+    VaultID: string | null;
+    Working: WorkingRecord | null;
 }
 
 interface ExistingContentItemSummary {
@@ -293,18 +311,42 @@ export class ContentUploadIngestor {
         }
         const source = await this.loadAndValidatePushOnlySource(request.ContentSourceID, provider, contextUser);
         const url = this.recordTextURL(request.Origin, provider);
-        const checksum = createHash('sha256').update(request.Text, 'utf8').digest('hex');
+        const effectiveRedactionModeID = await this.resolveEffectiveRedactionModeID(source, provider, contextUser);
+        const scrubbed = await this.scrubTextPayloadIfConfigured(
+            source,
+            effectiveRedactionModeID,
+            url,
+            request,
+            provider,
+            contextUser,
+        );
+        const checksum =
+            scrubbed.Text !== null ? createHash('sha256').update(scrubbed.Text, 'utf8').digest('hex') : null;
         const existing = await this.queryContentItemByURL(source.ID, url, provider, contextUser);
         const entityRecordDocumentID = await this.findOrCreateEntityRecordDocument(source, request.Origin, provider, contextUser);
-        if (existing && existing.Checksum === checksum) {
-            await this.refreshTextItemTitle(existing, request, provider, contextUser);
+        if (!scrubbed.Quarantined && existing && checksum !== null && existing.Checksum === checksum) {
+            if (scrubbed.VaultID) {
+                // Clean up the newly minted vault since the persisted item and its existing vault remain unchanged.
+                await MJPIIProtectionEngine.Instance.VaultStorage.Delete(scrubbed.VaultID).catch(() => undefined);
+            }
+            await this.refreshTextItemTitle(existing, { ...request, Name: scrubbed.Name }, provider, contextUser);
             return { ContentItemID: existing.ID, Unchanged: true, ReplacedContentItemID: null, EntityRecordDocumentID: entityRecordDocumentID };
         }
         if (existing) {
             await this.Remove({ ContentItemID: existing.ID, RunNow: true, ContextUser: contextUser, Provider: provider });
         }
-        const item = await this.createTextContentItem(source, request, url, checksum, entityRecordDocumentID, provider, contextUser);
-        if (request.RunNow) {
+        const item = await this.createTextContentItem(
+            source,
+            request,
+            url,
+            scrubbed,
+            checksum,
+            entityRecordDocumentID,
+            provider,
+            contextUser,
+        );
+        await this.runPostCommitHooksForTextItem(scrubbed.Working, item.ID, provider, contextUser);
+        if (request.RunNow && !scrubbed.Quarantined) {
             await this.runStagesNow(item.ID, source, contextUser, provider);
         }
         return {
@@ -393,12 +435,133 @@ export class ContentUploadIngestor {
         }
     }
 
+    /**
+     * Resolves the effective `RedactionModeID` cascade (`ContentSource.RedactionModeID ?? ContentType.RedactionModeID`)
+     * for text pushes, failing closed if the Content Type cannot be loaded so unscrubbed text is never saved.
+     */
+    private async resolveEffectiveRedactionModeID(
+        source: ContentSourceSummary,
+        provider: IMetadataProvider,
+        contextUser: UserInfo,
+    ): Promise<string | null> {
+        if (source.RedactionModeID) {
+            return source.RedactionModeID;
+        }
+        if (!source.ContentTypeID) {
+            return null;
+        }
+        const cachedType = KnowledgeHubMetadataEngine.Instance.GetContentTypeByID(source.ContentTypeID);
+        if (cachedType) {
+            return cachedType.RedactionModeID ?? null;
+        }
+        const rv = RunView.FromMetadataProvider(provider);
+        const typeRes = await rv.RunView<Pick<MJContentTypeEntity, 'ID' | 'RedactionModeID'>>(
+            {
+                EntityName: 'MJ: Content Types',
+                Fields: ['ID', 'RedactionModeID'],
+                ExtraFilter: WhereEqual({ ID: source.ContentTypeID }),
+                MaxRows: 1,
+                ResultType: 'simple',
+            },
+            contextUser,
+        );
+        if (!typeRes.Success || typeRes.Results.length === 0) {
+            throw new Error(
+                `ContentUploadIngestor.IngestText: could not resolve Content Type '${source.ContentTypeID}' for Content Source '${source.ID}' to evaluate PII redaction policy${typeRes.ErrorMessage ? `: ${typeRes.ErrorMessage}` : ''}`,
+            );
+        }
+        return typeRes.Results[0].RedactionModeID ?? null;
+    }
+
+    /**
+     * Runs `ScrubPIIStage` in-memory over `request.Text` and `request.Name` before anything is persisted
+     * or segmented whenever the source/type cascade specifies a `RedactionModeID`. Fails closed on any
+     * mode-resolution, durable-vault, or Stage-2 failure.
+     */
+    private async scrubTextPayloadIfConfigured(
+        source: ContentSourceSummary,
+        effectiveRedactionModeID: string | null,
+        url: string,
+        request: ContentTextIngestRequest,
+        provider: IMetadataProvider,
+        contextUser: UserInfo,
+    ): Promise<ScrubbedTextPayload> {
+        if (!effectiveRedactionModeID) {
+            return { Text: request.Text, Name: request.Name, Quarantined: false, VaultID: null, Working: null };
+        }
+        const working = new WorkingRecord(new WorkingRecordIdentity('Content Item', url));
+        working.Restore('Title', request.Name, ConfidenceScale.CallerTitle, 'Upload');
+        working.Restore('Text', request.Text, ConfidenceScale.ExtractorText, 'Upload');
+        working.SetExtension('Pipeline', 'contentSourceID', source.ID);
+
+        const stageContext: StageContext = {
+            ContextUser: contextUser,
+            Provider: provider,
+            Configuration: { RedactionModeID: effectiveRedactionModeID },
+            IsTest: false,
+            Signal: new AbortController().signal,
+            ReportProgress: () => undefined,
+            Log: {
+                Info: () => undefined,
+                Warning: () => undefined,
+                Error: (msg: string) => LogError(`[${SCRUB_PII_STAGE}] ${msg}`),
+            },
+            ResolveAccess: async () => null,
+        };
+
+        const outcome = await new ScrubPIIStage().Run(working, stageContext);
+        if (outcome.Status === 'Failed' || outcome.Status === 'Retry') {
+            throw new Error(
+                `ContentUploadIngestor.IngestText: PII scrubbing failed for '${url}' (${outcome.Status}): ${outcome.Message ?? 'unknown error'}`,
+            );
+        }
+        const quarantined =
+            outcome.Status === 'Skipped' || working.GetExtension<boolean>(SCRUB_PII_STAGE, 'quarantined') === true;
+        const vaultID = working.GetExtension<string | null>(SCRUB_PII_STAGE, 'vaultId') ?? null;
+        return {
+            Text: quarantined ? null : String(working.Get('Text') ?? ''),
+            Name: quarantined ? '' : String(working.Get('Title') ?? ''),
+            Quarantined: quarantined,
+            VaultID: vaultID,
+            Working: working,
+        };
+    }
+
+    /** Executes deferred `ScrubPII` attribute persistence hooks once `createTextContentItem` assigns `item.ID`. */
+    private async runPostCommitHooksForTextItem(
+        working: WorkingRecord | null,
+        itemID: string,
+        provider: IMetadataProvider,
+        contextUser: UserInfo,
+    ): Promise<void> {
+        if (!working) {
+            return;
+        }
+        working.Identity.RecordID = itemID;
+        const postCommits = working.GetExtension<
+            Array<
+                (
+                    committed: WorkingRecord,
+                    ctx: { Provider: IMetadataProvider; ContextUser: UserInfo },
+                    commitResult?: { Created?: boolean }
+                ) => Promise<void>
+            >
+        >('Pipeline', 'postCommit');
+        if (!postCommits || postCommits.length === 0) {
+            return;
+        }
+        for (const hook of postCommits) {
+            await hook(working, { Provider: provider, ContextUser: contextUser }, { Created: true });
+        }
+    }
+
     /** A Content Item whose text is already extracted, so the run starts at Segment. */
     private async createTextContentItem(
         source: ContentSourceSummary,
         request: ContentTextIngestRequest,
         url: string,
-        checksum: string,
+        scrubbed: ScrubbedTextPayload,
+        checksum: string | null,
         entityRecordDocumentID: string,
         provider: IMetadataProvider,
         contextUser: UserInfo,
@@ -410,16 +573,23 @@ export class ContentUploadIngestor {
         item.ContentSourceTypeID = source.ContentSourceTypeID;
         item.ContentFileTypeID = source.ContentFileTypeID;
         item.URL = url;
-        item.Name = request.Name;
+        item.Name = scrubbed.Name;
         item.Description = request.Description ?? null;
-        item.Text = request.Text;
+        item.Text = scrubbed.Text;
         item.Checksum = checksum;
         item.FieldConfidence = this.callerTitleFieldConfidence();
         item.EntityRecordDocumentID = entityRecordDocumentID;
-        item.ExtractionStatus = 'Complete';
-        item.TaggingStatus = 'Pending';
-        item.SegmentationStatus = 'Pending';
-        item.EmbeddingStatus = 'Pending';
+        if (scrubbed.Quarantined) {
+            item.ExtractionStatus = 'Skipped';
+            item.TaggingStatus = 'Skipped';
+            item.SegmentationStatus = 'Skipped';
+            item.EmbeddingStatus = 'Skipped';
+        } else {
+            item.ExtractionStatus = 'Complete';
+            item.TaggingStatus = 'Pending';
+            item.SegmentationStatus = 'Pending';
+            item.EmbeddingStatus = 'Pending';
+        }
         if (!(await item.Save())) {
             throw new Error(`Failed to save text Content Item '${url}': ${item.LatestResult?.CompleteMessage ?? 'unknown error'}`);
         }
@@ -675,6 +845,7 @@ export class ContentUploadIngestor {
                 VectorIndexID: cached.VectorIndexID ?? null,
                 GraphID: cached.GraphID ?? null,
                 Configuration: cached.Configuration ?? null,
+                RedactionModeID: cached.RedactionModeID ?? null,
             };
         }
 
@@ -691,6 +862,7 @@ export class ContentUploadIngestor {
             VectorIndexID: source.VectorIndexID ?? null,
             GraphID: source.GraphID ?? null,
             Configuration: source.Configuration ?? null,
+            RedactionModeID: source.RedactionModeID ?? null,
         };
     }
 

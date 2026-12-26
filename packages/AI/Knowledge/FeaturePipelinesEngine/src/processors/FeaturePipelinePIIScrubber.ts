@@ -18,7 +18,7 @@
  */
 
 import { createHmac } from 'node:crypto';
-import type { IMetadataProvider, UserInfo } from '@memberjunction/core';
+import { type IMetadataProvider, LogWarning, type UserInfo } from '@memberjunction/core';
 import { Canonicalize, NormalizeUUID } from '@memberjunction/global';
 import { type DataFeaturePIIProtection, FeatureValueKey } from '@memberjunction/feature-pipelines';
 import {
@@ -60,6 +60,9 @@ export class FeaturePipelinePIIScrubber {
     private readonly modeResolver?: RedactionModeResolver;
     private resolvedPromise?: Promise<ResolvedPipelineRedaction>;
     private readonly vaultsByRecordID = new Map<string, PIIVault>();
+    private stage2DegradedCount = 0;
+    private lastStage2Degraded = false;
+    private loggedDegradedWarning = false;
 
     constructor(
         redactionModeID: string,
@@ -95,6 +98,16 @@ export class FeaturePipelinePIIScrubber {
     /** Returns `true` when a per-record ephemeral vault already exists for `recordID`. */
     public HasVault(recordID: string): boolean {
         return this.vaultsByRecordID.has(recordID);
+    }
+
+    /** Number of scrub invocations in this run where Stage-2 verification degraded under a Stage-1-only fallback profile. */
+    public get Stage2DegradedCount(): number {
+        return this.stage2DegradedCount;
+    }
+
+    /** True when the most recent scrub invocation degraded Stage-2 verification and continued with Stage-1 results. */
+    public get LastStage2Degraded(): boolean {
+        return this.lastStage2Degraded;
     }
 
     /** Returns `true` when any string inside `payload` contains a `[[PII:...]]` placeholder not in `recordID`'s vault. */
@@ -377,27 +390,37 @@ export class FeaturePipelinePIIScrubber {
     }
 
     /**
-     * Fails closed whenever Stage-2 detection degraded while semantic or Stage-2 PII protection was
-     * requested (F-3), preventing raw names/PHI from reaching LLM or Decision drivers silently.
+     * Fails closed whenever Stage-2 detection degraded while a semantic profile, `FailClosed` profile,
+     * semantic entity type, or explicit `EnableStage2: true` is active (F-3, F-4). For Stage-1-only
+     * profiles with `DefaultStage2FailureMode === 'FallbackToStage1'` (such as the default `StructuredPII`
+     * profile), records `Stage2Degraded` and continues with deterministic Stage-1 results.
      */
     private assertNotDegradedWhenProtected(
         stage2Degraded: boolean,
         profile: PIIPolicyProfile,
         entityTypes?: readonly PIIEntityType[]
     ): void {
+        this.lastStage2Degraded = stage2Degraded;
         if (!stage2Degraded) {
             return;
         }
         const profileDef = GetProfileDefinition(profile);
-        const requestsSemanticOrStage2 =
-            profileDef.DefaultStage2Mode !== 'Off' ||
+        const requiresStage2 =
             profileDef.DefaultStage2FailureMode === 'FailClosed' ||
             profileDef.EntityTypes.some((e) => IsSemanticEntityType(e)) ||
             (entityTypes?.some((e) => IsSemanticEntityType(e)) ?? false) ||
             this.piiConfig?.EnableStage2 === true;
-        if (requestsSemanticOrStage2) {
+        if (requiresStage2) {
             throw new PIIStage2FailedClosedError(
                 `Feature Pipeline PII scrubbing degraded: Stage-2 decision model was unavailable while semantic/Stage-2 protection is active for profile '${profile}'; failing closed to prevent raw PII egress.`
+            );
+        }
+        this.stage2DegradedCount++;
+        if (!this.loggedDegradedWarning) {
+            this.loggedDegradedWarning = true;
+            LogWarning(
+                `FeaturePipelinePIIScrubber: Stage-2 PII verification degraded under profile '${profile}' (FallbackToStage1); continuing with Stage-1 deterministic results.`,
+                'PIIProtection'
             );
         }
     }

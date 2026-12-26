@@ -2,8 +2,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { CompositeKey } from '@memberjunction/core';
 import { ContentVectorInfrastructure } from '@memberjunction/content-autotagging';
 import { KnowledgeHubMetadataEngine } from '@memberjunction/core-entities';
+import { RegisterClass } from '@memberjunction/global';
+import {
+    BasePipelineStage,
+    ConfidenceScale,
+    Outcome,
+    type StageOutcome,
+    WorkingRecord,
+    WorkingRecordIdentity,
+} from '@memberjunction/content-pipeline-base';
+import {
+    MJPIIProtectionEngine,
+    RedactionModeResolver,
+    type RedactionModeRow,
+} from '@memberjunction/pii-protection-mj';
 import { RecordProcessExecutor } from '@memberjunction/record-set-processor';
-import { ConfidenceScale, WorkingRecord, WorkingRecordIdentity } from '@memberjunction/content-pipeline-base';
 import {
     CONTENT_PIPELINE_DELETE_CHUNKS_PROCESS_ID,
     CONTENT_PIPELINE_DELETE_PROCESS_ID,
@@ -116,6 +129,12 @@ function createFakeEnvironment() {
         }
         if (id === 'CST-RSS') {
             return { ID: 'CST-RSS', Name: 'RSS Feed', DriverClass: 'AutotagRSSFeed' } as never;
+        }
+        return undefined;
+    });
+    vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentTypeByID').mockImplementation((id: string) => {
+        if (id === 'CT-DOC') {
+            return { ID: 'CT-DOC', Name: 'Document', RedactionModeID: null } as never;
         }
         return undefined;
     });
@@ -1775,6 +1794,267 @@ describe('ContentUploadIngestor', () => {
             const removed = await ContentUploadIngestor.RemoveText({ ContentSourceID: 'SRC-UPLOAD-1', Origin: origin, RunNow: true, ContextUser: env.contextUser, Provider: env.provider });
             expect(removed).toEqual({ ContentItemIDs: ['x'], DependentsMarked: 2 });
             expect(removeSpy).toHaveBeenCalledWith(expect.objectContaining({ ContentItemID: pushed.ContentItemID, RunNow: true }));
+        });
+
+        it('applies ContentSource ?? ContentType RedactionModeID cascade in IngestText before persisting or segmenting and fails closed when unresolvable (Cycle 3 F-3)', async () => {
+            const redactModeID = 'FA7F2EAE-0713-40DD-9EA8-AEC33A80A6B5';
+            const maskModeID = 'E26B780D-D5E6-4525-BB5D-1FFFE421B781';
+            const modeRows: RedactionModeRow[] = [
+                {
+                    ID: redactModeID,
+                    Name: 'Redact',
+                    DriverClass: 'RedactPIIRedactionMode',
+                    IsReversible: false,
+                    DefaultConfig: '{"Template":"[REDACTED_{TYPE}]"}',
+                    Status: 'Active',
+                },
+                {
+                    ID: maskModeID,
+                    Name: 'Mask',
+                    DriverClass: 'MaskPIIRedactionMode',
+                    IsReversible: false,
+                    DefaultConfig: '{"MaskChar":"*","MaskVisibleTailChars":4}',
+                    Status: 'Active',
+                },
+            ];
+            MJPIIProtectionEngine.Instance.Configure({
+                ModeResolver: new RedactionModeResolver({ Loader: async () => modeRows }),
+            });
+
+            const env = createFakeEnvironment();
+            const savedAttributes = new Map<string, Map<string, string>>();
+            const baseGetEntity = (env.provider as { GetEntityObject: (name: string) => Promise<unknown> }).GetEntityObject;
+            (env.provider as { GetEntityObject: (name: string) => Promise<unknown> }).GetEntityObject = vi.fn(
+                async (entityName: string) => {
+                    if (entityName === 'MJ: Content Item Attributes') {
+                        const row: Record<string, unknown> = {};
+                        return new Proxy(
+                            {
+                                NewRecord: () => undefined,
+                                Save: async () => {
+                                    const cid = String(row['ContentItemID'] ?? '');
+                                    let m = savedAttributes.get(cid);
+                                    if (!m) {
+                                        m = new Map();
+                                        savedAttributes.set(cid, m);
+                                    }
+                                    m.set(String(row['Name']), String(row['Value']));
+                                    return true;
+                                },
+                                Delete: async () => true,
+                            },
+                            {
+                                get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : row[prop]),
+                                set: (_t, prop: string, val: unknown) => {
+                                    row[prop] = val;
+                                    return true;
+                                },
+                            },
+                        );
+                    }
+                    return baseGetEntity(entityName);
+                },
+            );
+
+            // 1. Source with RedactionModeID = Redact + RunNow: true -> NEVER persists or segments raw PII
+            vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceByID').mockImplementation((id: string) => {
+                if (id === 'SRC-UPLOAD-1') {
+                    return {
+                        ID: 'SRC-UPLOAD-1',
+                        ContentTypeID: 'CT-DOC',
+                        ContentSourceTypeID: 'CST-UPLOAD',
+                        ContentFileTypeID: 'CFT-PDF',
+                        EntityDocumentID: 'ED-SPACE-ITEM',
+                        VectorIndexID: 'VIDX-SOURCE',
+                        RedactionModeID: redactModeID,
+                    } as never;
+                }
+                return undefined;
+            });
+
+            let textObservedAtSegment: string | null = null;
+            const runByIDSpy = vi.spyOn(RecordProcessExecutor.prototype, 'RunByID').mockImplementation(async (processID, opts) => {
+                if (processID === CONTENT_PIPELINE_SEGMENT_PROCESS_ID) {
+                    const ids = (opts.Scope as { RecordIDs: string[] }).RecordIDs;
+                    const item = env.items.find((i) => i.ID === ids[0]);
+                    textObservedAtSegment = item?.Text ?? null;
+                }
+                return { Status: 'Completed', Processed: 1, Success: 1, Error: 0, Skipped: 0, ProcessRunID: 'RUN-1' } as never;
+            });
+
+            const pushed = await ContentUploadIngestor.IngestText({
+                ContentSourceID: 'SRC-UPLOAD-1',
+                Origin: origin,
+                Name: 'Profile for alice@example.org',
+                Text: 'Employee SSN is 123-45-6789 and email alice@example.org',
+                RunNow: true,
+                ContextUser: env.contextUser,
+                Provider: env.provider,
+            });
+
+            expect(pushed.Unchanged).toBe(false);
+            expect(env.items).toHaveLength(1);
+            expect(env.items[0].Text).toBe('Employee SSN is [REDACTED_US_SSN] and email [REDACTED_EMAIL_ADDRESS]');
+            expect(env.items[0].Name).toBe('Profile for [REDACTED_EMAIL_ADDRESS]');
+            expect(textObservedAtSegment).toBe('Employee SSN is [REDACTED_US_SSN] and email [REDACTED_EMAIL_ADDRESS]');
+            expect(textObservedAtSegment).not.toContain('123-45-6789');
+            expect(textObservedAtSegment).not.toContain('alice@example.org');
+            expect(savedAttributes.get(pushed.ContentItemID)?.get('ScrubPII:Action')).toBe('Redact');
+            expect(savedAttributes.get(pushed.ContentItemID)?.get('ScrubPII:RedactionModeID')).toBe(redactModeID);
+            expect(runByIDSpy).toHaveBeenCalled();
+
+            // 2. Cascade fallback to ContentType.RedactionModeID = Mask when ContentSource.RedactionModeID is null
+            vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceByID').mockImplementation((id: string) => {
+                if (id === 'SRC-UPLOAD-1') {
+                    return {
+                        ID: 'SRC-UPLOAD-1',
+                        ContentTypeID: 'CT-DOC',
+                        ContentSourceTypeID: 'CST-UPLOAD',
+                        ContentFileTypeID: 'CFT-PDF',
+                        EntityDocumentID: 'ED-SPACE-ITEM',
+                        VectorIndexID: 'VIDX-SOURCE',
+                        RedactionModeID: null,
+                    } as never;
+                }
+                return undefined;
+            });
+            vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentTypeByID').mockImplementation((id: string) =>
+                id === 'CT-DOC' ? ({ ID: 'CT-DOC', Name: 'Document', RedactionModeID: maskModeID } as never) : undefined,
+            );
+            vi.spyOn(ContentUploadIngestor.prototype, 'Remove').mockResolvedValue({ ContentItemIDs: [pushed.ContentItemID], DependentsMarked: 1 });
+
+            const maskedPush = await ContentUploadIngestor.IngestText({
+                ContentSourceID: 'SRC-UPLOAD-1',
+                Origin: origin,
+                Name: 'Doc',
+                Text: 'Employee SSN is 123-45-6789',
+                ContextUser: env.contextUser,
+                Provider: env.provider,
+            });
+            const maskedItem = env.items.find((i) => i.ID === maskedPush.ContentItemID)!;
+            expect(maskedItem.Text).toBe('Employee SSN is ***-**-6789');
+
+            // 3. Fails closed when ContentType cannot be resolved (no raw item saved)
+            const countBeforeFail = env.items.length;
+            vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentTypeByID').mockReturnValue(undefined);
+            await expect(
+                ContentUploadIngestor.IngestText({
+                    ContentSourceID: 'SRC-UPLOAD-1',
+                    Origin: origin,
+                    Name: 'Doc',
+                    Text: 'Raw SSN 123-45-6789',
+                    ContextUser: env.contextUser,
+                    Provider: env.provider,
+                }),
+            ).rejects.toThrow(/could not resolve Content Type 'CT-DOC'/);
+            expect(env.items).toHaveLength(countBeforeFail);
+
+            // 4. Fails closed when RedactionModeID does not exist among active MJ: Redaction Modes
+            vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentTypeByID').mockReturnValue({
+                ID: 'CT-DOC',
+                Name: 'Document',
+                RedactionModeID: '00000000-0000-4000-8000-999999999999',
+            } as never);
+            await expect(
+                ContentUploadIngestor.IngestText({
+                    ContentSourceID: 'SRC-UPLOAD-1',
+                    Origin: origin,
+                    Name: 'Doc',
+                    Text: 'Raw SSN 123-45-6789',
+                    ContextUser: env.contextUser,
+                    Provider: env.provider,
+                }),
+            ).rejects.toThrow(/RedactionModeID/);
+            expect(env.items).toHaveLength(countBeforeFail);
+        });
+
+        it('scrubs inline-text Discover children in PipelineProcessor before CommitChild saves them and fails closed on cascade errors (Cycle 3 F-3)', async () => {
+            const redactModeID = 'FA7F2EAE-0713-40DD-9EA8-AEC33A80A6B5';
+            MJPIIProtectionEngine.Instance.Configure({
+                ModeResolver: new RedactionModeResolver({
+                    Loader: async () => [
+                        {
+                            ID: redactModeID,
+                            Name: 'Redact',
+                            DriverClass: 'RedactPIIRedactionMode',
+                            IsReversible: false,
+                            DefaultConfig: '{"Template":"[REDACTED_{TYPE}]"}',
+                            Status: 'Active',
+                        },
+                    ],
+                }),
+            });
+
+            @RegisterClass(BasePipelineStage, 'InlineDiscoverTestF3')
+            class InlineDiscoverTestF3 extends BasePipelineStage {
+                public readonly Name = 'InlineDiscoverTestF3';
+                public readonly Entity = 'Content Source' as const;
+                public readonly StatusField: string | null = null;
+
+                public async Run(record: WorkingRecord): Promise<StageOutcome> {
+                    const child = new WorkingRecord(new WorkingRecordIdentity('Content Item', 'entity:Records/42'));
+                    child.Propose('Title', 'Record for alice@example.org', 7, 'Discover.Entity');
+                    child.Propose('Text', 'Inline employee SSN 123-45-6789', 7, 'Discover.Entity');
+                    child.MarkComplete();
+                    record.AddChild(child);
+                    return Outcome.Complete();
+                }
+            }
+            void InlineDiscoverTestF3;
+
+            const committedChildren: Array<{ Title: unknown; Text: unknown; Status: string }> = [];
+            let failSourceLookup = false;
+            const provider = {
+                EntityByName: () => undefined,
+                GetEntityObject: async () => ({ NewRecord: () => undefined, Save: async () => true, Delete: async () => true }),
+                RunView: async (params: { EntityName: string }) => {
+                    if (params.EntityName === 'MJ: Content Sources') {
+                        if (failSourceLookup) {
+                            return { Success: false, Results: [], ErrorMessage: 'Simulated DB timeout' };
+                        }
+                        return { Success: true, Results: [{ ID: 'SRC-INLINE-1', ContentTypeID: 'CT-1', RedactionModeID: redactModeID }] };
+                    }
+                    return { Success: true, Results: [] };
+                },
+            };
+
+            const processor = new PipelineProcessor(
+                { Stages: ['InlineDiscoverTestF3'], IsTest: false, Configuration: {} },
+                {
+                    Hydrator: () =>
+                        ({
+                            Hydrate: async () => new WorkingRecord(new WorkingRecordIdentity('Content Source', '', 'SRC-INLINE-1')),
+                        }) as unknown as WorkingRecordHydrator,
+                    Committer: () =>
+                        ({
+                            Commit: async () => ({ RecordID: 'SRC-INLINE-1', ColumnsWritten: [], Created: false }),
+                            CommitChild: async (child: WorkingRecord, _d: unknown, _sf: string, status: string) => {
+                                committedChildren.push({ Title: child.Get('Title'), Text: child.Get('Text'), Status: status });
+                                return { RecordID: 'child-inline-1', ColumnsWritten: ['Text', 'Name'], Created: true };
+                            },
+                        }) as unknown as WorkingRecordCommitter,
+                },
+            );
+
+            const ok = await processor.ProcessRecord(
+                { EntityID: 'E-SOURCE', RecordID: 'SRC-INLINE-1' } as never,
+                { ContextUser: { ID: 'USER-1' } as never, Provider: provider as never },
+            );
+            expect(ok.Status).toBe('Succeeded');
+            expect(committedChildren).toHaveLength(1);
+            expect(committedChildren[0].Text).toBe('Inline employee SSN [REDACTED_US_SSN]');
+            expect(committedChildren[0].Title).toBe('Record for [REDACTED_EMAIL_ADDRESS]');
+            expect(committedChildren[0].Status).toBe('Complete');
+
+            // Cascade failure MUST fail closed without calling CommitChild with raw PII
+            committedChildren.length = 0;
+            failSourceLookup = true;
+            const failed = await processor.ProcessRecord(
+                { EntityID: 'E-SOURCE', RecordID: 'SRC-INLINE-1' } as never,
+                { ContextUser: { ID: 'USER-1' } as never, Provider: provider as never },
+            );
+            expect(failed.Status).toBe('Failed');
+            expect(committedChildren).toHaveLength(0);
         });
     });
 

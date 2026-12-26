@@ -16,7 +16,9 @@ import {
 } from '@memberjunction/pii-protection';
 import {
     BasePIIRedactionMode,
+    type IPromptExecutionAdapter,
     MJPIIProtectionEngine,
+    PIIProtectionStartup,
     RedactionModeResolver,
     type RedactionModeRow,
 } from '@memberjunction/pii-protection-mj';
@@ -994,6 +996,130 @@ describe('InferProcessor PII Redaction Integration', () => {
         } finally {
             lookupSpy.mockRestore();
             storeSpy.mockRestore();
+            MJPIIProtectionEngine.Instance.ClearStage2Model();
+        }
+    });
+
+    it('succeeds on ambiguous 9-digit and EIN-like fields under default StructuredPII with PIIProtectionStartup defaults while still failing closed for semantic/FailClosed/explicit Stage-2 (Cycle 3 F-4)', async () => {
+        const shippedRoutesAdapter: IPromptExecutionAdapter = {
+            FindPromptByName: async (name: string) => ({ ID: `prompt-${name}`, Name: name }) as never,
+            ResolvePromptRoutes: async () => [
+                {
+                    ModelID: 'm-gemini',
+                    ModelName: 'Gemini 3.1 Flash-Lite',
+                    VendorName: 'Google',
+                    DriverClass: 'GeminiLLM',
+                    Priority: 1,
+                },
+                {
+                    ModelID: 'm-claude',
+                    ModelName: 'Claude Haiku 4.5',
+                    VendorName: 'Anthropic',
+                    DriverClass: 'AnthropicLLM',
+                    Priority: 2,
+                },
+            ],
+            ExecutePrompt: async () => {
+                throw new Error('Must never invoke ExecutePrompt for un-attested Public_Cloud routes');
+            },
+        };
+
+        const ctx = makeContext();
+        PIIProtectionStartup.Instance.ConfigureStage2Model(ctx.ContextUser, ctx.Provider, {
+            PromptAdapter: shippedRoutesAdapter,
+        });
+
+        try {
+            const resolver = new RedactionModeResolver({ Loader: async () => MODE_ROWS });
+            const defaultSpec: DataFeatureSpec = {
+                Name: 'Account Enrichment',
+                Description: 'Default StructuredPII profile',
+                PromptID: promptID,
+                Context: { Fields: ['AccountNumber', 'MemberNumber', 'ExternalID', 'Notes'], RecordAsUserMessage: true },
+                Outputs: [{ Name: 'Summary', Ref: '$.Summary' }],
+                Caching: { Cacheable: false },
+            };
+
+            const driver = new CapturingDriver();
+            const proc = new TestInferProcessor(promptID, defaultSpec, MODE_ROWS[0].ID, driver, resolver);
+
+            // 1. Ambiguous 9-digit AccountNumber, numeric MemberNumber, and EIN-like ExternalID MUST succeed
+            for (const payload of [
+                { ID: '550e8400-e29b-41d4-a716-446655440101', AccountNumber: '482910384' },
+                { ID: '550e8400-e29b-41d4-a716-446655440102', MemberNumber: 482910384 },
+                { ID: '550e8400-e29b-41d4-a716-446655440103', ExternalID: '12-3456789' },
+            ]) {
+                const res = await proc.ProcessRecord(
+                    makeRecord({ RecordID: payload.ID, Record: payload }),
+                    ctx
+                );
+                expect(res.Status).toBe('Succeeded');
+            }
+            expect(proc.PIIStage2DegradedCount).toBeGreaterThan(0);
+
+            // 2. Real SSN alongside ambiguous AccountNumber MUST still be redacted while succeeding
+            const mixedDriver = new CapturingDriver();
+            const mixedProc = new TestInferProcessor(promptID, defaultSpec, MODE_ROWS[0].ID, mixedDriver, resolver);
+            const mixedRes = await mixedProc.ProcessRecord(
+                makeRecord({
+                    RecordID: '550e8400-e29b-41d4-a716-446655440104',
+                    Record: {
+                        ID: '550e8400-e29b-41d4-a716-446655440104',
+                        AccountNumber: '482910384',
+                        Notes: 'Employee SSN 123-45-6789',
+                    },
+                }),
+                ctx
+            );
+            expect(mixedRes.Status).toBe('Succeeded');
+            expect(JSON.stringify(mixedDriver.CapturedPromptData)).toContain('[REDACTED_US_SSN]');
+            expect(JSON.stringify(mixedDriver.CapturedPromptData)).not.toContain('123-45-6789');
+
+            // 3. Semantic profiles, FailClosed profiles, semantic EntityTypes, and explicit EnableStage2=true MUST fail closed!
+            const failCases: Array<{ Label: string; PIIProtection: DataFeatureSpec['PIIProtection']; Record: Record<string, unknown> }> = [
+                {
+                    Label: 'EnterpriseNER',
+                    PIIProtection: { Profile: 'EnterpriseNER' },
+                    Record: { ID: '550e8400-e29b-41d4-a716-446655440201', Notes: 'Patient Jane Doe lives in Boston' },
+                },
+                {
+                    Label: 'HIPAA_SafeHarbor',
+                    PIIProtection: { Profile: 'HIPAA_SafeHarbor' },
+                    Record: { ID: '550e8400-e29b-41d4-a716-446655440202', Notes: 'Patient Jane Doe diagnosed with diabetes' },
+                },
+                {
+                    Label: 'PCIDSS',
+                    PIIProtection: { Profile: 'PCIDSS' },
+                    Record: { ID: '550e8400-e29b-41d4-a716-446655440203', AccountNumber: '482910384' },
+                },
+                {
+                    Label: 'StructuredPII + explicit EnableStage2=true',
+                    PIIProtection: { Profile: 'StructuredPII', EnableStage2: true },
+                    Record: { ID: '550e8400-e29b-41d4-a716-446655440204', AccountNumber: '482910384' },
+                },
+                {
+                    Label: 'StructuredPII + semantic EntityTypes',
+                    PIIProtection: { Profile: 'StructuredPII', EntityTypes: ['US_SSN', 'PERSON'] },
+                    Record: { ID: '550e8400-e29b-41d4-a716-446655440205', Notes: 'Jane Doe' },
+                },
+            ];
+
+            for (const tc of failCases) {
+                const failDriver = new CapturingDriver();
+                const failProc = new TestInferProcessor(
+                    promptID,
+                    { ...defaultSpec, PIIProtection: tc.PIIProtection },
+                    MODE_ROWS[0].ID,
+                    failDriver,
+                    resolver
+                );
+                await expect(
+                    failProc.ProcessRecord(makeRecord({ RecordID: String(tc.Record.ID), Record: tc.Record }), ctx),
+                    tc.Label
+                ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+                expect(failDriver.CallCount, tc.Label).toBe(0);
+            }
+        } finally {
             MJPIIProtectionEngine.Instance.ClearStage2Model();
         }
     });

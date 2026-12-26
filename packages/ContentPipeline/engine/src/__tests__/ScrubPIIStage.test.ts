@@ -1,9 +1,11 @@
+import { createHash } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { EntityInfo, type IMetadataProvider, UserInfo, WellKnownUserSource } from '@memberjunction/core';
+import { CompositeKey, EntityInfo, type IMetadataProvider, UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import { KnowledgeHubMetadataEngine, type MJContentSourceEntity } from '@memberjunction/core-entities';
 import { RegisterClass } from '@memberjunction/global';
 import {
     BasePipelineStage,
+    ConfidenceScale,
     FatalStageError,
     Outcome,
     type StageContext,
@@ -26,7 +28,9 @@ import {
     EncryptedPIIVaultStorage,
     type EncryptedVaultEnvelope,
     type IEncryptedVaultBackingStore,
+    type IPromptExecutionAdapter,
     MJPIIProtectionEngine,
+    PIIProtectionStartup,
     PIIVaultStorageNotConfiguredError,
     RedactionModeResolver,
     type RedactionModeRow,
@@ -34,6 +38,7 @@ import {
 } from '@memberjunction/pii-protection-mj';
 import { PipelineProcessor, type StorageFactories } from '../PipelineProcessor.js';
 import { WorkingRecordCommitter } from '../WorkingRecordCommitter.js';
+import { WorkingRecordHydrator } from '../WorkingRecordHydrator.js';
 import {
     SCRUB_PII_ACTION_ATTRIBUTE,
     SCRUB_PII_ENTITY_TYPES_ATTRIBUTE,
@@ -41,6 +46,7 @@ import {
     SCRUB_PII_PRIOR_VAULT_UNRECOVERABLE_ATTRIBUTE,
     SCRUB_PII_QUARANTINED_ATTRIBUTE,
     SCRUB_PII_STAGE,
+    SCRUB_PII_STAGE2_DEGRADED_ATTRIBUTE,
     SCRUB_PII_VAULT_ID_ATTRIBUTE,
     ScrubPIIStage,
 } from '../stages/ScrubPIIStage.js';
@@ -1512,5 +1518,782 @@ describe('ScrubPIIStage', () => {
         } finally {
             sysSpy.mockRestore();
         }
+    });
+
+    it('preserves producer provenance on scrubbed Text/Title so subsequent Extract updates replace prior redacted text on top-level items and archive children (Cycle 3 F-1)', async () => {
+        const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+
+        // Dynamic stub Extract stage whose output changes between Run 1, Run 2, and Run 3
+        let nextBody = '';
+        let nextTitle = '';
+        let lastExtractAccepted = false;
+
+        @RegisterClass(BasePipelineStage, 'ScrubTestDynamicExtractF1')
+        class ScrubTestDynamicExtractF1 extends BasePipelineStage {
+            public readonly Name = 'ScrubTestDynamicExtractF1';
+            public readonly Entity = 'Content Item' as const;
+            public readonly StatusField = 'ExtractionStatus';
+
+            public async Run(record: WorkingRecord): Promise<StageOutcome> {
+                lastExtractAccepted = record.Propose('Text', nextBody, ConfidenceScale.ExtractorText, 'Extract');
+                record.Propose('Title', nextTitle, ConfidenceScale.ExtractorTitle, 'Extract');
+                record.SetExtension('Pipeline', 'checksum', sha256(nextBody));
+                return Outcome.Complete();
+            }
+        }
+        void ScrubTestDynamicExtractF1;
+
+        const itemsById = new Map<string, Record<string, unknown>>([
+            [
+                'item-f1-top',
+                {
+                    ID: 'item-f1-top',
+                    ContentSourceID: 'src-f1',
+                    URL: 'https://x.test/policy',
+                    Name: '',
+                    Text: '',
+                    Checksum: null,
+                    FieldConfidence: null,
+                    ExtractionStatus: 'Pending',
+                    TaggingStatus: 'Pending',
+                    SegmentationStatus: 'Pending',
+                    EmbeddingStatus: 'Pending',
+                    DeleteStatus: null,
+                },
+            ],
+        ]);
+        const attributesByItem = new Map<string, Map<string, Record<string, unknown>>>();
+
+        const wrapRow = (
+            backing: Record<string, unknown>,
+            fieldNames: string[],
+            onSave?: () => void,
+            onDelete?: () => void
+        ) => {
+            let current = backing;
+            const target: Record<string, unknown> = {
+                Fields: fieldNames.map((Name) => ({ Name })),
+                NewRecord: () => undefined,
+                InnerLoad: async (ck: CompositeKey) => {
+                    const id = String(ck.KeyValuePairs[0]?.Value ?? '');
+                    const found = itemsById.get(id);
+                    if (!found) {
+                        return false;
+                    }
+                    current = found;
+                    return true;
+                },
+                Load: async () => true,
+                Save: async () => {
+                    onSave?.();
+                    return true;
+                },
+                Delete: async () => {
+                    onDelete?.();
+                    return true;
+                },
+            };
+            return new Proxy(target, {
+                get: (t, prop: string) => (prop in t ? t[prop] : current[prop]),
+                set: (t, prop: string, val: unknown) => {
+                    if (prop in t) {
+                        t[prop] = val;
+                    } else {
+                        current[prop] = val;
+                    }
+                    return true;
+                },
+            });
+        };
+
+        const provider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Content Items') {
+                    const blank: Record<string, unknown> = {
+                        ID: `child-f1-${itemsById.size + 1}`,
+                        DeleteStatus: null,
+                    };
+                    return wrapRow(blank, [...ITEM_FIELDS, 'ContentSourceID', 'ParentID', 'ContentTypeID', 'ContentSourceTypeID', 'ContentFileTypeID'], () => {
+                        if (typeof blank['ID'] === 'string' && !itemsById.has(blank['ID'])) {
+                            itemsById.set(blank['ID'], blank);
+                        }
+                    });
+                }
+                if (entityName === 'MJ: Content Item Attributes') {
+                    const attr: Record<string, unknown> = {};
+                    return wrapRow(attr, ['ID', 'ContentItemID', 'Name', 'Value'], () => {
+                        const cid = String(attr['ContentItemID'] ?? '');
+                        let m = attributesByItem.get(cid);
+                        if (!m) {
+                            m = new Map();
+                            attributesByItem.set(cid, m);
+                        }
+                        m.set(String(attr['Name']), attr);
+                    });
+                }
+                return wrapRow({}, ['ID']);
+            },
+            RunView: async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Content Items') {
+                    const urlMatch = params.ExtraFilter?.match(/URL\s*=\s*'([^']+)'/);
+                    const parentMatch = params.ExtraFilter?.match(/ParentID\s*=\s*'([^']+)'/);
+                    const rows = Array.from(itemsById.values()).filter((r) => {
+                        if (urlMatch && r['URL'] !== urlMatch[1]) return false;
+                        if (parentMatch && r['ParentID'] !== parentMatch[1]) return false;
+                        if (params.ExtraFilter?.includes('DeleteStatus IS NULL') && r['DeleteStatus'] != null) return false;
+                        return true;
+                    });
+                    return { Success: true, Results: rows };
+                }
+                if (params.EntityName === 'MJ: Content Item Attributes') {
+                    const cidMatch = params.ExtraFilter?.match(/ContentItemID\s*=\s*'([^']+)'/);
+                    const m = cidMatch ? attributesByItem.get(cidMatch[1]) : undefined;
+                    const rows = m
+                        ? Array.from(m.values()).map((attr) =>
+                              wrapRow(attr, ['ID', 'ContentItemID', 'Name', 'Value'], () => undefined, () => {
+                                  m.delete(String(attr['Name']));
+                              })
+                          )
+                        : [];
+                    return { Success: true, Results: rows };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as IMetadataProvider;
+
+        const khConfigSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+        const khSourceSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceByID').mockReturnValue({
+            ID: 'src-f1',
+            ContentTypeID: 'ct-1',
+            ContentSourceTypeID: 'cst-1',
+            ContentFileTypeID: 'cft-1',
+        } as unknown as MJContentSourceEntity);
+
+        try {
+            // 1. Top-level item through REAL WorkingRecordHydrator + WorkingRecordCommitter
+            const topProcessor = new PipelineProcessor(
+                { Stages: ['ScrubTestDynamicExtractF1', SCRUB_PII_STAGE], IsTest: false, Configuration: { PIIAction: 'Redact' } },
+                {
+                    Hydrator: (p, u) => new WorkingRecordHydrator(p, u),
+                    Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                }
+            );
+
+            // Run 1: v1 with PII
+            nextTitle = 'Policy by alice@example.org';
+            nextBody = 'v1: contact alice@example.org';
+            const r1 = await topProcessor.ProcessRecord(
+                { RecordID: 'item-f1-top', EntityID: 'content-item-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+            expect(r1.Status).toBe('Succeeded');
+            expect(lastExtractAccepted).toBe(true);
+            const storedTop = itemsById.get('item-f1-top')!;
+            expect(storedTop['Text']).toBe('v1: contact [REDACTED_EMAIL_ADDRESS]');
+            expect(storedTop['Name']).toBe('Policy by [REDACTED_EMAIL_ADDRESS]');
+
+            // Run 2: v2 without PII — Extract MUST replace v1 instead of being rejected by FieldConfidence!
+            storedTop['ExtractionStatus'] = 'Pending';
+            storedTop['SegmentationStatus'] = 'Complete';
+            storedTop['TaggingStatus'] = 'Complete';
+            storedTop['EmbeddingStatus'] = 'Complete';
+            nextTitle = 'Updated Policy Title';
+            nextBody = 'v2: policy has CHANGED';
+            const r2 = await topProcessor.ProcessRecord(
+                { RecordID: 'item-f1-top', EntityID: 'content-item-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+            expect(r2.Status).toBe('Succeeded');
+            expect(lastExtractAccepted).toBe(true);
+            expect(storedTop['Text']).toBe('v2: policy has CHANGED');
+            expect(storedTop['Name']).toBe('Updated Policy Title');
+            expect(storedTop['Checksum']).toBe(sha256('v2: policy has CHANGED'));
+            expect(storedTop['SegmentationStatus']).toBe('Pending');
+            expect(storedTop['TaggingStatus']).toBe('Pending');
+            expect(storedTop['EmbeddingStatus']).toBe('Pending');
+
+            // 2. Existing archive child through REAL WorkingRecordHydrator + WorkingRecordCommitter (CommitChild)
+            let nextChildBody = '';
+
+            @RegisterClass(BasePipelineStage, 'ScrubTestDynamicArchiveF1')
+            class ScrubTestDynamicArchiveF1 extends BasePipelineStage {
+                public readonly Name = 'ScrubTestDynamicArchiveF1';
+                public readonly Entity = 'Content Item' as const;
+                public readonly StatusField = 'ExtractionStatus';
+
+                public async Run(record: WorkingRecord): Promise<StageOutcome> {
+                    record.MarkComplete();
+                    const child = new WorkingRecord(
+                        new WorkingRecordIdentity('Content Item', 'https://x.test/arc.zip#member.txt')
+                    );
+                    child.Propose('Title', 'member.txt', ConfidenceScale.ExtractorTitle, 'Extract');
+                    child.Propose('Text', nextChildBody, ConfidenceScale.ExtractorText, 'Extract');
+                    child.SetExtension('Pipeline', 'checksum', sha256(nextChildBody));
+                    record.AddChild(child);
+                    return Outcome.Complete();
+                }
+            }
+            void ScrubTestDynamicArchiveF1;
+
+            itemsById.set('arc-f1', {
+                ID: 'arc-f1',
+                ContentSourceID: 'src-f1',
+                URL: 'https://x.test/arc.zip',
+                Name: 'arc.zip',
+                Text: '',
+                Checksum: null,
+                FieldConfidence: null,
+                ExtractionStatus: 'Pending',
+                TaggingStatus: 'Pending',
+                SegmentationStatus: 'Pending',
+                EmbeddingStatus: 'Pending',
+                DeleteStatus: null,
+            });
+
+            const archiveProcessor = new PipelineProcessor(
+                { Stages: ['ScrubTestDynamicArchiveF1', SCRUB_PII_STAGE], IsTest: false, Configuration: { PIIAction: 'Redact' } },
+                {
+                    Hydrator: (p, u) => new WorkingRecordHydrator(p, u),
+                    Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                }
+            );
+
+            // Archive Run 1: member has PII -> scrubbed and saved
+            nextChildBody = 'v1 child: contact alice@example.org';
+            const a1 = await archiveProcessor.ProcessRecord(
+                { RecordID: 'arc-f1', EntityID: 'content-item-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+            expect(a1.Status).toBe('Succeeded');
+            const childRow = Array.from(itemsById.values()).find((r) => r['URL'] === 'https://x.test/arc.zip#member.txt')!;
+            expect(childRow).toBeDefined();
+            expect(childRow['Text']).toBe('v1 child: contact [REDACTED_EMAIL_ADDRESS]');
+
+            // Archive Run 2: member updated to clean text with NO PII -> CommitChild MUST overwrite with v2!
+            nextChildBody = 'v2 child: policy has CHANGED';
+            const a2 = await archiveProcessor.ProcessRecord(
+                { RecordID: 'arc-f1', EntityID: 'content-item-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+            expect(a2.Status).toBe('Succeeded');
+            expect(childRow['Text']).toBe('v2 child: policy has CHANGED');
+            expect(childRow['Checksum']).toBe(sha256('v2 child: policy has CHANGED'));
+        } finally {
+            khConfigSpy.mockRestore();
+            khSourceSpy.mockRestore();
+        }
+    });
+
+    it('forces downstream reset on Redact and marks all live chunks for deletion on Quarantine for already-indexed top-level items and archive children (Cycle 3 F-2)', async () => {
+        const sha256 = (s: string) => createHash('sha256').update(s, 'utf8').digest('hex');
+        const rawBody = 'Employee SSN 123-45-6789 on file';
+        const redactedBody = 'Employee SSN [REDACTED_US_SSN] on file';
+
+        @RegisterClass(BasePipelineStage, 'ScrubTestIndexedExtractF2')
+        class ScrubTestIndexedExtractF2 extends BasePipelineStage {
+            public readonly Name = 'ScrubTestIndexedExtractF2';
+            public readonly Entity = 'Content Item' as const;
+            public readonly StatusField = 'ExtractionStatus';
+
+            public async Run(record: WorkingRecord): Promise<StageOutcome> {
+                record.Propose('Text', rawBody, ConfidenceScale.ExtractorText, 'Extract');
+                record.SetExtension('Pipeline', 'checksum', sha256(rawBody));
+                return Outcome.Complete();
+            }
+        }
+        void ScrubTestIndexedExtractF2;
+
+        @RegisterClass(BasePipelineStage, 'ScrubTestIndexedArchiveF2')
+        class ScrubTestIndexedArchiveF2 extends BasePipelineStage {
+            public readonly Name = 'ScrubTestIndexedArchiveF2';
+            public readonly Entity = 'Content Item' as const;
+            public readonly StatusField = 'ExtractionStatus';
+
+            public async Run(record: WorkingRecord): Promise<StageOutcome> {
+                record.MarkComplete();
+                const member = new WorkingRecord(
+                    new WorkingRecordIdentity('Content Item', 'https://x.test/indexed-arc.zip#hr.txt')
+                );
+                member.Propose('Title', 'HR Record', ConfidenceScale.ExtractorTitle, 'Extract');
+                member.Propose('Text', rawBody, ConfidenceScale.ExtractorText, 'Extract');
+                member.SetExtension('Pipeline', 'checksum', sha256(rawBody));
+                record.AddChild(member);
+                return Outcome.Complete();
+            }
+        }
+        void ScrubTestIndexedArchiveF2;
+
+        const itemsById = new Map<string, Record<string, unknown>>([
+            [
+                'item-f2-redact',
+                {
+                    ID: 'item-f2-redact',
+                    ContentSourceID: 'src-f2',
+                    URL: 'https://x.test/indexed-redact',
+                    Name: 'HR Doc',
+                    Text: rawBody,
+                    Checksum: sha256(rawBody),
+                    FieldConfidence: JSON.stringify({ Text: { Score: ConfidenceScale.ExtractorText, SetBy: 'Extract' } }),
+                    ExtractionStatus: 'Complete',
+                    TaggingStatus: 'Complete',
+                    SegmentationStatus: 'Complete',
+                    EmbeddingStatus: 'Complete',
+                    DeleteStatus: null,
+                },
+            ],
+            [
+                'item-f2-quarantine',
+                {
+                    ID: 'item-f2-quarantine',
+                    ContentSourceID: 'src-f2',
+                    URL: 'https://x.test/indexed-quarantine',
+                    Name: 'HR Quarantine Doc',
+                    Text: rawBody,
+                    Checksum: sha256(rawBody),
+                    FieldConfidence: JSON.stringify({ Text: { Score: ConfidenceScale.ExtractorText, SetBy: 'Extract' } }),
+                    ExtractionStatus: 'Complete',
+                    TaggingStatus: 'Complete',
+                    SegmentationStatus: 'Complete',
+                    EmbeddingStatus: 'Complete',
+                    DeleteStatus: null,
+                },
+            ],
+            [
+                'arc-f2-parent',
+                {
+                    ID: 'arc-f2-parent',
+                    ContentSourceID: 'src-f2',
+                    URL: 'https://x.test/indexed-arc.zip',
+                    Name: 'indexed-arc.zip',
+                    Text: '',
+                    Checksum: null,
+                    FieldConfidence: null,
+                    ExtractionStatus: 'Pending',
+                    TaggingStatus: 'Skipped',
+                    SegmentationStatus: 'Skipped',
+                    EmbeddingStatus: 'Skipped',
+                    DeleteStatus: null,
+                },
+            ],
+            [
+                'arc-f2-child',
+                {
+                    ID: 'arc-f2-child',
+                    ContentSourceID: 'src-f2',
+                    ParentID: 'arc-f2-parent',
+                    URL: 'https://x.test/indexed-arc.zip#hr.txt',
+                    Name: 'HR Record',
+                    Text: rawBody,
+                    Checksum: sha256(rawBody),
+                    FieldConfidence: JSON.stringify({ Text: { Score: ConfidenceScale.ExtractorText, SetBy: 'Extract' } }),
+                    ExtractionStatus: 'Complete',
+                    TaggingStatus: 'Complete',
+                    SegmentationStatus: 'Complete',
+                    EmbeddingStatus: 'Complete',
+                    DeleteStatus: null,
+                },
+            ],
+        ]);
+        const chunksById = new Map<string, Record<string, unknown>>([
+            ['chk-redact-1', { ID: 'chk-redact-1', ContentItemID: 'item-f2-redact', Text: rawBody, DeleteStatus: null }],
+            ['chk-quar-1', { ID: 'chk-quar-1', ContentItemID: 'item-f2-quarantine', Text: rawBody, DeleteStatus: null }],
+            ['chk-quar-2', { ID: 'chk-quar-2', ContentItemID: 'item-f2-quarantine', Text: 'Second chunk', DeleteStatus: null }],
+            ['chk-child-q-1', { ID: 'chk-child-q-1', ContentItemID: 'arc-f2-child', Text: rawBody, DeleteStatus: null }],
+        ]);
+        const attributesByItem = new Map<string, Map<string, Record<string, unknown>>>();
+
+        const wrapMapEntity = (map: Map<string, Record<string, unknown>>, fieldNames: string[], initial?: Record<string, unknown>) => {
+            let current: Record<string, unknown> = initial ?? {};
+            const target: Record<string, unknown> = {
+                Fields: fieldNames.map((Name) => ({ Name })),
+                NewRecord: () => undefined,
+                InnerLoad: async (ck: CompositeKey) => {
+                    const id = String(ck.KeyValuePairs[0]?.Value ?? '');
+                    const found = map.get(id);
+                    if (!found) return false;
+                    current = found;
+                    return true;
+                },
+                Load: async () => true,
+                Save: async () => {
+                    if (typeof current['ID'] === 'string') {
+                        map.set(current['ID'], current);
+                    }
+                    return true;
+                },
+                Delete: async () => true,
+            };
+            return new Proxy(target, {
+                get: (t, prop: string) => (prop in t ? t[prop] : current[prop]),
+                set: (t, prop: string, val: unknown) => {
+                    if (prop in t) t[prop] = val;
+                    else current[prop] = val;
+                    return true;
+                },
+            });
+        };
+
+        const provider = {
+            EntityByName: () => undefined,
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: Content Items') {
+                    return wrapMapEntity(itemsById, [...ITEM_FIELDS, 'ContentSourceID', 'ParentID']);
+                }
+                if (entityName === 'MJ: Content Item Chunks') {
+                    return wrapMapEntity(chunksById, ['ID', 'ContentItemID', 'Text', 'DeleteStatus', 'EmbeddingStatus']);
+                }
+                if (entityName === 'MJ: Content Item Attributes') {
+                    const attr: Record<string, unknown> = {};
+                    return new Proxy(
+                        {
+                            NewRecord: () => undefined,
+                            Save: async () => {
+                                const cid = String(attr['ContentItemID'] ?? '');
+                                let m = attributesByItem.get(cid);
+                                if (!m) {
+                                    m = new Map();
+                                    attributesByItem.set(cid, m);
+                                }
+                                m.set(String(attr['Name']), attr);
+                                return true;
+                            },
+                            Delete: async () => true,
+                        },
+                        {
+                            get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : attr[prop]),
+                            set: (_t, prop: string, val: unknown) => {
+                                attr[prop] = val;
+                                return true;
+                            },
+                        }
+                    );
+                }
+                return wrapMapEntity(new Map(), ['ID']);
+            },
+            RunView: async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: Content Items') {
+                    const urlMatch = params.ExtraFilter?.match(/URL\s*=\s*'([^']+)'/);
+                    const parentMatch = params.ExtraFilter?.match(/ParentID\s*=\s*'([^']+)'/);
+                    const rows = Array.from(itemsById.values()).filter((r) => {
+                        if (urlMatch && r['URL'] !== urlMatch[1]) return false;
+                        if (parentMatch && r['ParentID'] !== parentMatch[1]) return false;
+                        if (params.ExtraFilter?.includes('DeleteStatus IS NULL') && r['DeleteStatus'] != null) return false;
+                        return true;
+                    });
+                    return { Success: true, Results: rows };
+                }
+                if (params.EntityName === 'MJ: Content Item Chunks') {
+                    const itemMatch = params.ExtraFilter?.match(/ContentItemID\s*=\s*'([^']+)'/);
+                    const rows = Array.from(chunksById.values()).filter((c) => {
+                        if (itemMatch && c['ContentItemID'] !== itemMatch[1]) return false;
+                        if (params.ExtraFilter?.includes('DeleteStatus IS NULL') && c['DeleteStatus'] != null) return false;
+                        return true;
+                    });
+                    return { Success: true, Results: rows };
+                }
+                if (params.EntityName === 'MJ: Content Item Attributes') {
+                    return { Success: true, Results: [] };
+                }
+                return { Success: true, Results: [] };
+            },
+        } as unknown as IMetadataProvider;
+
+        const khConfigSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+        const khSourceSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'GetContentSourceByID').mockReturnValue({
+            ID: 'src-f2',
+            ContentTypeID: 'ct-1',
+            ContentSourceTypeID: 'cst-1',
+            ContentFileTypeID: 'cft-1',
+        } as unknown as MJContentSourceEntity);
+
+        try {
+            // (a) Redact newly enabled on already-indexed item MUST reset Segmentation/Tagging/Embedding to Pending
+            const redactProcessor = new PipelineProcessor(
+                { Stages: ['ScrubTestIndexedExtractF2', SCRUB_PII_STAGE], IsTest: false, Configuration: { PIIAction: 'Redact' } },
+                {
+                    Hydrator: (p, u) => new WorkingRecordHydrator(p, u),
+                    Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                }
+            );
+            const redactRes = await redactProcessor.ProcessRecord(
+                { RecordID: 'item-f2-redact', EntityID: 'content-item-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+            expect(redactRes.Status).toBe('Succeeded');
+            const redactItem = itemsById.get('item-f2-redact')!;
+            expect(redactItem['Text']).toBe(redactedBody);
+            expect(redactItem['Checksum']).toBe(sha256(redactedBody));
+            expect(redactItem['SegmentationStatus']).toBe('Pending');
+            expect(redactItem['TaggingStatus']).toBe('Pending');
+            expect(redactItem['EmbeddingStatus']).toBe('Pending');
+
+            // Re-running once downstream completes with the SAME Redact policy & unchanged raw text MUST be idempotent
+            redactItem['SegmentationStatus'] = 'Complete';
+            redactItem['TaggingStatus'] = 'Complete';
+            redactItem['EmbeddingStatus'] = 'Complete';
+            const redactRepeat = await redactProcessor.ProcessRecord(
+                { RecordID: 'item-f2-redact', EntityID: 'content-item-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+            expect(redactRepeat.Status).toBe('Succeeded');
+            expect(redactItem['SegmentationStatus']).toBe('Complete');
+            expect(redactItem['TaggingStatus']).toBe('Complete');
+            expect(redactItem['EmbeddingStatus']).toBe('Complete');
+
+            // (b1) Quarantine on already-indexed top-level item MUST mark ALL live chunks DeleteStatus='Pending'
+            const quarantineProcessor = new PipelineProcessor(
+                { Stages: ['ScrubTestIndexedExtractF2', SCRUB_PII_STAGE], IsTest: false, Configuration: { PIIAction: 'Quarantine' } },
+                {
+                    Hydrator: (p, u) => new WorkingRecordHydrator(p, u),
+                    Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                }
+            );
+            const quarRes = await quarantineProcessor.ProcessRecord(
+                { RecordID: 'item-f2-quarantine', EntityID: 'content-item-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+            expect(quarRes.Status).toBe('Skipped');
+            const quarItem = itemsById.get('item-f2-quarantine')!;
+            expect(quarItem['Text']).toBeNull();
+            expect(quarItem['Name']).toBeNull();
+            expect(quarItem['Checksum']).toBeNull();
+            expect(quarItem['ExtractionStatus']).toBe('Skipped');
+            expect(quarItem['SegmentationStatus']).toBe('Skipped');
+            expect(quarItem['TaggingStatus']).toBe('Skipped');
+            expect(quarItem['EmbeddingStatus']).toBe('Skipped');
+            expect(chunksById.get('chk-quar-1')?.['DeleteStatus']).toBe('Pending');
+            expect(chunksById.get('chk-quar-2')?.['DeleteStatus']).toBe('Pending');
+
+            // (b2) Quarantine on already-indexed archive child MUST clear child fields & mark its live chunk Pending delete
+            const archiveQuarantineProcessor = new PipelineProcessor(
+                { Stages: ['ScrubTestIndexedArchiveF2', SCRUB_PII_STAGE], IsTest: false, Configuration: { PIIAction: 'Quarantine' } },
+                {
+                    Hydrator: (p, u) => new WorkingRecordHydrator(p, u),
+                    Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                }
+            );
+            const arcQuarRes = await archiveQuarantineProcessor.ProcessRecord(
+                { RecordID: 'arc-f2-parent', EntityID: 'content-item-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+            expect(arcQuarRes.Status).toBe('Succeeded');
+            const quarChild = itemsById.get('arc-f2-child')!;
+            expect(quarChild['Text']).toBeNull();
+            expect(quarChild['Name']).toBeNull();
+            expect(quarChild['Checksum']).toBeNull();
+            expect(quarChild['ExtractionStatus']).toBe('Skipped');
+            expect(quarChild['SegmentationStatus']).toBe('Skipped');
+            expect(quarChild['TaggingStatus']).toBe('Skipped');
+            expect(quarChild['EmbeddingStatus']).toBe('Skipped');
+            expect(chunksById.get('chk-child-q-1')?.['DeleteStatus']).toBe('Pending');
+        } finally {
+            khConfigSpy.mockRestore();
+            khSourceSpy.mockRestore();
+        }
+    });
+
+    it('continues with Stage-1 results and records Stage2Degraded for StructuredPII ambiguous values under PIIProtectionStartup default routes while keeping semantic/FailClosed/explicit Stage-2 fail-closed (Cycle 3 F-4)', async () => {
+        // Reproduce shipped defaults: ConfigureStage2Model allows Local/VPC_Private/BAA_Cloud (0 attested BAAs),
+        // while the shipped PII prompts bind to Google (Gemini 3.1 Flash-Lite) and Anthropic (Claude Haiku 4.5).
+        const shippedRoutesAdapter: IPromptExecutionAdapter = {
+            FindPromptByName: async (name: string) => ({ ID: `prompt-${name}`, Name: name }) as never,
+            ResolvePromptRoutes: async () => [
+                {
+                    ModelID: 'm-gemini',
+                    ModelName: 'Gemini 3.1 Flash-Lite',
+                    VendorName: 'Google',
+                    DriverClass: 'GeminiLLM',
+                    Priority: 1,
+                },
+                {
+                    ModelID: 'm-claude',
+                    ModelName: 'Claude Haiku 4.5',
+                    VendorName: 'Anthropic',
+                    DriverClass: 'AnthropicLLM',
+                    Priority: 2,
+                },
+            ],
+            ExecutePrompt: async () => {
+                throw new Error('Must never call ExecutePrompt for un-attested Public_Cloud routes');
+            },
+        };
+
+        PIIProtectionStartup.Instance.ConfigureStage2Model(TEST_USER, undefined, {
+            PromptAdapter: shippedRoutesAdapter,
+        });
+
+        try {
+            const persisted = new Map<string, { Stage2Degraded?: boolean }>();
+            const stage = new ScrubPIIStage();
+            stage.AttributeLoader = async () => null;
+            stage.AttributePersister = async (id, meta) => {
+                persisted.set(id, { Stage2Degraded: meta.Stage2Degraded });
+            };
+
+            // 1. Ambiguous 9-digit member ID under default StructuredPII -> MUST succeed & record Stage2Degraded
+            const recMember = makeRecord('r-f4-member', 'Renewal', 'Member ID 482910384 renewed.');
+            const outMember = await stage.Run(recMember, makeContext({ PIIAction: 'Redact' }));
+            expect(outMember.Status).toBe('Complete');
+            expect(recMember.Get('Text')).toBe('Member ID 482910384 renewed.');
+            expect(recMember.GetExtension(SCRUB_PII_STAGE, 'stage2Degraded')).toBe(true);
+            expect(persisted.get('r-f4-member')?.Stage2Degraded).toBe(true);
+
+            // 2. Ambiguous EIN-like SKU under default StructuredPII -> MUST succeed & record Stage2Degraded
+            const recSku = makeRecord('r-f4-sku', 'Inventory', 'SKU 12-3456789 is out of stock');
+            const outSku = await stage.Run(recSku, makeContext({ PIIAction: 'Redact' }));
+            expect(outSku.Status).toBe('Complete');
+            expect(recSku.Get('Text')).toBe('SKU 12-3456789 is out of stock');
+            expect(recSku.GetExtension(SCRUB_PII_STAGE, 'stage2Degraded')).toBe(true);
+            expect(persisted.get('r-f4-sku')?.Stage2Degraded).toBe(true);
+
+            // 3. Real email alongside ambiguous Member ID -> email still redacted, succeeds with Stage2Degraded=true
+            const recMixed = makeRecord('r-f4-mixed', 'HR', 'Contact alice@example.org regarding Member ID 482910384');
+            const outMixed = await stage.Run(recMixed, makeContext({ PIIAction: 'Redact' }));
+            expect(outMixed.Status).toBe('Complete');
+            expect(recMixed.Get('Text')).toBe('Contact [REDACTED_EMAIL_ADDRESS] regarding Member ID 482910384');
+            expect(recMixed.GetExtension(SCRUB_PII_STAGE, 'stage2Degraded')).toBe(true);
+
+            // 4. Semantic profiles, FailClosed profiles, semantic EntityTypes, and explicit Stage-2 MUST still fail closed!
+            await expect(
+                stage.Run(
+                    makeRecord('r-f4-ner', 'Note', 'Patient Jane Doe lives in Boston'),
+                    makeContext({ PIIAction: 'Redact', PIIProfile: 'EnterpriseNER' })
+                )
+            ).rejects.toBeInstanceOf(TransientStageError);
+
+            await expect(
+                stage.Run(
+                    makeRecord('r-f4-hipaa', 'Note', 'Patient Jane Doe lives in Boston'),
+                    makeContext({ PIIAction: 'Redact', PIIProfile: 'HIPAA_SafeHarbor' })
+                )
+            ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+
+            await expect(
+                stage.Run(
+                    makeRecord('r-f4-pci', 'Payment', 'Member ID 482910384 account 9876543210'),
+                    makeContext({ PIIAction: 'Redact', PIIProfile: 'PCIDSS' })
+                )
+            ).rejects.toBeInstanceOf(PIIStage2FailedClosedError);
+
+            await expect(
+                stage.Run(
+                    makeRecord('r-f4-explicit-s2', 'Renewal', 'Member ID 482910384 renewed.'),
+                    makeContext({ PIIAction: 'Redact', PIIEnableStage2: true })
+                )
+            ).rejects.toBeInstanceOf(TransientStageError);
+
+            expect(SCRUB_PII_STAGE2_DEGRADED_ATTRIBUTE).toBe('ScrubPII:Stage2Degraded');
+        } finally {
+            MJPIIProtectionEngine.Instance.ClearStage2Model();
+        }
+    });
+
+    it('sweeps former child items for deletion when a container re-extracts to zero children under ["Extract", "ScrubPII"] (Cycle 3 F-5)', async () => {
+        let emitStatus: 'Complete' | 'Skipped' = 'Complete';
+
+        @RegisterClass(BasePipelineStage, 'ScrubTestEmptyContainerExtractF5')
+        class ScrubTestEmptyContainerExtractF5 extends BasePipelineStage {
+            public readonly Name = 'ScrubTestEmptyContainerExtractF5';
+            public readonly Entity = 'Content Item' as const;
+            public readonly StatusField = 'ExtractionStatus';
+
+            public async Run(record: WorkingRecord): Promise<StageOutcome> {
+                record.MarkComplete();
+                return emitStatus === 'Skipped'
+                    ? Outcome.Skipped('Archive is now empty')
+                    : Outcome.Complete('Container now has 0 members');
+            }
+        }
+        void ScrubTestEmptyContainerExtractF5;
+
+        const runScenario = async (mode: 'Complete' | 'Skipped') => {
+            emitStatus = mode;
+            const childItems = new Map<string, Record<string, unknown>>([
+                ['former-child-1', { ID: 'former-child-1', ParentID: 'container-f5', URL: 'https://x.test/arc.zip#old1.txt', DeleteStatus: null }],
+                ['former-child-2', { ID: 'former-child-2', ParentID: 'container-f5', URL: 'https://x.test/arc.zip#old2.txt', DeleteStatus: null }],
+            ]);
+            const containerRow: Record<string, unknown> = {
+                ID: 'container-f5',
+                ContentSourceID: 'src-f5',
+                URL: 'https://x.test/arc.zip',
+                Name: 'arc.zip',
+                Text: '',
+                ExtractionStatus: 'Pending',
+                TaggingStatus: 'Pending',
+                SegmentationStatus: 'Pending',
+                EmbeddingStatus: 'Pending',
+                DeleteStatus: null,
+            };
+
+            let orphanQueryIssued = false;
+            const provider = {
+                EntityByName: () => undefined,
+                GetEntityObject: async (entityName: string) => {
+                    if (entityName === 'MJ: Content Items') {
+                        let current: Record<string, unknown> = containerRow;
+                        return new Proxy(
+                            {
+                                Fields: [...ITEM_FIELDS, 'ContentSourceID', 'ParentID'].map((Name) => ({ Name })),
+                                InnerLoad: async (ck: CompositeKey) => {
+                                    const id = String(ck.KeyValuePairs[0]?.Value ?? '');
+                                    if (id === 'container-f5') {
+                                        current = containerRow;
+                                        return true;
+                                    }
+                                    const found = childItems.get(id);
+                                    if (!found) return false;
+                                    current = found;
+                                    return true;
+                                },
+                                Save: async () => true,
+                                NewRecord: () => undefined,
+                            },
+                            {
+                                get: (t, prop: string) => (prop in t ? (t as Record<string, unknown>)[prop] : current[prop]),
+                                set: (_t, prop: string, val: unknown) => {
+                                    current[prop] = val;
+                                    return true;
+                                },
+                            }
+                        );
+                    }
+                    return {};
+                },
+                RunView: async (params: { EntityName: string; ExtraFilter?: string }) => {
+                    if (params.EntityName === 'MJ: Content Items' && params.ExtraFilter?.includes('ParentID')) {
+                        orphanQueryIssued = true;
+                        return { Success: true, Results: Array.from(childItems.values()) };
+                    }
+                    if (params.EntityName === 'MJ: Content Sources') {
+                        return { Success: true, Results: [{ ID: 'src-f5', ContentTypeID: 'ct-f5', RedactionModeID: null }] };
+                    }
+                    if (params.EntityName === 'MJ: Content Types') {
+                        return { Success: true, Results: [{ ID: 'ct-f5', RedactionModeID: null }] };
+                    }
+                    return { Success: true, Results: [] };
+                },
+            } as unknown as IMetadataProvider;
+
+            const processor = new PipelineProcessor(
+                { Stages: ['ScrubTestEmptyContainerExtractF5', SCRUB_PII_STAGE], IsTest: false, Configuration: {} },
+                {
+                    Hydrator: (p, u) => new WorkingRecordHydrator(p, u),
+                    Committer: (p, u) => new WorkingRecordCommitter(p, u),
+                }
+            );
+
+            await processor.ProcessRecord(
+                { RecordID: 'container-f5', EntityID: 'content-item-entity' },
+                { Provider: provider, ContextUser: TEST_USER }
+            );
+
+            expect(orphanQueryIssued).toBe(true);
+            expect(childItems.get('former-child-1')?.['DeleteStatus']).toBe('Pending');
+            expect(childItems.get('former-child-2')?.['DeleteStatus']).toBe('Pending');
+        };
+
+        await runScenario('Complete');
+        await runScenario('Skipped');
     });
 });

@@ -26,11 +26,12 @@ import { NormalizeUUID, UUIDMap } from '@memberjunction/global';
 import { IMetadataProvider, LogError, LogStatus, RunView, UserInfo } from '@memberjunction/core';
 import { AccessResolver } from './AccessResolver.js';
 import { GetEntityName } from './EntityFieldMap.js';
-import { ChildCommitDefaults, WorkingRecordCommitter } from './WorkingRecordCommitter.js';
+import { ChildCommitDefaults, CommitResult, WorkingRecordCommitter } from './WorkingRecordCommitter.js';
 import { WorkingRecordHydrator } from './WorkingRecordHydrator.js';
 import { ContentPipelineDeleteMarker } from './ContentPipelineDeleteMarker.js';
 import { ContentSourceConfigurationResolver } from './ContentSourceConfigurationResolver.js';
 import { DISCOVER_STAGE, IsSyncMode } from './stages/DiscoverStage.js';
+import { SCRUB_PII_STAGE, ScrubPIIStage } from './stages/ScrubPIIStage.js';
 import { WhereAnyOf, WhereEqual } from './Filters.js';
 import { ItemEmbeddingRollup } from './ItemEmbeddingRollup.js';
 import { OwningItemID } from './VectorRouting.js';
@@ -212,7 +213,7 @@ export class PipelineProcessor implements IRecordProcessor {
             // so a child that failed must leave the parent to be retried. Child commits are idempotent.
             let children = 0;
             if (outcome.Status === 'Complete') {
-                const persisted = await this.persistChildren(working, record, context);
+                const persisted = await this.persistChildren(working, record, context, producingStage);
                 children = persisted.Committed;
                 if (persisted.Failed > 0) {
                     const detail = persisted.FirstError ? `: ${persisted.FirstError}` : '';
@@ -224,7 +225,7 @@ export class PipelineProcessor implements IRecordProcessor {
                     await this.markReportedRemovals(working, context);
                 }
             } else if (outcome.Status === 'Skipped') {
-                await this.sweepOrphans(working, context);
+                await this.sweepOrphans(working, context, producingStage);
             }
             if (this.shouldSuppressCommitForAbort(context)) {
                 return this.toRecordResult(Outcome.Retry(`${producingStage.Name} stopped: ${reasonOf(context.Signal!)}`), started, null);
@@ -292,7 +293,7 @@ export class PipelineProcessor implements IRecordProcessor {
                         ready.Set(record.RecordID, { Record: record, RecordID: record.RecordID, ResultKey: resultKey, Working: working, Context: recordCtx });
                     } else {
                         if (outcome.Status === 'Skipped') {
-                            await this.sweepOrphans(working, recordCtx);
+                            await this.sweepOrphans(working, recordCtx, producingStage);
                         }
                         // Commit the non-Complete outcome too: a status, or for a Retry the wait before the next attempt.
                         // Left alone, the record would be selected again by every run.
@@ -433,7 +434,7 @@ export class PipelineProcessor implements IRecordProcessor {
                 try {
                     let children = 0;
                     if (entry && outcome.Status === 'Complete' && entry.Working.Children.length > 0) {
-                        const persisted = await this.persistChildren(entry.Working, entry.Record, recordCtx);
+                        const persisted = await this.persistChildren(entry.Working, entry.Record, recordCtx, this.lastStage);
                         children = persisted.Committed;
                         if (persisted.Failed > 0) {
                             const detail = persisted.FirstError ? `: ${persisted.FirstError}` : '';
@@ -442,7 +443,7 @@ export class PipelineProcessor implements IRecordProcessor {
                             );
                         }
                     } else if (entry && outcome.Status === 'Skipped') {
-                        await this.sweepOrphans(entry.Working, recordCtx);
+                        await this.sweepOrphans(entry.Working, recordCtx, this.lastStage);
                     }
                     if (this.shouldSuppressCommitForAbort(recordCtx)) {
                         results.set(
@@ -742,7 +743,8 @@ export class PipelineProcessor implements IRecordProcessor {
 
     /** Whether this run embeds chunks, whose items take their status from them. */
     private get rollsUpItems(): boolean {
-        return this.lastStage.Entity === 'Content Item Chunk' && this.lastStage.StatusField === 'EmbeddingStatus';
+        const statusStage = this.resolveStatusStage(this.lastStage);
+        return statusStage.Entity === 'Content Item Chunk' && statusStage.StatusField === 'EmbeddingStatus';
     }
 
     /** Commit what the stage produced and report one outcome per child. A test reports children by URL. */
@@ -750,13 +752,15 @@ export class PipelineProcessor implements IRecordProcessor {
         working: WorkingRecord,
         record: RecordRef,
         context: RecordProcessorContext,
+        producingStage: BasePipelineStage = this.lastStage,
     ): Promise<{ Committed: number; Failed: number; FirstError?: string }> {
         if (working.Children.length === 0) {
-            await this.sweepOrphans(working, context);
+            await this.sweepOrphans(working, context, producingStage);
             return { Committed: 0, Failed: 0 };
         }
         const committer = this.storage.Committer(context.Provider, context.ContextUser);
         const defaults = this.childDefaults(working);
+        await this.scrubUnscrubbedInlineTextChildren(working.Children, defaults, record.RecordID, context);
         const chunkIdsBySequence = new Map<number, string>();
         let committed = 0;
         let failed = 0;
@@ -776,7 +780,7 @@ export class PipelineProcessor implements IRecordProcessor {
                 if (typeof defaults.ContentSourceID === 'string' && !child.GetExtension<string>('Pipeline', 'contentSourceID')) {
                     child.SetExtension('Pipeline', 'contentSourceID', defaults.ContentSourceID);
                 }
-                const nested = await this.persistChildren(child, record, context);
+                const nested = await this.persistChildren(child, record, context, producingStage);
                 committed += nested.Committed;
                 failed += nested.Failed;
                 firstError ??= nested.FirstError;
@@ -784,9 +788,64 @@ export class PipelineProcessor implements IRecordProcessor {
         }
         if (failed === 0) {
             // Only a complete set of children says what no longer exists.
-            await this.sweepOrphans(working, context);
+            await this.sweepOrphans(working, context, producingStage);
         }
         return { Committed: committed, Failed: failed, FirstError: firstError };
+    }
+
+    /**
+     * Applies `ScrubPIIStage` (resolving the `ContentSource ?? ContentType` redaction cascade) to any
+     * child `Content Item` that carries inline `Text` (and will therefore commit with
+     * `ExtractionStatus = 'Complete'`, bypassing `Extract` + `ScrubPII`) when `ScrubPII` has not
+     * already run on it (F-3). Fails closed if the cascade, redaction mode, or Stage-2 check fails.
+     */
+    private async scrubUnscrubbedInlineTextChildren(
+        children: readonly WorkingRecord[],
+        defaults: ChildCommitDefaults,
+        parentKey: string,
+        context: RecordProcessorContext,
+    ): Promise<void> {
+        const pending = children.filter(
+            (child) =>
+                child.Entity === 'Content Item' &&
+                this.childStatus(child) === 'Complete' &&
+                child.GetExtension(SCRUB_PII_STAGE, 'action') === undefined,
+        );
+        if (pending.length === 0) {
+            return;
+        }
+        const defaultSourceID = typeof defaults.ContentSourceID === 'string' ? defaults.ContentSourceID : undefined;
+        for (const child of pending) {
+            if (defaultSourceID && !child.GetExtension<string>('Pipeline', 'contentSourceID')) {
+                child.SetExtension('Pipeline', 'contentSourceID', defaultSourceID);
+            }
+        }
+        const scrubStage = (BasePipelineStage.Resolve(SCRUB_PII_STAGE) as ScrubPIIStage | null) ?? new ScrubPIIStage();
+        const budget = this.startBudget(context.Signal);
+        try {
+            const stageCtx = this.buildContext(scrubStage, context, parentKey, budget.Signal);
+            await scrubStage.Prepare(pending, stageCtx);
+            for (const child of pending) {
+                const outcome = await scrubStage.Run(child, stageCtx);
+                if (outcome.Status === 'Skipped') {
+                    child.MarkComplete();
+                    child.SetExtension('Pipeline', 'childSkipped', true);
+                    if (outcome.Message) {
+                        child.SetExtension('Pipeline', 'childSkipReason', outcome.Message);
+                    }
+                } else if (outcome.Status === 'Retry') {
+                    throw new TransientStageError(
+                        outcome.Message ?? `ScrubPII requested retry for inline-text child '${child.Identity.Key}'`,
+                    );
+                } else if (outcome.Status === 'Failed') {
+                    throw new FatalStageError(
+                        outcome.Message ?? `ScrubPII failed for inline-text child '${child.Identity.Key}'`,
+                    );
+                }
+            }
+        } finally {
+            budget.Dispose();
+        }
     }
 
     /** Link a hierarchical child chunk (`Pipeline.parentSequence`) to its already-saved parent chunk ID. */
@@ -955,11 +1014,17 @@ export class PipelineProcessor implements IRecordProcessor {
                     child.Identity.RecordID = commitResult.RecordID;
                 }
                 const postCommits = child.GetExtension<
-                    Array<(committed: WorkingRecord, ctx: RecordProcessorContext) => Promise<void>>
+                    Array<
+                        (
+                            committed: WorkingRecord,
+                            ctx: RecordProcessorContext,
+                            commitResult?: CommitResult,
+                        ) => Promise<void>
+                    >
                 >('Pipeline', 'postCommit');
                 if (postCommits && postCommits.length > 0) {
                     for (const hook of postCommits) {
-                        await hook(child, context);
+                        await hook(child, context, commitResult);
                     }
                 }
             }
@@ -980,7 +1045,11 @@ export class PipelineProcessor implements IRecordProcessor {
     }
 
     /** Housekeeping: a failed sweep must not fail a record whose stage succeeded; the next run sweeps again. */
-    private async sweepOrphans(working: WorkingRecord, context: RecordProcessorContext): Promise<void> {
+    private async sweepOrphans(
+        working: WorkingRecord,
+        context: RecordProcessorContext,
+        producingStage: BasePipelineStage = this.lastStage,
+    ): Promise<void> {
         if (this.config.IsTest || !working.Identity.RecordID || working.Entity !== 'Content Item') {
             return; // Discover over a source adds; Sync over a source reconciles via evaluateSyncWalk.
         }
@@ -988,9 +1057,10 @@ export class PipelineProcessor implements IRecordProcessor {
             return;
         }
         try {
+            const statusField = this.resolveStatusStage(producingStage).StatusField;
             const firstEntity = working.Children[0]?.Entity;
-            const isSegment = firstEntity === 'Content Item Chunk' || (!firstEntity && this.lastStage.StatusField === 'SegmentationStatus');
-            const isExtract = firstEntity === 'Content Item' || (!firstEntity && this.lastStage.StatusField === 'ExtractionStatus');
+            const isSegment = firstEntity === 'Content Item Chunk' || (!firstEntity && statusField === 'SegmentationStatus');
+            const isExtract = firstEntity === 'Content Item' || (!firstEntity && statusField === 'ExtractionStatus');
             if (!isSegment && !isExtract) {
                 return;
             }

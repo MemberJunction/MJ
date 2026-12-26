@@ -299,6 +299,11 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     /** Optional injectable `RedactionModeResolver` override for unit tests without live DB access. */
     public PIIModeResolver?: RedactionModeResolver;
 
+    /** Number of PII scrub calls in this run where Stage-2 verification degraded under a Stage-1-only fallback profile. */
+    public get PIIStage2DegradedCount(): number {
+        return this.piiScrubber?.Stage2DegradedCount ?? 0;
+    }
+
     /** Lazily created per-processor PII scrubber when `redactionModeID` is configured. */
     private piiScrubber?: FeaturePipelinePIIScrubber;
 

@@ -155,6 +155,8 @@ export class WorkingRecordCommitter {
             written.push(...this.applyColumns(record, entityObject, 'completionColumns'));
             written.push(...this.clearColumns(record, entityObject, 'completionClears'));
         }
+        const textChangedByScrub =
+            written.includes('Text') && record.GetExtension<boolean>('ScrubPII', 'textModified') === true;
         const resetConfidence = await this.reconcileExtractedContent(
             record,
             entityObject,
@@ -163,6 +165,7 @@ export class WorkingRecordCommitter {
             storedChecksum,
             changedNonTextFields.length > 0 || customWritten.length > 0,
             written,
+            textChangedByScrub,
         );
         if (statusField && status !== null && this.hasField(entityObject, statusField)) {
             this.writeColumn(entityObject, statusField, status);
@@ -422,15 +425,23 @@ export class WorkingRecordCommitter {
         storedChecksum: string | null,
         metadataChanged: boolean,
         written: string[],
+        textChangedByScrub = false,
     ): Promise<boolean> {
         const request = record.GetExtension<PipelineStageRequest>('Pipeline', 'request');
+        const extractedChecksum = record.GetExtension<string>('Pipeline', 'checksum');
+        if (record.Entity === 'Content Item' && status === 'Complete' && textChangedByScrub) {
+            if (extractedChecksum) {
+                written.push(...this.applyValues(entityObject, { Checksum: extractedChecksum }));
+            }
+            written.push(...this.resetDownstream(record, entityObject, 'ExtractionStatus'));
+            return false;
+        }
         if (record.Entity !== 'Content Item' || statusField !== 'ExtractionStatus' || status !== 'Complete') {
             if (request === 'MetadataChanged') {
                 await this.settleMetadataChange(entityObject, written);
             }
             return false;
         }
-        const extractedChecksum = record.GetExtension<string>('Pipeline', 'checksum');
         if (!extractedChecksum) {
             // No hash to compare, so the content is taken as unchanged. A new decorator still has to
             // reach the chunks (see settleMetadataChange); other metadata waits for a hashed extraction.

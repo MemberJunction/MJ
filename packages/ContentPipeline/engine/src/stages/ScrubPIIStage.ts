@@ -33,6 +33,7 @@
  * @module @memberjunction/content-pipeline
  */
 
+import { createHash } from 'node:crypto';
 import { type IMetadataProvider, LogError, RunView, type UserInfo, WellKnownUserSource } from '@memberjunction/core';
 import type {
     MJContentItemAttributeEntity,
@@ -75,6 +76,7 @@ import {
     type ResolvedRedactionMode,
     RunWithPIIDecisionContext,
 } from '@memberjunction/pii-protection-mj';
+import { ContentPipelineDeleteMarker } from '../ContentPipelineDeleteMarker.js';
 import { WhereEqual } from '../Filters.js';
 
 /** Stage registration key for the PII scrubbing stage. */
@@ -113,7 +115,6 @@ const CANONICAL_STAGE2_MODES: Readonly<Record<string, PIIStage2Mode>> = {
 };
 
 const PREPARED_EXTENSION_KEY = '_prepared';
-const MIN_SCRUB_CONFIDENCE = 10; // Ensures scrubbed values always replace pre-scrubbed extracted Text/Title proposals
 const PLACEHOLDER_TOKEN_REGEX = new RegExp(`\\[\\[PII:[A-Z0-9_:]{1,${MAX_PLACEHOLDER_BODY_LENGTH}}\\]\\]`);
 
 /** Cascaded `RedactionModeID` values read from `MJ: Content Sources` and `MJ: Content Types`. */
@@ -354,13 +355,13 @@ export class ScrubPIIStage extends BasePipelineStage {
         const entityTypes = Array.from(entityTypesSet);
         const stage2Degraded = Boolean(TextResult?.Stage2Degraded || TitleResult?.Stage2Degraded);
         if (stage2Degraded) {
-            if (policy.Action === 'Quarantine' || (policy.RequiresStage2 && !policy.AllowDegradedFallback)) {
+            if (policy.RequiresStage2 && (policy.Action === 'Quarantine' || !policy.AllowDegradedFallback)) {
                 throw new TransientStageError(
                     `ScrubPIIStage: Stage-2 PII detection degraded/unavailable for Content Item '${record.Identity.Key}' while '${policy.Action}' / semantic protection is active; failing closed for retry.`
                 );
             }
             context.Log.Warning(
-                `ScrubPIIStage: Stage-2 PII detection degraded for Content Item '${record.Identity.Key}'; continuing with explicit PIIAllowDegradedFallback=true.`
+                `ScrubPIIStage: Stage-2 PII detection degraded for Content Item '${record.Identity.Key}'; continuing with Stage-1 results.`
             );
         }
 
@@ -429,10 +430,14 @@ export class ScrubPIIStage extends BasePipelineStage {
                 hasPlaceholders
             );
             if (quarantined) {
+                // Retire any existing live chunks of this item (or of an existing archive child matched by
+                // CommitChild) so raw PII cannot survive in ContentItemChunk or vector indexes once Segment
+                // is marked Skipped (F-2).
+                await this.markOrDeferQuarantinedChunksForDeletion(record, context);
                 // Prevent any un-scrubbed Text/Title proposed earlier in this chain from being committed,
-                // mark the item complete, and explicitly clear raw Text & Name (Title's DB column on
-                // MJ: Content Items) and skip downstream stages so neither child commits nor separately
-                // scheduled Tag/Segment/Embed processes expose PII (F-2).
+                // mark the item complete, and explicitly clear raw Text, Name (Title's DB column on
+                // MJ: Content Items), and Checksum and skip downstream stages so neither child commits nor
+                // separately scheduled Tag/Segment/Embed processes expose PII (F-2).
                 record.ClearChanged();
                 record.MarkComplete();
                 const existingColumns = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
@@ -443,7 +448,11 @@ export class ScrubPIIStage extends BasePipelineStage {
                     EmbeddingStatus: 'Skipped',
                 });
                 const existingClears = record.GetExtension<string[]>('Pipeline', 'clearColumns') ?? [];
-                record.SetExtension('Pipeline', 'clearColumns', Array.from(new Set([...existingClears, 'Text', 'Name'])));
+                record.SetExtension(
+                    'Pipeline',
+                    'clearColumns',
+                    Array.from(new Set([...existingClears, 'Text', 'Name', 'Checksum']))
+                );
                 return Outcome.Skipped(`Content item quarantined after detecting ${totalFindings} PII finding(s)`);
             }
             return Outcome.Complete();
@@ -637,12 +646,18 @@ export class ScrubPIIStage extends BasePipelineStage {
         );
 
         if (scrubbedText !== null) {
-            const nextConf = Math.max(record.GetConfidence('Text') + 1, MIN_SCRUB_CONFIDENCE);
-            record.Propose('Text', scrubbedText, nextConf, SCRUB_PII_STAGE);
+            this.proposeScrubbedField(record, 'Text', scrubbedText);
+            // Align Pipeline.checksum with the scrubbed text that will actually be persisted so enabling
+            // or changing redaction on already-indexed content forces a downstream reset (F-2), while
+            // re-extracting unchanged content under the same policy remains idempotent.
+            record.SetExtension('Pipeline', 'checksum', this.sha256Text(scrubbedText));
+            record.SetExtension(SCRUB_PII_STAGE, 'textModified', true);
         }
         if (scrubbedTitle !== null) {
-            const nextConf = Math.max(record.GetConfidence('Title') + 1, MIN_SCRUB_CONFIDENCE);
-            record.Propose('Title', scrubbedTitle, nextConf, SCRUB_PII_STAGE);
+            this.proposeScrubbedField(record, 'Title', scrubbedTitle);
+            if (scrubbedText === null && record.GetExtension<string>('Pipeline', 'request') !== 'Reprocess') {
+                record.SetExtension('Pipeline', 'request', 'MetadataChanged');
+            }
         }
 
         this.writeExtensions(
@@ -949,7 +964,12 @@ export class ScrubPIIStage extends BasePipelineStage {
         }
         let parsed: PIIStage2Mode | undefined;
         if (typeof rawValue === 'boolean') {
-            parsed = rawValue ? undefined : 'Off';
+            if (rawValue) {
+                const def = GetProfileDefinition(profile);
+                parsed = def.DefaultStage2Mode === 'Always' ? 'Always' : 'AmbiguousOnly';
+            } else {
+                parsed = 'Off';
+            }
         } else if (typeof rawValue === 'string') {
             const trimmed = rawValue.trim();
             if (trimmed.length === 0) {
@@ -995,7 +1015,6 @@ export class ScrubPIIStage extends BasePipelineStage {
         }
         const def = GetProfileDefinition(profile);
         return (
-            def.DefaultStage2Mode !== 'Off' ||
             def.DefaultStage2FailureMode === 'FailClosed' ||
             def.EntityTypes.some((e) => IsSemanticEntityType(e)) ||
             (entityTypes?.some((e) => IsSemanticEntityType(e)) ?? false)
@@ -1354,6 +1373,116 @@ export class ScrubPIIStage extends BasePipelineStage {
         record.SetExtension(SCRUB_PII_STAGE, 'vaultId', vaultId);
         record.SetExtension(SCRUB_PII_STAGE, 'stage2Degraded', stage2Degraded);
         record.SetExtension(SCRUB_PII_STAGE, 'priorVaultUnrecoverable', priorVaultUnrecoverable);
+    }
+
+    /**
+     * Proposes a scrubbed replacement for `field` while preserving the producing stage's original
+     * `Confidence` and `SetBy` provenance so subsequent `Extract` updates on top-level items and
+     * archive members are never silently rejected by a higher-confidence `'ScrubPII'` owner (F-1).
+     */
+    private proposeScrubbedField(record: WorkingRecord, field: 'Text' | 'Title', scrubbedValue: string): void {
+        const prior = record.GetField(field);
+        const confidence = prior ? prior.Confidence : 0;
+        const setBy = prior ? prior.SetBy : SCRUB_PII_STAGE;
+        record.Propose(field, scrubbedValue, confidence, setBy);
+    }
+
+    /** Computes a lowercase 64-char SHA-256 hex digest matching `ExtractStage` and `WorkingRecordCommitter`. */
+    private sha256Text(text: string): string {
+        return createHash('sha256').update(text, 'utf8').digest('hex');
+    }
+
+    /**
+     * Immediately marks all live chunks of a quarantined persisted item for deletion, or registers a
+     * `Pipeline.postCommit` hook on newly extracted child items so any pre-existing matched child's
+     * live chunks are marked for deletion right after `CommitChild` resolves its `RecordID` (F-2).
+     */
+    private async markOrDeferQuarantinedChunksForDeletion(
+        record: WorkingRecord,
+        context: StageContext
+    ): Promise<void> {
+        if (context.IsTest) {
+            return;
+        }
+        const itemID = record.Identity.RecordID;
+        if (itemID) {
+            await this.markLiveChunksForDeletion(itemID, context);
+            return;
+        }
+        const existingHooks =
+            record.GetExtension<
+                Array<
+                    (
+                        committed: WorkingRecord,
+                        ctx: { Provider: IMetadataProvider; ContextUser: UserInfo },
+                        commitResult?: { Created?: boolean }
+                    ) => Promise<void>
+                >
+            >('Pipeline', 'postCommit') ?? [];
+        const hook = async (
+            committed: WorkingRecord,
+            ctx: { Provider: IMetadataProvider; ContextUser: UserInfo },
+            commitResult?: { Created?: boolean }
+        ): Promise<void> => {
+            const committedID = committed.Identity.RecordID;
+            if (!committedID || commitResult?.Created === true) {
+                return;
+            }
+            const commitContext: StageContext = {
+                ...context,
+                Provider: ctx.Provider ?? context.Provider,
+                ContextUser: ctx.ContextUser ?? context.ContextUser,
+            };
+            await this.markLiveChunksForDeletion(committedID, commitContext);
+        };
+        record.SetExtension('Pipeline', 'postCommit', [...existingHooks, hook]);
+    }
+
+    /**
+     * Marks every live (`DeleteStatus IS NULL`) `MJ: Content Item Chunks` row belonging to `itemID`
+     * as `DeleteStatus = 'Pending'` so quarantined items never retain raw PII in chunks or vectors.
+     * Throws `TransientStageError` if querying or marking any chunk fails so the item retries safely.
+     */
+    private async markLiveChunksForDeletion(itemID: string, context: StageContext): Promise<void> {
+        if (
+            !context.Provider ||
+            !('RunView' in context.Provider) ||
+            typeof context.Provider.RunView !== 'function'
+        ) {
+            return;
+        }
+        const rv = RunView.FromMetadataProvider(context.Provider);
+        const liveChunks = await rv.RunView<{ ID: string }>(
+            {
+                EntityName: 'MJ: Content Item Chunks',
+                ExtraFilter: WhereEqual({ ContentItemID: itemID, DeleteStatus: null }),
+                Fields: ['ID'],
+                ResultType: 'simple',
+                IgnoreMaxRows: true,
+            },
+            context.ContextUser
+        );
+        if (!liveChunks.Success) {
+            throw new TransientStageError(
+                `ScrubPIIStage: failed querying live chunks of quarantined Content Item '${itemID}': ${liveChunks.ErrorMessage ?? 'unknown error'}`
+            );
+        }
+        if (liveChunks.Results.length === 0) {
+            return;
+        }
+        const marker = new ContentPipelineDeleteMarker(context.Provider, context.ContextUser);
+        let failedCount = 0;
+        for (const chunk of liveChunks.Results) {
+            const marked = await marker.MarkForDeletion('MJ: Content Item Chunks', chunk.ID, context.ContextUser);
+            if (!marked) {
+                failedCount++;
+            }
+        }
+        if (failedCount > 0) {
+            throw new TransientStageError(
+                `ScrubPIIStage: failed to mark ${failedCount} of ${liveChunks.Results.length} live chunk(s) of quarantined Content Item '${itemID}' for deletion.`
+            );
+        }
     }
 
     private readStringField(record: WorkingRecord, field: 'Text' | 'Title'): string | null {
