@@ -1,15 +1,31 @@
 import { BaseAgent } from './base-agent';
 import { PayloadManager } from './PayloadManager';
+import {
+    ValidateQueryBuilderPayloadGrounding,
+    type QueryGroundingDialect,
+    type QueryGroundingValidationResult,
+} from './query-builder-grounding';
 import { ExecuteAgentParams, BaseAgentNextStep, MJAIAgentRunEntityExtended, MJAIAgentRunStepEntityExtended } from '@memberjunction/ai-core-plus';
-import { RegisterClass } from '@memberjunction/global';
+import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
+import { RegisterClass, UUIDsEqual } from '@memberjunction/global';
 import { BaseEntity, DatabasePlatform, ResolvePlatformKey, ResolveSQLFormatterLanguage } from '@memberjunction/core';
 import { format as formatSQL, supportedDialects } from 'sql-formatter';
 import type { SqlLanguage } from 'sql-formatter';
 
 /**
- * Query Builder Agent - Orchestrator for building data queries.
+ * Fallback retry ceiling when `agent.FinalPayloadValidationMaxRetries` is unset — matches
+ * `BaseAgent`'s `FinalPayloadValidationMaxRetries || 3` default so grounding validation shares
+ * the exact same retry budget as schema validation before terminating the run as Failed.
+ */
+const DEFAULT_MAX_GROUNDING_RETRIES = 3;
+
+/**
+ * Query Builder Agent - Orchestrator (and Strategist driver) for building data queries.
  *
- * Extends BaseAgent to add post-processing when the agent completes:
+ * Extends BaseAgent to enforce result integrity and post-process payloads on completion:
+ *  - Verifies that any non-empty result rows introduced or updated in a turn are grounded
+ *    in a succeeded, non-synthetic database query execution in the current turn (blocking
+ *    fabricated rows and `FROM (VALUES ...)` placeholder queries).
  *  - Formats SQL in `metadata.sql` using sql-formatter for consistent,
  *    readable output regardless of how the LLM emitted it. The formatter's
  *    language is derived from the tenant's own data provider, so a PostgreSQL
@@ -17,10 +33,12 @@ import type { SqlLanguage } from 'sql-formatter';
  */
 @RegisterClass(BaseAgent, 'QueryBuilderAgent')
 export class QueryBuilderAgent extends BaseAgent {
+    private groundingRetryRunId: string | null = null;
+    private groundingRetryCount = 0;
 
     /**
-     * After the base validation passes, format the SQL in the payload
-     * so it is always stored with proper indentation and line breaks.
+     * After the base validation passes, verify query-result grounding and format SQL in the payload
+     * so it is always backed by real query output and stored with consistent formatting.
      */
     protected override async validateSuccessNextStep<P>(
         params: ExecuteAgentParams,
@@ -31,18 +49,19 @@ export class QueryBuilderAgent extends BaseAgent {
     ): Promise<BaseAgentNextStep<P>> {
         // Run base validation first (min-execution checks, payload schema, etc.)
         const baseResult = await super.validateSuccessNextStep(params, nextStep, currentPayload, agentRun, currentStep);
-        if (baseResult.step === 'Retry') {
+        if (baseResult.step !== 'Success') {
             return baseResult;
         }
 
-        // Resolve the effective payload and strip mutually-exclusive stale format keys
-        return this.postProcessQueryBuilderStep(baseResult, currentPayload);
+        // Verify execution grounding, normalize format keys, and format SQL
+        return this.postProcessQueryBuilderStep(params, baseResult, currentPayload, agentRun, currentStep);
     }
 
     /**
      * Query Builder is a conversational agent that finishes turns with `step: 'Chat'`
-     * (`AwaitingFeedback`) rather than `step: 'Success'`. Apply the same format normalization
-     * and SQL formatting on Chat steps so every emitted artifact version is clean.
+     * (`AwaitingFeedback`) rather than `step: 'Success'`. Apply the same grounding guard,
+     * format normalization, and SQL formatting on Chat steps so every emitted artifact version
+     * is verified and clean.
      */
     protected override async validateChatNextStep<P>(
         params: ExecuteAgentParams,
@@ -55,14 +74,33 @@ export class QueryBuilderAgent extends BaseAgent {
         if (baseResult.step !== 'Chat') {
             return baseResult;
         }
-        return this.postProcessQueryBuilderStep(baseResult, currentPayload);
+        return this.postProcessQueryBuilderStep(params, baseResult, currentPayload, agentRun, currentStep);
     }
 
-    private postProcessQueryBuilderStep<P>(baseResult: BaseAgentNextStep<P>, currentPayload: P): BaseAgentNextStep<P> {
+    private postProcessQueryBuilderStep<P>(
+        params: ExecuteAgentParams,
+        baseResult: BaseAgentNextStep<P>,
+        currentPayload: P,
+        agentRun: MJAIAgentRunEntityExtended,
+        currentStep: MJAIAgentRunStepEntityExtended
+    ): BaseAgentNextStep<P> {
         const effectivePayload = this.normalizePayloadFormat<P>(
             this.resolveEffectivePayload<P>(currentPayload, baseResult),
             baseResult
         );
+
+        const groundingResult = ValidateQueryBuilderPayloadGrounding(
+            effectivePayload,
+            currentPayload,
+            baseResult,
+            agentRun,
+            currentStep?.ID,
+            this.resolveSqlDialect(),
+            params.payload
+        );
+        if (!groundingResult.Valid) {
+            return this.buildGroundingFailureStep<P>(params, agentRun, groundingResult);
+        }
 
         const formatted = this.formatPayloadSql<P>(effectivePayload) ?? effectivePayload;
         if (formatted !== currentPayload) {
@@ -73,6 +111,46 @@ export class QueryBuilderAgent extends BaseAgent {
         }
 
         return baseResult;
+    }
+
+    private buildGroundingFailureStep<P>(
+        params: ExecuteAgentParams,
+        agentRun: MJAIAgentRunEntityExtended | null | undefined,
+        validation: QueryGroundingValidationResult
+    ): BaseAgentNextStep<P> {
+        const runId = agentRun?.ID ?? null;
+        if (runId !== null && (!this.groundingRetryRunId || !UUIDsEqual(this.groundingRetryRunId, runId))) {
+            this.groundingRetryRunId = runId;
+            this.groundingRetryCount = 0;
+        }
+
+        this.groundingRetryCount++;
+        const maxRetries = params.agent?.FinalPayloadValidationMaxRetries || DEFAULT_MAX_GROUNDING_RETRIES;
+        const summary = validation.Reasons.join(' ');
+
+        if (this.groundingRetryCount >= maxRetries) {
+            return {
+                step: 'Failed',
+                terminate: true,
+                errorMessage: summary,
+                message: `${summary} Maximum query grounding retries (${maxRetries}) exceeded.`,
+            };
+        }
+
+        return {
+            step: 'Retry',
+            terminate: false,
+            errorMessage: summary,
+            retryInstructions: `${validation.RetryInstructions ?? summary}\n\nRetry attempt ${this.groundingRetryCount} of ${maxRetries}.`,
+        };
+    }
+
+    private resolveSqlDialect(): QueryGroundingDialect {
+        try {
+            return ClientClauseScreen.DialectFor(BaseEntity.Provider);
+        } catch {
+            return ClientClauseScreen.DialectFor(undefined);
+        }
     }
 
     private resolveEffectivePayload<P>(currentPayload: P, nextStep: BaseAgentNextStep<P>): P {

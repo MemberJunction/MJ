@@ -1,0 +1,496 @@
+/**
+ * @fileoverview Execution-grounding validator for {@link QueryBuilderAgent}.
+ *
+ * Prevents Query Builder and Query Strategist from emitting populated Data Artifact rows
+ * (`rows` / `tables[].rows`) unless the current turn actually executed at least one succeeded,
+ * non-synthetic database query action (`Run Ad-hoc Query`, `Run Stored Query`, or `Get Query Data`)
+ * that returned non-empty data, and blocks synthetic zero-relation SQL (such as
+ * `SELECT ... FROM (VALUES (...))` or literal-only `UNION ALL` queries) in both executed SQL
+ * and emitted `metadata.sql`.
+ *
+ * Pure: performs no database I/O and depends only on in-memory run steps and {@link ClientClauseScreen}.
+ *
+ * @module @memberjunction/ai-agents
+ */
+
+import type {
+    BaseAgentNextStep,
+    MJAIAgentRunEntityExtended,
+    MJAIAgentRunStepEntityExtended,
+} from '@memberjunction/ai-core-plus';
+import { ClientClauseScreen } from '@memberjunction/generic-database-provider';
+import { SafeJSONParse, UUIDSet, UUIDsEqual } from '@memberjunction/global';
+
+/** Dialect type resolved by {@link ClientClauseScreen.DialectFor}. */
+export type QueryGroundingDialect = ReturnType<typeof ClientClauseScreen.DialectFor>;
+
+/** Structured reason code when a Query Builder payload fails execution-grounding validation. */
+export type QueryGroundingFailureCode =
+    | 'NO_SUCCEEDED_QUERY_EXECUTION'
+    | 'ALL_QUERIES_RETURNED_EMPTY'
+    | 'SYNTHETIC_SQL_IN_PAYLOAD';
+
+/** Evidence extracted from one succeeded query-execution action step in the current turn. */
+export interface QueryExecutionEvidence {
+    ActionName: string;
+    StepID: string | null;
+    RowCount: number | null;
+    ExecutedSQL: string | null;
+    IsSyntheticSQL: boolean;
+}
+
+/** Result of validating whether a Query Builder payload's emitted rows are grounded in real queries. */
+export interface QueryGroundingValidationResult {
+    Valid: boolean;
+    Code?: QueryGroundingFailureCode;
+    Reasons: string[];
+    RetryInstructions?: string;
+    GroundedExecutions: QueryExecutionEvidence[];
+}
+
+interface PayloadTableSlice {
+    Name: string;
+    Rows: unknown[];
+    Sql: string | null;
+}
+
+interface ParsedActionInput {
+    actionName?: unknown;
+    actionParams?: Record<string, unknown>;
+    params?: Record<string, unknown>;
+}
+
+interface ParsedActionParam {
+    Name?: unknown;
+    Value?: unknown;
+}
+
+interface ParsedActionOutput {
+    actionResult?: {
+        success?: unknown;
+        rowCount?: unknown;
+        RowCount?: unknown;
+        parameters?: ParsedActionParam[];
+    };
+}
+
+/** Normalized action names that execute database queries and return row data. */
+const QUERY_EXECUTION_ACTION_NAMES: ReadonlySet<string> = new Set([
+    'run ad-hoc query',
+    'run stored query',
+    'get query data',
+]);
+
+const EXECUTE_ACTION_PREFIX = 'execute action:';
+
+/**
+ * Validates that any non-empty result rows introduced or modified in `effectivePayload` during
+ * the current turn are backed by a succeeded, non-synthetic database query execution in
+ * `agentRun.Steps` (including nested `SubAgentRun.Steps`).
+ *
+ * Plan-only payloads (`rows: []`), live User View payloads (`source: 'view'`), honest 0-row
+ * error responses, and conversational follow-ups that leave previously verified rows unchanged
+ * always pass.
+ */
+export function ValidateQueryBuilderPayloadGrounding<P>(
+    effectivePayload: P,
+    currentPayload: P,
+    nextStep: BaseAgentNextStep<P>,
+    agentRun: MJAIAgentRunEntityExtended | null | undefined,
+    currentStepId: string | null | undefined,
+    dialect: QueryGroundingDialect,
+    initialPayload?: unknown
+): QueryGroundingValidationResult {
+    const effectiveTables = extractNonEmptyPayloadTables(effectivePayload);
+    if (effectiveTables.length === 0) {
+        return { Valid: true, Reasons: [], GroundedExecutions: [] };
+    }
+
+    if (isUnchangedCarryForwardPayload(effectiveTables, currentPayload, nextStep, agentRun, initialPayload)) {
+        return { Valid: true, Reasons: [], GroundedExecutions: [] };
+    }
+
+    const executions = ExtractTurnQueryExecutions(agentRun, currentStepId, dialect);
+    const groundedExecutions = executions.filter((e) => !e.IsSyntheticSQL);
+    const syntheticPayloadTables = findSyntheticPayloadSqlTables(effectiveTables, dialect);
+
+    if (syntheticPayloadTables.length > 0) {
+        const tableList = syntheticPayloadTables.join(', ');
+        const reason = `Payload SQL for ${tableList} uses synthetic literal/VALUES rows with no real database table, view, or stored query reference.`;
+        return buildFailureResult('SYNTHETIC_SQL_IN_PAYLOAD', [reason], groundedExecutions);
+    }
+
+    if (groundedExecutions.length === 0) {
+        const syntheticAttemptNote =
+            executions.length > 0
+                ? ' Only synthetic literal/VALUES queries were executed, which do not ground database results.'
+                : '';
+        const reason = `Payload contains ${countTotalRows(effectiveTables)} result row(s), but no real database query action (Run Ad-hoc Query or Run Stored Query) succeeded in this turn.${syntheticAttemptNote}`;
+        return buildFailureResult('NO_SUCCEEDED_QUERY_EXECUTION', [reason], groundedExecutions);
+    }
+
+    const allKnownEmpty = groundedExecutions.every((e) => e.RowCount === 0);
+    if (allKnownEmpty) {
+        const reason = `Payload contains ${countTotalRows(effectiveTables)} result row(s), but every succeeded query in this turn returned 0 rows.`;
+        return buildFailureResult('ALL_QUERIES_RETURNED_EMPTY', [reason], groundedExecutions);
+    }
+
+    return { Valid: true, Reasons: [], GroundedExecutions: groundedExecutions };
+}
+
+/**
+ * Walks `agentRun.Steps` backwards from the end of the current turn (stopping at any prior `Chat`
+ * step on the root run) and recurses into completed `Sub-Agent` child runs to collect every
+ * succeeded query-execution action step.
+ */
+export function ExtractTurnQueryExecutions(
+    agentRun: MJAIAgentRunEntityExtended | null | undefined,
+    currentStepId: string | null | undefined,
+    dialect: QueryGroundingDialect
+): QueryExecutionEvidence[] {
+    const executions: QueryExecutionEvidence[] = [];
+    const visitedRunIds = new UUIDSet();
+    collectTurnQueryExecutions(agentRun, currentStepId, dialect, true, visitedRunIds, executions);
+    return executions;
+}
+
+function collectTurnQueryExecutions(
+    agentRun: MJAIAgentRunEntityExtended | null | undefined,
+    currentStepId: string | null | undefined,
+    dialect: QueryGroundingDialect,
+    stopAtChatStep: boolean,
+    visitedRunIds: UUIDSet,
+    out: QueryExecutionEvidence[]
+): void {
+    if (!agentRun) {
+        return;
+    }
+    if (agentRun.ID) {
+        if (visitedRunIds.Has(agentRun.ID)) {
+            return;
+        }
+        visitedRunIds.Add(agentRun.ID);
+    }
+
+    const steps = agentRun.Steps;
+    if (!Array.isArray(steps) || steps.length === 0) {
+        return;
+    }
+
+    for (let i = steps.length - 1; i >= 0; i--) {
+        const step = steps[i];
+        if (!step) {
+            continue;
+        }
+        if (currentStepId && step.ID && UUIDsEqual(step.ID, currentStepId)) {
+            continue;
+        }
+        if (stopAtChatStep && step.StepType === 'Chat') {
+            break;
+        }
+        if (step.StepType === 'Sub-Agent' && step.SubAgentRun) {
+            // Child sub-agent runs finish with their own trailing Chat step; inspect all child steps.
+            collectTurnQueryExecutions(step.SubAgentRun, null, dialect, false, visitedRunIds, out);
+            continue;
+        }
+        const evidence = extractQueryEvidenceFromActionStep(step, dialect);
+        if (evidence) {
+            out.push(evidence);
+        }
+    }
+}
+
+function extractQueryEvidenceFromActionStep(
+    step: MJAIAgentRunStepEntityExtended,
+    dialect: QueryGroundingDialect
+): QueryExecutionEvidence | null {
+    if (step.StepType !== 'Actions' || step.Success !== true) {
+        return null;
+    }
+    const actionName = extractActionName(step);
+    if (!actionName) {
+        return null;
+    }
+    const normalizedName = actionName.toLowerCase();
+    if (!QUERY_EXECUTION_ACTION_NAMES.has(normalizedName)) {
+        return null;
+    }
+
+    const parsedOutput = parseActionOutput(step.OutputData);
+    if (parsedOutput.ExplicitFailure) {
+        return null;
+    }
+
+    const executedSql = normalizedName === 'run ad-hoc query' ? extractAdhocSqlFromInput(step.InputData) : null;
+    const isSyntheticSql =
+        executedSql !== null && ClientClauseScreen.IsZeroRelationSyntheticSelect(executedSql, dialect);
+
+    return {
+        ActionName: actionName,
+        StepID: step.ID ?? null,
+        RowCount: parsedOutput.RowCount,
+        ExecutedSQL: executedSql,
+        IsSyntheticSQL: isSyntheticSql,
+    };
+}
+
+function extractActionName(step: MJAIAgentRunStepEntityExtended): string | null {
+    if (typeof step.InputData === 'string' && step.InputData.trim().length > 0) {
+        const parsed = SafeJSONParse<ParsedActionInput>(step.InputData);
+        if (typeof parsed?.actionName === 'string' && parsed.actionName.trim().length > 0) {
+            return parsed.actionName.trim();
+        }
+    }
+    if (typeof step.StepName === 'string' && step.StepName.trim().length > 0) {
+        const trimmed = step.StepName.trim();
+        if (trimmed.toLowerCase().startsWith(EXECUTE_ACTION_PREFIX)) {
+            return trimmed.slice(EXECUTE_ACTION_PREFIX.length).trim() || null;
+        }
+        return trimmed;
+    }
+    return null;
+}
+
+function extractAdhocSqlFromInput(inputData: string | null | undefined): string | null {
+    if (typeof inputData !== 'string' || inputData.trim().length === 0) {
+        return null;
+    }
+    const parsed = SafeJSONParse<ParsedActionInput>(inputData);
+    const paramBag = parsed?.actionParams ?? parsed?.params;
+    if (!paramBag || typeof paramBag !== 'object') {
+        return null;
+    }
+    for (const [key, value] of Object.entries(paramBag)) {
+        if (key.trim().toLowerCase() === 'query' && typeof value === 'string' && value.trim().length > 0) {
+            return value;
+        }
+    }
+    return null;
+}
+
+function parseActionOutput(outputData: string | null | undefined): {
+    ExplicitFailure: boolean;
+    RowCount: number | null;
+} {
+    if (typeof outputData !== 'string' || outputData.trim().length === 0) {
+        return { ExplicitFailure: false, RowCount: null };
+    }
+    const parsed = SafeJSONParse<ParsedActionOutput>(outputData);
+    const result = parsed?.actionResult;
+    if (!result || typeof result !== 'object') {
+        return { ExplicitFailure: false, RowCount: null };
+    }
+    if (result.success === false) {
+        return { ExplicitFailure: true, RowCount: null };
+    }
+
+    const rowCountFromParams = extractRowCountFromParams(result.parameters);
+    if (rowCountFromParams !== null) {
+        return { ExplicitFailure: false, RowCount: rowCountFromParams };
+    }
+    if (typeof result.rowCount === 'number' && Number.isFinite(result.rowCount)) {
+        return { ExplicitFailure: false, RowCount: result.rowCount };
+    }
+    if (typeof result.RowCount === 'number' && Number.isFinite(result.RowCount)) {
+        return { ExplicitFailure: false, RowCount: result.RowCount };
+    }
+    return { ExplicitFailure: false, RowCount: null };
+}
+
+function extractRowCountFromParams(parameters: ParsedActionParam[] | undefined): number | null {
+    if (!Array.isArray(parameters)) {
+        return null;
+    }
+    let resultsArrayLen: number | null = null;
+    for (const param of parameters) {
+        if (typeof param?.Name !== 'string') {
+            continue;
+        }
+        const key = param.Name.trim().toLowerCase();
+        if (key === 'rowcount' && typeof param.Value === 'number' && Number.isFinite(param.Value)) {
+            return param.Value;
+        }
+        if (key === 'results' && Array.isArray(param.Value)) {
+            resultsArrayLen = param.Value.length;
+        }
+    }
+    return resultsArrayLen;
+}
+
+function extractNonEmptyPayloadTables(payload: unknown): PayloadTableSlice[] {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return [];
+    }
+    const record = payload as Record<string, unknown>;
+    const slices: PayloadTableSlice[] = [];
+
+    if (Array.isArray(record.rows) && record.rows.length > 0) {
+        slices.push({
+            Name: typeof record.title === 'string' && record.title.trim() ? record.title.trim() : 'result',
+            Rows: record.rows,
+            Sql: extractMetadataSql(record.metadata),
+        });
+    }
+
+    if (Array.isArray(record.tables)) {
+        for (let i = 0; i < record.tables.length; i++) {
+            const table = record.tables[i];
+            if (!table || typeof table !== 'object' || Array.isArray(table)) {
+                continue;
+            }
+            const tRecord = table as Record<string, unknown>;
+            if (Array.isArray(tRecord.rows) && tRecord.rows.length > 0) {
+                const name =
+                    typeof tRecord.name === 'string' && tRecord.name.trim() ? tRecord.name.trim() : `tables[${i}]`;
+                slices.push({
+                    Name: name,
+                    Rows: tRecord.rows,
+                    Sql: extractMetadataSql(tRecord.metadata),
+                });
+            }
+        }
+    }
+
+    return slices;
+}
+
+function extractMetadataSql(metadata: unknown): string | null {
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+        return null;
+    }
+    const sql = (metadata as Record<string, unknown>).sql;
+    return typeof sql === 'string' && sql.trim().length > 0 ? sql : null;
+}
+
+function isUnchangedCarryForwardPayload<P>(
+    effectiveTables: PayloadTableSlice[],
+    currentPayload: P,
+    nextStep: BaseAgentNextStep<P>,
+    agentRun: MJAIAgentRunEntityExtended | null | undefined,
+    initialPayload?: unknown
+): boolean {
+    if (nextStep.artifactDirective?.behavior === 'create-new') {
+        return false;
+    }
+
+    const startPayload = resolveTurnStartPayload(agentRun, initialPayload);
+    if (startPayload !== null) {
+        const startTables = extractNonEmptyPayloadTables(startPayload);
+        return startTables.length > 0 && tableRowsMatch(effectiveTables, startTables);
+    }
+
+    const stepMutatesRowFields = doesStepTouchRowFields(nextStep);
+    if (stepMutatesRowFields) {
+        return false;
+    }
+
+    const currentTables = extractNonEmptyPayloadTables(currentPayload);
+    return currentTables.length > 0 && tableRowsMatch(effectiveTables, currentTables);
+}
+
+/**
+ * Resolves the payload state at the start of the current turn: prefers the first step's
+ * `PayloadAtStart` in the current turn (after the latest prior `Chat` step, if any), then falls
+ * back to `params.payload` (`initialPayload`).
+ */
+function resolveTurnStartPayload(
+    agentRun: MJAIAgentRunEntityExtended | null | undefined,
+    initialPayload: unknown
+): Record<string, unknown> | null {
+    const steps = agentRun?.Steps;
+    if (Array.isArray(steps) && steps.length > 0) {
+        let turnStartIdx = 0;
+        for (let i = steps.length - 1; i >= 0; i--) {
+            if (steps[i]?.StepType === 'Chat') {
+                // Use the step right after the last completed prior Chat step if one exists
+                if (i < steps.length - 1) {
+                    turnStartIdx = i + 1;
+                    break;
+                }
+            }
+        }
+        const rawStart = steps[turnStartIdx]?.PayloadAtStart;
+        if (typeof rawStart === 'string' && rawStart.trim().length > 0) {
+            const parsed = SafeJSONParse<Record<string, unknown>>(rawStart);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return parsed;
+            }
+        }
+    }
+
+    if (initialPayload && typeof initialPayload === 'object' && !Array.isArray(initialPayload)) {
+        return initialPayload as Record<string, unknown>;
+    }
+    return null;
+}
+
+function doesStepTouchRowFields<P>(nextStep: BaseAgentNextStep<P>): boolean {
+    const changeReq = nextStep.payloadChangeRequest;
+    if (changeReq) {
+        const bags = [
+            changeReq.newElements as Record<string, unknown> | undefined,
+            changeReq.updateElements as Record<string, unknown> | undefined,
+            changeReq.replaceElements as Record<string, unknown> | undefined,
+        ];
+        for (const bag of bags) {
+            if (bag && typeof bag === 'object' && ('rows' in bag || 'tables' in bag)) {
+                return true;
+            }
+        }
+    }
+    if (nextStep.newPayload && typeof nextStep.newPayload === 'object' && !Array.isArray(nextStep.newPayload)) {
+        const np = nextStep.newPayload as Record<string, unknown>;
+        return 'rows' in np || 'tables' in np;
+    }
+    return false;
+}
+
+function tableRowsMatch(left: PayloadTableSlice[], right: PayloadTableSlice[]): boolean {
+    if (left.length !== right.length) {
+        return false;
+    }
+    for (let i = 0; i < left.length; i++) {
+        if (left[i].Rows.length !== right[i].Rows.length) {
+            return false;
+        }
+        if (JSON.stringify(left[i].Rows) !== JSON.stringify(right[i].Rows)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function findSyntheticPayloadSqlTables(tables: PayloadTableSlice[], dialect: QueryGroundingDialect): string[] {
+    const flagged: string[] = [];
+    for (const table of tables) {
+        if (table.Sql && ClientClauseScreen.IsZeroRelationSyntheticSelect(table.Sql, dialect)) {
+            flagged.push(`'${table.Name}'`);
+        }
+    }
+    return flagged;
+}
+
+function countTotalRows(tables: PayloadTableSlice[]): number {
+    return tables.reduce((total, table) => total + table.Rows.length, 0);
+}
+
+function buildFailureResult(
+    code: QueryGroundingFailureCode,
+    reasons: string[],
+    groundedExecutions: QueryExecutionEvidence[]
+): QueryGroundingValidationResult {
+    const detail = reasons.join(' ');
+    const retryInstructions =
+        `Query result grounding check failed (${code}): ${detail} ` +
+        `Never invent, estimate, or synthesize result rows, counts, or FROM (VALUES ...) SQL. ` +
+        `Either execute a valid read query against registered entity views (Run Ad-hoc Query or Run Stored Query) ` +
+        `and return its exact output, OR return an empty result payload (rows: [], metadata.rowCount: 0) ` +
+        `and honestly explain the query error or 0-row result to the user.`;
+    return {
+        Valid: false,
+        Code: code,
+        Reasons: reasons,
+        RetryInstructions: retryInstructions,
+        GroundedExecutions: groundedExecutions,
+    };
+}
