@@ -22,11 +22,15 @@ export const DEFAULT_MOBILE_BUNDLE_ID = 'org.memberjunction.mobile';
 export const DEFAULT_MOBILE_UPDATE_CHANNEL = 'production';
 export const DEFAULT_MOBILE_SPLASH_BG = '#0F2A44';
 
+type IOSPrivacyCollectedDataType = NonNullable<
+    NonNullable<NonNullable<ExpoConfig['ios']>['privacyManifests']>['NSPrivacyCollectedDataTypes']
+>[number];
+
 /** Default Apple Required Reason API Privacy Manifest (`PrivacyInfo.xcprivacy`) per Decision D2. */
 export const DEFAULT_IOS_PRIVACY_MANIFESTS = {
     NSPrivacyTracking: false,
     NSPrivacyTrackingDomains: [] as string[],
-    NSPrivacyCollectedDataTypes: [] as Array<Record<string, unknown>>,
+    NSPrivacyCollectedDataTypes: [] as IOSPrivacyCollectedDataType[],
     NSPrivacyAccessedAPITypes: [
         {
             NSPrivacyAccessedAPIType: 'NSPrivacyAccessedAPICategoryUserDefaults',
