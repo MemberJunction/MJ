@@ -72,6 +72,7 @@ import {
     OutputTargets,
     FeaturePipelinePin,
     type FeaturePipelinePinData,
+    FeaturePipelineVersionRefusedError,
     FeaturePipelineVersionService,
     FeaturePipelineRunResults,
     RederivationRun,
@@ -326,6 +327,12 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     /** Lazily created per-processor PII scrubber when `redactionModeID` is configured. */
     private piiScrubber?: FeaturePipelinePIIScrubber;
 
+    /** True when `redactionModeID` was inherited from an escalating Decision pipeline rather than set on this row. */
+    private piiRedactionInherited = false;
+
+    /** Effective PII protection policy from `spec.PIIProtection` or inherited from an escalating Decision pipeline. */
+    private effectivePIIProtection?: DataFeatureSpec['PIIProtection'];
+
     /**
      * Pre-rehydration scrubbed payload retained briefly during batch cache-miss fan-out so each
      * non-sample record in the key group rehydrates against its own vault rather than inheriting
@@ -365,9 +372,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
     constructor(
         protected readonly promptID: string,
         protected readonly inputMapping: Record<string, string> | undefined,
-        protected readonly spec: DataFeatureSpec | undefined,
+        protected spec: DataFeatureSpec | undefined,
         protected readonly outputMappingText: string | null,
-        protected readonly redactionModeID: string | null = null,
+        protected redactionModeID: string | null = null,
     ) {}
 
     /**
@@ -397,10 +404,13 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         // unparseable mapping JSON (SafeJSONParse answers null) falls back to the default mapping, as an absent one does
         const inputMapping = (rp.InputMapping ? SafeJSONParse<Record<string, string>>(rp.InputMapping) : null) || undefined;
         let spec = InferProcessor.parseSpec(rp, provider);
-        const ownRedactionModeID = rp.RedactionModeID || null;
-        const redactionModeID = ownRedactionModeID ?? inheritedPII?.RedactionModeID ?? null;
-        if (!ownRedactionModeID && inheritedPII?.RedactionModeID && spec && !spec.PIIProtection && inheritedPII.PIIProtection) {
-            spec = { ...spec, PIIProtection: inheritedPII.PIIProtection };
+        const ownRedactionModeID = rp.RedactionModeID?.trim() || null;
+        const inheritedRedactionModeID = !ownRedactionModeID ? (inheritedPII?.RedactionModeID?.trim() || null) : null;
+        const redactionModeID = ownRedactionModeID ?? inheritedRedactionModeID ?? null;
+        const effectivePIIProtection =
+            spec?.PIIProtection ?? (inheritedRedactionModeID ? inheritedPII?.PIIProtection : undefined);
+        if (spec && !spec.PIIProtection && effectivePIIProtection) {
+            spec = { ...spec, PIIProtection: effectivePIIProtection };
         }
         let processor: InferProcessor;
         if (spec?.ProcessorExtensionKey) {
@@ -413,6 +423,9 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         } else {
             processor = new InferProcessor(rp.PromptID, inputMapping, spec, rp.OutputMapping || null, redactionModeID);
         }
+        // Always assign PII policy post-construction so ProcessorExtensionKey subclasses written against
+        // the legacy 4-argument constructor cannot silently drop RedactionModeID or inherited PIIProtection (F-1).
+        processor.applyEffectivePIIPolicy(redactionModeID, effectivePIIProtection, inheritedRedactionModeID !== null);
         if (inheritedPII?.PIIModeResolver) {
             processor.PIIModeResolver = inheritedPII.PIIModeResolver;
         }
@@ -663,11 +676,55 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
             await this.BeginRederivation(context, context.RecordProcessID, run);
         } else if (this.spec?.Activation) {
             // an escalation target registers no versions of its own; a gated one may still only compute a passed version
+            this.assertInheritedRedactionAllowedOnGatedTarget(context.RecordProcessID, this.spec.Activation.GoldenSetTestID);
             await FeaturePipelineVersionService.Instance.AssertRunnable({
                 RecordProcessID: context.RecordProcessID, Pin: run.Pin, Activation: this.spec.Activation,
                 ContextUser: context.ContextUser, Provider: context.Provider,
             });
         }
+    }
+
+    /**
+     * Enforces effective PII redaction settings post-construction so custom `ProcessorExtensionKey`
+     * subclasses using the legacy 4-argument constructor cannot silently drop `redactionModeID` or
+     * inherited `PIIProtection` settings (F-1).
+     */
+    private applyEffectivePIIPolicy(
+        redactionModeID: string | null,
+        effectivePIIProtection: DataFeatureSpec['PIIProtection'] | undefined,
+        inheritedFromEscalationParent: boolean
+    ): void {
+        this.redactionModeID = redactionModeID;
+        if (this.redactionModeID !== redactionModeID) {
+            throw new Error(
+                `InferProcessor subclass '${this.constructor.name}' failed to retain RedactionModeID '${redactionModeID}'; refusing to run without PII protection.`
+            );
+        }
+        this.piiRedactionInherited = inheritedFromEscalationParent;
+        this.effectivePIIProtection = effectivePIIProtection;
+        if (effectivePIIProtection && this.spec && !this.spec.PIIProtection) {
+            this.spec = { ...this.spec, PIIProtection: effectivePIIProtection };
+        }
+        this.piiScrubber = undefined;
+        this.resolvedPin = undefined;
+    }
+
+    /**
+     * Rejects an activation-gated escalation target whose `RedactionModeID` was inherited from its
+     * escalating Decision pipeline: the target's golden-set test and Version Steward evaluate only
+     * the target row's own configuration, so an inherited pin could never be activated (F-2).
+     */
+    private assertInheritedRedactionAllowedOnGatedTarget(recordProcessID: string, goldenSetTestID: string): void {
+        if (!this.piiRedactionInherited || !this.redactionModeID) {
+            return;
+        }
+        throw new FeaturePipelineVersionRefusedError(
+            `Feature Pipeline ${recordProcessID} is activation-gated (MJ: Tests ID ${goldenSetTestID}) and has no RedactionModeID of its own, ` +
+            `so inheriting RedactionModeID '${this.redactionModeID}' from its escalating Decision pipeline produces a pin that its golden-set test ` +
+            `and Version Steward cannot evaluate or activate. Set RedactionModeID (and matching PIIProtection settings, if needed) directly on ` +
+            `the target pipeline and re-run its golden-set test (MJ: Tests ID ${goldenSetTestID}).`,
+            null
+        );
     }
 
     /**
@@ -1520,7 +1577,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
                     this.redactionModeID || this.PIIModeResolver
                         ? {
                               RedactionModeID: this.redactionModeID,
-                              PIIProtection: this.spec?.PIIProtection,
+                              PIIProtection: this.spec?.PIIProtection ?? this.effectivePIIProtection,
                               PIIModeResolver: this.PIIModeResolver,
                           }
                         : undefined
@@ -2535,7 +2592,7 @@ export class InferProcessor implements IRecordProcessor, HumanValueGuardSource, 
         if (!this.piiScrubber) {
             this.piiScrubber = new FeaturePipelinePIIScrubber(
                 this.redactionModeID,
-                this.spec?.PIIProtection,
+                this.spec?.PIIProtection ?? this.effectivePIIProtection,
                 this.PIIModeResolver
             );
         }
