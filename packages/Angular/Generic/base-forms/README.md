@@ -19,6 +19,17 @@ per-surface code and no regeneration.
 > `<mj-collapsible-panel>` are all data-bindable controls you can drop into any
 > Angular component with just a `BaseEntity` and an import of `BaseFormsModule`.
 
+## Record preview styles
+
+Explorer apps get the hover card styles through `@memberjunction/ng-explorer-app/dist/styles.scss`.
+If your standalone Angular app uses `@memberjunction/ng-base-forms` without Explorer,
+add `@memberjunction/record-preview-core` as a direct dependency at the same MJ version
+and include this import once in your global stylesheet.
+
+```scss
+@import "@memberjunction/record-preview-core/styles.css";
+```
+
 ## What's in here
 
 | Area | Key exports | Notes |

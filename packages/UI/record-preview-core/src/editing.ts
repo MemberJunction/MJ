@@ -42,11 +42,12 @@ export function ComputeQuickEditDiff<T = EditValue>(
     const baseline = BuildInitialEditDrafts(summary);
     const changes: Record<string, T | EditValue> = {};
     for (const [name, draft] of Object.entries(drafts)) {
-        // A fresh load can contain another user's changes. Only apply fields the editor touched.
-        if (draft === undefined || !Object.hasOwn(baseline, name) || draft === baseline[name]) continue;
+        // Preserve concurrent edits to untouched fields. Custom templates and save hooks can add drafts.
+        const hasBaseline = Object.hasOwn(baseline, name);
+        if (draft === undefined || (hasBaseline && draft === baseline[name])) continue;
         const field = summary.Fields.find(item => item.FieldName === name);
         const value = coerce ? coerce(draft, name) : CoercePreviewDraftValue(draft, { TSType: field?.InputType });
-        const current = currentValue ? currentValue(name) : baseline[name];
+        const current = currentValue ? currentValue(name) : hasBaseline ? baseline[name] : undefined;
         if (String(current ?? '') === String(value ?? '')) continue;
         changes[name] = value;
     }

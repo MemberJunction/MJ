@@ -9,7 +9,7 @@ import {
 describe('viewport geometry', () => {
     const anchor = { top: 100, bottom: 120, left: 800, right: 900, width: 100, height: 20 };
     it('prefers below and clamps both horizontal edges', () => {
-        expect(ComputePopoverPosition(anchor, 900, 600).Style).toMatchObject({ top: '128px', left: '560px' });
+        expect(ComputePopoverPosition(anchor, 900, 600).Style).toMatchObject({ top: '128px', left: '560px', 'z-index': '10050' });
         expect(ComputePopoverPosition({ ...anchor, left: -20 }, 900, 600).Style.left).toBe('12px');
     });
 
@@ -136,7 +136,19 @@ describe('summary and editing', () => {
         expect(FormatPreviewFieldValue('a'.repeat(81), name)).toBe('a'.repeat(77) + '…');
     });
 
-    it('diffs only editable drafts and compares coerced numbers to provider values', () => {
+    it('includes drafts added outside the summary unless they match the freshly loaded record', () => {
+        const summary = BuildRecordPreviewData(entity, '1', row);
+        const drafts = BuildInitialEditDrafts(summary);
+        drafts['Phone'] = '555-0199';
+        drafts['Notes'] = undefined;
+        const current = vi.fn().mockReturnValue('555-0100');
+        expect(ComputeQuickEditDiff(summary, drafts, current)).toEqual({ Phone: '555-0199' });
+        expect(current).toHaveBeenCalledExactlyOnceWith('Phone');
+        expect(ComputeQuickEditDiff(summary, drafts, () => '555-0199')).toEqual({});
+        expect(ComputeQuickEditDiff(summary, drafts)).toEqual({ Phone: '555-0199' });
+    });
+
+    it('skips untouched drafts and compares coerced numbers to provider values', () => {
         const summary = BuildRecordPreviewData(entity, '1', row);
         const drafts = BuildInitialEditDrafts(summary);
         expect(drafts).toEqual({ Name: 'Coffee', Paid: 'true', Qty: '4', Email: row.Email });
@@ -144,7 +156,8 @@ describe('summary and editing', () => {
         const refreshed: typeof drafts = { ...drafts, Name: 'New name', Qty: '9' };
         expect(ComputeQuickEditDiff(summary, { ...drafts, Qty: '6' }, name => refreshed[name]))
             .toEqual({ Qty: 6 });
-        expect(ComputeQuickEditDiff(summary, { ...drafts, Qty: ' ', Paid: 'false', Owner: 'another' })).toEqual({ Qty: null, Paid: false });
+        expect(ComputeQuickEditDiff(summary, { ...drafts, Qty: ' ', Paid: 'false', Owner: 'another' }))
+            .toEqual({ Qty: null, Paid: false, Owner: 'another' });
         expect(ComputeQuickEditDiff(summary, { Qty: '05' }, () => 5)).toEqual({});
         const custom = new Date('2026-01-01');
         expect(ComputeQuickEditDiff(summary, { Qty: '5' }, () => 4, () => custom)).toEqual({ Qty: custom });

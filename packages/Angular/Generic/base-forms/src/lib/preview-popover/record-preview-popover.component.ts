@@ -1,4 +1,5 @@
 import {
+    AfterViewChecked,
     AfterViewInit,
     ChangeDetectionStrategy,
     ChangeDetectorRef,
@@ -94,6 +95,8 @@ export class BeforeRecordPreviewSaveEventArgs extends CancellableFormEvent {
     public readonly PrimaryKey: CompositeKey;
     public readonly Summary: RecordPreviewSummary;
     public readonly Drafts: Record<string, string | undefined>;
+    /** @internal Correlates overlapping saves of the same target, even when they finish out of order. */
+    public Result?: RecordPreviewUpdatedEvent;
 
     constructor(
         entityName: string,
@@ -147,7 +150,7 @@ export interface RecordPreviewAnchorRect {
     host: { 'data-mj-ui-layer': 'L3A', 'data-mj-ui-name': 'mj-record-preview-popover' },
     changeDetection: ChangeDetectionStrategy.OnPush
 })
-export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implements AfterViewInit, OnDestroy {
+export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implements AfterViewInit, AfterViewChecked, OnDestroy {
     protected static readonly CACHE_MAX_ENTRIES = 500; // Bound memory while retaining a full grid of recently hovered summaries.
     protected static readonly CACHE_TTL_MS = 60_000; // Reuse repeat hovers for one minute before refreshing possibly stale data.
     /** Bounded: one entry per previewed record would otherwise accumulate for the whole session. */
@@ -266,6 +269,8 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
     @Output() public AfterQuickEditSaved = new EventEmitter<RecordPreviewUpdatedEvent>();
     /** Emitted after Quick Edit saves field changes (alias/companion to `AfterQuickEditSaved`). */
     @Output() public RecordUpdated = new EventEmitter<RecordPreviewUpdatedEvent>();
+    /** @internal Releases the service's pending request on every exit, including failed and abandoned loads. */
+    public readonly QuickEditSaveSettled = new EventEmitter<BeforeRecordPreviewSaveEventArgs>();
 
     public IsLoading = false;
     public Summary: RecordPreviewSummary | null = null;
@@ -277,12 +282,18 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
 
     @ViewChild('l1Host') private l1Host?: ElementRef<HTMLElement>;
     private controller?: MJRecordPreviewPopoverController;
+    private copyTimer?: ReturnType<typeof setTimeout>;
 
     public ngAfterViewInit(): void {
         // Registered subclasses can still supply their own template without an L1 mount point.
         if (this.l1Host) {
             this.controller = new MJRecordPreviewPopoverController(this.l1Host.nativeElement, this.options());
         }
+    }
+
+    public ngAfterViewChecked(): void {
+        // Subclasses can change public state and mark the view for checking without calling refresh().
+        this.controller?.Update(this.options());
     }
 
     private refresh(): void {
@@ -345,6 +356,7 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
 
     public ngOnDestroy(): void {
         this._destroyed = true;
+        clearTimeout(this.copyTimer);
         this.controller?.Destroy();
         this.controller = undefined;
     }
@@ -363,7 +375,29 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
     public OnCopyRecordID(event: MouseEvent): void {
         event.preventDefault();
         event.stopPropagation();
-        void this.controller?.CopyRecordID();
+        if (this.controller) {
+            void this.controller.CopyRecordID();
+            return;
+        }
+
+        // Custom templates without an L1 host bind directly to CopiedID.
+        const raw = (this.Summary?.RecordID ?? this._recordID ?? '').trim();
+        if (!raw || this._destroyed) return;
+        try {
+            void navigator.clipboard?.writeText(raw).catch(() => {
+                // Clipboard access can be denied asynchronously by the browser.
+            });
+        } catch {
+            // Restricted hosts can also throw while accessing the clipboard.
+        }
+        this.CopiedID = true;
+        this.cdr.markForCheck();
+        clearTimeout(this.copyTimer);
+        this.copyTimer = setTimeout(() => {
+            this.copyTimer = undefined;
+            this.CopiedID = false;
+            this.cdr.markForCheck();
+        }, 1500); // Match the L1 confirmation interval so the copied state is readable.
     }
 
     public get PopoverPositionStyle(): Record<string, string> {
@@ -431,10 +465,20 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
             this.EditDrafts
         );
         this.BeforeQuickEditSave.emit(beforeArgs);
-        if (beforeArgs.Cancel) {
-            return;
+        try {
+            if (beforeArgs.Cancel) {
+                this.refresh();
+                return;
+            }
+            await this.saveDrafts(beforeArgs);
+        } finally {
+            this.QuickEditSaveSettled.emit(beforeArgs);
         }
+    }
 
+    private async saveDrafts(beforeArgs: BeforeRecordPreviewSaveEventArgs): Promise<void> {
+        const { Summary: summary, Drafts: drafts } = beforeArgs;
+        if (this._destroyed || drafts !== this.EditDrafts) return;
         const md = this.ProviderToUse;
         const entityInfo = md?.EntityByName(summary.EntityName);
         if (!md || !entityInfo) {
@@ -444,7 +488,6 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
         }
 
         // The singleton overlay can be dismissed and reused while a write is in flight.
-        const drafts = this.EditDrafts;
         const cacheKey = this.buildSummaryCacheKey(summary.EntityName, summary.RecordID);
         this.IsSavingEdit = true;
         this.EditErrorMessage = null;
@@ -472,34 +515,47 @@ export class MjRecordPreviewPopoverComponent extends BaseAngularComponent implem
             }
 
             const saved = await record.Save();
-            if (saved) MjRecordPreviewPopoverComponent.summaryCache.Delete(cacheKey);
-            if (this._destroyed || drafts !== this.EditDrafts) return;
-
             if (!saved) {
+                if (this._destroyed || drafts !== this.EditDrafts) return;
                 this.EditErrorMessage = record.LatestResult?.Message || 'Failed to save changes.';
                 this.IsSavingEdit = false;
                 this.refresh();
                 return;
             }
 
-            this.resetEditState();
-            const refresh = this.loadSummary(true);
-            const refreshSeq = this._loadSeq;
-            await refresh;
-            if (this._destroyed || refreshSeq !== this._loadSeq) return;
-            const updatedEvent: RecordPreviewUpdatedEvent = {
+            MjRecordPreviewPopoverComponent.summaryCache.Delete(cacheKey);
+            await this.notifySaved(beforeArgs, {
                 EntityName: summary.EntityName,
                 PrimaryKey: summary.PrimaryKey,
                 UpdatedFields: updatedFields
-            };
-            this.AfterQuickEditSaved.emit(updatedEvent);
-            this.RecordUpdated.emit(updatedEvent);
-            this.refresh();
+            });
         } catch (err: unknown) {
             if (!this._destroyed && drafts === this.EditDrafts) {
                 this.EditErrorMessage = err instanceof Error ? err.message : 'Unexpected error while saving.';
                 this.IsSavingEdit = false;
                 this.refresh();
+            }
+        }
+    }
+
+    private async notifySaved(beforeArgs: BeforeRecordPreviewSaveEventArgs, updatedEvent: RecordPreviewUpdatedEvent): Promise<void> {
+        // The write belongs to the original request. Only the UI refresh depends on the current card.
+        const stillActive = !this._destroyed && beforeArgs.Drafts === this.EditDrafts;
+        let refreshSeq: number | undefined;
+        try {
+            if (stillActive) {
+                this.resetEditState();
+                const refresh = this.loadSummary(true);
+                refreshSeq = this._loadSeq;
+                await refresh;
+            }
+        } finally {
+            // An overridden summary loader may reject after the database has committed.
+            if (!this._destroyed) {
+                beforeArgs.Result = updatedEvent;
+                this.AfterQuickEditSaved.emit(updatedEvent);
+                this.RecordUpdated.emit(updatedEvent);
+                if (stillActive && !this._destroyed && refreshSeq === this._loadSeq) this.refresh();
             }
         }
     }

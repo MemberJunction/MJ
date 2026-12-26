@@ -12,6 +12,9 @@ export interface RecordPreviewPositionResult {
     Style: Record<string, string>;
 }
 
+// Keep preview cards above floating windows and below confirmation dialogs and the omnibar.
+const DEFAULT_POPOVER_Z_INDEX = '10050';
+
 /** Prefer below. If neither side fits, scroll within the larger available space. */
 export function ComputePopoverPosition(
     rect: RecordPreviewAnchorRect, viewportWidth: number, viewportHeight: number, measuredHeight = 200
@@ -33,7 +36,7 @@ export function ComputePopoverPosition(
         Style: {
             position: 'fixed', left: `${left}px`, width: `${width}px`,
             top: openAbove ? 'auto' : offset, bottom: openAbove ? offset : 'auto',
-            'max-height': `${maxHeight}px`, 'overflow-y': 'auto'
+            'max-height': `${maxHeight}px`, 'overflow-y': 'auto', 'z-index': DEFAULT_POPOVER_Z_INDEX
         }
     };
 }

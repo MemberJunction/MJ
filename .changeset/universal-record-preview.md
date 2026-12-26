@@ -3,7 +3,7 @@
 "@memberjunction/record-preview-react": patch
 "@memberjunction/ng-base-forms": patch
 "@memberjunction/react-display-showcase": patch
-"mj_explorer": patch
+"@memberjunction/ng-explorer-app": patch
 "@memberjunction/global": patch
 ---
 

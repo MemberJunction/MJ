@@ -17,7 +17,6 @@
   },
   "private": true,
   "dependencies": {
-    "@memberjunction/record-preview-core": "6.3.0-edge.7",
     "@angular/animations": "21.2.22",
     "@angular/cdk": "21.2.14",
     "@angular/common": "21.2.22",

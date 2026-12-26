@@ -51,6 +51,11 @@ export interface RecordPreviewOpenRequest {
     OnRecordUpdated?: (event: RecordPreviewUpdatedEvent) => void;
 }
 
+interface PendingSave {
+    Before: BeforeRecordPreviewSaveEventArgs;
+    Request: RecordPreviewOpenRequest;
+}
+
 /**
  * Root-scoped singleton service that manages a single body-mounted `<mj-record-preview-popover>`
  * overlay across the entire application.
@@ -90,6 +95,7 @@ export class MjRecordPreviewPopoverService implements OnDestroy {
     private currentPopoverType: Type<MjRecordPreviewPopoverComponent> | null = null;
     private popoverSubs: Subscription[] = [];
     private activeRequest: RecordPreviewOpenRequest | null = null;
+    private readonly pendingSaveRequests = new Map<string, PendingSave[]>();
     private readonly intent = new RecordPreviewHoverIntentMachine<RecordPreviewOpenRequest>({
         OnOpen: request => this.openNow(request),
         OnClose: () => this.hidePopover(),
@@ -161,12 +167,15 @@ export class MjRecordPreviewPopoverService implements OnDestroy {
     }
 
     private destroyPopoverRef(): void {
+        this.pendingSaveRequests.clear();
         for (const sub of this.popoverSubs) {
             sub.unsubscribe();
         }
         this.popoverSubs = [];
         if (this.popoverRef) {
-            this.appRef.detachView(this.popoverRef.hostView);
+            if (!this.popoverRef.hostView.destroyed) {
+                this.appRef.detachView(this.popoverRef.hostView);
+            }
             const host: HTMLElement = this.popoverRef.location.nativeElement;
             this.popoverRef.destroy();
             host.remove();
@@ -250,21 +259,49 @@ export class MjRecordPreviewPopoverService implements OnDestroy {
             }),
             ref.instance.BeforeQuickEditSave.subscribe((beforeEvent: BeforeRecordPreviewSaveEventArgs) => {
                 const req = this.activeRequest;
-                if (req?.OnBeforeRecordSave) {
-                    req.OnBeforeRecordSave(beforeEvent);
+                req?.OnBeforeRecordSave?.(beforeEvent);
+                if (req && !beforeEvent.Cancel) {
+                    const key = this.targetKey(beforeEvent);
+                    const pending = this.pendingSaveRequests.get(key) ?? [];
+                    pending.push({ Before: beforeEvent, Request: req });
+                    this.pendingSaveRequests.set(key, pending);
                 }
             }),
+            ref.instance.QuickEditSaveSettled.subscribe(beforeEvent => this.removePendingSave(beforeEvent)),
             ref.instance.RecordUpdated.subscribe((updatedEvent: RecordPreviewUpdatedEvent) => {
-                const req = this.activeRequest;
-                if (req?.OnRecordUpdated) {
-                    req.OnRecordUpdated(updatedEvent);
-                }
+                this.takeSaveRequest(updatedEvent)?.OnRecordUpdated?.(updatedEvent);
             })
         );
 
         this.installDocumentListener();
         this.popoverRef = ref;
         return ref;
+    }
+
+    private targetKey(target: Pick<RecordPreviewOpenRequest, 'EntityName' | 'PrimaryKey'>): string {
+        return `${target.EntityName.toLowerCase()}::${target.PrimaryKey.ToConcatenatedString().toLowerCase()}`;
+    }
+
+    private removePendingSave(before: BeforeRecordPreviewSaveEventArgs): RecordPreviewOpenRequest | undefined {
+        const key = this.targetKey(before);
+        const pending = this.pendingSaveRequests.get(key);
+        if (!pending) return;
+        const index = pending.findIndex(save => save.Before === before);
+        if (index < 0) return;
+        const [save] = pending.splice(index, 1);
+        if (!pending.length) this.pendingSaveRequests.delete(key);
+        return save.Request;
+    }
+
+    private takeSaveRequest(event: RecordPreviewUpdatedEvent): RecordPreviewOpenRequest | null {
+        const key = this.targetKey(event);
+        const pending = this.pendingSaveRequests.get(key);
+        if (pending?.length) {
+            // Custom save implementations may emit only the target key. Use request order in that case.
+            const save = pending.find(attempt => attempt.Before.Result === event) ?? pending[0];
+            return this.removePendingSave(save.Before) ?? null;
+        }
+        return this.activeRequest && this.targetKey(this.activeRequest) === key ? this.activeRequest : null;
     }
 
     private installDocumentListener(): void {

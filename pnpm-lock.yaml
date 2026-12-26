@@ -5793,6 +5793,9 @@ importers:
       '@memberjunction/ng-workspace-initializer':
         specifier: 6.3.0-edge.7
         version: link:../workspace-initializer
+      '@memberjunction/record-preview-core':
+        specifier: 6.3.0-edge.7
+        version: link:../../../UI/record-preview-core
       '@memberjunction/theme-engine':
         specifier: 6.3.0-edge.7
         version: link:../../../ThemeEngine
@@ -15236,9 +15239,6 @@ importers:
       '@memberjunction/ng-workspace-initializer':
         specifier: 6.3.0-edge.7
         version: link:../Angular/Explorer/workspace-initializer
-      '@memberjunction/record-preview-core':
-        specifier: 6.3.0-edge.7
-        version: link:../UI/record-preview-core
       '@okta/okta-auth-js':
         specifier: ^7.14.1
         version: 7.14.1(encoding@0.1.13)
