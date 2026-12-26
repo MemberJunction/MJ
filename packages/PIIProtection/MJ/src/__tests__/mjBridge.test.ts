@@ -40,6 +40,7 @@ import {
     PIIVaultAccessDeniedError,
     PIIVaultConflictError,
     PIIVaultExpiredError,
+    PIIVaultStorageError,
     PIIVaultStorageNotConfiguredError,
     type PIIVaultAuditEvent,
     RedactionModeResolver,
@@ -1832,5 +1833,38 @@ describe('MJPIIPolicyResolver, MJPIIProtectionEngine & PIIProtectionStartup', ()
         await expect(
             store.Put({ ...existingEnvelope, Ciphertext: '$ENC$v1' }, owner, provider, { ExpectedVersion: 0 })
         ).rejects.toBeInstanceOf(PIIVaultConflictError);
+    });
+
+    it('UserSettingsEncryptedVaultStore.Get throws PIIVaultStorageError on either failing RunView query and returns undefined only on successful empty result (Cycle 3 F-2)', async () => {
+        const store = new UserSettingsEncryptedVaultStore();
+        const vaultID = 'BBBBBBBB-2222-4222-8222-222222222222';
+
+        // 1. Caller-scoped (UserID + Setting) RunView fails -> throws PIIVaultStorageError (never undefined)
+        const failOwnProvider = {
+            RunView: async () => ({ Success: false, Results: [], ErrorMessage: 'simulated timeout on own query' }),
+        } as unknown as IMetadataProvider;
+        await expect(store.Get(vaultID, owner, failOwnProvider)).rejects.toBeInstanceOf(PIIVaultStorageError);
+
+        // 2. Caller-scoped query succeeds empty, fallback (Setting-only) RunView fails -> throws PIIVaultStorageError
+        let callIndex = 0;
+        const failFallbackProvider = {
+            RunView: async () => {
+                callIndex++;
+                if (callIndex === 1) {
+                    return { Success: true, Results: [] };
+                }
+                return { Success: false, Results: [], ErrorMessage: 'simulated timeout on fallback query' };
+            },
+        } as unknown as IMetadataProvider;
+        await expect(store.Get(vaultID, owner, failFallbackProvider)).rejects.toBeInstanceOf(PIIVaultStorageError);
+
+        // 3. No contextUser (skips caller-scoped query), Setting-only query fails -> throws PIIVaultStorageError
+        await expect(store.Get(vaultID, undefined, failOwnProvider)).rejects.toBeInstanceOf(PIIVaultStorageError);
+
+        // 4. Both queries succeed empty -> returns undefined cleanly
+        const emptySuccessProvider = {
+            RunView: async () => ({ Success: true, Results: [] }),
+        } as unknown as IMetadataProvider;
+        await expect(store.Get(vaultID, owner, emptySuccessProvider)).resolves.toBeUndefined();
     });
 });

@@ -16,6 +16,7 @@ import {
     MJPIIProtectionEngine,
     RedactionModeResolver,
     type RedactionModeRow,
+    UserSettingsEncryptedVaultStore,
 } from '@memberjunction/pii-protection-mj';
 import { DetectPIIAction } from '../custom/security/pii/detect-pii.action.js';
 import { RedactTextAction } from '../custom/security/pii/redact-text.action.js';
@@ -1192,5 +1193,35 @@ describe('PII Protection Core Actions', () => {
         } finally {
             MJPIIProtectionEngine.Instance.Configure({ CoreConfig: { Recognizers: undefined } });
         }
+    });
+
+    it('reports OPERATION_FAILED (not VAULT_NOT_FOUND) from Rehydrate Redacted Text when UserSettingsEncryptedVaultStore RunView fails (Cycle 3 F-2)', async () => {
+        const failingProvider = {
+            RunView: async () => ({ Success: false, Results: [], ErrorMessage: 'Simulated DB connection lost' }),
+        } as unknown as IMetadataProvider;
+
+        MJPIIProtectionEngine.Instance.Configure({
+            VaultStorage: new EncryptedPIIVaultStorage({
+                EncryptionKeyID: 'test-key-f2-rehydrate',
+                Cipher: CreateEphemeralAes256GcmCipher(),
+                BackingStore: new UserSettingsEncryptedVaultStore(),
+            }),
+        });
+
+        const rehydrateAction = new RehydrateRedactedTextAction();
+        const params = makeParams(
+            {
+                Text: 'Contact [[PII:EMAIL_ADDRESS_1]]',
+                VaultID: 'CCCCCCCC-3333-4333-8333-333333333333',
+            },
+            owner,
+            failingProvider
+        );
+
+        const res = await rehydrateAction.Run(params);
+        expect(res.Success).toBe(false);
+        expect(res.ResultCode).toBe('OPERATION_FAILED');
+        expect(res.ResultCode).not.toBe('VAULT_NOT_FOUND');
+        expect(res.Message).toContain('Simulated DB connection lost');
     });
 });

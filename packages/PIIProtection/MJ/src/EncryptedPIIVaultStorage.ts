@@ -124,8 +124,7 @@ export class PIIVaultExpiredError extends Error {
     }
 }
 
-/**
- * Typed configuration error thrown when a caller requires durable encrypted PII vault storage
+/** Typed configuration error thrown when a caller requires durable encrypted PII vault storage
  * (e.g., `PersistVault=true` or `ScrubPIIStage` reversible mode) and none is configured.
  */
 export class PIIVaultStorageNotConfiguredError extends Error {
@@ -134,6 +133,18 @@ export class PIIVaultStorageNotConfiguredError extends Error {
     constructor(message: string) {
         super(message);
         this.name = 'PIIVaultStorageNotConfiguredError';
+    }
+}
+
+/** Typed storage error thrown when a backing vault query or persistence call fails (e.g. transient DB error). */
+export class PIIVaultStorageError extends Error {
+    public readonly Code = 'VAULT_STORAGE_ERROR';
+    public readonly VaultID: string;
+
+    constructor(vaultID: string, message: string, options?: { cause?: unknown }) {
+        super(message, options);
+        this.name = 'PIIVaultStorageError';
+        this.VaultID = vaultID;
     }
 }
 
@@ -269,7 +280,8 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
             contextUser
         );
         if (!existing.Success) {
-            throw new Error(
+            throw new PIIVaultStorageError(
+                envelope.VaultID,
                 `Failed querying MJ: User Settings for PII vault '${envelope.VaultID}': ${existing.ErrorMessage ?? 'unknown error'}`
             );
         }
@@ -351,7 +363,13 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
                 },
                 contextUser
             );
-            if (ownRes.Success && ownRes.Results.length > 0 && ownRes.Results[0].Value) {
+            if (!ownRes.Success) {
+                throw new PIIVaultStorageError(
+                    vaultID,
+                    `Failed querying MJ: User Settings for PII vault '${vaultID}': ${ownRes.ErrorMessage ?? 'unknown error'}`
+                );
+            }
+            if (ownRes.Results.length > 0 && ownRes.Results[0].Value) {
                 return this.parseEnvelope(ownRes.Results[0].Value);
             }
         }
@@ -367,7 +385,13 @@ export class UserSettingsEncryptedVaultStore implements IEncryptedVaultBackingSt
             },
             contextUser
         );
-        if (!res.Success || res.Results.length === 0 || !res.Results[0].Value) {
+        if (!res.Success) {
+            throw new PIIVaultStorageError(
+                vaultID,
+                `Failed querying MJ: User Settings for PII vault '${vaultID}': ${res.ErrorMessage ?? 'unknown error'}`
+            );
+        }
+        if (res.Results.length === 0 || !res.Results[0].Value) {
             return undefined;
         }
         return this.parseEnvelope(res.Results[0].Value);

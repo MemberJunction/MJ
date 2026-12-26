@@ -185,9 +185,11 @@ export class WorkingRecordCommitter {
     }
 
     /**
-     * Commits only the stage status column and retry schedule (plus downstream skip completion when
-     * `status === 'Skipped'`), discarding proposed fields, custom columns, and metadata. Used when a
-     * chain containing `ScrubPII` stops early before `ScrubPII` completes so raw PII cannot leak.
+     * Commits an early-stopped record whose working state has been sanitized by `PipelineProcessor`:
+     * writes only surviving safe framework fields/columns (`FileType`, `Modality`, `ExtractorKey`,
+     * `FileID`), any root metadata scrubbed by `ScrubRootMetadata`, any quarantine `clearColumns`,
+     * the stage status column, and the retry schedule (plus downstream skip completion when
+     * `status === 'Skipped'`). Discards custom columns, completion columns, and checksum reconciliation.
      */
     private async commitStatusAndRetryOnly(
         record: WorkingRecord,
@@ -197,13 +199,19 @@ export class WorkingRecordCommitter {
         retry: RetryBackoff | undefined,
         created: boolean,
     ): Promise<CommitResult> {
-        const written: string[] = [];
+        const { written, unresolved } = await this.applyChangedFields(record, entityObject);
+        const changedFieldsWritten = written.length > 0;
+        written.push(...this.applyColumns(record, entityObject));
+        written.push(...this.clearColumns(record, entityObject, 'clearColumns'));
         if (statusField && status !== null && this.hasField(entityObject, statusField)) {
             this.writeColumn(entityObject, statusField, status);
             written.push(statusField);
             written.push(...this.settleEmbeddingAfterSegment(entityObject, statusField, status));
         }
         written.push(...(retry ? this.scheduleRetry(entityObject, retry) : this.clearRetrySchedule(entityObject)));
+        if (changedFieldsWritten) {
+            this.applyConfidence(record, entityObject, written, false, unresolved);
+        }
         if (status === 'Skipped') {
             this.applyCompletionSignal(record, entityObject, statusField, written);
         }

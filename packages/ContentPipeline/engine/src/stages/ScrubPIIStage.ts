@@ -49,8 +49,10 @@ import {
     type StageDeclaration,
     type StageOutcome,
     TransientStageError,
+    type WellKnownField,
     type WorkingRecord,
     type WorkingRecordEntity,
+    type WorkingRecordField,
 } from '@memberjunction/content-pipeline-base';
 import {
     GetProfileDefinition,
@@ -74,6 +76,7 @@ import {
     NormalizeAndValidatePIIEntityTypes,
     PIIVaultAccessDeniedError,
     PIIVaultExpiredError,
+    PIIVaultStorageNotConfiguredError,
     type RedactionModeResolver,
     type ResolvedRedactionMode,
     RunWithPIIDecisionContext,
@@ -125,9 +128,9 @@ const QUARANTINE_BASE_CLEAR_COLUMNS: readonly string[] = ['Text', 'Name', 'Decor
 /**
  * Framework-owned non-content columns that may legitimately reside in `Pipeline.columns`
  * (status columns, extractor/storage metadata, foreign keys) and should not be stripped as
- * unscrubbed user text on quarantine or thrown failure.
+ * unscrubbed user text on quarantine, early stop, or thrown failure.
  */
-const SAFE_FRAMEWORK_PIPELINE_COLUMNS: ReadonlySet<string> = new Set([
+export const SAFE_FRAMEWORK_PIPELINE_COLUMNS: ReadonlySet<string> = new Set([
     'ExtractionStatus',
     'TaggingStatus',
     'SegmentationStatus',
@@ -155,6 +158,17 @@ const SAFE_FRAMEWORK_PIPELINE_COLUMNS: ReadonlySet<string> = new Set([
     'LastSummarizedAt',
     'LastDiscoveredAt',
     'LastSyncedAt',
+]);
+
+/**
+ * Framework-owned non-text well-known fields (detected file type, modality, content type)
+ * that carry zero user text/PII and are preserved when a stage before `ScrubPII` stops early
+ * or when `ScrubPII` quarantines a record.
+ */
+export const SAFE_FRAMEWORK_WELL_KNOWN_FIELDS: ReadonlySet<WellKnownField> = new Set<WellKnownField>([
+    'FileType',
+    'Modality',
+    'ContentType',
 ]);
 
 /** Cascaded `RedactionModeID` values read from `MJ: Content Sources` and `MJ: Content Types`. */
@@ -412,10 +426,11 @@ export class ScrubPIIStage extends BasePipelineStage {
         try {
             return await this.runInternal(record, context);
         } catch (error) {
-            // Never allow raw un-scrubbed well-known fields (Text/Title/Decorator) OR extractor-mapped
-            // customColumns/columns proposed by an earlier stage in the same chain to be persisted when
-            // ScrubPII fails or retries (e.g., Stage-2 FailClosed on HIPAA_SafeHarbor).
-            record.ClearChanged();
+            // Never allow raw un-scrubbed text fields (Text/Title/Decorator/Date) OR extractor-mapped
+            // customColumns/unsafe columns proposed by an earlier stage in the same chain to be
+            // persisted when ScrubPII fails or retries, while preserving safe non-text framework
+            // fields (FileType, Modality, ContentType) and SAFE_FRAMEWORK_PIPELINE_COLUMNS.
+            ScrubPIIStage.ClearUnsafeChangedFields(record);
             ScrubPIIStage.StripUnscrubbedTextExtensions(record);
             throw error;
         }
@@ -443,18 +458,48 @@ export class ScrubPIIStage extends BasePipelineStage {
         }
 
         try {
-            await this.scrubDiscoveredMetadataChildInternal(record, context);
+            await this.scrubMetadataOnly(record, context, 'discoveredChild');
         } catch (error) {
             this.clearUnscrubbedMetadataPreservingDate(record);
             throw error;
         }
     }
 
-    private async scrubDiscoveredMetadataChildInternal(record: WorkingRecord, context: StageContext): Promise<void> {
+    /**
+     * Applies the effective PII policy to a root `Content Item`'s metadata (`Title`, `Decorator`,
+     * `Description`, and text `Pipeline.customColumns`) whenever the stage chain includes `ScrubPII`
+     * and the root itself was not visited by `ScrubPII.Run` — covering Complete containers (archives,
+     * manifests, multi-block files) and terminal `Skipped` or `Failed` outcomes from an earlier stage.
+     */
+    public async ScrubRootMetadata(record: WorkingRecord, context: StageContext): Promise<void> {
+        if (context.Signal.aborted) {
+            throw new TransientStageError('Cancelled before ScrubPII root metadata scrub started');
+        }
+
+        try {
+            await this.scrubMetadataOnly(record, context, 'rootRecord');
+        } catch (error) {
+            ScrubPIIStage.ClearUnsafeChangedFields(record);
+            ScrubPIIStage.StripUnscrubbedTextExtensions(record);
+            throw error;
+        }
+    }
+
+    private async scrubMetadataOnly(
+        record: WorkingRecord,
+        context: StageContext,
+        mode: 'discoveredChild' | 'rootRecord'
+    ): Promise<void> {
         const prepared = record.GetExtension<PreparedRecordFindings>(SCRUB_PII_STAGE, PREPARED_EXTENSION_KEY);
         const policy = prepared?.Policy ?? (await this.resolvePolicy(record, context));
 
-        if (policy.Action === 'Off' || policy.Action === 'TagOnly') {
+        if (policy.Action === 'Off') {
+            if (mode === 'rootRecord') {
+                await this.handleOffAction(record, context);
+            }
+            return;
+        }
+        if (policy.Action === 'TagOnly' && mode === 'discoveredChild') {
             return;
         }
 
@@ -464,21 +509,15 @@ export class ScrubPIIStage extends BasePipelineStage {
             ? await this.loadExistingMetadataAttributes(existingItemID, context)
             : null;
 
-        // If this item is ALREADY quarantined in the database, never write raw PII Title/Decorator/customColumns
-        // back onto it during re-discovery or Sync; keep cleared columns null and preserve quarantine attributes.
-        if (existingMetadata?.Quarantined === true) {
-            const stripped = this.clearUnscrubbedMetadataPreservingDate(record);
-            const existingClears = record.GetExtension<string[]>('Pipeline', 'clearColumns') ?? [];
-            record.SetExtension(
-                'Pipeline',
-                'clearColumns',
-                Array.from(new Set([...existingClears, ...QUARANTINE_BASE_CLEAR_COLUMNS, ...stripped]))
-            );
+        // Discovered child already quarantined in DB: never write raw PII metadata back during Sync/Discover.
+        if (mode === 'discoveredChild' && existingMetadata?.Quarantined === true) {
+            this.preserveExistingQuarantinedChildClears(record);
             return;
         }
 
         const fields = this.collectRecordTextFields(record);
-        const detection = await this.getDetectionResults(fields, policy, prepared, context);
+        const metadataFields: RecordTextSnapshot = { ...fields, Text: null };
+        const detection = await this.getDetectionResults(metadataFields, policy, prepared, context);
         const allDetectResults: Array<PIIDetectResult | undefined> = [
             detection.TitleResult,
             detection.DecoratorResult,
@@ -488,66 +527,329 @@ export class ScrubPIIStage extends BasePipelineStage {
         const entityTypesSet = new Set<PIIEntityType>();
         const totalFindings = this.collectFindingsSummary(allDetectResults, entityTypesSet);
         const entityTypes = Array.from(entityTypesSet);
+        const stage2Degraded = this.checkMetadataStage2Degraded(allDetectResults, policy, record, context);
+
+        const hasPlaceholders = this.hasPlaceholderTokens(
+            fields.Title,
+            fields.Decorator,
+            fields.Description,
+            ...fields.CustomColumnEntries.map((e) => e.Value)
+        );
+        const preservedVaultID = hasPlaceholders && existingMetadata?.VaultID ? existingMetadata.VaultID : null;
+
+        if (policy.Action === 'TagOnly') {
+            this.writeExtensions(
+                record,
+                totalFindings,
+                entityTypes,
+                'TagOnly',
+                policy.RedactionModeID,
+                false,
+                preservedVaultID,
+                stage2Degraded,
+                false
+            );
+            await this.persistOrDeferMetadataAttributes(
+                record,
+                context,
+                {
+                    Action: 'TagOnly',
+                    FindingsCount: totalFindings,
+                    EntityTypes: entityTypes,
+                    RedactionModeID: policy.RedactionModeID,
+                    Quarantined: false,
+                    VaultID: preservedVaultID,
+                    Stage2Degraded: stage2Degraded,
+                },
+                hasPlaceholders
+            );
+            return;
+        }
+
+        if (policy.Action === 'Quarantine') {
+            await this.handleMetadataQuarantine(
+                record,
+                metadataFields,
+                policy,
+                totalFindings,
+                entityTypes,
+                stage2Degraded,
+                existingMetadata,
+                preservedVaultID,
+                hasPlaceholders,
+                mode,
+                context
+            );
+            return;
+        }
+
+        if (totalFindings === 0) {
+            if (mode === 'rootRecord') {
+                await this.handleCleanRootMetadata(
+                    record,
+                    policy,
+                    existingMetadata,
+                    preservedVaultID,
+                    hasPlaceholders,
+                    stage2Degraded,
+                    context
+                );
+            }
+            return;
+        }
+
+        await this.applyMetadataTransformation(
+            record,
+            metadataFields,
+            detection,
+            policy,
+            totalFindings,
+            entityTypes,
+            stage2Degraded,
+            existingItemID,
+            existingRow,
+            existingMetadata,
+            hasPlaceholders,
+            mode,
+            context
+        );
+    }
+
+    private preserveExistingQuarantinedChildClears(record: WorkingRecord): void {
+        const stripped = this.clearUnscrubbedMetadataPreservingDate(record);
+        const existingClears = record.GetExtension<string[]>('Pipeline', 'clearColumns') ?? [];
+        record.SetExtension(
+            'Pipeline',
+            'clearColumns',
+            Array.from(new Set([...existingClears, ...QUARANTINE_BASE_CLEAR_COLUMNS, ...stripped]))
+        );
+    }
+
+    private checkMetadataStage2Degraded(
+        allDetectResults: ReadonlyArray<PIIDetectResult | undefined>,
+        policy: EffectiveScrubPolicy,
+        record: WorkingRecord,
+        context: StageContext
+    ): boolean {
         const stage2Degraded = allDetectResults.some((res) => Boolean(res?.Stage2Degraded));
         if (stage2Degraded) {
             if (policy.RequiresStage2 && (policy.Action === 'Quarantine' || !policy.AllowDegradedFallback)) {
                 throw new TransientStageError(
-                    `ScrubPIIStage: Stage-2 PII detection degraded/unavailable for discovered metadata on '${record.Identity.Key}'; failing closed for retry.`
+                    `ScrubPIIStage: Stage-2 PII detection degraded/unavailable for metadata on '${record.Identity.Key}'; failing closed for retry.`
                 );
             }
             context.Log.Warning(
-                `ScrubPIIStage: Stage-2 PII detection degraded for discovered metadata on '${record.Identity.Key}'; continuing with Stage-1 results.`
+                `ScrubPIIStage: Stage-2 PII detection degraded for metadata on '${record.Identity.Key}'; continuing with Stage-1 results.`
             );
         }
+        return stage2Degraded;
+    }
 
-        if (policy.Action === 'Quarantine') {
-            if (totalFindings === 0) {
+    private async handleMetadataQuarantine(
+        record: WorkingRecord,
+        fields: RecordTextSnapshot,
+        policy: EffectiveScrubPolicy,
+        totalFindings: number,
+        entityTypes: PIIEntityType[],
+        stage2Degraded: boolean,
+        existingMetadata: Partial<PersistedScrubPIIMetadata> | null,
+        preservedVaultID: string | null,
+        hasPlaceholders: boolean,
+        mode: 'discoveredChild' | 'rootRecord',
+        context: StageContext
+    ): Promise<void> {
+        if (totalFindings === 0) {
+            if (mode !== 'rootRecord') {
                 return;
             }
+            const hasAnyMetadataText = Boolean(
+                fields.Title || fields.Decorator || fields.Description || fields.CustomColumnEntries.length > 0
+            );
+            if (existingMetadata?.Quarantined === true && !hasAnyMetadataText) {
+                this.writeExtensions(
+                    record,
+                    existingMetadata.FindingsCount ?? 0,
+                    existingMetadata.EntityTypes ? [...existingMetadata.EntityTypes] : [],
+                    'Quarantine',
+                    existingMetadata.RedactionModeID ?? policy.RedactionModeID,
+                    true,
+                    preservedVaultID ?? existingMetadata.VaultID ?? null,
+                    stage2Degraded,
+                    existingMetadata.PriorVaultUnrecoverable ?? false
+                );
+                return;
+            }
+            this.writeExtensions(
+                record,
+                0,
+                [],
+                'Quarantine',
+                policy.RedactionModeID,
+                false,
+                preservedVaultID,
+                stage2Degraded,
+                false
+            );
             await this.persistOrDeferMetadataAttributes(
                 record,
                 context,
                 {
                     Action: 'Quarantine',
-                    FindingsCount: totalFindings,
-                    EntityTypes: entityTypes,
+                    FindingsCount: 0,
+                    EntityTypes: [],
                     RedactionModeID: policy.RedactionModeID,
-                    Quarantined: true,
-                    VaultID: existingMetadata?.VaultID ?? null,
+                    Quarantined: false,
+                    VaultID: preservedVaultID,
                     Stage2Degraded: stage2Degraded,
                 },
-                false
+                hasPlaceholders
             );
-            await this.markOrDeferQuarantinedChunksForDeletion(record, context);
-            record.ClearChanged();
-            record.MarkComplete();
+            return;
+        }
+
+        const vaultID = existingMetadata?.VaultID ?? null;
+        await this.persistOrDeferMetadataAttributes(
+            record,
+            context,
+            {
+                Action: 'Quarantine',
+                FindingsCount: totalFindings,
+                EntityTypes: entityTypes,
+                RedactionModeID: policy.RedactionModeID,
+                Quarantined: true,
+                VaultID: vaultID,
+                Stage2Degraded: stage2Degraded,
+            },
+            false
+        );
+        await this.markOrDeferQuarantinedChunksForDeletion(record, context);
+        ScrubPIIStage.ClearUnsafeChangedFields(record);
+        record.MarkComplete();
+
+        if (mode === 'discoveredChild') {
             record.SetExtension('Pipeline', 'childSkipped', true);
             record.SetExtension(
                 'Pipeline',
                 'childSkipReason',
                 `Content item quarantined after detecting ${totalFindings} PII finding(s) in discovered metadata`
             );
-            const stripped = ScrubPIIStage.StripUnscrubbedTextExtensions(record);
-            const existingCols = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
-            record.SetExtension('Pipeline', 'columns', {
-                ...existingCols,
-                TaggingStatus: 'Skipped',
-                SegmentationStatus: 'Skipped',
-                EmbeddingStatus: 'Skipped',
-            });
-            const existingClears = record.GetExtension<string[]>('Pipeline', 'clearColumns') ?? [];
-            record.SetExtension(
-                'Pipeline',
-                'clearColumns',
-                Array.from(new Set([...existingClears, ...QUARANTINE_BASE_CLEAR_COLUMNS, ...stripped]))
+        } else {
+            record.Restore('Text', null, 0, 'Hydrate');
+            record.Restore('Title', null, 0, 'Hydrate');
+            record.Restore('Decorator', null, 0, 'Hydrate');
+            record.Restore('Date', null, 0, 'Hydrate');
+            record.SetExtension('Pipeline', 'checksum', undefined);
+            record.SetExtension('Pipeline', 'request', undefined);
+            this.writeExtensions(
+                record,
+                totalFindings,
+                entityTypes,
+                'Quarantine',
+                policy.RedactionModeID,
+                true,
+                vaultID,
+                stage2Degraded,
+                false
             );
-            return;
         }
 
-        if (totalFindings === 0) {
+        const stripped = ScrubPIIStage.StripUnscrubbedTextExtensions(record);
+        const existingCols = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
+        record.SetExtension('Pipeline', 'columns', {
+            ...existingCols,
+            TaggingStatus: 'Skipped',
+            SegmentationStatus: 'Skipped',
+            EmbeddingStatus: 'Skipped',
+        });
+        const existingClears = record.GetExtension<string[]>('Pipeline', 'clearColumns') ?? [];
+        record.SetExtension(
+            'Pipeline',
+            'clearColumns',
+            Array.from(new Set([...existingClears, ...QUARANTINE_BASE_CLEAR_COLUMNS, ...stripped]))
+        );
+    }
+
+    private async handleCleanRootMetadata(
+        record: WorkingRecord,
+        policy: EffectiveScrubPolicy,
+        existingMetadata: Partial<PersistedScrubPIIMetadata> | null,
+        preservedVaultID: string | null,
+        hasPlaceholders: boolean,
+        stage2Degraded: boolean,
+        context: StageContext
+    ): Promise<void> {
+        if (preservedVaultID && existingMetadata) {
+            const keptAction = existingMetadata.Action ?? policy.Action;
+            const keptCount = existingMetadata.FindingsCount ?? 0;
+            const keptTypes = existingMetadata.EntityTypes ? [...existingMetadata.EntityTypes] : [];
+            const keptModeID = existingMetadata.RedactionModeID ?? policy.RedactionModeID;
+            this.writeExtensions(
+                record,
+                keptCount,
+                keptTypes,
+                keptAction,
+                keptModeID,
+                false,
+                preservedVaultID,
+                stage2Degraded,
+                existingMetadata.PriorVaultUnrecoverable ?? false
+            );
+            if (stage2Degraded || existingMetadata.Quarantined === true) {
+                await this.persistOrDeferMetadataAttributes(
+                    record,
+                    context,
+                    {
+                        Action: keptAction,
+                        FindingsCount: keptCount,
+                        EntityTypes: keptTypes,
+                        RedactionModeID: keptModeID,
+                        Quarantined: false,
+                        VaultID: preservedVaultID,
+                        Stage2Degraded: stage2Degraded,
+                        PriorVaultUnrecoverable: existingMetadata.PriorVaultUnrecoverable,
+                    },
+                    hasPlaceholders
+                );
+            }
             return;
         }
+        this.writeExtensions(record, 0, [], policy.Action, policy.RedactionModeID, false, null, stage2Degraded, false);
+        await this.persistOrDeferMetadataAttributes(
+            record,
+            context,
+            {
+                Action: policy.Action,
+                FindingsCount: 0,
+                EntityTypes: [],
+                RedactionModeID: policy.RedactionModeID,
+                Quarantined: false,
+                VaultID: null,
+                Stage2Degraded: stage2Degraded,
+            },
+            hasPlaceholders
+        );
+    }
 
+    private async applyMetadataTransformation(
+        record: WorkingRecord,
+        fields: RecordTextSnapshot,
+        detection: {
+            TitleResult?: PIIDetectResult;
+            DecoratorResult?: PIIDetectResult;
+            DescriptionResult?: PIIDetectResult;
+            CustomColumnResults?: ReadonlyMap<string, PIIDetectResult>;
+        },
+        policy: EffectiveScrubPolicy,
+        totalFindings: number,
+        entityTypes: PIIEntityType[],
+        stage2Degraded: boolean,
+        existingItemID: string | null,
+        existingRow: { ID: string; Name: string | null; Text: string | null; ExtractionStatus: string | null } | null,
+        existingMetadata: Partial<PersistedScrubPIIMetadata> | null,
+        hasPlaceholders: boolean,
+        mode: 'discoveredChild' | 'rootRecord',
+        context: StageContext
+    ): Promise<void> {
         const operatorName = policy.ResolvedMode
             ? policy.ResolvedMode.OperatorName
             : policy.Action === 'Pseudonymize'
@@ -558,55 +860,24 @@ export class ScrubPIIStage extends BasePipelineStage {
             : policy.Engine.GetOperatorRegistry().Resolve(operatorName);
         const isReversible = Boolean(policy.ResolvedMode ? policy.ResolvedMode.IsReversible : operator.IsReversible);
 
-        let vault: PIIVault | undefined;
-        let vaultPrincipal: UserInfo | undefined;
-        let reusedExistingVault = false;
-        let vaultSizeBefore = 0;
+        const vaultResolution = isReversible
+            ? await this.resolveMetadataVault(
+                  record,
+                  fields,
+                  policy,
+                  existingItemID,
+                  existingRow,
+                  existingMetadata,
+                  mode,
+                  context
+              )
+            : { Vault: undefined, VaultPrincipal: undefined, ReusedExisting: false, VaultSizeBefore: 0, PriorVaultUnrecoverable: false, AbortedForReextract: false };
 
-        if (isReversible) {
-            vaultPrincipal = await this.resolvePipelineVaultUser(context);
-            const storedTextHasTokens = this.hasPlaceholderTokens(existingRow?.Text, existingRow?.Name);
-            const existingVaultID = existingMetadata?.VaultID ?? null;
-
-            if (existingItemID && existingVaultID) {
-                const loadedVault = await this.tryLoadExistingVaultForMetadataChild(
-                    existingVaultID,
-                    policy,
-                    context,
-                    vaultPrincipal
-                );
-                if (loadedVault) {
-                    vault = loadedVault;
-                    reusedExistingVault = true;
-                    if (existingRow?.Text) vault.ReserveTokens(existingRow.Text);
-                    if (existingRow?.Name) vault.ReserveTokens(existingRow.Name);
-                    this.reserveExistingTokensInVault(vault, fields);
-                    vaultSizeBefore = vault.Size;
-                } else {
-                    // Existing vault is expired/swept/inaccessible: never overwrite ScrubPII:VaultID with
-                    // a partial metadata-only vault (would orphan [[PII:...]] tokens in stored Text).
-                    // Strip raw metadata and route back through Extract -> ScrubPII to rebuild cleanly.
-                    this.clearUnscrubbedMetadataPreservingDate(record);
-                    record.SetExtension('Pipeline', 'request', 'Reextract');
-                    return;
-                }
-            } else if (existingItemID && storedTextHasTokens) {
-                // Stored Text has placeholders without a recoverable vault handle: strip raw metadata & re-extract.
-                this.clearUnscrubbedMetadataPreservingDate(record);
-                record.SetExtension('Pipeline', 'request', 'Reextract');
-                return;
-            } else {
-                // Brand-new discovered item (or existing item with no prior vault/tokens)
-                if (!context.IsTest) {
-                    MJPIIProtectionEngine.Instance.AssertDurableEncryptedVaultStorage('ScrubPIIStage reversible mode');
-                }
-                vault = new PIIVault({
-                    OwnerUserID: vaultPrincipal?.ID,
-                    TTLMs: policy.VaultTTLMs,
-                });
-                this.reserveExistingTokensInVault(vault, fields);
-            }
+        if (vaultResolution.AbortedForReextract) {
+            return;
         }
+
+        const { Vault: vault, VaultPrincipal: vaultPrincipal, ReusedExisting: reusedExistingVault, VaultSizeBefore: vaultSizeBefore, PriorVaultUnrecoverable: priorVaultUnrecoverable } = vaultResolution;
 
         const scrubbedTitle = this.transformIfDetected(fields.Title, detection.TitleResult, operator, operatorName, vault);
         const scrubbedDecorator = this.transformIfDetected(
@@ -632,10 +903,10 @@ export class ScrubPIIStage extends BasePipelineStage {
             }
         }
 
-        // Persist vault ONLY when a newly created vault has entries OR an existing reused vault gained new entries
-        if (vault && vault.Size > 0 && !context.IsTest) {
-            const shouldSaveVault = !reusedExistingVault || vault.Size > vaultSizeBefore;
-            if (shouldSaveVault) {
+        let vaultId: string | null = null;
+        if (vault && vault.Size > 0) {
+            vaultId = vault.VaultID;
+            if (!context.IsTest && (!reusedExistingVault || vault.Size > vaultSizeBefore)) {
                 const storage = MJPIIProtectionEngine.Instance.VaultStorage;
                 const snapshot = vault.ExportSnapshot();
                 if (storage instanceof EncryptedPIIVaultStorage) {
@@ -644,24 +915,61 @@ export class ScrubPIIStage extends BasePipelineStage {
                     await storage.Save(snapshot);
                 }
             }
-            if (!reusedExistingVault) {
-                // Brand-new discovered item: persist its ScrubPII:VaultID post-commit so the upcoming
-                // Extract -> ScrubPII run reuses this exact vault when scrubbing full Text.
-                await this.persistOrDeferMetadataAttributes(
-                    record,
-                    context,
-                    {
-                        Action: policy.Action,
-                        FindingsCount: totalFindings,
-                        EntityTypes: entityTypes,
-                        RedactionModeID: policy.RedactionModeID,
-                        Quarantined: false,
-                        VaultID: vault.VaultID,
-                        Stage2Degraded: stage2Degraded,
-                    },
-                    false
-                );
-            }
+        } else if (hasPlaceholders && existingMetadata?.VaultID) {
+            vaultId = existingMetadata.VaultID;
+        }
+
+        const mergedFindingsCount = reusedExistingVault
+            ? (existingMetadata?.FindingsCount ?? 0) + totalFindings
+            : totalFindings;
+        const mergedEntityTypes = reusedExistingVault
+            ? Array.from(new Set<PIIEntityType>([...(existingMetadata?.EntityTypes ?? []), ...entityTypes]))
+            : entityTypes;
+
+        if (mode === 'rootRecord') {
+            await this.persistOrDeferMetadataAttributes(
+                record,
+                context,
+                {
+                    Action: policy.Action,
+                    FindingsCount: mergedFindingsCount,
+                    EntityTypes: mergedEntityTypes,
+                    RedactionModeID: policy.RedactionModeID,
+                    Quarantined: false,
+                    VaultID: vaultId,
+                    Stage2Degraded: stage2Degraded,
+                    PriorVaultUnrecoverable: priorVaultUnrecoverable,
+                },
+                hasPlaceholders
+            );
+            this.writeExtensions(
+                record,
+                mergedFindingsCount,
+                mergedEntityTypes,
+                policy.Action,
+                policy.RedactionModeID,
+                false,
+                vaultId,
+                stage2Degraded,
+                priorVaultUnrecoverable
+            );
+        } else if (vault && vault.Size > 0 && !context.IsTest && !reusedExistingVault) {
+            // Brand-new discovered child: persist its ScrubPII:VaultID post-commit so the upcoming
+            // Extract -> ScrubPII run reuses this exact vault when scrubbing full Text.
+            await this.persistOrDeferMetadataAttributes(
+                record,
+                context,
+                {
+                    Action: policy.Action,
+                    FindingsCount: totalFindings,
+                    EntityTypes: entityTypes,
+                    RedactionModeID: policy.RedactionModeID,
+                    Quarantined: false,
+                    VaultID: vault.VaultID,
+                    Stage2Degraded: stage2Degraded,
+                },
+                false
+            );
         }
 
         if (scrubbedTitle !== null) {
@@ -679,6 +987,111 @@ export class ScrubPIIStage extends BasePipelineStage {
             });
         }
         this.applyScrubbedCustomColumns(record, scrubbedCustomColumns, fields.HasCustomDescription);
+    }
+
+    private async resolveMetadataVault(
+        record: WorkingRecord,
+        fields: RecordTextSnapshot,
+        policy: EffectiveScrubPolicy,
+        existingItemID: string | null,
+        existingRow: { ID: string; Name: string | null; Text: string | null; ExtractionStatus: string | null } | null,
+        existingMetadata: Partial<PersistedScrubPIIMetadata> | null,
+        mode: 'discoveredChild' | 'rootRecord',
+        context: StageContext
+    ): Promise<{
+        Vault: PIIVault | undefined;
+        VaultPrincipal: UserInfo;
+        ReusedExisting: boolean;
+        VaultSizeBefore: number;
+        PriorVaultUnrecoverable: boolean;
+        AbortedForReextract: boolean;
+    }> {
+        const vaultPrincipal = await this.resolvePipelineVaultUser(context);
+        const storedTextHasTokens = this.hasPlaceholderTokens(existingRow?.Text, existingRow?.Name);
+        const existingVaultID = existingMetadata?.VaultID ?? null;
+
+        if (existingItemID && existingVaultID) {
+            const loadedVault = await this.tryLoadExistingVaultForMetadataChild(
+                existingVaultID,
+                policy,
+                context,
+                vaultPrincipal
+            );
+            if (loadedVault) {
+                if (existingRow?.Text) loadedVault.ReserveTokens(existingRow.Text);
+                if (existingRow?.Name) loadedVault.ReserveTokens(existingRow.Name);
+                this.reserveExistingTokensInVault(loadedVault, fields);
+                return {
+                    Vault: loadedVault,
+                    VaultPrincipal: vaultPrincipal,
+                    ReusedExisting: true,
+                    VaultSizeBefore: loadedVault.Size,
+                    PriorVaultUnrecoverable: false,
+                    AbortedForReextract: false,
+                };
+            }
+            if (mode === 'discoveredChild') {
+                // Existing vault is expired/swept/inaccessible: never overwrite ScrubPII:VaultID with
+                // a partial metadata-only vault (would orphan [[PII:...]] tokens in stored Text).
+                this.clearUnscrubbedMetadataPreservingDate(record);
+                record.SetExtension('Pipeline', 'request', 'Reextract');
+                return {
+                    Vault: undefined,
+                    VaultPrincipal: vaultPrincipal,
+                    ReusedExisting: false,
+                    VaultSizeBefore: 0,
+                    PriorVaultUnrecoverable: true,
+                    AbortedForReextract: true,
+                };
+            }
+            if (!context.IsTest) {
+                MJPIIProtectionEngine.Instance.AssertDurableEncryptedVaultStorage('ScrubPIIStage reversible mode');
+            }
+            context.Log.Warning(
+                `ScrubPIIStage: prior PII vault '${existingVaultID}' for Content Item '${record.Identity.Key}' could not be reused while scrubbing root metadata; minting fresh vault with reserved token indices.`
+            );
+            const freshVault = new PIIVault({ OwnerUserID: vaultPrincipal?.ID, TTLMs: policy.VaultTTLMs });
+            if (existingRow?.Text) freshVault.ReserveTokens(existingRow.Text);
+            if (existingRow?.Name) freshVault.ReserveTokens(existingRow.Name);
+            this.reserveExistingTokensInVault(freshVault, fields);
+            return {
+                Vault: freshVault,
+                VaultPrincipal: vaultPrincipal,
+                ReusedExisting: false,
+                VaultSizeBefore: 0,
+                PriorVaultUnrecoverable: true,
+                AbortedForReextract: false,
+            };
+        }
+
+        if (mode === 'discoveredChild' && existingItemID && storedTextHasTokens) {
+            this.clearUnscrubbedMetadataPreservingDate(record);
+            record.SetExtension('Pipeline', 'request', 'Reextract');
+            return {
+                Vault: undefined,
+                VaultPrincipal: vaultPrincipal,
+                ReusedExisting: false,
+                VaultSizeBefore: 0,
+                PriorVaultUnrecoverable: false,
+                AbortedForReextract: true,
+            };
+        }
+
+        if (!context.IsTest) {
+            MJPIIProtectionEngine.Instance.AssertDurableEncryptedVaultStorage('ScrubPIIStage reversible mode');
+        }
+        const newVault = new PIIVault({ OwnerUserID: vaultPrincipal?.ID, TTLMs: policy.VaultTTLMs });
+        if (existingRow?.Text) newVault.ReserveTokens(existingRow.Text);
+        if (existingRow?.Name) newVault.ReserveTokens(existingRow.Name);
+        this.reserveExistingTokensInVault(newVault, fields);
+        return {
+            Vault: newVault,
+            VaultPrincipal: vaultPrincipal,
+            ReusedExisting: false,
+            VaultSizeBefore: 0,
+            PriorVaultUnrecoverable: false,
+            AbortedForReextract: false,
+        };
     }
 
     /** Matches an existing `MJ: Content Items` row for a discovered child by `(ContentSourceID, URL)` or `RecordID`. */
@@ -769,7 +1182,17 @@ export class ScrubPIIStage extends BasePipelineStage {
             if (err instanceof PIIVaultExpiredError || err instanceof PIIVaultAccessDeniedError) {
                 return null;
             }
-            throw err;
+            if (
+                err instanceof TransientStageError ||
+                err instanceof FatalStageError ||
+                err instanceof PIIVaultStorageNotConfiguredError
+            ) {
+                throw err;
+            }
+            throw new TransientStageError(
+                `ScrubPIIStage: failed loading prior PII vault '${existingVaultID}': ${err instanceof Error ? err.message : String(err)}`,
+                { cause: err }
+            );
         }
     }
 
@@ -927,11 +1350,11 @@ export class ScrubPIIStage extends BasePipelineStage {
                 // is marked Skipped (F-2).
                 await this.markOrDeferQuarantinedChunksForDeletion(record, context);
                 // Prevent any un-scrubbed Text/Title/Decorator or customColumns proposed earlier in this chain
-                // from being committed, mark the item complete, and explicitly clear raw Text, Name (Title's
-                // DB column on MJ: Content Items), Decorator, Description, Checksum, and any removed custom
-                // text columns while skipping downstream stages so neither child commits nor separately
-                // scheduled Tag/Segment/Embed processes expose PII.
-                record.ClearChanged();
+                // from being committed while preserving non-text framework values (FileType, Modality,
+                // ContentType, ExtractorKey, FileID), mark the item complete, and explicitly clear raw Text,
+                // Name (Title's DB column on MJ: Content Items), Decorator, Description, Checksum, and any
+                // removed custom text columns while skipping downstream stages.
+                ScrubPIIStage.ClearUnsafeChangedFields(record);
                 record.MarkComplete();
                 const strippedTextColumns = ScrubPIIStage.StripUnscrubbedTextExtensions(record);
                 const sanitizedColumns = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns') ?? {};
@@ -1302,8 +1725,17 @@ export class ScrubPIIStage extends BasePipelineStage {
                     context.Log.Warning(
                         `ScrubPIIStage: prior PII vault '${existingVaultID}' for Content Item '${record.Identity.Key}' could not be reused (${err.message}); minting fresh vault with reserved token indices (older tokens unrecoverable).`
                     );
-                } else {
+                } else if (
+                    err instanceof TransientStageError ||
+                    err instanceof FatalStageError ||
+                    err instanceof PIIVaultStorageNotConfiguredError
+                ) {
                     throw err;
+                } else {
+                    throw new TransientStageError(
+                        `ScrubPIIStage: failed loading prior PII vault '${existingVaultID}' for Content Item '${record.Identity.Key}': ${err instanceof Error ? err.message : String(err)}`,
+                        { cause: err }
+                    );
                 }
             }
             return {
@@ -2083,6 +2515,47 @@ export class ScrubPIIStage extends BasePipelineStage {
             });
         };
         record.SetExtension('Pipeline', 'postCommit', [...existingHooks, hook]);
+    }
+
+    /**
+     * Clears proposed changes to text/PII-bearing well-known fields (`Text`, `Title`, `Decorator`,
+     * `Date`) while keeping proposed non-text framework fields (`FileType`, `Modality`, `ContentType`)
+     * in `ChangedFields` so detected file type and modality are preserved on early stop or quarantine.
+     */
+    public static ClearUnsafeChangedFields(record: WorkingRecord): void {
+        const preserved: Array<{ Field: WellKnownField; Entry: WorkingRecordField }> = [];
+        for (const field of record.ChangedFields) {
+            if (SAFE_FRAMEWORK_WELL_KNOWN_FIELDS.has(field)) {
+                const entry = record.GetField(field);
+                if (entry) {
+                    preserved.push({ Field: field, Entry: entry });
+                }
+            }
+        }
+        record.ClearChanged();
+        for (const { Field, Entry } of preserved) {
+            record.Propose(Field, Entry.Value, Entry.Confidence, Entry.SetBy);
+        }
+    }
+
+    /**
+     * Returns only framework-owned safe columns (`SAFE_FRAMEWORK_PIPELINE_COLUMNS`, such as
+     * `ExtractorKey` and `FileID`) from `Pipeline.columns`, or `undefined` if none are present.
+     */
+    public static FilterSafePipelineColumns(record: WorkingRecord): Record<string, unknown> | undefined {
+        const cols = record.GetExtension<Record<string, unknown>>('Pipeline', 'columns');
+        if (!cols || typeof cols !== 'object' || Array.isArray(cols)) {
+            return undefined;
+        }
+        const kept: Record<string, unknown> = {};
+        let hasAny = false;
+        for (const [key, value] of Object.entries(cols)) {
+            if (SAFE_FRAMEWORK_PIPELINE_COLUMNS.has(key)) {
+                kept[key] = value;
+                hasAny = true;
+            }
+        }
+        return hasAny ? kept : undefined;
     }
 
     /**

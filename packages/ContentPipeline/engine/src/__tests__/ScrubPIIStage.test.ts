@@ -3438,20 +3438,21 @@ describe('ScrubPIIStage', () => {
             return { result, storedItem };
         };
 
-        // Over-budget Extract under Redact, Pseudonymize, and Quarantine must NEVER save raw text or custom columns
+        // Over-budget Extract under Redact, Pseudonymize, and Quarantine must NEVER save raw text or custom columns,
+        // while preserving safe non-text framework values (such as ExtractorKey).
         for (const action of ['Redact', 'Pseudonymize', 'Quarantine'] as const) {
             const { result, storedItem } = await runBudgetCase(`item-over-${action.toLowerCase()}`, action, 80, 30);
             expect(result.Status).toBe('Failed');
             const payload = result.ResultPayload as { Outcome: string; CommittedColumns: string[] | null };
             expect(payload.Outcome).toBe('Retry');
-            expect(payload.CommittedColumns).toEqual(['RetryCount', 'RetryAfter']);
+            expect(payload.CommittedColumns).toEqual(['ExtractorKey', 'RetryCount', 'RetryAfter']);
             expect(storedItem['Text']).toBeNull();
             expect(storedItem['Name']).toBe('Initial Title');
             expect(storedItem['Decorator']).toBeNull();
             expect(storedItem['Description']).toBeNull();
             expect(storedItem['CustomNotes']).toBeNull();
             expect(storedItem['NonTextCount']).toBeNull();
-            expect(storedItem['ExtractorKey']).toBeNull();
+            expect(storedItem['ExtractorKey']).toBe('StubHtml');
             expect(storedItem['CompletionNote']).toBeNull();
             expect(storedItem['Checksum']).toBeNull();
             expect(storedItem['FieldConfidence']).toBeNull();
@@ -3537,8 +3538,17 @@ describe('ScrubPIIStage', () => {
         }
     });
 
-    it('discards raw proposed fields and extensions on every non-budget early-stop path before ScrubPII completes (Cycle 2 F-1)', async () => {
-        const extraFields = ['Decorator', 'Description', 'ExtractorKey', 'CustomNotes', 'NonTextCount'];
+    it('discards raw proposed text fields and custom columns while keeping non-text framework values (FileType, Modality, ExtractorKey, FileID) on every non-budget early-stop path before ScrubPII completes (Cycle 2 F-1, Cycle 3 F-3)', async () => {
+        const extraFields = [
+            'Decorator',
+            'Description',
+            'ExtractorKey',
+            'FileID',
+            'Modality',
+            'ContentFileTypeID',
+            'CustomNotes',
+            'NonTextCount',
+        ];
         const cases: Array<{
             name: string;
             run: (record: WorkingRecord) => Promise<StageOutcome>;
@@ -3557,7 +3567,7 @@ describe('ScrubPIIStage', () => {
                 expectedExtractionStatus: 'Pending',
                 expectedDownstreamStatus: 'Pending',
                 expectedRetryCount: 1,
-                expectedColumns: ['RetryCount', 'RetryAfter'],
+                expectedColumns: ['ContentFileTypeID', 'Modality', 'ExtractorKey', 'FileID', 'RetryCount', 'RetryAfter', 'FieldConfidence'],
             },
             {
                 name: 'explicit-fatal',
@@ -3567,7 +3577,7 @@ describe('ScrubPIIStage', () => {
                 expectedExtractionStatus: 'Failed',
                 expectedDownstreamStatus: 'Pending',
                 expectedRetryCount: 0,
-                expectedColumns: ['ExtractionStatus'],
+                expectedColumns: ['ContentFileTypeID', 'Modality', 'ExtractorKey', 'FileID', 'ExtractionStatus', 'FieldConfidence'],
             },
             {
                 name: 'thrown-fatal-after-mutations',
@@ -3579,7 +3589,7 @@ describe('ScrubPIIStage', () => {
                 expectedExtractionStatus: 'Failed',
                 expectedDownstreamStatus: 'Pending',
                 expectedRetryCount: 0,
-                expectedColumns: ['ExtractionStatus'],
+                expectedColumns: ['ContentFileTypeID', 'Modality', 'ExtractorKey', 'FileID', 'ExtractionStatus', 'FieldConfidence'],
             },
             {
                 name: 'skipped-before-scrub',
@@ -3592,100 +3602,129 @@ describe('ScrubPIIStage', () => {
                 expectedExtractionStatus: 'Skipped',
                 expectedDownstreamStatus: 'Skipped',
                 expectedRetryCount: 0,
-                expectedColumns: ['ExtractionStatus', 'TaggingStatus', 'SegmentationStatus', 'EmbeddingStatus'],
+                expectedColumns: [
+                    'ContentFileTypeID',
+                    'Modality',
+                    'ExtractorKey',
+                    'FileID',
+                    'ExtractionStatus',
+                    'FieldConfidence',
+                    'TaggingStatus',
+                    'SegmentationStatus',
+                    'EmbeddingStatus',
+                ],
             },
         ];
 
-        for (const testCase of cases) {
-            const id = `item-early-${testCase.name}`;
-            const storedItem: Record<string, unknown> = {
-                ID: id,
-                URL: `https://x.test/${id}`,
-                Name: 'Original Name',
-                Text: null,
-                Decorator: null,
-                Description: null,
-                ExtractorKey: null,
-                CustomNotes: null,
-                NonTextCount: null,
-                Checksum: null,
-                FieldConfidence: null,
-                ContentSourceID: 'src-early',
-                ExtractionStatus: 'Pending',
-                TaggingStatus: 'Pending',
-                SegmentationStatus: 'Pending',
-                EmbeddingStatus: 'Pending',
-                RetryCount: 0,
-                RetryAfter: null,
-            };
-            const env = makeInMemoryPipelineProvider({
-                storedItem,
-                extraItemFields: extraFields,
-                sourceRow: { ID: 'src-early', ContentTypeID: 'ct-early', RedactionModeID: MODE_ROWS[0].ID },
-                typeRow: { ID: 'ct-early', RedactionModeID: null },
-            });
+        const khConfigSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+        const khFileTypesSpy = vi
+            .spyOn(KnowledgeHubMetadataEngine.Instance, 'ContentFileTypes', 'get')
+            .mockReturnValue([{ ID: 'CFT-PNG-ID', Name: 'png' }] as never);
 
-            customExtractBehaviour = async (record) => {
-                record.Propose('Text', 'Patient SSN 536-22-8726', 7, 'Extract');
-                record.Propose('Title', 'Patient jane.roe@contoso.com', 6, 'Extract');
-                record.Propose('Decorator', 'Raw decorator 536-22-8726', 6, 'Extract');
-                record.SetExtension('Pipeline', 'customColumns', {
-                    CustomNotes: 'Unscrubbed custom 536-22-8726',
-                    NonTextCount: 9,
+        try {
+            for (const testCase of cases) {
+                const id = `item-early-${testCase.name}`;
+                const storedItem: Record<string, unknown> = {
+                    ID: id,
+                    URL: `https://x.test/${id}`,
+                    Name: 'Original Name',
+                    Text: null,
+                    Decorator: null,
+                    Description: null,
+                    ExtractorKey: null,
+                    FileID: null,
+                    Modality: null,
+                    ContentFileTypeID: 'CFT-DEFAULT-ID',
+                    CustomNotes: null,
+                    NonTextCount: null,
+                    Checksum: null,
+                    FieldConfidence: null,
+                    ContentSourceID: 'src-early',
+                    ExtractionStatus: 'Pending',
+                    TaggingStatus: 'Pending',
+                    SegmentationStatus: 'Pending',
+                    EmbeddingStatus: 'Pending',
+                    RetryCount: 0,
+                    RetryAfter: null,
+                };
+                const env = makeInMemoryPipelineProvider({
+                    storedItem,
+                    extraItemFields: extraFields,
+                    sourceRow: { ID: 'src-early', ContentTypeID: 'ct-early', RedactionModeID: MODE_ROWS[0].ID },
+                    typeRow: { ID: 'ct-early', RedactionModeID: null },
                 });
-                record.SetExtension('Pipeline', 'columns', {
-                    Description: 'Unscrubbed desc 536-22-8726',
-                    ExtractorKey: 'Html',
-                });
-                record.SetExtension('Pipeline', 'description', 'Unscrubbed ext desc 536-22-8726');
-                return testCase.run(record);
-            };
 
-            const factories: StorageFactories = {
-                Hydrator: () =>
-                    ({
-                        Hydrate: async () => {
-                            const rec = new WorkingRecord(
-                                new WorkingRecordIdentity('Content Item', `https://x.test/${id}`, id)
-                            );
-                            rec.Restore('Title', 'Original Name', 4, 'Discover');
-                            rec.SetExtension('Pipeline', 'contentSourceID', 'src-early');
-                            return rec;
-                        },
-                    }) as never,
-                Committer: (prov, user) => new WorkingRecordCommitter(prov, user),
-            };
+                customExtractBehaviour = async (record) => {
+                    record.Propose('FileType', 'png', 8, 'Extract.Signature');
+                    record.Propose('Modality', 'image', 7, 'Extract.Signature');
+                    record.Propose('Text', 'Patient SSN 536-22-8726', 7, 'Extract');
+                    record.Propose('Title', 'Patient jane.roe@contoso.com', 6, 'Extract');
+                    record.Propose('Decorator', 'Raw decorator 536-22-8726', 6, 'Extract');
+                    record.SetExtension('Pipeline', 'customColumns', {
+                        CustomNotes: 'Unscrubbed custom 536-22-8726',
+                        NonTextCount: 9,
+                    });
+                    record.SetExtension('Pipeline', 'columns', {
+                        Description: 'Unscrubbed desc 536-22-8726',
+                        ExtractorKey: 'Html',
+                        FileID: 'FILE-SAFE-1',
+                    });
+                    record.SetExtension('Pipeline', 'description', 'Unscrubbed ext desc 536-22-8726');
+                    return testCase.run(record);
+                };
 
-            const processor = new PipelineProcessor(
-                {
-                    Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE],
-                    IsTest: false,
-                    Configuration: { PIIAction: 'Redact' },
-                },
-                factories
-            );
+                const factories: StorageFactories = {
+                    Hydrator: () =>
+                        ({
+                            Hydrate: async () => {
+                                const rec = new WorkingRecord(
+                                    new WorkingRecordIdentity('Content Item', `https://x.test/${id}`, id)
+                                );
+                                rec.Restore('Title', 'Original Name', 4, 'Discover');
+                                rec.SetExtension('Pipeline', 'contentSourceID', 'src-early');
+                                return rec;
+                            },
+                        }) as never,
+                    Committer: (prov, user) => new WorkingRecordCommitter(prov, user),
+                };
 
-            const result = await processor.ProcessRecord(
-                { RecordID: id, EntityID: 'content-item-entity' },
-                { Provider: env.provider, ContextUser: TEST_USER }
-            );
-            expect(result.Status).toBe(testCase.expectedStatus);
-            const payload = result.ResultPayload as { Outcome: string; CommittedColumns: string[] | null };
-            expect(payload.Outcome).toBe(testCase.expectedOutcome);
-            expect(payload.CommittedColumns).toEqual(testCase.expectedColumns);
-            expect(storedItem['Text']).toBeNull();
-            expect(storedItem['Name']).toBe('Original Name');
-            expect(storedItem['Decorator']).toBeNull();
-            expect(storedItem['Description']).toBeNull();
-            expect(storedItem['CustomNotes']).toBeNull();
-            expect(storedItem['NonTextCount']).toBeNull();
-            expect(storedItem['ExtractorKey']).toBeNull();
-            expect(storedItem['Checksum']).toBeNull();
-            expect(storedItem['ExtractionStatus']).toBe(testCase.expectedExtractionStatus);
-            expect(storedItem['TaggingStatus']).toBe(testCase.expectedDownstreamStatus);
-            expect(storedItem['SegmentationStatus']).toBe(testCase.expectedDownstreamStatus);
-            expect(storedItem['EmbeddingStatus']).toBe(testCase.expectedDownstreamStatus);
-            expect(storedItem['RetryCount']).toBe(testCase.expectedRetryCount);
+                const processor = new PipelineProcessor(
+                    {
+                        Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE],
+                        IsTest: false,
+                        Configuration: { PIIAction: 'Redact' },
+                    },
+                    factories
+                );
+
+                const result = await processor.ProcessRecord(
+                    { RecordID: id, EntityID: 'content-item-entity' },
+                    { Provider: env.provider, ContextUser: TEST_USER }
+                );
+                expect(result.Status).toBe(testCase.expectedStatus);
+                const payload = result.ResultPayload as { Outcome: string; CommittedColumns: string[] | null };
+                expect(payload.Outcome).toBe(testCase.expectedOutcome);
+                expect(payload.CommittedColumns).toEqual(testCase.expectedColumns);
+                expect(storedItem['Text']).toBeNull();
+                expect(storedItem['Name']).toBe('Original Name');
+                expect(storedItem['Decorator']).toBeNull();
+                expect(storedItem['Description']).toBeNull();
+                expect(storedItem['CustomNotes']).toBeNull();
+                expect(storedItem['NonTextCount']).toBeNull();
+                expect(storedItem['ContentFileTypeID']).toBe('CFT-PNG-ID');
+                expect(storedItem['Modality']).toBe('image');
+                expect(storedItem['ExtractorKey']).toBe('Html');
+                expect(storedItem['FileID']).toBe('FILE-SAFE-1');
+                expect(storedItem['Checksum']).toBeNull();
+                expect(storedItem['ExtractionStatus']).toBe(testCase.expectedExtractionStatus);
+                expect(storedItem['TaggingStatus']).toBe(testCase.expectedDownstreamStatus);
+                expect(storedItem['SegmentationStatus']).toBe(testCase.expectedDownstreamStatus);
+                expect(storedItem['EmbeddingStatus']).toBe(testCase.expectedDownstreamStatus);
+                expect(storedItem['RetryCount']).toBe(testCase.expectedRetryCount);
+            }
+        } finally {
+            khConfigSpy.mockRestore();
+            khFileTypesSpy.mockRestore();
         }
     });
 
@@ -3851,5 +3890,521 @@ describe('ScrubPIIStage', () => {
         expect(nonQuarCase.storedItem['TaggingStatus']).toBe('Skipped');
         expect(nonQuarCase.storedItem['SegmentationStatus']).toBe('Skipped');
         expect(nonQuarCase.storedItem['EmbeddingStatus']).toBe('Skipped');
+    });
+
+    it('scrubs or quarantines container roots and terminal Skipped/Failed roots under Redact, Pseudonymize, and Quarantine while keeping framework metadata (Cycle 3 F-1, F-3)', async () => {
+        const extraFields = [
+            'Decorator',
+            'Description',
+            'ExtractorKey',
+            'Modality',
+            'ContentFileTypeID',
+            'ContainerNotes',
+        ];
+        const khConfigSpy = vi.spyOn(KnowledgeHubMetadataEngine.Instance, 'Config').mockResolvedValue(undefined);
+        const khFileTypesSpy = vi
+            .spyOn(KnowledgeHubMetadataEngine.Instance, 'ContentFileTypes', 'get')
+            .mockReturnValue([
+                { ID: 'CFT-ZIP-ID', Name: 'zip' },
+                { ID: 'CFT-PNG-ID', Name: 'png' },
+                { ID: 'CFT-PDF-ID', Name: 'pdf' },
+            ] as never);
+
+        const makeRootHarness = (
+            id: string,
+            initial: { Name: string; Description: string; Decorator?: string | null },
+            sourceRedactionModeID: string | null = null
+        ) => {
+            const storedItem: Record<string, unknown> = {
+                ID: id,
+                URL: `upload://${id}`,
+                Name: initial.Name,
+                Description: initial.Description,
+                Decorator: initial.Decorator ?? null,
+                Text: null,
+                Checksum: null,
+                ExtractorKey: null,
+                Modality: null,
+                ContentFileTypeID: 'CFT-DEFAULT-ID',
+                ContainerNotes: null,
+                FieldConfidence: null,
+                ContentSourceID: 'src-root-f1',
+                ExtractionStatus: 'Pending',
+                TaggingStatus: 'Pending',
+                SegmentationStatus: 'Pending',
+                EmbeddingStatus: 'Pending',
+                RetryCount: 0,
+                RetryAfter: null,
+            };
+            const env = makeInMemoryPipelineProvider({
+                storedItem,
+                extraItemFields: extraFields,
+                sourceRow: { ID: 'src-root-f1', ContentTypeID: 'ct-root-f1', RedactionModeID: sourceRedactionModeID },
+                typeRow: { ID: 'ct-root-f1', RedactionModeID: null },
+            });
+            const committedChildren: Array<{ URL: string; Text: unknown; Title: unknown }> = [];
+            const factories: StorageFactories = {
+                Hydrator: () =>
+                    ({
+                        Hydrate: async () => {
+                            const rec = new WorkingRecord(
+                                new WorkingRecordIdentity('Content Item', `upload://${id}`, id)
+                            );
+                            if (typeof storedItem['Name'] === 'string') {
+                                rec.Restore('Title', storedItem['Name'], 4, 'Upload');
+                            }
+                            if (typeof storedItem['Decorator'] === 'string') {
+                                rec.Restore('Decorator', storedItem['Decorator'], 4, 'Upload');
+                            }
+                            if (typeof storedItem['Description'] === 'string') {
+                                rec.SetExtension('Pipeline', 'description', storedItem['Description']);
+                            }
+                            rec.SetExtension('Pipeline', 'contentSourceID', 'src-root-f1');
+                            return rec;
+                        },
+                    }) as never,
+                Committer: (prov, user) => {
+                    const inner = new WorkingRecordCommitter(prov, user);
+                    return {
+                        Commit: inner.Commit.bind(inner),
+                        CommitChild: async (child: WorkingRecord) => {
+                            committedChildren.push({
+                                URL: child.Identity.EphemeralID,
+                                Text: child.Get('Text'),
+                                Title: child.Get('Title'),
+                            });
+                            return { RecordID: `child-${committedChildren.length}`, ColumnsWritten: ['Text', 'Name'], Created: true };
+                        },
+                    } as unknown as WorkingRecordCommitter;
+                },
+            };
+            return { storedItem, env, committedChildren, factories };
+        };
+
+        try {
+            // --- 1. Container root (zip) under Redact, Pseudonymize, and Quarantine ---
+            for (const piiAction of ['Redact', 'Pseudonymize', 'Quarantine'] as const) {
+                const h = makeRootHarness(`container-root-${piiAction.toLowerCase()}`, {
+                    Name: 'jane.doe@acme.com export.zip',
+                    Description: 'SSN 536-22-8726',
+                    Decorator: 'Owner 415-555-2671',
+                });
+                customExtractBehaviour = async (record) => {
+                    record.Propose('FileType', 'zip', 8, 'Extract.Signature');
+                    record.SetExtension('Pipeline', 'columns', { ExtractorKey: 'Archive' });
+                    record.SetExtension('Pipeline', 'customColumns', {
+                        ContainerNotes: 'Archive manifest for bob@acme.com',
+                    });
+                    record.SetExtension('Pipeline', 'checksum', createHash('sha256').update('zip-bytes').digest('hex'));
+                    record.MarkComplete();
+                    const child = new WorkingRecord(
+                        new WorkingRecordIdentity('Content Item', `upload://${record.Identity.RecordID}#doc.txt`)
+                    );
+                    child.Propose('Text', 'Child document with alice@example.org', 7, 'Extract');
+                    child.Propose('Title', 'doc.txt', 6, 'Extract');
+                    record.AddChild(child);
+                    return Outcome.Complete('expanded 1 member');
+                };
+                const proc = new PipelineProcessor(
+                    {
+                        Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE],
+                        IsTest: false,
+                        Configuration: { PIIAction: piiAction },
+                    },
+                    h.factories
+                );
+                const res = await proc.ProcessRecord(
+                    { RecordID: String(h.storedItem['ID']), EntityID: 'content-item-entity' },
+                    { Provider: h.env.provider, ContextUser: TEST_USER }
+                );
+                expect(res.Status).toBe('Succeeded');
+                expect(h.storedItem['ExtractionStatus']).toBe('Complete');
+                expect(h.storedItem['TaggingStatus']).toBe('Skipped');
+                expect(h.storedItem['ContentFileTypeID']).toBe('CFT-ZIP-ID');
+                expect(h.storedItem['ExtractorKey']).toBe('Archive');
+
+                if (piiAction === 'Redact') {
+                    expect(h.storedItem['Name']).toBe('[REDACTED_EMAIL_ADDRESS] export.zip');
+                    expect(h.storedItem['Description']).toBe('SSN [REDACTED_US_SSN]');
+                    expect(h.storedItem['Decorator']).toBe('Owner [REDACTED_PHONE_NUMBER]');
+                    expect(h.storedItem['ContainerNotes']).toBe('Archive manifest for [REDACTED_EMAIL_ADDRESS]');
+                    expect(h.env.attributes.get(SCRUB_PII_ACTION_ATTRIBUTE)?.['Value']).toBe('Redact');
+                    expect(h.env.attributes.get(SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE)?.['Value']).toBe('4');
+                    expect(h.env.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('false');
+                    expect(h.committedChildren[0]?.Text).toBe('Child document with [REDACTED_EMAIL_ADDRESS]');
+                } else if (piiAction === 'Pseudonymize') {
+                    expect(String(h.storedItem['Name'])).not.toContain('jane.doe@acme.com');
+                    expect(String(h.storedItem['Description'])).not.toContain('536-22-8726');
+                    expect(String(h.storedItem['Decorator'])).not.toContain('415-555-2671');
+                    expect(String(h.storedItem['ContainerNotes'])).not.toContain('bob@acme.com');
+                    const vaultID = String(h.env.attributes.get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value'] ?? '');
+                    expect(vaultID).toBeTruthy();
+                    const rehydrated = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+                        `${h.storedItem['Name']} | ${h.storedItem['Description']} | ${h.storedItem['ContainerNotes']}`,
+                        vaultID,
+                        TEST_USER
+                    );
+                    expect(rehydrated?.Text).toBe(
+                        'jane.doe@acme.com export.zip | SSN 536-22-8726 | Archive manifest for bob@acme.com'
+                    );
+                } else {
+                    expect(h.storedItem['Name']).toBeNull();
+                    expect(h.storedItem['Description']).toBeNull();
+                    expect(h.storedItem['Decorator']).toBeNull();
+                    expect(h.storedItem['ContainerNotes']).toBeNull();
+                    expect(h.storedItem['Checksum']).toBeNull();
+                    expect(h.storedItem['SegmentationStatus']).toBe('Skipped');
+                    expect(h.storedItem['EmbeddingStatus']).toBe('Skipped');
+                    expect(h.env.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('true');
+                    expect(h.env.attributes.get(SCRUB_PII_ACTION_ATTRIBUTE)?.['Value']).toBe('Quarantine');
+                }
+            }
+
+            // --- 2. Skipped root (image with multimodal off) under Redact, Pseudonymize, Quarantine, and Off ---
+            for (const piiAction of ['Redact', 'Pseudonymize', 'Quarantine', 'Off'] as const) {
+                const h = makeRootHarness(`skipped-root-${piiAction.toLowerCase()}`, {
+                    Name: 'jane.doe@acme.com photo.png',
+                    Description: 'SSN 536-22-8726',
+                });
+                customExtractBehaviour = async (record) => {
+                    record.Propose('FileType', 'png', 8, 'Extract.Signature');
+                    record.Propose('Modality', 'image', 7, 'Extract.Signature');
+                    record.SetExtension('Pipeline', 'columns', { ExtractorKey: 'Image' });
+                    record.MarkComplete();
+                    return Outcome.Skipped("'png' is not text and multi-modal handling is disabled");
+                };
+                const proc = new PipelineProcessor(
+                    {
+                        Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE],
+                        IsTest: false,
+                        Configuration: piiAction === 'Off' ? {} : { PIIAction: piiAction },
+                    },
+                    h.factories
+                );
+                const res = await proc.ProcessRecord(
+                    { RecordID: String(h.storedItem['ID']), EntityID: 'content-item-entity' },
+                    { Provider: h.env.provider, ContextUser: TEST_USER }
+                );
+                expect(res.Status).toBe('Skipped');
+                expect(h.storedItem['ExtractionStatus']).toBe('Skipped');
+                expect(h.storedItem['TaggingStatus']).toBe('Skipped');
+                expect(h.storedItem['SegmentationStatus']).toBe('Skipped');
+                expect(h.storedItem['EmbeddingStatus']).toBe('Skipped');
+                expect(h.storedItem['ContentFileTypeID']).toBe('CFT-PNG-ID');
+                expect(h.storedItem['Modality']).toBe('image');
+                expect(h.storedItem['ExtractorKey']).toBe('Image');
+
+                if (piiAction === 'Off') {
+                    expect(h.storedItem['Name']).toBe('jane.doe@acme.com photo.png');
+                    expect(h.storedItem['Description']).toBe('SSN 536-22-8726');
+                    expect(h.env.attributes.size).toBe(0);
+                } else if (piiAction === 'Redact') {
+                    expect(h.storedItem['Name']).toBe('[REDACTED_EMAIL_ADDRESS] photo.png');
+                    expect(h.storedItem['Description']).toBe('SSN [REDACTED_US_SSN]');
+                    expect(h.env.attributes.get(SCRUB_PII_ACTION_ATTRIBUTE)?.['Value']).toBe('Redact');
+                    expect(h.env.attributes.get(SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE)?.['Value']).toBe('2');
+                    expect(h.env.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('false');
+                } else if (piiAction === 'Pseudonymize') {
+                    expect(String(h.storedItem['Name'])).not.toContain('jane.doe@acme.com');
+                    expect(String(h.storedItem['Description'])).not.toContain('536-22-8726');
+                    const vaultID = String(h.env.attributes.get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value'] ?? '');
+                    expect(vaultID).toBeTruthy();
+                    const rehydrated = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+                        `${h.storedItem['Name']} | ${h.storedItem['Description']}`,
+                        vaultID,
+                        TEST_USER
+                    );
+                    expect(rehydrated?.Text).toBe('jane.doe@acme.com photo.png | SSN 536-22-8726');
+                } else {
+                    expect(h.storedItem['Name']).toBeNull();
+                    expect(h.storedItem['Description']).toBeNull();
+                    expect(h.env.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('true');
+                    expect(h.env.attributes.get(SCRUB_PII_ACTION_ATTRIBUTE)?.['Value']).toBe('Quarantine');
+                }
+            }
+
+            // --- 3. Failed root (fatal Extract failure + final-attempt Retry -> Failed) under Redact, Pseudonymize, Quarantine ---
+            for (const piiAction of ['Redact', 'Pseudonymize', 'Quarantine'] as const) {
+                const h = makeRootHarness(`failed-root-${piiAction.toLowerCase()}`, {
+                    Name: 'jane.doe@acme.com corrupt.pdf',
+                    Description: 'SSN 536-22-8726',
+                });
+                customExtractBehaviour = async (record) => {
+                    record.Propose('FileType', 'pdf', 8, 'Extract.Signature');
+                    record.Propose('Text', 'Unscrubbed partial SSN 111-11-1111', 7, 'Extract');
+                    record.Propose('Title', 'Unscrubbed extracted title bob@evil.com', 6, 'Extract');
+                    record.SetExtension('Pipeline', 'columns', {
+                        ExtractorKey: 'Document',
+                        Description: 'Unscrubbed extracted desc bob@evil.com',
+                    });
+                    record.SetExtension('Pipeline', 'customColumns', {
+                        ContainerNotes: 'Unscrubbed custom 111-11-1111',
+                    });
+                    return Outcome.Fatal('corrupt PDF stream');
+                };
+                const proc = new PipelineProcessor(
+                    {
+                        Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE],
+                        IsTest: false,
+                        Configuration: { PIIAction: piiAction },
+                    },
+                    h.factories
+                );
+                const res = await proc.ProcessRecord(
+                    { RecordID: String(h.storedItem['ID']), EntityID: 'content-item-entity' },
+                    { Provider: h.env.provider, ContextUser: TEST_USER }
+                );
+                expect(res.Status).toBe('Failed');
+                expect(h.storedItem['ExtractionStatus']).toBe('Failed');
+                expect(h.storedItem['Text']).toBeNull();
+                expect(h.storedItem['ContainerNotes']).toBeNull();
+                expect(h.storedItem['ContentFileTypeID']).toBe('CFT-PDF-ID');
+                expect(h.storedItem['ExtractorKey']).toBe('Document');
+
+                if (piiAction === 'Redact') {
+                    expect(h.storedItem['Name']).toBe('[REDACTED_EMAIL_ADDRESS] corrupt.pdf');
+                    expect(h.storedItem['Description']).toBe('SSN [REDACTED_US_SSN]');
+                    expect(h.env.attributes.get(SCRUB_PII_ACTION_ATTRIBUTE)?.['Value']).toBe('Redact');
+                    expect(h.env.attributes.get(SCRUB_PII_FINDINGS_COUNT_ATTRIBUTE)?.['Value']).toBe('2');
+                } else if (piiAction === 'Pseudonymize') {
+                    expect(String(h.storedItem['Name'])).not.toContain('jane.doe@acme.com');
+                    expect(String(h.storedItem['Description'])).not.toContain('536-22-8726');
+                    const vaultID = String(h.env.attributes.get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value'] ?? '');
+                    expect(vaultID).toBeTruthy();
+                    const rehydrated = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+                        `${h.storedItem['Name']} | ${h.storedItem['Description']}`,
+                        vaultID,
+                        TEST_USER
+                    );
+                    expect(rehydrated?.Text).toBe('jane.doe@acme.com corrupt.pdf | SSN 536-22-8726');
+                } else {
+                    expect(h.storedItem['Name']).toBeNull();
+                    expect(h.storedItem['Description']).toBeNull();
+                    expect(h.storedItem['TaggingStatus']).toBe('Skipped');
+                    expect(h.storedItem['SegmentationStatus']).toBe('Skipped');
+                    expect(h.storedItem['EmbeddingStatus']).toBe('Skipped');
+                    expect(h.env.attributes.get(SCRUB_PII_QUARANTINED_ATTRIBUTE)?.['Value']).toBe('true');
+                }
+            }
+
+            // --- 4. Final-attempt Retry (Attempt === MaxAttempts -> Failed) ALSO scrubs stored root Name & Description ---
+            const finalRetryHarness = makeRootHarness('final-retry-root-redact', {
+                Name: 'jane.doe@acme.com timeout.pdf',
+                Description: 'SSN 536-22-8726',
+            });
+            customExtractBehaviour = async (record) => {
+                record.Propose('FileType', 'pdf', 8, 'Extract.Signature');
+                record.SetExtension('Pipeline', 'columns', { ExtractorKey: 'Document' });
+                return Outcome.Retry('upstream 503 on final attempt');
+            };
+            const finalRetryProc = new PipelineProcessor(
+                {
+                    Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE],
+                    IsTest: false,
+                    Configuration: { PIIAction: 'Redact' },
+                },
+                finalRetryHarness.factories
+            );
+            const finalRetryRes = await finalRetryProc.ProcessRecord(
+                { RecordID: 'final-retry-root-redact', EntityID: 'content-item-entity' },
+                { Provider: finalRetryHarness.env.provider, ContextUser: TEST_USER, Attempt: 3, MaxAttempts: 3 }
+            );
+            expect(finalRetryRes.Status).toBe('Failed');
+            expect(finalRetryHarness.storedItem['ExtractionStatus']).toBe('Failed');
+            expect(finalRetryHarness.storedItem['Name']).toBe('[REDACTED_EMAIL_ADDRESS] timeout.pdf');
+            expect(finalRetryHarness.storedItem['Description']).toBe('SSN [REDACTED_US_SSN]');
+            expect(finalRetryHarness.storedItem['ContentFileTypeID']).toBe('CFT-PDF-ID');
+            expect(finalRetryHarness.storedItem['ExtractorKey']).toBe('Document');
+        } finally {
+            khConfigSpy.mockRestore();
+            khFileTypesSpy.mockRestore();
+        }
+    });
+
+    it('surfaces failing UserSettingsEncryptedVaultStore RunView as TransientStageError without replacing ScrubPII:VaultID (Cycle 3 F-2)', async () => {
+        const storedSettings = new Map<string, { UserID: string; Setting: string; Value: string }>();
+        let failUserSettingsLookup = false;
+
+        const storedItem: Record<string, unknown> = {
+            ID: 'item-vault-db-err',
+            URL: 'https://x.test/item-vault-db-err',
+            Name: 'Account Profile',
+            Text: 'Email alice@example.org',
+            Checksum: null,
+            FieldConfidence: null,
+            ContentSourceID: 'src-vault-err',
+            ExtractionStatus: 'Pending',
+            TaggingStatus: 'Pending',
+            SegmentationStatus: 'Pending',
+            EmbeddingStatus: 'Pending',
+            RetryCount: 0,
+            RetryAfter: null,
+        };
+        const baseEnv = makeInMemoryPipelineProvider({
+            storedItem,
+            sourceRow: { ID: 'src-vault-err', ContentTypeID: 'ct-vault-err', RedactionModeID: MODE_ROWS[2].ID },
+            typeRow: { ID: 'ct-vault-err', RedactionModeID: null },
+        });
+        const baseRunView = (baseEnv.provider as unknown as { RunView: (p: { EntityName: string; ExtraFilter?: string }) => Promise<unknown> }).RunView;
+        const baseGetEntity = (baseEnv.provider as unknown as { GetEntityObject: (name: string) => Promise<unknown> }).GetEntityObject;
+
+        const provider = {
+            ...baseEnv.provider,
+            RunView: async (params: { EntityName: string; ExtraFilter?: string }) => {
+                if (params.EntityName === 'MJ: User Settings') {
+                    if (failUserSettingsLookup) {
+                        return { Success: false, Results: [], ErrorMessage: 'Simulated transient SQL timeout' };
+                    }
+                    const settingMatch = params.ExtraFilter?.match(/Setting\s*=\s*'([^']+)'/i);
+                    const key = settingMatch?.[1] ?? '';
+                    const found = storedSettings.get(key);
+                    if (!found) {
+                        return { Success: true, Results: [] };
+                    }
+                    const rowObj = {
+                        ...found,
+                        LatestResult: { CompleteMessage: '' },
+                        Save: async () => {
+                            storedSettings.set(rowObj.Setting, {
+                                UserID: rowObj.UserID,
+                                Setting: rowObj.Setting,
+                                Value: rowObj.Value,
+                            });
+                            return true;
+                        },
+                    };
+                    return { Success: true, Results: [rowObj] };
+                }
+                return baseRunView(params);
+            },
+            GetEntityObject: async (entityName: string) => {
+                if (entityName === 'MJ: User Settings') {
+                    const draft = { UserID: '', Setting: '', Value: '' };
+                    return {
+                        NewRecord: () => undefined,
+                        get UserID() { return draft.UserID; },
+                        set UserID(v: string) { draft.UserID = v; },
+                        get Setting() { return draft.Setting; },
+                        set Setting(v: string) { draft.Setting = v; },
+                        get Value() { return draft.Value; },
+                        set Value(v: string) { draft.Value = v; },
+                        LatestResult: { CompleteMessage: '' },
+                        Save: async () => {
+                            storedSettings.set(draft.Setting, { ...draft });
+                            return true;
+                        },
+                    };
+                }
+                return baseGetEntity(entityName);
+            },
+        } as unknown as IMetadataProvider;
+
+        const userSettingsStore = new UserSettingsEncryptedVaultStore();
+        MJPIIProtectionEngine.Instance.Configure({
+            VaultStorage: new EncryptedPIIVaultStorage({
+                EncryptionKeyID: 'test-key-f2-cp',
+                Cipher: CreateEphemeralAes256GcmCipher(),
+                BackingStore: userSettingsStore,
+            }),
+        });
+
+        const stage = new ScrubPIIStage();
+        stage.PipelineVaultOwner = TEST_USER;
+
+        // 1. Initial pseudonymization creates vault V1 and stores ScrubPII:VaultID = V1
+        const rec1 = makeRecord('item-vault-db-err', 'Account Profile', 'Email alice@example.org', 'src-vault-err');
+        const out1 = await stage.Run(rec1, makeContext({}, false, provider));
+        expect(out1.Status).toBe('Complete');
+        const originalVaultID = String(baseEnv.attributes.get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value'] ?? '');
+        expect(originalVaultID).toBeTruthy();
+        expect(rec1.Get('Text')).toBe('Email [[PII:EMAIL_ADDRESS_1]]');
+
+        // 2. Re-scrub with existing placeholder + new PII while MJ: User Settings RunView fails:
+        //    MUST throw TransientStageError and leave ScrubPII:VaultID completely UNCHANGED!
+        failUserSettingsLookup = true;
+        const rec2 = makeRecord(
+            'item-vault-db-err',
+            'Account Profile',
+            'Email [[PII:EMAIL_ADDRESS_1]] and SSN 536-22-8726',
+            'src-vault-err'
+        );
+        await expect(stage.Run(rec2, makeContext({}, false, provider))).rejects.toBeInstanceOf(TransientStageError);
+        expect(baseEnv.attributes.get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value']).toBe(originalVaultID);
+        expect(baseEnv.attributes.get(SCRUB_PII_PRIOR_VAULT_UNRECOVERABLE_ATTRIBUTE)).toBeUndefined();
+
+        // 2b. Through PipelineProcessor, transient vault query error classifies as Retry (ExtractionStatus stays Pending)
+        customExtractBehaviour = async (record) => {
+            record.Propose('Text', 'Email [[PII:EMAIL_ADDRESS_1]] and SSN 536-22-8726', 7, 'Extract');
+            return Outcome.Complete();
+        };
+        const proc = new PipelineProcessor(
+            { Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE], IsTest: false, Configuration: {} },
+            {
+                Hydrator: () =>
+                    ({
+                        Hydrate: async () =>
+                            makeRecord('item-vault-db-err', 'Account Profile', 'Email [[PII:EMAIL_ADDRESS_1]]', 'src-vault-err'),
+                    }) as never,
+                Committer: (p, u) => new WorkingRecordCommitter(p, u),
+            }
+        );
+        const retryRes = await proc.ProcessRecord(
+            { RecordID: 'item-vault-db-err', EntityID: 'content-item-entity' },
+            { Provider: provider, ContextUser: TEST_USER }
+        );
+        expect(retryRes.Status).toBe('Failed');
+        expect((retryRes.ResultPayload as { Outcome: string }).Outcome).toBe('Retry');
+        expect(storedItem['ExtractionStatus']).toBe('Pending');
+        expect(baseEnv.attributes.get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value']).toBe(originalVaultID);
+
+        // 2c. Skipped root whose metadata has PII also fails closed with Retry on transient vault query error
+        customExtractBehaviour = async (record) => {
+            record.MarkComplete();
+            return Outcome.Skipped('non-text image');
+        };
+        const skippedRootProc = new PipelineProcessor(
+            { Stages: ['ScrubTestConfigurableExtract', SCRUB_PII_STAGE], IsTest: false, Configuration: {} },
+            {
+                Hydrator: () =>
+                    ({
+                        Hydrate: async () =>
+                            makeRecord(
+                                'item-vault-db-err',
+                                'jane.doe@acme.com photo.png',
+                                'Email [[PII:EMAIL_ADDRESS_1]]',
+                                'src-vault-err'
+                            ),
+                    }) as never,
+                Committer: (p, u) => new WorkingRecordCommitter(p, u),
+            }
+        );
+        const skippedRetryRes = await skippedRootProc.ProcessRecord(
+            { RecordID: 'item-vault-db-err', EntityID: 'content-item-entity' },
+            { Provider: provider, ContextUser: TEST_USER }
+        );
+        expect(skippedRetryRes.Status).toBe('Failed');
+        expect((skippedRetryRes.ResultPayload as { Outcome: string }).Outcome).toBe('Retry');
+        expect(storedItem['ExtractionStatus']).toBe('Pending');
+        expect(baseEnv.attributes.get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value']).toBe(originalVaultID);
+
+        // 3. Once DB recovers, re-scrub reuses the exact same vault V1 cleanly and keeps ScrubPII:VaultID unchanged
+        failUserSettingsLookup = false;
+        const rec3 = makeRecord(
+            'item-vault-db-err',
+            'Account Profile',
+            'Email [[PII:EMAIL_ADDRESS_1]] and SSN 536-22-8726',
+            'src-vault-err'
+        );
+        const out3 = await stage.Run(rec3, makeContext({}, false, provider));
+        expect(out3.Status).toBe('Complete');
+        expect(baseEnv.attributes.get(SCRUB_PII_VAULT_ID_ATTRIBUTE)?.['Value']).toBe(originalVaultID);
+        expect(rec3.Get('Text')).toBe('Email [[PII:EMAIL_ADDRESS_1]] and SSN [[PII:US_SSN_1]]');
+        const restored = await MJPIIProtectionEngine.Instance.RehydrateWithVaultID(
+            String(rec3.Get('Text')),
+            originalVaultID,
+            TEST_USER,
+            { Provider: provider }
+        );
+        expect(restored?.Text).toBe('Email alice@example.org and SSN 536-22-8726');
     });
 });
