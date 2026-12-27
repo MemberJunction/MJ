@@ -457,31 +457,31 @@ export class AgentSpecSync {
                 EntityName: 'MJ: AI Agent Actions',
                 ExtraFilter: `AgentID='${agentId}'`,
                 OrderBy: 'Status, ActionID',
-                ResultType: 'entity_object'
+                BypassCache: true, ResultType: 'entity_object'
             },
             {
                 EntityName: 'MJ: AI Agents',
                 ExtraFilter: `ParentID='${agentId}'`,
                 OrderBy: 'ExecutionOrder, Name',
-                ResultType: 'entity_object'
+                BypassCache: true, ResultType: 'entity_object'
             },
             {
                 EntityName: 'MJ: AI Agent Relationships',
                 ExtraFilter: `AgentID='${agentId}' AND Status='Active'`,
                 OrderBy: '__mj_CreatedAt',
-                ResultType: 'entity_object'
+                BypassCache: true, ResultType: 'entity_object'
             },
             {
                 EntityName: 'MJ: AI Agent Prompts',
                 ExtraFilter: `AgentID='${agentId}'`,
                 OrderBy: 'ExecutionOrder',
-                ResultType: 'entity_object'
+                BypassCache: true, ResultType: 'entity_object'
             },
             {
                 EntityName: 'MJ: AI Agent Steps',
                 ExtraFilter: `AgentID='${agentId}'`,
                 OrderBy: 'Name',
-                ResultType: 'entity_object'
+                BypassCache: true, ResultType: 'entity_object'
             }
         ], this._contextUser);
 
@@ -511,7 +511,7 @@ export class AgentSpecSync {
                 EntityName: 'MJ: AI Agent Step Paths',
                 ExtraFilter: `OriginStepID IN (${stepIds})`,
                 OrderBy: 'Priority DESC',
-                ResultType: 'entity_object'
+                BypassCache: true, ResultType: 'entity_object'
             }, this._contextUser);
 
             if (!pathsResult.Success) {
@@ -535,7 +535,7 @@ export class AgentSpecSync {
                 EntityName: 'MJ: AI Prompts',
                 ExtraFilter: `ID IN (${promptIds})`,
                 OrderBy: 'Name',
-                ResultType: 'entity_object'
+                BypassCache: true, ResultType: 'entity_object'
             }, this._contextUser);
 
             if (!fullPromptsResult.Success) {
@@ -884,7 +884,7 @@ export class AgentSpecSync {
     }
 
     /** Throw through the provider scope so an enclosing publish can roll back the entire graph. */
-    public async SaveToDatabaseOrThrow(options: { RequireTransaction?: boolean; Validate?: boolean } = {}): Promise<AgentSpecSyncResult> {
+    public async SaveToDatabaseOrThrow(options: { RequireTransaction?: boolean; Validate?: boolean; PreserveReferencedDefinitions?: boolean } = {}): Promise<AgentSpecSyncResult> {
         this.ClearMutations();
         const provider: IMetadataProvider & Pick<IEntityDataProvider, 'SupportsEntityTransactions' | 'BeginEntityTransaction'> = this.providerToUse;
         const transactional = provider?.SupportsEntityTransactions === true && typeof provider.BeginEntityTransaction === 'function';
@@ -899,7 +899,7 @@ export class AgentSpecSync {
         const original = this.Spec;
         this.Spec = structuredClone(original);
         try {
-            const agentId = await RunInEntityTransaction(provider, () => this.persistGraph(options.Validate ?? true));
+            const agentId = await RunInEntityTransaction(provider, () => this.persistGraph(options.Validate ?? true, options.PreserveReferencedDefinitions === true));
             this._isDirty = false;
             this._isLoaded = true;
             return { agentId, success: true, mutations: this.GetMutations() };
@@ -911,16 +911,25 @@ export class AgentSpecSync {
     }
 
     /** Root and descendants share the same provider scope. No result-returning catches inside it. */
-    private async persistGraph(validate: boolean): Promise<string> {
+    private async persistGraph(validate: boolean, preserveDefinitions = false): Promise<string> {
         await this.resolveStepSubAgentLinks();
         if (this._isLoaded && this.Spec.ID) {
             const state = await this.loadCurrentDatabaseState(this.Spec.ID);
-            await this.deleteOrphans(this.identifyOrphans(state, this.Spec));
+            const orphans = this.identifyOrphans(state, this.Spec);
+            // A workflow edits steps, never the agents or reusable prompts they refer to.
+            if (preserveDefinitions) {
+                orphans.childAgents = [];
+                orphans.relationships = [];
+                orphans.prompts = [];
+            }
+            await this.deleteOrphans(orphans);
         }
         const agentId = await this.saveAgentEntity(validate);
         await this.saveActions(agentId);
-        await this.saveSubAgents(agentId);
-        await this.savePrompts(agentId);
+        if (!preserveDefinitions) {
+            await this.saveSubAgents(agentId);
+            await this.savePrompts(agentId);
+        }
         await this.saveSteps(agentId);
         const originalIDs = this.Spec.Paths?.map(p => p.ID) ?? [];
         await this.saveStepPaths(agentId);
@@ -999,23 +1008,23 @@ export class AgentSpecSync {
         // Validation fields
         agentEntity.FinalPayloadValidation = this.Spec.FinalPayloadValidation || null;
         agentEntity.FinalPayloadValidationMode = this.Spec.FinalPayloadValidationMode || 'Retry';
-        agentEntity.FinalPayloadValidationMaxRetries = this.Spec.FinalPayloadValidationMaxRetries || 3;
+        agentEntity.FinalPayloadValidationMaxRetries = this.Spec.FinalPayloadValidationMaxRetries ?? 3;
 
         agentEntity.StartingPayloadValidation = this.Spec.StartingPayloadValidation || null;
         agentEntity.StartingPayloadValidationMode = this.Spec.StartingPayloadValidationMode || 'Fail';
 
         // Resource limits
-        agentEntity.MaxCostPerRun = this.Spec.MaxCostPerRun || null;
-        agentEntity.MaxTokensPerRun = this.Spec.MaxTokensPerRun || null;
-        agentEntity.MaxIterationsPerRun = this.Spec.MaxIterationsPerRun || null;
-        agentEntity.MaxTimePerRun = this.Spec.MaxTimePerRun || null;
+        agentEntity.MaxCostPerRun = this.Spec.MaxCostPerRun ?? null;
+        agentEntity.MaxTokensPerRun = this.Spec.MaxTokensPerRun ?? null;
+        agentEntity.MaxIterationsPerRun = this.Spec.MaxIterationsPerRun ?? null;
+        agentEntity.MaxTimePerRun = this.Spec.MaxTimePerRun ?? null;
 
         // Execution frequency
-        agentEntity.MinExecutionsPerRun = this.Spec.MinExecutionsPerRun || null;
-        agentEntity.MaxExecutionsPerRun = this.Spec.MaxExecutionsPerRun || null;
+        agentEntity.MinExecutionsPerRun = this.Spec.MinExecutionsPerRun ?? null;
+        agentEntity.MaxExecutionsPerRun = this.Spec.MaxExecutionsPerRun ?? null;
 
         // Other config
-        agentEntity.DefaultPromptEffortLevel = this.Spec.DefaultPromptEffortLevel || null;
+        agentEntity.DefaultPromptEffortLevel = this.Spec.DefaultPromptEffortLevel ?? null;
         agentEntity.ChatHandlingOption = this.Spec.ChatHandlingOption || null;
         agentEntity.MaxSubAgentConsultRounds = this.Spec.MaxSubAgentConsultRounds ?? null;
         if (this.Spec.TypeConfiguration !== undefined) agentEntity.TypeConfiguration = this.Spec.TypeConfiguration;
@@ -1695,7 +1704,7 @@ export class AgentSpecSync {
                 this._stepIdMap.set(originalStepId, stepEntity.ID);
             }
             if (stepSpec.Name) {
-                this._stepIdMap.set(stepSpec.Name, stepEntity.ID);
+                if (!this._stepIdMap.has(stepSpec.Name)) this._stepIdMap.set(stepSpec.Name, stepEntity.ID);
             }
             this._stepIdMap.set(stepEntity.ID, stepEntity.ID);
 
@@ -1717,7 +1726,13 @@ export class AgentSpecSync {
         for (const [index, oldID] of originalIDs.entries()) {
             const id = this.Spec.Paths?.[index].ID;
             const key = oldID?.toLowerCase();
-            if (!key || !id || UUIDsEqual(oldID, id) || !Object.hasOwn(config.paths, key)) continue;
+            if (!key || !id || !Object.hasOwn(config.paths, key)) continue;
+            const group = config.paths[key].exclusiveGroup;
+            if (group && this._stepIdMap.has(group)) {
+                config.paths[key].exclusiveGroup = this._stepIdMap.get(group);
+                changed = true;
+            }
+            if (UUIDsEqual(oldID, id)) continue;
             config.paths[id.toLowerCase()] = config.paths[key];
             delete config.paths[key];
             changed = true;
@@ -1755,7 +1770,7 @@ export class AgentSpecSync {
         if (this.Spec.Steps) {
             for (const step of this.Spec.Steps) {
                 if (step.ID) {
-                    stepRefToId.set(step.Name, step.ID);
+                    if (!stepRefToId.has(step.Name)) stepRefToId.set(step.Name, step.ID);
                     stepRefToId.set(step.ID, step.ID);
                 }
             }

@@ -1381,7 +1381,7 @@ import {
     VoyageReRanker,
 } from '@memberjunction/search-engine';
 
-// @memberjunction/ai-agents (77 classes)
+// @memberjunction/ai-agents (78 classes)
 import {
     AISkillExportMarkdownServerOperation,
     AISkillImportMarkdownServerOperation,
@@ -1460,6 +1460,7 @@ import {
     WhileStepHandler,
     WhiteboardChannelServer,
     WhiteboardToolLibrary,
+    WorkflowToolLibrary,
 } from '@memberjunction/ai-agents';
 
 // @memberjunction/ai-agent-harness (12 classes)
@@ -1502,7 +1503,7 @@ import {
     RecordProcessRunNowServerOperation,
 } from '@memberjunction/record-set-processor';
 
-// @memberjunction/task-graph (17 classes)
+// @memberjunction/task-graph (21 classes)
 import {
     DurableTaskGraphSubmitter,
     TaskGraphCancelServerOperation,
@@ -1519,6 +1520,10 @@ import {
     TaskGraphSubmitServerOperation,
     TaskGraphUpdateTaskInputServerOperation,
     WorkflowDraftServerOperation,
+    WorkflowOpenDraftServerOperation,
+    WorkflowPreparePublishServerOperation,
+    WorkflowPreviewServerOperation,
+    WorkflowPublishServerOperation,
     WorkflowSaveServerOperation,
     WorkflowValidateServerOperation,
 } from '@memberjunction/task-graph';
@@ -1543,7 +1548,7 @@ import {
     WorkSurfacePollScheduledJob,
 } from '@memberjunction/scheduling-engine';
 
-// @memberjunction/core-entities-server (168 classes)
+// @memberjunction/core-entities-server (169 classes)
 import {
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
@@ -1663,6 +1668,7 @@ import {
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
     MJQuerySQLEntityServer,
+    MJRecordArtifactEntityServer,
     MJRecordChangeEntityServer,
     MJRecordProcessEntityServer,
     MJRemoteOperationEntityServer,
@@ -3261,6 +3267,7 @@ const CLASS_REGISTRATIONS_5: any[] = [
     WhileStepHandler,
     WhiteboardChannelServer,
     WhiteboardToolLibrary,
+    WorkflowToolLibrary,
     AntigravityCliAdapter,
     AntigravityCloudAdapter,
     ClaudeCodeCliAdapter,
@@ -3300,6 +3307,10 @@ const CLASS_REGISTRATIONS_5: any[] = [
     TaskGraphSubmitServerOperation,
     TaskGraphUpdateTaskInputServerOperation,
     WorkflowDraftServerOperation,
+    WorkflowOpenDraftServerOperation,
+    WorkflowPreparePublishServerOperation,
+    WorkflowPreviewServerOperation,
+    WorkflowPublishServerOperation,
     WorkflowSaveServerOperation,
     WorkflowValidateServerOperation,
     ActionLogRetentionScheduledJobDriver,
@@ -3313,15 +3324,15 @@ const CLASS_REGISTRATIONS_5: any[] = [
     NotetakerAudioRetentionJanitorDriver,
     RecordProcessScheduledJobDriver,
     RunUserRoutineNowAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_6: any[] = [
     ScheduledJobEngineTelemetryStatus,
     TelemetryShareScheduledJobDriver,
     UserRoutineDispatcherDriver,
     WorkActivityAttentionPassDriver,
     WorkSurfacePollScheduledJob,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_6: any[] = [
     AgentChannelConversationDriver,
     CanonFingerprintRecorderServer,
     FieldSuggestionCommentDriver,
@@ -3440,6 +3451,7 @@ const CLASS_REGISTRATIONS_6: any[] = [
     MJQueryEntityServer,
     MJQueryParameterEntityServer,
     MJQuerySQLEntityServer,
+    MJRecordArtifactEntityServer,
     MJRecordChangeEntityServer,
     MJRecordProcessEntityServer,
     MJRemoteOperationEntityServer,
@@ -3516,16 +3528,16 @@ const CLASS_REGISTRATIONS_6: any[] = [
     ColorConverterAction,
     ComposeListsAction,
     ConditionalAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_7: any[] = [
     ConfigureAgentUserPolicyAction,
     CopyObjectAction,
     CreateDirectoryAction,
     CreateDocumentAction,
     CreateEmployeeAction,
     CreateFormContributionAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_7: any[] = [
     CreateGovernedArtifactAction,
     CreateInteractiveFormAction,
     CreateListAction,
@@ -3720,16 +3732,16 @@ const CLASS_REGISTRATIONS_7: any[] = [
     TestMCPConnectionAction,
     TestRuntimeActionAction,
     TextAnalyzerAction,
+];
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const CLASS_REGISTRATIONS_8: any[] = [
     TriggerAgentWakeAction,
     URLLinkValidatorAction,
     URLMetadataExtractorAction,
     UndoFieldSuggestionAction,
     UnitConverterAction,
     UnshareListAction,
-];
-
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-const CLASS_REGISTRATIONS_8: any[] = [
     UpdateListItemStatusAction,
     UpdateRecordAction,
     UpdateSavedQueryAction,
@@ -3855,7 +3867,7 @@ export const CLASS_REGISTRATIONS: any[] = [
 export const CLASS_REGISTRATIONS_MANIFEST_LOADED = true;
 
 /** Total @RegisterClass decorated classes discovered in dependency tree */
-export const CLASS_REGISTRATIONS_COUNT = 1706;
+export const CLASS_REGISTRATIONS_COUNT = 1712;
 
 /** Packages imported by this manifest */
 export const CLASS_REGISTRATIONS_PACKAGES = [

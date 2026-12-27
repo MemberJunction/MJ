@@ -1,3 +1,4 @@
+import { HasWorkflowDraftRolePrivilege, IsWorkflowReceipt } from './MJRecordArtifactEntityServer.server';
 import {
     BaseEntity,
     BaseEntityResult,
@@ -624,6 +625,12 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
         const isTrustedCompaction = trustedCompactionSet.has(this);
         const provider = resolveMetadataProvider(this.ProviderToUse, actor);
 
+        if (this.IsSaved && provider?.ProviderType === 'Database' && !HasWorkflowDraftRolePrivilege(this) &&
+            ['Content','ContentHash','Configuration','ContentMode','FileID','VersionNumber'].some(name => this.safeGetField(name)?.Dirty) &&
+            await IsWorkflowReceipt(this.safeReadId(), provider, actor)) {
+            return this.recordPermissionFailure('update', 'Published workflow receipts are immutable.');
+        }
+
         const preParsedXlsxCache = new Map<string, WorkbookSpec>();
 
         try {
@@ -1176,6 +1183,10 @@ export class MJArtifactVersionEntityServer extends MJArtifactVersionEntity {
     public override async Delete(options?: EntityDeleteOptions): Promise<boolean> {
         const actor = this.ContextCurrentUser;
         const provider = resolveMetadataProvider(this.ProviderToUse, actor);
+        if (provider?.ProviderType === 'Database' && !HasWorkflowDraftRolePrivilege(this) &&
+            await IsWorkflowReceipt(this.safeReadId(), provider, actor)) {
+            return this.recordPermissionFailure('delete', 'Published workflow receipts cannot be deleted.');
+        }
         if (!isServerSystemUser(actor)) {
             if (provider?.ProviderType === 'Network') {
                 return super.Delete(options);

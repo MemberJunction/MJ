@@ -3,7 +3,7 @@
     "fields": {
       "Name": "Agent Manager",
       "CategoryID": "@lookup:MJ: AI Agent Categories.Name=Platform Management",
-      "Description": "Top-level orchestrator agent responsible for creating, editing, and managing other AI agents in the MemberJunction system. Uses specialized sub-agents to gather requirements, design architecture, and craft prompts.",
+      "Description": "Top-level orchestrator agent responsible for creating, editing, and managing other AI agents in the MemberJunction system. Uses specialized sub-agents to gather requirements, design architecture, and craft prompts. Co-edits the attached, user-visible Workflow artifact through WorkflowToolLibrary. Internal plans remain System Only. Workflow publication requires human review in Workflow Studio.",
       "TypeID": "@lookup:MJ: AI Agent Types.Name=Loop",
       "Status": "Active",
       "ExecutionOrder": 0,

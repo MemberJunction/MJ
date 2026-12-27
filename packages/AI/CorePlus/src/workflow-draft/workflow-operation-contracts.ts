@@ -1,0 +1,98 @@
+import type {
+    WorkflowDraftDocument,
+    WorkflowDraftDiff,
+    WorkflowValidationIssue,
+    WorkflowObject,
+} from '@memberjunction/workflow-studio-core';
+
+export interface WorkflowOpenDraftInput {
+    AgentID?: string;
+    Name?: string;
+    BaseAgentID?: string;
+    CategoryID?: string;
+}
+export interface WorkflowOpenDraftOutput {
+    ArtifactID: string;
+    ArtifactVersionID: string;
+    ContentHash: string;
+    Draft: WorkflowDraftDocument;
+}
+export interface WorkflowPreparePublishInput {
+    ArtifactID: string;
+}
+export interface WorkflowPublishInput extends WorkflowPreparePublishInput {
+    ArtifactVersionID: string;
+    ContentHash: string;
+    LiveFingerprint: string | null;
+}
+export interface WorkflowAgentChange {
+    ID: string;
+    Label: string;
+    ChangedFields: string[];
+}
+export interface WorkflowAgentDiff {
+    AgentIDPreserved: boolean;
+    ChangedFields: string[];
+    AddedActions: string[];
+    RemovedActions: string[];
+    PreservedActionCount: number;
+    AddedSubAgents: string[];
+    RemovedSubAgents: string[];
+    PreservedSubAgentCount: number;
+    PromptsChanged: boolean;
+    PreservedPromptCount: number;
+    StepsChanged: WorkflowAgentChange[];
+    PathsChanged: WorkflowAgentChange[];
+    StepsAdded: string[];
+    StepsRemoved: string[];
+    PathsAddedCount: number;
+    PathsRemovedCount: number;
+    Warnings: string[];
+}
+export interface WorkflowPreparePublishOutput extends WorkflowPublishInput {
+    Diff: WorkflowDraftDiff;
+    Drift: WorkflowDraftDiff;
+    AgentDiff?: WorkflowAgentDiff;
+    Diagnostics: WorkflowValidationIssue[];
+    CanPublish: boolean;
+}
+export interface WorkflowPublishOutput extends WorkflowOpenDraftOutput {
+    AgentID: string;
+}
+export interface WorkflowPreviewOptions {
+    Payload?: WorkflowObject;
+    Fixtures?: Record<string, WorkflowObject>;
+    /** Simulate a failed attempt without contacting the configured runner. */
+    SimulatedFailures?: Record<string, string>;
+    SimulatedHumanAnswers?: Record<string, WorkflowObject>;
+    AuthorizedReadStepIDs?: string[];
+    TestStepID?: string;
+    StepThrough?: boolean;
+    ThroughStep?: number;
+    AllowAIExecution?: boolean;
+    MaxBudgetUSD?: number;
+}
+export interface WorkflowPreviewInput extends WorkflowPreviewOptions {
+    ArtifactID: string;
+    ArtifactVersionID?: string;
+}
+export interface WorkflowPreviewTrace {
+    StepID: string;
+    Kind: string;
+    Status: 'Completed' | 'Simulated' | 'Pinned' | 'Skipped' | 'Unsupported' | 'NeedsInput' | 'Failed';
+    Message?: string;
+    Result?: WorkflowObject;
+    CostUSD?: number;
+    CanPin?: boolean;
+    VirtualTimeMS?: number;
+}
+export interface WorkflowPreviewOutput {
+    Status: 'Completed' | 'Paused' | 'NeedsAIConsent' | 'NeedsInput' | 'Unsupported' | 'Failed' | 'BudgetExceeded';
+    UnpinnedAIStepIDs: string[];
+    EstimatedCostUSD: number;
+    ActualCostUSD: number;
+    Disclaimer: string;
+    Trace: WorkflowPreviewTrace[];
+    Payload: WorkflowObject;
+    Message?: string;
+}

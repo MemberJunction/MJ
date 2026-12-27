@@ -302,6 +302,16 @@ describe('workflow save outcomes', () => {
         expect(job).toMatchObject({ NotifyViaInApp: false, NotifyUserID: null });
     });
 
+    it('distinguishes removal from pausing and clears the removal marker on reactivation', async () => {
+        const { ctx, job } = scheduler(true);
+        job.Status = 'Disabled';
+        const sync = new WorkflowSpecSync(writerSpy());
+        await sync.Persist(spec(), ctx, { ThrowOnReconcileError: true });
+        expect(JSON.parse(job.Configuration)).toMatchObject({ WorkflowAgentID: 'agent-1', Removed: true });
+        await sync.Persist(scheduled(), ctx, { ThrowOnReconcileError: true });
+        expect(JSON.parse(job.Configuration).Removed).toBeUndefined();
+    });
+
     it('rolls back strict saves when a removed job cannot be disabled', async () => {
         const { ctx, job, Commit, Rollback } = scheduler(true);
         job.Save.mockResolvedValue(false);

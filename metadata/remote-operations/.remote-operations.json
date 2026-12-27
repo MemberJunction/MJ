@@ -1159,5 +1159,85 @@
       "lastModified": "2026-11-24T20:27:54.723Z",
       "checksum": "1f0236cbba704b9d6f62a73595e97d9b13f4dbc019de5388954336f89a7aa65b"
     }
+  },
+  {
+    "fields": {
+      "Name": "Open Workflow Draft",
+      "OperationKey": "Workflow.OpenDraft",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Processes",
+      "Description": "Open the shared draft for an editable Flow or start an unpublished workflow.",
+      "ExecutionMode": "Sync",
+      "RequiredScope": "workflow:write",
+      "RequiresSystemUser": "False",
+      "GenerationType": "Manual",
+      "Status": "Active",
+      "InputTypeName": "WorkflowOpenDraftInput",
+      "InputTypeDefinition": "export interface WorkflowOpenDraftInput { AgentID?: string; Name?: string; BaseAgentID?: string; CategoryID?: string; }",
+      "OutputTypeName": "WorkflowOpenDraftOutput",
+      "OutputTypeDefinition": "export interface WorkflowOpenDraftOutput { ArtifactID: string; ArtifactVersionID: string; ContentHash: string; Draft: object; }"
+    },
+    "primaryKey": {
+      "ID": "69508D5B-DBCA-4110-B228-BFE7930AB57A"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Prepare Workflow Publication",
+      "OperationKey": "Workflow.PreparePublish",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Processes",
+      "Description": "Validate the latest draft and compare it with the current workflow before requesting approval.",
+      "ExecutionMode": "Sync",
+      "RequiredScope": "workflow:write",
+      "RequiresSystemUser": "False",
+      "GenerationType": "Manual",
+      "Status": "Active",
+      "InputTypeName": "WorkflowPreparePublishInput",
+      "InputTypeDefinition": "export interface WorkflowPreparePublishInput { ArtifactID: string; }",
+      "OutputTypeName": "WorkflowPreparePublishOutput",
+      "OutputTypeDefinition": "export interface WorkflowPreparePublishOutput { ArtifactID: string; ArtifactVersionID: string; ContentHash: string; LiveFingerprint: string | null; Diff: object[]; Drift: object[]; AgentDiff?: object; Diagnostics: object[]; CanPublish: boolean; }"
+    },
+    "primaryKey": {
+      "ID": "9FBA051D-97BF-49A2-92F4-148A1E807919"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Publish Workflow",
+      "OperationKey": "Workflow.Publish",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Processes",
+      "Description": "Publish the reviewed draft version after verifying its hash, live baseline and action permissions.",
+      "ExecutionMode": "Sync",
+      "RequiredScope": "workflow:write",
+      "RequiresSystemUser": "False",
+      "GenerationType": "Manual",
+      "Status": "Active",
+      "InputTypeName": "WorkflowPublishInput",
+      "InputTypeDefinition": "export interface WorkflowPublishInput { ArtifactID: string; ArtifactVersionID: string; ContentHash: string; LiveFingerprint: string | null; }",
+      "OutputTypeName": "WorkflowPublishOutput",
+      "OutputTypeDefinition": "export interface WorkflowPublishOutput { AgentID: string; ArtifactID: string; ArtifactVersionID: string; ContentHash: string; Draft: object; }"
+    },
+    "primaryKey": {
+      "ID": "DEFE636E-4892-46A4-8B65-E09F8C7475FF"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Preview Workflow",
+      "OperationKey": "Workflow.Preview",
+      "CategoryID": "@lookup:MJ: Remote Operation Categories.Name=Record Processes",
+      "Description": "Simulate a workflow under the caller identity without dispatching tasks, sending notifications or changing live records.",
+      "ExecutionMode": "Sync",
+      "RequiredScope": "workflow:read",
+      "RequiresSystemUser": "False",
+      "GenerationType": "Manual",
+      "Status": "Active",
+      "InputTypeName": "WorkflowPreviewInput",
+      "InputTypeDefinition": "export interface WorkflowPreviewInput { ArtifactID: string; ArtifactVersionID?: string; Payload?: object; Fixtures?: Record<string, object>; SimulatedFailures?: Record<string, string>; SimulatedHumanAnswers?: Record<string, object>; AuthorizedReadStepIDs?: string[]; TestStepID?: string; StepThrough?: boolean; ThroughStep?: number; AllowAIExecution?: boolean; MaxBudgetUSD?: number; }",
+      "OutputTypeName": "WorkflowPreviewOutput",
+      "OutputTypeDefinition": "export interface WorkflowPreviewOutput { Status: string; UnpinnedAIStepIDs: string[]; EstimatedCostUSD: number; ActualCostUSD: number; Disclaimer: string; Trace: object[]; Payload: object; Message?: string; }"
+    },
+    "primaryKey": {
+      "ID": "276B4848-EE57-439E-B69D-EE73B908A348"
+    }
   }
 ]

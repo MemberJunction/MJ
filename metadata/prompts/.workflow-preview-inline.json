@@ -1,0 +1,21 @@
+[
+  {
+    "fields": {
+      "Name": "Workflow Preview Inline Prompt",
+      "Description": "Evaluates an inline workflow step with explicit user consent. The workflow instructions and payload are template inputs. No draft prompt record is created.",
+      "TypeID": "@lookup:MJ: AI Prompt Types.Name=Chat",
+      "TemplateText": "@file:templates/workflow/preview-inline.template.md",
+      "Status": "Active",
+      "ResponseFormat": "JSON",
+      "SelectionStrategy": "Default",
+      "ParallelizationMode": "None",
+      "MaxRetries": 0,
+      "PromptRole": "System",
+      "PromptPosition": "First",
+      "CategoryID": "@lookup:MJ: AI Prompt Categories.Name=MJ: System"
+    },
+    "primaryKey": {
+      "ID": "B2219A43-3DD7-4977-9A44-7351B54EFA94"
+    }
+  }
+]

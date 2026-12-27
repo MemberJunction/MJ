@@ -191,7 +191,7 @@ export class WorkflowSpecSync {
                 losses.push(...result.Losses);
                 if (!result.AgentID || result.ErrorMessage) throw new Error(result.ErrorMessage ?? 'The agent writer returned no ID.');
                 if (strict && losses.length) throw new Error(losses.map(loss => loss.Detail).join('\n'));
-                const triggers = await this.reconcileTriggers(spec, result.AgentID, context);
+                const triggers = await this.reconcileTriggers(spec, result.AgentID, { ...context, ThrowOnReconcileError: strict });
                 unreconciled.push(...triggers.Unreconciled);
                 if (strict && unreconciled.length) throw new Error(unreconciled.join('\n'));
                 return { Success: true, AgentID: result.AgentID, ...triggers, Losses: losses };
@@ -238,7 +238,11 @@ export class WorkflowSpecSync {
 
         for (const job of owned) {
             if (keep.has(this.scheduleKeyOf(job) ?? '')) continue;
-            if (job.Status === 'Disabled') continue;
+            // A paused workflow also has disabled jobs. Record removal separately so opening a
+            // paused workflow cannot silently restore a deleted schedule. Upsert clears this flag.
+            const config = SafeJSONParse<{ Removed?: boolean }>(job.Configuration ?? '');
+            if (job.Status === 'Disabled' && (!context.ThrowOnReconcileError || config?.Removed)) continue;
+            if (context.ThrowOnReconcileError) job.Configuration = JSON.stringify({ ...config, Removed: true });
             job.Status = 'Disabled';
             if (await job.Save()) {
                 jobIDs.push(job.ID);
@@ -440,7 +444,7 @@ export class WorkflowSpecSync {
         const params = await rv.RunView<MJEntityActionParamEntity>(
             {
                 EntityName: 'MJ: Entity Action Params',
-                ExtraFilter: `ActionParam='AgentID' AND Value='${EscapeSQLString(agentID)}'`,
+                ExtraFilter: `ActionParam='AgentID' AND LOWER(Value)='${EscapeSQLString(agentID.toLowerCase())}'`,
                 ResultType: 'simple',
                 Fields: ['ID', 'EntityActionID', 'Value'],
                 BypassCache: true,
@@ -458,7 +462,7 @@ export class WorkflowSpecSync {
         const bindings = await rv.RunView<MJEntityActionEntity>(
             {
                 EntityName: 'MJ: Entity Actions',
-                ExtraFilter: `ID IN (${ownedIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',')}) AND Status<>'Disabled' AND Action='${EXECUTE_AGENT_ACTION}'`,
+                ExtraFilter: `ID IN (${ownedIDs.map((id) => `'${EscapeSQLString(id)}'`).join(',')})${context.ThrowOnReconcileError ? '' : " AND Status<>'Disabled'"} AND Action='${EXECUTE_AGENT_ACTION}'`,
                 ResultType: 'entity_object',
                 BypassCache: true,
             },
@@ -466,6 +470,9 @@ export class WorkflowSpecSync {
         );
         if (!bindings.Success) throw new Error(`could not read the workflow's bindings: ${bindings.ErrorMessage}`);
         for (const binding of bindings.Results ?? []) {
+            // Pausing keeps active invocations on the disabled binding. Removal retires them too.
+            if (context.ThrowOnReconcileError) await this.disableInvocationsExcept(binding.ID, [], context);
+            if (binding.Status === 'Disabled') continue;
             binding.Status = 'Disabled';
             if (!(await binding.Save())) {
                 throw new Error(`could not disable binding ${binding.ID}: ${binding.LatestResult?.CompleteMessage ?? 'unknown error'}`);
