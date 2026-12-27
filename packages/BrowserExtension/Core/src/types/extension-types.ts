@@ -749,6 +749,13 @@ export type BrowserTarget = 'chrome' | 'edge' | 'firefox' | 'safari';
 export type ExtensionOAuthProviderKind = 'msal' | 'auth0' | 'okta' | 'cognito' | 'custom-oidc';
 
 /**
+ * Browser Extension distribution flavor per Decision D3:
+ * - `'public-cws'`: Least-privilege public Chrome Web Store / Edge Add-ons build (no localhost, no offscreen, no debugger, activeTab + optional_host_permissions).
+ * - `'enterprise-mdm'`: Managed enterprise rollout preserving org allowlist host permissions and `managed-schema.json`.
+ */
+export type ExtensionDistributionFlavor = 'public-cws' | 'enterprise-mdm';
+
+/**
  * Strongly typed OAuth 2.0 / OIDC PKCE provider configuration declared in {@link ExtensionBrandProfile.OAuthProviders}.
  */
 export interface ExtensionOAuthProviderConfig {
@@ -787,7 +794,7 @@ export interface ExtensionBrandProfile {
     BrandName: string;
     /** Short name for toolbar/launcher (max 12 chars). */
     ShortName: string;
-    /** Semver version string (e.g. `'6.3.0'`). */
+    /** Chrome MV3 numeric manifest version string (1-4 dot-separated integers 0-65535, not all zero, e.g. `'6.3.0'`). */
     Version: string;
     /** Store/package description (max 132 chars). */
     Description: string;
@@ -835,6 +842,8 @@ export interface ExtensionBrandProfile {
     SupportedBrowsers?: BrowserTarget[];
     /** Optional resolved `MJ: Brand Kits` ID when built from MJ metadata rows. */
     BrandKitID?: string;
+    /** Optional Decision D3 distribution flavor (`'public-cws' | 'enterprise-mdm'`). */
+    DistributionFlavor?: ExtensionDistributionFlavor;
     /** Default control backend for this brand (`'content-script'` recommended default). */
     DefaultControlBackend: BrowserControlBackendMode;
     /**
@@ -842,12 +851,24 @@ export interface ExtensionBrandProfile {
      * When `true`, `"debugger"` is placed in `optional_permissions` on Chromium targets so Mode 1 installs cleanly with zero banner.
      */
     IncludeDebuggerPermission: boolean;
+    /** Whether Chromium `"offscreen"` permission is included (defaults to `false` under `public-cws` / `enterprise-mdm` D3 builds). */
+    IncludeOffscreenPermission?: boolean;
     /** Host permissions placed in `manifest.json`. */
     HostPermissions: string[];
+    /** Optional user-approved host permission patterns placed in `optional_host_permissions`. */
+    OptionalHostPermissions?: string[];
     /** Origins allowed to connect via `externally_connectable` for zero-blip session handoff. */
     ExternallyConnectableMatches: string[];
     /** Default blocked domain patterns for `SensitivePageGuard`. */
     BlockedDomains: string[];
+    /** Optional relative path to a single `.svg` or `.png` master icon rasterized via `@resvg/resvg-js`. */
+    SourceIconSvgPath?: string;
+    /**
+     * Declarative metadata reserved for future context-provider selection; NOT yet enforced at runtime.
+     * Use `BlockedDomains` (`SensitivePageGuard`) and `HostPermissions` / `OptionalHostPermissions`
+     * to restrict which sites the extension may access.
+     */
+    EnabledContextProviders?: string[];
     /** `@memberjunction/theme-engine` brand seeds (`primary`, `accent`, `tertiary`, `neutralChroma`, `vibrancy`, `radius`, `fontFamily`). */
     ThemeSeeds: {
         primary: string;
