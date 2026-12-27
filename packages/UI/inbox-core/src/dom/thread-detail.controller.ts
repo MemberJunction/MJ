@@ -30,12 +30,16 @@ import type {
   InboxAttachmentContentResult,
   InboxAttachmentModel,
   InboxEntityLinkModel,
+  InboxExecuteProviderActionRequest,
+  InboxExecuteProviderActionResult,
+  InboxExplainThreadTriageResult,
   InboxHovercardModel,
   InboxHtmlEmailCanvasMode,
   InboxLinkFeedbackKind,
   InboxMessageModel,
   InboxMessageReactionModel,
   InboxParticipantModel,
+  InboxRecommendedActionModel,
   InboxRecordPreviewSaveRequest,
   InboxRecordPreviewSaveResult,
   InboxSetThreadTagsRequest,
@@ -45,6 +49,8 @@ import type {
   InboxThreadViewMode,
   InboxToggleReactionRequest,
   InboxToggleReactionResult,
+  InboxTriageFollowUpModel,
+  InboxTriageProvenanceModel,
   InboxTriageThreadResult,
 } from '../types/inbox-models.js';
 import {
@@ -89,6 +95,14 @@ export interface InboxThreadDetailControllerOptions {
   OnOpenAttachModal?: (thread: InboxThreadModel) => void;
   /** Optional 1-click user-initiated AI Triage callback (`Inbox.TriageThread`). */
   OnTriageThread?: (threadID: string) => Promise<InboxTriageThreadResult>;
+  /** Optional $0 instant triage provenance explanation callback (`Inbox.ExplainThreadTriage`). */
+  OnExplainThreadTriage?: (threadID: string) => Promise<InboxExplainThreadTriageResult>;
+  /** Optional principal-scoped provider action execution callback (`Inbox.ExecuteProviderAction`). */
+  OnExecuteProviderAction?: (
+    request: InboxExecuteProviderActionRequest,
+  ) => Promise<InboxExecuteProviderActionResult>;
+  /** Optional callback opening the Inbox Settings drawer to the AI & Categories / Workflows tab. */
+  OnOpenTriageSettings?: () => void;
   /** Optional native thread tag add/remove/replace callback (`Inbox.SetThreadTags`, mirroring to source when enabled). */
   OnSetThreadTags?: (request: InboxSetThreadTagsRequest) => Promise<InboxSetThreadTagsResult>;
   /** Optional callback fetching attachment bytes on demand (`Inbox.GetAttachmentContent`). */
@@ -151,6 +165,12 @@ export class MJInboxThreadDetailController {
   private collapsedTriageSummaryThreads = new Set<string>();
   private readonly discardingMessageIds = new Set<string>();
   private participantsPopoverOpen = false;
+  private provenancePopoverOpen = false;
+  private provenanceLoading = false;
+  private explainedThreadResult: InboxExplainThreadTriageResult | null = null;
+  private executingActionKey: string | null = null;
+  private confirmingActionKey: string | null = null;
+  private provenanceActionFeedback: { Text: string; IsError: boolean } | null = null;
   private isAddingTag = false;
   private tagInputDraft = '';
   private isSavingTags = false;
@@ -225,6 +245,12 @@ export class MJInboxThreadDetailController {
     this.options = { ...this.options, ...next };
     if (!sameThread) {
       this.participantsPopoverOpen = false;
+      this.provenancePopoverOpen = false;
+      this.provenanceLoading = false;
+      this.explainedThreadResult = null;
+      this.executingActionKey = null;
+      this.confirmingActionKey = null;
+      this.provenanceActionFeedback = null;
       this.isAddingTag = false;
       this.tagInputDraft = '';
       this.isSavingTags = false;
@@ -478,8 +504,13 @@ export class MJInboxThreadDetailController {
       header.appendChild(tagBar);
     }
 
-    // Strictly 0px when untriaged — only render triage strip once AI triage metadata exists.
-    if (thread.TriagePriority || thread.TriageCategoryName || thread.TriageSummary) {
+    // Strictly 0px when untriaged — only render triage strip once AI/rule triage metadata exists.
+    if (
+      thread.TriagePriority ||
+      thread.TriageCategoryName ||
+      thread.TriageSummary ||
+      thread.TriageProvenance
+    ) {
       header.appendChild(this.buildTriageStrip(doc, thread));
     }
 
@@ -842,32 +873,64 @@ export class MJInboxThreadDetailController {
     strip.dataset['testid'] = 'inbox-thread-triage-strip';
     const threadKey = thread.ID.toLowerCase();
     const isCollapsed = this.collapsedTriageSummaryThreads.has(threadKey);
+    const provenance = this.resolveActiveProvenance(thread);
 
     const head = CreateEl(doc, 'div', 'mj-inbox-triage-head');
     const chips = CreateEl(doc, 'div', 'mj-inbox-triage-chips');
     const isAiTriaged = Boolean(
       (thread.TriageSummary && thread.TriageSummary.trim()) ||
-      (thread.TriagePromptRunID && thread.TriagePromptRunID.trim()),
+      (thread.TriagePromptRunID && thread.TriagePromptRunID.trim()) ||
+      provenance?.PromptRunID,
     );
-    const sourceChip = CreateEl(
+    const toggleProvenance = (evt: Event): void => {
+      evt.stopPropagation();
+      this.provenancePopoverOpen = !this.provenancePopoverOpen;
+      this.confirmingActionKey = null;
+      this.provenanceActionFeedback = null;
+      this.Render();
+      if (this.provenancePopoverOpen) {
+        void this.ensureProvenanceLoaded(thread.ID);
+      }
+    };
+
+    const sourceChip = CreateBtn(
       doc,
-      'span',
-      isAiTriaged ? 'mj-inbox-chip mj-inbox-chip-ai' : 'mj-inbox-chip mj-inbox-chip-rule',
+      isAiTriaged
+        ? 'mj-inbox-chip mj-inbox-chip-ai mj-inbox-chip-interactive'
+        : 'mj-inbox-chip mj-inbox-chip-rule mj-inbox-chip-interactive',
       isAiTriaged ? 'AI Triage' : 'Rule',
+      'inbox-triage-source-chip',
     );
-    sourceChip.dataset['testid'] = 'inbox-triage-source-chip';
+    sourceChip.setAttribute('aria-haspopup', 'dialog');
+    sourceChip.setAttribute('aria-expanded', String(this.provenancePopoverOpen));
+    sourceChip.title = 'Inspect why this thread was triaged and recommended actions';
+    this.listeners.Add(sourceChip, 'click', toggleProvenance);
     chips.appendChild(sourceChip);
+
     if (thread.TriagePriority) {
       const prioClass =
         thread.TriagePriority === 'Urgent'
-          ? 'mj-inbox-chip mj-inbox-chip-priority-urgent'
+          ? 'mj-inbox-chip mj-inbox-chip-priority-urgent mj-inbox-chip-interactive'
           : thread.TriagePriority === 'High'
-            ? 'mj-inbox-chip mj-inbox-chip-priority-high'
-            : 'mj-inbox-chip';
-      chips.appendChild(CreateEl(doc, 'span', prioClass, thread.TriagePriority));
+            ? 'mj-inbox-chip mj-inbox-chip-priority-high mj-inbox-chip-interactive'
+            : 'mj-inbox-chip mj-inbox-chip-interactive';
+      const prioChip = CreateBtn(doc, prioClass, thread.TriagePriority, 'inbox-triage-priority-chip');
+      prioChip.setAttribute('aria-haspopup', 'dialog');
+      prioChip.setAttribute('aria-expanded', String(this.provenancePopoverOpen));
+      prioChip.title = 'Inspect triage reasoning and provenance';
+      this.listeners.Add(prioChip, 'click', toggleProvenance);
+      chips.appendChild(prioChip);
     }
     if (thread.TriageCategoryName) {
       chips.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip', thread.TriageCategoryName));
+    }
+    if (provenance?.SmartOverrideApplied) {
+      const smartChip = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-smart', 'Smart Override');
+      smartChip.dataset['testid'] = 'inbox-triage-smart-override-chip';
+      chips.appendChild(smartChip);
+    }
+    if (provenance?.FollowUp) {
+      chips.appendChild(this.buildFollowUpPill(doc, provenance.FollowUp));
     }
     head.appendChild(chips);
 
@@ -893,7 +956,323 @@ export class MJInboxThreadDetailController {
     if (thread.TriageSummary && !isCollapsed) {
       strip.appendChild(CreateEl(doc, 'div', 'mj-inbox-triage-summary', thread.TriageSummary));
     }
+
+    if (this.provenancePopoverOpen) {
+      strip.appendChild(this.buildTriageProvenancePopover(doc, thread, provenance));
+      this.listeners.Add(doc, 'click', (evt) => {
+        const target = evt.target as Node | null;
+        if (target && !strip.contains(target)) {
+          this.provenancePopoverOpen = false;
+          this.confirmingActionKey = null;
+          this.Render();
+        }
+      });
+      this.listeners.Add(doc, 'keydown', (evt) => {
+        if ((evt as KeyboardEvent).key === 'Escape') {
+          this.provenancePopoverOpen = false;
+          this.confirmingActionKey = null;
+          this.Render();
+        }
+      });
+    }
+
     return strip;
+  }
+
+  private resolveActiveProvenance(thread: InboxThreadModel): InboxTriageProvenanceModel | null {
+    if (
+      this.explainedThreadResult &&
+      InboxIdsEqual(this.explainedThreadResult.ThreadID, thread.ID) &&
+      this.explainedThreadResult.Provenance
+    ) {
+      return this.explainedThreadResult.Provenance;
+    }
+    return thread.TriageProvenance ?? null;
+  }
+
+  private buildFollowUpPill(doc: Document, followUp: InboxTriageFollowUpModel): HTMLElement {
+    const pill = CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-followup');
+    pill.dataset['testid'] = 'inbox-triage-followup-pill';
+    const icon = CreateEl(doc, 'i', 'fa-regular fa-clock');
+    icon.setAttribute('aria-hidden', 'true');
+    const duePart = followUp.DueAtIso ? ` · Due ${formatFollowUpDueDate(followUp.DueAtIso)}` : '';
+    const label = `Follow-up (${followUp.Owner})${duePart}`;
+    pill.title = followUp.CommitmentText?.trim() || label;
+    pill.append(icon, doc.createTextNode(label));
+    return pill;
+  }
+
+  private buildTriageProvenancePopover(
+    doc: Document,
+    thread: InboxThreadModel,
+    provenance: InboxTriageProvenanceModel | null,
+  ): HTMLElement {
+    const popover = CreateEl(doc, 'div', 'mj-inbox-provenance-popover');
+    popover.setAttribute('role', 'dialog');
+    popover.setAttribute('aria-label', 'Triage Provenance');
+    popover.dataset['testid'] = 'inbox-triage-provenance-popover';
+
+    const popHead = CreateEl(doc, 'div', 'mj-inbox-provenance-head');
+    const headLeft = CreateEl(doc, 'div', 'mj-inbox-provenance-head-left');
+    headLeft.appendChild(CreateEl(doc, 'strong', undefined, 'Triage Provenance'));
+    if (provenance?.SmartOverrideApplied) {
+      headLeft.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-smart', 'Smart Override'));
+    }
+    if (typeof provenance?.Confidence === 'number' && Number.isFinite(provenance.Confidence)) {
+      const pct = Math.round(Math.max(0, Math.min(1, provenance.Confidence)) * 100);
+      const confEl = CreateEl(doc, 'span', 'mj-inbox-chip', `${pct}% confidence`);
+      confEl.dataset['testid'] = 'inbox-provenance-confidence';
+      headLeft.appendChild(confEl);
+    }
+    const closeBtn = CreateInboxIconButton(doc, 'fa-solid fa-xmark', 'Close provenance', 'inbox-provenance-close');
+    this.listeners.Add(closeBtn, 'click', (evt) => {
+      evt.stopPropagation();
+      this.provenancePopoverOpen = false;
+      this.confirmingActionKey = null;
+      this.Render();
+    });
+    popHead.append(headLeft, closeBtn);
+    popover.appendChild(popHead);
+
+    if (this.provenanceLoading && !provenance) {
+      popover.appendChild(CreateEl(doc, 'div', 'mj-inbox-rail-item-sub', 'Loading triage details…'));
+    } else if (provenance) {
+      if (provenance.Reasoning) {
+        const reasonBox = CreateEl(doc, 'div', 'mj-inbox-provenance-reasoning', provenance.Reasoning);
+        reasonBox.dataset['testid'] = 'inbox-provenance-reasoning';
+        popover.appendChild(reasonBox);
+      }
+
+      if (provenance.MatchedRuleNames.length > 0) {
+        const rulesBlock = CreateEl(doc, 'div', 'mj-inbox-provenance-block');
+        rulesBlock.appendChild(CreateEl(doc, 'span', 'mj-inbox-provenance-label', 'Matched Rules'));
+        const rulesList = CreateEl(doc, 'div', 'mj-inbox-provenance-chips');
+        rulesList.dataset['testid'] = 'inbox-provenance-rules';
+        for (const name of provenance.MatchedRuleNames) {
+          rulesList.appendChild(CreateEl(doc, 'span', 'mj-inbox-chip mj-inbox-chip-rule', name));
+        }
+        rulesBlock.appendChild(rulesList);
+        popover.appendChild(rulesBlock);
+      }
+
+      if (provenance.FollowUp) {
+        const fuBlock = CreateEl(doc, 'div', 'mj-inbox-provenance-block');
+        fuBlock.appendChild(CreateEl(doc, 'span', 'mj-inbox-provenance-label', 'Follow-Up'));
+        const fuText = [
+          `Owner: ${provenance.FollowUp.Owner}`,
+          provenance.FollowUp.DueAtIso ? `Due ${formatFollowUpDueDate(provenance.FollowUp.DueAtIso)}` : null,
+          provenance.FollowUp.CommitmentText || null,
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        const fuEl = CreateEl(doc, 'div', 'mj-inbox-provenance-followup-detail', fuText);
+        fuEl.dataset['testid'] = 'inbox-provenance-followup';
+        fuBlock.appendChild(fuEl);
+        popover.appendChild(fuBlock);
+      }
+
+      if (provenance.RecommendedActions.length > 0) {
+        const actBlock = CreateEl(doc, 'div', 'mj-inbox-provenance-block');
+        actBlock.appendChild(CreateEl(doc, 'span', 'mj-inbox-provenance-label', 'Recommended Actions'));
+        const actList = CreateEl(doc, 'div', 'mj-inbox-provenance-actions');
+        actList.dataset['testid'] = 'inbox-provenance-recommended-actions';
+        for (const action of provenance.RecommendedActions) {
+          actList.appendChild(this.buildRecommendedActionItem(doc, thread, action));
+        }
+        actBlock.appendChild(actList);
+        popover.appendChild(actBlock);
+      }
+    } else {
+      popover.appendChild(
+        CreateEl(
+          doc,
+          'div',
+          'mj-inbox-rail-item-sub',
+          'Classified from existing thread metadata. Run AI Triage to refresh detailed reasoning.',
+        ),
+      );
+    }
+
+    if (this.provenanceActionFeedback) {
+      const fb = CreateEl(
+        doc,
+        'div',
+        this.provenanceActionFeedback.IsError
+          ? 'mj-inbox-provenance-feedback mj-inbox-provenance-feedback--error'
+          : 'mj-inbox-provenance-feedback',
+        this.provenanceActionFeedback.Text,
+      );
+      fb.dataset['testid'] = 'inbox-provenance-action-feedback';
+      popover.appendChild(fb);
+    }
+
+    if (this.options.OnOpenTriageSettings) {
+      const foot = CreateEl(doc, 'div', 'mj-inbox-provenance-footer');
+      const tuneBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-subtle',
+        'Tune in Settings',
+        'inbox-provenance-tune-btn',
+      );
+      this.listeners.Add(tuneBtn, 'click', (evt) => {
+        evt.stopPropagation();
+        this.provenancePopoverOpen = false;
+        this.Render();
+        this.options.OnOpenTriageSettings?.();
+      });
+      foot.appendChild(tuneBtn);
+      popover.appendChild(foot);
+    }
+
+    return popover;
+  }
+
+  private buildRecommendedActionItem(
+    doc: Document,
+    thread: InboxThreadModel,
+    action: InboxRecommendedActionModel,
+  ): HTMLElement {
+    const wrap = CreateEl(doc, 'div', 'mj-inbox-recommended-action-wrap');
+    const isConfirming = this.confirmingActionKey === action.Key;
+    const isRunning = this.executingActionKey === action.Key;
+    const displayLabel = action.Label?.trim() || action.Key;
+
+    if (isConfirming) {
+      const confirmRow = CreateEl(doc, 'div', 'mj-inbox-recommended-confirm');
+      confirmRow.dataset['testid'] = `inbox-recommended-confirm-${action.Key}`;
+      confirmRow.appendChild(
+        CreateEl(doc, 'span', 'mj-inbox-rail-item-sub', `Confirm "${displayLabel}"?`),
+      );
+      const btns = CreateEl(doc, 'div', 'mj-inbox-recommended-confirm-btns');
+      // MJ Convention: Primary Confirm LEFT, Cancel RIGHT
+      const confirmBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-primary mj-inbox-btn-compact',
+        isRunning ? 'Running…' : 'Confirm',
+        `inbox-recommended-confirm-yes-${action.Key}`,
+      );
+      confirmBtn.disabled = isRunning;
+      this.listeners.Add(confirmBtn, 'click', (evt) => {
+        evt.stopPropagation();
+        void this.executeRecommendedAction(thread, action, true);
+      });
+      const cancelBtn = CreateBtn(
+        doc,
+        'mj-inbox-btn-secondary mj-inbox-btn-compact',
+        'Cancel',
+        `inbox-recommended-confirm-no-${action.Key}`,
+      );
+      cancelBtn.disabled = isRunning;
+      this.listeners.Add(cancelBtn, 'click', (evt) => {
+        evt.stopPropagation();
+        this.confirmingActionKey = null;
+        this.Render();
+      });
+      btns.append(confirmBtn, cancelBtn);
+      confirmRow.appendChild(btns);
+      wrap.appendChild(confirmRow);
+      return wrap;
+    }
+
+    const chip = CreateBtn(
+      doc,
+      'mj-inbox-chip mj-inbox-recommended-action-chip',
+      isRunning ? `${displayLabel}…` : displayLabel,
+      `inbox-recommended-action-${action.Key}`,
+    );
+    chip.disabled = Boolean(this.executingActionKey) || (action.Kind === 'ProviderAction' && !this.options.OnExecuteProviderAction);
+    if (action.RequiresConfirmation) {
+      chip.title = `${displayLabel} (requires confirmation)`;
+    }
+    this.listeners.Add(chip, 'click', (evt) => {
+      evt.stopPropagation();
+      if (action.RequiresConfirmation) {
+        this.confirmingActionKey = action.Key;
+        this.provenanceActionFeedback = null;
+        this.Render();
+      } else {
+        void this.executeRecommendedAction(thread, action, false);
+      }
+    });
+    wrap.appendChild(chip);
+    return wrap;
+  }
+
+  private async ensureProvenanceLoaded(threadID: string): Promise<void> {
+    if (!this.options.OnExplainThreadTriage || this.provenanceLoading) return;
+    if (this.explainedThreadResult && InboxIdsEqual(this.explainedThreadResult.ThreadID, threadID)) {
+      return;
+    }
+    this.provenanceLoading = true;
+    this.Render();
+    try {
+      const res = await this.options.OnExplainThreadTriage(threadID);
+      if (!this.isDestroyed && InboxIdsEqual(this.options.Thread?.ID, threadID)) {
+        this.explainedThreadResult = res;
+      }
+    } catch {
+      // Keep thread-level provenance visible if explain call fails transiently.
+    } finally {
+      this.provenanceLoading = false;
+      if (!this.isDestroyed && this.container) {
+        this.Render();
+      }
+    }
+  }
+
+  private async executeRecommendedAction(
+    thread: InboxThreadModel,
+    action: InboxRecommendedActionModel,
+    confirmedByHuman: boolean,
+  ): Promise<void> {
+    if (action.Kind !== 'ProviderAction') {
+      this.confirmingActionKey = null;
+      this.provenanceActionFeedback = {
+        Text: `"${action.Label || action.Key}" is an agent/MJ workflow action — configure it in Settings → Rules.`,
+        IsError: false,
+      };
+      this.Render();
+      return;
+    }
+    if (!this.options.OnExecuteProviderAction || this.executingActionKey) return;
+    this.executingActionKey = action.Key;
+    this.provenanceActionFeedback = null;
+    this.Render();
+    try {
+      const res = await this.options.OnExecuteProviderAction({
+        ThreadID: thread.ID,
+        ActionKey: action.Key,
+        Params: action.Params,
+        ConfirmedByHuman: confirmedByHuman,
+      });
+      if (res.Success) {
+        this.confirmingActionKey = null;
+        this.provenanceActionFeedback = {
+          Text: `${action.Label || action.Key} completed${res.PropagatedToSource ? ' and synced to source' : ''}.`,
+          IsError: false,
+        };
+      } else if (res.RequiresConfirmation && !confirmedByHuman) {
+        this.confirmingActionKey = action.Key;
+        this.provenanceActionFeedback = null;
+      } else {
+        this.confirmingActionKey = null;
+        this.provenanceActionFeedback = {
+          Text: res.ErrorMessage || `Unable to execute ${action.Label || action.Key}.`,
+          IsError: true,
+        };
+      }
+    } catch (err) {
+      this.confirmingActionKey = null;
+      this.provenanceActionFeedback = {
+        Text: err instanceof Error ? err.message : 'Unable to execute provider action.',
+        IsError: true,
+      };
+    } finally {
+      this.executingActionKey = null;
+      if (!this.isDestroyed && this.container) {
+        this.Render();
+      }
+    }
   }
 
   private async handleTriageThread(threadID: string): Promise<void> {
@@ -1914,5 +2293,10 @@ export class MJInboxThreadDetailController {
       container.appendChild(doc.createTextNode(segment.slice(lastIndex)));
     }
   }
+}
 
+function formatFollowUpDueDate(iso: string): string {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  return new Date(ms).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 }

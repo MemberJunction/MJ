@@ -2846,4 +2846,263 @@
     font-size: 13px;
   }
 
+  /* Triage Provenance Popover, Follow-Up Pill & Recommended Actions */
+  .mj-inbox-triage-strip {
+    position: relative;
+  }
+
+  .mj-inbox-chip-interactive {
+    cursor: pointer;
+    transition: background var(--mj-inbox-transition-ms) ease, border-color var(--mj-inbox-transition-ms) ease;
+  }
+
+  .mj-inbox-chip-interactive:hover,
+  .mj-inbox-chip-interactive[aria-expanded='true'] {
+    border-color: var(--mj-inbox-accent-border);
+    background: var(--mj-inbox-accent-soft);
+  }
+
+  .mj-inbox-chip-smart {
+    background: color-mix(in srgb, var(--mj-brand-primary) 14%, var(--mj-bg-surface));
+    border-color: color-mix(in srgb, var(--mj-brand-primary) 34%, var(--mj-border-default));
+    color: var(--mj-brand-primary);
+    font-weight: 600;
+  }
+
+  .mj-inbox-chip-followup {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: var(--mj-inbox-warning-soft);
+    border-color: var(--mj-inbox-warning-border);
+    color: var(--mj-inbox-warning);
+    font-weight: 500;
+  }
+
+  .mj-inbox-provenance-popover {
+    position: absolute;
+    top: calc(100% + 6px);
+    left: 0;
+    z-index: var(--mj-z-popover);
+    min-width: 320px;
+    max-width: min(440px, 92vw);
+    background: var(--mj-inbox-bg-elevated);
+    border: 1px solid var(--mj-inbox-border-subtle);
+    border-radius: var(--mj-inbox-radius-md);
+    box-shadow: var(--mj-inbox-shadow-lg);
+    padding: 12px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .mj-inbox-provenance-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 8px;
+    border-bottom: 1px solid var(--mj-inbox-border-hairline);
+  }
+
+  .mj-inbox-provenance-head-left {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--mj-inbox-text-primary);
+  }
+
+  .mj-inbox-provenance-reasoning {
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--mj-inbox-text-primary);
+  }
+
+  .mj-inbox-provenance-block {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+
+  .mj-inbox-provenance-label {
+    font-size: 11px;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--mj-inbox-text-muted);
+  }
+
+  .mj-inbox-provenance-chips,
+  .mj-inbox-provenance-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .mj-inbox-provenance-followup-detail {
+    font-size: 12px;
+    color: var(--mj-inbox-text-secondary);
+  }
+
+  .mj-inbox-recommended-action-wrap {
+    display: inline-flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .mj-inbox-recommended-action-chip {
+    cursor: pointer;
+    background: var(--mj-inbox-bg-subtle);
+    border-color: var(--mj-inbox-border-subtle);
+    color: var(--mj-inbox-text-primary);
+    font-weight: 500;
+  }
+
+  .mj-inbox-recommended-action-chip:hover:not(:disabled) {
+    background: var(--mj-inbox-accent-soft);
+    border-color: var(--mj-inbox-accent-border);
+    color: var(--mj-text-link);
+  }
+
+  .mj-inbox-recommended-confirm {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: var(--mj-inbox-radius-sm);
+    border: 1px solid var(--mj-inbox-warning-border);
+    background: var(--mj-inbox-warning-soft);
+  }
+
+  .mj-inbox-recommended-confirm-btns {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .mj-inbox-btn-compact {
+    padding: 3px 9px;
+    font-size: 11.5px;
+    min-height: 24px;
+  }
+
+  .mj-inbox-provenance-feedback {
+    font-size: 12px;
+    padding: 6px 8px;
+    border-radius: var(--mj-inbox-radius-sm);
+    background: var(--mj-inbox-info-soft);
+    border: 1px solid var(--mj-inbox-info-border);
+    color: var(--mj-inbox-info);
+  }
+
+  .mj-inbox-provenance-feedback--error {
+    background: var(--mj-inbox-danger-soft);
+    border-color: var(--mj-inbox-danger-border);
+    color: var(--mj-inbox-danger);
+  }
+
+  .mj-inbox-provenance-footer {
+    display: flex;
+    justify-content: flex-end;
+    padding-top: 6px;
+    border-top: 1px solid var(--mj-inbox-border-hairline);
+  }
+
+  /* Settings -> Test & Dry-Run Triage Plan & Connected Provider Capabilities */
+  .mj-inbox-dry-run-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+
+  .mj-inbox-dry-run-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+  }
+
+  .mj-inbox-dry-run-results {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--mj-inbox-border-hairline);
+    border-radius: var(--mj-inbox-radius-md);
+    background: var(--mj-inbox-bg-canvas);
+  }
+
+  .mj-inbox-dry-run-summary {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--mj-inbox-text-primary);
+  }
+
+  .mj-inbox-dry-run-table {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-height: 240px;
+    overflow: auto;
+  }
+
+  .mj-inbox-dry-run-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border-radius: var(--mj-inbox-radius-sm);
+    border: 1px solid var(--mj-inbox-border-hairline);
+    background: var(--mj-inbox-bg-surface);
+  }
+
+  .mj-inbox-dry-run-row-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .mj-inbox-dry-run-subject {
+    font-size: 12.5px;
+    color: var(--mj-inbox-text-primary);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .mj-inbox-dry-run-diff {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .mj-inbox-dry-run-arrow {
+    font-size: 12px;
+    color: var(--mj-inbox-text-muted);
+  }
+
+  .mj-inbox-capability-row {
+    align-items: flex-start;
+  }
+
+  .mj-inbox-capability-info {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
+    width: 100%;
+  }
+
+  .mj-inbox-capability-badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+  }
+
 }

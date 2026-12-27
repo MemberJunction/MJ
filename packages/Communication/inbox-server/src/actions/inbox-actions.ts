@@ -9,6 +9,11 @@ import {
 } from '@memberjunction/core';
 import type { MJInboxMessageEntity, MJInboxThreadEntity } from '@memberjunction/core-entities';
 import type { RedactionSpan } from '../promotion/promotion-service.js';
+import type {
+  ProviderActionParamValue,
+  ProviderActionSemanticAlias,
+} from '../registries/base-channel-provider.js';
+import type { InboxProposedRuleSpec } from '../engine/inbox-triage-workflow-helpers.js';
 import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
 
 let cachedActionInboxService: InboxService | null = null;
@@ -343,5 +348,172 @@ export class SnoozeOrArchiveInboxThreadAction extends BaseAction {
       return fail(updated.ErrorMessage === 'Thread not found.' ? 'NOT_FOUND' : 'SAVE_FAILED', updated.ErrorMessage ?? 'Failed to update thread.');
     }
     return { Success: true, ResultCode: 'SUCCESS', Message: `Applied '${op}'.` };
+  }
+}
+
+function parseActionProposedRules(
+  raw: unknown,
+): { Ok: true; Rules: InboxProposedRuleSpec[] | undefined } | { Ok: false; Message: string } {
+  if (raw === undefined || raw === null || (typeof raw === 'string' && !raw.trim())) {
+    return { Ok: true, Rules: undefined };
+  }
+  try {
+    const parsed: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!Array.isArray(parsed)) {
+      return { Ok: false, Message: 'ProposedRulesJSON must be a JSON array of rule objects.' };
+    }
+    return { Ok: true, Rules: parsed as InboxProposedRuleSpec[] };
+  } catch {
+    return { Ok: false, Message: 'ProposedRulesJSON is not valid JSON.' };
+  }
+}
+
+@RegisterClass(BaseAction, 'Simulate Inbox Triage Plan')
+export class SimulateInboxTriagePlanAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const parsedRules = parseActionProposedRules(getParamValue<unknown>(params, 'ProposedRulesJSON'));
+    if (parsedRules.Ok === false) return fail('INVALID_RULES', parsedRules.Message);
+
+    const rawSampleSize = getParamValue<number | string>(params, 'SampleSize');
+    const sampleSize = rawSampleSize !== undefined && rawSampleSize !== '' ? Number(rawSampleSize) : undefined;
+    const includeAI = String(getParamValue<boolean | string>(params, 'IncludeAITriage') ?? 'false').toLowerCase() === 'true';
+    const replaceUserRules = String(getParamValue<boolean | string>(params, 'ReplaceUserRules') ?? 'false').toLowerCase() === 'true';
+
+    const res = await getActionInboxService().SimulateTriagePlan(getProvider(params), params.ContextUser, {
+      ProposedRules: parsedRules.Rules,
+      ReplaceUserRules: replaceUserRules,
+      ProposedSteeringText: getParamValue<string>(params, 'ProposedSteeringText'),
+      SampleSize: sampleSize,
+      IncludeAITriage: includeAI,
+    });
+    if (!res.Success) {
+      return fail('SIMULATE_FAILED', res.ErrorMessage ?? 'Triage plan simulation failed.');
+    }
+    setOutputParam(params, 'SimulationResultJSON', res);
+    return {
+      Success: true,
+      ResultCode: 'SUCCESS',
+      Message: `Simulated plan across ${res.EvaluatedThreadCount} thread(s); ${res.ChangedThreadCount} would change.`,
+    };
+  }
+}
+
+@RegisterClass(BaseAction, 'Apply Inbox Triage Plan')
+export class ApplyInboxTriagePlanAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const parsedRules = parseActionProposedRules(getParamValue<unknown>(params, 'ProposedRulesJSON'));
+    if (parsedRules.Ok === false) return fail('INVALID_RULES', parsedRules.Message);
+
+    const replaceUserRules = String(getParamValue<boolean | string>(params, 'ReplaceUserRules') ?? 'false').toLowerCase() === 'true';
+    const res = await getActionInboxService().ApplyTriagePlan(getProvider(params), params.ContextUser, {
+      ProposedRules: parsedRules.Rules,
+      ReplaceUserRules: replaceUserRules,
+      ProposedSteeringText: getParamValue<string>(params, 'ProposedSteeringText'),
+      Summary: getParamValue<string>(params, 'Summary'),
+    });
+    if (!res.Success) {
+      return fail('APPLY_FAILED', res.ErrorMessage ?? 'Failed to apply triage plan.');
+    }
+    setOutputParam(params, 'PlanRevisionID', res.PlanRevisionID ?? '');
+    setOutputParam(params, 'ApplyResultJSON', res);
+    return {
+      Success: true,
+      ResultCode: 'SUCCESS',
+      Message: `Applied triage plan revision '${res.PlanRevisionID}'.`,
+    };
+  }
+}
+
+@RegisterClass(BaseAction, 'Rollback Inbox Triage Plan')
+export class RollbackInboxTriagePlanAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const revisionId = getParamValue<string>(params, 'RevisionID');
+    const res = await getActionInboxService().RollbackTriagePlan(
+      getProvider(params),
+      params.ContextUser,
+      revisionId,
+    );
+    if (!res.Success) {
+      return fail('ROLLBACK_FAILED', res.ErrorMessage ?? 'Failed to roll back triage plan.');
+    }
+    setOutputParam(params, 'RollbackResultJSON', res);
+    return {
+      Success: true,
+      ResultCode: 'SUCCESS',
+      Message: `Rolled back triage plan revision '${res.RolledBackRevisionID}'.`,
+    };
+  }
+}
+
+@RegisterClass(BaseAction, 'Explain Inbox Thread Triage')
+export class ExplainInboxThreadTriageAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const threadId = getParamValue<string>(params, 'ThreadID');
+    if (!threadId) return fail('MISSING_PARAM', 'ThreadID is required.');
+    const res = await getActionInboxService().ExplainThreadTriage(
+      getProvider(params),
+      params.ContextUser,
+      threadId,
+    );
+    if (!res.Success || !res.Found) {
+      return fail('NOT_FOUND', res.ErrorMessage ?? 'Thread not found or access denied.');
+    }
+    setOutputParam(params, 'ProvenanceJSON', res);
+    return {
+      Success: true,
+      ResultCode: 'SUCCESS',
+      Message: 'Retrieved thread triage provenance.',
+    };
+  }
+}
+
+@RegisterClass(BaseAction, 'Execute Inbox Provider Action')
+export class ExecuteInboxProviderActionAction extends BaseAction {
+  protected async InternalRunAction(params: RunActionParams): Promise<ActionResultSimple> {
+    if (!params.ContextUser) return fail('MISSING_USER', 'ContextUser is required.');
+    const threadId = getParamValue<string>(params, 'ThreadID');
+    const actionKey = getParamValue<string>(params, 'ActionKey');
+    const semanticAlias = getParamValue<ProviderActionSemanticAlias>(params, 'SemanticAlias');
+    if (!threadId || (!actionKey && !semanticAlias)) {
+      return fail('MISSING_PARAM', 'ThreadID and either ActionKey or SemanticAlias are required.');
+    }
+    const rawParams = getParamValue<unknown>(params, 'ParamsJSON');
+    let actionParams: Record<string, ProviderActionParamValue | ReadonlyArray<string>> | undefined;
+    if (rawParams !== undefined && rawParams !== null && !(typeof rawParams === 'string' && !rawParams.trim())) {
+      try {
+        const parsed: unknown = typeof rawParams === 'string' ? JSON.parse(rawParams) : rawParams;
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return fail('INVALID_PARAMS', 'ParamsJSON must be a JSON object.');
+        }
+        actionParams = parsed as Record<string, ProviderActionParamValue | ReadonlyArray<string>>;
+      } catch {
+        return fail('INVALID_PARAMS', 'ParamsJSON is not valid JSON.');
+      }
+    }
+    // Agent/Action callers can never self-confirm ExternalBroadcast actions.
+    const res = await getActionInboxService().ExecuteProviderAction(getProvider(params), params.ContextUser, {
+      ThreadID: threadId,
+      MessageID: getParamValue<string>(params, 'MessageID'),
+      ActionKey: actionKey,
+      SemanticAlias: semanticAlias,
+      Params: actionParams,
+      ConfirmedByHuman: false,
+    });
+    if (!res.Success) {
+      return fail(
+        res.RequiresConfirmation ? 'CONFIRMATION_REQUIRED' : 'PROVIDER_ACTION_FAILED',
+        res.ErrorMessage ?? 'Failed to execute provider action.',
+      );
+    }
+    setOutputParam(params, 'ResultJSON', res);
+    return {
+      Success: true,
+      ResultCode: 'SUCCESS',
+      Message: `Executed provider action '${res.ActionKey}'.`,
+    };
   }
 }

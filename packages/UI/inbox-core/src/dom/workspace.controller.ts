@@ -54,6 +54,8 @@ import {
 } from '../events/inbox-events.js';
 import {
   type InboxAccountModel,
+  type InboxApplyTriagePlanRequest,
+  type InboxApplyTriagePlanResult,
   type InboxAttachmentContentResult,
   type InboxNavMode,
   NormalizeInboxLayoutPrefs,
@@ -69,6 +71,9 @@ import {
   type InboxDraftResultModel,
   type InboxEffectiveGovernanceState,
   type InboxEntityLinkModel,
+  type InboxExecuteProviderActionRequest,
+  type InboxExecuteProviderActionResult,
+  type InboxExplainThreadTriageResult,
   type InboxGovernancePolicyModel,
   type InboxGovernanceSaveResult,
   type InboxHovercardModel,
@@ -80,6 +85,7 @@ import {
   type InboxPromotionTargetModel,
   type InboxRecipientCandidate,
   type InboxReplySubmission,
+  type InboxRollbackTriagePlanResult,
   type InboxRuleModel,
   type InboxRuleSaveResult,
   type InboxSearchResultItem,
@@ -87,6 +93,8 @@ import {
   type InboxSendResultModel,
   type InboxSetThreadTagsRequest,
   type InboxSetThreadTagsResult,
+  type InboxSimulateTriagePlanRequest,
+  type InboxSimulateTriagePlanResult,
   type InboxSlotContributionModel,
   type InboxSyncAccountResult,
   type InboxThreadActionKind,
@@ -200,6 +208,17 @@ export interface InboxWorkspaceControllerCallbacks {
     request: InboxUpdateAccountSyncPolicyRequest,
   ) => Promise<InboxUpdateAccountSyncPolicyResult>;
   OnTriageThread?: (threadID: string) => Promise<InboxTriageThreadResult>;
+  OnExplainThreadTriage?: (threadID: string) => Promise<InboxExplainThreadTriageResult>;
+  OnExecuteProviderAction?: (
+    request: InboxExecuteProviderActionRequest,
+  ) => Promise<InboxExecuteProviderActionResult>;
+  OnSimulateTriagePlan?: (
+    request: InboxSimulateTriagePlanRequest,
+  ) => Promise<InboxSimulateTriagePlanResult>;
+  OnApplyTriagePlan?: (
+    request: InboxApplyTriagePlanRequest,
+  ) => Promise<InboxApplyTriagePlanResult>;
+  OnRollbackTriagePlan?: (revisionID?: string | null) => Promise<InboxRollbackTriagePlanResult>;
   OnSetThreadTags?: (request: InboxSetThreadTagsRequest) => Promise<InboxSetThreadTagsResult>;
   OnToggleMessageReaction?: (request: InboxToggleReactionRequest) => Promise<InboxToggleReactionResult>;
   OnResolveParticipantAvatar?: (accountID: string, userIdentifier: string) => Promise<string | null>;
@@ -947,6 +966,11 @@ export class MJInboxWorkspaceController {
       OnTriageThread: this.callbacks.OnTriageThread
         ? (threadID) => this.runTriageForThread(threadID)
         : undefined,
+      OnExplainThreadTriage: this.callbacks.OnExplainThreadTriage,
+      OnExecuteProviderAction: this.callbacks.OnExecuteProviderAction
+        ? (request) => this.handleExecuteProviderAction(request)
+        : undefined,
+      OnOpenTriageSettings: () => this.rulesCtrl?.Open('ai'),
       OnSetThreadTags: this.callbacks.OnSetThreadTags
         ? (request) => this.handleSetThreadTags(request)
         : undefined,
@@ -1157,11 +1181,27 @@ export class MJInboxWorkspaceController {
       LayoutPrefs: this.layoutPrefs,
       Categories: this.data.Categories ?? [],
       TriageSteering: this.data.TriageSteering ?? '',
+      LastPlanRevisionID: this.data.LastPlanRevisionID ?? null,
       OnLayoutChange: (patch) => this.changeLayout(patch),
       OnUndoDelayChange: (seconds) => {
         void this.handleUndoDelayChange(seconds);
       },
       OnResetLayout: () => this.changeLayout(NormalizeInboxLayoutPrefs(null)),
+      OnSimulateTriagePlan: this.callbacks.OnSimulateTriagePlan,
+      OnApplyTriagePlan: this.callbacks.OnApplyTriagePlan,
+      OnRollbackTriagePlan: this.callbacks.OnRollbackTriagePlan
+        ? async (revisionID) => {
+            const res = await this.callbacks.OnRollbackTriagePlan!(revisionID);
+            if (!this.isDestroyed) {
+              if (res.Success) {
+                this.pushToast('Restored previous triage plan.', 'success');
+              } else if (res.ErrorMessage) {
+                this.pushToast(res.ErrorMessage, 'error');
+              }
+            }
+            return res;
+          }
+        : undefined,
       OnUpdateAccountSyncPolicy: this.callbacks.OnUpdateAccountSyncPolicy
         ? (req) => this.handleUpdateAccountSyncPolicy(req)
         : undefined,
@@ -1961,6 +2001,31 @@ export class MJInboxWorkspaceController {
     return res;
   }
 
+  private async handleExecuteProviderAction(
+    request: InboxExecuteProviderActionRequest,
+  ): Promise<InboxExecuteProviderActionResult> {
+    if (!this.callbacks.OnExecuteProviderAction) {
+      return {
+        Success: false,
+        ThreadID: request.ThreadID,
+        PropagatedToSource: false,
+        ErrorMessage: 'Provider actions are unavailable.',
+      };
+    }
+    const res = await this.callbacks.OnExecuteProviderAction(request);
+    if (!this.isDestroyed) {
+      if (res.Success) {
+        this.pushToast(
+          `Executed ${res.ActionKey ?? request.ActionKey ?? request.SemanticAlias ?? 'provider action'}.`,
+          'success',
+        );
+      } else if (res.ErrorMessage && !res.RequiresConfirmation) {
+        this.pushToast(res.ErrorMessage, 'error');
+      }
+    }
+    return res;
+  }
+
   private async runTriageForThread(threadID: string): Promise<InboxTriageThreadResult> {
     if (!this.callbacks.OnTriageThread) {
       return { Success: false, ThreadID: threadID, ErrorMessage: 'AI triage is unavailable.' };
@@ -1974,6 +2039,7 @@ export class MJInboxWorkspaceController {
               TriagePriority: res.Priority ?? t.TriagePriority ?? null,
               TriageCategoryName: res.CategoryName ?? t.TriageCategoryName ?? null,
               TriageSummary: res.Summary ?? t.TriageSummary ?? null,
+              TriageProvenance: res.Provenance ?? t.TriageProvenance ?? null,
               NeedsReply: res.NeedsReply !== undefined ? res.NeedsReply : t.NeedsReply,
               Tags: res.SuggestedTags && res.SuggestedTags.length > 0
                 ? [...new Set([...t.Tags, ...res.SuggestedTags])]

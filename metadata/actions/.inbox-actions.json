@@ -687,5 +687,349 @@
     "primaryKey": {
       "ID": "C7AD20BC-A1EF-4CE5-961D-4FD277AB07FD"
     }
+  },
+  {
+    "fields": {
+      "Name": "Simulate Inbox Triage Plan",
+      "Description": "100% read-only dry-run replay of proposed Inbox rules and personal AI triage steering across the calling user's recent threads (zero DB writes, zero provider calls).",
+      "DriverClass": "Simulate Inbox Triage Plan",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-flask",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposedRulesJSON",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional JSON array of proposed Inbox rule objects to overlay during read-only replay.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "7D5CAE0B-E7AB-4223-9752-8097FA914001"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposedSteeringText",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional personal AI triage steering text to test during dry-run replay.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "1AE95E64-6C62-41A0-84BC-7F9F7C9A256D"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SampleSize",
+            "DefaultValue": "20",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Number of recent threads to evaluate (1 to 50, default 20).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "661B9B08-C457-4C9F-8F02-5F957F7BCDB5"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "IncludeAITriage",
+            "DefaultValue": "false",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "When true, dry-runs AI triage in memory alongside deterministic rules without persisting.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EBC54710-07A8-4D76-BD54-DA8ABAFCF924"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SimulationResultJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Structured Before vs After diff summary and warnings.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "6F08F327-8825-4CF6-8419-9D27C7983F69"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "CA76AAE4-6127-488D-929D-78AC14CEB95D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Apply Inbox Triage Plan",
+      "Description": "Saves a rollback snapshot of the user's prior Inbox rules and AI triage steering, then applies proposed personal rules and/or steering in one coordinated operation.",
+      "DriverClass": "Apply Inbox Triage Plan",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-check-double",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposedRulesJSON",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional JSON array of personal rules to create or update.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "EFD739FB-7998-41C9-9CE5-482A88AD470B"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProposedSteeringText",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional updated personal AI triage steering text.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "E9B1D21F-164B-49F4-BA4B-F6BA765C8279"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "PlanRevisionID",
+            "Type": "Output",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Revision ID of the persisted rollback snapshot.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "20AFA09F-7F49-4084-A859-EF7D65880EB3"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ApplyResultJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Summary of created/updated rule IDs and steering update status.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "FE525167-B403-4505-855B-15197C97B445"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "A4ADC3D8-53D3-4682-9BA3-FA16EC276956"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Rollback Inbox Triage Plan",
+      "Description": "Restores the calling user's exact prior Inbox rules and personal AI triage steering from a saved rollback snapshot.",
+      "DriverClass": "Rollback Inbox Triage Plan",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-rotate-left",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RevisionID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Optional PlanRevisionID to roll back (defaults to the most recent snapshot).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "F763911D-FBAE-4C08-9DE4-827D538C3D14"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "RollbackResultJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Summary of deactivated and restored rules and steering.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "B4EEE6E8-E7D1-4CAA-B6B1-6087158DB4C9"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "D9ACB433-CF55-4C66-AB07-95C1C45317F4"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Explain Inbox Thread Triage",
+      "Description": "Zero-cost ($0) provenance lookup returning why an Inbox thread was classified, matched rules, confidence, follow-up, recommended actions, governance locks, and available provider actions.",
+      "DriverClass": "Explain Inbox Thread Triage",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-circle-info",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the MJ: Inbox Threads record to inspect.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "E16E3006-828F-494C-82FC-48998EB41818"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ProvenanceJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Triage provenance, LockedByTier map, and governance-evaluated provider actions.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "4BDEC054-5BBC-4CCD-911F-E60CBC5594D9"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "2189710C-C515-42B9-8A89-69FB82A4138D"
+    }
+  },
+  {
+    "fields": {
+      "Name": "Execute Inbox Provider Action",
+      "Description": "Executes a declared channel-provider action (by ActionKey or SemanticAlias) on an accessible Inbox thread under strict monotonic governance ceilings.",
+      "DriverClass": "Execute Inbox Provider Action",
+      "Type": "Custom",
+      "Status": "Active",
+      "IconClass": "fa-solid fa-bolt",
+      "CategoryID": "@lookup:MJ: Action Categories.Name=Inbox"
+    },
+    "relatedEntities": {
+      "MJ: Action Params": [
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ThreadID",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "ID of the MJ: Inbox Threads record.",
+            "IsRequired": true
+          },
+          "primaryKey": {
+            "ID": "FC2917CF-8637-4FB2-ADC2-0E70DC6EB009"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ActionKey",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Provider-specific action key (e.g. outlook.moveToFolder, outlook.setFlag, teams.addReaction).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "CB6F4FAA-829E-4C14-80C6-95F2F7CC90FB"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "SemanticAlias",
+            "Type": "Input",
+            "ValueType": "Scalar",
+            "IsArray": false,
+            "Description": "Portable semantic alias (MoveBucket, FlagForFollowUp, SyncCategory, React, ForwardToChannel, TransitionStatus, Assign).",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "D96B4589-CA20-4EC4-B769-D6077495955A"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ParamsJSON",
+            "Type": "Input",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Optional JSON object of provider action parameters.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "5DAA9083-7E05-464E-8A46-2BB307B7C835"
+          }
+        },
+        {
+          "fields": {
+            "ActionID": "@parent:ID",
+            "Name": "ResultJSON",
+            "Type": "Output",
+            "ValueType": "Simple Object",
+            "IsArray": false,
+            "Description": "Provider action execution result including PropagatedToSource and UndoToken.",
+            "IsRequired": false
+          },
+          "primaryKey": {
+            "ID": "3B05D99B-4E83-4C9A-87B4-DBED23ED7BA7"
+          }
+        }
+      ]
+    },
+    "primaryKey": {
+      "ID": "EFA8FD37-8FE2-4D96-8349-CCBD2C4AB3EF"
+    }
   }
 ]

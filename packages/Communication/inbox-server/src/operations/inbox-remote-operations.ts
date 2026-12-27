@@ -89,8 +89,14 @@ import { LoadAndResolveEffectiveInboxPolicy } from '../governance/governance-pol
 import type { RedactionSpan } from '../promotion/promotion-service.js';
 import { RunInInboxServerWriteScope } from '../entities/inbox-server-scope.js';
 import type { InboxUISlotName } from '../registries/base-agent-extension.js';
-import type { InboxCalendarRsvpResponse, InboxComposeTarget } from '../registries/base-channel-provider.js';
+import type {
+  InboxCalendarRsvpResponse,
+  InboxComposeTarget,
+  ProviderActionParamValue,
+  ProviderActionSemanticAlias,
+} from '../registries/base-channel-provider.js';
 import { InboxService, ParseAndValidateSnoozeUntil } from '../engine/inbox-service.js';
+import type { InboxProposedRuleSpec } from '../engine/inbox-triage-workflow-helpers.js';
 import { TruncateToEntityFieldMaxLength } from '../registries/base-channel-provider.js';
 
 /** Fallback MaxLength for InboxEntityLink.TargetDisplayName (NVARCHAR(255)). */
@@ -999,6 +1005,7 @@ export interface InboxTriageThreadOutput {
   NeedsReply?: boolean;
   SuggestedTagsJSON?: string;
   PromptRunID?: string;
+  ProvenanceJSON?: string;
   ErrorMessage?: string;
 }
 
@@ -1025,6 +1032,7 @@ export class InboxTriageThreadServerOperation extends BaseRemotableOperation<
       NeedsReply: res.NeedsReply,
       SuggestedTagsJSON: JSON.stringify(res.SuggestedTags ?? []),
       PromptRunID: res.PromptRunID,
+      ProvenanceJSON: res.Provenance ? JSON.stringify(res.Provenance) : undefined,
       ErrorMessage: res.ErrorMessage,
     };
   }
@@ -1190,5 +1198,309 @@ export class InboxGetParticipantAvatarServerOperation extends BaseRemotableOpera
       AccountID: input.AccountID,
       UserIdentifier: input.UserIdentifier,
     });
+  }
+}
+
+export interface InboxSimulateTriagePlanOpInput {
+  ProposedRulesJSON?: string;
+  ReplaceUserRules?: boolean;
+  ProposedSteeringText?: string | null;
+  SampleSize?: number;
+  IncludeAITriage?: boolean;
+}
+
+export interface InboxSimulateTriagePlanOpOutput {
+  Success: boolean;
+  EvaluatedThreadCount: number;
+  ChangedThreadCount: number;
+  ThreadsJSON: string;
+  WarningsJSON: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.SimulateTriagePlan')
+export class InboxSimulateTriagePlanServerOperation extends BaseRemotableOperation<
+  InboxSimulateTriagePlanOpInput,
+  InboxSimulateTriagePlanOpOutput
+> {
+  public readonly OperationKey = 'Inbox.SimulateTriagePlan';
+
+  protected override async InternalExecute(
+    input: InboxSimulateTriagePlanOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxSimulateTriagePlanOpOutput> {
+    const parsedRules = parseProposedRulesJson(input.ProposedRulesJSON);
+    if (parsedRules.Ok === false) {
+      return {
+        Success: false,
+        EvaluatedThreadCount: 0,
+        ChangedThreadCount: 0,
+        ThreadsJSON: '[]',
+        WarningsJSON: '[]',
+        ErrorMessage: parsedRules.Error,
+      };
+    }
+    const res = await getSharedInboxService().SimulateTriagePlan(provider, user, {
+      ProposedRules: parsedRules.Rules,
+      ReplaceUserRules: Boolean(input.ReplaceUserRules),
+      ProposedSteeringText: input.ProposedSteeringText,
+      SampleSize: input.SampleSize,
+      IncludeAITriage: Boolean(input.IncludeAITriage),
+    });
+    return {
+      Success: res.Success,
+      EvaluatedThreadCount: res.EvaluatedThreadCount,
+      ChangedThreadCount: res.ChangedThreadCount,
+      ThreadsJSON: JSON.stringify(res.Threads),
+      WarningsJSON: JSON.stringify(res.Warnings),
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+export interface InboxApplyTriagePlanOpInput {
+  ProposedRulesJSON?: string;
+  ReplaceUserRules?: boolean;
+  ProposedSteeringText?: string | null;
+  Summary?: string;
+}
+
+export interface InboxApplyTriagePlanOpOutput {
+  Success: boolean;
+  PlanRevisionID?: string;
+  CreatedRuleIDsJSON: string;
+  UpdatedRuleIDsJSON: string;
+  UpdatedSteering: boolean;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ApplyTriagePlan')
+export class InboxApplyTriagePlanServerOperation extends BaseRemotableOperation<
+  InboxApplyTriagePlanOpInput,
+  InboxApplyTriagePlanOpOutput
+> {
+  public readonly OperationKey = 'Inbox.ApplyTriagePlan';
+
+  protected override async InternalExecute(
+    input: InboxApplyTriagePlanOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxApplyTriagePlanOpOutput> {
+    const parsedRules = parseProposedRulesJson(input.ProposedRulesJSON);
+    if (parsedRules.Ok === false) {
+      return {
+        Success: false,
+        CreatedRuleIDsJSON: '[]',
+        UpdatedRuleIDsJSON: '[]',
+        UpdatedSteering: false,
+        ErrorMessage: parsedRules.Error,
+      };
+    }
+    const res = await getSharedInboxService().ApplyTriagePlan(provider, user, {
+      ProposedRules: parsedRules.Rules,
+      ReplaceUserRules: Boolean(input.ReplaceUserRules),
+      ProposedSteeringText: input.ProposedSteeringText,
+      Summary: input.Summary,
+    });
+    return {
+      Success: res.Success,
+      PlanRevisionID: res.PlanRevisionID,
+      CreatedRuleIDsJSON: JSON.stringify(res.CreatedRuleIDs),
+      UpdatedRuleIDsJSON: JSON.stringify(res.UpdatedRuleIDs),
+      UpdatedSteering: res.UpdatedSteering,
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+export interface InboxRollbackTriagePlanOpInput {
+  RevisionID?: string | null;
+}
+
+export interface InboxRollbackTriagePlanOpOutput {
+  Success: boolean;
+  RolledBackRevisionID?: string;
+  DeactivatedRuleIDsJSON: string;
+  RestoredRuleIDsJSON: string;
+  RestoredSteering: boolean;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.RollbackTriagePlan')
+export class InboxRollbackTriagePlanServerOperation extends BaseRemotableOperation<
+  InboxRollbackTriagePlanOpInput,
+  InboxRollbackTriagePlanOpOutput
+> {
+  public readonly OperationKey = 'Inbox.RollbackTriagePlan';
+
+  protected override async InternalExecute(
+    input: InboxRollbackTriagePlanOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxRollbackTriagePlanOpOutput> {
+    const res = await getSharedInboxService().RollbackTriagePlan(provider, user, input.RevisionID);
+    return {
+      Success: res.Success,
+      RolledBackRevisionID: res.RolledBackRevisionID,
+      DeactivatedRuleIDsJSON: JSON.stringify(res.DeactivatedRuleIDs),
+      RestoredRuleIDsJSON: JSON.stringify(res.RestoredRuleIDs),
+      RestoredSteering: res.RestoredSteering,
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+export interface InboxExplainThreadTriageOpInput {
+  ThreadID: string;
+}
+
+export interface InboxExplainThreadTriageOpOutput {
+  Success: boolean;
+  Found: boolean;
+  ThreadID: string;
+  ProvenanceJSON?: string;
+  LockedByTierJSON: string;
+  AvailableProviderActionsJSON: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ExplainThreadTriage')
+export class InboxExplainThreadTriageServerOperation extends BaseRemotableOperation<
+  InboxExplainThreadTriageOpInput,
+  InboxExplainThreadTriageOpOutput
+> {
+  public readonly OperationKey = 'Inbox.ExplainThreadTriage';
+
+  protected override async InternalExecute(
+    input: InboxExplainThreadTriageOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxExplainThreadTriageOpOutput> {
+    const res = await getSharedInboxService().ExplainThreadTriage(provider, user, input.ThreadID);
+    return {
+      Success: res.Success,
+      Found: res.Found,
+      ThreadID: res.ThreadID,
+      ProvenanceJSON: res.Provenance ? JSON.stringify(res.Provenance) : undefined,
+      LockedByTierJSON: JSON.stringify(res.LockedByTier),
+      AvailableProviderActionsJSON: JSON.stringify(res.AvailableProviderActions),
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+export interface InboxExecuteProviderActionOpInput {
+  ThreadID: string;
+  MessageID?: string | null;
+  ActionKey?: string | null;
+  SemanticAlias?: ProviderActionSemanticAlias | null;
+  ParamsJSON?: string;
+  ConfirmedByHuman?: boolean;
+}
+
+export interface InboxExecuteProviderActionOpOutput {
+  Success: boolean;
+  ThreadID: string;
+  ActionKey?: string;
+  PropagatedToSource: boolean;
+  RequiresConfirmation?: boolean;
+  UndoTokenJSON?: string;
+  ErrorMessage?: string;
+}
+
+@RegisterClass(BaseRemotableOperation, 'Inbox.ExecuteProviderAction')
+export class InboxExecuteProviderActionServerOperation extends BaseRemotableOperation<
+  InboxExecuteProviderActionOpInput,
+  InboxExecuteProviderActionOpOutput
+> {
+  public readonly OperationKey = 'Inbox.ExecuteProviderAction';
+
+  protected override async InternalExecute(
+    input: InboxExecuteProviderActionOpInput,
+    provider: IMetadataProvider,
+    user: UserInfo,
+  ): Promise<InboxExecuteProviderActionOpOutput> {
+    const parsedParams = parseProviderActionParamsJson(input.ParamsJSON);
+    if (parsedParams.Ok === false) {
+      return {
+        Success: false,
+        ThreadID: input.ThreadID,
+        ActionKey: input.ActionKey ?? undefined,
+        PropagatedToSource: false,
+        ErrorMessage: parsedParams.Error,
+      };
+    }
+    const res = await getSharedInboxService().ExecuteProviderAction(provider, user, {
+      ThreadID: input.ThreadID,
+      MessageID: input.MessageID,
+      ActionKey: input.ActionKey,
+      SemanticAlias: input.SemanticAlias,
+      Params: parsedParams.Params,
+      ConfirmedByHuman: Boolean(input.ConfirmedByHuman),
+    });
+    return {
+      Success: res.Success,
+      ThreadID: res.ThreadID,
+      ActionKey: res.ActionKey,
+      PropagatedToSource: res.PropagatedToSource,
+      RequiresConfirmation: res.RequiresConfirmation,
+      UndoTokenJSON: res.UndoToken ? JSON.stringify(res.UndoToken) : undefined,
+      ErrorMessage: res.ErrorMessage,
+    };
+  }
+}
+
+function parseProposedRulesJson(
+  raw: string | undefined,
+): { Ok: true; Rules: InboxProposedRuleSpec[] | undefined } | { Ok: false; Error: string } {
+  if (raw === undefined || raw === null || raw.trim() === '') {
+    return { Ok: true, Rules: undefined };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return { Ok: false, Error: 'ProposedRulesJSON must be a JSON array.' };
+    }
+    const rules: InboxProposedRuleSpec[] = [];
+    for (let i = 0; i < parsed.length; i++) {
+      const item = parsed[i];
+      if (!item || typeof item !== 'object' || Array.isArray(item)) {
+        return { Ok: false, Error: `ProposedRulesJSON[${i}] must be a rule object.` };
+      }
+      const rec = item as Record<string, unknown>;
+      if (typeof rec['Name'] !== 'string' || typeof rec['ConditionsJSON'] !== 'string' || typeof rec['ActionsJSON'] !== 'string') {
+        return {
+          Ok: false,
+          Error: `ProposedRulesJSON[${i}] requires string Name, ConditionsJSON, and ActionsJSON fields.`,
+        };
+      }
+      rules.push(rec as unknown as InboxProposedRuleSpec);
+    }
+    return { Ok: true, Rules: rules };
+  } catch {
+    return { Ok: false, Error: 'ProposedRulesJSON is not valid JSON.' };
+  }
+}
+
+function parseProviderActionParamsJson(
+  raw: string | undefined,
+):
+  | { Ok: true; Params: Record<string, ProviderActionParamValue | ReadonlyArray<string>> | undefined }
+  | { Ok: false; Error: string } {
+  if (raw === undefined || raw === null || raw.trim() === '') {
+    return { Ok: true, Params: undefined };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { Ok: false, Error: 'ParamsJSON must be a JSON object.' };
+    }
+    return {
+      Ok: true,
+      Params: parsed as Record<string, ProviderActionParamValue | ReadonlyArray<string>>,
+    };
+  } catch {
+    return { Ok: false, Error: 'ParamsJSON is not valid JSON.' };
   }
 }

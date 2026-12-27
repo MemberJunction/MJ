@@ -14,19 +14,28 @@ import { UserInfoEngine } from '@memberjunction/core-entities';
 import { UUIDMap, UUIDSet, UUIDsEqual } from '@memberjunction/global';
 import { BaseAngularComponent } from '@memberjunction/ng-base-types';
 import {
+  ApplyLayoutPrefsToInboxUserSettings,
   CreateFailClosedGovernancePolicy,
+  DEFAULT_INBOX_USER_SETTINGS,
+  INBOX_USER_SETTINGS_KEY,
   InboxRecordKeysEqual,
+  InboxUserSettingsToLayoutPrefs,
   InboxViewStateChangedEventArgs,
+  LEGACY_INBOX_LAYOUT_SETTING_KEY,
+  LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY,
   NormalizeInboxLayoutPrefs,
   OpenConnectedAccountsRequestedEventArgs,
+  ParseInboxUserSettings,
   RecordOpenRequestedEventArgs,
   SelectVisibleThreads,
+  SerializeInboxUserSettings,
   CreateInitialStreamState,
   type InboxEntityLinkModel,
   type InboxLinkFeedbackKind,
   type InboxRuleModel,
   type InboxThreadActionKind,
   type InboxThreadModel,
+  type InboxUserSettings,
   type InboxViewKey,
   type InboxWorkspaceData,
   type InboxWorkspaceLayoutPrefs,
@@ -38,11 +47,8 @@ export interface InboxWorkspaceNotificationEvent {
   Style: 'success' | 'error' | 'info' | 'warning';
 }
 
-/** `MJ: User Settings` key storing persisted Inbox pane widths and collapse states via `UserInfoEngine`. */
-const INBOX_LAYOUT_SETTING_KEY = 'Inbox/LayoutState';
-
-/** `MJ: User Settings` key storing personal-account plain-English AI Triage Steering. */
-const INBOX_TRIAGE_STEERING_SETTING_KEY = 'Inbox/TriageSteering';
+/** `MJ: User Settings` key storing Triage Plan rollback snapshots. */
+const INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY = 'Inbox/TriagePlanSnapshots';
 import type { InboxWorkspaceControllerCallbacks } from '@memberjunction/inbox-core/dom';
 import { MJInboxWorkspaceComponent } from '@memberjunction/ng-inbox';
 import {
@@ -136,6 +142,9 @@ export class MJInboxConnectedWorkspaceComponent
 
   public WorkspaceCallbacks: InboxWorkspaceControllerCallbacks = {};
   public LayoutPrefs: InboxWorkspaceLayoutPrefs = NormalizeInboxLayoutPrefs(null);
+  private userSettings: InboxUserSettings = ParseInboxUserSettings(
+    JSON.stringify(DEFAULT_INBOX_USER_SETTINGS),
+  );
   public LoadError: string | null = null;
   @Input() public OutboxSettlementRetryDelayMs?: number;
 
@@ -237,15 +246,51 @@ export class MJInboxConnectedWorkspaceComponent
       }
       // An interaction while settings loaded wins over a stale response.
       if (this.isDestroyed || this.LayoutPrefs !== initial || provider !== this.resolveProvider()) return;
-      const raw = engine.GetSetting(INBOX_LAYOUT_SETTING_KEY, provider?.CurrentUser);
-      if (raw?.trim()) {
-        const parsed: Partial<InboxWorkspaceLayoutPrefs> | null = JSON.parse(raw);
-        this.LayoutPrefs = NormalizeInboxLayoutPrefs(parsed);
+      const rawUnified = engine.GetSetting(INBOX_USER_SETTINGS_KEY, provider?.CurrentUser);
+      const rawLegacyLayout = rawUnified?.trim()
+        ? undefined
+        : engine.GetSetting(LEGACY_INBOX_LAYOUT_SETTING_KEY, provider?.CurrentUser);
+      const rawLegacySteering = rawUnified?.trim()
+        ? undefined
+        : engine.GetSetting(LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY, provider?.CurrentUser);
+      const hasPersistedSettings = Boolean(
+        rawUnified?.trim() || rawLegacyLayout?.trim() || rawLegacySteering?.trim(),
+      );
+      if (hasPersistedSettings) {
+        const parsedSettings = ParseInboxUserSettings(rawUnified, rawLegacyLayout, rawLegacySteering);
+        this.userSettings = parsedSettings;
+        const legacyListCollapsed = extractLegacyListCollapsed(rawLegacyLayout);
+        this.LayoutPrefs = InboxUserSettingsToLayoutPrefs(parsedSettings, legacyListCollapsed);
         this.configureAutoSyncTimer();
       }
-      const rawSteering = engine.GetSetting(INBOX_TRIAGE_STEERING_SETTING_KEY, provider?.CurrentUser);
-      if (typeof rawSteering === 'string' && rawSteering.trim()) {
-        this.WorkspaceData = { ...this.WorkspaceData, TriageSteering: rawSteering.trim() };
+      const nextSteering = this.userSettings.Triage.SteeringInstructions.trim();
+      const rawSnapshots = engine.GetSetting(
+        INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY,
+        provider?.CurrentUser,
+      );
+      let lastPlanRevisionID: string | null = this.WorkspaceData.LastPlanRevisionID ?? null;
+      if (typeof rawSnapshots === 'string' && rawSnapshots.trim()) {
+        try {
+          const snaps = JSON.parse(rawSnapshots) as Array<{ PlanRevisionID?: unknown; RevisionID?: unknown }>;
+          const first = Array.isArray(snaps) && snaps.length > 0 ? snaps[0] : null;
+          if (typeof first?.PlanRevisionID === 'string' && first.PlanRevisionID.trim()) {
+            lastPlanRevisionID = first.PlanRevisionID.trim();
+          } else if (typeof first?.RevisionID === 'string' && first.RevisionID.trim()) {
+            lastPlanRevisionID = first.RevisionID.trim();
+          }
+        } catch {
+          // Ignore malformed snapshot JSON.
+        }
+      }
+      if (
+        (nextSteering && nextSteering !== this.WorkspaceData.TriageSteering) ||
+        lastPlanRevisionID !== (this.WorkspaceData.LastPlanRevisionID ?? null)
+      ) {
+        this.WorkspaceData = {
+          ...this.WorkspaceData,
+          ...(nextSteering ? { TriageSteering: nextSteering } : {}),
+          LastPlanRevisionID: lastPlanRevisionID,
+        };
       }
       this.cdr.markForCheck();
     } catch {
@@ -255,6 +300,13 @@ export class MJInboxConnectedWorkspaceComponent
 
   private async saveTriageSteeringToUserSettings(steering: string): Promise<boolean> {
     const cleaned = steering.trim().slice(0, 1500);
+    this.userSettings = {
+      ...this.userSettings,
+      Triage: {
+        ...this.userSettings.Triage,
+        SteeringInstructions: cleaned,
+      },
+    };
     this.WorkspaceData = { ...this.WorkspaceData, TriageSteering: cleaned };
     this.cdr.markForCheck();
     const engine = this.resolveUserInfoEngine();
@@ -262,8 +314,8 @@ export class MJInboxConnectedWorkspaceComponent
     if (!engine) return true;
     try {
       await engine.SetSetting(
-        INBOX_TRIAGE_STEERING_SETTING_KEY,
-        cleaned,
+        INBOX_USER_SETTINGS_KEY,
+        SerializeInboxUserSettings(this.userSettings),
         provider?.CurrentUser,
       );
       return true;
@@ -275,6 +327,7 @@ export class MJInboxConnectedWorkspaceComponent
   private saveLayoutPrefsToUserSettings(prefs: InboxWorkspaceLayoutPrefs): void {
     const normalized = NormalizeInboxLayoutPrefs(prefs);
     this.LayoutPrefs = normalized;
+    this.userSettings = ApplyLayoutPrefsToInboxUserSettings(this.userSettings, normalized);
     this.configureAutoSyncTimer();
     this.cdr.markForCheck();
     const engine = this.resolveUserInfoEngine();
@@ -282,8 +335,8 @@ export class MJInboxConnectedWorkspaceComponent
     if (!engine) return;
     try {
       engine.SetSettingDebounced(
-        INBOX_LAYOUT_SETTING_KEY,
-        JSON.stringify(normalized),
+        INBOX_USER_SETTINGS_KEY,
+        SerializeInboxUserSettings(this.userSettings),
         provider?.CurrentUser,
       );
     } catch {
@@ -1325,6 +1378,7 @@ export class MJInboxConnectedWorkspaceComponent
                     TriagePriority: res.Priority ?? t.TriagePriority ?? null,
                     TriageCategoryName: res.CategoryName ?? t.TriageCategoryName ?? null,
                     TriageSummary: res.Summary ?? t.TriageSummary ?? null,
+                    TriageProvenance: res.Provenance ?? t.TriageProvenance ?? null,
                     NeedsReply: res.NeedsReply !== undefined ? res.NeedsReply : t.NeedsReply,
                     Tags:
                       res.SuggestedTags && res.SuggestedTags.length > 0
@@ -1335,6 +1389,79 @@ export class MJInboxConnectedWorkspaceComponent
             ),
           };
           this.cdr.markForCheck();
+        }
+        return res;
+      },
+      OnExplainThreadTriage: (threadID) => getAdapter().ExplainThreadTriage(threadID),
+      OnExecuteProviderAction: async (request) => {
+        const res = await getAdapter().ExecuteProviderAction(request);
+        if (res.Success && request.ThreadID) {
+          void this.hydrateOrFetchThreadByID(request.ThreadID, true);
+        }
+        return res;
+      },
+      OnSimulateTriagePlan: (request) => getAdapter().SimulateTriagePlan(request),
+      OnApplyTriagePlan: async (request) => {
+        const adapter = getAdapter();
+        const res = await adapter.ApplyTriagePlan(request);
+        if (res.Success) {
+          const rules = await adapter.ListRules();
+          if (!this.isDestroyed) {
+            this.WorkspaceData = {
+              ...this.WorkspaceData,
+              Rules: rules.length > 0 ? rules : this.WorkspaceData.Rules,
+              ...(res.UpdatedSteering && typeof request.ProposedSteeringText === 'string'
+                ? { TriageSteering: request.ProposedSteeringText.trim() }
+                : {}),
+              LastPlanRevisionID: res.PlanRevisionID ?? this.WorkspaceData.LastPlanRevisionID ?? null,
+            };
+            this.cdr.markForCheck();
+          }
+        }
+        return res;
+      },
+      OnRollbackTriagePlan: async (revisionID) => {
+        const adapter = getAdapter();
+        const res = await adapter.RollbackTriagePlan(revisionID);
+        if (res.Success) {
+          const rules = await adapter.ListRules();
+          const engine = this.resolveUserInfoEngine();
+          const provider = this.resolveProvider();
+          let nextSteering = this.WorkspaceData.TriageSteering ?? '';
+          let nextRevisionID: string | null = null;
+          if (engine && provider && 'RunViews' in provider && typeof provider.RunViews === 'function') {
+            try {
+              await engine.Config(true, provider.CurrentUser, provider);
+              const rawUnified = engine.GetSetting(INBOX_USER_SETTINGS_KEY, provider.CurrentUser);
+              const rawLegacySteering = rawUnified?.trim()
+                ? undefined
+                : engine.GetSetting(LEGACY_INBOX_TRIAGE_STEERING_SETTING_KEY, provider.CurrentUser);
+              const parsed = ParseInboxUserSettings(rawUnified, undefined, rawLegacySteering);
+              this.userSettings = parsed;
+              nextSteering = parsed.Triage.SteeringInstructions.trim();
+              const rawSnaps = engine.GetSetting(INBOX_TRIAGE_PLAN_SNAPSHOTS_SETTING_KEY, provider.CurrentUser);
+              if (typeof rawSnaps === 'string' && rawSnaps.trim()) {
+                const parsedSnaps = JSON.parse(rawSnaps) as Array<{ PlanRevisionID?: unknown; RevisionID?: unknown }>;
+                const first = Array.isArray(parsedSnaps) && parsedSnaps.length > 0 ? parsedSnaps[0] : null;
+                if (typeof first?.PlanRevisionID === 'string' && first.PlanRevisionID.trim()) {
+                  nextRevisionID = first.PlanRevisionID.trim();
+                } else if (typeof first?.RevisionID === 'string' && first.RevisionID.trim()) {
+                  nextRevisionID = first.RevisionID.trim();
+                }
+              }
+            } catch {
+              // Non-fatal; rules already reloaded from server.
+            }
+          }
+          if (!this.isDestroyed) {
+            this.WorkspaceData = {
+              ...this.WorkspaceData,
+              Rules: rules,
+              TriageSteering: nextSteering,
+              LastPlanRevisionID: nextRevisionID,
+            };
+            this.cdr.markForCheck();
+          }
         }
         return res;
       },
@@ -1398,5 +1525,15 @@ export class MJInboxConnectedWorkspaceComponent
       OnRetryHydrateThread: (threadID) => this.ensureThreadHydratedAndSlotsLoaded(threadID, true),
       // Intentionally omit OnRegisterDownstreamPlugin so the Channel Registry hides the unpersisted registration tab (F-16).
     };
+  }
+}
+
+function extractLegacyListCollapsed(rawLegacyLayout: string | null | undefined): boolean {
+  if (!rawLegacyLayout || !rawLegacyLayout.trim()) return false;
+  try {
+    const parsed = JSON.parse(rawLegacyLayout) as { ListCollapsed?: unknown; listCollapsed?: unknown };
+    return parsed?.ListCollapsed === true || parsed?.listCollapsed === true;
+  } catch {
+    return false;
   }
 }
