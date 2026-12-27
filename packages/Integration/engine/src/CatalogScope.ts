@@ -310,6 +310,13 @@ export interface WarmCatalogObjectsOptions {
      * (such as discovery's ConnectionTest) so a wide catalog never blows past the row budget.
      */
     StopAtBudget?: boolean;
+    /**
+     * Optional cancellation signal. When aborted before or while warming is in flight, this call
+     * immediately releases every pin it acquired, drops any cold rows it loaded (when no other
+     * caller holds a pin), detaches any unpinned in-flight batch read it started so a late DB
+     * response cannot overwrite fresher rows, and rejects without starting further batches.
+     */
+    Signal?: AbortSignal;
 }
 
 /**
@@ -356,15 +363,25 @@ function pinOne(key: string): WarmEntry | undefined {
     return warm;
 }
 
+/** Builds an Error describing an aborted {@link WarmCatalogObjects} call. */
+function createWarmAbortError(signal?: AbortSignal): Error {
+    const reason = signal?.reason;
+    if (reason instanceof Error) return reason;
+    return new Error(typeof reason === 'string' && reason.length > 0 ? reason : 'WarmCatalogObjects aborted');
+}
+
 /**
  * Reads field rows for one batch of per-connection objects in a single `RunView` query, files each
  * object's rows into the cache (including empty arrays for fieldless objects), and trims unpinned
- * rows to {@link FIELD_ROW_BUDGET}.
+ * rows to {@link FIELD_ROW_BUDGET}. When `shouldStore` is supplied, skips keys whose in-flight
+ * registration was detached (e.g. due to abort or eviction) so an abandoned query cannot write
+ * stale rows over fresher state.
  */
 async function readFieldsBatch(
     items: readonly NormalizedObjectRef[],
     owner: string,
     contextUser: UserInfo | undefined,
+    shouldStore?: (key: string) => boolean,
 ): Promise<void> {
     const filter = items.length === 1
         ? `CompanyIntegrationObjectID = '${EscapeSQLString(items[0].id)}'`
@@ -384,23 +401,61 @@ async function readFieldsBatch(
         const bucket = byObject.get(NormalizeUUID(String(oid)));
         if (bucket) bucket.push(row);
     }
+    let storedAny = false;
     for (const item of items) {
+        if (shouldStore && !shouldStore(item.key)) continue;
         storeFields(item.key, byObject.get(item.key) ?? [], owner);
+        storedAny = true;
     }
-    evictFieldsToBudget();
+    if (storedAny) evictFieldsToBudget();
+}
+
+/**
+ * Awaits all in-flight chunk reads, racing against `signal` when supplied so an abort immediately
+ * runs `onAbort` and rejects while `Promise.allSettled` absorbs any late rejection from the
+ * underlying reads.
+ */
+async function awaitChunkPromises(
+    promises: readonly Promise<void>[],
+    signal: AbortSignal | undefined,
+    onAbort: () => void,
+): Promise<PromiseSettledResult<void>[]> {
+    const settledPromise = Promise.allSettled(promises);
+    if (!signal) return settledPromise;
+    let abortHandler: (() => void) | undefined;
+    try {
+        return await new Promise<PromiseSettledResult<void>[]>((resolve, reject) => {
+            abortHandler = () => {
+                onAbort();
+                reject(createWarmAbortError(signal));
+            };
+            if (signal.aborted) {
+                abortHandler();
+                return;
+            }
+            signal.addEventListener('abort', abortHandler, { once: true });
+            settledPromise.then(resolve);
+        });
+    } finally {
+        if (abortHandler) signal.removeEventListener('abort', abortHandler);
+    }
 }
 
 /**
  * Warms and pins a chunk of objects, reusing any rows that became warm or in-flight while an
  * earlier chunk awaited, and batching the remaining cold IDs into one `RunView` query. On any
- * failure, waits for the chunk's queries to settle, releases every pin acquired by this chunk, and
- * drops any newly-loaded rows no other caller holds pinned before rethrowing.
+ * failure or abort, releases every pin acquired by this chunk, drops any newly-loaded rows no
+ * other caller holds pinned, and detaches any unpinned batch load started by this chunk before
+ * rethrowing.
  */
 async function warmColdChunk(
     chunk: readonly NormalizedObjectRef[],
     owner: string,
     contextUser: UserInfo | undefined,
+    signal?: AbortSignal,
 ): Promise<WarmCatalogObjectsResult> {
+    if (signal?.aborted) throw createWarmAbortError(signal);
+
     const chunkPinned: string[] = [];
     const chunkLoaded: string[] = [];
     const inFlight: Promise<void>[] = [];
@@ -412,35 +467,57 @@ async function warmColdChunk(
         if (warm) continue;
         chunkLoaded.push(item.id);
         const existingLoad = fieldLoads.get(item.key);
-        if (existingLoad) {
-            inFlight.push(existingLoad);
-        } else {
-            toFetch.push(item);
+        if (existingLoad) inFlight.push(existingLoad);
+        else toFetch.push(item);
+    }
+
+    let batchLoad: Promise<void> | undefined;
+    let chunkReleased = false;
+    const releaseChunkOnce = (): void => {
+        if (chunkReleased) return;
+        chunkReleased = true;
+        ReleaseTransientCatalogObjects({ Pinned: chunkPinned, Loaded: chunkLoaded });
+        if (!batchLoad) return;
+        for (const item of toFetch) {
+            if ((pins.get(item.key) ?? 0) === 0 && fieldLoads.get(item.key) === batchLoad) {
+                fieldLoads.delete(item.key);
+            }
         }
+    };
+
+    const promises = [...inFlight];
+    if (toFetch.length > 0) {
+        let currentBatch: Promise<void> | undefined;
+        currentBatch = readFieldsBatch(
+            toFetch,
+            owner,
+            contextUser,
+            (key) => currentBatch !== undefined && fieldLoads.get(key) === currentBatch,
+        ).finally(() => {
+            for (const item of toFetch) {
+                if (fieldLoads.get(item.key) === currentBatch) fieldLoads.delete(item.key);
+            }
+        });
+        batchLoad = currentBatch;
+        for (const item of toFetch) fieldLoads.set(item.key, currentBatch);
+        promises.push(currentBatch);
     }
 
     try {
-        const promises = [...inFlight];
-        if (toFetch.length > 0) {
-            const batchLoad = readFieldsBatch(toFetch, owner, contextUser)
-                .finally(() => {
-                    for (const item of toFetch) {
-                        if (fieldLoads.get(item.key) === batchLoad) fieldLoads.delete(item.key);
-                    }
-                });
-            for (const item of toFetch) fieldLoads.set(item.key, batchLoad);
-            promises.push(batchLoad);
-        }
         if (promises.length > 0) {
             // Wait for every query in this chunk to settle before cleaning up on failure so a
             // sibling batchLoad cannot store rows into fieldCache after the catch block drops them.
-            const results = await Promise.allSettled(promises);
+            const results = await awaitChunkPromises(promises, signal, releaseChunkOnce);
             const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
             if (failed) throw failed.reason;
         }
+        if (chunkReleased || signal?.aborted) {
+            releaseChunkOnce();
+            throw createWarmAbortError(signal);
+        }
         return { Pinned: chunkPinned, Loaded: chunkLoaded };
     } catch (err) {
-        ReleaseTransientCatalogObjects({ Pinned: chunkPinned, Loaded: chunkLoaded });
+        releaseChunkOnce();
         throw err;
     }
 }
@@ -461,6 +538,9 @@ export async function WarmCatalogObjects(
     contextUser?: UserInfo,
     options?: WarmCatalogObjectsOptions,
 ): Promise<WarmCatalogObjectsResult> {
+    const signal = options?.Signal;
+    if (signal?.aborted) throw createWarmAbortError(signal);
+
     const unique = dedupeObjectIDs(objectIDs);
     if (unique.length === 0) return { Pinned: [], Loaded: [] };
 
@@ -469,9 +549,25 @@ export async function WarmCatalogObjects(
     const pinned: string[] = [];
     const loaded: string[] = [];
     let warmedRowsInCall = 0;
+    let accumulatedReleased = false;
+
+    const releaseAccumulatedOnce = (): void => {
+        if (accumulatedReleased) return;
+        accumulatedReleased = true;
+        ReleaseTransientCatalogObjects({ Pinned: pinned, Loaded: loaded });
+    };
+
+    const onAbort = signal ? (): void => { releaseAccumulatedOnce(); } : undefined;
+    if (signal && onAbort) {
+        signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     const flushChunk = async (chunk: NormalizedObjectRef[]): Promise<void> => {
-        const chunkResult = await warmColdChunk(chunk, owner, contextUser);
+        const chunkResult = await warmColdChunk(chunk, owner, contextUser, signal);
+        if (accumulatedReleased || signal?.aborted) {
+            ReleaseTransientCatalogObjects(chunkResult);
+            throw createWarmAbortError(signal);
+        }
         pinned.push(...chunkResult.Pinned);
         loaded.push(...chunkResult.Loaded);
         for (const item of chunk) {
@@ -482,6 +578,7 @@ export async function WarmCatalogObjects(
     try {
         let pendingCold: NormalizedObjectRef[] = [];
         for (const item of unique) {
+            if (signal?.aborted) throw createWarmAbortError(signal);
             if (stopAtBudget && warmedRowsInCall >= FIELD_ROW_BUDGET) break;
             if (fieldCache.has(item.key)) {
                 const warm = pinOne(item.key);
@@ -499,9 +596,19 @@ export async function WarmCatalogObjects(
         if (pendingCold.length > 0) {
             await flushChunk(pendingCold);
         }
+        if (accumulatedReleased || signal?.aborted) {
+            releaseAccumulatedOnce();
+            throw createWarmAbortError(signal);
+        }
+        if (signal && onAbort) {
+            signal.removeEventListener('abort', onAbort);
+        }
         return { Pinned: pinned, Loaded: loaded };
     } catch (err) {
-        ReleaseTransientCatalogObjects({ Pinned: pinned, Loaded: loaded });
+        if (signal && onAbort) {
+            signal.removeEventListener('abort', onAbort);
+        }
+        releaseAccumulatedOnce();
         throw err;
     }
 }

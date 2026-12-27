@@ -49,6 +49,7 @@ let objectsByConnection: Record<string, Array<Record<string, unknown>>> = {};
 let fieldsByObject: Record<string, Array<Record<string, unknown>>> = {};
 let fieldReadError: string | null = null;
 let failFieldReadForObjectID: string | null = null;
+let fieldReadGateForObjectID: { objectID: string; promise: Promise<void>; onEntered?: () => void } | null = null;
 let generatedRowCounter = 0;
 
 interface MockRow {
@@ -190,6 +191,18 @@ vi.mock('@memberjunction/core', async (orig) => {
         LogError: () => {},
         RunView: class {
             async RunView(p: CapturedParams): Promise<MockRunViewResult> {
+                if (
+                    fieldReadGateForObjectID
+                    && p.EntityName === ENTITY_COMPANY_INTEGRATION_OBJECT_FIELDS
+                    && p.ResultType !== 'simple'
+                ) {
+                    const ids = parseObjectIDsFromFilter(p.ExtraFilter ?? '');
+                    if (ids.includes(fieldReadGateForObjectID.objectID)) {
+                        const gate = fieldReadGateForObjectID;
+                        gate.onEntered?.();
+                        await gate.promise;
+                    }
+                }
                 return answerRunView(p);
             }
         },
@@ -218,6 +231,7 @@ const {
     CatalogFieldCacheStats,
     EvictCatalogScope,
     FIELD_ROW_BUDGET,
+    RefreshCatalogScope,
     UnpinCatalogObjects,
     WarmCatalogObject,
     WarmCatalogObjects,
@@ -378,6 +392,7 @@ describe('cold-start discovery warms per-connection catalog fields before Connec
         fieldsByObject = {};
         fieldReadError = null;
         failFieldReadForObjectID = null;
+        fieldReadGateForObjectID = null;
         generatedRowCounter = 0;
         vi.spyOn(IntegrationEngineBase.Instance, 'ProviderToUse', 'get').mockImplementation(
             () => MockedMetadata.Provider as never
@@ -1154,6 +1169,375 @@ describe('cold-start discovery warms per-connection catalog fields before Connec
         }, USER);
 
         // Zero leaked pins and zero leaked batch-1 cold rows; pre-warmed object remains intact.
+        expect(CatalogFieldCacheStats()).toEqual({ Objects: 1, Rows: 1, Pinned: 0 });
+    });
+
+    it('releases pins and drops cold rows when a never-settling TestConnection hits RunDeadlineMs so subsequent syncs see fresh fields (F-1)', async () => {
+        objectsByConnection[CI_ID] = [
+            makeObjectRow(OBJ_INDIVIDUAL, CI_ID, 'Individual', 1, 'Declared'),
+        ];
+        fieldsByObject[OBJ_INDIVIDUAL] = [
+            makeFieldRow('i-1', OBJ_INDIVIDUAL, 'OldCol', 1),
+        ];
+
+        class HangingTestConnectionConnector extends FieldProbingRESTConnector {
+            public override TestConnection(): Promise<ConnectionTestResult> {
+                return new Promise<ConnectionTestResult>(() => { /* never settles */ });
+            }
+        }
+
+        const connector = new HangingTestConnectionConnector('Individual');
+        const result = await new IntegrationConnectorCreationPipeline().Run({
+            Connector: connector,
+            CompanyIntegration: {
+                ID: CI_ID,
+                IntegrationID: INTEGRATION_ID,
+                Integration: 'SyntheticConnector',
+            } as unknown as MJCompanyIntegrationEntity,
+            ContextUser: USER,
+            ArtifactRootDir: rootDir,
+            ConsoleMirror: false,
+            RunDeadlineMs: 150,
+        });
+
+        expect(result.Success).toBe(false);
+        expect(result.FailureMessage).toContain('ConnectionTest');
+        // Pins and cold-loaded rows must be released as soon as the run stops waiting.
+        expect(CatalogFieldCacheStats()).toEqual({ Objects: 0, Rows: 0, Pinned: 0 });
+
+        // Simulate schema change in the database, then run the exact RefreshCatalogScope +
+        // WarmCatalogObject sequence a subsequent sync performs.
+        fieldsByObject[OBJ_INDIVIDUAL] = [
+            makeFieldRow('i-1', OBJ_INDIVIDUAL, 'OldCol', 1),
+            makeFieldRow('i-2', OBJ_INDIVIDUAL, 'NewCol', 2),
+        ];
+        const freshNames = await WithCatalogScope(CI_ID, async () => {
+            await RefreshCatalogScope(CI_ID, USER);
+            await WarmCatalogObject(OBJ_INDIVIDUAL, USER);
+            try {
+                return IntegrationEngineBase.Instance
+                    .GetIntegrationObjectFields(OBJ_INDIVIDUAL)
+                    .map(f => f.Name);
+            } finally {
+                UnpinCatalogObjects([OBJ_INDIVIDUAL]);
+            }
+        }, USER);
+
+        expect(freshNames).toEqual(['OldCol', 'NewCol']);
+        expect(CatalogFieldCacheStats().Pinned).toBe(0);
+    });
+
+    it('does not decrement another caller pin when a timed-out TestConnection settles late (F-1)', async () => {
+        objectsByConnection[CI_ID] = [
+            makeObjectRow(OBJ_INDIVIDUAL, CI_ID, 'Individual', 1, 'Declared'),
+        ];
+        fieldsByObject[OBJ_INDIVIDUAL] = [
+            makeFieldRow('i-1', OBJ_INDIVIDUAL, 'OldCol', 1),
+        ];
+
+        let settleLate!: (res: ConnectionTestResult) => void;
+        class LateSettlingConnector extends FieldProbingRESTConnector {
+            public override TestConnection(): Promise<ConnectionTestResult> {
+                return new Promise<ConnectionTestResult>(resolve => {
+                    settleLate = resolve;
+                });
+            }
+        }
+
+        const connector = new LateSettlingConnector('Individual');
+        const result = await new IntegrationConnectorCreationPipeline().Run({
+            Connector: connector,
+            CompanyIntegration: {
+                ID: CI_ID,
+                IntegrationID: INTEGRATION_ID,
+                Integration: 'SyntheticConnector',
+            } as unknown as MJCompanyIntegrationEntity,
+            ContextUser: USER,
+            ArtifactRootDir: rootDir,
+            ConsoleMirror: false,
+            RunDeadlineMs: 150,
+        });
+
+        expect(result.Success).toBe(false);
+        expect(CatalogFieldCacheStats()).toEqual({ Objects: 0, Rows: 0, Pinned: 0 });
+
+        // Another caller (e.g. a sync) now warms and holds a pin on OBJ_INDIVIDUAL.
+        await WithCatalogScope(CI_ID, async () => {
+            await WarmCatalogObject(OBJ_INDIVIDUAL, USER);
+        }, USER);
+        expect(CatalogFieldCacheStats()).toEqual({ Objects: 1, Rows: 1, Pinned: 1 });
+
+        // Now the abandoned TestConnection settles late; stageConnectionTest's finally must be a no-op.
+        settleLate({ Success: true, Message: 'late ok' });
+        await new Promise(resolve => setTimeout(resolve, 25));
+
+        expect(CatalogFieldCacheStats()).toEqual({ Objects: 1, Rows: 1, Pinned: 1 });
+        const observed = await WithCatalogScope(CI_ID, async () =>
+            IntegrationEngineBase.Instance.GetIntegrationObjectFields(OBJ_INDIVIDUAL).map(f => f.Name)
+        , USER);
+        expect(observed).toEqual(['OldCol']);
+
+        UnpinCatalogObjects([OBJ_INDIVIDUAL]);
+        expect(CatalogFieldCacheStats().Pinned).toBe(0);
+    });
+
+    it('preserves another caller pin without unhandled rejection when a timed-out TestConnection rejects late (F-1)', async () => {
+        objectsByConnection[CI_ID] = [
+            makeObjectRow(OBJ_INDIVIDUAL, CI_ID, 'Individual', 1, 'Declared'),
+        ];
+        fieldsByObject[OBJ_INDIVIDUAL] = [
+            makeFieldRow('i-1', OBJ_INDIVIDUAL, 'OldCol', 1),
+        ];
+
+        let rejectLate!: (err: Error) => void;
+        class LateRejectingConnector extends FieldProbingRESTConnector {
+            public override TestConnection(): Promise<ConnectionTestResult> {
+                return new Promise<ConnectionTestResult>((_resolve, reject) => {
+                    rejectLate = reject;
+                });
+            }
+        }
+
+        const connector = new LateRejectingConnector('Individual');
+        const result = await new IntegrationConnectorCreationPipeline().Run({
+            Connector: connector,
+            CompanyIntegration: {
+                ID: CI_ID,
+                IntegrationID: INTEGRATION_ID,
+                Integration: 'SyntheticConnector',
+            } as unknown as MJCompanyIntegrationEntity,
+            ContextUser: USER,
+            ArtifactRootDir: rootDir,
+            ConsoleMirror: false,
+            RunDeadlineMs: 150,
+        });
+
+        expect(result.Success).toBe(false);
+        expect(CatalogFieldCacheStats()).toEqual({ Objects: 0, Rows: 0, Pinned: 0 });
+
+        await WithCatalogScope(CI_ID, async () => {
+            await WarmCatalogObject(OBJ_INDIVIDUAL, USER);
+        }, USER);
+        expect(CatalogFieldCacheStats()).toEqual({ Objects: 1, Rows: 1, Pinned: 1 });
+
+        rejectLate(new Error('late socket reset'));
+        await new Promise(resolve => setTimeout(resolve, 25));
+
+        expect(CatalogFieldCacheStats()).toEqual({ Objects: 1, Rows: 1, Pinned: 1 });
+        UnpinCatalogObjects([OBJ_INDIVIDUAL]);
+        expect(CatalogFieldCacheStats().Pinned).toBe(0);
+    });
+
+    it('releases pins immediately and discards stale rows if field warming settles after the deadline has fired (F-1)', async () => {
+        objectsByConnection[CI_ID] = [
+            makeObjectRow(OBJ_INDIVIDUAL, CI_ID, 'Individual', 1, 'Declared'),
+        ];
+        fieldsByObject[OBJ_INDIVIDUAL] = [
+            makeFieldRow('i-1', OBJ_INDIVIDUAL, 'OldCol', 1),
+        ];
+
+        let releaseFieldRead!: () => void;
+        fieldReadGateForObjectID = {
+            objectID: OBJ_INDIVIDUAL,
+            promise: new Promise<void>(resolve => {
+                releaseFieldRead = resolve;
+            }),
+        };
+
+        let testConnectionCalled = false;
+        class ProbeTrackingConnector extends FieldProbingRESTConnector {
+            public override async TestConnection(
+                ci: MJCompanyIntegrationEntity,
+                user: UserInfo,
+            ): Promise<ConnectionTestResult> {
+                testConnectionCalled = true;
+                return super.TestConnection(ci, user);
+            }
+        }
+
+        const connector = new ProbeTrackingConnector('Individual');
+        const result = await new IntegrationConnectorCreationPipeline().Run({
+            Connector: connector,
+            CompanyIntegration: {
+                ID: CI_ID,
+                IntegrationID: INTEGRATION_ID,
+                Integration: 'SyntheticConnector',
+            } as unknown as MJCompanyIntegrationEntity,
+            ContextUser: USER,
+            ArtifactRootDir: rootDir,
+            ConsoleMirror: false,
+            RunDeadlineMs: 120,
+        });
+
+        expect(result.Success).toBe(false);
+        expect(result.FailureMessage).toContain('ConnectionTest');
+        // Pins must already be 0 before the slow DB read even resolves.
+        expect(CatalogFieldCacheStats()).toEqual({ Objects: 0, Rows: 0, Pinned: 0 });
+
+        // Now let the abandoned field read complete; it must NOT invoke TestConnection,
+        // leak pins, or leave stale rows in the cache.
+        releaseFieldRead();
+        await new Promise(resolve => setTimeout(resolve, 25));
+
+        expect(testConnectionCalled).toBe(false);
+        expect(CatalogFieldCacheStats()).toEqual({ Objects: 0, Rows: 0, Pinned: 0 });
+
+        // A subsequent sync reads fresh rows cleanly.
+        fieldReadGateForObjectID = null;
+        fieldsByObject[OBJ_INDIVIDUAL] = [
+            makeFieldRow('i-1', OBJ_INDIVIDUAL, 'OldCol', 1),
+            makeFieldRow('i-2', OBJ_INDIVIDUAL, 'NewCol', 2),
+        ];
+        const freshNames = await WithCatalogScope(CI_ID, async () => {
+            await RefreshCatalogScope(CI_ID, USER);
+            await WarmCatalogObject(OBJ_INDIVIDUAL, USER);
+            try {
+                return IntegrationEngineBase.Instance
+                    .GetIntegrationObjectFields(OBJ_INDIVIDUAL)
+                    .map(f => f.Name);
+            } finally {
+                UnpinCatalogObjects([OBJ_INDIVIDUAL]);
+            }
+        }, USER);
+        expect(freshNames).toEqual(['OldCol', 'NewCol']);
+    });
+
+    it('bounds ConnectionTest separately even when RunDeadlineMs is disabled (0) and releases pins on timeout (F-1)', async () => {
+        objectsByConnection[CI_ID] = [
+            makeObjectRow(OBJ_INDIVIDUAL, CI_ID, 'Individual', 1, 'Declared'),
+        ];
+        fieldsByObject[OBJ_INDIVIDUAL] = [
+            makeFieldRow('i-1', OBJ_INDIVIDUAL, 'OldCol', 1),
+        ];
+
+        class HangingTestConnectionConnector extends FieldProbingRESTConnector {
+            public override TestConnection(): Promise<ConnectionTestResult> {
+                return new Promise<ConnectionTestResult>(() => { /* never settles */ });
+            }
+        }
+
+        const connector = new HangingTestConnectionConnector('Individual');
+        const result = await new IntegrationConnectorCreationPipeline().Run({
+            Connector: connector,
+            CompanyIntegration: {
+                ID: CI_ID,
+                IntegrationID: INTEGRATION_ID,
+                Integration: 'SyntheticConnector',
+            } as unknown as MJCompanyIntegrationEntity,
+            ContextUser: USER,
+            ArtifactRootDir: rootDir,
+            ConsoleMirror: false,
+            RunDeadlineMs: 0,
+            ConnectionTestTimeoutMs: 200,
+        });
+
+        expect(result.Success).toBe(false);
+        expect(result.FailureMessage).toContain('ConnectionTest timeout');
+        expect(result.FailureMessage).toContain('0.2s');
+        expect(CatalogFieldCacheStats()).toEqual({ Objects: 0, Rows: 0, Pinned: 0 });
+
+        fieldsByObject[OBJ_INDIVIDUAL] = [
+            makeFieldRow('i-1', OBJ_INDIVIDUAL, 'OldCol', 1),
+            makeFieldRow('i-2', OBJ_INDIVIDUAL, 'NewCol', 2),
+        ];
+        const freshNames = await WithCatalogScope(CI_ID, async () => {
+            await RefreshCatalogScope(CI_ID, USER);
+            await WarmCatalogObject(OBJ_INDIVIDUAL, USER);
+            try {
+                return IntegrationEngineBase.Instance
+                    .GetIntegrationObjectFields(OBJ_INDIVIDUAL)
+                    .map(f => f.Name);
+            } finally {
+                UnpinCatalogObjects([OBJ_INDIVIDUAL]);
+            }
+        }, USER);
+        expect(freshNames).toEqual(['OldCol', 'NewCol']);
+    });
+
+    it('resolves ConnectionTestTimeoutMs with explicit > config > env > 60s default and ignores non-positive values', () => {
+        const resolveTimeout = (opts: unknown): number =>
+            (IntegrationConnectorCreationPipeline as unknown as {
+                resolveConnectionTestTimeoutMs: (o: unknown) => number;
+            }).resolveConnectionTestTimeoutMs(opts);
+
+        const ENV = 'MJ_INTEGRATION_CONNECTION_TEST_TIMEOUT_MS';
+        const prevEnv = process.env[ENV];
+        try {
+            delete process.env[ENV];
+            expect(resolveTimeout({})).toBe(60_000);
+            expect(resolveTimeout({ ConnectionTestTimeoutMs: 0 })).toBe(60_000);
+            expect(resolveTimeout({ ConnectionTestTimeoutMs: -500 })).toBe(60_000);
+            expect(resolveTimeout({ ConnectionTestTimeoutMs: 0.5 })).toBe(60_000);
+            expect(resolveTimeout({
+                CompanyIntegration: { Configuration: JSON.stringify({ connectionTestTimeoutMs: 0 }) },
+            })).toBe(60_000);
+            expect(resolveTimeout({
+                CompanyIntegration: { Configuration: '{malformed' },
+            })).toBe(60_000);
+
+            process.env[ENV] = '15000';
+            expect(resolveTimeout({})).toBe(15_000);
+
+            process.env[ENV] = '0';
+            expect(resolveTimeout({})).toBe(60_000);
+
+            process.env[ENV] = '15000';
+            expect(resolveTimeout({
+                CompanyIntegration: { Configuration: JSON.stringify({ connectionTestTimeoutMs: 25_000 }) },
+            })).toBe(25_000);
+
+            expect(resolveTimeout({
+                CompanyIntegration: { Configuration: JSON.stringify({ connectionTestTimeoutMs: 25_000 }) },
+                ConnectionTestTimeoutMs: 12_000,
+            })).toBe(12_000);
+        } finally {
+            if (prevEnv === undefined) delete process.env[ENV];
+            else process.env[ENV] = prevEnv;
+        }
+    });
+
+    it('releases batch-1 pins and detaches an aborted batch-2 load synchronously when WarmCatalogObjects receives an AbortSignal', async () => {
+        const preWarmID = 'BBBBBBBB-0000-0000-0000-000000000600';
+        const coldIDs: string[] = [];
+        const objects: MockRecord[] = [makeObjectRow(preWarmID, CI_ID, 'PreWarmed', 0, 'Declared')];
+        fieldsByObject[preWarmID] = [makeFieldRow('pw-1', preWarmID, 'PreKey', 1)];
+
+        for (let i = 1; i <= 21; i++) {
+            const id = `BBBBBBBB-0000-0000-0000-${String(600 + i).padStart(12, '0')}`;
+            coldIDs.push(id);
+            objects.push(makeObjectRow(id, CI_ID, `Cold_${i}`, i, 'Discovered'));
+            fieldsByObject[id] = [makeFieldRow(`${id}-f1`, id, 'Col', 1)];
+        }
+        objectsByConnection[CI_ID] = objects;
+
+        let batch2Entered!: () => void;
+        const batch2Started = new Promise<void>(resolve => { batch2Entered = resolve; });
+        let releaseBatch2!: () => void;
+        fieldReadGateForObjectID = {
+            objectID: coldIDs[20],
+            onEntered: () => batch2Entered(),
+            promise: new Promise<void>(resolve => { releaseBatch2 = resolve; }),
+        };
+
+        const controller = new AbortController();
+        await WithCatalogScope(CI_ID, async () => {
+            await WarmCatalogObject(preWarmID, USER);
+            UnpinCatalogObjects([preWarmID]);
+            expect(CatalogFieldCacheStats()).toEqual({ Objects: 1, Rows: 1, Pinned: 0 });
+
+            const warmPromise = WarmCatalogObjects([preWarmID, ...coldIDs], USER, { Signal: controller.signal });
+            await batch2Started;
+
+            // Abort while batch 2 is in flight; batch-1 cold rows and all pins must clear synchronously.
+            controller.abort(new Error('deadline expired'));
+            expect(CatalogFieldCacheStats()).toEqual({ Objects: 1, Rows: 1, Pinned: 0 });
+
+            await expect(warmPromise).rejects.toThrow('deadline expired');
+        }, USER);
+
+        // Even after batch 2's abandoned RunView eventually finishes, stale rows must not enter cache.
+        releaseBatch2();
+        await new Promise(resolve => setTimeout(resolve, 25));
         expect(CatalogFieldCacheStats()).toEqual({ Objects: 1, Rows: 1, Pinned: 0 });
     });
 });
