@@ -17,7 +17,15 @@ import {
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { BaseIntegrationConnector, type ExternalObjectSchema, type ExternalFieldSchema } from './BaseIntegrationConnector.js';
 import { BuildCatalogWriter, ResolveCatalogSource } from './CatalogSource.js';
-import { FIELD_ROW_BUDGET, LoadCatalogScope, RefreshCatalogScope, RunInCatalogScope, UnpinCatalogObjects, WarmCatalogObjects } from './CatalogScope.js';
+import {
+    FIELD_ROW_BUDGET,
+    LoadCatalogScope,
+    RefreshCatalogScope,
+    ReleaseTransientCatalogObjects,
+    RunInCatalogScope,
+    WarmCatalogObjects,
+    type WarmCatalogObjectsResult,
+} from './CatalogScope.js';
 import { IntegrationSchemaSync, type PersistSchemaOptions, type PersistSchemaResult } from './IntegrationSchemaSync.js';
 import type { IntrospectSchemaOptions, SourceObjectInfo, SourceSchemaInfo } from './types.js';
 import { MergeDeclaredWithSample } from './DeclaredSampleMerge.js';
@@ -721,7 +729,7 @@ export class IntegrationConnectorCreationPipeline {
     ): Promise<void> {
         emitter.stageStart('ConnectionTest', 'Validating credentials before heavy work');
         const startMs = Date.now();
-        const pinned = await this.warmConnectionTestFields(emitter, opts);
+        const warmed = await this.warmConnectionTestFields(emitter, opts);
         try {
             const result = await opts.Connector.TestConnection(opts.CompanyIntegration, opts.ContextUser);
             if (!result.Success) {
@@ -731,7 +739,10 @@ export class IntegrationConnectorCreationPipeline {
             emitter.stageComplete('ConnectionTest', { processed: 1, succeeded: 1 });
             emitter.checkpoint('ConnectionTest', { completedAt: new Date().toISOString(), durationMs: Date.now() - startMs });
         } finally {
-            UnpinCatalogObjects(pinned);
+            // Limit the warm strictly to ConnectionTest: release pins and drop any rows this stage
+            // loaded (when no other caller holds a pin), so IntrospectSchema and subsequent runs do
+            // not read stale pre-upgrade or pre-Persist field values back from the field cache.
+            ReleaseTransientCatalogObjects(warmed);
         }
     }
 
@@ -754,23 +765,25 @@ export class IntegrationConnectorCreationPipeline {
      *   active object and Declared objects prioritized first, emitting a warning if any active
      *   objects remain cold.
      *
-     * All pins are released in `stageConnectionTest`'s `finally` block.
+     * All pins are released — and any newly-loaded rows dropped if no other caller holds a pin —
+     * in `stageConnectionTest`'s `finally` block via {@link ReleaseTransientCatalogObjects}.
      */
     private async warmConnectionTestFields(
         emitter: IntegrationProgressEmitter,
         opts: ConnectorCreationPipelineOptions
-    ): Promise<string[]> {
+    ): Promise<WarmCatalogObjectsResult> {
+        const empty: WarmCatalogObjectsResult = { Pinned: [], Loaded: [] };
         const companyIntegrationID = opts.CompanyIntegration?.ID;
-        if (!companyIntegrationID) return [];
+        if (!companyIntegrationID) return empty;
         const allObjects = IntegrationEngineBase.Instance.GetCompanyIntegrationObjects?.(companyIntegrationID) ?? [];
-        if (allObjects.length === 0) return [];
+        if (allObjects.length === 0) return empty;
 
         const declaredNames = await opts.Connector.GetConnectionTestObjectNames?.(
             opts.CompanyIntegration,
             opts.ContextUser
         );
         if (declaredNames != null) {
-            if (declaredNames.length === 0) return [];
+            if (declaredNames.length === 0) return empty;
             const matchedIDs = this.resolveCatalogObjectIDsByName(declaredNames, allObjects);
             if (matchedIDs.length > 0) {
                 return WarmCatalogObjects(matchedIDs, opts.ContextUser);
@@ -778,14 +791,14 @@ export class IntegrationConnectorCreationPipeline {
         }
 
         const activeObjects = IntegrationEngineBase.Instance.GetActiveCompanyIntegrationObjects?.(companyIntegrationID) ?? [];
-        if (activeObjects.length === 0) return [];
+        if (activeObjects.length === 0) return empty;
         const orderedIDs = this.prioritizeObjectsForConnectionTest(activeObjects);
-        const pinned = await WarmCatalogObjects(orderedIDs, opts.ContextUser, { StopAtBudget: true });
-        const coldCount = orderedIDs.length - pinned.length;
+        const warmed = await WarmCatalogObjects(orderedIDs, opts.ContextUser, { StopAtBudget: true });
+        const coldCount = orderedIDs.length - warmed.Pinned.length;
         if (coldCount > 0) {
-            this.emitPartialWarmWarning(emitter, pinned.length, orderedIDs.length, coldCount);
+            this.emitPartialWarmWarning(emitter, warmed.Pinned.length, orderedIDs.length, coldCount);
         }
-        return pinned;
+        return warmed;
     }
 
     /**

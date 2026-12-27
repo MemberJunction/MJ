@@ -105,6 +105,13 @@ const fieldLoads = new Map<string, Promise<void>>();
 /** Pin COUNTS, not a set: two maps reading one parent each pin it, and one finishing must not unpin the other. */
 const pins = new Map<string, number>();
 let fieldRowCount = 0;
+/**
+ * Monotonic generation counter bumped whenever `fieldCache`/`warmRows` mutates (store, drop, or
+ * eviction). Downstream per-connector memos such as `BaseRESTIntegrationConnector.GetCachedFields`
+ * include this counter in their invalidation key so dropping or refreshing per-connection rows
+ * immediately invalidates them without touching the shared `IntegrationObjectFields` array.
+ */
+let fieldCacheVersion = 0;
 
 const TELEMETRY: RunViewParams['Telemetry'] = {
     Exempt: true,
@@ -223,6 +230,7 @@ function dropFields(key: string): void {
     fieldCache.delete(key);
     warmRows.delete(key);
     fieldRowCount -= entry.rows.length;
+    fieldCacheVersion++;
 }
 
 function storeFields(key: string, rows: BaseEntity[], owner: string): void {
@@ -230,6 +238,7 @@ function storeFields(key: string, rows: BaseEntity[], owner: string): void {
     fieldCache.set(key, { rows, owner });
     warmRows.set(key, rows);
     fieldRowCount += rows.length;
+    fieldCacheVersion++;
 }
 
 function evictFieldsToBudget(): void {
@@ -303,6 +312,21 @@ export interface WarmCatalogObjectsOptions {
     StopAtBudget?: boolean;
 }
 
+/**
+ * Outcome of {@link WarmCatalogObjects}, separating every ID pinned by the call from the subset
+ * that was NOT already resident before the call pinned it.
+ */
+export interface WarmCatalogObjectsResult {
+    /** Every object ID pinned by this call (already-resident and newly-loaded alike). */
+    Pinned: string[];
+    /**
+     * Subset of {@link Pinned} that were not already resident in the field cache when this call
+     * pinned them. Passing this result to {@link ReleaseTransientCatalogObjects} drops only these
+     * (provided no other caller still holds a pin), leaving pre-existing resident rows intact.
+     */
+    Loaded: string[];
+}
+
 interface NormalizedObjectRef {
     id: string;
     key: string;
@@ -369,14 +393,16 @@ async function readFieldsBatch(
 /**
  * Warms and pins a chunk of objects, reusing any rows that became warm or in-flight while an
  * earlier chunk awaited, and batching the remaining cold IDs into one `RunView` query. On any
- * failure, releases every pin acquired by this chunk before rethrowing.
+ * failure, waits for the chunk's queries to settle, releases every pin acquired by this chunk, and
+ * drops any newly-loaded rows no other caller holds pinned before rethrowing.
  */
 async function warmColdChunk(
     chunk: readonly NormalizedObjectRef[],
     owner: string,
     contextUser: UserInfo | undefined,
-): Promise<string[]> {
+): Promise<WarmCatalogObjectsResult> {
     const chunkPinned: string[] = [];
+    const chunkLoaded: string[] = [];
     const inFlight: Promise<void>[] = [];
     const toFetch: NormalizedObjectRef[] = [];
 
@@ -384,6 +410,7 @@ async function warmColdChunk(
         const warm = pinOne(item.key);
         chunkPinned.push(item.id);
         if (warm) continue;
+        chunkLoaded.push(item.id);
         const existingLoad = fieldLoads.get(item.key);
         if (existingLoad) {
             inFlight.push(existingLoad);
@@ -404,17 +431,26 @@ async function warmColdChunk(
             for (const item of toFetch) fieldLoads.set(item.key, batchLoad);
             promises.push(batchLoad);
         }
-        if (promises.length > 0) await Promise.all(promises);
-        return chunkPinned;
+        if (promises.length > 0) {
+            // Wait for every query in this chunk to settle before cleaning up on failure so a
+            // sibling batchLoad cannot store rows into fieldCache after the catch block drops them.
+            const results = await Promise.allSettled(promises);
+            const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+            if (failed) throw failed.reason;
+        }
+        return { Pinned: chunkPinned, Loaded: chunkLoaded };
     } catch (err) {
-        UnpinCatalogObjects(chunkPinned);
+        ReleaseTransientCatalogObjects({ Pinned: chunkPinned, Loaded: chunkLoaded });
         throw err;
     }
 }
 
 /**
  * Warm and pin multiple per-connection objects' field rows in batched queries (avoiding N+1 reads),
- * returning the object IDs pinned so the caller can release them with {@link UnpinCatalogObjects}.
+ * returning both all pinned object IDs (`Pinned`) and the subset that was cold before this call
+ * (`Loaded`). Callers release with {@link UnpinCatalogObjects} (leaving rows resident) or
+ * {@link ReleaseTransientCatalogObjects} (unpinning and dropping newly-loaded rows that no other
+ * caller holds pinned).
  *
  * When `options.StopAtBudget` is true, stops fetching additional batches once the rows warmed by
  * this call reach {@link FIELD_ROW_BUDGET}, keeping wide catalogs bounded in memory while ensuring
@@ -424,18 +460,20 @@ export async function WarmCatalogObjects(
     objectIDs: readonly string[],
     contextUser?: UserInfo,
     options?: WarmCatalogObjectsOptions,
-): Promise<string[]> {
+): Promise<WarmCatalogObjectsResult> {
     const unique = dedupeObjectIDs(objectIDs);
-    if (unique.length === 0) return [];
+    if (unique.length === 0) return { Pinned: [], Loaded: [] };
 
     const owner = NormalizeUUID(CurrentCatalogCI());
     const stopAtBudget = options?.StopAtBudget === true;
     const pinned: string[] = [];
+    const loaded: string[] = [];
     let warmedRowsInCall = 0;
 
     const flushChunk = async (chunk: NormalizedObjectRef[]): Promise<void> => {
-        const chunkPinned = await warmColdChunk(chunk, owner, contextUser);
-        pinned.push(...chunkPinned);
+        const chunkResult = await warmColdChunk(chunk, owner, contextUser);
+        pinned.push(...chunkResult.Pinned);
+        loaded.push(...chunkResult.Loaded);
         for (const item of chunk) {
             warmedRowsInCall += fieldCache.get(item.key)?.rows.length ?? 0;
         }
@@ -461,9 +499,9 @@ export async function WarmCatalogObjects(
         if (pendingCold.length > 0) {
             await flushChunk(pendingCold);
         }
-        return pinned;
+        return { Pinned: pinned, Loaded: loaded };
     } catch (err) {
-        UnpinCatalogObjects(pinned);
+        ReleaseTransientCatalogObjects({ Pinned: pinned, Loaded: loaded });
         throw err;
     }
 }
@@ -471,6 +509,29 @@ export async function WarmCatalogObjects(
 /** Release pins taken by {@link WarmCatalogObject} or {@link WarmCatalogObjects}; the rows stay until the budget needs the room. */
 export function UnpinCatalogObjects(objectIDs: readonly string[]): void {
     for (const id of objectIDs) unpinOne(NormalizeUUID(id));
+    evictFieldsToBudget();
+}
+
+/**
+ * Release pins taken by {@link WarmCatalogObjects} and drop the rows that call loaded, provided no
+ * other caller still holds a pin on them.
+ *
+ * Rows that were already resident before the call (in `Pinned` but absent from `Loaded`) have their
+ * pin decremented without being dropped; rows still pinned by a concurrent caller (pin count > 0
+ * after unpinning) are likewise kept intact. Used by transient warmers such as discovery's
+ * ConnectionTest so probe-warmed rows are not left resident for later stages of the same run or
+ * for subsequent discoveries after Persist/PKClassify mutates field rows in the database.
+ */
+export function ReleaseTransientCatalogObjects(warm: WarmCatalogObjectsResult): void {
+    for (const id of warm.Pinned) {
+        unpinOne(NormalizeUUID(id));
+    }
+    for (const id of warm.Loaded) {
+        const key = NormalizeUUID(id);
+        if ((pins.get(key) ?? 0) === 0) {
+            dropFields(key);
+        }
+    }
     evictFieldsToBudget();
 }
 
@@ -491,6 +552,7 @@ export function EvictCatalogScope(companyIntegrationID?: string): void {
         fieldLoads.clear();
         pins.clear();
         fieldRowCount = 0;
+        fieldCacheVersion++;
         return;
     }
     const owner = NormalizeUUID(companyIntegrationID);
@@ -542,6 +604,14 @@ export async function RefreshCatalogScope(companyIntegrationID: string, contextU
 /** What the field cache holds right now — for diagnostics and run events. */
 export function CatalogFieldCacheStats(): { Objects: number; Rows: number; Pinned: number } {
     return { Objects: fieldCache.size, Rows: fieldRowCount, Pinned: pins.size };
+}
+
+/**
+ * Monotonic version counter for the per-connection field cache. Incremented on every store, drop,
+ * or eviction so per-connector field memos invalidate when warm per-connection rows change.
+ */
+export function CatalogFieldCacheVersion(): number {
+    return fieldCacheVersion;
 }
 
 /** Everything the engine-base getters need for the scope in force, or undefined when it is not loaded. */
