@@ -9,11 +9,12 @@
  * fail before contacting the external system.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { UserInfo } from '@memberjunction/core';
 import type { MJCompanyIntegrationEntity } from '@memberjunction/core-entities';
+import type { IntegrationRunResult, SyncWarning } from '@memberjunction/integration-progress-artifacts';
 import {
     CATALOG_FIELD_COLUMNS,
     CATALOG_OBJECT_COLUMNS,
@@ -250,6 +251,12 @@ function fieldWarmQueries(): CapturedParams[] {
     );
 }
 
+function readRunWarnings(rootDir: string, runID: string): SyncWarning[] {
+    const raw = readFileSync(join(rootDir, runID, 'result.json'), 'utf-8');
+    const parsed = JSON.parse(raw) as IntegrationRunResult;
+    return parsed.warnings ?? [];
+}
+
 describe('cold-start discovery warms per-connection catalog fields before ConnectionTest (#6953)', () => {
     let rootDir: string;
 
@@ -330,6 +337,8 @@ describe('cold-start discovery warms per-connection catalog fields before Connec
 
         // All pins released after ConnectionTest completes
         expect(CatalogFieldCacheStats().Pinned).toBe(0);
+        // All active objects were warmed within budget — no partial-warm warning
+        expect(readRunWarnings(rootDir, result.RunID)).toEqual([]);
     });
 
     it('prioritizes lowest-Sequence and Declared objects and stops warming at FIELD_ROW_BUDGET on wide catalogs', async () => {
@@ -358,6 +367,56 @@ describe('cold-start discovery warms per-connection catalog fields before Connec
         // After unpin in finally, cache evicts back down within FIELD_ROW_BUDGET
         expect(CatalogFieldCacheStats().Pinned).toBe(0);
         expect(CatalogFieldCacheStats().Rows).toBeLessThanOrEqual(FIELD_ROW_BUDGET);
+
+        // Emits a structured warning naming how many objects were left cold past the row budget
+        const warnings = readRunWarnings(rootDir, result.RunID);
+        const partialWarn = warnings.find(w => w.code === 'CONNECTION_TEST_CATALOG_FIELDS_PARTIAL_WARM');
+        expect(partialWarn).toBeDefined();
+        expect(partialWarn?.stage).toBe('ConnectionTest');
+        expect(partialWarn?.message).toContain('30 object(s) were left cold');
+        expect(partialWarn?.data).toEqual({
+            warmedCount: 20,
+            coldCount: 30,
+            totalActiveObjects: 50,
+            fieldRowBudget: FIELD_ROW_BUDGET,
+        });
+    });
+
+    it('emits a partial-warm diagnostic warning when TestConnection probes a Custom/Discovered object left cold past the budget', async () => {
+        // 50 objects × 600 fields = 30,000 rows (> FIELD_ROW_BUDGET of 10,000).
+        // Sequence 1..49 are Discovered and Sequence 50 is Custom, so CustomLateObject falls past
+        // the first batch cutoff and remains cold.
+        const objects: MockRow[] = [];
+        for (let i = 1; i <= 49; i++) {
+            const id = `BBBBBBBB-0000-0000-0000-${String(i).padStart(12, '0')}`;
+            objects.push(makeObjectRow(id, CI_ID, `Discovered_${i}`, i, 'Discovered'));
+            fieldsByObject[id] = makeBulkFieldRows(id, 600);
+        }
+        const customID = 'BBBBBBBB-0000-0000-0000-000000000050';
+        objects.push(makeObjectRow(customID, CI_ID, 'CustomLateObject', 50, 'Custom'));
+        fieldsByObject[customID] = makeBulkFieldRows(customID, 600);
+        objectsByConnection[CI_ID] = objects;
+
+        const connector = new FieldProbingRESTConnector('CustomLateObject');
+        const result = await runPipeline(connector);
+
+        expect(result.Success).toBe(false);
+        expect(result.FailureMessage).toContain('No columns available to query "CustomLateObject"');
+        expect(connector.ObservedColumns).toEqual([]);
+        expect(CatalogFieldCacheStats().Pinned).toBe(0);
+
+        // The run artifact carries the warning naming the 30 cold objects so the failure is diagnosable
+        const warnings = readRunWarnings(rootDir, result.RunID);
+        const partialWarn = warnings.find(w => w.code === 'CONNECTION_TEST_CATALOG_FIELDS_PARTIAL_WARM');
+        expect(partialWarn).toBeDefined();
+        expect(partialWarn?.stage).toBe('ConnectionTest');
+        expect(partialWarn?.message).toContain('30 object(s) were left cold');
+        expect(partialWarn?.data).toEqual({
+            warmedCount: 20,
+            coldCount: 30,
+            totalActiveObjects: 50,
+            fieldRowBudget: FIELD_ROW_BUDGET,
+        });
     });
 
     it('warms cleanly even when another connection previously filled the cache to FIELD_ROW_BUDGET', async () => {

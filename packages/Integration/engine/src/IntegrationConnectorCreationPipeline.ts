@@ -17,7 +17,7 @@ import {
 import { IntegrationEngineBase } from '@memberjunction/integration-engine-base';
 import { BaseIntegrationConnector, type ExternalObjectSchema, type ExternalFieldSchema } from './BaseIntegrationConnector.js';
 import { BuildCatalogWriter, ResolveCatalogSource } from './CatalogSource.js';
-import { LoadCatalogScope, RefreshCatalogScope, RunInCatalogScope, UnpinCatalogObjects, WarmCatalogObjects } from './CatalogScope.js';
+import { FIELD_ROW_BUDGET, LoadCatalogScope, RefreshCatalogScope, RunInCatalogScope, UnpinCatalogObjects, WarmCatalogObjects } from './CatalogScope.js';
 import { IntegrationSchemaSync, type PersistSchemaOptions, type PersistSchemaResult } from './IntegrationSchemaSync.js';
 import type { IntrospectSchemaOptions, SourceObjectInfo, SourceSchemaInfo } from './types.js';
 import { MergeDeclaredWithSample } from './DeclaredSampleMerge.js';
@@ -721,7 +721,7 @@ export class IntegrationConnectorCreationPipeline {
     ): Promise<void> {
         emitter.stageStart('ConnectionTest', 'Validating credentials before heavy work');
         const startMs = Date.now();
-        const pinned = await this.warmConnectionTestFields(opts);
+        const pinned = await this.warmConnectionTestFields(emitter, opts);
         try {
             const result = await opts.Connector.TestConnection(opts.CompanyIntegration, opts.ContextUser);
             if (!result.Success) {
@@ -746,15 +746,38 @@ export class IntegrationConnectorCreationPipeline {
      *
      * Objects are warmed in batches up to {@link FIELD_ROW_BUDGET} with the lowest-Sequence active
      * object and Declared objects prioritized first, then unpinned in `stageConnectionTest`'s
-     * `finally` block.
+     * `finally` block. When the row budget stops warming before every active object is cached, a
+     * warning is emitted naming how many objects were left cold so a probe against an unwarmed
+     * object is never silent.
      */
-    private async warmConnectionTestFields(opts: ConnectorCreationPipelineOptions): Promise<string[]> {
+    private async warmConnectionTestFields(
+        emitter: IntegrationProgressEmitter,
+        opts: ConnectorCreationPipelineOptions
+    ): Promise<string[]> {
         const companyIntegrationID = opts.CompanyIntegration?.ID;
         if (!companyIntegrationID) return [];
         const activeObjects = IntegrationEngineBase.Instance.GetActiveCompanyIntegrationObjects?.(companyIntegrationID) ?? [];
         if (activeObjects.length === 0) return [];
         const orderedIDs = this.prioritizeObjectsForConnectionTest(activeObjects);
-        return WarmCatalogObjects(orderedIDs, opts.ContextUser, { StopAtBudget: true });
+        const pinned = await WarmCatalogObjects(orderedIDs, opts.ContextUser, { StopAtBudget: true });
+        const coldCount = orderedIDs.length - pinned.length;
+        if (coldCount > 0) {
+            emitter.Warning(
+                'ConnectionTest',
+                'CONNECTION_TEST_CATALOG_FIELDS_PARTIAL_WARM',
+                `ConnectionTest field pre-warming stopped at the ${FIELD_ROW_BUDGET}-row cache budget: ` +
+                `${pinned.length} of ${orderedIDs.length} active per-connection object(s) were warmed and ` +
+                `${coldCount} object(s) were left cold. If TestConnection probes an unwarmed object by ` +
+                `name, GetCachedFields will return [].`,
+                {
+                    warmedCount: pinned.length,
+                    coldCount,
+                    totalActiveObjects: orderedIDs.length,
+                    fieldRowBudget: FIELD_ROW_BUDGET,
+                }
+            );
+        }
+        return pinned;
     }
 
     /**
@@ -766,7 +789,7 @@ export class IntegrationConnectorCreationPipeline {
         const ordered: string[] = [];
         const seen = new UUIDSet();
         const push = (obj: MJIntegrationObjectEntity): void => {
-            if (!obj.ID || seen.Has(obj.ID)) return;
+            if (!obj.ID?.trim() || seen.Has(obj.ID)) return;
             seen.Add(obj.ID);
             ordered.push(obj.ID);
         };
